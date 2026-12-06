@@ -1,91 +1,95 @@
-"""The throw environment of the grenade sub-stage of level 0: one frag grenade thrown to a point.
+"""The throw environment of the grenade sub-stage of level 0: one grenade thrown to a point of a stock-map region.
 
-An episode puts a thrower and a target point on two areas of a map of the level-0 environment (a region of a
-stock map, or a micro-map). The thrower presses the throw input, holds the armed grenade for the cook time,
-lets it go and watches it fly. The episode ends when the grenade goes off. Its geometry is one of three:
+An episode puts a thrower and a target point on two areas of a region of a stock map. The thrower presses the throw
+input, holds the armed grenade for the cook time, lets it go and watches it fly through the map's own collision mesh
+(the mesh that `mapgen.sim.explosives.throw_reach` casts its arcs against). The episode ends when the grenade goes off.
+A thrown kind is `frag` (the theater's `grenade_m67`) or `smoke` (`grenade_m18`); their fuses differ. A geometry is a
+fact of the map between the two areas, found by casting the aimed arcs against the mesh:
 
-- `open`: nothing between the two;
-- `over`: a wall across the whole way, `wall_height` units high, that the grenade must clear;
-- `around`: a tall wall of half-width `wall_half` between the two, with a long wall beside the throw line
-  at `side` units to one side: the grenade must bounce off the side wall to come back behind the tall wall.
+- `open`: the low arc to the target is clear;
+- `over`: the low arc is blocked and the high arc is clear (the grenade must go over the cover).
 
-Timing (the measured throw table of the game): an overhand throw leaves the hand 1.81 s after the press and
-its fuse starts 1.39 s after the press; an underhand throw leaves 1.48 s after the press and its fuse starts at
-the release. The fuse is the theater's. A cook shorter than the release time changes nothing; a longer cook
-holds the grenade and shortens its flight, so it goes off sooner after it has left the hand. The grenade never
-goes off before its release.
+Only measured or read numbers are used. The throw speed (overhand), the roll speeds (underhand, as launch speeds), the
+fuse and the navigation gravity are the theater's and the map's; the release times (1.81 s overhand, 1.48 s underhand)
+and the start of the fuse (1.39 s after the press overhand, at the release underhand) come from the measured throw
+table. A cook longer than the release time holds the grenade and shortens its flight. The grenade never goes off
+before its release.
 
-Flight is a time-stepped ballistic model: the theater's throw speed (overhand) or the roll speeds (underhand),
-the navigation gravity, a bounce that keeps `BOUNCE` of the vertical speed and `SKID` of the horizontal speed,
-and a roll that slows at `ROLL_DRAG` per second. The bounce and roll numbers and the 0.5 bounce off a wall are
-estimates pending a measurement. The floor slopes evenly from the thrower's floor to the target's.
+What a grenade does after it touches something (its bounce and roll) is not measured. So the model stops a grenade at
+its first contact with the mesh: the blast is placed where the flight ended, and the seconds from there to the blast
+count as seconds on the ground. A bank shot off a wall needs the bounce and is left out until it is measured.
 
-The reward counts outcomes only: the share of the blast's damage at the target (the theater's linear falloff
-over the blast radius) less `DWELL_COST` for each second the grenade lay on the ground before it went off.
-Every result depends on its inputs and the seeds only.
+The reward counts outcomes only: the share of the blast's damage at the target (the frag's linear falloff over its
+blast radius, used as the scoring scale of both kinds) less `DWELL_COST` for each second the grenade lay on the ground
+before it went off. Every result depends on its inputs and the seed only.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any, Final, NamedTuple
 
-import jax
-import jax.numpy as jnp
+import numpy as np
+import numpy.typing as npt
 
+from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.navgraph import GRAVITY
-from mapgen.sim import level0env
-from mapgen.sim.curriculum import THROW_KINDS
-from mapgen.sim.explosives import explosive_facts, throw_speed
+from mapgen.sim.curriculum import THROW_GEOMETRIES, THROW_GRENADES
+from mapgen.sim.explosives import LAND_HEIGHT, explosive_facts, throw_speed
 from mapgen.sim.level0env import Level0Config
+from mapgen.sim.map import EYE_HEIGHT
+from mapgen.sim.regions import Region
 
-GEOMETRIES: Final = THROW_KINDS
-OPEN, OVER, AROUND = range(3)
-# Height of the hand above the floor when the grenade is released (a standing player's eye).
-HAND_HEIGHT: Final = 64.0
+GEOMETRIES: Final = THROW_GEOMETRIES
+GRENADES: Final = THROW_GRENADES
+OPEN, OVER = range(2)
+ENTITIES: Final = {"frag": "grenade_m67", "smoke": "grenade_m18"}
 # Seconds from the press to the release, and from the press to the start of the fuse (overhand, underhand).
 RELEASE: Final = (1.81, 1.48)
 FUSE_START: Final = (1.39, 1.48)
-# Underhand: speed along the aim and the extra upward speed (the theater's roll speeds).
+# Underhand: the launch speed along the aim and the extra upward speed (the theater's roll speeds).
 ROLL_SPEED: Final = 425.0
 ROLL_UP_SPEED: Final = 250.0
-DT: Final = 1.0 / 32.0
+DT: Final = 1.0 / 64.0
 MAX_FLIGHT: Final = 4.0
-BOUNCE: Final = 0.3
-SKID: Final = 0.2
-ROLL_DRAG: Final = 6.0
-WALL_BOUNCE: Final = 0.5
-# The wall is passed through at its height above the floor of the thrower; around walls are taller than any arc.
 MIN_DISTANCE: Final = 250.0
 MAX_DISTANCE: Final = 1100.0
+# How many pairs of areas an episode looks at to find the geometry it was asked for.
+CANDIDATES: Final = 24
 # A throw succeeds when the grenade goes off this near the target point (units).
 SUCCESS_RADIUS: Final = 150.0
 DWELL_COST: Final = 0.1
 MAX_COOK: Final = 5.2
-FAR: Final = 1e6
+ARC_SEGMENTS: Final = 24
+
+Floats = npt.NDArray[np.float64]
 
 
-def _facts() -> tuple[float, float, float]:
-    """The frag's fuse, blast radius and the overhand throw speed, all from the stock theater values."""
-    frag = explosive_facts()["grenade_m67"]
-    return frag["fuse"].value, frag["radius"].value, throw_speed().value
+class GrenadeEnvError(ValueError):
+    """A configuration the throw environment cannot run."""
 
 
-FUSE, BLAST_RADIUS, THROW_SPEED = _facts()
+def _facts() -> tuple[tuple[float, float], float, float]:
+    facts = explosive_facts()
+    fuses = (facts[ENTITIES["frag"]]["fuse"].value, facts[ENTITIES["smoke"]]["fuse"].value)
+    return fuses, facts[ENTITIES["frag"]]["radius"].value, throw_speed().value
+
+
+FUSES, SCORE_RADIUS, THROW_SPEED = _facts()
 
 
 class Episode(NamedTuple):
-    """A batch of throws (leading axis). Everything is in the frame of the thrower, `along` the line to the target."""
+    """A batch of throws (leading axis). Positions are in map units; the yaw of an action is off `bearing`."""
 
-    kind: Any  # index into GEOMETRIES
+    grenade: Any  # index into GRENADES
+    geometry: Any  # index into GEOMETRIES
+    map_id: Any
+    origin: Any  # the hand: the thrower's eye above its floor
+    target: Any  # the aim point, just above the target area's floor
+    bearing: Any  # yaw (radians) of the line from the thrower to the target
     distance: Any  # horizontal distance to the target
-    rise: Any  # target floor height minus thrower floor height
-    wall_along: Any
-    wall_height: Any
-    wall_half: Any
-    side: Any  # signed lateral distance of the side wall; FAR when there is none
-    throw_area: Any  # index of the target's area in the episode's map
+    rise: Any  # target height minus the hand's height
 
 
 class Action(NamedTuple):
@@ -105,176 +109,205 @@ class Outcome(NamedTuple):
     reward: Any
 
 
-Policy = Callable[[Episode, jax.Array], Action]
+Policy = Callable[[Episode, int], Action]
 
 
-def _flight_seconds(underhand: Any, cook: Any) -> Any:
-    """Seconds from the release to the blast."""
-    under = underhand.astype(jnp.int32)
-    release = jnp.maximum(jnp.asarray(RELEASE)[under], cook)
-    blast = jnp.asarray(FUSE_START)[under] + FUSE
-    return jnp.clip(blast - release, 0.0, MAX_FLIGHT)
+def arc_pitch(distance: Any, rise: Any, speed: float, high: bool) -> Any:
+    """The launch pitch that reaches `distance` and `rise` at `speed`: the low or high arc (NaN out of range)."""
+    root = speed**4 - GRAVITY * (GRAVITY * distance**2 + 2 * rise * speed**2)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        root = np.where(root >= 0, np.sqrt(np.maximum(root, 0.0)), np.nan)
+        tangent = (speed**2 + (root if high else -root)) / (GRAVITY * np.maximum(distance, 1.0))
+    return np.arctan(tangent)
 
 
-def _fly(ep: Any, action: Any) -> tuple[Any, Any, Any]:
-    """One throw: the blast position (along, lateral, height above the thrower's floor), the seconds the grenade
-    spent on the ground and its flight time."""
-    flight = _flight_seconds(action.underhand, action.cook)
-    horizontal = jnp.where(action.underhand, ROLL_SPEED, THROW_SPEED) * jnp.cos(action.pitch)
-    up = jnp.where(action.underhand, ROLL_SPEED, THROW_SPEED) * jnp.sin(action.pitch) + jnp.where(
-        action.underhand, ROLL_UP_SPEED, 0.0
-    )
-    velocity = jnp.stack([horizontal * jnp.cos(action.yaw), horizontal * jnp.sin(action.yaw), up])
-    position = jnp.array([0.0, 0.0, HAND_HEIGHT])
-    sign = jnp.sign(ep.side)
-
-    def body(carry: Any, index: Any) -> tuple[Any, None]:
-        p, v, landed, since = carry
-        dt = jnp.clip(flight - index * DT, 0.0, DT)
-        v = v.at[2].add(-GRAVITY * dt)
-        old = p
-        p = p + v * dt
-        # The wall across the throw line: the over wall by height, the around wall by width.
-        crossing = (old[0] < ep.wall_along) & (p[0] >= ep.wall_along)
-        blocked = jnp.where(
-            ep.kind == OVER, p[2] < ep.wall_height, (ep.kind == AROUND) & (jnp.abs(p[1]) < ep.wall_half)
-        )
-        hit_wall = crossing & blocked
-        p = p.at[0].set(jnp.where(hit_wall, ep.wall_along - 1.0, p[0]))
-        v = v.at[0].set(jnp.where(hit_wall, -0.25 * v[0], v[0]))
-        # The side wall of an around throw sends the grenade back across the line.
-        hit_side = (ep.kind == AROUND) & (sign * p[1] >= jnp.abs(ep.side))
-        p = p.at[1].set(jnp.where(hit_side, sign * jnp.abs(ep.side), p[1]))
-        v = v.at[1].set(jnp.where(hit_side, -WALL_BOUNCE * v[1], v[1]))
-        # The floor.
-        ground = ep.rise * jnp.clip(p[0] / ep.distance, 0.0, 1.0)
-        down = p[2] < ground
-        fast = down & (v[2] < -50.0)
-        v = v.at[2].set(jnp.where(fast, -BOUNCE * v[2], jnp.where(down, 0.0, v[2])))
-        slow = jnp.where(fast, SKID, jnp.where(down, jnp.exp(-ROLL_DRAG * dt), 1.0))
-        v = v.at[0].multiply(slow).at[1].multiply(slow)
-        p = p.at[2].set(jnp.where(down, ground, p[2]))
-        since = jnp.where(down & ~landed, flight - index * DT, since)
-        landed = landed | down
-        return (p, v, landed, since), None
-
-    count = math.ceil(MAX_FLIGHT / DT)
-    init = (position, velocity, jnp.bool_(False), jnp.float32(0.0))
-    (final, _, landed, since), _ = jax.lax.scan(body, init, jnp.arange(count))
-    dwell = jnp.where(landed, jnp.maximum(since, 0.0), 0.0)
-    return final, dwell, flight
+def _arc_points(origin: Floats, bearing: Floats, distance: Floats, pitch: Floats) -> Floats:
+    """Points along the overhand arcs from `origin` at `pitch` over the horizontal `distance` (shape N x (S+1) x 3)."""
+    x = distance[:, None] * np.linspace(0.0, 1.0, ARC_SEGMENTS + 1)[None, :]
+    z = x * np.tan(pitch)[:, None] - GRAVITY * x**2 / (2 * THROW_SPEED**2 * np.cos(pitch)[:, None] ** 2)
+    points = np.empty((len(origin), ARC_SEGMENTS + 1, 3))
+    points[:, :, 0] = origin[:, None, 0] + np.cos(bearing)[:, None] * x
+    points[:, :, 1] = origin[:, None, 1] + np.sin(bearing)[:, None] * x
+    points[:, :, 2] = origin[:, None, 2] + z
+    return points
 
 
-def throw(ep: Episode, action: Action) -> Outcome:
-    """The outcome of every throw of a batch."""
-
-    def one(e: Any, a: Any) -> Outcome:
-        blast, dwell, _ = _fly(e, a)
-        target = jnp.stack([e.distance, 0.0, e.rise])
-        error = jnp.linalg.norm(blast - target)
-        damage = jnp.maximum(1.0 - error / BLAST_RADIUS, 0.0)
-        return Outcome(error, error <= SUCCESS_RADIUS, dwell, damage - DWELL_COST * dwell)
-
-    result: Outcome = jax.jit(jax.vmap(one))(ep, action)
+def _clear(meshes: Mapping[Any, CollisionMesh], keys: Any, points: Floats) -> npt.NDArray[np.bool_]:
+    """Whether each polyline of `points` crosses no part of the mesh of its key."""
+    result = np.zeros(len(points), np.bool_)
+    for key in sorted(set(keys.tolist())):
+        rows = np.flatnonzero(keys == key)
+        segments = np.stack([points[rows, :-1], points[rows, 1:]], axis=2).reshape(-1, 2, 3)
+        result[rows] = meshes[key].visible_many(segments).reshape(len(rows), -1).all(axis=1)
     return result
 
 
-def reset(key: jax.Array, config: Level0Config, kinds: jax.Array) -> Episode:
-    """`config.batch` throws of the geometry `kinds` (one index into GEOMETRIES each) on the maps of the config."""
-    centers, _, counts, _ = (jnp.asarray(a) for a in level0env._map_arrays(config.maps()))
-
-    def one(k: jax.Array, kind: jax.Array) -> Episode:
-        k_map, k_from, k_to, k_wall, k_height, k_half, k_gap, k_side = jax.random.split(k, 8)
-        map_id = jax.random.randint(k_map, (), 0, centers.shape[0])
-        count = counts[map_id]
-        here = jax.random.randint(k_from, (), 0, count)
-        on_map = jnp.arange(centers.shape[1]) < count
-        flat = jnp.linalg.norm(centers[map_id][:, :2] - centers[map_id][here, :2], axis=-1)
-        fits = on_map & (flat >= MIN_DISTANCE) & (flat <= MAX_DISTANCE)
-        # A map with no area in range gives its farthest area.
-        farthest = on_map & (flat >= jnp.max(jnp.where(on_map, flat, 0.0)))
-        allowed = jnp.where(jnp.any(fits), fits, farthest)
-        there = jax.random.categorical(k_to, jnp.where(allowed, 0.0, -jnp.inf))
-        distance = jnp.maximum(flat[there], 1.0)
-        half = jax.random.uniform(k_half, (), minval=60.0, maxval=140.0)
-        gap = jax.random.uniform(k_gap, (), minval=120.0, maxval=200.0)
-        wall = jax.random.uniform(k_wall, (), minval=0.4, maxval=0.6) * distance
-        towards = jnp.where(jax.random.bernoulli(k_side), 1.0, -1.0)
-        return Episode(
-            kind=kind,
-            distance=distance,
-            rise=centers[map_id][there, 2] - centers[map_id][here, 2],
-            wall_along=jnp.where(kind == OPEN, FAR, wall),
-            wall_height=jnp.where(kind == OVER, jax.random.uniform(k_height, (), minval=110.0, maxval=230.0), 0.0),
-            wall_half=jnp.where(kind == AROUND, half, 0.0),
-            side=jnp.where(kind == AROUND, towards * (half + gap), FAR),
-            throw_area=there,
-        )
-
-    keys = jax.random.split(key, config.batch)
-    episode: Episode = jax.vmap(one)(keys, kinds)
-    return episode
+def _meshes(config: Level0Config) -> dict[int, CollisionMesh]:
+    maps = config.maps()
+    sources = config.region_sources
+    if sources is None or not all(isinstance(m, Region) for m in maps):
+        raise GrenadeEnvError("the grenade stage throws on regions of the stock maps: the config needs region sources")
+    meshes: dict[int, CollisionMesh] = {}
+    for index, region in enumerate(maps):
+        assert isinstance(region, Region)
+        mesh = sources[region.map_name].mesh
+        if mesh is None:
+            raise GrenadeEnvError(f"the region source of {region.map_name} has no collision mesh")
+        meshes[index] = mesh
+    return meshes
 
 
-def _arc(distance: Any, rise: Any, speed: Any, high: Any) -> Any:
-    """The launch pitch that lands at `distance` and `rise` from the hand: the low or the high arc."""
-    drop = rise - HAND_HEIGHT
-    root = speed**4 - GRAVITY * (GRAVITY * distance**2 + 2 * drop * speed**2)
-    root = jnp.sqrt(jnp.maximum(root, 0.0))
-    tangent = (speed**2 + jnp.where(high, root, -root)) / (GRAVITY * jnp.maximum(distance, 1.0))
-    return jnp.arctan(tangent)
+def reset(seed: int, config: Level0Config, geometries: npt.NDArray[np.integer[Any]], grenades: Any = None) -> Episode:
+    """`len(geometries)` throws, each on a pair of areas whose geometry is the one asked for (an index into
+    GEOMETRIES), on the maps of the config. `grenades` (indices into GRENADES) default to alternating kinds.
 
-
-def scripted_policy(ep: Episode, key: jax.Array) -> Action:
-    """The scripted throwers: a low arc in the open, a high arc over cover, and for an around throw the arc at the
-    target as seen in the side wall's mirror (unfolded for the bounce). Each throws overhand and lets go at once:
-    it never cooks."""
-    del key
-    side = jnp.where(ep.kind == AROUND, ep.side, 0.0)
-    unfolded = side * (1.0 + 1.0 / WALL_BOUNCE)
-    reach = jnp.sqrt(ep.distance**2 + unfolded**2)
-    pitch = _arc(reach, ep.rise, THROW_SPEED, ep.kind == OVER)
-    return Action(
-        yaw=jnp.arctan2(unfolded, ep.distance),
-        pitch=pitch,
-        underhand=jnp.zeros(ep.distance.shape, jnp.bool_),
-        cook=jnp.zeros(ep.distance.shape, jnp.float32),
+    A geometry that no sampled pair has raises `GrenadeEnvError`; a batch that finds only some pairs repeats them."""
+    maps = config.maps()
+    meshes = _meshes(config)
+    rng = np.random.default_rng(seed)
+    count = len(geometries)
+    rows = np.arange(count * CANDIDATES) // CANDIDATES
+    map_id = rng.integers(0, len(maps), count * CANDIDATES)
+    here = np.zeros(count * CANDIDATES, np.int64)
+    there = np.zeros(count * CANDIDATES, np.int64)
+    for index in sorted(set(map_id.tolist())):
+        picked = np.flatnonzero(map_id == index)
+        areas = len(maps[index].centers)
+        here[picked] = rng.integers(0, areas, len(picked))
+        there[picked] = rng.integers(0, areas, len(picked))
+    floors = np.stack([maps[m].centers[h] for m, h in zip(map_id, here, strict=True)]).astype(np.float64)
+    goals = np.stack([maps[m].centers[t] for m, t in zip(map_id, there, strict=True)]).astype(np.float64)
+    origin = floors + np.array([0.0, 0.0, EYE_HEIGHT])
+    target = goals + np.array([0.0, 0.0, LAND_HEIGHT])
+    flat = target[:, :2] - origin[:, :2]
+    distance = np.linalg.norm(flat, axis=1)
+    bearing = np.arctan2(flat[:, 1], flat[:, 0])
+    rise = target[:, 2] - origin[:, 2]
+    in_range = (distance >= MIN_DISTANCE) & (distance <= MAX_DISTANCE)
+    low = arc_pitch(distance, rise, THROW_SPEED, False)
+    high = arc_pitch(distance, rise, THROW_SPEED, True)
+    low_clear = (
+        in_range & np.isfinite(low) & _clear(meshes, map_id, _arc_points(origin, bearing, distance, np.nan_to_num(low)))
+    )
+    high_clear = (
+        in_range
+        & np.isfinite(high)
+        & _clear(meshes, map_id, _arc_points(origin, bearing, distance, np.nan_to_num(high)))
+    )
+    found = np.where(low_clear, OPEN, np.where(high_clear, OVER, -1))
+    chosen = np.zeros(count, np.int64)
+    for geometry in sorted(set(geometries.tolist())):
+        wanted = np.flatnonzero(geometries == geometry)
+        matches = np.flatnonzero(found == geometry)
+        if len(matches) == 0:
+            raise GrenadeEnvError(f"no pair of areas on the maps has the geometry {GEOMETRIES[geometry]}")
+        # Each episode takes its own candidates first; one with none takes the matches of the batch in turn.
+        for slot, row in enumerate(wanted):
+            own = matches[rows[matches] == row]
+            chosen[row] = own[0] if len(own) else matches[slot % len(matches)]
+    kinds = np.arange(count) % len(GRENADES) if grenades is None else np.asarray(grenades)
+    return Episode(
+        grenade=kinds.astype(np.int64),
+        geometry=geometries.astype(np.int64),
+        map_id=map_id[chosen],
+        origin=origin[chosen],
+        target=target[chosen],
+        bearing=bearing[chosen],
+        distance=distance[chosen],
+        rise=rise[chosen],
     )
 
 
+def flight_seconds(grenade: Any, underhand: Any, cook: Any) -> Any:
+    """Seconds from the release to the blast."""
+    under = np.asarray(underhand).astype(np.int64)
+    release = np.maximum(np.asarray(RELEASE)[under], cook)
+    blast = np.asarray(FUSE_START)[under] + np.asarray(FUSES)[np.asarray(grenade)]
+    return np.clip(blast - release, 0.0, MAX_FLIGHT)
+
+
+def throw(ep: Episode, action: Action, config: Level0Config) -> Outcome:
+    """The outcome of every throw of a batch, flown through the collision meshes of the maps of `config`."""
+    meshes = _meshes(config)
+    count = len(ep.grenade)
+    under = np.asarray(action.underhand, np.bool_)
+    cook = np.asarray(action.cook, np.float64)
+    pitch = np.asarray(action.pitch, np.float64)
+    flight = flight_seconds(ep.grenade, under, cook)
+    speed = np.where(under, ROLL_SPEED, THROW_SPEED)
+    yaw = ep.bearing + np.asarray(action.yaw, np.float64)
+    horizontal = speed * np.cos(pitch)
+    up = speed * np.sin(pitch) + np.where(under, ROLL_UP_SPEED, 0.0)
+    steps = math.ceil(MAX_FLIGHT / DT)
+    times = np.minimum(np.arange(steps + 1)[None, :] * DT, flight[:, None])
+    points = np.empty((count, steps + 1, 3))
+    points[:, :, 0] = ep.origin[:, None, 0] + (horizontal * np.cos(yaw))[:, None] * times
+    points[:, :, 1] = ep.origin[:, None, 1] + (horizontal * np.sin(yaw))[:, None] * times
+    points[:, :, 2] = ep.origin[:, None, 2] + up[:, None] * times - 0.5 * GRAVITY * times**2
+    hit = np.full(count, steps, np.int64)
+    for key in sorted(set(ep.map_id.tolist())):
+        rows = np.flatnonzero(ep.map_id == key)
+        segments = np.stack([points[rows, :-1], points[rows, 1:]], axis=2).reshape(-1, 2, 3)
+        free = meshes[key].visible_many(segments).reshape(len(rows), steps)
+        blocked = ~free
+        hit[rows] = np.where(blocked.any(axis=1), blocked.argmax(axis=1), steps)
+    blast = points[np.arange(count), hit]
+    touched = hit < steps
+    dwell = np.where(touched, np.maximum(flight - hit * DT, 0.0), 0.0)
+    error = np.linalg.norm(blast - ep.target, axis=1)
+    damage = np.maximum(1.0 - error / SCORE_RADIUS, 0.0)
+    return Outcome(error, error <= SUCCESS_RADIUS, dwell, damage - DWELL_COST * dwell)
+
+
 def landing_time(ep: Episode, action: Action) -> Any:
-    """Seconds from the release to the first touch of the target's floor, for a throw that meets nothing."""
-    up = THROW_SPEED * jnp.sin(action.pitch)
-    return (up + jnp.sqrt(jnp.maximum(up**2 + 2 * GRAVITY * (HAND_HEIGHT - ep.rise), 0.0))) / GRAVITY
+    """Seconds from the release to the first touch of the target's height, for a throw that meets nothing."""
+    up = THROW_SPEED * np.sin(action.pitch)
+    return (up + np.sqrt(np.maximum(up**2 - 2 * GRAVITY * ep.rise, 0.0))) / GRAVITY
+
+
+def scripted_policy(ep: Episode, seed: int) -> Action:
+    """The scripted throwers (this project's own design): the low arc to the target in the open, the high arc over
+    cover, thrown overhand and let go at once: they never cook."""
+    del seed
+    high = ep.geometry == OVER
+    pitch = np.where(
+        high, arc_pitch(ep.distance, ep.rise, THROW_SPEED, True), arc_pitch(ep.distance, ep.rise, THROW_SPEED, False)
+    )
+    return Action(
+        yaw=np.zeros(len(ep.geometry)),
+        pitch=np.nan_to_num(pitch, nan=0.7),
+        underhand=np.zeros(len(ep.geometry), np.bool_),
+        cook=np.zeros(len(ep.geometry)),
+    )
 
 
 def cooking(policy: Policy) -> Policy:
     """`policy` with its overhand throws timed to go off as they land: held for as long as the fuse leaves."""
 
-    def timed(ep: Episode, key: jax.Array) -> Action:
-        action = policy(ep, key)
-        flight = landing_time(ep, action)
-        cook = FUSE_START[0] + FUSE - flight
-        return action._replace(cook=jnp.where(action.underhand, 0.0, jnp.clip(cook, 0.0, MAX_COOK)).astype(jnp.float32))
+    def timed(ep: Episode, seed: int) -> Action:
+        action = policy(ep, seed)
+        cook = FUSE_START[0] + np.asarray(FUSES)[ep.grenade] - landing_time(ep, action)
+        return action._replace(cook=np.where(action.underhand, 0.0, np.clip(cook, 0.0, MAX_COOK)))
 
     return timed
 
 
-def cover_blind(ep: Episode, key: jax.Array) -> Action:
+def cover_blind(ep: Episode, seed: int) -> Action:
     """A thrower that throws the low arc at the target as if nothing stood in the way."""
-    open_ground = ep._replace(kind=jnp.full_like(ep.kind, OPEN))
-    return scripted_policy(open_ground, key)
+    return scripted_policy(ep._replace(geometry=np.full_like(ep.geometry, OPEN)), seed)
 
 
 __all__ = [
-    "AROUND",
     "GEOMETRIES",
+    "GRENADES",
     "OPEN",
     "OVER",
     "Action",
     "Episode",
+    "GrenadeEnvError",
     "Outcome",
     "Policy",
+    "arc_pitch",
     "cooking",
     "cover_blind",
     "reset",

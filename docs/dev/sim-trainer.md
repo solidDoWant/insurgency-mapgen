@@ -198,19 +198,22 @@ The curriculum declares the same hit-rate and exposure rules for the trainer. Th
 
 ## The grenade sub-stage
 
-`mapgen.sim.grenadeenv`, `mapgen.sim.grenadeexam` and `mapgen.sim.grenadestage` are the fifth level-0 sub-stage. `grenadestage.GrenadeEnvironment(train_config)` is its `StageEnvironment`. One episode is one frag throw from one area of a map to the centre of another, 250 to 1100 units away when the map has such a pair. The policy gives the yaw, the pitch, the throw mode (overhand or underhand) and the cook time. Its geometry is one of three, one in three episodes each:
+`mapgen.sim.grenadeenv`, `mapgen.sim.grenadeexam` and `mapgen.sim.grenadestage` are the fifth level-0 sub-stage. `grenadestage.GrenadeEnvironment(train_config)` is its `StageEnvironment`. One episode is one grenade, a frag or a smoke, thrown from one area of a stock-map region to the centre of another, 250 to 1100 units away. The stage needs the region sources with their collision meshes (a run with a corpus has them). The policy gives the yaw, the pitch, the throw mode (overhand or underhand) and the cook time. The geometry is a fact of the map, found by casting the aimed arcs against the collision mesh, as `mapgen.sim.explosives.throw_reach` does:
 
 | Geometry | The way to the target |
 |---|---|
-| `open` | Nothing in the way. |
-| `over` | A wall across the whole way, 110 to 230 units high. The grenade must clear it. |
-| `around` | A tall wall in the middle, and a long wall beside the throw line. The grenade must bounce off the side wall to come back behind the tall wall. |
+| `open` | The low arc to the target is clear. |
+| `over` | The low arc is blocked and the high arc is clear. The grenade must go over the cover. |
 
-The flight is a time-stepped model. The overhand speed and the fuse are the theater's values. An overhand throw leaves the hand 1.81 s after the press and its fuse starts 1.39 s after the press. An underhand throw leaves after 1.48 s and its fuse starts then. A cook longer than the release time holds the grenade, so it goes off sooner after it leaves the hand. The bounce, roll and wall numbers are estimates until the game measures them (`grenadeenv.py` names them).
+The exam reports each thrown kind and geometry (`frag_open`, `frag_over`, `smoke_open`, `smoke_over`), because the fuses differ (4 s and 3.5 s, from the theater). A bank shot off a wall is left out: nobody has measured the bounce.
 
-The reward counts outcomes only: the share of the blast's damage that reaches the target, less 0.1 for each second the grenade lies on the ground before it goes off. A new policy first clones the scripted throwers (`bc_steps` steps), then trains with a policy gradient (`grenade_iterations` steps at most). The scripted throwers throw a low arc in the open, a high arc over cover, and the arc at the mirror image of the target for the bounce. They never cook. A checkpoint holds the weights only and only this stage's own checkpoints load: the network of the earlier sub-stages is another network.
+The flight uses only read or measured numbers: the theater's throw speeds and fuses, the navigation gravity and the collision mesh. An overhand throw leaves the hand 1.81 s after the press and its fuse starts 1.39 s after the press. An underhand throw leaves after 1.48 s and its fuse starts then. A cook longer than the release time holds the grenade, so it goes off sooner after it leaves the hand. The game has not measured what a grenade does after it touches something. So the model stops a grenade at its first contact with the mesh, puts the blast there, and counts the time from the contact to the blast as time on the ground.
 
-The stage passes (`level0-5-grenades` in `mapgen.sim.curriculum`) when, for each geometry on the hold-out maps:
+The network is the level-0 network with throw outputs added. The throw is written into the input of the level-0 actor, whose first two layers are frozen. A new throw head reads their hidden layer and the throw, and gives the four outputs. A checkpoint of an earlier sub-stage loads for every weight it has, and the head starts from the seed, so a run continues from the checkpoint of the positional sub-stage. This stage's own checkpoint holds the level-0 weights and the head, and resumes as the other stages do. The weights of the earlier sub-stages never change here.
+
+The reward counts outcomes only: the share of the blast's damage that reaches the target (the frag's linear falloff over its radius, for both kinds), less 0.1 for each second the grenade lies on the ground before it goes off. A new head first clones the scripted throwers (`bc_steps` steps), then trains with a policy gradient (`grenade_iterations` steps at most). The scripted throwers are this project's own design: a low arc in the open and a high arc over cover, thrown overhand with no cook.
+
+The stage passes (`level0-5-grenades` in `mapgen.sim.curriculum`) when, for each thrown kind and geometry on the hold-out maps:
 
 - the share of throws that go off within 150 units of the target is at most 0.05 below the scripted thrower's;
 - the mean distance of the blast to the target is at most 20 units above the scripted thrower's;

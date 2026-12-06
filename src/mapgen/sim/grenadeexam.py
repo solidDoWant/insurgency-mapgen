@@ -1,14 +1,14 @@
 """The exam of the grenade sub-stage of level 0: throws of each geometry on the hold-out maps.
 
-A policy throws one frag at each episode of `mapgen.sim.grenadeenv` (open, over cover, around cover) and the exam
-reports, for each geometry, the share of throws that go off within `SUCCESS_RADIUS` of the target, the mean
-distance of the blast to the target (units), the mean seconds the grenade lay on the ground before it went off
-and the mean return. The stage passes when all of these hold:
+A policy throws one grenade at each episode of `mapgen.sim.grenadeenv`, for each thrown kind (frag, smoke) and each
+geometry (open, over cover). The exam reports, for each of the four, the share of throws that go off within
+`SUCCESS_RADIUS` of the target, the mean distance of the blast to the target (units), the mean seconds the grenade
+lay on the ground before it went off and the mean return. The stage passes when all of these hold:
 
-- for every geometry, the success rate is no more than `SUCCESS_MARGIN` below the scripted benchmark's;
-- for every geometry, the landing error is at most `ERROR_MARGIN` units above the benchmark's;
-- for every geometry, the seconds on the ground are at most `DWELL_MARGIN` above the benchmark's;
-- for every geometry, the return beats the warm start's.
+- for every kind and geometry, the success rate is no more than `SUCCESS_MARGIN` below the scripted benchmark's;
+- for every kind and geometry, the landing error is at most `ERROR_MARGIN` units above the benchmark's;
+- for every kind and geometry, the seconds on the ground are at most `DWELL_MARGIN` above the benchmark's;
+- for every kind and geometry, the return beats the warm start's.
 """
 
 from __future__ import annotations
@@ -17,14 +17,12 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Final
 
-import jax
-import jax.numpy as jnp
 import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import grenadeenv
-from mapgen.sim.curriculum import THROW_DWELL_MARGIN, THROW_ERROR_MARGIN, THROW_SUCCESS_MARGIN
-from mapgen.sim.grenadeenv import GEOMETRIES, SUCCESS_RADIUS, Policy
+from mapgen.sim.curriculum import THROW_DWELL_MARGIN, THROW_ERROR_MARGIN, THROW_KINDS, THROW_SUCCESS_MARGIN
+from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, SUCCESS_RADIUS, Policy
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.level0exam import ExamError
 
@@ -38,22 +36,23 @@ ERROR_MARGIN: Final = THROW_ERROR_MARGIN
 DWELL_MARGIN: Final = THROW_DWELL_MARGIN
 
 
-def geometry_scores(policy: Policy, config: Level0Config, seed: int, geometry: str) -> dict[str, float]:
-    """The scores of `config.batch` throws of one geometry."""
-    k_reset, k_policy = jax.random.split(jax.random.key(seed))
-    kinds = jnp.full(config.batch, GEOMETRIES.index(geometry), jnp.int32)
-    episode = grenadeenv.reset(k_reset, config, kinds)
-    outcome = grenadeenv.throw(episode, policy(episode, k_policy))
+def kind_scores(policy: Policy, config: Level0Config, seed: int, kind: str) -> dict[str, float]:
+    """The scores of `config.batch` throws of one thrown kind and geometry (`mapgen.sim.curriculum.THROW_KINDS`)."""
+    grenade, geometry = kind.split("_")
+    geometries = np.full(config.batch, GEOMETRIES.index(geometry), np.int64)
+    grenades = np.full(config.batch, GRENADES.index(grenade), np.int64)
+    episode = grenadeenv.reset(seed, config, geometries, grenades)
+    outcome = grenadeenv.throw(episode, policy(episode, seed), config)
     return {
-        "success": float(np.mean(np.asarray(outcome.success))),
-        "error": float(np.mean(np.asarray(outcome.error))),
-        "dwell": float(np.mean(np.asarray(outcome.dwell))),
-        "return": float(np.mean(np.asarray(outcome.reward))),
+        "success": float(np.mean(outcome.success)),
+        "error": float(np.mean(outcome.error)),
+        "dwell": float(np.mean(outcome.dwell)),
+        "return": float(np.mean(outcome.reward)),
     }
 
 
 def _scores(policy: Policy, config: Level0Config, seed: int) -> dict[str, dict[str, float]]:
-    return {g: geometry_scores(policy, config, seed, g) for g in GEOMETRIES}
+    return {k: kind_scores(policy, config, seed, k) for k in THROW_KINDS}
 
 
 def _rules(results: dict[str, Any]) -> dict[str, Any]:
@@ -64,9 +63,9 @@ def _rules(results: dict[str, Any]) -> dict[str, Any]:
             and policy[g]["error"] <= bench[g]["error"] + ERROR_MARGIN
             and policy[g]["dwell"] <= bench[g]["dwell"] + DWELL_MARGIN
         )
-        for g in GEOMETRIES
+        for g in THROW_KINDS
     }
-    beats = {g: bool(policy[g]["return"] > warm[g]["return"]) for g in GEOMETRIES}
+    beats = {g: bool(policy[g]["return"] > warm[g]["return"]) for g in THROW_KINDS}
     return {"near_benchmark": near, "beats_warm_start": beats}
 
 
@@ -95,7 +94,7 @@ def run(
         "stage": "level0-5-grenades",
         "seed": seed,
         "batch": batch,
-        "geometries": list(GEOMETRIES),
+        "kinds": list(THROW_KINDS),
         "rules": {
             "success_margin": SUCCESS_MARGIN,
             "error_margin_units": ERROR_MARGIN,
@@ -115,4 +114,4 @@ def write(report: dict[str, Any], run_dir: Path) -> Path:
     return path
 
 
-__all__ = ["RESULTS_NAME", "SCHEMA_NAME", "SCHEMA_VERSION", "geometry_scores", "run", "write"]
+__all__ = ["RESULTS_NAME", "SCHEMA_NAME", "SCHEMA_VERSION", "kind_scores", "run", "write"]
