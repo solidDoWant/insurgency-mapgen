@@ -1,0 +1,13 @@
+# CPU smoke run: finishes in a few minutes on the VM with small batches.
+# The run folder is the folder that holds this file; copy it into an empty folder first.
+seed: 1
+hidden: 64
+bc_steps: 500
+bc_episodes: 64
+bc_batch: 512
+ppo_iterations: 300
+rollout_episodes: 64
+ppo_epochs: 4
+checkpoint_every: 100
+log_every: 10
+exam_episodes: 64

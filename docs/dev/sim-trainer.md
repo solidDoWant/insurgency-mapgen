@@ -1,16 +1,22 @@
 # The trainer
 
-`mapgen sim train --config RUN_DIR/config.yaml` (or `trainer/run.sh RUN_DIR/config.yaml`) trains the level-0 network by behaviour cloning from the scripted level-0 controller. The scenario is a point agent that must reach a target in the plane. The network is a small Flax MLP, trained with Optax (Adam). JAX picks the device (`jax.default_backend()`).
+`mapgen sim train --config RUN_DIR/config.yaml` (or `trainer/run.sh RUN_DIR/config.yaml`) trains the level-0 policy in the level-0 environment (below). Training has two parts on one step axis. Steps 1 to `bc_steps` are behaviour cloning of the scripted level-0 controller. The checkpoint at `bc_steps` is the warm start. Each later step is one PPO iteration: `rollout_episodes` whole episodes on the device, then `ppo_epochs` updates. JAX picks the device (`jax.default_backend()`).
+
+The policy is a small Flax MLP that reads only the current observation. It gives a move offset (Gaussian), and two yes or no choices: aim at the target, and fire. A separate head gives the value. Optax (Adam) is the optimiser, and rlax gives the PPO loss and the advantage estimate. The policy has about 11,000 parameters. On 2 CPU threads, one greedy step for 16 bots takes about 0.1 ms at the 99th percentile.
+
+Two configurations ship in `trainer/`. `smoke.yaml` is the CPU smoke run: on the VM it takes about 40 seconds and plays about 38,000 episodes per minute. `config.yaml` is the stage run for the RTX 4090. Its comment gives the expected length.
 
 The run folder is the folder of the config, or `--run-dir`. The trainer writes nothing outside it:
 
 | Path | Content |
 |---|---|
-| `config.yaml` | The settings of the run (`trainer/config.yaml` is an example). Unknown keys are an error. |
+| `config.yaml` | The configuration of the run. Unknown keys are an error. |
 | `checkpoints/step-N.msgpack` | Parameters, optimiser state and step. |
-| `metrics.jsonl` | One line per `log_every` steps: `step` and `loss`. |
-| `exams.json` | Schema `trainer_exams`. At each checkpoint: the network's final distance and reach rate on fixed targets, the same for the scripted controller, and whether the network beat its own start. |
-| `replays/step-N.json` | Schema `trainer_replay`. The exam paths at that checkpoint. |
+| `metrics.jsonl` | One line per `log_every` steps, and at the warm start: `step`, `stage`, `phase` (`bc` or `ppo`) and the losses. PPO lines also have the mean episode `return`, and the total `episodes` and `env_steps`. |
+| `exams.json` | Schema `trainer_exams`. At each checkpoint: the greedy policy and the scripted controller on fixed episodes of the training maps and of the hold-out maps (path error, hit rate, return). `improved_over_warm_start` says if the return on the training maps beats the warm start. |
+| `replays/step-N.json` | Schema `trainer_replay`. The exam episodes on the training maps at that checkpoint. `bot`, `route_points`, `target_track` and `hits` hold the whole episode in Hammer units. `positions`, `targets` and `time_step` are what `mapgen sim exam-replays` draws. The target is drawn at the point where it ends the episode. |
+
+The trainer prints the episodes per minute to standard error. The rate depends on the machine, so it is not in the run folder.
 
 A run is a function of the seed and the step. Run the command again to resume from the last checkpoint: the result is the same as an uninterrupted run. SIGTERM stops with a checkpoint first. A different config in an existing run folder is refused.
 
