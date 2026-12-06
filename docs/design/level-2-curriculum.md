@@ -1,6 +1,6 @@
 # Level-2 curriculum: the team commander
 
-**Status: proposal for the owner's review.** Nothing on this page is approved yet. The source is `docs/design/phase-4.md`: Part 9 (the policy hierarchy), Part 10 items 5 (the curriculum table), 6 (exams), 10 (skill and commander knobs) and 11 (server settings), and items A, B and D. This page adds the details that Part 10 leaves open. It changes no `SPEC.md` principle and no scenario of the acceptance checklist. The open cases are listed at the end. Each has a proposal, and the owner decides.
+**Status: approved by the owner on 2026-12-06** (review #1570, /pm 7453179659), with the changes listed under "Decisions from the owner's review" at the end. The source is `docs/design/phase-4.md`: Part 9 (the policy hierarchy), Part 10 items 5 (the curriculum table), 6 (exams), 10 (skill and commander knobs) and 11 (server settings), and items A, B and D. This page adds the details that Part 10 leaves open. It changes no `SPEC.md` principle and no scenario of the acceptance checklist. The cases that the review decided are listed at the end.
 
 ## The owner rule
 
@@ -16,7 +16,7 @@ The commander is one policy per team. It decides about once a game second (the r
 
 ## The stages
 
-Each stage starts from the final checkpoint of the stage before it. The first stage starts from the warm start. A stage ends when its exam passes. Each stage turns on only what it teaches (item A). The switches are those of `mapgen.sim.features.Features`. The switches that `Features` does not have yet are marked *new* and listed under "What the simulator lacks".
+Each stage starts from the result of the stage before it (see "When a stage ends"). The first stage starts from the warm start. Each stage turns on only what it teaches (item A). The switches are those of `mapgen.sim.features.Features`. The switches that `Features` does not have yet are marked *new* and listed under "What the simulator lacks".
 
 | Stage | Teaches | `objectives` | `respawns` | `counterattacks` | Explosives and smoke (*new*) | Episode |
 |---|---|---|---|---|---|---|
@@ -25,13 +25,14 @@ Each stage starts from the final checkpoint of the stage before it. The first st
 | **L2-c several checkpoints** | Carry the team from one capture to the next | `capture` | on | off | off | up to 3 stages from a sampled start stage, cut at 900 game s |
 | **L2-d caches** | Destroy or guard caches, ranged destroy with launchers | `cache` | on | off | on | up to 3 stages, cut at 900 game s |
 | **L2-e counterattacks** | Hold a taken objective against a counterattack, then go on | `all` | on | on | on | full round |
+| **L2-f class mix** | Choose the class mix of the team (item D) | `all` | on | on | on | full round |
 
-Every stage has `teammates` on. `doors` and `climbs` stay at their defaults (off), as in calibration, so that level 2 trains on the map that calibration checked (open case 5). Loadout variety stays off: every agent has the one fixed kit (open case 3).
+Every stage has `teammates` on. `doors` and `climbs` stay at their defaults (off), as in calibration, so that level 2 trains on the map that calibration checked. They turn on in the last stage, L2-f, once the simulator models them fully: today the door opening times wait on a measurement in the game. Loadout variety (*new*) is off in L2-a to L2-e, where every agent has the one fixed kit. It is on in L2-f only, the stage that teaches the class mix.
 
 - **Maps.** Training uses the stock maps of the calibration's fit set (`mapgen.sim.calibrate.split`, `SPLIT_SEED` 1). `buhriz_coop` stays out, as in calibration (`LEFT_OUT_MAPS`). The exams use the calibration's 4 held-out maps, so no level-2 episode ever plays a map that calibration held out. A stage marked `unreachable` in the simulator map is never sampled as a start stage. A map with no stage of a stage's kind is skipped for that stage. Generated maps and the Workshop corpus join later, as Part 10 says.
 - **Episode starts.** Half of the episodes start at the start of a sampled stage. The other half start in the middle of a round, from a state saved from scripted rounds at a sampled time (Part 10 item 5, "episodes that start in the middle of a round"). The saved states come from the training maps only.
 - **Episode cuts.** The cut in the table is a training time limit, not a game rule. The game's clock still runs as the sampled settings say. At a cut, training treats the episode as unfinished and uses the value estimate of the last state. An episode ends early when the round ends: an objective falls in L2-b, elimination of the attackers (`phase-4.md` Part 2), or the clock.
-- **Team sizes.** Each team's bot count comes from the sampled server settings (item 11). It is capped at 16 per team, the team size of the inference budget (open case 4).
+- **Team sizes.** Each team's bot count comes from the sampled server settings (item 11). It is capped at 16 per team, the team size of the inference budget. Raising the cap to 25, the bot count of the owner's servers, is a separate change (#1591).
 - **Opponents.** In each episode the other side is one of these, with the stated share:
   - 50%: the current model, on the other side (self-play).
   - 20%: a past checkpoint from the hall of fame (as `mapgen.sim.evolve` does with `HALL_SHARE`). A checkpoint joins the hall of fame every 50 updates.
@@ -54,6 +55,7 @@ The commander gives orders to groups. It never picks a named tactic (item 10). O
    - **Start time *T*.** Now, or after 5, 10, 20 or 40 game seconds.
    - **Sync with group *G*** (optional, only when the `sync` knob allows it). The group leaves so that it arrives at its area when group *G* arrives at its own. The arrival times come from the walk table of the simulator map. The `coordination_jitter` knob adds a random offset to each synced start.
 4. **Utility (optional).** One group uses smoke or an explosive at a candidate area. This head is masked off when the stage's explosives switch is off, or when no member of the group carries one.
+5. **Class mix (L2-f only).** At each respawn wave, the class of each bot that respawns, within the game's class and squad slot limits. The change applies at the respawn, as in the game (item D). This head is masked off in every other stage, and when loadout variety is off.
 
 **Candidate areas.** The goal and utility areas are picked from a list of at most 64 nav areas, made fresh at each decision by a fixed rule: the areas of the active objective, the hold candidates of the stock-defender rule (within `HOLD_MAX` of the objective, the 24 nearest), the waypoints of each considered route, the last known positions of enemies, and the team's spawn areas. The list is sorted by area id. The model points at one entry. The list is a primitive: it names places, not plans.
 
@@ -66,7 +68,7 @@ The commander gives orders to groups. It never picks a named tactic (item 10). O
 | `hold` | Hold *X*. The members spread over distinct areas within 600 units of *X*, nearest first, each watching the direction of the last known enemy, or of the team's objective. |
 | `overwatch` | Hold *X* and watch the goal area of the group named by *G*, or of the nearest other group. |
 
-The goals are those of the level-1 design. If that design names them differently, this table follows it (open case 6).
+The goals are those of the level-1 design. If the review of that design names them differently, this table follows it.
 
 **Masks.** The knobs limit what the commander can say. A commander with `max_groups` 1 and no `sync` cannot split the team, so it cannot flank. "Fewer tactics" at a low tier follows from these limits, as item 10 says.
 
@@ -128,7 +130,7 @@ Rewards are outcomes only. The two sides are zero-sum: each term that one side g
 
 In L2-a there is no objective, so the life terms are the whole reward. A friendly kill is an own life lost and nothing more: friendly fire is normal play (`phase-4.md`, Friendly fire). No term rewards an order, a route, a posture, a formation or a time spent anywhere. The discount is 0.995 per game second, so an outcome that comes sooner is worth more. Training uses PPO in JAX on the GPU, as Part 10 item 2 says.
 
-**Team spirit.** A single commander already gets the team's reward. So the ramp of OpenAI Five applies to the credit of each group (open case 1). Each group's heads learn from a blend: τ times the team reward plus (1 − τ) times the reward of the group's own members (their lives taken and lost, and an objective that one of them takes). τ starts at 0.2 at the start of L2-a, rises in a straight line to 1.0 at the end of L2-b, and stays at 1.0 after that.
+**Team spirit.** A single commander already gets the team's reward. So the ramp of OpenAI Five applies to the credit of each group. Each group's heads learn from a blend: τ times the team reward plus (1 − τ) times the reward of the group's own members (their lives taken and lost, and an objective that one of them takes). τ starts at 0.2 at the start of L2-a, rises in a straight line to 1.0 at the end of L2-b, and stays at 1.0 after that.
 
 ## The exams
 
@@ -149,12 +151,21 @@ Both benchmarks and the checkpoint use the same frozen levels 0 and 1.
 2. **Skill settings.** At low, mid, high and mixed skill (decision 73), the measure is monotone: mid at least as good as low, and high at least as good as mid.
 3. **Commander knobs.** For each knob, the measure at its weak, mid and strong values (the others at mid) is monotone in the same sense.
 4. **Tiers crossed with skill.** Weak commander with strong bots, strong commander with weak bots, both weak and both strong all play. Both strong is at least as good as each mixed pair, and each mixed pair is at least as good as both weak.
-5. **Style matches the limits.** With `max_groups` 1 and `sync` off, the tactic classifier (item 10) tags no flank and no split pattern in any round. Until the classifier exists, this rule is reported as not run, and the stage cannot pass (open case 7).
-6. **Server settings sweeps** (decision 74). Each numeric setting of item 11 plays at its low end, centre and high end, and each switch plays on and off, with the others at the centre. In every cell, the checkpoint is at least as good as the scripted commander of its side in the same cell. Only the settings that the simulator models are swept (open case 8).
-7. **No broken rounds.** No exam run is `suspect` (`mapgen.sim.sanity`: no flag above 2% of the rounds).
-8. **Inference budget.** `mapgen sim infer-bench` on the checkpoint, 16 bots, 2 CPU threads, with levels 0 and 1 as the run uses them: p99 under 2 ms per tick.
+5. **Server settings sweeps** (decision 74). Each numeric setting of item 11 plays at its low end, centre and high end, and each switch plays on and off, with the others at the centre. In every cell, the checkpoint is at least as good as the scripted commander of its side in the same cell. Only the settings that the simulator models are swept. Fire support, revive and heal, and the supply rules join the sweeps when the simulator models them, and the exams then run again.
+6. **No broken rounds.** No exam run is `suspect` (`mapgen.sim.sanity`: no flag above 2% of the rounds).
+7. **Inference budget.** `mapgen sim infer-bench` on the checkpoint, 16 bots, 2 CPU threads, with levels 0 and 1 as the run uses them: p99 under 2 ms per tick.
 
-Elo against the hall of fame is computed and shown, but it is not a pass rule: Part 10 item 6 gates level 2 on objective success.
+**Reported, not pass rules.** Elo against the hall of fame is computed and shown: Part 10 item 6 gates level 2 on objective success. Tactic style is shown on the dashboard as information. With `max_groups` 1 and `sync` off, the tactic classifier (item 10) is expected to tag no flank and no split pattern. The exam reports the share of rounds where it does, once the classifier exists.
+
+## When a stage ends
+
+The pass rules are a minimum, not the stop (the owner's stage-completion rule, the same for every level):
+
+- A stage keeps training until its hold-out exam plateaus. A plateau is no improvement beyond a noise band over the last K checkpoints. The band is the exam's own run-to-run spread. K is 4 unless the stage declares another value.
+- A stage advances when it has passed and plateaued, or when it reaches its step cap. A capped stage records "capped, not plateaued". A stage that plateaus without passing does not advance.
+- The result of a stage is its best hold-out checkpoint, not its last one. The next stage starts from that checkpoint.
+- The run folder records for each stage: passed or not, plateaued or not, the plateau window (its first and last checkpoint), whether the step cap was reached, and the best checkpoint. The mechanism is the shared curriculum definition of the level-0 work (#1595), and level 2 declares its stages in it.
+
 
 ## Fields each stage declares for the dashboard
 
@@ -172,20 +183,24 @@ These are the inputs that the stages need and that are not in the simulator or t
 
 - `Features` switches for explosives (by type), smoke and flash, and loadout variety. Item A names them. `Features` has only respawns, counterattacks, objectives, teammates, doors and climbs.
 - A stage limit in `Features`, so that L2-b keeps only the first capture stage.
-- A batched (JAX) commander interface that takes group orders, and the posture table that feeds level 1.
+- A batched (JAX) commander interface that takes group orders, the posture table that feeds level 1, and the class-mix order of L2-f.
 - The information knobs in the simulator: report delay and loss, and the order latency.
 - Saved round states, to start episodes in the middle of a round.
 - The tactic classifier of item 10.
 - The level-2 exam runner, and `infer-bench` on a trained checkpoint instead of the scripted stack.
 
-## Open cases for the owner
+## Decisions from the owner's review
 
-1. **Team spirit.** Part 10 names the ramp of OpenAI Five, but there it blends each hero's reward with the team's. A single commander already gets the team's reward. This page proposes the ramp over the credit of each group. The other choice is no ramp at level 2.
-2. **One model for both sides.** This page proposes one model with the side as an input. The other choice is two models, one per side.
-3. **The class mix.** Item D makes the class mix a level-2 decision. The five stages keep one fixed kit, because none of them teaches the class mix. This page proposes a sixth stage, "L2 class mix", after L2-e, with loadout variety on and a class-mix order at each respawn. The table of Part 10 has no such stage, so the owner decides.
-4. **More than 16 bots.** The owner's servers run up to 25 bots, but the inference budget is for a team of 16. This page caps training at 16 per team. The other choice is a budget for 25 bots.
-5. **Doors and climbs.** This page keeps them off in every stage, as in calibration. The other choice is to turn them on in L2-e, so that the last stage plays the map closest to the game.
-6. **Postures and level-1 goals.** The posture table needs a level-1 goal for each posture. The level-1 design is under review at the same time. If it names other goals, the table follows it.
-7. **The style rule needs the classifier.** Pass rule 5 cannot run until the tactic classifier exists. This page proposes that no stage passes before it exists. The other choice is to pass the stages and run the rule later.
-8. **Settings the simulator does not model.** Fire support, revive and heal, and supply rules are not in the simulator. The sweeps leave them out until they are. The exams then run again with them.
-9. **Only 4 hold-out maps.** The exams use the calibration's 4 held-out maps. This is a small set for a claim of generality. Generated maps join the hold-out set when the generator makes checkpoint maps that pass the gate.
+The owner approved this design on 2026-12-06 (#1570). The cases that were open:
+
+1. **Team spirit.** The ramp applies to the credit of each group, as proposed.
+2. **Sides.** One model plays both sides, with the side as an input.
+3. **The class mix.** It is a sixth stage, L2-f, after the counterattacks.
+4. **Team size.** Training uses at most 16 bots per team. Raising it to 25 is #1591.
+5. **Doors and climbs.** Off for now. On in the last stage once the simulator models them fully.
+6. **Postures.** The posture table follows the review of the level-1 design.
+7. **Tactic style.** Changed from the proposal: style is information on the dashboard, not a pass rule. No stage waits for the tactic classifier.
+8. **Settings the simulator does not model.** The sweeps leave them out until the simulator models them.
+9. **Hold-out maps.** The 4 held-out maps of calibration, with generated maps joining later.
+
+The owner's stage-completion rule (/pm 7453088536) applies too: see "When a stage ends".
