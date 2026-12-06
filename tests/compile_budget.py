@@ -1,7 +1,10 @@
-"""Per-test JAX compile seconds: the top list, the saved baseline and the budget check.
+"""Per-test JAX compile seconds and counts: the top list, the saved baseline and the budget check.
 
-`tests/conftest.py` feeds the seconds in from JAX's monitoring events. The baseline is a JSON file in the
-JAX cache folder, so the golden cache of the last good master run carries it to pull request runs.
+`tests/conftest.py` feeds each backend compile (or cache load) in from JAX's monitoring events. The seconds
+are wall time, so they grow with the CPU load of the CI node and only feed the top list. The budget compares
+the number of programs a test compiles or loads, which does not depend on the load or on the cache state. The
+baseline is a JSON file in the JAX cache folder, so the golden cache of the last good master run carries it
+to pull request runs.
 """
 
 from __future__ import annotations
@@ -13,6 +16,12 @@ from pathlib import Path
 import pytest
 
 TOP_COUNT = 10
+
+
+def merge_counts(into: dict[str, int], other: dict[str, int]) -> None:
+    """Add the counts of `other` (one xdist worker) to `into`."""
+    for test, count in other.items():
+        into[test] = into.get(test, 0) + count
 
 
 def merge_seconds(into: dict[str, float], other: dict[str, float]) -> None:
@@ -27,22 +36,24 @@ def top_lines(seconds: dict[str, float], count: int = TOP_COUNT) -> list[str]:
     return [f"  {value:7.1f} s  {test}" for test, value in ranked if value > 0]
 
 
-def over_budget(seconds: dict[str, float], baseline: dict[str, float], budget: float) -> list[str]:
-    """One message per test that compiled more than `budget` seconds longer than in the baseline. A test
-    missing from the baseline counts from 0 s. Exactly `budget` seconds more is allowed."""
+def over_budget(counts: dict[str, int], baseline: dict[str, float], budget: float) -> list[str]:
+    """One message per test that compiled more than `budget` programs more than in the baseline. A test missing
+    from the baseline has nothing to compare with and passes. Exactly `budget` programs more is allowed."""
     found = []
-    for test in sorted(seconds):
-        added = seconds[test] - baseline.get(test, 0.0)
+    for test in sorted(counts):
+        if test not in baseline:
+            continue
+        added = counts[test] - baseline[test]
         if added > budget:
             found.append(
-                f"{test} added {added:.1f} s of JAX compile time"
-                f" ({baseline.get(test, 0.0):.1f} s on master, {seconds[test]:.1f} s here); the limit is {budget:g} s"
+                f"{test} added {added:g} compiled programs"
+                f" ({baseline[test]:g} on master, {counts[test]} here); the limit is {budget:g}"
             )
     return found
 
 
 def baseline_path(cache_dir: str, stage: str) -> Path:
-    return Path(cache_dir) / "compile-times" / f"{stage}.json"
+    return Path(cache_dir) / "compile-counts" / f"{stage}.json"
 
 
 def load_baseline(path: Path) -> dict[str, float]:
@@ -65,6 +76,7 @@ def save_baseline(path: Path, seconds: dict[str, float]) -> None:
 
 # State of this process: compile seconds per test (an xdist worker's own, then every worker's on the controller).
 _seconds: dict[str, float] = {}
+_counts: dict[str, int] = {}
 _current_test = ""
 _failures: list[str] = []
 
@@ -73,6 +85,7 @@ def record(duration_secs: float) -> None:
     """Add a compile to the test that is running."""
     if _current_test:
         _seconds[_current_test] = _seconds.get(_current_test, 0.0) + duration_secs
+        _counts[_current_test] = _counts.get(_current_test, 0) + 1
 
 
 def pytest_runtest_setup(item: pytest.Item) -> None:
@@ -82,26 +95,29 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
 
 @pytest.hookimpl(optionalhook=True)
 def pytest_testnodedown(node: object, error: object) -> None:
-    merge_seconds(_seconds, getattr(node, "workeroutput", {}).get("test_compile_seconds", {}))
+    output = getattr(node, "workeroutput", {})
+    merge_seconds(_seconds, output.get("test_compile_seconds", {}))
+    merge_counts(_counts, output.get("test_compile_counts", {}))
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     """A worker hands its seconds to the controller. The controller compares them with the baseline saved by
-    the last master run (MAPGEN_COMPILE_BUDGET_SECONDS turns the check on), then saves them as the new one."""
+    the last master run (MAPGEN_COMPILE_BUDGET_PROGRAMS turns the check on), then saves them as the new one."""
     if hasattr(session.config, "workeroutput"):
         session.config.workeroutput["test_compile_seconds"] = dict(_seconds)
+        session.config.workeroutput["test_compile_counts"] = dict(_counts)
         return
     cache_dir = os.environ.get("JAX_COMPILATION_CACHE_DIR")
     stage = os.environ.get("MAPGEN_STAGE_LABEL")
     if not cache_dir or not stage or not _seconds:
         return
     path = baseline_path(cache_dir, stage)
-    budget = os.environ.get("MAPGEN_COMPILE_BUDGET_SECONDS")
+    budget = os.environ.get("MAPGEN_COMPILE_BUDGET_PROGRAMS")
     if budget:
         baseline = load_baseline(path)
         if baseline:
-            _failures.extend(over_budget(_seconds, baseline, float(budget)))
-    save_baseline(path, _seconds)
+            _failures.extend(over_budget(_counts, baseline, float(budget)))
+    save_baseline(path, {test: float(count) for test, count in _counts.items()})
     if _failures and exitstatus == 0:
         session.exitstatus = 1
 
