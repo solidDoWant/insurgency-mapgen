@@ -1985,6 +1985,47 @@ class MasterGuardTest(unittest.TestCase):
         self.assertEqual(len(gh.writes), before)
         self.assertEqual([w for w in gh.writes if w[0] == "revert"], [gh.writes[0]])
 
+    def superseded(self, n, run):
+        return [push_run(n, "success", run),
+                stage_run(n + 1, "unit", "skipped", "superseded: a newer commit took over", run)]
+
+    def reverted_with_superseded_run(self):
+        gh = FakeGuardGitHub([self.C, self.B], {self.C: red(10, "run-c"), self.B: green(1, "run-b")})
+        guard, state = self.guard(gh)
+        guard.step()
+        gh.merged[77] = self.R
+        gh.master = [self.D, self.R, self.C, self.B]
+        gh.runs[self.R] = self.superseded(20, "run-r")
+        return gh, guard, state
+
+    def test_a_revert_whose_run_was_superseded_is_judged_by_the_next_finished_master_run(self):
+        gh, guard, state = self.reverted_with_superseded_run()
+        gh.runs[self.D] = green(30, "run-d")
+        guard.step()
+        self.assertIsNone(state["revert"])
+        self.assertEqual([r["pr"] for r in state["history"]], [77])
+        self.assertNotIn("waiting for the revert", self.decisions()[-1])
+
+    def test_a_failed_run_after_a_superseded_revert_run_stops_the_guard(self):
+        gh, guard, state = self.reverted_with_superseded_run()
+        gh.runs[self.D] = red(30, "run-d")
+        guard.step()
+        self.assertEqual([w[0] for w in gh.writes if w[0] == "issue"], ["issue"])
+        self.assertTrue(state["stopped"])
+
+    def test_a_superseded_revert_run_with_no_finished_newer_run_still_waits(self):
+        gh, guard, state = self.reverted_with_superseded_run()
+        gh.runs[self.D] = [push_run(30, None, "run-d", status="in_progress")]
+        guard.step()
+        self.assertTrue(state["revert"])
+
+    def test_a_pending_revert_run_with_a_finished_newer_run_still_waits(self):
+        gh, guard, state = self.reverted_with_superseded_run()
+        gh.runs[self.R] = [push_run(20, None, "run-r", status="in_progress")]
+        gh.runs[self.D] = green(30, "run-d")
+        guard.step()
+        self.assertTrue(state["revert"])
+
     def not_tied(self, parent_runs):
         """Master [C, B]: C fails a sim test, C changed only docs, and B's runs are `parent_runs`."""
         gh = FakeGuardGitHub([self.C, self.B], {self.C: red(10, "run-c"), self.B: parent_runs})
