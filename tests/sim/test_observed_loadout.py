@@ -81,10 +81,13 @@ def test_the_observation_holds_every_item_of_the_agents_kit() -> None:
     assert held["primary"] == kit.primary
     assert held["engagement_class"] == kit.engagement_class
     assert held["rate_of_fire"] == kit.rate_of_fire
-    assert kit.effective_range is not None and held["effective_range"] == kit.effective_range.value
-    assert kit.spread is not None and held["spread"] == list(kit.spread.value)  # type: ignore[call-overload]
+    assert kit.effective_range is not None
+    assert held["effective_range"] == kit.effective_range.value
+    assert kit.spread is not None
+    assert held["spread"] == list(kit.spread.value)  # type: ignore[call-overload]
     recoil = {entry["key"]: entry["values"] for entry in held["recoil"]}
-    assert recoil and len(recoil) == len(kit.recoil)
+    assert recoil
+    assert len(recoil) == len(kit.recoil)
     for key, value in kit.recoil:
         expected = value.value if isinstance(value.value, list) else [value.value]
         assert recoil[key.removeprefix("recoil/")] == expected
@@ -101,7 +104,8 @@ def test_an_observation_with_a_loadout_reads_back_to_the_same_bytes() -> None:
     written = write_observations(steps)
     assert b'"schema_version": 3' in written
     read = read_observations(written)
-    assert read[0][0].loadout is not None and read[0][1].loadout is None
+    assert read[0][0].loadout is not None
+    assert read[0][1].loadout is None
     assert read[0][0].loadout.recoil == steps[0][0].loadout.recoil  # type: ignore[union-attr]
     assert write_observations(read) == written
 
