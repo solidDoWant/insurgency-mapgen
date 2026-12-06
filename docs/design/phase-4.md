@@ -396,7 +396,7 @@ Part 10 (decision 72) adds these steps. **The game-mechanics inventory (step 15)
     - 17b. Loadouts (items B and D): the observation fields, the class-kit sampling and the trained class and kit choice, before the curriculum uses them in the engagement model and before engine confirmation (step 21). The puppet plugin's `inventory` commands come with step 21.
     - 17c. Resupply and ammo (item E), after the inventory and before the curriculum stages that use them.
 18. The level-0 curriculum stage, with its exams, the local training dashboard (run folder and static page) and the replay video.
-19. The level-1 curriculum stages.
+19. The level-1 curriculum stages. The detailed design is [`level-1-curriculum.md`](level-1-curriculum.md) (a proposal for the owner's review).
 20. The level-2 curriculum stages.
 21. Engine checkpoint runs with SourceTV demos.
 22. Distributed workers, only if still needed after the spike. The container image is the worker (item C). The Temporal transport is only for workers in the cluster's reach.
