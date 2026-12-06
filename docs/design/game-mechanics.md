@@ -116,12 +116,27 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_akm` | `carry` | 12 (`762x38_box`) | 12 (`762x38_box`) |  |
 | weapon_ammo | `weapon_akm` | `magsize` | 30 (`762x38_box`) | 30 (`762x38_box`) |  |
 | weapon_ammo | `weapon_akm` | `suppressionincrement` | 60 (`762x38_box`) | 60 (`762x38_box`) |  |
+| weapon_ammo | `weapon_aks74u` | `carry` | 12 (`545x39`) | 12 (`545x39`) |  |
+| weapon_ammo | `weapon_aks74u` | `magsize` | 30 (`545x39`) | 30 (`545x39`) |  |
+| weapon_ammo | `weapon_aks74u` | `suppressionincrement` | 30 (`545x39`) | 30 (`545x39`) |  |
+| weapon_ammo | `weapon_fal` | `carry` | 12 (`762x51_box_20rnd`) | 12 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_fal` | `magsize` | 20 (`762x51_box_20rnd`) | 20 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_fal` | `suppressionincrement` | 90 (`762x51_box_20rnd`) | 90 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_galil_sar` | `carry` | 12 (`556_35box`) | 12 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `magsize` | 35 (`556_35box`) | 35 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `suppressionincrement` | 50 (`556_35box`) | 50 (`556_35box`) |  |
+| weapon_ammo | `weapon_l1a1` | `carry` | 12 (`762x51_box_20rnd`) | 12 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l1a1` | `magsize` | 20 (`762x51_box_20rnd`) | 20 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l1a1` | `suppressionincrement` | 90 (`762x51_box_20rnd`) | 90 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_m14` | `carry` | 12 (`762x51_mag`) | 12 (`762x51_mag`) |  |
 | weapon_ammo | `weapon_m14` | `magsize` | 20 (`762x51_mag`) | 20 (`762x51_mag`) |  |
 | weapon_ammo | `weapon_m14` | `suppressionincrement` | 90 (`762x51_mag`) | 90 (`762x51_mag`) |  |
 | weapon_ammo | `weapon_m16a4` | `carry` | 12 (`556_stanag`) | 12 (`556_stanag`) |  |
 | weapon_ammo | `weapon_m16a4` | `magsize` | 30 (`556_stanag`) | 30 (`556_stanag`) |  |
 | weapon_ammo | `weapon_m16a4` | `suppressionincrement` | 50 (`556_stanag`) | 50 (`556_stanag`) |  |
+| weapon_ammo | `weapon_m1a1` | `carry` | 12 (`30_carbine`) | 12 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1a1` | `magsize` | 15 (`30_carbine`) | 15 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1a1` | `suppressionincrement` | 60 (`30_carbine`) | 60 (`30_carbine`) |  |
 | weapon_ammo | `weapon_m249` | `carry` | 6 (`556_m27`) | 6 (`556_m27`) |  |
 | weapon_ammo | `weapon_m249` | `magsize` | 200 (`556_m27`) | 200 (`556_m27`) |  |
 | weapon_ammo | `weapon_m249` | `suppressionincrement` | 50 (`556_m27`) | 50 (`556_m27`) |  |
@@ -134,18 +149,27 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_m590` | `carry` | 72 (`buckshot`) | 72 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `magsize` | 30 (`buckshot`) | 30 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `suppressionincrement` | 60 (`buckshot`) | 80 (`4buckshot`) |  |
+| weapon_ammo | `weapon_mini14` | `carry` | 12 (`556_box`) | 12 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `magsize` | 20 (`556_box`) | 20 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `suppressionincrement` | 50 (`556_box`) | 50 (`556_box`) |  |
 | weapon_ammo | `weapon_mk18` | `carry` | 12 (`556_stanag_m4`) | 12 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_mk18` | `magsize` | 30 (`556_stanag_m4`) | 30 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_mk18` | `suppressionincrement` | 50 (`556_stanag_m4`) | 50 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_mosin` | `carry` | 120 (`762x54mm`) | 120 (`762x54mm`) |  |
 | weapon_ammo | `weapon_mosin` | `magsize` | 30 (`762x54mm`) | 30 (`762x54mm`) |  |
 | weapon_ammo | `weapon_mosin` | `suppressionincrement` | 90 (`762x54mm`) | 90 (`762x54mm`) |  |
+| weapon_ammo | `weapon_mp40` | `carry` | 12 (`9x19mm_smg`) | 12 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `magsize` | 30 (`9x19mm_smg`) | 30 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `suppressionincrement` | 20 (`9x19mm_smg`) | 20 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_mp5` | `carry` | 12 (`9x19mm_smg`) | 12 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_mp5` | `magsize` | 30 (`9x19mm_smg`) | 30 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_mp5` | `suppressionincrement` | 20 (`9x19mm_smg`) | 20 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_rpk` | `carry` | 6 (`762x38_drum`) | 6 (`762x38_drum`) |  |
 | weapon_ammo | `weapon_rpk` | `magsize` | 75 (`762x38_drum`) | 75 (`762x38_drum`) |  |
 | weapon_ammo | `weapon_rpk` | `suppressionincrement` | 60 (`762x38_drum`) | 60 (`762x38_drum`) |  |
+| weapon_ammo | `weapon_sks` | `carry` | 12 (`762x38mm_clip`) | 12 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_sks` | `magsize` | 20 (`762x38mm_clip`) | 20 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_sks` | `suppressionincrement` | 60 (`762x38mm_clip`) | 60 (`762x38mm_clip`) |  |
 | weapon_ammo | `weapon_sterling` | `carry` | 12 (`9x19mm_smg`) | 12 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_sterling` | `magsize` | 30 (`9x19mm_smg`) | 30 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_sterling` | `suppressionincrement` | 20 (`9x19mm_smg`) | 20 (`9x19mm_smg`) |  |
@@ -163,6 +187,38 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_akm` | `rounds_per_minute` | 600 | 600 |  |
 | weapons | `weapon_akm` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_akm` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_aks74u` | `ammo_clip/clip_default` | 3 | 4 |  |
+| weapons | `weapon_aks74u` | `ammo_clip/clip_max_rounds` | 30 | 30 |  |
+| weapons | `weapon_aks74u` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_aks74u` | `ballistics/maxrange` | 8000 | 8000 |  |
+| weapons | `weapon_aks74u` | `ballistics/spread` | 0.25 0.25 0.25 | 0.25 0.25 0.25 |  |
+| weapons | `weapon_aks74u` | `rounds_per_minute` | 700 | 700 |  |
+| weapons | `weapon_aks74u` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_aks74u` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_fal` | `ammo_clip/clip_default` | 3 | 4 |  |
+| weapons | `weapon_fal` | `ammo_clip/clip_max_rounds` | 20 | 20 |  |
+| weapons | `weapon_fal` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_fal` | `ballistics/maxrange` | 10000 | 10000 |  |
+| weapons | `weapon_fal` | `ballistics/spread` | 0.16 0.16 0.16 | 0.16 0.16 0.16 |  |
+| weapons | `weapon_fal` | `rounds_per_minute` | 620 | 620 |  |
+| weapons | `weapon_fal` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_fal` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_galil_sar` | `ammo_clip/clip_default` | 3 | 4 |  |
+| weapons | `weapon_galil_sar` | `ammo_clip/clip_max_rounds` | 30 | 30 |  |
+| weapons | `weapon_galil_sar` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_galil_sar` | `ballistics/maxrange` | 10000 | 10000 |  |
+| weapons | `weapon_galil_sar` | `ballistics/spread` | 0.18 0.18 0.18 | 0.18 0.18 0.18 |  |
+| weapons | `weapon_galil_sar` | `rounds_per_minute` | 650 | 650 |  |
+| weapons | `weapon_galil_sar` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_galil_sar` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_l1a1` | `ammo_clip/clip_default` | 3 | 4 |  |
+| weapons | `weapon_l1a1` | `ammo_clip/clip_max_rounds` | 20 | 20 |  |
+| weapons | `weapon_l1a1` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_l1a1` | `ballistics/maxrange` | 10000 | 10000 |  |
+| weapons | `weapon_l1a1` | `ballistics/spread` | 0.16 0.16 0.16 | 0.16 0.16 0.16 |  |
+| weapons | `weapon_l1a1` | `rounds_per_minute` | 620 | 620 |  |
+| weapons | `weapon_l1a1` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_l1a1` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
 | weapons | `weapon_m14` | `ammo_clip/clip_default` | 3 | 4 |  |
 | weapons | `weapon_m14` | `ammo_clip/clip_max_rounds` | 20 | 20 |  |
 | weapons | `weapon_m14` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -179,6 +235,14 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_m16a4` | `rounds_per_minute` | 780 | 780 |  |
 | weapons | `weapon_m16a4` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_m16a4` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_m1a1` | `ammo_clip/clip_default` | 3 | 4 |  |
+| weapons | `weapon_m1a1` | `ammo_clip/clip_max_rounds` | 15 | 15 |  |
+| weapons | `weapon_m1a1` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_m1a1` | `ballistics/maxrange` | 10000 | 10000 |  |
+| weapons | `weapon_m1a1` | `ballistics/spread` | 0.19 0.19 0.19 | 0.19 0.19 0.19 |  |
+| weapons | `weapon_m1a1` | `rounds_per_minute` | 600 | 600 |  |
+| weapons | `weapon_m1a1` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_m1a1` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
 | weapons | `weapon_m249` | `ammo_clip/clip_default` | 1 | 3 |  |
 | weapons | `weapon_m249` | `ammo_clip/clip_max_rounds` | 200 | 200 |  |
 | weapons | `weapon_m249` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -212,6 +276,14 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_m590` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_m590` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
 | weapons | `weapon_m67` | `explosives/grenadethrowspeed` | 1000 | 1000 |  |
+| weapons | `weapon_mini14` | `ammo_clip/clip_default` | 3 | 4 |  |
+| weapons | `weapon_mini14` | `ammo_clip/clip_max_rounds` | 20 | 20 |  |
+| weapons | `weapon_mini14` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_mini14` | `ballistics/maxrange` | 10000 | 10000 |  |
+| weapons | `weapon_mini14` | `ballistics/spread` | 0.19 0.19 0.19 | 0.19 0.19 0.19 |  |
+| weapons | `weapon_mini14` | `rounds_per_minute` | 720 | 720 |  |
+| weapons | `weapon_mini14` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_mini14` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
 | weapons | `weapon_mk18` | `ammo_clip/clip_default` | 3 | 4 |  |
 | weapons | `weapon_mk18` | `ammo_clip/clip_max_rounds` | 30 | 30 |  |
 | weapons | `weapon_mk18` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -228,6 +300,14 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_mosin` | `rounds_per_minute` | unset | unset | 0 (`weaponDefinition_t::InitFromKV(KeyValues*, char const*, bool)` at `0x2d2b87`) |
 | weapons | `weapon_mosin` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_mosin` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_mp40` | `ammo_clip/clip_default` | 3 | 4 |  |
+| weapons | `weapon_mp40` | `ammo_clip/clip_max_rounds` | 32 | 32 |  |
+| weapons | `weapon_mp40` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_mp40` | `ballistics/maxrange` | 8000 | 8000 |  |
+| weapons | `weapon_mp40` | `ballistics/spread` | 0.4 0.4 0.4 | 0.4 0.4 0.4 |  |
+| weapons | `weapon_mp40` | `rounds_per_minute` | 500 | 500 |  |
+| weapons | `weapon_mp40` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_mp40` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
 | weapons | `weapon_mp5` | `ammo_clip/clip_default` | 3 | 4 |  |
 | weapons | `weapon_mp5` | `ammo_clip/clip_max_rounds` | 30 | 30 |  |
 | weapons | `weapon_mp5` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -244,6 +324,14 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_rpk` | `rounds_per_minute` | 600 | 600 |  |
 | weapons | `weapon_rpk` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_rpk` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_sks` | `ammo_clip/clip_default` | 3 | 4 |  |
+| weapons | `weapon_sks` | `ammo_clip/clip_max_rounds` | 20 | 20 |  |
+| weapons | `weapon_sks` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_sks` | `ballistics/maxrange` | 12000 | 12000 |  |
+| weapons | `weapon_sks` | `ballistics/spread` | 0.16 0.16 0.16 | 0.16 0.16 0.16 |  |
+| weapons | `weapon_sks` | `rounds_per_minute` | 600 | 600 |  |
+| weapons | `weapon_sks` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_sks` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
 | weapons | `weapon_sterling` | `ammo_clip/clip_default` | 3 | 4 |  |
 | weapons | `weapon_sterling` | `ammo_clip/clip_max_rounds` | 34 | 34 |  |
 | weapons | `weapon_sterling` | `ballistics/bulletcount` | 1 | 1 |  |
