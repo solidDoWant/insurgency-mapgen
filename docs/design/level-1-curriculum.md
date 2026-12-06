@@ -1,6 +1,6 @@
 # Level-1 curriculum design: the skills stages
 
-Status: proposal for the owner's review. Nothing here changes a `SPEC.md` principle or the acceptance checklist.
+Status: proposal for the owner's review. The owner answered the first part of the review (2026-12-06), and this page follows that answer. The rest of the review is open. Nothing here changes a `SPEC.md` principle or the acceptance checklist.
 
 This page gives the detail of Order of work step 19 of [`phase-4.md`](phase-4.md). Part 10 of that design sets the level-1 stages only as rows of a table (item 5). This page decides the stages, the level-1 policy, the rewards, the warm start, the exams and the fields each stage declares for the dashboard. It also names each field that the simulator does not have yet.
 
@@ -26,7 +26,8 @@ The skills of the issue (engage, take cover, reload timing, grenades, suppressio
 | Curriculum switches (`features.py`) | merged | The switches of each stage |
 | Level-0 stage, trainer, exam (`level0env.py`, `trainer.py`, `level0exam.py`) | merged | The frozen level 0 and the training loop |
 | Scripted level-1 skills (`jaxskills.py`, `team_skills.py`) | merged | Warm start and exam opponent |
-| Micro-maps (`micromaps.py`) | merged, level 0 only | Training and hold-out maps |
+| Region sampler over the stock maps' simulator maps | open issue #1583 (level 0) | Training and hold-out regions |
+| Level-0 primitives and grenade throws, trained at level 0 | open issue #1584 | The frozen level 0 under level 1 |
 | Resupply zones and the cooldown | open issue (resupply and magazine tests) | The respawn stage |
 | Class kits and the loadout sampler | open issue, open PR | Kits in the observation |
 | Loadouts in the observation and the engagement model | open issue | Kits in the observation, loadout variety |
@@ -36,20 +37,18 @@ The skills of the issue (engage, take cover, reload timing, grenades, suppressio
 
 Level 1 needs these. Each one is a separate implementation issue. A stage that needs a missing field does not start before the field exists.
 
-| Missing field | Where | Why level 1 needs it | Stages |
-|---|---|---|---|
-| Health below 100, and damage per hit | the NumPy and JAX cores | Today a hit either kills or does nothing ("the cores keep no health below 100"). The rewards count damage. Without health, damage reduces to kills, and the rewards still work. | all, with kills as the stand-in |
-| `health` | `TeamObservations` | The array observation has no health. The scripted fall-back on low health is missing for this reason too (`jaxskills.py`). | all |
-| Suppression level and its effect on sway | the cores, and `suppression` in `TeamObservations` | Suppression response is a skill to learn. The mechanics inventory marks suppression "in before policy training". | all |
-| Flash grenade | `explosive_use.py`, `jaxexplosives.py` | Room clearing has frags and flashes (item A). The inventory marks flash as later. | all, with the flash switch off until it exists |
-| Event history arrays | `TeamObservations` | Only the one-round `Observation` has events. Level 1 reads part of the event history (item 2). | all |
-| `reload` | `IntentArrays` and `Intent` | Reload timing is a skill. Today the tactical reload is a fixed rule. | all |
-| `throw_kind` and `throw_area` | `IntentArrays` and `Intent` | Grenade use. Level 0 turns them into an `ExplosiveCommand`. | all |
-| Explosive counts by kind, and the loadout | `TeamObservations` | The bot must know what it holds (item B). The loadout issue adds the loadout. | all |
-| Sight lines, the blast table and the throw table of a micro-map | `micromaps.py` | Today a micro-map is an area graph. The level-0 target is always in sight. Cover needs walls that block sight. | all |
-| Spawn areas, room labels and an objective area on a micro-map | `micromaps.py` | The goals and the many-v-many scenarios need them. | all |
-| Server-settings ranges and a sampler | `settings.py` | Item 11 samples the server settings per episode. No range table exists. | all |
-| Elo pool and rating fit | new module | The exam's Elo. Nothing in the code rates checkpoints. | all |
+| Missing field | Where | Why level 1 needs it | Stages | Issue |
+|---|---|---|---|---|
+| Health below 100, and damage per hit | the NumPy and JAX cores | Today a hit either kills or does nothing ("the cores keep no health below 100"). The rewards count damage. Without health, damage reduces to kills, and the rewards still work. | all, with kills as the stand-in | #1585 |
+| `health` | `TeamObservations` | The array observation has no health. The scripted fall-back on low health is missing for this reason too (`jaxskills.py`). | all | #1585 |
+| Suppression level and its effect on sway | the cores, and `suppression` in `TeamObservations` | Suppression response is a skill to learn. The mechanics inventory marks suppression "in before policy training". | all | #1188 |
+| Flash grenade | `explosive_use.py`, `jaxexplosives.py` | Room clearing has frags and flashes (item A). The inventory marks flash as later. | all, with the flash switch off until it exists | #1040 |
+| Event history arrays | `TeamObservations` | Only the one-round `Observation` has events. Level 1 reads part of the event history (item 2). | all | #1586 |
+| `reload` | `IntentArrays` and `Intent` | Reload timing is a skill. Today the tactical reload is a fixed rule. | all | #1587 |
+| `throw_kind` and `throw_area` | `IntentArrays` and `Intent` | Grenade use. Level 0 turns them into an `ExplosiveCommand`. | all | #1587 |
+| Explosive counts by kind | `TeamObservations` | The bot must know what it holds (item B). The loadout issue (#1460) adds the rest of the loadout. | all | #1588 |
+| Server-settings ranges and a sampler | `settings.py` | Item 11 samples the server settings per episode. No range table exists. | all | #1589 |
+| Elo pool and rating fit | new module | The exam's Elo. Nothing in the code rates checkpoints. | all | #1590 |
 
 ## The stages
 
@@ -74,7 +73,7 @@ A goal is one of the level-1 goals that the scripted skills already play (`jaxsk
 - A held angle succeeds when no enemy reaches the held area before the episode ends.
 - A fall back is done when the bot is in the target area.
 
-In the 1v1 stage, the goal sampler gives the two bots goals that meet. One bot gets "clear room R" or "move to X", and the other gets "hold an angle on R" or "hold X". The rooms and areas come from the labels of the micro-map.
+In the 1v1 stage, the goal sampler gives the two bots goals that meet. One bot gets "clear room R" or "move to X", and the other gets "hold an angle on R" or "hold X". The goal sampler picks the rooms and areas inside the episode's region (below). A room is the set of nav areas within a sampled radius of one area of the region.
 
 ### Skills per stage, and the switches
 
@@ -110,18 +109,17 @@ Skills and the outcome that teaches each:
 
 Launchers, C4 and IEDs belong with caches, which are level-2 stages. Fire (molotov and incendiary) is not in the simulator yet. Counterattacks are a level-2 stage of the table. Objectives stay `none` because a level-1 goal is an area, and the objective rules belong to level 2.
 
-### Micro-maps
+### Maps: regions of the stock maps
 
-The level-1 maps are micro-maps from `micromaps.py`, extended with walls. The shapes are:
+The level-1 stages train on regions of the simulator maps of the 13 stock maps. These maps have 3D heights, stairs, ladders, and sight lines that are ray-traced through the collision models of static props. Level 1 reuses the region sampler of the level-0 stages (#1583). The sampler picks an area, takes the nav areas within a radius, and places the bots in sampled areas of that region. It is seeded and deterministic.
 
-- Corridors and corners at 4, 8 and 16 areas.
-- Room clusters of 2 to 5 rooms, with sides of 2 to 5 areas, joined by one-area doorways.
-- Rooms with cover: a room with 1 to 3 blocking areas (crates or pillars) inside it.
-- T and cross junctions of corridors.
+The region radius grows with the stage:
 
-Each micro-map gets a sight table, a blast table and a throw table, as a stock map has. The tables come from 2D walls (the edges between areas that the shape does not connect), cast with trimesh. Each map also names its rooms and its spawn areas.
+- L1 1v1: regions of 1 to 2 rooms or corridor sections.
+- L1 many-v-many: larger regions that hold both teams' spawn areas apart.
+- L1 many-v-many with respawns: larger regions again, with the respawn areas and the resupply zones of the map inside them.
 
-The hash split of `micromaps.py` keeps one map in five for the exams. The exam also plays hold-out sizes: for each shape, one size larger than any training size.
+The held-out calibration maps (the 4 maps that `calibrate.split` holds out) are never sampled for training. The exams play regions of those maps only. The in-memory micro-maps of `micromaps.py` are used at most for the first warm-up steps of the 1v1 stage. Generated maps join the training set later.
 
 ## The level-1 policy
 
@@ -133,13 +131,13 @@ Level 0 is frozen in every level-1 stage. Level-1 training never sends a gradien
 - The puppet plugin runs the same level 0 in the engine. One frozen level-0 checkpoint keeps the simulator and the engine the same.
 - The credit for a result stays at one level.
 
-Level 0 under level 1 is the level-0 checkpoint that passed its exam for moves, aim and fire. The level-0 stage removes the primitives and the grenade use, so the scripted level 0 (`jaxmotor.py`) plays the primitives and the throws.
+Level 0 under level 1 is the level-0 checkpoint that passed its exams. Level 0 is trained on the primitives and the grenade throws before level 1 depends on them (#1584). Level 1 starts only when a level-0 checkpoint has passed the exams for moves, aim, fire, the primitives and the throws.
 
-Fine-tuning is not needed now. The level-1 exam measures how well level 0 carries out the intents in the level-1 scenarios (the "intent error" metric below). If that error is over the level-0 exam's own limits, the fix is a new level-0 stage run with level-1 micro-maps added. It is not a joint fine-tune.
+Fine-tuning is not needed now. The level-1 exam measures how well level 0 carries out the intents in the level-1 scenarios (the "intent error" metric below). If that error is over the level-0 exam's own limits, the fix is a new level-0 stage run on the level-1 regions. It is not a joint fine-tune.
 
 ### Observation
 
-The observation of one bot at one decision step has fixed-size parts. Positions are relative to the bot and divided by the micro-map spacing (128 units), as in the level-0 trainer.
+The observation of one bot at one decision step has fixed-size parts. Positions are relative to the bot and divided by 128 units, the spacing that the level-0 trainer uses.
 
 | Part | Content | Size |
 |---|---|---|
@@ -306,13 +304,18 @@ The replay fields are a subset of the re-simulation list of the dashboard design
 | class, kit and armour | no | yes | yes |
 | respawns and resupplies | no | no | yes |
 
-## Questions for the owner
+## Limits
 
-These cases are not decided by Part 10. This page proposes an answer for each.
+- A team has at most 16 bots in training and in the inference budget (Part 9). The owner's servers allow up to 25. Raising the cap is backlog issue #1591.
 
-1. Part 10 item 5 gives the level-0 stage the primitives and the grenade use. The shipped level-0 stage removes them. This page lets the scripted level 0 play them under level 1. The other choice is a second level-0 stage before level 1.
-2. The calibration section of `phase-4.md` keeps suppression out of scope at first. The mechanics inventory (owner, 2026-12-04) puts it in before policy training. This page follows the inventory: suppression response needs the suppression model first.
-3. The issue says the micro-maps come "from our generator". This page reads that as the in-memory micro-maps of `micromaps.py`, extended with walls. The map generator (VMF and compile) needs the operator for each map, so it does not fit training at scale.
-4. The automatic tactical reload is a rule of the gun model today. This page treats `reload` as a primitive and its timing as learned, so the rule is off for learned bots.
-5. The level-1 kit choice and resupply timing (item D) are in the respawn stage. The level-1 kit choice within the supply points also needs the class-kit and loadout issues.
-6. The reward weights, the team share of 0.5 and the pass numbers (55%, 5 points, 100 Elo, 2 and 10 points) are starting values. They are not from the corpus. The owner can change them.
+## Owner decisions
+
+The owner answered these cases in the first part of the review (2026-12-06):
+
+1. Primitives and grenade throws are trained at level 0 (#1584) before level 1 depends on them. Level 0 stays frozen under level 1. The scripted level 0 does not stand in for them.
+2. Suppression follows the mechanics inventory: it comes in before policy training, and suppression response needs the suppression model first (#1188). Accepted as proposed.
+3. Training uses regions of the 13 stock maps' simulator maps, not flat micro-maps. The held-out calibration maps stay out of training. Micro-maps are used at most for the first warm-up steps. Generated maps join later.
+4. `reload` is a primitive whose timing is learned. The automatic tactical reload stays only for scripted bots. Accepted as proposed.
+5. The reward weights, the team share of 0.5 and the pass numbers (55%, 5 points, 100 Elo, 2 and 10 points) are starting values. They are not from the corpus. Accepted as proposed.
+
+The rest of the review is open.
