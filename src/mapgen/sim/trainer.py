@@ -26,6 +26,8 @@ The run folder holds everything needed to read the run, and the trainer writes n
     metrics.jsonl          one line per logged step: the losses, and for PPO the return and episode count
     exams.json             the exam of each checkpoint on the training and the hold-out maps
     replays/step-N.json    the exam episodes on the training maps at each checkpoint
+    replays/step-N.episode-K.light.json   the light record of each of those episodes (the seed, the action
+                           codes and a keyframe every second), which `mapgen.sim.resim` re-runs on demand
 
 Every draw is a function of the seed and the step, and a checkpoint is written every `checkpoint_every`
 steps and at the warm start. A stopped run (SIGTERM, or `stop_after_steps`) saves a checkpoint first, and a
@@ -38,6 +40,7 @@ from __future__ import annotations
 import json
 import math
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -56,7 +59,8 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import level0env
+from mapgen.report.episode_schema import LIGHT_SCHEMA
+from mapgen.sim import episode_record, level0env
 from mapgen.sim.jaxmotor import IntentArrays, idle_intents
 from mapgen.sim.level0env import TARGET, Level0Config, Observation
 from mapgen.sim.level0exam import exam_config
@@ -72,6 +76,8 @@ EXAMS_SCHEMA: Final = "trainer_exams"
 EXAMS_VERSION: Final = 2
 REPLAY_SCHEMA: Final = "trainer_replay"
 REPLAY_VERSION: Final = 2
+LIGHT_SUFFIX: Final = ".light.json"
+KEYFRAME_SECONDS: Final = 1.0
 REPLAY_UNITS: Final = 1000.0  # Hammer units per trajectory unit of the replay videos
 
 # Positions reach the network relative to the bot and in units of the micro-maps' area spacing.
@@ -81,6 +87,22 @@ MOVE: Final = 3
 CHOICES: Final = 2  # aim at the target, fire
 ACTION: Final = MOVE + CHOICES
 LOG_2PI_E: Final = math.log(2 * math.pi * math.e)
+
+
+def _commit() -> str:
+    """The commit of the code that trains, or "unknown" outside a git checkout."""
+    try:
+        done = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=Path(__file__).parent,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    return done.stdout.strip() or "unknown"
 
 
 class TrainerError(Exception):
@@ -194,7 +216,8 @@ def _entropy(logits: Any, log_std: Any) -> Any:
 
 
 def _greedy(mean: Any, logits: Any) -> Any:
-    return jnp.concatenate([mean, (logits > 0).astype(jnp.float32)], axis=-1)
+    """The greedy action, its move offset on the grid of the light replay record."""
+    return jnp.concatenate([episode_record.snap(mean), (logits > 0).astype(jnp.float32)], axis=-1)
 
 
 def _returns(rewards: Any, gamma: float) -> Any:
@@ -453,12 +476,69 @@ class Trainer:
         }
         (folder / f"step-{state.step:08d}.json").write_bytes(dumps(document))
 
+    def _write_light(self, state: _State, played: level0env.Rollout) -> None:
+        """One light record per exam episode: the seed, the action code of each bot at each tick and the
+        positions of both bots about every second. Nothing is instrumented while training or in the exam."""
+        folder = self.run_dir / REPLAY_DIR
+        obs, actions = played.observations, played.actions
+        position = np.asarray(obs.position, np.float64)  # steps x episodes x 3
+        target = np.asarray(obs.target_position, np.float64)
+        offsets = (np.asarray(actions.move_point, np.float64) - position) / SCALE
+        aim, fire = np.asarray(actions.aim_at) == TARGET, np.asarray(actions.fire)
+        every = max(round(KEYFRAME_SECONDS / self.env.dt), 1)
+        commit = _commit()
+        for episode in range(position.shape[1]):
+            codes = [
+                [episode_record.encode(offsets[t, episode], bool(aim[t, episode]), bool(fire[t, episode])), 0]
+                for t in range(position.shape[0])
+            ]
+            keyframes = [
+                {"tick": t, "positions": np.round([position[t, episode], target[t, episode]], 2).tolist()}
+                for t in range(0, position.shape[0], every)
+            ]
+            document = {
+                "schema": LIGHT_SCHEMA,
+                "seed": self.config.exam_seed,
+                "episode": episode,
+                "checkpoint_step": state.step,
+                "commit": commit,
+                "dt": self.env.dt,
+                "bots": 2,
+                "actions": codes,
+                "keyframes": keyframes,
+            }
+            name = f"step-{state.step:08d}.episode-{episode}{LIGHT_SUFFIX}"
+            (folder / name).write_bytes(dumps(document))
+
+    def load_params(self, step: int) -> Any:
+        """The network parameters of the checkpoint at `step`; `TrainerError` when it is missing or unusable."""
+        path = self._checkpoint_path(step)
+        if not path.exists():
+            raise TrainerError(f"{path} is missing")
+        return self._load(path).params
+
+    def policy_outputs(self, params: Any, obs: Observation) -> dict[str, Any]:
+        """What the policy at `params` makes of a batch of one observation: its value (in return units), the
+        probabilities of the four aim and fire choices (best first, as `[code, probability]`) and its entropy."""
+        _, logits, log_std, value = self._apply(params, features(obs))
+        p_aim, p_fire = (float(q) for q in np.asarray(jax.nn.sigmoid(logits))[0])
+        choices = [
+            [2 * a + f, (p_aim if a else 1 - p_aim) * (p_fire if f else 1 - p_fire)] for a in (0, 1) for f in (0, 1)
+        ]
+        top = sorted(choices, key=lambda c: (-c[1], c[0]))[:3]
+        return {
+            "value": float(value[0]) / self.config.return_scale,
+            "top_actions": [[int(c[0]), round(c[1], 4)] for c in top],
+            "entropy": float(_entropy(logits, log_std)),
+        }
+
     def _checkpoint(self, state: _State, exams: list[dict[str, Any]]) -> None:
         self._save(state)
         entry, played = self._exam(state, exams)
         exams.append(entry)
         self._write_exams(exams)
         self._write_replay(state, played)
+        self._write_light(state, played)
 
     def _train_step(self, state: _State, base: Any) -> tuple[_State, dict[str, Any], int]:
         """One step from `state`: a behaviour-cloning step, or a PPO iteration. Returns the episodes played."""

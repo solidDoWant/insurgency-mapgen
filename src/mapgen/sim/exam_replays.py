@@ -34,7 +34,7 @@ LEARNER, TARGET = 0, 1
 
 
 def replay_files(run_dir: Path) -> list[Path]:
-    return sorted((run_dir / REPLAY_DIR).glob("step-*.json"))
+    return sorted((run_dir / REPLAY_DIR).glob("step-????????.json"))
 
 
 def _load(path: Path) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], float]:

@@ -55,6 +55,7 @@ def test_run_writes_every_item_and_nothing_outside_the_folder(tmp_path: Path) ->
         "replays/step-00000000.json",
         "replays/step-00000010.json",
         "replays/step-00000020.json",
+        *(f"replays/step-{step:08d}.episode-{k}.light.json" for step in (0, 10, 20) for k in range(4)),
     }
     steps = [json.loads(line)["step"] for line in (folder / "metrics.jsonl").read_text().splitlines()]
     assert steps == [5, 10, 15, 20]
