@@ -1,0 +1,456 @@
+"""The level-0 training environment: short micro-scenarios on micro-maps, with skill knobs sampled per episode.
+
+Each episode puts one learning agent (id 0) and one passive target (id 1) on a micro-map of
+`mapgen.sim.micromaps`. The agent has a route, a seeded walk over the map's areas, and is scored on how
+close it stays to where the route says it should be at each moment (the route walked at `MAX_SPEED`). The
+target walks its own seeded walk with no reversals at `MAX_SPEED` and never shoots. The agent is also
+scored on hits: a step where it fires and its view is on the target, which is always in sight on a
+micro-map. Both bots move and aim through `mapgen.sim.jaxmotor.motor_step`, so the speed limits and the
+aim rules are those of the played rounds.
+
+The level-0 knobs are sampled per episode from the ranges of the stage configuration, and are inputs to
+the policy (`Observation.knobs`). They are limits on top of the policy's decisions: reaction time, aim
+spread and tracking lag work inside the motor, and decision-timing noise holds the policy's intent back
+by 0 to `decision_noise` seconds, drawn at every step (never going back to an older intent).
+
+The stage teaches movement and aim only. Everything else is absent: the stage's feature switches turn
+off respawns, counterattacks, objectives and teammates; the level-0 primitives (pie corner, peek, strafe
+and shoot) are taken out of every intent, and the target never fires.
+
+`reset(key, config)` and `step(state, action)` work on a batch of episodes; `scripted_policy` is the
+scripted level-0 controller with the signature of a policy, `policy(obs, key) -> action`.
+"""
+
+from __future__ import annotations
+
+import functools
+import math
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any, Final, NamedTuple
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.sim import jaxcache
+from mapgen.sim.features import CurriculumStage, Features
+from mapgen.sim.jaxmotor import NO_PRIMITIVE, IntentArrays, MotorState, idle_intents, motor_state, motor_step
+from mapgen.sim.limits import MAX_SPEED
+from mapgen.sim.micromaps import JITTER, SPACING, MicroMap, micro_maps, split
+from mapgen.sim.settings import DEFAULT_KNOBS
+
+jaxcache.configure()
+
+LEARNER, TARGET = 0, 1
+# The knobs the stage samples, in the order of `Observation.knobs`.
+KNOBS: Final = ("reaction_time", "aim_spread", "tracking_lag", "decision_noise")
+# A bot this close to a waypoint has reached it.
+REACHED: Final = 1.0
+
+LEVEL0_STAGE: Final = CurriculumStage(
+    name="level0-movement-aim",
+    features=Features(respawns=False, counterattacks=False, objectives="none", teammates=False),
+)
+
+
+class Level0EnvError(ValueError):
+    """A configuration the environment cannot run."""
+
+
+@dataclass(frozen=True)
+class Level0Config:
+    """The configuration of the level-0 stage: maps, episode length, knob ranges and reward weights."""
+
+    stage: CurriculumStage = LEVEL0_STAGE
+    batch: int = 64
+    # Play the hold-out maps (exams) instead of the training maps.
+    holdout: bool = False
+    episode_seconds: float = 5.0
+    dt: float = 0.1
+    map_sizes: Mapping[str, tuple[int, ...]] = field(
+        default_factory=lambda: {"corridor": (4, 8, 16), "corner": (4, 8, 16), "rooms": (2, 3)}
+    )
+    map_seeds: int = 4
+    # name -> (lowest, highest), sampled uniformly per agent and episode; lower is better for each.
+    knob_ranges: Mapping[str, tuple[float, float]] = field(
+        default_factory=lambda: {
+            "reaction_time": (0.15, 0.6),
+            "aim_spread": (0.5, 4.0),
+            "tracking_lag": (0.05, 0.3),
+            "decision_noise": (0.0, 0.2),
+        }
+    )
+    turn_rate: float = DEFAULT_KNOBS.turn_rate
+    # Reward per step: -path_error x (units from the route's point) + hit x (1 on a hit).
+    reward_weights: Mapping[str, float] = field(default_factory=lambda: {"path_error": 0.01, "hit": 1.0})
+
+    def __post_init__(self) -> None:
+        if sorted(self.knob_ranges) != sorted(KNOBS):
+            raise Level0EnvError(f"knob_ranges must name exactly {list(KNOBS)}")
+        for name, (low, high) in self.knob_ranges.items():
+            if not (math.isfinite(low) and math.isfinite(high) and 0.0 <= low <= high):
+                raise Level0EnvError(f"knob range {name} must be finite with 0 <= low <= high, not {(low, high)}")
+        if sorted(self.reward_weights) != ["hit", "path_error"]:
+            raise Level0EnvError("reward_weights must name exactly hit and path_error")
+        if self.batch < 1 or not (self.dt > 0.0) or not (self.episode_seconds >= self.dt):
+            raise Level0EnvError("batch must be at least 1 and episode_seconds at least one step of dt > 0")
+
+    @property
+    def steps(self) -> int:
+        return round(self.episode_seconds / self.dt)
+
+    def maps(self) -> tuple[MicroMap, ...]:
+        """The maps this configuration plays: the training maps, or the hold-out maps for an exam."""
+        training, holdout = split(micro_maps(dict(self.map_sizes), self.map_seeds))
+        chosen = holdout if self.holdout else training
+        if not chosen:
+            raise Level0EnvError("the configuration has no map on the chosen side of the split")
+        return chosen
+
+
+class Observation(NamedTuple):
+    """What the learning agent sees, with a leading batch axis."""
+
+    time: Any  # game seconds since the episode began
+    position: Any  # 3
+    yaw: Any
+    pitch: Any
+    knobs: Any  # len(KNOBS), in that order
+    waypoint: Any  # 3: the next point of the route
+    route_point: Any  # 3: where the route says the agent should be now
+    target_position: Any  # 3
+    target_visible: Any
+
+
+class Level0State(NamedTuple):
+    """A batch of episodes (leading axis) in play."""
+
+    key: Any
+    step: Any
+    time: Any
+    steps: Any
+    dt: Any
+    weights: Any  # 2: path_error, hit
+    map_id: Any  # index into `Level0Config.maps()`
+    motors: MotorState  # batch x 2 (learner, target)
+    route: Any  # R x 3
+    route_arc: Any  # R: route length up to each point
+    progress: Any  # the learner's next waypoint
+    target_route: Any  # R x 3
+    target_next: Any
+    decision_noise: Any
+    history: IntentArrays  # H: the policy's last intents, newest first
+    lag: Any  # how many steps back the applied intent is
+
+
+class StepInfo(NamedTuple):
+    """The terms behind a step's reward."""
+
+    path_error: Any
+    hit: Any
+    # The step began after the reaction time: it counts for the hit rate.
+    counted: Any
+
+
+class StepResult(NamedTuple):
+    state: Level0State
+    observation: Observation
+    reward: Any
+    done: Any
+    info: StepInfo
+
+
+def _route_points(config: Level0Config) -> int:
+    """Route points enough for an episode at `MAX_SPEED` on the shortest possible area spacing."""
+    return math.ceil(MAX_SPEED * config.episode_seconds / (SPACING - 2 * JITTER)) + 2
+
+
+def _history_length(config: Level0Config) -> int:
+    return math.floor(config.knob_ranges["decision_noise"][1] / config.dt + 1e-6) + 1
+
+
+def _map_arrays(maps: tuple[MicroMap, ...]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    areas = max(len(m.centers) for m in maps)
+    degree = max(len(n) for m in maps for n in m.neighbors)
+    centers = np.zeros((len(maps), areas, 3), np.float32)
+    neighbors = np.full((len(maps), areas, degree), -1, np.int32)
+    counts = np.zeros(len(maps), np.int32)
+    for i, m in enumerate(maps):
+        centers[i, : len(m.centers)] = m.centers
+        counts[i] = len(m.centers)
+        for a, near in enumerate(m.neighbors):
+            neighbors[i, a, : len(near)] = near
+    return centers, neighbors, counts
+
+
+def _walk(key: jax.Array, start: jax.Array, neighbors: jax.Array, length: int) -> jax.Array:
+    """A seeded walk of `length` areas from `start` that turns back only at a dead end."""
+
+    def one(carry: tuple[jax.Array, jax.Array, jax.Array], k: jax.Array) -> tuple[Any, jax.Array]:
+        here, previous, _ = carry
+        near = neighbors[here]
+        valid = near >= 0
+        onward = valid & (near != previous)
+        allowed = jnp.where(jnp.any(onward), onward, valid)
+        choice = jax.random.categorical(k, jnp.where(allowed, 0.0, -jnp.inf))
+        nxt = near[choice]
+        return (nxt, here, nxt), nxt
+
+    _, rest = jax.lax.scan(one, (start, jnp.int32(-1), start), jax.random.split(key, length - 1))
+    return jnp.concatenate([start[None], rest])
+
+
+def _arc(points: jax.Array) -> jax.Array:
+    lengths = jnp.linalg.norm(points[1:] - points[:-1], axis=-1)
+    return jnp.concatenate([jnp.zeros(1, points.dtype), jnp.cumsum(lengths)])
+
+
+def _route_point(route: jax.Array, arc: jax.Array, distance: jax.Array) -> jax.Array:
+    """The point `distance` along the route, or its end."""
+    d = jnp.clip(distance, 0.0, arc[-1])
+    i = jnp.clip(jnp.searchsorted(arc, d, side="right") - 1, 0, route.shape[0] - 2)
+    span = arc[i + 1] - arc[i]
+    w = jnp.where(span > 0.0, (d - arc[i]) / jnp.where(span > 0.0, span, 1.0), 0.0)
+    result: jax.Array = route[i] + (route[i + 1] - route[i]) * w
+    return result
+
+
+def _reset_one(  # noqa: PLR0917
+    key: jax.Array,
+    centers: jax.Array,
+    neighbors: jax.Array,
+    counts: jax.Array,
+    ranges: jax.Array,
+    turn_rate: jax.Array,
+    route_points: int,
+    history: int,
+) -> tuple[Any, ...]:
+    k_map, k_start, k_route, k_tstart, k_troute, k_knobs, k_yaw, k_next = jax.random.split(key, 8)
+    map_id = jax.random.randint(k_map, (), 0, centers.shape[0])
+    count = counts[map_id]
+    start = jax.random.randint(k_start, (), 0, count)
+    target_start = jax.random.randint(k_tstart, (), 0, count)
+    route = centers[map_id][_walk(k_route, start, neighbors[map_id], route_points)]
+    target_route = centers[map_id][_walk(k_troute, target_start, neighbors[map_id], route_points)]
+    knobs = ranges[:, 0] + jax.random.uniform(k_knobs, (len(KNOBS),)) * (ranges[:, 1] - ranges[:, 0])
+    learner = motor_state(route[0], jax.random.uniform(k_yaw, (), minval=-180.0, maxval=180.0))
+    learner = learner._replace(
+        reaction_time=knobs[0], aim_spread=knobs[1], tracking_lag=knobs[2], turn_rate=turn_rate.astype(jnp.float32)
+    )
+    target = motor_state(target_route[0])
+    motors = jax.tree.map(lambda a, b: jnp.stack([a, b]), learner, target)
+    idle = jax.tree.map(lambda a: a[0], idle_intents(1))
+    past = jax.tree.map(lambda a: jnp.stack([a] * history), idle)
+    return k_next, map_id, motors, route, _arc(route), target_route, knobs[3], past
+
+
+def _observe(state: Level0State) -> Observation:
+    learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
+    target = jax.tree.map(lambda a: a[TARGET], state.motors)
+    knobs = jnp.stack([learner.reaction_time, learner.aim_spread, learner.tracking_lag, state.decision_noise])
+    return Observation(
+        time=state.time,
+        position=learner.position,
+        yaw=learner.yaw,
+        pitch=learner.pitch,
+        knobs=knobs,
+        waypoint=state.route[state.progress],
+        route_point=_route_point(state.route, state.route_arc, MAX_SPEED * state.time),
+        target_position=target.position,
+        target_visible=jnp.bool_(True),
+    )
+
+
+def _taught(intent: IntentArrays) -> IntentArrays:
+    """The intent with what the stage does not teach taken out: no primitive and no nav-area move."""
+    return intent._replace(
+        primitive=jnp.int32(NO_PRIMITIVE),
+        move_to=jnp.int32(-1),
+        primitive_side=jnp.int32(1),
+        primitive_point=jnp.zeros(3, jnp.float32),
+    )
+
+
+def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
+    key, k_lag, k_learner, k_target = jax.random.split(state.key, 4)
+    history = jax.tree.map(lambda past, new: jnp.roll(past, 1, axis=0).at[0].set(new), state.history, action)
+    size = state.history.fire.shape[0]
+    most = jnp.minimum(jnp.floor(state.decision_noise / state.dt + 1e-6).astype(jnp.int32), size - 1)
+    drawn = jax.random.randint(k_lag, (), 0, most + 1)
+    lag = jnp.minimum(drawn, state.lag + 1)
+    applied = _taught(jax.tree.map(lambda past: past[lag], history))
+    now = state.time
+    learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
+    target = jax.tree.map(lambda a: a[TARGET], state.motors)
+    target_intent = jax.tree.map(lambda a: a[0], idle_intents(1))._replace(
+        has_move_point=jnp.bool_(True), move_point=state.target_route[state.target_next]
+    )
+    agents = state.motors.position
+    present = jnp.ones(2, jnp.bool_)
+    nowhere = jnp.zeros(3, jnp.float32)
+    no_walk = jnp.bool_(False)
+    learner = motor_step(learner, applied, now, state.dt, agents, present, nowhere, no_walk, k_learner)
+    target = motor_step(target, target_intent, now, state.dt, agents, present, nowhere, no_walk, k_target)
+    last = state.route.shape[0] - 1
+    reached = jnp.linalg.norm(learner.position - state.route[state.progress]) <= REACHED
+    progress = jnp.where(reached, jnp.minimum(state.progress + 1, last), state.progress)
+    target_reached = jnp.linalg.norm(target.position - state.target_route[state.target_next]) <= REACHED
+    target_next = jnp.where(target_reached, jnp.minimum(state.target_next + 1, last), state.target_next)
+    time = now + state.dt
+    path_error = jnp.linalg.norm(learner.position - _route_point(state.route, state.route_arc, MAX_SPEED * time))
+    visible = jnp.bool_(True)
+    hit = learner.fired & visible
+    counted = now >= learner.reaction_time
+    reward = -state.weights[0] * path_error + state.weights[1] * hit.astype(jnp.float32)
+    new = state._replace(
+        key=key,
+        step=state.step + 1,
+        time=time,
+        motors=jax.tree.map(lambda a, b: jnp.stack([a, b]), learner, target),
+        progress=progress,
+        target_next=target_next,
+        history=history,
+        lag=lag,
+    )
+    return new, _observe(new), reward, new.step >= new.steps, StepInfo(path_error, hit, counted)
+
+
+@jax.jit
+def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
+    new, obs, reward, done, info = jax.vmap(_step_one)(state, action)
+    return StepResult(new, obs, reward, done, info)
+
+
+@functools.partial(jax.jit, static_argnums=(6, 7))
+def _reset_batch(  # noqa: PLR0917
+    keys: jax.Array,
+    centers: jax.Array,
+    neighbors: jax.Array,
+    counts: jax.Array,
+    ranges: jax.Array,
+    turn_rate: jax.Array,
+    route_points: int,
+    history: int,
+) -> tuple[Any, ...]:
+    def one(k: jax.Array) -> tuple[Any, ...]:
+        return _reset_one(k, centers, neighbors, counts, ranges, turn_rate, route_points, history)
+
+    result: tuple[Any, ...] = jax.vmap(one)(keys)
+    return result
+
+
+def reset(key: jax.Array, config: Level0Config) -> tuple[Level0State, Observation]:
+    """`config.batch` new episodes from `key`: maps of the configured side of the split, routes, targets
+    and knobs."""
+    centers, neighbors, counts = (jnp.asarray(a) for a in _map_arrays(config.maps()))
+    ranges = jnp.asarray([config.knob_ranges[name] for name in KNOBS], jnp.float32)
+    route_points, history = _route_points(config), _history_length(config)
+
+    keys = jax.random.split(key, config.batch)
+    k_next, map_id, motors, route, arc, target_route, noise, past = _reset_batch(
+        keys, centers, neighbors, counts, ranges, jnp.float32(config.turn_rate), route_points, history
+    )
+    batch = config.batch
+    state = Level0State(
+        key=k_next,
+        step=jnp.zeros(batch, jnp.int32),
+        time=jnp.zeros(batch, jnp.float32),
+        steps=jnp.full(batch, config.steps, jnp.int32),
+        dt=jnp.full(batch, config.dt, jnp.float32),
+        weights=jnp.tile(
+            jnp.asarray([config.reward_weights["path_error"], config.reward_weights["hit"]], jnp.float32), (batch, 1)
+        ),
+        map_id=map_id,
+        motors=motors,
+        route=route,
+        route_arc=arc,
+        progress=jnp.zeros(batch, jnp.int32),
+        target_route=target_route,
+        target_next=jnp.zeros(batch, jnp.int32),
+        decision_noise=noise,
+        history=past,
+        lag=jnp.zeros(batch, jnp.int32),
+    )
+    return state, jax.vmap(_observe)(state)
+
+
+def step(state: Level0State, action: IntentArrays) -> StepResult:
+    """Play one step of every episode with the policy's intents `action` (leading batch axis)."""
+    result: StepResult = _step_batch(state, action)
+    return result
+
+
+Policy = Callable[[Observation, jax.Array], IntentArrays]
+
+
+def scripted_policy(obs: Observation, key: jax.Array) -> IntentArrays:
+    """The scripted level-0 controller: walk to the route's next waypoint, aim at the target and fire."""
+    batch = obs.time.shape[0]
+    return idle_intents(batch)._replace(
+        has_move_point=jnp.ones(batch, jnp.bool_),
+        move_point=obs.waypoint,
+        aim_at=jnp.full(batch, TARGET, jnp.int32),
+        fire=jnp.ones(batch, jnp.bool_),
+    )
+
+
+class Rollout(NamedTuple):
+    """Every step of a batch of episodes: leading axes steps, then batch."""
+
+    observations: Observation
+    actions: IntentArrays
+    rewards: Any
+    info: StepInfo
+
+
+def rollout(key: jax.Array, config: Level0Config, policy: Policy) -> Rollout:
+    """Play `config.batch` whole episodes with `policy`. The observations are those the actions saw."""
+    k_reset, k_policy = jax.random.split(key)
+    state, obs = reset(k_reset, config)
+    observations, actions, rewards, infos = [], [], [], []
+    for k in jax.random.split(k_policy, config.steps):
+        action = policy(obs, k)
+        result = step(state, action)
+        observations.append(obs)
+        actions.append(action)
+        rewards.append(result.reward)
+        infos.append(result.info)
+        state, obs = result.state, result.observation
+
+    def stack(items: list[Any]) -> Any:
+        return jax.tree.map(lambda *xs: jnp.stack(xs), *items)
+
+    return Rollout(stack(observations), stack(actions), jnp.stack(rewards), stack(infos))
+
+
+def scores(played: Rollout) -> dict[str, float]:
+    """The mean path-following error (units) and the hit rate over the counted steps of a rollout."""
+    info = played.info
+    counted = np.asarray(info.counted)
+    hits = np.asarray(info.hit) & counted
+    return {
+        "path_error": float(np.mean(np.asarray(info.path_error))),
+        "hit_rate": float(hits.sum() / max(int(counted.sum()), 1)),
+    }
+
+
+__all__ = [
+    "KNOBS",
+    "LEARNER",
+    "LEVEL0_STAGE",
+    "TARGET",
+    "Level0Config",
+    "Level0EnvError",
+    "Level0State",
+    "Observation",
+    "Policy",
+    "Rollout",
+    "StepInfo",
+    "StepResult",
+    "reset",
+    "rollout",
+    "scores",
+    "scripted_policy",
+    "step",
+]
