@@ -39,3 +39,16 @@ Both bots move and aim through `jaxmotor.motor_step`. The played rounds do not c
 | `stage` | `LEVEL0_STAGE` | The feature switches: no respawns, counterattacks, objectives or teammates. |
 
 The policy sees its own knobs in `Observation.knobs`. Decision noise holds the policy's intent back by 0 to `decision_noise` seconds, with a new draw at each step. The applied intent never goes back to an older one. The stage removes the level-0 primitives (pie corner, peek, strafe and shoot) and nav-area moves from every intent, because it does not teach them.
+
+## The level-0 exam
+
+`mapgen.sim.level0exam.run(policy, benchmark=..., warm_start=..., inference_p99_ms=...)` runs the exam of the level-0 stage. Any policy with the environment's signature can sit it. The exam plays the hold-out micro-maps only, with the feature switches of the stage's training configuration. It plays four skill settings. Low, mid and high set every knob to the worst end, the middle and the best end of its training range. Mixed samples the whole range for each agent. Each setting gives the hit rate and the mean path error.
+
+The stage passes when all of these are true:
+
+- At every setting, the policy has a higher hit rate and a lower path error than the warm-start checkpoint.
+- At every setting, the policy is at least as good as the frozen scripted benchmark on both measures.
+- From low to mid to high, the hit rate never falls and the path error never rises.
+- `inference_p99_ms`, from `mapgen sim infer-bench` on the checkpoint, is under 2 ms.
+
+The results are deterministic JSON (`level0_exam`, with a schema version). `write` puts them in the run folder as `level0_exam.json`. `card_lines` gives the progress card lines, for example "aim: hits 62% of moving targets at human reaction times, was 31%".
