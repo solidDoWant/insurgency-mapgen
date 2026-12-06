@@ -1,0 +1,64 @@
+"""`mapgen sim train` for a config that names a curriculum: the level-0 sub-stages in order, in one run folder.
+
+The stage environments that exist are looked up by stage name: movement (`mapgen.sim.movementstage`) and aim
+(`mapgen.sim.aimstage`). The run stops before the first stage with no environment and says so; the same command
+continues from there once the environment exists. Every environment gets the whole config, so its `corpus` (or
+region files) reaches the movement and aim stages. The stage caps come from the config: movement takes
+`bc_steps + ppo_iterations` steps at most and aim takes `aim_iterations`.
+"""
+
+from __future__ import annotations
+
+import os
+import signal
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+from mapgen.sim.aimstage import AimEnvironment
+from mapgen.sim.curriculum import CURRICULUM, LEVEL0_AIM, LEVEL0_MOVEMENT, StageDeclaration
+from mapgen.sim.curriculum_trainer import CurriculumRun, CurriculumTrainer, StageEnvironment
+from mapgen.sim.movementstage import MovementEnvironment
+from mapgen.sim.trainer import TrainConfig, TrainerError, prepare_run, read_config
+
+PID_NAME = "train.pid"
+
+
+def stages_for(config: TrainConfig) -> tuple[StageDeclaration, ...]:
+    """The curriculum with the step caps of the config."""
+    caps = {LEVEL0_MOVEMENT.name: config.steps, LEVEL0_AIM.name: config.aim_iterations}
+    return tuple(replace(s, step_cap=caps.get(s.name, s.step_cap)) for s in CURRICULUM)
+
+
+def environments(config: TrainConfig, run_dir: Path) -> dict[str, StageEnvironment]:
+    """The stage environments that exist, by stage name."""
+    return {
+        LEVEL0_MOVEMENT.name: MovementEnvironment(config, run_dir),
+        LEVEL0_AIM.name: AimEnvironment(config),
+    }
+
+
+def train_curriculum(
+    run_dir: Path, *, config: Path | None = None, stop_after_checkpoints: int | None = None
+) -> CurriculumRun:
+    """Run the curriculum of `run_dir/config.yaml` (a given file is copied there); SIGTERM stops at a checkpoint."""
+    prepare_run(run_dir, config)
+    settings = read_config(run_dir / "config.yaml")
+    if settings.curriculum is None:
+        raise TrainerError("the config does not name a curriculum")
+    trainer = CurriculumTrainer(
+        run_dir,
+        environments(settings, run_dir),
+        stages=stages_for(settings),
+        checkpoint_every=settings.checkpoint_every,
+        continue_after_cap=settings.continue_after_cap,
+        stop_after_checkpoints=stop_after_checkpoints,
+    )
+    # The PID is written to the run folder so that the run can be stopped by PID (never by a command-line pattern).
+    (run_dir / PID_NAME).write_text(f"{os.getpid()}\n", encoding="utf-8")
+    print(f"mapgen: curriculum run, process {os.getpid()} (stop it with kill {os.getpid()})", file=sys.stderr)
+    previous = signal.signal(signal.SIGTERM, lambda *_: trainer.stop.set())
+    try:
+        return trainer.run()
+    finally:
+        signal.signal(signal.SIGTERM, previous)

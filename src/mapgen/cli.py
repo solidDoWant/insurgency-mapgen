@@ -1578,10 +1578,14 @@ def _sim_infer_bench(arguments: argparse.Namespace) -> int:
 
 
 def _sim_train(arguments: argparse.Namespace) -> int:
-    from mapgen.sim import trainer  # noqa: PLC0415
+    from mapgen.sim import curriculum_run, trainer  # noqa: PLC0415
 
     run_dir = arguments.run_dir if arguments.run_dir is not None else arguments.config.parent
     try:
+        if trainer.read_config(arguments.config).curriculum is not None:
+            run = curriculum_run.train_curriculum(run_dir, config=arguments.config)
+            print(f"{run.stopped or 'every stage ran'}; step {run.step} in {run_dir}")
+            return 0
         step = trainer.train(run_dir, config=arguments.config)
     except (trainer.TrainerError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
@@ -1593,7 +1597,7 @@ def _sim_train(arguments: argparse.Namespace) -> int:
 def _add_train_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     parser = sim_commands.add_parser(
         "train",
-        help="train the level-0 policy (behaviour cloning, then PPO) into a self-contained run folder",
+        help="train the level-0 policy, or the level-0 curriculum when the config names it, into a run folder",
         description=(
             "Train from config.yaml. The run folder (default: the folder of the config) gets the config, "
             "checkpoints, metrics.jsonl, exams.json and replays, and nothing outside it is written. Run it again "

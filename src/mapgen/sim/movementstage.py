@@ -22,7 +22,7 @@ from mapgen.sim.curriculum import LEVEL0_MOVEMENT
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Observation
 from mapgen.sim.level0exam import exam_config
-from mapgen.sim.trainer import TrainConfig, Trainer, to_intent
+from mapgen.sim.trainer import REPLAY_DIR, TrainConfig, Trainer, to_intent
 
 
 class MovementEnvironment:
@@ -33,6 +33,7 @@ class MovementEnvironment:
     def __init__(self, config: TrainConfig, run_dir: Path) -> None:
         self.trainer = Trainer(run_dir, config.model_copy(update={"stage": "movement"}))
         self.base = jax.random.key(self.trainer.config.seed + 1)
+        self._played: level0env.Rollout | None = None
 
     def start(self, checkpoint: bytes | None) -> Any:
         if checkpoint is None:
@@ -46,9 +47,18 @@ class MovementEnvironment:
     def save(self, state: Any) -> bytes:
         return self.trainer.state_bytes(state)
 
+    def record(self, state: Any, step: int, run_dir: Path) -> None:
+        """The replay and light records of the training-map exam just run, named by the step of the run."""
+        assert self._played is not None
+        at = replace(state, step=step)
+        self.trainer.run_dir = run_dir
+        (run_dir / REPLAY_DIR).mkdir(exist_ok=True)
+        self.trainer._write_replay(at, self._played)
+        self.trainer._write_light(at, self._played)
+
     def exam(self, state: Any) -> dict[str, Any]:
         trainer = self.trainer
-        entry, _replay = trainer._exam(state, [])
+        entry, self._played = trainer._exam(state, [])
 
         def policy(obs: Observation, _key: Any) -> IntentArrays:
             return to_intent(obs, trainer._act(state.params, obs))

@@ -29,7 +29,9 @@ Nothing in the folder depends on the wall clock, so the same environments and se
 
 from __future__ import annotations
 
+import json
 import re
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +47,10 @@ EXAMS_NAME: Final = "exams.json"
 EXAMS_SCHEMA: Final = "trainer_exams"
 EXAMS_VERSION: Final = 2
 CHECKPOINT_DIR: Final = "checkpoints"
+
+
+class _Stopped(Exception):
+    """The run was asked to stop at a checkpoint."""
 
 
 class CurriculumError(Exception):
@@ -65,6 +71,13 @@ class StageEnvironment(Protocol):
 
     def exam(self, state: Any) -> dict[str, Any]:
         """The exam: `{split: {"policy": {...}, "scripted": {...}, "spread": {...}}}` for both splits."""
+
+
+class RecordingEnvironment(StageEnvironment, Protocol):
+    """A stage environment that also writes replay records of its last exam into the run folder."""
+
+    def record(self, state: Any, step: int, run_dir: Path) -> None:
+        """Write the replay records of the exam just run on `state`, named by `step` on the run's axis."""
 
 
 @dataclass(frozen=True)
@@ -134,6 +147,8 @@ class CurriculumTrainer:
         *,
         stages: tuple[StageDeclaration, ...] = CURRICULUM,
         checkpoint_every: int = 50,
+        continue_after_cap: bool = False,
+        stop_after_checkpoints: int | None = None,
     ) -> None:
         if checkpoint_every < 1:
             raise CurriculumError("checkpoint_every must be at least 1")
@@ -141,6 +156,13 @@ class CurriculumTrainer:
         self.environments = environments
         self.stages = stages
         self.checkpoint_every = checkpoint_every
+        # A stage that hit its cap without passing normally ends the run; with this it still hands its best
+        # checkpoint to the next stage (a smoke run that checks the plumbing, not the exam).
+        self.continue_after_cap = continue_after_cap
+        # Stop at a checkpoint when `stop` is set (SIGTERM) or after this many checkpoints of this call.
+        self.stop = threading.Event()
+        self.stop_after_checkpoints = stop_after_checkpoints
+        self._saved = 0
         self.exams: list[dict[str, Any]] = []
         self.status: dict[str, dict[str, Any]] = {}
 
@@ -158,13 +180,27 @@ class CurriculumTrainer:
         temporary.replace(path)
 
     def _train(
-        self, decl: StageDeclaration, env: StageEnvironment, start: bytes | None, step: int, origin: int | None
+        self,
+        decl: StageDeclaration,
+        env: StageEnvironment,
+        start: bytes | None,
+        step: int,
+        origin: int | None,
+        *,
+        begun: int | None = None,
     ) -> tuple[StageResult, int]:
-        state = env.start(start)
+        """Train a stage from `start`; `begun` is the step the stage began at when this call resumes it."""
         exams: list[dict[str, Any]] = []
-        entry: dict[str, Any] = {"state": "training", "starts_from_checkpoint": origin}
-        self.status[decl.name] = entry
         local = 0
+        if begun is None:
+            state = env.start(start)
+            entry: dict[str, Any] = {"state": "training", "starts_from_checkpoint": origin}
+            self.status[decl.name] = entry
+        else:
+            exams = [e for e in self.exams if e["stage"] == decl.name]
+            entry = self.status[decl.name]
+            state = env.start(checkpoint_path(self.run_dir, step).read_bytes())
+            local = step - begun
         while True:
             state = env.step(state, step)
             step += 1
@@ -174,6 +210,8 @@ class CurriculumTrainer:
                 continue
             self._save(env, state, step)
             exam = {**env.exam(state), "stage": decl.name, "step": step}
+            if hasattr(env, "record"):
+                env.record(state, step, self.run_dir)
             exams.append(exam)
             self.exams.append(exam)
             best = _best(decl, exams)
@@ -205,9 +243,41 @@ class CurriculumTrainer:
             self._write(decl.name, step)
             if result.advances or capped:
                 return result, step
+            self._saved += 1
+            limit = self.stop_after_checkpoints
+            if self.stop.is_set() or (limit is not None and self._saved >= limit):
+                raise _Stopped
+
+    def _resume(self) -> tuple[list[StageResult], int, str | None] | None:
+        """The finished stages, the last step and the stage to resume, read from the run folder; None: a new run."""
+        try:
+            saved = json.loads((self.run_dir / STAGES_NAME).read_text(encoding="utf-8"))
+            exams = json.loads((self.run_dir / EXAMS_NAME).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        self.status = saved["stages"]
+        self.exams = exams["exams"]
+        results: list[StageResult] = []
+        for decl in self.stages:
+            entry = self.status.get(decl.name)
+            if entry is None:
+                break
+            if entry["state"] == "training":
+                return results, int(saved["step"]), decl.name
+            window = None if entry["plateau_from"] is None else (entry["plateau_from"], entry["plateau_to"])
+            results.append(
+                StageResult(
+                    decl.name, entry["passed"], entry["plateaued"], entry["capped"], entry["best_checkpoint"], window
+                )
+            )
+        return results, int(saved["step"]), None
 
     def run(self, *, start: str | None = None, checkpoint: Path | None = None) -> CurriculumRun:
-        """Run the stages in order from `start` (the first stage by default), from `checkpoint` if given."""
+        """Run the stages in order from `start` (the first stage by default), from `checkpoint` if given.
+
+        A run folder that already holds a run continues it: finished stages are kept and the stage that was
+        stopped at a checkpoint resumes from its last one. `start` and `checkpoint` begin a new run instead.
+        """
         names = [s.name for s in self.stages]
         if start is not None and start not in names:
             raise CurriculumError(f"unknown stage {start!r}; the stages are {names}")
@@ -226,6 +296,15 @@ class CurriculumTrainer:
         self.run_dir.mkdir(parents=True, exist_ok=True)
         (self.run_dir / CURRICULUM_NAME).write_bytes(dumps(curriculum_json(self.stages)))
         results: list[StageResult] = []
+        resuming: str | None = None
+        resumed = self._resume() if start is None and checkpoint is None else None
+        if resumed is not None:
+            results, step, resuming = resumed
+            first = len(results)
+            if results and not results[-1].advances and not (self.continue_after_cap and results[-1].capped):
+                return CurriculumRun(
+                    step, tuple(results), f"stage {results[-1].name!r} did not pass its exam; the run stops"
+                )
         for decl in self.stages[first:]:
             env = self.environments.get(decl.name)
             if env is None:
@@ -237,9 +316,23 @@ class CurriculumTrainer:
                 assert source.best is not None
                 origin = source.best
                 data = checkpoint_path(self.run_dir, origin).read_bytes()
-            result, step = self._train(decl, env, data, step, origin)
+            try:
+                if decl.name == resuming:
+                    previous = self.status.get(results[-1].name) if results else None
+                    began = (
+                        previous["checkpoints"][-1]
+                        if previous is not None
+                        else self.status[decl.name]["starts_from_checkpoint"] or 0
+                    )
+                    result, step = self._train(decl, env, data, step, origin, begun=began)
+                else:
+                    result, step = self._train(decl, env, data, step, origin)
+            except _Stopped:
+                return CurriculumRun(
+                    self.exams[-1]["step"], tuple(results), "stopped at a checkpoint; run again to resume"
+                )
             results.append(result)
-            if not result.advances:
+            if not result.advances and not (self.continue_after_cap and result.capped):
                 self._write(decl.name, step)
                 return CurriculumRun(step, tuple(results), f"stage {decl.name!r} did not pass its exam; the run stops")
         self._write(None, step)
