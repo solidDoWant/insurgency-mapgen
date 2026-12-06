@@ -108,6 +108,13 @@ def _stage(obs: TeamObservations) -> jax.Array:
     return jnp.where(obs.objective_index >= 0, obs.objective_index, 0)
 
 
+def _racking(obs: TeamObservations) -> jax.Array:
+    """P: who waits for its gun's rack (none where the batch has racking off)."""
+    if obs.racking is None:
+        return jnp.zeros(obs.alive.shape, bool)
+    return jnp.asarray(obs.racking)
+
+
 def _pad(rows: Sequence[Sequence[int]], width: int) -> np.ndarray[Any, np.dtype[np.int32]]:
     table = np.full((len(rows), max(width, 1)), -1, dtype=np.int32)
     for i, row in enumerate(rows):
@@ -297,7 +304,8 @@ def _scripted_attack(
     has_route = live & (route >= 0) & (stage_of >= 0)
     lengths = jnp.where(has_route, tables.lengths[safe_stage, safe_route], 0)
     row = jnp.where(has_route[:, None], tables.waypoints[safe_stage, safe_route], -1)
-    walking = live & ~stopped & (now >= depart_at - _SLACK) & (lengths > 0)
+    # A bot moves out only once its gun is racked, as the puppets rack after each spawn and resupply.
+    walking = live & ~stopped & (now >= depart_at - _SLACK) & (lengths > 0) & ~_racking(obs)
     width = row.shape[1]
 
     # A bot passes every waypoint it stands in, one after another, up to its route's last: its pointer moves to
@@ -375,7 +383,8 @@ def _scripted_defend(
     decided = defend_commander(tables, obs, state, params, key)
     seen = obs.enemies.any(axis=1)
     orders = TeamOrders(
-        move_area=decided.area,
+        # A bot stays where it is until its gun is racked, as the puppets rack after each spawn and resupply.
+        move_area=jnp.where(_racking(obs), obs.nav_area, decided.area).astype(jnp.int32),
         stance=jnp.where(decided.holding & seen, _CROUCH, 0).astype(jnp.int32),
         aim_agent=_nearest_enemy(obs),
         fire=seen & live,

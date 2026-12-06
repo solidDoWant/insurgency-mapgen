@@ -99,6 +99,7 @@ from mapgen.sim.jaxguns import (
     gun_tables,
     gun_tick,
     magazines_carried,
+    racking_now,
     stray_chances,
 )
 from mapgen.sim.map import Movement, SimMap, crouch_only
@@ -417,6 +418,8 @@ class JaxBatch:
             # gun and the magazines it carries (zero without guns).
             "ammo_estimate": np.zeros((rounds, count), dtype=np.float32),
             "magazines": np.zeros((rounds, count), dtype=np.int32),
+            # Published by the engagement model with racking on: who waits for its gun's rack.
+            "racking": np.zeros((rounds, count), dtype=bool),
         }
         self.hook_state: list[State] = [h.setup(self) if isinstance(h, JaxHook) else {} for h in self.hooks]
         self._jit_place = jax.jit(jax.vmap(self._place))
@@ -1450,6 +1453,10 @@ class JaxEngagement:
     by `kits`. Writing a catalogue index to an agent's ``gun_pending`` state holds the change until the agent
     respawns or resupplies (`mapgen.sim.jaxresupply`); the weapon class of the kill rate stays the agent's.
 
+    `racking` (the curriculum's racking switch) makes each gun wait its rack time after a spawn, a respawn
+    and a resupply before its first shot (`mapgen.sim.jaxguns`), and publishes who is waiting (``racking`` in
+    the core state). Every gun then needs a measured rack time.
+
     `optics`, one optic name per agent (``none`` for iron sights), is taken from the agents' loadouts. The
     model does not change its result for any optic yet: what an optic changes in the engine (the aimed field
     of view and the spread or sway while aimed) is not read from the game files yet."""
@@ -1465,6 +1472,7 @@ class JaxEngagement:
         kits: Sequence[Gun] = (),
         ammo_noise: AmmoNoise = DEFAULT_AMMO_NOISE,
         optics: Sequence[str] | None = None,
+        racking: bool = False,
     ) -> None:
         known = {name for name, _ in params.base_rate}
         for weapon in weapons:
@@ -1487,6 +1495,9 @@ class JaxEngagement:
         if kits and guns is None:
             raise ValueError("kits to change to need guns")
         self.kits = tuple(kits)
+        if racking and (guns is None or any(g.rack is None for g in (*guns, *kits))):
+            raise ValueError("racking needs guns with a measured rack time")
+        self.racking = racking
         self._guns = None if self.guns is None else gun_tables(self.guns + self.kits)
         self.ammo_noise = ammo_noise
 
@@ -1511,7 +1522,7 @@ class JaxEngagement:
         rounds = batch.alive.shape[0]
         own: State = {"visible_for": np.zeros((rounds, count, count), dtype=np.float32)}
         if self.guns is not None and self._guns is not None:
-            own.update({_GUN + k: v for k, v in gun_state(self.guns, self._guns, rounds).items()})
+            own.update({_GUN + k: v for k, v in gun_state(self.guns, self._guns, rounds, racking=self.racking).items()})
         return own
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
@@ -1544,9 +1555,15 @@ class JaxEngagement:
                 noise=self.ammo_noise,
                 reload_request=core.get("reload_request", False),
                 auto_reload=core.get("auto_reload", True),
+                racking=self.racking,
             )
             tables = agent_tables(self._guns, guns["kit"])
-            core = {**core, "ammo_estimate": guns["estimate"], "magazines": magazines_carried(tables, guns)}
+            core = {
+                **core,
+                "ammo_estimate": guns["estimate"],
+                "magazines": magazines_carried(tables, guns),
+                "racking": racking_now(guns),
+            }
             after.update({_GUN + k: v for k, v in guns.items()})
             has = has & (guns["shots"] > 0)
             exposure = guns["shots"].astype(jnp.float32) * tables.cycle
@@ -1614,7 +1631,7 @@ class JaxEngagement:
         return alive & (draws < hit_enemy), alive & (draws < hit_mate)
 
     def trace_key(self) -> Hashable:
-        return (len(self.weapons), self._guns is not None, self.ammo_noise)
+        return (len(self.weapons), self._guns is not None, self.ammo_noise, self.racking)
 
 
 def agent_squared_distances(positions: Any) -> Any:
@@ -1870,6 +1887,7 @@ class JaxPolicies:
             counterattack=core["counterattack"],
             ammo_estimate=core["ammo_estimate"][players],
             magazines=core["magazines"][players],
+            racking=core["racking"][players],
             event_kind=events.get("event_kind"),
             event_time=events.get("event_time"),
             event_position=events.get("event_position"),

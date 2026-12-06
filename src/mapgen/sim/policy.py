@@ -673,6 +673,8 @@ class TeamObservations(NamedTuple):
     # magazines it carries; None where the simulator has no guns.
     ammo_estimate: Any = None
     magazines: Any = None
+    # P: the player waits for its gun's rack after a spawn or a resupply; None where racking is off.
+    racking: Any = None
     # P x `EVENT_HISTORY`, newest first: what each player recently observed, as the one-round `Observation`'s
     # `events` list it. A kind is an `EVENT_KINDS` index, or -1 in an empty slot; the time is game seconds;
     # the position is NaN where the event has none; the source is the agent it came from, or -1.
