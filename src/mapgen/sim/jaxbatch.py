@@ -1397,6 +1397,9 @@ class JaxCheckpointRules:
         return dumps(self.document(batch))
 
 
+# The throw orders of a team, kept per player like its other orders.
+_THROW_FIELDS: Final = ("throw_kind", "throw_area")
+
 # The prefix of the gun state's keys (`mapgen.sim.jaxguns`) in the engagement hook's state.
 _GUN: Final = "gun_"
 
@@ -1492,6 +1495,8 @@ class JaxEngagement:
                 # The error stream is its own, so the kill rolls do not change with the noise.
                 key=jax.random.fold_in(key, 2),
                 noise=self.ammo_noise,
+                reload_request=core.get("reload_request", False),
+                auto_reload=core.get("auto_reload", True),
             )
             core = {**core, "ammo_estimate": guns["estimate"], "magazines": magazines_carried(self._guns, guns)}
             after.update({_GUN + k: v for k, v in guns.items()})
@@ -1745,11 +1750,25 @@ class JaxPolicies:
             own[f"stance.{team}"] = np.zeros((rounds, p), dtype=np.int32)
             own[f"aim_agent.{team}"] = np.full((rounds, p), -1, dtype=np.int32)
             own[f"fire.{team}"] = np.zeros((rounds, p), dtype=bool)
+            own[f"reload.{team}"] = np.zeros((rounds, p), dtype=bool)
+            own.update({f"{name}.{team}": np.full((rounds, p), -1, dtype=np.int32) for name in _THROW_FIELDS})
             own[f"event_kind.{team}"] = np.full((rounds, p, EVENT_HISTORY), -1, dtype=np.int32)
             own[f"event_time.{team}"] = np.zeros((rounds, p, EVENT_HISTORY), dtype=np.float32)
             own[f"event_position.{team}"] = np.full((rounds, p, EVENT_HISTORY, 3), np.nan, dtype=np.float32)
             own[f"event_source.{team}"] = np.full((rounds, p, EVENT_HISTORY), -1, dtype=np.int32)
+        self._publish_requests(batch, rounds)
         return own
+
+    @staticmethod
+    def _publish_requests(batch: JaxBatch, rounds: int) -> None:
+        """Add to the core state what the hooks after this one read: the requests made at the last decision
+        step, per agent, and the agents whose guns reload on their own (those of teams that make no reload
+        requests)."""
+        agents = batch.alive.shape[1]
+        batch.state["reload_request"] = np.zeros((rounds, agents), dtype=bool)
+        batch.state["auto_reload"] = np.ones((rounds, agents), dtype=bool)
+        batch.state["throw_request_kind"] = np.full((rounds, agents), -1, dtype=np.int32)
+        batch.state["throw_request_area"] = np.full((rounds, agents), -1, dtype=np.int32)
 
     def _events(self, core: State, own: State, tick: Any, team: int) -> State:
         """The team's event histories with this tick's events pushed on the front, as the one-round
@@ -1851,6 +1870,11 @@ class JaxPolicies:
         new_own = dict(own)
         moves: list[Any] = []
         stays: list[Any] = []
+        agents = core["alive"].shape[0]
+        reloads = jnp.zeros(agents, jnp.bool_)
+        auto = jnp.ones(agents, jnp.bool_)
+        throw_kinds = jnp.full(agents, -1, jnp.int32)
+        throw_areas = jnp.full(agents, -1, jnp.int32)
         squared = agent_squared_distances(core["positions"])
         team_keys = jax.random.split(key, len(self.teams))
         for t, team in enumerate(self.teams):
@@ -1866,7 +1890,16 @@ class JaxPolicies:
             for n, leaf in zip(names, jax.tree_util.tree_leaves(state), strict=True):
                 new_own[n] = leaf
             for field in TeamOrders._fields:
-                new_own[f"{field}.{team}"] = getattr(orders, field).astype(own[f"{field}.{team}"].dtype)
+                value = getattr(orders, field)
+                if value is not None:
+                    new_own[f"{field}.{team}"] = value.astype(own[f"{field}.{team}"].dtype)
+            players = jnp.asarray(self._players[team])
+            if orders.reload is not None:
+                reloads = reloads.at[players].set(orders.reload & observed.alive)
+                auto = auto.at[players].set(False)
+            if orders.throw_kind is not None and orders.throw_area is not None:
+                throw_kinds = throw_kinds.at[players].set(orders.throw_kind.astype(jnp.int32))
+                throw_areas = throw_areas.at[players].set(orders.throw_area.astype(jnp.int32))
             moves.append(orders.move_area.astype(jnp.int32))
             stays.append((orders.move_area == observed.nav_area) & observed.alive)
         # The teams' orders in agent order, gathered once rather than scattered team by team; an agent of no
@@ -1876,6 +1909,14 @@ class JaxPolicies:
         new_core = self._walk(core, move)
         new_core = {**new_core, "holding": jnp.where(self._in_team, held, core["holding"])}
         new_core = jax.tree_util.tree_map(lambda new, old: jnp.where(decide, new, old), new_core, core)
+        # A request is made once, at the decision step, and is gone the next tick.
+        new_core = {
+            **new_core,
+            "reload_request": decide & reloads,
+            "auto_reload": auto,
+            "throw_request_kind": jnp.where(decide, throw_kinds, -1),
+            "throw_request_area": jnp.where(decide, throw_areas, -1),
+        }
         new_own = jax.tree_util.tree_map(lambda new, old: jnp.where(decide, new, old), new_own, own)
         return new_core, new_own
 

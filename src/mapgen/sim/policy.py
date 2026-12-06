@@ -564,12 +564,18 @@ class TeamObservations(NamedTuple):
 
 class TeamOrders(NamedTuple):
     """`TeamCommands` for one round, P each: a `PathToArea` area id or -1 for "stop", a `STANCES` index,
-    the aimed agent or -1, and fire."""
+    the aimed agent or -1, and fire. `reload` (bool), `throw_kind` (an index into
+    `mapgen.sim.explosive_use.KINDS` or -1) and `throw_area` (a nav area id or -1) are the optional requests
+    of a learned policy. A policy that leaves them `None` is scripted: its guns reload on their own and
+    its throws come from the explosive command table."""
 
     move_area: Any
     stance: Any
     aim_agent: Any
     fire: Any
+    reload: Any = None
+    throw_kind: Any = None
+    throw_area: Any = None
 
 
 def team_observations(step: TeamStep) -> TeamObservations:
