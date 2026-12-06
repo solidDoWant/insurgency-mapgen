@@ -485,7 +485,7 @@ def test_the_report_names_the_profile_and_the_rules_it_compared(report: Any) -> 
     assert report["rules"]["runs_without_recorded_rules"]
 
 
-@pytest.mark.xdist_group("calibrate_report")
+@pytest.mark.xdist_group("calibrate_report_saved_fit")
 def test_a_suspect_baseline_is_left_out_of_the_fit_and_listed_with_its_reasons(tmp_path: Path, report: Any) -> None:
     maps = build(tmp_path)
     summary = tmp_path / "alpha" / "run-2" / "summary.json"
@@ -549,7 +549,7 @@ def test_an_old_baseline_in_which_the_attackers_win_fast_is_suspect_after_the_wi
     assert runs[0].suspect_reasons == ()
 
 
-@pytest.mark.xdist_group("calibrate_report")
+@pytest.mark.xdist_group("calibrate_report_saved_fit")
 def test_a_warm_start_twice_writes_identical_bytes(tmp_path: Path, report: Any) -> None:
     maps = build(tmp_path)
     first, second = (
@@ -593,7 +593,7 @@ def test_a_warm_start_report_that_is_missing_or_out_of_bounds_is_an_error(
         )
 
 
-@pytest.mark.xdist_group("calibrate_report")
+@pytest.mark.xdist_group("calibrate_report_saved_fit")
 def test_a_warm_start_value_on_its_bound_is_accepted(tmp_path: Path, report: Any) -> None:
     on_bound = _edited(report, lambda p: p[0].__setitem__("fitted", p[0]["high"]))
     calibrate(
@@ -606,7 +606,7 @@ def test_a_warm_start_from_something_that_is_not_a_report_is_an_error(tmp_path: 
         calibrate(build(tmp_path), warm_start=[1, 2])
 
 
-@pytest.mark.xdist_group("calibrate_report")
+@pytest.mark.xdist_group("calibrate_report_saved_fit")
 def test_a_report_from_a_saved_fit_equals_the_report_of_a_full_run(tmp_path: Path, report: Any) -> None:
     fit = json.loads(dumps(quick_fit(build(tmp_path / "a"))))
     maps = build(tmp_path / "b")
