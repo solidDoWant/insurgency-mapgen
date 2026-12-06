@@ -69,7 +69,7 @@ def _json(path: Path, default: Any) -> Any:
         raise base.DashboardError(f"{path}: {error}") from error
 
 
-def _load(folder: Path, out: Path) -> Run:
+def _load(folder: Path, out: Path, live: bool = False) -> Run:
     if not folder.is_dir():
         raise base.DashboardError(f"{folder} is not a folder")
     curriculum = _json(folder / "curriculum.json", curriculum_json(CURRICULUM))
@@ -95,7 +95,7 @@ def _load(folder: Path, out: Path) -> Run:
         base._read_config(folder),
         stages,
         status if isinstance(status, dict) else {},
-        base._read_metrics(folder),
+        base._read_metrics(folder, partial_tail=live),
         sorted(exams, key=lambda e: e["step"]),
         info if isinstance(info, dict) else {},
         found,
@@ -582,10 +582,8 @@ def _strip(full: dict[str, Any], tick: int) -> str:
 ASSETS: Final = ("site.css", "site.js")
 
 
-def write_site(folder: Path, out: Path) -> list[Path]:
-    """Write the site into `out`; return the files written, sorted."""
-    run = _load(folder, out)
-    out.mkdir(parents=True, exist_ok=True)
+def build_pages(run: Run) -> dict[str, str]:
+    """Every page of the site by file name."""
     files: dict[str, str] = {
         "index.html": overview(run),
         "checkpoints.html": _checkpoints(run),
@@ -594,11 +592,21 @@ def write_site(folder: Path, out: Path) -> list[Path]:
     for decl in run.stages:
         files[f"stage-{slug(decl['name'])}.html"] = _stage_page(run, decl)
     for light in (
-        sorted((folder / "replays").glob("step-*.episode-*.light.json")) if (folder / "replays").is_dir() else []
+        sorted((run.folder / "replays").glob("step-*.episode-*.light.json"))
+        if (run.folder / "replays").is_dir()
+        else []
     ):
         m = re.match(r"step-(\d+)\.episode-([A-Za-z0-9_-]+)\.light\.json$", light.name)
         if m:
             files[f"episode-{int(m.group(1))}-{m.group(2)}.html"] = _inspector(run, light, int(m.group(1)), m.group(2))
+    return files
+
+
+def write_site(folder: Path, out: Path) -> list[Path]:
+    """Write the site into `out`; return the files written, sorted."""
+    run = _load(folder, out)
+    out.mkdir(parents=True, exist_ok=True)
+    files = build_pages(run)
     written = []
     for name, text in sorted(files.items()):
         (out / name).write_text(text, encoding="utf-8")

@@ -1,0 +1,142 @@
+"use strict";
+// Live mode: poll the JSON endpoints and update the page in place. Run-folder text is only ever written
+// with textContent or parsed from server-escaped HTML, never built into markup here.
+(function () {
+  var EVERY_MS = 3000;
+  var SVG = "http://www.w3.org/2000/svg";
+  var panel = document.getElementById("live-progress");
+  var revision = panel ? panel.getAttribute("data-revision") : null;
+
+  function get(url) {
+    return fetch(url, { cache: "no-store" }).then(function (r) {
+      if (!r.ok) { throw new Error(url + " " + r.status); }
+      return r.json();
+    });
+  }
+
+  function swapPage() {
+    var main = document.querySelector("main");
+    if (!main || main.querySelector("[data-live=self]")) { return Promise.resolve(); }
+    if (document.querySelector("input.pick:checked")) { return Promise.resolve(); }
+    return fetch(location.href, { cache: "no-store" }).then(function (r) { return r.text(); }).then(function (text) {
+      var fresh = new DOMParser().parseFromString(text, "text/html").querySelector("main");
+      if (fresh) { main.replaceChildren.apply(main, Array.prototype.slice.call(fresh.childNodes)); }
+    });
+  }
+
+  function pollProgress() {
+    return get("/api/progress").then(function (doc) {
+      if (revision !== null && doc.revision !== revision) {
+        revision = doc.revision;
+        return swapPage();
+      }
+      Object.keys(doc.text).forEach(function (key) {
+        var cell = document.querySelector('[data-field="' + key + '"]');
+        if (cell) { cell.textContent = doc.text[key]; }
+      });
+    });
+  }
+
+  // The metric explorer: any numeric field of metrics.jsonl, with a smoothing control.
+  var explorer = document.getElementById("metric-explorer");
+  var chosen = {};
+  var lastDoc = null;
+
+  function smooth(values, window) {
+    var out = [];
+    for (var i = 0; i < values.length; i++) {
+      var sum = 0, n = 0;
+      for (var j = Math.max(0, i - window + 1); j <= i; j++) {
+        if (values[j] !== null) { sum += values[j]; n++; }
+      }
+      out.push(values[i] === null || n === 0 ? null : sum / n);
+    }
+    return out;
+  }
+
+  function el(name, attrs, text) {
+    var node = document.createElementNS(SVG, name);
+    Object.keys(attrs).forEach(function (k) { node.setAttribute(k, attrs[k]); });
+    if (text !== undefined) { node.textContent = text; }
+    return node;
+  }
+
+  function chart(doc, key, window) {
+    var w = 420, h = 160, pad = 10;
+    var values = smooth(doc.series[key], window);
+    var xs = doc.steps;
+    var points = [];
+    for (var i = 0; i < xs.length; i++) { if (values[i] !== null) { points.push([xs[i], values[i]]); } }
+    var svg = el("svg", { viewBox: "0 0 " + w + " " + h, width: w, height: h, role: "img" });
+    svg.appendChild(el("title", {}, key));
+    if (!points.length) { return svg; }
+    var x0 = xs[0], x1 = xs[xs.length - 1];
+    var ys = points.map(function (p) { return p[1]; });
+    var y0 = Math.min.apply(null, ys), y1 = Math.max.apply(null, ys);
+    function sx(x) { return pad + (w - 2 * pad) * (x1 === x0 ? 0.5 : (x - x0) / (x1 - x0)); }
+    function sy(y) { return h - pad - (h - 2 * pad) * (y1 === y0 ? 0.5 : (y - y0) / (y1 - y0)); }
+    doc.plateaus.forEach(function (p) {
+      var a = sx(Math.max(p.from, x0)), b = sx(Math.min(p.to, x1));
+      if (b > a) {
+        var band = el("rect", { x: a, y: pad, width: b - a, height: h - 2 * pad, fill: "currentColor", opacity: "0.12" });
+        band.appendChild(el("title", {}, "plateau of " + p.stage));
+        svg.appendChild(band);
+      }
+    });
+    svg.appendChild(el("polyline", {
+      points: points.map(function (p) { return sx(p[0]).toFixed(1) + "," + sy(p[1]).toFixed(1); }).join(" "),
+      fill: "none", stroke: "currentColor", "stroke-width": "1.5"
+    }));
+    svg.appendChild(el("text", { x: pad, y: 12, "font-size": "10" }, "max " + y1.toPrecision(4)));
+    svg.appendChild(el("text", { x: pad, y: h - 2, "font-size": "10" }, "min " + y0.toPrecision(4)));
+    return svg;
+  }
+
+  function drawExplorer(doc) {
+    lastDoc = doc;
+    var list = document.getElementById("metric-list");
+    var charts = document.getElementById("metric-charts");
+    var window = parseInt(document.getElementById("smooth").value, 10) || 1;
+    document.getElementById("smooth-value").textContent = String(window);
+    if (!list.childNodes.length) {
+      doc.keys.forEach(function (key) {
+        var label = document.createElement("label");
+        var box = document.createElement("input");
+        box.type = "checkbox";
+        box.checked = chosen[key] !== false;
+        box.addEventListener("change", function () { chosen[key] = box.checked; drawExplorer(lastDoc); });
+        label.appendChild(box);
+        label.appendChild(document.createTextNode(" " + key + "  "));
+        list.appendChild(label);
+      });
+    }
+    charts.replaceChildren();
+    doc.keys.forEach(function (key) {
+      if (chosen[key] === false) { return; }
+      var box = document.createElement("div");
+      var title = document.createElement("h3");
+      title.textContent = key;
+      box.appendChild(title);
+      box.appendChild(chart(doc, key, window));
+      charts.appendChild(box);
+    });
+    document.getElementById("metric-missing").textContent =
+      doc.missing.length ? "Not recorded in this folder: " + doc.missing.join(", ") : "";
+  }
+
+  function pollMetrics() {
+    if (!explorer) { return Promise.resolve(); }
+    return get("/api/metrics").then(drawExplorer);
+  }
+
+  if (explorer) {
+    document.getElementById("smooth").addEventListener("input", function () { if (lastDoc) { drawExplorer(lastDoc); } });
+  }
+
+  function tick() {
+    Promise.all([pollProgress(), pollMetrics()]).catch(function () {}).then(function () {
+      setTimeout(tick, EVERY_MS);
+    });
+  }
+  tick();
+})();
