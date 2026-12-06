@@ -1,4 +1,4 @@
-"""Which files can change what a CI test stage runs: the import closure of its tests."""
+"""The import graph of the tests: which files a test pulls in, directly or not."""
 
 import ast
 import re
@@ -7,7 +7,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 # Files that change what every stage installs or runs, besides imports.
-FIXTURES_DIR = "tests/fixtures"
 ENVIRONMENT_FILES = ("pyproject.toml", "uv.lock", "flake.nix", "flake.lock", "ci.yaml", "Makefile")
 # The pipeline definitions under this folder are CI config too: a change to one can alter any stage.
 CONFIG_DIR = ".tekton"
@@ -86,99 +85,3 @@ def dependencies(path: Path) -> list[Path]:
         if conftest.is_file():
             found.append(conftest)
     return found
-
-
-def covers(patterns: list[str], file: str) -> bool:
-    """Whether a path pattern ('dir/**', '**/*.ext' or an exact file) matches the file."""
-    for pattern in patterns:
-        if pattern.endswith("/**") and file.startswith(pattern[:-2]):
-            return True
-        if pattern == file:
-            return True
-    return False
-
-
-def stage_paths(stage: str) -> list[str]:
-    """The `paths` list of a stage in ci.yaml (read without a YAML library)."""
-    text = (ROOT / "ci.yaml").read_text()
-    block = re.search(rf"^  {stage}:\n((?:    .*\n|\n)*)", text, re.MULTILINE)
-    assert block, stage
-    listing = re.search(r"^    paths:\n((?:      .*\n)*)", block.group(1), re.MULTILINE)
-    assert listing, f"stage {stage} has no paths"
-    return [
-        re.sub(r"^\s*-\s*|\s*(#.*)?$", "", line).strip("\"'")
-        for line in listing.group(1).splitlines()
-        if line.strip().startswith("-")
-    ]
-
-
-def fixture_patterns(variable: str) -> list[str]:
-    """`paths` globs for the fixture folders (and top-level fixture files) the tests of a Makefile variable name.
-
-    A name counts when a test file in the closure writes it as a string literal or after `fixtures/`.
-    """
-    root = ROOT / FIXTURES_DIR
-    texts = [
-        (ROOT / f).read_text()
-        for f in closure(makefile_tests(variable))
-        if f.startswith("tests/") and f != "tests/conftest.py"
-    ]
-    found: list[str] = []
-    for entry in sorted(root.iterdir()):
-        name = re.escape(entry.name)
-        pattern = re.compile(rf"[\"']{name}[\"']|fixtures/{name}\b")
-        if any(pattern.search(text) for text in texts):
-            found.append(f"{FIXTURES_DIR}/{entry.name}/**" if entry.is_dir() else f"{FIXTURES_DIR}/{entry.name}")
-    return found
-
-
-def required_files(variable: str) -> set[str]:
-    """Every file whose change can alter what the tests of a Makefile variable do."""
-    tests = makefile_tests(variable)
-    wanted = closure(tests)
-    wanted.update(ENVIRONMENT_FILES)
-    wanted.update(str(p.relative_to(ROOT)) for p in (ROOT / CONFIG_DIR).rglob("*") if p.is_file())
-    wanted.update(t for t in tests if (ROOT / t).is_file())
-    # Data files the packages the tests import ship; the fixtures the tests read are listed by fixture_patterns.
-    wanted.update(
-        str(p.relative_to(ROOT))
-        for name, root in PACKAGE_ROOTS.items()
-        if f"{root}/{name}/__init__.py" in wanted
-        for p in (ROOT / root / name).rglob("*")
-        if p.is_file() and p.suffix not in {".py", ".pyc"} and "__pycache__" not in p.parts
-    )
-    return wanted
-
-
-def compress(files: set[str]) -> list[str]:
-    """A short `paths` list covering the files: a `dir/**` glob where the whole directory is in the set."""
-    out: set[str] = set()
-    directories = {str(Path(f).parent) for f in files}
-    for directory in directories:
-        everything = {
-            str(p.relative_to(ROOT))
-            for p in (ROOT / directory).rglob("*")
-            if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"
-        }
-        if everything <= files:
-            out.add(f"{directory}/**")
-    out = {p for p in out if not any(o != p and p.startswith(o[:-2]) for o in out)}
-    out.update(f for f in files if not covers(sorted(out), f))
-    return sorted(out)
-
-
-if __name__ == "__main__":
-    import sys
-
-    for stage, variable in (
-        ("sim", "SIM_TESTS"),
-        ("sim-2", "SIM_TESTS"),
-        ("sim-3", "SIM_TESTS"),
-        ("sim-4", "SIM_TESTS"),
-        ("sim-slow", "SIM_SLOW_TESTS"),
-        ("sim-slow-2", "SIM_SLOW_TESTS"),
-        ("solve", "SOLVE_TESTS"),
-    ):
-        if stage in sys.argv[1:]:
-            for pattern in sorted([*compress(required_files(variable)), *fixture_patterns(variable)]):
-                print(f'      - "{pattern}"')

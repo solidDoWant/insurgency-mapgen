@@ -136,3 +136,23 @@ The pages update by themselves every 3 seconds, with no reload. They stay correc
 The trainer writes these extra metrics: `grad_norm`, `learning_rate`, `kl`, `clip_fraction`, `explained_variance` and `episode_length`. `timing.jsonl` holds the wall-clock time of each logged step (the rate and the time left come from it). `run.json` holds the device and its memory when JAX reports them. These two files depend on the machine, so a resumed run matches an uninterrupted one in every other file. A page says "not recorded" for anything the folder lacks.
 
 The JSON endpoints are `/api/progress`, `/api/metrics` and `/api/stages`.
+||||||| parent of a83f9eb8 (feat(sim): level-2 exam against frozen scripted benchmarks)
+
+## The level-2 exam
+
+`mapgen.sim.level2exam.run(commander, maps=..., inference_p99_ms=...)` runs the exam of a level-2 stage (`stage_index` picks it from `LEVEL2_STAGES`). Any commander policy can sit it. The exam plays the hold-out maps you pass in, with the stage's switches, against the fixed defender benchmark: the scripted defenders at mid skill. It compares the commander with a benchmark commander, which is the scripted commander unless you pass `benchmark=`.
+
+Each commander plays two kinds of cell, with the same seed as the benchmark:
+
+- Cross cells. Commander tier (weak, mid, strong) times the skill of the attackers (low, mid, high, mixed). A tier sets every commander knob to the worst end, the middle or the best end of its range.
+- Sweep cells. At the strong tier and mid skill, each numeric server setting (capture time, counterattack delay and duration, the wave counts) at the low end, the centre and the high end of its range, and each switch on and off.
+
+A cell gives the objective success (the share of the map's objectives the attackers take) and the win rate. The stage passes when all of these are true:
+
+- The mean objective success over the cross cells is at least 0.05 above the benchmark's.
+- No cross cell is more than 0.15 under the benchmark's.
+- Success does not fall by more than 0.1 when the skill or the commander tier goes up.
+- At the ends of each range and with each switch either way, success stays at least half of the success at the centre.
+- `inference_p99_ms` is under 2 ms.
+
+Tactic style is not part of the pass. The dashboard reports it as information. The results are deterministic JSON (`level2_exam`, with a schema version). `write` puts them in the run folder as `exams/level2_exam.json`. A stage with no objective on a map cannot be scored and is refused.

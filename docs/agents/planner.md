@@ -12,7 +12,7 @@ From live GitHub state, in priority order: PR work first. A PR whose CI failed i
 
 **Slow CI stages** (`scripts/agents/stage_watch.py`, `docs/dev/ci-guard.md`). The scheduler measures each stage's time on master. When a stage's median over the last 5 runs passes 300 s or grows 20% over its 7-day baseline, it files one open `ci-health` issue (or comments on it) with the times and the heaviest tests. Read that issue and plan from it. Don't measure stage time yourself.
 
-**CI fast lane** (`docs/dev/ci-fast-lane.md`). A PR runs only `lint`, `docs`, `test-guard` and the unit tests that reach its changed files; `master` runs every stage. Add the label `ci:full` to a PR that changes CI config, the simulator core loop or the build service, or when a worker asks for it: the PR then runs every stage. Add it before the run starts, or ask for a new push.
+**CI fast lane** (`docs/dev/ci-fast-lane.md`). A PR runs only `lint`, `docs`, `test-guard` and the unit tests that reach its changed files; `master` runs every stage. No label gives a PR a full run: never add `ci:full`. A change to CI config runs only `lint` and the config checks on the PR; `master` validates the rest, and the red-master guard reverts a merge that breaks it.
 
 **Worker model.** Workers run Sonnet at medium effort, which costs half of Opus. An issue labelled `model:opus` gets an Opus worker. Tag an issue `model:opus` only when it is cross-cutting or security-sensitive:
 - it changes a contract several packages build on: the map model, the nav graph or the objective graph that every analyzer reads, or the shared JSON writer that makes analyzer output byte-identical;
@@ -33,7 +33,7 @@ So: to make an issue workable, make it `status:todo` with the right milestone an
 | Scheduler config | `.pm/scheduler.json` | Overrides of the scheduler's defaults (`slots`, `current_phase`, `critical_parents`, `locks`, `resume_max_context_tokens`, ...). Change it only on a human instruction or a phase transition, and say so on the status issue. |
 | PM status issue | The pinned GitHub issue labelled `pm:status` ("pm: project status log") | Human-readable progress log (see Status reports). |
 | Decision log | The pinned GitHub issue labelled `pm:decisions` ("pm: decision log") | One comment per **product-level or top-level architecture** decision: **Context**, **Decision**, **Alternatives considered**, **Reversibility**, links. Lower-level calls go on the relevant issue or PR. |
-| Issues/PRs | GitHub | Source of truth. Labels: `status:triage`, `status:todo`, `status:in-progress`, `status:in-review`, `status:blocked`, `needs-human`, `phase:N`, `area:*`, `follow-up`, `bughunt`, `security`, `question`, `severity:*`, `model:opus`, `health`, `ci-health`, `ci:full`. Every open issue carries exactly one `status:*` label; closing an issue removes its `status:*` label. |
+| Issues/PRs | GitHub | Source of truth. Labels: `status:triage`, `status:todo`, `status:in-progress`, `status:in-review`, `status:blocked`, `needs-human`, `phase:N`, `area:*`, `follow-up`, `bughunt`, `security`, `question`, `severity:*`, `model:opus`, `health`, `ci-health`. Every open issue carries exactly one `status:*` label; closing an issue removes its `status:*` label. |
 
 Find the two pinned issues by label (`gh issue list --label pm:status`); record their numbers in `.pm/state.md`.
 
