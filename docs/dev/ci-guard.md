@@ -13,6 +13,8 @@ The guard reads the check runs of master's newest commit with a finished push ru
 
 ## Test failure on master
 
+Before it picks a culprit, the guard looks at the commits newer than the failed one. If one of them has a push run that succeeded, or has no failed stage and has passed every stage that failed, the failure is already fixed. The guard then reverts nothing and logs `no action: fixed on a newer commit <sha>`. Pending, cancelled, superseded and red runs do not count.
+
 1. The guard finds the merge that broke master. This is the oldest commit in the row of red commits that ends at the newest one. A green commit ends the row. A commit whose run was cancelled without a failed stage also counts, but only when its merge changed the failing tests' files or the files they cover (the test's own file, or its package as in step 2). A pass on its parent's run does not count for it. So the guard can revert a cancelled commit that a later red commit hides.
 2. It reverts only when a failing test is tied to that merge. A test is tied when the merge changed its file or a file of the package it tests (`tests/<pkg>/` and `src/mapgen/<pkg>/`), or when the same test passed on master's run on the merge's first parent. That run shows a pass when its stage for the test succeeded, or failed without naming the test and without a hang-guard stop. A missing, cancelled or unfinished parent run, or a stopped stage, shows nothing. A stage that names no test cannot be checked and counts as tied. When no test is tied, the guard does not revert. It logs `<run>: test failure not tied to <sha>, no revert` and marks the commit handled. When cancelled commits were in the row, the line ends with `(cancelled commits: <sha>, ...)`, so the red master and the commits it could hide in are reported.
 3. It pushes the branch `revert/auto-<sha>-master` with `git revert` of that commit. It opens a PR to `master` and arms auto-merge (squash). The PR merges when its CI passes, like every other change. The guard never pushes to `master`.
@@ -30,7 +32,7 @@ On a PR, the scheduler uses the same signs. It re-runs the PR once (`infra_rerun
 
 ## The log line
 
-Every step writes one `master_guard` line to the scheduler log with master's newest push run and the decision, also when it does nothing: `<run>: <decision>`. The decisions are `infrastructure, retry once`, `test failure, revert <sha>`, `test failure not tied to <sha>, no revert`, `already handled`, `already handled, reverted <sha>`, `infrastructure twice, file the bug issue`, `no action: newer head`, `no action: success`, `no action: pending`, `no action: cancelled`, `no action: waiting for the revert` and `no action: the guard is stopped`.
+Every step writes one `master_guard` line to the scheduler log with master's newest push run and the decision, also when it does nothing: `<run>: <decision>`. The decisions are `infrastructure, retry once`, `test failure, revert <sha>`, `test failure not tied to <sha>, no revert`, `already handled`, `already handled, reverted <sha>`, `infrastructure twice, file the bug issue`, `no action: newer head`, `no action: fixed on a newer commit <sha>`, `no action: success`, `no action: pending`, `no action: cancelled`, `no action: waiting for the revert` and `no action: the guard is stopped`.
 
 The scheduler restarts itself when `scheduler.py` or `master_guard.py` changes. `--once` and the dry run run the guard at once, without waiting for its 2-minute interval.
 
