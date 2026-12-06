@@ -76,6 +76,7 @@ from mapgen.sim.checkpoint import SCHEMA_NAME as RULES_SCHEMA_NAME
 from mapgen.sim.checkpoint import SCHEMA_VERSION as RULES_SCHEMA_VERSION
 from mapgen.sim.climbs import movement_of
 from mapgen.sim.core import (
+    FULL_HEALTH,
     SCHEMA_NAME,
     SCHEMA_VERSION,
     TICK,
@@ -387,6 +388,9 @@ class JaxBatch:
             "walk": np.full((rounds, count), -1, dtype=np.int32),
             "walk_from": np.zeros((rounds, count), dtype=np.int32),
             "alive": np.ones((rounds, count), dtype=bool),
+            # Each agent's health, 0 to `FULL_HEALTH`: full at a spawn or a respawn (`place_round`), lowered by
+            # blasts, 0 once the agent is dead. A bullet hit still kills outright.
+            "health": np.full((rounds, count), FULL_HEALTH, dtype=np.float32),
             "round_over": np.zeros(rounds, dtype=bool),
             "ended_tick": np.full(rounds, -1, dtype=np.int32),
             "arrived_tick": np.where(route_length == 0, 0, -1).astype(np.int32),
@@ -501,6 +505,12 @@ class JaxBatch:
     def alive(self) -> np.ndarray[Any, np.dtype[np.bool_]]:
         """Which agents are alive, R x A; a host hook may change it in place."""
         result: np.ndarray[Any, np.dtype[np.bool_]] = self.state["alive"]
+        return result
+
+    @property
+    def health(self) -> np.ndarray[Any, np.dtype[np.float32]]:
+        """Each agent's health, R x A: 0 to `FULL_HEALTH`, 0 for a dead agent."""
+        result: np.ndarray[Any, np.dtype[np.float32]] = self.state["health"]
         return result
 
     @property
@@ -684,7 +694,12 @@ class JaxBatch:
     def _finish(self, s: State, tick: Any) -> State:
         arrived = jnp.all(s["arrived_tick"] >= 0) & self.ends_on_arrival
         done = ~s["round_over"] & (arrived | (tick >= self._limit))
-        return {**s, "ended_tick": jnp.where(done, tick, s["ended_tick"]), "round_over": s["round_over"] | done}
+        return {
+            **s,
+            "ended_tick": jnp.where(done, tick, s["ended_tick"]),
+            "round_over": s["round_over"] | done,
+            "health": jnp.where(s["alive"], s["health"], 0.0),
+        }
 
     def place_round(self, s: State, mask: Any, area_index: Any) -> State:
         """`place` for one round inside a JAX hook: area indices, not ids."""
@@ -696,6 +711,7 @@ class JaxBatch:
             "step_index": jnp.where(mask, 0, s["step_index"]),
             "progress": jnp.where(mask, 0.0, s["progress"]),
             "alive": s["alive"] | mask,
+            "health": jnp.where(mask, FULL_HEALTH, s["health"]),
         }
         return self._place(s)
 
@@ -1834,6 +1850,7 @@ class JaxPolicies:
             players=players,
             active=~core["round_over"],
             alive=core["alive"][players],
+            health=core["health"][players],
             positions=core["positions"],
             nav_area=self._ids[core["area_index"][players]],
             enemies=sight[players],

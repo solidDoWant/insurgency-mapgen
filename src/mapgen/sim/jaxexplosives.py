@@ -17,7 +17,6 @@ import numpy as np
 
 from mapgen.sim.explosive_use import (
     EYE_HEIGHT,
-    FULL_HEALTH,
     GONE_OFF,
     LAUNCHER,
     NOTHING,
@@ -125,7 +124,7 @@ class JaxExplosives(ExplosiveSettings):
         if self.policy_throws:
             own = self._take_requests(core, own, tick)
         count, state, blast_tick = own["count"], own["command_state"], own["blast_tick"]
-        alive, area, positions = core["alive"], core["area_index"], core["positions"]
+        alive, health, area, positions = core["alive"], core["health"], core["area_index"], core["positions"]
         live = ~core["round_over"]
         hit = core.get("cache_hit")
         if hit is not None:
@@ -150,8 +149,10 @@ class JaxExplosives(ExplosiveSettings):
             centre = self._centers[target]
             blasts = off & (kind != SMOKE) & (self._radius[kind] > 0)
             falloff = jnp.linalg.norm(positions - centre, axis=-1) / jnp.maximum(self._radius[kind], 1.0)
-            strength = self._damage[kind] * (1.0 - falloff)
-            killed = blasts & self._blast[kind, target][area] & alive & (strength >= FULL_HEALTH)
+            strength = jnp.maximum(self._damage[kind] * (1.0 - falloff), 0.0)
+            struck = blasts & self._blast[kind, target][area] & alive
+            health = jnp.where(struck, jnp.maximum(health - strength, 0.0), health)
+            killed = struck & (health <= 0.0)
             kills = kills + killed.sum().astype(jnp.int32)
             alive = alive & ~killed
             if hit is not None:
@@ -161,7 +162,7 @@ class JaxExplosives(ExplosiveSettings):
                 cloud = centre + jnp.asarray([0.0, 0.0, EYE_HEIGHT], jnp.float32)
                 smoke_center = smoke_center.at[i].set(jnp.where(smokes, cloud, smoke_center[i]))
                 smoke_until = smoke_until.at[i].set(jnp.where(smokes, tick + self._smoke_ticks + 1, smoke_until[i]))
-        core = {**core, "alive": alive}
+        core = {**core, "alive": alive, "health": health}
         if hit is not None:
             core["cache_hit"] = hit
         if smoke_center is not None and smoke_until is not None:
