@@ -10,7 +10,7 @@ A pull request gets a short CI run, the fast lane. A push to `master` runs every
 - `sim-pipeline` runs the whole-pipeline simulator tests (`SIM_PIPELINE_TESTS` in the `Makefile`), then the calibration smoke test. It is the last stage (`last: true` in `ci.yaml`): it starts when every other stage has ended and has the cores to itself. A push to `master` runs it, and so does a pull request with the `ci:full` label. Other pull requests skip it.
 - The engine check gate runs as before, on a change to the puppet plugin.
 
-The aim is 2 minutes of wall time, with the wait in the queue left out.
+The aim is 2 minutes of wall time, with the wait in the queue left out. Time is a target, not a gate: 300 s per stage is what a watcher reports against. A stage stops only at its 1,800 s hang guard, and a single test at 900 s.
 
 ## The `ci:full` label
 
