@@ -3,15 +3,25 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from mapgen.cli import main
-from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVE_AND_SHOOT, LEVEL0_MOVEMENT
+from mapgen.sim import curriculum_run
+from mapgen.sim.curriculum import (
+    LEVEL0_AIM,
+    LEVEL0_GRENADES,
+    LEVEL0_MOVE_AND_SHOOT,
+    LEVEL0_MOVEMENT,
+    LEVEL0_POSITIONAL,
+)
 from mapgen.sim.curriculum_run import train_curriculum
+from mapgen.sim.grenadestage import GrenadeEnvironment
 from mapgen.sim.movementstage import MovementEnvironment
-from mapgen.sim.trainer import read_config
+from mapgen.sim.trainer import TrainConfig, read_config
+from tests.sim.test_grenadeexam import FLOOR, WALL, _config
 
 REPO = Path(__file__).resolve().parents[2]
 CONFIG = """\
@@ -24,11 +34,26 @@ bc_batch: 32
 ppo_iterations: 2
 aim_iterations: 4
 shoot_iterations: 4
+positional_iterations: 4
+grenade_iterations: 4
 rollout_episodes: 4
 exam_episodes: 8
 episode_seconds: 2.0
 checkpoint_every: 3
 """
+
+
+@pytest.fixture(autouse=True)
+def _grenade_regions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The grenade stage throws on regions that have a collision mesh, and the smoke config has no corpus: give it
+    the one-wall test region, as the grenade stage tests do."""
+
+    def make(config: TrainConfig) -> GrenadeEnvironment:
+        env = GrenadeEnvironment(config)
+        env.train_config = replace(_config(FLOOR, WALL), batch=config.rollout_episodes)
+        return env
+
+    monkeypatch.setattr(curriculum_run, "GrenadeEnvironment", make)
 
 
 def _folder(path: Path) -> Path:
@@ -45,23 +70,25 @@ def _files(folder: Path) -> dict[str, bytes]:
     }
 
 
-def test_the_curriculum_runs_movement_aim_and_move_and_shoot_and_writes_the_run_folder(tmp_path: Path) -> None:
+def test_the_curriculum_runs_all_five_stages_and_writes_the_run_folder(tmp_path: Path) -> None:
     folder = _folder(tmp_path / "run")
     run = train_curriculum(folder, config=folder / "source.yaml")
-    assert [r.name for r in run.results] == [LEVEL0_MOVEMENT.name, LEVEL0_AIM.name, LEVEL0_MOVE_AND_SHOOT.name]
-    assert run.stopped is not None
-    assert "has no environment yet" in run.stopped
+    names = [LEVEL0_MOVEMENT.name, LEVEL0_AIM.name, LEVEL0_MOVE_AND_SHOOT.name]
+    names += [LEVEL0_POSITIONAL.name, LEVEL0_GRENADES.name]
+    assert [r.name for r in run.results] == names
     stages = json.loads((folder / "stages.json").read_text())["stages"]
     assert stages[LEVEL0_MOVEMENT.name]["checkpoints"] == [3, 6]
     assert stages[LEVEL0_AIM.name]["checkpoints"] == [9, 10]
     assert stages[LEVEL0_MOVE_AND_SHOOT.name]["checkpoints"] == [13, 14]
+    assert stages[LEVEL0_POSITIONAL.name]["checkpoints"] == [17, 18]
+    assert stages[LEVEL0_GRENADES.name]["checkpoints"] == [21, 22]
     exams = json.loads((folder / "exams.json").read_text())["exams"]
-    assert [e["stage"] for e in exams] == [LEVEL0_MOVEMENT.name] * 2 + [LEVEL0_AIM.name] * 2 + [
-        LEVEL0_MOVE_AND_SHOOT.name
-    ] * 2
+    assert [e["stage"] for e in exams] == [n for name in names for n in (name, name)]
     assert (folder / "curriculum.json").exists()
-    for step in (3, 6, 9, 10, 13, 14):
+    for step in (3, 6, 9, 10, 13, 14, 17, 18, 21, 22):
         assert (folder / "checkpoints" / f"step-{step:08d}.msgpack").exists()
+    # The positional and grenade stages have no replay writer.
+    for step in (3, 6, 9, 10, 13, 14):
         assert (folder / "replays" / f"step-{step:08d}.json").exists()
         assert (folder / "replays" / f"step-{step:08d}.episode-0.light.json").exists()
 
@@ -112,4 +139,6 @@ def test_the_gpu_smoke_config_gives_two_checkpoints_to_each_stage() -> None:
     assert config.steps // config.checkpoint_every >= 2
     assert config.aim_iterations // config.checkpoint_every >= 2
     assert config.shoot_iterations // config.checkpoint_every >= 2
+    assert config.positional_iterations // config.checkpoint_every >= 2
+    assert config.grenade_iterations // config.checkpoint_every >= 2
     assert config.continue_after_cap
