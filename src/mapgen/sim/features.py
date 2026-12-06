@@ -20,6 +20,9 @@ run has none of that feature:
 - `loadout_variety`: off, played rounds give every agent the fixed kit of the engine baselines. On, the
   rounds that `mapgen.sim.jaxplay.prepare` plays with it give each agent a class kit sampled from its team's
   classes (`mapgen.sim.jaxplay.sampled_loadouts`), and the engagement model takes that kit's weapon.
+- `drops`: off, a dead agent's weapon and grenades vanish. On, they become world items that an agent can pick
+  up with the pickup intent (`mapgen.sim.jaxdrops`). Like `explosives`, it is not part of the scenario: the
+  engagement hook that plays it reads the switch.
 - `doors` and `climbs`: the door and glass switches of `mapgen.sim.doors` and the
   ladder and surface switches of `mapgen.sim.climbs`, applied to the map as
   `apply_doors` and `apply_climbs` do (the human-like map, the one a batch plays).
@@ -64,6 +67,7 @@ class Features:
     explosives: ExplosiveFeatures = field(default_factory=ExplosiveFeatures)
     flash: bool = False
     loadout_variety: bool = False
+    drops: bool = False
     doors: DoorFeatures = field(default_factory=DoorFeatures)
     climbs: ClimbFeatures = field(default_factory=ClimbFeatures)
 
@@ -105,7 +109,7 @@ class Features:
 
     def apply(self, scenario: Scenario) -> Scenario:
         """The scenario as the switches play it."""
-        if replace(self, explosives=ExplosiveFeatures(), flash=False, loadout_variety=False) == Features():
+        if replace(self, explosives=ExplosiveFeatures(), flash=False, loadout_variety=False, drops=False) == Features():
             return scenario
         keep = list(range(len(scenario.teams)))
         if not self.teammates:

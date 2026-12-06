@@ -1,0 +1,165 @@
+"""Dropped weapons and grenades as world items, and the pickup of them, on the JAX engagement model.
+
+Switched on by `Features.drops`; with it off nothing here runs and a run is the run it was before. All
+values are the engine measurements in `docs/design/game-mechanics.md` ("Drops and pickups").
+
+`ItemTables` is one round's world items, `capacity` slots (a slot with ``kind`` `FREE` holds nothing):
+
+* ``kind``: `FREE`, `FIREARM` or `GRENADE`;
+* ``pos``: where the item lies (the death position, or where the agent stood when it swapped);
+* ``gun``: for a firearm, its index in the batch's gun catalogue; ``rounds``: the rounds loaded in it. A
+  dropped firearm has no reserve, so there is nothing else to keep;
+* ``count``: for a grenade item, the grenades in it.
+
+The rules:
+
+* On death an agent's held firearm (with its loaded clip) and its grenades become items at its position.
+* An agent whose pickup intent is set takes the nearest item within `PICKUP_RANGE` units (a use at 64 units
+  picked up, at 96 it missed; the range between is not measured, and the value used is the measured 64). A
+  tie goes to the lower agent index, and one item goes to one agent per tick.
+* A firearm pickup puts the item's gun in slot 0 and drops the held firearm in its place, loaded rounds
+  only. The agent has the rounds loaded in the item and no reserve of the new weapon, and loses the magazines
+  of the weapon it dropped. Magazines it carries stay and load only when the picked-up weapon is the same
+  weapon (the same catalogue index); a magazine of another weapon with the same ammo type does not load,
+  so those magazines are lost to it. The pickup takes `PICKUP_SECONDS`, during which the gun cannot fire and
+  any reload stops.
+* A grenade pickup gives one grenade and no swap.
+* Items never leave the world and the world has no limit up to `MIN_ITEM_LIMIT` items: the measurement gives
+  only lower bounds (a dropped item stayed more than 120 s, and 20 drops all stayed). The simulator uses the
+  bounds as given: no lifetime, and a capacity chosen by the caller of at least `MIN_ITEM_LIMIT`. A drop
+  that finds no free slot is lost.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Final, NamedTuple
+
+import jax.numpy as jnp
+
+from mapgen.sim.jaxguns import NONE
+
+FREE: Final = 0
+FIREARM: Final = 1
+GRENADE: Final = 2
+
+# Measured: picked up at 64 units, missed at 96.
+PICKUP_RANGE: Final = 64.0
+# Measured: two ticks of the engine, 0.0312 s.
+PICKUP_SECONDS: Final = 0.0312
+# Measured lower bounds on the item limit (all 20 drops stayed) and on the item life (120 s).
+MIN_ITEM_LIMIT: Final = 20
+MIN_ITEM_LIFE: Final = 120.0
+
+
+class ItemTables(NamedTuple):
+    kind: Any
+    pos: Any
+    gun: Any
+    rounds: Any
+    count: Any
+
+
+def no_items(capacity: int = MIN_ITEM_LIMIT) -> ItemTables:
+    """An empty world with `capacity` slots; refuses a capacity below the measured lower bound."""
+    if capacity < MIN_ITEM_LIMIT:
+        raise ValueError(f"capacity must be at least {MIN_ITEM_LIMIT}, the measured lower bound of the item limit")
+    return ItemTables(
+        kind=jnp.zeros(capacity, jnp.int32),
+        pos=jnp.zeros((capacity, 3), jnp.float32),
+        gun=jnp.zeros(capacity, jnp.int32),
+        rounds=jnp.zeros(capacity, jnp.int32),
+        count=jnp.zeros(capacity, jnp.int32),
+    )
+
+
+def _put(items: ItemTables, kind: int, pos: Any, *, gun: Any, rounds: Any, count: Any, when: Any) -> ItemTables:
+    """Put one item in the first free slot when `when` holds; with no free slot, nothing."""
+    free = items.kind == FREE
+    slot = jnp.argmax(free)
+    ok = when & free.any()
+    hit = (jnp.arange(free.shape[0]) == slot) & ok
+    return ItemTables(
+        kind=jnp.where(hit, kind, items.kind),
+        pos=jnp.where(hit[:, None], pos[None, :], items.pos),
+        gun=jnp.where(hit, gun, items.gun),
+        rounds=jnp.where(hit, rounds, items.rounds),
+        count=jnp.where(hit, count, items.count),
+    )
+
+
+def drop_on_death(
+    items: ItemTables, g: dict[str, Any], grenades: Any, positions: Any, died: Any
+) -> tuple[ItemTables, dict[str, Any], Any]:
+    """The agents in `died` drop their firearm (loaded clip only) and their grenades at their positions.
+    Returns the items, the gun state with the dead agents' guns emptied, and their grenade counts (0)."""
+    for a in range(positions.shape[0]):
+        has_gun = died[a]
+        items = _put(items, FIREARM, positions[a], gun=g["kit"][a], rounds=g["clip"][a], count=0, when=has_gun)
+        items = _put(items, GRENADE, positions[a], gun=0, rounds=0, count=grenades[a], when=died[a] & (grenades[a] > 0))
+    g = {
+        **g,
+        "clip": jnp.where(died, 0, g["clip"]),
+        "mags": jnp.where(died[:, None], 0, g["mags"]),
+    }
+    return items, g, jnp.where(died, 0, grenades)
+
+
+def pickup_tick(
+    items: ItemTables, g: dict[str, Any], grenades: Any, positions: Any, *, alive: Any, want: Any
+) -> tuple[ItemTables, dict[str, Any], Any]:
+    """One tick of pickups for the agents in `want` (the pickup intent) that are alive. Returns the items,
+    the gun state and the grenade counts."""
+    for a in range(positions.shape[0]):
+        dist = jnp.sqrt(((items.pos - positions[a][None, :]) ** 2).sum(axis=1))
+        near = (items.kind != FREE) & (dist <= PICKUP_RANGE) & want[a] & alive[a]
+        slot = jnp.argmin(jnp.where(near, dist, jnp.inf))
+        take = near.any()
+        slot_hot = jnp.arange(near.shape[0]) == slot
+        is_gun = take & (items.kind[slot] == FIREARM)
+        is_nade = take & (items.kind[slot] == GRENADE)
+        # A grenade pickup: one grenade out of the item.
+        grenades = grenades.at[a].add(is_nade.astype(grenades.dtype))
+        left = items.count - (slot_hot & is_nade).astype(jnp.int32)
+        emptied = slot_hot & is_nade & (left <= 0)
+        # A firearm pickup: swap the held firearm into the item's slot.
+        held_gun, held_clip = g["kit"][a], g["clip"][a]
+        new_gun, new_clip = items.gun[slot], items.rounds[slot]
+        same = new_gun == held_gun
+        swap_hot = slot_hot & is_gun
+        items = ItemTables(
+            kind=jnp.where(emptied, FREE, items.kind),
+            pos=jnp.where(swap_hot[:, None], positions[a][None, :], items.pos),
+            gun=jnp.where(swap_hot, held_gun, items.gun),
+            rounds=jnp.where(swap_hot, held_clip, items.rounds),
+            count=left,
+        )
+        row = jnp.arange(g["kit"].shape[0]) == a
+        mine = row & is_gun
+        keep = mine[:, None] & ~same
+        g = {
+            **g,
+            "kit": jnp.where(mine, new_gun, g["kit"]),
+            "clip": jnp.where(mine, new_clip, g["clip"]),
+            "mags": jnp.where(keep, 0, g["mags"]),
+            "estimate": jnp.where(mine, new_clip.astype(jnp.float32), g["estimate"]),
+            "burst": jnp.where(mine, 0, g["burst"]),
+            "kind": jnp.where(mine, NONE, g["kind"]),
+            "reload": jnp.where(mine, 0.0, g["reload"]),
+            "wait": jnp.where(mine, PICKUP_SECONDS, g["wait"]),
+        }
+    return items, g, grenades
+
+
+__all__ = [
+    "FIREARM",
+    "FREE",
+    "GRENADE",
+    "MIN_ITEM_LIFE",
+    "MIN_ITEM_LIMIT",
+    "PICKUP_RANGE",
+    "PICKUP_SECONDS",
+    "ItemTables",
+    "drop_on_death",
+    "no_items",
+    "pickup_tick",
+]
