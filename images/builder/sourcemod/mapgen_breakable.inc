@@ -18,9 +18,12 @@
 //   the damage at which it breaks, which one thrown grenade, whose damage depends on where it lands,
 //   would not. Its line names the weapon MEASURE_BREAK_BLAST_WEAPON.
 //
-// The damage is the sum of what the breakable took of the try's cause from the puppet. Bullet damage is
-// read where a bullet hits, in TraceAttackPost: a func_breakable_surf breaks its pane in TraceAttack and
-// passes no damage on to OnTakeDamage. Blast damage is read in OnTakeDamagePost. The breakable broke when it is gone, its health is 0 or less, or it is
+// The damage is the sum of the damage of the try's cause that the puppet dealt the breakable, read before
+// the game applies it: the hit that breaks a func_breakable never reaches OnTakeDamagePost. Bullet damage
+// is read where a bullet hits, in TraceAttackPost, because a func_breakable_surf breaks its pane in
+// TraceAttack and passes no damage on to OnTakeDamage. Blast damage is read in OnTakeDamage. The game can
+// take less health than the damage dealt: a bullet of 98 takes 48 health from the fixture's crate. The
+// breakable broke when it is gone, its health is 0 or less, or it is
 // a func_breakable_surf whose m_bIsBroken is set. The try ends when it broke, at the limit of its cause,
 // or after MEASURE_BREAK_SECONDS, and writes its breakable line.
 //
@@ -193,8 +196,8 @@ bool BreakFound()
     g_break = EntIndexToEntRef(entity);
     SDKUnhook(entity, SDKHook_TraceAttackPost, BreakBulletDamage);
     SDKHook(entity, SDKHook_TraceAttackPost, BreakBulletDamage);
-    SDKUnhook(entity, SDKHook_OnTakeDamagePost, BreakBlastDamage);
-    SDKHook(entity, SDKHook_OnTakeDamagePost, BreakBlastDamage);
+    SDKUnhook(entity, SDKHook_OnTakeDamage, BreakBlastDamage);
+    SDKHook(entity, SDKHook_OnTakeDamage, BreakBlastDamage);
     return true;
 }
 
@@ -306,10 +309,10 @@ public void BreakBulletDamage(int victim, int attacker, int inflictor, float dam
 }
 
 // Blast damage of an explosive try that the measuring puppet dealt to the running try's breakable.
-public void BreakBlastDamage(int victim, int attacker, int inflictor, float damage, int damagetype, int weapon,
-    const float damageForce[3], const float damagePosition[3], int damagecustom)
+public Action BreakBlastDamage(int victim, int &attacker, int &inflictor, float &damage, int &damagetype)
 {
     BreakCount(victim, attacker, damage, damagetype, MEASURE_BREAK_EXPLOSIVE, DMG_BLAST);
+    return Plugin_Continue;
 }
 
 // Adds `damage` to the running try when the puppet dealt it to the try's breakable, the try's cause is

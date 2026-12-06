@@ -125,12 +125,14 @@ def test_a_breakable_try_counts_only_its_own_cause_on_its_own_breakable_until_it
     assert 'GetEntProp(entity, Prop_Data, "m_iHealth") <= 0' in broken
 
 
-def test_bullet_damage_is_read_where_the_bullet_hits_and_blast_damage_where_it_is_taken() -> None:
+def test_breakable_damage_is_read_before_the_game_applies_it() -> None:
     source = _source()
     found = _function(source, "BreakFound")
     # Glass breaks its pane in TraceAttack and passes no bullet damage on to OnTakeDamage.
     assert "SDKHook(entity, SDKHook_TraceAttackPost, BreakBulletDamage);" in found
-    assert "SDKHook(entity, SDKHook_OnTakeDamagePost, BreakBlastDamage);" in found
+    # The hit that breaks a func_breakable never reaches OnTakeDamagePost.
+    assert "SDKHook(entity, SDKHook_OnTakeDamage, BreakBlastDamage);" in found
+    assert "OnTakeDamagePost" not in found
     bullet = _function(source, "BreakBulletDamage")
     assert "BreakCount(victim, attacker, damage, damagetype, MEASURE_BREAK_BULLET, MEASURE_BULLET_DAMAGE);" in bullet
     blast = _function(source, "BreakBlastDamage")
