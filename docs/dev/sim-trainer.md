@@ -266,3 +266,17 @@ A cell gives the objective success (the share of the map's objectives the attack
 - `inference_p99_ms` is under 2 ms.
 
 Tactic style is not part of the pass. The dashboard reports it as information. The results are deterministic JSON (`level2_exam`, with a schema version). `write` puts them in the run folder as `exams/level2_exam.json`. A stage with no objective on a map cannot be scored and is refused.
+
+## The level-2 stages
+
+A config with `curriculum: level2` trains the attack commander (`mapgen.sim.level2stage`) through the curriculum trainer. The stages are the five of `mapgen.sim.level2env.LEVEL2_STAGES`, in order. Each starts from the best checkpoint of the one before it. Levels 0 and 1 stay frozen: the commander plays over the scripted skills of the environment.
+
+The network (`mapgen.sim.level2policy`) reads one token for each attacker and a context vector. One attention layer over the live attackers lets each token see the team. Each token has one choice for each part of an order: group, goal area, route, posture, start delay, sync, utility and utility area. The goal and utility areas are slots in the areas of the active objective. A slot or route that does not exist is masked. No part of the vocabulary names a tactic.
+
+- **Warm start.** Before the first stage, the network copies the scripted attack commander on scripted rounds of the training maps (`bc_episodes` environments, `bc_steps` steps at most). It stops when the loss on a held-back tenth of the decisions stops falling, and logs that loss in `metrics.jsonl` (`phase` is `clone`).
+- **PPO.** Each step plays `rollout_episodes` environments against the scripted defenders, then runs `ppo_epochs` updates. The reward is outcomes only: objectives, the round, and lives. Each attacker learns from `tau` times the team's reward plus `1 - tau` times its own lives lost. `tau` is 0.2 at the start of the first stage, 1.0 at the end of the second, and 1.0 after that. A round cut by the time limit is valued by the network's value of its last state. Training the defenders, and the rest of the opponent mix, wait for an environment that plays a learned defence.
+- **Exam.** At each checkpoint, a stage with an objective runs `mapgen.sim.level2exam` on the hold-out maps and writes `exams/level2_exam.json`. The first stage has no objective, so its exam is the return (lives only) of the hold-out rounds against the scripted commander, in `exams/level2_return_exam.json`. The inference time in the exam is the commander's own call, as milliseconds per tick; `mapgen sim infer-bench` measures the whole stack.
+- **Maps.** Set `level2_train_maps` and `level2_holdout_maps` (compiled map files, never the same map in both), or set `corpus` to use the calibration's split of the stock maps. A map in both lists is an error.
+- **Other keys.** `level2_attackers`, `level2_defenders`, `level2_rounds` (rounds in one environment), `level2_seconds` (the time limit of a training round), `level2_exam_rounds`, `level2_exam_seconds` and `level2_iterations` (the step cap of each stage).
+
+`metrics.jsonl` has one line per PPO step: the return, objectives and win rate per round, `team_spirit`, `entropy`, `approx_kl`, `value_loss`, `groups_mean`, `sync_share` and `utility_share`. A checkpoint holds the network weights only, and the same seed gives the same checkpoints.

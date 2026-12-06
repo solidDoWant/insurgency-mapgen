@@ -27,6 +27,7 @@ from mapgen.sim.curriculum import (
 )
 from mapgen.sim.curriculum_trainer import CurriculumRun, CurriculumTrainer, StageEnvironment
 from mapgen.sim.grenadestage import GrenadeEnvironment
+from mapgen.sim.level2stage import LEVEL2, Level2Environment
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.shootstage import MoveAndShootEnvironment
 from mapgen.sim.trainer import TrainConfig, TrainerError, prepare_run, read_config
@@ -36,6 +37,8 @@ PID_NAME = "train.pid"
 
 def stages_for(config: TrainConfig) -> tuple[StageDeclaration, ...]:
     """The curriculum with the step caps of the config."""
+    if config.curriculum == "level2":
+        return tuple(replace(s, step_cap=config.level2_iterations) for s in LEVEL2)
     caps = {
         LEVEL0_MOVEMENT.name: config.steps,
         LEVEL0_AIM.name: config.aim_iterations,
@@ -47,6 +50,8 @@ def stages_for(config: TrainConfig) -> tuple[StageDeclaration, ...]:
 
 def environments(config: TrainConfig, run_dir: Path) -> dict[str, StageEnvironment]:
     """The stage environments that exist, by stage name."""
+    if config.curriculum == "level2":
+        return {s.name: Level2Environment(config, run_dir, i) for i, s in enumerate(LEVEL2)}
     return {
         LEVEL0_MOVEMENT.name: MovementEnvironment(config, run_dir),
         LEVEL0_AIM.name: AimEnvironment(config),

@@ -163,11 +163,23 @@ class TrainConfig(BaseModel):
     # movement takes `bc_steps + ppo_iterations` steps at most, aim takes `aim_iterations` and move-and-shoot
     # takes `shoot_iterations`.
     # `continue_after_cap` lets a stage that hit its step cap without passing hand its best checkpoint to the next.
-    curriculum: Literal["level0"] | None = None
+    curriculum: Literal["level0", "level2"] | None = None
     aim_iterations: int = Field(default=100, ge=1)
     grenade_iterations: int = Field(default=100, ge=1)
     shoot_iterations: int = Field(default=100, ge=1)
     continue_after_cap: bool = False
+    # The level-2 curriculum: the compiled maps to train on and to hold out (never both), or `corpus` for the
+    # calibration's split of the stock maps. Teams, rounds per environment and seconds per round, the exam's
+    # rounds and seconds, and the PPO iterations of each stage (`level2_iterations`).
+    level2_train_maps: tuple[str, ...] = ()
+    level2_holdout_maps: tuple[str, ...] = ()
+    level2_attackers: int = Field(default=6, ge=1)
+    level2_defenders: int = Field(default=6, ge=1)
+    level2_rounds: int = Field(default=4, ge=1)
+    level2_seconds: float = Field(default=60.0, gt=0)
+    level2_exam_rounds: int = Field(default=4, ge=1)
+    level2_exam_seconds: float = Field(default=60.0, gt=0)
+    level2_iterations: int = Field(default=100, ge=1)
 
     @model_validator(mode="after")
     def _one_region_folder(self) -> TrainConfig:

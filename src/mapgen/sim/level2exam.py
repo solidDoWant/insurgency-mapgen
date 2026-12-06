@@ -218,8 +218,8 @@ def _percent(value: float) -> int:
 
 def card_lines(report: dict[str, Any]) -> list[str]:
     """The progress card lines for the exam, in plain words."""
-    mean = _mean_cross(report["results"]["policy"])
-    before = _mean_cross(report["results"]["benchmark"])
+    mean = mean_cross(report["results"]["policy"])
+    before = mean_cross(report["results"]["benchmark"])
     verdict = "passed" if report["passed"] else "not passed"
     return [
         f"objectives: takes {_percent(mean)}% of the objectives against fixed defenders, "
@@ -228,13 +228,14 @@ def card_lines(report: dict[str, Any]) -> list[str]:
     ]
 
 
-def _mean_cross(results: dict[str, dict[str, float]]) -> float:
+def mean_cross(results: dict[str, dict[str, float]]) -> float:
     return float(np.mean([_success(results, n) for n in results if n.startswith("cross/")]))
 
 
 def run(
-    policy: CommanderPolicy,
+    policy: CommanderPolicy | None,
     *,
+    policy_for: Callable[[SimMap], CommanderPolicy] | None = None,
     maps: Mapping[str, SimMap],
     inference_p99_ms: float,
     stage_index: int = 2,
@@ -249,15 +250,20 @@ def run(
 
     The benchmark builds its commander for each map; by default it is the scripted commander.
 
+    A policy that reads map tables (a learned commander) is given as `policy_for`, which builds it for each map.
+
     `inference_p99_ms` is p99 per tick from the inference benchmark of the checkpoint under test.
     """
     if not maps:
         raise ExamError("the exam needs at least one hold-out map")
+    if (policy is None) == (policy_for is None):
+        raise ExamError("give the exam a policy or a policy_for, not both and not neither")
+    build = policy_for if policy_for is not None else (lambda _m: policy)
     if not math.isfinite(inference_p99_ms) or inference_p99_ms < 0.0:
         raise ExamError("inference_p99_ms must be a finite time of at least 0")
     config = replace(config or Level2Config(stage=LEVEL2_STAGES[stage_index]), rounds=rounds, time_limit=seconds)
     results = {
-        "policy": _results(lambda _m: policy, maps, config, seed),
+        "policy": _results(build, maps, config, seed),
         "benchmark": _results(functools.cache(benchmark), maps, config, seed),
     }
     rules = pass_rules(results["policy"], results["benchmark"], inference_p99_ms, budget_ms)
@@ -300,6 +306,7 @@ __all__ = [
     "ExamError",
     "card_lines",
     "cells",
+    "mean_cross",
     "pass_rules",
     "report_bytes",
     "run",
