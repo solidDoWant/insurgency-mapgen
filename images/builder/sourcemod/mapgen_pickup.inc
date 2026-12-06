@@ -197,8 +197,8 @@ int PickupNearest(const char[] name, const float point[3])
     return best;
 }
 
-// Gives `client` the weapon `name` and draws it; -1 when the game gives none.
-int PickupGive(int client, const char[] name)
+// Gives `client` the weapon `name` and, with `draw`, draws it; -1 when the game gives none.
+int PickupGive(int client, const char[] name, bool draw = true)
 {
     int weapon = GivePlayerItem(client, name);
     if (weapon == -1)
@@ -209,7 +209,10 @@ int PickupGive(int client, const char[] name)
     {
         EquipPlayerWeapon(client, weapon);
     }
-    MeasureSwitch(client, weapon);
+    if (draw)
+    {
+        MeasureSwitch(client, weapon);
+    }
     return weapon;
 }
 
@@ -283,7 +286,8 @@ bool PickupArmTeammate(int client, int t)
     float still[3] = {0.0, 0.0, 0.0};
     TeleportEntity(g_pickupTeammate, place, NULL_VECTOR, still);
     MeasureStripWeapons(g_pickupTeammate);
-    int weapon = PickupGive(g_pickupTeammate, g_tryWeapon[t]);
+    // A throwable is drawn only after its reserve is set: the game removes one whose reserve is 0.
+    int weapon = PickupGive(g_pickupTeammate, g_tryWeapon[t], false);
     if (weapon == -1)
     {
         MeasureFail(client, "give");
@@ -299,6 +303,7 @@ bool PickupArmTeammate(int client, int t)
         MeasureFail(client, "no_ammo_type");
         return false;
     }
+    MeasureSwitch(g_pickupTeammate, weapon);
     return true;
 }
 
@@ -390,6 +395,9 @@ void PickupAct(int client, int &buttons, float now, const char[] map, int uid)
     {
         if (now - g_pickupSince >= MEASURE_PICKUP_DRAW_SECONDS)
         {
+            char active[64];
+            MeasureActiveWeapon(g_pickupTeammate, active, sizeof(active));
+            LogToGame("mapgen_puppet measure_pickup_death uid=%d weapon=%s active=%s", uid, g_tryWeapon[t], active);
             g_pickupDeathAt = now;
             ForcePlayerSuicide(g_pickupTeammate);
             g_measureStep = 2;
@@ -491,7 +499,8 @@ void PickupLoadAct(int client, int &buttons, float now, const char[] map, int ui
     }
     if (g_measureStep == 5)
     {
-        if (GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") != item)
+        // A press counts only once the drawn weapon can act, as for a reload try.
+        if (GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") != item || !WeaponReady(item) || InReload(item))
         {
             if (now - g_pickupSince >= MEASURE_PICKUP_LOAD_DRAW)
             {
@@ -501,6 +510,13 @@ void PickupLoadAct(int client, int &buttons, float now, const char[] map, int ui
             return;
         }
         g_pickupClipBefore = MeasureClip(item);
+        char list[128];
+        if (!MeasureReadMagazines(MeasureMagazines(client, item), list, sizeof(list)))
+        {
+            strcopy(list, sizeof(list), "none");
+        }
+        LogToGame("mapgen_puppet measure_pickup_load_press uid=%d weapon=%s carried=%s clip=%d reserve=%d magazines=%s",
+            uid, g_tryWeapon[t], g_tryCarried[t], g_pickupClipBefore, MeasureReserve(client, item), list);
         g_pickupPressAt = now;
         buttons |= INS_RELOAD;
         g_measureStep = 6;
