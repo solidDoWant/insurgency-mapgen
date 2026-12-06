@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -18,6 +19,7 @@ from mapgen.sim.curriculum import (
     LEVEL0_POSITIONAL,
 )
 from mapgen.sim.curriculum_run import train_curriculum
+from mapgen.sim.curriculum_trainer import CurriculumRun
 from mapgen.sim.grenadestage import GrenadeEnvironment
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.trainer import TrainConfig, read_config
@@ -70,9 +72,17 @@ def _files(folder: Path) -> dict[str, bytes]:
     }
 
 
-def test_the_curriculum_runs_all_five_stages_and_writes_the_run_folder(tmp_path: Path) -> None:
-    folder = _folder(tmp_path / "run")
-    run = train_curriculum(folder, config=folder / "source.yaml")
+@functools.cache
+def _whole_run(root: Path) -> tuple[Path, CurriculumRun]:
+    """The uninterrupted run that three tests compare against, played once per process."""
+    folder = _folder(root / "whole")
+    return folder, train_curriculum(folder, config=folder / "source.yaml")
+
+
+def test_the_curriculum_runs_all_five_stages_and_writes_the_run_folder(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    folder, run = _whole_run(tmp_path_factory.getbasetemp())
     names = [LEVEL0_MOVEMENT.name, LEVEL0_AIM.name, LEVEL0_MOVE_AND_SHOOT.name]
     names += [LEVEL0_POSITIONAL.name, LEVEL0_GRENADES.name]
     assert [r.name for r in run.results] == names
@@ -93,18 +103,18 @@ def test_the_curriculum_runs_all_five_stages_and_writes_the_run_folder(tmp_path:
         assert (folder / "replays" / f"step-{step:08d}.episode-0.light.json").exists()
 
 
-def test_two_runs_give_the_same_bytes(tmp_path: Path) -> None:
-    first, second = _folder(tmp_path / "a"), _folder(tmp_path / "b")
-    train_curriculum(first, config=first / "source.yaml")
+def test_two_runs_give_the_same_bytes(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> None:
+    first, _run = _whole_run(tmp_path_factory.getbasetemp())
+    second = _folder(tmp_path / "b")
     train_curriculum(second, config=second / "source.yaml")
     assert _files(first) == _files(second)
 
 
 def test_a_run_stopped_after_the_first_checkpoint_resumes_to_the_same_bytes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    whole, split = _folder(tmp_path / "whole"), _folder(tmp_path / "split")
-    train_curriculum(whole, config=whole / "source.yaml")
+    whole, _run = _whole_run(tmp_path_factory.getbasetemp())
+    split = _folder(tmp_path / "split")
     stopped = train_curriculum(split, config=split / "source.yaml", stop_after_checkpoints=1)
     assert stopped.stopped is not None
     assert "stopped at a checkpoint" in stopped.stopped

@@ -52,12 +52,12 @@ def _idle(sim: SimMap) -> Any:
 
 
 @functools.cache
-def _exam(benchmark: str, p99: float = BUDGET_OK) -> bytes:
+def _exam(benchmark: str) -> bytes:
     sim = _sim()
     report = level2exam.run(
         scripted_commander(sim),
         maps={"fixture_checkpoint": sim},
-        inference_p99_ms=p99,
+        inference_p99_ms=BUDGET_OK,
         rounds=2,
         seconds=45.0,
         config=CONFIG,
@@ -85,9 +85,16 @@ def test_a_commander_that_takes_objectives_a_benchmark_cannot_passes() -> None:
 
 
 def test_a_commander_over_the_inference_budget_does_not_pass() -> None:
-    report = _load(_exam("idle", DEFAULT_BUDGET_MS))
-    assert not report["rules"]["within_inference_budget"]
-    assert not report["passed"]
+    # The budget rule reads only the played results and the p99, so the passing idle exam's results are judged again
+    # with a p99 at the budget instead of playing a whole second exam.
+    report = _load(_exam("idle"))
+    assert report["inference"]["budget_ms"] == DEFAULT_BUDGET_MS
+    results = report["results"]
+    over = level2exam.pass_rules(results["policy"], results["benchmark"], DEFAULT_BUDGET_MS, DEFAULT_BUDGET_MS)
+    assert not over["within_inference_budget"]
+    assert not all(over.values())
+    under = level2exam.pass_rules(results["policy"], results["benchmark"], BUDGET_OK, DEFAULT_BUDGET_MS)
+    assert all(under.values())
 
 
 def test_the_exam_is_the_same_bytes_for_a_seed_and_carries_its_schema() -> None:
