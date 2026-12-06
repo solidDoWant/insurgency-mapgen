@@ -228,8 +228,8 @@ def test_every_run_plays_with_its_settings_and_the_results_hold_every_run(tmp_pa
     assert all(run.status == "ok" for run in result.runs)
     seen = {entry["run"]: entry["cfg"] for entry in _seen(tmp_path)}
     assert (
-        'mapgen_puppet_measure_steps "mantle,door_shot,reload_tactical,reload_empty,reload_interrupt,slide,rack"'
-        in seen["measure-1"]
+        'mapgen_puppet_measure_steps "mantle,breakable,rack_kit,'
+        'reload_tactical,reload_empty,reload_interrupt,slide,rack"' in seen["measure-1"]
     )
     assert "mapgen_puppet_count 2" in seen["fire-control"]
     assert "mapgen_puppet_count 2" in seen["grenade"]
