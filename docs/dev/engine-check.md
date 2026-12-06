@@ -126,7 +126,7 @@ One real check on a builder with these lines (total 404 s from submit to the end
 
 - The service started the work at once: the queue time was 0 s, the setup before the first server was 0.9 s and the finish after the last server was 0.2 s.
 - Each run took 6 to 9 s from the server start to the start commands. Then the plugin wrote its first line at once, and its `measure_done` line came at once after the last step. So the lead and tail times are about 0 s. The steps do cover the play time.
-- After the last line, the worker sends `quit` and waits. In 6 of 7 runs the server was still there after 30 s, and the worker stopped it. This took 60.5 s in each of the 6 runs. The seventh run took 12.7 s. This is the time that no step covers.
+- After the last line, the worker sends `quit` and waits. In 6 of 7 runs the server was still there after 30 s, and the worker stopped it. This took 60.5 s in each of the 6 runs. The seventh run took 12.7 s. This is the time that no step covers. The worker now waits 3 s for `quit` and 3 s for `terminate`, then kills the server (`ENGINE_STOP_SECONDS`), because the run is over at the last line and `log off` has closed the logs. The numbers in this list are from before that change.
 - The lane with `fire-control` and `pickup` took 274 s: 78.6 s and 195.6 s. Of each run, 60.5 s was the stop. So 121 s of the 274 s is the wait for a server to go.
 - The rest of the 404 s, about 130 s, is outside the activity. The summary cannot show it. It is the time between the submit and the start of the activity, and after the end of the activity until the service says `succeeded`. Only the state lines of the log with their times can show it.
 
