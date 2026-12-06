@@ -10,12 +10,15 @@ import pytest
 
 from mapgen.cli import main
 from mapgen.report import live, site
+from mapgen.sim.curriculum import CURRICULUM
+
+FIRST = CURRICULUM[0].name
 
 CONFIG = "name: live-test\nsteps: 100\nbc_steps: 10\n"
 
 
 def _row(step: int, **extra: Any) -> str:
-    row = {"step": step, "stage": "level0-movement-aim", "phase": "bc" if step <= 10 else "ppo", **extra}
+    row = {"step": step, "stage": FIRST, "phase": "bc" if step <= 10 else "ppo", **extra}
     return json.dumps(row, sort_keys=True) + "\n"
 
 
@@ -171,8 +174,8 @@ def test_a_malformed_line_in_the_middle_is_reported_not_served(folder: Path, bas
 
 def test_stage_states_and_step_stay_right_across_a_resume(folder: Path, base_url: str) -> None:
     stages: dict[str, Any] = {
-        "current": "level0-movement-aim",
-        "stages": {"level0-movement-aim": {"state": "training"}},
+        "current": FIRST,
+        "stages": {FIRST: {"state": "training"}},
     }
     (folder / "stages.json").write_text(json.dumps(stages), encoding="utf-8")
     (folder / "metrics.jsonl").write_text(_row(10) + _row(20) + _row(30), encoding="utf-8")
@@ -180,7 +183,7 @@ def test_stage_states_and_step_stay_right_across_a_resume(folder: Path, base_url
     # The trainer stops, resumes from step 20 and trims the lines after it, then trains on.
     (folder / "metrics.jsonl").write_text(_row(10) + _row(20), encoding="utf-8")
     assert _json(base_url + "/api/progress")["step"] == 20
-    stages["stages"]["level0-movement-aim"] = {"state": "passed", "best_checkpoint": 20}
+    stages["stages"][FIRST] = {"state": "passed", "best_checkpoint": 20}
     (folder / "stages.json").write_text(json.dumps(stages), encoding="utf-8")
     with (folder / "metrics.jsonl").open("a", encoding="utf-8") as handle:
         handle.write(_row(25))
@@ -197,7 +200,7 @@ def test_a_stage_reports_passed_plateaued_window_and_best_checkpoint(folder: Pat
         "plateau_to": 400,
         "best_checkpoint": 300,
     }
-    (folder / "stages.json").write_text(json.dumps({"stages": {"level0-movement-aim": record}}), encoding="utf-8")
+    (folder / "stages.json").write_text(json.dumps({"stages": {FIRST: record}}), encoding="utf-8")
     first = live.stages_document(folder)["stages"][0]
     assert first["passed"] is False
     assert first["plateaued"] is True
