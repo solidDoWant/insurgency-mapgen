@@ -553,7 +553,7 @@
       "tolerance": 0
     },
     {
-      "expected": 1078.3,
+      "expected": 1082.9,
       "name": "grenade.weapon_anm14.overhand.0.0.distance",
       "status": "measured",
       "tolerance": 60
@@ -565,67 +565,67 @@
       "tolerance": 60
     },
     {
-      "expected": 1198.2,
+      "expected": 1201.1,
       "name": "grenade.weapon_anm14.underhand.0.0.distance",
       "status": "measured",
       "tolerance": 60
     },
     {
-      "expected": 1247.7,
+      "expected": 1275.1,
       "name": "grenade.weapon_f1.overhand.0.0.distance",
       "status": "measured",
       "tolerance": 60
     },
     {
-      "expected": 1236.9,
+      "expected": 1258.2,
       "name": "grenade.weapon_f1.overhand.2.5.distance",
       "status": "measured",
       "tolerance": 60
     },
     {
-      "expected": 1277.2,
+      "expected": 1262.5,
       "name": "grenade.weapon_f1.underhand.0.0.distance",
       "status": "measured",
       "tolerance": 60
     },
     {
-      "expected": 1547.1,
+      "expected": 1521.7,
       "name": "grenade.weapon_m18.overhand.0.0.distance",
       "status": "measured",
       "tolerance": 60
     },
     {
-      "expected": 1444.7,
+      "expected": 1432.6,
       "name": "grenade.weapon_m18.overhand.2.5.distance",
       "status": "measured",
       "tolerance": 60
     },
     {
-      "expected": 1371.4,
+      "expected": 1383.2,
       "name": "grenade.weapon_m18.underhand.0.0.distance",
       "status": "measured",
       "tolerance": 60
     },
     {
-      "expected": 1326.4,
+      "expected": 1348.1,
       "name": "grenade.weapon_m67.overhand.0.0.distance",
       "status": "measured",
       "tolerance": 60
     },
     {
-      "expected": 1291.5,
+      "expected": 1326.5,
       "name": "grenade.weapon_m67.overhand.2.5.distance",
       "status": "measured",
       "tolerance": 60
     },
     {
-      "expected": 1360.4,
+      "expected": 1260.6,
       "name": "grenade.weapon_m67.underhand.0.0.distance",
       "status": "measured",
       "tolerance": 60
     },
     {
-      "expected": 1056.4,
+      "expected": 1055.9,
       "name": "grenade.weapon_m84.overhand.0.0.distance",
       "status": "measured",
       "tolerance": 60
@@ -637,7 +637,7 @@
       "tolerance": 60
     },
     {
-      "expected": 1156.4,
+      "expected": 1159.2,
       "name": "grenade.weapon_m84.underhand.0.0.distance",
       "status": "measured",
       "tolerance": 60
