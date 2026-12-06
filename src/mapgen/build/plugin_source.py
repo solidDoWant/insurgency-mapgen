@@ -22,7 +22,7 @@ PLUGIN_MAIN = "mapgen_puppet.sp"
 # spcomp's output when the check compiled the upload's plugin; served with the check's files.
 PLUGIN_COMPILE_LOG = "plugin-compile.log"
 # More files than the plugin has, and few enough that an upload's read cost stays bounded.
-MAX_PLUGIN_FILES = 16
+MAX_PLUGIN_FILES = 24
 SOURCE_NAME = re.compile(r"[A-Za-z0-9_]{1,64}\.(?:sp|inc|games\.txt)")
 GAMEDATA_SUFFIX = ".games.txt"
 # What a build of the plugin or a SourceMod extension looks like; refused with its own message.
