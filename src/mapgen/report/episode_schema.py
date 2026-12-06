@@ -1,11 +1,11 @@
 """The schemas of an exam episode: the light record the trainer writes and the instrumented output of a re-run.
 
 **Light record** (`replays/step-N.episode-K.light.json`, schema `episode-light/1`): just enough to re-run the
-episode exactly. `seed`, `episode` (its index in the exam batch), `checkpoint_step`, `commit`,
-`dt` (seconds per tick), `bots` (how many), `actions` (one list per tick, one integer per bot: the action the policy chose) and `keyframes` (about one per second:
-`tick` and one `[x, y, z]` per bot, to check a re-run against). A record of 60 ticks of 4 bots is about
-0.5 KB of actions and 1 KB of keyframes before compression, so a checkpoint with 8 exam episodes holds about
-12 KB, and writing it adds no measurable time to an exam.
+episode exactly. `seed`, `episode` (its index in the exam batch), `checkpoint_step`, `commit`, `dt` (seconds
+per tick), `bots` (how many), `actions` (one list per tick, one integer per bot: the action the policy chose)
+and `keyframes` (about one per second: `tick` and one `[x, y, z]` per bot, to check a re-run against). A
+record of 60 ticks of 4 bots is about 0.5 KB of actions and 1 KB of keyframes before compression, so a
+checkpoint with 8 exam episodes holds about 12 KB, and writing it adds no measurable time to an exam.
 
 **Instrumented output** (`replays/step-N.episode-K.full.json`, schema `episode-full/1`): the re-run with the
 recorded actions forced. `stage` names the curriculum stage, `fields` lists the per-bot fields the stage
