@@ -2833,6 +2833,49 @@ void MeasureNoResupplyDelay()
     }
 }
 
+// The round time of a measurement run, in game seconds. A co-op checkpoint round that runs out of time
+// ends with an Insurgent win (900 game seconds by default), and the round restart that follows takes the
+// round server down before the run is done. The game reads mp_roundtime when it enters preround
+// (CINSRules::State_Enter_PREROUND keeps it as m_flRoundLength, which State_Enter_RND_RUNNING starts the
+// timer from), so the value has to stand before the first preround. A run is cut off after 10 wall
+// minutes (the builder's engine_run_seconds), 2,400 game seconds at the timescale of 4: an hour, the
+// value tug2's test servers use (gg2_bot_smoke_suppress.md), outlasts every run.
+#define MEASURE_ROUND_SECONDS 3600
+bool g_measureRoundTimeHooked = false;
+
+// In measurement mode, sets mp_roundtime to MEASURE_ROUND_SECONDS and keeps it there: a mode config or
+// the playlist can set it again before a preround, and MeasureRoundTimeChanged puts it back. Lifts the
+// cvar's upper bound so the value is not clamped. Logs the value it holds on a measure_setting line.
+void MeasureHoldRoundTime()
+{
+    if (!Measuring())
+    {
+        return;
+    }
+    ConVar roundTime = FindConVar("mp_roundtime");
+    if (roundTime == null)
+    {
+        SetupLog("mapgen_puppet measure_setting name=mp_roundtime value=missing");
+        return;
+    }
+    if (!g_measureRoundTimeHooked)
+    {
+        roundTime.AddChangeHook(MeasureRoundTimeChanged);
+        g_measureRoundTimeHooked = true;
+    }
+    roundTime.SetBounds(ConVarBound_Upper, false);
+    roundTime.IntValue = MEASURE_ROUND_SECONDS;
+    SetupLog("mapgen_puppet measure_setting name=mp_roundtime value=%d", roundTime.IntValue);
+}
+
+public void MeasureRoundTimeChanged(ConVar convar, const char[] oldValue, const char[] newValue)
+{
+    if (Measuring() && convar.IntValue != MEASURE_ROUND_SECONDS)
+    {
+        convar.IntValue = MEASURE_ROUND_SECONDS;
+    }
+}
+
 // The supply points that a measurement puppet has to buy a kit: the value of mp_supply_token_base and
 // mp_supply_token_bot_base in the checkpoint cfg (design/game-mechanics.md, "Supply points"). The round
 // server of a build runs without that cfg, and the game refuses a buy that costs more than the supply
