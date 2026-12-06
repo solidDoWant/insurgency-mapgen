@@ -451,3 +451,57 @@ def test_the_report_holds_the_squad_slots_of_each_team_in_order_with_their_sourc
 def test_a_theater_without_squads_gives_empty_squad_lists() -> None:
     document = json.loads(th.report_json(th.load(reader({"t.theater": GEAR}), "t.theater")))
     assert document["squads"] == {"security": [], "insurgents": []}
+
+
+MODE_BASE = '"theater" { "weapons" { "weapon_rifle" { "weapon_cost" "4" } } }\n'
+MODE_THEATER = """
+"#base" "default.theater"
+"theater"
+{
+    "teams"
+    {
+        "security" { "squads" { "#Fireteam" { "#Lead" "template_rifleman" "#Gun" "template_gunner" } } }
+        "insurgents" { "squads" { "#Cell" { "#Fighter" "template_ins" } } }
+    }
+}
+"""
+
+
+def _mode_dir(tmp_path: Path) -> Path:
+    (tmp_path / "default.theater").write_text(lines(MODE_BASE), encoding="latin-1")
+    (tmp_path / "default_checkpoint.theater").write_text(lines(MODE_THEATER), encoding="latin-1")
+    return tmp_path
+
+
+def test_a_mode_theater_gives_its_squads_and_the_base_records_and_the_default_theater_has_none(tmp_path: Path) -> None:
+    directory = _mode_dir(tmp_path)
+    plain = json.loads(th.report_json(th.load_path(directory)))
+    assert plain["squads"] == {"security": [], "insurgents": []}
+    mode = json.loads(th.report_json(th.load_path(directory, "checkpoint")))
+    assert [[s["value"] for s in squad] for squad in mode["squads"]["security"]] == [
+        ["template_rifleman", "template_gunner"]
+    ]
+    assert mode["squads"]["insurgents"][0][0]["file"] == "default_checkpoint.theater"
+    assert [r["name"] for r in mode["records"]["weapons"]] == ["weapon_rifle"]
+
+
+def test_the_command_reads_a_mode_theater_with_the_mode_option(tmp_path: Path) -> None:
+    directory = _mode_dir(tmp_path)
+    run = subprocess.run(
+        [sys.executable, "-m", "mapgen.cli", "theater-records", str(directory), "--mode", "checkpoint"],
+        capture_output=True,
+        check=False,
+    )
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout)["squads"]["security"] != []
+
+
+@pytest.mark.parametrize("mode", ["../x", "a/b", "Check point", ""])
+def test_a_mode_that_is_not_a_plain_name_is_refused(tmp_path: Path, mode: str) -> None:
+    with pytest.raises(th.TheaterError):
+        th.load_path(_mode_dir(tmp_path), mode)
+
+
+def test_a_missing_mode_theater_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(th.TheaterError):
+        th.load_path(_mode_dir(tmp_path), "survival")

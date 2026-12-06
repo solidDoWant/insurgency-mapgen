@@ -31,6 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -203,17 +204,24 @@ def directory_reader(directory: Path) -> Reader:
     return read
 
 
-def load_path(path: Path) -> Theater:
+def load_path(path: Path, mode: str | None = None) -> Theater:
     """The theater at ``path``: a ``.vpk`` (its stock ``default.theater``), a theater file, or a directory
-    holding ``default.theater``."""
+    holding ``default.theater``. With ``mode`` a vpk or a directory gives ``default_<mode>.theater`` instead:
+    the theater a round of that mode loads. The squads are defined there, not in ``default.theater``."""
+    if mode is not None and not re.fullmatch(r"[a-z0-9_]+", mode):
+        raise TheaterError(f"{mode!r} is not a game mode name")
     if path.is_dir():
-        return load(directory_reader(path), "default.theater")
+        return load(directory_reader(path), "default.theater" if mode is None else f"default_{mode}.theater")
     if path.suffix.lower() == ".vpk":
         read, defaults = vpk_reader(path)
         if not defaults:
             raise TheaterError(f"{path.name} holds no scripts/theaters/default*.theater")
-        chosen = THEATER_DIR + "default.theater"
+        chosen = THEATER_DIR + ("default.theater" if mode is None else f"default_{mode}.theater")
+        if mode is not None and chosen not in defaults:
+            raise TheaterError(f"{path.name} holds no {chosen}")
         return load(read, chosen if chosen in defaults else defaults[0])
+    if mode is not None:
+        raise TheaterError("a mode needs a vpk or a directory, not a theater file")
     return load(directory_reader(path.parent), path.name)
 
 
