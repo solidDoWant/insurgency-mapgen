@@ -37,6 +37,11 @@ DEFENDER_KILLS: Final = (
     ("weapon_akm", 367),
     ("weapon_sterling", 250),
 )
+# How the report describes the defenders' split, with its caveat.
+DEFENDER_SPLIT: Final = (
+    "defenders are spread over the weapons in proportion to their gun kills in the baselines; a kill share is"
+    " not a carry share, because a better gun kills more often"
+)
 # A weapon with no measured reload times takes them from this measured weapon of the same class.
 STAND_INS: Final[Mapping[str, str]] = {
     "weapon_m16a4": "weapon_m4a1",
@@ -103,6 +108,7 @@ def report_block(table: Mapping[str, Gun] = GUNS) -> dict[str, object]:
     return {
         "attackers": list(ATTACKER_KITS),
         "defender_kills": dict(DEFENDER_KILLS),
+        "defender_split": DEFENDER_SPLIT,
         "reloads": {
             weapon: {
                 "fields": [name for name in _RELOAD_FIELDS if getattr(table[weapon], name) is None],
@@ -117,6 +123,7 @@ def report_block(table: Mapping[str, Gun] = GUNS) -> dict[str, object]:
 __all__ = [
     "ATTACKER_KITS",
     "DEFENDER_KILLS",
+    "DEFENDER_SPLIT",
     "STAND_INS",
     "attacker_weapons",
     "defender_weapons",

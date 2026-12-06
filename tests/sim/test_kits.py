@@ -90,6 +90,7 @@ def test_the_report_marks_each_stand_in_reload() -> None:
         "weapon_sterling": {"fields": ["chamber", "tactical", "empty"], "from": "weapon_ump45", "status": "stand-in"},
     }
     assert block["attackers"] == list(attacker_weapons(6))
+    assert "not a carry share" in str(block["defender_split"])
 
 
 def test_a_partly_measured_weapon_keeps_its_measured_reload_and_takes_only_the_missing_ones() -> None:
