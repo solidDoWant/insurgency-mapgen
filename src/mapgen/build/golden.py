@@ -85,6 +85,14 @@ _LISTS = (
     ("door", ("door", "input"), ("opened", "open_seconds", "pass_seconds", "closes", "close_seconds")),
     ("door_shot", ("door",), ("bullets_pass",)),
     ("breakable", ("target", "cause"), ("broke", "health", "damage")),
+    (
+        "pickup",
+        ("weapon", "held"),
+        ("picked", "longest_picked", "shortest_missed", "seconds", "swapped", "slot", "clip_kept", "reserve", "gained"),
+    ),
+    ("pickup_load", ("weapon", "carried"), ("loads",)),
+    ("drop_life", ("weapon",), ("removed", "lasted")),
+    ("drop_limit", ("weapon",), ("remaining", "capped")),
 )
 _SLIDE_THRESHOLDS = ("sprint", "gap")
 
@@ -127,7 +135,10 @@ def flatten(document: Mapping[str, object]) -> dict[str, Value]:
     ``grenade_fuse.WEAPON.MODE.fuse_seconds|fuse_start``; ``grenade_cancel.WEAPON.INPUT.detonated|kept|seconds``;
     ``grenade_death.WEAPON.dropped|offset|detonate|from_pin|fire|teammate_damage``;
     ``door.DOOR.INPUT.opened|open_seconds|pass_seconds|closes|close_seconds``; ``door_shot.DOOR.bullets_pass``;
-    ``breakable.TARGET.CAUSE.broke|health|damage``.
+    ``breakable.TARGET.CAUSE.broke|health|damage``;
+    ``pickup.WEAPON.HELD.picked|longest_picked|shortest_missed|seconds|swapped|slot|clip_kept|reserve|gained``;
+    ``pickup_load.WEAPON.CARRIED.loads``; ``drop_life.WEAPON.removed|lasted``;
+    ``drop_limit.WEAPON.remaining|capped``.
     """
     out: dict[str, object] = {}
     apex = document.get("jump_apex")
