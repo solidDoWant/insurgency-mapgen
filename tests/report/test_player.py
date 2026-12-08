@@ -351,10 +351,13 @@ def test_walls_and_drops_of_the_ground_reach_the_page_and_malformed_ones_are_dro
     assert checkpoint["maps"]["0"]["walls"] == [{"z": 70.0, "segments": [[0.0, 0.0, 5.0, 5.0]]}]
 
 
-def test_the_3d_button_is_a_primary_button_in_the_controls_before_the_views(run: Path) -> None:
+def test_the_view_switch_is_in_the_control_bar_and_the_3d_frame_sits_beside_the_2d_views(run: Path) -> None:
     body = player.page_body(run, live=False)
-    assert 'class="btn primary" id="toggle-3d"' in body
-    assert body.index('id="toggle-3d"') < body.index('id="views"')
+    bar = body[body.index('id="player-bar"') : body.index('id="stage"')]
+    assert 'id="mode-both"' in bar
+    assert 'id="play"' in bar
+    stage = body[body.index('id="stage"') :]
+    assert stage.index('id="views"') < stage.index('id="view3d"') < stage.index('id="legend"')
 
 
 def test_the_legend_names_walls_drops_and_heights() -> None:
