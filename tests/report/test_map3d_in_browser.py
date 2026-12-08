@@ -15,6 +15,7 @@ from mapgen.report import live, map3d, site
 from mapgen.report.headless_browser import Browser, Page, find_browser, launch
 from mapgen.sim.map import write_sim_map
 from mapgen.sim.regions import MESH_SUFFIX, write_mesh
+from tests.report import map3d_fixture
 from tests.report.map3d_fixture import synthetic_map, write_export
 
 pytestmark = pytest.mark.browser
@@ -195,3 +196,25 @@ def test_a_map_draws_in_a_fixed_small_number_of_calls(browser: Browser, viewer_w
         page.settle()
         # world, props, areas, five connection kinds at most, and three parts for each of the two regions
         assert 0 < page.evaluate("map3d.drawCalls()") <= 16
+
+
+def test_the_ray_agrees_with_the_matrix_when_only_a_corner_sample_sees_through(
+    browser: Browser, tmp_path: Path
+) -> None:
+    # A half-width wall between areas 0 and 1 blocks the centre-to-centre ray, but the samples
+    # halfway to the far corners see past it; the matrix links the pair, so the viewer must too.
+    sim = map3d_fixture.synthetic_map()
+    vertices = np.array([[50, -100, 0], [50, 10, 0], [50, 10, 200], [50, -100, 200]], np.float64)
+    faces = np.array([[0, 1, 2], [0, 2, 3]], np.int64)
+    mesh = CollisionMesh(vertices, faces, [False, False])
+    sim = sim.with_ray_visibility(mesh)
+    assert sim.ray_visible(10, 11)
+    assert not mesh.visible_many([[[0, 0, 64], [100, 0, 64]]])[0]
+    write_sim_map(sim, tmp_path / "export")
+    write_mesh(tmp_path / "export" / f"{map3d_fixture.NAME}{MESH_SUFFIX}", mesh)
+    map3d.write_viewer(tmp_path / "export", tmp_path / "viewer")
+    with browser.open((tmp_path / "viewer" / map3d.PAGE).as_uri(), 1280, 800) as page:
+        page.settle()
+        page.evaluate("map3d.pickArea(0)")
+        page.evaluate("map3d.pickTarget(1)")
+        assert page.evaluate("map3d.state().rayResult") == {"blocked": False, "matrix": True}

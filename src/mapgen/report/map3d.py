@@ -24,7 +24,7 @@ from typing import Final, NamedTuple
 import numpy as np
 import numpy.typing as npt
 
-from mapgen.sim.map import SimMap
+from mapgen.sim.map import MAX_RANGE, SimMap
 from mapgen.sim.regions import MAP_SUFFIX, RegionError, RegionSource, load_exported_sources, region_around
 
 SCHEMA: Final = "map3d/2"
@@ -150,6 +150,7 @@ def map_document(
             {"id": a.id, "center": [float(v) for v in a.center], "corners": [[float(v) for v in c] for c in a.corners]}
             for a in sim.areas
         ],
+        "max_range": MAX_RANGE,
         "eye_heights": [float(h) for h in sim.eye_heights],
         "edges": [list(e) for e in edges],
         "regions": list(regions),
