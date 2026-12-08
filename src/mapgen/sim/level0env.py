@@ -526,8 +526,10 @@ def _held_back(learner: MotorState, applied: IntentArrays, lag: Any, dt: Any) ->
 
 def _teacher_one(state: Level0State, action: IntentArrays) -> jax.Array:
     _, k_lag, k_learner, _ = jax.random.split(state.key, 4)
-    _, applied, lag = _applied(state, action._replace(view_change=None), k_lag)
-    learner = _held_back(jax.tree.map(lambda a: a[LEARNER], state.motors), applied, lag, state.dt)
+    _, applied, _ = _applied(state, action._replace(view_change=None), k_lag)
+    # The label is the turn decided now, from the current view: `step` holds the played view change back by
+    # the decision noise, so holding it back here as well would delay the teacher's aim twice.
+    learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
     agents, present = _known_agents(state)
     nowhere = jnp.zeros(3, jnp.float32)
     return teacher_view_change(
@@ -539,7 +541,8 @@ def _teacher_one(state: Level0State, action: IntentArrays) -> jax.Array:
 def teacher_view(state: Level0State, action: IntentArrays) -> jax.Array:
     """The view change (batch x 2, degrees) of the scripted aim of `action` this step, for every episode: the
     behaviour-cloning teacher of the learned aim (`mapgen.sim.jaxmotor.teacher_view_change`). The decision noise
-    holds the intent back as `step` does."""
+    holds the intent's choices back as `step` does; the turn is the one decided now, since `step` holds the played
+    view change back."""
     result: jax.Array = jax.vmap(_teacher_one)(state, action)
     return result
 
