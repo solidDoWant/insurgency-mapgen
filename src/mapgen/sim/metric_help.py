@@ -73,6 +73,20 @@ FAMILIES: Final[tuple[Family, ...]] = (
         ", {kind} targets only",
     ),
     Family(
+        "hit_rate_in_sight",
+        "Hit rate in sight",
+        "Share of the shots fired while the target was in sight that hit it{scope}",
+        "higher",
+        ", {kind} targets only",
+    ),
+    Family(
+        "setups_rejected",
+        "Setups rejected",
+        "Exam setups redrawn because the target was in sight for too little of the route{scope}",
+        "lower",
+        ", {kind} targets only",
+    ),
+    Family(
         "lead",
         "Lead on moving targets",
         "Degrees the view is ahead of the moving target, mean over the steps where it moved{scope}",

@@ -69,6 +69,8 @@ Every exam metric has a plain label, a one-line description and a better directi
 | `final_distance_p90` | Final distance to goal, worst tenth | ↓ | Distance in units from the goal at the end of an exam episode that 90% of episodes stay within (per kind: `KIND regions only`) |
 | `closest_distance` | Closest distance to goal | ↓ | Median of the closest distance in units the bot came to its goal in an exam episode (per kind: `KIND regions only`) |
 | `hit_rate` | Hit rate | ↑ | Share of shots that hit the target (per kind: `KIND targets only`) |
+| `hit_rate_in_sight` | Hit rate in sight | ↑ | Share of the shots fired while the target was in sight that hit it (per kind: `KIND targets only`) |
+| `setups_rejected` | Setups rejected | ↓ | Exam setups redrawn because the target was in sight for too little of the route (per kind: `KIND targets only`) |
 | `lead` | Lead on moving targets | ↑ | Degrees the view is ahead of the moving target, mean over the steps where it moved |
 | `exposed_seconds` | Seconds in sight | ↓ | Mean seconds the bot stood in the target's line of sight (per kind: `KIND scenario only`) |
 | `success` | Throws on target | ↑ | Share of grenade throws that went off close to the target (per kind: `KIND throws only`) |
