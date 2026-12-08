@@ -339,7 +339,7 @@ def _timeline(run: Run) -> str:
             )
         title = escape(LEVEL_NAMES.get(level, f"Level {level}"))
         parts.append(
-            f'<div class="track-level"><header><span class="lvl-num">L{level}</span>'
+            f'<div class="track-level" style="--cards:{len(cards)}"><header><span class="lvl-num">L{level}</span>'
             f'<h3 class="lvl-name">{title}</h3></header><ol class="track-stages">{"".join(cards)}</ol></div>'
         )
     return f'<section class="track" aria-label="Curriculum by level">{"".join(parts)}</section>'
@@ -663,7 +663,7 @@ def _episode_picker(run: Run, stem: str) -> str:
     jumps = " ".join(f'<a href="{href[k]}">{name} ({escape(k)})</a>' for name, k in notable)
     return (
         f'<div class="ep-picker"><label>Inspect episode <select data-ep-go aria-label="Episode of step {step}">'
-        f'<option value="">{len(ids)} episodes</option>{options}</select></label>'
+        f'<option value="">{len(ids)} episode{"" if len(ids) == 1 else "s"}</option>{options}</select></label>'
         '<button type="button" class="btn" data-ep-step="-1">◂ previous</button>'
         '<button type="button" class="btn" data-ep-step="1">next ▸</button>'
         f'<span class="ep-jumps">Jump to: {jumps}</span></div>'
@@ -762,6 +762,7 @@ def _checkpoints(run: Run) -> str:
             "step (gap in %)",
             unit="%",
             sub="Gap between training and hold-out, in % of training. Lower is better: hold-out is tracking training.",
+            floor_zero=True,
         )
         gap_section = _section("GAP", "Is hold-out tracking training?", f'<div class="charts wide">{chart}</div>')
     body = (

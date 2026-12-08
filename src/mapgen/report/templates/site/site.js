@@ -136,6 +136,8 @@
     var span = hi - lo || Math.abs(hi) || 1;
     var st = niceStep(span * 1.15, narrow ? 4 : 5);
     var y0 = Math.floor((lo - span * 0.06) / st) * st, y1 = Math.ceil((hi + span * 0.06) / st) * st;
+    // a chart of a share that cannot be negative starts at zero, unless a value is below it
+    if (ds.floorZero !== undefined && lo >= 0) y0 = 0;
     var dec = decimals(st);
 
     var xmin = d.xs[0].x, xmax = d.xs[d.xs.length - 1].x;

@@ -175,12 +175,11 @@ main { max-width: 2200px; margin: 0 auto; padding: clamp(1rem, 3vw, 2rem) clamp(
 
 /* ---------- curriculum track (overview hero) ---------- */
 .track {
-  display: grid; gap: 1rem 0; margin-top: 1rem;
-  grid-template-columns: var(--track-cols, repeat(auto-fit, minmax(0, 1fr)));
+  display: flex; flex-wrap: wrap; gap: 1rem 0; margin-top: 1rem;
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--r);
   padding: 1.1rem 0 1.2rem; box-shadow: var(--shadow);
 }
-.track-level { min-width: 0; padding: 0 1rem; border-left: 1px dashed var(--line); }
+.track-level { flex: var(--cards, 1) 1 calc(var(--cards, 1) * 15rem); min-width: 0; padding: 0 1rem; border-left: 1px dashed var(--line); }
 .track-level:first-child { border-left: 0; }
 .track-level > header { display: flex; align-items: baseline; gap: .5rem; margin-bottom: .9rem; }
 .lvl-num { font: 700 .72rem var(--f-mono); color: var(--panel); background: var(--ink); border-radius: 4px; padding: .12rem .35rem; }
@@ -231,7 +230,7 @@ main { max-width: 2200px; margin: 0 auto; padding: clamp(1rem, 3vw, 2rem) clamp(
 
 /* vertical track for narrow screens */
 @media (max-width: 860px) {
-  .track { grid-template-columns: 1fr; padding: 1rem 0; }
+  .track { display: grid; grid-template-columns: 1fr; padding: 1rem 0; }
   .track-level { border-left: 0; border-top: 1px dashed var(--line); padding-top: 1rem; }
   .track-level:first-child { border-top: 0; padding-top: 0; }
   .track-stages { grid-auto-flow: row; gap: 0; }
@@ -404,7 +403,7 @@ td.num, th.num { text-align: right; font-family: var(--f-mono); }
 }
 .compare-bar.on { border-color: var(--ink-2); background: color-mix(in srgb, var(--signal) 14%, var(--panel)); }
 .compare-bar .status { font: .82rem var(--f-mono); flex: 1 1 200px; }
-.ckpts { display: grid; gap: .9rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); }
+.ckpts { display: grid; gap: .9rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); }
 .ckpts.comparing { grid-auto-flow: column; grid-template-columns: none; grid-auto-columns: minmax(min(86vw, 330px), 1fr); overflow-x: auto; padding-bottom: .4rem; scroll-snap-type: x proximity; }
 .ckpts.comparing .ckpt { scroll-snap-align: start; }
 .ckpt { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: .85rem .95rem; box-shadow: var(--shadow); min-width: 0; scroll-margin-top: 120px; }
@@ -567,3 +566,8 @@ figure.view { margin: 0; }
 .ep-picker { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }
 .ep-picker select { font: inherit; max-width: 100%; }
 .ep-jumps { font: .8rem var(--f-mono); color: var(--muted); display: inline-flex; gap: .6rem; flex-wrap: wrap; }
+
+/* checkpoint tables: headers and values keep their words and digits whole; a narrow card scrolls */
+.ckpt .table-wrap { overflow-x: auto; }
+.ckpt th, .ckpt td { white-space: nowrap; overflow-wrap: normal; word-break: keep-all; }
+.ckpt td.metric { white-space: normal; min-width: 6rem; }
