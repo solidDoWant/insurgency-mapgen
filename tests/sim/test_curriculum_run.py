@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from mapgen.cli import main
+from mapgen.report import live
 from mapgen.sim import curriculum_run
 from mapgen.sim.curriculum import (
     LEVEL0_AIM,
@@ -42,6 +43,7 @@ rollout_episodes: 4
 exam_episodes: 8
 episode_seconds: 2.0
 checkpoint_every: 3
+log_every: 2
 """
 
 
@@ -68,7 +70,7 @@ def _files(folder: Path) -> dict[str, bytes]:
     return {
         str(p.relative_to(folder)): p.read_bytes()
         for p in sorted(folder.rglob("*"))
-        if p.is_file() and p.name not in {"source.yaml", "train.pid"}
+        if p.is_file() and p.name not in {"source.yaml", "train.pid", "timing.jsonl", "run.json"}
     }
 
 
@@ -152,3 +154,37 @@ def test_the_gpu_smoke_config_gives_two_checkpoints_to_each_stage() -> None:
     assert config.positional_iterations // config.checkpoint_every >= 2
     assert config.grenade_iterations // config.checkpoint_every >= 2
     assert config.continue_after_cap
+
+
+def test_the_run_folder_has_the_files_the_dashboard_reads(tmp_path_factory: pytest.TempPathFactory) -> None:
+    folder, _run = _whole_run(tmp_path_factory.getbasetemp())
+    rows = [json.loads(line) for line in (folder / "metrics.jsonl").read_text().splitlines()]
+    assert {r["stage"] for r in rows} == {s.name for s in (LEVEL0_MOVEMENT, LEVEL0_AIM, LEVEL0_MOVE_AND_SHOOT)} | {
+        LEVEL0_POSITIONAL.name,
+        LEVEL0_GRENADES.name,
+    }
+    steps = [r["step"] for r in rows]
+    assert steps == sorted(steps)
+    timing = [json.loads(line) for line in (folder / "timing.jsonl").read_text().splitlines()]
+    assert [t["step"] for t in timing] == steps
+    info = json.loads((folder / "run.json").read_text())
+    assert info["device"]
+    assert info["commit"]
+    assert info["resume_command"]
+    pages = live.render_pages(folder)
+    assert "No data yet" not in pages[f"stage-{LEVEL0_AIM.name}.html"]
+    assert info["device"].split(":")[0] in pages["run.html"]
+    progress = live.progress(folder, now=json.loads((folder / "timing.jsonl").read_text().splitlines()[-1])["time"])
+    assert progress["device"] == info["device"]
+    assert progress["episodes_per_minute"] is not None
+    assert progress["episodes_per_minute_history"]
+
+
+def test_the_overview_of_a_running_curriculum_shows_the_rate_and_the_time_left(tmp_path: Path) -> None:
+    folder = _folder(tmp_path / "run")
+    (folder / "source.yaml").write_text(CONFIG.replace("ppo_iterations: 2", "ppo_iterations: 8"), encoding="utf-8")
+    stopped = train_curriculum(folder, config=folder / "source.yaml", stop_after_checkpoints=3)
+    assert stopped.stopped is not None
+    overview = live.render_pages(folder)["index.html"]
+    assert "Left for this stage" in overview
+    assert "episodes per minute" in overview

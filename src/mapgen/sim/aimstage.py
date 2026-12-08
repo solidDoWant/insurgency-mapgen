@@ -53,7 +53,8 @@ class AimEnvironment:
         k_reset, k_play = jax.random.split(key)
         kinds = jnp.arange(self.train_config.batch) % len(aimexam.KINDS)
         env_state, obs = aimexam.reset_kinds(k_reset, self.train_config, kinds)
-        params, opt_state, _ = self.trainer._ppo_step(state.params, state.opt_state, env_state, obs, k_play)
+        params, opt_state, self.logged = self.trainer._ppo_step(state.params, state.opt_state, env_state, obs, k_play)
+        self.episodes = self.train_config.batch
         return _State(params, opt_state, state.step + 1)
 
     def save(self, state: _State) -> bytes:

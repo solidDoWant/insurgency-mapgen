@@ -15,9 +15,11 @@ state, start, duration, passing checkpoint and margin; a stage not listed there 
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
+import statistics
 from dataclasses import dataclass
 from html import escape
 from pathlib import Path
@@ -42,6 +44,42 @@ REGRESSION_DROP: Final = 0.05  # a checkpoint whose main metric is worse than th
 STALL_POINTS: Final = 3  # a metric with this many equal last values has stalled
 WEAK_SHARE: Final = 0.8  # a skill setting under this share of the best one is weak
 LEVEL_NAMES: Final = {0: "Level 0: movement and aim", 1: "Level 1: skills", 2: "Level 2: commander"}
+
+
+DOWNTIME_FACTOR: Final = 5.0  # a log interval this many times longer than the usual one is a stop, not slow work
+RATE_WINDOW: Final = 20
+
+
+def timing(folder: Path) -> dict[int, float]:
+    """Wall-clock time of each logged step, from `timing.jsonl` (a half-written last line is skipped)."""
+    path = folder / "timing.jsonl"
+    found: dict[int, float] = {}
+    if not path.is_file():
+        return found
+    for line in base._read_text(path).splitlines():
+        try:
+            row = json.loads(line)
+            if base._is_number(row["step"]) and base._is_number(row["time"]):
+                found[int(row["step"])] = float(row["time"])
+        except (ValueError, KeyError, TypeError):
+            continue
+    return found
+
+
+def intervals(rows: list[dict[str, Any]], timing: dict[int, float]) -> list[tuple[float, float, float, float]]:
+    """(step, steps, seconds, episodes) between consecutive timed log lines, without the stops."""
+    timed = [r for r in rows if int(r["step"]) in timing]
+    spans = []
+    for a, b in itertools.pairwise(timed):
+        seconds = timing[int(b["step"])] - timing[int(a["step"])]
+        steps = float(b["step"]) - float(a["step"])
+        if seconds > 0 and steps > 0:
+            episodes = float(b.get("episodes", 0) or 0) - float(a.get("episodes", 0) or 0)
+            spans.append((float(b["step"]), steps, seconds, max(episodes, 0.0)))
+    if not spans:
+        return []
+    usual = statistics.median(s[2] / s[1] for s in spans)
+    return [s for s in spans if s[2] / s[1] <= DOWNTIME_FACTOR * usual]
 
 
 @dataclass(frozen=True)
@@ -303,6 +341,30 @@ def _delta(values: list[float], step_before: float | None) -> str:
     return f'<span class="{cls}">{number(abs(change))}</span> since step {number(step_before or 0)}'
 
 
+def _progress(run: Run, current: str) -> tuple[float | None, float | None]:
+    """(seconds left for the current stage, episodes per minute) from `timing.jsonl` and the logged rows."""
+    spans = intervals(run.rows, timing(run.folder))
+    recent = spans[-RATE_WINDOW:]
+    if not recent:
+        return None, None
+    stages = run.status.get("stages", {})
+    names = [d["name"] for d in run.stages]
+    previous = stages.get(names[names.index(current) - 1]) if names.index(current) > 0 else None
+    entry = stages.get(current, {})
+    if isinstance(previous, dict) and previous.get("checkpoints"):
+        began = int(previous["checkpoints"][-1])
+    else:
+        began = int(entry.get("starts_from_checkpoint") or 0) if isinstance(entry, dict) else 0
+    cap = next(int(d["step_cap"]) for d in run.stages if d["name"] == current)
+    step = float(run.rows[-1]["step"])
+    steps_per_second = sum(s[1] for s in recent) / sum(s[2] for s in recent)
+    left = began + cap - step
+    eta = left / steps_per_second if left > 0 else None
+    episodes = sum(s[3] for s in recent)
+    rate = episodes / sum(s[2] for s in recent) * 60 if episodes > 0 else None
+    return eta, rate
+
+
 def overview(run: Run) -> str:
     current = run.status.get("current")
     names = [s["name"] for s in run.stages]
@@ -316,10 +378,15 @@ def overview(run: Run) -> str:
         stats = _stat("Stage", f"{names.index(current) + 1} of {len(names)}", escape(str(current)), "now") + _stat(
             "Step", str(int(run.status.get("step", 0)))
         )
+        eta, rate = _progress(run, str(current)) if run.rows else (None, None)
         if base._is_number(run.status.get("eta_seconds")):
-            left = _duration(float(run.status["eta_seconds"]))
+            eta = float(run.status["eta_seconds"])
+        if eta is not None:
+            left = _duration(eta)
             where += f" · about {left} left for this stage"
             stats += _stat("Left for this stage", f"≈ {left}")
+        if rate is not None:
+            stats += _stat("Rate", f"{rate:.0f} episodes per minute")
     alerts = []
     for step in sorted(_regressions(run)):
         alerts.append(

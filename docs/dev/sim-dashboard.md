@@ -50,6 +50,7 @@ Other files the site reads, all optional:
 | `curriculum.json` | The stages as above. |
 | `stages.json` | `current`, `step`, `eta_seconds` and, per stage, `state` (`training`, `exam pending`, `passed`, `failed`; a stage not listed has not started), `started`, `duration_seconds`, `checkpoint` and `margin`. |
 | `exams.json` | The trainer's exams. Each entry may add `stage`, `elo` and `skills` (the main metric for each skill setting). |
+| `metrics.jsonl`, `timing.jsonl` | One line per logged step on the run's step axis, tagged with the stage. The level-0 curriculum trainer writes a line every `log_every` steps and at every checkpoint (where it also holds the exam's training-split score of each declared metric, for the stage page curves). `timing.jsonl` gives the rate and the time left on the overview and the run page. |
 | `run.json` | `commit`, `device` and `resume_command`. |
 
 A checkpoint is a regression when its main metric (the first rule) on the training maps is more than 5 % worse than the previous exam of the same stage. A metric has stalled when its last three values in the stage are equal.

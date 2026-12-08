@@ -23,6 +23,8 @@ The run folder (`mapgen sim dashboard` reads it):
     stages.json            per stage: state, passed, plateaued, plateau_from and plateau_to, capped, best checkpoint
     exams.json             every exam, with its stage
     checkpoints/step-N.msgpack   the bytes the stage environment saves
+    metrics.jsonl, timing.jsonl  one line per logged step, tagged with the stage (when `log_every` is set)
+    run.json               the commit, the device and the resume command
 
 Nothing in the folder depends on the wall clock, so the same environments and settings give the same bytes.
 """
@@ -39,6 +41,7 @@ from typing import Any, Final, Protocol
 
 from mapgen.analyze.output import dumps
 from mapgen.sim.curriculum import CURRICULUM, StageDeclaration, curriculum_json, exam_score
+from mapgen.sim.trainer import write_log_line
 
 CURRICULUM_NAME: Final = "curriculum.json"
 STAGES_NAME: Final = "stages.json"
@@ -149,6 +152,7 @@ class CurriculumTrainer:
         checkpoint_every: int = 50,
         continue_after_cap: bool = False,
         stop_after_checkpoints: int | None = None,
+        log_every: int | None = None,
     ) -> None:
         if checkpoint_every < 1:
             raise CurriculumError("checkpoint_every must be at least 1")
@@ -162,7 +166,11 @@ class CurriculumTrainer:
         # Stop at a checkpoint when `stop` is set (SIGTERM) or after this many checkpoints of this call.
         self.stop = threading.Event()
         self.stop_after_checkpoints = stop_after_checkpoints
+        # Write a `metrics.jsonl` and `timing.jsonl` line every this many steps (None: the environments log
+        # themselves). The line holds what the environment kept of its last step in `logged`, if anything.
+        self.log_every = log_every
         self._saved = 0
+        self._episodes = 0
         self.exams: list[dict[str, Any]] = []
         self.status: dict[str, dict[str, Any]] = {}
 
@@ -171,6 +179,21 @@ class CurriculumTrainer:
         (self.run_dir / STAGES_NAME).write_bytes(dumps(stages))
         exams = {"schema": EXAMS_SCHEMA, "version": EXAMS_VERSION, "exams": self.exams}
         (self.run_dir / EXAMS_NAME).write_bytes(dumps(exams))
+
+    def _log(
+        self, decl: StageDeclaration, env: StageEnvironment, step: int, exam: dict[str, Any] | None = None
+    ) -> None:
+        line: dict[str, Any] = {"step": step, "stage": decl.name, "phase": "ppo"}
+        logged = getattr(env, "logged", None) or {}
+        if self._episodes:
+            line["episodes"] = self._episodes
+        line.update({name: round(float(value), 6) for name, value in logged.items()})
+        # The exam's training-split scores of the declared metrics, so the stage page can draw them.
+        for metric in decl.metrics:
+            score = exam_score(exam, "training", "policy", metric.key)
+            if score is not None:
+                line[metric.key] = round(score, 6)
+        write_log_line(self.run_dir, line)
 
     def _save(self, env: StageEnvironment, state: Any, step: int) -> None:
         path = checkpoint_path(self.run_dir, step)
@@ -206,10 +229,16 @@ class CurriculumTrainer:
             step += 1
             local += 1
             capped = local >= decl.step_cap
-            if local % self.checkpoint_every and not capped:
+            self._episodes += getattr(env, "episodes", 0)
+            checkpoint = local % self.checkpoint_every == 0 or capped
+            if self.log_every is not None and not checkpoint and local % self.log_every == 0:
+                self._log(decl, env, step)
+            if not checkpoint:
                 continue
             self._save(env, state, step)
             exam = {**env.exam(state), "stage": decl.name, "step": step}
+            if self.log_every is not None:
+                self._log(decl, env, step, exam)
             if hasattr(env, "record"):
                 env.record(state, step, self.run_dir)
             exams.append(exam)
@@ -247,6 +276,14 @@ class CurriculumTrainer:
             limit = self.stop_after_checkpoints
             if self.stop.is_set() or (limit is not None and self._saved >= limit):
                 raise _Stopped
+
+    def _logged_episodes(self) -> int:
+        """The episodes of the last logged step of the run folder, so a resumed run keeps counting from there."""
+        try:
+            lines = (self.run_dir / "metrics.jsonl").read_text(encoding="utf-8").splitlines()
+            return int(json.loads(lines[-1]).get("episodes", 0))
+        except (OSError, ValueError, IndexError, AttributeError):
+            return 0
 
     def _resume(self) -> tuple[list[StageResult], int, str | None] | None:
         """The finished stages, the last step and the stage to resume, read from the run folder; None: a new run."""
@@ -300,6 +337,7 @@ class CurriculumTrainer:
         resumed = self._resume() if start is None and checkpoint is None else None
         if resumed is not None:
             results, step, resuming = resumed
+            self._episodes = self._logged_episodes()
             first = len(results)
             if results and not results[-1].advances and not (self.continue_after_cap and results[-1].capped):
                 return CurriculumRun(
