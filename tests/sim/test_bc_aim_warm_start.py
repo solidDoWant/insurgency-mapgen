@@ -33,6 +33,8 @@ def _observation(yaw: float, pitch: float, target: tuple[float, float, float]) -
         target_visible=jnp.ones(1, jnp.bool_),
         target_seen=jnp.asarray([target], jnp.float32),
         target_velocity=zeros3,
+        target_age=jnp.zeros(1, jnp.float32),
+        target_never_seen=jnp.zeros(1, jnp.bool_),
         view_rate=jnp.zeros((1, 2), jnp.float32),
     )
 

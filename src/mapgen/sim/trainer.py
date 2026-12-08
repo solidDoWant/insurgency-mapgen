@@ -106,7 +106,7 @@ SCALE: Final = SPACING
 # Velocities reach the network in units of the run speed, view rates in units of `VIEW_RATE_SCALE`.
 VELOCITY_SCALE: Final = MAX_SPEED
 VIEW_RATE_SCALE: Final = 360.0
-FEATURES: Final = 3 * 3 + 5 + len(level0env.KNOBS) + 3 + 2 + 3
+FEATURES: Final = 3 * 3 + 5 + len(level0env.KNOBS) + 3 + 2 + 3 + 2
 MOVE: Final = 3
 VIEW: Final = 2  # the yaw and pitch change of the tick, in units of `episode_record.VIEW_SCALE` degrees
 GAUSSIAN: Final = MOVE + VIEW
@@ -274,6 +274,10 @@ def _view_error(obs: Observation) -> Any:
     return jnp.stack([jnp.sin(yaw), jnp.cos(yaw), pitch / (jnp.pi / 2)], axis=-1)
 
 
+# Seconds of target memory age the network distinguishes; older reads the same.
+AGE_CAP: Final = 5.0
+
+
 def features(obs: Observation) -> Any:
     """The network input of each observation in a batch: FEATURES numbers. The target is where the bot saw it
     `tracking_lag` seconds ago, never where it is now."""
@@ -292,6 +296,8 @@ def features(obs: Observation) -> Any:
         _view_error(obs),
         obs.target_velocity / VELOCITY_SCALE,
         obs.view_rate / VIEW_RATE_SCALE,
+        (jnp.minimum(obs.target_age, AGE_CAP) / AGE_CAP)[..., None],
+        obs.target_never_seen.astype(jnp.float32)[..., None],
     ]
     return jnp.concatenate(parts, axis=-1).astype(jnp.float32)
 

@@ -186,8 +186,10 @@ class Observation(NamedTuple):
     route_point: Any  # 3: where the route says the agent should be now
     target_position: Any  # 3: where the target is now (the replays and scores read it; the policy does not)
     target_visible: Any
-    target_seen: Any  # 3: where the target was `tracking_lag` seconds ago
-    target_velocity: Any  # 3: the target's velocity `tracking_lag` seconds ago minus the agent's, units per second
+    target_seen: Any  # 3: where the target was `tracking_lag` seconds ago in sight (own position if never seen)
+    target_velocity: Any  # 3: the target's sighted velocity `tracking_lag` seconds ago minus the agent's, units/s
+    target_age: Any  # seconds since the target was last in sight (0 before it was ever seen)
+    target_never_seen: Any  # the target has not been in sight yet this episode
     view_rate: Any  # 2: the agent's yaw and pitch change over the last step, degrees per second
 
 
@@ -218,8 +220,10 @@ class Level0State(NamedTuple):
     area_count: Any
     visible: Any  # A x A: which areas see each other
     bounds: Any  # A x 4: each area's rectangle (min x, min y, max x, max y)
+    links: Any  # A x D: the areas next to each area, -1 where none
+    half_width: Any  # the ground's half width along a link and around a centre, units
     sight: Any  # A x A x G x G: whether the eye in area i sees an eye at each grid point of area j
-    seen_times: Any  # S: the times of the target's last positions, newest first, NaN where empty
+    seen_times: Any  # S: the times of the target's last positions in sight, newest first, NaN where empty
     seen_points: Any  # S x 3
     velocity: Any  # 3: the agent's velocity over the last step
     view_rate: Any  # 2: the agent's yaw and pitch change over the last step, degrees per second
@@ -269,6 +273,18 @@ def _wrap(degrees: Any) -> Any:
     return (degrees + 180.0) % 360.0 - 180.0
 
 
+# The walkable ground is the strip along each link and the disc at each centre, this share of the median
+# link length wide on each side: the same ground the replay player draws.
+GROUND_HALF_WIDTH: Final = 0.275
+
+
+def _half_width(m: MicroMap | Region) -> float:
+    spans = sorted(
+        float(np.linalg.norm(m.centers[a][:2] - m.centers[b][:2])) for a, near in enumerate(m.neighbors) for b in near
+    )
+    return GROUND_HALF_WIDTH * (spans[len(spans) // 2] if spans else 100.0)
+
+
 def _map_arrays(maps: tuple[MicroMap | Region, ...]) -> tuple[np.ndarray, ...]:
     areas = max(len(m.centers) for m in maps)
     degree = max(len(n) for m in maps for n in m.neighbors)
@@ -292,7 +308,28 @@ def _map_arrays(maps: tuple[MicroMap | Region, ...]) -> tuple[np.ndarray, ...]:
             else:
                 sight[i, :n, :n] = m.sight
                 bounds[i, :n] = m.bounds
-    return centers, neighbors, counts, visible, bounds, sight
+    half_width = np.asarray([_half_width(m) for m in maps], np.float32)
+    return centers, neighbors, counts, visible, bounds, sight, half_width
+
+
+def on_ground(state: Level0State, point: jax.Array) -> jax.Array:
+    """`point` moved to the nearest place of the walkable ground (the strips along the links and the discs at
+    the area centres); a point on the ground stays where it is. Only x and y change."""
+    count = state.area_count
+    here = jnp.arange(state.centers.shape[0]) < count
+    start = state.centers[:, None, :2]
+    end = jnp.where(state.links[..., None] >= 0, state.centers[jnp.maximum(state.links, 0)][..., :2], start)
+    along = end - start
+    length = jnp.maximum((along**2).sum(-1), 1e-6)
+    t = jnp.clip(((point[:2] - start) * along).sum(-1) / length, 0.0, 1.0)
+    nearest = start + along * t[..., None]
+    offset = point[:2] - nearest
+    distance = jnp.linalg.norm(offset, axis=-1)
+    pulled = nearest + offset * (jnp.minimum(state.half_width, distance) / jnp.maximum(distance, 1e-6))[..., None]
+    cost = jnp.where(here[:, None], jnp.maximum(distance - state.half_width, 0.0), jnp.inf)
+    best = jnp.argmin(cost)
+    chosen = pulled.reshape(-1, 2)[best]
+    return jnp.where(cost.reshape(-1)[best] > 0.0, point.at[:2].set(chosen), point)
 
 
 def seen_from(state: Level0State, target_area: jax.Array, point: jax.Array) -> jax.Array:
@@ -382,14 +419,42 @@ def _reset_one(  # noqa: PLR0917
 
 
 def placed(state: Level0State) -> Level0State:
-    """`state` with the bots' positions set anew (a scenario's start): the target's track the agent sees starts
-    again at where the target now stands."""
-    seen = state.seen_points.shape[1]
+    """`state` with the bots' positions set anew (a scenario's start): the agent's memory of the target starts
+    again, and holds the target only if it is in sight at its new place."""
     target = state.motors.position[:, TARGET]
-    return state._replace(
-        seen_times=jnp.where(jnp.arange(seen) == 0, state.time[:, None], jnp.nan).astype(jnp.float32),
-        seen_points=jnp.repeat(target[:, None], seen, axis=1),
+    empty = state._replace(
+        seen_times=jnp.full_like(state.seen_times, jnp.nan),
+        seen_points=jnp.repeat(target[:, None], state.seen_points.shape[1], axis=1),
     )
+    return jax.vmap(_remember)(empty)
+
+
+def _in_sight(state: Level0State) -> jax.Array:
+    """Whether the learner's eye sees the target now."""
+    learner = state.motors.position[LEARNER]
+    target = state.motors.position[TARGET]
+    return seen_from(state, _area_of(state.centers, state.area_count, learner), target)
+
+
+def _remember(state: Level0State) -> Level0State:
+    """`state` with the target's position added to the agent's memory when it is in sight, and unchanged
+    when it is not: the agent knows only what it sees."""
+    seen = _in_sight(state)
+    times = jnp.roll(state.seen_times, 1).at[0].set(state.time)
+    points = jnp.roll(state.seen_points, 1, axis=0).at[0].set(state.motors.position[TARGET])
+    return state._replace(
+        seen_times=jnp.where(seen, times, state.seen_times),
+        seen_points=jnp.where(seen, points, state.seen_points),
+    )
+
+
+def _known_agents(state: Level0State) -> tuple[jax.Array, jax.Array]:
+    """The positions the learner's own aim may use, and which agents it knows of: the target is where it was
+    last in sight, and unknown until it has been."""
+    never = ~jnp.isfinite(state.seen_times[0])
+    agents = state.motors.position.at[TARGET].set(state.seen_points[0])
+    present = jnp.ones(2, jnp.bool_).at[TARGET].set(~never)
+    return agents, present
 
 
 def _observe(state: Level0State) -> Observation:
@@ -399,8 +464,9 @@ def _observe(state: Level0State) -> Observation:
     learner_area = _area_of(state.centers, state.area_count, learner.position)
     target_area = _area_of(state.centers, state.area_count, target.position)
     when = state.time - learner.tracking_lag
-    seen = lagged_point(state.seen_times, state.seen_points, when)
-    before = lagged_point(state.seen_times, state.seen_points, when - state.dt)
+    never = ~jnp.isfinite(state.seen_times[0])
+    seen = jnp.where(never, learner.position, lagged_point(state.seen_times, state.seen_points, when))
+    before = jnp.where(never, learner.position, lagged_point(state.seen_times, state.seen_points, when - state.dt))
     return Observation(
         time=state.time,
         position=learner.position,
@@ -413,6 +479,8 @@ def _observe(state: Level0State) -> Observation:
         target_visible=state.visible[learner_area, target_area],
         target_seen=seen,
         target_velocity=(seen - before) / state.dt - state.velocity,
+        target_age=jnp.where(never, 0.0, state.time - state.seen_times[0]).astype(jnp.float32),
+        target_never_seen=never,
         view_rate=state.view_rate,
     )
 
@@ -450,10 +518,10 @@ def _teacher_one(state: Level0State, action: IntentArrays) -> jax.Array:
     _, k_lag, k_learner, _ = jax.random.split(state.key, 4)
     _, applied, _ = _applied(state, action._replace(view_change=None), k_lag)
     learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
-    present = jnp.ones(2, jnp.bool_)
+    agents, present = _known_agents(state)
     nowhere = jnp.zeros(3, jnp.float32)
     return teacher_view_change(
-        learner, applied, state.time, state.dt, state.motors.position, present, nowhere, jnp.bool_(False), k_learner
+        learner, applied, state.time, state.dt, agents, present, nowhere, jnp.bool_(False), k_learner
     )
 
 
@@ -477,11 +545,14 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
         has_move_point=jnp.bool_(True), move_point=state.target_route[state.target_next]
     )
     agents = state.motors.position
+    known, known_present = _known_agents(state)
     present = jnp.ones(2, jnp.bool_)
     nowhere = jnp.zeros(3, jnp.float32)
     no_walk = jnp.bool_(False)
-    learner = motor_step(learner, applied, now, state.dt, agents, present, nowhere, no_walk, k_learner)
+    learner = motor_step(learner, applied, now, state.dt, known, known_present, nowhere, no_walk, k_learner)
     target = motor_step(target, target_intent, now, state.dt, agents, present, nowhere, no_walk, k_target)
+    # Nothing walks through a wall: the ground is all there is to stand on.
+    learner = learner._replace(position=on_ground(state, learner.position))
     velocity = (learner.position - before.position) / state.dt
     view_rate = jnp.stack([_wrap(learner.yaw - before.yaw), learner.pitch - before.pitch]) / state.dt
     last = state.route.shape[0] - 1
@@ -518,11 +589,10 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
         history=history,
         lag=lag,
         reached=state.reached | near,
-        seen_times=jnp.roll(state.seen_times, 1).at[0].set(time),
-        seen_points=jnp.roll(state.seen_points, 1, axis=0).at[0].set(target.position),
         velocity=velocity,
         view_rate=view_rate.astype(jnp.float32),
     )
+    new = _remember(new)
     return (
         new,
         _observe(new),
@@ -560,7 +630,9 @@ def _reset_batch(  # noqa: PLR0917
 def reset(key: jax.Array, config: Level0Config) -> tuple[Level0State, Observation]:
     """`config.batch` new episodes from `key`: maps of the configured side of the split, routes, targets
     and knobs."""
-    centers, neighbors, counts, visible, bounds, sight = (jnp.asarray(a) for a in _map_arrays(config.maps()))
+    centers, neighbors, counts, visible, bounds, sight, half_width = (
+        jnp.asarray(a) for a in _map_arrays(config.maps())
+    )
     ranges = jnp.asarray([config.knob_ranges[name] for name in KNOBS], jnp.float32)
     route_points, history = _route_points(config), _history_length(config)
     seen = _seen_length(config)
@@ -605,12 +677,15 @@ def reset(key: jax.Array, config: Level0Config) -> tuple[Level0State, Observatio
         area_count=episode_count,
         visible=visible[map_id],
         bounds=bounds[map_id],
+        links=neighbors[map_id],
+        half_width=half_width[map_id],
         sight=sight[map_id],
-        seen_times=jnp.tile(jnp.asarray([0.0] + [math.nan] * (seen - 1), jnp.float32), (batch, 1)),
+        seen_times=jnp.full((batch, seen), jnp.nan, jnp.float32),
         seen_points=jnp.repeat(motors.position[:, TARGET][:, None], seen, axis=1),
         velocity=jnp.zeros((batch, 3), jnp.float32),
         view_rate=jnp.zeros((batch, 2), jnp.float32),
     )
+    state = jax.vmap(_remember)(state)
     return state, jax.vmap(_observe)(state)
 
 
