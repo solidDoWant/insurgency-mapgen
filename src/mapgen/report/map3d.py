@@ -182,10 +182,15 @@ def page_html(maps: Sequence[str], dashboard: bool = False) -> str:
         '<label><input type="checkbox" id="show-props" checked> props</label>'
         '<label><input type="checkbox" id="show-areas" checked> areas</label>'
         '<label><input type="checkbox" id="show-regions" checked> regions</label>'
+        '<label><input type="checkbox" id="cut-on" checked> height cut</label>'
+        '<label><input type="range" id="cut-height" min="0" max="1" step="1" value="1"> '
+        '<span id="cut-value">0</span></label>'
+        '<label><input type="checkbox" id="areas-on-top"> areas on top</label>'
         f"<span>Connections: {kinds}</span>"
         '<button id="reset-view" type="button">Reset view</button></div>'
         '<div class="bar" id="help">Drag: orbit. Right drag or Shift+drag: pan. Wheel: zoom. W A S D Q E: fly. '
-        "Click an area: show what it sees. Alt+click another area: draw the ray to it.</div>"
+        "Click an area: show what it sees, move the view to it and cut the geometry above it. "
+        "Alt+click another area: draw the ray to it.</div>"
         '<div id="view"></div><div id="info" aria-live="polite"></div>'
         f'<script src="{THREE}"></script><script src="{SCRIPT}"></script></body></html>'
     )
