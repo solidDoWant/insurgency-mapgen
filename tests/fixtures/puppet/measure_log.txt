@@ -32,3 +32,17 @@ L 12/03/2026 - 10:05:10: mapgen_puppet measure step map=fixture_measure uid=2 na
 L 12/03/2026 - 10:05:20: mapgen_puppet measure door_shot map=fixture_measure uid=2 door=door_prop_use class=prop_door_rotating weapon=weapon_rifle_a shots=5 through=0
 L 12/03/2026 - 10:05:30: mapgen_puppet measure breakable map=fixture_measure uid=2 target=breakable_window class=func_breakable_surf cause=bullet weapon=weapon_rifle_a health=-1 damage=40 broke=1
 L 12/03/2026 - 10:05:40: mapgen_puppet measure step map=fixture_measure uid=2 name=breakable weapon=weapon_rifle_a status=ok reason=none tries=1 failed=0
+L 12/03/2026 - 10:06:00: mapgen_puppet measure pickup map=fixture_measure uid=2 weapon=weapon_shotgun_a held=weapon_rifle_a distance=48 picked=1 seconds=0 swapped=1 slot=0 clip=5 loaded=5 reserve=0 gained=1
+L 12/03/2026 - 10:06:10: mapgen_puppet measure step map=fixture_measure uid=2 name=pickup weapon=weapon_shotgun_a status=ok reason=none tries=1 failed=0
+L 12/03/2026 - 10:06:20: mapgen_puppet measure pickup_load map=fixture_measure uid=2 weapon=weapon_shotgun_a carried=weapon_shotgun_a loaded=1
+L 12/03/2026 - 10:06:30: mapgen_puppet measure drop_life map=fixture_measure uid=2 weapon=weapon_shotgun_a lasted=30 watch=120
+L 12/03/2026 - 10:06:40: mapgen_puppet measure drop_limit map=fixture_measure uid=2 weapon=weapon_shotgun_a dropped=8 remaining=8
+L 12/03/2026 - 10:07:00: mapgen_puppet measure ladder map=fixture_measure uid=2 direction=up height=240 seconds=2 mount=0.25 dismount=0.5 eye_low=60 eye_high=64 shots=0 aim=1
+L 12/03/2026 - 10:07:10: mapgen_puppet measure ladder map=fixture_measure uid=2 direction=down height=240 seconds=2 mount=0.5 dismount=0.25 eye_low=60 eye_high=64 shots=-1 aim=-1
+L 12/03/2026 - 10:07:20: mapgen_puppet measure step map=fixture_measure uid=2 name=ladder weapon=none status=ok reason=none tries=2 failed=0
+L 12/03/2026 - 10:07:30: mapgen_puppet measure ladder_exit map=fixture_measure uid=2 input=jump left=1 speed=0
+L 12/03/2026 - 10:07:40: mapgen_puppet measure step map=fixture_measure uid=2 name=ladder_exit weapon=none status=ok reason=none tries=1 failed=0
+L 12/03/2026 - 10:07:50: mapgen_puppet measure crouch map=fixture_measure uid=2 eye=44
+L 12/03/2026 - 10:08:00: mapgen_puppet measure crouch_gap map=fixture_measure uid=2 stance=1 gap=56 passed=1
+L 12/03/2026 - 10:08:10: mapgen_puppet measure crouch_gap map=fixture_measure uid=2 stance=1 gap=48 passed=0
+L 12/03/2026 - 10:08:20: mapgen_puppet measure step map=fixture_measure uid=2 name=crouch_gap weapon=none status=ok reason=none tries=2 failed=0

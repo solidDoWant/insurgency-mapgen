@@ -16,7 +16,7 @@ import pytest
 from mapgen.build import engine_gate
 from mapgen.build.engine_check import AIM_RANGE_DISTANCES, AIM_RANGE_SEED, aim_range_document, draw_aim_offsets
 from mapgen.build.engine_gate import EXIT_QUEUED, QUEUED_MARK, is_renovate, main, pack_check, run_gate
-from mapgen.build.gateway import read_engine_check_upload
+from mapgen.build.gateway import UploadError, read_engine_check_upload
 from mapgen.build.plugin_source import source_sha256
 from mapgen.build.puppet_level0 import AimErrors
 from mapgen.build.remote import BuildQueuedError, Gateway, RemoteBuildError
@@ -225,8 +225,18 @@ def test_the_log_shows_the_seconds_after_submit_at_each_state_and_the_phase_time
     summary = _summary(
         compile_seconds=41.5,
         plugin_compile_seconds=7.25,
+        engine_setup_seconds=12.0,
+        engine_finish_seconds=3.5,
         engine_runs=[
-            {"name": "aim", "seconds": 100.0, "start_seconds": 30.5, "status": "ok"},
+            {
+                "name": "aim",
+                "seconds": 100.0,
+                "start_seconds": 30.5,
+                "lead_seconds": 20.0,
+                "tail_seconds": 40.0,
+                "stop_seconds": 60.5,
+                "status": "ok",
+            },
             {"name": "measure-1", "seconds": 90.0, "status": "ok"},
         ],
     )
@@ -245,6 +255,13 @@ def test_the_log_shows_the_seconds_after_submit_at_each_state_and_the_phase_time
     assert "phase plugin compile: 7.2 s" in said or "phase plugin compile: 7.3 s" in said
     assert "phase run aim: server start 30.5 s, play 69.5 s, total 100.0 s" in said
     assert "phase run measure-1: 90.0 s" in said
+    assert "phase run aim: 60.5 s from the end of the run until the server is gone" in said
+    assert "phase engine setup before the first server: 12.0 s" in said
+    assert "phase engine finish after the last server: 3.5 s" in said
+    assert (
+        "phase run aim: 20.0 s from the start commands to the plugin's first line, 40.0 s from the last step to the end"
+        in said
+    )
     assert any(line.startswith("downloaded 3 files in ") for line in said), said
 
 
@@ -437,3 +454,14 @@ def test_an_aim_range_wall_without_enough_shots_has_no_data(tmp_path: Path) -> N
     passed, said = _aim_range_gate(tmp_path, offsets)
     assert not passed
     assert any(line.startswith("FAIL aim_range: no_data") for line in said), said
+
+
+def test_the_theater_name_goes_into_the_upload_options_and_is_off_by_default(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    assert read_engine_check_upload(pack_check(repo))[0].theater is None
+    assert read_engine_check_upload(pack_check(repo, "tug39"))[0].theater == "tug39"
+
+
+def test_a_theater_name_that_is_not_a_file_stem_is_refused_by_the_service(tmp_path: Path) -> None:
+    with pytest.raises(UploadError):
+        read_engine_check_upload(pack_check(_repo(tmp_path), "../x; quit"))

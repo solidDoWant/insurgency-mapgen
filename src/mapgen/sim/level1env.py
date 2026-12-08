@@ -1,0 +1,464 @@
+"""The level-1 training environment: bots play goals on a region of a stock map, level 0 plays the motion.
+
+`Level1Env` is a batch of rounds of one region of a stock map (`mapgen.sim.regionmap.region_sim_map`) on the JAX
+core (`mapgen.sim.jaxbatch.JaxBatch`). The learner is team 2: `Level1Config.learners` bots, each given one
+goal per decision. A goal is a `mapgen.sim.jaxskills.Goals` row in its small form (`Action`): a kind (move to an
+area, hold an angle, clear a room, follow a route; `NO_GOAL` keeps the bot standing), an area, the point a hold
+watches and up to `ROUTE_WIDTH` areas. The goals and the spawns are nav areas of the region. One decision runs
+the level-1 skills (`mapgen.sim.jaxskills`) and level 0 (`mapgen.sim.jaxmotor`) for the ticks of one decision
+step (`mapgen.sim.policy.DECISION_STEP`, 10 Hz). Opponents (team 3) are passive: they stand still, and with
+`Level1Config.opponents == "shooting"` they shoot what they see.
+
+Level 0 is frozen. `scripted_level0` is the scripted one; `frozen_level0` wraps a level-0 function that has
+parameters (a checkpoint) so that no gradient reaches them.
+
+The observation and the action are the two small named tuples `Observation` and `Action`; nothing else of the
+environment depends on their layout. The environment gives no reward: it gives what happened in a step
+(`StepInfo`) for a reward to be made from.
+
+What a stage switches on (`Level1Config.stage`): `teammates` off keeps one bot in each team; the doors, climbs,
+explosives and flash switches are those of `mapgen.sim.features`. `level1_envs` plays the regions of the sampler,
+never a held-out map unless asked.
+
+Combat (`Level1Config.combat`) gives every bot the gun of its class kit (`mapgen.sim.kits`): fire cycles,
+magazines and reloads come from `mapgen.sim.jaxguns` through the engagement hook, with no combat rules of this
+module's own. Each episode samples, from the seed, the level-0 skill knobs of every bot
+(`mapgen.sim.settings.Level0Knobs`, inside `KNOB_RANGES`) and the server settings (`sample_settings`). Both are in
+the observation (`Observation.knobs`, `Observation.settings`), so a policy can adapt to them. The reaction time
+changes the engagement; the other knobs are inputs for the learned level 0. With the stage's `respawns` switch on,
+the region gets one synthetic stage whose spawn zones are the nav areas the bots spawn in, and the checkpoint
+rules' reinforcement waves (`mapgen.sim.jaxbatch.JaxCheckpointRules`, with the sampled wave counts and ratios)
+bring dead bots back there; with it off nobody respawns.
+"""
+
+from __future__ import annotations
+
+import functools
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
+from typing import Any, Final, Literal, NamedTuple
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.sim.core import TICK, AgentSpec
+from mapgen.sim.curriculum import LEVEL1_1V1
+from mapgen.sim.explosives import ExplosiveTables
+from mapgen.sim.features import CurriculumStage
+from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam
+from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.jaxmotor import IntentArrays, command, idle_intents
+from mapgen.sim.jaxskills import (
+    NO_GOAL,
+    JaxSkillParams,
+    SkillState,
+    jax_skill_params,
+    no_goals,
+    skill_state,
+    skills,
+)
+from mapgen.sim.kits import attacker_weapons, kit_guns
+from mapgen.sim.map import SimMap, SimStage, SimZone
+from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
+from mapgen.sim.regionmap import region_sim_map
+from mapgen.sim.regions import Region, RegionSource, sample_regions
+from mapgen.sim.settings import ROUND_SERVER, GameSettings, Level0Knobs, sample_settings
+from mapgen.sim.skill_params import SkillParams
+
+LEARNER_TEAM, OPPONENT_TEAM = 2, 3
+# The most areas of a route or a room in one goal.
+ROUTE_WIDTH: Final = 4
+DEFAULT_KIT: Final = (("frag", 1), ("smoke", 1))
+# The level-0 knobs a bot may have, as (lowest, highest) by field of `Level0Knobs`: the reaction time of
+# 150 to 600 ms is the owner's range; the others are interim until calibration fits them.
+KNOB_RANGES: Final[dict[str, tuple[float, float]]] = {
+    "reaction_time": (0.15, 0.6),
+    "aim_spread": (0.5, 4.0),
+    "tracking_lag": (0.0, 0.3),
+    "turn_rate": (180.0, 540.0),
+}
+KNOB_NAMES: Final = tuple(KNOB_RANGES)
+# The server settings the policies see, by `GameSettings` field: the respawn waves of the region.
+SETTING_NAMES: Final = (
+    "wave_count_attackers",
+    "wave_count_defenders",
+    "wave_count_defenders_per_obj",
+    "wave_dpr_attackers",
+    "wave_dpr_defenders",
+)
+Opponents = Literal["passive", "shooting"]
+# Level 0: the intents of a team in, its orders out. The first argument is the level-0 parameters.
+Level0 = Callable[[Any, IntentArrays], TeamOrders]
+
+
+class Level1EnvError(ValueError):
+    """A configuration the environment cannot run."""
+
+
+@dataclass(frozen=True)
+class Level1Config:
+    """The configuration of a level-1 environment."""
+
+    stage: CurriculumStage = LEVEL1_1V1.stage
+    learners: int = 3
+    opponents_count: int = 3
+    rounds: int = 4
+    episode_seconds: float = 30.0
+    opponents: Opponents = "passive"
+    kit: tuple[tuple[str, int], ...] = DEFAULT_KIT
+    combat: bool = True
+    settings: GameSettings = ROUND_SERVER
+
+    def __post_init__(self) -> None:
+        if self.learners < 1 or self.opponents_count < 1 or self.rounds < 1:
+            raise Level1EnvError("learners, opponents_count and rounds must each be at least 1")
+        if not self.episode_seconds >= DECISION_STEP:
+            raise Level1EnvError("episode_seconds must be at least one decision step")
+        if self.opponents not in ("passive", "shooting"):
+            raise Level1EnvError(f"opponents must be 'passive' or 'shooting', not {self.opponents!r}")
+
+    def team_sizes(self) -> tuple[int, int]:
+        """Learners and opponents as the stage plays them: one each without teammates."""
+        if self.stage.features.teammates:
+            return self.learners, self.opponents_count
+        return 1, 1
+
+
+@dataclass(frozen=True)
+class Level1Episode:
+    """What one reset sampled: the knobs of each bot (learners first, then opponents) and the server settings."""
+
+    knobs: tuple[Level0Knobs, ...]
+    settings: GameSettings
+
+    def knob_matrix(self, bots: int) -> np.ndarray[Any, Any]:
+        """The first `bots` bots' knob values, one row each, in the order of `KNOB_NAMES`."""
+        return np.array([[getattr(k, n) for n in KNOB_NAMES] for k in self.knobs[:bots]], np.float32)
+
+    def settings_vector(self) -> np.ndarray[Any, Any]:
+        return np.array([float(getattr(self.settings, n)) for n in SETTING_NAMES], np.float32)
+
+
+def sample_episode(config: Level1Config, seed: int, bots: int) -> Level1Episode:
+    """The knobs of `bots` bots and the server settings of an episode: the same for the same seed."""
+    rng = np.random.default_rng(np.random.SeedSequence([seed, 1]))
+    knobs = tuple(Level0Knobs(**{n: float(rng.uniform(*KNOB_RANGES[n])) for n in KNOB_NAMES}) for _ in range(bots))
+    return Level1Episode(knobs, sample_settings(int(rng.integers(2**31 - 1)), config.settings))
+
+
+class Action(NamedTuple):
+    """One goal per learner (L, or R x L in a batch): its `kind` (`mapgen.sim.jaxskills`: `NO_GOAL`, `MOVE_TO`,
+    `FOLLOW_ROUTE`, `HOLD_ANGLE` or `CLEAR_ROOM`), `area` (a nav area id, -1 for none), `point` (what a hold
+    watches, 3) and `waypoints` (the areas of a route or a room, `ROUTE_WIDTH` ids, -1 padded)."""
+
+    kind: Any
+    area: Any
+    point: Any
+    waypoints: Any
+
+
+def no_action(players: int) -> Action:
+    return Action(
+        jnp.full(players, NO_GOAL, jnp.int32),
+        jnp.full(players, -1, jnp.int32),
+        jnp.zeros((players, 3), jnp.float32),
+        jnp.full((players, ROUTE_WIDTH), -1, jnp.int32),
+    )
+
+
+class Observation(NamedTuple):
+    """What the learner sees, with a leading axis of rounds (R) and L learners."""
+
+    time: Any  # R: game seconds
+    alive: Any  # R x L
+    area: Any  # R x L: the nav area id of each learner
+    position: Any  # R x L x 3
+    sees_enemy: Any  # R x L
+    enemies_alive: Any  # R: opponents alive
+    goal_kind: Any  # R x L: the standing goal's kind
+    goal_area: Any  # R x L: the standing goal's area
+    ammo: Any  # R x L: rounds in each learner's magazine (0 without combat)
+    magazines: Any  # R x L: spare magazines each learner carries
+    knobs: Any  # L x len(KNOB_NAMES): each learner's level-0 knobs, sampled for the episode
+    settings: Any  # len(SETTING_NAMES): the episode's server settings
+
+
+class StepInfo(NamedTuple):
+    """What happened in one step, per round (R): enemy lives taken, own lives lost and whether the round is over."""
+
+    kills: Any
+    deaths: Any
+    done: Any
+
+
+def scripted_level0(params: Any, intents: IntentArrays) -> TeamOrders:
+    """The scripted level 0: the move, stance, aim, fire, reload and throw intents pass through."""
+    del params
+    return command(intents, requests=True)
+
+
+def frozen_level0(level0: Level0, params: Any) -> Callable[[IntentArrays], TeamOrders]:
+    """`level0` with its `params` held fixed: the gradient of anything with respect to them is zero."""
+    fixed = jax.tree.map(jax.lax.stop_gradient, params)
+    return lambda intents: level0(fixed, intents)
+
+
+class GoalState(NamedTuple):
+    """The goals the learner's bots stand on: the action, set by the host between decisions."""
+
+    kind: Any
+    area: Any
+    point: Any
+    waypoints: Any
+
+
+class LearnerState(NamedTuple):
+    goals: GoalState
+    skills: SkillState
+
+
+def _area_center(ids: Any, centers: Any, area: Any) -> Any:
+    i = jnp.clip(jnp.searchsorted(ids, area), 0, ids.shape[0] - 1)
+    return jnp.where((ids[i] == area)[..., None], centers[i], 0.0)
+
+
+def _learners(
+    bound: tuple[Any, Any, Callable[[IntentArrays], TeamOrders]],
+    obs: TeamObservations,
+    state: LearnerState,
+    params: JaxSkillParams,
+    key: jax.Array,
+) -> tuple[TeamOrders, LearnerState]:
+    ids, centers, level0 = bound
+    g = state.goals
+    live = obs.alive & obs.active
+    count = (g.waypoints >= 0).sum(axis=1).astype(jnp.int32)
+    goals = no_goals(g.kind.shape[0], ROUTE_WIDTH)._replace(
+        kind=jnp.where(live, g.kind, NO_GOAL).astype(jnp.int32),
+        area=g.area,
+        point=g.point,
+        waypoints=g.waypoints,
+        count=count,
+        centers=_area_center(ids, centers, g.waypoints),
+    )
+    intents, skill = skills(obs, goals, state.skills, params, key)
+    return level0(intents), LearnerState(g, skill)
+
+
+def _opponents(
+    shoot: bool, obs: TeamObservations, state: SkillState, params: JaxSkillParams, key: jax.Array
+) -> tuple[TeamOrders, SkillState]:
+    players = obs.alive.shape[0]
+    if not shoot:
+        return command(idle_intents(players)), state
+    intents, state = skills(obs, no_goals(players, 1), state, params, key)
+    return command(intents), state
+
+
+class Level1Env:
+    """A batch of level-1 rounds on one region: build one, then `step` it with goals."""
+
+    def __init__(
+        self,
+        sim_map: SimMap,
+        config: Level1Config,
+        seed: int,
+        *,
+        first_round: int = 0,
+        explosive_tables: ExplosiveTables | None = None,
+        level0: Callable[[IntentArrays], TeamOrders] | None = None,
+        episode: Level1Episode | None = None,
+    ) -> None:
+        features = config.stage.features
+        if not sim_map.areas:
+            raise Level1EnvError(f"map {sim_map.map_name!r} has no areas")
+        self.config, self.seed = config, seed
+        self.sim_map = features.play_map(sim_map)
+        self.learners, opponents = config.team_sizes()
+        ids = [a.id for a in self.sim_map.areas]
+        agents = [AgentSpec(LEARNER_TEAM, tuple((i,) for i in ids)) for _ in range(self.learners)] + [
+            AgentSpec(OPPONENT_TEAM, tuple((i,) for i in ids)) for _ in range(opponents)
+        ]
+        self.explosives = features.explosives
+        throws = any(self.explosives.enabled())
+        if throws and explosive_tables is None:
+            raise Level1EnvError("a stage with explosives on needs the explosive tables of the map")
+        hooks: list[Any] = [self._policies(len(agents), level0 or functools.partial(scripted_level0, None))]
+        if throws and explosive_tables is not None:
+            kit = dict(config.kit)
+            hooks.append(
+                JaxExplosives(explosive_tables, [kit] * len(agents), features=self.explosives, policy_throws=True)
+            )
+        # An exam passes the episode it wants; training lets the seed draw one.
+        self.episode = episode or sample_episode(config, seed, len(agents))
+        weapons = attacker_weapons(len(agents))
+        reactions = [k.reaction_time for k in self.episode.knobs[: self.learners]]
+        reactions += [k.reaction_time for k in self.episode.knobs[self.learners : len(agents)]]
+        self._engagement = JaxEngagement(
+            ["rifle"] * len(agents), reactions=reactions, guns=kit_guns(weapons) if config.combat else None
+        )
+        hooks.append(self._engagement)
+        if features.respawns:
+            self.sim_map = self._with_spawn_zones(self.sim_map)
+            self.rules: JaxCheckpointRules | None = JaxCheckpointRules(
+                self.sim_map, features.game_settings(self.episode.settings)
+            )
+            hooks.append(self.rules)
+        else:
+            self.rules = None
+        self.batch = JaxBatch(
+            self.sim_map,
+            agents,
+            seed=seed,
+            rounds=config.rounds,
+            first_round=first_round,
+            time_limit=config.episode_seconds,
+            hooks=tuple(hooks),
+            ends_on_arrival=False,
+        )
+        self._ticks = max(1, round(DECISION_STEP / TICK))
+        self._players = np.flatnonzero(self.batch.team == LEARNER_TEAM)
+
+    @staticmethod
+    def _with_spawn_zones(sim: SimMap) -> SimMap:
+        """The map with one stage, no objective, whose spawn zones are every area the bots may spawn in."""
+        areas = tuple(sorted(a.id for a in sim.areas))
+        stage = SimStage(
+            0,
+            None,
+            SimZone("spawn", LEARNER_TEAM, (), areas),
+            SimZone("spawn", OPPONENT_TEAM, (), areas),
+        )
+        return replace(sim, attacking_team=LEARNER_TEAM, stages=(stage,))
+
+    def _policies(self, agents: int, level0: Callable[[IntentArrays], TeamOrders]) -> JaxPolicies:
+        sim = self.sim_map
+        ordered = sorted(sim.areas, key=lambda a: a.id)
+        ids = jnp.asarray([a.id for a in ordered], jnp.int32)
+        centers = jnp.asarray([a.center for a in ordered], jnp.float32)
+        shoot = self.config.opponents == "shooting"
+
+        def learner_init(players: int) -> LearnerState:
+            action = no_action(players)
+            return LearnerState(GoalState(*action), skill_state(players, agents, ROUTE_WIDTH))
+
+        def opponent_init(players: int) -> SkillState:
+            return skill_state(players, agents, 1)
+
+        params = jax_skill_params(SkillParams())
+        teams = {
+            LEARNER_TEAM: JaxTeam(functools.partial(_learners, (ids, centers, level0)), learner_init, params),
+            OPPONENT_TEAM: JaxTeam(functools.partial(_opponents, shoot), opponent_init, params),
+        }
+        return JaxPolicies(sim, teams, [int(a.id) for a in ordered])
+
+    @property
+    def time(self) -> float:
+        return float(self.batch.time)
+
+    @property
+    def done(self) -> bool:
+        return bool(self.batch.finished)
+
+    def observation(self) -> Observation:
+        """What the learner sees now."""
+        batch, state, players = self.batch, self.batch.state, self._players
+        own = batch.hook_state[0]
+        rounds = self.config.rounds
+        opponents = batch.team == OPPONENT_TEAM
+        ammo = np.zeros((rounds, len(players)), np.int32)
+        magazines = np.zeros((rounds, len(players)), np.int32)
+        if self.config.combat:
+            gun = batch.hook_state[batch.hooks.index(self._engagement)]
+            ammo = np.asarray(gun["gun_clip"])[:, players].astype(np.int32)
+            magazines = (np.asarray(gun["gun_mags"])[:, players] > 0).sum(axis=-1).astype(np.int32)
+        return Observation(
+            time=jnp.full(rounds, self.time, jnp.float32),
+            alive=jnp.asarray(np.asarray(state["alive"])[:, players]),
+            area=jnp.asarray(batch.area_ids[:, players].astype(np.int32)),
+            position=jnp.asarray(np.asarray(state["positions"])[:, players]),
+            sees_enemy=jnp.asarray(np.asarray(state["seen_enemy"])[:, players] >= 0),
+            enemies_alive=jnp.asarray(np.asarray(state["alive"])[:, opponents].sum(axis=1).astype(np.int32)),
+            goal_kind=jnp.asarray(own[f"state.{LEARNER_TEAM}.0"]),
+            goal_area=jnp.asarray(own[f"state.{LEARNER_TEAM}.1"]),
+            ammo=jnp.asarray(ammo),
+            magazines=jnp.asarray(magazines),
+            knobs=jnp.asarray(self.episode.knob_matrix(self.learners)),
+            settings=jnp.asarray(self.episode.settings_vector()),
+        )
+
+    def set_action(self, action: Action) -> None:
+        """Give the learners these goals (R x L arrays) from the next tick."""
+        own = self.batch.hook_state[0]
+        for k, (name, value) in enumerate(zip(Action._fields, action, strict=True)):
+            leaf = own[f"state.{LEARNER_TEAM}.{k}"]
+            new = np.asarray(value)
+            if new.shape != leaf.shape:
+                raise Level1EnvError(f"action.{name} must have shape {leaf.shape}, not {new.shape}")
+            own[f"state.{LEARNER_TEAM}.{k}"] = new.astype(leaf.dtype)
+
+    def step(self, action: Action | None = None) -> StepInfo:
+        """Set the goals (when given) and play one decision step (10 Hz) of level 1 and level 0."""
+        if action is not None:
+            self.set_action(action)
+        state = self.batch.state
+        alive = np.asarray(state["alive"]).copy()
+        for _ in range(self._ticks):
+            if self.done:
+                break
+            self.batch.step()
+        died = alive & ~np.asarray(self.batch.state["alive"])
+        mine = self.batch.team == LEARNER_TEAM
+        return StepInfo(
+            kills=died[:, ~mine].sum(axis=1).astype(np.int32),
+            deaths=died[:, mine].sum(axis=1).astype(np.int32),
+            done=np.asarray(self.batch.round_over).copy(),
+        )
+
+    def play(self, policy: Callable[[Observation], Action] | None, seconds: float | None = None) -> None:
+        """Step until the rounds end or `seconds` of game time have passed."""
+        limit = np.inf if seconds is None else self.time + seconds
+        while not self.done and self.time < limit - 1e-6:
+            self.step(None if policy is None else policy(self.observation()))
+
+
+def level1_envs(
+    sources: Mapping[str, RegionSource],
+    config: Level1Config,
+    seed: int,
+    *,
+    count: int,
+    holdout: bool = False,
+    held_out: tuple[str, ...] | None = None,
+    min_height_span: float = 0.0,
+) -> list[Level1Env]:
+    """One environment for each of `count` sampled regions. Regions of the held-out maps are played only when
+    `holdout` is set, and then only those."""
+    regions: tuple[Region, ...] = sample_regions(
+        sources, count, seed, holdout=holdout, held_out=held_out, min_height_span=min_height_span
+    )
+    return [Level1Env(region_sim_map(sources[r.map_name].sim, r), config, seed + i) for i, r in enumerate(regions)]
+
+
+__all__ = [
+    "KNOB_NAMES",
+    "KNOB_RANGES",
+    "LEARNER_TEAM",
+    "OPPONENT_TEAM",
+    "ROUTE_WIDTH",
+    "SETTING_NAMES",
+    "Action",
+    "Level0",
+    "Level1Config",
+    "Level1Env",
+    "Level1EnvError",
+    "Level1Episode",
+    "Observation",
+    "StepInfo",
+    "frozen_level0",
+    "level1_envs",
+    "no_action",
+    "sample_episode",
+    "scripted_level0",
+]

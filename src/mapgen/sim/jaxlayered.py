@@ -82,12 +82,13 @@ def _stage(obs: TeamObservations) -> jax.Array:
     return jnp.where(obs.objective_index >= 0, obs.objective_index, 0)
 
 
-def orders_of(intent_fn: IntentFn) -> PolicyFn:
-    """The policy that gives level 0's commands (`mapgen.sim.jaxmotor.command`) for an intent policy's intents."""
+def orders_of(intent_fn: IntentFn, *, requests: bool = False) -> PolicyFn:
+    """The policy that gives level 0's commands (`mapgen.sim.jaxmotor.command`) for an intent policy's intents;
+    `requests` carries its reload and throw intents."""
 
     def act(obs: TeamObservations, state: Any, params: Any, key: jax.Array) -> tuple[Any, Any]:
         intents, new = intent_fn(obs, state, params, key)
-        return command(intents), new
+        return command(intents, requests=requests), new
 
     return act
 

@@ -46,6 +46,7 @@ docs/admin/
   README.md                The pages for the operator: the corpus, fixtures and requests from agents.
   build-service-chart.md   The Helm chart of the build service: what CI publishes and what the HelmRelease sets.
   calibration-smoke.md      The calibration smoke test: the command, the budgets and what a pass looks like.
+  engine-check-theater.md   Run the engine check with a theater that is installed on the server.
   trace-ingest.md           The ingest of human traces from the trace bucket: variables, schedule, metrics.
 
 docs/dev/
@@ -72,7 +73,7 @@ docs/dev/
   human-trace.md          The anonymised human-trace format and how the simulator reads it.
   build-worker.md          The build worker: its activities, retries and how it starts.
   ci-guard.md              The automatic revert of a red master and the retry of infrastructure failures.
-  ci-fast-lane.md          The short CI run of a pull request and the ci:full label.
+  ci-fast-lane.md          The short CI run of a pull request, and the cache of test results.
 
 docs/acceptance/
   phase-1.md               The owner's checklist for phase 1: measure.
@@ -85,6 +86,7 @@ docs/design/
   phase-3.md               The design for phase 3: the LLM generation loop, solvers, critics and bot telemetry.
   phase-4.md               The design for phase 4.
   level-1-curriculum.md    The level-1 (skills) curriculum stages: policy, rewards, exams and dashboard fields.
+  level-2-curriculum.md    The level-2 (team commander) curriculum: stages, orders, rewards and exams.
   game-mechanics.md        Every game mechanic that changes a round, its source, and whether the simulator models it.
 
 docs/agents/               Instructions for the agents (not for people).

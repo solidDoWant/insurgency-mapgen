@@ -1,0 +1,406 @@
+"""The curriculum definition: its stages, the metrics each stage declares and the rule its exam must pass.
+
+The training dashboard reads this module, so a new stage appears there with no dashboard change. A stage
+declares three things besides its switches:
+
+- `metrics`: the exam metrics that matter to the stage, each with the direction in which it improves;
+- `rule`: the pass rule of the exam. Each `ExamRule` compares one metric of the policy with a reference
+  (the scripted benchmark, the warm start or a fixed value) and a margin; the stage passes when every rule holds;
+- `fields`: the per-bot fields a re-simulated episode carries for the replay inspector (see `INSPECTOR_FIELDS`).
+
+A stage also says how it is trained in a run (`mapgen.sim.curriculum_trainer`): `starts_from`, the stage whose
+best hold-out checkpoint it starts from (None: a new policy or a checkpoint given to the run); `plateau_window`,
+the number of last checkpoints over which its hold-out exam must stay inside the exam's own spread to count as
+plateaued; and `step_cap`, the most training steps it may take.
+
+Level 0 is five ordered sub-stages: movement, aim, move-and-shoot, positional primitives and grenades. A
+sub-stage is declared here before its environment exists; the trainer stops before a stage that has none.
+
+Level 1 is three stages: one against one, many against many, and many against many with respawns. Their metrics
+and rules come with the level-1 exam, so they declare none yet.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from typing import Any, Final, Literal
+
+from mapgen.sim.climbs import ClimbFeatures
+from mapgen.sim.doors import DoorFeatures
+from mapgen.sim.explosive_use import ExplosiveFeatures
+from mapgen.sim.features import CurriculumStage, Features
+
+Direction = Literal["lower", "higher"]
+Reference = Literal["scripted", "warm_start", "value"]
+
+PLATEAU_WINDOW: Final = 4  # checkpoints the hold-out exam must stay inside its spread for, by default
+PLATEAU_RELATIVE: Final = 0.05  # a window also counts as flat when each metric moves less than this share of itself
+COLLAPSE_WINDOW: Final = 3  # consecutive exams that must all sit below the best one to end a stage as collapsed
+COLLAPSE_DROP: Final = 0.1  # how far below the best exam's margin each of those exams must be
+STEP_CAP: Final = 1000  # training steps a stage may take, by default
+PASS_TOLERANCE: Final = 1e-9  # a margin this close to 0 passes (float rounding of the exam values)
+
+# Every field the replay inspector can show: name to (group, label). A stage lists the names it carries.
+INSPECTOR_FIELDS: Final[dict[str, tuple[str, str]]] = {
+    "position": ("state", "Position"),
+    "speed": ("state", "Speed"),
+    "stance": ("state", "Stance"),
+    "health": ("state", "Health"),
+    "armour": ("state", "Armour"),
+    "weapon": ("state", "Weapon"),
+    "magazine": ("state", "Magazine ammo"),
+    "reserve": ("state", "Reserve ammo"),
+    "grenades": ("state", "Grenades"),
+    "alive": ("state", "Alive"),
+    "class_kit": ("state", "Class and kit"),
+    "aim": ("level 0", "Aim direction"),
+    "target": ("level 0", "Target"),
+    "action": ("level 0", "Action"),
+    "intent": ("level 0", "Intent"),
+    "skill": ("level 1", "Skill"),
+    "command": ("level 2", "Command"),
+    "policy_value": ("why", "Policy value"),
+    "policy_top_actions": ("why", "Top action probabilities"),
+    "policy_entropy": ("why", "Policy entropy"),
+    "visible_enemies": ("why", "Visible enemies"),
+    "last_seen": ("why", "Last-seen positions"),
+    "objective_state": ("why", "Objective state"),
+    "suppression": ("why", "Suppression"),
+}
+
+
+@dataclass(frozen=True)
+class StageMetric:
+    """An exam metric a stage declares."""
+
+    key: str
+    label: str
+    better: Direction
+    unit: str = ""
+
+
+@dataclass(frozen=True)
+class ExamRule:
+    """One pass condition: the policy's `metric` is at least `margin` better than the `reference`.
+
+    A negative margin allows the policy to be that much worse. For `reference == "value"` the margin is the
+    threshold itself and the comparison is direct.
+    """
+
+    metric: str
+    reference: Reference
+    margin: float
+    split: Literal["training", "holdout"] = "holdout"
+
+    def describe(self, metrics: dict[str, StageMetric]) -> str:
+        metric = metrics[self.metric]
+        sign = "at least" if metric.better == "higher" else "at most"
+        if self.reference == "value":
+            return f"{metric.label} {sign} {self.margin:g}{metric.unit}"
+        name = "the scripted benchmark" if self.reference == "scripted" else "the warm start"
+        if self.margin == 0:
+            return (
+                f"{metric.label} beats {name}" if self.reference == "warm_start" else f"{metric.label} matches {name}"
+            )
+        return f"{metric.label} within {abs(self.margin):g}{metric.unit} of {name}"
+
+    def achieved(
+        self, metrics: dict[str, StageMetric], exam: Mapping[str, Any], warm: Mapping[str, Any] | None
+    ) -> float | None:
+        """How far the exam is past the rule's threshold (negative: short of it); None without the values."""
+        sign = 1.0 if metrics[self.metric].better == "higher" else -1.0
+        got = exam_score(exam, self.split, "policy", self.metric)
+        if got is None:
+            return None
+        if self.reference == "value":
+            return sign * (got - self.margin)
+        if self.reference == "scripted":
+            ref = exam_score(exam, self.split, "scripted", self.metric)
+        else:
+            ref = exam_score(warm, self.split, "policy", self.metric) if warm is not None else None
+        return None if ref is None else sign * (got - ref) - self.margin
+
+
+def exam_score(exam: Mapping[str, Any] | None, split: str, who: str, key: str) -> float | None:
+    """One value of an exam entry (`exam[split][who][key]`), or None when it is missing or not a number."""
+    value = ((exam or {}).get(split) or {}).get(who, {}).get(key)
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        return None
+    return float(value)
+
+
+@dataclass(frozen=True)
+class StageDeclaration:
+    """What a curriculum stage declares to the dashboard."""
+
+    stage: CurriculumStage
+    level: int
+    metrics: tuple[StageMetric, ...]
+    rules: tuple[ExamRule, ...]
+    fields: tuple[str, ...]
+    starts_from: str | None = None
+    plateau_window: int = PLATEAU_WINDOW
+    step_cap: int = STEP_CAP
+    collapse_window: int = COLLAPSE_WINDOW
+    collapse_drop: float = COLLAPSE_DROP
+
+    def __post_init__(self) -> None:
+        if self.plateau_window < 1 or self.step_cap < 1:
+            raise ValueError(f"stage {self.stage.name!r}: the plateau window and the step cap must be at least 1")
+
+    @property
+    def name(self) -> str:
+        return self.stage.name
+
+    def margin(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> float | None:
+        """The smallest margin over the stage's rules: at least 0 when the exam passes. None: no rule, or no value."""
+        by_key = {m.key: m for m in self.metrics}
+        found = [rule.achieved(by_key, exam, warm) for rule in self.rules]
+        if not found or any(value is None for value in found):
+            return None
+        return min(value for value in found if value is not None)
+
+    def rank(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> float | None:
+        """The exam's score for picking the best checkpoint: the smallest margin over the rules that have a value.
+
+        Unlike `margin` a rule with no value (no episode of a terrain kind reached the goal, say) does not hide
+        the exam: it is ranked on the rules that were measured. None only when no rule has a value.
+        """
+        by_key = {m.key: m for m in self.metrics}
+        found = [v for v in (rule.achieved(by_key, exam, warm) for rule in self.rules) if v is not None]
+        return min(found) if found else None
+
+    def passes(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> bool:
+        """Whether the exam meets every pass rule of the stage (a stage with no rule never passes)."""
+        margin = self.margin(exam, warm)
+        return margin is not None and margin >= -PASS_TOLERANCE
+
+    def as_json(self) -> dict[str, object]:
+        by_key = {m.key: m for m in self.metrics}
+        return {
+            "name": self.stage.name,
+            "level": self.level,
+            "metrics": [{"key": m.key, "label": m.label, "better": m.better, "unit": m.unit} for m in self.metrics],
+            "rules": [
+                {
+                    "metric": r.metric,
+                    "reference": r.reference,
+                    "margin": r.margin,
+                    "split": r.split,
+                    "text": r.describe(by_key),
+                }
+                for r in self.rules
+            ],
+            "fields": list(self.fields),
+            "starts_from": self.starts_from,
+            "plateau_window": self.plateau_window,
+            "step_cap": self.step_cap,
+        }
+
+
+# The switches every level-0 sub-stage trains and examines with: one bot, nothing to capture, no waves.
+LEVEL0_STAGE: Final = CurriculumStage(
+    name="level0-movement-aim",
+    features=Features(respawns=False, counterattacks=False, objectives="none", teammates=False),
+)
+
+_LEVEL0_POLICY_FIELDS: Final = ("action", "policy_value", "policy_top_actions", "policy_entropy")
+_PATH_ERROR: Final = StageMetric("path_error", "Path error", "lower", " units")
+_HIT_RATE: Final = StageMetric("hit_rate", "Hit rate", "higher")
+_RETURN: Final = StageMetric("return", "Return", "higher")
+_PATH_RULE: Final = ExamRule("path_error", "scripted", -5.0)
+_HIT_RULE: Final = ExamRule("hit_rate", "scripted", -0.05)
+_RETURN_RULE: Final = ExamRule("return", "warm_start", 0.0, split="training")
+
+
+def _level0(
+    name: str,
+    starts_from: str | None,
+    metrics: tuple[StageMetric, ...],
+    rules: tuple[ExamRule, ...],
+    fields: tuple[str, ...],
+) -> StageDeclaration:
+    stage = CurriculumStage(name=name, features=LEVEL0_STAGE.features)
+    return StageDeclaration(stage, 0, metrics, rules, (*fields, *_LEVEL0_POLICY_FIELDS), starts_from=starts_from)
+
+
+# The movement exam sorts its episodes by terrain kind (`mapgen.sim.movementexam`). For each kind the policy must
+# reach its goal at most REACH_MARGIN less often, take at most TIME_MARGIN seconds longer and fall at most
+# FALL_MARGIN more often than the scripted mover, on regions of the held-out maps.
+TERRAIN_KINDS: Final = ("flat", "slope", "stairs", "ladder", "drop")
+REACH_MARGIN: Final = 0.05
+TIME_MARGIN: Final = 0.25
+FALL_MARGIN: Final = 0.05
+# The movement reward per step (`Level0Config.reward_weights`): minus path_error x the distance in units from
+# the route's point of that moment; plus goal on the step the bot first reaches the goal; minus time x each
+# second before it has; minus fall x each step it is fallen. No term names a place or a move.
+MOVEMENT_REWARD: Final = {"path_error": 0.01, "hit": 0.0, "goal": 5.0, "time": 0.5, "fall": 2.0}
+_MOVEMENT_METRICS: Final = tuple(
+    metric
+    for kind in TERRAIN_KINDS
+    for metric in (
+        StageMetric(f"reach_rate_{kind}", f"Reach rate on {kind}", "higher"),
+        StageMetric(f"time_{kind}", f"Time to goal on {kind}", "lower", " s"),
+        StageMetric(f"fall_rate_{kind}", f"Fall rate on {kind}", "lower"),
+    )
+)
+_MOVEMENT_RULES: Final = tuple(
+    ExamRule(f"{name}_{kind}", "scripted", margin)
+    for kind in TERRAIN_KINDS
+    for name, margin in (("reach_rate", -REACH_MARGIN), ("time", -TIME_MARGIN), ("fall_rate", -FALL_MARGIN))
+)
+LEVEL0_MOVEMENT: Final = _level0(
+    "level0-1-movement",
+    None,
+    (*_MOVEMENT_METRICS, _RETURN),
+    (*_MOVEMENT_RULES, _RETURN_RULE),
+    ("position",),
+)
+# The aim sub-stage is examined by target kind (`mapgen.sim.aimexam`). Its pass rule: on the hold-out maps the hit
+# rate of each kind (static, moving, above, below) is within 0.05 of the scripted benchmark's, and the training
+# return beats the warm start. The full exam (`aimexam.run`) adds the skill sweep: low, mid and high skill never
+# fall in hit rate, and the time to first hit is at most 0.5 s longer than the benchmark's.
+AIM_KINDS: Final = ("static", "moving", "above", "below")
+_AIM_METRICS: Final = tuple(
+    StageMetric(f"hit_rate_{kind}", f"Hit rate, {kind} targets", "higher") for kind in AIM_KINDS
+)
+_AIM_RULES: Final = tuple(ExamRule(f"hit_rate_{kind}", "scripted", -0.05) for kind in AIM_KINDS)
+LEVEL0_AIM: Final = _level0(
+    "level0-2-aim",
+    LEVEL0_MOVEMENT.name,
+    (*_AIM_METRICS, _RETURN),
+    (*_AIM_RULES, _RETURN_RULE),
+    ("aim", "target"),
+)
+LEVEL0_MOVE_AND_SHOOT: Final = _level0(
+    "level0-3-move-and-shoot",
+    LEVEL0_AIM.name,
+    (_PATH_ERROR, _HIT_RATE, _RETURN),
+    (_PATH_RULE, _HIT_RULE, _RETURN_RULE),
+    ("position", "aim", "target"),
+)
+# The positional sub-stage is examined by scenario (`mapgen.sim.positionalexam`): the bot starts in cover, the
+# target cannot see it, and the bot may peek, slice the corner or do neither. Its pass rule: on the hold-out maps the
+# hit rate of each kind is within 0.05 of the scripted controller's and the seconds the bot spends in the target's
+# sight (the stand-in for damage taken) are at most 0.25 above it, and the training return beats the warm start. The
+# full exam (`positionalexam.run`) adds the skill sweep: the hit rate never falls from low to mid to high skill.
+POSITIONAL_KINDS: Final = ("peek", "corner")
+_POSITIONAL_METRICS: Final = tuple(
+    metric
+    for kind in POSITIONAL_KINDS
+    for metric in (
+        StageMetric(f"hit_rate_{kind}", f"Hit rate, {kind}", "higher"),
+        StageMetric(f"exposed_seconds_{kind}", f"Seconds in sight, {kind}", "lower", " s"),
+    )
+)
+_POSITIONAL_RULES: Final = tuple(
+    rule
+    for kind in POSITIONAL_KINDS
+    for rule in (
+        ExamRule(f"hit_rate_{kind}", "scripted", -0.05),
+        ExamRule(f"exposed_seconds_{kind}", "scripted", -0.25),
+    )
+)
+LEVEL0_POSITIONAL: Final = _level0(
+    "level0-4-positional-primitives",
+    LEVEL0_MOVE_AND_SHOOT.name,
+    (*_POSITIONAL_METRICS, _RETURN),
+    (*_POSITIONAL_RULES, _RETURN_RULE),
+    ("position", "aim", "target"),
+)
+# The grenade sub-stage is examined by the geometry of the throw (`mapgen.sim.grenadeexam`). Its pass rule: on the
+# hold-out maps, for each thrown kind (frag, smoke) and each geometry (open: the low arc is clear, over: only the high
+# arc is clear; both found with the map's collision mesh) the share of throws that go off within 150 units of the
+# target is at most 0.05 below the scripted thrower's, the mean distance of the blast to the target is at most
+# 20 units above it and the mean seconds the grenade lies on the ground before it goes off are at most 0.25 s
+# above it; and the return on the training maps beats the warm start.
+# A bank shot off a wall is left out: nobody has measured the bounce.
+THROW_GRENADES: Final = ("frag", "smoke")
+THROW_GEOMETRIES: Final = ("open", "over")
+THROW_KINDS: Final = tuple(f"{g}_{c}" for g in THROW_GRENADES for c in THROW_GEOMETRIES)
+THROW_SUCCESS_MARGIN: Final = 0.05
+THROW_ERROR_MARGIN: Final = 20.0
+THROW_DWELL_MARGIN: Final = 0.25
+_THROW_METRICS: Final = tuple(
+    metric
+    for kind in THROW_KINDS
+    for metric in (
+        StageMetric(f"success_{kind}", f"Throws on target, {kind}", "higher"),
+        StageMetric(f"error_{kind}", f"Landing error, {kind}", "lower", " units"),
+        StageMetric(f"dwell_{kind}", f"Seconds on the ground, {kind}", "lower", " s"),
+    )
+)
+_THROW_RULES: Final = tuple(
+    ExamRule(f"{name}_{kind}", "scripted", margin)
+    for kind in THROW_KINDS
+    for name, margin in (
+        ("success", -THROW_SUCCESS_MARGIN),
+        ("error", -THROW_ERROR_MARGIN),
+        ("dwell", -THROW_DWELL_MARGIN),
+    )
+)
+LEVEL0_GRENADES: Final = _level0(
+    "level0-5-grenades",
+    LEVEL0_POSITIONAL.name,
+    (*_THROW_METRICS, _RETURN),
+    (*_THROW_RULES, _RETURN_RULE),
+    ("position", "aim"),
+)
+
+LEVEL0: Final[tuple[StageDeclaration, ...]] = (
+    LEVEL0_MOVEMENT,
+    LEVEL0_AIM,
+    LEVEL0_MOVE_AND_SHOOT,
+    LEVEL0_POSITIONAL,
+    LEVEL0_GRENADES,
+)
+
+# Level 1 teaches engaging, taking cover, clearing a room and holding an angle on regions of the stock maps, so
+# every level-1 stage has doors, glass, ladders, surfaces, frags, smoke and flash. Objectives and counterattacks
+# belong to level 2, so they stay off. Opening times of doors are given by the caller (they have no built-in value).
+_LEVEL1_FEATURES: Final = Features(
+    respawns=False,
+    counterattacks=False,
+    objectives="none",
+    teammates=False,
+    explosives=ExplosiveFeatures(frag=True, smoke=True, launcher=False),
+    flash=True,
+    doors=DoorFeatures(doors=True, glass_blocks=True),
+    climbs=ClimbFeatures(ladders=True, surfaces=True),
+)
+_LEVEL1_FIELDS: Final = (
+    "position",
+    "aim",
+    "target",
+    "skill",
+    "visible_enemies",
+    "last_seen",
+    "suppression",
+    "policy_value",
+    "policy_top_actions",
+    "policy_entropy",
+)
+
+
+def _level1(name: str, starts_from: str, features: Features) -> StageDeclaration:
+    return StageDeclaration(CurriculumStage(name, features), 1, (), (), _LEVEL1_FIELDS, starts_from=starts_from)
+
+
+LEVEL1_1V1: Final = _level1("level1-1-one-v-one", LEVEL0_GRENADES.name, _LEVEL1_FEATURES)
+LEVEL1_MANY_V_MANY: Final = _level1("level1-2-many-v-many", LEVEL1_1V1.name, replace(_LEVEL1_FEATURES, teammates=True))
+LEVEL1_RESPAWNS: Final = _level1(
+    "level1-3-many-v-many-respawns",
+    LEVEL1_MANY_V_MANY.name,
+    replace(_LEVEL1_FEATURES, teammates=True, respawns=True, loadout_variety=True),
+)
+
+LEVEL1: Final[tuple[StageDeclaration, ...]] = (LEVEL1_1V1, LEVEL1_MANY_V_MANY, LEVEL1_RESPAWNS)
+
+CURRICULUM: Final[tuple[StageDeclaration, ...]] = (*LEVEL0, *LEVEL1)
+
+
+def curriculum_json(stages: tuple[StageDeclaration, ...] = CURRICULUM) -> dict[str, object]:
+    """The curriculum as the trainer writes it to `curriculum.json` of a run folder."""
+    return {"schema": 1, "stages": [s.as_json() for s in stages]}

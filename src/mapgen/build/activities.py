@@ -72,6 +72,7 @@ from mapgen.build.models import (
     builder_tag,
 )
 from mapgen.build.puppet_level0 import AimKnobs
+from mapgen.build.puppet_stuck import Obstacle
 from mapgen.build.summary import write_summary
 from mapgen.model.mapscript import parse_map_script
 from mapgen.model.nav import NavFormatError, load_nav
@@ -92,6 +93,9 @@ OBJECTIVE_STAGE_SECONDS = 120.0
 # How often a round server's peak memory (the kernel's high-water mark) is read; an exited server keeps the last read.
 PEAK_SAMPLE_SECONDS = 1.0
 STOP_SECONDS = 30.0
+# An engine-check run is over at the plugin's last line, and its logs are closed by `log off`. The server
+# often ignores `quit` and `terminate` (30 s each) for no benefit, so a run waits this long for each.
+ENGINE_STOP_SECONDS = 3.0
 # The compiled measurement fixtures, by cache key, on the artifacts volume; build ids never start with a dot.
 ENGINE_BSP_CACHE = ".engine-bsp-cache"
 # Where an engine check compiles the upload's plugin, inside the check's folder; never served.
@@ -264,16 +268,17 @@ async def _stream_lines(process: asyncio.subprocess.Process, log: Path, keep: in
     return [line for line in tail if line.strip()]
 
 
-async def _stop(process: asyncio.subprocess.Process) -> None:
+async def _stop(process: asyncio.subprocess.Process, patience: float | None = None) -> None:
     if process.returncode is not None:
         return
+    patience = STOP_SECONDS if patience is None else patience
     # The pipes must be read until EOF: a server whose console nobody reads fills the pipe, and
     # asyncio's wait() does not return until the pipe is closed, even after the process is dead.
     drain = asyncio.create_task(_drain(process.stdout)) if process.stdout is not None else None
     try:
         process.terminate()
         try:
-            await asyncio.wait_for(process.wait(), STOP_SECONDS)
+            await asyncio.wait_for(process.wait(), patience)
         except TimeoutError:
             process.kill()
             with contextlib.suppress(TimeoutError):
@@ -385,6 +390,19 @@ def puppet_aim(request: PlaytestInput) -> PuppetAim:
     return PuppetAim(path="intents" if intents else "commands", **PUPPET_AIM_KNOBS.to_dict())
 
 
+def puppet_obstacles(sim_map: SimMap) -> list[Obstacle]:
+    """The map's doors and windows as stuck-episode obstacles, named as the plugin names them in its lines."""
+    return [
+        Obstacle(
+            entity=d.entity if d.hammerid is None else d.hammerid,
+            kind="window" if d.kind == "breakable" else d.kind,
+            mins=d.mins,
+            maxs=d.maxs,
+        )
+        for d in sim_map.doors
+    ]
+
+
 def _has_puppets(request: PlaytestInput) -> bool:
     """Whether the round loads the puppet plugin and runs the brain: puppets on either team."""
     return request.puppets > 0 or request.puppets_insurgent > 0
@@ -472,6 +490,24 @@ class _RoundConsole:
 
 # How many times an engine-check run's server is started when it dies before the plugin's first line.
 ENGINE_START_ATTEMPTS = 3
+
+
+def _write_engine_results(
+    folder: Path,
+    measure: dict[str, object],
+    aim: dict[str, object] | None,
+    aim_range: dict[str, object] | None,
+) -> list[str]:
+    """Write the engine check's result files that exist to ``folder``; their names."""
+    written = [ec.MEASURE_FILE]
+    (folder / ec.MEASURE_FILE).write_text(measure_json(measure), encoding="utf-8")
+    if aim is not None:
+        (folder / ec.AIM_FILE).write_text(aim_json(aim), encoding="utf-8")
+        written.append(ec.AIM_FILE)
+    if aim_range is not None:
+        (folder / ec.AIM_RANGE_FILE).write_text(aim_range_json(aim_range), encoding="utf-8")
+        written.append(ec.AIM_RANGE_FILE)
+    return written
 
 
 class BuildActivities:
@@ -934,7 +970,8 @@ class BuildActivities:
                 )
                 result.puppet_aim = puppet_aim(request)
                 result.files.append(recording_name(number))
-            await self._play_round_server(request, folder, number, root, result, locator)
+            obstacles = [] if sim_map is None else puppet_obstacles(sim_map)
+            await self._play_round_server(request, folder, number, root, result, locator, obstacles)
 
     async def _play_round_server(  # noqa: PLR0917
         self,
@@ -944,6 +981,7 @@ class BuildActivities:
         root: Path,
         result: PlaytestResult,
         locator: AreaLocator | None,
+        obstacles: Sequence[Obstacle] = (),
     ) -> None:
         command = pt.round_server_command(request.map_name, request.mode, request.tickrate, pt.round_port(number))
         command_text = pt.command_line_text(command)
@@ -1013,7 +1051,9 @@ class BuildActivities:
         racks = pt.racks_by_round(log_lines, windows)
         result.rounds = [
             replace(
-                pt.round_result(part, log_lines, rnd.wall_minutes, rnd.end_reason, request.timescale),
+                pt.round_result(
+                    part, log_lines, rnd.wall_minutes, rnd.end_reason, request.timescale, obstacles=obstacles
+                ),
                 tick_interval=reported_tick,
                 # The first spawn's racks come before the round is timed; they still belong to it.
                 puppet_racks=rack_count,
@@ -1142,11 +1182,13 @@ class BuildActivities:
         except (OSError, ValueError):
             return 1
 
-    async def _quit_server(self, con: _RoundConsole, server: asyncio.subprocess.Process) -> None:
+    async def _quit_server(
+        self, con: _RoundConsole, server: asyncio.subprocess.Process, patience: float | None = None
+    ) -> None:
         # `log off` closes and flushes the server's own log file too.
         await con.send(["log off", "quit"])
         with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(server.wait(), STOP_SECONDS)
+            await asyncio.wait_for(server.wait(), STOP_SECONDS if patience is None else patience)
 
     async def _round_running(self, con: _RoundConsole, mode: str, result: PlaytestResult) -> bool:
         """Push tries its candidate settings (which wait for the round themselves); other modes wait for it."""
@@ -1579,11 +1621,14 @@ class BuildActivities:
         folder = self.folder(request.build_id, request.map_name)
         try:
             # The measurement puppet buys each weapon with a Security class that can carry it.
-            slots = tc.read_weapon_slots(self.paths.server_root / pt.GAME / th.VPK_NAME, sorted(request.weapons))
+            slots = tc.read_weapon_slots(
+                self.paths.server_root / pt.GAME / th.VPK_NAME, sorted(request.weapons), request.theater
+            )
             lanes = ec.plan(request.weapons, slots)
         except (ec.EngineCheckError, th.TheaterError) as exc:
             raise ApplicationError(str(exc), non_retryable=True) from exc
         result = EngineCheckResult(status="ok")
+        activity_began = self.clock()
         plugin = await self._engine_plugin(folder, result)
         if result.status != "ok":
             return result
@@ -1600,15 +1645,18 @@ class BuildActivities:
                 # sometimes loses its Steam handshake when servers start together.
                 for _ in range(ENGINE_START_ATTEMPTS):
                     runs[run.name], logs[run.name] = await self._engine_run(
-                        run, request.map_name, number, roots[number - 1], folder
+                        run, request.map_name, number, roots[number - 1], folder, theater=request.theater
                     )
                     if runs[run.name].status != "crashed" or any(ec.PLUGIN_LINE in n for n in logs[run.name]):
                         break
 
+        lanes_began = self.clock()
+        result.setup_seconds = round(lanes_began - activity_began, 1)
         try:
             async with heartbeating():
                 await asyncio.gather(*(play_lane(n, lane) for n, lane in enumerate(lanes, start=1)))
         finally:
+            lanes_ended = self.clock()
             pt.remove_round_clones(root)
             _restore_gamedata(root, self.paths.sourcemod_home, gamedata)
         order = [run.name for lane in lanes for run in lane]
@@ -1625,14 +1673,8 @@ class BuildActivities:
             result.status = "unreadable"
             result.errors.append(f"the run logs do not read: {exc}")
             return result
-        (folder / ec.MEASURE_FILE).write_text(measure_json(measure), encoding="utf-8")
-        result.files.append(ec.MEASURE_FILE)
-        if aim is not None:
-            (folder / ec.AIM_FILE).write_text(aim_json(aim), encoding="utf-8")
-            result.files.append(ec.AIM_FILE)
-        if aim_range is not None:
-            (folder / ec.AIM_RANGE_FILE).write_text(aim_range_json(aim_range), encoding="utf-8")
-            result.files.append(ec.AIM_RANGE_FILE)
+        result.files += _write_engine_results(folder, measure, aim, aim_range)
+        result.finish_seconds = round(self.clock() - lanes_ended, 1)
         return result
 
     def _engine_servers(
@@ -1705,12 +1747,12 @@ class BuildActivities:
         return out
 
     async def _engine_run(
-        self, run: ec.EngineRun, map_name: str, number: int, root: Path, folder: Path
+        self, run: ec.EngineRun, map_name: str, number: int, root: Path, folder: Path, *, theater: str | None = None
     ) -> tuple[EngineRunResult, list[str]]:
         """One run on its own server: the plugin's lines, and how the run ended."""
         pt.write_puppet_config(root, run.puppets, NO_BRAIN_URL, run.convar_lines())
         write_run_files(root, run)
-        command = pt.round_server_command(map_name, pt.MODE, None, pt.round_port(number))
+        command = pt.round_server_command(map_name, pt.MODE, None, pt.round_port(number), theater)
         LOG.info("engine run %s server command: %s", run.name, pt.command_line_text(command))
         since = time.time()
         began = self.clock()
@@ -1727,7 +1769,8 @@ class BuildActivities:
         log_lines: list[str] = []
         status: EngineRunStatus = "ok"
         error: str | None = None
-        started = 0.0
+        started = lead = tail = 0.0
+        stop_began = self.clock()
         log_name, console_name = ec.run_files(run.name)
         try:
             with (
@@ -1744,13 +1787,15 @@ class BuildActivities:
                     sleep=self.sleep,
                     line_gap_seconds=self.round_timing.line_gap_seconds,
                 )
-                status, error, started = await self._engine_run_lines(run, con, began)
+                status, error, started, lead, tail = await self._engine_run_lines(run, con, began)
+                stop_began = self.clock()
                 if status != "crashed":
-                    await self._quit_server(con, server)
+                    await self._quit_server(con, server, ENGINE_STOP_SECONDS)
         except ApplicationError as exc:
             status, error = "crashed", str(exc)
         finally:
-            await _stop(server)
+            await _stop(server, ENGINE_STOP_SECONDS)
+        stopped = round(self.clock() - stop_began, 1)
         merged = pt.merge_log_lines(pt.read_server_log_lines(pt.server_logs(root, since)), log_lines)
         (folder / log_name).write_text("".join(line + "\n" for line in merged), encoding="utf-8")
         seconds = round(self.clock() - began, 1)
@@ -1760,25 +1805,31 @@ class BuildActivities:
             seconds=seconds,
             error=error,
             start_seconds=started,
+            lead_seconds=lead,
+            tail_seconds=tail,
+            stop_seconds=stopped,
             step_seconds=ec.step_game_seconds(merged),
         )
         return result, merged
 
     async def _engine_run_lines(
         self, run: ec.EngineRun, con: _RoundConsole, began: float
-    ) -> tuple[EngineRunStatus, str | None, float]:
-        """Read the run's console until the plugin's last line; the run's status, its error and the wall
-        seconds from the server start until it took the start commands.
+    ) -> tuple[EngineRunStatus, str | None, float, float, float]:
+        """Read the run's console until the plugin's last line; the run's status, its error and three wall
+        times: the server start until it took the start commands, the start commands until the plugin's
+        first line, and the last step line until the run's end.
 
         The run times out when no step ends for ``engine_step_seconds`` (counted from the start commands)
         or the whole run passes ``engine_run_seconds``.
         """
         progress = ec.RunProgress()
         started = 0.0
+        sent = self.clock()
         try:
             await self._await_quiet_console(con)
             started = round(self.clock() - began, 1)
             await con.send(list(ec.START_COMMANDS))
+            sent = self.clock()
             step_by = self.clock() + self.paths.engine_step_seconds
             run_by = began + self.paths.engine_run_seconds
             while (left := min(step_by, run_by) - self.clock()) > 0:
@@ -1786,14 +1837,22 @@ class BuildActivities:
                 if line is None:
                     continue
                 if run.finished(line):
-                    return "ok", None, started
-                if progress.read(line):
+                    return "ok", None, started, *self._run_gaps(progress, sent)
+                if progress.read(line, self.clock()):
                     step_by = self.clock() + self.paths.engine_step_seconds
         except EOFError:
-            return "crashed", "the server exited:\n" + "\n".join(con.tail), started
+            return "crashed", "the server exited:\n" + "\n".join(con.tail), started, 0.0, 0.0
+        gaps = self._run_gaps(progress, sent)
         if self.clock() >= run_by:
-            return "timeout", f"the run passed {self.paths.engine_run_seconds:g} s, {progress.where()}", started
-        return "timeout", progress.timeout_error(self.paths.engine_step_seconds), started
+            return "timeout", f"the run passed {self.paths.engine_run_seconds:g} s, {progress.where()}", started, *gaps
+        return "timeout", progress.timeout_error(self.paths.engine_step_seconds), started, *gaps
+
+    def _run_gaps(self, progress: ec.RunProgress, sent: float) -> tuple[float, float]:
+        """The wall seconds from the start commands to the plugin's first line, and from the last step
+        line (the start commands, if no step ended) to now."""
+        lead = (progress.first_at - sent) if progress.first_at is not None else 0.0
+        last = progress.last_step_at if progress.last_step_at is not None else sent
+        return round(max(0.0, lead), 1), round(max(0.0, self.clock() - last), 1)
 
     @activity.defn(name="calibrate")
     @stamp_start

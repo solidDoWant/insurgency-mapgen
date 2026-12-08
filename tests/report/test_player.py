@@ -1,0 +1,267 @@
+import json
+import re
+import shutil
+import threading
+import urllib.request
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from mapgen.report import live, player, site
+
+FIXTURE = Path(__file__).parents[1] / "fixtures" / "synthetic_run"
+TICKS = 50
+
+
+def _write_steps(run: Path, steps: tuple[int, ...]) -> None:
+    for step in steps:
+        document = {
+            "step": step,
+            "time_step": 0.1,
+            "bot": [[[t * 10.0 + k, t * 5.0, 0.0] for t in range(TICKS)] for k in range(2)],
+            "target_track": [[[400.0, 200.0, 0.0] for _ in range(TICKS)] for _ in range(2)],
+            "route_points": [[[400.0, 200.0, 0.0] for _ in range(TICKS)] for _ in range(2)],
+            "hits": [[1 if t >= 40 else 0 for t in range(TICKS)], [0] * TICKS],
+        }
+        (run / "replays" / f"step-{step:08d}.json").write_text(json.dumps(document), encoding="utf-8")
+
+
+@pytest.fixture
+def run(tmp_path: Path) -> Path:
+    folder = tmp_path / "run"
+    shutil.copytree(FIXTURE, folder)
+    _write_steps(folder, (4000, 4500))
+    for step in (4000, 4500):  # the same episode seed at both checkpoints
+        path = folder / "replays" / f"step-{step:08d}.episode-0.light.json"
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record["seed"] = 7
+        path.write_text(json.dumps(record), encoding="utf-8")
+    return folder
+
+
+def _data(page: str) -> dict[str, Any]:
+    match = re.search(r'<script type="application/json" id="player-data">(.*?)</script>', page, re.S)
+    assert match is not None
+    data: dict[str, Any] = json.loads(match.group(1))
+    return data
+
+
+def _page(run: Path, tmp_path: Path) -> str:
+    out = tmp_path / "site"
+    site.write_site(run, out)
+    return (out / "player.html").read_text(encoding="utf-8")
+
+
+def test_the_player_page_lists_both_checkpoints_with_the_same_seed(run: Path, tmp_path: Path) -> None:
+    data = _data(_page(run, tmp_path))
+    assert [c["step"] for c in data["checkpoints"]] == [4000, 4500]
+    episodes = [c["episodes"][0] for c in data["checkpoints"]]
+    assert [e["seed"] for e in episodes] == [7, 7]
+    assert all(len(e["bot"]) == TICKS and len(e["aim"]) == TICKS for e in episodes)
+
+
+def test_compare_mode_has_a_second_view_a_picker_and_one_clock(run: Path, tmp_path: Path) -> None:
+    page = _page(run, tmp_path)
+    for needle in ('id="canvas-a"', 'id="canvas-b"', 'id="pick-b"', 'id="scrub"', 'id="play"', 'id="speed"'):
+        assert needle in page
+    script = (Path(site.__file__).parent / "templates" / "site" / "player.js").read_text(encoding="utf-8")
+    assert "innerHTML" not in script
+    assert "http" not in script.replace("/api/resim", "")
+
+
+def test_the_score_of_an_episode_counts_its_hits(run: Path, tmp_path: Path) -> None:
+    episode = _data(_page(run, tmp_path))["checkpoints"][0]["episodes"][0]
+    assert episode["score"] == {"hits": 10, "first_hit": 40, "ticks": TICKS}
+
+
+def test_every_exam_row_and_regression_marker_links_to_a_replay_that_loads(run: Path, tmp_path: Path) -> None:
+    out = tmp_path / "site"
+    site.write_site(run, out)
+    steps = {c["step"] for c in _data((out / "player.html").read_text(encoding="utf-8"))["checkpoints"]}
+    checkpoints = (out / "checkpoints.html").read_text(encoding="utf-8")
+    overview = (out / "index.html").read_text(encoding="utf-8")
+    for step in steps:
+        card = re.search(rf'id="ckpt-{step}".*?</section>', checkpoints, re.S)
+        assert card is not None
+        assert f'href="player.html?a={step}"' in card.group(0)
+    assert "Regression at step 4500" in overview
+    assert re.search(r"Regression at step 4500.*?player\.html\?a=4500", overview)
+    for target in re.findall(r'href="(player\.html\?a=(\d+))"', checkpoints + overview):
+        assert int(target[1]) in steps
+
+
+def test_a_replay_outside_the_run_folder_is_neither_served_nor_linked(run: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside.json"
+    outside.write_text((run / "replays" / "step-00004500.json").read_text(encoding="utf-8"), encoding="utf-8")
+    (run / "replays" / "step-00004500.json").unlink()
+    (run / "replays" / "step-00004500.json").symlink_to(outside)
+    out = tmp_path / "site"
+    site.write_site(run, out)
+    assert [c["step"] for c in _data((out / "player.html").read_text(encoding="utf-8"))["checkpoints"]] == [4000]
+    assert "player.html?a=4500" not in (out / "index.html").read_text(encoding="utf-8")
+    assert "player.html?a=4500" not in (out / "checkpoints.html").read_text(encoding="utf-8")
+
+
+def test_text_from_the_folder_cannot_close_the_data_element(run: Path, tmp_path: Path) -> None:
+    path = run / "replays" / "step-00004500.episode-0.light.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["commit"] = "</script><script>alert(1)</script>"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    page = _page(run, tmp_path)
+    assert "<script>alert" not in page
+    assert page.count("</script>") == page.count("<script")
+
+
+def test_an_episode_shows_only_the_fields_its_stage_declares(run: Path, tmp_path: Path) -> None:
+    episode = _data(_page(run, tmp_path))["checkpoints"][0]["episodes"][0]
+    assert episode["state"] == "ok"
+    stages = json.loads((run / "curriculum.json").read_text(encoding="utf-8"))["stages"]
+    declared = {stage["name"]: stage["fields"] for stage in stages}
+    assert episode["full"]["fields"] == declared[episode["full"]["stage"]]
+    for tick in episode["full"]["ticks"]:
+        assert all(set(bot) == set(episode["full"]["fields"]) for bot in tick)
+
+
+def test_each_timeline_mark_is_at_the_tick_of_its_event(run: Path, tmp_path: Path) -> None:
+    episode = _data(_page(run, tmp_path))["checkpoints"][0]["episodes"][0]
+    events = sorted((e["tick"], e["type"]) for e in episode["full"]["events"] if e["bot"] == 0)
+    assert events
+    assert [(m["frame"], m["type"]) for m in episode["marks"]["0"]] == events
+
+
+def test_a_drifted_episode_is_not_embedded(run: Path, tmp_path: Path) -> None:
+    path = run / "replays" / "step-00004500.episode-0.full.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    assert document["resim"]["status"] == "drifted"
+    episodes = {c["step"]: c["episodes"][0] for c in _data(_page(run, tmp_path))["checkpoints"]}
+    assert episodes[4500]["state"] == "drifted"
+    assert episodes[4500]["full"] is None
+    assert episodes[4500]["drift"] == document["resim"]["max_keyframe_error"]
+
+
+def test_a_missing_checkpoint_says_it_cannot_be_rebuilt(run: Path, tmp_path: Path) -> None:
+    (run / "replays" / "step-00004000.episode-0.full.json").unlink()
+    (run / "checkpoints" / "step-00004000.ckpt").unlink()
+    episodes = {c["step"]: c["episodes"][0] for c in _data(_page(run, tmp_path))["checkpoints"]}
+    assert episodes[4000]["state"] == "cannot-rebuild"
+
+
+def test_an_episode_without_output_is_built_on_demand(run: Path, tmp_path: Path) -> None:
+    (run / "replays" / "step-00004000.episode-0.full.json").unlink()
+    episodes = {c["step"]: c["episodes"][0] for c in _data(_page(run, tmp_path))["checkpoints"]}
+    assert episodes[4000]["state"] == "not-built"
+
+
+def test_the_page_is_the_same_bytes_twice(run: Path, tmp_path: Path) -> None:
+    assert _page(run, tmp_path / "one") == _page(run, tmp_path / "two")
+
+
+@pytest.fixture
+def base_url(run: Path) -> Iterator[str]:
+    server = live.make_server(run, 0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+    server.server_close()
+    thread.join()
+
+
+def _get(url: str) -> tuple[int, bytes]:
+    try:
+        with urllib.request.urlopen(url) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, error.read()
+
+
+def test_the_live_server_serves_the_player_and_its_script(base_url: str) -> None:
+    status, page = _get(base_url + "/player.html?a=4000")
+    assert status == 200
+    assert b'data-rebuild="yes"' in page
+    assert b'src="player.js"' in page
+    assert _get(base_url + "/player.js")[0] == 200
+
+
+def test_the_resim_endpoint_needs_a_step_and_an_episode(base_url: str) -> None:
+    assert _get(base_url + "/api/resim")[0] == 400
+    assert _get(base_url + "/api/resim?step=x&episode=0")[0] == 400
+
+
+def test_the_resim_endpoint_reports_a_missing_light_record(base_url: str) -> None:
+    status, body = _get(base_url + "/api/resim?step=4000&episode=9")
+    assert status == 200
+    assert json.loads(body)["state"] == "no-record"
+
+
+def test_the_replay_steps_are_in_order(run: Path) -> None:
+    assert player.replay_steps(run) == [4000, 4500]
+
+
+def test_the_header_data_names_run_stage_checkpoint_task_and_result(run: Path, tmp_path: Path) -> None:
+    page = _page(run, tmp_path)
+    for needle in ('id="header-line"', 'id="header-task"', 'id="header-result"'):
+        assert needle in page
+    data = _data(page)
+    assert data["run"] == "run"
+    checkpoint = data["checkpoints"][0]
+    assert checkpoint["step"] == 4000
+    assert checkpoint["stage"] == "level1-skill-choice"
+    assert "enemy" in checkpoint["task"]
+    episode = checkpoint["episodes"][0]
+    assert episode["score"]["hits"] == 10
+    assert episode["goal_reached"] is False  # the bot ends at x=490, the route ends at x=400
+    assert episode["return"] is None
+
+
+@pytest.mark.parametrize(
+    ("end_x", "reached"),
+    [(400.0 + player.GOAL_RADIUS, True), (400.0 + player.GOAL_RADIUS + 1, False)],
+)
+def test_the_goal_is_reached_within_the_goal_radius_of_the_route_end(end_x: float, reached: bool) -> None:
+    episode = {"bot": [[0.0, 0.0], [end_x, 200.0]], "route": [[400.0, 200.0]] * 2}
+    assert player._goal_reached(episode) is reached
+
+
+def test_the_return_of_an_episode_comes_from_the_trajectory_file(run: Path, tmp_path: Path) -> None:
+    path = run / "replays" / "step-00004000.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["returns"] = [1.23456, 2.0]
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert _data(_page(run, tmp_path))["checkpoints"][0]["episodes"][0]["return"] == 1.235
+
+
+def test_the_legend_names_every_mark_the_map_draws(run: Path, tmp_path: Path) -> None:
+    page = _page(run, tmp_path)
+    legend = page[page.index('id="legend"') : page.index('id="inspector"')]
+    for name in ("Path taken", "Scripted path", "Aim line", "Target", "Start", "Goal", "Walls and height"):
+        assert f"{name}:" in legend
+    assert legend.count("title=") == len(player.LEGEND)
+
+
+def test_the_inspector_says_how_to_start_and_offers_no_dead_control_on_the_static_site(
+    run: Path, tmp_path: Path
+) -> None:
+    page = _page(run, tmp_path)
+    assert "Click a bot on the map to inspect it" in page
+    assert 'id="inspector-note"' in page
+    assert 'data-rebuild="no"' in page
+    assert 'id="rebuild"' not in page
+    script = (Path(site.__file__).parent / "templates" / "site" / "player.js").read_text(encoding="utf-8")
+    assert "--serve" in script  # the notice that replaces the re-simulate button
+
+
+def test_the_live_page_has_the_resimulate_button(run: Path) -> None:
+    from mapgen.report import site as site_module  # noqa: PLC0415
+
+    page = site_module.player_page(site_module._load(run, run / "out", live=True), live=True)
+    assert 'id="rebuild"' in page
+    assert 'data-rebuild="yes"' in page
+
+
+def test_the_static_page_only_asks_the_server_through_the_rebuild_button(run: Path, tmp_path: Path) -> None:
+    script = (Path(site.__file__).parent / "templates" / "site" / "player.js").read_text(encoding="utf-8")
+    assert script.count("/api/resim") == 1
+    assert "if (rebuild)" in script

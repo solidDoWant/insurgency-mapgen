@@ -1,0 +1,79 @@
+"""The environment of the movement sub-stage for the curriculum trainer.
+
+It implements `mapgen.sim.curriculum_trainer.StageEnvironment` on the level-0 trainer (`mapgen.sim.trainer`)
+with `stage: movement`: the reward counts the path, reaching the goal, time and falls (`curriculum.MOVEMENT_REWARD`),
+the warm-up steps play flat micro-maps, and the later steps play regions of the stock maps when the
+configuration has a corpus. Each exam gives the numbers of `mapgen.sim.movementexam` for the policy and the
+scripted mover on the training and the hold-out maps. The hold-out part also has a `spread` for each metric: the
+difference between two exams of the same policy with different seeds, which the plateau rule uses as the
+exam's own run-to-run spread.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import jax
+
+from mapgen.sim import level0env, movementexam
+from mapgen.sim.curriculum import LEVEL0_MOVEMENT
+from mapgen.sim.jaxmotor import IntentArrays
+from mapgen.sim.level0env import Observation
+from mapgen.sim.level0exam import exam_config
+from mapgen.sim.trainer import REPLAY_DIR, TrainConfig, Trainer, to_intent
+
+
+class MovementEnvironment:
+    """One movement stage of a curriculum run. A step is a behaviour-cloning step or a PPO iteration."""
+
+    name = LEVEL0_MOVEMENT.name
+
+    def __init__(self, config: TrainConfig, run_dir: Path) -> None:
+        self.trainer = Trainer(run_dir, config.model_copy(update={"stage": "movement"}))
+        self.base = jax.random.key(self.trainer.config.seed + 1)
+        self._played: level0env.Rollout | None = None
+
+    def start(self, checkpoint: bytes | None) -> Any:
+        if checkpoint is None:
+            return self.trainer._initial()
+        return self.trainer.state_from_bytes(checkpoint)
+
+    def step(self, state: Any, step: int) -> Any:
+        new, self.logged, self.episodes = self.trainer._train_step(state, self.base)
+        return new
+
+    def save(self, state: Any) -> bytes:
+        return self.trainer.state_bytes(state)
+
+    def record(self, state: Any, step: int, run_dir: Path) -> None:
+        """The replay and light records of the training-map exam just run, named by the step of the run."""
+        assert self._played is not None
+        at = replace(state, step=step)
+        self.trainer.run_dir = run_dir
+        (run_dir / REPLAY_DIR).mkdir(exist_ok=True)
+        self.trainer._write_replay(at, self._played)
+        self.trainer._write_light(at, self._played)
+
+    def exam(self, state: Any) -> dict[str, Any]:
+        trainer = self.trainer
+        entry, self._played = trainer._exam(state, [])
+
+        def policy(obs: Observation, _key: Any) -> IntentArrays:
+            return to_intent(obs, trainer._act(state.params, obs))
+
+        # The same policy on the same hold-out maps with another seed: how far an exam moves by chance.
+        config = trainer.config
+        env = replace(trainer._env(config.exam_episodes), holdout=True)
+        other_seed = config.exam_seed + 1
+        again = {
+            **trainer._score(
+                level0env.rollout(jax.random.key(other_seed), exam_config(env, "mixed", config.exam_episodes), policy)
+            ),
+            **movementexam.sit(policy, env, other_seed),
+        }
+        first = entry["holdout"]["policy"]
+        spread = {k: round(abs(first[k] - again[k]), 4) for k in sorted(first) if k in again}
+        entry["holdout"]["spread"] = spread
+        return {split: entry[split] for split in ("training", "holdout")} | {"phase": entry["phase"]}

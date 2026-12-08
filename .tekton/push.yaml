@@ -15,9 +15,10 @@ metadata:
          f == "LICENSE" || f == ".github/renovate.json5" || f.startsWith(".github/renovate/") ||
          f.startsWith("spikes/"))))
     pipelinesascode.tekton.dev/max-keep-runs: "10"
-    # A newer master push cancels the older master run that is still running:
-    # only the newest head matters, and the master guard ignores cancelled runs.
-    pipelinesascode.tekton.dev/cancel-in-progress: "true"
+    # No cancel-in-progress: a newer push must never cancel a master run that
+    # has started, because merges arrive faster than a run ends and master
+    # would never finish one (no cache promotion, no guard result). A run that
+    # has not started waits in Pending behind the CI pod's anti-affinity below.
 spec:
   pipelineRef:
     resolver: cluster
@@ -83,11 +84,14 @@ spec:
               memory: 12Gi
             limits:
               memory: 12Gi
+      # The run step drives every stage (one docker client and subshell each);
+      # at 256Mi a master run with ~12 stages crashed it (`jq: command not
+      # found`, docker client segfault) and lost the failing stage log.
       stepSpecs:
         - name: run
           computeResources:
             requests:
               cpu: 100m
-              memory: 256Mi
+              memory: 1Gi
             limits:
-              memory: 256Mi
+              memory: 1Gi

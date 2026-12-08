@@ -12,8 +12,11 @@ sideways spacing from the teammates just ahead (`spaced_move_point`). While a re
 planted charge, a Security puppet inside its blast radius, or one whose walk leads into it, walks
 instead to the nearest nav area outside the radius (`escape_area`), as a player leaves a charge
 they planted. A puppet with no walk to its goal on its stage's graph (a floor an objective broke) walks
-along the graph to the area nearest to the objective that it can reach (`closest_reachable_area`). The
-function is compiled once,
+along the graph to the area nearest to the objective that it can reach (`closest_reachable_area`). A puppet whose
+next step crosses a closed door waits at it: it walks into a door that opens on touch, and at a door that opens
+on use it holds still within use reach and presses use until the request reports the door open (`_pass_door`). A
+route avoids the connections across an intact window, and across a door no player opens, while another route
+exists, as it avoids an edge a puppet got stuck on. The function is compiled once,
 when the brain starts; each round restarts it from a seed made of the brain's
 seed, the round number and the team. A request whose time is lower than the
 one before starts the next round.
@@ -56,7 +59,9 @@ from mapgen.build.puppet_level0 import (
 from mapgen.build.puppet_protocol import (
     MAX_REQUEST_BYTES,
     STEP_PATH,
+    DoorMapEntry,
     PlantedCharge,
+    PuppetStep,
     WireCommand,
     next_area,
     next_waypoint,
@@ -64,12 +69,14 @@ from mapgen.build.puppet_protocol import (
     to_wire,
     write_response,
 )
+from mapgen.sim.doors import PLAYER_MODES
 from mapgen.sim.evolve import ATTACK, decode, genome_vector
+from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.intent import PRIMITIVES, Intent, Primitive
 from mapgen.sim.jaxlayered import JaxLayeredAttackerFactory
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.jaxscripted import JaxScriptedAttackerFactory, JaxTeamPolicy
-from mapgen.sim.map import MAX_RANGE, SimMap
+from mapgen.sim.map import MAX_RANGE, SimDoor, SimMap
 from mapgen.sim.policy import (
     AimAgent,
     AimPoint,
@@ -101,6 +108,10 @@ PUPPET_SLOTS = 32
 BLOCKED_SECONDS = 6.0
 BLOCKED_UNITS = 24.0
 AGENT_SLOTS = 64
+# A puppet presses use at a door when it is this near the door's box on the floor plan, in units.
+USE_REACH = 64.0
+# The states in which pressing use opens a door; during `opening` a press would close it again.
+PRESS_STATES = ("closed", "closing")
 
 
 class JaxPolicyFactory(Protocol):
@@ -253,6 +264,13 @@ def closest_reachable_area(graph: "nx.DiGraph[int]", source: int, point: Vec3) -
     return min(nearest)[1]
 
 
+def _plan_gap(position: Vec3, door: SimDoor) -> float:
+    """Units from `position` to the door's box on the floor plan; 0 inside it."""
+    dx = max(door.mins[0] - position[0], position[0] - door.maxs[0], 0.0)
+    dy = max(door.mins[1] - position[1], position[1] - door.maxs[1], 0.0)
+    return math.hypot(dx, dy)
+
+
 def _inside(point: Vec3, charge: PlantedCharge) -> bool:
     return float(np.linalg.norm(np.subtract(point, charge.position))) <= charge.radius
 
@@ -318,6 +336,7 @@ def _intent(row: IntentArrays, p: int) -> Intent:
 
     speed = float(np.asarray(row.speed)[0, p])
     kind = integer(row.primitive)
+    throw = integer(row.throw_kind)
     return Intent(
         move_to=None if integer(row.move_to) < 0 else integer(row.move_to),
         crouch=flag(row.crouch),
@@ -329,6 +348,9 @@ def _intent(row: IntentArrays, p: int) -> Intent:
         primitive=None
         if kind == 0
         else Primitive(PRIMITIVES[kind - 1], vec(row.primitive_point), integer(row.primitive_side)),
+        reload=flag(row.reload),
+        throw_kind=None if throw < 0 else KINDS[throw],
+        throw_area=None if throw < 0 else integer(row.throw_area),
     )
 
 
@@ -374,6 +396,11 @@ class PuppetBrain:
         self._restarted: set[int] = set()
         self._slots: dict[int, _Slots] = {}
         self._blocked: set[tuple[int, int]] = set()
+        self._by_hammerid = {d.hammerid: d for d in sim_map.doors if d.hammerid is not None}
+        self._by_lump = {d.entity: d for d in sim_map.doors}
+        # The last reported state of each door and window of the round, by entity index.
+        self._door_states: dict[int, str] = {}
+        self._send_door_map = False
         # Per (team, player): the area of the last walk order and the puppet's (time, x, y) since then.
         self._walks: dict[tuple[int, int], _Walk] = {}
         # Each team's aim errors of the round, from the team's own seed, so one team's draws never shift the other's.
@@ -398,12 +425,15 @@ class PuppetBrain:
             self._restarted = set()
             self._slots = {}
             self._blocked = set()
+            self._door_states = {}
+            self._send_door_map = True
             self._walks = {}
             self._aim_errors = {}
             for team, policy in self._policies.items():
                 policy.restart([derive_seed(self._round_base, team)])
                 self._restarted.add(team)
         self._last_time = step.time
+        self._read_door_states(step)
         wire: list[WireCommand | None] = [None] * len(step.observations)
         for team in sorted({step.team_of(i) for i in range(len(step.observations))}):
             rows = [i for i in range(len(step.observations)) if step.team_of(i) == team]
@@ -412,9 +442,82 @@ class PuppetBrain:
                     wire[i] = self._clear_blast(command, step.observations[i], step.charge)
                 else:
                     wire[i] = command
-        answer = write_response([w for w in wire if w is not None])
+        door_map = self._door_map() if self._send_door_map else ()
+        self._send_door_map = False
+        answer = write_response([w for w in wire if w is not None], door_map)
         self._rounds[-1].steps.append((body.decode("utf-8"), answer))
         return answer
+
+    def _read_door_states(self, step: PuppetStep) -> None:
+        """Keep the states the request reports; a report that names an unknown entity is ignored."""
+        for report in step.doors:
+            door = self._by_hammerid.get(report.hammerid) if report.hammerid is not None else None
+            if door is None and report.lump is not None:
+                door = self._by_lump.get(report.lump)
+            if door is not None and self._door_states.get(door.entity) != "broken":
+                self._door_states[door.entity] = report.state
+
+    def _door_map(self) -> list[DoorMapEntry]:
+        """The doors and windows that have no `hammerid`, for the plugin to find by lump index and origin."""
+        return [
+            DoorMapEntry(d.entity, tuple(float(c) for c in np.mean([d.mins, d.maxs], axis=0)))  # type: ignore[arg-type]
+            for d in self.sim_map.doors
+            if d.hammerid is None
+        ]
+
+    def _state(self, door: SimDoor) -> str:
+        """The door's reported state; a door that has not reported is as the map starts it."""
+        reported = self._door_states.get(door.entity)
+        if reported is not None:
+            return reported
+        return "closed" if door.closed else "open"
+
+    def _avoided(self) -> set[tuple[int, int]]:
+        """The edges the routes avoid: the stuck ones, those across an intact window, and those across a
+        closed door that no player opens."""
+        avoided = set(self._blocked)
+        for door in self.sim_map.doors:
+            state = self._state(door)
+            if door.kind == "breakable":
+                shut = state != "broken"
+            else:
+                shut = state != "open" and (door.locked or door.opening_mode not in PLAYER_MODES)
+            if shut:
+                for a, b in door.crossings:
+                    avoided.update(((a, b), (b, a)))
+        return avoided
+
+    def _pass_door(self, wire: WireCommand, o: Observation, edge: tuple[int, int]) -> WireCommand:
+        """The command at a door on the puppet's next step: walk into a touch door, wait at a use door and
+        press use while the door is closed; with the door open, or no door, the command stays."""
+        crossed = (min(edge), max(edge))
+        doors = [
+            d
+            for d in self.sim_map.doors
+            if d.kind == "door"
+            and crossed in d.crossings
+            and self._state(d) != "open"
+            and not d.locked
+            and d.opening_mode == "use"
+        ]
+        if not doors:
+            return wire
+        door = min(doors, key=lambda d: (_plan_gap(o.position, d), d.entity))
+        if _plan_gap(o.position, door) > USE_REACH:
+            return wire
+        centre = tuple(float(c) for c in np.mean([door.mins, door.maxs], axis=0))
+        look = AimPoint((centre[0], centre[1], centre[2])) if wire.aim is None else wire.aim
+        intent = wire.intent
+        if intent is not None:
+            idle = intent.aim_at is None and intent.aim_point is None
+            intent = replace(
+                intent,
+                move_to=None,
+                move_point=o.position,
+                primitive=None,
+                aim_point=look.point if idle and isinstance(look, AimPoint) else intent.aim_point,
+            )
+        return replace(wire, move="stop", aim=look, intent=intent, use=self._state(door) in PRESS_STATES)
 
     def _team_commands(self, team: int, observations: Sequence[Observation]) -> list[WireCommand]:
         """The wire commands of one team's puppets, from that team's own policy and slots."""
@@ -445,23 +548,29 @@ class PuppetBrain:
             commands = [Command() for _ in commands]
             intents = None if intents is None else [Intent() for _ in intents]
         by_player = {o.player: o for o in observations}
+        avoided = self._avoided()
+        # The edge of each puppet's next step, for the door it may cross.
+        steps: dict[int, tuple[int, int]] = {}
 
         def waypoint(player: int, path: PathToArea) -> Vec3:
             o = by_player[player]
             graph = self._route_graph(o)
             try:
-                step = next_area(graph, o.nav_area, path.area, self._blocked)
+                step = next_area(graph, o.nav_area, path.area, avoided)
                 if step != o.nav_area and self._held((team, player), path.area, o):
                     self._blocked.add((o.nav_area, step))
-                    step = next_area(graph, o.nav_area, path.area, self._blocked)
+                    avoided.add((o.nav_area, step))
+                    step = next_area(graph, o.nav_area, path.area, avoided)
                     self._walks.pop((team, player), None)
+                steps[player] = (o.nav_area, step)
                 return next_waypoint(graph, step, step)
             except (nx.NetworkXNoPath, nx.NodeNotFound):
                 if o.objective is None or o.nav_area not in graph:
                     return self._graph.nodes[o.nav_area]["position"]  # type: ignore[no-any-return]
                 # No walk to the goal on this stage's graph: walk along it toward the objective instead.
                 closest = closest_reachable_area(graph, o.nav_area, o.objective.position)
-                step = next_area(graph, o.nav_area, closest, self._blocked)
+                step = next_area(graph, o.nav_area, closest, avoided)
+                steps[player] = (o.nav_area, step)
                 return next_waypoint(graph, step, step)
 
         wire: list[WireCommand] = [to_wire(o.player, c, waypoint) for o, c in zip(observations, commands, strict=True)]
@@ -480,6 +589,11 @@ class PuppetBrain:
                 replace(w, aim_error=aim_errors.error_for(w.player, key, _aim_distance(o, key)))
                 for o, w in zip(observations, wire, strict=True)
                 for key in (_command_aim_key(w),)
+            ]
+        if not self._hold:
+            wire = [
+                self._pass_door(w, o, steps[o.player]) if o.player in steps else w
+                for o, w in zip(observations, wire, strict=True)
             ]
         return wire
 

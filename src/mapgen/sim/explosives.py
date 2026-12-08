@@ -51,6 +51,7 @@ FACT_KEYS: Final = {
     "damage": "detonatedamage",
     "penetration_radius": "detonatepenetrationradius",
     "fuse": "fusetime",
+    "cookable": "cookable",
     "launch_speed": "rocketstartspeed",
 }
 # The overhand throw speed of the grenades (units per second), read from the theater like the facts.

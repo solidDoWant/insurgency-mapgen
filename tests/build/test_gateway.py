@@ -1115,6 +1115,9 @@ def test_an_engine_check_is_stored_started_and_serves_its_results_but_not_the_ma
                     "seconds": 12.5,
                     "error": None,
                     "start_seconds": 0.0,
+                    "lead_seconds": 0.0,
+                    "tail_seconds": 0.0,
+                    "stop_seconds": 0.0,
                     "step_seconds": {},
                 }
             ]
@@ -1216,15 +1219,15 @@ def test_plugin_source_without_the_puppet_plugin_is_refused() -> None:
         read_engine_check_upload(make_tar({**engine_check_files(), **source}))
 
 
-def test_an_engine_check_upload_takes_at_most_sixteen_plugin_files() -> None:
+def test_an_engine_check_upload_takes_at_most_twenty_four_plugin_files() -> None:
     def source(count: int) -> dict[str, bytes]:
         extra = {f"plugin/part_{i}.inc": b"//\n" for i in range(count - 1)}
         return {"plugin/mapgen_puppet.sp": b"//\n", **extra}
 
-    _, _, plugin = read_engine_check_upload(make_tar({**engine_check_files(), **source(16)}))
-    assert len(plugin) == 16
+    _, _, plugin = read_engine_check_upload(make_tar({**engine_check_files(), **source(24)}))
+    assert len(plugin) == 24
     with pytest.raises(UploadError, match="more than"):
-        read_engine_check_upload(make_tar({**engine_check_files(), **source(17)}))
+        read_engine_check_upload(make_tar({**engine_check_files(), **source(25)}))
 
 
 def test_an_engine_check_with_plugin_source_stores_it_and_records_its_hash(tmp_path: Path) -> None:

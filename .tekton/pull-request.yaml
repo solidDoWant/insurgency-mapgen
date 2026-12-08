@@ -23,7 +23,7 @@ spec:
         value: ci-tekton
   params:
     - name: cpus
-      value: "16"
+      value: "4"
     - name: repo_url
       value: "{{ repo_url }}"
     - name: revision
@@ -42,40 +42,21 @@ spec:
       serviceAccountName: ci-report
     - pipelineTaskName: report
       serviceAccountName: ci-report
-    # Every stage runs inside the dind sidecar's cgroup, so its memory is the
-    # memory of all stages together. 12 GiB (was 10 GiB; a run with six JAX stages peaked at 9,732 MiB): at 4 GiB the sidecar was
-    # OOM-killed four times in one hour on pull request runs, and at 6 GiB it
-    # was killed again when every stage ran at once. The cluster's metrics
-    # cannot see inside the kata VM; the stage logs print their cgroup's
-    # memory.peak and a docker stats line every 10 s (scripts/ci/stage-memory.sh).
-    # The summed VM peak of a run with every stage was 6,283 MiB, and of the last
-    # master run 5,997 MiB, and a run with six JAX stages peaked near 7.5 GiB, and 8 GiB killed the sidecar: 12 GiB leaves margin over it. The
-    # namespace quota (52Gi) is only a ceiling and does not change.
-    # Request == limit (kata). No CPU limit; the 8 CPU request is a scheduling
-    # reservation only. The stages' CPU budget is the Pipeline param `cpus` (16),
-    # which ci-tools pins them to; the pod can use that many cores without a request.
+    # Every stage runs inside the dind sidecar's cgroup, so its memory is the memory of all stages
+    # together. A pull request runs the fast lane: only the unit tests that reach a changed file (at
+    # most 4 workers), and the other test stages end at once. 4 GiB is enough for that; a master run
+    # (push.yaml) keeps its large pod. The stage logs print their cgroup's memory.peak and a docker
+    # stats line every 10 s (scripts/ci/stage-memory.sh). Request == limit (kata). The namespace
+    # quota (52Gi) is only a ceiling and does not change.
     - pipelineTaskName: ci
-      podTemplate:
-        # At most one CI pod per node: a second run waits in Pending instead of
-        # sharing the node and hitting the stage time limit. The labels are the
-        # ones Tekton and Pipelines-as-Code put on the pod; the selector reads
-        # only this namespace's pods, which are this repository's runs.
-        affinity:
-          podAntiAffinity:
-            requiredDuringSchedulingIgnoredDuringExecution:
-              - topologyKey: kubernetes.io/hostname
-                labelSelector:
-                  matchLabels:
-                    tekton.dev/pipelineTask: ci
-                    pipelinesascode.tekton.dev/repository: insurgency-mapgen
       sidecarSpecs:
         - name: dind
           computeResources:
             requests:
-              cpu: "8"
-              memory: 12Gi
+              cpu: "4"
+              memory: 4Gi
             limits:
-              memory: 12Gi
+              memory: 4Gi
       stepSpecs:
         - name: run
           computeResources:

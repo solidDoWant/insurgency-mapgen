@@ -76,6 +76,7 @@ from mapgen.sim.checkpoint import SCHEMA_NAME as RULES_SCHEMA_NAME
 from mapgen.sim.checkpoint import SCHEMA_VERSION as RULES_SCHEMA_VERSION
 from mapgen.sim.climbs import movement_of
 from mapgen.sim.core import (
+    FULL_HEALTH,
     SCHEMA_NAME,
     SCHEMA_VERSION,
     TICK,
@@ -91,16 +92,28 @@ from mapgen.sim.explosive_use import EYE_HEIGHT, smoke_blocks
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxguns import (
     BODY_RADIUS,
+    GunTables,
+    agent_tables,
     cone_closeness,
     gun_state,
     gun_tables,
     gun_tick,
     magazines_carried,
+    racking_now,
     stray_chances,
 )
 from mapgen.sim.map import Movement, SimMap, crouch_only
 from mapgen.sim.movement import GAIT_SPEEDS
-from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
+from mapgen.sim.policy import (
+    DECISION_STEP,
+    EVENT_HISTORY,
+    EVENT_KINDS,
+    LoadoutArrays,
+    TeamObservations,
+    TeamOrders,
+    device_loadout,
+    loadout_arrays,
+)
 from mapgen.sim.settings import DEFAULT_AMMO_NOISE, ROUND_SERVER, AmmoNoise, EngagementParams, GameSettings
 
 jaxcache.configure()
@@ -119,6 +132,10 @@ State = dict[str, Any]
 _LOOP_CACHE_SIZE: Final = 32
 _loops: collections.OrderedDict[Hashable, Callable[..., Any]] = collections.OrderedDict()
 _traces = collections.Counter[str]()
+# The jitted steps of `JaxBatch.step` (place, sense, each hook, finish) kept for batches with the same trace
+# key and shapes, the most recently used last. Each holds its first batch's objects alive.
+_STEP_CACHE_SIZE: Final = 64
+_steps: collections.OrderedDict[Hashable, Callable[..., Any]] = collections.OrderedDict()
 
 
 def loop_traces() -> int:
@@ -184,11 +201,37 @@ def _kept(key: Hashable) -> Callable[..., Any] | None:
         return loop
 
 
+def _kept_step(key: Hashable) -> Callable[..., Any] | None:
+    """The jitted step kept under `key`, marked as the most recently used, or None."""
+    with _cache_lock:
+        fn = _steps.get(key)
+        if fn is not None:
+            _steps.move_to_end(key)
+        return fn
+
+
+def _keep_step(key: Hashable, fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Keep the jitted step `fn` under `key` (the one kept first wins), dropping the least recently used past
+    the cache's size; the step kept under `key`."""
+    with _cache_lock:
+        kept = _steps.setdefault(key, fn)
+        _steps.move_to_end(key)
+        while len(_steps) > _STEP_CACHE_SIZE:
+            _steps.popitem(last=False)
+        return kept
+
+
+def step_traces() -> int:
+    """How many times a step of `JaxBatch.step` kept under a key has been traced in this process."""
+    return _traces["step"]
+
+
 def clear_loop_cache() -> None:
     """Forget every compiled whole-batch loop and the shared map tables, so the next run of each batch compiles
     and uploads again; the memory they held is released."""
     with _cache_lock:
         _loops.clear()
+        _steps.clear()
         _map_tables.clear()
         _map_tables_owner.clear()
 
@@ -376,6 +419,9 @@ class JaxBatch:
             "walk": np.full((rounds, count), -1, dtype=np.int32),
             "walk_from": np.zeros((rounds, count), dtype=np.int32),
             "alive": np.ones((rounds, count), dtype=bool),
+            # Each agent's health, 0 to `FULL_HEALTH`: full at a spawn or a respawn (`place_round`), lowered by
+            # blasts, 0 once the agent is dead. A bullet hit still kills outright.
+            "health": np.full((rounds, count), FULL_HEALTH, dtype=np.float32),
             "round_over": np.zeros(rounds, dtype=bool),
             "ended_tick": np.full(rounds, -1, dtype=np.int32),
             "arrived_tick": np.where(route_length == 0, 0, -1).astype(np.int32),
@@ -402,17 +448,50 @@ class JaxBatch:
             # gun and the magazines it carries (zero without guns).
             "ammo_estimate": np.zeros((rounds, count), dtype=np.float32),
             "magazines": np.zeros((rounds, count), dtype=np.int32),
+            # Published by the engagement model with racking on: who waits for its gun's rack.
+            "racking": np.zeros((rounds, count), dtype=bool),
         }
         self.hook_state: list[State] = [h.setup(self) if isinstance(h, JaxHook) else {} for h in self.hooks]
-        self._jit_place = jax.jit(jax.vmap(self._place))
-        self._jit_sense = jax.jit(jax.vmap(self._sense, in_axes=(0, None)))
+        self._jit_place = self._tick_fn("place", lambda: self._place, 0)
+        self._jit_sense = self._tick_fn("sense", lambda: self._sense, (0, None))
         self._jit_hooks = {
-            i: jax.jit(jax.vmap(self._hook_fn(i), in_axes=(0, 0, 0, 0, None)))
+            i: self._tick_fn(("hook", i), functools.partial(self._hook_fn, i), (0, 0, 0, 0, None))
             for i, h in enumerate(self.hooks)
             if isinstance(h, JaxHook)
         }
-        self._jit_finish = jax.jit(jax.vmap(self._finish, in_axes=(0, None)))
+        self._jit_finish = self._tick_fn("finish", lambda: self._finish, (0, None))
         self.state = self._host(self._jit_place(self.state))
+
+    def _tick_fn(self, name: Hashable, build: Callable[[], Callable[..., Any]], in_axes: Any) -> Callable[..., Any]:
+        """One step of `step`, `build()` mapped over the rounds and jitted.
+
+        When every JAX hook names its trace (`_loop_key`), the jitted function is kept under that key, the step's
+        name and the shapes of its inputs, and later batches with an equal key call it with their own device
+        inputs: a batch built for each exam cell traces and compiles each step once, not once per batch. The
+        trace reads this batch's objects with their device arrays bound to the call's inputs, as the whole-batch
+        loop does. Without a key the function is this batch's own."""
+        statics = self._loop_key(None, False, ())
+        if statics is None:
+            return jax.jit(jax.vmap(build(), in_axes=in_axes))
+        owners = (self, *self.hooks)
+
+        def bound(inputs: list[dict[str, Any]], *args: Any) -> Any:
+            with _cache_lock:
+                _traces["step"] += 1
+            with _bound(owners, inputs):
+                return jax.vmap(build(), in_axes=in_axes)(*args)
+
+        jitted = jax.jit(bound)
+
+        def call(*args: Any) -> Any:
+            inputs = [_device_inputs(owner) for owner in owners]
+            key = ("step", name, statics, _shapes((inputs, args)))
+            fn = _kept_step(key)
+            if fn is None:
+                fn = _keep_step(key, jitted)
+            return fn(inputs, *args)
+
+        return call
 
     def size(self, n: int) -> int:
         """The length an axis of `n` entries is padded to: `n` itself without a bucket rule."""
@@ -490,6 +569,12 @@ class JaxBatch:
     def alive(self) -> np.ndarray[Any, np.dtype[np.bool_]]:
         """Which agents are alive, R x A; a host hook may change it in place."""
         result: np.ndarray[Any, np.dtype[np.bool_]] = self.state["alive"]
+        return result
+
+    @property
+    def health(self) -> np.ndarray[Any, np.dtype[np.float32]]:
+        """Each agent's health, R x A: 0 to `FULL_HEALTH`, 0 for a dead agent."""
+        result: np.ndarray[Any, np.dtype[np.float32]] = self.state["health"]
         return result
 
     @property
@@ -673,7 +758,12 @@ class JaxBatch:
     def _finish(self, s: State, tick: Any) -> State:
         arrived = jnp.all(s["arrived_tick"] >= 0) & self.ends_on_arrival
         done = ~s["round_over"] & (arrived | (tick >= self._limit))
-        return {**s, "ended_tick": jnp.where(done, tick, s["ended_tick"]), "round_over": s["round_over"] | done}
+        return {
+            **s,
+            "ended_tick": jnp.where(done, tick, s["ended_tick"]),
+            "round_over": s["round_over"] | done,
+            "health": jnp.where(s["alive"], s["health"], 0.0),
+        }
 
     def place_round(self, s: State, mask: Any, area_index: Any) -> State:
         """`place` for one round inside a JAX hook: area indices, not ids."""
@@ -685,6 +775,7 @@ class JaxBatch:
             "step_index": jnp.where(mask, 0, s["step_index"]),
             "progress": jnp.where(mask, 0.0, s["progress"]),
             "alive": s["alive"] | mask,
+            "health": jnp.where(mask, FULL_HEALTH, s["health"]),
         }
         return self._place(s)
 
@@ -1366,6 +1457,10 @@ class JaxCheckpointRules:
         own = {**own, "waves": waves, "log_tick": log_tick, "log_side": log_side, "log_count": log_count}
         return batch.place_round(core, mask, area), own
 
+    def zones(self) -> np.ndarray[Any, np.dtype[np.bool_]]:
+        """Which areas (by index, padded as the batch pads them) are in the objective zone of each stage (S x N)."""
+        return np.asarray(self._zone)
+
     def document(self, batch: JaxBatch) -> dict[str, object]:
         """The rule results of each round as plain JSON values (the `sim_checkpoint` schema)."""
         own = batch.hook_state[batch.hooks.index(self)]
@@ -1397,6 +1492,9 @@ class JaxCheckpointRules:
         return dumps(self.document(batch))
 
 
+# The throw orders of a team, kept per player like its other orders.
+_THROW_FIELDS: Final = ("throw_kind", "throw_area")
+
 # The prefix of the gun state's keys (`mapgen.sim.jaxguns`) in the engagement hook's state.
 _GUN: Final = "gun_"
 
@@ -1414,7 +1512,19 @@ class JaxEngagement:
     beyond the gun's cutoff is not hit; a round also hits other enemies and teammates near its line of
     fire by the gun's spread, pellets and friendly-fire factor (`mapgen.sim.jaxguns.stray_chances`), and
     the core's `friendly_kills` counts the teammates it killed. Without `guns` a shooter kills at the
-    model's rate with no ammunition and hits only its target."""
+    model's rate with no ammunition and hits only its target.
+
+    `kits` adds guns an agent may change to: the gun catalogue is `guns` (agent i's gun is entry i) followed
+    by `kits`. Writing a catalogue index to an agent's ``gun_pending`` state holds the change until the agent
+    respawns or resupplies (`mapgen.sim.jaxresupply`); the weapon class of the kill rate stays the agent's.
+
+    `racking` (the curriculum's racking switch) makes each gun wait its rack time after a spawn, a respawn
+    and a resupply before its first shot (`mapgen.sim.jaxguns`), and publishes who is waiting (``racking`` in
+    the core state). Every gun then needs a measured rack time.
+
+    `optics`, one optic name per agent (``none`` for iron sights), is taken from the agents' loadouts. The
+    model does not change its result for any optic yet: what an optic changes in the engine (the aimed field
+    of view and the spread or sway while aimed) is not read from the game files yet."""
 
     def __init__(
         self,
@@ -1424,13 +1534,21 @@ class JaxEngagement:
         reactions: Sequence[float] | None = None,
         rate_scales: Sequence[float] | None = None,
         guns: Sequence[Gun] | None = None,
+        kits: Sequence[Gun] = (),
         ammo_noise: AmmoNoise = DEFAULT_AMMO_NOISE,
+        optics: Sequence[str] | None = None,
+        racking: bool = False,
     ) -> None:
         known = {name for name, _ in params.base_rate}
         for weapon in weapons:
             if weapon not in known:
                 raise ValueError(f"weapon class {weapon!r} is not one of {sorted(known)}")
-        for name, values in (("reactions", reactions), ("rate_scales", rate_scales), ("guns", guns)):
+        for name, values in (
+            ("reactions", reactions),
+            ("rate_scales", rate_scales),
+            ("guns", guns),
+            ("optics", optics),
+        ):
             if values is not None and len(values) != len(weapons):
                 raise ValueError(f"the engagement model needs one of {name} for each agent")
         self.weapons = tuple(weapons)
@@ -1438,7 +1556,14 @@ class JaxEngagement:
         self.reactions = None if reactions is None else tuple(float(v) for v in reactions)
         self.rate_scales = None if rate_scales is None else tuple(float(v) for v in rate_scales)
         self.guns = None if guns is None else tuple(guns)
-        self._guns = None if self.guns is None else gun_tables(self.guns)
+        self.optics = ("none",) * len(self.weapons) if optics is None else tuple(optics)
+        if kits and guns is None:
+            raise ValueError("kits to change to need guns")
+        self.kits = tuple(kits)
+        if racking and (guns is None or any(g.rack is None for g in (*guns, *kits))):
+            raise ValueError("racking needs guns with a measured rack time")
+        self.racking = racking
+        self._guns = None if self.guns is None else gun_tables(self.guns + self.kits)
         self.ammo_noise = ammo_noise
 
     def setup(self, batch: JaxBatch) -> State:
@@ -1460,9 +1585,13 @@ class JaxEngagement:
         self._ready_at = jnp.asarray([r - TICK / 2 for r in reactions], f)
         self._team = jnp.asarray(batch.team)
         rounds = batch.alive.shape[0]
-        own: State = {"visible_for": np.zeros((rounds, count, count), dtype=np.float32)}
+        own: State = {
+            "visible_for": np.zeros((rounds, count, count), dtype=np.float32),
+            # The enemies each agent's gunfire has killed, so a commander can credit a group for its members' kills.
+            "kills": np.zeros((rounds, count), dtype=np.int32),
+        }
         if self.guns is not None and self._guns is not None:
-            own.update({_GUN + k: v for k, v in gun_state(self.guns, self._guns, rounds).items()})
+            own.update({_GUN + k: v for k, v in gun_state(self.guns, self._guns, rounds, racking=self.racking).items()})
         return own
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
@@ -1477,6 +1606,7 @@ class JaxEngagement:
         target = jnp.where(self._crouch_only[core["area_index"]], self._crouch_target, self._target)
         rate = self._rate * self._shooter * target[nearest] / (1 + (d / self._half) ** 2)
         after: State = {"visible_for": visible_for}
+        count = len(self.weapons)
         if self._guns is None:
             exposure = jnp.full(len(self.weapons), TICK, jnp.float32)
         else:
@@ -1484,6 +1614,7 @@ class JaxEngagement:
                 self._guns,
                 {k[len(_GUN) :]: v for k, v in own.items() if k.startswith(_GUN)},
                 alive=core["alive"],
+                resupplied=core.get("resupplied", False),
                 aiming=has & ~core["round_over"],
                 sees=sight.any(axis=1),
                 live=~core["round_over"],
@@ -1492,22 +1623,35 @@ class JaxEngagement:
                 # The error stream is its own, so the kill rolls do not change with the noise.
                 key=jax.random.fold_in(key, 2),
                 noise=self.ammo_noise,
+                reload_request=core.get("reload_request", False),
+                auto_reload=core.get("auto_reload", True),
+                racking=self.racking,
             )
-            core = {**core, "ammo_estimate": guns["estimate"], "magazines": magazines_carried(self._guns, guns)}
+            tables = agent_tables(self._guns, guns["kit"])
+            core = {
+                **core,
+                "ammo_estimate": guns["estimate"],
+                "magazines": magazines_carried(tables, guns),
+                "racking": racking_now(guns),
+            }
             after.update({_GUN + k: v for k, v in guns.items()})
             has = has & (guns["shots"] > 0)
-            exposure = guns["shots"].astype(jnp.float32) * self._guns.cycle
-            rate = jnp.where(d <= self._guns.cutoff, rate, 0.0)
+            exposure = guns["shots"].astype(jnp.float32) * tables.cycle
+            rate = jnp.where(d <= tables.cutoff, rate, 0.0)
         chance = jnp.where(has, 1 - jnp.exp(-rate * exposure), 0.0)
         shot = has & (jax.random.uniform(key, (len(self.weapons),)) < chance) & ~core["round_over"]
         hits = jnp.zeros(len(self.weapons), bool).at[nearest].max(shot)
+        direct = shot[:, None] & (jnp.arange(count)[None, :] == nearest[:, None])
         if self._guns is None:
-            return {**core, "alive": core["alive"] & ~hits}, after
+            alive = core["alive"] & ~hits
+            after["kills"] = own["kills"] + self._kills_of(direct, core["alive"], alive)
+            return {**core, "alive": alive}, after
         fired = has & ~core["round_over"]
         stray, mates = self._stray(
             core,
             sight,
             key,
+            tables=tables,
             squared=squared,
             target=target,
             nearest=nearest,
@@ -1515,14 +1659,27 @@ class JaxEngagement:
             exposure=exposure,
             rounds=jnp.where(fired, guns["shots"], 0),
         )
-        stray = (fired[:, None] & stray).any(axis=0)
+        strays = fired[:, None] & stray
+        stray = strays.any(axis=0)
         mates = (fired[:, None] & mates).any(axis=0)
         killed = (mates & core["alive"]).sum().astype(jnp.int32)
+        alive = core["alive"] & ~hits & ~stray & ~mates
+        after["kills"] = own["kills"] + self._kills_of(direct | (fired[:, None] & strays), core["alive"], alive)
         return {
             **core,
-            "alive": core["alive"] & ~hits & ~stray & ~mates,
+            "alive": alive,
             "friendly_kills": core["friendly_kills"] + killed,
         }, after
+
+    def _kills_of(self, reached: Any, before: Any, after: Any) -> Any:
+        """The enemies each shooter killed this tick (A): `reached` (S x J) is who each shooter's rounds hit. An
+        agent killed by several shooters counts for the lowest-numbered one; a teammate's death counts for none."""
+        enemy = self._team[:, None] != self._team[None, :]
+        credited = reached & enemy
+        killer = jnp.argmax(credited, axis=0)
+        died = before & ~after & credited.any(axis=0)
+        mine = killer[None, :] == jnp.arange(reached.shape[0])[:, None]
+        return (mine & died[None, :]).sum(axis=1).astype(jnp.int32)
 
     def _stray(
         self,
@@ -1530,6 +1687,7 @@ class JaxEngagement:
         sight: Any,
         key: Any,
         *,
+        tables: GunTables,
         squared: Any,
         target: Any,
         nearest: Any,
@@ -1539,8 +1697,7 @@ class JaxEngagement:
     ) -> tuple[Any, Any]:
         """A x A each: whether shooter s's rounds this tick hit agent j besides its target, an enemy and a
         teammate. They are drawn from a key of their own, so the target's draw keeps its bytes."""
-        t = self._guns
-        assert t is not None
+        t = tables
         reach = jnp.minimum(d + BODY_RADIUS, t.cutoff)
         closeness = cone_closeness(core["positions"], nearest, reach, t.spread_tan)
         distance = jnp.sqrt(squared)
@@ -1560,7 +1717,7 @@ class JaxEngagement:
         return alive & (draws < hit_enemy), alive & (draws < hit_mate)
 
     def trace_key(self) -> Hashable:
-        return (len(self.weapons), self._guns is not None, self.ammo_noise)
+        return (len(self.weapons), self._guns is not None, self.ammo_noise, self.racking)
 
 
 def agent_squared_distances(positions: Any) -> Any:
@@ -1627,6 +1784,7 @@ class JaxPolicies:
         return (
             self._every,
             self._by_class,
+            self._loadout is not None,
             tuple((team, tuple(int(p) for p in players)) for team, players in self._players.items()),
             tuple((team, fn) for team, (fn, _) in self._fns.items()),
         )
@@ -1692,6 +1850,7 @@ class JaxPolicies:
         g = batch.geometry
         rounds = batch.alive.shape[0]
         self._players = {team: np.flatnonzero(batch.team == team).astype(np.int32) for team in self.teams}
+        self._loadout = self._observed_loadout(batch)
         # The walks are split by movement class only when a stock-bot team plays edges stock bots do not use.
         stock_teams = [team for team, movement in self.movements.items() if movement == "stock_bot"]
         self._by_class = bool(stock_teams and self.targets) and any(not e.stock_bots for e in batch.sim_map.edges)
@@ -1701,6 +1860,7 @@ class JaxPolicies:
         if self._by_class:
             offset = np.where(np.isin(batch.team, stock_teams), targets, 0).astype(np.int32)
             self._row_offset = jnp.asarray(offset)
+            self._class_index = jnp.asarray(np.isin(batch.team, stock_teams).astype(np.int32))
         first, hops, objective_hops, ends, stage_rows, block_rows, objective_row = shared_table(
             batch.sim_map,
             ("walks", self.targets, self._by_class, targets, batch.size(len(g.ids))),
@@ -1713,8 +1873,6 @@ class JaxPolicies:
         self._stage_rows = stage_rows
         self._block_rows = block_rows
         self._objective_row = objective_row
-        if self._by_class:
-            self._class_index = jnp.asarray(np.isin(batch.team, stock_teams).astype(np.int32))
         # Padded targets have the largest id, which keeps the ids sorted and matches no area.
         ids = np.array(self.targets or (-1,), dtype=np.int32)
         self._target_ids = jnp.asarray(batch.padded(ids, np.iinfo(np.int32).max, (0,)))
@@ -1745,17 +1903,68 @@ class JaxPolicies:
             own[f"stance.{team}"] = np.zeros((rounds, p), dtype=np.int32)
             own[f"aim_agent.{team}"] = np.full((rounds, p), -1, dtype=np.int32)
             own[f"fire.{team}"] = np.zeros((rounds, p), dtype=bool)
+            own[f"reload.{team}"] = np.zeros((rounds, p), dtype=bool)
+            own.update({f"{name}.{team}": np.full((rounds, p), -1, dtype=np.int32) for name in _THROW_FIELDS})
+            own[f"event_kind.{team}"] = np.full((rounds, p, EVENT_HISTORY), -1, dtype=np.int32)
+            own[f"event_time.{team}"] = np.zeros((rounds, p, EVENT_HISTORY), dtype=np.float32)
+            own[f"event_position.{team}"] = np.full((rounds, p, EVENT_HISTORY, 3), np.nan, dtype=np.float32)
+            own[f"event_source.{team}"] = np.full((rounds, p, EVENT_HISTORY), -1, dtype=np.int32)
+        self._publish_requests(batch, rounds)
         return own
 
-    def observations(self, core: State, sight: Any, tick: Any, team: int, squared: Any) -> TeamObservations:
+    @staticmethod
+    def _observed_loadout(batch: JaxBatch) -> LoadoutArrays | None:
+        """Every agent's kit as it observes it; None when no agent has a known kit."""
+        views = [spec.loadout for spec in batch.agents]
+        if all(v is None for v in views):
+            return None
+        return LoadoutArrays(*(jnp.asarray(f) for f in device_loadout(loadout_arrays(views))))
+
+    @staticmethod
+    def _publish_requests(batch: JaxBatch, rounds: int) -> None:
+        """Add to the core state what the hooks after this one read: the requests made at the last decision
+        step, per agent, and the agents whose guns reload on their own (those of teams that make no reload
+        requests)."""
+        agents = batch.alive.shape[1]
+        batch.state["reload_request"] = np.zeros((rounds, agents), dtype=bool)
+        batch.state["auto_reload"] = np.ones((rounds, agents), dtype=bool)
+        batch.state["throw_request_kind"] = np.full((rounds, agents), -1, dtype=np.int32)
+        batch.state["throw_request_area"] = np.full((rounds, agents), -1, dtype=np.int32)
+
+    def _events(self, core: State, own: State, tick: Any, team: int) -> State:
+        """The team's event histories with this tick's events pushed on the front, as the one-round
+        observation lists them: a counterattack, to every player alive while the round is played."""
+        players = jnp.asarray(self._players[team])
+        history = {
+            name: own[f"{name}.{team}"] for name in ("event_kind", "event_time", "event_position", "event_source")
+        }
+        seen = core["counterattack"] & ~core["round_over"] & core["alive"][players]
+        count = len(self._players[team])
+        new = {
+            "event_kind": jnp.full(count, EVENT_KINDS.index("counterattack"), jnp.int32),
+            "event_time": jnp.full(count, jnp.asarray(tick, jnp.float32) * jnp.float32(TICK), jnp.float32),
+            "event_position": jnp.full((count, 3), jnp.nan, jnp.float32),
+            "event_source": jnp.full(count, -1, jnp.int32),
+        }
+        pushed = {name: jnp.concatenate([new[name][:, None], history[name][:, :-1]], axis=1) for name in history}
+        return {
+            name: jnp.where(seen.reshape(-1, *([1] * (history[name].ndim - 1))), pushed[name], history[name])
+            for name in history
+        }
+
+    def observations(
+        self, core: State, sight: Any, tick: Any, team: int, squared: Any, *, events: State | None = None
+    ) -> TeamObservations:
         """What one team's players observe in one round; `squared` is `agent_squared_distances` of the positions."""
         players = jnp.asarray(self._players[team])
         stage = core["stage"]
+        events = events or {}
         return TeamObservations(
             time=jnp.asarray(tick, jnp.float32) * jnp.float32(TICK),
             players=players,
             active=~core["round_over"],
             alive=core["alive"][players],
+            health=core["health"][players],
             positions=core["positions"],
             nav_area=self._ids[core["area_index"][players]],
             enemies=sight[players],
@@ -1764,6 +1973,13 @@ class JaxPolicies:
             counterattack=core["counterattack"],
             ammo_estimate=core["ammo_estimate"][players],
             magazines=core["magazines"][players],
+            racking=core["racking"][players],
+            event_kind=events.get("event_kind"),
+            event_time=events.get("event_time"),
+            event_position=events.get("event_position"),
+            event_source=events.get("event_source"),
+            loadout=None if self._loadout is None else LoadoutArrays(*(f[players] for f in self._loadout)),
+            explosives=core["explosive_count"][players] if "explosive_count" in core else None,
         )
 
     def _walk(self, core: State, move: Any) -> State:
@@ -1819,19 +2035,36 @@ class JaxPolicies:
         new_own = dict(own)
         moves: list[Any] = []
         stays: list[Any] = []
+        agents = core["alive"].shape[0]
+        reloads = jnp.zeros(agents, jnp.bool_)
+        auto = jnp.ones(agents, jnp.bool_)
+        throw_kinds = jnp.full(agents, -1, jnp.int32)
+        throw_areas = jnp.full(agents, -1, jnp.int32)
         squared = agent_squared_distances(core["positions"])
         team_keys = jax.random.split(key, len(self.teams))
         for t, team in enumerate(self.teams):
             names = [f"state.{team}.{k}" for k in range(self._tree[team].num_leaves)]
             state = jax.tree_util.tree_unflatten(self._tree[team], [own[n] for n in names])
-            observed = self.observations(core, sight, tick, team, squared)
+            events = self._events(core, own, tick, team)
+            observed = self.observations(core, sight, tick, team, squared, events=events)
+            for name, value in events.items():
+                new_own[f"{name}.{team}"] = value
             bound, params = self._team_inputs[team]
             fn = self._fns[team][0]
             orders, state = fn(*bound, observed, state, params, team_keys[t])
             for n, leaf in zip(names, jax.tree_util.tree_leaves(state), strict=True):
                 new_own[n] = leaf
             for field in TeamOrders._fields:
-                new_own[f"{field}.{team}"] = getattr(orders, field).astype(own[f"{field}.{team}"].dtype)
+                value = getattr(orders, field)
+                if value is not None:
+                    new_own[f"{field}.{team}"] = value.astype(own[f"{field}.{team}"].dtype)
+            players = jnp.asarray(self._players[team])
+            if orders.reload is not None:
+                reloads = reloads.at[players].set(orders.reload & observed.alive)
+                auto = auto.at[players].set(False)
+            if orders.throw_kind is not None and orders.throw_area is not None:
+                throw_kinds = throw_kinds.at[players].set(orders.throw_kind.astype(jnp.int32))
+                throw_areas = throw_areas.at[players].set(orders.throw_area.astype(jnp.int32))
             moves.append(orders.move_area.astype(jnp.int32))
             stays.append((orders.move_area == observed.nav_area) & observed.alive)
         # The teams' orders in agent order, gathered once rather than scattered team by team; an agent of no
@@ -1841,6 +2074,14 @@ class JaxPolicies:
         new_core = self._walk(core, move)
         new_core = {**new_core, "holding": jnp.where(self._in_team, held, core["holding"])}
         new_core = jax.tree_util.tree_map(lambda new, old: jnp.where(decide, new, old), new_core, core)
+        # A request is made once, at the decision step, and is gone the next tick.
+        new_core = {
+            **new_core,
+            "reload_request": decide & reloads,
+            "auto_reload": auto,
+            "throw_request_kind": jnp.where(decide, throw_kinds, -1),
+            "throw_request_area": jnp.where(decide, throw_areas, -1),
+        }
         new_own = jax.tree_util.tree_map(lambda new, old: jnp.where(decide, new, old), new_own, own)
         return new_core, new_own
 
@@ -1860,4 +2101,5 @@ __all__ = [
     "round_keys",
     "run_jax_batch",
     "shared_table",
+    "step_traces",
 ]

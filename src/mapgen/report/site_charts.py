@@ -1,0 +1,108 @@
+"""Inline SVG charts of the training dashboard site.
+
+A chart is a figure with a caption that states its answer and a table of its values (the single source of
+truth). `site.js` reads the table and draws the SVG at the real width; without JavaScript the table still
+shows. A series keeps its key on every page: `train`, `hold`, `health` and `ammo` for lines, and `bench`,
+`warm` and `thr` for the reference lines (the colours are in `site.css`, with a dark variant).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from html import escape
+from typing import Final
+
+LEGEND: Final = {
+    "train": "Training maps",
+    "hold": "Hold-out maps",
+    "bench": "Scripted benchmark",
+    "warm": "Warm start",
+    "thr": "Pass threshold",
+    "health": "Health",
+    "ammo": "Magazine ammo",
+}
+DEFAULT_LABELS: Final = frozenset({"scripted benchmark", "warm start", "pass threshold"})
+
+
+def number(value: float) -> str:
+    text = f"{value:.4f}".rstrip("0").rstrip(".")
+    return "0" if text in ("-0", "") else text
+
+
+@dataclass(frozen=True)
+class Series:
+    cls: str  # one of the LEGEND keys
+    points: tuple[tuple[float, float], ...]
+    bad: frozenset[float] = frozenset()  # x values drawn as a regression mark
+
+
+@dataclass(frozen=True)
+class HLine:
+    cls: str
+    y: float
+    label: str
+
+
+def line_chart(
+    title: str,
+    series: list[Series],
+    lines: list[HLine],
+    x_label: str = "step",
+    *,
+    better: str | None = None,
+    unit: str | None = None,
+    cursor: int | None = None,
+    sub: str | None = None,
+) -> str:
+    """One figure: a caption, an empty plot that `site.js` draws, and the table of values it reads."""
+    if not any(s.points for s in series):
+        return (
+            f'<figure class="chart"><figcaption>{escape(title)}</figcaption>'
+            '<div class="empty-chart">No data yet.</div></figure>'
+        )
+    attrs = ['data-kind="line"']
+    for h in lines:
+        attrs.append(f'data-ref-{h.cls}="{number(h.y)}"')
+        if h.label.lower() not in DEFAULT_LABELS:
+            attrs.append(f'data-ref-{h.cls}-label="{escape(h.label, quote=True)}"')
+    if better:
+        attrs.append(f'data-better="{better}"')
+    regress = sorted({x for s in series for x in s.bad})
+    if regress:
+        attrs.append(f'data-regress="{",".join(number(x) for x in regress)}"')
+    if unit:
+        attrs.append(f'data-unit="{escape(unit, quote=True)}"')
+    if cursor is not None:
+        attrs.append(f'data-cursor="{cursor}"')
+    rows = sorted({p[0] for s in series for p in s.points})
+    lookup = [dict(s.points) for s in series]
+    head = "".join(f'<th data-s="{s.cls}">{escape(LEGEND[s.cls])}</th>' for s in series)
+    body = "".join(
+        f"<tr><td>{number(x)}</td>" + "".join(f"<td>{number(d[x]) if x in d else ''}</td>" for d in lookup) + "</tr>"
+        for x in rows
+    )
+    sub_html = f'<p class="sub">{escape(sub)}</p>' if sub else ""
+    return (
+        f'<figure class="chart" {" ".join(attrs)}><figcaption>{escape(title)}</figcaption>{sub_html}'
+        '<div class="plot"></div><details class="values"><summary>Values</summary><div class="scroll">'
+        f'<table class="data"><tr><th>{escape(x_label)}</th>{head}</tr>{body}</table></div></details></figure>'
+    )
+
+
+def bar_chart(title: str, bars: list[tuple[str, float, bool]]) -> str:
+    """Bars, one per label, drawn by `site.js` from the table. A weak bar says so in words too."""
+    if not bars:
+        return (
+            f'<figure class="chart"><figcaption>{escape(title)}</figcaption>'
+            '<div class="empty-chart">No data yet.</div></figure>'
+        )
+    rows = "".join(
+        f"<tr{' data-weak' if weak else ''}><td>{escape(label)}</td>"
+        f"<td>{number(value)}{' (weak)' if weak else ''}</td></tr>"
+        for label, value, weak in bars
+    )
+    return (
+        f'<figure class="chart" data-kind="bars"><figcaption>{escape(title)}</figcaption><div class="plot"></div>'
+        '<details class="values"><summary>Values</summary><div class="scroll"><table class="data">'
+        f"<tr><th>skill setting</th><th>value</th></tr>{rows}</table></div></details></figure>"
+    )

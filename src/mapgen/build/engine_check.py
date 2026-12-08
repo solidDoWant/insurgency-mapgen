@@ -9,11 +9,15 @@ play at the same time (a lane plays its runs one after the other):
   the slide and the rack of each weapon. The weapons and the jump, mantle, kit rack, door, door shot and
   breakable tries are split between the measurement runs, longest first, so the lanes carry about the same
   planned time (``STEP_COST_SECONDS``).
-- ``aim``, ``aim-range`` then ``fire-control``: the aim test (``mapgen_puppet_measure_wall``:
-  ``AIM_ROUNDS`` standing rounds at each of the views of ``AIM_VIEWS``), the aim-distance test and the
-  fire-control test, which needs two puppets.
+- ``aim`` then ``aim-range``: the aim test (``mapgen_puppet_measure_wall``: ``AIM_ROUNDS`` standing
+  rounds at each of the views of ``AIM_VIEWS``) and the aim-distance test.
+- ``fire-control`` then ``pickup``: the fire-control test, which needs two puppets.
 - ``grenade``: the grenade steps of each throwable of ``THROWABLES``: the throws, the cancels and the
   drop on death. A death try needs a teammate next to the body, so the run starts two puppets.
+- ``pickup``: the pickup and drop steps (``PICKUP_STEPS``)
+  of ``PICKUP_ITEMS``. A teammate puppet dies with each item, so the run also starts two puppets.
+- ``ladder``, after ``grenade`` on its round server: the ladder and crouch steps (``LADDER_STEPS``),
+  with the kit of ``aim_range_weapon``.
 
 The aim-distance test (``mapgen_puppet_measure_aim_range``) checks the brain's aim rule in the engine.
 The check draws ``AIM_RANGE_SHOTS`` aim offsets for each wall distance of ``AIM_RANGE_DISTANCES`` with
@@ -70,9 +74,9 @@ AIM_RANGE_SHOTS = 60
 # The seed of the drawn offsets: the same plan gives the same offsets, so a check can be repeated.
 AIM_RANGE_SEED = 1041
 TIMESCALE = 4
-# The measurement lanes share the weapons; the aim lane and the grenade lane are fixed work.
+# The measurement lanes share the weapons; the aim, grenade and pickup lanes are fixed work.
 MEASURE_LANES = 2
-LANES = MEASURE_LANES + 2
+LANES = MEASURE_LANES + 3
 # The plugin's limit on mapgen_puppet_measure_weapons.
 MAX_WEAPONS = 8
 # The views of the aim test, ``PITCH YAW`` in degrees: the four yaws, level and 20 degrees up.
@@ -100,8 +104,32 @@ FIRE_THROWABLES = ("weapon_anm14", "weapon_molotov")
 GRENADE_STEPS = ("grenade", "grenade_cancel", "grenade_death")
 # The death tries need a teammate puppet next to the body.
 GRENADE_PUPPETS = 2
+PICKUP_RUN = "pickup"
+PICKUP_STEPS = ("pickup", "pickup_load", "drop_life", "drop_limit")
+# The items a teammate drops on death for the puppet to pick up (a firearm of the held weapon's slot, one
+# of the same class and a throwable), the weapon the puppet holds, and the firearms whose magazines a load
+# try carries into the held weapon: the same firearm, another with the same ammo, and one with other ammo.
+PICKUP_ITEMS = ("weapon_m4a1", "weapon_m67", "weapon_ump45")
+PICKUP_HELD = "weapon_m4a1"
+# The items whose life on the ground a drop_life try watches, a firearm and a throwable: each watch is long.
+PICKUP_LIFE = ("weapon_m4a1", "weapon_m67")
+PICKUP_CARRIED = ("weapon_m249", "weapon_m4a1", "weapon_ump45")
+# The pickup tries need a teammate puppet to die with the item.
+PICKUP_PUPPETS = 2
+# The climbs, the exits and the crouches at the ladder and the low gaps; they need no weapon of their own.
+LADDER_RUN = "ladder"
+LADDER_STEPS = ("ladder", "ladder_exit", "crouch", "crouch_gap")
 # Every run name a plan can hold; the build service serves only the files of these runs.
-RUN_NAMES = ("measure-1", "measure-2", AIM_RUN, AIM_RANGE_RUN, FIRE_CONTROL_RUN, GRENADE_RUN)
+RUN_NAMES = (
+    "measure-1",
+    "measure-2",
+    AIM_RUN,
+    AIM_RANGE_RUN,
+    FIRE_CONTROL_RUN,
+    GRENADE_RUN,
+    PICKUP_RUN,
+    LADDER_RUN,
+)
 # The plugin's last line of every run, the fire-control test's included, whether it passed or failed.
 MEASURE_END = "mapgen_puppet measure_done "
 # The line the plugin writes when a step ends, whatever its status.
@@ -141,17 +169,36 @@ STEP_COST_SECONDS = {
     "door_shot": 20,
     # Not yet measured: 8 tries, each a respawn, a settle and a few shots or up to 15 game seconds of blast steps.
     "breakable": 24,
+    # Measured: the game seconds of each step in a build-service run over the timescale (ladder 28,
+    # ladder_exit 16, crouch 12, crouch_gap 100 for 24 gap tries).
+    "ladder": 7,
+    "ladder_exit": 4,
+    "crouch": 3,
+    "crouch_gap": 25,
 }
 # The reloads and the slide of a sniper or a shotgun take longer: they reload one round at a time.
 CLASS_SCALE = {"sniper": 1.4, "shotgun": 1.4}
 # The steps whose cost scales with the weapon class.
 SCALED_STEPS = (*RELOAD_STEPS, "slide")
 AIM_SECONDS = 131
-# Not yet measured: 5 walls of 60 shots half a game second apart, with reloads and settles.
-AIM_RANGE_SECONDS = 60
+# Measured: the play of the aim-distance run on a build-service engine check.
+AIM_RANGE_SECONDS = 110
 FIRE_CONTROL_SECONDS = 71
-# Not yet measured: 13 tries for each throwable, each a settle, a hold and up to a fuse or a watch.
-GRENADE_SECONDS = 180
+# Measured: the play of the grenade run on a build-service engine check.
+GRENADE_SECONDS = 241
+# Measured: the play of the pickup steps alone on a build-service round server (15 pickups and 6 loads,
+# 2 drop_life tries of a 120 game-second watch, one drop_limit try).
+PICKUP_SECONDS = 188
+
+
+# A theater name is the stem of a file under scripts/theaters; it is also a server console argument.
+THEATER_NAME = re.compile(r"[A-Za-z0-9_]{1,64}")
+
+
+def check_theater_name(name: str) -> None:
+    """Raise ``EngineCheckError`` unless ``name`` is a plain theater file stem."""
+    if THEATER_NAME.fullmatch(name) is None:
+        raise EngineCheckError(f"theater {name!r} must be 1 to 64 letters, digits or underscores")
 
 
 class EngineCheckError(ValueError):
@@ -187,14 +234,20 @@ class RunProgress:
 
     step: str | None = None
     last_line: str | None = None
+    # Clock readings of the plugin's first line and of the last step line.
+    first_at: float | None = None
+    last_step_at: float | None = None
 
-    def read(self, line: str) -> bool:
-        """Note ``line``; whether it ends a step."""
+    def read(self, line: str, now: float = 0.0) -> bool:
+        """Note ``line``, read at clock reading ``now``; whether it ends a step."""
         if PLUGIN_LINE not in line:
             return False
         self.last_line = line
+        if self.first_at is None:
+            self.first_at = now
         if STEP_END not in line:
             return False
+        self.last_step_at = now
         fields = dict(part.split("=", 1) for part in line.split(STEP_END, 1)[1].split() if "=" in part)
         self.step = f"{fields.get('name', '?')} weapon={fields.get('weapon', '?')} status={fields.get('status', '?')}"
         return True
@@ -267,7 +320,7 @@ def weapon_seconds(weapon_class: str) -> float:
 def _split_measure_work(weapons: Mapping[str, str]) -> list[tuple[list[str], list[str]]]:
     """The ``(body steps, weapons)`` of each measurement lane, balanced by ``STEP_COST_SECONDS``.
 
-    The lane of the aim and fire-control runs is fixed work; the other lanes share the weapons and the
+    The fixed runs have their own lanes; the other lanes share the weapons and the
     body steps, longest first, each going to the lane with the least work so far (ties go to the lower
     lane). A body step goes only to a lane that has a weapon, because a run needs one.
     """
@@ -325,7 +378,6 @@ def plan(weapons: Mapping[str, str], slots: Mapping[str, tuple[int, int]] | None
         puppets=FIRE_CONTROL_PUPPETS,
         convars=(("mapgen_puppet_measure", "1"), ("mapgen_puppet_measure_fire_control", "1")),
     )
-    lanes.append([aim, aim_range, fire_control])
     grenade = EngineRun(
         name=GRENADE_RUN,
         puppets=GRENADE_PUPPETS,
@@ -336,7 +388,26 @@ def plan(weapons: Mapping[str, str], slots: Mapping[str, tuple[int, int]] | None
             ("mapgen_puppet_measure_fire", ",".join(FIRE_THROWABLES)),
         ),
     )
-    lanes.append([grenade])
+    pickup = EngineRun(
+        name=PICKUP_RUN,
+        puppets=PICKUP_PUPPETS,
+        convars=(
+            ("mapgen_puppet_measure", "1"),
+            ("mapgen_puppet_measure_steps", ",".join(PICKUP_STEPS)),
+            ("mapgen_puppet_measure_pickup", ",".join(PICKUP_ITEMS)),
+            ("mapgen_puppet_measure_pickup_held", PICKUP_HELD),
+            ("mapgen_puppet_measure_pickup_life", ",".join(PICKUP_LIFE)),
+            ("mapgen_puppet_measure_pickup_carried", ",".join(PICKUP_CARRIED)),
+        ),
+    )
+    # The three fixed lanes carry the measured play times (aim 141 s and aim-distance 118 s, grenade 249 s,
+    # fire-control 78 s and pickup 195 s) in about equal parts; aim, aim-distance and fire-control on one
+    # server would be the longest lane of the check by far.
+    lanes.append([aim, aim_range])
+    # The ladder run follows the grenade run, which leaves that lane shorter than the measurement lanes.
+    ladder = _measure_run(LADDER_RUN, LADDER_STEPS, [aim_range_weapon(weapons)], names, slots)
+    lanes.append([grenade, ladder])
+    lanes.append([fire_control, pickup])
     return lanes
 
 
@@ -354,6 +425,10 @@ def planned_seconds(lane: Sequence[EngineRun], weapons: Mapping[str, str]) -> fl
             total += FIRE_CONTROL_SECONDS
         elif run.name == GRENADE_RUN:
             total += GRENADE_SECONDS
+        elif run.name == PICKUP_RUN:
+            total += PICKUP_SECONDS
+        elif run.name == LADDER_RUN:
+            total += sum(STEP_COST_SECONDS[step] for step in LADDER_STEPS)
         else:
             steps = convars["mapgen_puppet_measure_steps"].split(",")
             total += sum(STEP_COST_SECONDS[step] for step in steps if step not in WEAPON_STEPS)

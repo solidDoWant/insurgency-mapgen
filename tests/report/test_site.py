@@ -1,0 +1,240 @@
+import importlib.util
+import json
+import re
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from mapgen.cli import main
+from mapgen.report import site
+from mapgen.report.episode_schema import EpisodeSchemaError, validate_full, validate_light
+from mapgen.sim.curriculum import CURRICULUM, INSPECTOR_FIELDS
+
+FIXTURE = Path(__file__).parents[1] / "fixtures" / "synthetic_run"
+
+
+@pytest.fixture
+def built(tmp_path: Path) -> Path:
+    out = tmp_path / "site"
+    site.write_site(FIXTURE, out)
+    return out
+
+
+def _text(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _plain(html: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", re.sub(r"<svg.*?</svg>", "", html, flags=re.S)))
+
+
+def _curriculum() -> list[dict[str, Any]]:
+    stages: list[dict[str, Any]] = json.loads(_text(FIXTURE / "curriculum.json"))["stages"]
+    return stages
+
+
+def test_site_builds_every_page_from_the_synthetic_folder(built: Path) -> None:
+    names = {p.name for p in built.iterdir()}
+    assert {"index.html", "checkpoints.html", "run.html", "site.css", "site.js"} <= names
+    for stage in _curriculum():
+        assert f"stage-{site.slug(stage['name'])}.html" in names
+
+
+def test_overview_shows_every_stage_with_its_state_grouped_by_level(built: Path) -> None:
+    page = _plain(_text(built / "index.html"))
+    expected = {
+        "level0-movement-aim": "✔ passed",
+        "level0-moving-targets": "✘ failed",
+        "level1-skill-choice": "▶ training",
+        "level1-squad-movement": "○ not started",
+        "level2-commander": "○ not started",
+    }
+    assert [s["name"] for s in _curriculum()] == list(expected)
+    positions = []
+    for name, mark in expected.items():
+        assert f"{name} {mark}" in page
+        positions.append(page.index(f"{name} {mark}"))
+    assert positions == sorted(positions)
+    assert page.index("Level 0") < page.index("Level 1") < page.index("Level 2")
+    level0, rest = page[page.index("Level 0: movement") :].split("Level 1: skills")
+    level1, level2 = rest.split("Level 2: commander")
+    assert "level0-moving-targets" in level0
+    assert "level1" not in level0
+    assert "level1-squad-movement" in level1
+    assert "level2" not in level1
+    assert "level2-commander" in level2
+    assert "level0" not in level2
+    assert "Stage 3 of 5" in page
+    assert "Pass margin: +0.12" in page
+    assert "Regression at step 4500" in page
+    assert "Stalled metric" in page
+
+
+def test_overview_reads_the_code_curriculum_when_the_folder_has_none(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    run.mkdir()
+    out = tmp_path / "site"
+    site.write_site(run, out)
+    page = _plain(_text(out / "index.html"))
+    for decl in CURRICULUM:
+        assert f"{decl.stage.name} ○ not started" in page
+
+
+def test_stage_page_shows_only_the_metrics_the_stage_declares(built: Path) -> None:
+    page = _plain(_text(built / "stage-level0-moving-targets.html"))
+    assert "Hit rate" in page
+    assert "Path error" in page
+    assert "Skill choice accuracy" not in page
+    assert "Return" not in page
+    assert "entropy" not in page.lower()
+    other = _plain(_text(built / "stage-level1-skill-choice.html"))
+    assert "Skill choice accuracy" in other
+    assert "Path error" not in other
+
+
+def test_stage_page_states_the_pass_margin_and_the_weak_skill(built: Path) -> None:
+    page = _plain(_text(built / "stage-level1-skill-choice.html"))
+    assert "matches the scripted benchmark" in page
+    assert "Objectives taken at least 0.6" in page
+    assert "Weakest skill setting:" in page
+
+
+def test_explorer_marks_only_the_regression(built: Path) -> None:
+    html = _text(built / "checkpoints.html")
+    marked = re.findall(r'<section class="ckpt regression" id="ckpt-(\d+)"', html)
+    assert marked == ["4500"]
+    assert len(re.findall(r'<section class="ckpt', html)) == len(json.loads(_text(FIXTURE / "exams.json"))["exams"])
+
+
+def test_two_builds_give_the_same_bytes(tmp_path: Path) -> None:
+    first, second = tmp_path / "a", tmp_path / "b"
+    site.write_site(FIXTURE, first)
+    site.write_site(FIXTURE, second)
+    files = sorted(p.name for p in first.iterdir())
+    assert files == sorted(p.name for p in second.iterdir())
+    for name in files:
+        assert (first / name).read_bytes() == (second / name).read_bytes()
+
+
+def test_site_needs_no_network_and_escapes_the_folder(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    shutil.copytree(FIXTURE, run)
+    doc = json.loads(_text(run / "curriculum.json"))
+    doc["stages"][0]["name"] = "<script>alert(1)</script>"
+    (run / "curriculum.json").write_text(json.dumps(doc), encoding="utf-8")
+    out = tmp_path / "site"
+    site.write_site(run, out)
+    for page in out.glob("*.html"):
+        html = _text(page)
+        assert "<script>alert" not in html
+        assert not re.search(r"https?://", html.replace("http://www.w3.org/2000/svg", ""))
+        assert 'src="http' not in html
+    assert "&lt;script&gt;alert(1)" in _text(out / "index.html")
+
+
+def test_pass_rule_boundary_is_exact() -> None:
+    decl = next(d for d in _curriculum() if d["name"] == "level0-moving-targets")
+    scripted = {"hit_rate": 0.55, "path_error": 14.0}
+
+    def exam(hit: float, error: float) -> dict[str, Any]:
+        return {"holdout": {"policy": {"hit_rate": hit, "path_error": error}, "scripted": scripted}}
+
+    assert all(c["ok"] for c in site._check(decl, exam(0.50, 19.0), None))
+    assert not site._check(decl, exam(0.49, 19.0), None)[0]["ok"]
+    assert not site._check(decl, exam(0.50, 19.01), None)[1]["ok"]
+
+
+def test_records_validate_and_carry_exactly_the_declared_fields() -> None:
+    declared = {d["name"]: tuple(d["fields"]) for d in _curriculum()}
+    for light_path in sorted((FIXTURE / "replays").glob("*.light.json")):
+        light = json.loads(_text(light_path))
+        validate_light(light)
+        full = json.loads(_text(light_path.with_name(light_path.name.replace(".light.", ".full."))))
+        validate_full(full, declared[full["stage"]])
+        broken = json.loads(json.dumps(full))
+        del broken["ticks"][3][0][declared[full["stage"]][0]]
+        with pytest.raises(EpisodeSchemaError):
+            validate_full(broken, declared[full["stage"]])
+    assert any(set(f) == set(INSPECTOR_FIELDS) for f in declared.values())
+    light["actions"][0] = [1]
+    with pytest.raises(EpisodeSchemaError):
+        validate_light(light)
+
+
+def test_inspector_shows_the_panel_the_drift_and_the_missing_checkpoint(built: Path) -> None:
+    ok = _plain(_text(built / "episode-4000-0.html"))
+    for text in ("Bot state", "Hierarchy: level 2", "Why it acted", "Top action probabilities"):
+        assert text in ok
+    assert "Timeline" in ok
+    assert "Events:" in ok
+    assert "drifted" in _plain(_text(built / "episode-4500-0.html"))
+    assert "can't be rebuilt" in _plain(_text(built / "episode-2500-0.html"))
+    level0 = _plain(_text(built / "episode-1500-0.html"))
+    assert "Aim direction" in level0
+    assert "Magazine ammo" not in level0
+
+
+def test_committed_fixture_matches_its_generator(tmp_path: Path) -> None:
+    spec = importlib.util.spec_from_file_location("synthetic_make", FIXTURE / "make.py")
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.write(tmp_path)
+    for path in sorted(tmp_path.rglob("*.*")):
+        assert path.read_bytes() == (FIXTURE / path.relative_to(tmp_path)).read_bytes(), path.name
+
+
+def test_cli_site_writes_the_folder(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["sim", "dashboard", str(FIXTURE), "--site", "--out", str(tmp_path / "s")]) == 0
+    assert (tmp_path / "s" / "index.html").is_file()
+    assert "index.html" in capsys.readouterr().out
+    assert main(["sim", "dashboard", str(FIXTURE), "--site"]) == 1
+
+
+def test_rules_table_shows_the_fixed_value_as_the_reference(built: Path) -> None:
+    html = _text(built / "stage-level1-skill-choice.html")
+    row = next(r for r in re.findall(r"<tr><td class=\"rule\">.*?</tr>", html, flags=re.S) if "at least 0.6" in r)
+    assert 'data-label="Reference">0.6<' in row
+
+
+def test_margin_bar_length_is_the_margin_share_of_the_threshold_capped_at_one() -> None:
+    rule = {"margin": 0.05}
+    assert site._margin_width({"rule": rule, "achieved": -0.015}) == 0.5
+    assert site._margin_width({"rule": rule, "achieved": 0.015}) == 0.5
+    assert site._margin_width({"rule": rule, "achieved": -0.5}) == 1.0
+    assert site._margin_width({"rule": rule, "achieved": None}) == 0.0
+
+
+def test_charts_carry_their_numbers_in_a_values_table(built: Path) -> None:
+    html = _text(built / "stage-level1-skill-choice.html")
+    figures = re.findall(r'<figure class="chart"[^>]*data-kind="(?:line|bars)".*?</figure>', html, flags=re.S)
+    assert figures
+    for figure in figures:
+        assert '<div class="plot"></div>' in figure
+        assert '<details class="values">' in figure
+        assert '<table class="data">' in figure
+    assert 'data-better="higher"' in html
+    assert 'data-regress="4500"' in html
+
+
+def test_episode_chart_names_health_and_ammo_not_the_map_splits(built: Path) -> None:
+    html = _text(built / "episode-4000-0.html")
+    assert 'data-s="health"' in html
+    assert 'data-s="ammo"' in html
+    assert "Training maps" not in html
+    assert "Hold-out maps" not in html
+
+
+def test_compare_mode_keeps_the_other_cards_until_two_are_ticked() -> None:
+    script = (Path(site.__file__).parent / "templates" / "site" / "site.js").read_text(encoding="utf-8")
+    assert "chosen.length > 1" in script
+
+
+def test_pages_apply_the_saved_theme_before_drawing(built: Path) -> None:
+    for page in built.glob("*.html"):
+        html = _text(page)
+        assert html.index("localStorage") < html.index('rel="stylesheet"')
+        assert 'class="theme-toggle"' in html

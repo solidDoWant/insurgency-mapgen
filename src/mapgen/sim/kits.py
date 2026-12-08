@@ -11,7 +11,8 @@ Calibration plays with the same weapons as the engine baselines, so the fit comp
 
 `kit_guns` turns the weapon names into `mapgen.sim.guns.Gun` rows. A weapon whose reload times are not
 measured yet takes them from a measured weapon of the same class (`STAND_INS`); `stand_ins` lists the
-weapons that did, and `report_block` marks them ``stand-in`` in the calibration report.
+weapons that did, and `report_block` marks them ``stand-in`` in the calibration report. It also lists the
+stock class kit primaries too (`loadout.kit_primaries`).
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Final
 
+from mapgen.sim import kit_values
 from mapgen.sim.guns import GUNS, Gun
 
 # The puppets' weapons by slot, the same in every baseline run.
@@ -51,8 +53,23 @@ STAND_INS: Final[Mapping[str, str]] = {
     "weapon_mp5": "weapon_ump45",
     "weapon_sterling": "weapon_ump45",
     "weapon_rpk": "weapon_m249",
+    "weapon_aks74u": "weapon_m4a1",
+    "weapon_fal": "weapon_m4a1",
+    "weapon_galil_sar": "weapon_m4a1",
+    "weapon_l1a1": "weapon_m4a1",
+    "weapon_mini14": "weapon_m4a1",
+    "weapon_sks": "weapon_m4a1",
+    "weapon_m1a1": "weapon_ump45",
+    "weapon_mp40": "weapon_ump45",
 }
 _RELOAD_FIELDS: Final = ("chamber", "tactical", "empty")
+
+
+def kit_primaries() -> list[str]:
+    """The primaries of the stock class kits, sorted."""
+    classes = kit_values.load()["classes"]
+    assert isinstance(classes, dict)
+    return sorted({str(c["primary"]) for c in classes.values()})
 
 
 def attacker_weapons(count: int) -> list[str]:
@@ -101,10 +118,15 @@ def kit_guns(weapons: Sequence[str], table: Mapping[str, Gun] = GUNS) -> list[Gu
     return guns
 
 
+def missing_racks(weapons: Sequence[str], table: Mapping[str, Gun] = GUNS) -> list[str]:
+    """The weapons among `weapons` with no measured rack time, sorted. Racking takes no stand-in for it."""
+    return sorted({weapon for weapon in weapons if table[weapon].rack is None})
+
+
 def report_block(table: Mapping[str, Gun] = GUNS) -> dict[str, object]:
     """The kits for a calibration report: the attackers' weapons by slot, the defenders' kill counts, and each
     weapon that plays with a stand-in's reload times, marked ``stand-in``, with the fields taken from it."""
-    weapons = [*ATTACKER_KITS, *(name for name, _ in DEFENDER_KILLS)]
+    weapons = [*ATTACKER_KITS, *(name for name, _ in DEFENDER_KILLS), *(w for w in kit_primaries() if w in table)]
     return {
         "attackers": list(ATTACKER_KITS),
         "defender_kills": dict(DEFENDER_KILLS),
@@ -128,6 +150,8 @@ __all__ = [
     "attacker_weapons",
     "defender_weapons",
     "kit_guns",
+    "kit_primaries",
+    "missing_racks",
     "report_block",
     "stand_ins",
 ]

@@ -26,11 +26,15 @@ The run folder holds everything needed to read the run, and the trainer writes n
     metrics.jsonl          one line per logged step: the losses, and for PPO the return and episode count
     exams.json             the exam of each checkpoint on the training and the hold-out maps
     replays/step-N.json    the exam episodes on the training maps at each checkpoint
+    replays/step-N.episode-K.light.json   the light record of each of those episodes (the seed, the action
+                           codes and a keyframe every second), which `mapgen.sim.resim` re-runs on demand
+    timing.jsonl           the wall-clock time of each logged step (for the live dashboard's rate and ETA)
+    run.json               the device and its memory
 
 Every draw is a function of the seed and the step, and a checkpoint is written every `checkpoint_every`
 steps and at the warm start. A stopped run (SIGTERM, or `stop_after_steps`) saves a checkpoint first, and a
-resumed run gives the same files as an uninterrupted one. Wall-clock rates (episodes per minute) go to
-standard error, never into the run folder, so that the folder's bytes depend on the seed and config only.
+resumed run gives the same files as an uninterrupted one, except `timing.jsonl` and `run.json`, which hold
+the wall clock and the machine. Everything else depends on the seed and config only.
 """
 
 from __future__ import annotations
@@ -38,12 +42,13 @@ from __future__ import annotations
 import json
 import math
 import signal
+import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import jax
 import jax.numpy as jnp
@@ -51,34 +56,60 @@ import numpy as np
 import optax
 import rlax
 from flax import linen, serialization
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import level0env
-from mapgen.sim.jaxmotor import IntentArrays, idle_intents
+from mapgen.report.episode_schema import LIGHT_SCHEMA
+from mapgen.sim import episode_record, level0env, movementexam
+from mapgen.sim.curriculum import MOVEMENT_REWARD
+from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, PIE_CORNER, IntentArrays, idle_intents
 from mapgen.sim.level0env import TARGET, Level0Config, Observation
+from mapgen.sim.level0exam import exam_config
 from mapgen.sim.micromaps import SPACING
+from mapgen.sim.regions import STOCK_MAPS, load_exported_sources, load_sources
 
 CHECKPOINT_DIR: Final = "checkpoints"
 REPLAY_DIR: Final = "replays"
 CONFIG_NAME: Final = "config.yaml"
 METRICS_NAME: Final = "metrics.jsonl"
 EXAMS_NAME: Final = "exams.json"
+TIMING_NAME: Final = (
+    "timing.jsonl"  # wall-clock time of each logged step, kept apart so metrics.jsonl stays reproducible
+)
+RUN_INFO_NAME: Final = "run.json"
 EXAMS_SCHEMA: Final = "trainer_exams"
 EXAMS_VERSION: Final = 2
 REPLAY_SCHEMA: Final = "trainer_replay"
 REPLAY_VERSION: Final = 2
+LIGHT_SUFFIX: Final = ".light.json"
+KEYFRAME_SECONDS: Final = 1.0
 REPLAY_UNITS: Final = 1000.0  # Hammer units per trajectory unit of the replay videos
 
 # Positions reach the network relative to the bot and in units of the micro-maps' area spacing.
 SCALE: Final = SPACING
 FEATURES: Final = 3 * 3 + 5 + len(level0env.KNOBS)
 MOVE: Final = 3
-CHOICES: Final = 2  # aim at the target, fire
+CHOICES: Final = 5  # aim at the target, fire, peek, pie corner, side (set: right, clear: left)
 ACTION: Final = MOVE + CHOICES
 LOG_2PI_E: Final = math.log(2 * math.pi * math.e)
+
+
+def _commit() -> str:
+    """The commit of the code that trains, or "unknown" outside a git checkout."""
+    try:
+        done = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=Path(__file__).parent,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    return done.stdout.strip() or "unknown"
 
 
 class TrainerError(Exception):
@@ -116,6 +147,48 @@ class TrainConfig(BaseModel):
     log_every: int = Field(default=10, ge=1)
     exam_seed: int = 7
     exam_episodes: int = Field(default=32, ge=1)
+    # The corpus folder: when set, the PPO steps and the exams play regions of the stock maps, and only the
+    # behaviour-cloning warm-up plays micro-maps. Without it every step plays micro-maps.
+    corpus: str | None = None
+    # A folder `mapgen sim export-regions` wrote: the same regions as `corpus`, with no game file present.
+    # Set at most one of the two.
+    region_files: str | None = None
+    region_count: int = Field(default=64, ge=1)
+    # The stock maps the regions come from (all thirteen when empty): at least one held-out and one training map.
+    region_maps: tuple[str, ...] = ()
+    # `movement` trains the first sub-stage: the reward counts the path only (no hits), and each exam adds the
+    # reach rate, time and fall rate by terrain kind (`mapgen.sim.movementexam`).
+    stage: Literal["aim", "movement"] = "aim"
+    # `level0` runs the level-0 sub-stages in order (`mapgen.sim.curriculum_trainer`) instead of one stage:
+    # movement takes `bc_steps + ppo_iterations` steps at most, aim takes `aim_iterations` and move-and-shoot
+    # takes `shoot_iterations`, positional `positional_iterations` and grenades `grenade_iterations`.
+    # `continue_after_cap` lets a stage that hit its step cap without passing hand its best checkpoint to the next.
+    curriculum: Literal["level0", "level2"] | None = None
+    aim_iterations: int = Field(default=100, ge=1)
+    grenade_iterations: int = Field(default=100, ge=1)
+    shoot_iterations: int = Field(default=100, ge=1)
+    positional_iterations: int = Field(default=100, ge=1)
+    continue_after_cap: bool = False
+    # The level-2 curriculum: the compiled maps to train on and to hold out (never both), or `corpus` for the
+    # calibration's split of the stock maps. Teams, rounds per environment and seconds per round, the exam's
+    # rounds and seconds, and the PPO iterations of each stage (`level2_iterations`).
+    level2_train_maps: tuple[str, ...] = ()
+    level2_holdout_maps: tuple[str, ...] = ()
+    level2_attackers: int = Field(default=6, ge=1)
+    level2_defenders: int = Field(default=6, ge=1)
+    level2_rounds: int = Field(default=4, ge=1)
+    level2_seconds: float = Field(default=60.0, gt=0)
+    level2_exam_rounds: int = Field(default=4, ge=1)
+    level2_exam_seconds: float = Field(default=60.0, gt=0)
+    level2_iterations: int = Field(default=100, ge=1)
+    # The warm start must reach this share of the scripted commander's result on the training maps.
+    level2_warm_start_floor: float = Field(default=0.9, ge=0)
+
+    @model_validator(mode="after")
+    def _one_region_folder(self) -> TrainConfig:
+        if self.corpus is not None and self.region_files is not None:
+            raise ValueError("set corpus or region_files, not both")
+        return self
 
     @property
     def steps(self) -> int:
@@ -143,14 +216,34 @@ def features(obs: Observation) -> Any:
     return jnp.concatenate(parts, axis=-1).astype(jnp.float32)
 
 
+def positional_bits(actions: IntentArrays) -> Any:
+    """The choice bits of intents: aim, fire, peek, pie corner, right side (the inverse of `to_intent`)."""
+    kinds = actions.primitive
+    columns = [actions.aim_at == TARGET, actions.fire, kinds == PEEK, kinds == PIE_CORNER, actions.primitive_side > 0]
+    return jnp.stack(columns, axis=-1).astype(jnp.float32)
+
+
 def to_intent(obs: Observation, action: Any) -> IntentArrays:
-    """The level-0 intents of a batch of actions: move to an offset of the bot, aim at the target, fire."""
+    """The level-0 intents of a batch of actions: move to an offset of the bot, aim at the target, fire.
+
+    A peek (about the target's position) or a pie corner (around the offset point) replaces the move; the
+    environment drops them unless its stage lets the intents carry a primitive.
+
+    An action with one more column than `ACTION` (the slide bit, after the choices) also asks for a slide, which
+    the environment drops unless the stage's `slide` switch is on. The usual `ACTION` columns decode as before.
+    """
     batch = action.shape[0]
+    point = obs.position + action[:, :MOVE] * SCALE
+    peek, pie = action[:, MOVE + 2] > 0.5, action[:, MOVE + 3] > 0.5
     return idle_intents(batch)._replace(
         has_move_point=jnp.ones(batch, jnp.bool_),
-        move_point=obs.position + action[:, :MOVE] * SCALE,
+        move_point=point,
         aim_at=jnp.where(action[:, MOVE] > 0.5, TARGET, -1).astype(jnp.int32),
         fire=action[:, MOVE + 1] > 0.5,
+        primitive=jnp.where(pie, PIE_CORNER, jnp.where(peek, PEEK, NO_PRIMITIVE)).astype(jnp.int32),
+        primitive_point=jnp.where(pie[:, None], point, obs.target_position),
+        primitive_side=jnp.where(action[:, MOVE + 4] > 0.5, 1, -1).astype(jnp.int32),
+        slide=action[:, ACTION] > 0.5 if action.shape[1] > ACTION else jnp.zeros(batch, jnp.bool_),
     )
 
 
@@ -188,7 +281,8 @@ def _entropy(logits: Any, log_std: Any) -> Any:
 
 
 def _greedy(mean: Any, logits: Any) -> Any:
-    return jnp.concatenate([mean, (logits > 0).astype(jnp.float32)], axis=-1)
+    """The greedy action, its move offset on the grid of the light replay record."""
+    return jnp.concatenate([episode_record.snap(mean), (logits > 0).astype(jnp.float32)], axis=-1)
 
 
 def _returns(rewards: Any, gamma: float) -> Any:
@@ -212,20 +306,39 @@ class _State:
 class Trainer:
     """One run in one folder. `run` trains from the last checkpoint (or the start) up to `config.steps`."""
 
-    def __init__(self, run_dir: Path) -> None:
+    def __init__(self, run_dir: Path, config: TrainConfig | None = None) -> None:
         self.run_dir = run_dir
-        self.config = read_config(run_dir / CONFIG_NAME)
+        self.config = config if config is not None else read_config(run_dir / CONFIG_NAME)
         c = self.config
         self.net = Level0Net(hidden=c.hidden, initial_log_std=c.initial_log_std)
         self.bc_optimizer = optax.chain(optax.clip_by_global_norm(c.max_grad_norm), optax.adam(c.learning_rate))
         self.ppo_optimizer = optax.chain(optax.clip_by_global_norm(c.max_grad_norm), optax.adam(c.ppo_learning_rate))
-        self.env = Level0Config(batch=c.rollout_episodes, episode_seconds=c.episode_seconds)
+        self.sources = (
+            load_sources(Path(c.corpus), c.region_maps or STOCK_MAPS)
+            if c.corpus is not None
+            else None
+            if c.region_files is None
+            else load_exported_sources(Path(c.region_files))
+        )
+        self.env = self._env(c.rollout_episodes)
         self.stop = threading.Event()
         self._bc_step = jax.jit(self._bc)
         self._ppo_step = jax.jit(self._ppo)
         self._act = jax.jit(lambda params, obs: _greedy(*self._apply(params, features(obs))[:2]))
         self._dataset: tuple[Any, Any, Any] | None = None
         self.episodes_per_minute: float | None = None
+
+    def _env(self, batch: int) -> Level0Config:
+        """The environment of PPO and the exams: regions of the stock maps when the run has a corpus."""
+        c = self.config
+        return Level0Config(
+            batch=batch,
+            episode_seconds=c.episode_seconds,
+            region_sources=self.sources,
+            region_count=c.region_count,
+            region_seed=c.seed,
+            reward_weights=dict(MOVEMENT_REWARD) if c.stage == "movement" else {"path_error": 0.01, "hit": 1.0},
+        )
 
     def _apply(self, params: Any, x: Any) -> tuple[Any, Any, Any, Any]:
         mean, logits, log_std, value = self.net.apply(params, x)  # type: ignore[misc]
@@ -241,7 +354,7 @@ class Trainer:
             played = level0env.rollout(jax.random.key(c.seed + 2), env, level0env.scripted_policy)
             obs = played.observations
             move = (played.actions.move_point - obs.position) / SCALE
-            bits = jnp.stack([played.actions.aim_at == TARGET, played.actions.fire], axis=-1).astype(jnp.float32)
+            bits = positional_bits(played.actions)
             actions = jnp.concatenate([move, bits], axis=-1)
             returns = _returns(played.rewards, c.gamma)
             flat = jax.vmap(features)(obs)
@@ -262,7 +375,8 @@ class Trainer:
 
         loss, grads = jax.value_and_grad(loss_fn)(params)
         updates, opt_state = self.bc_optimizer.update(grads, opt_state, params)
-        return optax.apply_updates(params, updates), opt_state, {"bc_loss": loss}
+        logged = {"bc_loss": loss, "grad_norm": optax.global_norm(grads), "learning_rate": self.config.learning_rate}
+        return optax.apply_updates(params, updates), opt_state, logged
 
     # PPO.
 
@@ -300,22 +414,33 @@ class Trainer:
 
         def loss_fn(p: Any) -> tuple[Any, Any]:
             mean, logits, log_std, value = self._apply(p, x)
-            ratio = jnp.exp(_log_prob(mean, logits, log_std, actions) - old_logp)
+            log_ratio = _log_prob(mean, logits, log_std, actions) - old_logp
+            ratio = jnp.exp(log_ratio)
             policy = rlax.clipped_surrogate_pg_loss(ratio, flat_adv, c.clip_epsilon)
             value_loss = jnp.mean((value - targets) ** 2)
             entropy = _entropy(logits, log_std)
             total = policy + c.value_coef * value_loss - c.entropy_coef * entropy
-            return total, {"policy_loss": policy, "value_loss": value_loss, "entropy": entropy}
+            terms = {
+                "policy_loss": policy,
+                "value_loss": value_loss,
+                "entropy": entropy,
+                "kl": jnp.mean(ratio - 1.0 - log_ratio),
+                "clip_fraction": jnp.mean(jnp.abs(ratio - 1.0) > c.clip_epsilon),
+                "explained_variance": 1.0 - jnp.var(targets - value) / (jnp.var(targets) + 1e-8),
+            }
+            return total, terms
 
         def epoch(carry: Any, _: Any) -> tuple[Any, Any]:
             p, s = carry
             (_, terms), grads = jax.value_and_grad(loss_fn, has_aux=True)(p)
             updates, s = self.ppo_optimizer.update(grads, s, p)
-            return (optax.apply_updates(p, updates), s), terms
+            return (optax.apply_updates(p, updates), s), {**terms, "grad_norm": optax.global_norm(grads)}
 
         (params, opt_state), terms = jax.lax.scan(epoch, (params, opt_state), None, length=c.ppo_epochs)
         logged = {name: value[-1] for name, value in terms.items()}
         logged["return"] = jnp.mean(jnp.sum(rewards, axis=0))
+        logged["learning_rate"] = jnp.asarray(c.ppo_learning_rate)
+        logged["episode_length"] = jnp.asarray(float(self.env.steps))
         return params, opt_state, logged
 
     # The run folder.
@@ -336,10 +461,25 @@ class Trainer:
     def checkpoints(self) -> list[Path]:
         return sorted((self.run_dir / CHECKPOINT_DIR).glob("step-*.msgpack"))
 
+    @staticmethod
+    def state_bytes(state: _State) -> bytes:
+        return serialization.to_bytes({"params": state.params, "opt_state": state.opt_state, "step": state.step})
+
+    def state_from_bytes(self, data: bytes) -> _State:
+        """The state of a checkpoint's bytes. Raises `TrainerError` when they are not a usable checkpoint."""
+        try:
+            step = int(serialization.msgpack_restore(data)["step"])
+            template = self._template(step)
+            target = {"params": template.params, "opt_state": template.opt_state, "step": 0}
+            loaded = serialization.from_bytes(target, data)
+        except (ValueError, KeyError, TypeError) as error:
+            raise TrainerError(f"not a usable checkpoint: {error}") from error
+        return _State(loaded["params"], loaded["opt_state"], int(loaded["step"]))
+
     def _save(self, state: _State) -> None:
         path = self._checkpoint_path(state.step)
         path.parent.mkdir(exist_ok=True)
-        data = serialization.to_bytes({"params": state.params, "opt_state": state.opt_state, "step": state.step})
+        data = self.state_bytes(state)
         temporary = path.with_suffix(".tmp")
         temporary.write_bytes(data)
         temporary.replace(path)
@@ -362,6 +502,10 @@ class Trainer:
                 line for line in metrics.read_text(encoding="utf-8").splitlines() if json.loads(line)["step"] <= step
             ]
             metrics.write_text("".join(f"{line}\n" for line in kept), encoding="utf-8")
+        timing = self.run_dir / TIMING_NAME
+        if timing.exists():
+            lines = [x for x in timing.read_text(encoding="utf-8").splitlines() if json.loads(x)["step"] <= step]
+            timing.write_text("".join(f"{x}\n" for x in lines), encoding="utf-8")
         exams = self.run_dir / EXAMS_NAME
         if not exams.exists():
             return []
@@ -374,7 +518,9 @@ class Trainer:
 
     def _play(self, policy: level0env.Policy, holdout: bool) -> level0env.Rollout:
         c = self.config
-        env = Level0Config(batch=c.exam_episodes, holdout=holdout, episode_seconds=c.episode_seconds)
+        env = replace(self._env(c.exam_episodes), holdout=holdout)
+        if holdout:
+            env = exam_config(env, "mixed", c.exam_episodes)
         return level0env.rollout(jax.random.key(c.exam_seed), env, policy)
 
     @staticmethod
@@ -398,6 +544,12 @@ class Trainer:
                 "policy": self._score(played),
                 "scripted": self._score(self._play(level0env.scripted_policy, split == "holdout")),
             }
+            if self.config.stage == "movement":
+                env = replace(self._env(self.config.exam_episodes), holdout=split == "holdout")
+                for who, mover in (("policy", policy), ("scripted", level0env.scripted_policy)):
+                    entry[split][who].update(
+                        movementexam.sit(mover, env, self.config.exam_seed, holdout=split == "holdout")
+                    )
         warm = next((e for e in exams if e["step"] == self.config.bc_steps), None)
         entry["improved_over_warm_start"] = (
             None
@@ -433,12 +585,70 @@ class Trainer:
         }
         (folder / f"step-{state.step:08d}.json").write_bytes(dumps(document))
 
+    def _write_light(self, state: _State, played: level0env.Rollout) -> None:
+        """One light record per exam episode: the seed, the action code of each bot at each tick and the
+        positions of both bots about every second. Nothing is instrumented while training or in the exam."""
+        folder = self.run_dir / REPLAY_DIR
+        obs, actions = played.observations, played.actions
+        position = np.asarray(obs.position, np.float64)  # steps x episodes x 3
+        target = np.asarray(obs.target_position, np.float64)
+        offsets = (np.asarray(actions.move_point, np.float64) - position) / SCALE
+        aim, fire = np.asarray(actions.aim_at) == TARGET, np.asarray(actions.fire)
+        every = max(round(KEYFRAME_SECONDS / self.env.dt), 1)
+        commit = _commit()
+        for episode in range(position.shape[1]):
+            codes = [
+                [episode_record.encode(offsets[t, episode], bool(aim[t, episode]), bool(fire[t, episode])), 0]
+                for t in range(position.shape[0])
+            ]
+            keyframes = [
+                {"tick": t, "positions": np.round([position[t, episode], target[t, episode]], 2).tolist()}
+                for t in range(0, position.shape[0], every)
+            ]
+            document = {
+                "schema": LIGHT_SCHEMA,
+                "seed": self.config.exam_seed,
+                "episode": episode,
+                "checkpoint_step": state.step,
+                "commit": commit,
+                "dt": self.env.dt,
+                "bots": 2,
+                "actions": codes,
+                "keyframes": keyframes,
+            }
+            name = f"step-{state.step:08d}.episode-{episode}{LIGHT_SUFFIX}"
+            (folder / name).write_bytes(dumps(document))
+
+    def load_params(self, step: int) -> Any:
+        """The network parameters of the checkpoint at `step`; `TrainerError` when it is missing or unusable."""
+        path = self._checkpoint_path(step)
+        if not path.exists():
+            raise TrainerError(f"{path} is missing")
+        return self._load(path).params
+
+    def policy_outputs(self, params: Any, obs: Observation) -> dict[str, Any]:
+        """What the policy at `params` makes of a batch of one observation: its value (in return units), the
+        probabilities of the four aim and fire choices (best first, as `[code, probability]`; the other choices are
+        left out) and its entropy."""
+        _, logits, log_std, value = self._apply(params, features(obs))
+        p_aim, p_fire = (float(q) for q in np.asarray(jax.nn.sigmoid(logits))[0][:2])
+        choices = [
+            [2 * a + f, (p_aim if a else 1 - p_aim) * (p_fire if f else 1 - p_fire)] for a in (0, 1) for f in (0, 1)
+        ]
+        top = sorted(choices, key=lambda c: (-c[1], c[0]))[:3]
+        return {
+            "value": float(value[0]) / self.config.return_scale,
+            "top_actions": [[int(c[0]), round(c[1], 4)] for c in top],
+            "entropy": float(_entropy(logits, log_std)),
+        }
+
     def _checkpoint(self, state: _State, exams: list[dict[str, Any]]) -> None:
         self._save(state)
         entry, played = self._exam(state, exams)
         exams.append(entry)
         self._write_exams(exams)
         self._write_replay(state, played)
+        self._write_light(state, played)
 
     def _train_step(self, state: _State, base: Any) -> tuple[_State, dict[str, Any], int]:
         """One step from `state`: a behaviour-cloning step, or a PPO iteration. Returns the episodes played."""
@@ -466,8 +676,10 @@ class Trainer:
             iterations = state.step - c.bc_steps
             line["episodes"] = iterations * c.rollout_episodes
             line["env_steps"] = iterations * c.rollout_episodes * self.env.steps
-        with (self.run_dir / METRICS_NAME).open("a", encoding="utf-8") as metrics:
-            metrics.write(json.dumps(line, sort_keys=True) + "\n")
+        write_log_line(self.run_dir, line)
+
+    def _write_run_info(self) -> None:
+        write_run_info(self.run_dir)
 
     def run(self, stop_after_steps: int | None = None) -> int:
         """Train to `config.steps`, or stop with a checkpoint after `stop_after_steps` steps. Return the step."""
@@ -481,6 +693,7 @@ class Trainer:
             (self.run_dir / METRICS_NAME).write_text("", encoding="utf-8")
             exams = []
             self._checkpoint(state, exams)
+        self._write_run_info()
         base = jax.random.key(self.config.seed + 1)
         done = episodes = 0
         started = time.monotonic()
@@ -504,8 +717,32 @@ class Trainer:
         return state.step
 
 
-def train(run_dir: Path, *, config: Path | None = None) -> int:
-    """Train in `run_dir` (a given config file is copied there as `config.yaml`); SIGTERM stops with a checkpoint."""
+def write_run_info(run_dir: Path) -> None:
+    """`run.json`: the commit, the device JAX trains on and its memory (when JAX reports them) and the command
+    that resumes the run, merged into what the file already holds."""
+    path = run_dir / RUN_INFO_NAME
+    info: dict[str, Any] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    device = jax.devices()[0]
+    info["commit"] = _commit()
+    info["device"] = f"{device.platform}: {device.device_kind}"
+    info["resume_command"] = f"mapgen sim train --config {run_dir / CONFIG_NAME} --run-dir {run_dir}"
+    stats = device.memory_stats() if hasattr(device, "memory_stats") else None
+    if stats and isinstance(stats.get("bytes_limit"), int):
+        info["device_memory_bytes"] = stats["bytes_limit"]
+    path.write_bytes(dumps(info))
+
+
+def write_log_line(run_dir: Path, line: dict[str, Any]) -> None:
+    """Append one line to `metrics.jsonl` and the wall-clock time of the same step to `timing.jsonl`."""
+    with (run_dir / METRICS_NAME).open("a", encoding="utf-8") as metrics:
+        metrics.write(json.dumps(line, sort_keys=True) + "\n")
+    stamp = {"step": line["step"], "time": round(time.time(), 3)}
+    with (run_dir / TIMING_NAME).open("a", encoding="utf-8") as timing:
+        timing.write(json.dumps(stamp, sort_keys=True) + "\n")
+
+
+def prepare_run(run_dir: Path, config: Path | None) -> None:
+    """Make the run folder and copy a given config file into it as `config.yaml` (a run keeps its config)."""
     run_dir.mkdir(parents=True, exist_ok=True)
     target = run_dir / CONFIG_NAME
     if config is not None and config.resolve() != target.resolve():
@@ -513,6 +750,11 @@ def train(run_dir: Path, *, config: Path | None = None) -> int:
         if target.exists() and target.read_text(encoding="utf-8") != text:
             raise TrainerError(f"{target} exists and differs from {config}; a run keeps its config")
         target.write_text(text, encoding="utf-8")
+
+
+def train(run_dir: Path, *, config: Path | None = None) -> int:
+    """Train in `run_dir` (a given config file is copied there as `config.yaml`); SIGTERM stops with a checkpoint."""
+    prepare_run(run_dir, config)
     trainer = Trainer(run_dir)
     previous = signal.signal(signal.SIGTERM, lambda *_: trainer.stop.set())
     try:

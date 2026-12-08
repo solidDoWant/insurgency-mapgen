@@ -1,0 +1,1089 @@
+{
+  "costs": {
+    "gear_cost": {
+      "ins_chest_carrier": {
+        "file": "default_gear_test.theater",
+        "key": "theater/player_gear/ins_chest_carrier/gear_cost",
+        "value": 2
+      },
+      "ins_chest_rig": {
+        "file": "default_gear_test.theater",
+        "key": "theater/player_gear/ins_chest_rig/gear_cost",
+        "value": 1
+      },
+      "ins_heavy_armor": {
+        "file": "default_gear_test.theater",
+        "key": "theater/player_gear/ins_heavy_armor/gear_cost",
+        "value": 3
+      },
+      "ins_light_armor": {
+        "file": "default_gear_test.theater",
+        "key": "theater/player_gear/ins_light_armor/gear_cost",
+        "value": 2
+      },
+      "sec_chest_carrier": {
+        "file": "default_gear_test.theater",
+        "key": "theater/player_gear/sec_chest_carrier/gear_cost",
+        "value": 2
+      },
+      "sec_chest_rig": {
+        "file": "default_gear_test.theater",
+        "key": "theater/player_gear/sec_chest_rig/gear_cost",
+        "value": 1
+      },
+      "sec_heavy_armor": {
+        "file": "default_gear_test.theater",
+        "key": "theater/player_gear/sec_heavy_armor/gear_cost",
+        "value": 2
+      },
+      "sec_light_armor": {
+        "file": "default_gear_test.theater",
+        "key": "theater/player_gear/sec_light_armor/gear_cost",
+        "value": 0
+      }
+    },
+    "upgrade_cost": {
+      "ammo_ap_ak74": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_ap_ak74/upgrade_cost",
+        "value": 2
+      },
+      "ammo_ap_akm": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_ap_akm/upgrade_cost",
+        "value": 2
+      },
+      "ammo_ap_aks74u": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_ap_aks74u/upgrade_cost",
+        "value": 2
+      },
+      "ammo_ap_fal": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_ap_fal/upgrade_cost",
+        "value": 2
+      },
+      "ammo_ap_galil": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_ap_galil/upgrade_cost",
+        "value": 3
+      },
+      "ammo_ap_m14": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_ap_m14/upgrade_cost",
+        "value": 3
+      },
+      "ammo_ap_m16a4": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_ap_m16a4/upgrade_cost",
+        "value": 3
+      },
+      "ammo_ap_m1911": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_ap_m1911/upgrade_cost",
+        "value": 2
+      },
+      "ammo_ap_m1a1": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_ap_m1a1/upgrade_cost",
+        "value": 2
+      },
+      "ammo_ap_m249": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_ap_m249/upgrade_cost",
+        "value": 3
+      },
+      "ammo_ap_m4": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_ap_m4/upgrade_cost",
+        "value": 3
+      },
+      "ammo_ap_m40a1": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_ap_m40a1/upgrade_cost",
+        "value": 3
+      },
+      "ammo_ap_m45": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_ap_m45/upgrade_cost",
+        "value": 3
+      },
+      "ammo_ap_m9": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_ap_m9/upgrade_cost",
+        "value": 3
+      },
+      "ammo_ap_makarov": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_ap_makarov/upgrade_cost",
+        "value": 2
+      },
+      "ammo_ap_mini14": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_ap_mini14/upgrade_cost",
+        "value": 3
+      },
+      "ammo_ap_model10": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_ap_model10/upgrade_cost",
+        "value": 2
+      },
+      "ammo_ap_mosin": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_ap_mosin/upgrade_cost",
+        "value": 2
+      },
+      "ammo_ap_mp40": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_ap_mp40/upgrade_cost",
+        "value": 2
+      },
+      "ammo_ap_mp5": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_ap_mp5/upgrade_cost",
+        "value": 3
+      },
+      "ammo_ap_rpk": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_ap_rpk/upgrade_cost",
+        "value": 2
+      },
+      "ammo_ap_sks": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_ap_sks/upgrade_cost",
+        "value": 2
+      },
+      "ammo_ap_ump45": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_ap_ump45/upgrade_cost",
+        "value": 3
+      },
+      "ammo_hp_ak74": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_hp_ak74/upgrade_cost",
+        "value": 1
+      },
+      "ammo_hp_akm": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_hp_akm/upgrade_cost",
+        "value": 1
+      },
+      "ammo_hp_aks74u": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_hp_aks74u/upgrade_cost",
+        "value": 1
+      },
+      "ammo_hp_fal": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_hp_fal/upgrade_cost",
+        "value": 1
+      },
+      "ammo_hp_galil": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_hp_galil/upgrade_cost",
+        "value": 2
+      },
+      "ammo_hp_m14": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_hp_m14/upgrade_cost",
+        "value": 2
+      },
+      "ammo_hp_m16a4": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_hp_m16a4/upgrade_cost",
+        "value": 2
+      },
+      "ammo_hp_m1911": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_hp_m1911/upgrade_cost",
+        "value": 1
+      },
+      "ammo_hp_m1a1": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_hp_m1a1/upgrade_cost",
+        "value": 1
+      },
+      "ammo_hp_m249": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_hp_m249/upgrade_cost",
+        "value": 2
+      },
+      "ammo_hp_m4": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_hp_m4/upgrade_cost",
+        "value": 2
+      },
+      "ammo_hp_m45": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_hp_m45/upgrade_cost",
+        "value": 2
+      },
+      "ammo_hp_m9": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_hp_m9/upgrade_cost",
+        "value": 2
+      },
+      "ammo_hp_makarov": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_hp_makarov/upgrade_cost",
+        "value": 1
+      },
+      "ammo_hp_mini14": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_hp_mini14/upgrade_cost",
+        "value": 2
+      },
+      "ammo_hp_model10": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_hp_model10/upgrade_cost",
+        "value": 2
+      },
+      "ammo_hp_mp40": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_hp_mp40/upgrade_cost",
+        "value": 1
+      },
+      "ammo_hp_mp5": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_hp_mp5/upgrade_cost",
+        "value": 2
+      },
+      "ammo_hp_rpk": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_hp_rpk/upgrade_cost",
+        "value": 1
+      },
+      "ammo_hp_sks": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_hp_sks/upgrade_cost",
+        "value": 1
+      },
+      "ammo_hp_ump45": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_hp_ump45/upgrade_cost",
+        "value": 2
+      },
+      "ammo_slugs": {
+        "file": "base_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/base_ammo_slugs/upgrade_cost",
+        "value": 2
+      },
+      "ammo_tracer_ak74": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_tracer_ak74/upgrade_cost",
+        "value": 0
+      },
+      "ammo_tracer_akm": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_tracer_akm/upgrade_cost",
+        "value": 0
+      },
+      "ammo_tracer_aks74u": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_tracer_aks74u/upgrade_cost",
+        "value": 0
+      },
+      "ammo_tracer_fal": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_tracer_fal/upgrade_cost",
+        "value": 0
+      },
+      "ammo_tracer_galil": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_tracer_galil/upgrade_cost",
+        "value": 0
+      },
+      "ammo_tracer_m16a4": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_tracer_m16a4/upgrade_cost",
+        "value": 0
+      },
+      "ammo_tracer_m1a1": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_tracer_m1a1/upgrade_cost",
+        "value": 0
+      },
+      "ammo_tracer_m4": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_tracer_m4/upgrade_cost",
+        "value": 0
+      },
+      "ammo_tracer_mini14": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_tracer_mini14/upgrade_cost",
+        "value": 0
+      },
+      "ammo_tracer_mp40": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_tracer_mp40/upgrade_cost",
+        "value": 0
+      },
+      "ammo_tracer_mp5": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_tracer_mp5/upgrade_cost",
+        "value": 0
+      },
+      "ammo_tracer_sks": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_tracer_sks/upgrade_cost",
+        "value": 0
+      },
+      "ammo_tracer_ump45": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/ammo_tracer_ump45/upgrade_cost",
+        "value": 0
+      },
+      "barrel_heavybarrel": {
+        "file": "base_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/base_heavybarrel/upgrade_cost",
+        "value": 1
+      },
+      "barrel_silencer_heavy": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/barrel_silencer_heavy/upgrade_cost",
+        "value": 4
+      },
+      "barrel_silencer_ins1": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/barrel_silencer_ins1/upgrade_cost",
+        "value": 4
+      },
+      "barrel_silencer_integrated": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/barrel_silencer_integrated/upgrade_cost",
+        "value": 2
+      },
+      "barrel_silencer_pistol": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/barrel_silencer_pistol/upgrade_cost",
+        "value": 3
+      },
+      "barrel_silencer_sec1": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/barrel_silencer_sec1/upgrade_cost",
+        "value": 3
+      },
+      "barrel_silencer_sec2": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/barrel_silencer_sec2/upgrade_cost",
+        "value": 3
+      },
+      "base_ammo_slugs": {
+        "file": "base_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/base_ammo_slugs/upgrade_cost",
+        "value": 2
+      },
+      "base_heavybarrel": {
+        "file": "base_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/base_heavybarrel/upgrade_cost",
+        "value": 1
+      },
+      "base_standard": {
+        "file": "base_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/base_standard/upgrade_cost",
+        "value": 0
+      },
+      "magazine_drum_75rd": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/magazine_drum_75rd/upgrade_cost",
+        "value": 3
+      },
+      "magazine_extended_carbine_30rd": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/magazine_extended_carbine_30rd/upgrade_cost",
+        "value": 2
+      },
+      "magazine_extended_pistol": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/magazine_extended_pistol/upgrade_cost",
+        "value": 2
+      },
+      "magazine_extended_rifle_30rd": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/magazine_extended_rifle_30rd/upgrade_cost",
+        "value": 2
+      },
+      "magazine_speedloader": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/magazine_speedloader/upgrade_cost",
+        "value": 1
+      },
+      "optic_2xaimpoint": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/optic_2xaimpoint/upgrade_cost",
+        "value": 2
+      },
+      "optic_aimpoint": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/optic_aimpoint/upgrade_cost",
+        "value": 1
+      },
+      "optic_elcan": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/optic_elcan/upgrade_cost",
+        "value": 3
+      },
+      "optic_eotech": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/optic_eotech/upgrade_cost",
+        "value": 1
+      },
+      "optic_kobra": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/optic_kobra/upgrade_cost",
+        "value": 1
+      },
+      "optic_po4x24": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/optic_po4x24/upgrade_cost",
+        "value": 3
+      },
+      "optic_scope_7x": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/optic_scope_7x/upgrade_cost",
+        "value": 4
+      },
+      "optic_scope_mk4": {
+        "file": "base_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/base_scope/upgrade_cost",
+        "value": 4
+      },
+      "siderail_flashlight_band": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/siderail_flashlight_band/upgrade_cost",
+        "value": 1
+      },
+      "siderail_flashlight_pistol": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/siderail_flashlight_pistol/upgrade_cost",
+        "value": 1
+      },
+      "siderail_flashlight_rail": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/siderail_flashlight_rail/upgrade_cost",
+        "value": 1
+      },
+      "siderail_flashlight_shotgun": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/siderail_flashlight_shotgun/upgrade_cost",
+        "value": 1
+      },
+      "siderail_lasersight_band": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/siderail_lasersight_band/upgrade_cost",
+        "value": 3
+      },
+      "siderail_lasersight_pistol": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/siderail_lasersight_pistol/upgrade_cost",
+        "value": 3
+      },
+      "siderail_lasersight_rail": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/siderail_lasersight_rail/upgrade_cost",
+        "value": 3
+      },
+      "siderail_lasersight_shotgun_ins": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/siderail_lasersight_shotgun_ins/upgrade_cost",
+        "value": 4
+      },
+      "siderail_lasersight_shotgun_sec": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/siderail_lasersight_shotgun_sec/upgrade_cost",
+        "value": 3
+      },
+      "underbarrel_bipod": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/underbarrel_bipod/upgrade_cost",
+        "value": 2
+      },
+      "underbarrel_foregrip_ins1": {
+        "file": "base_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/base_foregrip/upgrade_cost",
+        "value": 2
+      },
+      "underbarrel_foregrip_ins2": {
+        "file": "base_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/base_foregrip/upgrade_cost",
+        "value": 2
+      },
+      "underbarrel_foregrip_sec1": {
+        "file": "base_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/base_foregrip/upgrade_cost",
+        "value": 2
+      },
+      "underbarrel_foregrip_sec2": {
+        "file": "base_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/base_foregrip/upgrade_cost",
+        "value": 2
+      },
+      "underbarrel_gp25_he": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/underbarrel_gp25_he/upgrade_cost",
+        "value": 4
+      },
+      "underbarrel_gp25_smoke": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/underbarrel_gp25_smoke/upgrade_cost",
+        "value": 2
+      },
+      "underbarrel_m203_he": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/underbarrel_m203_he/upgrade_cost",
+        "value": 4
+      },
+      "underbarrel_m203_smoke": {
+        "file": "default_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/underbarrel_m203_smoke/upgrade_cost",
+        "value": 2
+      },
+      "underbarrel_woodgrip": {
+        "file": "base_weapon_upgrades.theater",
+        "key": "theater/weapon_upgrades/base_foregrip/upgrade_cost",
+        "value": 2
+      }
+    },
+    "weapon_cost": {
+      "weapon_ak74": {
+        "file": "default_coop_shared.theater",
+        "key": "theater/weapons/weapon_ak74/weapon_cost",
+        "value": 2
+      },
+      "weapon_akm": {
+        "file": "default_coop_shared.theater",
+        "key": "theater/weapons/weapon_akm/weapon_cost",
+        "value": 3
+      },
+      "weapon_aks74u": {
+        "file": "default_coop_shared.theater",
+        "key": "theater/weapons/weapon_aks74u/weapon_cost",
+        "value": 3
+      },
+      "weapon_anm14": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_anm14/weapon_cost",
+        "value": 3
+      },
+      "weapon_at4": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_at4/weapon_cost",
+        "value": 5
+      },
+      "weapon_c4_clicker": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_c4_clicker/weapon_cost",
+        "value": 4
+      },
+      "weapon_c4_ied": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_c4_ied/weapon_cost",
+        "value": 4
+      },
+      "weapon_f1": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_f1/weapon_cost",
+        "value": 2
+      },
+      "weapon_fal": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_fal/weapon_cost",
+        "value": 3
+      },
+      "weapon_galil": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_galil/weapon_cost",
+        "value": 3
+      },
+      "weapon_galil_sar": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_galil_sar/weapon_cost",
+        "value": 3
+      },
+      "weapon_gp25_he": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m203_he/weapon_cost",
+        "value": 0
+      },
+      "weapon_gp25_smoke": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m203_smoke/weapon_cost",
+        "value": 0
+      },
+      "weapon_gurkha": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_gurkha/weapon_cost",
+        "value": 0
+      },
+      "weapon_kabar": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_kabar/weapon_cost",
+        "value": 0
+      },
+      "weapon_l1a1": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_l1a1/weapon_cost",
+        "value": 2
+      },
+      "weapon_m14": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m14/weapon_cost",
+        "value": 3
+      },
+      "weapon_m16a4": {
+        "file": "default_coop_shared.theater",
+        "key": "theater/weapons/weapon_m16a4/weapon_cost",
+        "value": 1
+      },
+      "weapon_m18": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m18/weapon_cost",
+        "value": 1
+      },
+      "weapon_m1911": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m1911/weapon_cost",
+        "value": 1
+      },
+      "weapon_m1a1": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m1a1/weapon_cost",
+        "value": 1
+      },
+      "weapon_m203_he": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m203_he/weapon_cost",
+        "value": 0
+      },
+      "weapon_m203_smoke": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m203_smoke/weapon_cost",
+        "value": 0
+      },
+      "weapon_m249": {
+        "file": "default_coop_shared.theater",
+        "key": "theater/weapons/weapon_m249/weapon_cost",
+        "value": 4
+      },
+      "weapon_m40a1": {
+        "file": "default_coop_shared.theater",
+        "key": "theater/weapons/weapon_m40a1/weapon_cost",
+        "value": 1
+      },
+      "weapon_m45": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m45/weapon_cost",
+        "value": 1
+      },
+      "weapon_m4a1": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m4a1/weapon_cost",
+        "value": 2
+      },
+      "weapon_m590": {
+        "file": "default_coop_shared.theater",
+        "key": "theater/weapons/weapon_m590/weapon_cost",
+        "value": 1
+      },
+      "weapon_m67": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m67/weapon_cost",
+        "value": 2
+      },
+      "weapon_m84": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m84/weapon_cost",
+        "value": 1
+      },
+      "weapon_m9": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m9/weapon_cost",
+        "value": 1
+      },
+      "weapon_makarov": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_makarov/weapon_cost",
+        "value": 0
+      },
+      "weapon_mini14": {
+        "file": "default_coop_shared.theater",
+        "key": "theater/weapons/weapon_mini14/weapon_cost",
+        "value": 2
+      },
+      "weapon_mk18": {
+        "file": "default_coop_shared.theater",
+        "key": "theater/weapons/weapon_mk18/weapon_cost",
+        "value": 3
+      },
+      "weapon_model10": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_model10/weapon_cost",
+        "value": 0
+      },
+      "weapon_molotov": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_molotov/weapon_cost",
+        "value": 3
+      },
+      "weapon_mosin": {
+        "file": "default_coop_shared.theater",
+        "key": "theater/weapons/weapon_mosin/weapon_cost",
+        "value": 1
+      },
+      "weapon_mp40": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_mp40/weapon_cost",
+        "value": 2
+      },
+      "weapon_mp5": {
+        "file": "default_coop_shared.theater",
+        "key": "theater/weapons/weapon_mp5/weapon_cost",
+        "value": 2
+      },
+      "weapon_p2a1": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_p2a1/weapon_cost",
+        "value": 1
+      },
+      "weapon_rpg7": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpg7/weapon_cost",
+        "value": 5
+      },
+      "weapon_rpk": {
+        "file": "default_coop_shared.theater",
+        "key": "theater/weapons/weapon_rpk/weapon_cost",
+        "value": 4
+      },
+      "weapon_sks": {
+        "file": "default_coop_shared.theater",
+        "key": "theater/weapons/weapon_sks/weapon_cost",
+        "value": 2
+      },
+      "weapon_sterling": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_sterling/weapon_cost",
+        "value": 2
+      },
+      "weapon_toz": {
+        "file": "default_coop_shared.theater",
+        "key": "theater/weapons/weapon_toz/weapon_cost",
+        "value": 1
+      },
+      "weapon_ump45": {
+        "file": "default_coop_shared.theater",
+        "key": "theater/weapons/weapon_ump45/weapon_cost",
+        "value": 3
+      }
+    }
+  },
+  "schema_version": 1,
+  "squads": {
+    "insurgents": [
+      [
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_alpha/#squad_cell_leader_specialist",
+          "value": "template_coop_specialist"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_alpha/#squad_cell_fighter",
+          "value": "template_coop_fighter"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_alpha/#squad_cell_fighter",
+          "value": "template_coop_fighter"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_alpha/#squad_cell_machinegunner",
+          "value": "template_coop_machinegunner"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_alpha/#squad_cell_sapper",
+          "value": "template_coop_sapper"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_alpha/#squad_cell_machinegunner",
+          "value": "template_coop_machinegunner"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_alpha/#squad_cell_sharpshooter",
+          "value": "template_coop_sharpshooter"
+        }
+      ],
+      [
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_bravo/#squad_cell_leader_specialist",
+          "value": "template_coop_specialist"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_bravo/#squad_cell_fighter",
+          "value": "template_coop_fighter"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_bravo/#squad_cell_fighter",
+          "value": "template_coop_fighter"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_bravo/#squad_cell_machinegunner",
+          "value": "template_coop_machinegunner"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_bravo/#squad_cell_specialist",
+          "value": "template_coop_specialist"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_bravo/#squad_cell_fighter",
+          "value": "template_coop_fighter"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_bravo/#squad_cell_sapper",
+          "value": "template_coop_sapper"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_bravo/#squad_cell_sharpshooter",
+          "value": "template_coop_sharpshooter"
+        }
+      ],
+      [
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_charlie/#squad_cell_leader_specialist",
+          "value": "template_coop_specialist"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_charlie/#squad_cell_fighter",
+          "value": "template_coop_fighter"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_charlie/#squad_cell_fighter",
+          "value": "template_coop_fighter"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_charlie/#squad_cell_machinegunner",
+          "value": "template_coop_machinegunner"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_charlie/#squad_cell_specialist",
+          "value": "template_coop_specialist"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_charlie/#squad_cell_fighter",
+          "value": "template_coop_fighter"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_charlie/#squad_cell_machinegunner",
+          "value": "template_coop_machinegunner"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_charlie/#squad_cell_sharpshooter",
+          "value": "template_coop_sharpshooter"
+        }
+      ],
+      [
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_delta/#squad_cell_leader_specialist",
+          "value": "template_coop_specialist"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_delta/#squad_cell_fighter",
+          "value": "template_coop_fighter"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_delta/#squad_cell_fighter",
+          "value": "template_coop_fighter"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_delta/#squad_cell_machinegunner",
+          "value": "template_coop_machinegunner"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_delta/#squad_cell_specialist",
+          "value": "template_coop_specialist"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_delta/#squad_cell_fighter",
+          "value": "template_coop_fighter"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_delta/#squad_cell_fighter",
+          "value": "template_coop_fighter"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_delta/#squad_cell_sharpshooter",
+          "value": "template_coop_sharpshooter"
+        }
+      ],
+      [
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_echo/#squad_cell_leader_specialist",
+          "value": "template_coop_specialist"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_echo/#squad_cell_fighter",
+          "value": "template_coop_fighter"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_echo/#squad_cell_fighter",
+          "value": "template_coop_fighter"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_echo/#squad_cell_machinegunner",
+          "value": "template_coop_machinegunner"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_echo/#squad_cell_specialist",
+          "value": "template_coop_specialist"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_echo/#squad_cell_sapper",
+          "value": "template_coop_sapper"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_echo/#squad_cell_fighter",
+          "value": "template_coop_fighter"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_echo/#squad_cell_sharpshooter",
+          "value": "template_coop_sharpshooter"
+        }
+      ],
+      [
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_foxtrot/#squad_cell_leader_specialist",
+          "value": "template_coop_specialist"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_foxtrot/#squad_cell_fighter",
+          "value": "template_coop_fighter"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_foxtrot/#squad_cell_fighter",
+          "value": "template_coop_fighter"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_foxtrot/#squad_cell_machinegunner",
+          "value": "template_coop_machinegunner"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_foxtrot/#squad_cell_specialist",
+          "value": "template_coop_specialist"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_foxtrot/#squad_cell_sapper",
+          "value": "template_coop_sapper"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_foxtrot/#squad_cell_fighter",
+          "value": "template_coop_fighter"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/insurgents/squads/#cell_foxtrot/#squad_cell_sharpshooter",
+          "value": "template_coop_sharpshooter"
+        }
+      ]
+    ],
+    "security": [
+      [
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/security/squads/#fireteam_alpha/#squad_fireteam_leader_recon",
+          "value": "template_recon_security_coop"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/security/squads/#fireteam_alpha/#squad_fireteam_specialist",
+          "value": "template_specialist_security_coop"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/security/squads/#fireteam_alpha/#squad_fireteam_rifleman",
+          "value": "template_rifleman_security_coop"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/security/squads/#fireteam_alpha/#squad_fireteam_breacher",
+          "value": "template_breacher_security_coop"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/security/squads/#fireteam_alpha/#squad_fireteam_demolitions",
+          "value": "template_demolitions_security_coop"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/security/squads/#fireteam_alpha/#squad_fireteam_designated_marksman",
+          "value": "template_designated_marksman_security_coop"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/security/squads/#fireteam_alpha/#squad_fireteam_support",
+          "value": "template_support_security_coop"
+        },
+        {
+          "file": "scripts/theaters/default_checkpoint.theater",
+          "key": "theater/teams/security/squads/#fireteam_alpha/#squad_fireteam_sniper",
+          "value": "template_sniper_security_coop"
+        }
+      ]
+    ]
+  },
+  "supply_budget": {
+    "mp_supply_token_base": {
+      "file": "insurgency/cfg/server_checkpoint.cfg",
+      "key": "mp_supply_token_base",
+      "value": 120
+    },
+    "mp_supply_token_bot_base": {
+      "file": "insurgency/cfg/server_checkpoint.cfg",
+      "key": "mp_supply_token_bot_base",
+      "value": 120
+    }
+  },
+  "theater_sha256": "8e911b5d572ae39f2052594a1b621f7f138606d5d14faa547ddf56bcb20c7be3"
+}

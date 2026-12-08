@@ -1,0 +1,424 @@
+"""The curriculum trainer: runs the stages of the curriculum definition in order, in one run folder.
+
+Each stage trains in its own environment (a `StageEnvironment`, looked up by the stage's name). A stage
+starts from the best hold-out checkpoint of the stage it `starts_from` (the previous stage), or, for the
+first stage of a run, from a new policy or a checkpoint given to the run. Every `checkpoint_every` steps of
+a stage the trainer saves a checkpoint and examines it. The steps count on one axis across the stages.
+
+A stage is done when its exam has passed and plateaued, or when it reaches its step cap:
+
+- passed: the best checkpoint of the stage meets every pass rule of the stage (`StageDeclaration.passes`).
+  The reference of a `warm_start` rule is the stage's first exam.
+- plateaued: over the last `plateau_window` checkpoints of the stage, every declared metric on the hold-out
+  maps stays within the exam's own run-to-run spread (the largest `holdout.spread[metric]` of those exams) or
+  within `PLATEAU_RELATIVE` of its own value, whichever is larger. A metric with no value in the window is skipped.
+- best: the checkpoint with the largest rank (`StageDeclaration.rank`: the smallest margin over the rules that
+  have a value; the earliest on a tie). The next stage starts from it.
+- collapsed: the last `collapse_window` exams are all more than `collapse_drop` below the best one. The stage ends
+  there, on its best checkpoint, and advances if that checkpoint passed.
+
+A stage that passed and plateaued, or passed and hit its cap ("capped, not plateaued"), advances. A stage
+that hit its cap without passing has failed and the run stops. The run also stops before a stage that has
+no environment yet, with a message saying so.
+
+The run folder (`mapgen sim dashboard` reads it):
+
+    curriculum.json        the curriculum definition
+    stages.json            per stage: state, passed, plateaued, plateau_from and plateau_to, capped, best checkpoint
+    exams.json             every exam, with its stage
+    checkpoints/step-N.msgpack   the bytes the stage environment saves
+    metrics.jsonl, timing.jsonl  one line per logged step, tagged with the stage (when `log_every` is set)
+    run.json               the commit, the device and the resume command
+
+Nothing in the folder depends on the wall clock, so the same environments and settings give the same bytes.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Final, Protocol
+
+from mapgen.analyze.output import dumps
+from mapgen.sim.curriculum import CURRICULUM, PLATEAU_RELATIVE, StageDeclaration, curriculum_json, exam_score
+from mapgen.sim.trainer import write_log_line
+
+CURRICULUM_NAME: Final = "curriculum.json"
+STAGES_NAME: Final = "stages.json"
+STAGES_SCHEMA: Final = 1
+EXAMS_NAME: Final = "exams.json"
+EXAMS_SCHEMA: Final = "trainer_exams"
+EXAMS_VERSION: Final = 2
+CHECKPOINT_DIR: Final = "checkpoints"
+
+
+class _Stopped(Exception):
+    """The run was asked to stop at a checkpoint."""
+
+
+class CurriculumError(Exception):
+    """The run cannot start: an unknown stage, or a checkpoint that cannot be read."""
+
+
+class StageEnvironment(Protocol):
+    """How one stage trains and examines a policy. Every result must depend on its inputs only."""
+
+    def start(self, checkpoint: bytes | None) -> Any:
+        """The training state from a checkpoint's bytes, or a new policy."""
+
+    def step(self, state: Any, step: int) -> Any:
+        """The state after one training step; `step` is the step on the run's axis."""
+
+    def save(self, state: Any) -> bytes:
+        """The checkpoint bytes of the state."""
+
+    def exam(self, state: Any) -> dict[str, Any]:
+        """The exam: `{split: {"policy": {...}, "scripted": {...}, "spread": {...}}}` for both splits."""
+
+
+class RecordingEnvironment(StageEnvironment, Protocol):
+    """A stage environment that also writes replay records of its last exam into the run folder."""
+
+    def record(self, state: Any, step: int, run_dir: Path) -> None:
+        """Write the replay records of the exam just run on `state`, named by `step` on the run's axis."""
+
+
+@dataclass(frozen=True)
+class StageResult:
+    """What a stage ended with."""
+
+    name: str
+    passed: bool
+    plateaued: bool
+    capped: bool
+    best: int | None
+    window: tuple[int, int] | None
+    collapsed: bool = False
+
+    @property
+    def advances(self) -> bool:
+        return self.passed and (self.plateaued or self.capped or self.collapsed)
+
+
+@dataclass(frozen=True)
+class CurriculumRun:
+    """The end of a run: the last step, each finished stage, and why the run stopped (None: every stage ran)."""
+
+    step: int
+    results: tuple[StageResult, ...]
+    stopped: str | None
+
+
+def checkpoint_path(run_dir: Path, step: int) -> Path:
+    return run_dir / CHECKPOINT_DIR / f"step-{step:08d}.msgpack"
+
+
+def _plateau(decl: StageDeclaration, exams: list[dict[str, Any]]) -> tuple[int, int] | None:
+    """The first and last step of the plateau window, when the last exams are inside the spread."""
+    window = exams[-decl.plateau_window :]
+    if len(window) < decl.plateau_window or not decl.metrics:
+        return None
+    for metric in decl.metrics:
+        values = [exam_score(e, "holdout", "policy", metric.key) for e in window]
+        if any(v is None for v in values):
+            continue
+        band = max((exam_score(e, "holdout", "spread", metric.key) or 0.0) for e in window)
+        found = [v for v in values if v is not None]
+        band = max(band, PLATEAU_RELATIVE * max(abs(v) for v in found))
+        if max(found) - min(found) > band:
+            return None
+    return int(window[0]["step"]), int(window[-1]["step"])
+
+
+def _best(decl: StageDeclaration, exams: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The exam with the largest rank (the earliest on a tie); the last exam when none can be ranked."""
+    best: dict[str, Any] | None = None
+    best_rank = 0.0
+    for exam in exams:
+        rank = decl.rank(exam, exams[0])
+        if rank is None:
+            continue
+        if best is None or rank > best_rank:
+            best, best_rank = exam, rank
+    return best if best is not None else (exams[-1] if exams else None)
+
+
+def _collapsed(decl: StageDeclaration, exams: list[dict[str, Any]], best: dict[str, Any] | None) -> bool:
+    """Whether the last `collapse_window` exams all sit more than `collapse_drop` below the best exam."""
+    if best is None or len(exams) < decl.collapse_window:
+        return False
+    top = decl.rank(best, exams[0])
+    if top is None:
+        return False
+    for exam in exams[-decl.collapse_window :]:
+        rank = decl.rank(exam, exams[0])
+        if rank is None or rank >= top - decl.collapse_drop:
+            return False
+    return True
+
+
+class CurriculumTrainer:
+    """One curriculum run in one folder."""
+
+    def __init__(
+        self,
+        run_dir: Path,
+        environments: Mapping[str, StageEnvironment],
+        *,
+        stages: tuple[StageDeclaration, ...] = CURRICULUM,
+        checkpoint_every: int = 50,
+        continue_after_cap: bool = False,
+        stop_after_checkpoints: int | None = None,
+        log_every: int | None = None,
+    ) -> None:
+        if checkpoint_every < 1:
+            raise CurriculumError("checkpoint_every must be at least 1")
+        self.run_dir = run_dir
+        self.environments = environments
+        self.stages = stages
+        self.checkpoint_every = checkpoint_every
+        # A stage that hit its cap without passing normally ends the run; with this it still hands its best
+        # checkpoint to the next stage (a smoke run that checks the plumbing, not the exam).
+        self.continue_after_cap = continue_after_cap
+        # Stop at a checkpoint when `stop` is set (SIGTERM) or after this many checkpoints of this call.
+        self.stop = threading.Event()
+        self.stop_after_checkpoints = stop_after_checkpoints
+        # Write a `metrics.jsonl` and `timing.jsonl` line every this many steps (None: the environments log
+        # themselves). The line holds what the environment kept of its last step in `logged`, if anything.
+        self.log_every = log_every
+        self._saved = 0
+        self._episodes = 0
+        self.exams: list[dict[str, Any]] = []
+        self.status: dict[str, dict[str, Any]] = {}
+
+    def _write(self, current: str | None, step: int) -> None:
+        stages = {"schema": STAGES_SCHEMA, "current": current, "step": step, "stages": self.status}
+        (self.run_dir / STAGES_NAME).write_bytes(dumps(stages))
+        exams = {"schema": EXAMS_SCHEMA, "version": EXAMS_VERSION, "exams": self.exams}
+        (self.run_dir / EXAMS_NAME).write_bytes(dumps(exams))
+
+    def _log(
+        self, decl: StageDeclaration, env: StageEnvironment, step: int, exam: dict[str, Any] | None = None
+    ) -> None:
+        line: dict[str, Any] = {"step": step, "stage": decl.name, "phase": "ppo"}
+        logged = getattr(env, "logged", None) or {}
+        if self._episodes:
+            line["episodes"] = self._episodes
+        line.update({name: round(float(value), 6) for name, value in logged.items()})
+        # The exam's training-split scores of the declared metrics, so the stage page can draw them.
+        for metric in decl.metrics:
+            score = exam_score(exam, "training", "policy", metric.key)
+            if score is not None:
+                line[metric.key] = round(score, 6)
+        write_log_line(self.run_dir, line)
+
+    def _save(self, env: StageEnvironment, state: Any, step: int) -> None:
+        path = checkpoint_path(self.run_dir, step)
+        path.parent.mkdir(exist_ok=True)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_bytes(env.save(state))
+        temporary.replace(path)
+
+    def _train(
+        self,
+        decl: StageDeclaration,
+        env: StageEnvironment,
+        start: bytes | None,
+        step: int,
+        origin: int | None,
+        *,
+        begun: int | None = None,
+    ) -> tuple[StageResult, int]:
+        """Train a stage from `start`; `begun` is the step the stage began at when this call resumes it."""
+        exams: list[dict[str, Any]] = []
+        local = 0
+        if begun is None:
+            state = env.start(start)
+            entry: dict[str, Any] = {"state": "training", "starts_from_checkpoint": origin}
+            self.status[decl.name] = entry
+        else:
+            exams = [e for e in self.exams if e["stage"] == decl.name]
+            entry = self.status[decl.name]
+            state = env.start(checkpoint_path(self.run_dir, step).read_bytes())
+            local = step - begun
+        while True:
+            state = env.step(state, step)
+            step += 1
+            local += 1
+            capped = local >= decl.step_cap
+            self._episodes += getattr(env, "episodes", 0)
+            checkpoint = local % self.checkpoint_every == 0 or capped
+            if self.log_every is not None and not checkpoint and local % self.log_every == 0:
+                self._log(decl, env, step)
+            if not checkpoint:
+                continue
+            self._save(env, state, step)
+            exam = {**env.exam(state), "stage": decl.name, "step": step}
+            if self.log_every is not None:
+                self._log(decl, env, step, exam)
+            if hasattr(env, "record"):
+                env.record(state, step, self.run_dir)
+            exams.append(exam)
+            self.exams.append(exam)
+            best = _best(decl, exams)
+            passed = best is not None and decl.passes(best, exams[0])
+            window = _plateau(decl, exams)
+            collapsed = _collapsed(decl, exams, best)
+            result = StageResult(
+                decl.name,
+                passed,
+                window is not None,
+                capped,
+                None if best is None else int(best["step"]),
+                window,
+                collapsed,
+            )
+            margin = None if best is None else decl.rank(best, exams[0])
+            entry.update(
+                {
+                    "passed": passed,
+                    "plateaued": result.plateaued,
+                    "plateau_from": None if window is None else window[0],
+                    "plateau_to": None if window is None else window[1],
+                    "capped": capped,
+                    "collapsed": collapsed,
+                    "checkpoint": result.best,
+                    "best_checkpoint": result.best,
+                    "margin": None if margin is None else round(margin, 6),
+                    "checkpoints": [int(e["step"]) for e in exams],
+                }
+            )
+            if result.advances:
+                entry["state"] = "passed"
+                entry["result"] = (
+                    "passed, plateaued"
+                    if result.plateaued
+                    else "passed, stopped at best checkpoint after collapse"
+                    if collapsed
+                    else "capped, not plateaued"
+                )
+            elif capped or collapsed:
+                entry["state"] = "failed"
+                entry["result"] = (
+                    "failed, collapsed"
+                    if collapsed
+                    else "failed, plateaued"
+                    if result.plateaued
+                    else "failed, capped, not plateaued"
+                )
+            self._write(decl.name, step)
+            if result.advances or capped or collapsed:
+                return result, step
+            self._saved += 1
+            limit = self.stop_after_checkpoints
+            if self.stop.is_set() or (limit is not None and self._saved >= limit):
+                raise _Stopped
+
+    def _logged_episodes(self) -> int:
+        """The episodes of the last logged step of the run folder, so a resumed run keeps counting from there."""
+        try:
+            lines = (self.run_dir / "metrics.jsonl").read_text(encoding="utf-8").splitlines()
+            return int(json.loads(lines[-1]).get("episodes", 0))
+        except (OSError, ValueError, IndexError, AttributeError):
+            return 0
+
+    def _resume(self) -> tuple[list[StageResult], int, str | None] | None:
+        """The finished stages, the last step and the stage to resume, read from the run folder; None: a new run."""
+        try:
+            saved = json.loads((self.run_dir / STAGES_NAME).read_text(encoding="utf-8"))
+            exams = json.loads((self.run_dir / EXAMS_NAME).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        self.status = saved["stages"]
+        self.exams = exams["exams"]
+        results: list[StageResult] = []
+        for decl in self.stages:
+            entry = self.status.get(decl.name)
+            if entry is None:
+                break
+            if entry["state"] == "training":
+                return results, int(saved["step"]), decl.name
+            window = None if entry["plateau_from"] is None else (entry["plateau_from"], entry["plateau_to"])
+            results.append(
+                StageResult(
+                    decl.name,
+                    entry["passed"],
+                    entry["plateaued"],
+                    entry["capped"],
+                    entry["best_checkpoint"],
+                    window,
+                    entry.get("collapsed", False),
+                )
+            )
+        return results, int(saved["step"]), None
+
+    def run(self, *, start: str | None = None, checkpoint: Path | None = None) -> CurriculumRun:
+        """Run the stages in order from `start` (the first stage by default), from `checkpoint` if given.
+
+        A run folder that already holds a run continues it: finished stages are kept and the stage that was
+        stopped at a checkpoint resumes from its last one. `start` and `checkpoint` begin a new run instead.
+        """
+        names = [s.name for s in self.stages]
+        if start is not None and start not in names:
+            raise CurriculumError(f"unknown stage {start!r}; the stages are {names}")
+        first = names.index(start) if start is not None else 0
+        data: bytes | None = None
+        step = 0
+        origin: int | None = None
+        if checkpoint is not None:
+            try:
+                data = checkpoint.read_bytes()
+            except OSError as error:
+                raise CurriculumError(f"{checkpoint}: {error}") from error
+            found = re.fullmatch(r"step-(\d+)\.msgpack", checkpoint.name)
+            step = int(found.group(1)) if found else 0
+            origin = step
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        (self.run_dir / CURRICULUM_NAME).write_bytes(dumps(curriculum_json(self.stages)))
+        results: list[StageResult] = []
+        resuming: str | None = None
+        resumed = self._resume() if start is None and checkpoint is None else None
+        if resumed is not None:
+            results, step, resuming = resumed
+            self._episodes = self._logged_episodes()
+            first = len(results)
+            if results and not results[-1].advances and not (self.continue_after_cap and results[-1].capped):
+                return CurriculumRun(
+                    step, tuple(results), f"stage {results[-1].name!r} did not pass its exam; the run stops"
+                )
+        for decl in self.stages[first:]:
+            env = self.environments.get(decl.name)
+            if env is None:
+                stopped = f"stage {decl.name!r} has no environment yet; the run stops before it"
+                self._write(decl.name, step)
+                return CurriculumRun(step, tuple(results), stopped)
+            source = next((r for r in results if r.name == decl.starts_from), results[-1] if results else None)
+            if source is not None:
+                assert source.best is not None
+                origin = source.best
+                data = checkpoint_path(self.run_dir, origin).read_bytes()
+            try:
+                if decl.name == resuming:
+                    previous = self.status.get(results[-1].name) if results else None
+                    began = (
+                        previous["checkpoints"][-1]
+                        if previous is not None
+                        else self.status[decl.name]["starts_from_checkpoint"] or 0
+                    )
+                    result, step = self._train(decl, env, data, step, origin, begun=began)
+                else:
+                    result, step = self._train(decl, env, data, step, origin)
+            except _Stopped:
+                return CurriculumRun(
+                    self.exams[-1]["step"], tuple(results), "stopped at a checkpoint; run again to resume"
+                )
+            results.append(result)
+            if not result.advances and not (self.continue_after_cap and result.capped):
+                self._write(decl.name, step)
+                return CurriculumRun(step, tuple(results), f"stage {decl.name!r} did not pass its exam; the run stops")
+        self._write(None, step)
+        return CurriculumRun(step, tuple(results), None)

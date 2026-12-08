@@ -12,7 +12,7 @@ from typing import Literal
 
 from mapgen.build.rules import ServerRules
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 BUILDER_TAG_ENV = "MAPGEN_BUILDER_TAG"
 TASK_QUEUE = "mapgen-build"
 # Baselines and engine checks run on their own queues, each served by its own worker group, so a
@@ -287,6 +287,35 @@ class FriendlyFire:
 
 
 @dataclass
+class PuppetStuckEpisode:
+    """One puppet stuck episode; ``entity`` and ``kind`` name the door or window it is at, else ``None``."""
+
+    uid: int
+    start: float
+    seconds: float
+    entity: int | None = None
+    kind: str | None = None
+
+
+@dataclass
+class PuppetDoors:
+    """The ``door`` lines of a round: all of them, and the count for each door mode.
+
+    ``watched`` and the fields after it come from the round's ``door_states`` line: how many doors and
+    windows the plugin watches, how many are named by ``hammerid`` or by the door map, and how many are in
+    each state. They are ``None`` when the log has no such line.
+    """
+
+    total: int = 0
+    modes: dict[str, int] = field(default_factory=dict)
+    watched: int | None = None
+    by_hammerid: int | None = None
+    by_lump: int | None = None
+    unnamed: int | None = None
+    states: dict[str, int] | None = None
+
+
+@dataclass
 class RoundResult:
     # Game minutes: wall minutes x timescale.
     minutes: float
@@ -314,6 +343,9 @@ class RoundResult:
     # from the stuck values, which the gate compares with stock baselines that have no puppets.
     puppet_stuck_episodes: int | None = None
     puppet_stuck_seconds: float | None = None
+    # The puppet stuck episodes one by one, and the puppets' door lines; ``None`` in a summary written before.
+    puppet_stuck: list[PuppetStuckEpisode] | None = None
+    puppet_doors: PuppetDoors | None = None
     # Weapons the puppets racked after a spawn or a resupply (see ``mapgen.build.puppet_rack``); ``None`` in a
     # summary written before racks were counted.
     puppet_racks: int | None = None
@@ -492,6 +524,8 @@ class BuildSummary:
     plugin: PluginOrigin | None = None
     plugin_sha256: str | None = None
     plugin_compile_seconds: float | None = None
+    engine_setup_seconds: float | None = None
+    engine_finish_seconds: float | None = None
     # Seconds from the submit to the start of the first activity, by the Temporal server's clock;
     # ``None`` when no activity started.
     queue_seconds: float | None = None
@@ -515,6 +549,8 @@ class EngineCheckInput:
     map_name: str
     # The weapons the check measures: classname to weapon class, from the golden file.
     weapons: dict[str, str]
+    # A theater installed on the server (``scripts/theaters/<name>.theater``); none runs the stock theater.
+    theater: str | None = None
     schema_version: int = SCHEMA_VERSION
 
 
@@ -566,6 +602,12 @@ class EngineRunResult:
     error: str | None = None
     # Wall seconds from the server start until the server took the run's start commands.
     start_seconds: float = 0.0
+    # Wall seconds from the start commands to the plugin's first line.
+    lead_seconds: float = 0.0
+    # Wall seconds from the last step line (the start commands, without a step) to the end of the run.
+    tail_seconds: float = 0.0
+    # Wall seconds from the plugin's last line until the server process is gone (``quit``, then a stop).
+    stop_seconds: float = 0.0
     # Game seconds of each measurement step, ``"name weapon"`` to seconds, from the log stamps.
     step_seconds: dict[str, float] = field(default_factory=dict)
 
@@ -583,6 +625,9 @@ class EngineCheckResult:
     compile_seconds: float = 0.0
     # Wall seconds spcomp took on the upload's plugin source; 0 for the baked plugin.
     plugin_compile_seconds: float = 0.0
+    # Wall seconds of the activity before the first round server starts and after the last one ends.
+    setup_seconds: float = 0.0
+    finish_seconds: float = 0.0
     runs: list[EngineRunResult] = field(default_factory=list)
     files: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)

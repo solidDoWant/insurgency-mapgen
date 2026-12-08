@@ -1,0 +1,102 @@
+"""The environment of the move-and-shoot sub-stage in the curriculum trainer (`mapgen.sim.curriculum_trainer`).
+
+It trains the level-0 actor-critic of `mapgen.sim.trainer` with PPO on episodes where the bot follows its
+route and fires at a walking target (`mapgen.sim.shootexam`). The reward counts outcomes only: hits, minus the
+path error, and nothing names a move. It starts from the checkpoint of the aim sub-stage (the network weights);
+with none it starts from a new network. A checkpoint holds the weights only: the optimiser starts again with
+each stage.
+
+Its exam plays the greedy policy and the scripted controller on the training and the hold-out maps, with the
+knobs sampled over their whole range, and reports the path error, the hit rate and the return. `spread` is the
+difference between two exams of the same policy with different seeds. Every result depends on its inputs and
+the seeds only.
+"""
+
+from __future__ import annotations
+
+import tempfile
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import jax
+from flax import serialization
+
+from mapgen.sim import level0env, shootexam
+from mapgen.sim.jaxmotor import IntentArrays
+from mapgen.sim.level0env import Observation, scripted_policy
+from mapgen.sim.level0exam import exam_config
+from mapgen.sim.trainer import REPLAY_DIR, TrainConfig, Trainer, _State, to_intent
+
+
+class MoveAndShootEnvironment:
+    """A `StageEnvironment` for the move-and-shoot sub-stage."""
+
+    def __init__(self, config: TrainConfig) -> None:
+        self.config = config
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "config.yaml").write_text(config.model_dump_json(), encoding="utf-8")
+            self.trainer = Trainer(Path(folder))
+        self.train_config = self.trainer.env
+        self.base = jax.random.key(config.seed + 2)
+
+    def start(self, checkpoint: bytes | None) -> _State:
+        params = self.trainer._initial().params
+        if checkpoint is not None:
+            params = serialization.from_bytes({"params": params}, checkpoint)["params"]
+        return _State(params, self.trainer.ppo_optimizer.init(params), 0)
+
+    def step(self, state: _State, step: int) -> _State:
+        key = jax.random.fold_in(self.base, step)
+        k_reset, k_play = jax.random.split(key)
+        env_state, obs = level0env.reset(k_reset, self.train_config)
+        params, opt_state, self.logged = self.trainer._ppo_step(state.params, state.opt_state, env_state, obs, k_play)
+        self.episodes = self.train_config.batch
+        return _State(params, opt_state, state.step + 1)
+
+    def save(self, state: _State) -> bytes:
+        return bytes(serialization.to_bytes({"params": state.params}))
+
+    def _policy(self, state: _State) -> Any:
+        trainer = self.trainer
+
+        def policy(obs: Observation, _key: Any) -> IntentArrays:
+            return to_intent(obs, trainer._act(state.params, obs))
+
+        return policy
+
+    def record(self, state: _State, step: int, run_dir: Path) -> None:
+        """The replay and light records of the training-map exam: the greedy policy."""
+        env = replace(self.train_config, batch=self.config.exam_episodes, holdout=False)
+        played = level0env.rollout(jax.random.key(self.config.exam_seed), env, self._policy(state))
+        at = _State(state.params, state.opt_state, step)
+        self.trainer.run_dir = run_dir
+        (run_dir / REPLAY_DIR).mkdir(exist_ok=True)
+        self.trainer._write_replay(at, played)
+        self.trainer._write_light(at, played)
+
+    def _score(self, policy: Any, holdout: bool, seed: int) -> dict[str, float]:
+        c = self.config
+        env = replace(self.train_config, batch=c.exam_episodes, holdout=holdout)
+        if holdout:
+            env = exam_config(env, "mixed", c.exam_episodes)
+        scores = shootexam.play_scores(policy, env, seed)
+        return {k: round(v, 4) for k, v in scores.items()}
+
+    def exam(self, state: _State) -> dict[str, Any]:
+        policy = self._policy(state)
+        seed = self.config.exam_seed
+        out: dict[str, Any] = {}
+        for split in ("training", "holdout"):
+            holdout = split == "holdout"
+            first = self._score(policy, holdout, seed)
+            second = self._score(policy, holdout, seed + 1)
+            out[split] = {
+                "policy": first,
+                "scripted": self._score(scripted_policy, holdout, seed),
+                "spread": {k: round(abs(first[k] - second[k]), 4) for k in first},
+            }
+        return out
+
+
+__all__ = ["MoveAndShootEnvironment"]

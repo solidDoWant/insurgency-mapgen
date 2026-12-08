@@ -1,0 +1,113 @@
+"""The environment of the aim sub-stage in the curriculum trainer (`mapgen.sim.curriculum_trainer`).
+
+It trains the level-0 actor-critic of `mapgen.sim.trainer` with PPO on episodes of every target kind
+(`mapgen.sim.aimexam`: static, moving, above, below), one kind in four episodes, and rewards hits only.
+It starts from the checkpoint of the movement sub-stage (the network weights); with none it starts from a
+new network. A checkpoint holds the weights only: the optimiser starts again with each stage.
+
+Its exam plays the greedy policy and the scripted controller on the training and the hold-out maps, with
+the knobs sampled over their whole range, and reports for each the hit rate of each kind and the return.
+`spread` is the difference between two exams of the same policy with different seeds, the exam's own
+run-to-run noise. Every result depends on its inputs and the seeds only.
+"""
+
+from __future__ import annotations
+
+import tempfile
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+from flax import serialization
+
+from mapgen.sim import aimexam
+from mapgen.sim.jaxmotor import IntentArrays
+from mapgen.sim.level0env import Observation, scripted_policy
+from mapgen.sim.level0exam import exam_config
+from mapgen.sim.trainer import REPLAY_DIR, TrainConfig, Trainer, _State, to_intent
+
+
+class AimEnvironment:
+    """A `StageEnvironment` for the aim sub-stage."""
+
+    def __init__(self, config: TrainConfig) -> None:
+        self.config = config
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "config.yaml").write_text(config.model_dump_json(), encoding="utf-8")
+            self.trainer = Trainer(Path(folder))
+        self.train_config = aimexam.aim_config(self.trainer.env)
+        self.base = jax.random.key(config.seed + 1)
+
+    def start(self, checkpoint: bytes | None) -> _State:
+        template = self.trainer._initial()
+        params = template.params
+        if checkpoint is not None:
+            params = serialization.from_bytes({"params": params}, checkpoint)["params"]
+        return _State(params, self.trainer.ppo_optimizer.init(params), 0)
+
+    def step(self, state: _State, step: int) -> _State:
+        key = jax.random.fold_in(self.base, step)
+        k_reset, k_play = jax.random.split(key)
+        kinds = jnp.arange(self.train_config.batch) % len(aimexam.KINDS)
+        env_state, obs = aimexam.reset_kinds(k_reset, self.train_config, kinds)
+        params, opt_state, self.logged = self.trainer._ppo_step(state.params, state.opt_state, env_state, obs, k_play)
+        self.episodes = self.train_config.batch
+        return _State(params, opt_state, state.step + 1)
+
+    def save(self, state: _State) -> bytes:
+        return bytes(serialization.to_bytes({"params": state.params}))
+
+    def record(self, state: _State, step: int, run_dir: Path) -> None:
+        """The replay and light records of the training-map exam: one episode kind in four, the greedy policy."""
+        trainer = self.trainer
+
+        def policy(obs: Observation, _key: Any) -> IntentArrays:
+            return to_intent(obs, trainer._act(state.params, obs))
+
+        env = replace(self.train_config, batch=self.config.exam_episodes, holdout=False)
+        kinds = jnp.arange(env.batch) % len(aimexam.KINDS)
+        played = aimexam.rollout(jax.random.key(self.config.exam_seed), env, policy, kinds)
+        at = _State(state.params, state.opt_state, step)
+        trainer.run_dir = run_dir
+        (run_dir / REPLAY_DIR).mkdir(exist_ok=True)
+        trainer._write_replay(at, played)
+        trainer._write_light(at, played)
+
+    def _score(self, policy: Any, holdout: bool, seed: int) -> dict[str, float]:
+        c = self.config
+        env = replace(self.train_config, batch=c.exam_episodes, holdout=holdout)
+        if holdout:
+            env = aimexam.aim_config(exam_config(env, "mixed", c.exam_episodes))
+        result: dict[str, float] = {}
+        returns = []
+        for kind in aimexam.KINDS:
+            scores = aimexam.kind_scores(policy, env, seed, kind)
+            result[f"hit_rate_{kind}"] = round(scores["hit_rate"], 4)
+            returns.append(scores["return"])
+        result["return"] = round(float(np.mean(returns)), 4)
+        return result
+
+    def exam(self, state: _State) -> dict[str, Any]:
+        trainer = self.trainer
+
+        def policy(obs: Observation, _key: Any) -> IntentArrays:
+            return to_intent(obs, trainer._act(state.params, obs))
+
+        seed = self.config.exam_seed
+        out: dict[str, Any] = {}
+        for split in ("training", "holdout"):
+            holdout = split == "holdout"
+            first = self._score(policy, holdout, seed)
+            second = self._score(policy, holdout, seed + 1)
+            out[split] = {
+                "policy": first,
+                "scripted": self._score(scripted_policy, holdout, seed),
+                "spread": {k: round(abs(first[k] - second[k]), 4) for k in first},
+            }
+        return out
+
+
+__all__ = ["AimEnvironment"]

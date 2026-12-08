@@ -12,6 +12,24 @@ run has none of that feature:
   kind, in their order and numbered again from 0.
 - `stages`: keep only the first this many stages (after `objectives` has chosen them); None keeps all.
 - `teammates`: off, each team keeps only its first agent.
+- `explosives`: the kinds of explosive in play (`ExplosiveFeatures`: `frag`, `smoke`, `launcher`), all off by
+  default. They are not part of the scenario: the environment that plays it adds the explosives hook with
+  these kinds, and a commander can order a throw only of a kind that is on.
+- `flash`: the switch of flash grenades. The simulator has no flash yet, so it changes nothing today; a
+  stage records it.
+- `loadout_variety`: off, played rounds give every agent the fixed kit of the engine baselines. On, the
+  rounds that `mapgen.sim.jaxplay.prepare` plays with it give each agent a class kit sampled from its team's
+  classes (`mapgen.sim.jaxplay.sampled_loadouts`), and the engagement model takes that kit's weapon.
+- `drops`: off, a dead agent's weapon and grenades vanish. On, they become world items that an agent can pick
+  up with the pickup intent (`mapgen.sim.jaxdrops`). Like `explosives`, it is not part of the scenario: the
+  engagement hook that plays it reads the switch.
+- `racking`: off, a gun can fire as soon as an agent spawns or resupplies. On, the first shot after a spawn
+  or a resupply waits for the gun's measured rack time, and the scripted agents wait for it before they move
+  out (`mapgen.sim.jaxguns`). Like `drops`, it is not part of the scenario: the engagement hook that plays it
+  (`mapgen.sim.jaxplay.prepare`) reads the switch.
+- `slide`: off, a level-0 bot cannot slide. On, the level-0 environment lets the policy choose a slide, which a
+  bot that has sprinted long enough starts with the measured profile (`mapgen.sim.jaxmotor`). Like `racking`,
+  it is not part of the scenario: the environment reads the switch.
 - `doors` and `climbs`: the door and glass switches of `mapgen.sim.doors` and the
   ladder and surface switches of `mapgen.sim.climbs`, applied to the map as
   `apply_doors` and `apply_climbs` do (the human-like map, the one a batch plays).
@@ -31,6 +49,7 @@ from typing import Final
 
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs
 from mapgen.sim.doors import DoorFeatures, apply_doors
+from mapgen.sim.explosive_use import ExplosiveFeatures
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import GameSettings
 from mapgen.sim.workload import Scenario
@@ -52,6 +71,12 @@ class Features:
     objectives: str = "all"
     stages: int | None = None
     teammates: bool = True
+    explosives: ExplosiveFeatures = field(default_factory=ExplosiveFeatures)
+    flash: bool = False
+    loadout_variety: bool = False
+    drops: bool = False
+    racking: bool = False
+    slide: bool = False
     doors: DoorFeatures = field(default_factory=DoorFeatures)
     climbs: ClimbFeatures = field(default_factory=ClimbFeatures)
 
@@ -93,7 +118,18 @@ class Features:
 
     def apply(self, scenario: Scenario) -> Scenario:
         """The scenario as the switches play it."""
-        if self == Features():
+        if (
+            replace(
+                self,
+                explosives=ExplosiveFeatures(),
+                flash=False,
+                loadout_variety=False,
+                drops=False,
+                racking=False,
+                slide=False,
+            )
+            == Features()
+        ):
             return scenario
         keep = list(range(len(scenario.teams)))
         if not self.teammates:

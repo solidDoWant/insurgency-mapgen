@@ -15,7 +15,8 @@ them in one place.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+import random
+from dataclasses import dataclass, fields, replace
 from typing import Final
 
 
@@ -182,3 +183,137 @@ class Level0Knobs:
 
 
 DEFAULT_KNOBS: Final = Level0Knobs()
+
+
+@dataclass(frozen=True)
+class SettingRange:
+    """The range of one numeric server setting: the lowest, the usual and the highest value a server runs.
+
+    The centre is the value of the default profile. Integer settings take whole numbers. `low_from` and
+    `high_from` say where each end comes from; a source that starts with `estimate` is a guess that no file
+    backs.
+    """
+
+    low: float
+    centre: float
+    high: float
+    low_from: str
+    high_from: str
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.low) and math.isfinite(self.high) and self.low <= self.centre <= self.high):
+            raise SettingsError(
+                f"a range needs low <= centre <= high, not {self.low!r}, {self.centre!r}, {self.high!r}"
+            )
+        if not (self.low_from and self.high_from):
+            raise SettingsError("a range needs a source for each end")
+
+
+_EST = "estimate: no file gives a value other than the centre"
+_NO_LIMIT = "estimate: the server binary registers no limit for the cvar"
+_OWNER_CHECKPOINT = "owner cfg server_checkpoint.cfg"
+_STOCK_COMP = "stock playlist comp.playlist"
+_STOCK_PVP = "stock playlist pvp_sustained.playlist"
+_OWNER_RESPAWN = "owner cfg sourcemod/plugin.respawn.cfg"
+_BINARY = "server_srv.so cvar default"
+
+# The numeric settings the simulator models as inputs, by `GameSettings` field. Each end is the lowest or
+# highest value among the owner's server cfgs, the stock playlists and the cvar's registered default, as its
+# source says. Where those files give only the centre, the end stays an estimate (marked as such): the server
+# binary registers a minimum and maximum only for mp_roundtime (0 to 3600) and a minimum for mp_cp_capture_time
+# (1), so no end was widened to a hard limit. Sources were read from the server library with sha256
+# 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483.
+SETTING_RANGES: Final[dict[str, SettingRange]] = {
+    "capture_time": SettingRange(
+        15.0, 30.0, 60.0, f"{_STOCK_PVP} mp_cp_capture_time", f"{_NO_LIMIT}; {_OWNER_CHECKPOINT} runs 30"
+    ),
+    "speedup_rate": SettingRange(0.0, 0.25, 0.33, f"{_NO_LIMIT}; {_BINARY} 0.25", f"{_STOCK_COMP} mp_cp_speedup_rate"),
+    "speedup_max": SettingRange(3, 5, 8, f"{_NO_LIMIT}; {_BINARY} 5", f"{_NO_LIMIT}; {_BINARY} 5"),
+    "counterattack_capture_speedup": SettingRange(
+        1.0, 2.0, 3.0, f"{_NO_LIMIT}; {_BINARY} 2.0", f"{_NO_LIMIT}; {_BINARY} 2.0"
+    ),
+    "counterattack_delay": SettingRange(6.0, 12.0, 24.0, f"{_EST} ({_BINARY} 12)", f"{_EST} ({_BINARY} 12)"),
+    "counterattack_delay_finale": SettingRange(10.0, 20.0, 40.0, f"{_EST} ({_BINARY} 20)", f"{_EST} ({_BINARY} 20)"),
+    "counterattack_duration": SettingRange(
+        40.0,
+        65.0,
+        150.0,
+        f"{_OWNER_RESPAWN} sm_respawn_min_counter_dur_sec",
+        f"{_OWNER_RESPAWN} sm_respawn_max_counter_dur_sec",
+    ),
+    "counterattack_duration_finale": SettingRange(
+        120.0,
+        120.0,
+        180.0,
+        f"{_BINARY} 120",
+        "owner plugin bm2_respawn.sp sm_respawn_final_counter_dur_sec default 180",
+    ),
+    "wave_count_attackers": SettingRange(
+        5, 10, 20, f"{_STOCK_PVP} mp_wave_count_attackers", f"{_EST} (no stock default read)"
+    ),
+    "wave_count_defenders": SettingRange(
+        10, 20, 40, f"{_EST} (no stock default read)", f"{_EST} (no stock default read)"
+    ),
+    "wave_count_defenders_per_obj": SettingRange(
+        2, 5, 10, f"{_EST} (no stock default read)", f"{_EST} (no stock default read)"
+    ),
+    "wave_dpr_attackers": SettingRange(
+        0.1,
+        0.2,
+        0.4,
+        "owner cfg server_survival.cfg mp_wave_dpr_attackers",
+        f"{_EST} ({_OWNER_CHECKPOINT} test mp_wave_dpr_attackers 0.2)",
+    ),
+    "wave_dpr_defenders": SettingRange(
+        0.1, 0.2, 0.4, f"{_EST} (no stock default read)", f"{_EST} (no stock default read)"
+    ),
+    "wave_dpr_attackers_finale": SettingRange(0.05, 0.1, 0.2, f"{_EST} ({_BINARY} 0.1)", f"{_EST} ({_BINARY} 0.1)"),
+    "wave_dpr_defenders_finale": SettingRange(
+        0.05, 0.1, 0.2, f"{_EST} (no stock default read)", f"{_EST} (no stock default read)"
+    ),
+    "round_time": SettingRange(
+        210.0,
+        900.0,
+        1200.0,
+        f"{_BINARY} 210 (mp_roundtime registered 0 to 3600)",
+        f"estimate: {_OWNER_CHECKPOINT} runs 900; the round clock resets at each capture",
+    ),
+}
+
+# The on/off settings: each takes both values.
+SETTING_SWITCHES: Final[tuple[str, ...]] = ("counterattack_disable", "counterattack_always", "bm2_respawn")
+
+
+def _field_types() -> dict[str, type]:
+    return {f.name: type(getattr(ROUND_SERVER, f.name)) for f in fields(GameSettings)}
+
+
+def setting_points(name: str) -> tuple[float, float, float]:
+    """The sweep points of a numeric setting: its low end, its centre and its high end."""
+    try:
+        r = SETTING_RANGES[name]
+    except KeyError:
+        raise SettingsError(f"no range for setting {name!r}; known: {sorted(SETTING_RANGES)}") from None
+    return (r.low, r.centre, r.high)
+
+
+def sweep_settings(name: str, base: GameSettings = ROUND_SERVER) -> tuple[GameSettings, GameSettings, GameSettings]:
+    """`base` with one numeric setting at its low end, its centre and its high end."""
+    kind = _field_types()[name] if name in SETTING_RANGES else float
+    return tuple(replace(base, **{name: kind(v)}) for v in setting_points(name))  # type: ignore[return-value]
+
+
+def sample_settings(seed: int, base: GameSettings = ROUND_SERVER) -> GameSettings:
+    """Draw the modelled settings for one episode: each numeric one uniform in its range, each switch a coin.
+
+    The same seed gives the same draw. Settings not in the tables keep their value from `base`.
+    """
+    rng = random.Random(seed)
+    kinds = _field_types()
+    values: dict[str, object] = {}
+    for name in sorted(SETTING_RANGES):
+        r = SETTING_RANGES[name]
+        values[name] = rng.randint(int(r.low), int(r.high)) if kinds[name] is int else rng.uniform(r.low, r.high)
+    for name in SETTING_SWITCHES:
+        values[name] = rng.random() < 0.5
+    return replace(base, **values)  # type: ignore[arg-type]

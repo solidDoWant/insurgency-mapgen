@@ -355,7 +355,7 @@ def test_the_player_block_gives_its_speed_and_suppression_numbers_and_an_empty_h
         "speed/frac_side_move": 0.6,
         "suppression/suppression_resistance": 0.15,
     }
-    assert player.missing == ["health"]
+    assert player.missing == ["health", "damage/damagehitgroups/*"]
     report = th.report(player_and_vectors())
     assert report["player_fields"] == list(th.PLAYER_FIELDS)
     assert th.report(loaded())["player"] is None
@@ -382,3 +382,126 @@ def test_a_vector_has_two_to_four_finite_numbers(text: str, expected: list[float
     record = th.records(theater)["weapons"][0]
     got = record.values.get("ballistics/spread")
     assert (got.value if got is not None else None) == expected
+
+
+GEAR = """
+"theater"
+{
+    "player_gear"
+    {
+        "sec_heavy_armor"
+        {
+            "gear_slot" "armor"
+            "gear_weight" "0"
+            "gear_cost" "3"
+            "print_name" "#never_in_the_report"
+            "DamageHitgroups" { "HITGROUP_HEAD" "1.00" "HITGROUP_CHEST" "0.10" }
+        }
+        "secondary_sling" { "gear_slot" "sling" }
+    }
+}
+"""
+
+
+def test_a_gear_item_gives_its_hit_group_factors_and_a_gear_item_without_them_lists_them_missing() -> None:
+    gear = {r.name: r for r in th.records(th.load(reader({"t.theater": GEAR}), "t.theater"))["player_gear"]}
+    assert {k: v.value for k, v in gear["sec_heavy_armor"].values.items()} == {
+        "gear_weight": 0,
+        "gear_cost": 3,
+        "damagehitgroups/hitgroup_head": 1,
+        "damagehitgroups/hitgroup_chest": 0.1,
+    }
+    assert gear["secondary_sling"].missing == ["gear_weight", "gear_cost", "damagehitgroups/*"]
+    document = th.report(th.load(reader({"t.theater": GEAR}), "t.theater"))
+    assert document["fields"]["player_gear"] == list(th.GEAR_FIELDS)  # type: ignore[index]
+    assert "never_in_the_report" not in th.report_json(th.load(reader({"t.theater": GEAR}), "t.theater"))
+
+
+SQUADS = """
+"theater"
+{
+    "teams"
+    {
+        "security"
+        {
+            "squads"
+            {
+                "squad_a" { "slot_one" "Template_Rifleman" "slot_two" "template_gunner" }
+                "squad_b" { "slot_one" "template_medic" }
+            }
+        }
+        "insurgents" { "squads" { "squad_x" { "s" "template_ins" "print_name" "Never In The Report" } } }
+    }
+}
+"""
+
+
+def test_the_report_holds_the_squad_slots_of_each_team_in_order_with_their_source() -> None:
+    document = json.loads(th.report_json(th.load(reader({"t.theater": SQUADS}), "t.theater")))
+    squads = document["squads"]
+    assert [[s["value"] for s in squad] for squad in squads["security"]] == [
+        ["template_rifleman", "template_gunner"],
+        ["template_medic"],
+    ]
+    assert squads["security"][0][1]["file"] == "t.theater"
+    assert squads["security"][0][1]["key"] == "theater/teams/security/squads/squad_a/slot_two"
+    assert squads["insurgents"][0][0]["value"] == "template_ins"
+
+
+def test_a_theater_without_squads_gives_empty_squad_lists() -> None:
+    document = json.loads(th.report_json(th.load(reader({"t.theater": GEAR}), "t.theater")))
+    assert document["squads"] == {"security": [], "insurgents": []}
+
+
+MODE_BASE = '"theater" { "weapons" { "weapon_rifle" { "weapon_cost" "4" } } }\n'
+MODE_THEATER = """
+"#base" "default.theater"
+"theater"
+{
+    "teams"
+    {
+        "security" { "squads" { "#Fireteam" { "#Lead" "template_rifleman" "#Gun" "template_gunner" } } }
+        "insurgents" { "squads" { "#Cell" { "#Fighter" "template_ins" } } }
+    }
+}
+"""
+
+
+def _mode_dir(tmp_path: Path) -> Path:
+    (tmp_path / "default.theater").write_text(lines(MODE_BASE), encoding="latin-1")
+    (tmp_path / "default_checkpoint.theater").write_text(lines(MODE_THEATER), encoding="latin-1")
+    return tmp_path
+
+
+def test_a_mode_theater_gives_its_squads_and_the_base_records_and_the_default_theater_has_none(tmp_path: Path) -> None:
+    directory = _mode_dir(tmp_path)
+    plain = json.loads(th.report_json(th.load_path(directory)))
+    assert plain["squads"] == {"security": [], "insurgents": []}
+    mode = json.loads(th.report_json(th.load_path(directory, "checkpoint")))
+    assert [[s["value"] for s in squad] for squad in mode["squads"]["security"]] == [
+        ["template_rifleman", "template_gunner"]
+    ]
+    assert mode["squads"]["insurgents"][0][0]["file"] == "default_checkpoint.theater"
+    assert [r["name"] for r in mode["records"]["weapons"]] == ["weapon_rifle"]
+
+
+def test_the_command_reads_a_mode_theater_with_the_mode_option(tmp_path: Path) -> None:
+    directory = _mode_dir(tmp_path)
+    run = subprocess.run(
+        [sys.executable, "-m", "mapgen.cli", "theater-records", str(directory), "--mode", "checkpoint"],
+        capture_output=True,
+        check=False,
+    )
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout)["squads"]["security"] != []
+
+
+@pytest.mark.parametrize("mode", ["../x", "a/b", "Check point", ""])
+def test_a_mode_that_is_not_a_plain_name_is_refused(tmp_path: Path, mode: str) -> None:
+    with pytest.raises(th.TheaterError):
+        th.load_path(_mode_dir(tmp_path), mode)
+
+
+def test_a_missing_mode_theater_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(th.TheaterError):
+        th.load_path(_mode_dir(tmp_path), "survival")

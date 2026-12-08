@@ -1,24 +1,30 @@
 # CI fast lane
 
-A pull request gets a short CI run, the fast lane. A push to `master` runs every stage.
+A pull request gets a short CI run, the fast lane. A push to `master` runs every stage. No label gives a pull request a full run.
 
 ## What a pull request runs
 
-- `lint`, `test-guard`, `docs` and the stage-paths guard (`tests/ci`) always run.
-- `unit` runs only the test files that import a changed file, directly or through other modules. `python3 -m tests.ci.select_tests` makes the list. It uses the same import graph as the `paths` of the `sim` and `solve` stages (`tests/ci/stage_closure.py`). `unit` runs all its tests when the change can alter any test: `Makefile`, `ci.yaml`, a file under `.tekton/`, `pyproject.toml`, `uv.lock`, `flake.nix`, `flake.lock`, `tests/conftest.py`, a data file under `src/`, `packages/` or `tests/`, or a deleted file.
-- `sim`, `sim-2`, `sim-slow`, `sim-slow-2`, `solve` and `scripts` are skipped. `trace-package` and `chart` keep their `paths`.
-- `sim-pipeline` runs the whole-pipeline simulator tests (`SIM_PIPELINE_TESTS` in the `Makefile`), then the calibration smoke test. It is the last stage (`last: true` in `ci.yaml`): it starts when every other stage has ended and has the cores to itself. A push to `master` runs it, and so does a pull request with the `ci:full` label. Other pull requests skip it.
+- `lint`, `test-guard` and `docs` always run. So do the tests in `tests/ci`, which check the CI config.
+- `unit` runs only the test files that a changed file reaches. `python3 -m tests.ci.select_tests` makes the list. It uses the import graph in `tests/ci/stage_closure.py`: a test file is selected when it imports the changed file, directly or through other modules.
+  - A change to `ci.yaml`, `Makefile`, `.tekton/`, `pyproject.toml`, `uv.lock`, `flake.nix` or `flake.lock` selects no test by itself. `lint` and `tests/ci` check it, and `master` runs the rest.
+  - A data file selects the test files whose source names it (a fixture folder counts by its folder name). If no test names it, any source file that names it is used. If none does, the Python files in the same directory stand for it.
+  - A deleted Python file selects the test files that name its module.
+  - Tests that have their own stage (`SIM_TESTS`, `SOLVE_TESTS` and `SMOKE_TESTS` in the `Makefile`) are never selected.
+- Then the result cache removes the test files that already passed with the same inputs (below).
+- The pytest workers follow the selection: one per 100 tests, from 1 to 4 (`MAX_WORKERS` in `select_tests.py`). A master run sets `MAPGEN_MAX_PYTEST_WORKERS=2` for the `unit` stage, because there all test stages run at the same time in one pod (see the memory comment in `ci.yaml`).
+- `sim`, `sim-2`, `sim-3`, `sim-4`, `sim-slow`, `sim-slow-2`, `sim-pipeline`, `solve` and `scripts` are skipped. Their `paths` in `ci.yaml` are directory globs (`src/**`, `tests/**`, `packages/**` and the dependency files), so a new test file never changes `ci.yaml`. `trace-package` and `chart` keep their `paths`.
 - The engine check gate runs as before, on a change to the puppet plugin.
 
-The aim is 2 minutes of wall time, with the wait in the queue left out. Time is a target, not a gate: 300 s per stage is what a watcher reports against. A stage stops only at its 1,800 s hang guard, and a single test at 900 s.
+The pull request pod has 4 GiB of memory and 4 CPUs (`.tekton/pull-request.yaml`). The aim is a peak under 2.5 GiB and under 3 minutes of wall time for a change to one module and its tests. Time is a target, not a gate: a stage stops only at its 1,800 s hang guard, and a single test at 900 s.
 
-## The `ci:full` label
+## The result cache
 
-A pull request with the label `ci:full` runs every stage in full, like `master`. Ask for it on a change that the import graph cannot judge: CI config, the simulator core loop, the build service, or a script that the `scripts` stage tests. The planner adds the label, or the worker asks for it in the handoff. Add the label before the run starts, or push again after you add it.
+`tests/ci/result_cache.py` gives each test file a key: a hash of the files in its import closure, the data files that closure names, and `uv.lock`. A test file whose key already passed cannot give a new result, so it is skipped. `scripts/ci/cached-tests.sh` does this for `unit`:
 
-The label runs every test inside the stages that the changed paths select. It does not add the `sim`, `sim-2`, `sim-slow`, `sim-slow-2` or `solve` stages when the paths skip them: the `paths` lists in `ci.yaml` decide which stages the shared Pipeline creates, before the label is read. To run those stages, change `ci.yaml` or a file under `.tekton/`; both are in every `paths` list.
-
-`scripts/ci/fast-lane.sh` reads the labels from `TEST_GUARD_PR_LABELS`, or else from `CI_PR_LABELS` (the `ci` task of the shared Pipeline sets that one). The stage containers do not get that variable, so it asks the GitHub API for the open pull request of the commit (a public, read-only call). The checkout can be a merge commit that GitHub does not know (the API answers 422), so it asks for `HEAD`, then for each parent. When it cannot learn the labels, it runs the full stage.
+- The saved keys are files in `$(uv cache dir)/test-results`. The golden cache of the last good `master` run carries that folder.
+- A `master` run (`MAPGEN_SAVE_TEST_RESULTS=1`) runs the unit test files with no saved key. If every one passes, it saves their keys. A pull request run reads the keys and never saves.
+- The log prints `result cache: N of M test files already passed with the same inputs`. That is the hit rate.
+- A test that reads a file without naming it in the source (a path built at run time) is not tracked. Put the file name in the test as a literal.
 
 ## Why `master` runs everything
 
@@ -26,4 +32,4 @@ A test that the fast lane skipped can still fail after the merge. The red-master
 
 ## JAX compile budget
 
-Each stage that runs JAX tests prints the 10 tests with the most JAX compile seconds, after its `jax compiles:` line. Each run also saves the seconds per test in `compile-times/<stage>.json` inside the JAX cache folder, so the golden cache of the last good `master` run carries them. A pull request run sets `MAPGEN_COMPILE_BUDGET_SECONDS=20`. It fails the stage when one test compiles more than 20 s longer than in the saved file, and the message names the test and its seconds. A test that is not in the saved file counts from 0 s. The check does nothing when there is no saved file. The stage limit of 300 s does not change. The code is in `tests/compile_budget.py`.
+Each stage that runs JAX tests prints the 10 tests with the most JAX compile seconds, after its `jax compiles:` line. Those seconds are wall time, so they grow when the CI node is busy; they are for reading only. Each run also saves the number of programs each test compiled (or loaded from the cache) in `compile-counts/<stage>.json` inside the JAX cache folder, so the golden cache of the last good `master` run carries it. A pull request run sets `MAPGEN_COMPILE_BUDGET_PROGRAMS=10`. It fails the stage when one test compiles more than 10 programs more than in the saved file, and the message names the test. The count does not change with the CPU load or with a cache hit. A test that is not in the saved file passes. The check does nothing when there is no saved file. The code is in `tests/compile_budget.py`.

@@ -16,6 +16,7 @@ import pytest
 from srctools.vpk import VPK
 from temporalio.testing import ActivityEnvironment
 
+from mapgen.build import activities
 from mapgen.build import engine_check as ec
 from mapgen.build import playtest as pt
 from mapgen.build.activities import BuildActivities, WorkerPaths
@@ -33,15 +34,19 @@ TIMING = pt.RoundTiming(quiet_seconds=0.2, quiet_limit_seconds=2.0, line_gap_sec
 # only after log on and sv_logecho 1; a "sleep:S" entry waits S seconds. It records its stdin and its
 # settings.
 SERVER = """
-    import json, pathlib, sys, time
+    import json, pathlib, signal, sys, time
     plan = json.loads(pathlib.Path("plan.json").read_text())
     cfg = pathlib.Path("insurgency/cfg/sourcemod/mapgen_puppet.cfg").read_text()
     if "mapgen_puppet_measure_fire_control" in cfg:
         run = "fire-control"
     elif "mapgen_puppet_measure_grenades" in cfg:
         run = "grenade"
+    elif "mapgen_puppet_measure_pickup " in cfg:
+        run = "pickup"
     elif "mapgen_puppet_measure_aim_range" in cfg:
         run = "aim-range"
+    elif 'mapgen_puppet_measure_steps "ladder,' in cfg:
+        run = "ladder"
     elif "mapgen_puppet_measure_wall " in cfg:
         run = "aim"
     elif 'mapgen_puppet_measure_weapons "weapon_m590' in cfg:
@@ -56,6 +61,8 @@ SERVER = """
     with open(plan["seen"], "a") as f:
         port = sys.argv[sys.argv.index("-port") + 1]
         seen = {"run": run, "cfg": cfg, "port": port, "plugin": plugin, "gamedata": gamedata, "offsets": offsets}
+        seen["at"] = time.time()
+        seen["args"] = sys.argv[1:]
         f.write(json.dumps(seen) + "\\n")
     what = plan["runs"].get(run, [])
     starts = sum(json.loads(l)["run"] == run for l in open(plan["seen"]))
@@ -75,9 +82,16 @@ SERVER = """
             for line in what:
                 if line.startswith("sleep:"):
                     time.sleep(float(line[len("sleep:") :]))
+                elif line.startswith("quit_sleep:") or line == "ignore_term":
+                    pass
                 elif echo or not line.startswith("L "):
                     print(line, flush=True)
         if command == "quit":
+            for line in what if isinstance(what, list) else []:
+                if line == "ignore_term":
+                    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                if line.startswith("quit_sleep:"):
+                    time.sleep(float(line[len("quit_sleep:") :]))
             break
 """
 
@@ -153,8 +167,8 @@ def _setup(
     return BuildActivities(paths, round_timing=TIMING), folder
 
 
-def _check(acts: BuildActivities, build: str = BUILD) -> EngineCheckResult:
-    request = EngineCheckInput(build_id=build, map_name=MAP, weapons=WEAPONS)
+def _check(acts: BuildActivities, build: str = BUILD, theater: str | None = None) -> EngineCheckResult:
+    request = EngineCheckInput(build_id=build, map_name=MAP, weapons=WEAPONS, theater=theater)
     result: EngineCheckResult = asyncio.run(ActivityEnvironment().run(acts.engine_check, request))
     return result
 
@@ -206,6 +220,13 @@ RUNS: dict[str, Any] = {
         _step("grenade", "weapon_m67"),
         f"{STAMP} measure_done uid=2 tries=1",
     ],
+    "pickup": [
+        f"{STAMP} measure pickup map={MAP} uid=2 weapon=weapon_ump45 held=weapon_m4a1 distance=32.0 picked=1 "
+        "seconds=0.0000 swapped=1 slot=0 clip=7 loaded=7 reserve=0 gained=1",
+        _step("pickup", "weapon_ump45"),
+        f"{STAMP} measure_done uid=2 tries=1",
+    ],
+    "ladder": [f"{STAMP} measure crouch map={MAP} uid=2 eye=44.00", _step("crouch"), DONE],
 }
 
 
@@ -222,8 +243,10 @@ def test_every_run_plays_with_its_settings_and_the_results_hold_every_run(tmp_pa
         "measure-2",
         "aim",
         "aim-range",
-        "fire-control",
         "grenade",
+        "ladder",
+        "fire-control",
+        "pickup",
     ]
     assert all(run.status == "ok" for run in result.runs)
     seen = {entry["run"]: entry["cfg"] for entry in _seen(tmp_path)}
@@ -233,10 +256,22 @@ def test_every_run_plays_with_its_settings_and_the_results_hold_every_run(tmp_pa
     )
     assert "mapgen_puppet_count 2" in seen["fire-control"]
     assert "mapgen_puppet_count 2" in seen["grenade"]
+    assert "mapgen_puppet_count 2" in seen["pickup"]
+    assert 'mapgen_puppet_measure_steps "pickup,pickup_load,drop_life,drop_limit"' in seen["pickup"]
+    assert 'mapgen_puppet_measure_steps "ladder,ladder_exit,crouch,crouch_gap"' in seen["ladder"]
     measure = json.loads((folder / "measure.json").read_text())
     assert measure["jump_apex"]["value"] == 49.75
     assert measure["fire_control"]["shots_in_line"] == 0
-    assert [s["name"] for s in measure["steps"]] == ["fire_control", "grenade", "jump", "reload_tactical"]
+    assert [s["name"] for s in measure["steps"]] == [
+        "crouch",
+        "fire_control",
+        "grenade",
+        "jump",
+        "pickup",
+        "reload_tactical",
+    ]
+    assert measure["crouch_eye"] == {"value": 44.0, "tries": 1}
+    assert [(p["weapon"], p["picked"]) for p in measure["pickup"]] == [("weapon_ump45", "yes")]
     assert [(g["weapon"], g["distance"]) for g in measure["grenade"]] == [("weapon_m67", 812.5)]
     # measure-2's bullet along +x at view yaw 90 is not part of the aim result.
     assert json.loads((folder / "aim.json").read_text())["pass"] is True
@@ -258,9 +293,22 @@ def test_each_lane_plays_on_its_own_round_server(tmp_path: Path) -> None:
         "measure-2": "27016",
         "aim": "27017",
         "aim-range": "27017",
-        "fire-control": "27017",
         "grenade": "27018",
+        "ladder": "27018",
+        "fire-control": "27019",
+        "pickup": "27019",
     }
+
+
+def test_the_lanes_start_without_waiting_for_each_other(tmp_path: Path) -> None:
+    pause = ["sleep:2.0"]
+    runs = {**RUNS, "measure-1": [*pause, *RUNS["measure-1"]], "measure-2": [*pause, *RUNS["measure-2"]]}
+    acts, _ = _setup(tmp_path, runs)
+    _check(acts)
+    starts = {entry["run"]: float(entry["at"]) for entry in _seen(tmp_path)}
+    assert abs(starts["measure-1"] - starts["measure-2"]) < 1.5
+    # The aim lane starts at the same time, not after a measurement run has ended.
+    assert abs(starts["aim"] - starts["measure-1"]) < 1.5
 
 
 def test_every_run_is_sped_up_to_timescale_4(tmp_path: Path) -> None:
@@ -319,6 +367,8 @@ def test_a_run_that_crashes_fails_only_itself(tmp_path: Path) -> None:
         "aim-range": "ok",
         "fire-control": "ok",
         "grenade": "ok",
+        "ladder": "ok",
+        "pickup": "ok",
     }
     measure = json.loads((folder / "measure.json").read_text())
     assert measure["jump_apex"]["value"] == 49.75
@@ -508,3 +558,73 @@ def test_the_measurement_runs_get_each_weapon_s_squad_slot_from_the_server_s_che
     assert "weapon_m4a1=0:1" in cfgs
     # No other weapon of the table is in the rifleman's kit, so no other weapon has a slot.
     assert cfgs.count("=0:") == 1
+
+
+def test_a_named_theater_reaches_every_server_command_line(tmp_path: Path) -> None:
+    acts, _ = _setup(tmp_path, RUNS)
+    result = _check(acts, theater="tug39")
+    assert result.status == "ok", result.errors
+    seen = _seen(tmp_path)
+    assert seen
+    for entry in seen:
+        args = entry["args"]
+        assert args[args.index("+mp_theater_override") + 1] == "tug39"
+
+
+def test_the_stock_theater_is_the_default_and_adds_no_override(tmp_path: Path) -> None:
+    acts, _ = _setup(tmp_path, RUNS)
+    result = _check(acts)
+    assert result.status == "ok", result.errors
+    assert all("+mp_theater_override" not in entry["args"] for entry in _seen(tmp_path))
+
+
+def test_a_run_gives_the_seconds_before_the_plugin_s_first_line_and_after_its_last_step(tmp_path: Path) -> None:
+    runs = {
+        **RUNS,
+        "measure-1": [
+            "sleep:0.6",
+            f"{STAMP} measure jump_apex map={MAP} uid=2 apex=49.75",
+            _step("jump"),
+            "sleep:0.7",
+            DONE,
+        ],
+    }
+    acts, _ = _setup(tmp_path, runs)
+    result = _check(acts)
+    run = next(run for run in result.runs if run.name == "measure-1")
+    assert 0.6 <= run.lead_seconds < 1.2
+    assert 0.7 <= run.tail_seconds < 1.3
+    other = next(run for run in result.runs if run.name == "measure-2")
+    assert other.lead_seconds < 0.5
+    assert other.tail_seconds < 0.5
+
+
+def test_the_result_gives_the_seconds_before_the_first_server_and_after_the_last(tmp_path: Path) -> None:
+    acts, folder = _setup(tmp_path, RUNS)
+    _plugin_source(folder)
+    result = _check(acts)
+    # The stand-in spcomp takes 0.3 s and belongs to the setup.
+    assert result.setup_seconds >= 0.3
+    assert result.finish_seconds >= 0.0
+
+
+def test_a_run_gives_the_seconds_the_server_takes_to_go_after_the_run_ends(tmp_path: Path) -> None:
+    runs = {**RUNS, "measure-1": [*RUNS["measure-1"], "quit_sleep:0.8"]}
+    acts, _ = _setup(tmp_path, runs)
+    result = _check(acts)
+    slow = next(run for run in result.runs if run.name == "measure-1")
+    quick = next(run for run in result.runs if run.name == "measure-2")
+    assert 0.8 <= slow.stop_seconds < 1.6
+    assert quick.stop_seconds < 0.5
+
+
+def test_a_server_that_ignores_quit_and_terminate_is_killed_after_a_short_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(activities, "ENGINE_STOP_SECONDS", 0.5)
+    runs = {**RUNS, "measure-1": [*RUNS["measure-1"], "ignore_term", "quit_sleep:60"]}
+    acts, _ = _setup(tmp_path, runs)
+    result = _check(acts)
+    slow = next(run for run in result.runs if run.name == "measure-1")
+    assert slow.status == "ok"
+    assert 1.0 <= slow.stop_seconds < 5.0

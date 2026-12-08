@@ -38,19 +38,62 @@ def test_a_changed_test_file_is_selected() -> None:
     assert "tests/analyze/test_doors.py" in (st.affected(["tests/analyze/test_doors.py"]) or [])
 
 
-def test_a_change_that_can_alter_every_test_runs_them_all() -> None:
-    for file in ("Makefile", "uv.lock", "ci.yaml", "tests/conftest.py", "src/mapgen/generate/corpus_ranges.json"):
-        assert st.affected([file]) is None
+def test_a_change_to_the_ci_config_selects_only_the_config_checks() -> None:
+    for file in (
+        "Makefile",
+        "uv.lock",
+        "pyproject.toml",
+        "ci.yaml",
+        ".tekton/pull-request.yaml",
+        ".tekton/images/compile.yaml",
+    ):
+        assert st.affected([file]) == ["tests/ci"]
 
 
-def test_a_deleted_file_runs_every_test() -> None:
-    assert st.affected(["src/mapgen/no_such_module.py"]) is None
+def test_config_changes_add_nothing_to_the_tests_of_the_other_changed_files() -> None:
+    assert st.affected(["ci.yaml", "src/mapgen/analyze/doors.py"]) == st.affected(["src/mapgen/analyze/doors.py"])
 
 
-def test_a_change_under_tekton_runs_every_test() -> None:
-    assert st.affected([".tekton/pull-request.yaml"]) is None
-    assert st.affected([".tekton/images/compile.yaml"]) is None
+def test_a_changed_data_file_selects_the_tests_that_name_it() -> None:
+    # tests/build/test_theater.py-style readers name the file; the JSON itself is not Python.
+    selected = st.affected(["src/mapgen/build/bot_speeds.json"])
+    assert selected != ["tests/ci"]
+    assert all(f.startswith("tests/") for f in selected)
 
 
-def test_a_changed_data_file_outside_the_source_roots_runs_every_test() -> None:
-    assert st.affected(["images/builder/sourcemod/mapgen_measure.inc"]) is None
+def test_a_changed_fixture_selects_the_tests_that_name_its_folder() -> None:
+    selected = st.affected(["tests/fixtures/synthetic_run/curriculum.json"])
+    assert "tests/ci" in selected
+    assert "tests/report/test_site.py" in selected
+    assert len(selected) < 10
+
+
+def test_a_data_file_nobody_names_selects_only_the_config_checks() -> None:
+    assert st.affected(["images/builder/sourcemod/" + "nobody_" + "reads_this.inc"]) == ["tests/ci"]
+
+
+def test_a_deleted_module_selects_only_the_tests_that_name_it() -> None:
+    assert st.affected(["src/mapgen/analyze/" + "never_" + "existed.py"]) == ["tests/ci"]
+    assert "tests/analyze/test_doors.py" in st.affected(
+        ["src/mapgen/analyze/doors_gone.py", "src/mapgen/analyze/doors.py"]
+    )
+
+
+def test_workers_follow_the_test_count_from_one_to_six() -> None:
+    assert [st.workers(n) for n in (0, 1, 100, 101, 250, 600, 601, 5000)] == [1, 1, 1, 2, 3, 4, 4, 4]
+
+
+def test_a_worker_limit_caps_the_workers_the_test_count_asks_for() -> None:
+    assert [st.workers(n, limit=2) for n in (100, 200, 201, 5000)] == [1, 2, 2, 2]
+    assert st.workers(5000, limit=1) == 1
+
+
+def test_count_tests_counts_test_functions_of_files_and_folders() -> None:
+    assert st.count_tests(["tests/ci/test_select_tests.py"]) >= 10
+    assert st.count_tests(["tests/ci"]) > st.count_tests(["tests/ci/test_select_tests.py"])
+    assert st.count_tests(["src/mapgen/cli.py"]) == 0
+
+
+def test_a_deleted_module_selects_the_test_that_names_it() -> None:
+    # tests/analyze/test_doors.py names the doors module; the file is gone from the tree.
+    assert "tests/analyze/test_doors.py" in st.affected(["src/mapgen/doors.py"])

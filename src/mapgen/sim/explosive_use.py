@@ -26,10 +26,10 @@ Rules, for each command at its tick (ticks count from 1, as `Batch.tick` does):
   that area (the map's ray matrix) and the target centre is within `launcher_range` of the agent; otherwise
   it hits nothing. A hit on an area of the active cache destroys the cache: the checkpoint rules of each
   core read the hit area (``cache_hit``) in the same tick, so the hook goes before them in the hook list.
-* A blast (a frag, or a launcher hit) kills each living agent in an area that the blast table of its radius
-  reaches from the blast's area, when the blast's damage at the agent, falling off linearly from the full
-  ``detonatedamage`` at the centre to 0 at ``detonatedamageradius`` (the Source engine's radius damage), is
-  at least the full health of 100. The cores keep no health below 100, so a weaker blast does nothing.
+* A blast (a frag, or a launcher hit) damages each living agent in an area that the blast table of its radius
+  reaches from the blast's area. The damage at the agent falls off linearly from the full ``detonatedamage``
+  at the centre to 0 at ``detonatedamageradius`` (the Source engine's radius damage). It is taken from the
+  agent's health (the cores' ``health``, 100 at a spawn); an agent whose health falls to 0 dies.
 * A smoke grenade makes a cloud of `smoke_radius`, `EYE_HEIGHT` above the centre of the target area. From the
   tick after it goes off, for `smoke_seconds`, two agents do not see each other when the line between their
   eyes passes through the cloud.
@@ -64,8 +64,6 @@ DEFAULT_DEFINITIONS: Final = {"frag": "grenade_m67", "smoke": "grenade_m18", "la
 DEFAULT_SMOKE_SECONDS: Final = 18.0
 DEFAULT_SMOKE_RADIUS: Final = 256.0
 DEFAULT_LAUNCHER_RANGE: Final = float(MAX_RANGE)
-# A player's full health: the cores keep an agent alive at full health or dead.
-FULL_HEALTH: Final = 100.0
 # Height of a standing player's eye over the surface its sight starts from.
 EYE_HEIGHT: Final = 64.0
 # A command's state: not yet due; refused, or spent with no effect; used and waiting for its fuse; gone off.
@@ -79,6 +77,9 @@ class ExplosiveFeatures:
     frag: bool = False
     smoke: bool = False
     launcher: bool = False
+    # Off: a thrown grenade goes off its fuse after the command's tick. On, the command is the press of the throw
+    # and the fuse starts where the game starts it (`JaxExplosives` only): see `mapgen.sim.jaxexplosives`.
+    fuse_timing: bool = False
 
     def enabled(self) -> tuple[bool, bool, bool]:
         return (self.frag, self.smoke, self.launcher)
@@ -93,6 +94,11 @@ class ExplosiveCommand:
     agent: int
     kind: str
     target: int
+    # Only with `ExplosiveFeatures.fuse_timing`: seconds the armed grenade is held after the press, an underhand
+    # throw, and a switch to another weapon (a cancel) after the hold.
+    cook: float = 0.0
+    underhand: bool = False
+    cancel: bool = False
 
 
 def ticks(seconds: float) -> int:
@@ -127,6 +133,7 @@ class ExplosiveSettings:
         smoke_seconds: float = DEFAULT_SMOKE_SECONDS,
         smoke_radius: float = DEFAULT_SMOKE_RADIUS,
         launcher_range: float = DEFAULT_LAUNCHER_RANGE,
+        fuse_from_pin: Sequence[bool] = (True, True, False),
     ) -> None:
         for command in commands:
             if command.kind not in KINDS:
@@ -141,6 +148,9 @@ class ExplosiveSettings:
         self.features = ExplosiveFeatures() if features is None else features
         self.smoke_seconds, self.smoke_radius, self.launcher_range = smoke_seconds, smoke_radius, launcher_range
         fact = [known[definitions[kind]] for kind in KINDS]
+        self.fuse_from_pin = tuple(bool(v) for v in fuse_from_pin)
+        # The engine's default of `Cookable` is 1, so a grenade whose theater leaves it unset is cookable.
+        self.cookable = tuple(f["cookable"].value != 0 if "cookable" in f else True for f in fact)
         self.fuse = tuple(f["fuse"].value if "fuse" in f else 0.0 for f in fact)
         self.radius = tuple(f["radius"].value if "radius" in f else 0.0 for f in fact)
         self.damage = tuple(f["damage"].value if "damage" in f else 0.0 for f in fact)
@@ -165,6 +175,9 @@ class ExplosiveSettings:
             "command_target": np.zeros((rounds, width), dtype=np.int32),
             "command_state": np.full((rounds, width), WAITING, dtype=np.int32),
             "blast_tick": np.full((rounds, width), -1, dtype=np.int32),
+            "command_cook": np.zeros((rounds, width), dtype=np.int32),
+            "command_under": np.zeros((rounds, width), dtype=np.int32),
+            "command_cancel": np.zeros((rounds, width), dtype=np.int32),
             "blast_kills": np.zeros(rounds, dtype=np.int32),
         }
         for r, row in enumerate(per_round):
@@ -174,6 +187,9 @@ class ExplosiveSettings:
                 table["command_agent"][r, i] = c.agent
                 table["command_kind"][r, i] = KINDS.index(c.kind)
                 table["command_target"][r, i] = index[c.target]
+                table["command_cook"][r, i] = ticks(c.cook)
+                table["command_under"][r, i] = int(c.underhand)
+                table["command_cancel"][r, i] = int(c.cancel)
         counts = np.array([[c.get(k, 0) for k in KINDS] for c in self.counts], dtype=np.int32).reshape(agents, 3)
         table["count"] = np.tile(counts, (rounds, 1, 1))
         return table
@@ -198,6 +214,8 @@ class Explosives(ExplosiveSettings):
         self._batch: Batch | None = None
 
     def _start(self, batch: Batch) -> None:
+        if self.features.fuse_timing:
+            raise SimCoreError("fuse timing is played by the JAX core only")
         g = batch.geometry
         rounds, agents = batch.alive.shape
         self.state = self.command_table(rounds, agents, g.index)
@@ -258,8 +276,10 @@ class Explosives(ExplosiveSettings):
         if self.radius[kind] <= 0:
             return
         distance = np.linalg.norm(batch.positions[r] - centre, axis=-1)
-        strength = self.damage[kind] * (1.0 - distance / self.radius[kind])
-        killed = self._blast[kind, target][batch.area_index[r]] & batch.alive[r] & (strength >= FULL_HEALTH)
+        strength = np.maximum(self.damage[kind] * (1.0 - distance / self.radius[kind]), 0.0)
+        struck = self._blast[kind, target][batch.area_index[r]] & batch.alive[r]
+        batch.health[r] = np.where(struck, np.maximum(batch.health[r] - strength, 0.0), batch.health[r])
+        killed = struck & (batch.health[r] <= 0.0)
         s["blast_kills"][r] += int(killed.sum())
         batch.alive[r] &= ~killed
 

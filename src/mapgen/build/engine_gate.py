@@ -82,10 +82,13 @@ def plugin_files(repo: Path) -> dict[str, bytes]:
     }
 
 
-def pack_check(repo: Path) -> bytes:
+def pack_check(repo: Path, theater_name: str | None = None) -> bytes:
     """The engine-check tar of the branch: the fixture, ``options.json`` and the plugin source."""
     table = json.loads((repo / GOLDEN_FILE).read_text(encoding="utf-8"))
-    options = json.dumps({"map_name": MAP_NAME, "weapons": table["weapons"]}, sort_keys=True).encode()
+    fields: dict[str, object] = {"map_name": MAP_NAME, "weapons": table["weapons"]}
+    if theater_name is not None:
+        fields["theater"] = theater_name
+    options = json.dumps(fields, sort_keys=True).encode()
     members = {
         f"{MAP_NAME}.vmf": (repo / FIXTURE_DIR / f"{MAP_NAME}.vmf").read_bytes(),
         f"{MAP_NAME}.txt": (repo / FIXTURE_DIR / f"{MAP_NAME}.txt").read_bytes(),
@@ -108,6 +111,35 @@ def _load(path: Path) -> Mapping[str, object] | None:
     return document if isinstance(document, dict) else None
 
 
+def _run_phase_lines(run: Mapping[str, object]) -> list[str]:
+    """The phase lines of one run of the summary's ``engine_runs``."""
+    lines: list[str] = []
+    total = run.get("seconds")
+    if not isinstance(total, int | float):
+        return []
+    start = run.get("start_seconds")
+    if isinstance(start, int | float):
+        lines.append(
+            f"phase run {run.get('name')}: server start {start:.1f} s, play {total - start:.1f} s, total {total:.1f} s"
+        )
+    else:
+        lines.append(f"phase run {run.get('name')}: {total:.1f} s")
+    lead, tail = run.get("lead_seconds"), run.get("tail_seconds")
+    if isinstance(lead, int | float) and isinstance(tail, int | float):
+        lines.append(
+            f"phase run {run.get('name')}: {lead:.1f} s from the start commands to the plugin's first line, "
+            f"{tail:.1f} s from the last step to the end"
+        )
+    stop = run.get("stop_seconds")
+    if isinstance(stop, int | float):
+        lines.append(f"phase run {run.get('name')}: {stop:.1f} s from the end of the run until the server is gone")
+    steps = run.get("step_seconds")
+    for step, game_seconds in sorted(steps.items()) if isinstance(steps, dict) else []:
+        if isinstance(game_seconds, int | float):
+            lines.append(f"phase step {run.get('name')} {step}: {game_seconds:.0f} game s")
+    return lines
+
+
 def phase_lines(summary: Mapping[str, object]) -> list[str]:
     """The seconds the service spent on each phase of the check, from its ``summary.json``.
 
@@ -122,23 +154,14 @@ def phase_lines(summary: Mapping[str, object]) -> list[str]:
         lines.append(f"phase fixture compile: {summary['compile_seconds']:.1f} s")
     if isinstance(summary.get("plugin_compile_seconds"), int | float):
         lines.append(f"phase plugin compile: {summary['plugin_compile_seconds']:.1f} s")
+    if isinstance(summary.get("engine_setup_seconds"), int | float):
+        lines.append(f"phase engine setup before the first server: {summary['engine_setup_seconds']:.1f} s")
+    if isinstance(summary.get("engine_finish_seconds"), int | float):
+        lines.append(f"phase engine finish after the last server: {summary['engine_finish_seconds']:.1f} s")
     runs = summary.get("engine_runs")
     for run in runs if isinstance(runs, list) else []:
-        if not isinstance(run, dict) or not isinstance(run.get("seconds"), int | float):
-            continue
-        total = float(run["seconds"])
-        start = run.get("start_seconds")
-        if isinstance(start, int | float):
-            lines.append(
-                f"phase run {run.get('name')}: server start {start:.1f} s, play {total - start:.1f} s, "
-                f"total {total:.1f} s"
-            )
-        else:
-            lines.append(f"phase run {run.get('name')}: {total:.1f} s")
-        steps = run.get("step_seconds")
-        for step, game_seconds in sorted(steps.items()) if isinstance(steps, dict) else []:
-            if isinstance(game_seconds, int | float):
-                lines.append(f"phase step {run.get('name')} {step}: {game_seconds:.0f} game s")
+        if isinstance(run, dict):
+            lines += _run_phase_lines(run)
     return lines
 
 
@@ -150,6 +173,7 @@ def run_gate(
     wait_seconds: float = WAIT_SECONDS,
     poll_seconds: float = POLL_SECONDS,
     theater: Path | None = None,
+    theater_name: str | None = None,
     sleep: Callable[[float], None] | None = None,
     clock: Callable[[], float] = time.monotonic,
     say: Callable[[str], None] = print,
@@ -158,7 +182,7 @@ def run_gate(
     expected_hash = ps.source_sha256(plugin_files(repo))
     result = remote_build(
         gateway,
-        pack_check(repo),
+        pack_check(repo, theater_name),
         out,
         endpoint=ENDPOINT,
         wait_seconds=wait_seconds,
@@ -225,6 +249,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--theater", type=Path, help="a report of `mapgen theater-records`: compare it with the results"
     )
+    parser.add_argument(
+        "--theater-name",
+        help="play the check with this theater of the server (scripts/theaters/NAME.theater) instead of the stock one",
+    )
     parser.add_argument("--sender", default="", help="the login that sent the pull request")
     args = parser.parse_args(argv)
     if is_renovate(args.sender):
@@ -232,7 +260,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         url, token = service_from_environment()
-        return 0 if run_gate(Gateway(url, token), args.repo, args.out, theater=args.theater) else 1
+        return (
+            0
+            if run_gate(Gateway(url, token), args.repo, args.out, theater=args.theater, theater_name=args.theater_name)
+            else 1
+        )
     except BuildQueuedError as exc:
         print(f"{QUEUED_MARK}: {exc.build_id} waited {exc.waited:.0f} s for a worker", file=sys.stderr)
         try:

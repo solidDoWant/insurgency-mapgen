@@ -593,6 +593,17 @@ def leaves_steps_undone(body: str) -> bool:
     return not (NOTHING_RE.fullmatch(section) or NOTHING_THEN_NOTE_RE.match(section))
 
 
+def has_operator_step(body: str) -> bool:
+    """True when the body has an `## After merge (operator)` section with at least one item (not empty, not `Nothing`)."""
+    for m in AFTER_MERGE_RE.finditer(body or ""):
+        rest = body[m.end():]
+        nxt = NEXT_HEADING_RE.search(rest)
+        section = rest[:nxt.start()] if nxt else rest
+        if section.strip() and not NOTHING_RE.fullmatch(section):
+            return True
+    return False
+
+
 def closes_issue_needing_operator(pr) -> bool:
     """True when the PR has a non-empty `## After merge (operator)` section and would still close an issue:
     GitHub lists a closing reference (a linked branch, or a closing keyword it accepts in the body). Only GitHub's
@@ -809,11 +820,13 @@ class GitHub:
 
 
 class GuardPort:
-    """What master_guard needs: GitHub's reads and writes, plus the scheduler's revert branch."""
+    """What master_guard needs: GitHub's reads and writes, plus the scheduler's revert branch and the
+    test-input lookup on a commit's checkout."""
 
-    def __init__(self, github, open_revert_pr):
+    def __init__(self, github, open_revert_pr, test_inputs):
         self._github = github
         self.open_revert_pr = open_revert_pr
+        self.test_inputs = test_inputs
 
     def __getattr__(self, name):
         return getattr(self._github, name)
@@ -2117,7 +2130,7 @@ class Scheduler:
 
     def refs_merge_triggers(self, snap: Snapshot) -> None:
         """A PR that referenced an issue without closing it has merged: the issue stays open, so the planner must ask
-        the operator for the check. The PRs seen open last poll are kept in state; one that vanished is looked up."""
+        the operator for the check. Only PRs with an operator step are tracked. The PRs seen open last poll are kept in state; one that vanished is looked up."""
         p = self.state["planner"]
         tracked = p.get("open_prs", {})
         for pr_s, issues in sorted(tracked.items(), key=lambda kv: int(kv[0])):
@@ -2128,7 +2141,7 @@ class Scheduler:
                 for n in open_refs:
                     self.planner_reason(f"PR #{pr_s} merged with Refs #{n}: ask the operator for the check")
         p["open_prs"] = {str(pr.number): refs_only_issues(pr.body) for pr in snap.prs.values()
-                         if refs_only_issues(pr.body)}
+                         if refs_only_issues(pr.body) and has_operator_step(pr.body)}
 
     def planner_job(self, reasons: list) -> Job:
         status = self.status_text(brief=True)
@@ -2293,7 +2306,7 @@ class Scheduler:
             if dry or kind == "master_guard_retry":
                 self.say(f"{kind}: " + (fields.get("line") or json.dumps(fields, sort_keys=True)))
 
-        port = GuardPort(self.github, self.open_revert_pr)
+        port = GuardPort(self.github, self.open_revert_pr, self.test_inputs)
         guard = master_guard.MasterGuard(port, self.state.setdefault("master_guard", {}), cfg, log, dry_run=dry)
         try:
             guard.step()
@@ -2350,6 +2363,24 @@ class Scheduler:
         finally:
             self.git("worktree", "remove", "--force", str(path), check=False)
         return self.github.create_pr(branch, title, body), head
+
+    def test_inputs(self, sha: str, tests: list[str]) -> dict[str, list[str]]:
+        """The files each test file can depend on at commit `sha`: the import closure, the data files it names
+        and the lock file (the test-result cache's inputs, tests/ci/result_cache.py). A test file the commit does
+        not hold is left out. The checkout is the commit's; the code that reads it is the scheduler's own."""
+        path = self.repo / ".claude" / "worktrees" / f"closure-{sha[:10]}"
+        if self.git("cat-file", "-e", f"{sha}^{{commit}}", check=False).returncode != 0:
+            self.git("fetch", "-q", "origin")
+        self.git("worktree", "remove", "--force", str(path), check=False)
+        self.git("worktree", "add", "--detach", str(path), sha)
+        try:
+            proc = subprocess.run([sys.executable, "-m", "tests.ci.result_cache", "inputs", str(path), *tests],
+                                  cwd=SCRIPT.parents[2], capture_output=True, text=True, timeout=300)
+            if proc.returncode != 0:
+                raise RuntimeError(f"test inputs at {sha[:10]}: rc={proc.returncode}: {proc.stderr.strip()[-500:]}")
+            return json.loads(proc.stdout)
+        finally:
+            self.git("worktree", "remove", "--force", str(path), check=False)
 
     def report_repeated_infra_failures(self, snap: Snapshot) -> None:
         """Files or updates one `bug` issue when a PR head's run failed for infrastructure reasons again after

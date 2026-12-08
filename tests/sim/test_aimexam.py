@@ -1,0 +1,136 @@
+"""The aim sub-stage: target kinds, the exam against a stronger and a height-blind aimer, and the human limits."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.sim import aimexam, aimstage
+from mapgen.sim.jaxmotor import IntentArrays
+from mapgen.sim.level0env import (
+    VERTICAL_GAP,
+    Level0Config,
+    Observation,
+    Policy,
+    scripted_policy,
+)
+from mapgen.sim.limits import MAX_SPEED
+from mapgen.sim.trainer import TrainConfig
+from tests.sim.test_regions import HELD, NAMES, _sources
+
+STEP = 0.1
+
+
+def _training(**changes: object) -> Level0Config:
+    config = Level0Config(batch=8, episode_seconds=3.0, region_sources=_sources(*NAMES), region_count=6)
+    return replace(config, held_out=tuple(HELD), **changes)  # type: ignore[arg-type]
+
+
+def _height_blind(obs: Observation, key: jax.Array) -> IntentArrays:
+    """Fires at the target's position as if it stood at the bot's own height."""
+    flat = obs.target_position.at[:, 2].set(obs.position[:, 2])
+    return scripted_policy(obs, key)._replace(
+        aim_at=jnp.full(obs.time.shape[0], -1, jnp.int32),
+        has_aim_point=jnp.ones(obs.time.shape[0], jnp.bool_),
+        aim_point=flat,
+    )
+
+
+def _never_fires(obs: Observation, key: jax.Array) -> IntentArrays:
+    return scripted_policy(obs, key)._replace(fire=jnp.zeros(obs.time.shape[0], jnp.bool_))
+
+
+def _exam(policy: Policy, benchmark: Policy) -> dict[str, Any]:
+    return aimexam.run(policy, benchmark=benchmark, warm_start=_never_fires, training=_training(), batch=16)
+
+
+def test_each_kind_places_its_target() -> None:
+    config = replace(_training(batch=32), holdout=True, min_height_span=64.0)
+    for kind, sign in (("above", 1.0), ("below", -1.0)):
+        kinds = jnp.full(32, aimexam.KINDS.index(kind), jnp.int32)
+        state, _ = aimexam.reset_kinds(jax.random.key(3), config, kinds)
+        pos = np.asarray(state.motors.position)
+        assert (sign * (pos[:, 1, 2] - pos[:, 0, 2]) >= VERTICAL_GAP).all()
+    moved = aimexam.rollout(
+        jax.random.key(3), config, scripted_policy, jnp.full(32, aimexam.KINDS.index("static"), jnp.int32)
+    )
+    target = np.asarray(moved.observations.target_position)
+    assert (target == target[0]).all()
+    walked = aimexam.rollout(
+        jax.random.key(3), config, scripted_policy, jnp.full(32, aimexam.KINDS.index("moving"), jnp.int32)
+    )
+    assert (
+        np.asarray(walked.observations.target_position)[-1] != np.asarray(walked.observations.target_position)[0]
+    ).any()
+
+
+def test_the_exam_passes_a_stronger_aimer_and_fails_one_that_ignores_height() -> None:
+    assert _exam(scripted_policy, _height_blind)["passed"]
+    failed = _exam(_height_blind, scripted_policy)
+    assert not failed["passed"]
+    assert not failed["near_benchmark"]["above"]
+    assert not failed["near_benchmark"]["below"]
+
+
+def test_the_exam_is_the_same_bytes_twice() -> None:
+    assert (
+        aimexam.run(scripted_policy, benchmark=_height_blind, warm_start=_never_fires, training=_training(), batch=8)[
+            "results"
+        ]
+        == aimexam.run(
+            scripted_policy, benchmark=_height_blind, warm_start=_never_fires, training=_training(), batch=8
+        )["results"]
+    )
+
+
+def _greedy(obs: Observation, key: jax.Array) -> IntentArrays:
+    """Asks for impossible speed, aim and firing from the first instant."""
+    count = obs.time.shape[0]
+    return scripted_policy(obs, key)._replace(
+        move_point=obs.position + jnp.array([1e6, 0.0, 0.0]), speed=jnp.full(count, 1e6, jnp.float32)
+    )
+
+
+def test_no_request_beats_the_speed_and_reaction_limits() -> None:
+    config = _training(batch=16)
+    kinds = jnp.full(16, aimexam.KINDS.index("static"), jnp.int32)
+    played = aimexam.rollout(jax.random.key(1), config, _greedy, kinds)
+    position = np.asarray(played.observations.position)
+    moved = np.linalg.norm(np.diff(position, axis=0), axis=-1)
+    assert (moved <= MAX_SPEED * config.dt + 1e-3).all()
+    knobs = np.asarray(played.observations.knobs)
+    early = np.asarray(played.observations.time)[:, :] < knobs[:, :, 0]
+    assert not (np.asarray(played.info.hit) & early).any()
+
+
+def _environment() -> aimstage.AimEnvironment:
+    config = TrainConfig(
+        hidden=8, rollout_episodes=8, exam_episodes=8, episode_seconds=1.0, bc_steps=1, ppo_iterations=2, ppo_epochs=1
+    )
+    return aimstage.AimEnvironment(config)
+
+
+def test_the_smoke_run_gives_the_same_checkpoint_and_exam_for_a_seed() -> None:
+    def run() -> tuple[bytes, dict[str, object]]:
+        env = _environment()
+        state = env.start(None)
+        for step in range(2):
+            state = env.step(state, step)
+        return env.save(state), env.exam(state)
+
+    first, second = run(), run()
+    assert first == second
+    exam = first[1]
+    assert {f"hit_rate_{k}" for k in aimexam.KINDS} <= set(exam["holdout"]["policy"])  # type: ignore[index]
+    assert "spread" in exam["training"]  # type: ignore[operator]
+
+
+def test_a_saved_checkpoint_starts_the_next_run() -> None:
+    env = _environment()
+    state = env.step(env.start(None), 0)
+    again = env.start(env.save(state))
+    assert jax.tree.all(jax.tree.map(lambda a, b: bool(np.array_equal(a, b)), again.params, state.params))

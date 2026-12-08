@@ -5,6 +5,7 @@ from __future__ import annotations
 import gc
 import json
 import os
+import re
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,17 @@ from tests.sim.support import OPEN_AIR
 from tests.sim.test_scripted import two_route_map
 
 NAMES = ("alpha", "bravo", "charlie", "delta")
+
+
+_LOG_LINE = re.compile(r"\[\s*\d+\.\d+s\] (calibrate: .*)")
+
+
+def fit_log_lines(stderr: str) -> list[str]:
+    """The calibration's own log lines, without the time prefix.
+
+    Other writers (JAX, XLA, the memory probe) can put lines on stderr too.
+    """
+    return [m.group(1) for line in stderr.splitlines() if (m := _LOG_LINE.fullmatch(line))]
 
 
 def write_run(
@@ -712,7 +724,7 @@ def _fit_two_generations(
     capsys.readouterr()
     loss = fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: 400 * MIB, concurrency=concurrency)
     values = [loss(population).tobytes(), loss(population).tobytes()]
-    lines = [line.split("] ", 1)[1] for line in capsys.readouterr().err.splitlines()]
+    lines = fit_log_lines(capsys.readouterr().err)
     return values, [line for line in lines if line.startswith("calibrate: fit: scoring ")]
 
 

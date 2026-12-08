@@ -137,7 +137,13 @@ def test_measure_fixture_has_one_station_for_each_ledge_height_in_front_of_a_led
             *slide,
             *door_points,
             *breaks,
+            "measure_damage_target",
+            "measure_damage_300",
+            "measure_damage_3000",
             *(f"measure_mantle_{h}" for h in heights),
+            "measure_ladder_foot",
+            "measure_ladder_top",
+            *(f"measure_gap_{h}{end}" for h in range(24, 77, 4) for end in ("", "_far")),
         ]
     )
     boxes = [b.get_bbox() for b in vmf.brushes]
@@ -340,3 +346,80 @@ def test_measure_fixture_has_a_wooden_and_a_glass_breakable_with_one_copy_for_ea
             # The station's own copy is the copy of the name nearest it, which is the one the try breaks.
             nearest = min(range(4), key=lambda i: (centres[i] - station).mag())
             assert nearest == n - 1
+
+
+def _yaw(vmf: VMF, name: str) -> float:
+    (station,) = [e for e in vmf.entities if e["classname"] == "info_target" and e["targetname"] == name]
+    return float(station["angles"].split()[1]) % 360
+
+
+def test_measure_fixture_has_a_damage_target_with_a_clear_shooter_station_at_300_and_3000_units() -> None:
+    vmf = load_vmf("fixture_measure")
+    target = _station(vmf, "measure_damage_target")
+    solids = list(vmf.brushes) + [s for e in vmf.entities for s in e.solids]
+    for distance in (300, 3000):
+        shooter = _station(vmf, f"measure_damage_{distance}")
+        assert (target - shooter).len() == pytest.approx(distance)
+        assert shooter.z == target.z
+        # The shooter station faces the target, and the target faces the shooter.
+        yaw = math.degrees(math.atan2(target.y - shooter.y, target.x - shooter.x)) % 360
+        assert _yaw(vmf, f"measure_damage_{distance}") == pytest.approx(yaw)
+        assert _yaw(vmf, "measure_damage_target") == pytest.approx((yaw + 180) % 360)
+        # Nothing stands in a player-wide (64 units) corridor from the floor to above a standing head
+        # (80 units) between the station and the target, so every hit group can be aimed at.
+        low_x, high_x = min(shooter.x, target.x) - 32, max(shooter.x, target.x) + 32
+        low_y, high_y = min(shooter.y, target.y) - 32, max(shooter.y, target.y) + 32
+        for low, high in (s.get_bbox() for s in solids):
+            crosses = low.x < high_x and high.x > low_x and low.y < high_y and high.y > low_y
+            assert not (crosses and high.z > 0 and low.z < 88), (distance, low, high)
+
+
+def test_measure_fixture_has_a_ladder_from_a_foot_station_up_to_a_platform_with_a_top_station() -> None:
+    vmf = load_vmf("fixture_measure")
+    (ladder,) = [e for e in vmf.entities if e["classname"] == "func_ladder"]
+    low, high = ladder.solids[0].get_bbox()
+    top = high.z
+    assert low.z == 0
+    assert top >= 128, "the climb is long enough to time"
+    foot, upper = _station(vmf, "measure_ladder_foot"), _station(vmf, "measure_ladder_top")
+    # The foot station stands on the floor east of the ladder and faces it (west).
+    assert foot.z == 8
+    assert foot.x > high.x
+    assert low.y < foot.y < high.y
+    assert _yaw(vmf, "measure_ladder_foot") == 180
+    # The top station stands on the platform behind the ladder and faces it (east).
+    assert upper.z == top + 8
+    assert upper.x < low.x
+    assert low.y < upper.y < high.y
+    assert _yaw(vmf, "measure_ladder_top") == 0
+    platform = [
+        b.get_bbox()
+        for b in vmf.brushes
+        if b.get_bbox()[1].z == top and b.get_bbox()[0].x <= upper.x <= b.get_bbox()[1].x
+    ]
+    assert any(p_low.y <= upper.y <= p_high.y and p_high.x == low.x for p_low, p_high in platform)
+    # A standing player fits on the platform under the ceiling.
+    mesh = _boxes(list(vmf.brushes))
+    assert _first_hit(mesh, np.array([upper.x, upper.y, top + 1.0]), np.array([0.0, 0.0, 1.0])) > 80
+    # Nothing stands between the foot station and the ladder.
+    assert _first_hit(mesh, np.array([foot.x, foot.y, 36.0]), np.array([-1.0, 0.0, 0.0])) > foot.x - high.x
+
+
+def test_measure_fixture_has_a_row_of_low_gaps_each_open_below_its_height_and_closed_above() -> None:
+    vmf = load_vmf("fixture_measure")
+    mesh = _boxes(list(vmf.brushes))
+    east = np.array([1.0, 0.0, 0.0])
+    for height in range(24, 77, 4):
+        station, far = _station(vmf, f"measure_gap_{height}"), _station(vmf, f"measure_gap_{height}_far")
+        assert station.z == far.z == 8
+        assert station.y == far.y
+        assert _yaw(vmf, f"measure_gap_{height}") == 0
+        reach = far.x - station.x
+        # The gap is open from the floor up to its height and closed just above it, along the lane and a
+        # half-hull (16 units) to each side of it.
+        for side in (-16.0, 0.0, 16.0):
+            assert _first_hit(mesh, np.array([station.x, station.y + side, height - 0.5]), east) > reach
+            assert _first_hit(mesh, np.array([station.x, station.y + side, height + 0.5]), east) < reach
+        # On both sides of the gap a wall stands between the two sides from the floor up.
+        for side in (-48.0, 48.0):
+            assert _first_hit(mesh, np.array([station.x, station.y + side, 1.0]), east) < reach

@@ -98,8 +98,14 @@ def test_the_document_holds_every_key_of_the_key_list_once_sorted_and_with_its_s
     rows = document["rows"]
     assert isinstance(rows, list)
     got = [(r["section"], r["definition"], r["key"]) for r in rows]
-    want = sorted((k.section, d, key) for k in tv.KEYS for d in k.definitions for key in k.keys)
-    assert got == want
+    assert got == sorted(got)
+    assert len(set(got)) == len(got)
+    present = set(got)
+    for k in tv.KEYS:
+        for d in k.definitions:
+            for key in k.keys:
+                if not key.endswith("/*"):
+                    assert (k.section, d, key) in present
     assert document["schema_version"] == tv.SCHEMA_VERSION
 
 
@@ -119,8 +125,19 @@ def test_the_committed_file_holds_every_key_of_the_key_list() -> None:
     committed = tv.load()
     rows = committed["rows"]
     assert isinstance(rows, list)
-    want = sorted((k.section, d, key) for k in tv.KEYS for d in k.definitions for key in k.keys)
-    assert [(r["section"], r["definition"], r["key"]) for r in rows] == want
+    got = {(r["section"], r["definition"], r["key"]) for r in rows}
+    assert [(r["section"], r["definition"], r["key"]) for r in rows] == sorted(got)
+    for k in tv.KEYS:
+        for d in k.definitions:
+            for key in k.keys:
+                if key.endswith("/*"):
+                    assert any(
+                        (k.section, d, g[2][: len(key) - 1]) == (k.section, d, key[:-1])
+                        for g in got
+                        if g[:2] == (k.section, d)
+                    )
+                else:
+                    assert (k.section, d, key) in got
 
 
 def test_the_inventory_table_matches_the_committed_file() -> None:
@@ -262,3 +279,56 @@ def test_the_baseline_kit_weapons_take_the_stock_theater_values_and_wait_for_mea
 def test_the_measured_weapons_fire_at_the_stock_theater_rate(weapon: str, rpm: int) -> None:
     # The stock theater's rounds_per_minute (docs/design/game-mechanics.md, weapon numbers).
     assert GUNS[weapon].cycle == pytest.approx(60 / rpm)
+
+
+def test_a_wildcard_key_gives_one_row_for_each_key_either_theater_holds() -> None:
+    stock, tug = report(2), report(2)
+    for rep, names in ((stock, ("hitgroup_head",)), (tug, ("hitgroup_head", "hitgroup_leg"))):
+        rep["fields"]["ammo"].append("damagehitgroups/*")  # type: ignore[index]
+        rep["records"]["ammo"][0]["values"].update(  # type: ignore[index]
+            {f"damagehitgroups/{n}": value(1) for n in names}
+        )
+    stock["records"]["weapons"][0]["values"]["ammo_clip/ammo_type"] = value("rifle_mag")  # type: ignore[index]
+    rows = tv.document(stock, tug)["rows"]
+    assert isinstance(rows, list)
+    groups = {(r["key"], r["stock"]["state"], r["tug"]["state"]) for r in rows if "hitgroups" in r["key"]}
+    assert ("damagehitgroups/hitgroup_head", "set", "set") in groups
+    assert ("damagehitgroups/hitgroup_leg", "unset", "set") in groups
+
+
+def test_a_gear_item_gives_one_row_for_each_armour_hit_group_either_theater_holds() -> None:
+    stock, tug = report(2), report(2)
+    stock["fields"]["player_gear"] = ["gear_weight", "damagehitgroups/*"]  # type: ignore[index]
+    stock["records"]["player_gear"] = [  # type: ignore[index]
+        {
+            "name": "sec_heavy_armor",
+            "values": {"damagehitgroups/hitgroup_chest": value(0.1)},
+            "lists": {},
+            "missing": [],
+        }
+    ]
+    rows = tv.document(stock, tug)["rows"]
+    assert isinstance(rows, list)
+    armour = [r for r in rows if r["section"] == "player_gear" and r["definition"] == "sec_heavy_armor"]
+    assert [r["key"] for r in armour] == ["damagehitgroups/hitgroup_chest"]
+    assert armour[0]["stock"] == {
+        "state": "set",
+        "value": 0.1,
+        "key": "player_gear/sec_heavy_armor/damagehitgroups/hitgroup_chest",
+        "file": "f.theater",
+    }
+    assert armour[0]["tug"] == {"state": "not_read"}
+
+
+def test_the_committed_file_holds_the_tug_armour_hit_group_factors_of_each_armour_item() -> None:
+    rows = tv.load()["rows"]
+    assert isinstance(rows, list)
+    heavy = {
+        r["key"]: r["tug"]["value"]
+        for r in rows
+        if (r["section"], r["definition"]) == ("player_gear", "sec_heavy_armor") and r["tug"]["state"] == "set"
+    }
+    assert heavy["damagehitgroups/hitgroup_chest"] == 0.1
+    assert heavy["damagehitgroups/hitgroup_head"] == 1
+    for item in tv.ARMOUR_ITEMS:
+        assert any(r["definition"] == item and r["tug"]["state"] == "set" for r in rows)

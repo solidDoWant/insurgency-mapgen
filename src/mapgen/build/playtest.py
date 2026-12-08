@@ -33,7 +33,7 @@ from mapgen.build.models import (
     TheaterRecord,
 )
 from mapgen.build.puppet_rack import count_puppet_racks
-from mapgen.build.puppet_stuck import count_puppet_stuck
+from mapgen.build.puppet_stuck import Obstacle, read_puppet_lines
 from mapgen.build.stuck import count_stuck_episodes
 from mapgen.build.telemetry import RoundTelemetry, parse_round
 from mapgen.model.botlog import parse_log
@@ -62,6 +62,8 @@ ROUND_LOGS = "server-logs.log"
 # One file per round (1-based) with the plugin's position samples; a build plays at most this many rounds.
 MAX_ROUNDS = 3
 ROUND_TELEMETRY = tuple(f"telemetry-{i}.jsonl" for i in range(1, MAX_ROUNDS + 1))
+# One file per round with the puppet brain's recording (``mapgen.build.brain.recording_name`` names them).
+ROUND_RECORDINGS = tuple(f"puppets-round-{i}.json" for i in range(1, MAX_ROUNDS + 1))
 
 
 def round_file(name: str, number: int) -> str:
@@ -263,10 +265,17 @@ def nav_server_command(server_root: Path, map_name: str, rcon_password: str) -> 
     ]
 
 
-def round_server_command(map_name: str, mode: str = MODE, tickrate: int | None = None, port: int = PORT) -> list[str]:
+def round_server_command(
+    map_name: str,
+    mode: str = MODE,
+    tickrate: int | None = None,
+    port: int = PORT,
+    theater: str | None = None,
+) -> list[str]:
     """The 32-bit Linux server, run from the clone's root with :func:`round_server_env`.
 
-    ``-tickrate`` is only on the command line when a rate is asked for.
+    ``-tickrate`` is only on the command line when a rate is asked for, and
+    ``+mp_theater_override`` only when a named theater is asked for (the stock theater otherwise).
     """
     # Line-buffered, so each console line reaches the worker as it is printed.
     return [
@@ -289,6 +298,7 @@ def round_server_command(map_name: str, mode: str = MODE, tickrate: int | None =
         "1",
         "+sv_hibernate_when_empty",
         "0",
+        *(["+mp_theater_override", theater] if theater is not None else []),
         "+map",
         f"{map_name} {mode}",
     ]
@@ -812,6 +822,8 @@ def round_result(
     wall_minutes: float,
     end_reason: str,
     timescale: int = 1,
+    *,
+    obstacles: Sequence[Obstacle] = (),
 ) -> RoundResult:
     """Kills and stuck events of one round's log lines; bots from the log up to its end.
 
@@ -825,7 +837,7 @@ def round_result(
     events = parse_log("\n".join(without_leader(round_lines)), {})
     bots = count_bots(all_lines)
     telemetry = parse_round(round_lines)
-    puppet_episodes, puppet_seconds = count_puppet_stuck(round_lines)
+    puppet_found, puppet_seconds, puppet_doors = read_puppet_lines(round_lines, obstacles)
     return RoundResult(
         minutes=round(wall_minutes * timescale, 2),
         timescale=timescale,
@@ -840,8 +852,10 @@ def round_result(
         friendly_fire=friendly_fire(without_leader(round_lines)),
         stuck_events=len(events["stuck"]),
         stuck_episodes=count_stuck_episodes(without_leader(round_lines)),
-        puppet_stuck_episodes=puppet_episodes,
+        puppet_stuck_episodes=len(puppet_found),
         puppet_stuck_seconds=puppet_seconds,
+        puppet_stuck=puppet_found,
+        puppet_doors=puppet_doors,
         puppet_racks=count_puppet_racks(round_lines),
         bots=sum(bots.teams.values()),
         security_bots=bots.teams.get(SECURITY, 0),

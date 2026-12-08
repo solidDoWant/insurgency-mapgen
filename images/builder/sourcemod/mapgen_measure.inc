@@ -177,13 +177,23 @@
 #define MEASURE_DOOR 10
 #define MEASURE_DOOR_SHOT 11
 #define MEASURE_BREAK 12
+#define MEASURE_PICKUP 13
+#define MEASURE_PICKUP_LOAD 14
+#define MEASURE_DROP_LIFE 15
+#define MEASURE_DROP_LIMIT 16
+#define MEASURE_DAMAGE 17
+#define MEASURE_LADDER 18
+#define MEASURE_LADDER_EXIT 19
+#define MEASURE_CROUCH 20
+#define MEASURE_CROUCH_GAP 21
 #define MEASURE_VARIANT_HOLD 0
 #define MEASURE_VARIANT_DOUBLE 1
 #define MEASURE_VARIANT_CROUCH 2
 #define MEASURE_RELOAD_TACTICAL 0
 #define MEASURE_RELOAD_EMPTY 1
 #define MEASURE_RELOAD_INTERRUPT 2
-#define MEASURE_MAX_TRIES 256
+// Room for every try of a measurement run: its weapons, the body steps and every planned gap try.
+#define MEASURE_MAX_TRIES 512
 #define MEASURE_MAX_WEAPONS 8
 #define MEASURE_JUMP_TRIES 5
 #define MEASURE_RELOAD_TRIES 3
@@ -307,7 +317,16 @@ char MEASURE_RELOAD_KINDS[][] = {"tactical", "empty", "interrupt"};
 #define MEASURE_STEP_DOOR 12
 #define MEASURE_STEP_DOOR_SHOT 13
 #define MEASURE_STEP_BREAKABLE 14
-char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable"};
+#define MEASURE_STEP_PICKUP 15
+#define MEASURE_STEP_PICKUP_LOAD 16
+#define MEASURE_STEP_DROP_LIFE 17
+#define MEASURE_STEP_DROP_LIMIT 18
+#define MEASURE_STEP_DAMAGE 19
+#define MEASURE_STEP_LADDER 20
+#define MEASURE_STEP_LADDER_EXIT 21
+#define MEASURE_STEP_CROUCH 22
+#define MEASURE_STEP_CROUCH_GAP 23
+char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable", "pickup", "pickup_load", "drop_life", "drop_limit", "damage", "ladder", "ladder_exit", "crouch", "crouch_gap"};
 
 // The inputs of a rack try (MeasureRackAct) and how the puppet gets the weapon, as the rack line names them.
 #define MEASURE_RACK_WAIT 0
@@ -558,8 +577,10 @@ void MeasureCreateConVars()
     g_measureWallRounds = CreateConVar("mapgen_puppet_measure_wall_rounds", "30", "The rounds each wall try fires, at most MEASURE_WALL_ROUNDS", _, true, 1.0, true, float(MEASURE_WALL_ROUNDS));
     g_measureWallStances = CreateConVar("mapgen_puppet_measure_wall_stances", "stand,crouch,prone", "The stances the wall test takes, separated by commas");
     g_measureAimRange = CreateConVar("mapgen_puppet_measure_aim_range", "0", "1: the measurement runs only the aim-distance test: one try per measure_aim_range_<distance> wall, each shot turned by the next offset of data/mapgen_aim_range.txt", _, true, 0.0, true, 1.0);
-    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death, door, door_shot, breakable); empty runs every step");
+    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death, door, door_shot, breakable, pickup, pickup_load, drop_life, drop_limit, damage, ladder, ladder_exit, crouch, crouch_gap); empty runs every step");
     GrenadeCreateConVars();
+    DamageCreateConVars();
+    PickupCreateConVars();
 }
 
 // Prepares the call of CBasePlayer::Weapon_Switch(CBaseCombatWeapon *weapon, int viewmodelindex)
@@ -732,6 +753,42 @@ int MeasureStepOf(int kind, int input)
     if (kind == MEASURE_BREAK)
     {
         return MEASURE_STEP_BREAKABLE;
+    }
+    if (kind == MEASURE_PICKUP)
+    {
+        return MEASURE_STEP_PICKUP;
+    }
+    if (kind == MEASURE_PICKUP_LOAD)
+    {
+        return MEASURE_STEP_PICKUP_LOAD;
+    }
+    if (kind == MEASURE_DROP_LIFE)
+    {
+        return MEASURE_STEP_DROP_LIFE;
+    }
+    if (kind == MEASURE_DROP_LIMIT)
+    {
+        return MEASURE_STEP_DROP_LIMIT;
+    }
+    if (kind == MEASURE_DAMAGE)
+    {
+        return MEASURE_STEP_DAMAGE;
+    }
+    if (kind == MEASURE_LADDER)
+    {
+        return MEASURE_STEP_LADDER;
+    }
+    if (kind == MEASURE_LADDER_EXIT)
+    {
+        return MEASURE_STEP_LADDER_EXIT;
+    }
+    if (kind == MEASURE_CROUCH)
+    {
+        return MEASURE_STEP_CROUCH;
+    }
+    if (kind == MEASURE_CROUCH_GAP)
+    {
+        return MEASURE_STEP_CROUCH_GAP;
     }
     return MEASURE_STEP_WALL;
 }
@@ -1057,6 +1114,9 @@ void MeasureBegin(int client)
         GrenadeAddTries();
         DoorAddTries(firstWeapon);
         BreakAddTries(firstWeapon);
+        PickupAddTries();
+        DamageAddTries();
+        LadderAddTries();
     }
     MeasureClearStep();
     if (g_measureResume < g_measureTries)
@@ -1164,7 +1224,7 @@ void MeasureNext(int client)
     int t = g_measureTry;
     bool gave = g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL || g_tryKind[t] == MEASURE_SLIDE
         || g_tryKind[t] == MEASURE_RACK || GrenadeKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_DOOR_SHOT
-        || BreakGivesWeapon(t);
+        || BreakGivesWeapon(t) || PickupKind(g_tryKind[t]) || DamageKind(g_tryKind[t]);
     MeasureDropWeapon(client);
     if (gave)
     {
@@ -1180,9 +1240,17 @@ void MeasureNext(int client)
     {
         next++;
     }
+    while (next < g_measureTries && LadderGapSkipped(next))
+    {
+        next++;
+    }
     if (next >= g_measureTries || !MeasureSameStep(t, next))
     {
         MeasureEndStep(client, t);
+    }
+    if (DamageKind(g_tryKind[t]) && (next >= g_measureTries || !DamageKind(g_tryKind[next])))
+    {
+        DamageRestore();
     }
     g_measureTry = next;
     if (g_measureTry >= g_measureTries)
@@ -1713,6 +1781,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     angles[0] = 0.0;
     angles[1] = 0.0;
     angles[2] = 0.0;
+    DamageTargetView(client, angles);
     if (client == g_measureClient && g_measureState != MEASURE_DONE && g_tryKind[g_measureTry] == MEASURE_WALL)
     {
         int view = g_tryView[g_measureTry];
@@ -1735,6 +1804,23 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     if (client == g_measureClient && g_measureState != MEASURE_DONE && BreakKind(g_tryKind[g_measureTry]))
     {
         BreakView(client, angles);
+    }
+    if (client == g_measureClient && g_measureState != MEASURE_DONE && DamageKind(g_tryKind[g_measureTry]))
+    {
+        DamageView(client, angles);
+    }
+    if (client == g_measureClient && g_measureState != MEASURE_DONE && PickupKind(g_tryKind[g_measureTry]))
+    {
+        PickupView(client, angles);
+    }
+    if (client == g_measureClient && g_measureState != MEASURE_DONE && LadderKind(g_tryKind[g_measureTry]))
+    {
+        LadderView(angles);
+        // A crouch or gap try holds its stance from the teleport on, as a wall try does.
+        if (g_measureState != MEASURE_ACT)
+        {
+            buttons |= LadderStanceButtons(client, g_measureTry);
+        }
     }
     // The view goes to the player as well as to the command, or the engine keeps the old view.
     TeleportEntity(client, NULL_VECTOR, angles, NULL_VECTOR);
@@ -1768,7 +1854,8 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         float still[3] = {0.0, 0.0, 0.0};
         TeleportEntity(client, g_tryStation[t], angles, still);
         if (g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL || g_tryKind[t] == MEASURE_SLIDE
-            || GrenadeKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_DOOR_SHOT || BreakGivesWeapon(t))
+            || GrenadeKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_DOOR_SHOT || BreakGivesWeapon(t)
+            || DamageKind(g_tryKind[t]))
         {
             g_measureClipBefore = -1;
             g_measureReserveBefore = -1;
@@ -1816,6 +1903,14 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         {
             return Plugin_Changed;
         }
+        else if (PickupKind(g_tryKind[t]))
+        {
+            PickupPrepare(client, t);
+        }
+        else if (LadderKind(g_tryKind[t]))
+        {
+            LadderPrepare(client);
+        }
         else if (g_tryKind[t] == MEASURE_RACK)
         {
             // The try gets its weapon only when it acts, so the draw is part of what it times.
@@ -1837,10 +1932,11 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     {
         bool ducking = (GetEntityFlags(client) & FL_DUCKING) != 0;
         bool ready = onGround && !ducking && now - g_measureSince >= MEASURE_SETTLE_SECONDS;
-        if (g_tryKind[t] == MEASURE_WALL)
+        int settleStance = g_tryKind[t] == MEASURE_WALL ? g_tryVariant[t] : LadderStance(t);
+        if (settleStance >= 0)
         {
-            // A wall try settles in its own stance, ducking or prone.
-            bool inStance = GetEntProp(client, Prop_Send, "m_iCurrentStance") == g_tryVariant[t];
+            // A wall, crouch or gap try settles in its own stance, ducking or prone.
+            bool inStance = GetEntProp(client, Prop_Send, "m_iCurrentStance") == settleStance;
             ready = onGround && inStance && now - g_measureSince >= MEASURE_SETTLE_SECONDS;
             if (!inStance && now - g_measureSince >= MEASURE_SETTLE_SECONDS + MEASURE_EQUIP_SECONDS)
             {
@@ -1869,7 +1965,8 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             }
         }
         if (g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL || g_tryKind[t] == MEASURE_SLIDE
-            || GrenadeKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_DOOR_SHOT || BreakGivesWeapon(t))
+            || GrenadeKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_DOOR_SHOT || BreakGivesWeapon(t)
+            || DamageKind(g_tryKind[t]))
         {
             int weapon = EntRefToEntIndex(g_measureWeapon);
             bool active = weapon != INVALID_ENT_REFERENCE && GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") == weapon;
@@ -2064,9 +2161,28 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         return Plugin_Changed;
     }
 
+    if (DamageKind(g_tryKind[t]))
+    {
+        DamageAct(client, buttons, now);
+        return Plugin_Changed;
+    }
+
+    if (PickupKind(g_tryKind[t]))
+    {
+        PickupAct(client, buttons, now, map, uid);
+        return Plugin_Changed;
+    }
+
     if (DoorKind(g_tryKind[t]))
     {
         DoorAct(client, buttons, vel, now, origin, map, uid);
+        g_measureButtons = buttons;
+        return Plugin_Changed;
+    }
+
+    if (LadderKind(g_tryKind[t]))
+    {
+        LadderAct(client, buttons, vel, now, origin, map, uid);
         g_measureButtons = buttons;
         return Plugin_Changed;
     }

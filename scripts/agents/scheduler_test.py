@@ -1394,13 +1394,22 @@ class SchedulerTest(unittest.TestCase):
 
     def test_merged_refs_pr_adds_one_reason_naming_issue_and_pr(self):
         open_pr = pr(9, 4)
-        open_pr.body = "Refs #4\n"
+        open_pr.body = "Refs #4\n\n## After merge (operator)\n- Run the compile.\n"
         self.refs_poll([issue(4, status="status:in-review")], [open_pr])
         self.refs_poll([issue(4, status="status:in-review")], [], merged={9})
         self.assertEqual(self.refs_reasons(), ["PR #9 merged with Refs #4: ask the operator for the check"])
         self.sched.state["planner"]["pending"] = []
         self.refs_poll([issue(4, status="status:in-review")], [], merged={9})
         self.assertEqual(self.refs_reasons(), [])
+
+    def test_merged_refs_pr_without_operator_step_adds_no_reason(self):
+        for body in ("Refs #4\n", "Refs #4\n\n## After merge\n- read the stage times\n",
+                     "Refs #4\n\n## After merge (operator)\nNothing\n"):
+            open_pr = pr(9, 4)
+            open_pr.body = body
+            self.refs_poll([issue(4, status="status:in-review")], [open_pr])
+            self.refs_poll([issue(4, status="status:in-review")], [], merged={9})
+            self.assertEqual(self.refs_reasons(), [], body)
 
     def test_closed_unmerged_refs_pr_adds_no_reason(self):
         open_pr = pr(9, 4)
@@ -1559,12 +1568,19 @@ class FakeGuardGitHub:
         self.merged: dict = {}
         # sha -> (parent, changed files); a commit not listed changed the failing test's own file.
         self.changes: dict = {}
+        self.inputs: dict = {}
+        self.inputs_asked: list = []
 
     def master_commits(self, count):
         return self.master[:count]
 
     def commit_changes(self, sha):
         return self.changes.get(sha, (None, ["tests/sim/test_walk.py"]))
+
+    def test_inputs(self, sha, tests):
+        # sha -> {test file: files it depends on}; a test file not listed depends only on itself.
+        self.inputs_asked.append((sha, tuple(tests)))
+        return {t: self.inputs.get(sha, {}).get(t, [t]) for t in tests}
 
     def commit_check_runs(self, sha):
         return self.runs.get(sha, [])
@@ -1637,6 +1653,37 @@ class MasterGuardTest(unittest.TestCase):
         again.step()
         self.assertEqual(len(gh.writes), 4)
 
+    def test_no_revert_when_a_newer_commit_has_a_run_where_every_stage_passed(self):
+        sup = lambda n, run: [push_run(n, "success", run), stage_run(n + 1, "unit", "skipped", "superseded: superseded by eeeeeeeeeeee", run)]
+        e = "e" * 40
+        for newer in (green(40, "run-e"), [push_run(40, None, "run-e", status="in_progress"),
+                                           stage_run(41, "unit", "success", "unit passed", "run-e")]):
+            gh = FakeGuardGitHub([e, self.D, self.C, self.B, self.A],
+                                 {self.A: red(1, "run-a"), self.B: sup(10, "run-b"), self.C: sup(20, "run-c"),
+                                  self.D: sup(30, "run-d"), e: newer})
+            guard, state = self.guard(gh)
+            guard.step()
+            self.assertEqual(gh.writes, [])
+            self.assertEqual(state["handled"], {})
+        # The failure is also seen when the newer commits are listed above the red one.
+        gh = FakeGuardGitHub([self.D, self.A], {self.A: red(1, "run-a"), self.D: [push_run(30, None, "run-d", status="in_progress")]})
+        gh.master = [e, self.D, self.A]
+        gh.runs[e] = green(40, "run-e")
+        gh.runs[self.D] = [push_run(30, None, "run-d", status="in_progress")]
+        guard, _ = self.guard(gh)
+        guard.step()
+        self.assertEqual(gh.writes, [])
+
+    def test_newer_commits_that_are_pending_cancelled_or_red_do_not_hide_the_revert(self):
+        e = "e" * 40
+        gh = FakeGuardGitHub([e, self.D, self.C, self.A],
+                             {self.A: red(1, "run-a"), self.C: [push_run(20, "cancelled", "run-c")],
+                              self.D: [push_run(30, None, "run-d", status="in_progress")],
+                              e: [push_run(40, None, "run-e", status="in_progress"),
+                                  stage_run(41, "lint", "success", "lint passed", "run-e")]})
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.A))
+
     def test_the_first_red_merge_is_reverted_not_the_newest(self):
         gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: red(10, "run-c"),
                                                         self.B: green(1, "run-b")})
@@ -1654,8 +1701,102 @@ class MasterGuardTest(unittest.TestCase):
         gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"),
                                                         self.C: [push_run(20, "cancelled", "run-c")],
                                                         self.B: green(1, "run-b")})
+        gh.changes[self.C] = (self.B, ["docs/user/x.md"])
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.D))
+
+    def test_a_cancelled_run_with_a_failed_stage_that_names_a_test_is_a_test_failure(self):
+        runs = [push_run(20, "cancelled", "run-c"), stage_run(21, "unit", "failure", UNIT_FAILED, "run-c")]
+        verdict = s.master_guard.classify(runs)
+        self.assertEqual(verdict["kind"], "test")
+        self.assertEqual(verdict["stages"][0]["tests"], ["tests/sim/test_walk.py::test_walk_table_is_symmetric"])
+        gh = FakeGuardGitHub([self.C, self.B], {self.C: runs, self.B: green(1, "run-b")})
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.C))
+
+    def test_a_superseded_skipped_run_is_cancelled_not_success(self):
+        runs = [push_run(20, "skipped", "run-c"), stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c")]
+        self.assertEqual(s.master_guard.classify(runs)["kind"], "cancelled")
+
+    def test_a_superseded_run_whose_push_check_succeeded_is_cancelled(self):
+        runs = [push_run(20, "success", "run-c"), stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c"),
+                stage_run(22, "lint", "skipped", "superseded: superseded by abc", "run-c")]
+        self.assertEqual(s.master_guard.classify(runs)["kind"], "cancelled")
+
+    def test_a_successful_run_with_one_unsuperseded_skipped_stage_stays_success(self):
+        runs = [push_run(20, "success", "run-c"), stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c"),
+                stage_run(22, "lint", "success", "lint passed", "run-c")]
+        self.assertEqual(s.master_guard.classify(runs)["kind"], "success")
+
+    def test_a_superseded_parent_is_not_a_passing_run_and_the_row_reaches_the_older_red_commit(self):
+        superseded = [push_run(20, "success", "run-c"),
+                      stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c")]
+        gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: superseded,
+                                                        self.B: red(10, "run-b")})
+        gh.changes[self.D] = (self.C, ["docs/user/x.md"])
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.B))
+
+    def test_a_revert_that_conflicts_files_one_bug_issue_and_is_not_tried_again(self):
+        gh = FakeGuardGitHub([self.C, self.B], {self.C: red(10, "run-c"), self.B: green(1, "run-b")})
+
+        def conflict(sha, title, body):
+            raise RuntimeError("git revert stopped with a conflict")
+
+        gh.open_revert_pr = conflict
+        guard, state = self.guard(gh)
+        guard.step()
+        guard.step()
+        self.assertEqual(self.kinds(gh), ["issue"])
+        title, body, labels = gh.writes[0][1:]
+        self.assertEqual(labels, ("bug", "ci-health"))
+        self.assertIn(self.C[:10], body)
+        self.assertIn("PR #30", body)
+        self.assertIn("tests/sim/test_walk.py::test_walk_table_is_symmetric", body)
+        self.assertIn(DASH + "run-c", body)
+        self.assertEqual(state["handled"][self.C], "revert-failed")
+
+    def test_a_skipped_run_without_the_superseded_report_stays_success(self):
+        runs = [push_run(20, "skipped", "run-c"), stage_run(21, "unit", "skipped", "paths unchanged", "run-c")]
+        self.assertEqual(s.master_guard.classify(runs)["kind"], "success")
+
+    def test_a_later_failure_is_tied_to_a_superseded_commit_that_touched_the_test(self):
+        superseded = [push_run(20, "skipped", "run-c"),
+                      stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c")]
+        gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: superseded,
+                                                        self.B: green(1, "run-b")})
+        gh.changes[self.C] = (self.B, ["tests/sim/test_walk.py"])
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.C))
+
+    def test_a_cancelled_run_with_no_failed_stage_stays_cancelled(self):
+        runs = [push_run(20, "cancelled", "run-c"), stage_run(21, "unit", "cancelled", "stopped", "run-c"),
+                stage_run(22, "lint", "success", "lint passed", "run-c")]
+        self.assertEqual(s.master_guard.classify(runs)["kind"], "cancelled")
+        gh = FakeGuardGitHub([self.C, self.B], {self.C: runs, self.B: green(1, "run-b")})
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes, [])
+
+    def test_a_cancelled_commit_whose_merge_touched_the_failing_test_is_reverted_not_the_later_one(self):
+        gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"),
+                                                        self.C: [push_run(20, "cancelled", "run-c")],
+                                                        self.B: green(1, "run-b")})
+        gh.changes[self.C] = (self.B, ["tests/sim/test_walk.py"])
+        gh.changes[self.D] = (self.C, ["docs/user/x.md"])
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.C))
+        self.assertEqual([w[1] for w in gh.writes if w[0] == "revert"], [self.C])
+
+    def test_no_revert_when_no_cancelled_commit_can_be_named_and_the_report_lists_them(self):
+        gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"),
+                                                        self.C: [push_run(20, "cancelled", "run-c")],
+                                                        self.B: green(1, "run-b")})
+        gh.changes[self.C] = (self.B, ["docs/user/x.md"])
+        gh.changes[self.D] = (self.C, ["docs/user/y.md"])
+        guard, _ = self.guard(gh)
+        guard.step()
+        self.assertEqual(self.kinds(gh), ["issue"])
+        self.assertIn(f"cancelled commits: {self.C[:10]}", self.decisions()[0])
 
     def test_a_stage_stopped_at_its_time_limit_without_a_test_result_is_retried_not_reverted(self):
         gh = FakeGuardGitHub([self.C], {self.C: red(10, "run-c", stage="sim-slow", text=TIME_LIMIT)})
@@ -1788,6 +1929,17 @@ class MasterGuardTest(unittest.TestCase):
         self.assertEqual(state["retried"], {})
         self.assertEqual(self.decisions(), ["run-c: no action: newer head"])
 
+    def test_a_second_infrastructure_failure_files_the_bug_even_when_the_first_run_was_replaced(self):
+        gh = FakeGuardGitHub([self.C], {self.C: [push_run(10, "failure", "run-1", text=SIDECAR_OOM)]})
+        guard, _ = self.guard(gh)
+        guard.step()
+        gh.runs[self.C] = [push_run(20, "failure", "run-2", text=SIDECAR_OOM)]  # the retest replaced the check run
+        guard.step()
+        guard.step()
+        self.assertEqual(self.kinds(gh), ["retest", "issue"])
+        self.assertEqual(self.decisions(), ["run-1: infrastructure, retry once", "run-2: infrastructure twice, file the bug issue",
+                                            "run-2: already handled"])
+
     def test_every_step_logs_the_newest_run_and_the_decision(self):
         gh = FakeGuardGitHub([self.C], {self.C: [push_run(10, "failure", "run-c", text=SIDECAR_OOM)]})
         guard, _ = self.guard(gh)
@@ -1848,38 +2000,158 @@ class MasterGuardTest(unittest.TestCase):
         self.assertEqual(len(gh.writes), before)
         self.assertEqual([w for w in gh.writes if w[0] == "revert"], [gh.writes[0]])
 
+    def superseded(self, n, run):
+        return [push_run(n, "success", run),
+                stage_run(n + 1, "unit", "skipped", "superseded: a newer commit took over", run)]
+
+    def reverted_with_superseded_run(self):
+        gh = FakeGuardGitHub([self.C, self.B], {self.C: red(10, "run-c"), self.B: green(1, "run-b")})
+        guard, state = self.guard(gh)
+        guard.step()
+        gh.merged[77] = self.R
+        gh.master = [self.D, self.R, self.C, self.B]
+        gh.runs[self.R] = self.superseded(20, "run-r")
+        return gh, guard, state
+
+    def test_a_revert_whose_run_was_superseded_is_judged_by_the_next_finished_master_run(self):
+        gh, guard, state = self.reverted_with_superseded_run()
+        gh.runs[self.D] = green(30, "run-d")
+        guard.step()
+        self.assertIsNone(state["revert"])
+        self.assertEqual([r["pr"] for r in state["history"]], [77])
+        self.assertNotIn("waiting for the revert", self.decisions()[-1])
+
+    def test_a_failed_run_after_a_superseded_revert_run_stops_the_guard(self):
+        gh, guard, state = self.reverted_with_superseded_run()
+        gh.runs[self.D] = red(30, "run-d")
+        guard.step()
+        self.assertEqual([w[0] for w in gh.writes if w[0] == "issue"], ["issue"])
+        self.assertTrue(state["stopped"])
+
+    def test_a_superseded_revert_run_with_no_finished_newer_run_still_waits(self):
+        gh, guard, state = self.reverted_with_superseded_run()
+        gh.runs[self.D] = [push_run(30, None, "run-d", status="in_progress")]
+        guard.step()
+        self.assertTrue(state["revert"])
+
+    def test_a_pending_revert_run_with_a_finished_newer_run_still_waits(self):
+        gh, guard, state = self.reverted_with_superseded_run()
+        gh.runs[self.R] = [push_run(20, None, "run-r", status="in_progress")]
+        gh.runs[self.D] = green(30, "run-d")
+        guard.step()
+        self.assertTrue(state["revert"])
+
     def not_tied(self, parent_runs):
-        """Master [C, B]: C fails a sim test, C changed only docs, and B's runs are `parent_runs`."""
+        """Master [C, B]: C fails a sim test, C changed only docs and a report module, and B's runs are
+        `parent_runs`."""
         gh = FakeGuardGitHub([self.C, self.B], {self.C: red(10, "run-c"), self.B: parent_runs})
         gh.changes[self.C] = (self.B, ["docs/user/x.md", "src/mapgen/report/dashboard.py"])
+        gh.changes[self.B] = (None, ["docs/user/z.md"])
         return gh
+
+    def flaky_issues(self, gh):
+        return [w for w in gh.writes if w[0] == "issue" and w[1].startswith("flaky test: ")]
 
     def test_a_failing_test_outside_the_merge_with_no_passing_parent_run_is_not_reverted(self):
         gh = self.not_tied([push_run(1, "cancelled", "run-b")])
         guard, state = self.guard(gh)
         guard.step()
-        self.assertEqual(gh.writes, [])
-        self.assertEqual(self.decisions(), [f"run-c: test failure not tied to {self.C[:10]}, no revert"])
+        self.assertEqual(self.kinds(gh), ["issue"])
+        self.assertEqual(self.decisions(), [f"run-c: test failure not tied to {self.C[:10]}, no revert "
+                                            f"(cancelled commits: {self.B[:10]})"])
         guard.step()
-        self.assertEqual(gh.writes, [])
+        self.assertEqual(self.kinds(gh), ["issue"])
 
-    def test_a_failing_test_in_a_package_the_merge_changed_is_reverted(self):
-        gh = self.not_tied([push_run(1, "cancelled", "run-b")])
-        gh.runs[self.C] = red(10, "run-c", text="FAILED tests/report/test_dashboard.py::test_x - assert 1\n"
-                                                "====== 1 failed, 9 passed in 1.00s ======\n")
-        gh.changes[self.C] = (self.B, ["src/mapgen/report/dashboard.py"])
-        self.guard(gh)[0].step()
-        self.assertEqual(self.kinds(gh)[0], "revert")
-
-    def test_a_failing_test_that_passed_on_the_parent_run_is_reverted(self):
+    def test_a_failing_test_whose_import_closure_holds_a_changed_file_is_reverted(self):
         gh = self.not_tied(green(1, "run-b"))
+        gh.inputs[self.C] = {"tests/sim/test_walk.py": ["tests/sim/test_walk.py", "src/mapgen/report/dashboard.py"]}
+        self.guard(gh)[0].step()
+        self.assertEqual(self.kinds(gh), ["revert", "arm", "reopen", "status"])
+        self.assertIn((self.C, ("tests/sim/test_walk.py",)), gh.inputs_asked)
+
+    def test_a_merge_that_deletes_a_module_the_test_imported_is_reverted(self):
+        gh = self.not_tied(green(1, "run-b"))
+        gh.inputs[self.B] = {"tests/sim/test_walk.py": ["tests/sim/test_walk.py", "src/mapgen/report/dashboard.py"]}
         self.guard(gh)[0].step()
         self.assertEqual(self.kinds(gh)[0], "revert")
 
-    def test_a_parent_stage_stopped_at_its_limit_does_not_show_a_pass(self):
-        gh = self.not_tied([push_run(1, "failure", "run-b"), stage_run(2, "unit", "failure", TIME_LIMIT, "run-b")])
+    def test_a_changed_lock_file_or_named_data_file_ties_the_test(self):
+        for changed in ("uv.lock", "tests/fixtures/walk/table.json"):
+            gh = self.not_tied(green(1, "run-b"))
+            gh.changes[self.C] = (self.B, [changed])
+            gh.inputs[self.C] = {"tests/sim/test_walk.py": ["tests/sim/test_walk.py", changed]}
+            self.guard(gh)[0].step()
+            self.assertEqual(self.kinds(gh)[0], "revert", changed)
+
+    def test_a_failing_test_that_passed_on_the_parent_run_but_imports_no_changed_file_files_a_flaky_issue(self):
+        gh = self.not_tied(green(1, "run-b"))
+        guard, state = self.guard(gh)
+        guard.step()
+        self.assertEqual(self.kinds(gh), ["issue"])
+        _, title, body, labels = gh.writes[0]
+        self.assertEqual(title, "flaky test: tests/sim/test_walk.py::test_walk_table_is_symmetric")
+        self.assertEqual(labels, ("bug",))
+        self.assertIn(self.C[:10], body)
+        self.assertIn("stage: `unit`", body)
+        self.assertIn(DASH + "run-c", body)
+        self.assertEqual(state["handled"][self.C], "not-tied")
+
+    def test_a_second_failure_of_the_same_unrelated_test_comments_on_its_open_issue(self):
+        gh = self.not_tied(green(1, "run-b"))
+        opened: dict = {}
+
+        def file_or_update_issue(title, body, labels):
+            gh.writes.append(("comment" if title in opened else "issue", title, body, tuple(labels)))
+            opened.setdefault(title, len(opened) + 1)
+
+        gh.file_or_update_issue = file_or_update_issue
+        guard, state = self.guard(gh)
+        guard.step()
+        # C's run passes on a retry, then a later merge D fails the same test again.
+        gh.runs[self.C] = green(10, "run-c2")
+        gh.master = [self.D, self.C, self.B]
+        gh.runs[self.D] = red(30, "run-d")
+        gh.changes[self.D] = (self.C, ["docs/user/y.md"])
+        guard.step()
+        self.assertEqual(self.kinds(gh), ["issue", "comment"])
+        self.assertEqual(gh.writes[0][1], gh.writes[1][1])
+        self.assertIn(self.D[:10], gh.writes[1][2])
+        self.assertIn(DASH + "run-d", gh.writes[1][2])
+
+    def memory_test_failure(self, changed):
+        """A merge changes `changed`, then a memory test of the calibration package fails on master's run after
+        passing on the parent's run. The closure is the real one at that merge: the calibration module imports
+        the stock policy, which imports the scripted policy, which imports the motor model."""
+        node = "tests/sim/test_calibrate_emd.py::test_large_grids_stay_within_a_memory_bound"
+        report = f"FAILED {node} - AssertionError: peak 812 MiB\n====== 1 failed, 640 passed in 291.07s ======\n"
+        gh = FakeGuardGitHub([self.C, self.B], {self.C: red(10, "insurgency-mapgen-push-df779", stage="sim",
+                                                            text=report),
+                                                self.B: green(1, "insurgency-mapgen-push-b1")})
+        gh.prs[self.C] = {"number": 1746, "title": "feat(sim): the slide", "body": "Fixes #1742\n"}
+        gh.changes[self.C] = (self.B, changed)
+        closure = ["src/mapgen/__init__.py", "src/mapgen/sim/__init__.py", "src/mapgen/sim/calibrate.py",
+                   "src/mapgen/sim/jaxmotor.py", "src/mapgen/sim/jaxscripted.py", "src/mapgen/sim/jaxstock.py",
+                   "tests/conftest.py", "tests/sim/test_calibrate_emd.py", "uv.lock"]
+        gh.inputs = {sha: {"tests/sim/test_calibrate_emd.py": closure} for sha in (self.C, self.B)}
+        return gh, node
+
+    def test_a_flaky_failure_after_a_merge_outside_its_imports_is_not_reverted(self):
+        slide = ["docs/dev/sim-trainer.md", "src/mapgen/sim/features.py", "src/mapgen/sim/level0env.py",
+                 "src/mapgen/sim/trainer.py", "tests/sim/test_slide.py"]
+        gh, node = self.memory_test_failure(slide)
+        guard, state = self.guard(gh)
+        guard.step()
+        self.assertEqual(self.kinds(gh), ["issue"])
+        self.assertEqual(gh.writes[0][1], f"flaky test: {node}")
+        self.assertIn("stage: `sim`", gh.writes[0][2])
+        self.assertIsNone(state.get("revert"))
+
+    def test_a_merge_that_changed_a_module_the_failing_test_imports_indirectly_is_reverted(self):
+        gh, _ = self.memory_test_failure(["src/mapgen/sim/jaxmotor.py", "src/mapgen/sim/trainer.py",
+                                          "tests/sim/test_slide.py"])
         self.guard(gh)[0].step()
-        self.assertEqual(gh.writes, [])
+        self.assertEqual(self.kinds(gh), ["revert", "arm", "reopen", "status"])
+        self.assertEqual(gh.writes[2][1], 1742)
 
     def test_dry_run_logs_the_revert_and_writes_nothing(self):
         gh = FakeGuardGitHub([self.C], {self.C: red(10, "run-c")})
@@ -1889,6 +2161,58 @@ class MasterGuardTest(unittest.TestCase):
         actions = [f["action"] for kind, f in self.lines if kind == "master_guard" and "action" in f]
         self.assertIn(f"open a revert PR for {self.C[:10]}", actions)
         self.assertIn("reopen #42", actions)
+
+
+class QueueWatchTest(unittest.TestCase):
+    """Master push runs that wait (check run `queued`) while one runs."""
+
+    def watch(self, waiting, running=True):
+        shas = [f"{i:040x}" for i in range(waiting + 1)]
+        runs = {}
+        for i in range(waiting):
+            run = f"insurgency-mapgen-push-w{i}"
+            runs[shas[i]] = [dict(push_run(1, None, run, status="queued"), started_at=f"2026-12-06T11:0{i}:00Z")]
+        if running:
+            runs[shas[waiting]] = [push_run(1, None, "insurgency-mapgen-push-run", status="in_progress")]
+        self.gh = FakeGuardGitHub(shas, runs)
+        self.filed = []
+        self.gh.file_or_update_issue = lambda title, body, labels, milestone=None: self.filed.append(
+            (title, body, labels, milestone))
+        self.state = {}
+        return s.stage_watch.StageWatch(self.gh, self.state, {}, lambda kind, **f: None,
+                                        lambda: ("Phase 4", 4), lambda: WATCH_NOW)
+
+    def test_three_waiting_runs_are_reported_with_the_running_one(self):
+        self.watch(3).step()
+        self.assertEqual(len(self.filed), 1)
+        title, body, labels, _ = self.filed[0]
+        self.assertEqual(title, s.stage_watch.QUEUE_ISSUE_TITLE)
+        self.assertIn("ci-health", labels)
+        for i in range(3):
+            self.assertIn(f"insurgency-mapgen-push-w{i}", body)
+            self.assertIn(f"{i:040x}"[:10], body)
+            self.assertIn(f"2026-12-06T11:0{i}:00Z", body)
+        self.assertIn("insurgency-mapgen-push-run", body)
+
+    def test_two_waiting_runs_report_nothing(self):
+        self.watch(2).step()
+        self.assertEqual(self.filed, [])
+
+    def test_the_same_waiting_runs_are_reported_once(self):
+        w = self.watch(3)
+        w.step()
+        w.step()
+        self.assertEqual(len(self.filed), 1)
+
+    def test_a_new_pile_up_is_reported_again_after_the_queue_drained(self):
+        w = self.watch(3)
+        piled = self.gh.runs
+        w.step()
+        self.gh.runs = {}
+        w.step()
+        self.gh.runs = piled
+        w.step()
+        self.assertEqual(len(self.filed), 2)
 
 
 class RetestCommentTest(unittest.TestCase):
@@ -1934,6 +2258,30 @@ class StageWatchTest(unittest.TestCase):
         w = s.stage_watch.StageWatch(self.gh, state, {}, lambda kind, **f: self.lines.append(f.get("line")),
                                      lambda: ("Phase 4", 4), lambda: WATCH_NOW, dry_run=dry_run)
         return w, state
+
+    def test_superseded_runs_are_left_out_of_stage_times(self):
+        runs = watch_run(0, 1, {"unit": 900})
+        for r in runs[1:]:
+            r["conclusion"] = "skipped"
+            r["output"]["title"] = "unit skipped"
+            r["output"]["text"] = "superseded: superseded by abc"
+        self.assertIsNone(s.stage_watch.stage_times(runs))
+
+    def test_slow_stage_is_found_when_the_newest_runs_are_superseded(self):
+        w, _ = self.watch([(100, 710)] * 5)
+        shas = [f"{i:040x}" for i in range(10)]
+        runs = {}
+        for i, sha in enumerate(shas):
+            full = watch_run(i, 1 + 12 * i, {"unit": 100, "sim": 710})
+            if i < 5:
+                for r in full[1:]:
+                    r["conclusion"] = "skipped"
+                    r["output"]["title"] = r["name"].removeprefix(s.stage_watch.STAGE_PREFIX) + " skipped"
+            runs[sha] = full
+        self.gh.master, self.gh.runs = shas, runs
+        w.step()
+        self.assertEqual(len(self.filed), 1)
+        self.assertIn("Stage `sim`: median 710 s", self.filed[0][1])
 
     def test_a_median_of_exactly_300_seconds_is_not_slow(self):
         w, _ = self.watch([(300, 100)] * 5)
@@ -2061,6 +2409,7 @@ class SchedulerMasterGuardTest(unittest.TestCase):
         self.gh.master = ["c" * 40]
         self.gh.check_runs = {"c" * 40: red(10, "insurgency-mapgen-push-x1")}
         self.sched.open_revert_pr = lambda *a: self.fail("dry run opened a revert PR")
+        self.sched.test_inputs = lambda sha, tests: {t: [t] for t in tests}
         self.sched.poll()
         self.assertEqual(self.gh.writes, [])
         self.assertIn("open a revert PR for cccccccccc", self.sched.out.getvalue())
@@ -2091,6 +2440,22 @@ class SchedulerMasterGuardTest(unittest.TestCase):
         tree = subprocess.run(["git", "ls-tree", "--name-only", head], cwd=origin, capture_output=True, text=True).stdout
         self.assertNotIn("x.txt", tree)
         self.assertFalse((self.repo / ".claude" / "worktrees" / f"revert-{sha[:10]}").exists())
+
+    def test_test_inputs_reads_the_import_closure_on_the_commit_not_the_working_tree(self):
+        files = {"tests/__init__.py": "", "tests/conftest.py": "", "tests/helper.py": "VALUE = 1\n",
+                 "tests/test_a.py": "from tests.helper import VALUE\n\ndef test_a():\n    open('table.json')\n",
+                 "tests/table.json": "{}\n", "uv.lock": "lock\n"}
+        for name, text in files.items():
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text(text)
+        git("add", *files, cwd=self.repo)
+        git("commit", "-q", "-m", "feat(x): tests", cwd=self.repo)
+        sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True, text=True).stdout.strip()
+        (self.repo / "tests" / "test_a.py").write_text("def test_a():\n    pass\n")  # not committed
+        found = self.sched.test_inputs(sha, ["tests/test_a.py", "tests/test_gone.py"])
+        self.assertEqual(found, {"tests/test_a.py": ["tests/__init__.py", "tests/conftest.py", "tests/helper.py",
+                                                     "tests/table.json", "tests/test_a.py", "uv.lock"]})
+        self.assertFalse((self.repo / ".claude" / "worktrees" / f"closure-{sha[:10]}").exists())
 
     def test_a_sidecar_oom_on_a_pr_is_rerun_once_then_filed_as_a_bug(self):
         p = pr(10, 2, check="failure")

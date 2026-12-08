@@ -1,0 +1,4 @@
+name: synthetic-run
+stage: level1-skill-choice
+lr: 0.0003
+seed: 7

@@ -1,11 +1,14 @@
 """The level-0 training environment: short micro-scenarios on micro-maps, with skill knobs sampled per episode.
 
 Each episode puts one learning agent (id 0) and one passive target (id 1) on a micro-map of
-`mapgen.sim.micromaps`. The agent has a route, a seeded walk over the map's areas, and is scored on how
-close it stays to where the route says it should be at each moment (the route walked at `MAX_SPEED`). The
-target walks its own seeded walk with no reversals at `MAX_SPEED` and never shoots. The agent is also
-scored on hits: a step where it fires and its view is on the target, which is always in sight on a
-micro-map. Both bots move and aim through `mapgen.sim.jaxmotor.motor_step`, so the speed limits and the
+`mapgen.sim.micromaps`, or on a region of a stock map (`mapgen.sim.regions`) when the configuration
+has `region_sources`: the areas have their own heights, so routes climb stairs and ladders. The agent
+has a route, a seeded walk over the map's areas, and is scored on how close it stays to where the route
+says it should be at each moment (the route walked at `MAX_SPEED`). The target walks its own seeded
+walk with no reversals at `MAX_SPEED` and never shoots. The agent is also scored on hits: a step where
+it fires and its view is on the target while the target is in sight. On a micro-map the target is
+always in sight; on a region the sight matrix of the region decides. Both bots move and aim through
+`mapgen.sim.jaxmotor.motor_step`, so the speed limits and the
 aim rules are those of the played rounds.
 
 The level-0 knobs are sampled per episode from the ranges of the stage configuration, and are inputs to
@@ -15,7 +18,8 @@ by 0 to `decision_noise` seconds, drawn at every step (never going back to an ol
 
 The stage teaches movement and aim only. Everything else is absent: the stage's feature switches turn
 off respawns, counterattacks, objectives and teammates; the level-0 primitives (pie corner, peek, strafe
-and shoot) are taken out of every intent, and the target never fires.
+and shoot) are taken out of every intent unless the configuration sets `primitives` (the positional stage
+ sets it; `mapgen.sim.positionalexam`), and the target never fires.
 
 `reset(key, config)` and `step(state, action)` work on a batch of episodes; `scripted_policy` is the
 scripted level-0 controller with the signature of a policy, `policy(obs, key) -> action`.
@@ -34,10 +38,12 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import jaxcache
-from mapgen.sim.features import CurriculumStage, Features
+from mapgen.sim.curriculum import LEVEL0_STAGE
+from mapgen.sim.features import CurriculumStage
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, IntentArrays, MotorState, idle_intents, motor_state, motor_step
 from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.micromaps import JITTER, SPACING, MicroMap, micro_maps, split
+from mapgen.sim.regions import Region, RegionSource, sample_regions
 from mapgen.sim.settings import DEFAULT_KNOBS
 
 jaxcache.configure()
@@ -47,11 +53,18 @@ LEARNER, TARGET = 0, 1
 KNOBS: Final = ("reaction_time", "aim_spread", "tracking_lag", "decision_noise")
 # A bot this close to a waypoint has reached it.
 REACHED: Final = 1.0
-
-LEVEL0_STAGE: Final = CurriculumStage(
-    name="level0-movement-aim",
-    features=Features(respawns=False, counterattacks=False, objectives="none", teammates=False),
-)
+# Route points are counted for areas no closer than this, so a region of small nav areas still has enough.
+MIN_ROUTE_SPACING: Final = 32.0
+# A target on another floor is at least this many units above or below the bot.
+VERTICAL_GAP: Final = 48.0
+# The goal of an episode is the route's point that the scripted mover reaches after this share of the episode.
+GOAL_FRACTION: Final = 0.8
+# The bot has reached the goal within this distance of it.
+REACH_RADIUS: Final = 48.0
+# The bot has fallen when it is this far below the route's point of that moment.
+FALL_DEPTH: Final = 96.0
+# Reward terms in the order of `Level0State.weights`. Only the first two are required; the rest default to 0.
+REWARD_TERMS: Final = ("path_error", "hit", "goal", "time", "fall", "exposed")
 
 
 class Level0EnvError(ValueError):
@@ -83,7 +96,25 @@ class Level0Config:
     )
     turn_rate: float = DEFAULT_KNOBS.turn_rate
     # Reward per step: -path_error x (units from the route's point) + hit x (1 on a hit).
+    # Optional terms (0 when absent): + goal x (1 on the step the bot first reaches the goal), - time x
+    # (seconds until it has), - fall x (1 for each step it is fallen).
+    # `exposed`: - exposed x (1 for each step the target's area sees the agent's).
     reward_weights: Mapping[str, float] = field(default_factory=lambda: {"path_error": 0.01, "hit": 1.0})
+    # Let the intents carry a primitive (pie corner or peek); the stages before the positional one take them out.
+    primitives: bool = False
+    # Play regions of the stock maps (`mapgen.sim.regions`) instead of micro-maps: the sources, how many
+    # regions to sample, their seed, and the least height a region must span.
+    region_sources: Mapping[str, RegionSource] | None = field(default=None, compare=False, repr=False)
+    region_count: int = 32
+    # The maps held out of training; the calibration's held-out maps when None.
+    held_out: tuple[str, ...] | None = None
+    region_seed: int = 1
+    min_height_span: float = 0.0
+    # Place the target at least `VERTICAL_GAP` above or below the bot when the region has such an area.
+    vertical_targets: bool = False
+    # Play exactly these maps instead of the configured ones (an exam on given regions).
+    fixed_maps: tuple[MicroMap | Region, ...] | None = field(default=None, compare=False, repr=False)
+    _regions: dict[bool, tuple[Region, ...]] = field(default_factory=dict, init=False, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if sorted(self.knob_ranges) != sorted(KNOBS):
@@ -91,8 +122,9 @@ class Level0Config:
         for name, (low, high) in self.knob_ranges.items():
             if not (math.isfinite(low) and math.isfinite(high) and 0.0 <= low <= high):
                 raise Level0EnvError(f"knob range {name} must be finite with 0 <= low <= high, not {(low, high)}")
-        if sorted(self.reward_weights) != ["hit", "path_error"]:
-            raise Level0EnvError("reward_weights must name exactly hit and path_error")
+        names = set(self.reward_weights)
+        if not {"hit", "path_error"} <= names or not names <= set(REWARD_TERMS):
+            raise Level0EnvError(f"reward_weights must name hit and path_error, and may name {list(REWARD_TERMS[2:])}")
         if self.batch < 1 or not (self.dt > 0.0) or not (self.episode_seconds >= self.dt):
             raise Level0EnvError("batch must be at least 1 and episode_seconds at least one step of dt > 0")
 
@@ -100,8 +132,22 @@ class Level0Config:
     def steps(self) -> int:
         return round(self.episode_seconds / self.dt)
 
-    def maps(self) -> tuple[MicroMap, ...]:
-        """The maps this configuration plays: the training maps, or the hold-out maps for an exam."""
+    def maps(self) -> tuple[MicroMap | Region, ...]:
+        """The maps this configuration plays: the training maps, or the hold-out maps for an exam. Regions of
+        the stock maps when `region_sources` is set (sampled once for a configuration). `fixed_maps` wins."""
+        if self.fixed_maps is not None:
+            return self.fixed_maps
+        if self.region_sources is not None:
+            if self.holdout not in self._regions:
+                self._regions[self.holdout] = sample_regions(
+                    self.region_sources,
+                    self.region_count,
+                    self.region_seed,
+                    holdout=self.holdout,
+                    held_out=self.held_out,
+                    min_height_span=self.min_height_span,
+                )
+            return self._regions[self.holdout]
         training, holdout = split(micro_maps(dict(self.map_sizes), self.map_seeds))
         chosen = holdout if self.holdout else training
         if not chosen:
@@ -131,7 +177,11 @@ class Level0State(NamedTuple):
     time: Any
     steps: Any
     dt: Any
-    weights: Any  # 2: path_error, hit
+    weights: Any  # len(REWARD_TERMS)
+    goal: Any  # 3: the point the bot is to reach
+    reached: Any  # the bot has been within REACH_RADIUS of the goal
+    primitives: Any  # the intents may carry a primitive
+    slides: Any  # the intents may carry a slide (the stage's `slide` switch)
     map_id: Any  # index into `Level0Config.maps()`
     motors: MotorState  # batch x 2 (learner, target)
     route: Any  # R x 3
@@ -142,6 +192,9 @@ class Level0State(NamedTuple):
     decision_noise: Any
     history: IntentArrays  # H: the policy's last intents, newest first
     lag: Any  # how many steps back the applied intent is
+    centers: Any  # A x 3: the area centres of the episode's map
+    area_count: Any
+    visible: Any  # A x A: which areas see each other
 
 
 class StepInfo(NamedTuple):
@@ -151,6 +204,9 @@ class StepInfo(NamedTuple):
     hit: Any
     # The step began after the reaction time: it counts for the hit rate.
     counted: Any
+    reached: Any  # the bot has reached the goal by the end of the step
+    fell: Any  # the bot is fallen at the end of the step
+    exposed: Any  # the target's area sees the agent's
 
 
 class StepResult(NamedTuple):
@@ -163,25 +219,40 @@ class StepResult(NamedTuple):
 
 def _route_points(config: Level0Config) -> int:
     """Route points enough for an episode at `MAX_SPEED` on the shortest possible area spacing."""
-    return math.ceil(MAX_SPEED * config.episode_seconds / (SPACING - 2 * JITTER)) + 2
+    spacing = SPACING - 2 * JITTER if config.region_sources is None and config.fixed_maps is None else MIN_ROUTE_SPACING
+    return math.ceil(MAX_SPEED * config.episode_seconds / spacing) + 2
+
+
+def _goal_distance(config: Level0Config) -> float:
+    return MAX_SPEED * config.episode_seconds * GOAL_FRACTION
 
 
 def _history_length(config: Level0Config) -> int:
     return math.floor(config.knob_ranges["decision_noise"][1] / config.dt + 1e-6) + 1
 
 
-def _map_arrays(maps: tuple[MicroMap, ...]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _map_arrays(maps: tuple[MicroMap | Region, ...]) -> tuple[np.ndarray, ...]:
     areas = max(len(m.centers) for m in maps)
     degree = max(len(n) for m in maps for n in m.neighbors)
     centers = np.zeros((len(maps), areas, 3), np.float32)
     neighbors = np.full((len(maps), areas, degree), -1, np.int32)
     counts = np.zeros(len(maps), np.int32)
+    # A micro-map is open ground: every area sees every other.
+    visible = np.ones((len(maps), areas, areas), np.bool_)
     for i, m in enumerate(maps):
         centers[i, : len(m.centers)] = m.centers
         counts[i] = len(m.centers)
         for a, near in enumerate(m.neighbors):
             neighbors[i, a, : len(near)] = near
-    return centers, neighbors, counts
+        if isinstance(m, Region):
+            visible[i, : len(m.centers), : len(m.centers)] = m.visible
+    return centers, neighbors, counts, visible
+
+
+def _area_of(centers: jax.Array, count: jax.Array, point: jax.Array) -> jax.Array:
+    """The index of the area whose centre is nearest `point` in 3D, among the first `count` areas."""
+    distance = jnp.linalg.norm(centers - point, axis=-1)
+    return jnp.argmin(jnp.where(jnp.arange(centers.shape[0]) < count, distance, jnp.inf))
 
 
 def _walk(key: jax.Array, start: jax.Array, neighbors: jax.Array, length: int) -> jax.Array:
@@ -225,12 +296,17 @@ def _reset_one(  # noqa: PLR0917
     turn_rate: jax.Array,
     route_points: int,
     history: int,
+    vertical: jax.Array,
 ) -> tuple[Any, ...]:
     k_map, k_start, k_route, k_tstart, k_troute, k_knobs, k_yaw, k_next = jax.random.split(key, 8)
     map_id = jax.random.randint(k_map, (), 0, centers.shape[0])
     count = counts[map_id]
     start = jax.random.randint(k_start, (), 0, count)
-    target_start = jax.random.randint(k_tstart, (), 0, count)
+    on_map = jnp.arange(centers.shape[1]) < count
+    gap = jnp.abs(centers[map_id][:, 2] - centers[map_id][start, 2])
+    apart = on_map & (gap >= VERTICAL_GAP)
+    allowed = jnp.where(vertical & jnp.any(apart), apart, on_map)
+    target_start = jax.random.categorical(k_tstart, jnp.where(allowed, 0.0, -jnp.inf))
     route = centers[map_id][_walk(k_route, start, neighbors[map_id], route_points)]
     target_route = centers[map_id][_walk(k_troute, target_start, neighbors[map_id], route_points)]
     knobs = ranges[:, 0] + jax.random.uniform(k_knobs, (len(KNOBS),)) * (ranges[:, 1] - ranges[:, 0])
@@ -242,13 +318,15 @@ def _reset_one(  # noqa: PLR0917
     motors = jax.tree.map(lambda a, b: jnp.stack([a, b]), learner, target)
     idle = jax.tree.map(lambda a: a[0], idle_intents(1))
     past = jax.tree.map(lambda a: jnp.stack([a] * history), idle)
-    return k_next, map_id, motors, route, _arc(route), target_route, knobs[3], past
+    return k_next, map_id, motors, route, _arc(route), target_route, knobs[3], past, centers[map_id], count
 
 
 def _observe(state: Level0State) -> Observation:
     learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
     target = jax.tree.map(lambda a: a[TARGET], state.motors)
     knobs = jnp.stack([learner.reaction_time, learner.aim_spread, learner.tracking_lag, state.decision_noise])
+    learner_area = _area_of(state.centers, state.area_count, learner.position)
+    target_area = _area_of(state.centers, state.area_count, target.position)
     return Observation(
         time=state.time,
         position=learner.position,
@@ -258,17 +336,19 @@ def _observe(state: Level0State) -> Observation:
         waypoint=state.route[state.progress],
         route_point=_route_point(state.route, state.route_arc, MAX_SPEED * state.time),
         target_position=target.position,
-        target_visible=jnp.bool_(True),
+        target_visible=state.visible[learner_area, target_area],
     )
 
 
-def _taught(intent: IntentArrays) -> IntentArrays:
-    """The intent with what the stage does not teach taken out: no primitive and no nav-area move."""
+def _taught(intent: IntentArrays, primitives: jax.Array, slides: jax.Array) -> IntentArrays:
+    """The intent with what the stage does not teach taken out: no nav-area move, and no primitive or slide
+    unless allowed."""
     return intent._replace(
-        primitive=jnp.int32(NO_PRIMITIVE),
+        slide=intent.slide & slides,
+        primitive=jnp.where(primitives, intent.primitive, jnp.int32(NO_PRIMITIVE)),
         move_to=jnp.int32(-1),
-        primitive_side=jnp.int32(1),
-        primitive_point=jnp.zeros(3, jnp.float32),
+        primitive_side=jnp.where(primitives, intent.primitive_side, jnp.int32(1)),
+        primitive_point=jnp.where(primitives, intent.primitive_point, jnp.zeros(3, jnp.float32)),
     )
 
 
@@ -279,7 +359,7 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
     most = jnp.minimum(jnp.floor(state.decision_noise / state.dt + 1e-6).astype(jnp.int32), size - 1)
     drawn = jax.random.randint(k_lag, (), 0, most + 1)
     lag = jnp.minimum(drawn, state.lag + 1)
-    applied = _taught(jax.tree.map(lambda past: past[lag], history))
+    applied = _taught(jax.tree.map(lambda past: past[lag], history), state.primitives, state.slides)
     now = state.time
     learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
     target = jax.tree.map(lambda a: a[TARGET], state.motors)
@@ -299,10 +379,23 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
     target_next = jnp.where(target_reached, jnp.minimum(state.target_next + 1, last), state.target_next)
     time = now + state.dt
     path_error = jnp.linalg.norm(learner.position - _route_point(state.route, state.route_arc, MAX_SPEED * time))
-    visible = jnp.bool_(True)
+    area = _area_of(state.centers, state.area_count, learner.position)
+    visible = state.visible[area, _area_of(state.centers, state.area_count, target.position)]
     hit = learner.fired & visible
     counted = now >= learner.reaction_time
-    reward = -state.weights[0] * path_error + state.weights[1] * hit.astype(jnp.float32)
+    near = jnp.linalg.norm(learner.position - state.goal) <= REACH_RADIUS
+    reached_now = near & ~state.reached
+    route_now = _route_point(state.route, state.route_arc, MAX_SPEED * time)
+    fell = learner.position[2] < route_now[2] - FALL_DEPTH
+    exposed = state.visible[_area_of(state.centers, state.area_count, target.position), area]
+    reward = (
+        -state.weights[0] * path_error
+        + state.weights[1] * hit.astype(jnp.float32)
+        + state.weights[2] * reached_now.astype(jnp.float32)
+        - state.weights[3] * state.dt * (~state.reached).astype(jnp.float32)
+        - state.weights[4] * fell.astype(jnp.float32)
+        - state.weights[5] * exposed.astype(jnp.float32)
+    )
     new = state._replace(
         key=key,
         step=state.step + 1,
@@ -312,8 +405,15 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
         target_next=target_next,
         history=history,
         lag=lag,
+        reached=state.reached | near,
     )
-    return new, _observe(new), reward, new.step >= new.steps, StepInfo(path_error, hit, counted)
+    return (
+        new,
+        _observe(new),
+        reward,
+        new.step >= new.steps,
+        StepInfo(path_error, hit, counted, new.reached, fell, exposed),
+    )
 
 
 @jax.jit
@@ -332,9 +432,10 @@ def _reset_batch(  # noqa: PLR0917
     turn_rate: jax.Array,
     route_points: int,
     history: int,
+    vertical: jax.Array,
 ) -> tuple[Any, ...]:
     def one(k: jax.Array) -> tuple[Any, ...]:
-        return _reset_one(k, centers, neighbors, counts, ranges, turn_rate, route_points, history)
+        return _reset_one(k, centers, neighbors, counts, ranges, turn_rate, route_points, history, vertical)
 
     result: tuple[Any, ...] = jax.vmap(one)(keys)
     return result
@@ -343,13 +444,21 @@ def _reset_batch(  # noqa: PLR0917
 def reset(key: jax.Array, config: Level0Config) -> tuple[Level0State, Observation]:
     """`config.batch` new episodes from `key`: maps of the configured side of the split, routes, targets
     and knobs."""
-    centers, neighbors, counts = (jnp.asarray(a) for a in _map_arrays(config.maps()))
+    centers, neighbors, counts, visible = (jnp.asarray(a) for a in _map_arrays(config.maps()))
     ranges = jnp.asarray([config.knob_ranges[name] for name in KNOBS], jnp.float32)
     route_points, history = _route_points(config), _history_length(config)
 
     keys = jax.random.split(key, config.batch)
-    k_next, map_id, motors, route, arc, target_route, noise, past = _reset_batch(
-        keys, centers, neighbors, counts, ranges, jnp.float32(config.turn_rate), route_points, history
+    k_next, map_id, motors, route, arc, target_route, noise, past, episode_centers, episode_count = _reset_batch(
+        keys,
+        centers,
+        neighbors,
+        counts,
+        ranges,
+        jnp.float32(config.turn_rate),
+        route_points,
+        history,
+        jnp.bool_(config.vertical_targets),
     )
     batch = config.batch
     state = Level0State(
@@ -359,8 +468,12 @@ def reset(key: jax.Array, config: Level0Config) -> tuple[Level0State, Observatio
         steps=jnp.full(batch, config.steps, jnp.int32),
         dt=jnp.full(batch, config.dt, jnp.float32),
         weights=jnp.tile(
-            jnp.asarray([config.reward_weights["path_error"], config.reward_weights["hit"]], jnp.float32), (batch, 1)
+            jnp.asarray([config.reward_weights.get(t, 0.0) for t in REWARD_TERMS], jnp.float32), (batch, 1)
         ),
+        goal=jax.vmap(_route_point, in_axes=(0, 0, None))(route, arc, jnp.float32(_goal_distance(config))),
+        reached=jnp.zeros(batch, jnp.bool_),
+        primitives=jnp.full(batch, config.primitives, jnp.bool_),
+        slides=jnp.full(batch, config.stage.features.slide, jnp.bool_),
         map_id=map_id,
         motors=motors,
         route=route,
@@ -371,6 +484,9 @@ def reset(key: jax.Array, config: Level0Config) -> tuple[Level0State, Observatio
         decision_noise=noise,
         history=past,
         lag=jnp.zeros(batch, jnp.int32),
+        centers=episode_centers,
+        area_count=episode_count,
+        visible=visible[map_id],
     )
     return state, jax.vmap(_observe)(state)
 

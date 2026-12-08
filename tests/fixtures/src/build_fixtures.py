@@ -255,6 +255,12 @@ AIM_RANGE_WALLS = ((250, 50), (500, -50), (1000, 20), (2000, -20), (3000, 0))
 AIM_RANGE_SPREAD_DEGREES = 2.5
 AIM_RANGE_MIN_HALF = 96
 
+# The damage lane, east of the aim range and north of the ledges and spawn zones: a stationary target
+# stands at measure_damage_target, facing south, and the shooter stands DAMAGE_DISTANCES units south of
+# it, facing north, with nothing between them.
+DAMAGE_TARGET = (0, 4400, 8)
+DAMAGE_DISTANCES = (300, 3000)
+
 
 # The slide lanes, west of the other stations, along +x. measure_slide starts a flat lane long enough for
 # a sprint, a slide, a pause and a second sprint and slide. The slope lane runs flat to SLIDE_RAMP_X0,
@@ -388,6 +394,60 @@ CRATE_HEALTH = 50
 WINDOW_HEALTH = 5
 
 
+# The ladder, in the north-west corner of the hall, clear of the aim-range lines: a platform LADDER_HEIGHT
+# high against the west wall, and a func_ladder on its east face as tall as the platform. The station
+# `measure_ladder_foot` stands on the floor east of the ladder, facing it (west); `measure_ladder_top`
+# stands on the platform behind the ladder's top, facing it (east).
+LADDER_PLATFORM = ((-2048, 1600, 0), (-1920, 1728))
+LADDER_HEIGHT = 192
+LADDER_WIDTH = 64
+LADDER_STAND = 48
+
+# The low gaps, north of the ladder: one lane along +x per gap height, LOW_GAP_SPACING apart in y. A block
+# from LOW_GAP_X0 to LOW_GAP_X1 stands across the lanes from the floor to the ceiling; each lane cuts an
+# opening LOW_GAP_WIDTH wide through it, from the floor up to the gap's height. The heights go from below
+# a prone player to above a standing one (72 units). The station `measure_gap_<height>` stands
+# LOW_GAP_STAND units west of the block, facing east, and `measure_gap_<height>_far` the same distance
+# east of it.
+LOW_GAP_HEIGHTS = range(24, 77, 4)
+LOW_GAP_Y0 = 1900
+LOW_GAP_SPACING = 112
+LOW_GAP_WIDTH = 64
+LOW_GAP_X0 = -1904
+LOW_GAP_X1 = -1840
+LOW_GAP_STAND = 48
+
+
+def ladder(vmf: VMF) -> None:
+    """The ladder's platform, the func_ladder on its east face and its two stations."""
+    (x0, y0, z0), (x1, y1) = LADDER_PLATFORM
+    box(vmf, (x0, y0, z0), (x1, y1, LADDER_HEIGHT))
+    mid = (y0 + y1) / 2
+    lad = vmf.create_ent("func_ladder")
+    box(vmf, (x1, mid - LADDER_WIDTH / 2, 0), (x1 + THICK, mid + LADDER_WIDTH / 2, LADDER_HEIGHT), LADDER, lad)
+    foot = f"{x1 + THICK + LADDER_STAND:g} {mid:g} 8"
+    vmf.create_ent("info_target", origin=foot, angles="0 180 0", targetname="measure_ladder_foot")
+    top = f"{(x0 + x1) / 2:g} {mid:g} {LADDER_HEIGHT + 8}"
+    vmf.create_ent("info_target", origin=top, angles="0 0 0", targetname="measure_ladder_top")
+
+
+def low_gaps(vmf: VMF) -> None:
+    """The block of the low gaps, an opening per height, and the two stations of each lane."""
+    half = LOW_GAP_WIDTH / 2
+    lanes = [(height, LOW_GAP_Y0 + LOW_GAP_SPACING * i) for i, height in enumerate(LOW_GAP_HEIGHTS)]
+    edges: list[float] = [LOW_GAP_Y0 - LOW_GAP_SPACING / 2]
+    for height, y in lanes:
+        edges += [y - half, y + half]
+        box(vmf, (LOW_GAP_X0, y - half, height), (LOW_GAP_X1, y + half, MEASURE_CEILING))
+        station = f"{LOW_GAP_X0 - LOW_GAP_STAND} {y} 8"
+        vmf.create_ent("info_target", origin=station, angles="0 0 0", targetname=f"measure_gap_{height}")
+        far = f"{LOW_GAP_X1 + LOW_GAP_STAND} {y} 8"
+        vmf.create_ent("info_target", origin=far, angles="0 180 0", targetname=f"measure_gap_{height}_far")
+    edges.append(lanes[-1][1] + LOW_GAP_SPACING / 2)
+    for low, high in itertools.batched(edges, 2):
+        box(vmf, (LOW_GAP_X0, low, 0), (LOW_GAP_X1, high, MEASURE_CEILING))
+
+
 def door_wall(vmf: VMF) -> None:
     """The wall of the door lanes, with a doorway in each lane and the wall above each doorway."""
     x0, x1 = DOOR_WALL_X - THICK / 2, DOOR_WALL_X + THICK / 2
@@ -481,8 +541,11 @@ def measure_room() -> tuple[VMF, str]:
     `measure_fire_teammate` 96 units ahead of it and `measure_fire_target` 224 units ahead, a point at chest
     height on the west face of a small wall; the teammate steps aside to `measure_fire_aside`, 128 units
     north of its station.
+    The damage target `measure_damage_target` and its shooter stations `measure_damage_<distance>`
+    (`DAMAGE_DISTANCES`) stand on a clear line in the north-east of the hall.
     The slide stations (`SLIDE_STATIONS`) stand in the west part of the hall, with the ramp of the slope lane.
     The door lanes (`DOORS`) and the breakables (`breakables`) stand north of the slide lanes.
+    The ladder (`ladder`) and the low gaps (`low_gaps`) stand in the north-west corner of the hall.
     """
     vmf = new_map((-2048, -1248, 0), (256, 4600, MEASURE_CEILING))
     vmf.create_ent("info_target", origin="-448 0 8", angles="0 0 0", targetname="measure_jump")
@@ -490,6 +553,11 @@ def measure_room() -> tuple[VMF, str]:
     vmf.create_ent("info_target", origin=f"{x} {y} {z}", angles="0 0 0", targetname="measure_reload")
     aim_wall(vmf)
     aim_range(vmf)
+    x, y, z = DAMAGE_TARGET
+    vmf.create_ent("info_target", origin=f"{x} {y} {z}", angles="0 270 0", targetname="measure_damage_target")
+    for distance in DAMAGE_DISTANCES:
+        station = f"{x} {y - distance} {z}"
+        vmf.create_ent("info_target", origin=station, angles="0 90 0", targetname=f"measure_damage_{distance}")
     for name, x, y, z in FIRE_CONTROL_STATIONS:
         vmf.create_ent("info_target", origin=f"{x} {y} {z}", angles="0 0 0", targetname=name)
     box(vmf, *FIRE_CONTROL_WALL)
@@ -500,6 +568,8 @@ def measure_room() -> tuple[VMF, str]:
     for name, classname, spawnflags, y in DOORS:
         door(vmf, name, classname, spawnflags, y)
     breakables(vmf)
+    ladder(vmf)
+    low_gaps(vmf)
     for i, height in enumerate(MEASURE_LEDGES):
         y = -1200 + 96 * i
         box(vmf, (-128, y - 32, 0), (0, y + 32, height))

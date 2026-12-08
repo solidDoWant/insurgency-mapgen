@@ -1,7 +1,8 @@
 """The stock and TUG 3.9 theater values of every theater key the simulator reads.
 
 `KEYS` is the one list of those keys: the weapon keys behind `mapgen.sim.guns.GUNS` (`GUN_WEAPONS`), the
-ammunition of those weapons, the frag grenades and the carried explosives, and the player keys of the mechanics that the
+ammunition of those weapons, the frag grenades and the carried explosives,
+the armour of the gear the kits wear, and the player keys of the mechanics that the
 mechanics inventory (``docs/design/game-mechanics.md``) marks **In**. `document` reads two reports of
 ``mapgen theater-records`` (the stock theater and the TUG 3.9 theater) and gives each key's value in both.
 The document holds numbers, definition names and key paths only, never theater text (principle 1), and is
@@ -68,20 +69,36 @@ class KeySet:
 # engine baselines' puppets and bots carry. The gun table reads its theater values from this file, so the
 # list lives here.
 GUN_WEAPONS: Final = (
+    "weapon_aks74u",
     "weapon_akm",
+    "weapon_fal",
+    "weapon_galil_sar",
+    "weapon_l1a1",
     "weapon_m14",
     "weapon_m16a4",
+    "weapon_m1a1",
     "weapon_m249",
     "weapon_m40a1",
     "weapon_m4a1",
     "weapon_m590",
+    "weapon_mini14",
     "weapon_mk18",
     "weapon_mosin",
+    "weapon_mp40",
     "weapon_mp5",
     "weapon_rpk",
+    "weapon_sks",
     "weapon_sterling",
     "weapon_toz",
     "weapon_ump45",
+)
+# The armour items of the kits (the other gear holds no hit group factors).
+ARMOUR_ITEMS: Final = (
+    "ins_heavy_armor",
+    "ins_light_armor",
+    "sec_heavy_armor",
+    "sec_light_armor",
+    "sec_medic_heavy_armor",
 )
 CARRIED_EXPLOSIVES: Final = (
     "grenade_anm14",
@@ -111,7 +128,11 @@ KEYS: Final = (
         ),
     ),
     KeySet("weapons", ("weapon_m67",), ("explosives/grenadethrowspeed",)),
-    KeySet("weapon_ammo", GUN_WEAPONS, ("carry", "magsize", "suppressionincrement")),
+    KeySet(
+        "weapon_ammo",
+        GUN_WEAPONS,
+        ("carry", "magsize", "suppressionincrement", "damage/*", "damagehitgroups/*"),
+    ),
     KeySet("ammo", CARRIED_EXPLOSIVES, ("carry",)),
     KeySet(
         "explosives",
@@ -142,6 +163,7 @@ KEYS: Final = (
     ),
     KeySet("explosives", ("grenade_m84",), ("detonatedamage", "detonatedamageradius", "fusetime")),
     KeySet("explosives", ("grenade_m18",), ("fusetime", "rocketstartspeed")),
+    KeySet("player_gear", ARMOUR_ITEMS, ("damagehitgroups/*",)),
     KeySet(
         "player",
         ("player_settings",),
@@ -157,6 +179,7 @@ KEYS: Final = (
             "speed/frac_back_move",
             "suppression/suppression_resistance",
             "suppression/suppression_recovery_rate",
+            "damage/damagehitgroups/*",
         ),
     ),
 )
@@ -278,19 +301,33 @@ class _Report:
             return False
         return _reads(self.fields.get(section, []), key)
 
-    def cell(self, key_set: KeySet, definition: str, key: str) -> Cell:
+    def _record(self, key_set: KeySet, definition: str) -> tuple[Mapping[str, object] | None, str]:
+        """The record that holds the keys of ``definition`` and the key path prefix of its values."""
         section = key_set.section
         if section == "player":
-            return _cell(self.player, key, self.reads(section, key), "player_settings")
+            return self.player, "player_settings"
         if section == "weapon_ammo":
             weapon = self.records.get("weapons", {}).get(definition)
             values = _mapping(weapon.get("values"), definition) if weapon is not None else {}
             entry = values.get("ammo_clip/ammo_type")
             ammo = entry.get("value") if isinstance(entry, Mapping) else None
             record = self.records.get("ammo", {}).get(ammo) if isinstance(ammo, str) else None
-            return _cell(record, key, self.reads("ammo", key), f"ammo/{ammo}")
-        record = self.records.get(section, {}).get(definition)
-        return _cell(record, key, self.reads(section, key), f"{section}/{definition}")
+            return record, f"ammo/{ammo}"
+        return self.records.get(section, {}).get(definition), f"{section}/{definition}"
+
+    def cell(self, key_set: KeySet, definition: str, key: str) -> Cell:
+        record, where = self._record(key_set, definition)
+        section = "ammo" if key_set.section == "weapon_ammo" else key_set.section
+        return _cell(record, key, self.reads(section, key), where)
+
+    def expand(self, key_set: KeySet, definition: str, pattern: str) -> set[str]:
+        """The keys of the record that ``pattern`` (a key path ending in ``/*``) matches."""
+        record, _ = self._record(key_set, definition)
+        if record is None:
+            return set()
+        prefix = pattern[:-1]
+        values = _mapping(record.get("values"), definition)
+        return {k for k in values if k.startswith(prefix) and "/" not in k[len(prefix) :]}
 
 
 def engine_default(section: str, key: str) -> dict[str, object]:
@@ -316,7 +353,14 @@ def document(stock: Mapping[str, object], tug: Mapping[str, object]) -> dict[str
     rows: list[dict[str, object]] = []
     for key_set in KEYS:
         for definition in key_set.definitions:
+            keys: set[str] = set()
             for key in key_set.keys:
+                if key.endswith("/*"):
+                    for report in reports.values():
+                        keys |= report.expand(key_set, definition, key)
+                else:
+                    keys.add(key)
+            for key in sorted(keys):
                 row: dict[str, object] = {"section": key_set.section, "definition": definition, "key": key}
                 for name, report in reports.items():
                     row[name] = report.cell(key_set, definition, key)
@@ -433,6 +477,7 @@ if __name__ == "__main__":
 
 
 __all__ = [
+    "ARMOUR_ITEMS",
     "ENGINE_DEFAULTS",
     "ENGINE_LIBRARY",
     "GUN_WEAPONS",

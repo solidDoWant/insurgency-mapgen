@@ -8,11 +8,13 @@ The build service runs the check (`POST /engine-checks`, see [build-gateway.md](
 
 ## The runs of one check
 
-One round server takes too long to do every measurement. So `mapgen.build.engine_check` splits the check into runs on at most 4 round servers. The round servers play at the same time. These are the runs:
+One round server takes too long to do every measurement. So `mapgen.build.engine_check` splits the check into runs on at most 5 round servers. The round servers play at the same time. With 4 round servers, the engine-check pod used at most about 1.06 GiB of its 2 GiB memory limit. Each round server adds about 215 MiB, so 5 round servers need about 1.3 GiB. These are the runs:
 
 - `measure-1` and `measure-2` do the measurement steps: the reloads, the slide and the rack of each weapon. They split the weapons, the jump try, the mantle try and the kit rack try between them, longest first, so each lane has about the same planned time (the cost table in `engine_check.py`). The log prints each step's game time (`phase step` lines).
-- `aim` does the aim test: 5 standing rounds for each weapon at 8 views (the yaws 0, 90, 180 and 270, at the pitches 0 and -20). The bullets strike the aim wall, a wall of `fixture_measure` that takes bullet damage. The plugin logs where each bullet strikes it. After it, `aim-range` does the aim-distance test (next section), and then `fire-control` does the fire-control test on the same round server, with 2 puppets. The target of that test is a point on a wall, because coop keeps every puppet on Security.
-- `grenade` does the grenade steps (`grenade`, `grenade_cancel` and `grenade_death`) for each throwable of the stock kits: `weapon_anm14`, `weapon_f1`, `weapon_m18`, `weapon_m67`, `weapon_m84` and `weapon_molotov` (`THROWABLES` in `engine_check.py`). It starts 2 puppets, because a death try needs a teammate next to the body. The puppet in the lowest squad slot measures, and the other puppet is the teammate. A one-puppet run uses the same slot, so every run measures with the same kit. Its planned time is an estimate until a run measures it.
+- `aim` does the aim test: 5 standing rounds for each weapon at 8 views (the yaws 0, 90, 180 and 270, at the pitches 0 and -20). The bullets strike the aim wall, a wall of `fixture_measure` that takes bullet damage. The plugin logs where each bullet strikes it. After it, `aim-range` does the aim-distance test (next section). `fire-control` does the fire-control test, with 2 puppets, on the round server of `pickup` and before it. The target of that test is a point on a wall, because coop keeps every puppet on Security.
+- `grenade` does the grenade steps (`grenade`, `grenade_cancel` and `grenade_death`) for each throwable of the stock kits: `weapon_anm14`, `weapon_f1`, `weapon_m18`, `weapon_m67`, `weapon_m84` and `weapon_molotov` (`THROWABLES` in `engine_check.py`). It starts 2 puppets, because a death try needs a teammate next to the body. The puppet in the lowest squad slot measures, and the other puppet is the teammate. A one-puppet run uses the same slot, so every run measures with the same kit. Its planned time is the time that a run measured.
+- `ladder` plays after `grenade` on the same round server. It does the ladder and crouch steps (`ladder`, `ladder_exit`, `crouch` and `crouch_gap`, see `images/builder/sourcemod/README.md`, "Ladder and crouch tries"). It starts 1 puppet with the kit of the aim-distance weapon. Its planned time is the time that a run measured.
+- `pickup` plays on its own round server. After `grenade` on the same round server, it would make that lane the longest of the check by about 165 seconds. It does the pickup and drop steps (`pickup`, `pickup_load`, `drop_life` and `drop_limit`, see `images/builder/sourcemod/README.md`, "Pickup and drop tries"). The teammate drops `weapon_m4a1`, `weapon_ump45` and `weapon_m67` for the puppet, which holds `weapon_m4a1`. The load tries carry the magazines of `weapon_m4a1`, `weapon_m249` and `weapon_ump45`. The drop_life tries watch `weapon_m4a1` and `weapon_m67`. These are `PICKUP_ITEMS`, `PICKUP_HELD`, `PICKUP_CARRIED` and `PICKUP_LIFE` in `engine_check.py`. The run starts 2 puppets, because a teammate dies with each item. Its planned time is the time that a run measured.
 
 ## The aim-distance test
 
@@ -61,6 +63,8 @@ A run ends at the plugin's last line, `measure_done`. The fire-control test also
    ```
 
 3. Read the build with `GET /builds/<build id>` until its state is `succeeded` or `failed`. Then download `measure.json` and `aim.json`, and compare them with the golden values as in step 3 below.
+
+To play the check with a named theater, add `"theater": "NAME"` to `options.json`. See [the engine check theater page](../admin/engine-check-theater.md).
 
 ## Test the plugin of your branch
 
@@ -111,11 +115,21 @@ The stage fails in these cases:
 - The service did not run the plugin of the branch: `plugin` is not `tar`, or `plugin_sha256` is not the hash of the source in the branch.
 - A golden value fails, as in "Read the report". The log gives one line for each value, and a line with `FAIL` for each one that fails.
 
-The log shows the seconds after submit at each state change (queue time is the time before `running`). Then it shows the seconds of each phase from `summary.json`: the fixture compile, the plugin compile, and for each run the server start, the play and the total. The runs on different round servers play at the same time, so their times do not add up. Last, it shows the download time.
+The log shows the seconds after submit at each state change (queue time is the time before `running`). Then it shows the seconds of each phase from `summary.json`: the fixture compile, the plugin compile, and for each run the server start, the play and the total. The runs on different round servers play at the same time, so their times do not add up. For each run it also shows the seconds from the start commands to the plugin's first line and from the last step to the end of the run. The `stop` line gives the seconds from the end of the run until the server process is gone. Last, it shows the download time.
 
 The log also gives the build id and the URL of its files. Download `report.json` and the run logs from there with the token (see [build-gateway.md](build-gateway.md)). The last log line gives the time of the stage.
 
 The stage tests the plugin source, the fixture and the golden values of the branch. It does not test a change to the Python code of the build worker, for example `engine_check.py`, `measure.py` or `aim.py`, or to the builder image. The service always runs the deployed worker. Such a change shows in the check only after its merge and deploy.
+
+## Where the time goes
+
+One real check on a builder with these lines (total 404 s from submit to the end; the fixture was cached):
+
+- The service started the work at once: the queue time was 0 s, the setup before the first server was 0.9 s and the finish after the last server was 0.2 s.
+- Each run took 6 to 9 s from the server start to the start commands. Then the plugin wrote its first line at once, and its `measure_done` line came at once after the last step. So the lead and tail times are about 0 s. The steps do cover the play time.
+- After the last line, the worker sends `quit` and waits. In 6 of 7 runs the server was still there after 30 s, and the worker stopped it. This took 60.5 s in each of the 6 runs. The seventh run took 12.7 s. This is the time that no step covers. The worker now waits 3 s for `quit` and 3 s for `terminate`, then kills the server (`ENGINE_STOP_SECONDS`), because the run is over at the last line and `log off` has closed the logs. The numbers in this list are from before that change.
+- The lane with `fire-control` and `pickup` took 274 s: 78.6 s and 195.6 s. Of each run, 60.5 s was the stop. So 121 s of the 274 s is the wait for a server to go.
+- The rest of the 404 s, about 130 s, is outside the activity. The summary cannot show it. It is the time between the submit and the start of the activity, and after the end of the activity until the service says `succeeded`. Only the state lines of the log with their times can show it.
 
 ## Run the check on a log
 
@@ -159,6 +173,8 @@ The comparator exits with 0 when the check passes, 1 when it fails, and 2 when i
 - `rack.WEAPON.SOURCE.VARIANT.ready`, `.shot` and `.first_shot`, `rack_extra.WEAPON.SOURCE.draw_seconds` and `.fire_seconds`, and `rack_kit.SOURCE.KIT.weapons` and `.seconds`: the rack tries (see [`puppet-protocol.md`](puppet-protocol.md), "Measurement lines").
 - `grenade.WEAPON.MODE.COOK.from_pin`, `.from_release` and `.distance`, `grenade_fuse.WEAPON.MODE.fuse_seconds` and `.fuse_start`, `grenade_cancel.WEAPON.INPUT.detonated`, `.kept` and `.seconds`, and `grenade_death.WEAPON.dropped`, `.offset`, `.detonate`, `.from_pin`, `.fire` and `.teammate_damage`: the throwable tries. `COOK` is the planned cook in seconds, for example `0.0` (see [`puppet-protocol.md`](puppet-protocol.md), "Measurement lines").
 - `door.DOOR.INPUT.opened`, `.open_seconds`, `.pass_seconds`, `.closes` and `.close_seconds`, `door_shot.DOOR.bullets_pass`, and `breakable.TARGET.CAUSE.broke`, `.health` and `.damage`: the door and breakable tries. `DOOR` and `TARGET` are targetnames in `fixture_measure`, `INPUT` is `near`, `bump` or `use`, and `CAUSE` is `bullet` or `explosive` (see [`puppet-protocol.md`](puppet-protocol.md), "Measurement lines").
+- `pickup.WEAPON.HELD.picked`, `.longest_picked`, `.shortest_missed`, `.seconds`, `.swapped`, `.slot`, `.clip_kept`, `.reserve` and `.gained`, `pickup_load.WEAPON.CARRIED.loads`, `drop_life.WEAPON.removed` and `.lasted`, and `drop_limit.WEAPON.remaining` and `.capped`: the pickup and drop tries. `WEAPON` is the dropped item, `HELD` the weapon that the puppet held, and `CARRIED` the firearm whose magazines the puppet carried (see [`puppet-protocol.md`](puppet-protocol.md), "Measurement lines").
+- `ladder.DIRECTION.speed`, `.mount`, `.dismount`, `.eye_low`, `.eye_high`, `.fires` and `.aims`, `ladder_exit.INPUT.left` and `.speed`, `crouch_eye`, and `crouch_gap.STANCE.lowest_passed` and `.highest_blocked`: the ladder and crouch tries. `DIRECTION` is `up` or `down`, `INPUT` the input that the puppet pressed on the ladder, and `STANCE` the stance number (1 is crouched) (see [`puppet-protocol.md`](puppet-protocol.md), "Measurement lines").
 - `aim_range`: the aim-distance test. It is right when both comparisons pass at every distance and on both axes. If `aim_range.json` has a planned distance with fewer than 30 shots, the result is `no_data`. The report holds each comparison under `aim_range.rows`, and the gate writes a `FAIL aim_range` line for each comparison that failed.
 - `aim`: the aim test. It is right when `aim.json` passes. The check plans one group for each weapon and each of the 8 views. If a planned group has no bullet on the aim wall, `aim.json` lists it in `missing` and the result is `no_data`.
 
@@ -189,6 +205,7 @@ Where both the theater and the measurement give a value for a weapon, the two mu
 
 - **Fire cycle.** The theater gives `rounds_per_minute`, so the cycle is `60 / rounds_per_minute` seconds. The measured `fire` cycle must be within 1/64 s of it. The engine rounds the cycle up to whole server ticks (64 per second), so the measured value can be up to one tick above the theater value. The measured cycles are multiples of 1/64 s. Example: 740 rounds per minute is 0.0811 s, and the engine measures 0.0937 s (6 ticks).
 - **Magazine capacity.** The theater `ammo_clip/clip_max_rounds` and the measured `magazine` must be equal.
+- **Health lost per bullet.** Each `damage` row gives the expected loss: the ammo `damage` curve at the distance (flat before the first point and after the last, linear between), times the ammo hit group factor, times the player hit group factor, times the armour item's hit group factor when the target wore armour. The loss is capped at 100 health, the health that each spawn sets. The measured loss must be within 1 health point (rounding). The theater does not settle how the factors combine or what armour does. A row where the curve or a needed factor is unset, or that has no counted try, gets the result `reported`: it shows the measured value and neither passes nor fails. The check covers the rows with no armour for each hit group, and each armour item with the hit groups where it differs from 1, at the near and the far distance. Other rows follow because they use the same curve and the same factors.
 
 A weapon with only one of the two values is not compared for that quantity. The stock theater has no rate of fire for 21 weapons, such as the shotguns and the bolt-action rifles.
 
@@ -199,3 +216,5 @@ python -m mapgen.build.theater_compare measure.json theater_records.json --out t
 ```
 
 The exit code is 1 when a value does not match, and each line names the weapon, the theater value and the measured value. The gate runs the same comparison when you give it `--theater theater_records.json`. CI has no theater report, because the theater is game content, so the CI stage does not run the comparison. The operator runs it on the stock report. The result for each weapon is in `docs/design/game-mechanics.md`.
+
+The `grenade_death.WEAPON.offset` values are noisy: a dropped grenade rolls to a different place on each run. The `expected` value is the median of the offsets seen over several runs, and the `tolerance` is 1.5 times the largest distance from that median, rounded up, but never less than 30.

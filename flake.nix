@@ -66,6 +66,11 @@
           };
       in
       {
+        # The headless browser for scripts/screenshot-dashboard.sh. A package, not
+        # a dev shell tool: the CI image is built from the dev shell and has no
+        # use for a browser.
+        packages.dashboard-browser = pkgs.chromium;
+
         devShells.default = requireGitSource (pkgs.mkShell {
           packages = [
             python

@@ -1,0 +1,442 @@
+{
+ "exams": [
+  {
+   "elo": 1025.0,
+   "holdout": {
+    "policy": {
+     "hit_rate": 0.4281,
+     "path_error": 20.9897,
+     "return": 2.8228
+    },
+    "scripted": {
+     "hit_rate": 0.62,
+     "path_error": 12.0,
+     "return": 4.0
+    }
+   },
+   "improved_over_warm_start": false,
+   "phase": "ppo",
+   "skills": {
+    "aim_spread=tight": {
+     "path_error": 20.9897
+    },
+    "aim_spread=wide": {
+     "path_error": 14.6928
+    },
+    "reaction_time=fast": {
+     "path_error": 20.9897
+    },
+    "reaction_time=slow": {
+     "path_error": 14.6928
+    }
+   },
+   "stage": "level0-movement-aim",
+   "step": 500,
+   "training": {
+    "policy": {
+     "hit_rate": 0.4781,
+     "path_error": 17.9897,
+     "return": 3.0228
+    },
+    "scripted": {
+     "hit_rate": 0.62,
+     "path_error": 12.0,
+     "return": 4.0
+    }
+   }
+  },
+  {
+   "elo": 1050.0,
+   "holdout": {
+    "policy": {
+     "hit_rate": 0.5205,
+     "path_error": 17.1714,
+     "return": 3.5269
+    },
+    "scripted": {
+     "hit_rate": 0.62,
+     "path_error": 12.0,
+     "return": 4.0
+    }
+   },
+   "improved_over_warm_start": true,
+   "phase": "ppo",
+   "skills": {
+    "aim_spread=tight": {
+     "path_error": 17.1714
+    },
+    "aim_spread=wide": {
+     "path_error": 12.02
+    },
+    "reaction_time=fast": {
+     "path_error": 17.1714
+    },
+    "reaction_time=slow": {
+     "path_error": 12.02
+    }
+   },
+   "stage": "level0-movement-aim",
+   "step": 1000,
+   "training": {
+    "policy": {
+     "hit_rate": 0.5805,
+     "path_error": 13.5714,
+     "return": 3.7669
+    },
+    "scripted": {
+     "hit_rate": 0.62,
+     "path_error": 12.0,
+     "return": 4.0
+    }
+   }
+  },
+  {
+   "elo": 1075.0,
+   "holdout": {
+    "policy": {
+     "hit_rate": 0.06,
+     "path_error": 36.4
+    },
+    "scripted": {
+     "hit_rate": 0.55,
+     "path_error": 14.0
+    }
+   },
+   "improved_over_warm_start": true,
+   "phase": "ppo",
+   "skills": {
+    "aim_spread=tight": {
+     "hit_rate": 0.06
+    },
+    "aim_spread=wide": {
+     "hit_rate": 0.042
+    },
+    "reaction_time=fast": {
+     "hit_rate": 0.06
+    },
+    "reaction_time=slow": {
+     "hit_rate": 0.042
+    }
+   },
+   "stage": "level0-moving-targets",
+   "step": 1500,
+   "training": {
+    "policy": {
+     "hit_rate": 0.1,
+     "path_error": 34.0
+    },
+    "scripted": {
+     "hit_rate": 0.55,
+     "path_error": 14.0
+    }
+   }
+  },
+  {
+   "elo": 1100.0,
+   "holdout": {
+    "policy": {
+     "hit_rate": 0.1992,
+     "path_error": 31.885
+    },
+    "scripted": {
+     "hit_rate": 0.55,
+     "path_error": 14.0
+    }
+   },
+   "improved_over_warm_start": true,
+   "phase": "ppo",
+   "skills": {
+    "aim_spread=tight": {
+     "hit_rate": 0.1992
+    },
+    "aim_spread=wide": {
+     "hit_rate": 0.1394
+    },
+    "reaction_time=fast": {
+     "hit_rate": 0.1992
+    },
+    "reaction_time=slow": {
+     "hit_rate": 0.1394
+    }
+   },
+   "stage": "level0-moving-targets",
+   "step": 2000,
+   "training": {
+    "policy": {
+     "hit_rate": 0.2492,
+     "path_error": 28.885
+    },
+    "scripted": {
+     "hit_rate": 0.55,
+     "path_error": 14.0
+    }
+   }
+  },
+  {
+   "elo": 1125.0,
+   "holdout": {
+    "policy": {
+     "hit_rate": 0.2748,
+     "path_error": 29.5503
+    },
+    "scripted": {
+     "hit_rate": 0.55,
+     "path_error": 14.0
+    }
+   },
+   "improved_over_warm_start": true,
+   "phase": "ppo",
+   "skills": {
+    "aim_spread=tight": {
+     "hit_rate": 0.2748
+    },
+    "aim_spread=wide": {
+     "hit_rate": 0.1924
+    },
+    "reaction_time=fast": {
+     "hit_rate": 0.2748
+    },
+    "reaction_time=slow": {
+     "hit_rate": 0.1924
+    }
+   },
+   "stage": "level0-moving-targets",
+   "step": 2500,
+   "training": {
+    "policy": {
+     "hit_rate": 0.3348,
+     "path_error": 25.9503
+    },
+    "scripted": {
+     "hit_rate": 0.55,
+     "path_error": 14.0
+    }
+   }
+  },
+  {
+   "elo": 1150.0,
+   "holdout": {
+    "policy": {
+     "objective_rate": 0.06,
+     "return": 0.88,
+     "skill_accuracy": 0.26
+    },
+    "scripted": {
+     "objective_rate": 0.6,
+     "return": 5.0,
+     "skill_accuracy": 0.7
+    }
+   },
+   "improved_over_warm_start": true,
+   "phase": "ppo",
+   "skills": {
+    "aim_spread=tight": {
+     "skill_accuracy": 0.26
+    },
+    "aim_spread=wide": {
+     "skill_accuracy": 0.182
+    },
+    "reaction_time=fast": {
+     "skill_accuracy": 0.26
+    },
+    "reaction_time=slow": {
+     "skill_accuracy": 0.182
+    }
+   },
+   "stage": "level1-skill-choice",
+   "step": 3000,
+   "training": {
+    "policy": {
+     "objective_rate": 0.1,
+     "return": 1.0,
+     "skill_accuracy": 0.3
+    },
+    "scripted": {
+     "objective_rate": 0.6,
+     "return": 5.0,
+     "skill_accuracy": 0.7
+    }
+   }
+  },
+  {
+   "elo": 1175.0,
+   "holdout": {
+    "policy": {
+     "objective_rate": 0.2201,
+     "return": 2.1256,
+     "skill_accuracy": 0.4204
+    },
+    "scripted": {
+     "objective_rate": 0.6,
+     "return": 5.0,
+     "skill_accuracy": 0.7
+    }
+   },
+   "improved_over_warm_start": true,
+   "phase": "ppo",
+   "skills": {
+    "aim_spread=tight": {
+     "skill_accuracy": 0.4204
+    },
+    "aim_spread=wide": {
+     "skill_accuracy": 0.2943
+    },
+    "reaction_time=fast": {
+     "skill_accuracy": 0.4204
+    },
+    "reaction_time=slow": {
+     "skill_accuracy": 0.2943
+    }
+   },
+   "stage": "level1-skill-choice",
+   "step": 3500,
+   "training": {
+    "policy": {
+     "objective_rate": 0.2701,
+     "return": 2.2756,
+     "skill_accuracy": 0.4704
+    },
+    "scripted": {
+     "objective_rate": 0.6,
+     "return": 5.0,
+     "skill_accuracy": 0.7
+    }
+   }
+  },
+  {
+   "elo": 1200.0,
+   "holdout": {
+    "policy": {
+     "objective_rate": 0.3319,
+     "return": 3.0096,
+     "skill_accuracy": 0.5227
+    },
+    "scripted": {
+     "objective_rate": 0.6,
+     "return": 5.0,
+     "skill_accuracy": 0.7
+    }
+   },
+   "improved_over_warm_start": true,
+   "phase": "ppo",
+   "skills": {
+    "aim_spread=tight": {
+     "skill_accuracy": 0.5227
+    },
+    "aim_spread=wide": {
+     "skill_accuracy": 0.3659
+    },
+    "reaction_time=fast": {
+     "skill_accuracy": 0.5227
+    },
+    "reaction_time=slow": {
+     "skill_accuracy": 0.3659
+    }
+   },
+   "stage": "level1-skill-choice",
+   "step": 4000,
+   "training": {
+    "policy": {
+     "objective_rate": 0.3919,
+     "return": 3.1896,
+     "skill_accuracy": 0.5827
+    },
+    "scripted": {
+     "objective_rate": 0.6,
+     "return": 5.0,
+     "skill_accuracy": 0.7
+    }
+   }
+  },
+  {
+   "elo": 1185.0,
+   "holdout": {
+    "policy": {
+     "objective_rate": 0.4093,
+     "return": 3.6345,
+     "skill_accuracy": 0.5867
+    },
+    "scripted": {
+     "objective_rate": 0.6,
+     "return": 5.0,
+     "skill_accuracy": 0.7
+    }
+   },
+   "improved_over_warm_start": true,
+   "phase": "ppo",
+   "skills": {
+    "aim_spread=tight": {
+     "skill_accuracy": 0.5867
+    },
+    "aim_spread=wide": {
+     "skill_accuracy": 0.4107
+    },
+    "reaction_time=fast": {
+     "skill_accuracy": 0.5867
+    },
+    "reaction_time=slow": {
+     "skill_accuracy": 0.4107
+    }
+   },
+   "stage": "level1-skill-choice",
+   "step": 4500,
+   "training": {
+    "policy": {
+     "objective_rate": 0.3293,
+     "return": 2.3445,
+     "skill_accuracy": 0.5067
+    },
+    "scripted": {
+     "objective_rate": 0.6,
+     "return": 5.0,
+     "skill_accuracy": 0.7
+    }
+   }
+  },
+  {
+   "elo": 1250.0,
+   "holdout": {
+    "policy": {
+     "objective_rate": 0.4618,
+     "return": 4.0738,
+     "skill_accuracy": 0.6256
+    },
+    "scripted": {
+     "objective_rate": 0.6,
+     "return": 5.0,
+     "skill_accuracy": 0.7
+    }
+   },
+   "improved_over_warm_start": true,
+   "phase": "ppo",
+   "skills": {
+    "aim_spread=tight": {
+     "skill_accuracy": 0.6256
+    },
+    "aim_spread=wide": {
+     "skill_accuracy": 0.4379
+    },
+    "reaction_time=fast": {
+     "skill_accuracy": 0.6256
+    },
+    "reaction_time=slow": {
+     "skill_accuracy": 0.4379
+    }
+   },
+   "stage": "level1-skill-choice",
+   "step": 5000,
+   "training": {
+    "policy": {
+     "objective_rate": 0.5418,
+     "return": 4.3138,
+     "skill_accuracy": 0.7056
+    },
+    "scripted": {
+     "objective_rate": 0.6,
+     "return": 5.0,
+     "skill_accuracy": 0.7
+    }
+   }
+  }
+ ]
+}

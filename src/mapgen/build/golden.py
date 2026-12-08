@@ -85,6 +85,17 @@ _LISTS = (
     ("door", ("door", "input"), ("opened", "open_seconds", "pass_seconds", "closes", "close_seconds")),
     ("door_shot", ("door",), ("bullets_pass",)),
     ("breakable", ("target", "cause"), ("broke", "health", "damage")),
+    (
+        "pickup",
+        ("weapon", "held"),
+        ("picked", "longest_picked", "shortest_missed", "seconds", "swapped", "slot", "clip_kept", "reserve", "gained"),
+    ),
+    ("pickup_load", ("weapon", "carried"), ("loads",)),
+    ("drop_life", ("weapon",), ("removed", "lasted")),
+    ("drop_limit", ("weapon",), ("remaining", "capped")),
+    ("ladder", ("direction",), ("speed", "mount", "dismount", "eye_low", "eye_high", "fires", "aims")),
+    ("ladder_exit", ("input",), ("left", "speed")),
+    ("crouch_gap", ("stance",), ("lowest_passed", "highest_blocked")),
 )
 _SLIDE_THRESHOLDS = ("sprint", "gap")
 
@@ -127,12 +138,20 @@ def flatten(document: Mapping[str, object]) -> dict[str, Value]:
     ``grenade_fuse.WEAPON.MODE.fuse_seconds|fuse_start``; ``grenade_cancel.WEAPON.INPUT.detonated|kept|seconds``;
     ``grenade_death.WEAPON.dropped|offset|detonate|from_pin|fire|teammate_damage``;
     ``door.DOOR.INPUT.opened|open_seconds|pass_seconds|closes|close_seconds``; ``door_shot.DOOR.bullets_pass``;
-    ``breakable.TARGET.CAUSE.broke|health|damage``.
+    ``breakable.TARGET.CAUSE.broke|health|damage``;
+    ``pickup.WEAPON.HELD.picked|longest_picked|shortest_missed|seconds|swapped|slot|clip_kept|reserve|gained``;
+    ``pickup_load.WEAPON.CARRIED.loads``; ``drop_life.WEAPON.removed|lasted``;
+    ``drop_limit.WEAPON.remaining|capped``;
+    ``ladder.DIRECTION.speed|mount|dismount|eye_low|eye_high|fires|aims``; ``ladder_exit.INPUT.left|speed``;
+    ``crouch_eye``; ``crouch_gap.STANCE.lowest_passed|highest_blocked``.
     """
     out: dict[str, object] = {}
     apex = document.get("jump_apex")
     if isinstance(apex, Mapping):
         out["jump_apex"] = apex.get("value")
+    crouch_eye = document.get("crouch_eye")
+    if isinstance(crouch_eye, Mapping):
+        out["crouch_eye"] = crouch_eye.get("value")
     for section, keys, quantities in _LISTS:
         for row in _rows(document, section):
             prefix = ".".join([section, *(str(row.get(key)) for key in keys)])

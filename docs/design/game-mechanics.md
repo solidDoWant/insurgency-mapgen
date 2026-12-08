@@ -102,6 +102,13 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | explosives | `rocket_rpg7` | `detonatedamageradius` | 1000 | 1000 |  |
 | explosives | `rocket_rpg7` | `detonatepenetrationradius` | 200 | 200 |  |
 | explosives | `rocket_rpg7` | `rocketstartspeed` | 200 | 200 |  |
+| player | `player_settings` | `damage/damagehitgroups/hitgroup_chest` | 3 | 3 |  |
+| player | `player_settings` | `damage/damagehitgroups/hitgroup_head` | 3 | 3 |  |
+| player | `player_settings` | `damage/damagehitgroups/hitgroup_leftarm` | 1.6 | 1.6 |  |
+| player | `player_settings` | `damage/damagehitgroups/hitgroup_leftleg` | 0.7 | 0.7 |  |
+| player | `player_settings` | `damage/damagehitgroups/hitgroup_rightarm` | 1.65 | 1.65 |  |
+| player | `player_settings` | `damage/damagehitgroups/hitgroup_rightleg` | 0.75 | 0.75 |  |
+| player | `player_settings` | `damage/damagehitgroups/hitgroup_stomach` | 2.5 | 2.5 |  |
 | player | `player_settings` | `health` | unset | unset | not read (`CINSPlayer::SharedSpawn()` at `0x295af3`) |
 | player | `player_settings` | `speed/frac_back_move` | 0.65 | 0.65 |  |
 | player | `player_settings` | `speed/frac_side_move` | 0.6 | 0.6 |  |
@@ -113,46 +120,348 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | player | `player_settings` | `speed/speed_walk` | 80 | 80 |  |
 | player | `player_settings` | `suppression/suppression_recovery_rate` | 25 | 25 |  |
 | player | `player_settings` | `suppression/suppression_resistance` | 0.15 | 0.15 |  |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_chest` | not read | 0.1 |  |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_head` | not read | 1 |  |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_leftarm` | not read | 1 |  |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_leftleg` | not read | 1 |  |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_rightarm` | not read | 1 |  |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_rightleg` | not read | 1 |  |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_stomach` | not read | 0.1 |  |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_chest` | not read | 0.4 |  |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_head` | not read | 1 |  |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_leftarm` | not read | 1 |  |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_leftleg` | not read | 1 |  |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_rightarm` | not read | 1 |  |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_rightleg` | not read | 1 |  |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_stomach` | not read | 0.4 |  |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_chest` | not read | 0.1 |  |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_head` | not read | 1 |  |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_leftarm` | not read | 1 |  |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_leftleg` | not read | 1 |  |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_rightarm` | not read | 1 |  |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_rightleg` | not read | 1 |  |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_stomach` | not read | 0.1 |  |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_chest` | not read | 0.4 |  |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_head` | not read | 1 |  |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_leftarm` | not read | 1 |  |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_leftleg` | not read | 1 |  |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_rightarm` | not read | 1 |  |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_rightleg` | not read | 1 |  |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_stomach` | not read | 0.4 |  |
+| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_chest` | not read | 0.1 |  |
+| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_head` | not read | 1 |  |
+| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_leftarm` | not read | 1 |  |
+| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_leftleg` | not read | 1 |  |
+| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_rightarm` | not read | 1 |  |
+| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_rightleg` | not read | 1 |  |
+| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_stomach` | not read | 0.1 |  |
 | weapon_ammo | `weapon_akm` | `carry` | 12 (`762x38_box`) | 12 (`762x38_box`) |  |
+| weapon_ammo | `weapon_akm` | `damage/10` | 100 (`762x38_box`) | 100 (`762x38_box`) |  |
+| weapon_ammo | `weapon_akm` | `damage/12000` | 80 (`762x38_box`) | 80 (`762x38_box`) |  |
+| weapon_ammo | `weapon_akm` | `damage/8000` | 60 (`762x38_box`) | 60 (`762x38_box`) |  |
+| weapon_ammo | `weapon_akm` | `damagehitgroups/hitgroup_chest` | 1 (`762x38_box`) | 1 (`762x38_box`) |  |
+| weapon_ammo | `weapon_akm` | `damagehitgroups/hitgroup_head` | 1 (`762x38_box`) | 1 (`762x38_box`) |  |
+| weapon_ammo | `weapon_akm` | `damagehitgroups/hitgroup_leftarm` | 1 (`762x38_box`) | 1 (`762x38_box`) |  |
+| weapon_ammo | `weapon_akm` | `damagehitgroups/hitgroup_leftleg` | 1 (`762x38_box`) | 1 (`762x38_box`) |  |
+| weapon_ammo | `weapon_akm` | `damagehitgroups/hitgroup_rightarm` | 1 (`762x38_box`) | 1 (`762x38_box`) |  |
+| weapon_ammo | `weapon_akm` | `damagehitgroups/hitgroup_rightleg` | 1 (`762x38_box`) | 1 (`762x38_box`) |  |
+| weapon_ammo | `weapon_akm` | `damagehitgroups/hitgroup_stomach` | 1 (`762x38_box`) | 1 (`762x38_box`) |  |
 | weapon_ammo | `weapon_akm` | `magsize` | 30 (`762x38_box`) | 30 (`762x38_box`) |  |
 | weapon_ammo | `weapon_akm` | `suppressionincrement` | 60 (`762x38_box`) | 60 (`762x38_box`) |  |
+| weapon_ammo | `weapon_aks74u` | `carry` | 12 (`545x39`) | 12 (`545x39`) |  |
+| weapon_ammo | `weapon_aks74u` | `damage/10` | 82 (`545x39`) | 82 (`545x39`) |  |
+| weapon_ammo | `weapon_aks74u` | `damage/8000` | 50 (`545x39`) | 50 (`545x39`) |  |
+| weapon_ammo | `weapon_aks74u` | `damagehitgroups/hitgroup_chest` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_aks74u` | `damagehitgroups/hitgroup_head` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_aks74u` | `damagehitgroups/hitgroup_leftarm` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_aks74u` | `damagehitgroups/hitgroup_leftleg` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_aks74u` | `damagehitgroups/hitgroup_rightarm` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_aks74u` | `damagehitgroups/hitgroup_rightleg` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_aks74u` | `damagehitgroups/hitgroup_stomach` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_aks74u` | `magsize` | 30 (`545x39`) | 30 (`545x39`) |  |
+| weapon_ammo | `weapon_aks74u` | `suppressionincrement` | 30 (`545x39`) | 30 (`545x39`) |  |
+| weapon_ammo | `weapon_fal` | `carry` | 12 (`762x51_box_20rnd`) | 12 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_fal` | `damage/10` | 160 (`762x51_box_20rnd`) | 160 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_fal` | `damage/20000` | 100 (`762x51_box_20rnd`) | 100 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_fal` | `damage/8000` | 60 (`762x51_box_20rnd`) | 60 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_fal` | `damagehitgroups/hitgroup_chest` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_fal` | `damagehitgroups/hitgroup_head` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_fal` | `damagehitgroups/hitgroup_leftarm` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_fal` | `damagehitgroups/hitgroup_leftleg` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_fal` | `damagehitgroups/hitgroup_rightarm` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_fal` | `damagehitgroups/hitgroup_rightleg` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_fal` | `damagehitgroups/hitgroup_stomach` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_fal` | `magsize` | 20 (`762x51_box_20rnd`) | 20 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_fal` | `suppressionincrement` | 90 (`762x51_box_20rnd`) | 90 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_galil_sar` | `carry` | 12 (`556_35box`) | 12 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damage/10` | 110 (`556_35box`) | 110 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damage/10000` | 46 (`556_35box`) | 46 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damage/12000` | 46 (`556_35box`) | 46 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damage/2700` | 80 (`556_35box`) | 80 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damage/450` | 80 (`556_35box`) | 80 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damage/8000` | 60 (`556_35box`) | 60 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damagehitgroups/hitgroup_chest` | 1 (`556_35box`) | 1 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damagehitgroups/hitgroup_head` | 1 (`556_35box`) | 1 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damagehitgroups/hitgroup_leftarm` | 1 (`556_35box`) | 1 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damagehitgroups/hitgroup_leftleg` | 1 (`556_35box`) | 1 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damagehitgroups/hitgroup_rightarm` | 1 (`556_35box`) | 1 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damagehitgroups/hitgroup_rightleg` | 1 (`556_35box`) | 1 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `damagehitgroups/hitgroup_stomach` | 1 (`556_35box`) | 1 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `magsize` | 35 (`556_35box`) | 35 (`556_35box`) |  |
+| weapon_ammo | `weapon_galil_sar` | `suppressionincrement` | 50 (`556_35box`) | 50 (`556_35box`) |  |
+| weapon_ammo | `weapon_l1a1` | `carry` | 12 (`762x51_box_20rnd`) | 12 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l1a1` | `damage/10` | 160 (`762x51_box_20rnd`) | 160 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l1a1` | `damage/20000` | 100 (`762x51_box_20rnd`) | 100 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l1a1` | `damage/8000` | 60 (`762x51_box_20rnd`) | 60 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l1a1` | `damagehitgroups/hitgroup_chest` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l1a1` | `damagehitgroups/hitgroup_head` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l1a1` | `damagehitgroups/hitgroup_leftarm` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l1a1` | `damagehitgroups/hitgroup_leftleg` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l1a1` | `damagehitgroups/hitgroup_rightarm` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l1a1` | `damagehitgroups/hitgroup_rightleg` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l1a1` | `damagehitgroups/hitgroup_stomach` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l1a1` | `magsize` | 20 (`762x51_box_20rnd`) | 20 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l1a1` | `suppressionincrement` | 90 (`762x51_box_20rnd`) | 90 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_m14` | `carry` | 12 (`762x51_mag`) | 12 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_m14` | `damage/10` | 160 (`762x51_mag`) | 160 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_m14` | `damage/20000` | 100 (`762x51_mag`) | 100 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_m14` | `damage/8000` | 60 (`762x51_mag`) | 60 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_m14` | `damagehitgroups/hitgroup_chest` | 1 (`762x51_mag`) | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_m14` | `damagehitgroups/hitgroup_head` | 1 (`762x51_mag`) | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_m14` | `damagehitgroups/hitgroup_leftarm` | 1 (`762x51_mag`) | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_m14` | `damagehitgroups/hitgroup_leftleg` | 1 (`762x51_mag`) | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_m14` | `damagehitgroups/hitgroup_rightarm` | 1 (`762x51_mag`) | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_m14` | `damagehitgroups/hitgroup_rightleg` | 1 (`762x51_mag`) | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_m14` | `damagehitgroups/hitgroup_stomach` | 1 (`762x51_mag`) | 1 (`762x51_mag`) |  |
 | weapon_ammo | `weapon_m14` | `magsize` | 20 (`762x51_mag`) | 20 (`762x51_mag`) |  |
 | weapon_ammo | `weapon_m14` | `suppressionincrement` | 90 (`762x51_mag`) | 90 (`762x51_mag`) |  |
 | weapon_ammo | `weapon_m16a4` | `carry` | 12 (`556_stanag`) | 12 (`556_stanag`) |  |
+| weapon_ammo | `weapon_m16a4` | `damage/10` | 110 (`556_stanag`) | 110 (`556_stanag`) |  |
+| weapon_ammo | `weapon_m16a4` | `damage/12000` | 46 (`556_stanag`) | 46 (`556_stanag`) |  |
+| weapon_ammo | `weapon_m16a4` | `damage/2700` | 80 (`556_stanag`) | 80 (`556_stanag`) |  |
+| weapon_ammo | `weapon_m16a4` | `damage/8000` | 60 (`556_stanag`) | 60 (`556_stanag`) |  |
+| weapon_ammo | `weapon_m16a4` | `damagehitgroups/hitgroup_chest` | 1 (`556_stanag`) | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_m16a4` | `damagehitgroups/hitgroup_head` | 1 (`556_stanag`) | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_m16a4` | `damagehitgroups/hitgroup_leftarm` | 1 (`556_stanag`) | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_m16a4` | `damagehitgroups/hitgroup_leftleg` | 1 (`556_stanag`) | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_m16a4` | `damagehitgroups/hitgroup_rightarm` | 1 (`556_stanag`) | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_m16a4` | `damagehitgroups/hitgroup_rightleg` | 1 (`556_stanag`) | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_m16a4` | `damagehitgroups/hitgroup_stomach` | 1 (`556_stanag`) | 1 (`556_stanag`) |  |
 | weapon_ammo | `weapon_m16a4` | `magsize` | 30 (`556_stanag`) | 30 (`556_stanag`) |  |
 | weapon_ammo | `weapon_m16a4` | `suppressionincrement` | 50 (`556_stanag`) | 50 (`556_stanag`) |  |
+| weapon_ammo | `weapon_m1a1` | `carry` | 12 (`30_carbine`) | 12 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1a1` | `damage/10` | 100 (`30_carbine`) | 100 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1a1` | `damage/12000` | 80 (`30_carbine`) | 80 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1a1` | `damage/8000` | 60 (`30_carbine`) | 60 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1a1` | `damagehitgroups/hitgroup_chest` | 1 (`30_carbine`) | 1 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1a1` | `damagehitgroups/hitgroup_head` | 1 (`30_carbine`) | 1 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1a1` | `damagehitgroups/hitgroup_leftarm` | 1 (`30_carbine`) | 1 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1a1` | `damagehitgroups/hitgroup_leftleg` | 1 (`30_carbine`) | 1 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1a1` | `damagehitgroups/hitgroup_rightarm` | 1 (`30_carbine`) | 1 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1a1` | `damagehitgroups/hitgroup_rightleg` | 1 (`30_carbine`) | 1 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1a1` | `damagehitgroups/hitgroup_stomach` | 1 (`30_carbine`) | 1 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1a1` | `magsize` | 15 (`30_carbine`) | 15 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1a1` | `suppressionincrement` | 60 (`30_carbine`) | 60 (`30_carbine`) |  |
 | weapon_ammo | `weapon_m249` | `carry` | 6 (`556_m27`) | 6 (`556_m27`) |  |
+| weapon_ammo | `weapon_m249` | `damage/10` | 110 (`556_m27`) | 110 (`556_m27`) |  |
+| weapon_ammo | `weapon_m249` | `damage/12000` | 46 (`556_m27`) | 46 (`556_m27`) |  |
+| weapon_ammo | `weapon_m249` | `damage/2700` | 80 (`556_m27`) | 80 (`556_m27`) |  |
+| weapon_ammo | `weapon_m249` | `damage/8000` | 60 (`556_m27`) | 60 (`556_m27`) |  |
+| weapon_ammo | `weapon_m249` | `damagehitgroups/hitgroup_chest` | 1 (`556_m27`) | 1 (`556_m27`) |  |
+| weapon_ammo | `weapon_m249` | `damagehitgroups/hitgroup_head` | 1 (`556_m27`) | 1 (`556_m27`) |  |
+| weapon_ammo | `weapon_m249` | `damagehitgroups/hitgroup_leftarm` | 1 (`556_m27`) | 1 (`556_m27`) |  |
+| weapon_ammo | `weapon_m249` | `damagehitgroups/hitgroup_leftleg` | 1 (`556_m27`) | 1 (`556_m27`) |  |
+| weapon_ammo | `weapon_m249` | `damagehitgroups/hitgroup_rightarm` | 1 (`556_m27`) | 1 (`556_m27`) |  |
+| weapon_ammo | `weapon_m249` | `damagehitgroups/hitgroup_rightleg` | 1 (`556_m27`) | 1 (`556_m27`) |  |
+| weapon_ammo | `weapon_m249` | `damagehitgroups/hitgroup_stomach` | 1 (`556_m27`) | 1 (`556_m27`) |  |
 | weapon_ammo | `weapon_m249` | `magsize` | 200 (`556_m27`) | 200 (`556_m27`) |  |
 | weapon_ammo | `weapon_m249` | `suppressionincrement` | 50 (`556_m27`) | 50 (`556_m27`) |  |
 | weapon_ammo | `weapon_m40a1` | `carry` | 120 (`762x51mm`) | 120 (`762x51mm`) |  |
+| weapon_ammo | `weapon_m40a1` | `damage/10` | 160 (`762x51mm`) | 160 (`762x51mm`) |  |
+| weapon_ammo | `weapon_m40a1` | `damage/20000` | 100 (`762x51mm`) | 100 (`762x51mm`) |  |
+| weapon_ammo | `weapon_m40a1` | `damage/8000` | 60 (`762x51mm`) | 60 (`762x51mm`) |  |
+| weapon_ammo | `weapon_m40a1` | `damagehitgroups/hitgroup_chest` | 1 (`762x51mm`) | 1 (`762x51mm`) |  |
+| weapon_ammo | `weapon_m40a1` | `damagehitgroups/hitgroup_head` | 1 (`762x51mm`) | 1 (`762x51mm`) |  |
+| weapon_ammo | `weapon_m40a1` | `damagehitgroups/hitgroup_leftarm` | 1 (`762x51mm`) | 1 (`762x51mm`) |  |
+| weapon_ammo | `weapon_m40a1` | `damagehitgroups/hitgroup_leftleg` | 1 (`762x51mm`) | 1 (`762x51mm`) |  |
+| weapon_ammo | `weapon_m40a1` | `damagehitgroups/hitgroup_rightarm` | 1 (`762x51mm`) | 1 (`762x51mm`) |  |
+| weapon_ammo | `weapon_m40a1` | `damagehitgroups/hitgroup_rightleg` | 1 (`762x51mm`) | 1 (`762x51mm`) |  |
+| weapon_ammo | `weapon_m40a1` | `damagehitgroups/hitgroup_stomach` | 1 (`762x51mm`) | 1 (`762x51mm`) |  |
 | weapon_ammo | `weapon_m40a1` | `magsize` | 30 (`762x51mm`) | 30 (`762x51mm`) |  |
 | weapon_ammo | `weapon_m40a1` | `suppressionincrement` | 90 (`762x51mm`) | 90 (`762x51mm`) |  |
 | weapon_ammo | `weapon_m4a1` | `carry` | 12 (`556_stanag_m4`) | 12 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1` | `damage/10` | 110 (`556_stanag_m4`) | 110 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1` | `damage/10000` | 46 (`556_stanag_m4`) | 46 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1` | `damage/12000` | 46 (`556_stanag_m4`) | 46 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1` | `damage/2700` | 80 (`556_stanag_m4`) | 80 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1` | `damage/450` | 80 (`556_stanag_m4`) | 80 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1` | `damage/8000` | 60 (`556_stanag_m4`) | 60 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1` | `damagehitgroups/hitgroup_chest` | 1 (`556_stanag_m4`) | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1` | `damagehitgroups/hitgroup_head` | 1 (`556_stanag_m4`) | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1` | `damagehitgroups/hitgroup_leftarm` | 1 (`556_stanag_m4`) | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1` | `damagehitgroups/hitgroup_leftleg` | 1 (`556_stanag_m4`) | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1` | `damagehitgroups/hitgroup_rightarm` | 1 (`556_stanag_m4`) | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1` | `damagehitgroups/hitgroup_rightleg` | 1 (`556_stanag_m4`) | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1` | `damagehitgroups/hitgroup_stomach` | 1 (`556_stanag_m4`) | 1 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_m4a1` | `magsize` | 30 (`556_stanag_m4`) | 30 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_m4a1` | `suppressionincrement` | 50 (`556_stanag_m4`) | 50 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_m590` | `carry` | 72 (`buckshot`) | 72 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m590` | `damage/10` | 100 (`buckshot`) | 100 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m590` | `damage/2000` | 14 (`buckshot`) | 35 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m590` | `damage/7000` | 4 (`buckshot`) | 20 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m590` | `damage/800` | 27 (`buckshot`) | 35 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m590` | `damage/8000` | 60 (`buckshot`) | 60 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_chest` | 0.6 (`buckshot`) | 0.65 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_head` | 1 (`buckshot`) | 0.6 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_leftarm` | 1 (`buckshot`) | 0.8 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_leftleg` | 1 (`buckshot`) | 0.75 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_rightarm` | 1 (`buckshot`) | 0.8 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_rightleg` | 1 (`buckshot`) | 0.75 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_stomach` | 0.6 (`buckshot`) | 0.7 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `magsize` | 30 (`buckshot`) | 30 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `suppressionincrement` | 60 (`buckshot`) | 80 (`4buckshot`) |  |
+| weapon_ammo | `weapon_mini14` | `carry` | 12 (`556_box`) | 12 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `damage/10` | 110 (`556_box`) | 110 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `damage/12000` | 46 (`556_box`) | 46 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `damage/2700` | 80 (`556_box`) | 80 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `damage/8000` | 60 (`556_box`) | 60 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `damagehitgroups/hitgroup_chest` | 1 (`556_box`) | 1 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `damagehitgroups/hitgroup_head` | 1 (`556_box`) | 1 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `damagehitgroups/hitgroup_leftarm` | 1 (`556_box`) | 1 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `damagehitgroups/hitgroup_leftleg` | 1 (`556_box`) | 1 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `damagehitgroups/hitgroup_rightarm` | 1 (`556_box`) | 1 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `damagehitgroups/hitgroup_rightleg` | 1 (`556_box`) | 1 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `damagehitgroups/hitgroup_stomach` | 1 (`556_box`) | 1 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `magsize` | 20 (`556_box`) | 20 (`556_box`) |  |
+| weapon_ammo | `weapon_mini14` | `suppressionincrement` | 50 (`556_box`) | 50 (`556_box`) |  |
 | weapon_ammo | `weapon_mk18` | `carry` | 12 (`556_stanag_m4`) | 12 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_mk18` | `damage/10` | 110 (`556_stanag_m4`) | 110 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_mk18` | `damage/10000` | 46 (`556_stanag_m4`) | 46 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_mk18` | `damage/12000` | 46 (`556_stanag_m4`) | 46 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_mk18` | `damage/2700` | 80 (`556_stanag_m4`) | 80 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_mk18` | `damage/450` | 80 (`556_stanag_m4`) | 80 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_mk18` | `damage/8000` | 60 (`556_stanag_m4`) | 60 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_mk18` | `damagehitgroups/hitgroup_chest` | 1 (`556_stanag_m4`) | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_mk18` | `damagehitgroups/hitgroup_head` | 1 (`556_stanag_m4`) | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_mk18` | `damagehitgroups/hitgroup_leftarm` | 1 (`556_stanag_m4`) | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_mk18` | `damagehitgroups/hitgroup_leftleg` | 1 (`556_stanag_m4`) | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_mk18` | `damagehitgroups/hitgroup_rightarm` | 1 (`556_stanag_m4`) | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_mk18` | `damagehitgroups/hitgroup_rightleg` | 1 (`556_stanag_m4`) | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_mk18` | `damagehitgroups/hitgroup_stomach` | 1 (`556_stanag_m4`) | 1 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_mk18` | `magsize` | 30 (`556_stanag_m4`) | 30 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_mk18` | `suppressionincrement` | 50 (`556_stanag_m4`) | 50 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_mosin` | `carry` | 120 (`762x54mm`) | 120 (`762x54mm`) |  |
+| weapon_ammo | `weapon_mosin` | `damage/10` | 160 (`762x54mm`) | 160 (`762x54mm`) |  |
+| weapon_ammo | `weapon_mosin` | `damage/20000` | 100 (`762x54mm`) | 100 (`762x54mm`) |  |
+| weapon_ammo | `weapon_mosin` | `damage/8000` | 60 (`762x54mm`) | 60 (`762x54mm`) |  |
+| weapon_ammo | `weapon_mosin` | `damagehitgroups/hitgroup_chest` | 1 (`762x54mm`) | 1 (`762x54mm`) |  |
+| weapon_ammo | `weapon_mosin` | `damagehitgroups/hitgroup_head` | 1 (`762x54mm`) | 1 (`762x54mm`) |  |
+| weapon_ammo | `weapon_mosin` | `damagehitgroups/hitgroup_leftarm` | 1 (`762x54mm`) | 1 (`762x54mm`) |  |
+| weapon_ammo | `weapon_mosin` | `damagehitgroups/hitgroup_leftleg` | 1 (`762x54mm`) | 1 (`762x54mm`) |  |
+| weapon_ammo | `weapon_mosin` | `damagehitgroups/hitgroup_rightarm` | 1 (`762x54mm`) | 1 (`762x54mm`) |  |
+| weapon_ammo | `weapon_mosin` | `damagehitgroups/hitgroup_rightleg` | 1 (`762x54mm`) | 1 (`762x54mm`) |  |
+| weapon_ammo | `weapon_mosin` | `damagehitgroups/hitgroup_stomach` | 1 (`762x54mm`) | 1 (`762x54mm`) |  |
 | weapon_ammo | `weapon_mosin` | `magsize` | 30 (`762x54mm`) | 30 (`762x54mm`) |  |
 | weapon_ammo | `weapon_mosin` | `suppressionincrement` | 90 (`762x54mm`) | 90 (`762x54mm`) |  |
+| weapon_ammo | `weapon_mp40` | `carry` | 12 (`9x19mm_smg`) | 12 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damage/1` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damage/10` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damage/100` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damage/16000` | 32 (`9x19mm_smg`) | 32 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damage/5000` | 32 (`9x19mm_smg`) | 32 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damage/8000` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damagehitgroups/hitgroup_chest` | 0.6 (`9x19mm_smg`) | 0.6 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damagehitgroups/hitgroup_head` | 1 (`9x19mm_smg`) | 1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damagehitgroups/hitgroup_leftarm` | 1.3 (`9x19mm_smg`) | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damagehitgroups/hitgroup_leftleg` | 1.3 (`9x19mm_smg`) | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damagehitgroups/hitgroup_rightarm` | 1.3 (`9x19mm_smg`) | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damagehitgroups/hitgroup_rightleg` | 1.3 (`9x19mm_smg`) | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `damagehitgroups/hitgroup_stomach` | 0.6 (`9x19mm_smg`) | 0.6 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `magsize` | 30 (`9x19mm_smg`) | 30 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp40` | `suppressionincrement` | 20 (`9x19mm_smg`) | 20 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_mp5` | `carry` | 12 (`9x19mm_smg`) | 12 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5` | `damage/1` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5` | `damage/10` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5` | `damage/100` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5` | `damage/16000` | 32 (`9x19mm_smg`) | 32 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5` | `damage/5000` | 32 (`9x19mm_smg`) | 32 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5` | `damage/8000` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5` | `damagehitgroups/hitgroup_chest` | 0.6 (`9x19mm_smg`) | 0.6 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5` | `damagehitgroups/hitgroup_head` | 1 (`9x19mm_smg`) | 1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5` | `damagehitgroups/hitgroup_leftarm` | 1.3 (`9x19mm_smg`) | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5` | `damagehitgroups/hitgroup_leftleg` | 1.3 (`9x19mm_smg`) | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5` | `damagehitgroups/hitgroup_rightarm` | 1.3 (`9x19mm_smg`) | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5` | `damagehitgroups/hitgroup_rightleg` | 1.3 (`9x19mm_smg`) | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5` | `damagehitgroups/hitgroup_stomach` | 0.6 (`9x19mm_smg`) | 0.6 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_mp5` | `magsize` | 30 (`9x19mm_smg`) | 30 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_mp5` | `suppressionincrement` | 20 (`9x19mm_smg`) | 20 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_rpk` | `carry` | 6 (`762x38_drum`) | 6 (`762x38_drum`) |  |
+| weapon_ammo | `weapon_rpk` | `damage/10` | 100 (`762x38_drum`) | 100 (`762x38_drum`) |  |
+| weapon_ammo | `weapon_rpk` | `damage/12000` | 80 (`762x38_drum`) | 80 (`762x38_drum`) |  |
+| weapon_ammo | `weapon_rpk` | `damage/8000` | 60 (`762x38_drum`) | 60 (`762x38_drum`) |  |
+| weapon_ammo | `weapon_rpk` | `damagehitgroups/hitgroup_chest` | 1 (`762x38_drum`) | 1 (`762x38_drum`) |  |
+| weapon_ammo | `weapon_rpk` | `damagehitgroups/hitgroup_head` | 1 (`762x38_drum`) | 1 (`762x38_drum`) |  |
+| weapon_ammo | `weapon_rpk` | `damagehitgroups/hitgroup_leftarm` | 1 (`762x38_drum`) | 1 (`762x38_drum`) |  |
+| weapon_ammo | `weapon_rpk` | `damagehitgroups/hitgroup_leftleg` | 1 (`762x38_drum`) | 1 (`762x38_drum`) |  |
+| weapon_ammo | `weapon_rpk` | `damagehitgroups/hitgroup_rightarm` | 1 (`762x38_drum`) | 1 (`762x38_drum`) |  |
+| weapon_ammo | `weapon_rpk` | `damagehitgroups/hitgroup_rightleg` | 1 (`762x38_drum`) | 1 (`762x38_drum`) |  |
+| weapon_ammo | `weapon_rpk` | `damagehitgroups/hitgroup_stomach` | 1 (`762x38_drum`) | 1 (`762x38_drum`) |  |
 | weapon_ammo | `weapon_rpk` | `magsize` | 75 (`762x38_drum`) | 75 (`762x38_drum`) |  |
 | weapon_ammo | `weapon_rpk` | `suppressionincrement` | 60 (`762x38_drum`) | 60 (`762x38_drum`) |  |
+| weapon_ammo | `weapon_sks` | `carry` | 12 (`762x38mm_clip`) | 12 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_sks` | `damage/10` | 100 (`762x38mm_clip`) | 100 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_sks` | `damage/12000` | 80 (`762x38mm_clip`) | 80 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_sks` | `damage/8000` | 60 (`762x38mm_clip`) | 60 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_sks` | `damagehitgroups/hitgroup_chest` | 1 (`762x38mm_clip`) | 1 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_sks` | `damagehitgroups/hitgroup_head` | 1 (`762x38mm_clip`) | 1 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_sks` | `damagehitgroups/hitgroup_leftarm` | 1 (`762x38mm_clip`) | 1 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_sks` | `damagehitgroups/hitgroup_leftleg` | 1 (`762x38mm_clip`) | 1 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_sks` | `damagehitgroups/hitgroup_rightarm` | 1 (`762x38mm_clip`) | 1 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_sks` | `damagehitgroups/hitgroup_rightleg` | 1 (`762x38mm_clip`) | 1 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_sks` | `damagehitgroups/hitgroup_stomach` | 1 (`762x38mm_clip`) | 1 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_sks` | `magsize` | 20 (`762x38mm_clip`) | 20 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_sks` | `suppressionincrement` | 60 (`762x38mm_clip`) | 60 (`762x38mm_clip`) |  |
 | weapon_ammo | `weapon_sterling` | `carry` | 12 (`9x19mm_smg`) | 12 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sterling` | `damage/1` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sterling` | `damage/10` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sterling` | `damage/100` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sterling` | `damage/16000` | 32 (`9x19mm_smg`) | 32 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sterling` | `damage/5000` | 32 (`9x19mm_smg`) | 32 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sterling` | `damage/8000` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sterling` | `damagehitgroups/hitgroup_chest` | 0.6 (`9x19mm_smg`) | 0.6 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sterling` | `damagehitgroups/hitgroup_head` | 1 (`9x19mm_smg`) | 1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sterling` | `damagehitgroups/hitgroup_leftarm` | 1.3 (`9x19mm_smg`) | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sterling` | `damagehitgroups/hitgroup_leftleg` | 1.3 (`9x19mm_smg`) | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sterling` | `damagehitgroups/hitgroup_rightarm` | 1.3 (`9x19mm_smg`) | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sterling` | `damagehitgroups/hitgroup_rightleg` | 1.3 (`9x19mm_smg`) | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sterling` | `damagehitgroups/hitgroup_stomach` | 0.6 (`9x19mm_smg`) | 0.6 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_sterling` | `magsize` | 30 (`9x19mm_smg`) | 30 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_sterling` | `suppressionincrement` | 20 (`9x19mm_smg`) | 20 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_toz` | `carry` | 72 (`buckshot`) | 72 (`4buckshot`) |  |
+| weapon_ammo | `weapon_toz` | `damage/10` | 100 (`buckshot`) | 100 (`4buckshot`) |  |
+| weapon_ammo | `weapon_toz` | `damage/2000` | 14 (`buckshot`) | 35 (`4buckshot`) |  |
+| weapon_ammo | `weapon_toz` | `damage/7000` | 4 (`buckshot`) | 20 (`4buckshot`) |  |
+| weapon_ammo | `weapon_toz` | `damage/800` | 27 (`buckshot`) | 35 (`4buckshot`) |  |
+| weapon_ammo | `weapon_toz` | `damage/8000` | 60 (`buckshot`) | 60 (`4buckshot`) |  |
+| weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_chest` | 0.6 (`buckshot`) | 0.65 (`4buckshot`) |  |
+| weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_head` | 1 (`buckshot`) | 0.6 (`4buckshot`) |  |
+| weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_leftarm` | 1 (`buckshot`) | 0.8 (`4buckshot`) |  |
+| weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_leftleg` | 1 (`buckshot`) | 0.75 (`4buckshot`) |  |
+| weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_rightarm` | 1 (`buckshot`) | 0.8 (`4buckshot`) |  |
+| weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_rightleg` | 1 (`buckshot`) | 0.75 (`4buckshot`) |  |
+| weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_stomach` | 0.6 (`buckshot`) | 0.7 (`4buckshot`) |  |
 | weapon_ammo | `weapon_toz` | `magsize` | 30 (`buckshot`) | 30 (`4buckshot`) |  |
 | weapon_ammo | `weapon_toz` | `suppressionincrement` | 60 (`buckshot`) | 80 (`4buckshot`) |  |
 | weapon_ammo | `weapon_ump45` | `carry` | 12 (`45acp`) | 12 (`45acp`) |  |
+| weapon_ammo | `weapon_ump45` | `damage/10` | 76 (`45acp`) | 76 (`45acp`) |  |
+| weapon_ammo | `weapon_ump45` | `damage/8000` | 32 (`45acp`) | 32 (`45acp`) |  |
+| weapon_ammo | `weapon_ump45` | `damagehitgroups/hitgroup_chest` | 0.6 (`45acp`) | 0.6 (`45acp`) |  |
+| weapon_ammo | `weapon_ump45` | `damagehitgroups/hitgroup_head` | 1 (`45acp`) | 1 (`45acp`) |  |
+| weapon_ammo | `weapon_ump45` | `damagehitgroups/hitgroup_leftarm` | 1.5 (`45acp`) | 1.5 (`45acp`) |  |
+| weapon_ammo | `weapon_ump45` | `damagehitgroups/hitgroup_leftleg` | 1.5 (`45acp`) | 1.5 (`45acp`) |  |
+| weapon_ammo | `weapon_ump45` | `damagehitgroups/hitgroup_rightarm` | 1.5 (`45acp`) | 1.5 (`45acp`) |  |
+| weapon_ammo | `weapon_ump45` | `damagehitgroups/hitgroup_rightleg` | 1.5 (`45acp`) | 1.5 (`45acp`) |  |
+| weapon_ammo | `weapon_ump45` | `damagehitgroups/hitgroup_stomach` | 0.6 (`45acp`) | 0.6 (`45acp`) |  |
 | weapon_ammo | `weapon_ump45` | `magsize` | 25 (`45acp`) | 25 (`45acp`) |  |
 | weapon_ammo | `weapon_ump45` | `suppressionincrement` | 30 (`45acp`) | 30 (`45acp`) |  |
 | weapons | `weapon_akm` | `ammo_clip/clip_default` | 3 | 4 |  |
@@ -163,6 +472,38 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_akm` | `rounds_per_minute` | 600 | 600 |  |
 | weapons | `weapon_akm` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_akm` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_aks74u` | `ammo_clip/clip_default` | 3 | 4 |  |
+| weapons | `weapon_aks74u` | `ammo_clip/clip_max_rounds` | 30 | 30 |  |
+| weapons | `weapon_aks74u` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_aks74u` | `ballistics/maxrange` | 8000 | 8000 |  |
+| weapons | `weapon_aks74u` | `ballistics/spread` | 0.25 0.25 0.25 | 0.25 0.25 0.25 |  |
+| weapons | `weapon_aks74u` | `rounds_per_minute` | 700 | 700 |  |
+| weapons | `weapon_aks74u` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_aks74u` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_fal` | `ammo_clip/clip_default` | 3 | 4 |  |
+| weapons | `weapon_fal` | `ammo_clip/clip_max_rounds` | 20 | 20 |  |
+| weapons | `weapon_fal` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_fal` | `ballistics/maxrange` | 10000 | 10000 |  |
+| weapons | `weapon_fal` | `ballistics/spread` | 0.16 0.16 0.16 | 0.16 0.16 0.16 |  |
+| weapons | `weapon_fal` | `rounds_per_minute` | 620 | 620 |  |
+| weapons | `weapon_fal` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_fal` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_galil_sar` | `ammo_clip/clip_default` | 3 | 4 |  |
+| weapons | `weapon_galil_sar` | `ammo_clip/clip_max_rounds` | 30 | 30 |  |
+| weapons | `weapon_galil_sar` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_galil_sar` | `ballistics/maxrange` | 10000 | 10000 |  |
+| weapons | `weapon_galil_sar` | `ballistics/spread` | 0.18 0.18 0.18 | 0.18 0.18 0.18 |  |
+| weapons | `weapon_galil_sar` | `rounds_per_minute` | 650 | 650 |  |
+| weapons | `weapon_galil_sar` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_galil_sar` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_l1a1` | `ammo_clip/clip_default` | 3 | 4 |  |
+| weapons | `weapon_l1a1` | `ammo_clip/clip_max_rounds` | 20 | 20 |  |
+| weapons | `weapon_l1a1` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_l1a1` | `ballistics/maxrange` | 10000 | 10000 |  |
+| weapons | `weapon_l1a1` | `ballistics/spread` | 0.16 0.16 0.16 | 0.16 0.16 0.16 |  |
+| weapons | `weapon_l1a1` | `rounds_per_minute` | 620 | 620 |  |
+| weapons | `weapon_l1a1` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_l1a1` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
 | weapons | `weapon_m14` | `ammo_clip/clip_default` | 3 | 4 |  |
 | weapons | `weapon_m14` | `ammo_clip/clip_max_rounds` | 20 | 20 |  |
 | weapons | `weapon_m14` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -179,6 +520,14 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_m16a4` | `rounds_per_minute` | 780 | 780 |  |
 | weapons | `weapon_m16a4` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_m16a4` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_m1a1` | `ammo_clip/clip_default` | 3 | 4 |  |
+| weapons | `weapon_m1a1` | `ammo_clip/clip_max_rounds` | 15 | 15 |  |
+| weapons | `weapon_m1a1` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_m1a1` | `ballistics/maxrange` | 10000 | 10000 |  |
+| weapons | `weapon_m1a1` | `ballistics/spread` | 0.19 0.19 0.19 | 0.19 0.19 0.19 |  |
+| weapons | `weapon_m1a1` | `rounds_per_minute` | 600 | 600 |  |
+| weapons | `weapon_m1a1` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_m1a1` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
 | weapons | `weapon_m249` | `ammo_clip/clip_default` | 1 | 3 |  |
 | weapons | `weapon_m249` | `ammo_clip/clip_max_rounds` | 200 | 200 |  |
 | weapons | `weapon_m249` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -212,6 +561,14 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_m590` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_m590` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
 | weapons | `weapon_m67` | `explosives/grenadethrowspeed` | 1000 | 1000 |  |
+| weapons | `weapon_mini14` | `ammo_clip/clip_default` | 3 | 4 |  |
+| weapons | `weapon_mini14` | `ammo_clip/clip_max_rounds` | 20 | 20 |  |
+| weapons | `weapon_mini14` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_mini14` | `ballistics/maxrange` | 10000 | 10000 |  |
+| weapons | `weapon_mini14` | `ballistics/spread` | 0.19 0.19 0.19 | 0.19 0.19 0.19 |  |
+| weapons | `weapon_mini14` | `rounds_per_minute` | 720 | 720 |  |
+| weapons | `weapon_mini14` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_mini14` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
 | weapons | `weapon_mk18` | `ammo_clip/clip_default` | 3 | 4 |  |
 | weapons | `weapon_mk18` | `ammo_clip/clip_max_rounds` | 30 | 30 |  |
 | weapons | `weapon_mk18` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -228,6 +585,14 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_mosin` | `rounds_per_minute` | unset | unset | 0 (`weaponDefinition_t::InitFromKV(KeyValues*, char const*, bool)` at `0x2d2b87`) |
 | weapons | `weapon_mosin` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_mosin` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_mp40` | `ammo_clip/clip_default` | 3 | 4 |  |
+| weapons | `weapon_mp40` | `ammo_clip/clip_max_rounds` | 32 | 32 |  |
+| weapons | `weapon_mp40` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_mp40` | `ballistics/maxrange` | 8000 | 8000 |  |
+| weapons | `weapon_mp40` | `ballistics/spread` | 0.4 0.4 0.4 | 0.4 0.4 0.4 |  |
+| weapons | `weapon_mp40` | `rounds_per_minute` | 500 | 500 |  |
+| weapons | `weapon_mp40` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_mp40` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
 | weapons | `weapon_mp5` | `ammo_clip/clip_default` | 3 | 4 |  |
 | weapons | `weapon_mp5` | `ammo_clip/clip_max_rounds` | 30 | 30 |  |
 | weapons | `weapon_mp5` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -244,6 +609,14 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_rpk` | `rounds_per_minute` | 600 | 600 |  |
 | weapons | `weapon_rpk` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_rpk` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_sks` | `ammo_clip/clip_default` | 3 | 4 |  |
+| weapons | `weapon_sks` | `ammo_clip/clip_max_rounds` | 20 | 20 |  |
+| weapons | `weapon_sks` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_sks` | `ballistics/maxrange` | 12000 | 12000 |  |
+| weapons | `weapon_sks` | `ballistics/spread` | 0.16 0.16 0.16 | 0.16 0.16 0.16 |  |
+| weapons | `weapon_sks` | `rounds_per_minute` | 600 | 600 |  |
+| weapons | `weapon_sks` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_sks` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
 | weapons | `weapon_sterling` | `ammo_clip/clip_default` | 3 | 4 |  |
 | weapons | `weapon_sterling` | `ammo_clip/clip_max_rounds` | 34 | 34 |  |
 | weapons | `weapon_sterling` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -282,8 +655,8 @@ A curve is a list of points (x, value). The engine reads a curve with one rule e
 | Value | Theater keys | Stock | Formula | Source (symbol, offset) |
 |---|---|---|---|---|
 | Rate of fire | weapon `rounds_per_minute`, `fire_cycle`, `rounds_per_minute_slow`, `fire_cycle_slow` | `weapon_m4a1` 740, `weapon_m249` 775, `weapon_ump45` 600. Unset for `weapon_m40a1`, `weapon_mosin`, `weapon_m590` and `weapon_toz`. | The time between two shots is 60 / `rounds_per_minute` seconds. If `rounds_per_minute` is unset or 0, the engine uses `fire_cycle` (seconds) instead. A weapon in its slow fire mode uses `rounds_per_minute_slow` or `fire_cycle_slow` by the same rule. Each shot sets the time of the next shot to the current time plus that cycle. | `weaponDefinition_t::InitFromKV` (`0x2d28b0`): read at `0x2d2b93`, 60 / value at `0x2d2bb7` to `0x2d2bc3`, `fire_cycle` at `0x2d467f`, slow mode at `0x2d2be8` to `0x2d2c18`. `CINSWeaponBallistic::GetFireCycle` (`0x2f0740`). Next shot time in `CINSWeaponBallistic::FireBullet` (`0x2f09d0`) at `0x2f0a7b` to `0x2f0ac9`. |
-| Bullet damage and its falloff with range | ammo `Damage` (a curve of distance and damage) | Not in the values file. | The damage of one bullet is the `Damage` curve at the distance d. d is the straight-line distance from the start of the shot to the point that the bullet hits. A player's shot uses the theater distances without a scale (factor 1.0). So the damage is constant before the first point and after the last point, and linear in d between them. | `Ammo_t::InitFromKV` (`0x1b6650`) reads the curve at `0x1b699e`. `TraceBullet` (`0x212210`): distance at `0x212a99` to `0x212ade`, curve lookup at `0x212c7f` to `0x212d45`, interpolation at `0x214438` to `0x21445b`. Distance factor 1.0 passed by `CINSWeaponBallistic::FireBullet` at `0x2f0b4c`. |
-| Damage after a wall, and by hit group | ammo `PenetrationDamage`, `DamageHitgroups`; player `damage/DamageHitgroups` | Not in the values file. | The bullet damage is multiplied by the `PenetrationDamage` curve at a penetration value of the trace. **Needs measurement:** the health that a target loses from one bullet, for each hit group (head, chest, stomach, arm, leg), at two known distances, with no wall and through one known wall. Static analysis did not settle how the hit group factors of the ammo and the player combine. | `TraceBullet`: second curve lookup at `0x212d4e` to `0x212e06`, product at `0x212e16`. |
+| Bullet damage and its falloff with range | ammo `Damage` (a curve of distance and damage) | In the values file: `damage/<distance>` for the ammo of each gun. Read with `mapgen.sim.bullet_damage`. | The damage of one bullet is the `Damage` curve at the distance d. d is the straight-line distance from the start of the shot to the point that the bullet hits. A player's shot uses the theater distances without a scale (factor 1.0). So the damage is constant before the first point and after the last point, and linear in d between them. | `Ammo_t::InitFromKV` (`0x1b6650`) reads the curve at `0x1b699e`. `TraceBullet` (`0x212210`): distance at `0x212a99` to `0x212ade`, curve lookup at `0x212c7f` to `0x212d45`, interpolation at `0x214438` to `0x21445b`. Distance factor 1.0 passed by `CINSWeaponBallistic::FireBullet` at `0x2f0b4c`. |
+| Damage after a wall, and by hit group | ammo `PenetrationDamage`, `DamageHitgroups`; player `damage/DamageHitgroups` | `DamageHitgroups` of the ammo and of the player are in the values file (the stock player table is not read yet). `PenetrationDamage` is not. `mapgen.sim.bullet_damage` keeps the two hit group factors separate. | The bullet damage is multiplied by the `PenetrationDamage` curve at a penetration value of the trace. **Needs measurement:** the health that a target loses from one bullet, for each hit group (head, chest, stomach, arm, leg), at two known distances, with no wall and through one known wall. Static analysis did not settle how the hit group factors of the ammo and the player combine. | `TraceBullet`: second curve lookup at `0x212d4e` to `0x212e06`, product at `0x212e16`. |
 | Range limit | weapon `ballistics/maxrange` | `weapon_m4a1` 10000, `weapon_m249` 8000, `weapon_ump45` 8000, `weapon_m40a1` 40000, `weapon_mosin` 20000, `weapon_m590` 3000, `weapon_toz` 5000 | **Needs measurement:** whether a target farther than `maxrange` takes damage. Static analysis found where the key is read, not how the bullet uses it. | `weaponDefinition_t::InitFromKV`, read at `0x2d49fa`. |
 | Pellets per shot | ammo `bulletcount`, weapon `ballistics/bulletcount` | Weapon key: 1 for the rifles, the machine gun and the SMG, unset for the shotguns. The server does not read the weapon key. It reads `bulletcount` only from the ammo, and an ammo that does not set it fires 1 pellet. | Each pellet is a separate bullet. Each pellet gets its own spread sample, its own trace and its own damage. | `Ammo_t::InitFromKV`, read at `0x1b6674`. `FireGenericBullets` (`0x215510`): one trace for each pellet in the loop from `0x215710` to `0x215828`. |
 | Spread | weapon `ballistics/spread` (three angles in degrees) | Not in the values file (the stock report is older than schema 2). | The shot spread is the theater `spread` multiplied by the spread factor of the next row. Call its first two angles sx and sy. For each bullet the engine takes a random r, uniform from −sy to sy degrees, and a random angle a, uniform from 0 to 360 degrees. It adds r × (sx / sy) × sin(a) to the pitch of the aim and r × cos(a) to the yaw. If sx is 0, the ratio is 1. If sy is 0, the bullet has no spread. The third angle is not used here. So the spread is a cone with a half-angle of sy degrees, and the distance from the aim is uniform, not the area. | `weaponDefinition_t::InitFromKV`: `UTIL_ParseAngles` at `0x2d4a2a`. Product in `CINSWeaponBallistic::FireBullet` at `0x2f0ae7` to `0x2f0b26`. `FireGenericBullets`: ratio at `0x215645` to `0x21567b`, random values at `0x215735` and `0x21575d`, angles at `0x215770` to `0x2157fe`. |
@@ -354,6 +727,9 @@ The suppression level is a number from 0 to 100 on each player. A value marked *
 | Ammo and magazines | A player carries a count of magazines. The base ammo carries 12 magazines of 20 to 30 rounds. | theater ammo: `<ammo type>/carry`, `<ammo type>/magsize`, flag `AMMO_USE_MAGAZINES`. | yes (long fights drain ammo far from resupply) | **In**, with resupply (decision 72). The kit gives magazine count and size. |
 | Reload | A reload takes a fixed time per weapon and can be blocked in sprint, jump or crawl. | theater weapon: `player_restrictions/allow_reload_*`. The theaters carry only a multiplier, `reload_speed` (1.25 to 2.0 by weapon), on the length of the reload animation. Base seconds: **measured** for five weapons, see "Measured weapon values". | no | **In**, a fixed time per weapon class. |
 | Racking | A weapon racks (chambers a round) on its first draw after the game gives it, and on its first draw after a resupply. The rack makes that draw longer: the m4a1 can fire 2.25 s after the draw instead of 0.72 s. A press of fire does not start the rack and does not make it shorter. The first shot comes when the rack ends. A weapon that fired, then was dropped and picked up again, needs no rack. Measured values for five weapons: see "Racking" under "Measured weapon values". | The owner. Engine measurement by the measurement puppet (the `rack` and `rack_kit` lines, see `docs/dev/puppet-protocol.md`), values in `tests/fixtures/engine_golden.json`. tug2 has no rack, chamber or deploy code. | no | **In** for the simulator and the policies: a delay on the first shot of each weapon until it is racked, and a habit to rack all weapons after a spawn, which a policy can learn or a script can do. |
+| Weapon and grenade drops | When a player dies, the active weapon and the grenades drop to the ground as items that other players can pick up. A dropped item stays for more than 120 game seconds: the game did not remove a dropped `weapon_m4a1` or `weapon_m67` in a watch of 120 s. The game has no limit on dropped items up to 20 at once: after 20 drops of the `weapon_m4a1`, all 20 items were still there. Both are lower bounds, not exact values (see [Drops and pickups](#drops-and-pickups)). | The owner. Engine measurement by the measurement puppet (the `drop_life` and `drop_limit` lines, see `docs/dev/puppet-protocol.md`), values in `tests/fixtures/engine_golden.json`. | no | **In** for the simulator's ammo model and the policies. |
+| Pickup with use | A player picks up a dropped weapon or grenade with the use key. Picking up is fast and a reload is slow, so players pick up a gun in a fight instead of reloading. A press of use picks up an item 64 units away or nearer, and misses an item 96 units away or more. The pickup takes 2 ticks (0.0312 s), so it is almost instant. A picked-up firearm drops the held firearm in exchange and goes to slot 0. A picked-up grenade goes to slot 3, and the held weapon stays. A grenade pickup gives one grenade (see [Drops and pickups](#drops-and-pickups)). | The owner. Engine measurement (the `pickup` line). | no | **In** for the simulator and the policies, including picking up a weapon of another class. |
+| Ammo of a picked-up weapon | A picked-up firearm comes only with the rounds loaded in it, and with no reserve ammo (measured for the `weapon_m4a1` and the `weapon_ump45`). The player can load magazines that they already carry into it when the magazines match. A magazine matches when it is of the same weapon. Carried `weapon_m4a1` magazines load into a picked-up `weapon_m4a1`. Carried `weapon_m249` magazines do not load into it, although the m249 has the same ammo type (`ammo_clip/ammo_type` in the theater weapon, read by `mapgen.build.theater`). Carried `weapon_ump45` magazines do not load either. So the same ammo type is not enough (see [Drops and pickups](#drops-and-pickups)). | The owner. Theater weapon: `ammo_clip/ammo_type`. Engine measurement (the `pickup_load` line). | no | **In** for the simulator's ammo model. |
 | Explosives carried | Frag 4, smoke grenade 3, M84 flash 4, molotov 2, incendiary 2, RPG 1, C4 1, 40 mm launcher rounds 3 to 5. | theater ammo: `grenade_*/carry`, `rocket_rpg7/carry`. | no | **In**, as a limited count (decision 72). |
 | Supply points | A player spends supply points on the kit. A class has a budget, and each item has a cost. The checkpoint cfg sets 120 for players and 120 for bots, so the plugin defaults (100 for players, 35 for bots) do not apply to the bot value. The class templates list the allowed items. | checkpoint cfg: `mp_supply_token_base`, `mp_supply_token_bot_base`. supply plugin: `plugins/sourcemod/scripting/gg2_supply.sp`, cvars `sm_supply_player_tokens`, `sm_supply_bot_tokens` (code defaults). Item cost: `weapon_cost` and `gear_cost` per item. The main config sets `mp_supply_token_base 120`. `sm_supply_player_tokens` is not set in any main `.cfg`, so the plugin default applies; the live value is **pending operator** (rcon). | no | **In** for the loadout stage (bot chooses the kit within the budget). |
 | Kits and classes | The security squads are two fireteams of 6 with a fixed list of class templates per slot. The insurgents have six cells of 8. | theater checkpoint: `teams/security/squads/*`, `teams/insurgents/squads/*`. Allowed items: `allowed_items` in `theater_tug_39_default.theater`. | no | **In** for the loadout stage. The team policy picks the class mix within these slots. |
@@ -379,6 +755,8 @@ The suppression level is a number from 0 to 100 on each player. A value marked *
 | Crouch and prone | Speeds above. Prone limits the turn. Crouch gives the target factor 0.7 in the model. In a crouch-only nav area (attribute `CROUCH`), the simulator takes every player as crouched: its eye is at `exposure.CROUCH_EYE_HEIGHT` (40 units) for sight, and it gets the crouched target factor. | theater player: `turning/*`. | yes (cover height) | **In** for stand and crouch. **Later** for prone. |
 | Slide | A sprint, then crouch, ends in a slide (the "baseball slide"). Sprint forward, then let go of sprint and press crouch in the same command. Measured in the engine: the slide is the same for all five weapons. On flat ground and down a 15° slope it covers 136.7 units in 0.531 s. The speed is 236 units per second at the press, 270 for the next 0.4 s (faster than the sprint speed the puppet reached), then 204, and the slide ends at 108 (the crouch run speed). The eye is at crouch height (44 units) for the whole slide, and the player ends crouched (stance 1). The player can aim while sliding but cannot fire. The player does not slide up a 15° slope. A sprint of 1.5 s slid. A second slide 1.5 s after the end of the first one slid, so any pause between slides is shorter than that. | The owner. theater player: `slide/min_sprint_time` (1.2 s), `slide/DistanceByWeight`, `slide/SpeedByWeight`. Engine measurement by the measurement puppet on `fixture_measure` (builder `sha-d611202fbfdf`, #1097): 1 to 10 tries per weapon, variant and ground; the values are in `tests/fixtures/engine_golden.json`. The game state that shows a slide is bit `0x40` of `m_iPlayerFlags` (the netprop dump of #1097 has no separate slide netprop). Sprint threshold: more than 1.2 s and at most 1.5 s, measured. Of the short flat sprints tried (0.6, 0.9, 1.2 and 1.5 s), only the 1.5 s try slid; these three are the three flat tries that did not slide. The `slide_thresholds.sprint.longest_failed` value of 2.0 s comes from the uphill tries (a 2.0 s sprint that does not slide because of the slope), not from a sprint that was too short. | yes (open gaps) | **Later** for the simulator core. **In** for the curriculum's L0 movement skills. |
 | Ladders, jump height, mantling | Climb speed is 120 units per second. Jump height is an engine constant with no cvar. The game has no mantle. | Engine cvars: `ladder_climb_speed` 120, `ladder_mountdot` 0.5, `ladder_horizon` -0.3. Standing jump apex: **49.75 units, measured in the engine** by the measurement puppet on `fixture_measure` (builder `sha-fb647cef20d6`, 5 tries, #749). The game has no mantle or vault: the `hold` and `double` mantle inputs clear exactly the ledges a standing jump clears. The highest ledge a standing jump clears is **48 units** (ledges at 32, 36, 40, 44 and 48 cleared; 52 to 88 not), measured by the measurement puppet on `fixture_measure` (builder `sha-91b5397`, #749). A crouch-jump clears **48 units**, the same as a standing jump: the `hold`, `double` and `crouch` inputs all clear 48 and none clears 52 or more (builder `sha-4b8bc62`, #749). **Ledge rule for the generator:** the maximum climbable ledge is 48 units. Cover, steps and ledges a player must climb are at most 48 units high, or clearly unclimbable (64 units or more); heights from 49 to 63 are not allowed on a route. | yes (some maps use ladders) | **In.** The nav graph and the simulator use a climb speed of 120 units per second (`navgraph.LADDER_SPEED`) and a highest climbable rise of 48 units (`navgraph.JUMP_HEIGHT`). |
+| Ladder climbing in detail | The climb speed up and down, the time to mount and to dismount, whether a player can fire or aim on a ladder, whether a player can jump off a ladder or slide down it, and the eye height along the climb. **Pending engine measurement.** | Engine measurement by the measurement puppet on `fixture_measure` (the `ladder` and `ladder_exit` lines). The map has a `func_ladder` 192 units high on the face of a platform, with the stations `measure_ladder_foot` and `measure_ladder_top`. The values are `pending` in `tests/fixtures/engine_golden.json`: `ladder.up.*`, `ladder.down.*`, `ladder_exit.jump.*` and `ladder_exit.crouch.*`. | yes (some maps use ladders) | **In** for the simulator. |
+| Crouched eye and hull height | The eye height of a crouched player, and the crouched hull height: the lowest gap that a crouched player can move under. The puppet tries gaps from high to low, so the hull height is above the highest gap that blocked it and at most the lowest gap it passed. **Pending engine measurement.** Until then, the simulator uses `exposure.CROUCH_EYE_HEIGHT` (40 units). The slide measured an eye height of 44 units while crouched in a slide. | Engine measurement by the measurement puppet on `fixture_measure` (the `crouch` and `crouch_gap` lines). The map has 14 low gaps, from 24 to 76 units high in steps of 4, each with the stations `measure_gap_<height>` and `measure_gap_<height>_far`. The values are `pending` in `tests/fixtures/engine_golden.json`: `crouch_eye`, `crouch_gap.1.lowest_passed` and `crouch_gap.1.highest_blocked`. | yes (cover height, low passages) | **In** for the simulator. |
 
 ## Explosives (decision 72)
 
@@ -638,6 +1016,7 @@ The switches of the curriculum stages come from the rows above. Each stage turns
 | stamina | sprint stamina by weight | later |
 | slide | the slide (L0 movement skill) | in |
 | suppression | near-miss suppression, sway by suppression | in (before policy training) |
+| racking | the rack delay on the first shot after a spawn or a resupply, and the wait for it before moving out | in, off by default |
 | sound, lean | see the rows above | later or out |
 
 ## Measured weapon values
@@ -689,6 +1068,22 @@ The seventh rack run of the operator (builder `sha-b09c88812625`) measured racki
 
 For a weapon with magazines, the game keeps one list of round counts, one number for each magazine that the player carries. A tactical reload takes the **fullest** magazine from this list and puts the old clip back in the list as a magazine. The evidence is `measure.json` of `measure14`: `next_magazine` has `rule` `fullest`. For the m4a1 the plugin wrote magazines of 29, 30 and 28 rounds. After the tactical reload the clip held 30 rounds, and the list held 29, 28 and the old clip of 17. The ump45 and the m249 show the same result. An empty reload takes one magazine and keeps none: the number of magazines goes down by one.
 
+### Drops and pickups
+
+The engine check of the operator (builder `sha-8d21b765e8f9`) measured drops and pickups on `fixture_measure`. A killed player dropped the item. The puppet held a `weapon_m4a1` and pressed use at the item from 5 distances. The values are `pickup`, `pickup_load`, `drop_life` and `drop_limit` in `measure.json`.
+
+| Item | Picked up at (units) | Missed at (units) | Time (s) | Held weapon dropped | Slot | Loaded rounds kept | Reserve added | Items added |
+|---|---|---|---|---|---|---|---|---|
+| `weapon_m4a1` | 64 | 96 | 0.0312 | yes | 0 | yes | 0 | 1 |
+| `weapon_ump45` | 64 | 96 | 0.0312 | yes | 0 | yes | 0 | 1 |
+| `weapon_m67` | 64 | 96 | 0.0312 | no | 3 | yes | 1 | 1 |
+
+- "Picked up at" is the longest distance of a try that picked up the item. "Missed at" is the shortest distance of a try that did not. So the range of use is between 64 and 96 units.
+- The reserve of the m67 is the one grenade that the pickup gave.
+- Carried magazines and a picked-up `weapon_m4a1`: the magazines of the `weapon_m4a1` load. The magazines of the `weapon_m249` and of the `weapon_ump45` do not load.
+- Drop life: the game did not remove a dropped `weapon_m4a1` or `weapon_m67` in a watch of 120 game seconds.
+- Drop limit: the puppet dropped 20 `weapon_m4a1` items one after the other, and all 20 were still there after the last drop.
+
 ### Sources
 
 | Value | Run | Builder | File |
@@ -696,6 +1091,7 @@ For a weapon with magazines, the game keeps one list of round counts, one number
 | Fire cycle, magazine, empty and tactical reload, round-by-round, interrupt, chamber | `measure12` | `sha-8e2485e` | `measure.json`, `game.log` |
 | Same values, magazine layout, `fullest` rule, `chambered_round` | `measure14` | `sha-807b311` | `measure.json`, `game.log` |
 | Racking | seventh rack run | `sha-b09c88812625` | `measure.json`, `engine-measure-1.log`, `engine-measure-2.log` in `/workspace/ops-logs/997/run7/` |
+| Drops and pickups | engine check `build-01M95CKTFXA9QDE78YC71W8QQ6` | `sha-8d21b765e8f9` | `measure.json`, `engine-pickup.log` in `/workspace/ops-logs/1018/run1/` |
 
 ## Pending values
 
@@ -714,6 +1110,9 @@ Pending engine measurement:
 - Base reload seconds for the weapon classes that the measurement did not cover (the five weapons above are measured).
 - The exact shortest sprint that slides (more than 1.2 s, at most 1.5 s), and any pause between slides shorter than 1.5 s.
 - Throwables: the fuse, cooking, cancelling, the throw distances and a death while armed, for the six thrown grenades (see [Throwables](#throwables-cooking-cancelling-and-death-while-armed)).
+- Drops and pickups: the exact time that a dropped item stays (more than 120 s), and the exact limit on dropped items (more than 20), if the game has one.
+- Ladders: the climb speed up and down, the mount and dismount times, fire and aim on a ladder, jumping off and sliding down, and the eye height along the climb (see [Movement](#movement)).
+- Crouch: the crouched eye height and the crouched hull height (see [Movement](#movement)).
 - Suppression: the decay per second, whether a bullet that passes through a wall is tested again after the wall, how much the level changes bot aim, and how far a sway radius moves the point of aim (see [Suppression in the server library](#suppression-in-the-server-library)).
 
 ## Weapon numbers from the theater report
@@ -795,6 +1194,22 @@ The engagement model (`mapgen.sim.settings.EngagementParams`) does not read the 
 The theater has no field with these names. One fitted `engagement_correction` multiplies every `base_rate`. Switching the simulator to the per-weapon values in the table above is the loadout work.
 
 The gun table (`mapgen.sim.guns.GUNS`) reads the time between shots, the magazine size and the spare magazines from the values file. It holds the five measured weapons and the weapons of the engine-baseline kits.
+
+With the `racking` switch on, a gun fires no sooner than its rack time (`Gun.rack`) after a spawn, a respawn or a resupply. The rack time is the "ready" time after a give. The scripted agents of both sides stay where they are until that time ends. A policy sees the wait in its observation. The first shot marks the gun racked. The simulator gives each agent one gun, so it has no redraw time.
+
+| Weapon | Rack time (s) | Source |
+|---|---|---|
+| `weapon_m4a1` | 2.25 | `tests/fixtures/engine_golden.json` |
+| `weapon_ump45` | 1.1718 | `tests/fixtures/engine_golden.json` |
+| `weapon_m249` | 2.6093 | `tests/fixtures/engine_golden.json` |
+| `weapon_m590` | 2.1718 | `tests/fixtures/engine_golden.json` |
+| `weapon_m40a1` | 2.9687 | `tests/fixtures/engine_golden.json` |
+| `weapon_m14` | 1.5 | `/workspace/ops-logs/1452/run1/measure.json`, builder `sha-b031433df843` |
+| `weapon_m16a4` | 2.25 | the same run |
+| `weapon_mk18` | 2.25 | the same run |
+| `weapon_mp5` | 1.1718 | the same run |
+
+The other weapons have no measured rack time. The Insurgent kit weapons `weapon_akm`, `weapon_rpk` and `weapon_sterling` are among them. If the switch is on and a kit holds one of these weapons, the run stops with an error that names the weapons. No stand-in value is used.
 
 Movement (`mapgen.sim.movement`) reads its speeds from the values file. Simulated players move as the puppets of the engine baselines do. They never sprint and never walk:
 

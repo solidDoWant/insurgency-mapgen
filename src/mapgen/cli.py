@@ -97,6 +97,7 @@ from mapgen.report.plan import PlanError, read_events, read_heat, render_plan, w
 from mapgen.sim import confirm as sim_confirm
 from mapgen.sim import evolve as sim_evolve
 from mapgen.sim import play as sim_play
+from mapgen.sim import regions as sim_regions
 from mapgen.sim import theater_values
 from mapgen.sim.bench import benchmark_bytes, default_sweep
 from mapgen.sim.calibrate import (
@@ -1471,6 +1472,36 @@ def _sim_thresholds(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _sim_export_regions(arguments: argparse.Namespace) -> int:
+    corpus = arguments.corpus if arguments.corpus is not None else default_corpus_dir()
+    names = arguments.maps if arguments.maps else sim_regions.STOCK_MAPS
+    try:
+        written = sim_regions.export_sources(corpus, arguments.out, names)
+    except (sim_regions.RegionError, SimMapError, *INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    for path in written:
+        print(path)
+    return 0
+
+
+def _add_export_regions_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = sim_commands.add_parser(
+        "export-regions",
+        help="write the derived files the level-0 regions need, so a host without game files can train",
+        description=(
+            "For each stock map, write into --out the simulator map files and the collision mesh with the static "
+            "props applied: everything the trainer's `region_files` key reads. The folder holds no BSP, nav, "
+            "model or other game file, but its files are derived from game content: never commit or publish it. "
+            "Prints the files written."
+        ),
+    )
+    parser.add_argument("--corpus", type=Path, default=None, help="the corpus folder (default: the usual corpus)")
+    parser.add_argument("--out", type=Path, required=True, help="the folder to write")
+    parser.add_argument("--maps", nargs="+", default=None, help="the maps to export (default: the stock maps)")
+    parser.set_defaults(handler=_sim_export_regions)
+
+
 def _add_bench_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     bench = sim_commands.add_parser(
         "bench",
@@ -1547,10 +1578,14 @@ def _sim_infer_bench(arguments: argparse.Namespace) -> int:
 
 
 def _sim_train(arguments: argparse.Namespace) -> int:
-    from mapgen.sim import trainer  # noqa: PLC0415
+    from mapgen.sim import curriculum_run, trainer  # noqa: PLC0415
 
     run_dir = arguments.run_dir if arguments.run_dir is not None else arguments.config.parent
     try:
+        if trainer.read_config(arguments.config).curriculum is not None:
+            run = curriculum_run.train_curriculum(run_dir, config=arguments.config)
+            print(f"{run.stopped or 'every stage ran'}; step {run.step} in {run_dir}")
+            return 0
         step = trainer.train(run_dir, config=arguments.config)
     except (trainer.TrainerError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
@@ -1562,7 +1597,7 @@ def _sim_train(arguments: argparse.Namespace) -> int:
 def _add_train_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     parser = sim_commands.add_parser(
         "train",
-        help="train the level-0 policy (behaviour cloning, then PPO) into a self-contained run folder",
+        help="train the level-0 policy, or the level-0 curriculum when the config names it, into a run folder",
         description=(
             "Train from config.yaml. The run folder (default: the folder of the config) gets the config, "
             "checkpoints, metrics.jsonl, exams.json and replays, and nothing outside it is written. Run it again "
@@ -1597,6 +1632,24 @@ def _sim_dashboard(arguments: argparse.Namespace) -> int:
     from mapgen.report import dashboard  # noqa: PLC0415
 
     try:
+        if arguments.serve:
+            from mapgen.report import live  # noqa: PLC0415
+
+            live.serve(
+                arguments.run_dir,
+                arguments.port,
+                lambda url: print(f"Serving {url} (Ctrl-C stops)", flush=True),
+                arguments.host,
+            )
+            return 0
+        if arguments.site:
+            from mapgen.report import site  # noqa: PLC0415
+
+            if arguments.out is None:
+                raise dashboard.DashboardError("--site needs --out, the folder to write")
+            for path in site.write_site(arguments.run_dir, arguments.out):
+                print(path)
+            return 0
         print(dashboard.write_dashboard(arguments.run_dir, arguments.out))
     except (dashboard.DashboardError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
@@ -1639,7 +1692,24 @@ def _add_dashboard_parser(sim_commands: "argparse._SubParsersAction[argparse.Arg
         ),
     )
     parser.add_argument("run_dir", type=Path, help="the training run folder")
-    parser.add_argument("--out", type=Path, default=None, help="the HTML file to write")
+    parser.add_argument("--out", type=Path, default=None, help="the HTML file to write (with --site: the folder)")
+    parser.add_argument(
+        "--site",
+        action="store_true",
+        help="write the multi-page curriculum site (overview, one page per stage, checkpoints, run info) into --out",
+    )
+    parser.add_argument(
+        "--serve",
+        action="store_true",
+        help="serve the live dashboard of the run folder on 127.0.0.1 and update it while the trainer writes",
+    )
+    parser.add_argument("--port", type=int, default=8000, help="the port of --serve (default 8000)")
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="the address --serve binds to and accepts in the Host header (default 127.0.0.1; "
+        "use the WSL address to open the page from Windows)",
+    )
     parser.set_defaults(handler=_sim_dashboard)
 
 
@@ -1934,7 +2004,12 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
     )
     _add_calibrate_fit_options(calibrate)
     calibrate.set_defaults(handler=_sim_calibrate)
-    for add_parser in (_add_smoke_parser, _add_calibrate_timing_parser, _add_confirm_parser):
+    for add_parser in (
+        _add_smoke_parser,
+        _add_calibrate_timing_parser,
+        _add_confirm_parser,
+        _add_export_regions_parser,
+    ):
         add_parser(sim_commands)
     evolve = sim_commands.add_parser(
         "evolve",
@@ -2043,7 +2118,7 @@ def _theater_upgrades(arguments: argparse.Namespace) -> int:
 
 def _theater_records(arguments: argparse.Namespace) -> int:
     try:
-        sys.stdout.write(theater.report_json(theater.load_path(arguments.theater)))
+        sys.stdout.write(theater.report_json(theater.load_path(arguments.theater, arguments.mode)))
     except (theater.TheaterError, OSError, ValueError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
@@ -2483,6 +2558,11 @@ def _add_theater_records_parser(commands: "argparse._SubParsersAction[argparse.A
         "theater",
         type=Path,
         help="the game's insurgency_misc_dir.vpk, a theater file, or a directory holding default.theater",
+    )
+    parser.add_argument(
+        "--mode",
+        help="read default_<mode>.theater (for example checkpoint) instead of default.theater; "
+        "the squads are defined in the mode theaters",
     )
     parser.set_defaults(handler=_theater_records)
 

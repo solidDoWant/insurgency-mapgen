@@ -63,14 +63,17 @@ SIM_SLOW_1_TESTS := tests/sim/test_calibrate.py
 SIM_SLOW_2_TESTS := tests/sim/test_calibrate_fit.py
 # Half of the other simulator files run in a fourth stage (`sim-2`), so that each stage ends well before its limit.
 SIM_2_TESTS := tests/sim/test_play.py tests/sim/test_play_loop.py tests/sim/test_checkpoint.py tests/sim/test_jax_cache.py tests/sim/test_jax_scripted.py tests/sim/test_jax_layered.py tests/sim/test_bench_explosives.py
+# Two more groups leave `sim` (stages `sim-3` and `sim-4`). Each extra stage adds a pytest pool to the one pod, and a fifth sim stage ran its sidecar out of memory, so the files are spread over these.
+SIM_3_TESTS := tests/sim/test_jaxcore.py tests/sim/test_level0exam.py tests/sim/test_render.py tests/generate/test_exploit_shadow.py tests/sim/test_screen.py tests/sim/test_aimexam.py tests/sim/test_shootexam.py tests/sim/test_positionalexam.py tests/sim/test_movementexam.py tests/sim/test_walks.py tests/sim/test_climbs.py tests/sim/test_doors.py tests/sim/test_jax_event_history.py tests/sim/test_jax_guns.py tests/sim/test_jax_policies.py tests/sim/test_jax_racking.py tests/sim/test_jax_resupply.py tests/sim/test_jax_spread.py tests/sim/test_jaxplay.py
+SIM_4_TESTS := tests/sim/test_level0env.py tests/sim/test_jax_stock.py tests/sim/test_policy_levels.py tests/sim/test_jaxbatch.py tests/build/test_puppet_brain.py tests/sim/test_exploit.py tests/sim/test_sanity.py tests/sim/test_jax_ammo_estimate.py tests/sim/test_level2env.py tests/sim/test_level2_sides.py tests/sim/test_level2_utility.py tests/sim/test_curriculum_trainer.py tests/sim/test_trainer.py tests/sim/test_level0_knobs.py tests/sim/test_level1_combat.py tests/sim/test_level1_stages.py tests/sim/test_level1env.py tests/sim/test_level1policy.py tests/sim/test_level_skills.py tests/sim/test_grenadeexam.py tests/sim/test_explosive_use.py tests/sim/test_explosives.py tests/sim/test_batch_policy.py tests/sim/test_batch_reload_throw.py
 # The slow solver property tests run in their own stage (`solve`), in parallel with `unit`.
 SOLVE_TESTS := tests/generate/test_solvers.py tests/generate/test_held_territory.py
-# The whole-pipeline tests and the calibration smoke test run in a master-only stage that runs last (`sim-pipeline`).
+# The whole-pipeline tests, the heaviest level-2 and curriculum tests (they only need spare workers: the stage runs alone, last) and the calibration smoke test run in a master-only stage (`sim-pipeline`).
 # The smoke test runs alone in its process, so its peak memory is the peak of its own run.
 SMOKE_TESTS := tests/smoke
-SIM_PIPELINE_TESTS := tests/sim/test_calibrate_grouped.py tests/sim/test_calibrate_pipeline.py tests/sim/test_suspect_runs.py tests/sim/test_calibrate_progress.py tests/sim/test_evolve.py tests/sim/test_calibrate_loss_terms.py tests/sim/test_confirm.py tests/sim/test_fit_noise.py tests/sim/test_xlaflags.py tests/sim/test_jax_buckets.py
+SIM_PIPELINE_TESTS := tests/sim/test_calibrate_grouped.py tests/sim/test_calibrate_pipeline.py tests/sim/test_suspect_runs.py tests/sim/test_calibrate_progress.py tests/sim/test_evolve.py tests/sim/test_calibrate_loss_terms.py tests/sim/test_confirm.py tests/sim/test_fit_noise.py tests/sim/test_xlaflags.py tests/sim/test_jax_buckets.py tests/sim/test_level2exam.py tests/sim/test_level2stage.py tests/sim/test_curriculum_run.py
 SPLIT_IGNORE := $(foreach t,$(SIM_TESTS) $(SOLVE_TESTS) $(SMOKE_TESTS),--ignore=$(t))
-SIM_FAST_IGNORE := $(foreach t,$(SIM_SLOW_TESTS) $(SIM_2_TESTS) $(SIM_PIPELINE_TESTS),--ignore=$(t))
+SIM_FAST_IGNORE := $(foreach t,$(SIM_SLOW_TESTS) $(SIM_2_TESTS) $(SIM_3_TESTS) $(SIM_4_TESTS) $(SIM_PIPELINE_TESTS),--ignore=$(t))
 PYTEST_ARGS = -n $(PYTEST_WORKERS) --dist worksteal --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run" --durations=10
 
 .PHONY: test-py
@@ -98,6 +101,16 @@ test-sim-py: ## Run the JAX simulator tests except the slowest files (the CI `si
 test-sim-2-py: ## Run the second half of the JAX simulator test files (the CI `sim-2` stage).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SIM_2_TESTS)
+
+.PHONY: test-sim-3-py
+test-sim-3-py: ## Run the third group of JAX simulator test files (the CI `sim-3` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_3_TESTS)
+
+.PHONY: test-sim-4-py
+test-sim-4-py: ## Run the fourth group of JAX simulator test files (the CI `sim-4` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_4_TESTS)
 
 .PHONY: test-sim-pipeline-py
 test-sim-pipeline-py: ## Run the whole-pipeline JAX simulator tests and the calibration smoke test at the same time (the master-only CI `sim-pipeline` stage).
@@ -129,7 +142,7 @@ test-scripts: ## Run the tests of the agent, CI and check scripts (the two slow 
 	@./scripts/ci/timed.sh scheduler_test.py ./scripts/agents/scheduler_test.py & p1=$$!; \
 	./scripts/ci/timed.sh wait-ci_test.sh ./scripts/agents/wait-ci_test.sh & p2=$$!; \
 	status=0; \
-	for t in ./scripts/agents/wait-deploy_test.sh ./scripts/ci/test-guard_test.py ./scripts/ci/builder-image-tag_test.py ./scripts/ci/image-superseded_test.py ./scripts/ci/harbor-trust_test.py ./scripts/ci/stage-memory_test.py ./scripts/ci/fast-lane_test.py ./scripts/acceptance-scoreboard_test.py ./scripts/scoreboard_test.py ./scripts/check-images_test.py ./scripts/check-tracking-ids_test.py ./scripts/check-game-files_test.py; do \
+	for t in ./scripts/agents/wait-deploy_test.sh ./scripts/ci/test-guard_test.py ./scripts/ci/builder-image-tag_test.py ./scripts/ci/image-superseded_test.py ./scripts/ci/run-superseded_test.py ./scripts/ci/harbor-trust_test.py ./scripts/ci/stage-memory_test.py ./scripts/ci/fast-lane_test.py ./scripts/acceptance-scoreboard_test.py ./scripts/scoreboard_test.py ./scripts/check-images_test.py ./scripts/check-tracking-ids_test.py ./scripts/check-game-files_test.py; do \
 	./scripts/ci/timed.sh "$$(basename $$t)" "$$t" || status=1; done; \
 	wait $$p1 || status=1; wait $$p2 || status=1; \
 	exit $$status
@@ -141,6 +154,10 @@ test: test-py test-scripts ## Run the unit and property tests (corpus tests excl
 corpus-check: ## Run the corpus tests against the official corpus (MAPGEN_CORPUS, default /workspace/corpus; MAPS="a_coop b_coop" for some maps). Skips with a message when the corpus is missing. Needs MAPGEN_LIVE_TESTS=1 in the environment (agents may set it for this target only).
 	@[ "$${MAPGEN_LIVE_TESTS:-}" = 1 ] || { echo "corpus-check: the corpus tests skip unless MAPGEN_LIVE_TESTS=1 is set: run 'MAPGEN_LIVE_TESTS=1 make corpus-check'" >&2; exit 1; }
 	MAPGEN_CORPUS_MAPS="$(MAPS)" $(UV_RUN) pytest -m corpus --durations=0
+
+.PHONY: dashboard-shots
+dashboard-shots: ## Save full-page PNGs of the dashboard at 1920 and 1440 px: make dashboard-shots [RUN=run-folder] [OUT=/tmp/dashboard-shots].
+	./scripts/screenshot-dashboard.sh $(RUN) $(OUT)
 
 .PHONY: corpus-ranges
 corpus-ranges: ## Rewrite src/mapgen/generate/corpus_ranges.json (the ranges the prompts quote) from the corpus on the VM: runs `mapgen corpus run` into build/corpus-run first. Commit the result.

@@ -4,7 +4,11 @@
 
 The policy is a small Flax MLP that reads only the current observation. It gives a move offset (Gaussian), and two yes or no choices: aim at the target, and fire. A separate head gives the value. Optax (Adam) is the optimiser, and rlax gives the PPO loss and the advantage estimate. The policy has about 11,000 parameters. On 2 CPU threads, one greedy step for 16 bots takes about 0.1 ms at the 99th percentile.
 
-Two configurations ship in `trainer/`. `smoke.yaml` is the CPU smoke run: on the VM it takes about 40 seconds and plays about 38,000 episodes per minute. `config.yaml` is the stage run for the RTX 4090. Its comment gives the expected length.
+Three configurations ship in `trainer/`. `smoke.yaml` is the CPU smoke run of the single stage: on the VM it takes about 40 seconds and plays about 38,000 episodes per minute. `gpu-smoke.yaml` is the GPU smoke run of the level-0 curriculum: movement, then aim, a few minutes on an RTX 4090, with at least two checkpoints and an exam for each stage, and replay records. It sets `continue_after_cap`, so aim starts even when movement does not pass its exam: it checks that the run works, not that the stages pass. `config.yaml` is the full level-0 curriculum run for the RTX 4090. Its comment gives the expected length. `trainer/run.sh` runs any of them.
+
+A config that has `curriculum: level0` runs the level-0 sub-stages in order through the curriculum trainer (see the next section) instead of one stage. Movement takes at most `bc_steps + ppo_iterations` steps, aim takes at most `aim_iterations`, move-and-shoot takes at most `shoot_iterations`, positional `positional_iterations` and grenades `grenade_iterations`; `checkpoint_every` counts steps of one stage. A stage must pass its exam to hand its best checkpoint to the next one, unless `continue_after_cap` is set. The grenade stage needs `corpus` or `region_files`, because it throws on regions with a collision mesh; it loads the positional checkpoint into its trunk and adds a new throw head. The run stops before the first sub-stage that has no environment yet, and says so. `corpus` (or the region files) reaches all five environments. The command prints its process number and writes it to `train.pid` in the run folder. Stop a run with `kill PID`, never with a pattern match on command lines. SIGTERM stops at the next checkpoint.
+
+Run the same command again to continue. The folder holds `stages.json` and `exams.json`, so finished stages are kept and a stage that was stopped continues from its last checkpoint. The movement checkpoint holds the optimiser too, so a resumed movement stage gives the same bytes as one run. An aim checkpoint holds the weights only, so a resumed aim stage restarts its optimiser. A sub-stage that gets its environment later is trained by running the command again on the same folder: the run continues from the stage that had no environment, starting from the best checkpoint of the stage before it.
 
 The run folder is the folder of the config, or `--run-dir`. The trainer writes nothing outside it:
 
@@ -15,10 +19,48 @@ The run folder is the folder of the config, or `--run-dir`. The trainer writes n
 | `metrics.jsonl` | One line per `log_every` steps, and at the warm start: `step`, `stage`, `phase` (`bc` or `ppo`) and the losses. PPO lines also have the mean episode `return`, and the total `episodes` and `env_steps`. |
 | `exams.json` | Schema `trainer_exams`. At each checkpoint: the greedy policy and the scripted controller on fixed episodes of the training maps and of the hold-out maps (path error, hit rate, return). `improved_over_warm_start` says if the return on the training maps beats the warm start. | The dashboard shows one row for each exam in it.
 | `replays/step-N.json` | Schema `trainer_replay`. The exam episodes on the training maps at that checkpoint. `bot`, `route_points`, `target_track` and `hits` hold the whole episode in Hammer units. `positions`, `targets` and `time_step` are what `mapgen sim exam-replays` draws. The target is drawn at the point where it ends the episode. |
+| `replays/step-N.episode-K.light.json` | Schema `episode-light/1` (`mapgen.report.episode_schema`). One light record for each exam episode K of the training maps at that checkpoint: the exam seed, the episode index, the checkpoint step, the code commit, the action code of each bot at each tick, and the positions of both bots about every second. |
 
 The trainer prints the episodes per minute to standard error. The rate depends on the machine, so it is not in the run folder.
 
 A run is a function of the seed and the step. Run the command again to resume from the last checkpoint: the result is the same as an uninterrupted run. SIGTERM stops with a checkpoint first. A different config in an existing run folder is refused.
+
+## The curriculum and its stages
+
+The curriculum definition is `mapgen.sim.curriculum`. Each stage declares its name and level, its switches, its exam metrics, its pass rules, and the stage whose checkpoint it starts from (`starts_from`). It also declares two limits:
+
+- `plateau_window`: the number of last checkpoints that the hold-out exam must stay inside its spread for (default 4).
+- `step_cap`: the most training steps that the stage can take (default 1,000).
+
+Level 0 is five ordered sub-stages: `level0-1-movement`, `level0-2-aim`, `level0-3-move-and-shoot`, `level0-4-positional-primitives` and `level0-5-grenades`. Each one starts from the best checkpoint of the one before it. The pass rules of movement, aim and move-and-shoot use the path error and the hit rate against the scripted controller, and the return against the warm start. Positional primitives have their own exam (see their sub-stage page). The grenade sub-stage has its own exam (see "The grenade sub-stage").
+
+`mapgen.sim.curriculum_trainer.CurriculumTrainer` runs the stages in order in one run folder. Each stage trains in an environment, which you give to the trainer by the stage name. No level-0 sub-stage has an environment yet, so a run stops before the first one and says so. A run can start at a named stage from a given checkpoint (`run(start=..., checkpoint=...)`). The step count continues from the step in the checkpoint file name.
+
+The trainer examines a stage at each checkpoint. The stage ends by one of these rules:
+
+1. If the best checkpoint passes every pass rule and the stage plateaued, the stage passed. A plateau means that over the last `plateau_window` checkpoints, each declared metric on the hold-out maps stayed within the exam's own spread, or within 5% of its own value if that is larger.
+2. If the stage reaches `step_cap` and its best checkpoint passes, the stage passed with "capped, not plateaued".
+3. If the stage reaches `step_cap` and its best checkpoint does not pass, the stage failed and the run stops.
+4. If the last 3 exams are each more than 0.1 below the best exam's margin, the stage collapsed. It stops at once. If its best checkpoint passes, the stage passed with "passed, stopped at best checkpoint after collapse" and the next stage starts from that best checkpoint. Otherwise it failed.
+
+The best checkpoint is the one with the largest pass margin. A rule with no value in an exam (for example a terrain kind that no episode reached) does not hide that exam from the ranking. The next stage starts from the best checkpoint, not from the last one.
+
+The curriculum trainer writes these files to the run folder. The dashboard (`mapgen sim dashboard`) reads them.
+
+| Path | Content |
+|---|---|
+| `curriculum.json` | The curriculum definition, with `starts_from`, `plateau_window` and `step_cap` for each stage. |
+| `stages.json` | For each stage that started: `state`, `passed`, `plateaued`, `plateau_from` and `plateau_to` (the first and last step of the plateau), `capped`, `collapsed`, `best_checkpoint`, `margin`, `checkpoints`, `starts_from_checkpoint` and `result`. |
+| `exams.json` | Schema `trainer_exams`. Each exam with its `stage` and `step`. The hold-out part has a `spread` for each metric. |
+| `checkpoints/step-N.msgpack` | The checkpoint that the stage environment saves. |
+
+The files do not contain clock times, so two runs with the same environments give the same bytes.
+
+## Reload and throw orders in the batch core
+
+`TeamOrders` has three optional fields: `reload`, `throw_kind` (an index into `KINDS`, or -1) and `throw_area` (a nav area id, or -1). A policy that sets them is a learned policy. `mapgen.sim.jaxmotor.command(intents, requests=True)` fills them from the level-0 intents. A policy that leaves them `None` is scripted: its guns keep the automatic tactical reload, and its throws come from the explosive command table.
+
+`JaxPolicies` publishes the requests of the last decision step in the core state. `JaxEngagement` passes a reload request to the gun, which starts the reload only if the gun is idle and a reload can add rounds. `JaxExplosives(..., policy_throws=True)` gives each agent one command slot for its throws. A throw does nothing if the agent holds none of that kind, if the area is not on the map, or if the agent's last throw is still in the air. Put `JaxPolicies` before `JaxExplosives` in the hook list.
 
 ## The level-0 training environment
 
@@ -41,25 +83,51 @@ Both bots move and aim through `jaxmotor.motor_step`. The played rounds do not c
 | `episode_seconds`, `dt` | 5.0, 0.1 | Episode length and step, in game seconds. |
 | `map_sizes`, `map_seeds` | corridor and corner 4, 8, 16; rooms 2, 3; 4 seeds | The micro-maps. |
 | `knob_ranges` | reaction time 0.15 to 0.6 s; aim spread 0.5 to 4 degrees; tracking lag 0.05 to 0.3 s; decision noise 0 to 0.2 s | The ranges of the knobs, sampled per episode. |
-| `reward_weights` | `path_error` 0.01, `hit` 1.0 | Reward per step: minus the weight times the path error, plus the weight for a hit. |
+| `reward_weights` | `path_error` 0.01, `hit` 1.0 | Reward per step: minus the weight times the path error, plus the weight for a hit. It may also name `goal` (plus, on the step the bot first reaches the goal), `time` (minus, per second before it has) and `fall` (minus, per step the bot is far below the route). They default to 0. |
 | `stage` | `LEVEL0_STAGE` | The feature switches: no respawns, counterattacks, objectives or teammates. |
 
 The policy sees its own knobs in `Observation.knobs`. Decision noise holds the policy's intent back by 0 to `decision_noise` seconds, with a new draw at each step. The applied intent never goes back to an older one. The stage removes the level-0 primitives (pie corner, peek, strafe and shoot) and nav-area moves from every intent, because it does not teach them.
 
+### The slide switch
+
+The `slide` feature switch (`mapgen.sim.features.Features`, off by default) gives a level-0 bot the slide. With it off, the stage drops every slide intent, and the action and observation layout does not change, so existing checkpoints load and a run gives the same bytes as before. The level-0 stages and the GPU run keep it off.
+
+With it on (`Level0Config(stage=CurriculumStage(name, Features(..., slide=True)))`), the intent field `slide` of the policy takes effect. `mapgen.sim.trainer.to_intent` reads it from one extra action column after the `ACTION` columns. A bot that has moved at full run speed for at least 1.5 s then slides: 136.7 units in 0.531 s along its last move, at 270 units per second for the first 0.4 s, and it cannot fire while it slides. A second slide needs 1.5 s after the end of the first. The game measured both 1.5 s values as sliding. Shorter sprints and pauses between 1.2 and 1.5 s are not measured, so the simulator uses the 1.5 s bound. The numbers are in `mapgen.sim.jaxmotor`.
+
 ## The level-2 training environment
+
+`mapgen.sim.level1env` is the environment of the level-1 stages: a batch of rounds on one region of a stock map (cut by `region_sim_map`), on the JAX core. `Level1Env.step(action)` gives each learner one goal (`Action`: kind, area, watch point, route areas) and plays one decision step (0.1 game seconds) of the level-1 skills and level 0. Goals and spawns are nav areas of the region. Opponents are passive, or shoot what they see. Level 0 is frozen (`scripted_level0`, or `frozen_level0` for a checkpoint: no gradient reaches it). The environment gives no reward, only what happened in the step (`StepInfo`). `level1_envs` builds environments from sampled regions and never plays held-out maps unless asked. With `combat` on (the default) every bot has the gun of its class kit, so `Observation.ammo` and `Observation.magazines` fall as it fires and rise when it reloads. Each episode samples, from the seed, every bot's level-0 knobs (`KNOB_RANGES`) and the server settings (`sample_settings`). Both are in the observation (`knobs`, `settings`). The reaction time changes the engagement; the other knobs are inputs for a learned level 0. With the stage's `respawns` switch on, the region gets one synthetic stage whose spawn zones are the areas the bots spawn in, and the reinforcement waves of the checkpoint rules (the sampled wave counts and dead ratios) bring dead bots back there. With the switch off nobody respawns.
 
 `mapgen.sim.level2env` is a batch of rounds on one stock map, on the JAX core. The attackers' team commander is the learner. About once a game second (its `replan_interval` knob) it gets a `CommanderObs` and returns one order per attacker. The level-1 skills and level 0 play the orders in between. The defenders are the scripted layered policy, the fixed benchmark.
 
-- **Orders.** An order is a kind (follow a route, move to an area, hold an area, or none), a target and a start time. `goals_of` is the only function that knows this encoding, so it is the one place to change. No order names a tactic. Groups, flanks and splits come from what a policy does with the orders of several bots.
+- **Orders.** An order is one row per attacker: a group, a goal area, a route (or none), a posture (aggressive, cautious, hold or overwatch), a start delay, an optional group to sync with, a utility and a utility area. The utility is one explosive kind (`frag`, `smoke` or `launcher`) thrown at the utility area, once per order. It is masked off when the stage's `Features.explosives` switch for that kind is off, when the bot carries none of it (every agent has the same fixed kit, `Level2Config.kit`), or when the area is not on the map. A stage with an explosive on needs the map's explosive tables (`Level2Env(..., explosive_tables=...)`) and adds the explosives hook; a stage with none plays as before. `flash` is a switch of `Features` that the simulator does not act on yet. `loadout_variety` acts only on the rounds that `mapgen.sim.jaxplay` plays ([sampled class kits](sim-policy.md)). This environment keeps one fixed kit. `goals_of` is the only function that knows this encoding. It maps each posture to a level-1 goal by a fixed table. Bots of one group that hold the same area spread over the areas within 600 units of it, nearest first. `depart_times` sets start times: a synced group leaves so that it arrives with the group it names, by the walk table's travel times, give or take the `sync_jitter` knob. A bot whose order does not change keeps its start time. No order names a tactic. Groups, flanks and splits come from what a policy does with the orders of several bots.
+- **Reward.** `step` returns the attackers' and defenders' reward for one second: objectives taken, objectives kept through their counterattack, the round won, enemy lives taken and own lives lost (`RewardWeights`). The defenders get the opposite. No term names an order or a place.
 - **The stages** are `LEVEL2_STAGES`. Each one sets its feature switches (`mapgen.sim.features`). A new switch, `stages`, keeps the first N stages of the map.
-- **Per-episode inputs.** `sample_episode(config, seed)` draws each bot's skill (used as its reaction time), the team skill composition, the server settings (about ±50%) and the commander knobs. All of them are in `CommanderObs`. Today the re-plan interval, the group limit and the number of routes considered change play. The other commander knobs are inputs only.
+- **Per-episode inputs.** `sample_episode(config, seed)` draws each bot's skill (used as its reaction time), the team skill composition, the server settings (`settings.sample_settings`; the stage decides whether counterattacks happen) and the commander knobs. All of them are in `CommanderObs`. Today the re-plan interval, the group limit and the number of routes considered change play. The other commander knobs are inputs only.
+- **Either side.** `Level2Config.learner` is `attack` or `defend`. The learner commands that side. `step(commander, opponent)` takes the other side's commander from the caller, one per episode, so the trainer can play self-play, a hall-of-fame checkpoint or a benchmark (the scripted attack commander). The attackers are always commanded. The defenders are commanded when the learner defends or `opponent_commanded` is on; otherwise they are the scripted layered policy (the scripted-defenders benchmark). Both sides use the same order encoding. `observation(side)`, `set_orders(..., side=)`, `standing_orders(side)` and `move_areas(side)` take the side, and `CommanderObs.side` (0 attack, 1 defend) is a model input. Both sides share the episode's knobs. The side changes nothing else: the same orders give the same rounds. `StepReward.of(side)` is a side's own reward; the sides are zero-sum.
+- **Credit per group.** `member_credit()` gives, for each agent and the last step, the enemy lives its gunfire took, its own life lost and the objectives it took (it stood in the objective's zone when it fell; an objective that a launcher destroys from outside the zone has no taker). `group_credit(side)` sums them over each group of the standing orders (`MAX_GROUPS` columns): lives taken and lost at the life weight, and the objective weight once for each group with a taker. A group is credited with its own members only. `spirit_credit(tau, side)` blends the team's reward and the group's credit per bot: `tau` times the team plus `1 - tau` times the group.
+- **Mid-round starts.** `Level2Env.save()` gives a `RoundState`: the state of every round and the environment's own bookkeeping, at a step boundary. `RoundState.to_bytes()` is the same bytes for the same state. `Level2Env.from_state(sim_map, config, state)` starts from it, and runs on exactly as the run that saved it (the same map, stage, seed, rounds and episode, or it refuses). `saved_scripted_round(...)` saves the state of the scripted rounds after a number of game seconds, and refuses a map that is not in the training maps it is given. `start_time(seed, limit)` samples the time.
 - **The scripted commander** is `scripted_commander(sim_map)`. It has the same interface as a learned policy.
 
-Rewards, the exam and training are not part of it yet.
+The exam and training are not part of it yet.
+
+## Regions of the stock maps
+
+A micro-map has no height, no stairs, no ladders and no cover. `mapgen.sim.regions` samples regions of the stock maps instead. A region is the nav areas within 600 units of walking from one anchor area (at most 24 areas, nearest first), taken from the simulator map as played. It keeps:
+
+- the height of every area centre, so a route climbs and drops;
+- the stairs, drops, jumps and ladders as the edges between areas;
+- `visible`, which areas see each other. Sight is traced through the collision mesh of the map, which includes the collision models of static props. A target behind a prop is out of sight.
+
+`sample_regions(sources, count, seed, holdout=...)` is a function of its seed. A training sample never uses a held-out map. A hold-out sample uses nothing else. The held-out maps are the four that the calibration keeps out of its fit (`calibrate.split` with its seed). `min_height_span` asks for regions that span at least that many units of height. `load_sources(corpus)` reads the thirteen stock maps. `export_sources(corpus, out)` writes the derived files of the same sources into one folder: the simulator map files and the collision mesh with the static props applied (`<map>.simmesh.npz`, with a schema name and version). It writes no game file. `load_exported_sources(folder)` reads that folder alone, with no BSP, nav or models, and gives the same regions, byte for byte. Level 1 uses the same sampler.
+
+The environment plays regions when `Level0Config.region_sources` is set. A hit needs the target in sight in the region's `visible` matrix. With `vertical_targets`, the target starts at least 48 units above or below the bot when the region has such an area.
+
+In the trainer, set `corpus` in `config.yaml` to the corpus folder (and `region_count`, default 64; `region_maps` limits the stock maps, at least one held-out and one training map). The behaviour-cloning warm-up (steps 1 to `bc_steps`) plays micro-maps. The PPO steps play training regions. The exams play training regions and held-out regions. On a host with no game files, set `region_files` to a folder that `mapgen sim export-regions` wrote instead. Set one of the two keys, not both. Without either key, every step plays micro-maps. The run steps do not change, except that the config names the corpus.
 
 ## The level-0 exam
 
-`mapgen.sim.level0exam.run(policy, benchmark=..., warm_start=..., inference_p99_ms=...)` runs the exam of the level-0 stage. Any policy with the environment's signature can sit it. The exam plays the hold-out micro-maps only, with the feature switches of the stage's training configuration. It plays four skill settings. Low, mid and high set every knob to the worst end, the middle and the best end of its training range. Mixed samples the whole range for each agent. Each setting gives the hit rate and the mean path error.
+`mapgen.sim.level0exam.run(policy, benchmark=..., warm_start=..., inference_p99_ms=...)` runs the exam of the level-0 stage. Any policy with the environment's signature can sit it. The exam plays the hold-out micro-maps only (or, when the training configuration has `region_sources`, regions of the held-out stock maps that span at least 64 units of height, with the target above or below the bot), with the feature switches of the stage's training configuration. It plays four skill settings. Low, mid and high set every knob to the worst end, the middle and the best end of its training range. Mixed samples the whole range for each agent. Each setting gives the hit rate and the mean path error.
 
 The stage passes when all of these are true:
 
@@ -69,3 +137,156 @@ The stage passes when all of these are true:
 - `inference_p99_ms`, from `mapgen sim infer-bench` on the checkpoint, is under 2 ms.
 
 The results are deterministic JSON (`level0_exam`, with a schema version). `write` puts them in the run folder as `level0_exam.json`. `card_lines` gives the progress card lines, for example "aim: hits 62% of moving targets at human reaction times, was 31%".
+
+## The movement sub-stage and its exam
+
+The first level-0 sub-stage trains movement alone. Set `stage: movement` in `config.yaml`, or run it in the curriculum with `mapgen.sim.movementstage.MovementEnvironment` (the `StageEnvironment` of this stage). The reward counts four outcomes and no hit (`curriculum.MOVEMENT_REWARD`): minus 0.01 for each unit from the route's point of that moment (path progress), plus 5 on the step the bot first reaches the goal, minus 0.5 for each second before it has, and minus 2 for each step it is fallen. The exam spread of each metric is the change in the hold-out score when the same policy sits the exam with another seed. The warm-up steps play flat micro-maps. The PPO steps play regions of the stock maps, so the bot meets stairs, slopes, ladders and drops.
+
+At each checkpoint the exam adds the numbers of `mapgen.sim.movementexam` to `exams.json`, for the policy and for the scripted mover. It plays regions of the held-out maps, with every skill knob at the middle of its range. Each episode has a goal, the point of the route that the scripted mover reaches after 80% of the episode. The episode reaches the goal when the bot comes within 48 units of it. Its time is the first such moment, or the whole episode if it never gets there. A fall is a step where the bot is more than 96 units below the route.
+
+Each episode has a terrain kind: the hardest kind on its route, in the order ladder, drop, stairs, slope, flat. A walk edge is flat if it rises less than 4 units, a slope if it rises less than half a unit per unit walked, and stairs above that. Jump edges count as stairs. The exam reports `reach_rate_<kind>`, `time_<kind>`, `fall_rate_<kind>` and `episodes_<kind>` for each kind.
+
+The stage passes (`level0-1-movement` in `mapgen.sim.curriculum`) when, for each of the five kinds, on the hold-out regions:
+
+- the reach rate is at most 0.05 below the scripted mover's;
+- the mean time is at most 0.25 s above the scripted mover's;
+- the fall rate is at most 0.05 above the scripted mover's;
+- the return on the training regions beats the warm start.
+
+A kind that has no episodes in the exam does not pass. `movementexam.passes` also needs at least 4 episodes of a kind. `Level0Config.fixed_maps` runs an exam on regions you give.
+
+## The aim sub-stage
+
+`mapgen.sim.aimexam` and `mapgen.sim.aimstage` are the second level-0 sub-stage. `aimstage.AimEnvironment(train_config)` is its `StageEnvironment` for the curriculum trainer. It trains the level-0 network with PPO on the level-0 environment. One episode in four has each target kind:
+
+| Kind | The target |
+|---|---|
+| `static` | Stands still where it starts. |
+| `moving` | Walks its seeded walk at `MAX_SPEED`. |
+| `above`, `below` | Stands still on a floor at least 48 units above or below the bot. A bot with no such floor on its map starts at the end of a pair of areas that has the height difference. |
+
+The reward counts outcomes only: a step with a hit pays the hit weight, and there is no path term. More hits and an earlier first hit pay more. The stage uses the same motor as the played rounds, so the reaction time, aim spread, tracking lag and speed limits (`mapgen.sim.limits`) apply to every action. It starts from the checkpoint of the movement sub-stage, or from a new network. Its checkpoint holds the weights only.
+
+The exam of the trainer plays the greedy policy and the scripted controller on the training and hold-out maps, and gives the hit rate of each kind and the return. `aimexam.run(policy, benchmark=..., warm_start=...)` is the full exam, on the hold-out maps, with the skill sweep (low, mid, high, mixed). It gives the hit rate and the time to first hit (the episode length when there is no hit) for each kind and setting. The stage passes when all of these are true:
+
+- For every kind and setting, the hit rate is no more than 0.05 below the scripted benchmark's, and the time to first hit is no more than 0.5 s above it.
+- For every kind, the hit rate at the mixed setting is higher than the warm start's.
+- For every kind, the hit rate does not fall from low to mid to high skill.
+
+The curriculum declares the hit rate of each kind (within 0.05 of the scripted benchmark, on the hold-out maps) and the return (above the warm start, on the training maps) as the rules the trainer checks. The results are deterministic JSON (`aim_exam`, with a schema version).
+
+## The move-and-shoot sub-stage
+
+The third level-0 sub-stage trains a bot to follow its route and fire at a walking target (`mapgen.sim.shootstage.MoveAndShootEnvironment`). It may keep walking while it fires (strafe-shooting) or stop and fire (stop-to-shoot). It chooses which, because only the primitives are programmed. The reward counts outcomes only: the hit weight (1) for each hit, minus 0.01 for each unit from the route's point of that moment. The stage uses the same motor as the played rounds, so the speed limit, reaction time, aim spread and tracking lag apply to every action. The simulator has no speed-dependent spread yet, because the game's formula is not measured. The stage starts from the checkpoint of the aim sub-stage, or from a new network. The cap is `shoot_iterations` steps. The target never fires, so the reward has no damage-taken term yet.
+
+The exam of the trainer gives the path error, the hit rate and the return on the training and hold-out maps, with the `spread` of each. `shootexam.run(policy, benchmark=..., warm_start=...)` is the full exam on the hold-out maps at the four skill settings. The stage passes when all of these hold:
+
+- At every setting, the hit rate is no more than 0.05 below the scripted benchmark's, and the path error is no more than 5 units above it.
+- The mixed-setting return beats the warm start's.
+- The hit rate never falls from low to mid to high skill.
+
+## The positional sub-stage
+
+`mapgen.sim.positionalexam` and `mapgen.sim.positionalstage` are the fourth level-0 sub-stage: peeking and corner slicing around the cover of a stock-map region. `positionalstage.PositionalEnvironment(train_config)` is its `StageEnvironment`. In this stage, and only in this stage, the intents of the network can carry a primitive (`Level0Config.primitives`); the earlier stages drop it. The network has five choice bits: aim at the target, fire, peek, pie corner and side. A peek goes sideways about the target's position. A pie corner sweeps around the move point of the action.
+
+Each episode is one of two scenarios. The target stands still in an area that the bot's start cannot see. The route of the bot is the opening: an area that sees the target, given to the network as the waypoint.
+
+| Kind | The start |
+|---|---|
+| `peek` | 40 units to the side of the opening. A peek toward it puts the bot in the opening for 0.4 s, then back. |
+| `corner` | 60 units from the opening, a quarter turn from the target's line. A pie corner around the opening ends on the line. |
+
+The scenario picks, from 256 random pairs of areas, one whose start is hidden. A region with no such pair gives the best pair it has. A micro-map has no cover, so there it is only a warm-up.
+
+The reward counts outcomes only: a hit pays 1, and each step in the target's sight costs 0.2. It names no primitive: the network may peek, slice, walk or stand. The target never fires, so the time in its sight (`exposed_seconds`) stands for the damage taken. The stage starts from the checkpoint of the move-and-shoot sub-stage, clones `scripted_positional` for `bc_steps` steps, then trains with PPO. Its checkpoint holds the weights only.
+
+The full exam, `positionalexam.run(policy, benchmark=..., warm_start=...)`, plays both kinds on the hold-out maps at the four skill settings. The stage passes when all of these are true:
+
+- For every kind and setting, the hit rate is no more than 0.05 below the scripted controller's, and the exposed seconds are no more than 0.25 above it.
+- For every kind, the hit rate at the mixed setting is higher than the warm start's.
+- For every kind, the hit rate does not fall from low to mid to high skill.
+
+The curriculum declares the same hit-rate and exposure rules for the trainer. The results are deterministic JSON (`positional_exam`, with a schema version).
+
+## The grenade sub-stage
+
+`mapgen.sim.grenadeenv`, `mapgen.sim.grenadeexam` and `mapgen.sim.grenadestage` are the fifth level-0 sub-stage. `grenadestage.GrenadeEnvironment(train_config)` is its `StageEnvironment`. One episode is one grenade, a frag or a smoke, thrown from one area of a stock-map region to the centre of another, 250 to 1100 units away. The stage needs the region sources with their collision meshes (a run with a corpus has them). The policy gives the yaw, the pitch, the throw mode (overhand or underhand) and the cook time. The geometry is a fact of the map, found by casting the aimed arcs against the collision mesh, as `mapgen.sim.explosives.throw_reach` does:
+
+| Geometry | The way to the target |
+|---|---|
+| `open` | The low arc to the target is clear. |
+| `over` | The low arc is blocked and the high arc is clear. The grenade must go over the cover. |
+
+The exam reports each thrown kind and geometry (`frag_open`, `frag_over`, `smoke_open`, `smoke_over`), because the fuses differ (4 s and 3.5 s, from the theater). A bank shot off a wall is left out: nobody has measured the bounce.
+
+The flight uses only read or measured numbers: the theater's throw speeds and fuses, the navigation gravity and the collision mesh. An overhand throw leaves the hand 1.81 s after the press and its fuse starts 1.39 s after the press. An underhand throw leaves after 1.48 s and its fuse starts then. A cook longer than the release time holds the grenade, so it goes off sooner after it leaves the hand. The game has not measured what a grenade does after it touches something. So the model stops a grenade at its first contact with the mesh, puts the blast there, and counts the time from the contact to the blast as time on the ground.
+
+The network is the level-0 network with throw outputs added. The throw is written into the input of the level-0 actor, whose first two layers are frozen. A new throw head reads their hidden layer and the throw, and gives the four outputs. A checkpoint of an earlier sub-stage loads for every weight it has, and the head starts from the seed, so a run continues from the checkpoint of the positional sub-stage. This stage's own checkpoint holds the level-0 weights and the head, and resumes as the other stages do. The weights of the earlier sub-stages never change here.
+
+The reward counts outcomes only: the share of the blast's damage that reaches the target (the frag's linear falloff over its radius, for both kinds), less 0.1 for each second the grenade lies on the ground before it goes off. A new head first clones the scripted throwers (`bc_steps` steps), then trains with a policy gradient (`grenade_iterations` steps at most). The scripted throwers are this project's own design: a low arc in the open and a high arc over cover, thrown overhand with no cook.
+
+The stage passes (`level0-5-grenades` in `mapgen.sim.curriculum`) when, for each thrown kind and geometry on the hold-out maps:
+
+- the share of throws that go off within 150 units of the target is at most 0.05 below the scripted thrower's;
+- the mean distance of the blast to the target is at most 20 units above the scripted thrower's;
+- the mean seconds on the ground before the blast are at most 0.25 s above the scripted thrower's;
+
+and the return on the training maps beats the warm start. `grenadeexam.run(policy, benchmark=..., warm_start=...)` is the full exam on the hold-out maps. Its results are deterministic JSON (`grenade_exam`, with a schema version).
+
+## Light replay records and re-simulation
+
+The trainer records nothing per tick while it trains. At each checkpoint it writes one light record for each exam episode (above). The exam plays the greedy policy with its move offset snapped to a grid of 1/256 of an area spacing (and clipped to plus or minus 2 spacings). `mapgen.sim.episode_record` packs one action into one integer, so the record holds the exact action. A bot with no chosen action (the passive target) records 0.
+
+On a checkpoint with 32 exam episodes of 5 seconds, a record is about 3.2 KB and a checkpoint holds about 100 KB of records. Writing them takes about 25 ms, against about 0.7 s for the exam itself on the CPU. A checkpoint file is kept for every checkpoint: the trainer deletes none, so every record has its checkpoint.
+
+`mapgen.sim.resim.resimulate(run_dir, step, episode)` rebuilds one episode. It resets the exam batch from the recorded seed, plays the episode with the recorded actions forced, and writes the fields the curriculum stage declares for each tick and bot (`episode-full/1`). The policy value, the top action probabilities and the entropy are recomputed from the checkpoint at that step. It compares the positions with the keyframes. When a position is more than `TOLERANCE` (2 units) from a keyframe, the status is `drifted`. With the checkpoint missing, the status is `cannot-rebuild`. The result is cached as `replays/step-N.episode-K.full.json`, tied to the hash of the light record. `mapgen sim exam-replays` still draws its GIFs from `replays/step-N.json`.
+
+## Watching a run live
+
+Open a second WSL terminal while the trainer runs, and go to the repository. Run this with the same run folder that `sim train` writes:
+
+```
+mapgen sim dashboard RUN_DIR --serve
+```
+
+Then open `http://127.0.0.1:8000/` in the browser. Use `--port 8001` if port 8000 is busy. Press Ctrl-C in that terminal to stop the server. It reads the run folder only, listens on 127.0.0.1 only and adds no dependency.
+
+The pages update by themselves every 3 seconds, with no reload. They stay correct while the trainer writes, after the run ends and after a resume. The overview and run info pages show the phase (behaviour cloning or PPO), the step and the total, the time left, episodes per minute, the wall time, the device, and whether the run is live, stopped or finished. The metrics page draws every number in `metrics.jsonl` as a curve, with a smoothing control.
+
+The trainer writes these extra metrics: `grad_norm`, `learning_rate`, `kl`, `clip_fraction`, `explained_variance` and `episode_length`. `timing.jsonl` holds the wall-clock time of each logged step (the rate and the time left come from it). `run.json` holds the device and its memory when JAX reports them. These two files depend on the machine, so a resumed run matches an uninterrupted one in every other file. A page says "not recorded" for anything the folder lacks.
+
+The JSON endpoints are `/api/progress`, `/api/metrics` and `/api/stages`.
+||||||| parent of a83f9eb8 (feat(sim): level-2 exam against frozen scripted benchmarks)
+
+## The level-2 exam
+
+`mapgen.sim.level2exam.run(commander, maps=..., inference_p99_ms=...)` runs the exam of a level-2 stage (`stage_index` picks it from `LEVEL2_STAGES`). Any commander policy can sit it. The exam plays the hold-out maps you pass in, with the stage's switches, against the fixed defender benchmark: the scripted defenders at mid skill. It compares the commander with a benchmark commander, which is the scripted commander unless you pass `benchmark=`.
+
+Each commander plays two kinds of cell, with the same seed as the benchmark:
+
+- Cross cells. Commander tier (weak, mid, strong) times the skill of the attackers (low, mid, high, mixed). A tier sets every commander knob to the worst end, the middle or the best end of its range.
+- Sweep cells. At the strong tier and mid skill, each numeric server setting (capture time, counterattack delay and duration, the wave counts) at the low end, the centre and the high end of its range, and each switch on and off.
+
+A cell gives the objective success (the share of the map's objectives the attackers take) and the win rate. The stage passes when all of these are true:
+
+- The mean objective success over the cross cells is at least 0.05 above the benchmark's.
+- No cross cell is more than 0.15 under the benchmark's.
+- Success does not fall by more than 0.1 when the skill or the commander tier goes up.
+- At the ends of each range and with each switch either way, success stays at least half of the success at the centre.
+- `inference_p99_ms` is under 2 ms.
+
+Tactic style is not part of the pass. The dashboard reports it as information. The results are deterministic JSON (`level2_exam`, with a schema version). `write` puts them in the run folder as `exams/level2_exam.json`. A stage with no objective on a map cannot be scored and is refused.
+
+## The level-2 stages
+
+A config with `curriculum: level2` trains the attack commander (`mapgen.sim.level2stage`) through the curriculum trainer. The stages are the five of `mapgen.sim.level2env.LEVEL2_STAGES`, in order. Each starts from the best checkpoint of the one before it. Levels 0 and 1 stay frozen: the commander plays over the scripted skills of the environment.
+
+The network (`mapgen.sim.level2policy`) reads one token for each attacker and a context vector. One attention layer over the live attackers lets each token see the team. Each token has one choice for each part of an order: group, goal area, route, posture, start delay, sync, utility and utility area. The goal and utility areas are slots in the areas of the active objective. A slot or route that does not exist is masked. No part of the vocabulary names a tactic.
+
+- **Warm start.** Before the first stage, the network copies the scripted commander of each side (the scripted defenders hold the objective in one group) on scripted rounds of the training maps (`bc_episodes` environments, `bc_steps` steps at most). It stops when the loss on a held-back tenth of the decisions stops falling, and logs that loss in `metrics.jsonl` (`phase` is `clone`). It then plays the cloned commander and the scripted commander against the scripted defenders on the training maps, logs the ratio of the two measures (`warm_start_ratio`: objectives per round, or the lives ratio on a stage with no objective), and stops the run when the ratio is under `level2_warm_start_floor` (0.9).
+- **PPO.** One model plays both sides: the side is an input, and the episodes alternate sides (both teams must have the same size). Each step plays `rollout_episodes` environments, then runs `ppo_epochs` updates. The opponent of an episode is drawn by the seed: 50% the current model, 20% a checkpoint from the hall of fame (one joins every 50 updates), 30% a fixed benchmark: for the attackers' opponent, half the scripted defenders and half the stock-defender policy at its calibration values (`Level2Config.stock_defenders`); for the defenders' opponent, the scripted attack commander. Half the episodes start mid-round from a scripted round of a training map. The reward is outcomes only: objectives, the round, and lives. Each bot learns from `tau` times the team's reward plus `1 - tau` times the credit of its group (the lives its members took and lost, and the objectives they took). `tau` is 0.2 at the start of the first stage, 1.0 at the end of the second, and 1.0 after that. A round cut by the time limit is valued by the network's value of its last state.
+- **Exam.** At each checkpoint, `mapgen.sim.level2exam` runs on the hold-out maps and writes `exams/level2_exam.json`. A stage with an objective is scored on objectives taken. The first stage has no objective, so it is scored on the lives ratio: enemy lives taken per own life lost. A stage with an objective also writes `exams/level2_defend_exam.json`: the objectives the scripted attackers take against the policy's defenders and against the scripted defenders (lower is better; the policy passes at 0.9 times the scripted value or less). The inference time in the exam is the commander's own call, as milliseconds per tick; `mapgen sim infer-bench` measures the whole stack.
+- **Maps.** Set `level2_train_maps` and `level2_holdout_maps` (compiled map files, never the same map in both), or set `corpus` to use the calibration's split of the stock maps. A map in both lists is an error.
+- **Other keys.** `level2_attackers`, `level2_defenders`, `level2_rounds` (rounds in one environment), `level2_seconds` (the time limit of a training round), `level2_exam_rounds`, `level2_exam_seconds` and `level2_iterations` (the step cap of each stage) and `level2_warm_start_floor`.
+
+`metrics.jsonl` has one line per PPO step: the return, objectives and win rate per round, `team_spirit`, `entropy`, `approx_kl`, `value_loss`, `groups_mean`, `sync_share` and `utility_share`. A checkpoint holds the network weights only, and the same seed gives the same checkpoints.

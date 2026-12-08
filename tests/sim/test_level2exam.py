@@ -1,0 +1,187 @@
+"""The level-2 exam: the benchmark does not pass against itself, a stronger commander does, and bytes repeat."""
+
+from __future__ import annotations
+
+import functools
+import json
+from pathlib import Path
+from typing import Any
+
+import jax
+import pytest
+
+from mapgen.sim import level2exam
+from mapgen.sim.inferbench import DEFAULT_BUDGET_MS
+from mapgen.sim.level2env import (
+    LEVEL2_STAGES,
+    CommanderObs,
+    Level2Config,
+    Orders,
+    no_orders,
+    scripted_commander,
+)
+from mapgen.sim.map import SimMap
+from mapgen.sim.screen import load_sim_map
+from mapgen.sim.settings import SETTING_RANGES
+
+BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
+CONFIG = Level2Config(stage=LEVEL2_STAGES[1], attackers=3, defenders=3)
+BUDGET_OK = 0.5
+
+
+@functools.cache
+def _sim() -> SimMap:
+    return load_sim_map(BSP)
+
+
+@pytest.fixture(autouse=True)
+def _small_sweeps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One numeric sweep and one switch keep the exam short; the cross cells stay whole."""
+    monkeypatch.setattr(level2exam, "SWEEP_NUMERIC", ("wave_count_attackers",))
+    monkeypatch.setattr(level2exam, "SETTING_SWITCHES", ("bm2_respawn",))
+
+
+def _idle(sim: SimMap) -> Any:
+    """A commander that gives no orders: the bots stay at their spawn."""
+
+    def policy(obs: CommanderObs) -> Orders:
+        players = obs.alive.shape[1]
+        return jax.vmap(lambda _k: no_orders(players))(obs.key)
+
+    return jax.jit(policy)
+
+
+@functools.cache
+def _exam(benchmark: str) -> bytes:
+    sim = _sim()
+    report = level2exam.run(
+        scripted_commander(sim),
+        maps={"fixture_checkpoint": sim},
+        inference_p99_ms=BUDGET_OK,
+        rounds=2,
+        seconds=45.0,
+        config=CONFIG,
+        benchmark=_idle if benchmark == "idle" else scripted_commander,
+    )
+    return level2exam.report_bytes(report)
+
+
+def _load(raw: bytes) -> dict[str, Any]:
+    document: dict[str, Any] = json.loads(raw)
+    return document
+
+
+def test_the_scripted_commander_against_itself_does_not_pass() -> None:
+    report = _load(_exam("scripted"))
+    assert report["results"]["policy"] == report["results"]["benchmark"]
+    assert not report["rules"]["beats_benchmark"]
+    assert not report["passed"]
+
+
+def test_a_commander_that_takes_objectives_a_benchmark_cannot_passes() -> None:
+    report = _load(_exam("idle"))
+    assert all(report["rules"].values()), report["rules"]
+    assert report["passed"]
+
+
+def test_a_commander_over_the_inference_budget_does_not_pass() -> None:
+    # The budget rule reads only the played results and the p99, so the passing idle exam's results are judged again
+    # with a p99 at the budget instead of playing a whole second exam.
+    report = _load(_exam("idle"))
+    assert report["inference"]["budget_ms"] == DEFAULT_BUDGET_MS
+    results = report["results"]
+    over = level2exam.pass_rules(results["policy"], results["benchmark"], DEFAULT_BUDGET_MS, DEFAULT_BUDGET_MS)
+    assert not over["within_inference_budget"]
+    assert not all(over.values())
+    under = level2exam.pass_rules(results["policy"], results["benchmark"], BUDGET_OK, DEFAULT_BUDGET_MS)
+    assert all(under.values())
+
+
+def test_the_exam_is_the_same_bytes_for_a_seed_and_carries_its_schema() -> None:
+    report = _load(_exam("scripted"))
+    assert report["schema"] == "level2_exam"
+    assert report["schema_version"] == 1
+    sim = _sim()
+    again = level2exam.run(
+        scripted_commander(sim),
+        maps={"fixture_checkpoint": sim},
+        inference_p99_ms=BUDGET_OK,
+        rounds=2,
+        seconds=45.0,
+        config=CONFIG,
+    )
+    assert level2exam.report_bytes(again) == _exam("scripted")
+
+
+def test_tiers_pin_every_knob_to_an_end_of_its_range() -> None:
+    weak, mid, strong = (level2exam.tier_knobs(t) for t in level2exam.TIERS)
+    assert (weak.max_groups, strong.max_groups) == (1.0, 4.0)
+    assert (weak.sync, strong.sync) == (0.0, 1.0)
+    assert (weak.replan_interval, strong.replan_interval) == (10.0, 1.0)
+    assert weak.latency > mid.latency > strong.latency
+    assert weak.history < mid.history < strong.history
+
+
+def test_the_cells_cross_tiers_with_skills_and_sweep_both_ends_of_every_range() -> None:
+    names = list(level2exam.cells(CONFIG))
+    assert {"cross/weak/high", "cross/strong/low", "cross/mid/mixed"} <= set(names)
+    assert {
+        "sweep/wave_count_attackers/low",
+        "sweep/wave_count_attackers/centre",
+        "sweep/wave_count_attackers/high",
+    } <= set(names)
+    assert {"sweep/bm2_respawn/on", "sweep/bm2_respawn/off"} <= set(names)
+    low = level2exam.cells(CONFIG)["sweep/wave_count_attackers/low"][2]
+    high = level2exam.cells(CONFIG)["sweep/wave_count_attackers/high"][2]
+    assert (low.wave_count_attackers, high.wave_count_attackers) == (
+        SETTING_RANGES["wave_count_attackers"].low,
+        SETTING_RANGES["wave_count_attackers"].high,
+    )
+
+
+def _results(success: dict[str, float]) -> dict[str, dict[str, float]]:
+    return {n: {"objective_success": v, "win_rate": v} for n, v in success.items()}
+
+
+def _flat(value: float, centre: float = 0.5) -> dict[str, float]:
+    out = dict.fromkeys(level2exam.cells(CONFIG), value)
+    out["sweep/wave_count_attackers/centre"] = centre
+    return out
+
+
+def test_the_numeric_rules_hold_at_their_limits_and_fail_one_step_over() -> None:
+    bench = _results(_flat(0.5))
+    margin = level2exam.BENCHMARK_MARGIN
+    rules = level2exam.pass_rules(_results(_flat(0.5 + margin)), bench, 0.5, 2.0)
+    assert rules["beats_benchmark"]
+    assert not level2exam.pass_rules(_results(_flat(0.5 + margin - 0.01)), bench, 0.5, 2.0)["beats_benchmark"]
+
+    # One cross cell under the benchmark by exactly the slack, then by more.
+    flat = _flat(0.8)
+    flat["cross/mid/mid"] = 0.5 - level2exam.CELL_SLACK
+    assert level2exam.pass_rules(_results(flat), bench, 0.5, 2.0)["no_cell_worse_than_benchmark"]
+    flat["cross/mid/mid"] = 0.5 - level2exam.CELL_SLACK - 0.01
+    assert not level2exam.pass_rules(_results(flat), bench, 0.5, 2.0)["no_cell_worse_than_benchmark"]
+
+    # A sweep end at exactly the floor of the centre, then under it.
+    flat = _flat(0.8, centre=0.8)
+    flat["sweep/wave_count_attackers/high"] = 0.8 * level2exam.SWEEP_FLOOR
+    assert level2exam.pass_rules(_results(flat), bench, 0.5, 2.0)["no_collapse_across_settings"]
+    flat["sweep/wave_count_attackers/high"] = 0.8 * level2exam.SWEEP_FLOOR - 0.01
+    assert not level2exam.pass_rules(_results(flat), bench, 0.5, 2.0)["no_collapse_across_settings"]
+
+    # The inference budget: under passes, at the budget fails.
+    assert level2exam.pass_rules(_results(_flat(0.8)), bench, 1.99, 2.0)["within_inference_budget"]
+    assert not level2exam.pass_rules(_results(_flat(0.8)), bench, 2.0, 2.0)["within_inference_budget"]
+
+
+def test_results_must_rise_with_skill_and_with_the_commander_tier() -> None:
+    bench = _results(_flat(0.5))
+    flat = _flat(0.8)
+    flat["cross/strong/low"] = 0.8 + level2exam.MONOTONE_SLACK
+    assert level2exam.pass_rules(_results(flat), bench, 0.5, 2.0)["monotone_in_skill"]
+    flat["cross/strong/low"] = 0.8 + level2exam.MONOTONE_SLACK + 0.01
+    assert not level2exam.pass_rules(_results(flat), bench, 0.5, 2.0)["monotone_in_skill"]
+    flat = _flat(0.8)
+    flat["cross/weak/mid"] = 0.8 + level2exam.MONOTONE_SLACK + 0.01
+    assert not level2exam.pass_rules(_results(flat), bench, 0.5, 2.0)["monotone_in_commander_tier"]

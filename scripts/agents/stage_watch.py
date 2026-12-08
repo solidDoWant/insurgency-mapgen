@@ -12,6 +12,9 @@ The scheduler calls `StageWatch.step` on every poll. The rules are in docs/dev/c
   The text names each slow stage, its last 5 times against the baseline, and the slowest tests of the
   stage's pytest `--durations` output in the newest run.
 - It acts once per newly finished push run, and logs one `stage_watch` line per step.
+- On every step it also counts the master push runs that wait (their check run is `queued`). When more
+  than 2 wait, it files or comments once on a second `ci-health` issue, naming the waiting runs and the
+  running one, and stays quiet until the count is back to 2 or fewer.
 """
 
 from __future__ import annotations
@@ -24,6 +27,8 @@ from typing import Any, Callable, Protocol
 PUSH_CHECK = "Tekton CI / insurgency-mapgen-push-"
 STAGE_PREFIX = "stage: "
 ISSUE_TITLE = "ci: master stage time is over the limit or growing"
+QUEUE_ISSUE_TITLE = "ci: more than 2 master push runs wait to start"
+MAX_WAITING = 2
 LABELS = ["ci-health", "health", "status:todo", "area:build"]
 RECENT_RUNS = 5
 BASELINE_DAYS = 7
@@ -43,16 +48,21 @@ class WatchGitHub(Protocol):
     ) -> int | None: ...
 
 
-def stage_times(runs: list[dict]) -> dict | None:
-    """`{"at": finish time, "stages": {name: seconds}, "slowest": {name: [[seconds, test], ...]}}` of a
-    master commit's newest finished push run, or None when it has no finished push run."""
-    pushes = [
+def finished_pushes(runs: list[dict]) -> list[dict]:
+    return [
         r
         for r in runs
         if r.get("name") == PUSH_CHECK
         and r.get("status") == "completed"
         and (r.get("conclusion") or "").lower() in ("success", "failure")
     ]
+
+
+def stage_times(runs: list[dict]) -> dict | None:
+    """`{"at": finish time, "stages": {name: seconds}, "slowest": {name: [[seconds, test], ...]}}` of a
+    master commit's newest finished push run, or None when it has no finished push run. A superseded run ends as
+    skipped (its push check still succeeds), so it has no stage times and is left out."""
+    pushes = finished_pushes(runs)
     if not pushes:
         return None
     push = max(pushes, key=lambda r: r.get("id") or 0)
@@ -70,9 +80,41 @@ def stage_times(runs: list[dict]) -> dict | None:
         found = [[float(sec), test] for sec, test in DURATION_RE.findall(str(out.get("text") or ""))]
         slowest[m.group(1)] = sorted(found, key=lambda t: (-t[0], t[1]))[:SLOWEST_TESTS]
     at = push.get("completed_at") or ""
-    if not at:
+    if not at or not stages:
         return None
     return {"at": at, "stages": stages, "slowest": slowest}
+
+
+def queued_runs(runs: list[dict]) -> tuple[list[dict], list[dict]]:
+    """The master push check runs of one commit that wait and that run, as `{"run", "created"}`."""
+    waiting, running = [], []
+    for r in sorted(runs, key=lambda r: r.get("id") or 0):
+        if r.get("name") != PUSH_CHECK:
+            continue
+        item = {"run": run_name(r), "created": r.get("started_at") or r.get("created_at") or "unknown"}
+        if r.get("status") == "queued":
+            waiting.append(item)
+        elif r.get("status") == "in_progress":
+            running.append(item)
+    return waiting, running
+
+
+def run_name(check: dict) -> str:
+    match = re.search(r"/pipelineruns/([^/?#]+)", check.get("details_url") or "")
+    return match.group(1) if match else str(check.get("id"))
+
+
+def queue_body(waiting: list[dict], running: list[dict]) -> str:
+    lines = [
+        f"{len(waiting)} master push runs wait to start (more than {MAX_WAITING}). "
+        "This is a report only: nothing is blocked or cancelled.",
+        "",
+        "Waiting runs (commit, run, time created):",
+    ]
+    lines += [f"- `{w['sha'][:10]}` `{w['run']}` created {w['created']}" for w in waiting]
+    lines += ["", "Running master run:"]
+    lines += [f"- `{r['sha'][:10]}` `{r['run']}` started {r['created']}" for r in running] or ["- none"]
+    return "\n".join(lines)
 
 
 def median(values: list[float]) -> float:
@@ -160,23 +202,50 @@ class StageWatch:
         each commit is read once; unfinished and cancelled runs are read again next time."""
         cache = self.state["runs"]
         fetched = 0
+        self.waiting: list[dict] = []
+        self.running: list[dict] = []
         out: list[dict] = []
         for sha in commits:
             if sha not in cache:
                 if fetched >= self.cfg.get("fetch_per_step", 30):
                     break
                 fetched += 1
-                times = stage_times(self.gh.commit_check_runs(sha))
+                runs = self.gh.commit_check_runs(sha)
+                waiting, running = queued_runs(runs)
+                self.waiting += [{"sha": sha, **w} for w in waiting]
+                self.running += [{"sha": sha, **r} for r in running]
+                times = stage_times(runs)
                 if times is None:
-                    continue
+                    if not finished_pushes(runs):
+                        continue
+                    # Finished with no stage times (superseded): final, so remember it and read it no more.
+                    times = {"at": "", "stages": {}, "slowest": {}}
                 cache[sha] = times
-            out.append({"sha": sha, **cache[sha]})
+            if cache[sha].get("stages"):
+                out.append({"sha": sha, **cache[sha]})
         for sha in [s for s in cache if s not in commits]:
             del cache[sha]
         return out
 
+    def check_queue(self) -> None:
+        """Reports once per pile-up when more than MAX_WAITING master push runs wait."""
+        count = len(self.waiting)
+        if count <= MAX_WAITING:
+            self.state["queue_reported"] = False
+            return
+        if self.state.get("queue_reported"):
+            self.decide(f"no action: {count} master runs wait, already reported")
+            return
+        self.decide(f"{count} master runs wait: report")
+        title, phase = self.milestone()
+        labels = LABELS + ([f"phase:{phase}"] if phase else [])
+        if not self.dry_run:
+            self.gh.file_or_update_issue(QUEUE_ISSUE_TITLE, queue_body(self.waiting, self.running), labels, title)
+        self.state["queue_reported"] = True
+
     def step(self) -> None:
         history = self.history(self.gh.master_commits(self.cfg.get("commits", 100)))
+        self.check_queue()
         if len(history) < RECENT_RUNS:
             self.decide(f"no action: {len(history)} finished master runs, need {RECENT_RUNS}")
             return

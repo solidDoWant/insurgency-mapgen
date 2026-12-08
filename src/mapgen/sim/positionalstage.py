@@ -1,0 +1,133 @@
+"""The environment of the positional sub-stage in the curriculum trainer (`mapgen.sim.curriculum_trainer`).
+
+It trains the level-0 actor-critic of `mapgen.sim.trainer` on the peek and corner scenarios of
+`mapgen.sim.positionalexam`, one kind in two episodes. It starts from the checkpoint of the move-and-shoot
+sub-stage (the weights; with none, a new network), then clones the scripted controller `scripted_positional`
+for `bc_steps` steps so that the network starts with the primitive intents, and trains with PPO on the
+outcome reward: hits pay and each step in the target's sight costs. A checkpoint holds the weights only.
+
+Its exam plays the greedy policy and the scripted controller on the training and the hold-out maps, with the
+knobs sampled over their whole range, and reports for each kind the hit rate and the seconds in the target's
+sight, and the return. `spread` is the difference between two exams of the same policy with different seeds.
+Every result depends on its inputs and the seeds only.
+"""
+
+from __future__ import annotations
+
+import tempfile
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+from flax import serialization
+
+from mapgen.sim import positionalexam
+from mapgen.sim.jaxmotor import IntentArrays
+from mapgen.sim.level0env import Observation
+from mapgen.sim.level0exam import exam_config
+from mapgen.sim.positionalexam import scripted_positional
+from mapgen.sim.trainer import (
+    ACTION,
+    FEATURES,
+    SCALE,
+    TrainConfig,
+    Trainer,
+    _returns,
+    _State,
+    features,
+    positional_bits,
+    to_intent,
+)
+
+
+class PositionalEnvironment:
+    """A `StageEnvironment` for the positional sub-stage."""
+
+    def __init__(self, config: TrainConfig) -> None:
+        self.config = config
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "config.yaml").write_text(config.model_dump_json(), encoding="utf-8")
+            self.trainer = Trainer(Path(folder))
+        self.train_config = positionalexam.positional_config(self.trainer.env)
+        self.base = jax.random.key(config.seed + 1)
+
+    def _kinds(self) -> jax.Array:
+        return jnp.arange(self.train_config.batch) % len(positionalexam.KINDS)
+
+    def _clone(self, params: Any) -> Any:
+        """Behaviour cloning of the scripted controller on scripted episodes of every kind."""
+        c = self.config
+        played = positionalexam.rollout(
+            jax.random.fold_in(self.base, 10_000), self.train_config, scripted_positional, self._kinds()
+        )
+        obs = played.observations
+        move = (played.actions.move_point - obs.position) / SCALE
+        actions = jnp.concatenate([move, positional_bits(played.actions)], axis=-1)
+        returns = _returns(played.rewards, c.gamma)
+        data = (
+            jax.vmap(features)(obs).reshape(-1, FEATURES),
+            actions.reshape(-1, ACTION),
+            returns.reshape(-1),
+        )
+        opt_state = self.trainer.bc_optimizer.init(params)
+        for i in range(c.bc_steps):
+            params, opt_state, _ = self.trainer._bc(params, opt_state, jax.random.fold_in(self.base, 20_000 + i), data)
+        return params
+
+    def start(self, checkpoint: bytes | None) -> _State:
+        params = self.trainer._initial().params
+        if checkpoint is not None:
+            params = serialization.from_bytes({"params": params}, checkpoint)["params"]
+        params = self._clone(params)
+        return _State(params, self.trainer.ppo_optimizer.init(params), 0)
+
+    def step(self, state: _State, step: int) -> _State:
+        key = jax.random.fold_in(self.base, step)
+        k_reset, k_play = jax.random.split(key)
+        env_state, obs = positionalexam.reset_kinds(k_reset, self.train_config, self._kinds())
+        params, opt_state, self.logged = self.trainer._ppo_step(state.params, state.opt_state, env_state, obs, k_play)
+        self.episodes = self.train_config.batch
+        return _State(params, opt_state, state.step + 1)
+
+    def save(self, state: _State) -> bytes:
+        return bytes(serialization.to_bytes({"params": state.params}))
+
+    def _score(self, policy: Any, holdout: bool, seed: int) -> dict[str, float]:
+        c = self.config
+        env = replace(self.train_config, batch=c.exam_episodes, holdout=holdout)
+        if holdout:
+            env = positionalexam.positional_config(exam_config(env, "mixed", c.exam_episodes))
+        result: dict[str, float] = {}
+        returns = []
+        for kind in positionalexam.KINDS:
+            scores = positionalexam.kind_scores(policy, env, seed, kind)
+            result[f"hit_rate_{kind}"] = round(scores["hit_rate"], 4)
+            result[f"exposed_seconds_{kind}"] = round(scores["exposed_seconds"], 4)
+            returns.append(scores["return"])
+        result["return"] = round(float(np.mean(returns)), 4)
+        return result
+
+    def exam(self, state: _State) -> dict[str, Any]:
+        trainer = self.trainer
+
+        def policy(obs: Observation, _key: Any) -> IntentArrays:
+            return to_intent(obs, trainer._act(state.params, obs))
+
+        seed = self.config.exam_seed
+        out: dict[str, Any] = {}
+        for split in ("training", "holdout"):
+            holdout = split == "holdout"
+            first = self._score(policy, holdout, seed)
+            second = self._score(policy, holdout, seed + 1)
+            out[split] = {
+                "policy": first,
+                "scripted": self._score(scripted_positional, holdout, seed),
+                "spread": {k: round(abs(first[k] - second[k]), 4) for k in first},
+            }
+        return out
+
+
+__all__ = ["PositionalEnvironment"]

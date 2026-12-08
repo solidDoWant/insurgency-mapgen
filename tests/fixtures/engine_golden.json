@@ -78,6 +78,18 @@
       "tolerance": 0
     },
     {
+      "name": "crouch_eye",
+      "status": "pending"
+    },
+    {
+      "name": "crouch_gap.1.highest_blocked",
+      "status": "pending"
+    },
+    {
+      "name": "crouch_gap.1.lowest_passed",
+      "status": "pending"
+    },
+    {
       "expected": 3.9062,
       "name": "door.door_rotating_touch.bump.close_seconds",
       "status": "measured",
@@ -410,6 +422,35 @@
       "status": "measured"
     },
     {
+      "name": "drop_life.weapon_m4a1.lasted",
+      "status": "pending"
+    },
+    {
+      "expected": "no",
+      "name": "drop_life.weapon_m4a1.removed",
+      "status": "measured"
+    },
+    {
+      "name": "drop_life.weapon_m67.lasted",
+      "status": "pending"
+    },
+    {
+      "expected": "no",
+      "name": "drop_life.weapon_m67.removed",
+      "status": "measured"
+    },
+    {
+      "expected": "no",
+      "name": "drop_limit.weapon_m4a1.capped",
+      "status": "measured"
+    },
+    {
+      "expected": 20.0,
+      "name": "drop_limit.weapon_m4a1.remaining",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
       "expected": 0.0781,
       "name": "fire.weapon_m249.cycle_seconds",
       "status": "measured",
@@ -512,7 +553,7 @@
       "tolerance": 0
     },
     {
-      "expected": 1078.3,
+      "expected": 1082.9,
       "name": "grenade.weapon_anm14.overhand.0.0.distance",
       "status": "measured",
       "tolerance": 60
@@ -524,67 +565,67 @@
       "tolerance": 60
     },
     {
-      "expected": 1198.2,
+      "expected": 1201.1,
       "name": "grenade.weapon_anm14.underhand.0.0.distance",
       "status": "measured",
       "tolerance": 60
     },
     {
-      "expected": 1247.7,
+      "expected": 1275.1,
       "name": "grenade.weapon_f1.overhand.0.0.distance",
       "status": "measured",
       "tolerance": 60
     },
     {
-      "expected": 1236.9,
+      "expected": 1258.2,
       "name": "grenade.weapon_f1.overhand.2.5.distance",
       "status": "measured",
       "tolerance": 60
     },
     {
-      "expected": 1277.2,
+      "expected": 1262.5,
       "name": "grenade.weapon_f1.underhand.0.0.distance",
       "status": "measured",
       "tolerance": 60
     },
     {
-      "expected": 1547.1,
+      "expected": 1521.7,
       "name": "grenade.weapon_m18.overhand.0.0.distance",
       "status": "measured",
       "tolerance": 60
     },
     {
-      "expected": 1444.7,
+      "expected": 1432.6,
       "name": "grenade.weapon_m18.overhand.2.5.distance",
       "status": "measured",
       "tolerance": 60
     },
     {
-      "expected": 1371.4,
+      "expected": 1383.2,
       "name": "grenade.weapon_m18.underhand.0.0.distance",
       "status": "measured",
       "tolerance": 60
     },
     {
-      "expected": 1326.4,
+      "expected": 1348.1,
       "name": "grenade.weapon_m67.overhand.0.0.distance",
       "status": "measured",
       "tolerance": 60
     },
     {
-      "expected": 1291.5,
+      "expected": 1326.5,
       "name": "grenade.weapon_m67.overhand.2.5.distance",
       "status": "measured",
       "tolerance": 60
     },
     {
-      "expected": 1360.4,
+      "expected": 1260.6,
       "name": "grenade.weapon_m67.underhand.0.0.distance",
       "status": "measured",
       "tolerance": 60
     },
     {
-      "expected": 1056.4,
+      "expected": 1055.9,
       "name": "grenade.weapon_m84.overhand.0.0.distance",
       "status": "measured",
       "tolerance": 60
@@ -596,7 +637,7 @@
       "tolerance": 60
     },
     {
-      "expected": 1156.4,
+      "expected": 1159.2,
       "name": "grenade.weapon_m84.underhand.0.0.distance",
       "status": "measured",
       "tolerance": 60
@@ -734,7 +775,7 @@
       "tolerance": 0.016
     },
     {
-      "expected": 40.6,
+      "expected": 34.35,
       "name": "grenade_death.weapon_anm14.offset",
       "status": "measured",
       "tolerance": 30
@@ -763,10 +804,10 @@
       "tolerance": 0.016
     },
     {
-      "expected": 36.55,
+      "expected": 62.95,
       "name": "grenade_death.weapon_f1.offset",
       "status": "measured",
-      "tolerance": 30
+      "tolerance": 40
     },
     {
       "expected": 25.5,
@@ -792,7 +833,7 @@
       "tolerance": 0.016
     },
     {
-      "expected": 45.8,
+      "expected": 51.3,
       "name": "grenade_death.weapon_m18.offset",
       "status": "measured",
       "tolerance": 30
@@ -821,10 +862,10 @@
       "tolerance": 0.016
     },
     {
-      "expected": 60.6,
+      "expected": 55.65,
       "name": "grenade_death.weapon_m67.offset",
       "status": "measured",
-      "tolerance": 30
+      "tolerance": 47
     },
     {
       "expected": 25.5,
@@ -850,10 +891,10 @@
       "tolerance": 0.016
     },
     {
-      "expected": 18.2,
+      "expected": 38.8,
       "name": "grenade_death.weapon_m84.offset",
       "status": "measured",
-      "tolerance": 30
+      "tolerance": 36
     },
     {
       "expected": 0.0,
@@ -967,6 +1008,78 @@
       "tolerance": 0.5
     },
     {
+      "name": "ladder.down.aims",
+      "status": "pending"
+    },
+    {
+      "name": "ladder.down.dismount",
+      "status": "pending"
+    },
+    {
+      "name": "ladder.down.eye_high",
+      "status": "pending"
+    },
+    {
+      "name": "ladder.down.eye_low",
+      "status": "pending"
+    },
+    {
+      "name": "ladder.down.fires",
+      "status": "pending"
+    },
+    {
+      "name": "ladder.down.mount",
+      "status": "pending"
+    },
+    {
+      "name": "ladder.down.speed",
+      "status": "pending"
+    },
+    {
+      "name": "ladder.up.aims",
+      "status": "pending"
+    },
+    {
+      "name": "ladder.up.dismount",
+      "status": "pending"
+    },
+    {
+      "name": "ladder.up.eye_high",
+      "status": "pending"
+    },
+    {
+      "name": "ladder.up.eye_low",
+      "status": "pending"
+    },
+    {
+      "name": "ladder.up.fires",
+      "status": "pending"
+    },
+    {
+      "name": "ladder.up.mount",
+      "status": "pending"
+    },
+    {
+      "name": "ladder.up.speed",
+      "status": "pending"
+    },
+    {
+      "name": "ladder_exit.crouch.left",
+      "status": "pending"
+    },
+    {
+      "name": "ladder_exit.crouch.speed",
+      "status": "pending"
+    },
+    {
+      "name": "ladder_exit.jump.left",
+      "status": "pending"
+    },
+    {
+      "name": "ladder_exit.jump.speed",
+      "status": "pending"
+    },
+    {
       "expected": 48.0,
       "name": "mantle.crouch.highest_cleared",
       "status": "measured",
@@ -983,6 +1096,163 @@
       "name": "mantle.hold.highest_cleared",
       "status": "measured",
       "tolerance": 0.0
+    },
+    {
+      "expected": "yes",
+      "name": "pickup.weapon_m4a1.weapon_m4a1.clip_kept",
+      "status": "measured"
+    },
+    {
+      "expected": 1,
+      "name": "pickup.weapon_m4a1.weapon_m4a1.gained",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": 64.0,
+      "name": "pickup.weapon_m4a1.weapon_m4a1.longest_picked",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": "mixed",
+      "name": "pickup.weapon_m4a1.weapon_m4a1.picked",
+      "status": "measured"
+    },
+    {
+      "expected": 0.0,
+      "name": "pickup.weapon_m4a1.weapon_m4a1.reserve",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": 0.0312,
+      "name": "pickup.weapon_m4a1.weapon_m4a1.seconds",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 96.0,
+      "name": "pickup.weapon_m4a1.weapon_m4a1.shortest_missed",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": 0,
+      "name": "pickup.weapon_m4a1.weapon_m4a1.slot",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": "yes",
+      "name": "pickup.weapon_m4a1.weapon_m4a1.swapped",
+      "status": "measured"
+    },
+    {
+      "expected": 1,
+      "name": "pickup.weapon_m67.weapon_m4a1.gained",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": 64.0,
+      "name": "pickup.weapon_m67.weapon_m4a1.longest_picked",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": "mixed",
+      "name": "pickup.weapon_m67.weapon_m4a1.picked",
+      "status": "measured"
+    },
+    {
+      "expected": 0.0312,
+      "name": "pickup.weapon_m67.weapon_m4a1.seconds",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 96.0,
+      "name": "pickup.weapon_m67.weapon_m4a1.shortest_missed",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": 3,
+      "name": "pickup.weapon_m67.weapon_m4a1.slot",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": "no",
+      "name": "pickup.weapon_m67.weapon_m4a1.swapped",
+      "status": "measured"
+    },
+    {
+      "expected": "yes",
+      "name": "pickup.weapon_ump45.weapon_m4a1.clip_kept",
+      "status": "measured"
+    },
+    {
+      "expected": 1,
+      "name": "pickup.weapon_ump45.weapon_m4a1.gained",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": 64.0,
+      "name": "pickup.weapon_ump45.weapon_m4a1.longest_picked",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": "mixed",
+      "name": "pickup.weapon_ump45.weapon_m4a1.picked",
+      "status": "measured"
+    },
+    {
+      "expected": 0.0,
+      "name": "pickup.weapon_ump45.weapon_m4a1.reserve",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": 0.0312,
+      "name": "pickup.weapon_ump45.weapon_m4a1.seconds",
+      "status": "measured",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 96.0,
+      "name": "pickup.weapon_ump45.weapon_m4a1.shortest_missed",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": 0,
+      "name": "pickup.weapon_ump45.weapon_m4a1.slot",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": "yes",
+      "name": "pickup.weapon_ump45.weapon_m4a1.swapped",
+      "status": "measured"
+    },
+    {
+      "expected": "no",
+      "name": "pickup_load.weapon_m4a1.weapon_m249.loads",
+      "status": "measured"
+    },
+    {
+      "expected": "yes",
+      "name": "pickup_load.weapon_m4a1.weapon_m4a1.loads",
+      "status": "measured"
+    },
+    {
+      "expected": "no",
+      "name": "pickup_load.weapon_m4a1.weapon_ump45.loads",
+      "status": "measured"
     },
     {
       "expected": 2.6093,

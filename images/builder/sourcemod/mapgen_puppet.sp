@@ -428,7 +428,11 @@ char COST_NAMES[][] = {"run_cmd", "game_frame"};
 #include "mapgen_grenade.inc"
 #include "mapgen_door.inc"
 #include "mapgen_breakable.inc"
+#include "mapgen_damage.inc"
+#include "mapgen_ladder.inc"
+#include "mapgen_pickup.inc"
 #include "mapgen_fire_control.inc"
+#include "mapgen_door_state.inc"
 
 public void OnPluginStart()
 {
@@ -494,6 +498,7 @@ public void OnPluginStart()
             PrepSDKCall_AddParameter(SDKType_Bool, SDKPass_Plain);
             g_findMuzzle = EndPrepSDKCall();
         }
+        DamagePrepare(conf);
         delete conf;
     }
     if (g_findMuzzle == null)
@@ -686,6 +691,7 @@ void ResetCommand(int client)
     g_aimKind[client] = AIM_NONE;
     g_fire[client] = false;
     g_pronePressed[client] = false;
+    g_usePress[client] = false;
     g_hasIntent[client] = false;
     g_heldAimKind[client] = AIM_NONE;
     g_aimError[client][0] = 0.0;
@@ -782,6 +788,7 @@ public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
     g_chargeUntil = -1.0;
     MeasureReset();
     FireControlReset();
+    WatchCollect();
     g_lastAnswer = GetGameTime();
     HoldLogDetail();
     int wanted = PuppetsWanted();
@@ -870,6 +877,7 @@ public void Event_PlayerHurt(Event event, const char[] name, bool dontBroadcast)
     int victim = GetClientOfUserId(event.GetInt("userid"));
     int attacker = GetClientOfUserId(event.GetInt("attacker"));
     GrenadeHurt(victim, event.GetInt("dmg_health"));
+    DamageHurt(victim, attacker, event.GetInt("hitgroup"));
     if (g_roundLive && victim != 0 && attacker != 0 && attacker != victim && IsPuppet(attacker))
     {
         // Every hit a puppet lands, so a check can count hits per shot against the weapon_fire lines.
@@ -1153,6 +1161,7 @@ public Action Timer_Step(Handle timer)
     request.SetFloat("time", t);
     request.Set("observations", observations);
     AddCharge(request);
+    AddDoors(request);
     delete observations;
     char url[256];
     g_url.GetString(url, sizeof(url));
@@ -1454,6 +1463,7 @@ int ApplyCommand(JSONObject command, char[] field, int fieldSize)
     g_aimAgent[client] = aimAgent;
     g_aimPoint[client] = aimPoint;
     g_fire[client] = command.GetBool("fire");
+    g_usePress[client] = command.HasKey("use") && command.GetBool("use");
     return COMMAND_APPLIED;
 }
 
@@ -1482,6 +1492,7 @@ public void OnAnswer(HTTPResponse response, any value, const char[] error)
         return;
     }
     KeepBrainView();
+    WatchReadDoorMap(answer);
     int bad = -1;
     char badField[16];
     for (int i = 0; i < commands.Length; i++)

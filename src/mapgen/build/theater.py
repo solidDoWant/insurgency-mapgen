@@ -31,6 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -42,7 +43,7 @@ from srctools.vpk import VPK
 
 from mapgen.analyze.output import dumps
 
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
 VPK_NAME: Final = "insurgency_misc_dir.vpk"
 THEATER_DIR: Final = "scripts/theaters/"
 MAX_BASE_DEPTH: Final = 8
@@ -203,17 +204,24 @@ def directory_reader(directory: Path) -> Reader:
     return read
 
 
-def load_path(path: Path) -> Theater:
+def load_path(path: Path, mode: str | None = None) -> Theater:
     """The theater at ``path``: a ``.vpk`` (its stock ``default.theater``), a theater file, or a directory
-    holding ``default.theater``."""
+    holding ``default.theater``. With ``mode`` a vpk or a directory gives ``default_<mode>.theater`` instead:
+    the theater a round of that mode loads. The squads are defined there, not in ``default.theater``."""
+    if mode is not None and not re.fullmatch(r"[a-z0-9_]+", mode):
+        raise TheaterError(f"{mode!r} is not a game mode name")
     if path.is_dir():
-        return load(directory_reader(path), "default.theater")
+        return load(directory_reader(path), "default.theater" if mode is None else f"default_{mode}.theater")
     if path.suffix.lower() == ".vpk":
         read, defaults = vpk_reader(path)
         if not defaults:
             raise TheaterError(f"{path.name} holds no scripts/theaters/default*.theater")
-        chosen = THEATER_DIR + "default.theater"
+        chosen = THEATER_DIR + ("default.theater" if mode is None else f"default_{mode}.theater")
+        if mode is not None and chosen not in defaults:
+            raise TheaterError(f"{path.name} holds no {chosen}")
         return load(read, chosen if chosen in defaults else defaults[0])
+    if mode is not None:
+        raise TheaterError("a mode needs a vpk or a directory, not a theater file")
     return load(directory_reader(path.parent), path.name)
 
 
@@ -288,9 +296,11 @@ UPGRADE_FIELDS: Final = (
     "allowed_weapons/*",
 )
 TEMPLATE_FIELDS: Final = ("team", "buy_order/*", "allowed_items/*")
+# Gear items (``theater/player_gear``): the armour's hit group factors scale the damage the wearer takes.
+GEAR_FIELDS: Final = ("gear_weight", "gear_cost", "damagehitgroups/*")
 # The player block (``theater/player_settings``) is one definition, not a section of them.
 PLAYER_SECTION: Final = "player_settings"
-PLAYER_FIELDS: Final = ("health", "speed/*", "suppression/*")
+PLAYER_FIELDS: Final = ("health", "speed/*", "suppression/*", "damage/damagehitgroups/*")
 # A flashlight, laser or night-vision item keeps whatever numbers its definition holds (the bare "*": every
 # number written directly in the definition), plus the weapons an attachment fits.
 LIGHT_ITEM_FIELDS: Final = ("*", "allowed_weapons/*")
@@ -309,6 +319,7 @@ SECTIONS: Final = (
     ("explosives", EXPLOSIVE_FIELDS),
     ("weapon_upgrades", UPGRADE_FIELDS),
     ("player_templates", TEMPLATE_FIELDS),
+    ("player_gear", GEAR_FIELDS),
 )
 NAME_FIELDS: Final = frozenset(
     {"ammo_clip/ammo_type", "ammo_type_override", "entity_class", "team", "explosives/*", "ballistics/firemodes/*"}
@@ -481,6 +492,26 @@ def light_items(theater: Theater) -> list[LightItem]:
     return out
 
 
+SQUAD_TEAMS: Final = ("security", "insurgents")
+
+
+def squads(theater: Theater) -> dict[str, list[list[Sourced]]]:
+    """The squad blocks of each team (``teams/<team>/squads``): for each squad in order, the class template
+    of each slot in order, with its file and key. A team without a squads block gets an empty list."""
+    out: dict[str, list[list[Sourced]]] = {}
+    for team in SQUAD_TEAMS:
+        block = _walk(theater.root, ["teams", team, "squads"])
+        rows: list[list[Sourced]] = []
+        if block is not None and block.value is None:
+            for squad in block.children:
+                if squad.value is not None:
+                    continue
+                slots = [_sourced(slot, True) for slot in squad.children]
+                rows.append([s for s in slots if s is not None])
+        out[team] = rows
+    return out
+
+
 def _source_json(item: Sourced) -> dict[str, object]:
     return {"value": item.value, "file": item.file, "key": item.key}
 
@@ -511,6 +542,9 @@ def report(theater: Theater) -> dict[str, object]:
         "records": {name: list(_iter_records(rows)) for name, rows in sections.items()},
         "player_fields": list(PLAYER_FIELDS),
         "player": next(_iter_records([player])) if player is not None else None,
+        "squads": {
+            team: [[_source_json(slot) for slot in squad] for squad in rows] for team, rows in squads(theater).items()
+        },
         "light_item_fields": list(LIGHT_ITEM_FIELDS),
         "light_items": [
             {"kind": item.kind, "section": item.section, **row}

@@ -1,0 +1,221 @@
+"""The aim sub-stage of level 0: target kinds, the episodes they play and the exam.
+
+A target kind says what the target does: `static` stands still where it starts, `moving` walks the seeded
+walk of the level-0 environment, `above` and `below` stand still on another floor, at least
+`level0env.VERTICAL_GAP` units higher or lower than the bot. A region with no such floor gives the area with
+the largest height difference of the right sign (a micro-map is flat, so there the four kinds differ only
+in motion). Every other rule is the level-0 environment's: the same motor, the same reaction time, aim
+spread and tracking lag, the same speed limit and the same sight.
+
+The reward counts outcomes only: a hit step pays the hit weight, so more hits and an earlier first hit pay
+more. The path-error weight is 0.
+
+The exam plays every kind at the four skill settings of `level0exam` on the hold-out maps and reports
+the hit rate and the time to first hit (the episode length for an episode with no hit). The stage passes
+when all of these hold:
+
+- for every kind and setting, the hit rate is no more than `HIT_MARGIN` below the scripted benchmark's;
+- for every kind and setting, the time to first hit is at most `TIME_MARGIN` seconds above the benchmark's;
+- for every kind, the mixed-setting hit rate beats the warm start's;
+- for every kind, the hit rate never falls from low to mid to high skill.
+"""
+
+from __future__ import annotations
+
+import itertools
+from dataclasses import replace
+from pathlib import Path
+from typing import Any, Final
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.analyze.output import dumps
+from mapgen.sim.curriculum import AIM_KINDS
+from mapgen.sim.level0env import VERTICAL_GAP, Level0Config, Level0State, Observation, Policy, Rollout, reset, step
+from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
+
+SCHEMA_NAME: Final = "aim_exam"
+SCHEMA_VERSION: Final = 1
+RESULTS_NAME: Final = "aim_exam.json"
+KINDS: Final = AIM_KINDS
+EXAM_SEED: Final = 20262
+DEFAULT_BATCH: Final = 64
+# The most a hit rate may fall below the benchmark's, and the most a time to first hit may exceed it (seconds).
+HIT_MARGIN: Final = 0.05
+TIME_MARGIN: Final = 0.5
+_STATIC, _MOVING, _ABOVE, _BELOW = range(4)
+
+
+def aim_config(training: Level0Config) -> Level0Config:
+    """The training configuration with the reward of the aim stage: hits only."""
+    return replace(training, reward_weights={"path_error": 0.0, "hit": training.reward_weights["hit"]})
+
+
+def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0State:
+    """`state` with the target of each episode made of its kind (`kinds`: one index of `KINDS` per episode).
+
+    A bot with no area above (or below) it on its map stands where it is told instead: it and its route move
+    to the lower (or higher) end of a pair of areas that has the height difference.
+    """
+    batch, areas = state.centers.shape[0], state.centers.shape[1]
+    sign = jnp.where(kinds == _ABOVE, 1.0, jnp.where(kinds == _BELOW, -1.0, 0.0))
+    z = state.centers[:, :, 2]
+    on_map = jnp.arange(areas)[None, :] < state.area_count[:, None]
+    k_pair, k_target = jax.random.split(key)
+
+    def pick(gap: jax.Array, allowed: jax.Array, noise_key: jax.Array) -> tuple[jax.Array, jax.Array]:
+        valid = allowed & (gap >= VERTICAL_GAP)
+        noise = jax.random.uniform(noise_key, gap.shape)
+        score = jnp.where(allowed, valid * 1e6 + jnp.where(valid, noise, gap), -jnp.inf)
+        return jnp.argmax(score.reshape(batch, -1), axis=1), jnp.any(valid.reshape(batch, -1), axis=1)
+
+    learner = state.motors.position[:, 0]
+    to_target, reachable = pick(sign[:, None] * (z - learner[:, None, 2]), on_map, k_target)
+    pair_gap = sign[:, None, None] * (z[:, None, :] - z[:, :, None])
+    pair, _ = pick(pair_gap, on_map[:, :, None] & on_map[:, None, :], k_pair)
+    relocate = (sign != 0.0) & ~reachable
+    low, high = pair // areas, pair % areas
+    bot = jnp.take_along_axis(state.centers, low[:, None, None], axis=1)[:, 0]
+    far = jnp.take_along_axis(state.centers, high[:, None, None], axis=1)[:, 0]
+    near = jnp.take_along_axis(state.centers, to_target[:, None, None], axis=1)[:, 0]
+    start = jnp.where(relocate[:, None], bot, learner)
+    goal = jnp.where(relocate[:, None], far, near)
+    vertical = sign != 0.0
+    target_start = jnp.where(vertical[:, None], goal, state.motors.position[:, 1])
+    still = kinds != _MOVING
+    held = jnp.broadcast_to(target_start[:, None, :], state.target_route.shape)
+    stays = jnp.broadcast_to(start[:, None, :], state.route.shape)
+    return state._replace(
+        motors=state.motors._replace(position=state.motors.position.at[:, 0].set(start).at[:, 1].set(target_start)),
+        target_route=jnp.where(still[:, None, None], held, state.target_route),
+        route=jnp.where(relocate[:, None, None], stays, state.route),
+        route_arc=jnp.where(relocate[:, None], 0.0, state.route_arc),
+    )
+
+
+def _observe(state: Level0State) -> Observation:
+    from mapgen.sim import level0env  # noqa: PLC0415
+
+    observation: Observation = jax.vmap(level0env._observe)(state)
+    return observation
+
+
+def reset_kinds(key: jax.Array, config: Level0Config, kinds: jax.Array) -> tuple[Level0State, Observation]:
+    """`config.batch` new episodes whose targets are of `kinds`."""
+    k_reset, k_kind = jax.random.split(key)
+    state, _ = reset(k_reset, config)
+    state = with_kinds(state, kinds, k_kind)
+    return state, _observe(state)
+
+
+def rollout(key: jax.Array, config: Level0Config, policy: Policy, kinds: jax.Array) -> Rollout:
+    """Play `config.batch` whole episodes with targets of `kinds` (a copy of `level0env.rollout`)."""
+    k_reset, k_policy = jax.random.split(key)
+    state, obs = reset_kinds(k_reset, config, kinds)
+    observations, actions, rewards, infos = [], [], [], []
+    for k in jax.random.split(k_policy, config.steps):
+        action = policy(obs, k)
+        result = step(state, action)
+        observations.append(obs)
+        actions.append(action)
+        rewards.append(result.reward)
+        infos.append(result.info)
+        state, obs = result.state, result.observation
+
+    def stack(items: list[Any]) -> Any:
+        return jax.tree.map(lambda *xs: jnp.stack(xs), *items)
+
+    return Rollout(stack(observations), stack(actions), jnp.stack(rewards), stack(infos))
+
+
+def aim_scores(played: Rollout, config: Level0Config) -> dict[str, float]:
+    """The hit rate (over the steps after the reaction time), the mean time to first hit in seconds (the
+    episode length when there is none) and the mean return."""
+    counted = np.asarray(played.info.counted)
+    hits = np.asarray(played.info.hit) & counted
+    first = np.where(hits.any(axis=0), hits.argmax(axis=0) * config.dt, config.steps * config.dt)
+    return {
+        "hit_rate": float(hits.sum() / max(int(counted.sum()), 1)),
+        "time_to_first_hit": float(first.mean()),
+        "return": float(np.mean(np.asarray(played.rewards).sum(axis=0))),
+    }
+
+
+def kind_scores(policy: Policy, config: Level0Config, seed: int, kind: str | None = None) -> dict[str, float]:
+    """`aim_scores` of one kind, or of every kind in turn when `kind` is None (the mean over kinds)."""
+    names = KINDS if kind is None else (kind,)
+    each = []
+    for name in names:
+        kinds = jnp.full(config.batch, KINDS.index(name), jnp.int32)
+        each.append(aim_scores(rollout(jax.random.key(seed), config, policy, kinds), config))
+    return {key: float(np.mean([e[key] for e in each])) for key in each[0]}
+
+
+def _scores(policy: Policy, training: Level0Config, batch: int, seed: int) -> dict[str, dict[str, dict[str, float]]]:
+    out: dict[str, dict[str, dict[str, float]]] = {}
+    for kind in KINDS:
+        out[kind] = {s: kind_scores(policy, aim_config(exam_config(training, s, batch)), seed, kind) for s in SETTINGS}
+    return out
+
+
+def _rules(results: dict[str, Any]) -> dict[str, Any]:
+    policy, bench, warm = results["policy"], results["benchmark"], results["warm_start"]
+    near_benchmark = {
+        k: all(
+            policy[k][s]["hit_rate"] >= bench[k][s]["hit_rate"] - HIT_MARGIN
+            and policy[k][s]["time_to_first_hit"] <= bench[k][s]["time_to_first_hit"] + TIME_MARGIN
+            for s in SETTINGS
+        )
+        for k in KINDS
+    }
+    beats_warm_start = {k: policy[k]["mixed"]["hit_rate"] > warm[k]["mixed"]["hit_rate"] for k in KINDS}
+    monotone = {
+        k: all(a <= b for a, b in itertools.pairwise(policy[k][s]["hit_rate"] for s in ORDERED_SETTINGS)) for k in KINDS
+    }
+    return {"near_benchmark": near_benchmark, "beats_warm_start": beats_warm_start, "monotone": monotone}
+
+
+def run(
+    policy: Policy,
+    *,
+    benchmark: Policy,
+    warm_start: Policy,
+    training: Level0Config | None = None,
+    batch: int = DEFAULT_BATCH,
+    seed: int = EXAM_SEED,
+) -> dict[str, Any]:
+    """Sit `policy` at every kind and skill setting against the frozen `benchmark` and the `warm_start` policy."""
+    if batch < 1:
+        raise ExamError("batch must be at least 1")
+    training = training or Level0Config()
+    results = {
+        "policy": _scores(policy, training, batch, seed),
+        "benchmark": _scores(benchmark, training, batch, seed),
+        "warm_start": _scores(warm_start, training, batch, seed),
+    }
+    rules = _rules(results)
+    return {
+        "schema": SCHEMA_NAME,
+        "schema_version": SCHEMA_VERSION,
+        "stage": "level0-2-aim",
+        "seed": seed,
+        "batch": batch,
+        "kinds": list(KINDS),
+        "settings": list(SETTINGS),
+        "rules": {"hit_margin": HIT_MARGIN, "time_margin_seconds": TIME_MARGIN},
+        "results": results,
+        **rules,
+        "passed": all(all(v.values()) for v in rules.values()),
+    }
+
+
+def write(report: dict[str, Any], run_dir: Path) -> Path:
+    """Write the exam results into the run folder."""
+    path = run_dir / RESULTS_NAME
+    path.write_bytes(dumps(report))
+    return path
+
+
+__all__ = ["KINDS", "RESULTS_NAME", "SCHEMA_NAME", "SCHEMA_VERSION", "aim_config", "run", "with_kinds", "write"]

@@ -11,7 +11,7 @@ Every part is optional, because a run is read while it is still going.
 | `config.yaml` | The run configuration. The page shows it. `name` is the page title. `stage` is the stage when the metrics have none. |
 | `metrics.jsonl` | One JSON object per line with a numeric `step`. `stage`, `rounds_per_minute` and `workers` are shown as the summary. Every other numeric field is drawn as a learning curve. |
 | `checkpoints/` | One file or folder for each checkpoint. Each is listed with a link. |
-| `exams/*.json` | One object per exam: `checkpoint`, `stage`, `summary` (text), `scores` (name to number) and `elo` (benchmark to number). |
+| `exams/*.json` | One object per exam: `checkpoint`, `stage`, `summary` (text), `scores` (name to number) and `elo` (player to number). `mapgen.sim.elo` writes the file: it rates a checkpoint against the pool of frozen checkpoints and the scripted benchmark, which is fixed at 1000. |
 | `replays/` | The `.mp4`, `.gif` and `.npz` files. Each is linked. A checkpoint `checkpoints/step-N.*` that has `replays/step-N.mp4` or `step-N.gif` shows a "replay video" link next to its name. |
 
 The page is the same bytes for the same folder. All text from the folder is escaped. A malformed `metrics.jsonl` line or exam file is an error that names the file.
@@ -19,3 +19,73 @@ The page is the same bytes for the same folder. All text from the folder is esca
 ## Replay videos of the exam
 
 `mapgen sim exam-replays RUN_DIR` draws each `replays/step-N.json` (the exam trajectories the trainer writes) as `replays/step-N.gif`. It shows the first four exam scenarios one after the other, top-down: the agent, its aim direction, the target, and the aim line while the agent is on the target (a hit). It uses the renderer of `mapgen sim render`. It reads only the run folder and writes only its `replays/` folder. The video is a GIF because Pillow writes the same bytes for the same trajectories; run the command again after new checkpoints, then write the page again.
+
+## The curriculum site
+
+`mapgen sim dashboard RUN_DIR --site --out SITE_DIR` writes a static site of several pages instead of the single page. It needs no server, no CDN and no network. The script `site.js` applies the saved theme (the header button cycles auto, light and dark), draws every chart as SVG from the `Values` table under it, and drives the checkpoint compare mode and the copy buttons. Without the script, the tables still show. The colours and fonts are CSS variables in `site.css`. The same folder gives the same bytes. Build the preview from the synthetic run:
+
+```
+mapgen sim dashboard tests/fixtures/synthetic_run --site --out /tmp/preview
+```
+
+`tests/fixtures/synthetic_run/make.py` writes that folder (made-up numbers, no game content). Run it again after a change to the formats, and commit the result.
+
+| Page | Question it answers |
+| --- | --- |
+| `index.html` | Where is the run? Stages in order, grouped by level, with state, start, duration, passing checkpoint and margin. Stage k of n, the step, the ETA, a regression alert and a stalled-metric alert. |
+| `stage-NAME.html` | Is it still learning? Did this stage pass, and by how much? Is the hold-out score close to the training score? Which skill settings are weak? Links to the replays. |
+| `checkpoints.html` | Which checkpoint is good? All exams on training and hold-out maps, regressions marked, compare two or more. |
+| `episode-STEP-K.html` | The replay inspector mock-up (see below). |
+| `player.html` | The replay player (see below). Open it with `?a=STEP`, and `&b=STEP` to compare two checkpoints. |
+| `run.html` | Config, commit, device, rate history, resume command. |
+
+### Where the stages come from
+
+`src/mapgen/sim/curriculum.py` holds the curriculum definition. Each stage declares its `level`, its `metrics` (key, label and which direction is better), its pass `rules` and the inspector `fields` it carries. A rule compares one metric of the policy with the scripted benchmark, the warm start (the first exam of the stage) or a fixed value, with a margin; the stage passes when every rule holds. The trainer writes the definition to `curriculum.json` in the run folder; without that file the page uses the code. A new stage appears on the site with no dashboard change, and a stage page shows only the metrics that stage declares.
+
+Other files the site reads, all optional:
+
+| Path | Content |
+| --- | --- |
+| `curriculum.json` | The stages as above. |
+| `stages.json` | `current`, `step`, `eta_seconds` and, per stage, `state` (`training`, `exam pending`, `passed`, `failed`; a stage not listed has not started), `started`, `duration_seconds`, `checkpoint` and `margin`. |
+| `exams.json` | The trainer's exams. Each entry may add `stage`, `elo` and `skills` (the main metric for each skill setting). |
+| `metrics.jsonl`, `timing.jsonl` | One line per logged step on the run's step axis, tagged with the stage. The level-0 curriculum trainer writes a line every `log_every` steps and at every checkpoint (where it also holds the exam's training-split score of each declared metric, for the stage page curves). `timing.jsonl` gives the rate and the time left on the overview and the run page. |
+| `run.json` | `commit`, `device` and `resume_command`. |
+
+A checkpoint is a regression when its main metric (the first rule) on the training maps is more than 5 % worse than the previous exam of the same stage. A metric has stalled when its last three values in the stage are equal.
+
+### Light episode records and re-simulation
+
+Training records no per-tick state. For each exam episode the trainer writes a light record, `replays/step-N.episode-K.light.json` (`episode-light/1`): the seed, the checkpoint step, the commit, the tick length, the action each bot chose at each tick, and a keyframe of positions about every second. The schema is in `mapgen.report.episode_schema`. A record of 60 ticks and 4 bots is about 1.5 KB, so 8 episodes are about 12 KB for each checkpoint. Writing it adds no measurable time to an exam. The exam GIFs stay drawn from this data.
+
+To inspect an episode, the dashboard re-runs it with the recorded actions forced, so the path is the one that happened even when the re-run is on CPU and training was on GPU. Full instrumentation is on. The result is `replays/step-N.episode-K.full.json` (`episode-full/1`), cached for each (checkpoint, episode). It holds, for each tick and bot, exactly the fields the stage declares (names in `INSPECTOR_FIELDS`: state, the three hierarchy levels, the policy value, top actions and entropy, and key observation fields), plus the events (shots, hits, kills, deaths, reloads, captures). The re-run compares its positions with the keyframes. If it is off by more than `resim.tolerance`, the page says the re-run drifted and shows no replay. If the checkpoint is no longer in `checkpoints/`, the page says the replay can't be rebuilt, so the checkpoints that recorded episodes reference must be kept.
+
+The replay player (`mapgen.report.player`, `player.html` and `player.js`) draws `replays/step-N.json` top-down on a canvas: the bot, its target, its route, the aim line (from the light record) and the hits. It has play and pause, a scrub bar, a speed, frame stepping and an episode picker, and it shows the episode's score (hits and the first hit). Compare mode plays two checkpoints on the same episode side by side with one clock; it warns when their seeds differ. A header names the run, stage, checkpoint and episode, says the episode's task in words (`STAGE_TASKS` in `mapgen.report.player`) and gives its result: goal reached (the bot ends within `GOAL_RADIUS` of the end of the scripted path), hits, time and return (the `returns` list of `step-N.json`, when present). A legend names every mark of the map, and each legend line and each mark has a tooltip. The inspector shows an empty state until you click a bot (a bot shows a pointer and a ring on hover) or pick it in the list. Click a bot, or pick it in the list, to open the inspector: the fields the stage declares at the current frame (grouped by level), and a timeline strip with health, ammo and the events as marks. A mark jumps to the tick of its event. Every exam row, checkpoint card and regression alert links to `player.html?a=STEP`. The data is embedded in the page as JSON, so the static site needs no fetch; a file is read only when its real path is inside `replays/` of the run folder, and a checkpoint whose replay file is outside it is neither shown nor linked. The script writes run-folder text with `textContent` only.
+
+An episode without `.full.json` is built on demand by the live server: the player asks `/api/resim?step=N&episode=K`, which calls `mapgen.sim.resim.resimulate` and caches the result in the run folder. The static site plays the recorded light replay (positions and actions) with no re-simulation. It has no re-simulate button: where an episode has no `.full.json`, the inspector says that the static site cannot build it and that `--serve` can, and the timeline stays hidden. The older `episode-STEP-K.html` mock-up page stays as it was.
+
+## Screenshots and browser tests
+
+The dev shell has no browser. The flake offers one as a package, nixpkgs' `chromium` pinned by `flake.lock`, so the CI image does not carry it. The first use downloads it.
+
+```
+make dashboard-shots                 # a demo run, into /tmp/dashboard-shots
+make dashboard-shots RUN=path/to/run OUT=/tmp/my-shots
+```
+
+The command builds the site, opens each page with JavaScript running, and writes `OUT/{index,stage,checkpoints,player}-{1920,1440}.png`: full-page PNGs at 1920×1080 and 1440×900. Without `RUN`, it builds a demo run from the synthetic fixture plus 300 exam replays. Open the PNGs with your image reader. Before you mark a dashboard PR ready, look at all eight and check that the page you changed looks right, including the map on the player page. Keep `OUT` outside the repository: screenshots are build output and never go into git.
+
+Tests that need a browser carry the `browser` marker and use `Browser` from `mapgen.report.headless_browser`: it opens a page, runs its script, clicks an element and reads the DOM (`tests/report/test_dashboard_in_browser.py` is the example). They skip with a message when there is no browser, and CI has none. To run them:
+
+```
+MAPGEN_BROWSER="$(scripts/dashboard-browser.sh)" uv run pytest -m browser
+```
+
+## The live server
+
+`mapgen sim dashboard RUN_DIR --serve [--port 8000] [--host ADDRESS]` serves the same pages from a local server (`mapgen.report.live`) instead of writing files. See `docs/dev/sim-trainer.md` for the commands. The server builds all pages once at start. A background thread checks the folder every second and builds the pages again only when it changed. A request only reads the latest build, so it stays fast on a folder with thousands of replay files. The server listens on 127.0.0.1. To open the page from another address, such as Windows at the WSL address, give that address with `--host`: the server then binds to it and accepts it in the Host header. `live.js` polls `/api/progress` every 3 seconds. When the folder changed (the `revision` in that answer), it swaps the page body in place. The checkpoints page keeps its ticked checkpoints, and the metrics page draws itself from `/api/metrics`. Only the live server adds the progress panel, the stage facts and `live.js`: the static site stays as it was.
+
+`stages.json` may hold these optional fields for each stage. A page says "not recorded" when one is missing: `plateaued` (true or false), `plateau_from` and `plateau_to` (steps, drawn as a band on the metric curves) and `best_checkpoint` (a step). Together with `state`, they give "passed", "plateaued" and "best checkpoint" for each stage.
+
+The server answers GET and HEAD only, and refuses a `Host` other than `127.0.0.1` or `localhost`. It serves a file only from `replays/` and `checkpoints/`, after it resolves the path (so `..` and links that leave the run folder give 404). A `metrics.jsonl` last line that is not yet whole is skipped. Any other malformed line gives a 503 that names the line.

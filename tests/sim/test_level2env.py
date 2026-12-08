@@ -5,25 +5,40 @@ from __future__ import annotations
 import functools
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import jax.numpy as jnp
+import networkx as nx
 import numpy as np
 import pytest
 
 from mapgen.sim.features import FeaturesError
+from mapgen.sim.jaxbatch import clear_loop_cache, step_traces
+from mapgen.sim.jaxskills import CLEAR_ROOM, FOLLOW_ROUTE, HOLD_ANGLE, MOVE_TO, NO_GOAL, Goals
 from mapgen.sim.level2env import (
+    HOLD_SPREAD,
     KNOB_NAMES,
     LEVEL2_STAGES,
-    ORDER_MOVE,
-    ORDER_NONE,
-    ORDER_ROUTE,
+    POSTURE_AGGRESSIVE,
+    POSTURE_CAUTIOUS,
+    POSTURE_HOLD,
+    POSTURE_NONE,
+    POSTURE_OVERWATCH,
+    UTILITY_NONE,
+    CommanderKnobs,
+    CommanderObs,
     Level2Config,
     Level2Env,
     Orders,
+    area_centers,
+    depart_times,
+    goals_of,
     sample_episode,
     scripted_commander,
 )
+from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
+from mapgen.sim.settings import SETTING_RANGES
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 ONE = LEVEL2_STAGES[1]
@@ -31,7 +46,7 @@ CONFIG = Level2Config(stage=ONE, attackers=3, defenders=3, rounds=2)
 
 
 @functools.cache
-def _sim():  # type: ignore[no-untyped-def]
+def _sim() -> SimMap:
     return load_sim_map(BSP)
 
 
@@ -82,12 +97,12 @@ def test_a_stage_with_no_cache_on_a_map_without_one_is_refused() -> None:
 
 
 def test_an_episode_samples_skills_settings_and_knobs_inside_their_ranges() -> None:
-    base = CONFIG.settings
     seen = set()
     for seed in range(40):
         ep = sample_episode(CONFIG, seed)
         seen.add(ep.composition)
-        assert 0.5 * base.capture_time - 1e-6 <= ep.settings.capture_time <= 1.5 * base.capture_time + 1e-6
+        for name, r in SETTING_RANGES.items():
+            assert r.low - 1e-6 <= getattr(ep.settings, name) <= r.high + 1e-6, name
         for name, (low, high) in CONFIG.knob_ranges.items():
             assert low - 1e-6 <= getattr(ep.knobs, name) <= high + 1e-6
         assert len(ep.skill) == 6
@@ -104,36 +119,190 @@ def test_the_commander_knobs_are_inputs_of_the_observation() -> None:
     assert obs.enemy_skill.shape == (2, 3)
 
 
+def _full(value: float, dtype: Any) -> Any:
+    return jnp.full((2, 3), value, dtype)
+
+
+def _orders(
+    posture: int, *, area: int = -1, route: int = -1, group: int = 0, sync: int = -1, delay: float = 0.0
+) -> Orders:
+    return Orders(
+        jnp.broadcast_to(jnp.asarray(group, jnp.int32), (2, 3)),
+        _full(area, jnp.int32),
+        _full(route, jnp.int32),
+        _full(posture, jnp.int32),
+        _full(delay, jnp.float32),
+        _full(sync, jnp.int32),
+        _full(UTILITY_NONE, jnp.int32),
+        _full(-1, jnp.int32),
+    )
+
+
 def test_a_changed_order_changes_the_bots_goals_at_the_next_level_one_step() -> None:
     env = Level2Env(_sim(), CONFIG, 4)
     env.tick()
-    first = env.move_areas()
     areas = sorted(a.id for a in env.sim_map.areas)
-    far = jnp.full((2, 3), areas[-1], jnp.int32)
-    near = jnp.full((2, 3), areas[0], jnp.int32)
-    zero = jnp.zeros((2, 3), jnp.float32)
-    kind = jnp.full((2, 3), ORDER_MOVE, jnp.int32)
-    env.set_orders(Orders(kind, far, zero))
+    env.set_orders(_orders(POSTURE_AGGRESSIVE, area=areas[-1]))
     env.tick()
     toward_far = env.move_areas()
-    env.set_orders(Orders(kind, near, zero))
+    env.set_orders(_orders(POSTURE_AGGRESSIVE, area=areas[0]))
     env.tick()
     toward_near = env.move_areas()
     assert (toward_far != toward_near).any()
     assert (toward_far == areas[-1]).any()
     assert (toward_near == areas[0]).any()
-    assert first.shape == toward_far.shape
 
 
 def test_with_no_order_the_bots_stay_put_and_with_a_route_they_walk() -> None:
     env = Level2Env(_sim(), CONFIG, 4)
-    env.set_orders(Orders(jnp.full((2, 3), ORDER_NONE, jnp.int32), jnp.full((2, 3), -1, jnp.int32), jnp.zeros((2, 3))))
+    env.set_orders(_orders(POSTURE_NONE))
     env.tick()
     # No goal: each bot stays in the area it is in.
     assert (env.move_areas() == env.batch.area_ids[:, :3]).all()
-    env.set_orders(Orders(jnp.full((2, 3), ORDER_ROUTE, jnp.int32), jnp.zeros((2, 3), jnp.int32), jnp.zeros((2, 3))))
+    env.set_orders(_orders(POSTURE_AGGRESSIVE, route=0))
     env.tick()
     assert (env.move_areas() != env.batch.area_ids[:, :3]).any()
+
+
+def _goals(orders: Orders, depart: float = 0.0) -> tuple[Goals, Level2Env]:
+    env = Level2Env(_sim(), CONFIG, 4)
+    one = Orders(*(v[0] for v in orders))
+    width = env.tables.waypoints.shape[2]
+    looks = jnp.asarray([[1.0, 2.0, 3.0]] * len(env.sim_map.stages), jnp.float32)
+    return goals_of(one, jnp.full(3, depart), env.tables, looks, area_centers(env.sim_map), 0, width), env
+
+
+def test_each_posture_maps_to_its_level_one_goal() -> None:
+    area = sorted(a.id for a in _sim().areas)[1]
+    cases = {
+        POSTURE_AGGRESSIVE: FOLLOW_ROUTE,
+        POSTURE_CAUTIOUS: CLEAR_ROOM,
+        POSTURE_HOLD: HOLD_ANGLE,
+        POSTURE_OVERWATCH: HOLD_ANGLE,
+        POSTURE_NONE: NO_GOAL,
+    }
+    for posture, kind in cases.items():
+        goals, _ = _goals(_orders(posture, area=area, route=0))
+        assert int(goals.kind[0]) == kind, posture
+    # With no route the walking postures go to the area.
+    goals, _ = _goals(_orders(POSTURE_AGGRESSIVE, area=area))
+    assert int(goals.kind[0]) == MOVE_TO
+    assert int(goals.area[0]) == area
+
+
+def test_an_overwatch_watches_the_goal_of_the_group_it_names() -> None:
+    sim = _sim()
+    ids = sorted(a.id for a in sim.areas)
+    base = _orders(POSTURE_OVERWATCH, area=ids[0], group=0, sync=1)
+    area = jnp.asarray([[ids[0], ids[3], ids[5]]] * 2, jnp.int32)
+    group = jnp.asarray([[0, 1, 2]] * 2, jnp.int32)
+    orders = base._replace(area=area, group=group)
+    goals, _ = _goals(orders)
+    centers = {a.id: a.center for a in sim.areas}
+    assert np.allclose(np.asarray(goals.point[0]), centers[ids[3]])
+    other = orders._replace(sync_with=jnp.full((2, 3), 2, jnp.int32))
+    goals, _ = _goals(other)
+    assert np.allclose(np.asarray(goals.point[0]), centers[ids[5]])
+
+
+def test_a_synced_group_leaves_so_that_it_arrives_with_the_group_it_names() -> None:
+    orders = Orders(
+        np.array([0, 1]),
+        np.array([5, 6]),
+        np.array([-1, -1]),
+        np.array([POSTURE_AGGRESSIVE] * 2),
+        np.array([10.0, 0.0]),
+        np.array([-1, 0]),
+        np.array([0, 0]),
+        np.array([-1, -1]),
+    )
+    # Group 0 leaves at 100 + 10 and walks 2 s: it arrives at 112. Group 1 walks 1 s, so it leaves at 111.
+    travel = np.array([2.0, 1.0])
+    assert depart_times(orders, travel, 100.0).tolist() == [110.0, 111.0]
+    # A start delay later than the sync time is kept.
+    late = orders._replace(start_delay=np.array([10.0, 30.0]))
+    assert depart_times(late, travel, 100.0).tolist() == [110.0, 130.0]
+    # The jitter shifts only the synced bot.
+    assert depart_times(orders, travel, 100.0, np.array([0.5, -0.5])).tolist() == [110.0, 110.5]
+
+
+def test_the_walk_time_of_a_bot_to_its_goal_area_is_the_walk_tables() -> None:
+    env = Level2Env(_sim(), CONFIG, 4)
+    graph: nx.DiGraph[int] = nx.DiGraph()
+    for _, edge in env.sim_map.usable_edges("human"):
+        graph.add_edge(edge.source, edge.target, seconds=edge.seconds)
+    ids = sorted(a.id for a in env.sim_map.areas)
+    far = ids[-1]
+    here = np.array(ids[:3])
+    got = env._travel(np.full(3, far), here)
+    for b, area in enumerate(here):
+        expected = nx.shortest_path_length(graph, int(area), far, weight="seconds") if area != far else 0.0
+        assert got[b] == pytest.approx(expected)
+
+
+def test_a_hold_spreads_a_group_over_the_nearest_areas_to_its_goal() -> None:
+    sim = _sim()
+    centers = {a.id: np.asarray(a.center) for a in sim.areas}
+    near = {
+        x: sorted(
+            (i for i in centers if np.linalg.norm(centers[i] - centers[x]) <= HOLD_SPREAD),
+            key=lambda i: (np.linalg.norm(centers[i] - centers[x]), i),
+        )
+        for x in centers
+    }
+    goal = max(near, key=lambda x: len(near[x]))
+    assert len(near[goal]) >= 3
+    goals, _ = _goals(_orders(POSTURE_HOLD, area=goal))
+    assert [int(a) for a in goals.area] == near[goal][:3]
+    # Another group holding the same area starts again from the nearest.
+    mixed = _orders(POSTURE_HOLD, area=goal)._replace(group=jnp.asarray([[0, 1, 0]] * 2, jnp.int32))
+    goals, _ = _goals(mixed)
+    assert [int(a) for a in goals.area] == [near[goal][0], near[goal][0], near[goal][1]]
+
+
+def test_the_utility_order_is_masked_off() -> None:
+    env = Level2Env(_sim(), CONFIG, 4)
+    on = _orders(POSTURE_AGGRESSIVE, route=0)._replace(utility=_full(3, jnp.int32))
+    env.set_orders(on)
+    assert (np.asarray(env.standing_orders().utility) == UTILITY_NONE).all()
+
+
+def test_an_unchanged_order_keeps_its_start_time_and_a_changed_one_gets_a_new_one() -> None:
+    env = Level2Env(_sim(), CONFIG, 4)
+    env.set_orders(_orders(POSTURE_AGGRESSIVE, route=0, delay=5.0))
+    first = np.asarray(env.batch.hook_state[0][f"state.{env.attack_team}.{len(Orders._fields)}"]).copy()
+    assert np.allclose(first, 5.0)
+    for _ in range(10):
+        env.tick()
+    env.set_orders(_orders(POSTURE_AGGRESSIVE, route=0, delay=5.0))
+    kept = np.asarray(env.batch.hook_state[0][f"state.{env.attack_team}.{len(Orders._fields)}"])
+    assert np.allclose(kept, 5.0)
+    env.set_orders(_orders(POSTURE_AGGRESSIVE, route=0, delay=7.0))
+    moved = np.asarray(env.batch.hook_state[0][f"state.{env.attack_team}.{len(Orders._fields)}"])
+    assert np.allclose(moved, env.time + 7.0)
+
+
+def test_rewards_are_outcomes_and_zero_sum() -> None:
+    env = Level2Env(_sim(), CONFIG, 4)
+    env.tick()
+    w = CONFIG.reward
+    state = env.batch.state
+    alive, done = np.asarray(state["alive"]).copy(), np.asarray(state["stages_done"]).copy()
+    # Two defenders and one attacker die in round 0, and nothing happens in round 1.
+    env._reward[:] = 0.0
+    state["alive"][0, 3:5] = False
+    state["alive"][0, 0] = False
+    env.score_outcomes(alive, done)
+    assert env._reward[0, 0] == pytest.approx(w.life * (2 - 1))
+    assert env._reward[0, 1] == 0.0
+    assert (env._reward[1] == -env._reward[0]).all()
+    # The last objective taken adds its term and the round won.
+    env._reward[:] = 0.0
+    env._objectives = int(done[0]) + 1
+    state["stages_done"][0] = env._objectives
+    env.score_outcomes(np.asarray(state["alive"]).copy(), done)
+    assert env._reward[0, 0] == pytest.approx(w.objective + w.win)
+    assert env._reward[0, 1] == 0.0
 
 
 def test_the_group_limit_knob_puts_every_bot_on_one_route() -> None:
@@ -142,4 +311,140 @@ def test_the_group_limit_knob_puts_every_bot_on_one_route() -> None:
     knobs = np.asarray(obs.knobs).copy()
     knobs[:, KNOB_NAMES.index("max_groups")] = 1.0
     orders = scripted_commander(env.sim_map)(obs._replace(knobs=jnp.asarray(knobs)))
-    assert (np.asarray(orders.target) == np.asarray(orders.target)[:, :1]).all()
+    assert (np.asarray(orders.group) == 0).all()
+
+
+def test_an_objective_kept_through_its_counterattack_is_rewarded_unless_retaken() -> None:
+    env = Level2Env(_sim(), CONFIG, 4)
+    env.tick()
+    state = env.batch.state
+    alive, done = np.asarray(state["alive"]).copy(), np.asarray(state["stages_done"]).copy()
+    counter = np.array([True, False])
+    env._reward[:] = 0.0
+    env.score_outcomes(alive, done, counter)
+    assert env._reward[0, 0] == pytest.approx(CONFIG.reward.kept)
+    assert env._reward[0, 1] == 0.0
+    assert (env._reward[1] == -env._reward[0]).all()
+    # The defenders retaking the objective ends the counterattack too, but it is not kept.
+    env._reward[:] = 0.0
+    env.batch.hook_state[2]["outcome"][0] = 2
+    env.score_outcomes(alive, done, counter)
+    assert env._reward[0, 0] == 0.0
+
+
+def _pinned(**knobs: float) -> Level2Config:
+    """A config whose knobs are all fixed: the information knobs as given, the others at their defaults."""
+    base = CommanderKnobs()
+    ranges = {name: (getattr(base, name),) * 2 for name in KNOB_NAMES}
+    ranges.update({name: (value, value) for name, value in knobs.items()})
+    return replace(CONFIG, knob_ranges=ranges)
+
+
+def _walker(obs: Any) -> Orders:
+    return _orders(POSTURE_AGGRESSIVE, route=0)
+
+
+def _first_move(env: Level2Env, seconds: int) -> float:
+    for _ in range(seconds):
+        env.step(_walker)
+        if (env.move_areas() != env.batch.area_ids[:, :3]).any():
+            return env.time
+    raise AssertionError("no bot moved")
+
+
+@pytest.mark.parametrize("latency", [1.0, 2.0])
+def test_an_order_takes_effect_a_latency_after_the_decision(latency: float) -> None:
+    plain = _first_move(Level2Env(_sim(), _pinned(), 4), 10)
+    late = _first_move(Level2Env(_sim(), _pinned(latency=latency), 4), 10)
+    assert late == pytest.approx(plain + latency, abs=0.3)
+
+
+def _reports(config: Level2Config, seconds: int) -> list[tuple[float, Any, Any]]:
+    seen: list[tuple[float, Any, Any]] = []
+
+    def commander(obs: CommanderObs) -> Orders:
+        seen.append((float(obs.time[0]), np.asarray(obs.sees_enemy), np.asarray(obs.alive)))
+        return _orders(POSTURE_AGGRESSIVE, route=0)
+
+    env = Level2Env(_sim(), config, 1)
+    env.play(commander, seconds=seconds)
+    return seen
+
+
+def test_a_report_loss_of_one_removes_every_report() -> None:
+    open_ = _reports(_pinned(), 40)
+    assert any(s.any() for _, s, _ in open_), "the run must have sightings to lose"
+    lost = _reports(_pinned(report_drop=1.0), 40)
+    assert not any(s.any() for _, s, _ in lost)
+    assert all(a.all() for _, _, a in lost)
+
+
+def test_reports_arrive_a_delay_late() -> None:
+    now = {t: (s, a) for t, s, a in _reports(_pinned(), 40)}
+    late = {t: (s, a) for t, s, a in _reports(_pinned(report_delay=3.0), 40)}
+    checked = 0
+    for t, (sees, alive) in late.items():
+        if t - 3.0 in now:
+            assert (sees == now[t - 3.0][0]).all()
+            assert (alive == now[t - 3.0][1]).all()
+            checked += 1
+    assert checked > 10
+    assert any((now[t][0] != late[t][0]).any() for t in late if t in now)
+
+
+def test_with_no_latency_delay_or_loss_the_bytes_are_those_of_giving_the_orders_directly() -> None:
+    def stepped() -> bytes:
+        env = Level2Env(_sim(), _pinned(), 1)
+        env.play(_walker, seconds=8.0)
+        return _bytes(env)
+
+    def direct() -> bytes:
+        env = Level2Env(_sim(), _pinned(), 1)
+        while env.time < 8.0 - 1e-6 and not env.done:
+            env.set_orders(_walker(env.observation()))
+            env._decisions += 1
+            env.step()
+        return _bytes(env)
+
+    assert stepped() == direct()
+
+
+def test_the_information_knobs_give_the_same_bytes_for_a_seed() -> None:
+    def run() -> bytes:
+        env = Level2Env(_sim(), _pinned(latency=2.0, report_delay=2.0, report_drop=0.4), 1)
+        env.play(_walker, seconds=8.0)
+        return _bytes(env)
+
+    assert run() == run()
+
+
+def test_a_second_env_reuses_the_compiled_steps_and_plays_the_same_bytes() -> None:
+    def run() -> bytes:
+        env = Level2Env(_sim(), CONFIG, 3)
+        env.play(scripted_commander(env.sim_map), seconds=3.0)
+        return _bytes(env) + b"".join(np.asarray(v).tobytes() for _, v in sorted(env.batch.state.items()))
+
+    clear_loop_cache()
+    fresh = run()
+    traced = step_traces()
+    reused = run()
+    assert traced > 0
+    assert step_traces() == traced
+    assert reused == fresh
+
+
+def test_an_env_with_other_settings_plays_the_same_bytes_after_another_env_filled_the_step_cache() -> None:
+    # The capture time is a constant of the rules' trace; the shapes of the two batches are the same.
+    episode = sample_episode(CONFIG, 2)
+    slower = replace(episode, settings=replace(episode.settings, capture_time=episode.settings.capture_time * 2))
+
+    def run(chosen: Any) -> bytes:
+        env = Level2Env(_sim(), CONFIG, 2, episode=chosen)
+        env.play(scripted_commander(env.sim_map), seconds=30.0)
+        return _bytes(env) + b"".join(np.asarray(v).tobytes() for _, v in sorted(env.batch.state.items()))
+
+    clear_loop_cache()
+    alone = run(episode)
+    clear_loop_cache()
+    assert run(slower) != alone
+    assert run(episode) == alone

@@ -17,25 +17,37 @@ import numpy as np
 
 from mapgen.sim.explosive_use import (
     EYE_HEIGHT,
-    FULL_HEALTH,
     GONE_OFF,
     LAUNCHER,
     NOTHING,
     PENDING,
     SMOKE,
+    WAITING,
     ExplosiveSettings,
     ticks,
 )
+from mapgen.sim.grenadeenv import FUSE_START, RELEASE
+from mapgen.sim.jaxmotor import allowed_throws, idle_intents
 
 if TYPE_CHECKING:
     from mapgen.sim.jaxbatch import JaxBatch, State
 
 
 class JaxExplosives(ExplosiveSettings):
-    """The explosives hook of the JAX core; it takes the arguments of `ExplosiveSettings`."""
+    """The explosives hook of the JAX core; it takes the arguments of `ExplosiveSettings`.
+
+    With `policy_throws`, the hook also carries out the throws a learned policy asks for
+    (`mapgen.sim.jaxbatch.JaxPolicies` publishes them): each agent has one extra command slot, and a request
+    for a kind the agent holds, on an area of the map, fills it in the tick it is made, unless the agent's
+    last throw is still in the air. The throw then follows the rules of any command. A request the agent
+    cannot make (`mapgen.sim.jaxmotor.allowed_throws`) does nothing and uses nothing."""
+
+    def __init__(self, *args: Any, policy_throws: bool = False, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.policy_throws = policy_throws
 
     def trace_key(self) -> Hashable:
-        return (self.features, self.smoke_radius)
+        return (self.features, self.smoke_radius, self.policy_throws)
 
     def setup(self, batch: JaxBatch) -> State:
         rounds, agents = batch.alive.shape
@@ -43,6 +55,14 @@ class JaxExplosives(ExplosiveSettings):
         n = len(g.ids)
         table = self.command_table(rounds, agents, g.index)
         width = table["command_tick"].shape[1]
+        if self.policy_throws:
+            table = self._with_policy_slots(table, agents)
+            ids = g.ids.astype(np.int64)
+            lookup = np.full(int(ids.max()) + 1, -1, dtype=np.int32)
+            for area, i in g.index.items():
+                lookup[area] = i
+            self._area_index = jnp.asarray(lookup)
+            self._static_slots = width
         f = jnp.float32
         self._enabled = jnp.asarray(self.features.enabled())
         self._fuse = jnp.asarray([ticks(s) for s in self.fuse], jnp.int32)
@@ -57,43 +77,130 @@ class JaxExplosives(ExplosiveSettings):
         self._sight = jnp.asarray(batch.padded(sight, False, (0, 1)))
         self._smoke_ticks = jnp.asarray(ticks(self.smoke_seconds), jnp.int32)
         self._range = jnp.asarray(self.launcher_range, f)
+        self._release = jnp.asarray([ticks(s) for s in RELEASE], jnp.int32)
+        self._fuse_start = jnp.asarray([ticks(s) for s in FUSE_START], jnp.int32)
+        self._from_pin = jnp.asarray(self.fuse_from_pin)
+        self._cookable = jnp.asarray(self.cookable)
+        if self.features.fuse_timing:
+            # `local`: the grenade goes off at its holder (in the hand, or dropped); `release`: the tick it leaves
+            # the hand.
+            table["local"] = np.zeros(table["command_tick"].shape, dtype=bool)
+            table["release"] = np.full(table["command_tick"].shape, -1, dtype=np.int32)
         if self.features.smoke:
             batch.state["smoke_center"] = np.zeros((rounds, width, 3), dtype=np.float32)
             batch.state["smoke_until"] = np.full((rounds, width), -1, dtype=np.int32)
             batch.smoke_radius = self.smoke_radius
         if self.features.launcher:
             batch.state["cache_hit"] = np.full(rounds, -1, dtype=np.int32)
+        # What each agent holds, for the observation: a resupply sets it back to the starting counts.
+        self._start = jnp.asarray(table["count"][0], jnp.int32)
+        batch.state["explosive_count"] = np.array(table["count"], dtype=np.int32)
         return table
 
-    def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
+    @staticmethod
+    def _with_policy_slots(table: State, agents: int) -> State:
+        """The command table with one waiting slot per agent added after the scripted commands."""
+        rounds = table["command_tick"].shape[0]
+        extra = {
+            "command_tick": np.full((rounds, agents), -1, dtype=np.int32),
+            "command_agent": np.tile(np.arange(agents, dtype=np.int32), (rounds, 1)),
+            "command_kind": np.zeros((rounds, agents), dtype=np.int32),
+            "command_target": np.zeros((rounds, agents), dtype=np.int32),
+            "command_state": np.full((rounds, agents), WAITING, dtype=np.int32),
+            "blast_tick": np.full((rounds, agents), -1, dtype=np.int32),
+            "command_cook": np.zeros((rounds, agents), dtype=np.int32),
+            "command_under": np.zeros((rounds, agents), dtype=np.int32),
+            "command_cancel": np.zeros((rounds, agents), dtype=np.int32),
+        }
+        return {k: np.concatenate([table[k], extra[k]], axis=1) if k in extra else table[k] for k in table}
+
+    def _take_requests(self, core: State, own: State, tick: Any) -> State:
+        """Fill the agents' free slots with this tick's throw requests."""
+        agents = own["count"].shape[0]
+        wanted = idle_intents(agents)._replace(
+            throw_kind=core["throw_request_kind"], throw_area=core["throw_request_area"]
+        )
+        allowed = allowed_throws(wanted, own["count"])
+        area = allowed.throw_area
+        target = self._area_index[jnp.clip(area, 0, self._area_index.shape[0] - 1)]
+        known = (area >= 0) & (area < self._area_index.shape[0]) & (target >= 0)
+        slot = slice(self._static_slots, None)
+        free = own["command_state"][slot] != PENDING
+        take = known & (allowed.throw_kind >= 0) & free & ~core["round_over"]
+        out = dict(own)
+        out["command_tick"] = own["command_tick"].at[slot].set(jnp.where(take, tick, own["command_tick"][slot]))
+        out["command_kind"] = (
+            own["command_kind"].at[slot].set(jnp.where(take, allowed.throw_kind, own["command_kind"][slot]))
+        )
+        out["command_target"] = own["command_target"].at[slot].set(jnp.where(take, target, own["command_target"][slot]))
+        out["command_state"] = own["command_state"].at[slot].set(jnp.where(take, WAITING, own["command_state"][slot]))
+        return out
+
+    def tick(  # noqa: PLR0912, PLR0915
+        self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any
+    ) -> tuple[State, State]:
+        if self.policy_throws:
+            own = self._take_requests(core, own, tick)
         count, state, blast_tick = own["count"], own["command_state"], own["blast_tick"]
-        alive, area, positions = core["alive"], core["area_index"], core["positions"]
+        resupplied = core.get("resupplied")
+        if resupplied is not None:
+            count = jnp.where(resupplied[:, None] & ~core["round_over"], self._start, count)
+        alive, health, area, positions = core["alive"], core["health"], core["area_index"], core["positions"]
         live = ~core["round_over"]
         hit = core.get("cache_hit")
         if hit is not None:
             hit = jnp.full_like(hit, -1)
         smoke_center, smoke_until = core.get("smoke_center"), core.get("smoke_until")
         kills = own["blast_kills"]
+        timing = self.features.fuse_timing
+        local, release = own.get("local"), own.get("release")
         for i in range(state.shape[0]):
             kind, agent, target = own["command_kind"][i], own["command_agent"][i], own["command_target"][i]
             due = live & (own["command_tick"][i] == tick) & (state[i] < 0)
             usable = due & self._enabled[kind] & alive[agent] & (count[agent, kind] > 0)
             thrown = kind != LAUNCHER
             used = usable & jnp.where(thrown, self._throw[area[agent], target], True)
-            count = count.at[agent, kind].add(-used.astype(jnp.int32))
+            if timing and local is not None and release is not None:
+                # The holder dies with the grenade armed in the hand: it drops and goes off on the rest of its fuse.
+                dropped = live & (state[i] == PENDING) & ~local[i] & thrown & ~alive[agent] & (tick < release[i])
+                local = local.at[i].set(local[i] | dropped)
+                blast_tick = blast_tick.at[i].set(jnp.where(dropped, tick + self._fuse[kind], blast_tick[i]))
+            count_used = used
+            if timing and local is not None and release is not None:
+                under = own["command_under"][i]
+                hold = jnp.maximum(self._release[under], own["command_cook"][i])
+                from_pin = self._from_pin[kind]
+                detonation = tick + jnp.where(from_pin, self._fuse_start[under], hold) + self._fuse[kind]
+                # The game refuses the switch away from a cookable grenade, so it stays in the hand and goes off.
+                kept = used & thrown & (own["command_cancel"][i] != 0) & ~self._cookable[kind]
+                in_hand = thrown & (
+                    ((own["command_cancel"][i] != 0) & self._cookable[kind]) | (tick + hold >= detonation)
+                )
+                count_used = used & ~kept
+            count = count.at[agent, kind].add(-count_used.astype(jnp.int32))
             distance = jnp.linalg.norm(self._centers[target] - positions[agent])
             in_reach = self._sight[area[agent], target] & (distance <= self._range)
-            lands = used & jnp.where(thrown, True, in_reach)
+            lands = count_used & jnp.where(thrown, True, in_reach)
             state = state.at[i].set(jnp.where(due, jnp.where(lands, PENDING, NOTHING), state[i]))
-            blast_tick = blast_tick.at[i].set(jnp.where(lands, tick + self._fuse[kind], blast_tick[i]))
+            if timing and local is not None and release is not None:
+                local = local.at[i].set(jnp.where(lands, in_hand, local[i]))
+                release = release.at[i].set(jnp.where(lands, tick + hold, release[i]))
+                fuse_at = jnp.where(thrown, detonation, tick + self._fuse[kind])
+            else:
+                fuse_at = tick + self._fuse[kind]
+            blast_tick = blast_tick.at[i].set(jnp.where(lands, fuse_at, blast_tick[i]))
 
             off = live & (state[i] == PENDING) & (blast_tick[i] == tick)
             state = state.at[i].set(jnp.where(off, GONE_OFF, state[i]))
-            centre = self._centers[target]
+            at_holder = off & local[i] if local is not None else jnp.zeros_like(off)
+            centre = jnp.where(at_holder, positions[agent], self._centers[target])
             blasts = off & (kind != SMOKE) & (self._radius[kind] > 0)
             falloff = jnp.linalg.norm(positions - centre, axis=-1) / jnp.maximum(self._radius[kind], 1.0)
-            strength = self._damage[kind] * (1.0 - falloff)
-            killed = blasts & self._blast[kind, target][area] & alive & (strength >= FULL_HEALTH)
+            strength = jnp.maximum(self._damage[kind] * (1.0 - falloff), 0.0)
+            reach = self._blast[kind, jnp.where(at_holder, area[agent], target)]
+            struck = blasts & reach[area] & alive
+            health = jnp.where(struck, jnp.maximum(health - strength, 0.0), health)
+            killed = struck & (health <= 0.0)
             kills = kills + killed.sum().astype(jnp.int32)
             alive = alive & ~killed
             if hit is not None:
@@ -103,12 +210,14 @@ class JaxExplosives(ExplosiveSettings):
                 cloud = centre + jnp.asarray([0.0, 0.0, EYE_HEIGHT], jnp.float32)
                 smoke_center = smoke_center.at[i].set(jnp.where(smokes, cloud, smoke_center[i]))
                 smoke_until = smoke_until.at[i].set(jnp.where(smokes, tick + self._smoke_ticks + 1, smoke_until[i]))
-        core = {**core, "alive": alive}
+        core = {**core, "alive": alive, "health": health, "explosive_count": count}
         if hit is not None:
             core["cache_hit"] = hit
         if smoke_center is not None and smoke_until is not None:
             core["smoke_center"], core["smoke_until"] = smoke_center, smoke_until
         own = {**own, "count": count, "command_state": state, "blast_tick": blast_tick, "blast_kills": kills}
+        if local is not None and release is not None:
+            own["local"], own["release"] = local, release
         return core, own
 
 
