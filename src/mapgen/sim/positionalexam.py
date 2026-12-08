@@ -197,34 +197,38 @@ def rollout(key: jax.Array, config: Level0Config, policy: Policy, kinds: jax.Arr
 
 # Before the target has been seen, the scripted controller tries the sides in turn: each side for this many seconds.
 SIDE_SECONDS: Final = 1.0
-# How far past the opening the guessed place of an unseen target is, units.
-GUESS_RANGE: Final = 400.0
+# How far past the opening the point that gives a peek its direction is, units.
+LINE_RANGE: Final = 400.0
+# The peek's line is snapped to this many directions in half a turn. A primitive restarts when its point changes,
+# so the point may not move with the bot or when the target is first seen.
+LINE_DIRECTIONS: Final = 8
 
 
 def scripted_positional(obs: Observation, key: jax.Array) -> IntentArrays:
     """The scripted controller: from the cover, peek or pie-corner toward the opening (the waypoint) with the
-    target in aim, firing. It reads only what the bot has seen of the target: the side comes from the last place
-    the target was in sight, and before it has been seen the controller tries both sides in turn."""
+    target in aim, firing. It reads only what the bot has seen of the target. The line to the target is the
+    last place it was in sight; before that, the line across the way to the opening (the cover lies to one side
+    of the line), with the side of a pie corner tried in turn."""
     batch = obs.time.shape[0]
     never = obs.target_never_seen
     to_open = (obs.waypoint - obs.position)[:, :2]
-    # The opening lies across the line to the target, so a guess of where it is stands to one side of the way
-    # to the opening: each side in turn until the target has been seen.
-    in_turn = jnp.where(jnp.floor(obs.time / SIDE_SECONDS) % 2 == 0, 1.0, -1.0)
-    across = jnp.stack([-to_open[:, 1], to_open[:, 0]], axis=-1) * in_turn[:, None]
-    guess = obs.waypoint.at[:, :2].add(
-        GUESS_RANGE * across / jnp.maximum(jnp.linalg.norm(across, axis=-1), 1e-6)[:, None]
-    )
-    last_seen = jnp.where(never[:, None], guess, obs.target_seen)
-    to_target = (last_seen - obs.position)[:, :2]
+    seen_line = (obs.target_seen - obs.waypoint)[:, :2]
+    across = jnp.stack([-to_open[:, 1], to_open[:, 0]], axis=-1)
+    line = jnp.where(never[:, None], across, seen_line)
+    step = jnp.pi / LINE_DIRECTIONS
+    index = jnp.round(jnp.arctan2(line[:, 1], line[:, 0]) / step).astype(jnp.int32) % LINE_DIRECTIONS
+    angle = index * step
+    direction = jnp.stack([jnp.cos(angle), jnp.sin(angle)], axis=-1)
+    line_point = obs.waypoint.at[:, :2].add(LINE_RANGE * direction)
     distance = jnp.linalg.norm(to_open, axis=-1)
     corner = distance > (PEEK_OFFSET + CORNER_RADIUS) / 2.0
-    yaw = jnp.arctan2(to_target[:, 1], to_target[:, 0])
-    right = jnp.stack([jnp.sin(yaw), -jnp.cos(yaw)], axis=-1)
+    right = jnp.stack([direction[:, 1], -direction[:, 0]], axis=-1)
     peek_side = jnp.sign(jnp.sum(right * to_open, axis=-1))
     # The pie sweep turns from the bot's side of the opening toward the target.
+    in_turn = jnp.where(jnp.floor(obs.time / SIDE_SECONDS) % 2 == 0, 1.0, -1.0)
     away = -to_open
-    pie_side = jnp.sign(away[:, 0] * (last_seen - obs.waypoint)[:, 1] - away[:, 1] * (last_seen - obs.waypoint)[:, 0])
+    pie_seen = jnp.sign(away[:, 0] * seen_line[:, 1] - away[:, 1] * seen_line[:, 0])
+    pie_side = jnp.where(never, in_turn, pie_seen)
     side = jnp.where(corner, pie_side, peek_side)
     return idle_intents(batch)._replace(
         has_move_point=jnp.ones(batch, jnp.bool_),
@@ -232,7 +236,7 @@ def scripted_positional(obs: Observation, key: jax.Array) -> IntentArrays:
         aim_at=jnp.full(batch, TARGET, jnp.int32),
         fire=jnp.ones(batch, jnp.bool_),
         primitive=jnp.where(corner, PIE_CORNER, PEEK).astype(jnp.int32),
-        primitive_point=jnp.where(corner[:, None], obs.waypoint, last_seen),
+        primitive_point=jnp.where(corner[:, None], obs.waypoint, line_point),
         primitive_side=jnp.where(side >= 0.0, 1, -1).astype(jnp.int32),
     )
 

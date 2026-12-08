@@ -401,7 +401,7 @@ LEVEL0_AIM: Final = _level0(
     (*_AIM_METRICS, _AIM_LEAD, _RETURN),
     (*_AIM_RULES, _RETURN_RULE),
     ("aim", "target"),
-    main_metric="hit_rate_moving",
+    main_metric="hit_rate_in_sight_moving",
 )
 LEVEL0_MOVE_AND_SHOOT: Final = _level0(
     "level0-3-move-and-shoot",
@@ -409,7 +409,7 @@ LEVEL0_MOVE_AND_SHOOT: Final = _level0(
     (_PATH_ERROR, _HIT_RATE, _SIGHT_HIT_RATE, _REJECTED, _RETURN),
     (_PATH_RULE, _SIGHT_HIT_RULE, _RETURN_RULE),
     ("position", "aim", "target"),
-    main_metric="hit_rate",
+    main_metric="hit_rate_in_sight",
 )
 # The positional sub-stage is examined by scenario (`mapgen.sim.positionalexam`): the bot starts in cover, the
 # target cannot see it, and the bot may peek, slice the corner or do neither. Its pass rule: on the hold-out maps the
@@ -441,7 +441,7 @@ LEVEL0_POSITIONAL: Final = _level0(
     (*_POSITIONAL_METRICS, _RETURN),
     (*_POSITIONAL_RULES, _RETURN_RULE),
     ("position", "aim", "target"),
-    main_metric="hit_rate_peek",
+    main_metric="hit_rate_in_sight_peek",
 )
 # The grenade sub-stage is examined by the geometry of the throw (`mapgen.sim.grenadeexam`). Its pass rule: on the
 # hold-out maps, for each thrown kind (frag, smoke) and each geometry (open: the low arc is clear, over: only the high

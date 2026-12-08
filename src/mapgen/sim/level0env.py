@@ -703,11 +703,11 @@ def setup_totals(setups: Setups) -> dict[str, float]:
     }
 
 
-def sight_share(state: Level0State) -> jax.Array:
+def sight_share(state: Level0State, steps: int | None = None) -> jax.Array:
     """For each episode, the share of its steps in which the target (walking its route at `MAX_SPEED`, or
     standing) is in sight of the agent walking its route at `MAX_SPEED`: the setup's chance to score a hit."""
 
-    steps = int(state.steps[0])
+    steps = int(state.steps[0]) if steps is None else steps
     moments = jnp.arange(steps, dtype=jnp.float32) * state.dt[0]
 
     def seen(s: Level0State, t: jax.Array) -> jax.Array:
@@ -746,13 +746,13 @@ def reset_counted(
         def valid(s: Level0State) -> jax.Array:
             if config.min_sight_share <= 0.0:
                 return jnp.ones(s.step.shape, jnp.bool_)
-            return sight_share(s) >= config.min_sight_share
+            return sight_share(s, config.steps) >= config.min_sight_share
 
     draws = SETUP_ATTEMPTS if (config.min_sight_share > 0.0 or judged is not None) else 1
     state: Level0State | None = None
     ok = jnp.zeros(config.batch, jnp.bool_)
-    kept = np.zeros(maps, np.int64)
-    rejected = np.zeros(maps, np.int64)
+    kept = jnp.zeros(maps, jnp.int32)
+    rejected = jnp.zeros(maps, jnp.int32)
     for attempt, k in enumerate(jax.random.split(key, draws)):
         drawn = _draw(k if draws > 1 else key, config)
         if setup is not None:
@@ -762,16 +762,14 @@ def reset_counted(
         last = attempt == draws - 1
         take = pending if (state is None or last) else pending & good
         state = drawn if state is None else _choose(take, drawn, state)
-        ids = np.asarray(drawn.map_id)
-        counted_good = np.asarray(pending & good)
-        counted_bad = np.asarray(pending & ~good)
-        kept += np.bincount(ids[counted_good], minlength=maps)
-        rejected += np.bincount(ids[counted_bad], minlength=maps)
+        kept = kept.at[drawn.map_id].add((pending & good).astype(jnp.int32))
+        rejected = rejected.at[drawn.map_id].add((pending & ~good).astype(jnp.int32))
         ok = ok | good
-        if bool(ok.all()):
+        # Under `jit` the draws are all taken; eagerly, stop at the first draw that made every episode valid.
+        if not isinstance(ok, jax.core.Tracer) and bool(ok.all()):
             break
     assert state is not None
-    unmet = np.bincount(np.asarray(state.map_id)[~np.asarray(ok)], minlength=maps)
+    unmet = jnp.zeros(maps, jnp.int32).at[state.map_id].add((~ok).astype(jnp.int32))
     return state, jax.vmap(_observe)(state), Setups(kept, rejected, unmet)
 
 
