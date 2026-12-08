@@ -14,7 +14,8 @@ DT = 0.1
 def extrapolating_policy(look_ahead: float = 0.0) -> Policy:
     """Aims at where the target is now, `look_ahead` seconds later: the lagged sighting plus the lagged
     velocity times (tracking lag + look-ahead). It asks to turn the whole way (the motor clips the request to
-    its per-tick limit) and fires like the scripted controller. The observed velocity is relative to the bot's own, and is used as it is."""
+    its per-tick limit) and fires like the scripted controller. The observed velocity is
+    relative to the bot's own, and is used as it is."""
 
     def policy(obs: Observation, key: jax.Array) -> IntentArrays:
         batch = obs.time.shape[0]
