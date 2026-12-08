@@ -191,9 +191,9 @@ def test_the_stage_records_load_in_the_dashboard(tmp_path: Path) -> None:
     site.write_site(run, out)
     page = re.sub(r"<[^>]+>", " ", (out / "index.html").read_text(encoding="utf-8"))
     page = re.sub(r"\s+", " ", page)
-    assert "one ✔ passed" in page
-    assert "two ✘ failed" in page
-    assert "three ○ not started" in page
+    assert f"{site.stage_title('one')} ✔ passed" in page
+    assert f"{site.stage_title('two')} ✘ failed" in page
+    assert f"{site.stage_title('three')} ○ not started" in page
     records = {s["stage"]: s for s in live.stages_document(run)["stages"]}
     assert records["one"]["passed"] is True
     assert records["one"]["plateaued"] is True
