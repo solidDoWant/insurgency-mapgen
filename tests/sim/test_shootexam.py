@@ -15,8 +15,6 @@ from mapgen.sim.level0env import Level0Config, Observation, Policy, scripted_pol
 from mapgen.sim.trainer import TrainConfig
 from tests.sim.test_regions import HELD, NAMES, _sources
 
-STEP = 0.1
-
 
 def _training() -> Level0Config:
     config = Level0Config(batch=8, episode_seconds=3.0, region_sources=_sources(*NAMES), region_count=6)
@@ -31,19 +29,12 @@ def _stands_still(obs: Observation, key: jax.Array) -> IntentArrays:
     return scripted_policy(obs, key)._replace(has_move_point=jnp.zeros(obs.time.shape[0], jnp.bool_))
 
 
-def _stands_still_firing_half_the_time(obs: Observation, key: jax.Array) -> IntentArrays:
-    # Fires on every other step only: weaker than a bot that walks its route and fires every step, even though a
-    # walking bot turns no faster than the sprint limit.
-    fire = jnp.round(obs.time / STEP).astype(jnp.int32) % 2 == 0
-    return _stands_still(obs, key)._replace(fire=fire)
-
-
 def _exam(policy: Policy, benchmark: Policy, warm_start: Policy) -> dict[str, Any]:
     return shootexam.run(policy, benchmark=benchmark, warm_start=warm_start, training=_training(), batch=16)
 
 
 def test_the_exam_passes_a_stronger_controller() -> None:
-    assert _exam(scripted_policy, _stands_still_firing_half_the_time, _never_fires)["passed"]
+    assert _exam(scripted_policy, _stands_still, _never_fires)["passed"]
 
 
 def test_the_exam_fails_the_scripted_controller_against_itself() -> None:
