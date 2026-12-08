@@ -507,7 +507,7 @@ def test_the_close_button_and_the_back_button_close_a_chart_and_a_link_reopens_i
     with browser.open(url + link, 1440, 900) as page:
         page.settle()
         assert page.count(".chart-overlay") == 1
-||||||| parent of ca8963e3 (fix(report): show the trainer's verdict for each rule, ties and the plateau count)
+
 
 def test_a_tie_within_noise_reads_as_a_pass_and_a_passed_stage_that_still_trains_says_so(
     browser: Browser, tmp_path: Path
