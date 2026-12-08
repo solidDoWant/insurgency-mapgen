@@ -1290,6 +1290,13 @@ void MeasureFail(int client, const char[] reason)
     {
         Format(extra, sizeof(extra), " source=%s", MEASURE_RACK_SOURCES[g_trySource[g_measureTry]]);
     }
+    else if (StrEqual(reason, "stance"))
+    {
+        // The stance the try wanted and what the game had, so a run shows why the stance was not taken.
+        int want = g_tryKind[g_measureTry] == MEASURE_WALL ? g_tryVariant[g_measureTry] : LadderStance(g_measureTry);
+        Format(extra, sizeof(extra), " want=%d current=%d desired=%d", want,
+            GetEntProp(client, Prop_Send, "m_iCurrentStance"), MeasureDesiredStance(client));
+    }
     LogToGame("mapgen_puppet measure_failed uid=%d kind=%d weapon=%s active=%s reason=%s%s", GetClientUserId(client), kind, g_tryWeapon[g_measureTry], held, reason, extra);
     g_stepFailed++;
     if (g_stepReason[0] == '\0')
@@ -2493,11 +2500,21 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     return Plugin_Changed;
 }
 
+// The stance the game takes the player to (m_iDesiredStance), -1 when no change runs or the player has
+// no such prop.
+int MeasureDesiredStance(int client)
+{
+    return HasEntProp(client, Prop_Send, "m_iDesiredStance") ? GetEntProp(client, Prop_Send, "m_iDesiredStance") : -1;
+}
+
 // The stance buttons of a try in `stance` (STANCE_NAMES order): duck held to crouch, one press of
 // prone, released in the next command, while the puppet is not prone yet, and one press of prone to
 // get up while a puppet that should stand is still prone (prone is a toggle, so a puppet left prone
-// by the try before stays prone without it). The press to get up waits until the game no longer wants
-// the player prone (m_iDesiredStance), so a second press does not send it back down mid-rise.
+// by the try before stays prone without it). The press to get up waits while the game already takes the
+// player up (m_iDesiredStance stand or crouch). Once the player is in a stance, the game sets
+// m_iDesiredStance back to -1 (CINSGameMovement::StanceTransition, server_srv.so 0x229670, sha256
+// 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), so a settled prone player wants
+// -1, not prone.
 int MeasureWallStance(int client, int stance)
 {
     int buttons = 0;
@@ -2510,10 +2527,9 @@ int MeasureWallStance(int client, int stance)
     {
         buttons |= INS_PRONE;
     }
-    bool wantsProne = HasEntProp(client, Prop_Send, "m_iDesiredStance")
-        ? GetEntProp(client, Prop_Send, "m_iDesiredStance") == STANCE_PRONE
-        : prone;
-    if (stance == 0 && prone && wantsProne && !g_wallProneDown)
+    int desired = MeasureDesiredStance(client);
+    bool rising = desired == 0 || desired == 1;
+    if (stance == 0 && prone && !rising && !g_wallProneDown)
     {
         buttons |= INS_PRONE;
     }

@@ -101,6 +101,15 @@ def test_the_time_held_line_leaves_the_document_unchanged() -> None:
     assert to_json(read_measurements([held, *lines], CLASSES)) == to_json(read_measurements(lines, CLASSES))
 
 
+def test_a_failed_stance_line_with_the_stances_leaves_the_document_unchanged() -> None:
+    failed = (
+        "L 12/08/2026 - 09:00:00: mapgen_puppet measure_failed uid=2 kind=22 weapon= active=weapon_mp5"
+        " reason=stance want=0 current=2 desired=-1"
+    )
+    lines = [lean_line(lean="left", shot_dy="15.00")]
+    assert to_json(read_measurements([failed, *lines], CLASSES)) == to_json(read_measurements(lines, CLASSES))
+
+
 def test_a_lean_that_moved_in_some_tries_only_is_mixed() -> None:
     lines = [lean_line(lean="right", eye_dy="-18"), lean_line(lean="right")]
     assert rows(lines)[0]["moved"] == "mixed"

@@ -215,6 +215,8 @@ The hold of 1 second is shorter than the shortest fuse of the stock throwables i
 
 The `measure_failed` line of a rack try has `source=` and `variant=`, and that of a kit try has `source=`.
 
+The `measure_failed` line of any other try that fails with `stance` has `want=S current=C desired=D`. `S` is the stance that the try wants, `C` is `m_iCurrentStance` and `D` is `m_iDesiredStance` at the failure (0 stand, 1 crouch, 2 prone). The game sets `m_iDesiredStance` to -1 when no stance change runs.
+
 ### Door tries
 
 The door tries are one step, `door`. They try each `func_door` and `func_door_rotating` of the map that has a station `measure_door_<name>` and a far point `measure_door_<name>_far`. The station stands in front of the door and faces it along +x. The far point stands the same distance behind the door. The doorway is halfway between them. Each door gets 2 tries of each input: `near`, `bump` and `use`.
