@@ -24,6 +24,10 @@ BASE: dict[str, Any] = {
     "log_every": 1,
     "exam_episodes": 4,
 }
+# The first epoch starts from the rollout's own policy: its KL is zero up to float32 rounding (the rollout and
+# the update compute the log-probabilities in batches of different shapes, about 1e-9 here). One epoch's update
+# moves it to about 1e-4, so a target between the two stops every update after its first epoch.
+TINY_KL = 1e-6
 
 
 def _run(base: Path, name: str, **settings: Any) -> tuple[Path, list[dict[str, Any]]]:
@@ -49,14 +53,13 @@ def test_without_a_kl_target_every_epoch_updates(tmp_path: Path) -> None:
 
 
 def test_an_update_stops_once_the_kl_passes_the_target(tmp_path: Path) -> None:
-    # The first epoch starts from the rollout's own policy (KL 0); any later epoch is past a tiny target.
-    _, lines = _run(tmp_path, "run", ppo_iterations=2, target_kl=1e-12)
+    _, lines = _run(tmp_path, "run", ppo_iterations=2, target_kl=TINY_KL)
     assert [line["epochs"] for line in lines] == [1.0, 1.0]
-    assert all(line["kl"] > 1e-12 for line in lines)
+    assert all(line["kl"] > TINY_KL for line in lines)
 
 
 def test_a_stopped_update_leaves_the_parameters_of_its_last_epoch(tmp_path: Path) -> None:
-    stopped, _ = _run(tmp_path, "stopped", ppo_iterations=1, target_kl=1e-12)
+    stopped, _ = _run(tmp_path, "stopped", ppo_iterations=1, target_kl=TINY_KL)
     one_epoch, _ = _run(tmp_path, "one", ppo_iterations=1, ppo_epochs=1)
     four_epochs, _ = _run(tmp_path, "four", ppo_iterations=1)
     # A one-epoch scan and a stopped four-epoch scan compile to different programs, which may round the last bit
