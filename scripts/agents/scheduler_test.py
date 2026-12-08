@@ -1813,6 +1813,21 @@ class MasterGuardTest(unittest.TestCase):
         self.assertEqual(len(retries), 1)
         self.assertTrue(retries[0].startswith("retrying insurgency-mapgen-push-jkp6f: "))
 
+    def test_stages_failing_together_with_pytest_failures_or_collection_errors_are_test_failures(self):
+        collection = ("ERROR tests/build/test_a.py - ImportError: cannot import name 'SPRINT_SHARE'\n"
+                      "!!! Interrupted: 1 error during collection !!!\n")
+        runs = [push_run(1, "failure", "run-c"),
+                stage_run(2, "unit", "failure", collection, "run-c"),
+                stage_run(3, "sim", "failure", UNIT_FAILED, "run-c"),
+                stage_run(4, "lint", "failure", "====== 2 failed, 5 passed in 3.10s ======\n", "run-c")]
+        for r in runs[1:]:
+            r["completed_at"] = "2026-12-08T08:22:17Z"
+        verdict = s.master_guard.classify(runs)
+        self.assertEqual(verdict["kind"], "test")
+        self.assertEqual([st["name"] for st in verdict["stages"]], ["lint", "sim", "unit"])
+        unit = next(st for st in verdict["stages"] if st["name"] == "unit")
+        self.assertEqual(unit["tests"], ["tests/build/test_a.py"])
+
     def test_a_failure_report_of_a_run_that_only_started_is_pending_and_nothing_is_done(self):
         run = "insurgency-mapgen-push-7hglf"
         push = push_run(1, "failure", run)
@@ -1901,7 +1916,7 @@ class MasterGuardTest(unittest.TestCase):
         self.assertEqual(verdict["kind"], "test")
         self.assertEqual(verdict["stages"][0]["tests"], [failed])
 
-    def test_a_pytest_summary_without_a_named_test_is_reverted_unless_another_stage_failed_with_it(self):
+    def test_a_pytest_summary_without_a_named_test_is_reverted_also_when_another_stage_failed_with_it(self):
         summary = "====== 3 failed, 90 passed in 12.34s ======\nmake: *** Error 1\n"
         alone = FakeGuardGitHub([self.C], {self.C: red(10, "run-c", text=summary)})
         self.guard(alone)[0].step()
@@ -1913,7 +1928,7 @@ class MasterGuardTest(unittest.TestCase):
         runs[3]["completed_at"] = "2026-12-05T03:26:50Z"
         together = FakeGuardGitHub([self.C], {self.C: runs})
         self.guard(together)[0].step()
-        self.assertEqual(self.kinds(together), ["retest"])
+        self.assertEqual(together.writes[0][:2], ("revert", self.C))
 
     def test_failing_tests_finds_a_long_node_id_in_the_last_230_characters_of_a_stage_report(self):
         node = "tests/sim/test_server.py::test_" + "x" * 59
