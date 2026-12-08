@@ -45,7 +45,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import jaxcache
+from mapgen.sim import jaxcache, target_styles
 from mapgen.sim.curriculum import LEVEL0_STAGE
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.jaxmotor import (
@@ -62,6 +62,9 @@ from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.micromaps import JITTER, SPACING, MicroMap, micro_maps, split
 from mapgen.sim.regions import SIGHT_GRID, Region, RegionSource, sample_regions
 from mapgen.sim.settings import DEFAULT_KNOBS
+
+# Folded into a reset key to draw the target's movement styles without moving any other draw.
+STYLE_STREAM = 0x57
 
 jaxcache.configure()
 
@@ -228,6 +231,8 @@ class Level0State(NamedTuple):
     seen_points: Any  # S x 3
     velocity: Any  # 3: the agent's velocity over the last step
     view_rate: Any  # 2: the agent's yaw and pitch change over the last step, degrees per second
+    target_styles: Any  # SEGMENTS: the target's movement style (index of `target_styles.STYLES`) in each segment
+    style_timing: Any  # SEGMENTS: the number in [0, 1) that sets the timing of the style of each segment
 
 
 class StepInfo(NamedTuple):
@@ -241,6 +246,7 @@ class StepInfo(NamedTuple):
     fell: Any  # the bot is fallen at the end of the step
     exposed: Any  # the target's eye sees the agent's eye
     map_id: Any  # index into `Level0Config.maps()` of the map the episode is played on
+    style: Any  # the target's movement style this step (index of `target_styles.STYLES`)
 
 
 class StepResult(NamedTuple):
@@ -554,8 +560,18 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
     learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
     before = learner
     target = jax.tree.map(lambda a: a[TARGET], state.motors)
+    moves = jnp.any(state.target_route != state.target_route[0])
+    style = target_styles.style_at(state.target_styles, now, moves)
+    point, going, crouch, speed = target_styles.target_command(
+        style,
+        state.style_timing[target_styles.segment(now)],
+        now,
+        target.position,
+        state.target_route[state.target_next],
+        state.target_route[jnp.maximum(state.target_next - 1, 0)],
+    )
     target_intent = jax.tree.map(lambda a: a[0], idle_intents(1))._replace(
-        has_move_point=jnp.bool_(True), move_point=state.target_route[state.target_next]
+        has_move_point=going, move_point=point, crouch=crouch, speed=speed
     )
     agents = state.motors.position
     known, known_present = _known_agents(state)
@@ -621,7 +637,7 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
         _observe(new),
         reward,
         new.step >= new.steps,
-        StepInfo(path_error, hit, counted, new.reached, fell, exposed, state.map_id),
+        StepInfo(path_error, hit, counted, new.reached, fell, exposed, state.map_id, style),
     )
 
 
@@ -673,6 +689,7 @@ def reset(key: jax.Array, config: Level0Config) -> tuple[Level0State, Observatio
         jnp.bool_(config.vertical_targets),
     )
     batch = config.batch
+    styles, timing = target_styles.draw(jax.random.fold_in(key, STYLE_STREAM), batch)
     state = Level0State(
         key=k_next,
         step=jnp.zeros(batch, jnp.int32),
@@ -707,6 +724,8 @@ def reset(key: jax.Array, config: Level0Config) -> tuple[Level0State, Observatio
         seen_points=jnp.repeat(motors.position[:, TARGET][:, None], seen, axis=1),
         velocity=jnp.zeros((batch, 3), jnp.float32),
         view_rate=jnp.zeros((batch, 2), jnp.float32),
+        target_styles=styles,
+        style_timing=timing,
     )
     state = jax.vmap(_remember)(state)
     return state, jax.vmap(_observe)(state)
