@@ -15,6 +15,7 @@ import json
 import shutil
 import statistics
 import subprocess
+import tempfile
 import threading
 import time
 import warnings
@@ -158,9 +159,17 @@ def _rank(decl: Any, exams: list[dict[str, Any]]) -> float:
 
 
 def _write_atomic(path: Path, text: str) -> None:
-    temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_text(text, encoding="utf-8")
-    temporary.replace(path)
+    # Each write gets its own temporary name, so threads writing the same file never move each other's temporary.
+    handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    temporary = Path(name)
+    try:
+        with open(handle, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        temporary.chmod(0o644)
+        temporary.replace(path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 @dataclass

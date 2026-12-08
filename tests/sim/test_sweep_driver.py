@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -174,6 +175,31 @@ def test_trials_run_at_once_and_still_finish(tmp_path: Path) -> None:
     assert _driver(tmp_path / "s", parallel=2).run() is True
     assert len(_table(tmp_path / "s")) == 6
     assert all(row[1] in ("done", "pruned") for row in _table(tmp_path / "s"))
+
+
+def test_status_writes_from_many_threads_at_once_all_succeed(tmp_path: Path) -> None:
+    driver = _driver(tmp_path / "s", parallel=2)
+    assert driver.run() is True
+    threads_count, rounds = 8, 40
+    barrier = threading.Barrier(threads_count)
+    errors: list[BaseException] = []
+
+    def hammer() -> None:
+        for _ in range(rounds):
+            barrier.wait()
+            try:
+                driver.write_status()
+            except BaseException as error:  # noqa: BLE001
+                errors.append(error)
+
+    threads = [threading.Thread(target=hammer) for _ in range(threads_count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []
+    assert json.loads((tmp_path / "s" / STATUS_NAME).read_text())["schema_version"] == 1
+    assert sorted(p.name for p in (tmp_path / "s").glob(".*.tmp")) == []
 
 
 def test_the_largest_parallel_count_under_the_slowdown_limit_is_chosen() -> None:
