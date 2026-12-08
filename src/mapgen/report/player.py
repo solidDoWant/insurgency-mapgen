@@ -160,12 +160,20 @@ def _declared(folder: Path) -> dict[str, tuple[str, ...]]:
     return {d.stage.name: tuple(d.fields) for d in CURRICULUM}
 
 
-def _full(folder: Path, step: int, k: int, light_raw: bytes, declared: dict[str, tuple[str, ...]]) -> dict[str, Any]:
+def _full(
+    folder: Path,
+    step: int,
+    k: int,
+    light_raw: bytes,
+    declared: dict[str, tuple[str, ...]],
+    *,
+    checkpoints: frozenset[int],
+) -> dict[str, Any]:
     """The state of the instrumented output of one episode: `full` holds the document when it can be shown."""
     path = folder / REPLAY_DIR / f"step-{step:08d}.episode-{k}.full.json"
     document = _read(path, folder)
     if document is None:
-        state = "not-built" if step in _checkpoints(folder) else "cannot-rebuild"
+        state = "not-built" if step in checkpoints else "cannot-rebuild"
         return {"state": state, "full": None}
     try:
         validate_full(document, declared.get(str(document.get("stage")), ()))
@@ -232,6 +240,7 @@ def player_data(folder: Path) -> dict[str, Any]:
     """Everything the page needs: for each checkpoint its episodes, and for each episode its tracks and score."""
     declared = _declared(folder)
     stage_rows = _stage_rows(folder)
+    kept = _checkpoints(folder)
     checkpoints = []
     for step in replay_steps(folder):
         document = _read(folder / REPLAY_DIR / f"step-{step:08d}.json", folder)
@@ -255,7 +264,7 @@ def player_data(folder: Path) -> dict[str, Any]:
                 entry["seed"] = light["seed"]
                 # Bit 1 of an action code is "aim at the target" (`mapgen.sim.episode_record`).
                 entry["aim"] = [(tick[0] >> 1) & 1 for tick in light["actions"]][: len(episode["bot"])]
-                entry.update(_full(folder, step, k, raw, declared))
+                entry.update(_full(folder, step, k, raw, declared, checkpoints=kept))
             else:
                 entry.update({"state": "no-record", "full": None})
             episodes.append(entry)
@@ -360,5 +369,5 @@ def rebuilt(folder: Path, step: int, episode: int) -> dict[str, Any]:
     light_path = resim.light_path(folder, step, episode)
     if result.status == "cannot-rebuild":
         return {"state": "cannot-rebuild", "full": None, "message": result.message}
-    state = _full(folder, step, episode, light_path.read_bytes(), _declared(folder))
+    state = _full(folder, step, episode, light_path.read_bytes(), _declared(folder), checkpoints=_checkpoints(folder))
     return {**state, "message": result.message}

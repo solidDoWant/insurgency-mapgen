@@ -55,6 +55,8 @@ class Run:
     exams: list[dict[str, Any]]
     info: dict[str, Any]
     checkpoints: frozenset[int]
+    replay_steps: frozenset[int]  # checkpoints with a usable trajectory file
+    lights: dict[int, list[str]]  # light record names of each checkpoint, sorted
 
 
 def slug(name: str) -> str:
@@ -68,6 +70,20 @@ def _json(path: Path, default: Any) -> Any:
         return json.loads(base._read_text(path))
     except (ValueError, UnicodeDecodeError) as error:
         raise base.DashboardError(f"{path}: {error}") from error
+
+
+_LIGHT_NAME: Final = re.compile(r"step-(\d+)\.episode-([A-Za-z0-9_-]+)\.light\.json$")
+
+
+def _light_records(folder: Path) -> dict[int, list[str]]:
+    """The light record file names of each checkpoint, from one listing of the replay folder."""
+    found: dict[int, list[str]] = {}
+    replays = folder / "replays"
+    if replays.is_dir():
+        for name in sorted(p.name for p in replays.iterdir()):
+            if m := _LIGHT_NAME.match(name):
+                found.setdefault(int(m.group(1)), []).append(name)
+    return found
 
 
 def _load(folder: Path, out: Path, live: bool = False) -> Run:
@@ -100,6 +116,8 @@ def _load(folder: Path, out: Path, live: bool = False) -> Run:
         sorted(exams, key=lambda e: e["step"]),
         info if isinstance(info, dict) else {},
         found,
+        frozenset(player.replay_steps(folder)),
+        _light_records(folder),
     )
 
 
@@ -533,7 +551,7 @@ def _replay_links(run: Run, exams: list[dict[str, Any]]) -> str:
 
 def _watch(run: Run, step: int) -> str:
     """A link to the replay in the player, once the checkpoint has one."""
-    if step not in player.replay_steps(run.folder):
+    if step not in run.replay_steps:
         return ""
     return f' · <a href="{player.link(step)}">watch the replay</a>'
 
@@ -541,14 +559,14 @@ def _watch(run: Run, step: int) -> str:
 def _replay_files(run: Run, stem: str) -> list[str]:
     links = []
     step = int(stem[5:])
-    if step in player.replay_steps(run.folder):
+    if step in run.replay_steps:
         links.append(f'<a class="btn" href="{player.link(step)}">watch in the player</a>')
     for suffix in (".gif", ".mp4", ".json"):
         path = run.folder / "replays" / f"{stem}{suffix}"
         if path.is_file():
             links.append(f'<a class="btn" href="{_link(path, run)}">{escape(path.name)}</a>')
-    for light in sorted((run.folder / "replays").glob(f"{stem}.episode-*.light.json")):
-        k = light.name.split(".episode-")[1].split(".")[0]
+    for name in run.lights.get(step, []):
+        k = name.split(".episode-")[1].split(".")[0]
         links.append(
             f'<a class="btn primary" href="episode-{int(stem[5:])}-{escape(k)}.html">▸ inspect episode {escape(k)}</a>'
         )
@@ -576,7 +594,7 @@ def _checkpoint_timeline(run: Run, bad: set[int]) -> str:
         step = int(exam["step"])
         cls = "tl-node" + (" regression" if step in bad else "") + (" latest" if k == len(run.exams) - 1 else "")
         label = f"{step} ✘" if step in bad else str(step)
-        replay = "▸ replay" if step in player.replay_steps(run.folder) else "&nbsp;"
+        replay = "▸ replay" if step in run.replay_steps else "&nbsp;"
         nodes.append(
             f'<a class="{cls}" style="grid-column:{k + 1}" href="#ckpt-{step}"><span class="pt"></span>'
             f'<span class="lbl">{label}</span><span class="ep">{replay}</span></a>'
@@ -908,14 +926,13 @@ def build_pages(run: Run) -> dict[str, str]:
     files[player.PAGE] = player_page(run)
     for decl in run.stages:
         files[f"stage-{slug(decl['name'])}.html"] = _stage_page(run, decl)
-    for light in (
-        sorted((run.folder / "replays").glob("step-*.episode-*.light.json"))
-        if (run.folder / "replays").is_dir()
-        else []
-    ):
-        m = re.match(r"step-(\d+)\.episode-([A-Za-z0-9_-]+)\.light\.json$", light.name)
-        if m:
-            files[f"episode-{int(m.group(1))}-{m.group(2)}.html"] = _inspector(run, light, int(m.group(1)), m.group(2))
+    for step, names in sorted(run.lights.items()):
+        for name in names:
+            m = _LIGHT_NAME.match(name)
+            if m:
+                files[f"episode-{step}-{m.group(2)}.html"] = _inspector(
+                    run, run.folder / "replays" / name, step, m.group(2)
+                )
     return files
 
 
