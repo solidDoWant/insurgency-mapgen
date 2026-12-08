@@ -129,8 +129,8 @@ def replay_site(tmp_path_factory: pytest.TempPathFactory) -> Path:
     run = tmp_path_factory.mktemp("run") / "run"
     shutil.copytree(FIXTURE, run)
     ticks = range(20)
-    for path in sorted((run / "replays").glob("step-*.episode-0.light.json")):
-        step = int(path.name.split(".")[0][5:])
+    exam_steps = [int(e["step"]) for e in json.loads((run / "exams.json").read_text(encoding="utf-8"))["exams"]]
+    for step in sorted(set(exam_steps)):
         document = {
             "step": step,
             "time_step": 0.1,
@@ -191,6 +191,27 @@ def test_no_page_says_mock_up_and_every_replay_link_lands_on_the_player(
             assert "mock-up" not in page.evaluate("document.documentElement.innerText").lower()
             if "episode=" in href:
                 assert re.search(r"episode=\d+", query), (name, href)
+
+
+def test_every_stage_with_exams_links_its_replays_to_the_player(
+    browser: Browser, replay_site: Path, served_replay_site: str
+) -> None:
+    run = json.loads((FIXTURE / "exams.json").read_text(encoding="utf-8"))["exams"]
+    stages = sorted({str(e["stage"]) for e in run})
+    assert len(stages) > 1
+    for stage in stages:
+        with browser.open(f"{served_replay_site}/stage-{stage}.html", 1440, 900) as page:
+            hrefs = page.evaluate(
+                "[...document.querySelectorAll('.replays a.btn')].map(a => a.getAttribute('href'))"
+                ".filter(h => h.startsWith('player.html'))"
+            )
+        assert hrefs, stage
+        with browser.open(f"{served_replay_site}/{hrefs[0]}", 1440, 900) as page:
+            page.settle(1500)
+            path, query, text = page.evaluate("[location.pathname, location.search, document.body.innerText]")
+            assert path == "/player.html", stage
+            assert re.search(r"[?&]a=\d+", query), stage
+            assert "episode" in text.lower(), stage
 
 
 @pytest.fixture
