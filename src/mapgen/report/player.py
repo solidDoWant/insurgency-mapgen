@@ -23,8 +23,10 @@ from html import escape
 from pathlib import Path
 from typing import Any, Final
 
+from mapgen.model.exposure import CROUCH_EYE_HEIGHT
 from mapgen.report.episode_schema import EpisodeSchemaError, validate_full, validate_light
 from mapgen.sim.curriculum import CURRICULUM, INSPECTOR_FIELDS
+from mapgen.sim.map import EYE_HEIGHT
 
 PAGE: Final = "player.html"
 SCRIPT: Final = "player.js"
@@ -33,6 +35,8 @@ REPLAY_DIR: Final = "replays"
 MAX_BYTES: Final = 64 * 1024 * 1024
 _STEP_FILE: Final = re.compile(r"step-(\d{8})\.json$")
 GROUPS: Final = ("state", "level 2", "level 1", "level 0", "why", "other")
+# How high a player's eye is above the floor, by stance, in Hammer units (the 3D view draws the eye here).
+EYE_HEIGHTS: Final = {"stand": EYE_HEIGHT, "crouch": CROUCH_EYE_HEIGHT, "prone": 16.0}
 GOAL_RADIUS: Final = 40.0  # Hammer units: the bot has reached the goal when it ends this close to the end of its route
 # The task of an episode in words, by a word in the stage name; the first match wins.
 STAGE_TASKS: Final = (
@@ -110,6 +114,12 @@ def _track(value: Any, length: int | None = None) -> list[list[float]] | None:
     return [[round(float(p[0]), 2), round(float(p[1]), 2)] for p in value]
 
 
+def _heights(value: Any, length: int) -> list[float]:
+    """The z of each point of a track of `length` points; 0 for a point that has no z."""
+    points = value if isinstance(value, list) and len(value) == length else [None] * length
+    return [round(float(p[2]), 2) if isinstance(p, list) and len(p) >= 3 and _is_num(p[2]) else 0.0 for p in points]
+
+
 def replay_steps(folder: Path) -> list[int]:
     """The checkpoints that have a usable `replays/step-N.json`, in order."""
     found = []
@@ -167,7 +177,9 @@ def _episodes(document: Any) -> list[dict[str, Any]]:
                 "index": index,
                 "map": str(map_id) if isinstance(map_id, int) and not isinstance(map_id, bool) else None,
                 "bot": bot,
+                "bot_z": _heights(raw, len(bot)),
                 "target": target,
+                "target_z": _heights(targets[index] if isinstance(targets, list) else None, len(bot)),
                 "route": route or [],
                 "hits": [1 if isinstance(f, int | float) and f else 0 for f in flags][: len(bot)],
             }
@@ -335,6 +347,7 @@ def player_data(folder: Path) -> dict[str, Any]:
         "checkpoints": checkpoints,
         "fields": {name: list(info) for name, info in INSPECTOR_FIELDS.items()},
         "groups": list(GROUPS),
+        "eye_heights": EYE_HEIGHTS,
     }
 
 
@@ -388,6 +401,13 @@ def page_body(folder: Path, live: bool) -> str:
         'width="960" height="640" aria-label="Replay of the second checkpoint"></canvas><p id="score-b"></p>'
         '<p id="note-b" class="note"></p></figure></div>'
     )
+    view3d = (
+        '<div class="panel" id="view3d-panel"><button type="button" class="btn" id="toggle-3d" aria-pressed="false">'
+        '3D</button> <span id="view3d-note" class="muted">Play this episode in the 3D map viewer. Pass '
+        "<code>viewer=</code> to name its page.</span>"
+        '<div id="view3d-box" hidden><iframe id="view3d" title="3D replay" width="960" height="540" '
+        'style="width:100%;height:540px;border:0"></iframe></div></div>'
+    )
     rebuild_button = (
         '<button type="button" class="btn" id="rebuild" hidden>Re-simulate this episode</button>' if live else ""
     )
@@ -406,7 +426,7 @@ def page_body(folder: Path, live: bool) -> str:
     return (
         '<div class="page-head"><span class="eyebrow">Replay</span><h1>Replay player</h1></div>'
         f'<div id="player" data-live="self" data-rebuild="{"yes" if live else "no"}">'
-        f"{header}{pickers}{controls}{views}{legend}{inspector}</div>"
+        f"{header}{pickers}{controls}{views}{view3d}{legend}{inspector}</div>"
         f'<script type="application/json" id="player-data">{embed(data)}</script>'
         f"<noscript><p>{escape('The player needs JavaScript.')}</p></noscript>"
     )
