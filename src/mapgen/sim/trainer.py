@@ -683,9 +683,9 @@ class Trainer:
             return np.asarray(points, np.float64).transpose(1, 0, 2)  # episodes x steps x 3, Hammer units
 
         bot, target = track(obs.position), track(obs.target_position)
-        # The ground of the rounds: the same reset the exam played from gives each episode's map.
+        # The ground of the rounds: the map each played episode recorded, whatever reset made it.
         env = replace(self._env(self.config.exam_episodes), holdout=False)
-        episode_map = np.asarray(level0env.reset(jax.random.key(self.config.exam_seed), env)[0].map_id)
+        episode_map = np.asarray(played.info.map_id)[0]
         document = {
             "schema": REPLAY_SCHEMA,
             "version": REPLAY_VERSION,
