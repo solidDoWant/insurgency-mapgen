@@ -31,6 +31,7 @@ from mapgen.report import player
 from mapgen.report.episode_schema import EpisodeSchemaError, validate_full, validate_light
 from mapgen.report.site_charts import HLine, Series, bar_chart, line_chart, number
 from mapgen.sim.curriculum import CURRICULUM, INSPECTOR_FIELDS, curriculum_json
+from mapgen.sim.curriculum_trainer import best_exam
 
 STATES: Final = ("not started", "training", "exam pending", "passed", "failed", "capped")
 STATE_MARK: Final = {
@@ -480,6 +481,19 @@ def _margin_width(check: dict[str, Any]) -> float:
     return round(min(1.0, abs(float(check["achieved"])) / threshold / MARGIN_FULL), 3)
 
 
+def _judged_exam(decl: dict[str, Any], exams: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The checkpoint the trainer judges the stage on (its own ranking code) and the stage's rules as the code has them.
+
+    A run folder written by older code may lack a rule's `count_key`; the rules of the code's stage are used then, so
+    the page agrees with what the trainer decides today.
+    """
+    code = next((s for s in CURRICULUM if s.name == decl["name"]), None)
+    if code is None:
+        return exams[-1], decl
+    best = best_exam(code, exams)
+    return (best if best is not None else exams[-1]), {**decl, "rules": code.as_json()["rules"]}
+
+
 def _rules_table(checks: list[dict[str, Any]], step: int) -> str:
     holds = sum(1 for c in checks if c["ok"])
     rows = []
@@ -507,7 +521,7 @@ def _rules_table(checks: list[dict[str, Any]], step: int) -> str:
     return (
         f'<div class="panel"><div class="verdict"><span class="score {"ok" if holds == len(checks) else "no"}">'
         f"{holds} of {len(checks)}</span><span>rules hold.</span>"
-        f'<span class="muted">Pass rule: every line below must hold on the latest exam (step {step}).</span></div>'
+        f'<span class="muted">Pass rule: every line below must hold on the best checkpoint (step {step}).</span></div>'
         '<div class="table-wrap"><table class="rules"><thead><tr><th>Rule</th><th class="num">Policy</th>'
         '<th class="num">Reference</th><th>Margin</th><th>Verdict</th></tr></thead>'
         f"<tbody>{''.join(rows)}</tbody></table></div>"
@@ -622,8 +636,8 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
             )
         )
     else:
-        last = exams[-1]
-        checks = _check(decl, last, warm)
+        last, rule_decl = _judged_exam(decl, exams)
+        checks = _check(rule_decl, last, warm)
         charts = []
         empty_exam: list[tuple[str, str]] = []
         for rule in decl["rules"]:
@@ -674,7 +688,7 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
                 + _empty_group(empty_exam),
             )
         )
-        skills = _skills(last, decl)
+        skills = _skills(exams[-1], decl)
         if skills:
             body.append(_section("03", "Which skill settings are weak?", skills))
     body.append(_section("04", "Replays", _replay_links(run, exams)))

@@ -360,3 +360,28 @@ def test_a_smoke_run_shows_capped_stages_and_the_unbuilt_stop(tmp_path: Path) ->
     assert "capped" in text
     assert "not built yet" in text
     assert site._state(site._load(folder, out), first)["state"] == "capped"
+
+
+def test_rules_table_judges_the_best_checkpoint_not_the_last(tmp_path: Path) -> None:
+    exams = [_exam(3, 0.4), _exam(6, 0.95), _exam(9, 0.3)]
+    page = _movement_run(tmp_path, exams=exams, state="training", metrics=None)
+    assert "must hold on the best checkpoint (step 6)" in page
+    assert "latest exam" not in page
+
+
+def test_unmeasured_ladder_rules_read_not_measured_even_from_an_old_curriculum_file(tmp_path: Path) -> None:
+    folder = tmp_path / "run"
+    folder.mkdir()
+    old = curriculum_json(CURRICULUM)
+    for stage in old["stages"]:  # type: ignore[attr-defined]
+        for rule in stage["rules"]:
+            rule.pop("count_key", None)
+    (folder / "curriculum.json").write_text(json.dumps(old), encoding="utf-8")
+    exam = _exam(3, 0.9)
+    for split in ("training", "holdout"):
+        for who in ("policy", "scripted"):
+            exam[split][who] = {k: v for k, v in exam[split][who].items() if "ladder" not in k}
+    (folder / "exams.json").write_text(json.dumps({"exams": [exam]}), encoding="utf-8")
+    site.write_site(folder, tmp_path / "site")
+    page = _text(tmp_path / "site" / "stage-level0-1-movement.html")
+    assert "not measured: reach_rate_ladder" in page
