@@ -42,11 +42,11 @@ Determinism (`SPEC.md`, principle 2): the study uses a fixed sampler seed. Paral
 
 Each tunable setting has a range in `trainer/sweep_space.yaml`. The sweep never goes outside its range.
 
-Tuned freely (learning settings): learning rate, its decay length and final fraction, `rollout_episodes`, `ppo_epochs`, the PPO clip, `target_kl`, the entropy coefficient, the discount and GAE values, `hidden`, `bc_steps`, `bc_batch`, `exam_episodes`, `plateau_window` and `checkpoint_every`.
+Tuned freely (learning settings): learning rate, its decay length and final fraction, `rollout_episodes`, `ppo_epochs`, the PPO clip, `target_kl`, the entropy coefficient, the discount and GAE values, `hidden`, `bc_steps`, and `bc_batch`.
 
 Tuned only inside a range that keeps the owner's rule (outcomes, not scripted tactics): the weights of the outcome rewards (damage, deaths, the goal result, time) and radii such as the reach radius. A range must keep each weight positive and keep the order that the reward page states (for example an objective is worth more than one kill). No sweep adds a reward term, and none sets a weight on a stance, a primitive, a reload, a throw or a position. The agents set the ranges and post them for the operator to check before the first sweep.
 
-Never tuned: physics and game values that the simulator reads from the theater (speeds, damage, ranges, magazine sizes) and anything the calibration fits. The exam definition, its pass rules and the held-out maps are also fixed. A sweep that changed them would change the score it is trying to raise.
+Never tuned: how a trial is measured or stopped (`exam_episodes`, `checkpoint_every`, `plateau_window`; every trial uses the base config's and the curriculum's values, and the sweep refuses them in the space), physics and game values that the simulator reads from the theater (speeds, damage, ranges, magazine sizes) and anything the calibration fits. The exam definition, its pass rules and the held-out maps are also fixed. A sweep that changed them would change the score it is trying to raise.
 
 A reward weight changes what the rank means for the trained policy only through the exam, which is fixed. The exam must not read the reward. A test checks that the exam metrics do not import the reward weights.
 

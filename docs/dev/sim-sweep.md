@@ -8,7 +8,7 @@ Tuning a stage means running many short trials of that stage with different sett
 
 Each setting has:
 
-- `target`: `config` (a key of a run's `config.yaml`), `stage` (a field of the stage declaration, such as `plateau_window`) or `reward` (a weight of the stage's reward).
+- `target`: `config` (a key of a run's `config.yaml`), `stage` (a field of the stage declaration) or `reward` (a weight of the stage's reward).
 - `kind`: `float`, `int` (both with `low`, `high`, and optional `log` and `step`) or `choice` (with `values`).
 - `stages`: `all`, or the stages the setting applies to.
 
@@ -49,7 +49,7 @@ What it does:
 - Runs at once: `--parallel` is the most trials at once (threads, one process). The driver measures the seconds of a checkpoint for each number running at once, and uses the largest number whose slowdown stays under 1.5 times a single run (`choose_parallel`). With `--trial-memory-mb` (from `mapgen sim train-profile`) it starts no trial when `nvidia-smi` shows less free device memory than that.
 - `status.json` (schema `sweep_status`, version 1) is rewritten atomically after every change. It has the stage, every trial (`number`, `settings`, `seeds`, `status` of `done`, `running`, `pruned` or `failed`, `reason`, `score`, `seed_scores`, `seed_spread`, `seconds`, `run` relative to the sweep folder), the best trial, `elapsed_seconds`, `remaining_seconds` and the `gpu` state (`unknown` when neither `nvidia-smi` nor JAX gives a figure). A failed trial (a seed raised) has `score` `null` and `null` for the failed seed in `seed_scores`; Optuna records it as failed, so it is never the best trial and never counts in `importance`.
 - GPU state: `nvidia-smi` from `PATH`, else `/usr/lib/wsl/lib/nvidia-smi` (WSL), else the memory figures of the JAX device (`utilisation` is `null` then).
-- `--smoke` checks the tools in minutes: it leaves `bc_steps`, `rollout_episodes` and `exam_episodes` out of the search, so every trial keeps the values of the base config (which also holds the stage iteration caps). Use it with a small base config such as `trainer/gpu-smoke.yaml`. A sweep without `--smoke` is unchanged.
+- `--smoke` checks the tools in minutes: it leaves `bc_steps` and `rollout_episodes` out of the search, so every trial keeps the values of the base config (which also holds the stage iteration caps). Use it with a small base config such as `trainer/gpu-smoke.yaml`. A sweep without `--smoke` is unchanged.
 
 The tests are in `tests/sim/test_sweep_driver.py`.
 
