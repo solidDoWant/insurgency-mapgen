@@ -1650,11 +1650,12 @@ class FakeGuardGitHub:
 class MasterGuardTest(unittest.TestCase):
     A, B, C, D, R = "a" * 40, "b" * 40, "c" * 40, "d" * 40, "r" * 40
 
-    def guard(self, gh, state=None, dry_run=False):
+    def guard(self, gh, state=None, dry_run=False, clock=None):
         self.lines = []
         state = {} if state is None else state
+        extra = {} if clock is None else {"clock": clock}
         return s.master_guard.MasterGuard(gh, state, {"commits": 10}, lambda kind, **f: self.lines.append((kind, f)),
-                                          dry_run=dry_run), state
+                                          dry_run=dry_run, **extra), state
 
     def kinds(self, gh):
         return [w[0] for w in gh.writes]
@@ -2145,6 +2146,29 @@ class MasterGuardTest(unittest.TestCase):
         gh.runs[self.D] = green(30, "run-d")
         guard.step()
         self.assertTrue(state["revert"])
+
+    def test_a_commit_with_no_run_between_the_revert_and_a_finished_run_does_not_block_the_wait(self):
+        gh, guard, state = self.reverted_with_superseded_run()
+        gh.master = [self.A, self.D, self.R, self.C, self.B]
+        gh.runs[self.D] = []  # superseded before its push run existed
+        gh.runs[self.A] = red(30, "run-a")
+        guard.step()
+        self.assertTrue(state["stopped"])
+
+    def test_the_wait_for_a_revert_run_ends_after_the_time_limit_with_a_log_line(self):
+        gh, guard, state = self.reverted_with_superseded_run()
+        now = [1000.0]
+        guard, _ = self.guard(gh, state, clock=lambda: now[0])
+        gh.runs[self.D] = [push_run(30, None, "run-d", status="in_progress")]
+        guard.step()
+        self.assertTrue(state["revert"])
+        now[0] += s.master_guard.REVERT_WAIT_SECONDS
+        guard.step()
+        self.assertTrue(state["revert"])  # exactly the limit still waits
+        now[0] += 1
+        guard.step()
+        self.assertIsNone(state["revert"])
+        self.assertTrue(any("gave up waiting" in f.get("action", "") for _, f in self.lines))
 
     def not_tied(self, parent_runs):
         """Master [C, B]: C fails a sim test, C changed only docs and a report module, and B's runs are

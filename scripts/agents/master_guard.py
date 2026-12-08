@@ -14,7 +14,8 @@ The scheduler calls `MasterGuard.step` on every poll. The rules are in docs/dev/
 - An infrastructure failure (SidecarOOM, an evicted or killed pod, an image pull error, a queue timeout, or
   failed stages that name no failing test and show no pytest summary, or were stopped at the time limit) is retried once; a second one on the same commit files or updates one `bug` issue. It never reverts.
 - A push run skipped because a newer commit had already replaced it (`superseded:` in its report) counts as cancelled.
-- A revert whose own run was superseded is judged by the oldest newer master commit with a finished, non-superseded run: that commit contains the revert.
+- A revert whose own run was superseded is judged by the oldest newer master commit whose run passed or failed a test: that commit contains the revert.
+  The wait for the revert's run ends after `revert_wait_seconds` (6 hours) with a log line.
 - A cancelled run with no failed stage is neither retried nor reverted. One whose finished stage failed a test counts as a
   test failure, and a cancelled commit whose merge changed a file a failing test depends on can be the revert.
 - Every step logs one `master_guard` line with the newest push run and the decision, also when it does nothing.
@@ -26,6 +27,7 @@ do and writes nothing.
 from __future__ import annotations
 
 import re
+import time
 from typing import Any, Callable, Protocol
 
 PUSH_CHECK = "Tekton CI / insurgency-mapgen-push-"
@@ -52,6 +54,7 @@ PYTEST_FAIL_SUMMARY_RE = re.compile(r"^(?:=+ )?\d+ (?:failed|errors?)\b[^\n]* in
 # The line a stage prints when its hang guard stopped it (ci.yaml). A pytest summary printed before the stop
 # may count tests the stop itself interrupted, so only a named failing test makes such a stage a test failure.
 TIME_LIMIT_RE = re.compile(r"\bstage stopped after its (?:hang guard|limit)\b|\b(?:hang guard|limit) of \d+ s\s*\Z")
+REVERT_WAIT_SECONDS = 6 * 3600
 REVERT_BUG_TITLE = "ci: automatic revert of a red master commit failed"
 INFRA_BUG_TITLE = "ci: infrastructure failure repeated on one commit"
 FLAKY_TITLE = "flaky test: "
@@ -264,8 +267,17 @@ def failure_text(verdict: dict) -> str:
 class MasterGuard:
     """One step per scheduler poll. `state` is the guard's part of the scheduler state (kept across restarts)."""
 
-    def __init__(self, gh: GuardGitHub, state: dict, cfg: dict, log: Callable[..., Any], dry_run: bool = False):
+    def __init__(
+        self,
+        gh: GuardGitHub,
+        state: dict,
+        cfg: dict,
+        log: Callable[..., Any],
+        dry_run: bool = False,
+        clock: Callable[[], float] = time.time,
+    ):
         self.gh, self.state, self.cfg, self.log, self.dry_run = gh, state, cfg, log, dry_run
+        self.clock = clock
         for table in ("handled", "retried", "decided"):
             self.state.setdefault(table, {})
         self._inputs: dict[tuple[str, tuple[str, ...]], dict[str, list[str]]] = {}
@@ -517,13 +529,13 @@ class MasterGuard:
         """The verdict of the oldest commit newer than `sha` whose run finished and was not superseded.
 
         `commits` is newest first. A commit older than the window means every listed commit is newer.
-        A pending run ends the search: its verdict is not known yet."""
+        A commit with a pending run (a superseded commit can have no push run at all), an infrastructure failure or a
+        superseded run is skipped: only a run that passed or failed a test says anything about the revert."""
         newer = commits[: commits.index(sha)] if sha in commits else commits
         for later in reversed(newer):
             verdict = classify(self.gh.commit_check_runs(later))
-            if verdict["kind"] == "cancelled":
-                continue
-            return verdict if verdict["kind"] not in ("pending", "infra") else None
+            if verdict["kind"] in ("success", "test"):
+                return verdict
         return None
 
     def follow_revert(self, commits: list[str]) -> None:
@@ -547,6 +559,12 @@ class MasterGuard:
                 self.retry(
                     revert["merge_sha"], verdict, self.gh.commit_check_runs(revert["merge_sha"]), head=commits[0]
                 )
+            limit = self.cfg.get("revert_wait_seconds", REVERT_WAIT_SECONDS)
+            since = revert.setdefault("merged_seen_at", self.clock())
+            if self.clock() - since > limit:
+                self.log("master_guard", action=f"gave up waiting for a run on revert PR #{revert['pr']}", limit=limit)
+                self.state.setdefault("history", []).append(revert)
+                self.state["revert"] = None
             return
         self.state.setdefault("history", []).append(revert)
         self.state["revert"] = None
