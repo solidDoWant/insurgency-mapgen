@@ -23,14 +23,21 @@ lock_dir="${venv%/}.uv-tmp"
 mkdir -p "$lock_dir"
 export TMPDIR=$lock_dir RUST_LOG=${RUST_LOG:-uv=info}
 
-# The CI image has no flock(1), so the lock comes from Python's fcntl; the lock
-# file stays open (inheritable) across the exec, so it is held until uv exits.
+# The shared lock covers only the packages from the lockfile (the part that fills the
+# cache), not the build of this repository's own packages: those take a few
+# hundred milliseconds but would queue every stage behind the others' builds.
+# The CI image has no flock(1), so the lock comes from Python's fcntl. The wait
+# and the install are printed on their own lines, so a log shows which one is slow.
 install_lock="$(uv cache dir)/ci-sync.lock"
 mkdir -p "$(dirname "$install_lock")"
-exec python3 -c '
-import fcntl, os, sys
-f = open(sys.argv[1], "a")
-fcntl.flock(f, fcntl.LOCK_EX)
-os.set_inheritable(f.fileno(), True)
-os.execvp(sys.argv[2], sys.argv[2:])
-' "$install_lock" uv sync --locked "$@"
+python3 -c '
+import fcntl, subprocess, sys, time
+start = time.monotonic()
+with open(sys.argv[1], "a") as f:
+    fcntl.flock(f, fcntl.LOCK_EX)
+    got = time.monotonic()
+    status = subprocess.call(sys.argv[2:])
+print(f"uv-sync: waited {got - start:.1f} s for the shared lock, installed locked packages in {time.monotonic() - got:.1f} s", file=sys.stderr)
+sys.exit(status)
+' "$install_lock" uv sync --locked --no-install-workspace "$@"
+exec uv sync --locked "$@"
