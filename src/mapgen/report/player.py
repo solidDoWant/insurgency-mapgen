@@ -66,8 +66,11 @@ LEGEND: Final = (
     (
         "terrain",
         "Walls and height",
-        "the dark ground is wall; the lighter tiles are walkable ground, and a darker tile is lower",
+        "lighter tiles are walkable ground, and a darker tile is lower; the dark background is where no area is",
     ),
+    ("wall", "Wall", "the amber line is a wall at the bot's eye height, from the collision mesh"),
+    ("drop", "Drop", "the red dashed arrow is a drop from a higher area to a lower one"),
+    ("height", "Height", "the label on the aim line gives the bot's and the target's height and their difference"),
 )
 
 
@@ -149,7 +152,41 @@ def _area_maps(document: Any) -> dict[str, dict[str, Any]]:
             and len(link) == 2
             and all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v < n for v in link)
         ]
-        found[str(index)] = {"areas": [[round(float(v), 1) for v in a[:3]] for a in areas], "links": pairs}
+        found[str(index)] = {
+            "areas": [[round(float(v), 1) for v in a[:3]] for a in areas],
+            "links": pairs,
+            "drops": _pairs(entry.get("drops"), n),
+            "walls": _walls(entry.get("walls")),
+        }
+    return found
+
+
+def _pairs(value: Any, n: int) -> list[list[int]]:
+    """The valid [from, to] area index pairs of a list; anything else is dropped."""
+    if not isinstance(value, list):
+        return []
+    return [
+        [p[0], p[1]]
+        for p in value
+        if isinstance(p, list)
+        and len(p) == 2
+        and all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v < n for v in p)
+    ]
+
+
+def _walls(value: Any) -> list[dict[str, Any]]:
+    """The wall slices of a map, `{"z", "segments"}` each, without the malformed ones."""
+    found = []
+    for item in value if isinstance(value, list) else []:
+        raw = item.get("segments") if isinstance(item, dict) else None
+        if not isinstance(raw, list) or not _is_num(item.get("z")):
+            continue
+        segments = [
+            [round(float(v), 1) for v in seg]
+            for seg in raw
+            if isinstance(seg, list) and len(seg) == 4 and all(_is_num(v) for v in seg)
+        ]
+        found.append({"z": round(float(item["z"]), 1), "segments": segments})
     return found
 
 
@@ -402,9 +439,10 @@ def page_body(folder: Path, live: bool) -> str:
         '<p id="note-b" class="note"></p></figure></div>'
     )
     view3d = (
-        '<div class="panel" id="view3d-panel"><button type="button" class="btn" id="toggle-3d" aria-pressed="false">'
-        '3D</button> <span id="view3d-note" class="muted">Play this episode in the 3D map viewer. Pass '
-        "<code>viewer=</code> to name its page.</span>"
+        '<div class="panel" id="view3d-panel">'
+        '<button type="button" class="btn primary" id="toggle-3d" aria-pressed="false">'
+        'Check in 3D</button> <span id="view3d-note" class="muted">Doubtful frame? See this episode in the 3D map '
+        "viewer, in step with this player. Pass <code>viewer=</code> to name its page.</span>"
         '<div id="view3d-box" hidden><iframe id="view3d" title="3D replay" width="960" height="540" '
         'style="width:100%;height:540px;border:0"></iframe></div></div>'
     )
@@ -426,7 +464,7 @@ def page_body(folder: Path, live: bool) -> str:
     return (
         '<div class="page-head"><span class="eyebrow">Replay</span><h1>Replay player</h1></div>'
         f'<div id="player" data-live="self" data-rebuild="{"yes" if live else "no"}">'
-        f"{header}{pickers}{controls}{views}{view3d}{legend}{inspector}</div>"
+        f"{header}{pickers}{controls}{view3d}{views}{legend}{inspector}</div>"
         f'<script type="application/json" id="player-data">{embed(data)}</script>'
         f"<noscript><p>{escape('The player needs JavaScript.')}</p></noscript>"
     )

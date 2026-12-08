@@ -305,7 +305,9 @@ def test_the_map_ground_of_the_replay_reaches_the_page(run: Path) -> None:
     document["episode_map"] = [0, 0]
     path.write_text(json.dumps(document), encoding="utf-8")
     checkpoint = next(c for c in player.player_data(run)["checkpoints"] if c["step"] == 4000)
-    assert checkpoint["maps"] == {"0": {"areas": [[0, 0, 0], [100, 0, 64], [100, 100, 0]], "links": [[0, 1], [1, 2]]}}
+    assert checkpoint["maps"] == {
+        "0": {"areas": [[0, 0, 0], [100, 0, 64], [100, 100, 0]], "links": [[0, 1], [1, 2]], "drops": [], "walls": []}
+    }
     assert [e["map"] for e in checkpoint["episodes"]] == ["0", "0"]
 
 
@@ -330,3 +332,30 @@ def test_the_player_data_carries_the_height_of_each_point_for_the_3d_view(run: P
     episode = player.player_data(run)["checkpoints"][0]["episodes"][0]
     assert episode["bot_z"] == [32.0 + t for t in range(TICKS)]
     assert episode["target_z"] == [0.0] * TICKS
+
+
+def test_walls_and_drops_of_the_ground_reach_the_page_and_malformed_ones_are_dropped(run: Path) -> None:
+    path = run / "replays" / "step-00004000.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["area_maps"] = [
+        {
+            "areas": [[0, 0, 0], [100, 0, 64]],
+            "links": [[0, 1]],
+            "drops": [[1, 0], [1, 5], "x"],
+            "walls": [{"z": 70, "segments": [[0, 0, 5, 5], [1, 2, 3], [0, 0, "a", 1]]}, {"z": "high", "segments": []}],
+        }
+    ]
+    path.write_text(json.dumps(document), encoding="utf-8")
+    checkpoint = next(c for c in player.player_data(run)["checkpoints"] if c["step"] == 4000)
+    assert checkpoint["maps"]["0"]["drops"] == [[1, 0]]
+    assert checkpoint["maps"]["0"]["walls"] == [{"z": 70.0, "segments": [[0.0, 0.0, 5.0, 5.0]]}]
+
+
+def test_the_3d_button_is_a_primary_button_in_the_controls_before_the_views(run: Path) -> None:
+    body = player.page_body(run, live=False)
+    assert 'class="btn primary" id="toggle-3d"' in body
+    assert body.index('id="toggle-3d"') < body.index('id="views"')
+
+
+def test_the_legend_names_walls_drops_and_heights() -> None:
+    assert {"wall", "drop", "height"} <= {css for css, _, _ in player.LEGEND}

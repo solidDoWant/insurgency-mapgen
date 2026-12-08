@@ -561,6 +561,9 @@ figure.view { margin: 0; }
 #legend .goal { background: #7b3fa0; transform: rotate(45deg) scale(.8); width: .7rem; }
 #legend .hit { background: none; border: 2px solid #1a8a3a; border-radius: 50%; width: .7rem; }
 #legend .terrain { background: repeating-linear-gradient(45deg, #ddd, #ddd 3px, #fff 3px, #fff 6px); }
+#legend .wall { background: #f2c14e; height: .35rem; }
+#legend .drop { background: repeating-linear-gradient(90deg, #d33 0 4px, transparent 4px 7px); height: .25rem; }
+#legend .height { background: #fff; border: 1px solid gray; }
 #player { display: grid; gap: 1rem; }
 #player .hint { font-weight: 600; }
 #player canvas { display: block; width: 100%; max-width: 1200px; height: auto; border: 1px solid var(--line); border-radius: var(--r); }
