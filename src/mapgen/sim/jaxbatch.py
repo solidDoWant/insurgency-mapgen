@@ -85,6 +85,7 @@ from mapgen.sim.core import (
     _check_settings,
     _Geometry,
     _round_seeds,
+    distance_travelled,
     expand_route,
 )
 from mapgen.sim.engagement import DEFAULT_PARAMS
@@ -525,6 +526,8 @@ class JaxBatch:
 
         self._legs = edges(g.legs.reshape(-1, 3))
         self._points = edges(g.points.reshape(-1, 4, 3))
+        self._fraction_knots = edges(g.fraction_knots.reshape(-1, 6))
+        self._distance_knots = edges(g.distance_knots.reshape(-1, 6))
         self._crossing = edges(g.crossing, jnp.bool_)
         self._ladder = edges(g.ladder, jnp.bool_)
         self._target = edges(g.target, jnp.int32)
@@ -641,7 +644,7 @@ class JaxBatch:
         fraction = jnp.where(duration > 0, s["progress"] / jnp.where(duration > 0, duration, 1.0), 0.0)
         fraction = jnp.clip(fraction, 0, 1)
         legs, points = self._legs[edge], self._points[edge]
-        travelled = fraction * legs.sum(axis=-1)
+        travelled = distance_travelled(jnp, fraction, self._fraction_knots[edge], self._distance_knots[edge])
         ends = jnp.cumsum(legs, axis=-1)
         starts = ends - legs
         leg = jnp.minimum((travelled[..., None] > ends).sum(axis=-1), 2)

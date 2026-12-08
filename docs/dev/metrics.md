@@ -111,7 +111,7 @@ The `exposure` analyzer walks each `approaches` polyline in steps of 64 units an
 
 **Exposed.** A step is exposed when a standing eye at the step is seen by at least one defender position. `exposed_share` is the exposed steps divided by all steps.
 
-**Cover.** For each step the analyzer tests the step and 8 directions at 64, 128 units (so within 128 units). A spot counts when the walk from the step to it, 18 units above the floor, is clear and its eye is not in solid geometry. A spot is full cover when a standing eye there is hidden from every defender position. It is crouch cover when a standing eye is seen but a crouching eye (40 units) is hidden from all of them. A step has full cover if any spot gives it, otherwise crouch cover if any spot gives it. `covered_share` is the steps with either, divided by all steps.
+**Cover.** For each step the analyzer tests the step and 8 directions at 64, 128 units (so within 128 units). A spot counts when the walk from the step to it, 18 units above the floor, is clear and its eye is not in solid geometry. A spot is full cover when a standing eye there is hidden from every defender position. It is crouch cover when a standing eye is seen but a crouching eye (44 units) is hidden from all of them. A step has full cover if any spot gives it, otherwise crouch cover if any spot gives it. `covered_share` is the steps with either, divided by all steps.
 
 Cover is geometry in the collision mesh (`mapgen.geometry.collision`). It stops sight and bullets alike. Doors, breakable objects and glass are not in it. There is no material penetration model. Displacements are in it. Solid static props are in it as their physics models (see Sightlines). Spots take the height of the step, so cover on a slope is approximate.
 
