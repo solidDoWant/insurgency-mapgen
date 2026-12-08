@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from mapgen.report import live, site
-from mapgen.sim.curriculum import CURRICULUM, ExamRule, StageDeclaration, StageMetric
+from mapgen.sim.curriculum import CURRICULUM, LEVEL0_MOVEMENT, ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.curriculum_trainer import CurriculumError, CurriculumTrainer, checkpoint_path
 from mapgen.sim.features import CurriculumStage
 
@@ -242,3 +242,22 @@ def test_a_missing_rule_value_does_not_make_the_last_exam_the_best(tmp_path: Pat
     )
     CurriculumTrainer(tmp_path, {"one": Gappy([0.5, 0.95, 0.6, 0.5])}, stages=(decl,), checkpoint_every=EVERY).run()
     assert _status(tmp_path)["one"]["best_checkpoint"] == 4
+
+
+def test_movement_rules_for_a_terrain_kind_without_episodes_are_not_measured_rather_than_failed() -> None:
+    kinds = ("flat", "slope", "stairs", "drop")
+    values = {f"{n}_{k}": v for k in kinds for n, v in (("reach_rate", 0.9), ("time", 3.0), ("fall_rate", 0.0))}
+    values.update({f"episodes_{k}": 10.0 for k in kinds})
+    exam = {
+        "holdout": {"policy": dict(values), "scripted": dict(values)},
+        "training": {"policy": {"return": -5.0}, "scripted": {}},
+    }
+    warm = {"training": {"policy": {"return": -9.0}}}
+    assert LEVEL0_MOVEMENT.not_measured(exam) == ["fall_rate_ladder", "reach_rate_ladder", "time_ladder"]
+    assert LEVEL0_MOVEMENT.passes(exam, warm)
+    margin = LEVEL0_MOVEMENT.margin(exam, warm)
+    assert margin is not None
+    assert margin >= 0
+    # A kind with episodes but a missing value still fails.
+    del exam["holdout"]["policy"]["time_flat"]
+    assert not LEVEL0_MOVEMENT.passes(exam, warm)

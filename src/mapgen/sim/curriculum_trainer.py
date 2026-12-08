@@ -289,6 +289,7 @@ class CurriculumTrainer:
                     "checkpoint": result.best,
                     "best_checkpoint": result.best,
                     "margin": None if margin is None else round(margin, 6),
+                    "not_measured": [] if best is None else decl.not_measured(best),
                     "checkpoints": [int(e["step"]) for e in exams],
                 }
             )
