@@ -66,8 +66,15 @@ LEGEND: Final = (
     (
         "terrain",
         "Walls and height",
-        "lighter tiles are walkable ground, and a darker tile is lower; the dark background is where no area is",
+        "lighter tiles are the region's walkable ground, and a darker tile is lower; "
+        "the dark background is where nothing is walkable",
     ),
+    (
+        "outside",
+        "Walkable, outside this episode's region",
+        "the faint tiles are nav areas of the map that this episode's region does not include",
+    ),
+    ("outline", "Region outline", "the cyan outline marks the areas of this episode's region"),
     ("wall", "Wall", "the amber line is a wall at the bot's eye height, from the collision mesh"),
     ("drop", "Drop", "the red dashed arrow is a drop from a higher area to a lower one"),
     ("height", "Height", "the label on the aim line gives the bot's and the target's height and their difference"),
@@ -157,6 +164,8 @@ def _area_maps(document: Any) -> dict[str, dict[str, Any]]:
             "links": pairs,
             "drops": _pairs(entry.get("drops"), n),
             "walls": _walls(entry.get("walls")),
+            "outside": _boxes(entry.get("outside"), 5),
+            "outline": _boxes(entry.get("outline"), 4),
         }
     return found
 
@@ -171,6 +180,15 @@ def _pairs(value: Any, n: int) -> list[list[int]]:
         if isinstance(p, list)
         and len(p) == 2
         and all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v < n for v in p)
+    ]
+
+
+def _boxes(value: Any, width: int) -> list[list[float]]:
+    """The rows of `width` numbers of a list, without the malformed ones (old replay files have none)."""
+    return [
+        [round(float(v), 1) for v in row]
+        for row in (value if isinstance(value, list) else [])
+        if isinstance(row, list) and len(row) == width and all(_is_num(v) for v in row)
     ]
 
 
