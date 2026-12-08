@@ -38,18 +38,19 @@ Level 0 is five ordered sub-stages: `level0-1-movement`, `level0-2-aim`, `level0
 
 The trainer examines a stage at each checkpoint. The stage ends by one of these rules:
 
-1. If the best checkpoint passes every pass rule and the stage plateaued, the stage passed. A plateau means that over the last `plateau_window` checkpoints, each declared metric on the hold-out maps stayed within the exam's own spread.
+1. If the best checkpoint passes every pass rule and the stage plateaued, the stage passed. A plateau means that over the last `plateau_window` checkpoints, each declared metric on the hold-out maps stayed within the exam's own spread, or within 5% of its own value if that is larger.
 2. If the stage reaches `step_cap` and its best checkpoint passes, the stage passed with "capped, not plateaued".
 3. If the stage reaches `step_cap` and its best checkpoint does not pass, the stage failed and the run stops.
+4. If the last 3 exams are each more than 0.1 below the best exam's margin, the stage collapsed. It stops at once. If its best checkpoint passes, the stage passed with "passed, stopped at best checkpoint after collapse" and the next stage starts from that best checkpoint. Otherwise it failed.
 
-The best checkpoint is the one with the largest pass margin. The next stage starts from it, not from the last checkpoint.
+The best checkpoint is the one with the largest pass margin. A rule with no value in an exam (for example a terrain kind that no episode reached) does not hide that exam from the ranking. The next stage starts from the best checkpoint, not from the last one.
 
 The curriculum trainer writes these files to the run folder. The dashboard (`mapgen sim dashboard`) reads them.
 
 | Path | Content |
 |---|---|
 | `curriculum.json` | The curriculum definition, with `starts_from`, `plateau_window` and `step_cap` for each stage. |
-| `stages.json` | For each stage that started: `state`, `passed`, `plateaued`, `plateau_from` and `plateau_to` (the first and last step of the plateau), `capped`, `best_checkpoint`, `margin`, `checkpoints`, `starts_from_checkpoint` and `result`. |
+| `stages.json` | For each stage that started: `state`, `passed`, `plateaued`, `plateau_from` and `plateau_to` (the first and last step of the plateau), `capped`, `collapsed`, `best_checkpoint`, `margin`, `checkpoints`, `starts_from_checkpoint` and `result`. |
 | `exams.json` | Schema `trainer_exams`. Each exam with its `stage` and `step`. The hold-out part has a `spread` for each metric. |
 | `checkpoints/step-N.msgpack` | The checkpoint that the stage environment saves. |
 

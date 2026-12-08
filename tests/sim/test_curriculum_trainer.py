@@ -200,3 +200,45 @@ def test_the_stage_records_load_in_the_dashboard(tmp_path: Path) -> None:
     assert records["one"]["plateau"] == {"from": 2, "to": 6}
     assert records["one"]["best_checkpoint"] == 2
     assert records["two"]["passed"] is False
+
+
+def test_a_stage_ends_on_its_best_checkpoint_when_the_score_collapses_after_the_peak(tmp_path: Path) -> None:
+    one = Synthetic([0.5, 0.95, 0.9, 0.6, 0.4, 0.3, 0.2, 0.1])
+    two = Synthetic([0.9])
+    stages = (_stage("one", cap=40), _stage("two", "one"))
+    CurriculumTrainer(tmp_path, {"one": one, "two": two}, stages=stages, checkpoint_every=EVERY).run()
+    entry = _status(tmp_path)["one"]
+    assert entry["best_checkpoint"] == 4
+    assert entry["passed"] is True
+    assert entry["collapsed"] is True
+    assert entry["checkpoints"] == [2, 4, 6, 8, 10, 12]
+    assert two.starts == [checkpoint_path(tmp_path, 4).read_bytes()]
+
+
+def test_a_drop_of_exactly_the_collapse_limit_does_not_end_the_stage(tmp_path: Path) -> None:
+    # Peak 0.96875 (margin 0.16875); the next exams sit 0.09375 below it, inside the limit of 0.1.
+    one = Synthetic([0.96875, 0.875, 0.875, 0.875, 0.875], spread=0.0)
+    CurriculumTrainer(tmp_path, {"one": one}, stages=(_stage("one", window=5, cap=10),), checkpoint_every=EVERY).run()
+    entry = _status(tmp_path)["one"]
+    assert entry["collapsed"] is False
+    assert entry["best_checkpoint"] == 2
+
+
+def test_a_missing_rule_value_does_not_make_the_last_exam_the_best(tmp_path: Path) -> None:
+    class Gappy(Synthetic):
+        def exam(self, state: Any) -> dict[str, Any]:
+            exam = super().exam(state)
+            exam["holdout"]["policy"]["other"] = None
+            return exam
+
+    decl = StageDeclaration(
+        CurriculumStage("one"),
+        0,
+        (StageMetric("score", "Score", "higher"), StageMetric("other", "Other", "higher")),
+        (ExamRule("score", "value", THRESHOLD), ExamRule("other", "scripted", 0.0)),
+        ("position",),
+        plateau_window=9,
+        step_cap=8,
+    )
+    CurriculumTrainer(tmp_path, {"one": Gappy([0.5, 0.95, 0.6, 0.5])}, stages=(decl,), checkpoint_every=EVERY).run()
+    assert _status(tmp_path)["one"]["best_checkpoint"] == 4
