@@ -219,3 +219,42 @@ def test_behaviour_cloning_brings_the_network_to_the_scripted_throw() -> None:
     learned = env._greedy(state.params, jnp.asarray(grenadestage.features(ep)))
     target = scripted_policy(ep, 0)
     assert float(np.mean(np.abs(np.asarray(learned.pitch) - np.asarray(target.pitch)))) < 0.1
+
+
+def _throws(folder: Path | None, *boxes: tuple[np.ndarray, np.ndarray]) -> tuple[Episode, int]:
+    """Build the throws as a new process would: nothing in memory, the folder kept."""
+    grenadeenv.clear_memory()
+    before = grenadeenv.builds
+    config = replace(_config(*boxes), region_cache=folder)
+    episode = grenadeenv.reset(3, config, np.array([OPEN] * 4 + [OVER] * 4))
+    return episode, grenadeenv.builds - before
+
+
+def _bytes(episode: Episode) -> list[bytes]:
+    return [np.asarray(field).tobytes() for field in episode]
+
+
+def test_a_second_run_folder_with_the_same_shared_cache_loads_the_throws(tmp_path: Path) -> None:
+    shared = tmp_path / "shared"
+    first, built = _throws(shared, FLOOR, WALL)
+    assert built == 1
+    second, built_again = _throws(shared, FLOOR, WALL)
+    assert built_again == 0
+    assert _bytes(second) == _bytes(first)
+    assert len(list(shared.glob("throws-*.npz"))) == 1
+
+
+def test_throws_are_built_again_when_the_collision_mesh_changes(tmp_path: Path) -> None:
+    _throws(tmp_path, FLOOR, WALL)
+    _, built = _throws(tmp_path, FLOOR, _box((580.0, -400.0, 0.0), (620.0, 400.0, 250.0)))
+    assert built == 1
+    assert len(list(tmp_path.glob("throws-*.npz"))) == 2
+
+
+def test_damaged_saved_throws_are_built_again(tmp_path: Path) -> None:
+    first, _ = _throws(tmp_path, FLOOR, WALL)
+    (saved,) = tmp_path.glob("throws-*.npz")
+    saved.write_bytes(b"not an archive")
+    second, built = _throws(tmp_path, FLOOR, WALL)
+    assert built == 1
+    assert _bytes(second) == _bytes(first)

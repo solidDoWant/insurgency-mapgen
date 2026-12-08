@@ -140,6 +140,9 @@ def _observe(state: Level0State) -> Observation:
     return observation
 
 
+_play_step = jax.jit(step)  # compiled once: run eagerly, every step of every rollout dispatches its operations alone
+
+
 def reset_kinds(key: jax.Array, config: Level0Config, kinds: jax.Array) -> tuple[Level0State, Observation]:
     """`config.batch` new episodes of the scenarios `kinds`."""
     k_reset, k_kind = jax.random.split(key)
@@ -155,7 +158,7 @@ def rollout(key: jax.Array, config: Level0Config, policy: Policy, kinds: jax.Arr
     observations, actions, rewards, infos = [], [], [], []
     for k in jax.random.split(k_policy, config.steps):
         action = policy(obs, k)
-        result = step(state, action)
+        result = _play_step(state, action)
         observations.append(obs)
         actions.append(action)
         rewards.append(result.reward)
