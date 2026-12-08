@@ -387,6 +387,7 @@ def margins_site(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
     policy, scripted = scores(0.906, 10.513), scores(0.8, 11.026)
     policy["time_drop"], scripted["time_drop"] = 5.0, 5.4  # a small share of the reference
+    policy["episodes_stairs"] = 0.0  # a rule with no episodes is not measured
     exam = {
         "stage": "level0-1-movement",
         "step": 3,
@@ -430,3 +431,18 @@ def test_the_rules_table_shows_best_possible_scaled_bars_and_a_headline_that_is_
         shot = margins_site / "stage.png"
         page.screenshot(1920, 1080, shot)
         assert shot.stat().st_size > 0
+
+
+def test_rules_not_used_at_level_zero_are_listed_apart_greyed_and_never_counted_or_red(
+    browser: Browser, margins_site: Path
+) -> None:
+    with browser.open((margins_site / "stage-level0-1-movement.html").as_uri(), 1440, 900) as page:
+        assert "no ladders on the stock maps" in page.text(".unused")
+        assert page.evaluate("document.querySelectorAll('.unused li').length") == 3
+        assert page.evaluate("document.querySelectorAll('table.rules tbody tr').length") == page.evaluate(
+            "document.querySelectorAll('table.rules .pill').length"
+        )
+        assert "ladder" not in page.text("table.rules").lower()
+        assert page.evaluate("document.querySelectorAll('.unused .pill.no, .unused .mval.no').length") == 0
+        assert page.evaluate("getComputedStyle(document.querySelector('.unused')).opacity") != "1"
+        assert "pass" in page.text(".verdict")

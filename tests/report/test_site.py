@@ -393,10 +393,10 @@ def test_unmeasured_drop_rules_read_not_measured_even_from_an_old_curriculum_fil
 def test_ladder_rules_read_not_used_on_these_maps_and_are_not_counted(tmp_path: Path) -> None:
     page = _movement_run(tmp_path, exams=[_exam(3, 0.9)], state="training", metrics=None)
     text = _plain(page)
-    assert text.count("not used on these maps") == 3
+    assert text.count("Not used at level 0 (no ladders on the stock maps)") == 1
     assert "not measured: reach_rate_ladder" not in page
     movement = next(s for s in CURRICULUM if s.name == "level0-1-movement")
-    assert f" of {len(movement.rules) - 3} rules hold" in text
+    assert f" of {len(movement.rules) - 3} rules pass" in text
 
 
 @pytest.mark.parametrize(

@@ -663,10 +663,6 @@ def _rules_table(checks: list[dict[str, Any]], step: int) -> str:
     rows = []
     for c in checks:
         if c.get("not_used"):
-            rows.append(
-                f'<tr><td class="rule">{escape(c["rule"]["text"])}</td><td class="num"></td><td class="num"></td>'
-                '<td class="mcell"></td><td><span class="pill">not used on these maps</span></td></tr>'
-            )
             continue
         if c.get("not_measured"):
             rows.append(
@@ -697,7 +693,15 @@ def _rules_table(checks: list[dict[str, Any]], step: int) -> str:
             f'<td><span class="pill {"ok" if c["ok"] else "no"}">{"✔ holds" if c["ok"] else "✘ fails"}</span></td></tr>'
         )
     summary = f"{holds} of {total}"
-    tail = f"rules hold, {unmeasured} not measured." if unmeasured else "rules hold."
+    tail = f"rules pass, {unmeasured} not measured." if unmeasured else "rules pass."
+    unused = [c for c in checks if c.get("not_used")]
+    unused_html = ""
+    if unused:
+        items = "".join(f"<li>{escape(c['rule']['text'])}</li>" for c in unused)
+        unused_html = (
+            '<div class="unused"><p>Not used at level 0 (no ladders on the stock maps). '
+            f"These rules are not counted above.</p><ul>{items}</ul></div>"
+        )
     state = "no" if holds + unmeasured < total else ("warn" if unmeasured else "ok")
     return (
         f'<div class="panel"><div class="verdict"><span class="score {state}">'
@@ -706,7 +710,7 @@ def _rules_table(checks: list[dict[str, Any]], step: int) -> str:
         f"(step {step}).</span></div>"
         '<div class="table-wrap"><table class="rules"><thead><tr><th>Rule</th><th class="num">Policy</th>'
         '<th class="num">Reference</th><th>Margin</th><th>Verdict</th></tr></thead>'
-        f"<tbody>{''.join(rows)}</tbody></table></div>"
+        f"<tbody>{''.join(rows)}</tbody></table></div>{unused_html}"
         '<p class="scale-note">Margin bar: centred on zero (just passing); red to the left fails, green to the '
         "right holds. Bar length is the margin as a share of the reference value (or of the noise band when the "
         "reference is zero), full at ±60%. A statistic that counts bad events and is zero in both shows "

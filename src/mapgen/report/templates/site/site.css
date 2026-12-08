@@ -351,6 +351,9 @@ td.num, th.num { text-align: right; font-family: var(--f-mono); }
 .mbar.neg > i { right: 50%; width: calc(var(--w) * 50%); background: var(--bad); }
 .mbar.pos > i { left: 50%; width: calc(var(--w) * 50%); background: var(--ok); }
 .mval { font: 650 .85rem var(--f-mono); min-width: 4.2em; text-align: right; }
+.unused { margin-top: .6rem; color: var(--muted); font-size: .8rem; opacity: .8; }
+.unused p { margin: 0 0 .2rem; }
+.unused ul { margin: 0; padding-left: 1.2rem; }
 .scale-note { font-size: .75rem; color: var(--muted); margin-top: .4rem; }
 .pill { display: inline-flex; align-items: center; gap: .25rem; font: 700 .74rem/1 var(--f-body); padding: .3rem .5rem; border-radius: 5px; white-space: nowrap; }
 .pill.ok { background: var(--ok-bg); color: var(--ok); }
