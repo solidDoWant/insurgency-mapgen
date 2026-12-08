@@ -519,3 +519,32 @@ def test_the_stage_page_shows_which_earlier_stage_was_forgotten(tmp_path: Path) 
     assert "Did it forget the earlier stages?" in page
     assert f"{site.stage_title('one')} 0.749" in page
     assert "forgotten" in page
+
+
+@pytest.mark.parametrize(
+    ("scores", "flat"),
+    [([1.0, 1.0, 1.0, 1.0], 3), ([1.0, 2.0, 1.0, 1.0], 2), ([1.0, 1.0, 1.0, 2.0], 1)],
+)
+def test_the_record_counts_the_latest_exams_that_are_flat_together(
+    tmp_path: Path, scores: list[float], flat: int
+) -> None:
+    one = Synthetic(scores, spread=0.0)
+    trainer = CurriculumTrainer(
+        tmp_path, {"one": one}, stages=(_stage("one", cap=8),), checkpoint_every=EVERY, run_to_cap=True
+    )
+    trainer.run()
+    entry = _status(tmp_path)["one"]
+    assert entry["plateau_window"] == 3
+    assert entry["plateau_flat"] == flat
+    assert entry["plateaued"] is (flat == 3)
+
+
+def test_the_record_holds_the_verdict_of_each_rule_on_the_best_checkpoint(tmp_path: Path) -> None:
+    one = Synthetic([0.5, 0.9, 0.9, 0.9], spread=0.0)
+    CurriculumTrainer(
+        tmp_path, {"one": one}, stages=(_stage("one", cap=8),), checkpoint_every=EVERY, run_to_cap=True
+    ).run()
+    (rule,) = _status(tmp_path)["one"]["rule_results"]
+    assert rule["status"] == "measured"
+    assert rule["ok"] is True
+    assert rule["achieved"] == pytest.approx(0.1)

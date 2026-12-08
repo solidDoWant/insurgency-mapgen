@@ -193,13 +193,20 @@ def _exams_of(run: Run, name: str) -> list[dict[str, Any]]:
     return [e for e in run.exams if e.get("stage") == name]
 
 
-def _check(decl: dict[str, Any], exam: dict[str, Any], warm: dict[str, Any] | None) -> list[dict[str, Any]]:
+def _check(
+    decl: dict[str, Any],
+    exam: dict[str, Any],
+    warm: dict[str, Any] | None,
+    recorded: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     """Each rule of the stage against one exam: values, the achieved margin and whether it holds."""
     better = {m["key"]: m["better"] for m in decl["metrics"]}
     units = {m["key"]: m.get("unit", "") for m in decl["metrics"]}
     results = []
-    for rule in decl["rules"]:
+    for index, rule in enumerate(decl["rules"]):
         key, split = rule["metric"], rule["split"]
+        # The trainer's own verdict for this rule, when the run recorded it.
+        said = recorded[index] if recorded and index < len(recorded) and recorded[index].get("metric") == key else None
         count_key = rule.get("count_key")
         if rule.get("unused"):
             results.append({"rule": rule, "got": None, "ref": None, "achieved": None, "ok": True, "not_used": key})
@@ -225,13 +232,20 @@ def _check(decl: dict[str, Any], exam: dict[str, Any], warm: dict[str, Any] | No
         # What a margin is measured against: the reference value, or the noise band when the reference is zero.
         band = noise_band(exam, split, key, got)
         scale = abs(rule["margin"]) if rule["reference"] == "value" else max(abs(ref), band)
+        own = achieved - needed
+        ok = achieved >= needed - 1e-9
+        tie = False
+        if said is not None and said.get("status") == "measured" and said.get("achieved") is not None:
+            own, ok, tie = float(said["achieved"]), bool(said["ok"]), bool(said.get("tie"))
         results.append(
             {
                 "rule": rule,
                 "got": got,
                 "ref": ref,
-                "achieved": achieved - needed,
-                "ok": achieved >= needed - 1e-9,
+                "achieved": own,
+                "ok": ok,
+                "tie": tie,
+                "tie_band": _score(exam, split, "spread", key) or 0.0,
                 "needed": needed,
                 "better": better[key],
                 "unit": units[key],
@@ -651,8 +665,17 @@ def _margin_text(c: dict[str, Any]) -> str:
     """The margin cell text: the signed margin with its unit, or a plain statement at the best possible value."""
     if c.get("ideal"):
         return "best possible"
+    if c.get("tie"):
+        return "tie"
     unit = c.get("unit", "")
     return f"{c['achieved']:+.3f}{escape(unit)}"
+
+
+def _verdict_text(c: dict[str, Any]) -> str:
+    if c.get("tie"):
+        gap = c["got"] - c["ref"]
+        return f"✓ tie within noise ({gap:+.3f}, band ±{number(c['tie_band'])})".replace("-", "\u2212")
+    return "✔ holds" if c["ok"] else "✘ fails"
 
 
 def _rules_table(checks: list[dict[str, Any]], step: int) -> str:
@@ -690,7 +713,7 @@ def _rules_table(checks: list[dict[str, Any]], step: int) -> str:
             f'<td class="mcell"><div class="mwrap"><span class="mbar {"pos" if c["ok"] else "neg"}" '
             f'style="--w:{width:g}" aria-hidden="true"><i></i></span>'
             f'<span class="mval {"ok" if c["ok"] else "no"}">{achieved}</span></div></td>'
-            f'<td><span class="pill {"ok" if c["ok"] else "no"}">{"✔ holds" if c["ok"] else "✘ fails"}</span></td></tr>'
+            f'<td><span class="pill {"ok" if c["ok"] else "no"}">{_verdict_text(c)}</span></td></tr>'
         )
     summary = f"{holds} of {total}"
     tail = f"rules pass, {unmeasured} not measured." if unmeasured else "rules pass."
@@ -847,6 +870,16 @@ def _retention_section(st: dict[str, Any]) -> str:
     return _section("01b", "Did it forget the earlier stages?", table)
 
 
+def _state_line(entry: dict[str, Any], state: str) -> str:
+    """The state of a stage in words; a stage that passed but has not plateaued says it still trains."""
+    if state == "training" and entry.get("passed") is True and entry.get("plateaued") is False:
+        flat, window = entry.get("plateau_flat"), entry.get("plateau_window")
+        if isinstance(flat, int) and isinstance(window, int) and not isinstance(flat, bool):
+            return f"passed: training until it plateaus ({flat} of {window} checkpoints flat)"
+        return "passed: training until it plateaus"
+    return STATE_MARK[state]
+
+
 def _stage_page(run: Run, decl: dict[str, Any]) -> str:
     name = decl["name"]
     st = _state(run, name)
@@ -859,7 +892,7 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
     body = [
         f'<div class="page-head">{_strip_of_stages(run, name)}<span class="eyebrow">Stage {number_} · {escape(level)}'
         f'</span><div class="title-row"><h1>{escape(stage_title(name))}</h1>{_badge(state)}</div>'
-        f'<p class="muted"><code>{escape(name)}</code> · {escape(level)} · {STATE_MARK[state]}</p></div>'
+        f'<p class="muted"><code>{escape(name)}</code> · {escape(level)} · {escape(_state_line(st, state))}</p></div>'
     ]
     body.append(_section("01", "Is it still learning?", _learning(run, state, metrics, rows, name)))
     body.append(_regression_list(run, name))
@@ -875,7 +908,7 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
         )
     else:
         last, rule_decl = _judged_exam(decl, exams)
-        checks = _check(rule_decl, last, warm)
+        checks = _check(rule_decl, last, warm, st.get("rule_results"))
         charts = []
         empty_exam: list[tuple[str, str]] = []
         for rule in decl["rules"]:
