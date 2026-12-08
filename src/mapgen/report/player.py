@@ -33,6 +33,34 @@ REPLAY_DIR: Final = "replays"
 MAX_BYTES: Final = 64 * 1024 * 1024
 _STEP_FILE: Final = re.compile(r"step-(\d{8})\.json$")
 GROUPS: Final = ("state", "level 2", "level 1", "level 0", "why", "other")
+GOAL_RADIUS: Final = 40.0  # Hammer units: the bot has reached the goal when it ends this close to the end of its route
+# The task of an episode in words, by a word in the stage name; the first match wins.
+STAGE_TASKS: Final = (
+    ("respawn", "Fight as a team against enemy bots, with respawns."),
+    ("many-v-many", "Fight as a team against enemy bots."),
+    ("one-v-one", "Fight one enemy bot."),
+    ("skill", "Choose skills to fight enemy bots."),
+    ("grenade", "Throw a grenade at the target."),
+    ("positional", "Move to a position in cover and hit the target from there."),
+    ("move-and-shoot", "Move along the route and hit the moving target."),
+    ("moving-target", "Hit the moving target."),
+    ("movement-aim", "Move from the start to the goal and aim at the target."),
+    ("movement", "Move from the start to the goal along the route."),
+    ("aim", "Aim at the target and hit it."),
+)
+
+
+# Every mark the map draws: (css class of its swatch, name, what it means).
+LEGEND: Final = (
+    ("path", "Path taken", "the blue line is where the bot has been so far"),
+    ("route", "Scripted path", "the grey line is the route the scripted benchmark follows"),
+    ("aim", "Aim line", "the orange line joins the bot to the target while it aims"),
+    ("target", "Target", "the red square is the target"),
+    ("start", "Start", "the green ring is where the bot began"),
+    ("goal", "Goal", "the purple diamond is the end of the scripted path"),
+    ("hit", "Hit", "the green ring round the target shows a hit on this tick"),
+    ("terrain", "Walls and height", "not drawn: the map shows positions seen from above only"),
+)
 
 
 def link(step: int, other: int | None = None, episode: int | None = None) -> str:
@@ -156,6 +184,45 @@ def _checkpoints(folder: Path) -> frozenset[int]:
     return frozenset(int(m.group(1)) for p in names if (m := re.match(r"step-(\d+)", p.name)))
 
 
+def task_text(stage: str | None) -> str:
+    """What the bot has to do in a stage, in words; the stage name itself when no rule matches."""
+    if stage is None:
+        return "The stage of this checkpoint is not recorded."
+    return next((text for word, text in STAGE_TASKS if word in stage), f"Stage {stage}.")
+
+
+def _stage_rows(folder: Path) -> list[tuple[int, str]]:
+    """The (step, stage) of each row of `metrics.jsonl`, in file order; unreadable lines are skipped."""
+    path = folder / "metrics.jsonl"
+    rows: list[tuple[int, str]] = []
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    except (OSError, UnicodeDecodeError):
+        return rows
+    for text in lines:
+        try:
+            row = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and _is_num(row.get("step")) and isinstance(row.get("stage"), str):
+            rows.append((int(row["step"]), row["stage"]))
+    return rows
+
+
+def _stage_at(rows: list[tuple[int, str]], step: int) -> str | None:
+    """The stage of the last metrics row at or before `step`, else of the first row."""
+    before = [stage for s, stage in rows if s <= step]
+    return before[-1] if before else (rows[0][1] if rows else None)
+
+
+def _goal_reached(episode: dict[str, Any]) -> bool | None:
+    """Whether the bot ended within `GOAL_RADIUS` of the end of its route; None for an episode with no route."""
+    if not episode["route"]:
+        return None
+    (x0, y0), (x1, y1) = episode["bot"][-1], episode["route"][-1]
+    return math.hypot(x1 - x0, y1 - y0) <= GOAL_RADIUS
+
+
 def _scores(episode: dict[str, Any]) -> dict[str, Any]:
     first = next((t for t, h in enumerate(episode["hits"]) if h), None)
     return {"hits": sum(episode["hits"]), "first_hit": first, "ticks": len(episode["bot"])}
@@ -164,16 +231,21 @@ def _scores(episode: dict[str, Any]) -> dict[str, Any]:
 def player_data(folder: Path) -> dict[str, Any]:
     """Everything the page needs: for each checkpoint its episodes, and for each episode its tracks and score."""
     declared = _declared(folder)
+    stage_rows = _stage_rows(folder)
     checkpoints = []
     for step in replay_steps(folder):
         document = _read(folder / REPLAY_DIR / f"step-{step:08d}.json", folder)
         dt = float(document["time_step"]) if _is_num(document.get("time_step")) and document["time_step"] > 0 else 0.1
         episodes = []
+        returns = document.get("returns")
         for episode in _episodes(document):
             k = episode["index"]
             light_path = folder / REPLAY_DIR / f"step-{step:08d}.episode-{k}.light.json"
             light = _read(light_path, folder)
             entry: dict[str, Any] = {**episode, "score": _scores(episode), "seed": None, "aim": []}
+            entry["goal_reached"] = _goal_reached(episode)
+            ret = returns[k] if isinstance(returns, list) and k < len(returns) else None
+            entry["return"] = round(float(ret), 3) if isinstance(ret, int | float) and _is_num(ret) else None
             try:
                 validate_light(light)
                 raw = light_path.read_bytes()
@@ -187,9 +259,11 @@ def player_data(folder: Path) -> dict[str, Any]:
             else:
                 entry.update({"state": "no-record", "full": None})
             episodes.append(entry)
-        checkpoints.append({"step": step, "dt": dt, "episodes": episodes})
+        stage = next((e["full"]["stage"] for e in episodes if e.get("full")), None) or _stage_at(stage_rows, step)
+        checkpoints.append({"step": step, "dt": dt, "stage": stage, "task": task_text(stage), "episodes": episodes})
     return {
         "schema": DATA_SCHEMA,
+        "run": folder.resolve().name,
         "checkpoints": checkpoints,
         "fields": {name: list(info) for name, info in INSPECTOR_FIELDS.items()},
         "groups": list(GROUPS),
@@ -220,6 +294,18 @@ def page_body(folder: Path, live: bool) -> str:
         '<option value="1" selected>1x</option><option value="2">2x</option><option value="4">4x</option>'
         "</select></label></div>"
     )
+    header = (
+        '<div class="panel" id="player-header"><p id="header-line"></p><p id="header-task"></p>'
+        '<p id="header-result"></p></div>'
+    )
+    legend = (
+        '<div class="panel" id="legend"><h2>Legend</h2><ul>'
+        + "".join(
+            f'<li title="{escape(text)}"><span class="swatch {css}"></span> {escape(name)}: {escape(text)}</li>'
+            for css, name, text in LEGEND
+        )
+        + "</ul></div>"
+    )
     pickers = (
         '<div class="panel"><label>Checkpoint <select id="pick-a"></select></label> '
         '<label>Compare with <select id="pick-b"></select></label> '
@@ -234,20 +320,23 @@ def page_body(folder: Path, live: bool) -> str:
         'width="480" height="480" aria-label="Replay of the second checkpoint"></canvas><p id="score-b"></p>'
         '<p id="note-b" class="note"></p></figure></div>'
     )
+    rebuild_button = '<button type="button" id="rebuild" hidden>Re-simulate this episode</button>' if live else ""
     inspector = (
         '<div class="panel" id="inspector"><h2>Bot inspector</h2>'
-        '<p>Click a bot on the map or pick it: <select id="pick-bot"></select> '
+        '<p class="hint" id="inspect-hint">Click a bot on the map to inspect it, or pick it: '
+        '<select id="pick-bot"></select> '
         '<select id="pick-side"><option value="a">first checkpoint</option>'
         '<option value="b">second checkpoint</option></select> '
-        '<button type="button" id="rebuild" hidden>Re-simulate this episode</button></p>'
+        f"{rebuild_button}</p>"
         '<p id="inspector-note" class="muted"></p><div id="inspector-fields"></div>'
-        '<h3>Timeline</h3><canvas id="timeline" width="960" height="120" aria-label="Health, ammo and events"></canvas>'
-        '<div id="marks"></div></div>'
+        '<div id="timeline-box" hidden><h3>Timeline</h3>'
+        '<canvas id="timeline" width="960" height="120" aria-label="Health, ammo and events"></canvas>'
+        '<div id="marks"></div></div></div>'
     )
     return (
         "<h1>Replay player</h1>"
         f'<div id="player" data-live="self" data-rebuild="{"yes" if live else "no"}">'
-        f"{pickers}{controls}{views}{inspector}</div>"
+        f"{header}{pickers}{controls}{views}{legend}{inspector}</div>"
         f'<script type="application/json" id="player-data">{embed(data)}</script>'
         f"<noscript><p>{escape('The player needs JavaScript.')}</p></noscript>"
     )
