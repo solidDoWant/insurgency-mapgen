@@ -141,7 +141,12 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
-    """Report the size of JAX's persistent compile cache, so a CI log shows that it was used."""
+    """Report each test file's total time, then the size of JAX's persistent compile cache, so a CI log shows
+    that it was used."""
+    if _file_seconds:
+        terminalreporter.write_sep("=", "test file times (setup + call + teardown)")
+        for line in file_time_lines(_file_seconds):
+            terminalreporter.write_line(line)
     directory = os.environ.get("JAX_COMPILATION_CACHE_DIR")
     if not directory or not Path(directory).is_dir():
         return
@@ -202,6 +207,19 @@ def pytest_testnodedown(node: object, error: object) -> None:
 
 
 FAILED_TESTS_FILE_ENV = "MAPGEN_FAILED_TESTS_FILE"
+
+
+# Seconds per test file (setup, call and teardown summed). The controller sees every worker's reports, so the
+# terminal summary can show how a stage's time splits across files.
+_file_seconds: dict[str, float] = {}
+
+
+def file_time_lines(seconds: dict[str, float]) -> list[str]:
+    """One line per test file, slowest first; equal times sort by path so the order is stable."""
+    ranked = sorted(seconds.items(), key=lambda item: (-item[1], item[0]))
+    return [f"{value:8.2f}s {path}" for path, value in ranked]
+
+
 _failed_tests: dict[str, None] = {}
 
 
@@ -212,6 +230,8 @@ def _note_failure(report: pytest.TestReport | pytest.CollectReport) -> None:
 
 
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    path = report.nodeid.split("::", 1)[0]
+    _file_seconds[path] = _file_seconds.get(path, 0.0) + report.duration
     _note_failure(report)
 
 
