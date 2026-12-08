@@ -49,7 +49,11 @@ def stages_for(config: TrainConfig) -> tuple[StageDeclaration, ...]:
         LEVEL0_MOVE_AND_SHOOT.name: config.shoot_iterations,
         LEVEL0_POSITIONAL.name: config.positional_iterations,
     }
-    return tuple(replace(s, step_cap=caps.get(s.name, s.step_cap)) for s in CURRICULUM)
+    cloning = {LEVEL0_MOVEMENT.name, LEVEL0_POSITIONAL.name, LEVEL0_GRENADES.name}
+    return tuple(
+        replace(s, step_cap=caps.get(s.name, s.step_cap), collapse_after=config.bc_steps if s.name in cloning else 0)
+        for s in CURRICULUM
+    )
 
 
 def environments(config: TrainConfig, run_dir: Path) -> dict[str, StageEnvironment]:
