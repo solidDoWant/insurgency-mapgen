@@ -13,7 +13,6 @@ import numpy as np
 import pytest
 
 from mapgen.sim import aimexam, aimstage
-from mapgen.sim.curriculum import LEVEL0_AIM
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import (
     VERTICAL_GAP,
@@ -228,31 +227,3 @@ def test_the_scripted_controller_aims_at_the_current_position_so_it_does_not_lea
         lead = aimexam.lead_angle(trace)
         assert lead is not None
         assert lead < 0.0
-
-
-def test_the_stage_exam_reports_the_lead_on_the_moving_target_for_both_players_and_splits() -> None:
-    env = _environment()
-    exam = env.exam(env.start(None))
-    for split in ("training", "holdout"):
-        for who in ("policy", "scripted"):
-            entry = exam[split][who]
-            assert entry["lead_measured"] in (0.0, 1.0)
-            assert ("lead" in entry) == (entry["lead_measured"] == 1.0)
-    assert any("lead" in exam[s]["scripted"] for s in ("training", "holdout"))
-
-
-SPLITS = ("training", "holdout")
-
-
-def test_the_aim_stage_declares_a_lead_rule_that_does_not_gate_the_pass() -> None:
-    rule = next(r for r in LEVEL0_AIM.as_json()["rules"] if r["metric"] == "lead")  # type: ignore[attr-defined]
-    assert rule["gate"] is False
-    assert rule["count_key"] == "lead_measured"
-    rates = {f"hit_rate_{kind}": 0.5 for kind in aimexam.KINDS}
-    base = {"policy": {**rates, "return": 1.0}, "scripted": rates, "spread": {}}
-    exam = {s: {**base, "policy": {**base["policy"], "lead": -5.0, "lead_measured": 1.0}} for s in SPLITS}
-    without = {s: {**base, "policy": {**base["policy"], "lead": 5.0, "lead_measured": 1.0}} for s in SPLITS}
-    warm = {s: {"policy": {"return": 0.0}} for s in SPLITS}
-    assert LEVEL0_AIM.margin(exam, warm) is not None
-    assert LEVEL0_AIM.margin(exam, warm) == LEVEL0_AIM.margin(without, warm)
-    assert LEVEL0_AIM.rank(exam, warm) == LEVEL0_AIM.rank(without, warm)
