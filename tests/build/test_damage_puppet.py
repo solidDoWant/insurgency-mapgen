@@ -76,7 +76,12 @@ def test_the_target_s_health_and_armour_are_reset_for_each_bullet_and_each_try()
     act = source[source.index("void DamageAct(") : source.index("void DamageHurt(")]
     # Each bullet starts from the same raised health, so no bullet kills the target.
     shot = act[act.index("if (!triggerDown && WeaponReady(weapon)") :]
-    assert shot.index("SetEntityHealth(g_damageVictim, MEASURE_DAMAGE_HEALTH);") < shot.index("buttons |= INS_ATTACK1;")
+    assert shot.index("DamageRaiseHealth();") < shot.index("buttons |= INS_ATTACK1;")
+    # The maximum health goes up with the health, or the game takes the raised health back.
+    raise_health = source[source.index("void DamageRaiseHealth(") : source.index("void DamageRestore(")]
+    assert raise_health.index('"m_iMaxHealth", MEASURE_DAMAGE_HEALTH);') < raise_health.index(
+        "SetEntityHealth(g_damageVictim, MEASURE_DAMAGE_HEALTH);"
+    )
     # Each try takes all gear off before it puts on its own armour, and checks that it holds.
     target = source[source.index("bool DamageSetTarget(") : source.index("void DamagePlaceTarget(")]
     order = ["SDKCall(g_removeAllGear, g_damageVictim);", '"give_gear %s"', "DamageWearsGear(g_damageVictim)"]
@@ -95,7 +100,7 @@ def test_the_line_caps_the_loss_at_the_spawn_health_and_names_the_traced_group()
 def test_the_image_and_the_measurement_puppet_ship_the_damage_tries() -> None:
     puppet = (SOURCEMOD / "mapgen_puppet.sp").read_text()
     assert '#include "mapgen_damage.inc"' in puppet
-    assert 'DamageHurt(victim, attacker, event.GetInt("hitgroup"));' in puppet
+    assert 'DamageHurt(victim, attacker, event.GetInt("hitgroup"), event.GetInt("dmg_health"));' in puppet
     assert "images/builder/sourcemod/mapgen_damage.inc" in (ROOT / "images" / "builder" / "Dockerfile").read_text()
     assert "!images/builder/sourcemod/mapgen_damage.inc" in (ROOT / ".dockerignore").read_text().splitlines()
     measure = (SOURCEMOD / "mapgen_measure.inc").read_text()
@@ -103,8 +108,55 @@ def test_the_image_and_the_measurement_puppet_ship_the_damage_tries() -> None:
     assert "        DamageAddTries();\n" in measure
 
 
-def test_a_try_with_no_armour_clears_the_gear_ids_the_removal_leaves() -> None:
-    target = _source()[_source().index("bool DamageSetTarget(") : _source().index("void DamagePlaceTarget(")]
-    none = target[target.index('if (StrEqual(g_tryArmour[t], "none"))') : target.index("else\n")]
-    assert 'SetEntProp(g_damageVictim, Prop_Send, "m_EquippedGear", 0, _, i);' in none
-    assert target.index("SDKCall(g_removeAllGear") < target.index("SetEntProp(g_damageVictim")
+def _target() -> str:
+    return _source()[_source().index("bool DamageSetTarget(") : _source().index("void DamagePlaceTarget(")]
+
+
+def test_every_try_empties_the_gear_slots_as_the_game_does_before_it_equips_armour() -> None:
+    target = _target()
+    # CINSPlayer::RemoveGear writes -1 into the slot it empties; 0 may be a gear id.
+    assert "#define DAMAGE_NO_GEAR -1\n" in _source()
+    clear = 'SetEntProp(g_damageVictim, Prop_Send, "m_EquippedGear", DAMAGE_NO_GEAR, _, i);'
+    assert target.index("SDKCall(g_removeAllGear") < target.index(clear)
+    # The slots are emptied for every try, not only the one with no armour.
+    assert target.index(clear) < target.index('if (!StrEqual(g_tryArmour[t], "none"))')
+    assert target.index(clear) < target.index('"give_gear %s"')
+    assert 'm_EquippedGear", 0,' not in _source()
+
+
+def test_the_target_wears_gear_when_a_slot_holds_any_gear_id() -> None:
+    wears = _source()[_source().index("bool DamageWearsGear(") : _source().index("bool DamageSetTarget(")]
+    assert '"m_EquippedGear", _, i) != DAMAGE_NO_GEAR)' in wears
+
+
+def test_give_gear_runs_for_the_target_with_the_flag_a_client_command_needs() -> None:
+    target = _target()
+    # The server runs a command that a client sends only with FCVAR_GAMEDLL_FOR_REMOTE_CLIENTS, the bit
+    # 1 << 10 that the game's inventory_* commands carry and give_gear does not.
+    assert "#define DAMAGE_CLIENT_CAN_RUN (1 << 10)\n" in _source()
+    steps = [
+        'int flags = GetCommandFlags("give_gear");',
+        'SetCommandFlags("give_gear", flags | DAMAGE_CLIENT_CAN_RUN);',
+        'FakeClientCommand(g_damageVictim, "give_gear %s", g_tryArmour[t]);',
+        'SetCommandFlags("give_gear", flags);',
+        "DamageWearsGear(g_damageVictim)",
+    ]
+    assert [target.index(step) for step in steps] == sorted(target.index(step) for step in steps)
+
+
+def test_the_loss_is_the_damage_the_game_reports_for_the_hit() -> None:
+    hurt = _source()[_source().index("void DamageHurt(") :]
+    assert "void DamageHurt(int victim, int attacker, int hitgroup, int damage)" in hurt
+    assert "int lost = damage;" in hurt
+    assert "GetClientHealth" not in hurt
+    puppet = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    assert 'DamageHurt(victim, attacker, event.GetInt("hitgroup"), event.GetInt("dmg_health"));' in puppet
+
+
+def test_a_teammate_s_hit_counts_in_full_for_the_step_and_the_factor_is_put_back() -> None:
+    target = _target()
+    setup = target[: target.index("LogToGame(")]
+    assert "g_damageFriendlyScale = scale == null ? 1.0 : scale.FloatValue;" in setup
+    assert "scale.FloatValue = 1.0;" in setup
+    restore = _source()[_source().index("void DamageRestore(") : _source().index("void DamageAct(")]
+    assert "scale.FloatValue = g_damageFriendlyScale;" in restore
