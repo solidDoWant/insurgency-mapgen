@@ -160,6 +160,13 @@ class TrainConfig(BaseModel):
     target_kl: float | None = Field(default=None, gt=0)
     value_clip: float | None = Field(default=None, gt=0)
     initial_log_std: float = -1.5
+    # The level-0 reward weights (outcomes only; `docs/dev/sim-trainer.md`). Movement uses goal, fall, path_error
+    # and time; the aim, move-and-shoot and positional stages use hit. The defaults are the weights of the stages.
+    reward_goal: float = Field(default=MOVEMENT_REWARD["goal"], gt=0)
+    reward_fall: float = Field(default=MOVEMENT_REWARD["fall"], gt=0)
+    reward_path_error: float = Field(default=MOVEMENT_REWARD["path_error"], gt=0)
+    reward_time: float = Field(default=MOVEMENT_REWARD["time"], gt=0)
+    reward_hit: float = Field(default=1.0, gt=0)
     episode_seconds: float = Field(default=5.0, gt=0)
     checkpoint_every: int = Field(default=50, ge=1)
     log_every: int = Field(default=10, ge=1)
@@ -362,6 +369,18 @@ class Trainer:
         self._dataset: tuple[Any, Any, Any] | None = None
         self.episodes_per_minute: float | None = None
 
+    def _reward_weights(self) -> dict[str, float]:
+        c = self.config
+        if c.stage == "movement":
+            return {
+                "path_error": c.reward_path_error,
+                "hit": MOVEMENT_REWARD["hit"],
+                "goal": c.reward_goal,
+                "time": c.reward_time,
+                "fall": c.reward_fall,
+            }
+        return {"path_error": 0.01, "hit": c.reward_hit}
+
     def _env(self, batch: int) -> Level0Config:
         """The environment of PPO and the exams: regions of the stock maps when the run has a corpus."""
         c = self.config
@@ -372,7 +391,7 @@ class Trainer:
             region_count=c.region_count,
             region_seed=c.seed,
             region_cache=None if c.region_cache is None else Path(c.region_cache),
-            reward_weights=dict(MOVEMENT_REWARD) if c.stage == "movement" else {"path_error": 0.01, "hit": 1.0},
+            reward_weights=self._reward_weights(),
         )
 
     def _apply(self, params: Any, x: Any) -> tuple[Any, Any, Any, Any]:

@@ -144,6 +144,7 @@ def trial_config(
             stage_fields[setting.key] = value
         else:
             rewards[setting.key] = float(value)
+            config[f"reward_{setting.key}"] = float(value)
     config["seed"] = seed
     return config, stage_fields, rewards
 
@@ -176,9 +177,7 @@ def run_trial(
     SIGTERM stops the trial at its next checkpoint.
     """
     space = load_space() if space is None else space
-    config, stage_fields, rewards = trial_config(base, space, stage, values, seed)
-    if rewards:
-        raise SweepError(f"the reward weights {sorted(rewards)} are not wired into the stage environments yet")
+    config, stage_fields, _ = trial_config(base, space, stage, values, seed)
     try:
         settings = TrainConfig.model_validate(config)
     except ValueError as error:

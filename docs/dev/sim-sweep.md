@@ -16,6 +16,7 @@ Rules for the file:
 
 - A range must be legal for its setting. A test checks both ends of every range against `TrainConfig`.
 - Reward weights stay above zero. They reward outcomes only: the goal, time, a fall, the distance from the route and a hit. No weight rewards a stance, a primitive, a reload, a throw or a position. The goal weight never falls below the hit weight.
+- A `reward` setting writes the config key `reward_<key>` into the trial's `config.yaml` (for example `reward_goal`). The stage environment reads it; see the reward keys in `docs/dev/sim-trainer.md`.
 - The time setting is the base weight of the urgency-weighted time cost. Urgency is drawn for each episode and is never tuned.
 - Physics read from the theater, the exam, its pass rules and the held-out maps are never tuned. The reach radius is not tuned either, because the movement exam reads it.
 

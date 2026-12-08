@@ -10,9 +10,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import jax
 import pytest
 from optuna.distributions import CategoricalDistribution
 
+from mapgen.sim import level0env
 from mapgen.sim.curriculum import CURRICULUM, ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.sweep import (
@@ -23,7 +25,7 @@ from mapgen.sim.sweep import (
     settings_for,
     trial_config,
 )
-from mapgen.sim.trainer import TrainConfig
+from mapgen.sim.trainer import TrainConfig, Trainer
 
 STAGE = "tiny"
 BASE = {"checkpoint_every": 2, "log_every": 1}
@@ -198,3 +200,70 @@ def test_a_value_outside_its_range_or_for_another_stage_is_refused() -> None:
         trial_config({}, space, "level0-2-aim", {"gamma": top + 0.001}, 1)
     with pytest.raises(SweepError):
         trial_config({}, space, "level0-2-aim", {"bc_steps": 1000}, 1)
+
+
+def _movement_trainer(folder: Path, **weights: Any) -> Any:
+    config = TrainConfig(hidden=8, rollout_episodes=4, episode_seconds=1.0, stage="movement", **weights)
+    folder.mkdir()
+    return Trainer(folder, config)
+
+
+def _scripted_return(trainer: Any) -> float:
+    played = level0env.rollout(jax.random.key(0), trainer.env, level0env.scripted_policy)
+    return float(played.rewards.sum())
+
+
+def test_the_stage_reward_uses_the_configured_weights(tmp_path: Path) -> None:
+    default = _movement_trainer(tmp_path / "a")
+    heavy = _movement_trainer(tmp_path / "b", reward_path_error=0.05, reward_time=0.9, reward_fall=4.0, reward_goal=9.0)
+    assert dict(default.env.reward_weights) == {"path_error": 0.01, "hit": 0.0, "goal": 5.0, "time": 0.5, "fall": 2.0}
+    assert dict(heavy.env.reward_weights) == {"path_error": 0.05, "hit": 0.0, "goal": 9.0, "time": 0.9, "fall": 4.0}
+    assert _scripted_return(default) != _scripted_return(heavy)
+
+
+def test_the_hit_weight_reaches_the_reward_of_the_shooting_stages(tmp_path: Path) -> None:
+    (tmp_path / "a").mkdir()
+    trainer = Trainer(tmp_path / "a", TrainConfig(hidden=8, rollout_episodes=4, reward_hit=1.5))
+    assert trainer.env.reward_weights["hit"] == 1.5
+
+
+def test_default_reward_config_keeps_todays_weights() -> None:
+    config = TrainConfig()
+    assert (
+        config.reward_goal,
+        config.reward_fall,
+        config.reward_path_error,
+        config.reward_time,
+        config.reward_hit,
+    ) == (
+        5.0,
+        2.0,
+        0.01,
+        0.5,
+        1.0,
+    )
+
+
+def test_a_trial_with_a_reward_weight_runs_and_writes_it_to_its_config(tmp_path: Path) -> None:
+    seen: list[TrainConfig] = []
+
+    def make(config: TrainConfig, _dir: Path) -> Any:
+        seen.append(config)
+        return {STAGE: Tiny(config.seed)}
+
+    space = {
+        **load_space(),
+        "reward_goal": load_space()["reward_goal"].__class__("reward_goal", "reward", "float", None, "goal", 2.0, 10.0),
+    }
+    run_trial(
+        tmp_path / "t",
+        stage=STAGE,
+        base=BASE,
+        values={"reward_goal": 7.5},
+        seed=1,
+        space=space,
+        make_environments=make,
+        declaration=_declaration(),
+    )
+    assert seen[0].reward_goal == 7.5
+    assert json.loads((tmp_path / "t" / "config.yaml").read_text())["reward_goal"] == 7.5
