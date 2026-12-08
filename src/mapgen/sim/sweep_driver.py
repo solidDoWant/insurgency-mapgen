@@ -53,6 +53,8 @@ STUDY: Final = "sweep"
 UNRANKED: Final = -1.0e9  # the rank of a checkpoint with no rule that has a value
 SLOWDOWN_LIMIT: Final = 1.5
 MIN_IMPORTANCE_TRIALS: Final = 4
+SIZE_SETTINGS: Final = ("bc_steps", "exam_episodes", "rollout_episodes")  # what makes a trial long
+WSL_NVIDIA_SMI: Final = Path("/usr/lib/wsl/lib/nvidia-smi")  # on WSL the tool is not on PATH
 
 
 @dataclass(frozen=True)
@@ -70,6 +72,7 @@ class SweepConfig:
     checkpoint: str | None = None
     space: str | None = None
     window: tuple[str, str] | None = None  # no trials between these local times ("18:00", "23:00")
+    smoke: bool = False  # keep the base config's run sizes (`SIZE_SETTINGS`) instead of sampling them
 
     def to_json(self) -> str:
         data = {k: (list(v) if isinstance(v, tuple) else v) for k, v in self.__dict__.items()}
@@ -96,23 +99,45 @@ def choose_parallel(seconds_by_running: Mapping[int, float], limit: float = SLOW
     return max(fit) if fit else 1
 
 
-def gpu_state() -> dict[str, Any]:
-    """Device memory in use and utilisation from `nvidia-smi`, or `unknown` when it is not there."""
-    unknown: dict[str, Any] = {"state": "unknown", "memory_used_mb": None, "memory_total_mb": None, "utilisation": None}
-    if shutil.which("nvidia-smi") is None:
-        return unknown
+def _jax_memory() -> tuple[int, int] | None:
+    """Used and total device memory in MB from the first JAX device that reports it, or None."""
     try:
-        out = subprocess.run(
-            ["nvidia-smi", "--query-gpu=memory.used,memory.total,utilization.gpu", "--format=csv,noheader,nounits"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=True,
-        ).stdout.splitlines()[0]
-        used, total, util = (int(part.strip()) for part in out.split(","))
-    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        import jax  # noqa: PLC0415
+
+        stats = jax.devices()[0].memory_stats()
+    except Exception:  # any failure of the backend means no figure
+        return None
+    if not stats or "bytes_limit" not in stats:
+        return None
+    return int(stats.get("bytes_in_use", 0)) // 2**20, int(stats["bytes_limit"]) // 2**20
+
+
+def gpu_state(
+    wsl_tool: Path = WSL_NVIDIA_SMI, jax_memory: Callable[[], tuple[int, int] | None] = _jax_memory
+) -> dict[str, Any]:
+    """Device memory in use and utilisation from `nvidia-smi` (on PATH, or at the WSL path), else from JAX.
+
+    Without either, `unknown`. JAX gives memory only, so `utilisation` stays `null` then.
+    """
+    unknown: dict[str, Any] = {"state": "unknown", "memory_used_mb": None, "memory_total_mb": None, "utilisation": None}
+    tool = shutil.which("nvidia-smi") or (str(wsl_tool) if wsl_tool.is_file() else None)
+    if tool is not None:
+        try:
+            out = subprocess.run(
+                [tool, "--query-gpu=memory.used,memory.total,utilization.gpu", "--format=csv,noheader,nounits"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=True,
+            ).stdout.splitlines()[0]
+            used, total, util = (int(part.strip()) for part in out.split(","))
+            return {"state": "ok", "memory_used_mb": used, "memory_total_mb": total, "utilisation": util}
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+            pass
+    found = jax_memory()
+    if found is None:
         return unknown
-    return {"state": "ok", "memory_used_mb": used, "memory_total_mb": total, "utilisation": util}
+    return {"state": "ok", "memory_used_mb": found[0], "memory_total_mb": found[1], "utilisation": None}
 
 
 def in_window(window: tuple[str, str] | None, now: datetime) -> bool:
@@ -160,7 +185,10 @@ class SweepDriver:
                 raise SweepError(f"{config_path} differs from this sweep's settings; a sweep keeps its settings")
         else:
             _write_atomic(config_path, self.config.to_json())
-        self.space: dict[str, Setting] = load_space(Path(self.config.space)) if self.config.space else load_space()
+        space = load_space(Path(self.config.space)) if self.config.space else load_space()
+        self.space: dict[str, Setting] = (
+            {n: s for n, s in space.items() if n not in SIZE_SETTINGS} if self.config.smoke else space
+        )
         self.lock = threading.Lock()
         self.study = optuna.create_study(
             study_name=STUDY,
@@ -320,19 +348,25 @@ class SweepDriver:
                 began = time.monotonic()
                 with self.lock:
                     running = len(self.active)
-                result = run_trial(
-                    folder,
-                    stage=self.config.stage,
-                    base=self.config.base,
-                    values=values,
-                    seed=seed,
-                    checkpoint=checkpoint,
-                    space=self.space,
-                    make_environments=self.make_environments,
-                    stop_after_checkpoints=rung - have,
-                    declaration=self.declaration,
-                    stop=self.stop,
-                )
+                try:
+                    result = run_trial(
+                        folder,
+                        stage=self.config.stage,
+                        base=self.config.base,
+                        values=values,
+                        seed=seed,
+                        checkpoint=checkpoint,
+                        space=self.space,
+                        make_environments=self.make_environments,
+                        stop_after_checkpoints=rung - have,
+                        declaration=self.declaration,
+                        stop=self.stop,
+                    )
+                except Exception:
+                    # A seed that raises has no score; the trial fails and its other seeds keep what they have.
+                    with self.lock:
+                        trial.set_user_attr("seed_scores", [None if s == seed else ranks.get(s) for s in seeds])
+                    raise
                 took = time.monotonic() - began
                 self.seconds.setdefault(running, []).append(took / max(1, rung - have))
                 self._add_seconds(trial, took)
@@ -438,13 +472,16 @@ class SweepDriver:
             TrialState.FAIL: "failed",
         }.get(t.state, "running")
         scores = t.user_attrs.get("seed_scores", [])
+        numbers = [x for x in scores if x is not None]
         reason = None
         if state == "pruned":
             reason = f"behind the other trials at checkpoint {t.user_attrs.get('pruned_at_rung')}"
         elif state == "failed":
             reason = t.user_attrs.get("failed")
         score = t.value
-        if score is None and t.intermediate_values:
+        if state == "failed":
+            score = None
+        elif score is None and t.intermediate_values:
             score = t.intermediate_values[max(t.intermediate_values)]
         return {
             "number": t.number,
@@ -454,7 +491,7 @@ class SweepDriver:
             "reason": reason,
             "score": score,
             "seed_scores": scores,
-            "seed_spread": None if not scores else [min(scores), max(scores)],
+            "seed_spread": None if not numbers else [min(numbers), max(numbers)],
             "seconds": round(float(t.user_attrs.get("seconds", 0.0)), 3),
             "run": f"trials/trial-{t.number:04d}",
         }
