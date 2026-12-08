@@ -155,3 +155,34 @@ def test_every_second_before_the_goal_costs_the_time_term() -> None:
 def test_a_bot_far_below_the_route_pays_the_fall_term() -> None:
     assert np.allclose(_rewards(_stands_still, "flat", fall=1.0), 0.0)
     assert np.any(_rewards(_stands_still, "ladder", fall=1.0) < -1.0)
+
+
+def _long_flat_region() -> Region:
+    """Two hundred flat areas with one drop, one ladder and one staircase far apart."""
+    n = 200
+    z = np.zeros(n)
+    z[61:] -= 120.0
+    z[121:] += 120.0
+    z[171:] += 60.0
+    centers = np.array([[100.0 * i, 0.0, z[i]] for i in range(n)], np.float32)
+    neighbors = tuple(tuple(j for j in (i - 1, i + 1) if 0 <= j < n) for i in range(n))
+    special = {60: "drop", 120: "ladder"}
+    kinds = {}
+    for i, kind in special.items():
+        kinds[(i, i + 1)] = kinds[(i + 1, i)] = kind
+    return Region("long", 0, tuple(range(n)), centers, neighbors, np.ones((n, n), np.bool_), kinds)
+
+
+def test_every_terrain_kind_gets_a_share_of_the_episodes() -> None:
+    config = movementexam.exam_config(TRAINING, (_long_flat_region(),), 400)
+    counts = dict.fromkeys(movementexam.TERRAIN_KINDS, 0)
+    for episode in movementexam.play(scripted_policy, config, SEED):
+        counts[episode["kind"]] += 1
+    for kind in ("ladder", "drop", "stairs"):
+        assert counts[kind] >= 40, counts
+
+
+def test_a_map_without_a_kind_leaves_that_share_to_the_walk() -> None:
+    config = movementexam.exam_config(TRAINING, (_line("flat", [0.0] * 5),), 64)
+    kinds = {e["kind"] for e in movementexam.play(scripted_policy, config, SEED)}
+    assert kinds == {"flat"}

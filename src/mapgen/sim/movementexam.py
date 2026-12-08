@@ -7,8 +7,9 @@ gives). Each episode has a goal: the point of the route the scripted mover would
 a step where the bot is more than `FALL_DEPTH` below the route's point of that moment.
 
 An episode has a terrain kind: the hardest kind among the edges of the route up to its goal, in the order
-ladder, drop, stairs, slope, flat. A walk edge is flat below `FLAT_RISE` units of height, a slope when its
-rise per unit walked is under `STAIRS_GRADE`, and stairs above it; jump edges count as stairs.
+ladder, drop, stairs, slope, flat. A walk edge is flat below ``FLAT_RISE` units of height, a slope when its
+rise per unit walked is under `STAIRS_GRADE`, and stairs above it; jump edges count as stairs (`mapgen.sim.terrain`).
+Episodes are stratified by kind: `Level0Config.terrain_shares` of them start on an edge of each non-flat kind.
 
 The exam reports, for each kind, the episodes, the reach rate, the mean time and the fall rate of a policy,
 and how near it stopped to its goal (final and closest distance), so the radius can be judged from data.
@@ -30,22 +31,10 @@ from mapgen.sim import level0env
 from mapgen.sim.curriculum import FALL_MARGIN, REACH_MARGIN, TERRAIN_KINDS, TIME_MARGIN
 from mapgen.sim.level0env import FALL_DEPTH, GOAL_FRACTION, LEARNER, REACH_RADIUS, Level0Config, Policy
 from mapgen.sim.limits import MAX_SPEED
+from mapgen.sim.terrain import edge_terrain
 
-FLAT_RISE: Final = 4.0
-STAIRS_GRADE: Final = 0.5
 # The pass rule, against the scripted mover, for each terrain kind.
 MIN_EPISODES: Final = 4  # a kind with fewer episodes cannot be judged
-
-
-def edge_terrain(kind: str, rise: float, run: float) -> str:
-    """The terrain kind of one edge: its movement kind, the height gained or lost and the distance walked."""
-    if kind in ("ladder", "drop"):
-        return kind
-    if kind == "jump":
-        return "stairs"
-    if abs(rise) < FLAT_RISE:
-        return "flat"
-    return "slope" if abs(rise) < STAIRS_GRADE * max(run, 1e-6) else "stairs"
 
 
 def route_terrain(region: Any, areas: list[int]) -> str:
