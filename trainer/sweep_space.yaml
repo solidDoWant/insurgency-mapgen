@@ -1,0 +1,36 @@
+# The settings a sweep may tune, stage by stage, and their ranges (docs/dev/sim-sweep.md).
+#
+# A sweep never goes outside a range. Nothing here is physics read from the theater, and nothing the exam
+# reads: the exam definition, its pass rules and the held-out maps are fixed. The reach radius is not tuned
+# because the movement exam reads it too.
+#
+# `target` says where the value goes: `config` is a key of a run's config.yaml, `stage` is a field of the stage
+# declaration, `reward` is a weight of the stage's reward. Reward weights are outcomes only (reaching the goal,
+# time, falling, distance from the route, hits); no weight rewards a stance, a primitive, a reload, a throw or a
+# position. Every reward range stays above zero, and the goal weight never falls below the hit weight.
+# `kind`: `float` (with `low`, `high`, optional `log`), `int` (the same, optional `step`) or `choice` (`values`).
+# `stages`: the stages the setting applies to (`all`, or a list of stage names).
+schema: 1
+settings:
+  ppo_learning_rate: {target: config, kind: float, low: 0.00003, high: 0.003, log: true, stages: all}
+  ppo_lr_decay_iterations: {target: config, kind: int, low: 0, high: 5000, step: 250, stages: [level0-1-movement]}
+  ppo_lr_final_fraction: {target: config, kind: float, low: 0.01, high: 1.0, log: true, stages: [level0-1-movement]}
+  rollout_episodes: {target: config, kind: choice, values: [2048, 4096, 8192, 16384, 32768], stages: all}
+  ppo_epochs: {target: config, kind: int, low: 1, high: 10, stages: all}
+  clip_epsilon: {target: config, kind: float, low: 0.05, high: 0.4, stages: all}
+  target_kl: {target: config, kind: float, low: 0.005, high: 0.1, log: true, stages: all}
+  entropy_coef: {target: config, kind: float, low: 0.0, high: 0.02, stages: all}
+  gamma: {target: config, kind: float, low: 0.9, high: 0.999, stages: all}
+  gae_lambda: {target: config, kind: float, low: 0.8, high: 0.99, stages: all}
+  hidden: {target: config, kind: choice, values: [32, 64, 128, 256], stages: all}
+  bc_steps: {target: config, kind: int, low: 500, high: 10000, step: 500, stages: [level0-1-movement, level0-4-positional-primitives, level0-5-grenades]}
+  bc_batch: {target: config, kind: choice, values: [1024, 2048, 4096, 8192], stages: [level0-1-movement, level0-4-positional-primitives, level0-5-grenades]}
+  exam_episodes: {target: config, kind: int, low: 128, high: 512, step: 64, stages: all}
+  checkpoint_every: {target: config, kind: int, low: 25, high: 500, step: 25, stages: all}
+  plateau_window: {target: stage, kind: int, low: 2, high: 8, stages: all}
+  reward_goal: {target: reward, key: goal, kind: float, low: 2.0, high: 10.0, stages: [level0-1-movement]}
+  reward_fall: {target: reward, key: fall, kind: float, low: 0.5, high: 5.0, stages: [level0-1-movement]}
+  reward_path_error: {target: reward, key: path_error, kind: float, low: 0.002, high: 0.05, log: true, stages: [level0-1-movement]}
+  # The base weight of the urgency-weighted time cost; urgency itself is drawn per episode and never tuned.
+  reward_time_base: {target: reward, key: time, kind: float, low: 0.1, high: 0.999, stages: [level0-1-movement]}
+  reward_hit: {target: reward, key: hit, kind: float, low: 0.5, high: 2.0, stages: [level0-2-aim, level0-3-move-and-shoot, level0-4-positional-primitives]}
