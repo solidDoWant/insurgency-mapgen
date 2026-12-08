@@ -91,6 +91,55 @@ def test_reduce_mesh_keeps_the_winding_of_each_face() -> None:
     assert [float(n[2]) for n in normals] == [100.0, 100.0]
 
 
+RUN = Path(__file__).parents[1] / "fixtures" / "synthetic_run"
+
+
+def test_a_site_links_to_the_viewer_only_when_given_maps(tmp_path: Path) -> None:
+    from mapgen.report import site  # noqa: PLC0415
+
+    export = tmp_path / "export"
+    write_export(export)
+    site.write_site(RUN, tmp_path / "plain")
+    written = site.write_site(RUN, tmp_path / "with", maps_dir=export)
+    assert 'href="map3d.html"' not in (tmp_path / "plain" / "index.html").read_text(encoding="utf-8")
+    assert not (tmp_path / "plain" / map3d.PAGE).exists()
+    assert 'href="map3d.html"' in (tmp_path / "with" / "index.html").read_text(encoding="utf-8")
+    assert tmp_path / "with" / map3d.DATA_FOLDER / f"{NAME}.js" in written
+    assert 'href="index.html"' in (tmp_path / "with" / map3d.PAGE).read_text(encoding="utf-8")
+
+
+def test_the_live_server_serves_the_viewer_only_when_given_maps(tmp_path: Path) -> None:
+    import threading  # noqa: PLC0415
+    import urllib.error  # noqa: PLC0415
+    import urllib.request  # noqa: PLC0415
+
+    from mapgen.report import live  # noqa: PLC0415
+
+    export = tmp_path / "export"
+    write_export(export)
+
+    def get(maps: Path | None, path: str) -> tuple[int, bytes]:
+        server = live.make_server(RUN, 0, maps_dir=maps)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{server.server_address[1]}{path}") as response:
+                return response.status, response.read()
+        except urllib.error.HTTPError as error:
+            return error.code, b""
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+    for path in (f"/{map3d.PAGE}", f"/{map3d.SCRIPT}", f"/{map3d.THREE}", f"/{map3d.DATA_FOLDER}/{NAME}.js"):
+        assert get(export, path)[0] == 200
+        assert get(None, path)[0] == 404
+    assert b'href="map3d.html"' in get(export, "/index.html")[1]
+    assert b'href="map3d.html"' not in get(None, "/index.html")[1]
+    assert get(export, f"/{map3d.DATA_FOLDER}/..%2Fx.js")[0] == 404
+
+
 def test_prop_faces_are_marked_in_the_export_and_kept_apart_in_the_viewer_data(
     written: tuple[Path, list[Path]], tmp_path: Path
 ) -> None:

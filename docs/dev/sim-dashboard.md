@@ -156,6 +156,7 @@ For the browser the mesh is reduced (`mapgen.report.map3d.reduce_marked_mesh`): 
 
 The data files under `map3d-data/` come from game content. Write the viewer to a local folder, never to git or a published page. The copy of three.js (`three.min.js`, MIT licence) is kept as it was published.
 
+The dashboard opens the viewer too. Add `--maps EXPORT_DIR` to `mapgen sim dashboard RUN_DIR --site --out SITE_DIR` or to `--serve`, and the nav gets a `3D map` link; the viewer has a link back. With `--site` the viewer files are written into `SITE_DIR`, so keep that folder on this machine. With `--serve` the files are made when the server starts, in a temporary folder that is removed when it stops. Without `--maps`, neither the site nor the server has the viewer. `--maps` does not work for a sweep folder.
 ### The 3D replay
 
 The player page has a "3D" button. It opens the 3D viewer in a frame under the player and plays the same episode there, one tick for one frame of the 2D player. Give the viewer's address with `player.html?viewer=ADDRESS` (a relative path or a `file:` address; the default is `map3d/map3d.html`) and, when the viewer has several maps, `&map=NAME`. The viewer holds game content, so the player does not copy it: you write the viewer to a local folder and point the player at it.

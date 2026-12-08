@@ -162,7 +162,7 @@ def _data_script(document: dict[str, object]) -> str:
     return f"MAP3D.register({json.dumps(document['map'])},{body});\n"
 
 
-def page_html(maps: Sequence[str]) -> str:
+def page_html(maps: Sequence[str], dashboard: bool = False) -> str:
     options = "".join(f'<option value="{escape(m, quote=True)}">{escape(m)}</option>' for m in maps)
     kinds = "".join(f'<label><input type="checkbox" data-kind="{k}" checked> {k}</label> ' for k in KINDS)
     scripts = "".join(f'<script src="{DATA_FOLDER}/{escape(m, quote=True)}.js" defer></script>' for m in maps)
@@ -173,7 +173,9 @@ def page_html(maps: Sequence[str]) -> str:
         "#view canvas{width:100%;height:100%;display:block}"
         ".bar{padding:.5rem 1rem;display:flex;gap:1rem;flex-wrap:wrap;align-items:center}"
         "#info{padding:.25rem 1rem}</style></head><body>"
-        '<div class="bar"><strong>3D map</strong> <label>Map <select id="pick-map">'
+        '<div class="bar"><strong>3D map</strong> '
+        + ('<a href="index.html">Back to the dashboard</a> ' if dashboard else "")
+        + '<label>Map <select id="pick-map">'
         f"{options}</select></label>"
         '<label><input type="checkbox" id="show-mesh" checked> geometry</label>'
         '<label><input type="checkbox" id="show-props" checked> props</label>'
@@ -188,10 +190,13 @@ def page_html(maps: Sequence[str]) -> str:
     )
 
 
-def write_viewer(export_dir: Path, out: Path, regions: Sequence[RegionRequest] = ()) -> list[Path]:
+def write_viewer(
+    export_dir: Path, out: Path, regions: Sequence[RegionRequest] = (), dashboard: bool = False
+) -> list[Path]:
     """Write the viewer for every exported map of `export_dir` into `out`; return the files written, sorted.
 
-    Each of `regions` is outlined, with its anchor, on its map. A region of a map that was not exported is an error."""
+    Each of `regions` is outlined, with its anchor, on its map. A region of a map that was not exported is an error.
+    `dashboard` adds a link back to the dashboard page `index.html` beside it."""
     names = exported_maps(export_dir)
     if not names:
         raise RegionError(f"{export_dir}: no exported maps ({MAP_SUFFIX} files)")
@@ -222,6 +227,6 @@ def write_viewer(export_dir: Path, out: Path, regions: Sequence[RegionRequest] =
     for asset in (THREE, SCRIPT, "site.css"):
         (out / asset).write_text((_TEMPLATES / asset).read_text(encoding="utf-8"), encoding="utf-8")
         written.append(out / asset)
-    (out / PAGE).write_text(page_html(names), encoding="utf-8")
+    (out / PAGE).write_text(page_html(names, dashboard), encoding="utf-8")
     written.append(out / PAGE)
     return sorted(written)
