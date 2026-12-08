@@ -313,3 +313,11 @@ def test_a_replay_without_ground_has_no_maps_and_the_legend_does_not_say_walls_a
     checkpoint = next(c for c in player.player_data(run)["checkpoints"] if c["step"] == 4000)
     assert checkpoint["maps"] == {}
     assert all("not drawn" not in text for _, _, text in player.LEGEND)
+
+
+def test_stage_pages_label_the_raw_replay_file_as_a_download(run: Path, tmp_path: Path) -> None:
+    out = tmp_path / "site"
+    site.write_site(run, out)
+    html = "".join(p.read_text(encoding="utf-8") for p in sorted(out.glob("stage-*.html")))
+    assert ">download replay data</a>" in html
+    assert re.search(r">step-\d+\.json<", html) is None

@@ -749,8 +749,12 @@ def _replay_files(run: Run, stem: str) -> list[str]:
     for suffix in (".gif", ".mp4", ".json"):
         path = run.folder / "replays" / f"{stem}{suffix}"
         if path.is_file():
-            links.append(f'<a class="btn" href="{_link(path, run)}">{escape(path.name)}</a>')
-    links.append(_episode_picker(run, stem))
+            label = "download replay data" if suffix == ".json" else path.name
+            links.append(
+                f'<a class="btn" href="{_link(path, run)}" title="{escape(path.name, quote=True)}">{escape(label)}</a>'
+            )
+    if step in run.replay_steps:  # the player opens only checkpoints that have a usable replay
+        links.append(_episode_picker(run, stem))
     return links
 
 
