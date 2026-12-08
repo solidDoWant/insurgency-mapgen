@@ -6,9 +6,7 @@ It starts from the checkpoint of the movement sub-stage (the network weights); w
 new network. A checkpoint holds the weights only: the optimiser starts again with each stage.
 
 Its exam plays the greedy policy and the scripted controller on the training and the hold-out maps, with
-the knobs sampled over their whole range, and reports for each the hit rate of each kind, the return
-and the lead on the moving target
-(`lead`, in degrees; absent, with `lead_measured` 0, when no step qualifies).
+the knobs sampled over their whole range, and reports for each the hit rate of each kind and the return.
 `spread` is the difference between two exams of the same policy with different seeds, the exam's own
 run-to-run noise. Every result depends on its inputs and the seeds only.
 """
@@ -80,18 +78,6 @@ class AimEnvironment:
         trainer._write_replay(at, played)
         trainer._write_light(at, played)
 
-    def _moving_scores(self, policy: Any, env: Any, seed: int, result: dict[str, float]) -> dict[str, float]:
-        """The scores of the moving kind, and into `result` its lead (`aimexam.lead_angle`) when a step qualifies.
-
-        One rollout gives both, so the lead costs no extra episodes."""
-        kinds = jnp.full(env.batch, aimexam.KINDS.index("moving"), jnp.int32)
-        played, trace = aimexam.rollout_with_views(jax.random.key(seed), env, policy, kinds)
-        lead = aimexam.lead_angle(trace)
-        result["lead_measured"] = 0.0 if lead is None else 1.0
-        if lead is not None:
-            result["lead"] = round(lead, 4)
-        return aimexam.aim_scores(played, env)
-
     def _score(self, policy: Any, holdout: bool, seed: int) -> dict[str, float]:
         c = self.config
         env = replace(self.train_config, batch=c.exam_episodes, holdout=holdout)
@@ -100,10 +86,7 @@ class AimEnvironment:
         result: dict[str, float] = {}
         returns = []
         for kind in aimexam.KINDS:
-            if kind == "moving":
-                scores = self._moving_scores(policy, env, seed, result)
-            else:
-                scores = aimexam.kind_scores(policy, env, seed, kind)
+            scores = aimexam.kind_scores(policy, env, seed, kind)
             result[f"hit_rate_{kind}"] = round(scores["hit_rate"], 4)
             returns.append(scores["return"])
         result["return"] = round(float(np.mean(returns)), 4)
@@ -124,7 +107,7 @@ class AimEnvironment:
             out[split] = {
                 "policy": first,
                 "scripted": self._score(scripted_policy, holdout, seed),
-                "spread": {k: round(abs(first[k] - second[k]), 4) for k in first if k in second},
+                "spread": {k: round(abs(first[k] - second[k]), 4) for k in first},
             }
         return out
 
