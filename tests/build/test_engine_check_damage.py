@@ -145,3 +145,19 @@ def test_the_damage_rows_and_the_theater_comparison_are_written(tmp_path: Path) 
     assert "theater_compare.json" in result.files
     seen = [json.loads(line) for line in (tmp_path / "seen.jsonl").read_text().splitlines()]
     assert sorted(e["run"] for e in seen if e["run"].startswith("damage")) == ["damage-1", "damage-2"]
+
+
+def test_a_damage_measurement_line_counts_as_progress_but_other_lines_do_not() -> None:
+    progress = ec.RunProgress()
+    damage = "L 12/08/2026 - 16:27:19: mapgen_puppet measure damage map=m uid=2 weapon=weapon_m40a1 lost=100"
+    assert progress.read(damage, 5.0)
+    assert progress.last_step_at is None
+    assert not progress.read("L 12/08/2026 - 16:27:19: mapgen_puppet measure_failed uid=2 reason=no_armour", 6.0)
+    step = "mapgen_puppet measure step map=m uid=2 name=damage weapon=weapon_m40a1 status=failed reason=no_armour"
+    assert progress.read(step, 7.0)
+    assert progress.last_step_at == 7.0
+
+
+def test_the_damage_step_cost_is_the_measured_seconds_of_a_weapon_and_armour_item() -> None:
+    # A lane of 8 weapons, 4 armour items and none took 282 s.
+    assert 8 * 5 * ec.STEP_COST_SECONDS["damage"] == 280

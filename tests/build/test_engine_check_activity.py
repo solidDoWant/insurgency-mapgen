@@ -682,3 +682,12 @@ def test_a_server_that_ignores_quit_and_terminate_is_killed_after_a_short_wait(
     slow = next(run for run in result.runs if run.name == "measure-1")
     assert slow.status == "ok"
     assert 1.0 <= slow.stop_seconds < 5.0
+
+
+def test_a_step_that_keeps_writing_damage_lines_does_not_time_out_before_it_ends(tmp_path: Path) -> None:
+    # Six damage lines 1 s apart take longer than the 2 s step limit, but none of the gaps does.
+    line = f"{STAMP} measure damage map={MAP} uid=2 weapon=weapon_m1 ammo=a armour=none hitgroup=head lost=100"
+    steps = [entry for _ in range(6) for entry in ("sleep:1.0", line)]
+    acts, _ = _setup(tmp_path, {**RUNS, "measure-2": [*steps, _step("damage", "weapon_m1"), DONE]}, step_seconds=2.0)
+    result = _check(acts)
+    assert {run.name: run.status for run in result.runs}["measure-2"] == "ok", result.errors

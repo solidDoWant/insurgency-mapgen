@@ -101,3 +101,10 @@ def test_the_image_and_the_measurement_puppet_ship_the_damage_tries() -> None:
     measure = (SOURCEMOD / "mapgen_measure.inc").read_text()
     assert '"drop_limit", "damage", ' in measure
     assert "        DamageAddTries();\n" in measure
+
+
+def test_a_try_with_no_armour_clears_the_gear_ids_the_removal_leaves() -> None:
+    target = _source()[_source().index("bool DamageSetTarget(") : _source().index("void DamagePlaceTarget(")]
+    none = target[target.index('if (StrEqual(g_tryArmour[t], "none"))') : target.index("else\n")]
+    assert 'SetEntProp(g_damageVictim, Prop_Send, "m_EquippedGear", 0, _, i);' in none
+    assert target.index("SDKCall(g_removeAllGear") < target.index("SetEntProp(g_damageVictim")

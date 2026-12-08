@@ -194,7 +194,17 @@ bool DamageSetTarget(int client, int t)
         return false;
     }
     SDKCall(g_removeAllGear, g_damageVictim);
-    if (!StrEqual(g_tryArmour[t], "none"))
+    if (StrEqual(g_tryArmour[t], "none"))
+    {
+        // The game leaves the gear ids of the kit in m_EquippedGear after the removal (every no-armour try
+        // of a measured run failed with no_armour), so clear them: a target with no armour wears none.
+        int slots = GetEntPropArraySize(g_damageVictim, Prop_Send, "m_EquippedGear");
+        for (int i = 0; i < slots; i++)
+        {
+            SetEntProp(g_damageVictim, Prop_Send, "m_EquippedGear", 0, _, i);
+        }
+    }
+    else
     {
         ConVar cheats = FindConVar("sv_cheats");
         int was = cheats == null ? 0 : cheats.IntValue;
