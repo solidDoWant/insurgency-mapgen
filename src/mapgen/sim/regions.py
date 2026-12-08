@@ -255,6 +255,17 @@ def _edge_starts(source: RegionSource, kind: str) -> list[int]:
     return sorted({a for a, _, data in source._graph.edges(data=True) if data.get("kind") == kind})
 
 
+def region_around(
+    source: RegionSource, anchor: int, radius: float = RADIUS, max_areas: int = MAX_AREAS
+) -> Region | None:
+    """The region the sampler cuts around the area `anchor` of `source`, or None when it has too few areas.
+
+    Raises `RegionError` for an anchor that is not an area of the map."""
+    if anchor not in source._graph:
+        raise RegionError(f"area {anchor} is not in map {source.sim.map_name!r}")
+    return _region(source, source.sim.map_name, anchor, radius, max_areas)
+
+
 def _sample(
     sources: Mapping[str, RegionSource],
     count: int,

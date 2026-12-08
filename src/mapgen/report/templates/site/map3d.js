@@ -24,9 +24,10 @@
   camera.up.set(0, 0, 1); // Hammer units: z is up
   var EDGE_COLOURS = { walk: 0x6ec1ff, stairs: 0xffd166, drop: 0xff8c42, jump: 0xc792ea, ladder: 0x7ee787 };
   var state = { map: null, doc: null, area: null, target: null, visibleCount: 0, kinds: {}, meshFaces: 0,
-    areaCount: 0, edgeCounts: {}, rayResult: null };
+    areaCount: 0, edgeCounts: {}, rayResult: null, regions: [] };
+  var REGION_COLOURS = { 0: 0xff3df2, 1: 0x19e6ff };
   var view = { target: new T.Vector3(), yaw: 0.8, pitch: 0.9, dist: 2000 };
-  var groups = { mesh: null, areas: null, edges: {}, sight: null, ray: null };
+  var groups = { mesh: null, areas: null, edges: {}, sight: null, ray: null, regions: null };
   var rows = null;
 
   function decode(b64, Type) {
@@ -40,7 +41,7 @@
     if (g) { scene.remove(g); g.traverse(function (o) { if (o.geometry) { o.geometry.dispose(); } }); groups[key] = null; }
   }
   function clearAll() {
-    clear("mesh"); clear("areas"); clear("sight"); clear("ray");
+    clear("mesh"); clear("areas"); clear("sight"); clear("ray"); clear("regions");
     Object.keys(groups.edges).forEach(function (k) { scene.remove(groups.edges[k]); });
     groups.edges = {};
   }
@@ -114,6 +115,37 @@
     });
   }
 
+  // Each region of an episode: its areas outlined in the colour of its level and the anchor marked with a pole and
+  // a diamond above its centre.
+  function buildRegions(doc) {
+    var group = new T.Group(), index = {};
+    doc.areas.forEach(function (a, i) { index[a.id] = i; });
+    (doc.regions || []).forEach(function (region) {
+      var colour = REGION_COLOURS[region.level] || 0xffffff, lift = 2 + 2 * region.level, pos = [];
+      region.area_ids.forEach(function (id) {
+        var c = doc.areas[index[id]].corners;
+        for (var k = 0; k < 4; k++) {
+          var p = c[k], q = c[(k + 1) % 4];
+          pos.push(p[0], p[1], p[2] + lift, q[0], q[1], q[2] + lift);
+        }
+      });
+      var geometry = new T.BufferGeometry();
+      geometry.setAttribute("position", new T.BufferAttribute(new Float32Array(pos), 3));
+      group.add(new T.LineSegments(geometry, new T.LineBasicMaterial({ color: colour, depthTest: false })));
+      var centre = doc.areas[index[region.anchor]].center;
+      var pole = new T.BufferGeometry().setFromPoints([new T.Vector3(centre[0], centre[1], centre[2]),
+        new T.Vector3(centre[0], centre[1], centre[2] + 120)]);
+      group.add(new T.Line(pole, new T.LineBasicMaterial({ color: colour, depthTest: false })));
+      var diamond = new T.Mesh(new T.OctahedronGeometry(14), new T.MeshBasicMaterial({ color: colour, depthTest: false }));
+      diamond.position.set(centre[0], centre[1], centre[2] + 134);
+      group.add(diamond);
+      state.regions.push({ level: region.level, anchor: region.anchor, areaCount: region.area_ids.length,
+        anchorIndex: index[region.anchor] });
+    });
+    group.visible = document.getElementById("show-regions").checked;
+    groups.regions = group;
+    scene.add(group);
+  }
   function paintAreas(selected, seen) {
     var mesh = groups.areas;
     if (!mesh) { return; }
@@ -196,12 +228,13 @@
     if (!doc) { return; }
     clearAll();
     state = { map: name, doc: doc, area: null, target: null, visibleCount: 0, kinds: {}, meshFaces: 0, areaCount: 0,
-      edgeCounts: {}, rayResult: null };
+      edgeCounts: {}, rayResult: null, regions: [] };
     rows = { data: decode(doc.sight, Uint8Array), stride: doc.sight_row_bytes };
     buildMesh(doc);
     groups.mesh.visible = document.getElementById("show-mesh").checked;
     buildAreas(doc);
     buildEdges(doc);
+    buildRegions(doc);
     resetView();
     say(doc.areas.length + " areas, " + state.meshFaces + " faces. Click an area to see what it sees.");
   }
@@ -266,6 +299,7 @@
   document.getElementById("pick-map").addEventListener("change", function (e) { load(e.target.value); });
   document.getElementById("show-mesh").addEventListener("change", function (e) { if (groups.mesh) { groups.mesh.visible = e.target.checked; } });
   document.getElementById("show-areas").addEventListener("change", function (e) { if (groups.areas) { groups.areas.visible = e.target.checked; } });
+  document.getElementById("show-regions").addEventListener("change", function (e) { if (groups.regions) { groups.regions.visible = e.target.checked; } });
   document.getElementById("reset-view").addEventListener("click", resetView);
   Array.prototype.forEach.call(document.querySelectorAll("[data-kind]"), function (box) {
     box.addEventListener("change", function () {
@@ -278,6 +312,16 @@
     state: function () { return state; },
     pickArea: pickArea, pickTarget: pickTarget, screenOf: screenOf, load: load,
     areaAt: areaAt,
+    regionVisible: function () { return !!groups.regions && groups.regions.visible; },
+    regionSegments: function () {
+      var out = [];
+      if (groups.regions) { groups.regions.children.forEach(function (o) { if (o.isLineSegments) { out.push(o.geometry.getAttribute("position").count / 2); } }); }
+      return out;
+    },
+    regionOutline: function (n) {
+      var lines = groups.regions.children.filter(function (o) { return o.isLineSegments; });
+      return Array.prototype.slice.call(lines[n].geometry.getAttribute("position").array);
+    },
     seenFlags: function () {
       var out = [];
       if (state.area === null) { return out; }
