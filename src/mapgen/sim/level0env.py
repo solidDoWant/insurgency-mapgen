@@ -239,17 +239,41 @@ class Level0State(NamedTuple):
     lag: Any  # how many steps back the applied intent is
     centers: Any  # A x 3: the area centres of the episode's map
     area_count: Any
-    visible: Any  # A x A: which areas see each other
+    visible: Any  # M x A x A: which areas of each map see each other (shared by the batch, see EPISODE_AXES)
     bounds: Any  # A x 4: each area's rectangle (min x, min y, max x, max y)
     links: Any  # A x D: the areas next to each area, -1 where none
     half_width: Any  # the ground's half width along a link and around a centre, units
-    sight: Any  # A x A x G x G: whether the eye in area i sees an eye at each grid point of area j
+    # M x A x A x G x G: whether the eye in area i of each map sees an eye at each grid point of area j (shared)
+    sight: Any
     seen_times: Any  # S: the times of the target's last positions in sight, newest first, NaN where empty
     seen_points: Any  # S x 3
     velocity: Any  # 3: the agent's velocity over the last step
     view_rate: Any  # 2: the agent's yaw and pitch change over the last step, degrees per second
     target_styles: Any  # SEGMENTS: the target's movement style (index of `target_styles.STYLES`) in each segment
     style_timing: Any  # SEGMENTS: the number in [0, 1) that sets the timing of the style of each segment
+
+
+# The fields of `Level0State` that hold one table per map, shared by every episode of the batch: an episode reads
+# its own map's rows through `map_id`. They have no batch axis, so copying them into each episode (and into each
+# redraw of a setup) does not scale the cost of a reset with the batch.
+SHARED_FIELDS: Final = ("visible", "sight")
+# The `in_axes` / `out_axes` of a `jax.vmap` over the episodes of a `Level0State`.
+EPISODE_AXES: Final[Any] = Level0State._make(None if name in SHARED_FIELDS else 0 for name in Level0State._fields)
+
+
+def map_episodes(fn: Callable[[Level0State], Any], state: Level0State) -> Any:
+    """`fn(episode)` for each episode of the batch `state`, stacked: the leaves of `fn`'s result with a leading
+    batch axis. The shared tables reach `fn` whole."""
+    return jax.vmap(fn, in_axes=(EPISODE_AXES,))(state)
+
+
+def episode_leaves(fn: Callable[..., Any], *states: Level0State) -> Level0State:
+    """`fn` applied to each per-episode leaf of `states` (as `jax.tree.map`); the shared tables are taken from the
+    first state unchanged."""
+    shared = {name: getattr(states[0], name) for name in SHARED_FIELDS}
+    stripped = [s._replace(visible=None, sight=None) for s in states]
+    result: Level0State = jax.tree.map(fn, *stripped)._replace(**shared)
+    return result
 
 
 class StepInfo(NamedTuple):
@@ -392,7 +416,7 @@ def seen_from(state: Level0State, target_area: jax.Array, point: jax.Array) -> j
     last = SIGHT_GRID - 1
     ix = jnp.clip(jnp.round((point[0] - x0) / jnp.maximum(x1 - x0, 1e-3) * last), 0, last).astype(jnp.int32)
     iy = jnp.clip(jnp.round((point[1] - y0) / jnp.maximum(y1 - y0, 1e-3) * last), 0, last).astype(jnp.int32)
-    return jnp.asarray(state.sight[target_area, area, ix, iy])
+    return jnp.asarray(state.sight[state.map_id, target_area, area, ix, iy])
 
 
 def area_of(state: Level0State, point: jax.Array) -> jax.Array:
@@ -503,7 +527,8 @@ def placed(state: Level0State) -> Level0State:
         seen_times=jnp.full_like(state.seen_times, jnp.nan),
         seen_points=jnp.repeat(target[:, None], state.seen_points.shape[1], axis=1),
     )
-    return jax.vmap(_remember)(empty)
+    result: Level0State = jax.vmap(_remember, in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES)(empty)
+    return result
 
 
 def _in_sight(state: Level0State) -> jax.Array:
@@ -553,7 +578,7 @@ def _observe(state: Level0State) -> Observation:
         waypoint=state.route[state.progress],
         route_point=_route_point(state.route, state.route_arc, MAX_SPEED * state.time),
         target_position=target.position,
-        target_visible=state.visible[learner_area, target_area],
+        target_visible=state.visible[state.map_id, learner_area, target_area],
         target_seen=seen,
         target_velocity=(seen - before) / state.dt - state.velocity,
         target_age=jnp.where(never, 0.0, state.time - state.seen_times[0]).astype(jnp.float32),
@@ -619,7 +644,7 @@ def teacher_view(state: Level0State, action: IntentArrays) -> jax.Array:
     behaviour-cloning teacher of the learned aim (`mapgen.sim.jaxmotor.teacher_view_change`). The decision noise
     holds the intent's choices back as `step` does; the turn is the one decided now, since `step` holds the played
     view change back."""
-    result: jax.Array = jax.vmap(_teacher_one)(state, action)
+    result: jax.Array = jax.vmap(_teacher_one, in_axes=(EPISODE_AXES, 0))(state, action)
     return result
 
 
@@ -672,7 +697,7 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
     time = now + state.dt
     path_error = jnp.linalg.norm(learner.position - _route_point(state.route, state.route_arc, MAX_SPEED * time))
     area = _area_of(state.centers, state.area_count, learner.position)
-    visible = state.visible[area, _area_of(state.centers, state.area_count, target.position)]
+    visible = state.visible[state.map_id, area, _area_of(state.centers, state.area_count, target.position)]
     hit = learner.fired & visible
     counted = now >= learner.reaction_time
     near = jnp.linalg.norm(learner.position - state.goal) <= REACH_RADIUS
@@ -713,7 +738,9 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
 
 @jax.jit
 def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
-    new, obs, reward, done, info = jax.vmap(_step_one)(state, action)
+    new, obs, reward, done, info = jax.vmap(_step_one, in_axes=(EPISODE_AXES, 0), out_axes=(EPISODE_AXES, 0, 0, 0, 0))(
+        state, action
+    )
     return StepResult(new, obs, reward, done, info)
 
 
@@ -794,16 +821,13 @@ def sight_share(state: Level0State, steps: int | None = None) -> jax.Array:
         target_arc = _arc(s.target_route)
         return jax.vmap(lambda t: seen(s, target_arc, t))(moments).mean()
 
-    shares: jax.Array = jax.vmap(share)(state)
+    shares: jax.Array = map_episodes(share, state)
     return shares
 
 
 def _choose(take: jax.Array, new: Level0State, old: Level0State) -> Level0State:
     """`new` where `take` (one flag per episode) is set, else `old`."""
-    chosen: Level0State = jax.tree.map(
-        lambda n, o: jnp.where(take.reshape((-1,) + (1,) * (o.ndim - 1)), n, o), new, old
-    )
-    return chosen
+    return episode_leaves(lambda n, o: jnp.where(take.reshape((-1,) + (1,) * (o.ndim - 1)), n, o), new, old)
 
 
 def reset_counted(
@@ -849,7 +873,7 @@ def reset_counted(
             break
     assert state is not None
     unmet = jnp.zeros(maps, jnp.int32).at[state.map_id].add((~ok).astype(jnp.int32))
-    return state, jax.vmap(_observe)(state), Setups(kept, rejected, unmet)
+    return state, map_episodes(_observe, state), Setups(kept, rejected, unmet)
 
 
 def _draw(key: jax.Array, config: Level0Config) -> Level0State:
@@ -905,11 +929,11 @@ def _draw(key: jax.Array, config: Level0Config) -> Level0State:
         lag=jnp.zeros(batch, jnp.int32),
         centers=episode_centers,
         area_count=episode_count,
-        visible=visible[map_id],
+        visible=visible,
         bounds=bounds[map_id],
         links=neighbors[map_id],
         half_width=half_width[map_id],
-        sight=sight[map_id],
+        sight=sight,
         seen_times=jnp.full((batch, seen), jnp.nan, jnp.float32),
         seen_points=jnp.repeat(motors.position[:, TARGET][:, None], seen, axis=1),
         velocity=jnp.zeros((batch, 3), jnp.float32),
@@ -917,7 +941,8 @@ def _draw(key: jax.Array, config: Level0Config) -> Level0State:
         target_styles=styles,
         style_timing=timing,
     )
-    return jax.vmap(_remember)(state)
+    result: Level0State = jax.vmap(_remember, in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES)(state)
+    return result
 
 
 def step(state: Level0State, action: IntentArrays) -> StepResult:
