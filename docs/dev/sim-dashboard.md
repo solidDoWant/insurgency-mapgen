@@ -65,6 +65,23 @@ The replay player (`mapgen.report.player`, `player.html` and `player.js`) draws 
 
 An episode without `.full.json` is built on demand by the live server: the player asks `/api/resim?step=N&episode=K`, which calls `mapgen.sim.resim.resimulate` and caches the result in the run folder. The static site plays the recorded light replay (positions and actions) with no re-simulation. It has no re-simulate button: where an episode has no `.full.json`, the inspector says that the static site cannot build it and that `--serve` can, and the timeline stays hidden. The older `episode-STEP-K.html` mock-up page stays as it was.
 
+## Screenshots and browser tests
+
+The dev shell has no browser. The flake offers one as a package, nixpkgs' `chromium` pinned by `flake.lock`, so the CI image does not carry it. The first use downloads it.
+
+```
+make dashboard-shots                 # a demo run, into /tmp/dashboard-shots
+make dashboard-shots RUN=path/to/run OUT=/tmp/my-shots
+```
+
+The command builds the site, opens each page with JavaScript running, and writes `OUT/{index,stage,checkpoints,player}-{1920,1440}.png`: full-page PNGs at 1920×1080 and 1440×900. Without `RUN`, it builds a demo run from the synthetic fixture plus 300 exam replays. Open the PNGs with your image reader. Before you mark a dashboard PR ready, look at all eight and check that the page you changed looks right, including the map on the player page. Keep `OUT` outside the repository: screenshots are build output and never go into git.
+
+Tests that need a browser carry the `browser` marker and use `Browser` from `mapgen.report.headless_browser`: it opens a page, runs its script, clicks an element and reads the DOM (`tests/report/test_dashboard_in_browser.py` is the example). They skip with a message when there is no browser, and CI has none. To run them:
+
+```
+MAPGEN_BROWSER="$(scripts/dashboard-browser.sh)" uv run pytest -m browser
+```
+
 ## The live server
 
 `mapgen sim dashboard RUN_DIR --serve [--port 8000] [--host ADDRESS]` serves the same pages from a local server (`mapgen.report.live`) instead of writing files. See `docs/dev/sim-trainer.md` for the commands. The server builds all pages once at start. A background thread checks the folder every second and builds the pages again only when it changed. A request only reads the latest build, so it stays fast on a folder with thousands of replay files. The server listens on 127.0.0.1. To open the page from another address, such as Windows at the WSL address, give that address with `--host`: the server then binds to it and accepts it in the Host header. `live.js` polls `/api/progress` every 3 seconds. When the folder changed (the `revision` in that answer), it swaps the page body in place. The checkpoints page keeps its ticked checkpoints, and the metrics page draws itself from `/api/metrics`. Only the live server adds the progress panel, the stage facts and `live.js`: the static site stays as it was.
