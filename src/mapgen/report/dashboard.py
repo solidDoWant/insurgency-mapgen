@@ -11,6 +11,7 @@ the page. Jinja2 escapes every text taken from the folder. The same folder gives
 import json
 import math
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final
@@ -164,10 +165,17 @@ def _relative_link(target: Path, page_folder: Path) -> str:
     return quote(Path(os.path.relpath(target, page_folder)).as_posix())
 
 
+def natural_key(text: str) -> list[tuple[int, int, str]]:
+    """A sort key that orders digit runs by value: 2 before 10, step-9 before step-10."""
+    return [(0, int(part), "") if part.isdigit() else (1, 0, part) for part in re.split(r"(\d+)", text) if part]
+
+
 def _listing(folder: Path, page_folder: Path, suffixes: tuple[str, ...] | None) -> list[dict[str, str]]:
     if not folder.is_dir():
         return []
-    entries = sorted(p for p in folder.iterdir() if suffixes is None or p.suffix in suffixes)
+    entries = sorted(
+        (p for p in folder.iterdir() if suffixes is None or p.suffix in suffixes), key=lambda p: natural_key(p.name)
+    )
     return [{"name": p.name, "link": _relative_link(p, page_folder)} for p in entries]
 
 

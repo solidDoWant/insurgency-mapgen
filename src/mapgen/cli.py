@@ -1609,6 +1609,42 @@ def _add_train_parser(sim_commands: "argparse._SubParsersAction[argparse.Argumen
     parser.set_defaults(handler=_sim_train)
 
 
+def _sim_train_profile(arguments: argparse.Namespace) -> int:
+    from mapgen.sim import trainer, trainprofile  # noqa: PLC0415
+
+    if arguments.steps < 1 or any(n < 1 for n in arguments.rollout_episodes or []):
+        print("mapgen: --steps and --rollout-episodes must be at least 1", file=sys.stderr)
+        return 2
+    try:
+        config = trainer.read_config(arguments.config)
+        for episodes in sorted(set(arguments.rollout_episodes or [config.rollout_episodes])):
+            row = trainprofile.profile(config.model_copy(update={"rollout_episodes": episodes}), arguments.steps)
+            print(json.dumps(row, sort_keys=True), flush=True)
+    except (trainer.TrainerError, *INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _add_train_profile_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = sim_commands.add_parser(
+        "train-profile",
+        help="time the parts of a PPO step and sweep the episodes per step, on the device JAX picks",
+        description=(
+            "For each --rollout-episodes value (smallest first; default: the config's), print one JSON line: "
+            "the seconds per PPO iteration of each part (reset, rollout, advantages and updates, copying the "
+            "logged numbers to the host, checkpoint bytes), steps and samples per second of --steps iterations "
+            "in one call and in one call each, and the device's peak memory and use. Writes no file."
+        ),
+    )
+    parser.add_argument("--config", type=Path, required=True, help="the run settings (config.yaml)")
+    parser.add_argument("--steps", type=int, default=20, help="PPO iterations per timing (default: 20)")
+    parser.add_argument(
+        "--rollout-episodes", type=int, nargs="+", default=None, help="the episodes per PPO iteration to try"
+    )
+    parser.set_defaults(handler=_sim_train_profile)
+
+
 def _add_infer_bench_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     parser = sim_commands.add_parser(
         "infer-bench",
@@ -1893,6 +1929,7 @@ def _add_measure_parsers(sim_commands: "argparse._SubParsersAction[argparse.Argu
     _add_bench_parser(sim_commands)
     _add_infer_bench_parser(sim_commands)
     _add_train_parser(sim_commands)
+    _add_train_profile_parser(sim_commands)
 
 
 def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:

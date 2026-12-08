@@ -253,10 +253,21 @@ Then open `http://127.0.0.1:8000/` in the browser. Use `--port 8001` if port 800
 
 The pages update by themselves every 3 seconds, with no reload. They stay correct while the trainer writes, after the run ends and after a resume. The overview and run info pages show the phase (behaviour cloning or PPO), the step and the total, the time left, episodes per minute, the wall time, the device, and whether the run is live, stopped or finished. The metrics page draws every number in `metrics.jsonl` as a curve, with a smoothing control.
 
-The trainer writes these extra metrics: `grad_norm`, `learning_rate`, `kl`, `clip_fraction`, `explained_variance` and `episode_length`. `timing.jsonl` holds the wall-clock time of each logged step (the rate and the time left come from it). `run.json` holds the device and its memory when JAX reports them. These two files depend on the machine, so a resumed run matches an uninterrupted one in every other file. A page says "not recorded" for anything the folder lacks.
+The trainer writes these extra metrics: `grad_norm`, `learning_rate`, `kl`, `clip_fraction`, `explained_variance` and `episode_length`. `timing.jsonl` holds the wall-clock time of each logged step (the rate and the time left come from it). A line after PPO steps also holds `samples_per_second`: the environment steps per second since the line before. In a curriculum run, only the movement stage reports its samples. When the device reports them, a line also holds `device_memory_peak_bytes` (from JAX) and `device_use_percent` (from `nvidia-smi`, on an NVIDIA GPU). `run.json` holds the device and its memory when JAX reports them. These two files depend on the machine, so a resumed run matches an uninterrupted one in every other file. A page says "not recorded" for anything the folder lacks.
 
 The JSON endpoints are `/api/progress`, `/api/metrics` and `/api/stages`.
-||||||| parent of a83f9eb8 (feat(sim): level-2 exam against frozen scripted benchmarks)
+
+## How the trainer runs its steps
+
+The trainer runs several steps in one call of one compiled JAX function (`Trainer.train_steps`). The call covers each step's key, the reset of its episodes, the rollout, the advantages and every PPO epoch. The host copies the logged numbers only at a `log_every` step. `mapgen sim train` runs to the next logged or checkpoint step in one call. The curriculum trainer runs to the next logged or checkpoint step in one call when the stage environment has a `steps` method. The movement stage has one. The results are the same as one step per call.
+
+`mapgen sim train-profile --config CONFIG --steps N --rollout-episodes A B ...` times one PPO iteration on the device that JAX picks. For each `rollout_episodes` value, it prints one JSON line with these values:
+
+- The seconds of each part: reset, rollout, advantages and updates, the copy of the logged numbers, and the checkpoint bytes.
+- The steps and samples per second of N steps in one call, and the steps per second of one call per step.
+- The peak memory and the use of the device, when the device reports them.
+
+It writes no file. The peak memory is the peak of the whole process, so the command runs the values from smallest to largest. PPO updates use the whole batch, so `rollout_episodes` is the only batch size to sweep.
 
 ## The level-2 exam
 

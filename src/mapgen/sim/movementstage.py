@@ -41,7 +41,12 @@ class MovementEnvironment:
         return self.trainer.state_from_bytes(checkpoint)
 
     def step(self, state: Any, step: int) -> Any:
-        new, self.logged, self.episodes = self.trainer._train_step(state, self.base)
+        return self.steps(state, step, 1)
+
+    def steps(self, state: Any, step: int, count: int) -> Any:
+        """The state after `count` steps, in one device call per part (the same as `count` single steps)."""
+        new, self.logged, self.episodes = self.trainer.train_steps(state, self.base, count)
+        self.samples = self.episodes * self.trainer.env.steps
         return new
 
     def save(self, state: Any) -> bytes:
