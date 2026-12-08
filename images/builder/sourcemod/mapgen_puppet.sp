@@ -592,10 +592,16 @@ float CostP99(int c)
     return g_costMax[c];
 }
 
-// Every COST_SECONDS of game time, one line per callback with its calls, mean, p99 and max
+// Every COST_SECONDS of game time, one door_states line and one line per callback with its calls, mean, p99 and max
 // microseconds since the line before; then the histogram starts again.
 public Action Timer_Cost(Handle timer)
 {
+    // The door states too: a round may end with the server stopping, with no round_end event, so the
+    // last line of the round must come from the running round.
+    if (g_roundLive && !g_watchStatesDue)
+    {
+        WatchLogStates();
+    }
     for (int c = 0; c < COST_CALLBACKS; c++)
     {
         float mean = g_costCalls[c] > 0 ? g_costSum[c] / float(g_costCalls[c]) : 0.0;

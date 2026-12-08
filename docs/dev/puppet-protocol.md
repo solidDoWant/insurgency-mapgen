@@ -257,7 +257,7 @@ The plugin drops a time when the door is still closed 2 game seconds after the s
 
 ## Door states line
 
-Once per round, when the brain's `door_map` has been applied (or at the third request of the round, when no answer brought one), the plugin writes a line with the doors and windows it watches. It writes the same line again when the round ends, so a door opened or a window broken during the round shows in the second one:
+Once per round, when the brain's `door_map` has been applied (or at the third request of the round, when no answer brought one), the plugin writes a line with the doors and windows it watches. It writes the same line again every 10 game seconds of the live round and when the round ends (the harness can stop the server with no round end), so a door opened or a window broken during the round shows in the second one:
 
 `mapgen_puppet door_states watched=W hammerid=H bsp=B unnamed=U closed=C opening=O open=P closing=L broken=K t=T`
 
