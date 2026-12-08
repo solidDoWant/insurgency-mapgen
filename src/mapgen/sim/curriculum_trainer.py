@@ -10,8 +10,12 @@ A stage is done when its exam has passed and plateaued, or when it reaches its s
 - passed: the best checkpoint of the stage meets every pass rule of the stage (`StageDeclaration.passes`).
   The reference of a `warm_start` rule is the stage's first exam.
 - plateaued: over the last `plateau_window` checkpoints of the stage, every declared metric on the hold-out
-  maps stays within the exam's own run-to-run spread (the largest `holdout.spread[metric]` of those exams).
-- best: the checkpoint with the largest pass margin (the earliest on a tie). The next stage starts from it.
+  maps stays within the exam's own run-to-run spread (the largest `holdout.spread[metric]` of those exams) or
+  within `PLATEAU_RELATIVE` of its own value, whichever is larger. A metric with no value in the window is skipped.
+- best: the checkpoint with the largest rank (`StageDeclaration.rank`: the smallest margin over the rules that
+  have a value; the earliest on a tie). The next stage starts from it.
+- collapsed: the last `collapse_window` exams are all more than `collapse_drop` below the best one. The stage ends
+  there, on its best checkpoint, and advances if that checkpoint passed.
 
 A stage that passed and plateaued, or passed and hit its cap ("capped, not plateaued"), advances. A stage
 that hit its cap without passing has failed and the run stops. The run also stops before a stage that has
@@ -38,7 +42,7 @@ from pathlib import Path
 from typing import Any, Final, Protocol
 
 from mapgen.analyze.output import dumps
-from mapgen.sim.curriculum import CURRICULUM, StageDeclaration, curriculum_json, exam_score
+from mapgen.sim.curriculum import CURRICULUM, PLATEAU_RELATIVE, StageDeclaration, curriculum_json, exam_score
 
 CURRICULUM_NAME: Final = "curriculum.json"
 STAGES_NAME: Final = "stages.json"
@@ -90,10 +94,11 @@ class StageResult:
     capped: bool
     best: int | None
     window: tuple[int, int] | None
+    collapsed: bool = False
 
     @property
     def advances(self) -> bool:
-        return self.passed and (self.plateaued or self.capped)
+        return self.passed and (self.plateaued or self.capped or self.collapsed)
 
 
 @dataclass(frozen=True)
@@ -117,24 +122,40 @@ def _plateau(decl: StageDeclaration, exams: list[dict[str, Any]]) -> tuple[int, 
     for metric in decl.metrics:
         values = [exam_score(e, "holdout", "policy", metric.key) for e in window]
         if any(v is None for v in values):
-            return None
+            continue
         band = max((exam_score(e, "holdout", "spread", metric.key) or 0.0) for e in window)
         found = [v for v in values if v is not None]
+        band = max(band, PLATEAU_RELATIVE * max(abs(v) for v in found))
         if max(found) - min(found) > band:
             return None
     return int(window[0]["step"]), int(window[-1]["step"])
 
 
 def _best(decl: StageDeclaration, exams: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The exam with the largest rank (the earliest on a tie); the last exam when none can be ranked."""
     best: dict[str, Any] | None = None
-    best_margin = 0.0
+    best_rank = 0.0
     for exam in exams:
-        margin = decl.margin(exam, exams[0])
-        if margin is None:
+        rank = decl.rank(exam, exams[0])
+        if rank is None:
             continue
-        if best is None or margin > best_margin:
-            best, best_margin = exam, margin
+        if best is None or rank > best_rank:
+            best, best_rank = exam, rank
     return best if best is not None else (exams[-1] if exams else None)
+
+
+def _collapsed(decl: StageDeclaration, exams: list[dict[str, Any]], best: dict[str, Any] | None) -> bool:
+    """Whether the last `collapse_window` exams all sit more than `collapse_drop` below the best exam."""
+    if best is None or len(exams) < decl.collapse_window:
+        return False
+    top = decl.rank(best, exams[0])
+    if top is None:
+        return False
+    for exam in exams[-decl.collapse_window :]:
+        rank = decl.rank(exam, exams[0])
+        if rank is None or rank >= top - decl.collapse_drop:
+            return False
+    return True
 
 
 class CurriculumTrainer:
@@ -217,10 +238,17 @@ class CurriculumTrainer:
             best = _best(decl, exams)
             passed = best is not None and decl.passes(best, exams[0])
             window = _plateau(decl, exams)
+            collapsed = _collapsed(decl, exams, best)
             result = StageResult(
-                decl.name, passed, window is not None, capped, None if best is None else int(best["step"]), window
+                decl.name,
+                passed,
+                window is not None,
+                capped,
+                None if best is None else int(best["step"]),
+                window,
+                collapsed,
             )
-            margin = None if best is None else decl.margin(best, exams[0])
+            margin = None if best is None else decl.rank(best, exams[0])
             entry.update(
                 {
                     "passed": passed,
@@ -228,6 +256,7 @@ class CurriculumTrainer:
                     "plateau_from": None if window is None else window[0],
                     "plateau_to": None if window is None else window[1],
                     "capped": capped,
+                    "collapsed": collapsed,
                     "checkpoint": result.best,
                     "best_checkpoint": result.best,
                     "margin": None if margin is None else round(margin, 6),
@@ -236,12 +265,24 @@ class CurriculumTrainer:
             )
             if result.advances:
                 entry["state"] = "passed"
-                entry["result"] = "passed, plateaued" if result.plateaued else "capped, not plateaued"
-            elif capped:
+                entry["result"] = (
+                    "passed, plateaued"
+                    if result.plateaued
+                    else "passed, stopped at best checkpoint after collapse"
+                    if collapsed
+                    else "capped, not plateaued"
+                )
+            elif capped or collapsed:
                 entry["state"] = "failed"
-                entry["result"] = "failed, plateaued" if result.plateaued else "failed, capped, not plateaued"
+                entry["result"] = (
+                    "failed, collapsed"
+                    if collapsed
+                    else "failed, plateaued"
+                    if result.plateaued
+                    else "failed, capped, not plateaued"
+                )
             self._write(decl.name, step)
-            if result.advances or capped:
+            if result.advances or capped or collapsed:
                 return result, step
             self._saved += 1
             limit = self.stop_after_checkpoints
@@ -267,7 +308,13 @@ class CurriculumTrainer:
             window = None if entry["plateau_from"] is None else (entry["plateau_from"], entry["plateau_to"])
             results.append(
                 StageResult(
-                    decl.name, entry["passed"], entry["plateaued"], entry["capped"], entry["best_checkpoint"], window
+                    decl.name,
+                    entry["passed"],
+                    entry["plateaued"],
+                    entry["capped"],
+                    entry["best_checkpoint"],
+                    window,
+                    entry.get("collapsed", False),
                 )
             )
         return results, int(saved["step"]), None

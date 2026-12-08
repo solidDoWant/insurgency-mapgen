@@ -36,6 +36,9 @@ Direction = Literal["lower", "higher"]
 Reference = Literal["scripted", "warm_start", "value"]
 
 PLATEAU_WINDOW: Final = 4  # checkpoints the hold-out exam must stay inside its spread for, by default
+PLATEAU_RELATIVE: Final = 0.05  # a window also counts as flat when each metric moves less than this share of itself
+COLLAPSE_WINDOW: Final = 3  # consecutive exams that must all sit below the best one to end a stage as collapsed
+COLLAPSE_DROP: Final = 0.1  # how far below the best exam's margin each of those exams must be
 STEP_CAP: Final = 1000  # training steps a stage may take, by default
 PASS_TOLERANCE: Final = 1e-9  # a margin this close to 0 passes (float rounding of the exam values)
 
@@ -140,6 +143,8 @@ class StageDeclaration:
     starts_from: str | None = None
     plateau_window: int = PLATEAU_WINDOW
     step_cap: int = STEP_CAP
+    collapse_window: int = COLLAPSE_WINDOW
+    collapse_drop: float = COLLAPSE_DROP
 
     def __post_init__(self) -> None:
         if self.plateau_window < 1 or self.step_cap < 1:
@@ -156,6 +161,16 @@ class StageDeclaration:
         if not found or any(value is None for value in found):
             return None
         return min(value for value in found if value is not None)
+
+    def rank(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> float | None:
+        """The exam's score for picking the best checkpoint: the smallest margin over the rules that have a value.
+
+        Unlike `margin` a rule with no value (no episode of a terrain kind reached the goal, say) does not hide
+        the exam: it is ranked on the rules that were measured. None only when no rule has a value.
+        """
+        by_key = {m.key: m for m in self.metrics}
+        found = [v for v in (rule.achieved(by_key, exam, warm) for rule in self.rules) if v is not None]
+        return min(found) if found else None
 
     def passes(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> bool:
         """Whether the exam meets every pass rule of the stage (a stage with no rule never passes)."""
