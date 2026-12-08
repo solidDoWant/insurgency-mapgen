@@ -156,4 +156,10 @@ For the browser the mesh is reduced (`mapgen.report.map3d.reduce_mesh`): vertice
 
 The data files under `map3d-data/` come from game content. Write the viewer to a local folder, never to git or a published page. The copy of three.js (`three.min.js`, MIT licence) is kept as it was published.
 
-Not in the viewer yet: a switch for props (the exported mesh does not mark which faces are props) and the replay in 3D.
+### The 3D replay
+
+The player page has a "3D" button. It opens the 3D viewer in a frame under the player and plays the same episode there, one tick for one frame of the 2D player. Give the viewer's address with `player.html?viewer=ADDRESS` (a relative path or a `file:` address; the default is `map3d/map3d.html`) and, when the viewer has several maps, `&map=NAME`. The viewer holds game content, so the player does not copy it: you write the viewer to a local folder and point the player at it.
+
+The player sends the episode to the frame once, and the frame number on each draw. The viewer draws each bot's body from the floor to its eye (`eye_heights` of the player data: stand 64, crouch 40, prone 16 units; the stance comes from the `stance` field of a re-simulated episode, else standing), its view direction (the `aim` field, else towards the other bot), the sight line from the bot to the target (green when a ray cast against the mesh in the browser reaches, red when it does not), a tracer on a tick that the bot fires, and a ring on the target on a hit. The bot picked in the inspector has a ring on the floor. The viewer posts what it shows back to the player (`window.view3dState`: frame, sight, eye points, yaw, turn, shot, hit). The line under the 3D view gives the same in words.
+
+Not in the viewer yet: a switch for props (the exported mesh does not mark which faces are props).
