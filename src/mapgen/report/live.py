@@ -16,7 +16,6 @@ script writes it with `textContent`. The only inputs are the run folder files, s
 from __future__ import annotations
 
 import hashlib
-import itertools
 import json
 import mimetypes
 import re
@@ -40,8 +39,6 @@ SCHEMA: Final = 1
 FILE_FOLDERS: Final = ("replays", "checkpoints")
 ALLOWED_HOSTS: Final = frozenset({"127.0.0.1", "localhost"})
 LIVE_SECONDS: Final = 30.0  # a run that wrote nothing for longer than this (and 3 log intervals) has stopped
-DOWNTIME_FACTOR: Final = 5.0  # a log interval this many times longer than the usual one is a stop, not slow work
-RATE_WINDOW: Final = 20
 POLL_SECONDS: Final = 1.0  # how often the page cache looks for a changed run folder
 # What the trainer writes when it computes it; the page says "not recorded" for the ones a folder lacks.
 EXPECTED_METRICS: Final = (
@@ -61,40 +58,8 @@ PHASES: Final = {"bc": "behaviour cloning", "ppo": "PPO"}
 _JS: Final = Path(__file__).parent / "templates" / "site" / "live.js"
 
 
-def _timing(folder: Path) -> dict[int, float]:
-    """Wall-clock time of each logged step, from `timing.jsonl` (a half-written last line is skipped)."""
-    path = folder / "timing.jsonl"
-    found: dict[int, float] = {}
-    if not path.is_file():
-        return found
-    for line in base._read_text(path).splitlines():
-        try:
-            row = json.loads(line)
-            if base._is_number(row["step"]) and base._is_number(row["time"]):
-                found[int(row["step"])] = float(row["time"])
-        except (ValueError, KeyError, TypeError):
-            continue
-    return found
-
-
 def _rows(folder: Path) -> list[dict[str, Any]]:
     return base._read_metrics(folder, partial_tail=True)
-
-
-def _intervals(rows: list[dict[str, Any]], timing: dict[int, float]) -> list[tuple[float, float, float, float]]:
-    """(step, steps, seconds, episodes) between consecutive timed log lines, without the stops."""
-    timed = [r for r in rows if int(r["step"]) in timing]
-    spans = []
-    for a, b in itertools.pairwise(timed):
-        seconds = timing[int(b["step"])] - timing[int(a["step"])]
-        steps = float(b["step"]) - float(a["step"])
-        if seconds > 0 and steps > 0:
-            episodes = float(b.get("episodes", 0) or 0) - float(a.get("episodes", 0) or 0)
-            spans.append((float(b["step"]), steps, seconds, max(episodes, 0.0)))
-    if not spans:
-        return []
-    usual = statistics.median(s[2] / s[1] for s in spans)
-    return [s for s in spans if s[2] / s[1] <= DOWNTIME_FACTOR * usual]
 
 
 def _text(seconds: float) -> str:
@@ -108,15 +73,15 @@ def progress(folder: Path, now: float) -> dict[str, Any]:
     """Where the run is: phase, step, total, ETA, episodes per minute, wall time, state and device."""
     config = base._read_config(folder)
     rows = _rows(folder)
-    timing = _timing(folder)
+    timing = site.timing(folder)
     info = site._json(folder / "run.json", {})
     info = info if isinstance(info, dict) else {}
     steps_setting = config.get("steps")
     total = int(steps_setting) if isinstance(steps_setting, int | float) and base._is_number(steps_setting) else None
     last = rows[-1] if rows else {}
     step = int(last["step"]) if rows else 0
-    spans = _intervals(rows, timing)
-    recent = spans[-RATE_WINDOW:]
+    spans = site.intervals(rows, timing)
+    recent = spans[-site.RATE_WINDOW :]
     steps_per_second = sum(s[1] for s in recent) / sum(s[2] for s in recent) if recent else None
     eta = (total - step) / steps_per_second if total is not None and steps_per_second and total > step else None
     history = [[s[0], round(s[3] / s[2] * 60, 3)] for s in spans if s[3] > 0]

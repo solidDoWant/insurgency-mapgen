@@ -41,7 +41,7 @@ class MovementEnvironment:
         return self.trainer.state_from_bytes(checkpoint)
 
     def step(self, state: Any, step: int) -> Any:
-        new, _logged, _played = self.trainer._train_step(state, self.base)
+        new, self.logged, self.episodes = self.trainer._train_step(state, self.base)
         return new
 
     def save(self, state: Any) -> bytes:
