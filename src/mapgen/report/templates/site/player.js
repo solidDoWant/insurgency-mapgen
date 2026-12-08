@@ -43,7 +43,7 @@
     button: document.getElementById("toggle-3d"), ready: false, sent: null };
   window.view3dState = null;
   function viewerAddress() {
-    var wanted = query.get("viewer") || "map3d/map3d.html";
+    var wanted = query.get("viewer") || "map3d.html";
     try {
       var url = new URL(wanted, location.href);
       if (["file:", location.protocol].indexOf(url.protocol) < 0) { return null; }

@@ -75,11 +75,10 @@ def player_with_3d(tmp_path_factory: pytest.TempPathFactory) -> str:
         "hits": [[0, 0, 0, 0, 0, 1]],
     }
     (run / "replays" / "step-00004000.json").write_text(json.dumps(document), encoding="utf-8")
-    site.write_site(run, root / "site")
     write_export(root / "export")
-    map3d.write_viewer(root / "export", root / "viewer")
-    viewer = (root / "viewer" / map3d.PAGE).as_uri()
-    return f"{(root / 'site' / 'player.html').as_uri()}?viewer={viewer}"
+    site.write_site(run, root / "site", maps_dir=root / "export")
+    assert (root / "site" / map3d.PAGE).is_file()
+    return (root / "site" / "player.html").as_uri()
 
 
 def _scrub_to(page: Page, frame: int) -> None:
