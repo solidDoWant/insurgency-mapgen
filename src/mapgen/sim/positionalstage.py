@@ -52,8 +52,6 @@ class PositionalEnvironment:
             (Path(folder) / "config.yaml").write_text(config.model_dump_json(), encoding="utf-8")
             self.trainer = Trainer(Path(folder), lr_decay=config.positional_lr_decay_iterations)
         self.train_config = positionalexam.positional_config(self.trainer.env)
-        # One compiled reset per iteration: run eagerly, the setup's draws dispatch op by op on the host.
-        self._reset = jax.jit(lambda key, kinds: positionalexam.reset_kinds(key, self.train_config, kinds))
         self.base = jax.random.key(config.seed + 1)
         # Compiled once: run eagerly, each of the `bc_steps` steps dispatches its operations one by one.
         self._clone_step = jax.jit(self.trainer._bc)
@@ -88,7 +86,7 @@ class PositionalEnvironment:
     def step(self, state: _State, step: int) -> _State:
         key = jax.random.fold_in(self.base, step)
         k_reset, k_play = jax.random.split(key)
-        env_state, obs = self._reset(k_reset, self._kinds())
+        env_state, obs = positionalexam.reset_kinds(k_reset, self.train_config, self._kinds())
         params, opt_state, self.logged = self.trainer._ppo_step(
             state.params, state.opt_state, env_state, obs, k_play, iteration=state.step
         )

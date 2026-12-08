@@ -11,7 +11,7 @@ import numpy as np
 from mapgen.analyze.output import dumps
 from mapgen.sim import positionalexam
 from mapgen.sim.jaxmotor import idle_intents
-from mapgen.sim.level0env import EPISODE_AXES, Level0Config, Level0State, Rollout, reset, seen_from, step
+from mapgen.sim.level0env import Level0Config, Level0State, Rollout, reset, seen_from, step
 from mapgen.sim.positionalexam import EXPOSED_WEIGHT
 from mapgen.sim.regions import SIGHT_GRID, Region
 
@@ -112,7 +112,7 @@ def test_a_scenario_starts_the_bot_where_the_targets_eye_does_not_reach_it() -> 
         kinds = jnp.full(16, positionalexam.KINDS.index(kind), jnp.int32)
         state, obs = positionalexam.reset_kinds(jax.random.key(3), config, kinds)
         target_area = jnp.zeros(16, jnp.int32)
-        seen = jax.vmap(seen_from, in_axes=(EPISODE_AXES, 0, 0))(state, target_area, state.motors.position[:, 0])
+        seen = jax.vmap(seen_from)(state, target_area, state.motors.position[:, 0])
         assert not np.asarray(seen).any()
         assert np.allclose(np.asarray(obs.waypoint), CENTERS[2], atol=1e-3)
 
