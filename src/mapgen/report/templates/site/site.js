@@ -380,6 +380,19 @@
     refresh();
   })();
 
+  /* ---------------- episode picker ---------------- */
+  document.querySelectorAll(".ep-picker").forEach(function (box) {
+    var sel = box.querySelector("select");
+    sel.addEventListener("change", function () { if (sel.value) window.location.href = sel.value; });
+    box.querySelectorAll("button[data-ep-step]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var i = Math.min(sel.options.length - 1, Math.max(1, sel.selectedIndex + Number(b.dataset.epStep)));
+        sel.selectedIndex = i;
+        window.location.href = sel.value;
+      });
+    });
+  });
+
   /* ---------------- copy buttons ---------------- */
   document.querySelectorAll("button.copy").forEach(function (b) {
     b.addEventListener("click", function () {

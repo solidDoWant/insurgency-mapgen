@@ -195,8 +195,11 @@ class CurriculumTrainer:
         self.exams: list[dict[str, Any]] = []
         self.status: dict[str, dict[str, Any]] = {}
 
-    def _write(self, current: str | None, step: int) -> None:
-        stages = {"schema": STAGES_SCHEMA, "current": current, "step": step, "stages": self.status}
+    def _write(self, current: str | None, step: int, *, unbuilt: str | None = None) -> None:
+        """Write the stage and exam files; `unbuilt` is the stage the run stopped before for lack of an environment."""
+        stages: dict[str, Any] = {"schema": STAGES_SCHEMA, "current": current, "step": step, "stages": self.status}
+        if unbuilt is not None:
+            stages["stopped_unbuilt"] = unbuilt
         (self.run_dir / STAGES_NAME).write_bytes(dumps(stages))
         exams = {"schema": EXAMS_SCHEMA, "version": EXAMS_VERSION, "exams": self.exams}
         (self.run_dir / EXAMS_NAME).write_bytes(dumps(exams))
@@ -394,7 +397,7 @@ class CurriculumTrainer:
             env = self.environments.get(decl.name)
             if env is None:
                 stopped = f"stage {decl.name!r} has no environment yet; the run stops before it"
-                self._write(decl.name, step)
+                self._write(decl.name, step, unbuilt=decl.name)
                 return CurriculumRun(step, tuple(results), stopped)
             source = next((r for r in results if r.name == decl.starts_from), results[-1] if results else None)
             if source is not None:
