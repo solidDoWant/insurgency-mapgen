@@ -39,10 +39,12 @@ import numpy.typing as npt
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs
 from mapgen.sim.map import (
+    SimArea,
     SimMap,
     SimMapError,
     build_sim_map,
     cached_sim_map,
+    eye_height,
     ray_visibility_path,
     read_sim_map,
     sim_cache_dir,
@@ -86,6 +88,24 @@ CACHE_VERSION: Final = 1
 _MAP_NAME: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
 
+# Points along each side of the grid that stands for the places in an area.
+SIGHT_GRID: Final = 5
+
+
+def area_bounds(area: SimArea) -> npt.NDArray[np.float64]:
+    """The rectangle of the area: min x, min y, max x, max y."""
+    corners = np.array(area.corners, np.float64)
+    return np.concatenate([corners[:, :2].min(axis=0), corners[:, :2].max(axis=0)])
+
+
+def grid_points(area: SimArea) -> npt.NDArray[np.float64]:
+    """SIGHT_GRID x SIGHT_GRID points over the area's rectangle (x outer, y inner, ends included), on its floor."""
+    x0, y0, x1, y1 = area_bounds(area)
+    xs, ys = np.linspace(x0, x1, SIGHT_GRID), np.linspace(y0, y1, SIGHT_GRID)
+    grid = np.array([(x, y, area.center[2]) for x in xs for y in ys], np.float64)
+    return grid
+
+
 class RegionError(ValueError):
     """The sampler cannot give the regions asked for."""
 
@@ -103,6 +123,12 @@ class Region:
     visible: npt.NDArray[np.bool_]
     # The movement kind (walk, jump, drop or ladder) of each edge, by pair of local area indices, both orders.
     edge_kinds: Mapping[tuple[int, int], str] = field(default_factory=dict)
+    # Where a player stands is finer than its area. `bounds` (N x 4: min x, min y, max x, max y) is each area's
+    # rectangle; `sight` (N x N x G x G) says, for a target standing in area i, whether a ray from its eye
+    # reaches the eye of a player at each of the G x G points spread over the rectangle of area j. None for a
+    # region without a collision mesh: its areas then see each other as a whole, as `visible` says.
+    bounds: npt.NDArray[np.float32] | None = None
+    sight: npt.NDArray[np.bool_] | None = None
 
     @property
     def name(self) -> str:
@@ -123,6 +149,7 @@ class RegionSource:
         self.sim = sim
         self.mesh = mesh
         self._sight: dict[tuple[int, int], bool] = {}
+        self._grid_sight: dict[tuple[int, int], npt.NDArray[np.bool_]] = {}
         self._graph = sim.graph("human")
         self._digest: str | None = None
 
@@ -149,6 +176,21 @@ class RegionSource:
         if missing:
             self._sight.update(zip(missing, self._cast(missing), strict=True))
         return [self._sight[(min(a, b), max(a, b))] for a, b in pairs]
+
+    def grid_sees(self, target: int, area: int) -> npt.NDArray[np.bool_]:
+        """G x G: whether the eye of a player at the centre of area `target` sees the eye of a player standing at
+        each point of the grid over area `area`. Needs a collision mesh."""
+        key = (target, area)
+        if key not in self._grid_sight:
+            assert self.mesh is not None
+            by_id = {a.id: a for a in self.sim.areas}
+            eyes = np.array(by_id[target].center, np.float64) + np.array([0.0, 0.0, eye_height(by_id[target])])
+            points = grid_points(by_id[area])
+            segments = np.empty((len(points), 2, 3), np.float64)
+            segments[:, 0] = eyes
+            segments[:, 1] = points + np.array([0.0, 0.0, eye_height(by_id[area])])
+            self._grid_sight[key] = self.mesh.visible_many(segments).reshape(SIGHT_GRID, SIGHT_GRID)
+        return self._grid_sight[key]
 
     def _cast(self, pairs: list[tuple[int, int]]) -> list[bool]:
         sim = self.sim
@@ -197,7 +239,11 @@ def _region(source: RegionSource, name: str, anchor: int, radius: float, max_are
             for pair in ((local[a], local[b]), (local[b], local[a])):
                 if kinds.get(pair, "walk") == "walk":
                     kinds[pair] = data.get("kind", "walk")
-    return Region(name, anchor, ids, centers, neighbors, visible, kinds)
+    bounds = sight = None
+    if source.mesh is not None:
+        bounds = np.array([area_bounds(by_id[a]) for a in ids], np.float32)
+        sight = np.array([[source.grid_sees(t, a) for a in ids] for t in ids], np.bool_)
+    return Region(name, anchor, ids, centers, neighbors, visible, kinds, bounds, sight)
 
 
 def _sample(

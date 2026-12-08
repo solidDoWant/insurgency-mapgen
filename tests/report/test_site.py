@@ -413,3 +413,26 @@ def test_the_rating_section_is_absent_when_there_is_no_rating(tmp_path: Path) ->
     out = tmp_path / "site"
     site.write_site(run, out)
     assert "Rating" not in _text(out / "index.html")
+
+
+def test_level1_stage_page_shows_the_exam_observations_and_names_the_missing_field(tmp_path: Path) -> None:
+    folder = tmp_path / "run"
+    shutil.copytree(FIXTURE, folder)
+    (folder / "exams").mkdir(exist_ok=True)
+    observed = {
+        "engage": {"enemies_seen": 4, "fired_within_window": 3, "share": 0.75},
+        "take_cover": {"not_measured": "damage below a kill <b>"},
+    }
+    document = {"observations": {"low": observed, "mid": observed}}
+    (folder / "exams" / "level1_exam.json").write_text(json.dumps(document), encoding="utf-8")
+    out = tmp_path / "site"
+    site.write_site(folder, out)
+    level1 = [d["name"] for d in _curriculum() if d.get("level") == 1]
+    pages = [_text(out / f"stage-{site.slug(n)}.html") for n in level1]
+    assert pages, "the synthetic curriculum has a level-1 stage"
+    html = pages[0]
+    assert "exam observations" in html
+    assert "fired within window: 3" in html
+    assert "not measured: damage below a kill &lt;b&gt;" in html
+    level0 = [d["name"] for d in _curriculum() if d.get("level") == 0]
+    assert "exam observations" not in _text(out / f"stage-{site.slug(level0[0])}.html")

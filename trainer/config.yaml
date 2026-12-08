@@ -1,10 +1,9 @@
 # The level-0 curriculum run for the RTX 4090 (trainer/run.sh). The run folder is the folder that holds this
 # file; copy it into an empty folder first.
 #
-# Expected length: 5,000 PPO iterations of 2,048 five-second episodes is about 10.2 million episodes.
-# The CPU smoke run (trainer/smoke.yaml) played about 38,000 episodes per minute on the VM, so the
-# stage takes at most about 4.5 hours at that rate; the GPU with this larger batch should be faster.
-# The trainer prints its own rate to standard error.
+# Expected length: 5,000 PPO iterations of 16,384 five-second episodes is about 82 million episodes. On the
+# RTX 4090 that is 14.8 iterations per second, so the movement stage's PPO part takes about 6 minutes of device
+# time. The trainer prints its own rate to standard error.
 #
 # The run goes through the sub-stages that have an environment: movement (bc_steps + ppo_iterations steps at most),
 # then aim (aim_iterations steps at most), then move-and-shoot (shoot_iterations), positional (positional_iterations) and grenades (grenade_iterations). A stage must pass its exam to hand over to the next; it stops before
@@ -20,7 +19,17 @@ aim_iterations: 2000
 shoot_iterations: 2000
 positional_iterations: 2000
 grenade_iterations: 2000
-rollout_episodes: 2048
+# From `mapgen sim train-profile` on the RTX 4090 (stock-map regions, fused steps, 20 steps per timing):
+#   rollout_episodes   PPO steps/s   episodes/s   peak device memory
+#              2,048          44.5          91k              0.35 GB
+#              8,192          24.9         204k              0.63 GB
+#             16,384          14.8         242k              1.26 GB
+#             32,768           8.1         266k              2.35 GB
+#             65,536           4.2         274k              4.55 GB
+#             98,304           2.8         275k              8.27 GB
+# Throughput levels off at about 270k episodes per second from 32,768 up. 16,384 is within 10% of that and
+# gives 3.6 times more updates per second than 65,536. PPO updates use the whole batch (no minibatches).
+rollout_episodes: 16384
 ppo_epochs: 4
 # PPO stability (docs/dev/sim-trainer.md): the learning rate falls to a tenth over the movement stage's PPO
 # iterations, and an iteration stops its epochs once the policy moved past the KL target.
