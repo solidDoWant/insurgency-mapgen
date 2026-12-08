@@ -137,8 +137,9 @@ def _run(  # noqa: PLR0917
     events: list[dict[str, Any]] = []
     positions: list[list[list[float]]] = []
     for t, codes in enumerate(record["actions"]):
-        offset, aim, fire = episode_record.decode(int(codes[LEARNER]))
-        action = jnp.asarray([[*offset, float(aim), float(fire)]], jnp.float32)
+        offset, view, fire = episode_record.decode(int(codes[LEARNER]))
+        # The light record holds no primitive: peek, pie corner and side stay off.
+        action = jnp.asarray([[*offset, *view, float(fire), 0.0, 0.0, 0.0]], jnp.float32)
         result = level0env.step(state, to_intent(obs, action))
         policy = trainer.policy_outputs(params, obs)
         learner = jax.tree.map(lambda a: a[0, LEARNER], state.motors)
@@ -147,7 +148,7 @@ def _run(  # noqa: PLR0917
         facts: dict[str, Any] = {
             "position": positions[-1][LEARNER],
             "aim": [round(float(learner.yaw), 2), round(float(learner.pitch), 2)],
-            "target": TARGET if aim else None,
+            "target": TARGET,
             "action": int(codes[LEARNER]),
             "policy_value": round(policy["value"], 4),
             "policy_top_actions": policy["top_actions"],

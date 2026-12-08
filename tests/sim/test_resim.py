@@ -74,7 +74,7 @@ def test_a_recorded_episode_re_simulates_to_its_keyframes(run_dir: Path) -> None
 
 def test_a_changed_action_is_reported_as_drift(run_dir: Path, tmp_path: Path) -> None:
     folder = _copy(run_dir, tmp_path)
-    far = episode_record.encode([1.5, 1.5, 0.0], False, False)
+    far = episode_record.encode([1.5, 1.5, 0.0], [0.0, 0.0], False)
 
     def tamper(record: dict) -> None:  # type: ignore[type-arg]
         for tick in record["actions"]:
@@ -125,11 +125,13 @@ def test_two_re_simulations_give_the_same_bytes(run_dir: Path, tmp_path: Path) -
 
 
 def test_action_codes_round_trip() -> None:
-    for offset, aim, fire in [
-        ([0.0, 0.0, 0.0], False, False),
-        ([-2.0, 1.99609375, 0.5], True, False),
-        ([0.25, -0.5, 1.0], True, True),
+    for offset, view, fire in [
+        ([0.0, 0.0, 0.0], [0.0, 0.0], False),
+        ([-2.0, 1.99609375, 0.5], [-8.0, 7.96875], False),
+        ([0.25, -0.5, 1.0], [0.5, -0.03125], True),
     ]:
-        assert episode_record.decode(episode_record.encode(offset, aim, fire)) == (offset, aim, fire)
+        assert episode_record.decode(episode_record.encode(offset, view, fire)) == (offset, view, fire)
     with pytest.raises(ValueError, match="outside the range"):
-        episode_record.encode([2.0, 0.0, 0.0], False, False)
+        episode_record.encode([2.0, 0.0, 0.0], [0.0, 0.0], False)
+    with pytest.raises(ValueError, match="outside the range"):
+        episode_record.encode([0.0, 0.0, 0.0], [8.0, 0.0], False)

@@ -39,6 +39,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.analyze.output import dumps
+from mapgen.sim import level0env
 from mapgen.sim.curriculum import POSITIONAL_KINDS
 from mapgen.sim.jaxmotor import PEEK, PIE_CORNER, IntentArrays, idle_intents
 from mapgen.sim.kinematics import CORNER_RADIUS, PEEK_OFFSET
@@ -126,12 +127,14 @@ def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0St
     start = start_of(n_center, b_center, corner, side)
     held_target = jnp.broadcast_to(b_center[:, None, :], state.target_route.shape)
     at_opening = jnp.broadcast_to(n_center[:, None, :], state.route.shape)
-    return state._replace(
-        motors=state.motors._replace(position=state.motors.position.at[:, 0].set(start).at[:, 1].set(b_center)),
-        target_route=held_target,
-        route=at_opening,
-        route_arc=jnp.zeros_like(state.route_arc),
-        progress=jnp.zeros_like(state.progress),
+    return level0env.placed(
+        state._replace(
+            motors=state.motors._replace(position=state.motors.position.at[:, 0].set(start).at[:, 1].set(b_center)),
+            target_route=held_target,
+            route=at_opening,
+            route_arc=jnp.zeros_like(state.route_arc),
+            progress=jnp.zeros_like(state.progress),
+        )
     )
 
 

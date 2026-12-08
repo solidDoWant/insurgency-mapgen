@@ -39,6 +39,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.analyze.output import dumps
+from mapgen.sim import level0env
 from mapgen.sim.curriculum import AIM_KINDS
 from mapgen.sim.level0env import VERTICAL_GAP, Level0Config, Level0State, Observation, Policy, Rollout, reset, step
 from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
@@ -101,11 +102,13 @@ def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0St
     still = kinds != _MOVING
     held = jnp.broadcast_to(target_start[:, None, :], state.target_route.shape)
     stays = jnp.broadcast_to(start[:, None, :], state.route.shape)
-    return state._replace(
-        motors=state.motors._replace(position=state.motors.position.at[:, 0].set(start).at[:, 1].set(target_start)),
-        target_route=jnp.where(still[:, None, None], held, state.target_route),
-        route=jnp.where(relocate[:, None, None], stays, state.route),
-        route_arc=jnp.where(relocate[:, None], 0.0, state.route_arc),
+    return level0env.placed(
+        state._replace(
+            motors=state.motors._replace(position=state.motors.position.at[:, 0].set(start).at[:, 1].set(target_start)),
+            target_route=jnp.where(still[:, None, None], held, state.target_route),
+            route=jnp.where(relocate[:, None, None], stays, state.route),
+            route_arc=jnp.where(relocate[:, None], 0.0, state.route_arc),
+        )
     )
 
 

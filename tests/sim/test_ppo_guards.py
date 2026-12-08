@@ -4,8 +4,9 @@ import json
 from pathlib import Path
 from typing import Any
 
+import jax
+import numpy as np
 import pytest
-from flax import serialization
 
 from mapgen.sim import trainer
 
@@ -34,9 +35,12 @@ def _run(base: Path, name: str, **settings: Any) -> tuple[Path, list[dict[str, A
     return folder, [line for line in lines if line["phase"] == "ppo"]
 
 
-def _params(folder: Path, step: int) -> bytes:
-    run = trainer.Trainer(folder)
-    return serialization.to_bytes(run.load_params(step))
+def _largest_difference(first: Path, second: Path) -> float:
+    a, b = trainer.Trainer(first).load_params(11), trainer.Trainer(second).load_params(11)
+    return max(
+        float(np.max(np.abs(np.asarray(x) - np.asarray(y))))
+        for x, y in zip(jax.tree.leaves(a), jax.tree.leaves(b), strict=True)
+    )
 
 
 def test_without_a_kl_target_every_epoch_updates(tmp_path: Path) -> None:
@@ -55,8 +59,10 @@ def test_a_stopped_update_leaves_the_parameters_of_its_last_epoch(tmp_path: Path
     stopped, _ = _run(tmp_path, "stopped", ppo_iterations=1, target_kl=1e-12)
     one_epoch, _ = _run(tmp_path, "one", ppo_iterations=1, ppo_epochs=1)
     four_epochs, _ = _run(tmp_path, "four", ppo_iterations=1)
-    assert _params(stopped, 11) == _params(one_epoch, 11)
-    assert _params(stopped, 11) != _params(four_epochs, 11)
+    # A one-epoch scan and a stopped four-epoch scan compile to different programs, which may round the last bit
+    # of a parameter apart; one epoch's update is many orders of magnitude larger.
+    assert _largest_difference(stopped, one_epoch) <= 1e-8
+    assert _largest_difference(stopped, four_epochs) > 1e-6
 
 
 def test_the_learning_rate_falls_linearly_and_then_holds(tmp_path: Path) -> None:

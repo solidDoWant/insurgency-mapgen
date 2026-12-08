@@ -13,8 +13,14 @@ aim rules are those of the played rounds.
 
 The level-0 knobs are sampled per episode from the ranges of the stage configuration, and are inputs to
 the policy (`Observation.knobs`). They are limits on top of the policy's decisions: reaction time, aim
-spread and tracking lag work inside the motor, and decision-timing noise holds the policy's intent back
-by 0 to `decision_noise` seconds, drawn at every step (never going back to an older intent).
+spread and the turn rate work inside the motor, tracking lag delays what the policy sees of the target
+(`Observation.target_seen` and `target_velocity` are the target's position and velocity `tracking_lag`
+seconds ago), and decision-timing noise holds the policy's intent back by 0 to `decision_noise` seconds,
+drawn at every step (never going back to an older intent).
+
+An intent may carry a `view_change` (the learned aim: the motor turns the view by it within its limits) or
+none (the motor's own aim at the target, as the scripted controller plays). `teacher_view` gives the scripted
+aim of an intent as a view change.
 
 The stage teaches movement and aim only. Everything else is absent: the stage's feature switches turn
 off respawns, counterattacks, objectives and teammates; the level-0 primitives (pie corner, peek, strafe
@@ -41,7 +47,16 @@ import numpy as np
 from mapgen.sim import jaxcache
 from mapgen.sim.curriculum import LEVEL0_STAGE
 from mapgen.sim.features import CurriculumStage
-from mapgen.sim.jaxmotor import NO_PRIMITIVE, IntentArrays, MotorState, idle_intents, motor_state, motor_step
+from mapgen.sim.jaxmotor import (
+    NO_PRIMITIVE,
+    IntentArrays,
+    MotorState,
+    idle_intents,
+    lagged_point,
+    motor_state,
+    motor_step,
+    teacher_view_change,
+)
 from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.micromaps import JITTER, SPACING, MicroMap, micro_maps, split
 from mapgen.sim.regions import SIGHT_GRID, Region, RegionSource, sample_regions
@@ -169,8 +184,11 @@ class Observation(NamedTuple):
     knobs: Any  # len(KNOBS), in that order
     waypoint: Any  # 3: the next point of the route
     route_point: Any  # 3: where the route says the agent should be now
-    target_position: Any  # 3
+    target_position: Any  # 3: where the target is now (the replays and scores read it; the policy does not)
     target_visible: Any
+    target_seen: Any  # 3: where the target was `tracking_lag` seconds ago
+    target_velocity: Any  # 3: the target's velocity `tracking_lag` seconds ago minus the agent's, units per second
+    view_rate: Any  # 2: the agent's yaw and pitch change over the last step, degrees per second
 
 
 class Level0State(NamedTuple):
@@ -201,6 +219,10 @@ class Level0State(NamedTuple):
     visible: Any  # A x A: which areas see each other
     bounds: Any  # A x 4: each area's rectangle (min x, min y, max x, max y)
     sight: Any  # A x A x G x G: whether the eye in area i sees an eye at each grid point of area j
+    seen_times: Any  # S: the times of the target's last positions, newest first, NaN where empty
+    seen_points: Any  # S x 3
+    velocity: Any  # 3: the agent's velocity over the last step
+    view_rate: Any  # 2: the agent's yaw and pitch change over the last step, degrees per second
 
 
 class StepInfo(NamedTuple):
@@ -236,6 +258,15 @@ def _goal_distance(config: Level0Config) -> float:
 
 def _history_length(config: Level0Config) -> int:
     return math.floor(config.knob_ranges["decision_noise"][1] / config.dt + 1e-6) + 1
+
+
+def _seen_length(config: Level0Config) -> int:
+    """Target positions enough to look back the longest tracking lag and one step before it."""
+    return math.ceil(config.knob_ranges["tracking_lag"][1] / config.dt - 1e-6) + 3
+
+
+def _wrap(degrees: Any) -> Any:
+    return (degrees + 180.0) % 360.0 - 180.0
 
 
 def _map_arrays(maps: tuple[MicroMap | Region, ...]) -> tuple[np.ndarray, ...]:
@@ -344,9 +375,21 @@ def _reset_one(  # noqa: PLR0917
     )
     target = motor_state(target_route[0])
     motors = jax.tree.map(lambda a, b: jnp.stack([a, b]), learner, target)
-    idle = jax.tree.map(lambda a: a[0], idle_intents(1))
+    # The history always holds a view change, so intents with one and intents without one step alike.
+    idle = jax.tree.map(lambda a: a[0], idle_intents(1)._replace(view_change=jnp.zeros((1, 2), jnp.float32)))
     past = jax.tree.map(lambda a: jnp.stack([a] * history), idle)
     return k_next, map_id, motors, route, _arc(route), target_route, knobs[3], past, centers[map_id], count
+
+
+def placed(state: Level0State) -> Level0State:
+    """`state` with the bots' positions set anew (a scenario's start): the target's track the agent sees starts
+    again at where the target now stands."""
+    seen = state.seen_points.shape[1]
+    target = state.motors.position[:, TARGET]
+    return state._replace(
+        seen_times=jnp.where(jnp.arange(seen) == 0, state.time[:, None], jnp.nan).astype(jnp.float32),
+        seen_points=jnp.repeat(target[:, None], seen, axis=1),
+    )
 
 
 def _observe(state: Level0State) -> Observation:
@@ -355,6 +398,9 @@ def _observe(state: Level0State) -> Observation:
     knobs = jnp.stack([learner.reaction_time, learner.aim_spread, learner.tracking_lag, state.decision_noise])
     learner_area = _area_of(state.centers, state.area_count, learner.position)
     target_area = _area_of(state.centers, state.area_count, target.position)
+    when = state.time - learner.tracking_lag
+    seen = lagged_point(state.seen_times, state.seen_points, when)
+    before = lagged_point(state.seen_times, state.seen_points, when - state.dt)
     return Observation(
         time=state.time,
         position=learner.position,
@@ -365,6 +411,9 @@ def _observe(state: Level0State) -> Observation:
         route_point=_route_point(state.route, state.route_arc, MAX_SPEED * state.time),
         target_position=target.position,
         target_visible=state.visible[learner_area, target_area],
+        target_seen=seen,
+        target_velocity=(seen - before) / state.dt - state.velocity,
+        view_rate=state.view_rate,
     )
 
 
@@ -380,16 +429,49 @@ def _taught(intent: IntentArrays, primitives: jax.Array, slides: jax.Array) -> I
     )
 
 
-def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
-    key, k_lag, k_learner, k_target = jax.random.split(state.key, 4)
+def _applied(state: Level0State, action: IntentArrays, key: jax.Array) -> tuple[IntentArrays, IntentArrays, Any]:
+    """The new intent history, the intent applied this step (held back by the decision noise) and its lag.
+
+    An intent with no view change asks for the motor's own aim: the history keeps its last view changes, and the
+    applied intent carries none."""
+    scripted = action.view_change is None
+    if scripted:
+        action = action._replace(view_change=state.history.view_change[0])
     history = jax.tree.map(lambda past, new: jnp.roll(past, 1, axis=0).at[0].set(new), state.history, action)
     size = state.history.fire.shape[0]
     most = jnp.minimum(jnp.floor(state.decision_noise / state.dt + 1e-6).astype(jnp.int32), size - 1)
-    drawn = jax.random.randint(k_lag, (), 0, most + 1)
+    drawn = jax.random.randint(key, (), 0, most + 1)
     lag = jnp.minimum(drawn, state.lag + 1)
     applied = _taught(jax.tree.map(lambda past: past[lag], history), state.primitives, state.slides)
+    return history, applied._replace(view_change=None) if scripted else applied, lag
+
+
+def _teacher_one(state: Level0State, action: IntentArrays) -> jax.Array:
+    _, k_lag, k_learner, _ = jax.random.split(state.key, 4)
+    _, applied, _ = _applied(state, action._replace(view_change=None), k_lag)
+    learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
+    present = jnp.ones(2, jnp.bool_)
+    nowhere = jnp.zeros(3, jnp.float32)
+    return teacher_view_change(
+        learner, applied, state.time, state.dt, state.motors.position, present, nowhere, jnp.bool_(False), k_learner
+    )
+
+
+@jax.jit
+def teacher_view(state: Level0State, action: IntentArrays) -> jax.Array:
+    """The view change (batch x 2, degrees) of the scripted aim of `action` this step, for every episode: the
+    behaviour-cloning teacher of the learned aim (`mapgen.sim.jaxmotor.teacher_view_change`). The decision noise
+    holds the intent back as `step` does."""
+    result: jax.Array = jax.vmap(_teacher_one)(state, action)
+    return result
+
+
+def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
+    key, k_lag, k_learner, k_target = jax.random.split(state.key, 4)
+    history, applied, lag = _applied(state, action, k_lag)
     now = state.time
     learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
+    before = learner
     target = jax.tree.map(lambda a: a[TARGET], state.motors)
     target_intent = jax.tree.map(lambda a: a[0], idle_intents(1))._replace(
         has_move_point=jnp.bool_(True), move_point=state.target_route[state.target_next]
@@ -400,6 +482,8 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
     no_walk = jnp.bool_(False)
     learner = motor_step(learner, applied, now, state.dt, agents, present, nowhere, no_walk, k_learner)
     target = motor_step(target, target_intent, now, state.dt, agents, present, nowhere, no_walk, k_target)
+    velocity = (learner.position - before.position) / state.dt
+    view_rate = jnp.stack([_wrap(learner.yaw - before.yaw), learner.pitch - before.pitch]) / state.dt
     last = state.route.shape[0] - 1
     reached = jnp.linalg.norm(learner.position - state.route[state.progress]) <= REACHED
     progress = jnp.where(reached, jnp.minimum(state.progress + 1, last), state.progress)
@@ -434,6 +518,10 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
         history=history,
         lag=lag,
         reached=state.reached | near,
+        seen_times=jnp.roll(state.seen_times, 1).at[0].set(time),
+        seen_points=jnp.roll(state.seen_points, 1, axis=0).at[0].set(target.position),
+        velocity=velocity,
+        view_rate=view_rate.astype(jnp.float32),
     )
     return (
         new,
@@ -475,6 +563,7 @@ def reset(key: jax.Array, config: Level0Config) -> tuple[Level0State, Observatio
     centers, neighbors, counts, visible, bounds, sight = (jnp.asarray(a) for a in _map_arrays(config.maps()))
     ranges = jnp.asarray([config.knob_ranges[name] for name in KNOBS], jnp.float32)
     route_points, history = _route_points(config), _history_length(config)
+    seen = _seen_length(config)
 
     keys = jax.random.split(key, config.batch)
     k_next, map_id, motors, route, arc, target_route, noise, past, episode_centers, episode_count = _reset_batch(
@@ -517,6 +606,10 @@ def reset(key: jax.Array, config: Level0Config) -> tuple[Level0State, Observatio
         visible=visible[map_id],
         bounds=bounds[map_id],
         sight=sight[map_id],
+        seen_times=jnp.tile(jnp.asarray([0.0] + [math.nan] * (seen - 1), jnp.float32), (batch, 1)),
+        seen_points=jnp.repeat(motors.position[:, TARGET][:, None], seen, axis=1),
+        velocity=jnp.zeros((batch, 3), jnp.float32),
+        view_rate=jnp.zeros((batch, 2), jnp.float32),
     )
     return state, jax.vmap(_observe)(state)
 
@@ -594,9 +687,11 @@ __all__ = [
     "Rollout",
     "StepInfo",
     "StepResult",
+    "placed",
     "reset",
     "rollout",
     "scores",
     "scripted_policy",
     "step",
+    "teacher_view",
 ]
