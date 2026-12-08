@@ -241,7 +241,11 @@ def test_several_ppo_steps_take_one_device_call_and_no_implicit_transfer(tmp_pat
 
 
 def test_steps_run_together_equal_the_same_steps_run_one_at_a_time(tmp_path: Path) -> None:
-    run = trainer.Trainer(_run_dir(tmp_path, "run"))
+    folder = _run_dir(tmp_path, "run")
+    # The reference below clones the teacher's own states only.
+    run = trainer.Trainer(
+        folder, trainer.read_config(folder / "config.yaml").model_copy(update={"bc_policy_rounds": 0})
+    )
     c = run.config
     base = jax.random.key(c.seed + 1)
     together, logged, played = run.train_steps(run._initial(), base, c.bc_steps + 4)

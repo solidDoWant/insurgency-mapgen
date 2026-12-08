@@ -8,12 +8,15 @@ import numpy as np
 
 from mapgen.sim import aimexam, level0env
 from mapgen.sim.aimstage import AimEnvironment
-from mapgen.sim.trainer import TrainConfig, features
+from mapgen.sim.level0env import scripted_policy
+from mapgen.sim.trainer import TrainConfig, features, to_intent
 
 BC_STEPS = 3000
 # The share of the teacher's static hit rate the warm start must reach. Without the view-error features the
 # same run reaches 0.35 of it; with them 0.49.
 MIN_SHARE = 0.42
+# With rounds on the policy's own states the same run reaches 0.83 of it; without them 0.49.
+MIN_SHARE_WITH_POLICY_STATES = 0.7
 
 
 def _observation(yaw: float, pitch: float, target: tuple[float, float, float]) -> level0env.Observation:
@@ -52,15 +55,20 @@ def test_the_features_hold_the_view_error_to_the_seen_target() -> None:
     assert np.allclose(_error(0.0, 0.0, (100.0, 0.0, 100.0))[2], 0.5, atol=1e-6)
 
 
-def test_a_short_warm_start_copies_the_teacher_with_the_policy_controlled_view() -> None:
+def _share_of_teacher(policy_rounds: int) -> float:
     config = TrainConfig(
-        seed=1, hidden=64, bc_steps=BC_STEPS, bc_episodes=256, bc_batch=1024, exam_episodes=128, rollout_episodes=64
+        seed=1,
+        hidden=64,
+        bc_steps=BC_STEPS,
+        bc_episodes=256,
+        bc_batch=1024,
+        bc_policy_rounds=policy_rounds,
+        exam_episodes=128,
+        rollout_episodes=64,
     )
     env = AimEnvironment(config)
     trainer = env.trainer
     state, _, _ = trainer.train_steps(trainer._initial(), jax.random.key(2), BC_STEPS)
-    from mapgen.sim.level0env import scripted_policy  # noqa: PLC0415
-    from mapgen.sim.trainer import to_intent  # noqa: PLC0415
 
     def learned(obs: level0env.Observation, _key: object) -> object:
         return to_intent(obs, trainer._act(state.params, obs))
@@ -69,4 +77,12 @@ def test_a_short_warm_start_copies_the_teacher_with_the_policy_controlled_view()
     policy = aimexam.kind_scores(learned, exam, config.exam_seed, "static")["hit_rate"]  # type: ignore[arg-type]
     teacher = aimexam.kind_scores(scripted_policy, exam, config.exam_seed, "static")["hit_rate"]
     assert teacher > 0.5
-    assert policy >= MIN_SHARE * teacher
+    return float(policy / teacher)
+
+
+def test_a_short_warm_start_copies_the_teacher_with_the_policy_controlled_view() -> None:
+    assert _share_of_teacher(0) >= MIN_SHARE
+
+
+def test_cloning_on_the_policys_own_states_gets_closer_to_the_teacher() -> None:
+    assert _share_of_teacher(2) >= MIN_SHARE_WITH_POLICY_STATES

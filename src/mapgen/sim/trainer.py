@@ -14,7 +14,9 @@ Training has two parts, counted on one step axis:
 1. Steps 1 to `bc_steps`: behaviour cloning of `level0env.scripted_policy` on scripted episodes of the
    training maps, its aim given as the teacher's view change (`level0env.teacher_view`): mean squared error
    on the move offset and the view change, cross-entropy on the choices, and the value on the scripted
-   returns. The checkpoint at `bc_steps` is the warm start.
+   returns. The checkpoint at `bc_steps` is the warm start. `bc_policy_rounds` times, `bc_steps` is split
+   into equal parts and each new part also learns from scripted-labelled states of the policy's own episodes,
+   because a policy that drifts off the teacher's states meets states the teacher never showed it.
 2. Each later step is one PPO iteration: a batch of whole episodes played on the device (`lax.scan` over
    `level0env.step`, no host transfer inside), then `ppo_epochs` full-batch updates.
 
@@ -144,6 +146,9 @@ class TrainConfig(BaseModel):
     bc_steps: int = Field(default=200, ge=1)
     bc_episodes: int = Field(default=64, ge=1)
     bc_batch: int = Field(default=512, ge=1)
+    # Rounds of behaviour cloning on the states the policy itself reaches (labelled by the teacher), each after an
+    # equal share of `bc_steps`; 0 clones the teacher's own states only.
+    bc_policy_rounds: int = Field(default=2, ge=0)
     # PPO: iterations, episodes per iteration, full-batch updates per iteration.
     ppo_iterations: int = Field(default=100, ge=0)
     rollout_episodes: int = Field(default=64, ge=1)
@@ -472,6 +477,7 @@ class Trainer:
         self._ppo_steps = jax.jit(self._ppo_loop)
         self._act = jax.jit(lambda params, obs: _greedy(*self._apply(params, features(obs))[:2]))
         self._dataset: tuple[Any, Any, Any] | None = None
+        self._policy_rounds = 0
         self.episodes_per_minute: float | None = None
 
     def _reward_weights(self) -> dict[str, float]:
@@ -504,6 +510,57 @@ class Trainer:
         return mean, logits, log_std, value
 
     # Behaviour cloning.
+
+    def _policy_data(self, params: Any, round_: int) -> tuple[Any, Any, Any]:
+        """Features, teacher actions and teacher returns of `bc_episodes` episodes played by the greedy
+        policy `params`: the states it reaches, each labelled with the action the scripted controller takes there."""
+        c = self.config
+        env = Level0Config(batch=c.bc_episodes, episode_seconds=c.episode_seconds)
+        k_reset, k_play = jax.random.split(jax.random.fold_in(jax.random.key(c.seed + 3), round_))
+        state, obs = level0env.reset(k_reset, env)
+        observations, labels, rewards = [], [], []
+        for k in jax.random.split(k_play, env.steps):
+            teacher = level0env.scripted_policy(obs, k)
+            observations.append(obs)
+            labels.append(teacher_actions(state, obs, teacher))
+            result = level0env.step(state, to_intent(obs, self._act(params, obs)))
+            rewards.append(result.reward)
+            state, obs = result.state, result.observation
+        stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *observations)
+        returns = _returns(jnp.stack(rewards), c.gamma)
+        flat = jax.vmap(features)(stacked)
+        return (
+            flat.reshape(-1, FEATURES),
+            jnp.stack(labels).reshape(-1, ACTION),
+            returns.reshape(-1),
+        )
+
+    def _add_policy_data(self, params: Any, step: int, base: Any) -> None:
+        """Adds the states of the policy to the cloning data when `step` is at or past the start of a part of
+        `bc_steps` whose data is missing. A run resumed inside the cloning part has lost the earlier parts' data,
+        so it replays the cloning from the start (it is deterministic) to rebuild them: a resumed run equals an
+        uninterrupted one."""
+        c = self.config
+        part = max(c.bc_steps // (c.bc_policy_rounds + 1), 1)
+        wanted = min(step // part, c.bc_policy_rounds)
+        if self._policy_rounds >= wanted:
+            return
+        if self._policy_rounds == wanted - 1 and step == wanted * part:
+            self._append(self._policy_data(params, wanted), wanted)
+            return
+        self._dataset, self._policy_rounds = None, 0
+        replay = self._initial()
+        for round_ in range(1, wanted + 1):
+            first, many = jax.device_put(np.int32((round_ - 1) * part)), jax.device_put(np.int32(part))
+            weights, opt_state, _ = self._bc_steps(
+                replay.params, replay.opt_state, base, first, many, data=self._bc_data()
+            )
+            replay = _State(weights, opt_state, round_ * part)
+            self._append(self._policy_data(weights, round_), round_)
+
+    def _append(self, new: tuple[Any, Any, Any], round_: int) -> None:
+        self._dataset = tuple(jnp.concatenate([a, b]) for a, b in zip(self._bc_data(), new, strict=True))  # type: ignore[assignment]
+        self._policy_rounds = round_
 
     def _bc_data(self) -> tuple[Any, Any, Any]:
         """Features, scripted actions and scripted returns of `bc_episodes` scripted training episodes."""
@@ -657,7 +714,9 @@ class Trainer:
         played = 0
         while count > 0:
             if state.step < c.bc_steps:
-                n = min(count, c.bc_steps - state.step)
+                part = max(c.bc_steps // (c.bc_policy_rounds + 1), 1)
+                self._add_policy_data(state.params, state.step, base)
+                n = min(count, c.bc_steps - state.step, part - state.step % part)
                 first, many = jax.device_put(np.int32(state.step)), jax.device_put(np.int32(n))
                 params, opt_state, logged = self._bc_steps(
                     state.params, state.opt_state, base, first, many, data=self._bc_data()
