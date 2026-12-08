@@ -43,7 +43,7 @@ from mapgen.sim.features import CurriculumStage
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, IntentArrays, MotorState, idle_intents, motor_state, motor_step
 from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.micromaps import JITTER, SPACING, MicroMap, micro_maps, split
-from mapgen.sim.regions import Region, RegionSource, sample_regions
+from mapgen.sim.regions import SIGHT_GRID, Region, RegionSource, sample_regions
 from mapgen.sim.settings import DEFAULT_KNOBS
 
 jaxcache.configure()
@@ -195,6 +195,8 @@ class Level0State(NamedTuple):
     centers: Any  # A x 3: the area centres of the episode's map
     area_count: Any
     visible: Any  # A x A: which areas see each other
+    bounds: Any  # A x 4: each area's rectangle (min x, min y, max x, max y)
+    sight: Any  # A x A x G x G: whether the eye in area i sees an eye at each grid point of area j
 
 
 class StepInfo(NamedTuple):
@@ -206,7 +208,7 @@ class StepInfo(NamedTuple):
     counted: Any
     reached: Any  # the bot has reached the goal by the end of the step
     fell: Any  # the bot is fallen at the end of the step
-    exposed: Any  # the target's area sees the agent's
+    exposed: Any  # the target's eye sees the agent's eye
 
 
 class StepResult(NamedTuple):
@@ -239,14 +241,35 @@ def _map_arrays(maps: tuple[MicroMap | Region, ...]) -> tuple[np.ndarray, ...]:
     counts = np.zeros(len(maps), np.int32)
     # A micro-map is open ground: every area sees every other.
     visible = np.ones((len(maps), areas, areas), np.bool_)
+    bounds = np.zeros((len(maps), areas, 4), np.float32)
+    sight = np.ones((len(maps), areas, areas, SIGHT_GRID, SIGHT_GRID), np.bool_)
     for i, m in enumerate(maps):
         centers[i, : len(m.centers)] = m.centers
         counts[i] = len(m.centers)
         for a, near in enumerate(m.neighbors):
             neighbors[i, a, : len(near)] = near
         if isinstance(m, Region):
-            visible[i, : len(m.centers), : len(m.centers)] = m.visible
-    return centers, neighbors, counts, visible
+            n = len(m.centers)
+            visible[i, :n, :n] = m.visible
+            if m.sight is None or m.bounds is None:
+                sight[i, :n, :n] = m.visible[:, :, None, None]
+            else:
+                sight[i, :n, :n] = m.sight
+                bounds[i, :n] = m.bounds
+    return centers, neighbors, counts, visible, bounds, sight
+
+
+def seen_from(state: Level0State, target_area: jax.Array, point: jax.Array) -> jax.Array:
+    """Whether the eye of a player in area `target_area` sees the eye of a player standing at `point`.
+
+    The point picks the grid point of its nearest area that is nearest to it, so a player behind cover in a
+    large area is not seen as the whole area is."""
+    area = _area_of(state.centers, state.area_count, point)
+    x0, y0, x1, y1 = state.bounds[area]
+    last = SIGHT_GRID - 1
+    ix = jnp.clip(jnp.round((point[0] - x0) / jnp.maximum(x1 - x0, 1e-3) * last), 0, last).astype(jnp.int32)
+    iy = jnp.clip(jnp.round((point[1] - y0) / jnp.maximum(y1 - y0, 1e-3) * last), 0, last).astype(jnp.int32)
+    return jnp.asarray(state.sight[target_area, area, ix, iy])
 
 
 def _area_of(centers: jax.Array, count: jax.Array, point: jax.Array) -> jax.Array:
@@ -387,7 +410,7 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
     reached_now = near & ~state.reached
     route_now = _route_point(state.route, state.route_arc, MAX_SPEED * time)
     fell = learner.position[2] < route_now[2] - FALL_DEPTH
-    exposed = state.visible[_area_of(state.centers, state.area_count, target.position), area]
+    exposed = seen_from(state, _area_of(state.centers, state.area_count, target.position), learner.position)
     reward = (
         -state.weights[0] * path_error
         + state.weights[1] * hit.astype(jnp.float32)
@@ -444,7 +467,7 @@ def _reset_batch(  # noqa: PLR0917
 def reset(key: jax.Array, config: Level0Config) -> tuple[Level0State, Observation]:
     """`config.batch` new episodes from `key`: maps of the configured side of the split, routes, targets
     and knobs."""
-    centers, neighbors, counts, visible = (jnp.asarray(a) for a in _map_arrays(config.maps()))
+    centers, neighbors, counts, visible, bounds, sight = (jnp.asarray(a) for a in _map_arrays(config.maps()))
     ranges = jnp.asarray([config.knob_ranges[name] for name in KNOBS], jnp.float32)
     route_points, history = _route_points(config), _history_length(config)
 
@@ -487,6 +510,8 @@ def reset(key: jax.Array, config: Level0Config) -> tuple[Level0State, Observatio
         centers=episode_centers,
         area_count=episode_count,
         visible=visible[map_id],
+        bounds=bounds[map_id],
+        sight=sight[map_id],
     )
     return state, jax.vmap(_observe)(state)
 
