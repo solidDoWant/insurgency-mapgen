@@ -1,6 +1,8 @@
 """The movement exam records how near the bot stopped to its goal."""
 
-from mapgen.sim.movementexam import scores
+import numpy as np
+
+from mapgen.sim.movementexam import scores, stopping_distances
 
 
 def _episode(kind: str, final: float, closest: float) -> dict[str, object]:
@@ -24,3 +26,10 @@ def test_scores_give_final_and_closest_distance_per_kind() -> None:
     assert out["final_distance_drop"] == 7.0
     assert out["final_distance"] == 25.0  # median of 7, 10, 20, 30, 40, 50
     assert out["reach_radius"] == 48.0
+
+
+def test_an_episode_that_passes_the_goal_and_moves_away_has_a_closest_distance_below_its_final() -> None:
+    steps = np.array([[50.0, 30.0], [10.0, 30.0], [40.0, 30.0]])  # episode 0 passes close, episode 1 never moves
+    final, closest = stopping_distances(steps)
+    assert final.tolist() == [40.0, 30.0]
+    assert closest.tolist() == [10.0, 30.0]

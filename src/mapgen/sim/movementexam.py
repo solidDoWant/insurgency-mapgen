@@ -65,6 +65,11 @@ def _area_walk(region: Any, points: np.ndarray) -> list[int]:
     return [int(np.argmin(np.linalg.norm(centers - p, axis=-1))) for p in points]
 
 
+def stopping_distances(distances: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """From the distance to the goal at each step (steps x episodes): the last one and the smallest one."""
+    return distances[-1], distances.min(axis=0)
+
+
 def play(policy: Policy, config: Level0Config, seed: int) -> list[dict[str, Any]]:
     """One record per episode: terrain `kind`, `reached`, `time`, `fell`, and the distance to the goal at the end
     of the episode (`final_distance`) and at its closest (`closest_distance`)."""
@@ -83,8 +88,7 @@ def play(policy: Policy, config: Level0Config, seed: int) -> list[dict[str, Any]
         for i in range(batch)
     ]
     reached = np.zeros(batch, bool)
-    closest = np.full(batch, np.inf)
-    final = np.zeros(batch)
+    distances = []
     time = np.full(batch, config.episode_seconds, np.float64)
     fell = np.zeros(batch, bool)
     for k in jax.random.split(k_policy, config.steps):
@@ -93,14 +97,14 @@ def play(policy: Policy, config: Level0Config, seed: int) -> list[dict[str, Any]
         position = np.asarray(state.motors.position)[:, LEARNER]
         now = float(np.asarray(state.time)[0])
         distance = np.linalg.norm(position - goals, axis=-1)
-        closest = np.minimum(closest, distance)
-        final = distance
+        distances.append(distance)
         near = distance <= REACH_RADIUS
         first = near & ~reached
         time[first] = now
         reached |= near
         due = np.asarray(obs.route_point)
         fell |= position[:, 2] < due[:, 2] - FALL_DEPTH
+    final, closest = stopping_distances(np.stack(distances))
     return [
         {
             "kind": kinds[i],
