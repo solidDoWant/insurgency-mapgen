@@ -212,6 +212,28 @@ class PlanTest(unittest.TestCase):
         moved = pr(10, 2, head="c" * 40, reviews=[review("changes", "a" * 40)])
         self.assertEqual(keys(plan_for(snap([issue(2, status="status:in-review")], [moved]), cfg=REVIEWED)), ["reviewer:pr-10"])
 
+    def test_fixer_that_found_nothing_is_not_launched_again_on_the_same_heads(self):
+        sn = snap([issue(2, status="status:in-review")], [pr(10, 2, mergeable="CONFLICTING")])
+        self.assertEqual(keys(plan_for(sn)), ["fixer:pr-10"])
+        noop = {"fixer:pr-10": {"head": "h" * 40, "master": "m1", "count": 1}}
+        plan = plan_for(sn, state={"fixer_noop": noop, "master_sha": "m1"})
+        self.assertEqual(keys(plan), [])
+        self.assertIn("fixer:pr-10", [k for k, _ in plan.skipped])
+        # A new master head allows one more run; a new PR head allows it again.
+        self.assertEqual(keys(plan_for(sn, state={"fixer_noop": noop, "master_sha": "m2"})), ["fixer:pr-10"])
+        moved = snap([issue(2, status="status:in-review")], [pr(10, 2, head="n" * 40, mergeable="CONFLICTING")])
+        self.assertEqual(keys(plan_for(moved, state={"fixer_noop": noop, "master_sha": "m1"})), ["fixer:pr-10"])
+
+    def test_armed_conflicting_pr_obeys_the_fixer_record_too(self):
+        sn = snap([issue(2, status="status:in-review")], [pr(10, 2, mergeable="CONFLICTING", auto=True)])
+        noop = {"fixer:pr-10": {"head": "h" * 40, "master": "m1", "count": 1}}
+        self.assertEqual(keys(plan_for(sn, state={"fixer_noop": noop, "master_sha": "m1"})), [])
+
+    def test_second_empty_fixer_run_stops_the_fixer_whatever_master_does(self):
+        sn = snap([issue(2, status="status:in-review")], [pr(10, 2, mergeable="CONFLICTING")])
+        noop = {"fixer:pr-10": {"head": "h" * 40, "master": "m2", "count": 2}}
+        self.assertEqual(keys(plan_for(sn, state={"fixer_noop": noop, "master_sha": "m3"})), [])
+
     def test_conflicting_unreviewed_pr_does_not_wait_for_ci(self):
         sn = snap([issue(2, status="status:in-review")], [pr(10, 2, check="missing", mergeable="CONFLICTING")])
         self.assertEqual(keys(plan_for(sn, cfg=REVIEWED)), ["reviewer:pr-10"])
@@ -1063,6 +1085,20 @@ class SchedulerTest(unittest.TestCase):
     def write_config(self, text):
         (self.repo / ".pm").mkdir(exist_ok=True)
         (self.repo / ".pm" / "scheduler.json").write_text(text)
+
+    def test_replay_of_a_redundant_conflicting_pr_launches_the_fixer_twice_then_wakes_the_planner(self):
+        sn = snap([issue(2, status="status:in-review")], [pr(10, 2, mergeable="CONFLICTING")])
+        self.sched.heads = {10: "h" * 40}
+        launches = 0
+        for i in range(63):  # one poll about every 28 s, as in the incident; master moves once, at poll 20
+            self.sched.state["master_sha"] = "m1" if i < 20 else "m2"
+            plan = s.build_plan(sn, self.sched.state, CFG, {}, NOW)
+            if "fixer:pr-10" in keys(plan):
+                launches += 1
+                self.sched.note_fixer_noop("fixer:pr-10", 10)
+        self.assertEqual(launches, 2)
+        wakes = [r for r in self.sched.state["planner"]["pending"] if "PR #10" in r]
+        self.assertEqual(len(wakes), 1)
 
     def test_config_change_applies_on_the_next_poll(self):
         self.disable_planner()

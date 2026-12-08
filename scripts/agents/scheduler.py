@@ -942,6 +942,20 @@ class Plan:
     undone: list = field(default_factory=list)  # [pr] finished PRs held back: the body lists undone steps
 
 
+def fixer_noop_reason(state: dict, pr: "PR") -> str | None:
+    """Why the merge-fixer must not run on this PR now, or None. A fixer session that ended `done` without a push
+    leaves a record of the PR head and master head it saw; the same pair gives the same answer, so it is not asked
+    again. After two such sessions on one PR head the planner decides instead."""
+    rec = (state.get("fixer_noop") or {}).get(f"fixer:pr-{pr.number}")
+    if not rec or rec["head"] != pr.head_sha:
+        return None
+    if rec["count"] >= 2:
+        return "merge-fixer found nothing to do twice on this head; waiting for the planner or a new head"
+    if rec["master"] == (state.get("master_sha") or ""):
+        return "merge-fixer found nothing to do on this head and master head"
+    return None
+
+
 def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.datetime) -> Plan:
     plan = Plan([], [], [], [], [])
     phase = current_phase(snap, cfg)
@@ -966,6 +980,11 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
     def add(job):
         if job.key in keys:
             return  # already queued with a higher priority
+        if job.role == "merge-fixer" and job.pr in snap.prs:
+            why = fixer_noop_reason(state, snap.prs[job.pr])
+            if why:
+                plan.skipped.append((job.key, why))
+                return
         record = gave_up.get(job.key)
         if record:
             if gave_up_holds(record):
@@ -1844,8 +1863,26 @@ class Scheduler:
         elif key.startswith("special:") and outcome == "ok" and (handoff or {}).get("state") not in ("incomplete", "wait-pr"):
             self.state["specials"].pop(run.get("special_id") or key.split(":", 1)[1], None)
             self.state["sessions"].pop(key, None)
+        if run["role"] == "merge-fixer" and outcome == "ok" and (handoff or {}).get("state") == "done" and run.get("pr"):
+            self.note_fixer_noop(key, run["pr"])
         if handoff and handoff["state"] in ("blocked", "question"):
             self.planner_reason(f"{key} handed back {handoff['state']}: see its report in sched-status")
+
+    def note_fixer_noop(self, key: str, pr: int) -> None:
+        """Remembers a merge-fixer session that ended `done`. The head is the latest polled one: a push by the fixer
+        shows up as a different head at the next poll, which lifts the record."""
+        head, master = self.heads.get(pr), self.state.get("master_sha") or ""
+        table = self.state.setdefault("fixer_noop", {})
+        rec = table.get(key)
+        if rec and rec["head"] == head:
+            if rec["master"] != master:
+                rec["count"] += 1
+                rec["master"] = master
+        else:
+            rec = table[key] = {"head": head, "master": master, "count": 1}
+        if rec["count"] == 2:
+            self.planner_reason(f"merge-fixer cannot resolve PR #{pr}: it ended done twice without a push on head "
+                                f"{(head or '')[:10]}; close the PR or send it back to its worker")
 
     def record_failure(self, key, run, info, rc, stderr_text) -> None:
         cfg = self.cfg
@@ -2219,7 +2256,7 @@ class Scheduler:
             self.state["failures"].pop(key, None)
             self.state["gave_up"].pop(key, None)
             self.event("cleanup", key=key, issue=issue, pr=pr)
-        for table in ("failures", "gave_up", "rounds_ack"):
+        for table in ("failures", "gave_up", "rounds_ack", "fixer_noop"):
             for key in list(self.state.get(table, {})):
                 if key in busy_keys or key == "planner" or key.startswith(("special:", "test:")):
                     continue
@@ -2554,6 +2591,7 @@ class Scheduler:
         self.cleanup_closed(snap)
         self.classify_failures(snap)
         holds = self.holds()
+        self.state["master_sha"] = self.git("rev-parse", "origin/master", check=False).stdout.strip()
         plan = build_plan(snap, self.state, self.cfg, holds, now)
         self.heads = {n: pr.head_sha for n, pr in snap.prs.items()}
         for key, issue, pr, why, head in plan.gave_up:
