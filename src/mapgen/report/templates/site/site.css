@@ -571,3 +571,7 @@ figure.view { margin: 0; }
 .ckpt .table-wrap { overflow-x: auto; }
 .ckpt th, .ckpt td { white-space: nowrap; overflow-wrap: normal; word-break: keep-all; }
 .ckpt td.metric { white-space: normal; min-width: 6rem; }
+svg .better-label { fill: var(--muted, currentColor); font-size: 10px; letter-spacing: .04em; }
+.metric-group { margin: 0 0 1.5rem; }
+.metric-head { margin: 0 0 .25rem; }
+.metric-head .dir { font-size: .8em; font-weight: 500; opacity: .75; }

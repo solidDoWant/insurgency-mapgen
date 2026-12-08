@@ -133,7 +133,8 @@
     d.series.forEach(function (s) { s.pts.forEach(function (p) { all.push(p.y); }); });
     refs.forEach(function (r) { all.push(r.v); });
     var lo = Math.min.apply(null, all), hi = Math.max.apply(null, all);
-    var span = hi - lo || Math.abs(hi) || 1;
+    // a flat line is not zoomed into its noise: the axis spans at least 10 % of the largest value
+    var span = Math.max(hi - lo, 0.1 * Math.max(Math.abs(hi), Math.abs(lo)), 1e-9);
     var st = niceStep(span * 1.15, narrow ? 4 : 5);
     var y0 = Math.floor((lo - span * 0.06) / st) * st, y1 = Math.ceil((hi + span * 0.06) / st) * st;
     // a chart of a share that cannot be negative starts at zero, unless a value is below it
@@ -190,11 +191,18 @@
       svgEl("text", { "class": r.kinds.indexOf("thr") >= 0 ? "t-strong" : "t-ink", x: m.l + 5, y: below ? yy + 13 : yy - 5 }, svg, r.label);
     });
     // regression and cursor markers
-    var regs = (ds.regress || "").split(/[ ,]+/).map(num).filter(function (x) { return x !== null; });
+    // only the marks of this chart's own metric, and only those inside its x range
+    var regInfo = {};
+    var regs = [];
+    try { JSON.parse(ds.regress || "[]").forEach(function (r) { if (r.x >= xmin && r.x <= xmax) { regs.push(r.x); regInfo[r.x] = r.text; } }); } catch (e) { regs = []; }
     regs.forEach(function (rx) {
-      svgEl("line", { "class": "reg-line", x1: X(rx), x2: X(rx), y1: m.t - 6, y2: m.t + ph }, svg);
-      svgEl("text", { "class": "reg-label", x: X(rx), y: m.t - 8, "text-anchor": "middle" }, svg, "✘ REGRESSION " + rx);
+      var ln = svgEl("line", { "class": "reg-line", x1: X(rx), x2: X(rx), y1: m.t - 6, y2: m.t + ph }, svg);
+      svgEl("title", {}, ln, regInfo[rx]);
+      svgEl("text", { "class": "reg-label", x: X(rx), y: m.t - 8, "text-anchor": "middle" }, svg, "✘");
     });
+    if (ds.better === "higher" || ds.better === "lower") {
+      svgEl("text", { "class": "better-label", x: m.l + 4, y: m.t - 6 }, svg, "better " + (ds.better === "higher" ? "↑" : "↓"));
+    }
     var cur = num(ds.cursor);
     if (cur !== null) {
       svgEl("line", { "class": "cursor-line", x1: X(cur), x2: X(cur), y1: m.t - 4, y2: m.t + ph }, svg);
@@ -219,7 +227,7 @@
     ends.forEach(function (e) {
       var ex = X(e.p.x) + 9;
       svgEl("text", { "class": "t-strong", x: ex, y: e.y + (narrow || single ? 4 : -1) }, svg, e.p.raw + unit);
-      if (!narrow && !single) svgEl("text", { x: ex, y: e.y + 11 }, svg, e.s.name.replace(/ maps$/, ""));
+      if (!narrow) svgEl("text", { x: ex, y: e.y + (single ? 16 : 11) }, svg, e.s.name.replace(/ maps$/, ""));
     });
 
     // hover layer
@@ -245,7 +253,7 @@
         html += '<div class="row"><i class="sw" style="color:var(--s-' + s.key + ')"></i><span>' + esc(s.name) + "</span><b>" + esc(p.raw + unit) + "</b></div>";
       });
       refs.forEach(function (r) { html += '<div class="row"><i></i><span>' + esc(r.kinds.map(function (k) { return REF_NAMES[k]; }).reverse().join(" = ")) + "</span><b>" + r.v + "</b></div>"; });
-      if (regs.indexOf(px) >= 0) html += '<div class="warn">✘ Regression at ' + px + "</div>";
+      if (regs.indexOf(px) >= 0) html += '<div class="warn">' + esc(regInfo[px]) + "</div>";
       var scale = svg.getBoundingClientRect().width / W || 1;
       var my = ys.length ? ys.reduce(function (a, b) { return a + b; }, 0) / ys.length : m.t + ph / 2;
       showTip(plot, html, cx * scale, my * scale);

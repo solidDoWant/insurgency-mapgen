@@ -1,0 +1,123 @@
+"""The plain-English label, description and better direction of every exam metric, in one table.
+
+The dashboard and `docs/dev/sim-dashboard.md` read this table, so they say the same thing. A metric key is a
+family name, optionally followed by the kind of exam episode it was measured on (`reach_rate_flat`,
+`hit_rate_static`); the per-kind variants of one family are shown together under the family.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Final
+
+ARROW: Final = {"higher": "↑", "lower": "↓"}
+
+
+@dataclass(frozen=True)
+class Family:
+    key: str
+    label: str
+    description: str  # one line; `{scope}` is replaced by the scope of the variant, or removed
+    better: str
+    scope: str = ""  # how a kind reads, for example "on {kind} ground"
+
+
+FAMILIES: Final[tuple[Family, ...]] = (
+    Family(
+        "reach_rate",
+        "Reach rate",
+        "Share of exam episodes where the bot reached its goal{scope}",
+        "higher",
+        ", {kind} regions only",
+    ),
+    Family(
+        "time",
+        "Time to goal",
+        "Mean seconds the bot took to reach its goal{scope}",
+        "lower",
+        ", {kind} regions only",
+    ),
+    Family(
+        "fall_rate",
+        "Fall rate",
+        "Share of exam episodes where the bot fell{scope}",
+        "lower",
+        ", {kind} regions only",
+    ),
+    Family(
+        "hit_rate",
+        "Hit rate",
+        "Share of shots that hit the target{scope}",
+        "higher",
+        ", {kind} targets only",
+    ),
+    Family(
+        "exposed_seconds",
+        "Seconds in sight",
+        "Mean seconds the bot stood in the target's line of sight{scope}",
+        "lower",
+        ", {kind} scenario only",
+    ),
+    Family(
+        "success",
+        "Throws on target",
+        "Share of grenade throws that went off close to the target{scope}",
+        "higher",
+        ", {kind} throws only",
+    ),
+    Family(
+        "error",
+        "Landing error",
+        "Mean distance in map units from where the grenade went off to the target{scope}",
+        "lower",
+        ", {kind} throws only",
+    ),
+    Family(
+        "dwell",
+        "Seconds on the ground",
+        "Mean seconds the grenade lay on the ground before it went off{scope}",
+        "lower",
+        ", {kind} throws only",
+    ),
+    Family("path_error", "Path error", "Mean distance in map units from the bot to its route", "lower"),
+    Family("return", "Return", "Mean total reward of an exam episode", "higher"),
+    Family(
+        "lives_ratio",
+        "Lives ratio",
+        "Enemy lives the bots took for each life they lost",
+        "higher",
+    ),
+    Family("objective_success", "Objectives taken", "Share of exam rounds where the bots took the objective", "higher"),
+    Family("win_rate", "Round win rate", "Share of exam rounds the bots won", "higher"),
+)
+
+
+@dataclass(frozen=True)
+class MetricHelp:
+    family: str  # the key of the family
+    label: str  # the family's label, for the group
+    kind: str  # the variant ("flat"), or "" for a metric with none
+    description: str
+    better: str
+
+    @property
+    def arrow(self) -> str:
+        return ARROW[self.better]
+
+    @property
+    def variant_label(self) -> str:
+        return f"{self.label}, {self.kind.replace('_', ' ')}" if self.kind else self.label
+
+
+def help_for(key: str) -> MetricHelp | None:
+    """The help of a metric key, or None when no family matches it."""
+    for family in sorted(FAMILIES, key=lambda f: -len(f.key)):
+        if key == family.key:
+            kind = ""
+        elif key.startswith(family.key + "_"):
+            kind = key[len(family.key) + 1 :]
+        else:
+            continue
+        scope = family.scope.format(kind=kind.replace("_", " ")) if kind and family.scope else ""
+        return MetricHelp(family.key, family.label, kind, family.description.format(scope=scope), family.better)
+    return None

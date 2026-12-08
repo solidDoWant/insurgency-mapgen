@@ -218,7 +218,9 @@ def test_charts_carry_their_numbers_in_a_values_table(built: Path) -> None:
         assert '<details class="values">' in figure
         assert '<table class="data">' in figure
     assert 'data-better="higher"' in html
-    assert 'data-regress="4500"' in html
+    marks = re.search(r'data-regress="([^"]*)"', html)
+    assert marks is not None
+    assert "4500" in marks.group(1)
 
 
 def test_episode_chart_names_health_and_ammo_not_the_map_splits(built: Path) -> None:

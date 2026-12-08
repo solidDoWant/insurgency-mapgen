@@ -8,6 +8,7 @@ shows. A series keeps its key on every page: `train`, `hold`, `health` and `ammo
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from html import escape
 from typing import Final
@@ -33,7 +34,7 @@ def number(value: float) -> str:
 class Series:
     cls: str  # one of the LEGEND keys
     points: tuple[tuple[float, float], ...]
-    bad: frozenset[float] = frozenset()  # x values drawn as a regression mark
+    bad: tuple[tuple[float, str], ...] = ()  # (x, what regressed) of each regression mark of this chart
 
 
 @dataclass(frozen=True)
@@ -68,9 +69,10 @@ def line_chart(
             attrs.append(f'data-ref-{h.cls}-label="{escape(h.label, quote=True)}"')
     if better:
         attrs.append(f'data-better="{better}"')
-    regress = sorted({x for s in series for x in s.bad})
+    regress = sorted({(x, text) for s in series for x, text in s.bad})
     if regress:
-        attrs.append(f'data-regress="{",".join(number(x) for x in regress)}"')
+        marks = json.dumps([{"x": x, "text": text} for x, text in regress], ensure_ascii=False)
+        attrs.append(f'data-regress="{escape(marks, quote=True)}"')
     if floor_zero:
         attrs.append('data-floor-zero="1"')
     if unit:
