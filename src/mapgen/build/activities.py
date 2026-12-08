@@ -20,6 +20,7 @@ import contextlib
 import datetime
 import functools
 import hashlib
+import json
 import logging
 import math
 import os
@@ -41,12 +42,14 @@ from temporalio.exceptions import ApplicationError
 
 from mapgen.build import calibrate_job as cj
 from mapgen.build import engine_check as ec
+from mapgen.build import engine_damage as ed
 from mapgen.build import leader_spots, telemetry
 from mapgen.build import objective as obj
 from mapgen.build import playtest as pt
 from mapgen.build import plugin_source as ps
 from mapgen.build import theater as th
 from mapgen.build import theater_classes as tc
+from mapgen.build import theater_compare as tcmp
 from mapgen.build.aim import to_json as aim_json
 from mapgen.build.aim_range import to_json as aim_range_json
 from mapgen.build.brain import BrainServer, attacker_brain, brain_port, brain_seed, recording_name
@@ -513,6 +516,13 @@ def _write_engine_results(
         (folder / ec.AIM_RANGE_FILE).write_text(aim_range_json(aim_range), encoding="utf-8")
         written.append(ec.AIM_RANGE_FILE)
     return written
+
+
+def _write_theater_compare(folder: Path, theater: th.Theater, measure: dict[str, object]) -> list[str]:
+    """Write ``theater_compare.json``, the measurements against the theater's values; its name."""
+    comparison = tcmp.compare(json.loads(th.report_json(theater)), measure)
+    (folder / ec.THEATER_COMPARE_FILE).write_text(tcmp.to_json(comparison), encoding="utf-8")
+    return [ec.THEATER_COMPARE_FILE]
 
 
 class BuildActivities:
@@ -1634,10 +1644,7 @@ class BuildActivities:
         folder = self.folder(request.build_id, request.map_name)
         try:
             # The measurement puppet buys each weapon with a Security class that can carry it.
-            slots = tc.read_weapon_slots(
-                self.paths.server_root / pt.GAME / th.VPK_NAME, sorted(request.weapons), request.theater
-            )
-            lanes = ec.plan(request.weapons, slots)
+            lanes, found = self._engine_plan(request)
         except (ec.EngineCheckError, th.TheaterError) as exc:
             raise ApplicationError(str(exc), non_retryable=True) from exc
         result = EngineCheckResult(status="ok")
@@ -1690,8 +1697,21 @@ class BuildActivities:
             result.errors.append(f"the run logs do not read: {exc}")
             return result
         result.files += _write_engine_results(folder, measure, aim, aim_range)
+        if request.damage and found is not None:
+            result.files += _write_theater_compare(folder, found, measure)
         result.finish_seconds = round(self.clock() - lanes_ended, 1)
         return result
+
+    def _engine_plan(self, request: EngineCheckInput) -> tuple[list[list[ec.EngineRun]], th.Theater | None]:
+        """The lanes of the check, and the theater the server plays (``None`` when the server has none)."""
+        found = tc.read_theater(self.paths.server_root / pt.GAME / th.VPK_NAME, request.theater)
+        slots = None if found is None else tc.weapon_slots(found, sorted(request.weapons))
+        work = None
+        if request.damage:
+            if found is None:
+                raise ec.EngineCheckError("the damage lane needs the server's theater, and the server has none")
+            work = ed.damage_work(found, request.damage_armour)
+        return ec.plan(request.weapons, slots, work), found
 
     def _engine_servers(
         self, map_name: str, folder: Path, plugin: Path | None, count: int

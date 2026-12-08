@@ -1372,3 +1372,14 @@ class _FakeClient:
 def test_build_state_is_running_while_its_first_activity_runs(pending_state: int | None, expected: str) -> None:
     known = asyncio.run(_workflow_state(_FakeClient(pending_state), "build-x"))  # type: ignore[arg-type]
     assert known == (expected, None)
+
+
+def test_an_engine_check_upload_reads_the_damage_options_and_refuses_armour_without_damage() -> None:
+    options, _, _ = read_engine_check_upload(
+        make_tar(engine_check_files(damage=True, damage_armour=["gear_a"], theater="tug39"))
+    )
+    assert options.damage is True
+    assert options.damage_armour == ["gear_a"]
+    for bad in ({"damage_armour": ["gear_a"]}, {"damage": True, "damage_armour": [f"g{n}" for n in range(9)]}):
+        with pytest.raises(UploadError):
+            read_engine_check_upload(make_tar(engine_check_files(**bad)))

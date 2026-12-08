@@ -16,6 +16,9 @@ play at the same time (a lane plays its runs one after the other):
   drop on death. A death try needs a teammate next to the body, so the run starts two puppets.
 - ``pickup``: the pickup and drop steps (``PICKUP_STEPS``)
   of ``PICKUP_ITEMS``. A teammate puppet dies with each item, so the run also starts two puppets.
+- ``damage-1``, ``damage-2``, ...: only when the check asks for the damage lane (``DamageWork``). The
+  weapon=ammo pairs go in runs of at most ``DAMAGE_PAIRS_PER_RUN``, each run on the lane with the least
+  planned time so far; ``theater_compare.json`` then holds the comparison with the theater.
 - ``ladder``, after ``grenade`` on its round server: the ladder, crouch and lean steps (``LADDER_STEPS``),
   with the kit of ``aim_range_weapon``.
 
@@ -48,7 +51,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from mapgen.build.aim import read_aim
 from mapgen.build.aim_range import read_aim_range
@@ -61,6 +64,7 @@ MAP_NAME = MEASURE_FIXTURE
 MEASURE_FILE = "measure.json"
 AIM_FILE = "aim.json"
 AIM_RANGE_FILE = "aim_range.json"
+THEATER_COMPARE_FILE = "theater_compare.json"
 # The offsets file of the aim-range run, under the game folder of its round server.
 AIM_RANGE_OFFSETS = "addons/sourcemod/data/mapgen_aim_range.txt"
 # The walls of fixture_measure's aim-distance station, in units from the eye.
@@ -119,6 +123,11 @@ PICKUP_PUPPETS = 2
 # The climbs, the exits and the crouches at the ladder and the low gaps, and the leans in each stance; they
 # need no weapon of their own.
 LADDER_RUN = "ladder"
+# The damage lane: the plugin takes at most 8 weapon=ammo pairs and 8 armour items in a run.
+DAMAGE_RUN = "damage"
+DAMAGE_PAIRS_PER_RUN = 8
+MAX_DAMAGE_ARMOUR = 8
+MAX_DAMAGE_RUNS = 4
 LADDER_STEPS = ("ladder", "ladder_exit", "crouch", "crouch_gap", "lean")
 # Every run name a plan can hold; the build service serves only the files of these runs.
 RUN_NAMES = (
@@ -130,6 +139,7 @@ RUN_NAMES = (
     GRENADE_RUN,
     PICKUP_RUN,
     LADDER_RUN,
+    *(f"{DAMAGE_RUN}-{number}" for number in range(1, MAX_DAMAGE_RUNS + 1)),
 )
 # The plugin's last line of every run, the fire-control test's included, whether it passed or failed.
 MEASURE_END = "mapgen_puppet measure_done "
@@ -178,6 +188,9 @@ STEP_COST_SECONDS = {
     "crouch_gap": 25,
     # Not yet measured: 9 tries, each a settle of 2 game seconds in its stance and a lean held 1.5.
     "lean": 10,
+    # Not yet measured: one weapon and one armour item (or none): 7 hit groups at 2 distances, each a settle
+    # and up to a few bullets a gap apart.
+    "damage": 30,
 }
 # The reloads and the slide of a sniper or a shotgun take longer: they reload one round at a time.
 CLASS_SCALE = {"sniper": 1.4, "shotgun": 1.4}
@@ -293,6 +306,51 @@ def class_slots_value(weapons: Sequence[str], slots: Mapping[str, tuple[int, int
     return ",".join(f"{weapon}={slots[weapon][0]}:{slots[weapon][1]}" for weapon in weapons if weapon in slots)
 
 
+@dataclass(frozen=True)
+class DamageWork:
+    """What the damage lane measures: ``weapon=ammo`` pairs, the armour items the target wears in turn, and
+    the Security squad slot of each pair's weapon (empty when the theater was not read)."""
+
+    pairs: tuple[tuple[str, str], ...]
+    armour: tuple[str, ...]
+    slots: Mapping[str, tuple[int, int]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not self.pairs:
+            raise EngineCheckError("the damage lane has no weapon=ammo pair: no weapon of the theater has an ammo type")
+        if len(self.armour) > MAX_DAMAGE_ARMOUR:
+            raise EngineCheckError(
+                f"the damage lane takes at most {MAX_DAMAGE_ARMOUR} armour items: {len(self.armour)}"
+            )
+        if len(self.pairs) > DAMAGE_PAIRS_PER_RUN * MAX_DAMAGE_RUNS:
+            raise EngineCheckError(
+                f"the damage lane takes at most {DAMAGE_PAIRS_PER_RUN * MAX_DAMAGE_RUNS} pairs: {len(self.pairs)}"
+            )
+
+
+def _damage_runs(work: DamageWork) -> list[EngineRun]:
+    """The damage runs: the pairs, in order, in runs of at most ``DAMAGE_PAIRS_PER_RUN``."""
+    runs = []
+    for number, start in enumerate(range(0, len(work.pairs), DAMAGE_PAIRS_PER_RUN), start=1):
+        pairs = work.pairs[start : start + DAMAGE_PAIRS_PER_RUN]
+        weapons = [weapon for weapon, _ in pairs]
+        runs.append(
+            EngineRun(
+                name=f"{DAMAGE_RUN}-{number}",
+                puppets=2,
+                convars=(
+                    ("mapgen_puppet_measure", "1"),
+                    ("mapgen_puppet_measure_steps", DAMAGE_RUN),
+                    ("mapgen_puppet_measure_damage", ",".join(f"{weapon}={ammo}" for weapon, ammo in pairs)),
+                    ("mapgen_puppet_measure_armour", ",".join(work.armour)),
+                    ("mapgen_puppet_measure_weapons", ",".join(weapons)),
+                    ("mapgen_puppet_measure_classes", class_slots_value(weapons, work.slots or None)),
+                ),
+            )
+        )
+    return runs
+
+
 def _measure_run(
     name: str,
     steps: Sequence[str],
@@ -342,11 +400,16 @@ def _split_measure_work(weapons: Mapping[str, str]) -> list[tuple[list[str], lis
     return [(body, sorted(names)) for body, names in zip(bodies, lane_weapons, strict=True)]
 
 
-def plan(weapons: Mapping[str, str], slots: Mapping[str, tuple[int, int]] | None = None) -> list[list[EngineRun]]:
+def plan(
+    weapons: Mapping[str, str],
+    slots: Mapping[str, tuple[int, int]] | None = None,
+    damage: DamageWork | None = None,
+) -> list[list[EngineRun]]:
     """The lanes of one check; each lane is a list of runs played one after the other.
 
     ``slots`` gives the Security squad slot whose class can carry each weapon
     (:func:`mapgen.build.theater_classes.weapon_slots`), or ``None`` when the theater was not read.
+    ``damage`` adds the damage runs, each put on the lane with the least planned time so far.
     """
     names = check_weapons(weapons)
     lanes = [
@@ -411,6 +474,9 @@ def plan(weapons: Mapping[str, str], slots: Mapping[str, tuple[int, int]] | None
     ladder = _measure_run(LADDER_RUN, LADDER_STEPS, [aim_range_weapon(weapons)], names, slots)
     lanes.append([grenade, ladder])
     lanes.append([fire_control, pickup])
+    for run in _damage_runs(damage) if damage is not None else []:
+        shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons), n))
+        lanes[shortest].append(run)
     return lanes
 
 
@@ -430,6 +496,10 @@ def planned_seconds(lane: Sequence[EngineRun], weapons: Mapping[str, str]) -> fl
             total += GRENADE_SECONDS
         elif run.name == PICKUP_RUN:
             total += PICKUP_SECONDS
+        elif run.name.startswith(f"{DAMAGE_RUN}-"):
+            pairs = len(convars["mapgen_puppet_measure_damage"].split(","))
+            armour = len([name for name in convars["mapgen_puppet_measure_armour"].split(",") if name])
+            total += pairs * (1 + armour) * STEP_COST_SECONDS[DAMAGE_RUN]
         elif run.name == LADDER_RUN:
             total += sum(STEP_COST_SECONDS[step] for step in LADDER_STEPS)
         else:

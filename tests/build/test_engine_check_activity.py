@@ -37,7 +37,9 @@ SERVER = """
     import json, pathlib, signal, sys, time
     plan = json.loads(pathlib.Path("plan.json").read_text())
     cfg = pathlib.Path("insurgency/cfg/sourcemod/mapgen_puppet.cfg").read_text()
-    if "mapgen_puppet_measure_fire_control" in cfg:
+    if "mapgen_puppet_measure_damage " in cfg:
+        run = "damage-1" if "weapon_g00=" in cfg else "damage-2"
+    elif "mapgen_puppet_measure_fire_control" in cfg:
         run = "fire-control"
     elif "mapgen_puppet_measure_grenades" in cfg:
         run = "grenade"
@@ -167,8 +169,10 @@ def _setup(
     return BuildActivities(paths, round_timing=TIMING), folder
 
 
-def _check(acts: BuildActivities, build: str = BUILD, theater: str | None = None) -> EngineCheckResult:
-    request = EngineCheckInput(build_id=build, map_name=MAP, weapons=WEAPONS, theater=theater)
+def _check(
+    acts: BuildActivities, build: str = BUILD, theater: str | None = None, damage: bool = False
+) -> EngineCheckResult:
+    request = EngineCheckInput(build_id=build, map_name=MAP, weapons=WEAPONS, theater=theater, damage=damage)
     result: EngineCheckResult = asyncio.run(ActivityEnvironment().run(acts.engine_check, request))
     return result
 
