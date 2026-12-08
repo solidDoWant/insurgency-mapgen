@@ -103,3 +103,10 @@ def test_the_plugin_collects_reports_presses_and_times_the_doors_each_round() ->
     assert "buttons |= UseButtons(client, origin);" in _function(source, "OnPlayerRunCmd")
     assert "WatchFrame();" in _function(source, "OnGameFrame")
     assert "return INS_USE;" in _function(_doors_source(), "UseButtons")
+
+
+def test_the_plugin_logs_the_door_states_while_the_round_runs() -> None:
+    """A round can end with the server stopping and no round_end event, so a periodic line is the last one."""
+    source = puppet_source()
+    body = _function(source, "Timer_Cost").replace("\n    ", "\n")
+    assert re.search(r"if \(g_roundLive && !g_watchStatesDue\)\s*\{\s*WatchLogStates\(\);", body)

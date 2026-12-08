@@ -36,3 +36,20 @@ def test_every_round_gets_its_own_door_states_line_even_when_it_is_logged_before
         assert result.puppet_doors is not None
         watched.append(result.puppet_doors.watched)
     assert watched == [5, 6, 7]
+
+
+def test_a_round_reports_the_last_door_states_line_logged_inside_its_window() -> None:
+    def states(second: int, closed: int, broken: int) -> str:
+        return (
+            f"{_stamp(second)}mapgen_puppet door_states watched=5 hammerid=5 bsp=0 unnamed=0 "
+            f"closed={closed} opening=0 open=0 closing=0 broken={broken} t=1.00"
+        )
+
+    lines = [states(1, 5, 0), states(20, 5, 0), states(30, 4, 1)]
+    base = log_epoch(_stamp(0))
+    assert base is not None
+    parts = door_states_by_round(lines, [(base + 5.0, base + 40.0)])
+    result = round_result([], lines, 1.0, "round_win", door_lines=parts[0])
+    assert result.puppet_doors is not None
+    assert result.puppet_doors.states is not None
+    assert result.puppet_doors.states["broken"] == 1
