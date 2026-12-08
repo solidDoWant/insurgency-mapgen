@@ -102,6 +102,9 @@ class ExamRule:
     count_key: str | None = None
     # False: the rule is shown with its value and verdict but does not enter the stage's pass test or its rank.
     gate: bool = True
+    # True: no map the stage plays has what the rule judges (the stock maps have no ladder). The rule is reported
+    # as "not used on these maps", which is not "not measured": it is left out of the pass test and the rule count.
+    unused: bool = False
 
     def measured(self, exam: Mapping[str, Any]) -> bool:
         """False when the rule has a `count_key` and the exam's policy entry has no such episode."""
@@ -247,7 +250,11 @@ class StageDeclaration:
 
     def not_measured(self, exam: Mapping[str, Any]) -> list[str]:
         """The metric keys of the rules the exam has no episodes for, sorted: these rules are not judged."""
-        return sorted(rule.metric for rule in self.rules if not rule.measured(exam))
+        return sorted(rule.metric for rule in self.rules if not rule.unused and not rule.measured(exam))
+
+    def not_used(self) -> list[str]:
+        """The metric keys of the rules no map of the stage can judge, sorted."""
+        return sorted(rule.metric for rule in self.rules if rule.unused)
 
     def learned(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> bool:
         """Whether the exam beats the warm start on the main metric by more than the exam's spread.
@@ -287,6 +294,7 @@ class StageDeclaration:
                     "split": r.split,
                     "count_key": r.count_key,
                     "gate": r.gate,
+                    "unused": r.unused,
                     "text": r.describe(by_key),
                 }
                 for r in self.rules
@@ -361,8 +369,17 @@ _MOVEMENT_METRICS: Final = tuple(
         StageMetric(f"fall_rate_{kind}", f"Fall rate on {kind}", "lower"),
     )
 )
+# The stock maps have no ladder and the generator places none, so the ladder rules do not gate level 0.
+UNUSED_TERRAIN_KINDS: Final = ("ladder",)
 _MOVEMENT_RULES: Final = tuple(
-    ExamRule(f"{name}_{kind}", "scripted", margin, count_key=f"episodes_{kind}")
+    ExamRule(
+        f"{name}_{kind}",
+        "scripted",
+        margin,
+        count_key=f"episodes_{kind}",
+        gate=kind not in UNUSED_TERRAIN_KINDS,
+        unused=kind in UNUSED_TERRAIN_KINDS,
+    )
     for kind in TERRAIN_KINDS
     for name, margin in (("reach_rate", -REACH_MARGIN), ("time", -TIME_MARGIN), ("fall_rate", -FALL_MARGIN))
 )

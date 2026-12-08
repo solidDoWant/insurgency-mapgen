@@ -392,6 +392,7 @@ class CurriculumTrainer:
                     "margin": None if margin is None else round(margin, 6),
                     "learning": _learning(decl, exams, best),
                     "not_measured": [] if best is None else decl.not_measured(best),
+                    "not_used": decl.not_used(),
                     "checkpoints": [int(e["step"]) for e in exams],
                 }
             )

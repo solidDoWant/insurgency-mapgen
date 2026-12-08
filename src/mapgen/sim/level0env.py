@@ -46,7 +46,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import jaxcache, target_styles
-from mapgen.sim.curriculum import LEVEL0_STAGE
+from mapgen.sim.curriculum import LEVEL0_STAGE, TERRAIN_KINDS
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.jaxmotor import (
     NO_PRIMITIVE,
@@ -62,6 +62,7 @@ from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.micromaps import JITTER, SPACING, MicroMap, micro_maps, split
 from mapgen.sim.regions import SIGHT_GRID, Region, RegionSource, sample_regions
 from mapgen.sim.settings import DEFAULT_KNOBS
+from mapgen.sim.terrain import edge_terrain
 
 # Folded into a reset key to draw the target's movement styles without moving any other draw.
 STYLE_STREAM = 0x57
@@ -134,6 +135,10 @@ class Level0Config:
     held_out: tuple[str, ...] | None = None
     region_seed: int = 1
     min_height_span: float = 0.0
+    # The share of episodes whose route starts with an edge of each terrain kind (`mapgen.sim.terrain`), drawn
+    # among the edges of that kind in the maps; a kind the maps lack leaves the episode as drawn without it.
+    # Kinds not named have no share. Flat is the route as drawn (the walk), so its share is the remainder.
+    terrain_shares: Mapping[str, float] = field(default_factory=lambda: {"slope": 0.15, "stairs": 0.15, "drop": 0.15})
     # Place the target at least `VERTICAL_GAP` above or below the bot when the region has such an area.
     vertical_targets: bool = False
     # Play exactly these maps instead of the configured ones (an exam on given regions).
@@ -154,6 +159,11 @@ class Level0Config:
         names = set(self.reward_weights)
         if not {"hit", "path_error"} <= names or not names <= set(REWARD_TERMS):
             raise Level0EnvError(f"reward_weights must name hit and path_error, and may name {list(REWARD_TERMS[2:])}")
+        shares = self.terrain_shares
+        if not set(shares) <= set(TERRAIN_KINDS) - {"flat"} or not all(v >= 0.0 for v in shares.values()):
+            raise Level0EnvError("terrain_shares must name non-flat terrain kinds with shares of 0 or more")
+        if sum(shares.values()) > 1.0 + 1e-9:
+            raise Level0EnvError("terrain_shares must add up to at most 1")
         if self.batch < 1 or not (self.dt > 0.0) or not (self.episode_seconds >= self.dt):
             raise Level0EnvError("batch must be at least 1 and episode_seconds at least one step of dt > 0")
 
@@ -300,6 +310,19 @@ def _half_width(m: MicroMap | Region) -> float:
     return GROUND_HALF_WIDTH * (spans[len(spans) // 2] if spans else 100.0)
 
 
+def _terrain_array(maps: tuple[MicroMap | Region, ...], degree: int, areas: int) -> np.ndarray:
+    """For each map, area and neighbour slot, the index in `TERRAIN_KINDS` of the edge there; -1 where no edge."""
+    out = np.full((len(maps), areas, degree), -1, np.int8)
+    for i, m in enumerate(maps):
+        kinds = getattr(m, "edge_kinds", {})
+        for a, near in enumerate(m.neighbors):
+            for slot, b in enumerate(near):
+                delta = np.asarray(m.centers[b], float) - np.asarray(m.centers[a], float)
+                kind = edge_terrain(kinds.get((a, b), "walk"), float(delta[2]), float(np.hypot(delta[0], delta[1])))
+                out[i, a, slot] = TERRAIN_KINDS.index(kind)
+    return out
+
+
 def _map_arrays(maps: tuple[MicroMap | Region, ...]) -> tuple[np.ndarray, ...]:
     areas = max(len(m.centers) for m in maps)
     degree = max(len(n) for m in maps for n in m.neighbors)
@@ -324,7 +347,7 @@ def _map_arrays(maps: tuple[MicroMap | Region, ...]) -> tuple[np.ndarray, ...]:
                 sight[i, :n, :n] = m.sight
                 bounds[i, :n] = m.bounds
     half_width = np.asarray([_half_width(m) for m in maps], np.float32)
-    return centers, neighbors, counts, visible, bounds, sight, half_width
+    return centers, neighbors, counts, visible, bounds, sight, half_width, _terrain_array(maps, degree, areas)
 
 
 def on_ground(state: Level0State, point: jax.Array) -> jax.Array:
@@ -371,8 +394,11 @@ def _area_of(centers: jax.Array, count: jax.Array, point: jax.Array) -> jax.Arra
     return jnp.argmin(jnp.where(jnp.arange(centers.shape[0]) < count, distance, jnp.inf))
 
 
-def _walk(key: jax.Array, start: jax.Array, neighbors: jax.Array, length: int) -> jax.Array:
-    """A seeded walk of `length` areas from `start` that turns back only at a dead end."""
+def _walk(
+    key: jax.Array, start: jax.Array, neighbors: jax.Array, length: int, previous: jax.Array | int = -1
+) -> jax.Array:
+    """A seeded walk of `length` areas from `start` that turns back only at a dead end (`previous` is the area
+    it came from, -1 for none)."""
 
     def one(carry: tuple[jax.Array, jax.Array, jax.Array], k: jax.Array) -> tuple[Any, jax.Array]:
         here, previous, _ = carry
@@ -384,7 +410,7 @@ def _walk(key: jax.Array, start: jax.Array, neighbors: jax.Array, length: int) -
         nxt = near[choice]
         return (nxt, here, nxt), nxt
 
-    _, rest = jax.lax.scan(one, (start, jnp.int32(-1), start), jax.random.split(key, length - 1))
+    _, rest = jax.lax.scan(one, (start, jnp.int32(previous), start), jax.random.split(key, length - 1))
     return jnp.concatenate([start[None], rest])
 
 
@@ -413,17 +439,33 @@ def _reset_one(  # noqa: PLR0917
     route_points: int,
     history: int,
     vertical: jax.Array,
+    terrain: jax.Array,
+    shares: jax.Array,
 ) -> tuple[Any, ...]:
     k_map, k_start, k_route, k_tstart, k_troute, k_knobs, k_yaw, k_next = jax.random.split(key, 8)
     map_id = jax.random.randint(k_map, (), 0, centers.shape[0])
+    start = jax.random.randint(k_start, (), 0, counts[map_id])
+    # Stratify by terrain: a share of the episodes starts on an edge of a drawn kind, picked among all such edges
+    # of all maps. The kind flat (or one no map has) leaves the map and start as drawn above.
+    k_kind, k_edge = jax.random.split(jax.random.fold_in(key, 1))
+    kind = jax.random.uniform(k_kind, ()) < jnp.cumsum(shares)
+    wanted = jnp.argmax(kind)
+    edges = (terrain == wanted) & jnp.any(kind)
+    forced = jnp.any(edges)
+    flat_edge = jax.random.categorical(k_edge, jnp.where(edges.reshape(-1), 0.0, -jnp.inf))
+    f_map, f_start, f_slot = jnp.unravel_index(flat_edge, edges.shape)
+    map_id = jnp.where(forced, f_map, map_id)
+    start = jnp.where(forced, f_start, start).astype(jnp.int32)
     count = counts[map_id]
-    start = jax.random.randint(k_start, (), 0, count)
     on_map = jnp.arange(centers.shape[1]) < count
     gap = jnp.abs(centers[map_id][:, 2] - centers[map_id][start, 2])
     apart = on_map & (gap >= VERTICAL_GAP)
     allowed = jnp.where(vertical & jnp.any(apart), apart, on_map)
     target_start = jax.random.categorical(k_tstart, jnp.where(allowed, 0.0, -jnp.inf))
-    route = centers[map_id][_walk(k_route, start, neighbors[map_id], route_points)]
+    plain = _walk(k_route, start, neighbors[map_id], route_points)
+    first = neighbors[map_id][start, f_slot]
+    onward = _walk(k_route, first, neighbors[map_id], route_points - 1, start)
+    route = centers[map_id][jnp.where(forced, jnp.concatenate([start[None], onward]), plain)]
     target_route = centers[map_id][_walk(k_troute, target_start, neighbors[map_id], route_points)]
     knobs = ranges[:, 0] + jax.random.uniform(k_knobs, (len(KNOBS),)) * (ranges[:, 1] - ranges[:, 0])
     learner = motor_state(route[0], jax.random.uniform(k_yaw, (), minval=-180.0, maxval=180.0))
@@ -671,9 +713,13 @@ def _reset_batch(  # noqa: PLR0917
     route_points: int,
     history: int,
     vertical: jax.Array,
+    terrain: jax.Array,
+    shares: jax.Array,
 ) -> tuple[Any, ...]:
     def one(k: jax.Array) -> tuple[Any, ...]:
-        return _reset_one(k, centers, neighbors, counts, ranges, turn_rate, route_points, history, vertical)
+        return _reset_one(
+            k, centers, neighbors, counts, ranges, turn_rate, route_points, history, vertical, terrain, shares
+        )
 
     result: tuple[Any, ...] = jax.vmap(one)(keys)
     return result
@@ -775,9 +821,10 @@ def reset_counted(
 
 def _draw(key: jax.Array, config: Level0Config) -> Level0State:
     """`config.batch` new episodes from `key`, with no validity rule."""
-    centers, neighbors, counts, visible, bounds, sight, half_width = (
+    centers, neighbors, counts, visible, bounds, sight, half_width, terrain = (
         jnp.asarray(a) for a in _map_arrays(config.maps())
     )
+    shares = jnp.asarray([config.terrain_shares.get(k, 0.0) for k in TERRAIN_KINDS], jnp.float32)
     ranges = jnp.asarray([config.knob_ranges[name] for name in KNOBS], jnp.float32)
     route_points, history = _route_points(config), _history_length(config)
     seen = _seen_length(config)
@@ -793,6 +840,8 @@ def _draw(key: jax.Array, config: Level0Config) -> Level0State:
         route_points,
         history,
         jnp.bool_(config.vertical_targets),
+        terrain,
+        shares,
     )
     batch = config.batch
     styles, timing = target_styles.draw(jax.random.fold_in(key, STYLE_STREAM), batch)

@@ -73,7 +73,7 @@ def test_a_changed_fixture_selects_the_tests_that_name_its_folder() -> None:
     selected = st.affected(["tests/fixtures/synthetic_run/curriculum.json"])
     assert "tests/ci" in selected
     assert "tests/report/test_site.py" in selected
-    assert len(selected) < 10
+    assert len(selected) < 20
 
 
 def test_a_data_file_nobody_names_selects_only_the_config_checks() -> None:

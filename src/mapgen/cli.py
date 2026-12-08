@@ -1810,7 +1810,8 @@ def _sim_map3d(arguments: argparse.Namespace) -> int:
     from mapgen.sim.regions import RegionError  # noqa: PLC0415
 
     try:
-        for path in map3d.write_viewer(arguments.export_dir, arguments.out):
+        regions = [map3d.parse_region(text) for text in arguments.region]
+        for path in map3d.write_viewer(arguments.export_dir, arguments.out, regions):
             print(path)
     except (RegionError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
@@ -1830,6 +1831,13 @@ def _add_map3d_parser(sim_commands: "argparse._SubParsersAction[argparse.Argumen
     )
     parser.add_argument("export_dir", type=Path, help="the folder of exported simulator map files")
     parser.add_argument("--out", type=Path, required=True, help="the folder to write the viewer into")
+    parser.add_argument(
+        "--region",
+        action="append",
+        default=[],
+        metavar="[LEVEL:]MAP@ANCHOR",
+        help="outline the region of an episode, with its anchor, on its map (LEVEL 0 or 1; repeat for more)",
+    )
     parser.set_defaults(handler=_sim_map3d)
 
 

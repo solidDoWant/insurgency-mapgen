@@ -83,7 +83,11 @@ MESH_SUFFIX: Final = ".simmesh.npz"
 MAP_SUFFIX: Final = ".simmap.json"
 # The saved regions of one sample, beside the run; bump the version when the sampler's output changes.
 CACHE_SCHEMA: Final = "sim_region_sample"
-CACHE_VERSION: Final = 2
+CACHE_VERSION: Final = 3
+# Every STRATUM_PERIOD-th region is anchored at an edge of the kind in STRATA at that position of the cycle, so the
+# regions hold ladders and drops (a random anchor seldom lands near one). A kind no map of the side has is skipped.
+STRATUM_PERIOD: Final = 6
+STRATA: Final = {2: "ladder", 5: "drop"}
 # A map name that names a file inside the folder and nothing else.
 _MAP_NAME: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
@@ -246,6 +250,22 @@ def _region(source: RegionSource, name: str, anchor: int, radius: float, max_are
     return Region(name, anchor, ids, centers, neighbors, visible, kinds, bounds, sight)
 
 
+def _edge_starts(source: RegionSource, kind: str) -> list[int]:
+    """The ids, sorted, of the areas an edge of movement kind `kind` leaves."""
+    return sorted({a for a, _, data in source._graph.edges(data=True) if data.get("kind") == kind})
+
+
+def region_around(
+    source: RegionSource, anchor: int, radius: float = RADIUS, max_areas: int = MAX_AREAS
+) -> Region | None:
+    """The region the sampler cuts around the area `anchor` of `source`, or None when it has too few areas.
+
+    Raises `RegionError` for an anchor that is not an area of the map."""
+    if anchor not in source._graph:
+        raise RegionError(f"area {anchor} is not in map {source.sim.map_name!r}")
+    return _region(source, source.sim.map_name, anchor, radius, max_areas)
+
+
 def _sample(
     sources: Mapping[str, RegionSource],
     count: int,
@@ -270,11 +290,18 @@ def _sample(
         raise RegionError(f"no {'held-out' if holdout else 'training'} map among {sorted(sources)}")
     rng = np.random.default_rng(seed)
     regions: list[Region] = []
-    for _ in range(count):
+    for index in range(count):
+        stratum = STRATA.get(index % STRATUM_PERIOD)
+        starts = {n: _edge_starts(sources[n], stratum) for n in names} if stratum else {}
+        with_edges = [n for n in names if starts.get(n)]
         for _try in range(TRIES):
-            name = names[int(rng.integers(len(names)))]
+            if with_edges:
+                name = with_edges[int(rng.integers(len(with_edges)))]
+                anchor = starts[name][int(rng.integers(len(starts[name])))]
+            else:
+                name = names[int(rng.integers(len(names)))]
+                anchor = sources[name].sim.areas[int(rng.integers(len(sources[name].sim.areas)))].id
             source = sources[name]
-            anchor = source.sim.areas[int(rng.integers(len(source.sim.areas)))].id
             region = _region(source, name, anchor, radius, max_areas)
             if region is not None and region.height_span >= min_height_span:
                 regions.append(region)
@@ -403,10 +430,25 @@ def load_sources(corpus: Path, names: Collection[str] = STOCK_MAPS) -> dict[str,
     return sources
 
 
+def write_mesh(path: Path, mesh: CollisionMesh) -> None:
+    """Write a collision mesh as `export_sources` does, with a mark for each face that comes from a static prop."""
+    write_npz(
+        path,
+        {
+            "schema": np.array(MESH_SCHEMA),
+            "version": np.array(MESH_VERSION),
+            "vertices": mesh.vertices,
+            "faces": mesh.faces,
+            "prop_faces": mesh.prop_faces,
+        },
+    )
+
+
 def export_sources(corpus: Path, out: Path, names: Collection[str] = STOCK_MAPS) -> list[Path]:
     """Write, for each corpus map in `names`, what `load_exported_sources` reads into `out`: the simulator map
     files (`<map>.simmap.json`, `<map>.simvis.npy`, `<map>.simray.npy`) and the collision mesh with the static
-    props applied (`<map>.simmesh.npz`). Copies no file of the corpus. Returns the files written, sorted."""
+    props applied (`<map>.simmesh.npz`, with a mark on each face that comes from a prop). Copies no file of the
+    corpus. Returns the files written, sorted."""
     written: list[Path] = []
     for name in sorted(names):
         mesh_path = _map_file(out, name, MESH_SUFFIX)
@@ -415,15 +457,7 @@ def export_sources(corpus: Path, out: Path, names: Collection[str] = STOCK_MAPS)
             raise RegionError(f"the simulator map of {name!r} is named {sim.map_name!r}")
         out.mkdir(parents=True, exist_ok=True)
         map_path = write_sim_map(sim, out)
-        write_npz(
-            mesh_path,
-            {
-                "schema": np.array(MESH_SCHEMA),
-                "version": np.array(MESH_VERSION),
-                "vertices": mesh.vertices,
-                "faces": mesh.faces,
-            },
-        )
+        write_mesh(mesh_path, mesh)
         written += [map_path, visibility_path(map_path), mesh_path]
         if sim.ray_visibility is not None:
             written.append(ray_visibility_path(map_path))
@@ -456,7 +490,10 @@ def _read_mesh(path: Path) -> CollisionMesh:
         raise RegionError(f"{path}: a face names a vertex the mesh does not have")
     if not np.isfinite(vertices).all():
         raise RegionError(f"{path}: a vertex is not finite")
-    return CollisionMesh(vertices, faces)
+    marks = arrays.get("prop_faces")  # absent in older exports: no face is marked
+    if marks is not None and (marks.dtype != np.bool_ or marks.shape != (len(faces),)):
+        raise RegionError(f"{path}: the prop face marks have the wrong shape or type")
+    return CollisionMesh(vertices, faces, marks)
 
 
 def load_exported_sources(folder: Path, names: Collection[str] = STOCK_MAPS) -> dict[str, RegionSource]:
@@ -495,4 +532,5 @@ __all__ = [
     "load_exported_sources",
     "load_sources",
     "sample_regions",
+    "write_mesh",
 ]

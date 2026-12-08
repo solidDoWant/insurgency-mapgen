@@ -200,6 +200,9 @@ def _check(decl: dict[str, Any], exam: dict[str, Any], warm: dict[str, Any] | No
     for rule in decl["rules"]:
         key, split = rule["metric"], rule["split"]
         count_key = rule.get("count_key")
+        if rule.get("unused"):
+            results.append({"rule": rule, "got": None, "ref": None, "achieved": None, "ok": True, "not_used": key})
+            continue
         if count_key is not None and not (_score(exam, split, "policy", count_key) or 0) > 0:
             results.append({"rule": rule, "got": None, "ref": None, "achieved": None, "ok": True, "not_measured": key})
             continue
@@ -651,11 +654,18 @@ def _margin_text(c: dict[str, Any]) -> str:
 
 
 def _rules_table(checks: list[dict[str, Any]], step: int) -> str:
-    unmeasured = sum(1 for c in checks if c.get("not_measured"))
-    holds = sum(1 for c in checks if c["ok"] and not c.get("not_measured"))
-    total = len(checks)
+    counted = [c for c in checks if not c.get("not_used")]
+    unmeasured = sum(1 for c in counted if c.get("not_measured"))
+    holds = sum(1 for c in counted if c["ok"] and not c.get("not_measured"))
+    total = len(counted)
     rows = []
     for c in checks:
+        if c.get("not_used"):
+            rows.append(
+                f'<tr><td class="rule">{escape(c["rule"]["text"])}</td><td class="num"></td><td class="num"></td>'
+                '<td class="mcell"></td><td><span class="pill">not used on these maps</span></td></tr>'
+            )
+            continue
         if c.get("not_measured"):
             rows.append(
                 f'<tr><td class="rule">{escape(c["rule"]["text"])}</td><td class="num"></td><td class="num"></td>'

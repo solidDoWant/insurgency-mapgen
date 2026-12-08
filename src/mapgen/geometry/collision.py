@@ -257,17 +257,30 @@ def load_collision_mesh(bsp_path: Path, models_root: Path | None = None) -> Coll
     brushes = mesh_from_brushes(collision_brushes(bsp))
     parts = [(brushes.vertices, brushes.faces)]
     parts += [(disp.vertices, disp.triangles()) for disp in read_displacements(bsp)]
-    if models_root is not None:
-        parts += list(static_prop_pieces(bsp, models_root))
-    return _merge(parts)
+    world = _merge(parts)
+    if models_root is None:
+        return world
+    props = list(static_prop_pieces(bsp, models_root))
+    merged = _merge(parts + props)
+    prop_faces = np.zeros(len(merged.faces), dtype=np.bool_)
+    prop_faces[len(world.faces) :] = True
+    return CollisionMesh(merged.vertices, merged.faces, prop_faces)
 
 
 class CollisionMesh:
     """A triangle mesh of the world's sight-blocking geometry, with segment visibility tests."""
 
-    def __init__(self, vertices: ArrayLike, faces: ArrayLike) -> None:
+    def __init__(self, vertices: ArrayLike, faces: ArrayLike, prop_faces: ArrayLike | None = None) -> None:
+        """`prop_faces` marks, per face, the faces that come from static props (none when left out)."""
         self.vertices = np.asarray(vertices, dtype=np.float64).reshape(-1, 3)
         self.faces = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
+        self.prop_faces = (
+            np.zeros(len(self.faces), dtype=np.bool_)
+            if prop_faces is None
+            else np.asarray(prop_faces, dtype=np.bool_).reshape(-1)
+        )
+        if len(self.prop_faces) != len(self.faces):
+            raise ValueError("prop_faces needs one entry per face")
         self._mesh = trimesh.Trimesh(self.vertices, self.faces, process=False, validate=False)
         self._intersector = trimesh.ray.ray_pyembree.RayMeshIntersector(self._mesh) if len(self.faces) else None
 

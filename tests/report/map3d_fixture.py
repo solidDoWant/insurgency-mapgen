@@ -7,11 +7,12 @@ from pathlib import Path
 
 import numpy as np
 
+from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix, write_sim_map
-from mapgen.sim.record import write_npz
-from mapgen.sim.regions import MESH_SCHEMA, MESH_SUFFIX, MESH_VERSION
+from mapgen.sim.regions import MESH_SUFFIX, write_mesh
 
 NAME = "synthetic_map"
+PROP_FACES = [False, False, False, True]  # the second half of the wall is a prop
 SEES = {0: [0, 1], 1: [0, 1], 2: [2, 3], 3: [2, 3]}
 
 
@@ -51,7 +52,4 @@ def write_export(folder: Path) -> None:
         np.float64,
     )
     faces = np.array([[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]], np.int64)
-    write_npz(
-        folder / f"{NAME}{MESH_SUFFIX}",
-        {"schema": np.array(MESH_SCHEMA), "version": np.array(MESH_VERSION), "vertices": vertices, "faces": faces},
-    )
+    write_mesh(folder / f"{NAME}{MESH_SUFFIX}", CollisionMesh(vertices, faces, PROP_FACES))

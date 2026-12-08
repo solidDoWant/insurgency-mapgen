@@ -321,3 +321,12 @@ def test_stage_pages_label_the_raw_replay_file_as_a_download(run: Path, tmp_path
     html = "".join(p.read_text(encoding="utf-8") for p in sorted(out.glob("stage-*.html")))
     assert ">download replay data</a>" in html
     assert re.search(r">step-\d+\.json<", html) is None
+
+
+def test_the_player_data_carries_the_height_of_each_point_for_the_3d_view(run: Path) -> None:
+    document = json.loads((run / "replays" / "step-00004000.json").read_text(encoding="utf-8"))
+    document["bot"][0] = [[t * 10.0, 0.0, 32.0 + t] for t in range(TICKS)]
+    (run / "replays" / "step-00004000.json").write_text(json.dumps(document), encoding="utf-8")
+    episode = player.player_data(run)["checkpoints"][0]["episodes"][0]
+    assert episode["bot_z"] == [32.0 + t for t in range(TICKS)]
+    assert episode["target_z"] == [0.0] * TICKS

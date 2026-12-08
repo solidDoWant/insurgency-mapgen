@@ -10,9 +10,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from mapgen.geometry import collision
 from mapgen.report import map3d
-from mapgen.sim.regions import RegionError
-from tests.report.map3d_fixture import NAME, SEES, write_export
+from mapgen.sim.record import write_npz
+from mapgen.sim.regions import MESH_SCHEMA, MESH_VERSION, RegionError, load_exported_sources
+from tests.report.map3d_fixture import NAME, PROP_FACES, SEES, write_export
 
 
 def _document(out: Path) -> dict[str, object]:
@@ -87,3 +89,83 @@ def test_reduce_mesh_keeps_the_winding_of_each_face() -> None:
     positions, indices = map3d.reduce_mesh(vertices, faces)
     normals = [np.cross(positions[t[1]] - positions[t[0]], positions[t[2]] - positions[t[0]]) for t in indices]
     assert [float(n[2]) for n in normals] == [100.0, 100.0]
+
+
+def test_prop_faces_are_marked_in_the_export_and_kept_apart_in_the_viewer_data(
+    written: tuple[Path, list[Path]], tmp_path: Path
+) -> None:
+
+    mesh = load_exported_sources(tmp_path / "export", [NAME])[NAME].mesh
+    assert mesh is not None
+    assert mesh.prop_faces.tolist() == PROP_FACES
+    document = _document(written[0])
+    assert len(base64.b64decode(str(document["indices"]))) == 3 * 3 * 4
+    assert len(base64.b64decode(str(document["prop_indices"]))) == 1 * 3 * 4
+
+
+def test_an_export_without_prop_marks_reads_with_no_prop_faces(tmp_path: Path) -> None:
+
+    write_export(tmp_path)
+    old = np.load(tmp_path / f"{NAME}.simmesh.npz")
+    write_npz(
+        tmp_path / f"{NAME}.simmesh.npz",
+        {
+            "schema": np.array(MESH_SCHEMA),
+            "version": np.array(MESH_VERSION),
+            "vertices": old["vertices"],
+            "faces": old["faces"],
+        },
+    )
+    mesh = load_exported_sources(tmp_path, [NAME])[NAME].mesh
+    assert mesh is not None
+    assert not mesh.prop_faces.any()
+    assert len(mesh.prop_faces) == 4
+
+
+def test_loading_the_collision_mesh_marks_the_faces_of_static_props(monkeypatch: pytest.MonkeyPatch) -> None:
+
+    fixture = Path(__file__).parent.parent / "fixtures" / "fixture_box" / "fixture_box.bsp"
+    prop = (
+        np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], np.float64),
+        np.array([[0, 1, 2], [0, 1, 3]], np.int64),
+    )
+    monkeypatch.setattr(collision, "static_prop_pieces", lambda bsp, root: iter([prop]))
+    world = collision.load_collision_mesh(fixture)
+    mesh = collision.load_collision_mesh(fixture, fixture.parent)
+    count = len(world.faces)
+    assert not world.prop_faces.any()
+    assert mesh.prop_faces.tolist() == [False] * count + [True, True]
+
+
+def test_a_requested_region_is_written_with_its_anchor_and_areas(tmp_path: Path) -> None:
+    export = tmp_path / "export"
+    write_export(export)
+    requests = [map3d.parse_region(f"1:{NAME}@11"), map3d.parse_region(f"{NAME}@10")]
+    map3d.write_viewer(export, tmp_path / "viewer", requests)
+    regions = _document(tmp_path / "viewer")["regions"]
+    assert regions == [
+        {"level": 0, "anchor": 10, "area_ids": [10, 11, 12, 13]},
+        {"level": 1, "anchor": 11, "area_ids": [10, 11, 12, 13]},
+    ]
+
+
+def test_without_requested_regions_the_document_has_none(written: tuple[Path, list[Path]]) -> None:
+    assert _document(written[0])["regions"] == []
+
+
+@pytest.mark.parametrize("text", ["nothing", "2:m@1", "m@x", "m@-1", "@3", "a:b:m@1", "x:m@1"])
+def test_a_malformed_region_is_an_error(text: str) -> None:
+    with pytest.raises(RegionError):
+        map3d.parse_region(text)
+
+
+def test_a_region_on_a_map_that_was_not_exported_is_an_error(tmp_path: Path) -> None:
+    write_export(tmp_path / "export")
+    with pytest.raises(RegionError):
+        map3d.write_viewer(tmp_path / "export", tmp_path / "v", [map3d.RegionRequest(0, "other", 10)])
+
+
+def test_an_anchor_that_is_not_an_area_is_an_error(tmp_path: Path) -> None:
+    write_export(tmp_path / "export")
+    with pytest.raises(RegionError):
+        map3d.write_viewer(tmp_path / "export", tmp_path / "v", [map3d.RegionRequest(0, NAME, 12345)])

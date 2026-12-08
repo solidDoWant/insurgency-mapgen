@@ -144,14 +144,22 @@ Tests: `tests/report/test_sweep_site.py` and, with a browser, `tests/report/test
 
 `mapgen sim map3d EXPORT_DIR --out VIEWER_DIR` writes a page that draws the space the simulator plays, in 3D, with three.js. `EXPORT_DIR` is a folder that `mapgen sim export-regions` wrote. Open `VIEWER_DIR/map3d.html` as a plain file; it needs no server and no network.
 
-The page shows the collision mesh (the rays hit this mesh), the areas as quads coloured by height, and the connections by kind (walk, stairs, drop, jump, ladder), each with a switch. The map picker lists every exported map.
+The page shows the collision mesh (the rays hit this mesh), the areas as quads coloured by height, and the connections by kind (walk, stairs, drop, jump, ladder), each with a switch. The export marks the faces that come from static props, and the page has a `props` switch that hides them (the ray check in the browser still hits them). Exports made before the marks existed show no prop faces. The map picker lists every exported map.
 
 - Drag to orbit, right drag or Shift+drag to pan, the wheel to zoom, W A S D Q E to fly.
 - Click an area: it turns yellow, every area it sees turns green and the rest go dark. Sight is the ray matrix of the map, or the nav matrix when the map has no ray matrix. The line under the view says how many areas it sees.
 - Alt+click a second area: a line is drawn between the two eyes, green when a ray cast against the mesh in the browser reaches, red when it does not. The line under the view also gives what the matrix says and warns when the two disagree.
 
-For the browser the mesh is reduced (`mapgen.report.map3d.reduce_mesh`): vertices closer than 0.5 units merge, degenerate and repeated faces go, and past 400,000 faces only the largest stay. The ray matrix still comes from the exact mesh.
+- Add `--region [LEVEL:]MAP@ANCHOR` (repeat it for more) to outline an episode's region. `MAP@ANCHOR` is the name an episode gives its region; `LEVEL` is 0 or 1 and is 0 when left out. The viewer cuts the region around the anchor area with the sampler's default radius and size, outlines its areas (magenta for level 0, cyan for level 1) and marks the anchor with a pole and a diamond. The "regions" switch hides them.
+
+For the browser the mesh is reduced (`mapgen.report.map3d.reduce_marked_mesh`): vertices closer than 0.5 units merge, degenerate and repeated faces go, and past 400,000 faces only the largest stay. The ray matrix still comes from the exact mesh.
 
 The data files under `map3d-data/` come from game content. Write the viewer to a local folder, never to git or a published page. The copy of three.js (`three.min.js`, MIT licence) is kept as it was published.
 
-Not in the viewer yet: a switch for props (the exported mesh does not mark which faces are props), the region outline of an episode, and the replay in 3D.
+### The 3D replay
+
+The player page has a "3D" button. It opens the 3D viewer in a frame under the player and plays the same episode there, one tick for one frame of the 2D player. Give the viewer's address with `player.html?viewer=ADDRESS` (a relative path or a `file:` address; the default is `map3d/map3d.html`) and, when the viewer has several maps, `&map=NAME`. The viewer holds game content, so the player does not copy it: you write the viewer to a local folder and point the player at it.
+
+The player sends the episode to the frame once, and the frame number on each draw. The viewer draws each bot's body from the floor to its eye (`eye_heights` of the player data: stand 64, crouch 40, prone 16 units; the stance comes from the `stance` field of a re-simulated episode, else standing), its view direction (the `aim` field, else towards the other bot), the sight line from the bot to the target (green when a ray cast against the mesh in the browser reaches, red when it does not), a tracer on a tick that the bot fires, and a ring on the target on a hit. The bot picked in the inspector has a ring on the floor. The viewer posts what it shows back to the player (`window.view3dState`: frame, sight, eye points, yaw, turn, shot, hit). The line under the 3D view gives the same in words.
+
+Not in the viewer yet: a switch for props (the exported mesh does not mark which faces are props).
