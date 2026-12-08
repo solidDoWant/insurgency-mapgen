@@ -74,22 +74,28 @@ def weapon_slots(theater: Theater, weapons: list[str]) -> dict[str, tuple[int, i
     return chosen
 
 
-def read_weapon_slots(
-    archive: Path, weapons: list[str], theater: str | None = None
-) -> dict[str, tuple[int, int]] | None:
-    """:func:`weapon_slots` of the checkpoint theater in the game archive ``archive``; ``None`` when the
-    server has no such archive. With ``theater`` it reads that theater instead: the file
-    ``scripts/theaters/<theater>.theater`` next to the archive (a loose file the operator installed), or
-    inside the archive. Raises ``TheaterError`` when the theater is missing or does not parse."""
+def read_theater(archive: Path, theater: str | None = None) -> Theater | None:
+    """The checkpoint theater in the game archive ``archive``; ``None`` when the server has no such archive.
+    With ``theater`` it reads that theater instead: the file ``scripts/theaters/<theater>.theater`` next to
+    the archive (a loose file the operator installed), or inside the archive. Raises ``TheaterError`` when
+    the theater is missing or does not parse."""
     if not archive.is_file():
         return None
     vpk_read, _ = vpk_reader(archive)
     if theater is None:
-        return weapon_slots(load(vpk_read, CHECKPOINT_THEATER), weapons)
+        return load(vpk_read, CHECKPOINT_THEATER)
     loose = directory_reader(archive.parent / "scripts" / "theaters")
 
     def read(name: str) -> bytes | None:
         found = loose(name)
         return vpk_read(name) if found is None else found
 
-    return weapon_slots(load(read, f"{theater}.theater"), weapons)
+    return load(read, f"{theater}.theater")
+
+
+def read_weapon_slots(
+    archive: Path, weapons: list[str], theater: str | None = None
+) -> dict[str, tuple[int, int]] | None:
+    """:func:`weapon_slots` of :func:`read_theater`; ``None`` when the server has no archive."""
+    found = read_theater(archive, theater)
+    return None if found is None else weapon_slots(found, weapons)

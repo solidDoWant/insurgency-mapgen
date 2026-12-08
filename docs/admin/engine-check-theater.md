@@ -25,3 +25,13 @@ python -m mapgen.build.engine_gate --out check-out --theater-name NAME
 ```
 
 The service stores the name in `request.json` of the build. The golden values in `tests/fixtures/engine_golden.json` come from the stock theater. A named theater can give other values, so compare the results with the theater of that name.
+
+## Measure the damage
+
+Add `"damage": true` to `options.json` to measure the health lost per bullet, with or without `"theater"`. One request then does all the damage runs: the service chooses the weapons and the armour from the theater. It writes the rows to `measure.json` and the comparison with the theater to `theater_compare.json`. Download both from the build. The worker must have the theater, and the check fails at once if it does not. Add `"damage_armour": ["NAME"]` to use named armour items, up to 8, instead of the armour items of the theater. For example:
+
+```json
+{"map_name": "fixture_measure", "weapons": {...}, "theater": "NAME", "damage": true}
+```
+
+For the stock theater, leave out `"theater"`. `weapons` is the table of `tests/fixtures/engine_golden.json`.

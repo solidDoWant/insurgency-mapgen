@@ -557,6 +557,10 @@ class EngineCheckInput:
     weapons: dict[str, str]
     # A theater installed on the server (``scripts/theaters/<name>.theater``); none runs the stock theater.
     theater: str | None = None
+    # Plan the damage lane (``mapgen.build.engine_damage``); ``damage_armour`` names the armour items instead
+    # of the theater's ``player_gear``.
+    damage: bool = False
+    damage_armour: list[str] = field(default_factory=list)
     schema_version: int = SCHEMA_VERSION
 
 

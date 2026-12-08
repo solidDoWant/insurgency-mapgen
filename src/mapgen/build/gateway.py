@@ -126,6 +126,7 @@ ENGINE_CHECK_ARTIFACT_NAMES = (
     ec.MEASURE_FILE,
     ec.AIM_FILE,
     ec.AIM_RANGE_FILE,
+    ec.THEATER_COMPARE_FILE,
     "summary.json",
 )
 REQUEST_FILE = "request.json"
@@ -294,6 +295,25 @@ class EngineCheckOptions(pydantic.BaseModel):
     weapons: dict[str, str]
     # The theater the server plays instead of the stock one; none keeps the stock theater.
     theater: str | None = None
+    # Plan the damage lane; ``damage_armour`` names the armour items instead of the theater's ``player_gear``.
+    damage: bool = False
+    damage_armour: list[str] = pydantic.Field(default_factory=list, max_length=ec.MAX_DAMAGE_ARMOUR)
+
+    @pydantic.field_validator("damage_armour")
+    @classmethod
+    def _armour_names(cls, value: list[str]) -> list[str]:
+        for name in value:
+            try:
+                ec.check_theater_name(name)
+            except ec.EngineCheckError as error:
+                raise ValueError(f"armour item: {error}") from error
+        return value
+
+    @pydantic.model_validator(mode="after")
+    def _armour_needs_damage(self) -> EngineCheckOptions:
+        if self.damage_armour and not self.damage:
+            raise ValueError("damage_armour needs damage")
+        return self
 
     @pydantic.field_validator("theater")
     @classmethod
@@ -764,9 +784,18 @@ async def _post_engine_check(request: web.Request) -> web.Response:
         stored["plugin_sha256"] = ps.source_sha256(plugin)
     if options.theater is not None:
         stored["theater"] = options.theater
+    if options.damage:
+        stored["damage"] = True
+        if options.damage_armour:
+            stored["damage_armour"] = options.damage_armour
     (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
     check = EngineCheckInput(
-        build_id=build_id, map_name=options.map_name, weapons=options.weapons, theater=options.theater
+        build_id=build_id,
+        map_name=options.map_name,
+        weapons=options.weapons,
+        theater=options.theater,
+        damage=options.damage,
+        damage_armour=options.damage_armour,
     )
     await request.app[_CLIENT].start_workflow(
         "EngineCheck", check, id=build_id, task_queue=task_queue_for("engine_check", os.environ)
