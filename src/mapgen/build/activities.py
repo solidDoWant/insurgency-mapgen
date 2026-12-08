@@ -1057,7 +1057,13 @@ class BuildActivities:
         result.rounds = [
             replace(
                 pt.round_result(
-                    part, log_lines, rnd.wall_minutes, rnd.end_reason, request.timescale, obstacles=obstacles
+                    part,
+                    log_lines,
+                    rnd.wall_minutes,
+                    rnd.end_reason,
+                    request.timescale,
+                    obstacles=obstacles,
+                    door_lines=doors,
                 ),
                 tick_interval=reported_tick,
                 # The first spawn's racks come before the round is timed; they still belong to it.
@@ -1067,7 +1073,9 @@ class BuildActivities:
                 frame_time_avg_ms=rnd.frame_time_avg_ms,
                 frame_time_max_ms=rnd.frame_time_max_ms,
             )
-            for part, rnd, rack_count in zip(parts, result.rounds, racks, strict=True)
+            for part, rnd, rack_count, doors in zip(
+                parts, result.rounds, racks, pt.door_states_by_round(log_lines, windows), strict=True
+            )
         ]
         result.files.append(log_name)
         if parts:

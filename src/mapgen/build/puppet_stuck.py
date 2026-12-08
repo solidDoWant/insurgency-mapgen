@@ -183,6 +183,11 @@ class _Counter:
             self.close(puppet, puppet.last_t)
 
 
+def is_door_states_line(line: str) -> bool:
+    """Whether the line is a puppet ``door_states`` line."""
+    return _STATES.match(line) is not None
+
+
 def read_puppet_lines(
     lines: Iterable[str], obstacles: Iterable[Obstacle] = ()
 ) -> tuple[list[PuppetStuckEpisode], float, PuppetDoors]:
