@@ -8,12 +8,13 @@ the game allows (`mapgen.sim.limits`), or a primitive:
 - `strafe_shoot`: sidesteps that change direction every `STRAFE_PERIOD` seconds, firing.
 
 Aim is smooth and follows the bot's level-0 knobs (`mapgen.sim.settings.Level0Knobs`). A new aim target
-is not looked at until `reaction_time` seconds after it appeared. The view then turns at most `turn_rate`
-degrees per second toward where the target was `tracking_lag` seconds ago, plus a random error with the
-standard deviation `aim_spread_at` (from `aim_spread` and the distance) that is drawn once for each new
-target. The lagged point comes from the last `TRACK_HISTORY` positions of the target, interpolated in
-time; before the target has been held that long, the oldest position is used. The bot fires only with the
-view within `FIRE_CONE` degrees of the target's true position.
+is not looked at until `reaction_time` seconds after it appeared. The view then turns at most the smaller
+of `turn_rate` and the theater's turn limit for the bot's state (`mapgen.sim.turning`) toward where the
+target was `tracking_lag` seconds ago, plus a random error with the standard deviation `aim_spread_at`
+(from `aim_spread` and the distance) that is drawn once for each new target. The lagged point comes from
+the last `TRACK_HISTORY` positions of the target, interpolated in time; before the target has been held
+that long, the oldest position is used. The bot fires only with the view within `FIRE_CONE` degrees of the
+target's true position.
 """
 
 from __future__ import annotations
@@ -25,8 +26,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from mapgen.sim import turning
 from mapgen.sim.intent import PEEK, PIE_CORNER, STRAFE_SHOOT, Intent, Primitive
-from mapgen.sim.limits import aim_spread_at, limit_speed
+from mapgen.sim.limits import MAX_SPEED, aim_spread_at, limit_speed
 from mapgen.sim.policy import Vec3
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
 
@@ -39,6 +41,8 @@ STRAFE_SPEED_FACTOR = 0.5
 FIRE_CONE = 5.0
 # Positions of the aim target a bot remembers for its tracking lag, one for each step.
 TRACK_HISTORY = 64
+# A step counts as sprinting when it covers at least this share of the full step at `MAX_SPEED`.
+SPRINT_SHARE = 0.99
 # Times are compared with this slack, so a sample exactly at the lagged time counts as reached.
 _TIME_SLACK = 1e-6
 
@@ -87,6 +91,15 @@ def _toward(a: Vec3, b: Vec3, distance: float) -> Vec3:
     return (a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f)
 
 
+def _turn_state(intent: Intent, before: Vec3, after: Vec3, dt: float) -> str:
+    """The state whose theater turn limit applies to a step from `before` to `after`: crouching, sprinting (a
+    standing step of at least `SPRINT_SHARE` of the full step at `MAX_SPEED`) or standing."""
+    if intent.crouch:
+        return "crouch"
+    step = math.hypot(after[0] - before[0], after[1] - before[1])
+    return "sprint" if step >= SPRINT_SHARE * MAX_SPEED * dt else "stand"
+
+
 class Motor:
     """Level 0 for one bot. Its random draws come from `rng`, which is the bot's own seeded generator, and
     its reaction and aim follow its own `knobs`."""
@@ -115,7 +128,7 @@ class Motor:
         return None, None
 
     def _turn(self, intent: Intent, agents: dict[int, Vec3], now: float, dt: float, pos: Vec3) -> bool:
-        """Turn the view for the step; True if it is on the target."""
+        """Turn the view for the step that moves the bot to `pos`; True if it is on the target."""
         knobs = self.knobs
         key, target = self._aim_target(intent, agents)
         if key != self._aim_key:
@@ -133,9 +146,12 @@ class Motor:
             return False
         yaw, pitch = look_at(pos, lagged_point(self._track, now - knobs.tracking_lag))
         yaw, pitch = yaw + self._error[0], pitch + self._error[1]
-        limit = knobs.turn_rate * dt
-        dyaw = max(-limit, min(limit, _wrap(yaw - self.pose.yaw)))
-        dpitch = max(-limit, min(limit, pitch - self.pose.pitch))
+        state = _turn_state(intent, self.pose.position, pos, dt)
+        theater = turning.turn_limit(state)
+        yaw_limit = min(knobs.turn_rate, theater.yaw) * dt
+        pitch_limit = min(knobs.turn_rate, theater.pitch) * dt
+        dyaw = max(-yaw_limit, min(yaw_limit, _wrap(yaw - self.pose.yaw)))
+        dpitch = max(-pitch_limit, min(pitch_limit, pitch - self.pose.pitch))
         self.pose = Pose(pos, self.pose.yaw + dyaw, self.pose.pitch + dpitch)
         true_yaw, true_pitch = look_at(pos, target)
         return abs(_wrap(true_yaw - self.pose.yaw)) <= FIRE_CONE and abs(true_pitch - self.pose.pitch) <= FIRE_CONE
@@ -204,6 +220,7 @@ __all__ = [
     "PEEK_HOLD",
     "PEEK_OFFSET",
     "PIE_SWEEP",
+    "SPRINT_SHARE",
     "STRAFE_PERIOD",
     "TRACK_HISTORY",
     "Motor",

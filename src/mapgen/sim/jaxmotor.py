@@ -2,15 +2,17 @@
 
 This is `mapgen.sim.kinematics.Motor` and `mapgen.sim.motor` written as functions of arrays, with the
 same rules and the same constants: the speed limits of `mapgen.sim.limits`, the three primitives
-(pie corner, peek, strafe and shoot) and a view that follows the bot's level-0 knobs: it turns at most
-`turn_rate` degrees per second toward where the target was `tracking_lag` seconds ago, not before
-`reaction_time` seconds after a new aim target appeared, with an error of standard deviation `aim_spread_at`
-(`mapgen.sim.limits.aim_spread_at` from `aim_spread` and the distance) drawn once for each new target.
+(pie corner, peek, strafe and shoot) and a view that follows the bot's level-0 knobs: it turns at most the
+smaller of `turn_rate` and the theater's turn limit toward where the target was `tracking_lag` seconds ago,
+not before `reaction_time` seconds after a new aim target appeared, with an error of standard deviation
+`aim_spread_at` (`mapgen.sim.limits.aim_spread_at` from `aim_spread` and the distance) drawn once for each
+new target.
 The knobs live in the bot's `MotorState`, so each bot has its own.
 When the intent carries a `view_change` (yaw and pitch, in degrees, for the tick), the bot turns its own
-view instead (the operator's decision on the level-0 aim command, in `docs/design/phase-4.md`). The motor
-clips the change to the smaller of `turn_rate` and the theater's turn limit for the bot's state
-(`mapgen.sim.turning`; `view_limit`), holds it at zero for `reaction_time` seconds after a new aim target
+view instead (the operator's decision on the level-0 aim command, in `docs/design/phase-4.md`). Both the
+motor's own aim and a view change turn at most the smaller of `turn_rate` and the theater's turn limit for
+the bot's state (`mapgen.sim.turning`; `view_limit`). The motor holds a view change at zero for
+`reaction_time` seconds after a new aim target
 appears, and puts the target's `aim_spread_at` error on where the bullets go. `tracking_lag` does not act
 here: it delays what the policy observes. `teacher_view_change` gives the scripted aim as a view change.
 `motor_step` works on one bot; `jax.vmap` plays it over bots and rounds. The draw comes from the key, so
@@ -39,6 +41,7 @@ from mapgen.sim.kinematics import (
     PEEK_HOLD,
     PEEK_OFFSET,
     PIE_SWEEP,
+    SPRINT_SHARE,
     STRAFE_PERIOD,
     STRAFE_SPEED_FACTOR,
     TRACK_HISTORY,
@@ -79,8 +82,6 @@ SLIDE_EYE_HEIGHT = 44.0
 # bot's height, so the micro-maps (flat) and the slopes down are the cases it covers.
 SLIDE_MIN_SPRINT = 1.5
 SLIDE_MIN_PAUSE = 1.5
-# A step counts as sprinting when it covers at least this share of the full step at `MAX_SPEED`.
-SPRINT_SHARE = 0.99
 NEVER = -1e9
 
 
@@ -397,12 +398,14 @@ def motor_step(  # noqa: PLR0915, PLR0917
     track_times = kept_times.at[0].set(jnp.where(kind != AIM_NONE, now, jnp.nan))
     track_points = jnp.roll(state.track_points, 1, axis=0).at[0].set(target)
     turning = (kind != AIM_NONE) & (now >= aim_since + state.reaction_time - SLACK)
+    # Every aimer, scripted or learned, turns within the same human limit for its state.
+    stance = jnp.where(intent.crouch, _CROUCH, 0)
+    limit = view_limit(stance, step_length > 0.0, sprinting, state.turn_rate, dt)
     if intent.view_change is None:
         yaw_l, pitch_l = look_at(new, lagged_point(track_times, track_points, now - state.tracking_lag))
         yaw_t, pitch_t = look_at(new, target)
-        limit = state.turn_rate * dt
-        dyaw = jnp.clip(_wrap(yaw_l + error[0] - state.yaw), -limit, limit)
-        dpitch = jnp.clip(pitch_l + error[1] - state.pitch, -limit, limit)
+        dyaw = jnp.clip(_wrap(yaw_l + error[0] - state.yaw), -limit[0], limit[0])
+        dpitch = jnp.clip(pitch_l + error[1] - state.pitch, -limit[1], limit[1])
         yaw = jnp.where(turning, state.yaw + dyaw, state.yaw)
         pitch = jnp.where(turning, state.pitch + dpitch, state.pitch)
         on_target = turning & (jnp.abs(_wrap(yaw_t - yaw)) <= FIRE_CONE) & (jnp.abs(pitch_t - pitch) <= FIRE_CONE)
@@ -415,9 +418,7 @@ def motor_step(  # noqa: PLR0915, PLR0917
         # The bot turns its own view, within the turn limit of its state; it holds still while it reacts to a
         # new target. The target's error goes on the bullets, not on the view.
         yaw_t, pitch_t = look_at(new, target)
-        stance = jnp.where(intent.crouch, _CROUCH, 0)
-        limit2 = view_limit(stance, step_length > 0.0, sprinting, state.turn_rate, dt)
-        change = jnp.clip(jnp.asarray(intent.view_change, jnp.float32), -limit2, limit2)
+        change = jnp.clip(jnp.asarray(intent.view_change, jnp.float32), -limit, limit)
         reacting = (kind != AIM_NONE) & ~turning
         change = jnp.where(reacting, 0.0, change)
         yaw = state.yaw + change[0]
@@ -468,18 +469,14 @@ def teacher_view_change(  # noqa: PLR0917
     key: jax.Array,
 ) -> jax.Array:
     """The scripted aim of `intent` (its view change taken out) as a view change: the yaw and pitch change, in
-    degrees, the motor's own aim makes this tick toward where the target was `tracking_lag` seconds ago when it
-    turns at most the smaller of `turn_rate` and the theater's limit for the bot's state. The target's error is
+    degrees, the motor's own aim makes this tick toward where the target was `tracking_lag` seconds ago, within
+    the smaller of `turn_rate` and the theater's limit for the bot's state. The target's error is
     left out, because the motor adds it to where the bullets go. Given back as `view_change` with the same
     arguments, the motor's bullets go where the scripted aim sends them once the view has reached the target."""
     scripted = intent._replace(view_change=None)
-    moved = motor_step(state, scripted, now, dt, agents, present, walk_to, has_walk_to, key)
-    stance = jnp.where(intent.crouch, _CROUCH, 0)
-    step_length = jnp.linalg.norm((moved.position - state.position)[:2])
-    cap = view_limit(stance, step_length > 0.0, moved.sprint_time > 0.0, state.turn_rate, 1.0)
     # The teacher looks at the target itself: the motor puts the target's error on the bullets.
-    capped = state._replace(turn_rate=jnp.min(cap), aim_spread=jnp.float32(0.0), error=jnp.zeros(2, jnp.float32))
-    aimed = motor_step(capped, scripted, now, dt, agents, present, walk_to, has_walk_to, key)
+    exact = state._replace(aim_spread=jnp.float32(0.0), error=jnp.zeros(2, jnp.float32))
+    aimed = motor_step(exact, scripted, now, dt, agents, present, walk_to, has_walk_to, key)
     return jnp.stack([_wrap(aimed.yaw - state.yaw), aimed.pitch - state.pitch])
 
 
