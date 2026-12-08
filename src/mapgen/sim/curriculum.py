@@ -93,6 +93,16 @@ class ExamRule:
     reference: Reference
     margin: float
     split: Literal["training", "holdout"] = "holdout"
+    # An exam key counting what the rule judges (episodes of a terrain kind, say). When the exam has none
+    # of them the rule is "not measured": it is named in the report and left out of the pass test.
+    count_key: str | None = None
+
+    def measured(self, exam: Mapping[str, Any]) -> bool:
+        """False when the rule has a `count_key` and the exam's policy entry has no such episode."""
+        if self.count_key is None:
+            return True
+        count = exam_score(exam, self.split, "policy", self.count_key)
+        return count is not None and count > 0
 
     def describe(self, metrics: dict[str, StageMetric]) -> str:
         metric = metrics[self.metric]
@@ -157,7 +167,7 @@ class StageDeclaration:
     def margin(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> float | None:
         """The smallest margin over the stage's rules: at least 0 when the exam passes. None: no rule, or no value."""
         by_key = {m.key: m for m in self.metrics}
-        found = [rule.achieved(by_key, exam, warm) for rule in self.rules]
+        found = [rule.achieved(by_key, exam, warm) for rule in self.rules if rule.measured(exam)]
         if not found or any(value is None for value in found):
             return None
         return min(value for value in found if value is not None)
@@ -169,8 +179,16 @@ class StageDeclaration:
         the exam: it is ranked on the rules that were measured. None only when no rule has a value.
         """
         by_key = {m.key: m for m in self.metrics}
-        found = [v for v in (rule.achieved(by_key, exam, warm) for rule in self.rules) if v is not None]
+        found = [
+            v
+            for v in (rule.achieved(by_key, exam, warm) for rule in self.rules if rule.measured(exam))
+            if v is not None
+        ]
         return min(found) if found else None
+
+    def not_measured(self, exam: Mapping[str, Any]) -> list[str]:
+        """The metric keys of the rules the exam has no episodes for, sorted: these rules are not judged."""
+        return sorted(rule.metric for rule in self.rules if not rule.measured(exam))
 
     def passes(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> bool:
         """Whether the exam meets every pass rule of the stage (a stage with no rule never passes)."""
@@ -189,6 +207,7 @@ class StageDeclaration:
                     "reference": r.reference,
                     "margin": r.margin,
                     "split": r.split,
+                    "count_key": r.count_key,
                     "text": r.describe(by_key),
                 }
                 for r in self.rules
@@ -247,7 +266,7 @@ _MOVEMENT_METRICS: Final = tuple(
     )
 )
 _MOVEMENT_RULES: Final = tuple(
-    ExamRule(f"{name}_{kind}", "scripted", margin)
+    ExamRule(f"{name}_{kind}", "scripted", margin, count_key=f"episodes_{kind}")
     for kind in TERRAIN_KINDS
     for name, margin in (("reach_rate", -REACH_MARGIN), ("time", -TIME_MARGIN), ("fall_rate", -FALL_MARGIN))
 )

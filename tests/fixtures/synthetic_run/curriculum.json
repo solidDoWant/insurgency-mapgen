@@ -36,6 +36,7 @@
    "plateau_window": 4,
    "rules": [
     {
+     "count_key": null,
      "margin": -5.0,
      "metric": "path_error",
      "reference": "scripted",
@@ -43,6 +44,7 @@
      "text": "Path error within 5 units of the scripted benchmark"
     },
     {
+     "count_key": null,
      "margin": -0.05,
      "metric": "hit_rate",
      "reference": "scripted",
@@ -50,6 +52,7 @@
      "text": "Hit rate within 0.05 of the scripted benchmark"
     },
     {
+     "count_key": null,
      "margin": 0.0,
      "metric": "return",
      "reference": "warm_start",
@@ -89,6 +92,7 @@
    "plateau_window": 4,
    "rules": [
     {
+     "count_key": null,
      "margin": -0.05,
      "metric": "hit_rate",
      "reference": "scripted",
@@ -96,6 +100,7 @@
      "text": "Hit rate within 0.05 of the scripted benchmark"
     },
     {
+     "count_key": null,
      "margin": -5.0,
      "metric": "path_error",
      "reference": "scripted",
@@ -152,6 +157,7 @@
    "plateau_window": 4,
    "rules": [
     {
+     "count_key": null,
      "margin": 0.0,
      "metric": "skill_accuracy",
      "reference": "scripted",
@@ -159,6 +165,7 @@
      "text": "Skill choice accuracy matches the scripted benchmark"
     },
     {
+     "count_key": null,
      "margin": 0.6,
      "metric": "objective_rate",
      "reference": "value",
@@ -189,6 +196,7 @@
    "plateau_window": 4,
    "rules": [
     {
+     "count_key": null,
      "margin": -0.1,
      "metric": "cohesion",
      "reference": "scripted",
@@ -220,6 +228,7 @@
    "plateau_window": 4,
    "rules": [
     {
+     "count_key": null,
      "margin": 0.0,
      "metric": "capture_rate",
      "reference": "warm_start",
