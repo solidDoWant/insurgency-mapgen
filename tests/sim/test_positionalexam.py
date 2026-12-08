@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import jax
@@ -199,3 +201,14 @@ def test_the_smoke_run_gives_the_same_checkpoint_and_exam_for_a_seed() -> None:
     assert first == second
     holdout = first[1]["holdout"]["policy"]
     assert {"hit_rate_peek", "exposed_seconds_peek", "hit_rate_corner", "exposed_seconds_corner"} <= set(holdout)
+
+
+def test_the_positional_stage_records_a_replay_and_light_records_of_its_exam(tmp_path: Path) -> None:
+    env = _environment()
+    state = env.start(None)
+    env.record(state, 7, tmp_path)
+    replays = tmp_path / "replays"
+    document = json.loads((replays / "step-00000007.json").read_text(encoding="utf-8"))
+    assert document["step"] == 7
+    assert len(document["bot"]) == 8
+    assert (replays / "step-00000007.episode-7.light.json").is_file()

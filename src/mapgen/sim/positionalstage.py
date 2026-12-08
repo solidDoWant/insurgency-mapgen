@@ -32,6 +32,7 @@ from mapgen.sim.positionalexam import scripted_positional
 from mapgen.sim.trainer import (
     ACTION,
     FEATURES,
+    REPLAY_DIR,
     SCALE,
     TrainConfig,
     Trainer,
@@ -94,6 +95,22 @@ class PositionalEnvironment:
 
     def save(self, state: _State) -> bytes:
         return bytes(serialization.to_bytes({"params": state.params}))
+
+    def record(self, state: _State, step: int, run_dir: Path) -> None:
+        """The replay and light records of the training-map exam: one episode kind in two, the greedy policy."""
+        trainer = self.trainer
+
+        def policy(obs: Observation, _key: Any) -> IntentArrays:
+            return to_intent(obs, trainer._act(state.params, obs))
+
+        env = replace(self.train_config, batch=self.config.exam_episodes, holdout=False)
+        kinds = jnp.arange(env.batch) % len(positionalexam.KINDS)
+        played = positionalexam.rollout(jax.random.key(self.config.exam_seed), env, policy, kinds)
+        at = _State(state.params, state.opt_state, step)
+        trainer.run_dir = run_dir
+        (run_dir / REPLAY_DIR).mkdir(exist_ok=True)
+        trainer._write_replay(at, played)
+        trainer._write_light(at, played)
 
     def _score(self, policy: Any, holdout: bool, seed: int) -> dict[str, float]:
         c = self.config
