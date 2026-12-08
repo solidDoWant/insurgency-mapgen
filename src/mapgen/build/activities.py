@@ -71,7 +71,7 @@ from mapgen.build.models import (
     SummaryInput,
     builder_tag,
 )
-from mapgen.build.puppet_level0 import AimKnobs
+from mapgen.build.puppet_level0 import SPRINT_SPEED, AimKnobs, theater_turn_limits
 from mapgen.build.puppet_stuck import Obstacle
 from mapgen.build.summary import write_summary
 from mapgen.model.mapscript import parse_map_script
@@ -387,7 +387,12 @@ def _security_bots(request: PlaytestInput) -> int:
 def puppet_aim(request: PlaytestInput) -> PuppetAim:
     """The aim knobs the puppets of `request` run with, and their aim path; a strategy implies intents."""
     intents = request.puppet_intents or request.puppet_strategy is not None
-    return PuppetAim(path="intents" if intents else "commands", **PUPPET_AIM_KNOBS.to_dict())
+    return PuppetAim(
+        path="intents" if intents else "commands",
+        **PUPPET_AIM_KNOBS.to_dict(),
+        turn_limits=theater_turn_limits(),
+        sprint_speed=SPRINT_SPEED,
+    )
 
 
 def puppet_obstacles(sim_map: SimMap) -> list[Obstacle]:

@@ -1554,11 +1554,18 @@ def test_a_puppet_round_sets_the_aim_knobs_and_records_them_with_its_aim_path(
         aim_spread=1.5,
         tracking_lag=0.1,
         turn_rate=360.0,
+        decision_noise=0.0,
+        turn_limits={"stand": 180.0, "crouch": 180.0, "prone": 180.0, "sprint": 153.0, "crawl": 90.0},
+        sprint_speed=168.3,
     )
     config = (tmp_path / "server" / pt.GAME / pt.PUPPET_CONFIG).read_text()
     assert "mapgen_puppet_reaction_time 0.3\n" in config
     assert "mapgen_puppet_tracking_lag 0.1\n" in config
     assert "mapgen_puppet_turn_rate 360.0\n" in config
+    assert "mapgen_puppet_decision_noise 0.0\n" in config
+    assert "mapgen_puppet_turn_limit_sprint 153.0\n" in config
+    assert "mapgen_puppet_turn_limit_crawl 90.0\n" in config
+    assert "mapgen_puppet_sprint_speed 168.3\n" in config
 
 
 def test_security_and_insurgent_puppets_set_both_cvars_and_the_insurgent_bots_fill_the_rest(tmp_path: Path) -> None:

@@ -428,7 +428,10 @@ class PuppetAim:
     """The aim knobs the puppets of a build ran with, and which aim path ran.
 
     `path` is `intents` when the brain sent level-0 intents and `commands` when it sent plain commands.
-    The knobs have the simulator's names and units: seconds, degrees, seconds, degrees per second.
+    The knobs have the simulator's names and units: seconds, degrees, seconds, degrees per second and seconds.
+    `turn_limits` are the theater's turn limits the plugin applied, in degrees per second by state (stand,
+    crouch, prone, sprint, crawl), and `sprint_speed` the speed in units per second from which a standing
+    puppet turns as a sprinting one. A record from before these fields has their defaults.
     """
 
     path: Literal["intents", "commands"]
@@ -436,6 +439,9 @@ class PuppetAim:
     aim_spread: float
     tracking_lag: float
     turn_rate: float
+    decision_noise: float = 0.0
+    turn_limits: dict[str, float] = field(default_factory=dict)
+    sprint_speed: float = 0.0
 
 
 @dataclass

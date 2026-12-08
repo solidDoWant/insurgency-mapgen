@@ -27,12 +27,14 @@ from mapgen.build.puppet_level0 import (
     RECOVER_SECONDS,
     SHOTGUN_LINE_OF_FIRE_RADIUS,
     SHOTGUNS,
+    SPRINT_SPEED,
     STUCK_SECONDS,
     STUCK_SPEED,
     TARGET_HALF_WIDTH,
     AimKnobs,
     TickAim,
     fire_cone,
+    theater_turn_limits,
 )
 from mapgen.build.puppet_protocol import (
     PlantedCharge,
@@ -797,9 +799,9 @@ def test_the_plugin_turns_the_view_by_the_barrel_error_at_most_the_turn_rate() -
     since = run_intent.index("g_aimSince[client] = now;")
     assert run_intent.index("g_barrelOffset[client][0] = 0.0;") > since
 
-    # Both the intent and a held command aim with it, at the turn rate of the convar.
+    # Both the intent and a held command aim with it, at the turn limit of the puppet's state.
     run = _function(source, "RunIntent")
-    assert "float step = g_turnRate.FloatValue * tick;" in run
+    assert "float step = TurnStep(client, tick);" in run
     assert (
         "SteerBarrel(client, eye, target, g_intentAimError[client][0], g_intentAimError[client][1], step, view);" in run
     )
@@ -1101,11 +1103,12 @@ def test_the_plugin_aims_the_view_at_the_lagged_target_and_traces_at_the_live_on
     # The view trails the target by the tracking lag on both paths; the line of fire checks the live target.
     for view in ("RunIntent", "HeldCommandView"):
         body = _function(source, view)
-        assert "LaggedTarget(other, target);" in body
+        assert "LaggedTarget(client, other, target);" in body
         assert "LiveTarget(" not in body
     assert "LiveTarget(other, target);" in _function(source, "CheckLineOfFire")
     lagged = _function(source, "LaggedTarget")
-    assert "g_trackingLag.FloatValue" in lagged
+    assert "float lag = g_trackingLag.FloatValue + float(g_heldSteps[client]) * DECISION_STEP;" in lagged
+    assert "float cutoff = GetGameTime() - lag + 0.000001;" in lagged
     assert "RecordEyeHistory();" in _function(source, "OnGameFrame")
     reaches = _function(source, "ShotReaches")
     assert "Lead(other, points[p]);" in reaches
@@ -1824,6 +1827,10 @@ def test_the_plugin_s_aim_settings_default_to_the_aim_knobs() -> None:
     assert default("reaction_time") == knobs.reaction_time
     assert default("tracking_lag") == knobs.tracking_lag
     assert default("turn_rate") == knobs.turn_rate
+    assert default("decision_noise") == knobs.decision_noise
+    for state, limit in theater_turn_limits().items():
+        assert default(f"turn_limit_{state}") == limit
+    assert default("sprint_speed") == SPRINT_SPEED
     # Each line the build writes sets a setting the plugin creates.
     for line in knobs.convar_lines():
         assert f'CreateConVar("{line.split()[0]}"' in source
@@ -2105,3 +2112,29 @@ def test_a_throwable_that_did_not_go_off_logs_minus_one_for_its_times() -> None:
     grenade = document["grenade"]
     assert isinstance(grenade, list)
     assert (grenade[0]["detonated"], grenade[0]["from_pin"], grenade[0]["distance"]) == (0, None, None)
+
+
+def test_the_plugin_turns_at_the_smaller_of_the_turn_rate_and_the_theater_limit_of_the_puppet_s_state() -> None:
+    source = puppet_source()
+
+    step = _function(source, "TurnStep")
+    # The state follows the simulator's motor: prone and moving crawls, standing at the sprint speed sprints.
+    assert "state = speed > CRAWL_SPEED ? TURN_CRAWL : TURN_PRONE;" in step
+    assert "else if (g_sprinting[client] || speed >= g_sprintSpeed.FloatValue)" in step
+    assert "return (limit < rate ? limit : rate) * tick;" in step
+    # Every turn of the view, on both aim paths and toward the wished move, takes this step.
+    assert "g_turnRate.FloatValue * " not in source.replace(step, "")
+    assert source.count("TurnStep(client, ") == 3
+
+
+def test_the_plugin_draws_the_decision_noise_hold_back_at_each_decision_step() -> None:
+    source = puppet_source()
+
+    draw = _function(source, "DrawDecisionLag")
+    assert "int most = RoundToFloor(g_decisionNoise.FloatValue / DECISION_STEP + 0.000001);" in draw
+    # Never back to an older decision than the step before: the steps grow by one at most.
+    assert "g_heldSteps[client] = drawn < next ? drawn : next;" in draw
+    timer = _function(source, "Timer_Step")
+    assert "DrawDecisionLag(g_puppets[i]);" in timer
+    assert timer.index("DrawDecisionLag(") < timer.index("if (g_inFlight)")
+    assert "g_heldSteps[client] = 0;" in _function(source, "ResetCommand")

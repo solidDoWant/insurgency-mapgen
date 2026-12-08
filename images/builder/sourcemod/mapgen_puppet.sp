@@ -38,10 +38,13 @@
 //
 // The view turns so that the barrel, not the view, points at the aim target: free aim and sway hold
 // the barrel a few degrees off the view, and the bullets follow the barrel (SteerBarrel). It turns at
-// most mapgen_puppet_turn_rate degrees per game second, so it never snaps; with no aim target it
+// most the smaller of mapgen_puppet_turn_rate and the theater's turn limit for the puppet's state
+// (mapgen_puppet_turn_limit_<state>: standing, crouching, prone, sprinting or crawling) degrees per game
+// second, as the simulator's motor turns (TurnStep), so it never snaps; with no aim target it
 // turns toward the wished move. A new target, or one that comes back into sight, is turned to only
 // mapgen_puppet_reaction_time game seconds later, and the view aims at where the target was
-// mapgen_puppet_tracking_lag game seconds ago. The brain draws the aim error for each target. OnPlayerRunCmd writes the view to the
+// mapgen_puppet_tracking_lag game seconds ago, plus the decision steps that mapgen_puppet_decision_noise
+// holds the aim back by (DrawDecisionLag), as the simulator holds back its scripted aim. The brain draws the aim error for each target. OnPlayerRunCmd writes the view to the
 // player as well as to the user command, and converts the wished move into the command's forward and
 // side input in the frame of that view. A puppet fires only at a living enemy whose eyes it sees.
 // A wished move that leaves the puppet still for STUCK_SECONDS makes it jump and step aside for
@@ -84,6 +87,15 @@
 #define INSURGENT_TEAM 3
 #define MAX_PUPPETS 32
 #define DECISION_STEP 0.1
+// The states whose theater turn limit applies to the view, in the simulator motor's names (TurnStep).
+#define TURN_STAND 0
+#define TURN_CROUCH 1
+#define TURN_PRONE 2
+#define TURN_SPRINT 3
+#define TURN_CRAWL 4
+#define TURN_STATES 5
+// A prone puppet faster than this, in units per second, crawls; a player lying still reads a small speed.
+#define CRAWL_SPEED 1.0
 #define STALE_SECONDS 1.0
 #define EVENT_SECONDS 1.0
 #define EVENTS_KEPT 8
@@ -247,6 +259,11 @@ ConVar g_url;
 ConVar g_turnRate;
 ConVar g_reactionTime;
 ConVar g_trackingLag;
+ConVar g_decisionNoise;
+ConVar g_turnLimit[TURN_STATES];
+ConVar g_sprintSpeed;
+// The decision steps the aim of each puppet is held back by, drawn at each decision step (DrawDecisionLag).
+int g_heldSteps[MAXPLAYERS + 1];
 Handle g_forceRespawn = null;
 // CINSPlayer::ForceChangeTeam(int): seats an Insurgent puppet, which the co-op join rules refuse.
 Handle g_forceChangeTeam = null;
@@ -449,6 +466,13 @@ public void OnPluginStart()
     g_turnRate = CreateConVar("mapgen_puppet_turn_rate", "360.0", "Largest view turn in degrees per game second", _, true, 1.0);
     g_reactionTime = CreateConVar("mapgen_puppet_reaction_time", "0.3", "Game seconds from a target coming into sight to the first turn toward it", _, true, 0.0, true, 5.0);
     g_trackingLag = CreateConVar("mapgen_puppet_tracking_lag", "0.1", "Game seconds the view trails a moving target by", _, true, 0.0, true, 0.9);
+    g_decisionNoise = CreateConVar("mapgen_puppet_decision_noise", "0.0", "Most game seconds decision noise holds the aim back by", _, true, 0.0, true, 1.0);
+    g_turnLimit[TURN_STAND] = CreateConVar("mapgen_puppet_turn_limit_stand", "180.0", "The theater's view turn limit standing, degrees per game second", _, true, 1.0);
+    g_turnLimit[TURN_CROUCH] = CreateConVar("mapgen_puppet_turn_limit_crouch", "180.0", "The theater's view turn limit crouching, degrees per game second", _, true, 1.0);
+    g_turnLimit[TURN_PRONE] = CreateConVar("mapgen_puppet_turn_limit_prone", "180.0", "The theater's view turn limit prone and still, degrees per game second", _, true, 1.0);
+    g_turnLimit[TURN_SPRINT] = CreateConVar("mapgen_puppet_turn_limit_sprint", "153.0", "The theater's view turn limit sprinting, degrees per game second", _, true, 1.0);
+    g_turnLimit[TURN_CRAWL] = CreateConVar("mapgen_puppet_turn_limit_crawl", "90.0", "The theater's view turn limit crawling, degrees per game second", _, true, 1.0);
+    g_sprintSpeed = CreateConVar("mapgen_puppet_sprint_speed", "168.3", "Units per game second from which a standing puppet turns as a sprinting one", _, true, 0.0);
     g_fireAngles = CreateConVar("mapgen_puppet_fire_angles", "3", "Where the puppet's view is written besides the command and the player: 1 the eye-angle netprops, 2 the view model, 3 both, 0 neither", _, true, 0.0, true, 3.0);
     MeasureCreateConVars();
     FireControlCreateConVars();
@@ -725,6 +749,7 @@ void ResetCommand(int client)
     g_reloadDown[client] = false;
     g_shots[client] = 0;
     g_sprinting[client] = false;
+    g_heldSteps[client] = 0;
     g_eventNext[client] = 0;
     for (int e = 0; e < EVENTS_KEPT; e++)
     {
@@ -1140,6 +1165,10 @@ public Action Timer_Step(Handle timer)
             g_intentPrimitive[g_puppets[i]] = PRIMITIVE_NONE;
             g_intentFire[g_puppets[i]] = false;
         }
+    }
+    for (int i = 0; i < g_puppetCount; i++)
+    {
+        DrawDecisionLag(g_puppets[i]);
     }
     if (g_inFlight)
     {

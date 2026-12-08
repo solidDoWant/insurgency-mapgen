@@ -185,6 +185,50 @@ void NoteShot(int client, int buttons)
 }
 
 // Turns `current` toward `wanted` by at most `step` degrees, the short way round.
+// The most `client`'s view turns in a tick of `tick` game seconds, in degrees on each axis: the smaller of
+// mapgen_puppet_turn_rate and the theater's turn limit for its state, as the simulator's motor turns. A prone
+// puppet that moves crawls; a standing one sprints when it holds sprint or moves at mapgen_puppet_sprint_speed
+// or faster, as the simulator counts a full-speed step. mapgen.build.puppet_level0.turn_state is the Python form.
+float TurnStep(int client, float tick)
+{
+    float velocity[3];
+    GetEntPropVector(client, Prop_Data, "m_vecVelocity", velocity);
+    float speed = SquareRoot(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+    int stance = GetEntProp(client, Prop_Send, "m_iCurrentStance");
+    int state = TURN_STAND;
+    if (stance == STANCE_PRONE)
+    {
+        state = speed > CRAWL_SPEED ? TURN_CRAWL : TURN_PRONE;
+    }
+    else if (stance == 1)
+    {
+        state = TURN_CROUCH;
+    }
+    else if (g_sprinting[client] || speed >= g_sprintSpeed.FloatValue)
+    {
+        state = TURN_SPRINT;
+    }
+    float rate = g_turnRate.FloatValue;
+    float limit = g_turnLimit[state].FloatValue;
+    return (limit < rate ? limit : rate) * tick;
+}
+
+// Draws how many decision steps decision noise holds `client`'s aim back by for the next decision step, as
+// the simulator's level-0 environment holds back its scripted aim: a whole number of steps from 0 to
+// mapgen_puppet_decision_noise over DECISION_STEP, never going back to an older decision than the step
+// before, so it grows by one step at most. mapgen.build.puppet_level0.DecisionLag is the Python form.
+void DrawDecisionLag(int client)
+{
+    int most = RoundToFloor(g_decisionNoise.FloatValue / DECISION_STEP + 0.000001);
+    int drawn = RoundToFloor(GetURandomFloat() * float(most + 1));
+    if (drawn > most)
+    {
+        drawn = most;
+    }
+    int next = g_heldSteps[client] + 1;
+    g_heldSteps[client] = drawn < next ? drawn : next;
+}
+
 float TurnToward(float current, float wanted, float step)
 {
     float delta = wanted - current;
@@ -404,11 +448,11 @@ bool RunIntent(int client, const float origin[3], const float eye[3], float view
         int other = GetClientOfUserId(g_intentAimAgent[client]);
         if (other != 0 && IsClientInGame(other) && IsPlayerAlive(other))
         {
-            LaggedTarget(other, target);
+            LaggedTarget(client, other, target);
             aiming = !AimWaits(client, other, now, g_aimSince[client]);
         }
     }
-    float step = g_turnRate.FloatValue * tick;
+    float step = TurnStep(client, tick);
     if (aiming)
     {
         SteerBarrel(client, eye, target, g_intentAimError[client][0], g_intentAimError[client][1], step, view);
@@ -585,10 +629,11 @@ void RecordEyeHistory()
     }
 }
 
-// The point the view aims at on `other`: its eyes where they were mapgen_puppet_tracking_lag game
-// seconds ago, the newest sample at or before then, or the oldest sample kept. With no sample yet it
-// is the eyes now. mapgen.build.puppet_level0.TargetHistory is the Python form.
-void LaggedTarget(int other, float out[3])
+// The point `client`'s view aims at on `other`: its eyes where they were mapgen_puppet_tracking_lag game
+// seconds ago, plus the decision steps the decision noise holds `client`'s aim back by, the newest sample
+// at or before then, or the oldest sample kept. With no sample yet it is the eyes now.
+// mapgen.build.puppet_level0.TargetHistory is the Python form.
+void LaggedTarget(int client, int other, float out[3])
 {
     int count = g_historyCount[other];
     if (count == 0)
@@ -596,7 +641,8 @@ void LaggedTarget(int other, float out[3])
         GetClientEyePosition(other, out);
         return;
     }
-    float cutoff = GetGameTime() - g_trackingLag.FloatValue + 0.000001;
+    float lag = g_trackingLag.FloatValue + float(g_heldSteps[client]) * DECISION_STEP;
+    float cutoff = GetGameTime() - lag + 0.000001;
     int oldest = (g_historyNext[other] - count + HISTORY_TICKS) % HISTORY_TICKS;
     int found = oldest;
     for (int i = 1; i < count; i++)
@@ -1325,19 +1371,19 @@ void HeldCommandView(int client, const float eye[3], float dx, float dy, float v
         int other = GetClientOfUserId(g_aimAgent[client]);
         if (other != 0 && IsClientInGame(other) && IsPlayerAlive(other))
         {
-            LaggedTarget(other, target);
+            LaggedTarget(client, other, target);
             aiming = true;
             waits = AimWaits(client, other, now, g_commandAimSince[client]);
         }
     }
     if (aiming && !waits)
     {
-        float step = g_turnRate.FloatValue * GetTickInterval();
+        float step = TurnStep(client, GetTickInterval());
         SteerBarrel(client, eye, target, g_aimError[client][0], g_aimError[client][1], step, view);
     }
     else if (g_aimKind[client] == AIM_NONE && (dx != 0.0 || dy != 0.0))
     {
-        view[1] = TurnToward(view[1], RadToDeg(ArcTangent2(dy, dx)), g_turnRate.FloatValue * GetTickInterval());
+        view[1] = TurnToward(view[1], RadToDeg(ArcTangent2(dy, dx)), TurnStep(client, GetTickInterval()));
         view[2] = 0.0;
     }
 }
