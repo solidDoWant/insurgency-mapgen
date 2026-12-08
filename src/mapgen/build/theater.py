@@ -300,7 +300,7 @@ TEMPLATE_FIELDS: Final = ("team", "buy_order/*", "allowed_items/*")
 GEAR_FIELDS: Final = ("gear_weight", "gear_cost", "damagehitgroups/*")
 # The player block (``theater/player_settings``) is one definition, not a section of them.
 PLAYER_SECTION: Final = "player_settings"
-PLAYER_FIELDS: Final = ("health", "speed/*", "suppression/*", "damage/damagehitgroups/*")
+PLAYER_FIELDS: Final = ("health", "speed/*", "turning/*", "suppression/*", "damage/damagehitgroups/*")
 # A flashlight, laser or night-vision item keeps whatever numbers its definition holds (the bare "*": every
 # number written directly in the definition), plus the weapons an attachment fits.
 LIGHT_ITEM_FIELDS: Final = ("*", "allowed_weapons/*")

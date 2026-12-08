@@ -177,6 +177,7 @@ KEYS: Final = (
             "speed/speed_sprint",
             "speed/frac_side_move",
             "speed/frac_back_move",
+            "turning/*",
             "suppression/suppression_resistance",
             "suppression/suppression_recovery_rate",
             "damage/damagehitgroups/*",
@@ -215,6 +216,12 @@ ENGINE_DEFAULTS: Final[Mapping[tuple[str, str], EngineDefault]] = {
         "explosiveDefinition_t::Clear()",
         0x2C1F5E,
         "Clear sets the flag to 1; InitFromKV reads Cookable with the current value as its default.",
+    ),
+    ("player_gear", "damagehitgroups/*"): EngineDefault(
+        1,
+        "gearDefinition_t::ComputeDamageModification(int, float&) const",
+        0x2C7156,
+        "A hit group that the gear does not list is not found in its map, so the damage is left as it is (factor 1).",
     ),
     ("player", "health"): EngineDefault(
         None,
@@ -333,6 +340,8 @@ class _Report:
 def engine_default(section: str, key: str) -> dict[str, object]:
     """The ``engine_default`` object of an unset key: the value and where the server sets it, or unknown."""
     found = ENGINE_DEFAULTS.get((section, key))
+    if found is None and "/" in key:
+        found = ENGINE_DEFAULTS.get((section, key.rsplit("/", 1)[0] + "/*"))
     if found is None:
         return {"known": False, "reason": "not looked up in the server library"}
     return {

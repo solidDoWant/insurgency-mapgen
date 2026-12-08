@@ -120,41 +120,47 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | player | `player_settings` | `speed/speed_walk` | 80 | 80 |  |
 | player | `player_settings` | `suppression/suppression_recovery_rate` | 25 | 25 |  |
 | player | `player_settings` | `suppression/suppression_resistance` | 0.15 | 0.15 |  |
-| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_chest` | not read | 0.1 |  |
-| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_head` | not read | 1 |  |
-| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_leftarm` | not read | 1 |  |
-| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_leftleg` | not read | 1 |  |
-| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_rightarm` | not read | 1 |  |
-| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_rightleg` | not read | 1 |  |
-| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_stomach` | not read | 0.1 |  |
-| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_chest` | not read | 0.4 |  |
-| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_head` | not read | 1 |  |
-| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_leftarm` | not read | 1 |  |
-| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_leftleg` | not read | 1 |  |
-| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_rightarm` | not read | 1 |  |
-| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_rightleg` | not read | 1 |  |
-| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_stomach` | not read | 0.4 |  |
-| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_chest` | not read | 0.1 |  |
-| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_head` | not read | 1 |  |
-| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_leftarm` | not read | 1 |  |
-| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_leftleg` | not read | 1 |  |
-| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_rightarm` | not read | 1 |  |
-| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_rightleg` | not read | 1 |  |
-| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_stomach` | not read | 0.1 |  |
-| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_chest` | not read | 0.4 |  |
-| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_head` | not read | 1 |  |
-| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_leftarm` | not read | 1 |  |
-| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_leftleg` | not read | 1 |  |
-| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_rightarm` | not read | 1 |  |
-| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_rightleg` | not read | 1 |  |
-| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_stomach` | not read | 0.4 |  |
-| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_chest` | not read | 0.1 |  |
-| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_head` | not read | 1 |  |
-| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_leftarm` | not read | 1 |  |
-| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_leftleg` | not read | 1 |  |
-| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_rightarm` | not read | 1 |  |
-| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_rightleg` | not read | 1 |  |
-| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_stomach` | not read | 0.1 |  |
+| player | `player_settings` | `turning/frac_turn_crawl` | 0.5 | 0.5 |  |
+| player | `player_settings` | `turning/frac_turn_lean` | 0.95 | 0.95 |  |
+| player | `player_settings` | `turning/frac_turn_prone_limit` | 0 | 0 |  |
+| player | `player_settings` | `turning/frac_turn_sprint` | 0.85 | 0.85 |  |
+| player | `player_settings` | `turning/prone_yaw_limit_amount` | 80 | 80 |  |
+| player | `player_settings` | `turning/prone_yaw_limit_approach` | 20 | 20 |  |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_chest` | 1 | 0.1 |  |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_head` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_leftarm` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_leftleg` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_rightarm` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_rightleg` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_stomach` | 1 | 0.1 |  |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_chest` | 1 | 0.4 |  |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_head` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_leftarm` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_leftleg` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_rightarm` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_rightleg` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_stomach` | 1 | 0.4 |  |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_chest` | 1 | 0.1 |  |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_head` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_leftarm` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_leftleg` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_rightarm` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_rightleg` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_stomach` | 1 | 0.1 |  |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_chest` | 1 | 0.4 |  |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_head` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_leftarm` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_leftleg` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_rightarm` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_rightleg` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_stomach` | 1 | 0.4 |  |
+| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_chest` | no definition | 0.1 |  |
+| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_head` | no definition | 1 |  |
+| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 |  |
+| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 |  |
+| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 |  |
+| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 |  |
+| player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_stomach` | no definition | 0.1 |  |
 | weapon_ammo | `weapon_akm` | `carry` | 12 (`762x38_box`) | 12 (`762x38_box`) |  |
 | weapon_ammo | `weapon_akm` | `damage/10` | 100 (`762x38_box`) | 100 (`762x38_box`) |  |
 | weapon_ammo | `weapon_akm` | `damage/12000` | 80 (`762x38_box`) | 80 (`762x38_box`) |  |
@@ -307,17 +313,17 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_m4a1` | `suppressionincrement` | 50 (`556_stanag_m4`) | 50 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_m590` | `carry` | 72 (`buckshot`) | 72 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `damage/10` | 100 (`buckshot`) | 100 (`4buckshot`) |  |
-| weapon_ammo | `weapon_m590` | `damage/2000` | 14 (`buckshot`) | 35 (`4buckshot`) |  |
-| weapon_ammo | `weapon_m590` | `damage/7000` | 4 (`buckshot`) | 20 (`4buckshot`) |  |
-| weapon_ammo | `weapon_m590` | `damage/800` | 27 (`buckshot`) | 35 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m590` | `damage/2000` | 30 (`buckshot`) | 35 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m590` | `damage/7000` | 5 (`buckshot`) | 20 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m590` | `damage/800` | 40 (`buckshot`) | 35 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `damage/8000` | 60 (`buckshot`) | 60 (`4buckshot`) |  |
-| weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_chest` | 0.6 (`buckshot`) | 0.65 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_chest` | 1 (`buckshot`) | 0.65 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_head` | 1 (`buckshot`) | 0.6 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_leftarm` | 1 (`buckshot`) | 0.8 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_leftleg` | 1 (`buckshot`) | 0.75 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_rightarm` | 1 (`buckshot`) | 0.8 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_rightleg` | 1 (`buckshot`) | 0.75 (`4buckshot`) |  |
-| weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_stomach` | 0.6 (`buckshot`) | 0.7 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_stomach` | 1 (`buckshot`) | 0.7 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `magsize` | 30 (`buckshot`) | 30 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `suppressionincrement` | 60 (`buckshot`) | 80 (`4buckshot`) |  |
 | weapon_ammo | `weapon_mini14` | `carry` | 12 (`556_box`) | 12 (`556_box`) |  |
@@ -439,17 +445,17 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_sterling` | `suppressionincrement` | 20 (`9x19mm_smg`) | 20 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_toz` | `carry` | 72 (`buckshot`) | 72 (`4buckshot`) |  |
 | weapon_ammo | `weapon_toz` | `damage/10` | 100 (`buckshot`) | 100 (`4buckshot`) |  |
-| weapon_ammo | `weapon_toz` | `damage/2000` | 14 (`buckshot`) | 35 (`4buckshot`) |  |
-| weapon_ammo | `weapon_toz` | `damage/7000` | 4 (`buckshot`) | 20 (`4buckshot`) |  |
-| weapon_ammo | `weapon_toz` | `damage/800` | 27 (`buckshot`) | 35 (`4buckshot`) |  |
+| weapon_ammo | `weapon_toz` | `damage/2000` | 30 (`buckshot`) | 35 (`4buckshot`) |  |
+| weapon_ammo | `weapon_toz` | `damage/7000` | 5 (`buckshot`) | 20 (`4buckshot`) |  |
+| weapon_ammo | `weapon_toz` | `damage/800` | 40 (`buckshot`) | 35 (`4buckshot`) |  |
 | weapon_ammo | `weapon_toz` | `damage/8000` | 60 (`buckshot`) | 60 (`4buckshot`) |  |
-| weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_chest` | 0.6 (`buckshot`) | 0.65 (`4buckshot`) |  |
+| weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_chest` | 1 (`buckshot`) | 0.65 (`4buckshot`) |  |
 | weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_head` | 1 (`buckshot`) | 0.6 (`4buckshot`) |  |
 | weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_leftarm` | 1 (`buckshot`) | 0.8 (`4buckshot`) |  |
 | weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_leftleg` | 1 (`buckshot`) | 0.75 (`4buckshot`) |  |
 | weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_rightarm` | 1 (`buckshot`) | 0.8 (`4buckshot`) |  |
 | weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_rightleg` | 1 (`buckshot`) | 0.75 (`4buckshot`) |  |
-| weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_stomach` | 0.6 (`buckshot`) | 0.7 (`4buckshot`) |  |
+| weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_stomach` | 1 (`buckshot`) | 0.7 (`4buckshot`) |  |
 | weapon_ammo | `weapon_toz` | `magsize` | 30 (`buckshot`) | 30 (`4buckshot`) |  |
 | weapon_ammo | `weapon_toz` | `suppressionincrement` | 60 (`buckshot`) | 80 (`4buckshot`) |  |
 | weapon_ammo | `weapon_ump45` | `carry` | 12 (`45acp`) | 12 (`45acp`) |  |
@@ -752,7 +758,7 @@ The suppression level is a number from 0 to 100 on each player. A value marked *
 | Speeds | Prone 54, crouch walk 46, crouch run 108, walk 80, run 170, sprint 288 units per second. Side step 0.60, back step 0.65. Weight changes acceleration and friction a little. | theater player: `speed/speed_prone`, `speed_crouch_walk`, `speed_crouch_run`, `speed_walk`, `speed_run`, `speed_sprint`, `frac_side_move`, `frac_back_move`, `*ByWeight`. | **yes** | **In** (the movement speeds are a fixed human limit). |
 | Sprint stamina | Stamina is 120 for a light kit and 40 for the heaviest, between by weight. Sprint takes 2.5 per second, regain is 2.5 per second, a jump takes 15, damage takes 0.25 per point. | theater player: `stamina/StaminaMaxByWeight`, `stamina_sprint_take`, `stamina_regain`, `stamina_jump_take`, `stamina_dmg_take`. | yes (long open runs) | **Later.** Add it with the kit weight, because weight sets the stamina. |
 | Lean | Lean offsets are 14, 11 and 8 (left) and 27, 25 and 8 (right) by stance. Lean speed is 3.8. | theater player: `lean/lean_left_offset_stance`, `lean_right_offset_stance`, `LeanSpeedByWeight`. | yes (peeking) | **Out** for now (design part 8). The "peek" primitive covers it. |
-| Crouch and prone | Speeds above. Prone limits the turn. Crouch gives the target factor 0.7 in the model. In a crouch-only nav area (attribute `CROUCH`), the simulator takes every player as crouched: its eye is at `exposure.CROUCH_EYE_HEIGHT` (40 units) for sight, and it gets the crouched target factor. | theater player: `turning/*`. | yes (cover height) | **In** for stand and crouch. **Later** for prone. |
+| Crouch and prone | Speeds above. Prone limits the turn. Crouch gives the target factor 0.7 in the model. In a crouch-only nav area (attribute `CROUCH`), the simulator takes every player as crouched: its eye is at `exposure.CROUCH_EYE_HEIGHT` (40 units) for sight, and it gets the crouched target factor. | theater player: `turning/*`. The theater holds fractions, not degrees per second: sprint 0.85, lean 0.95, crawl 0.5, and a prone yaw range (80 and 20, fraction 0). `mapgen.sim.turning` gives the limit of a state as a cap of 180 degrees per second times the fraction (stand, crouch and prone have none: the cap). The cap is an assumption and needs an engine measurement. What the engine does with the prone range is not known. | yes (cover height) | **In** for stand and crouch. **Later** for prone. |
 | Slide | A sprint, then crouch, ends in a slide (the "baseball slide"). Sprint forward, then let go of sprint and press crouch in the same command. Measured in the engine: the slide is the same for all five weapons. On flat ground and down a 15° slope it covers 136.7 units in 0.531 s. The speed is 236 units per second at the press, 270 for the next 0.4 s (faster than the sprint speed the puppet reached), then 204, and the slide ends at 108 (the crouch run speed). The eye is at crouch height (44 units) for the whole slide, and the player ends crouched (stance 1). The player can aim while sliding but cannot fire. The player does not slide up a 15° slope. A sprint of 1.5 s slid. A second slide 1.5 s after the end of the first one slid, so any pause between slides is shorter than that. | The owner. theater player: `slide/min_sprint_time` (1.2 s), `slide/DistanceByWeight`, `slide/SpeedByWeight`. Engine measurement by the measurement puppet on `fixture_measure` (builder `sha-d611202fbfdf`, #1097): 1 to 10 tries per weapon, variant and ground; the values are in `tests/fixtures/engine_golden.json`. The game state that shows a slide is bit `0x40` of `m_iPlayerFlags` (the netprop dump of #1097 has no separate slide netprop). Sprint threshold: more than 1.2 s and at most 1.5 s, measured. Of the short flat sprints tried (0.6, 0.9, 1.2 and 1.5 s), only the 1.5 s try slid; these three are the three flat tries that did not slide. The `slide_thresholds.sprint.longest_failed` value of 2.0 s comes from the uphill tries (a 2.0 s sprint that does not slide because of the slope), not from a sprint that was too short. | yes (open gaps) | **Later** for the simulator core. **In** for the curriculum's L0 movement skills. |
 | Ladders, jump height, mantling | Climb speed is 120 units per second. Jump height is an engine constant with no cvar. The game has no mantle. | Engine cvars: `ladder_climb_speed` 120, `ladder_mountdot` 0.5, `ladder_horizon` -0.3. Standing jump apex: **49.75 units, measured in the engine** by the measurement puppet on `fixture_measure` (builder `sha-fb647cef20d6`, 5 tries, #749). The game has no mantle or vault: the `hold` and `double` mantle inputs clear exactly the ledges a standing jump clears. The highest ledge a standing jump clears is **48 units** (ledges at 32, 36, 40, 44 and 48 cleared; 52 to 88 not), measured by the measurement puppet on `fixture_measure` (builder `sha-91b5397`, #749). A crouch-jump clears **48 units**, the same as a standing jump: the `hold`, `double` and `crouch` inputs all clear 48 and none clears 52 or more (builder `sha-4b8bc62`, #749). **Ledge rule for the generator:** the maximum climbable ledge is 48 units. Cover, steps and ledges a player must climb are at most 48 units high, or clearly unclimbable (64 units or more); heights from 49 to 63 are not allowed on a route. | yes (some maps use ladders) | **In.** The nav graph and the simulator use a climb speed of 120 units per second (`navgraph.LADDER_SPEED`) and a highest climbable rise of 48 units (`navgraph.JUMP_HEIGHT`). |
 | Ladder climbing in detail | The climb speed up and down, the time to mount and to dismount, whether a player can fire or aim on a ladder, whether a player can jump off a ladder or slide down it, and the eye height along the climb. **Pending engine measurement.** | Engine measurement by the measurement puppet on `fixture_measure` (the `ladder` and `ladder_exit` lines). The map has a `func_ladder` 192 units high on the face of a platform, with the stations `measure_ladder_foot` and `measure_ladder_top`. The values are `pending` in `tests/fixtures/engine_golden.json`: `ladder.up.*`, `ladder.down.*`, `ladder_exit.jump.*` and `ladder_exit.crouch.*`. | yes (some maps use ladders) | **In** for the simulator. |
