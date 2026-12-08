@@ -443,7 +443,9 @@
   function tickLoop(now) {
     if (!state.playing) { return; }
     var dt = (views.a.ck || views.b.ck).dt;
-    state.frame += (now - state.last) / 1000 / dt * parseFloat(speed.value);
+    // The first animation timestamp can be earlier than the click's `performance.now()`; a negative step would
+    // put the frame before 0 and stop the loop in `draw`.
+    state.frame = Math.max(0, state.frame + Math.max(0, now - state.last) / 1000 / dt * parseFloat(speed.value));
     state.last = now;
     if (state.frame >= frames() - 1) { state.frame = frames() - 1; stop(); }
     draw();
