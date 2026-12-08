@@ -1753,7 +1753,11 @@ def _sim_dashboard(arguments: argparse.Namespace) -> int:
     try:
         from mapgen.report import sweep_site  # noqa: PLC0415
 
+        if arguments.maps is not None and not (arguments.site or arguments.serve):
+            raise dashboard.DashboardError("--maps needs --site or --serve")
         above_runs = sweep_site.is_sweep(arguments.run_dir) or sweep_site.is_root(arguments.run_dir)
+        if arguments.maps is not None and above_runs:
+            raise dashboard.DashboardError("--maps works on one run folder, not on a sweep")
         if arguments.serve and above_runs:
             sweep_site.serve(
                 arguments.run_dir,
@@ -1776,6 +1780,7 @@ def _sim_dashboard(arguments: argparse.Namespace) -> int:
                 arguments.port,
                 lambda url: print(f"Serving {url} (Ctrl-C stops)", flush=True),
                 arguments.host,
+                arguments.maps,
             )
             return 0
         if arguments.site:
@@ -1783,7 +1788,7 @@ def _sim_dashboard(arguments: argparse.Namespace) -> int:
 
             if arguments.out is None:
                 raise dashboard.DashboardError("--site needs --out, the folder to write")
-            for path in site.write_site(arguments.run_dir, arguments.out):
+            for path in site.write_site(arguments.run_dir, arguments.out, maps_dir=arguments.maps):
                 print(path)
             return 0
         print(dashboard.write_dashboard(arguments.run_dir, arguments.out))
@@ -1874,6 +1879,13 @@ def _add_dashboard_parser(sim_commands: "argparse._SubParsersAction[argparse.Arg
         default="127.0.0.1",
         help="the address --serve binds to and accepts in the Host header (default 127.0.0.1; "
         "use the WSL address to open the page from Windows)",
+    )
+    parser.add_argument(
+        "--maps",
+        type=Path,
+        default=None,
+        help="a folder `sim export-regions` wrote: adds the 3D map viewer to --site or --serve. The viewer "
+        "files hold data derived from game content, so write such a site only to a local folder",
     )
     parser.set_defaults(handler=_sim_dashboard)
 

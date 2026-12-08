@@ -21,14 +21,14 @@ import json
 import os
 import re
 import statistics
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html import escape
 from pathlib import Path
 from typing import Any, Final
 from urllib.parse import quote
 
 from mapgen.report import dashboard as base
-from mapgen.report import player
+from mapgen.report import map3d, player
 from mapgen.report.site_charts import HLine, Series, bar_chart, line_chart, number
 from mapgen.report.site_observations import observations_section
 from mapgen.sim.curriculum import CURRICULUM, NOISE_SHARE, TERRAIN_KINDS, curriculum_json, noise_band
@@ -103,6 +103,7 @@ class Run:
     replay_steps: frozenset[int]  # checkpoints with a usable trajectory file
     lights: dict[int, list[str]]  # light record names of each checkpoint, sorted
     crumb: tuple[str, str] | None = None  # (link, text) back to the sweep this run is a trial of
+    viewer: bool = False  # the site has a 3D map page: the nav links to it
 
 
 def slug(name: str) -> str:
@@ -385,8 +386,9 @@ def _crumb(run: Run) -> str:
 
 
 def _page(run: Run, title: str, active: str, body: str, head: str = "") -> str:
+    links = NAV + ((("map3d.html", "3D map"),) if run.viewer else ())
     nav = "".join(
-        f'<a href="{href}"{' aria-current="page"' if href == active else ""}>{label}</a>' for href, label in NAV
+        f'<a href="{href}"{' aria-current="page"' if href == active else ""}>{label}</a>' for href, label in links
     )
     return (
         '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
@@ -1251,9 +1253,14 @@ def build_pages(run: Run) -> dict[str, str]:
     return files
 
 
-def write_site(folder: Path, out: Path, crumb: tuple[str, str] | None = None) -> list[Path]:
-    """Write the site into `out`; return the files written, sorted. `crumb` adds a link back to a sweep."""
-    run = _load(folder, out, crumb=crumb)
+def write_site(
+    folder: Path, out: Path, crumb: tuple[str, str] | None = None, maps_dir: Path | None = None
+) -> list[Path]:
+    """Write the site into `out`; return the files written, sorted. `crumb` adds a link back to a sweep.
+
+    `maps_dir` is a folder of `sim export-regions`: the 3D viewer of those maps is written into `out` and the
+    nav links to it. Its data files come from game content, so such a site stays on this machine."""
+    run = replace(_load(folder, out, crumb=crumb), viewer=maps_dir is not None)
     out.mkdir(parents=True, exist_ok=True)
     files = build_pages(run)
     written = []
@@ -1265,4 +1272,6 @@ def write_site(folder: Path, out: Path, crumb: tuple[str, str] | None = None) ->
             (Path(__file__).parent / "templates" / "site" / asset).read_text(encoding="utf-8"), encoding="utf-8"
         )
         written.append(out / asset)
-    return sorted(written)
+    if maps_dir is not None:
+        written += map3d.write_viewer(maps_dir, out, dashboard=True)
+    return sorted(set(written))

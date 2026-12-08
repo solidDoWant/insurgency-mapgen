@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
-from mapgen.report import map3d
+from mapgen.report import live, map3d, site
 from mapgen.report.headless_browser import Browser, find_browser, launch
 from tests.report.map3d_fixture import write_export
 
 pytestmark = pytest.mark.browser
+
+RUN = Path(__file__).parents[1] / "fixtures" / "synthetic_run"
 
 
 @pytest.fixture(scope="module")
@@ -59,3 +62,35 @@ def test_the_ray_to_a_clicked_target_says_blocked_by_the_wall(browser: Browser, 
         assert page.evaluate("map3d.state().rayResult") == {"blocked": True, "matrix": False}
         page.evaluate("map3d.pickTarget(1)")
         assert page.evaluate("map3d.state().rayResult") == {"blocked": False, "matrix": True}
+
+
+def _reach_the_viewer(browser: Browser, url: str) -> None:
+    with browser.open(url, 1440, 900) as page:
+        page.settle()
+        page.click("header.top nav a[href='map3d.html']")
+        page.settle(1500)
+        assert page.evaluate("location.pathname.endsWith('map3d.html')")
+        assert page.evaluate("map3d.state().meshFaces") == 4
+        assert page.evaluate("map3d.state().areaCount") == 4
+        page.click("a[href='index.html']")
+        page.settle()
+        assert page.evaluate("location.pathname.endsWith('index.html')")
+
+
+def test_the_viewer_opens_from_the_site(browser: Browser, tmp_path: Path) -> None:
+    write_export(tmp_path / "export")
+    site.write_site(RUN, tmp_path / "site", maps_dir=tmp_path / "export")
+    _reach_the_viewer(browser, (tmp_path / "site" / "index.html").as_uri())
+
+
+def test_the_viewer_opens_from_the_live_server(browser: Browser, tmp_path: Path) -> None:
+    write_export(tmp_path / "export")
+    server = live.make_server(RUN, 0, maps_dir=tmp_path / "export")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        _reach_the_viewer(browser, f"http://127.0.0.1:{server.server_address[1]}/index.html")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()

@@ -20,9 +20,11 @@ import json
 import mimetypes
 import re
 import statistics
+import tempfile
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from html import escape
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -31,7 +33,7 @@ from typing import Any, Final
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from mapgen.report import dashboard as base
-from mapgen.report import player, site
+from mapgen.report import map3d, player, site
 from mapgen.sim.curriculum import CURRICULUM, curriculum_json
 
 HOST: Final = "127.0.0.1"
@@ -265,9 +267,9 @@ def _metrics_page(run: site.Run) -> str:
     return site._page(run, "Metrics", "metrics.html", body)
 
 
-def render_pages(folder: Path) -> dict[str, str]:
+def render_pages(folder: Path, viewer: bool = False) -> dict[str, str]:
     """Every live page drawn from the folder now, by file name."""
-    run = site._load(folder, folder / "_live", live=True)
+    run = replace(site._load(folder, folder / "_live", live=True), viewer=viewer)
     pages = site.build_pages(run)
     pages["metrics.html"] = _metrics_page(run)
     pages[player.PAGE] = site.player_page(run, live=True)
@@ -288,9 +290,9 @@ def render_pages(folder: Path) -> dict[str, str]:
     return out
 
 
-def render_page(folder: Path, name: str) -> str | None:
+def render_page(folder: Path, name: str, viewer: bool = False) -> str | None:
     """The live page `name` drawn from the folder now, or None when there is no such page."""
-    return render_pages(folder).get(name)
+    return render_pages(folder, viewer).get(name)
 
 
 class PageCache:
@@ -300,8 +302,9 @@ class PageCache:
     rebuild (a file half written) keeps the last good pages and is tried again at the next change.
     """
 
-    def __init__(self, folder: Path, interval: float = POLL_SECONDS) -> None:
+    def __init__(self, folder: Path, interval: float = POLL_SECONDS, viewer: bool = False) -> None:
         self.folder = folder
+        self.viewer = viewer
         self.interval = interval
         self.pages: dict[str, str] = {}
         self.error: str | None = None
@@ -315,7 +318,7 @@ class PageCache:
             revision = _revision(self.folder)
             if revision == self.revision and self.pages:
                 return
-            self.pages = render_pages(self.folder)
+            self.pages = render_pages(self.folder, True) if self.viewer else render_pages(self.folder)
             self.revision = revision
             self.error = None
         except (base.DashboardError, OSError) as error:
@@ -391,6 +394,8 @@ class _Handler(BaseHTTPRequestHandler):
             source = _JS if path == "/live.js" else Path(site.__file__).parent / "templates" / "site" / path[1:]
             kind = "text/css" if path.endswith(".css") else "text/javascript"
             self._send(HTTPStatus.OK, source.read_bytes(), f"{kind}; charset=utf-8")
+        elif self.server.viewer_folder is not None and self._viewer(path):
+            return
         elif re.fullmatch(r"/[A-Za-z0-9_.-]+\.html", path):
             cache = self.server.cache
             html = cache.pages.get(path[1:])
@@ -402,6 +407,21 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(HTTPStatus.OK, html.encode("utf-8"), "text/html; charset=utf-8")
         else:
             self._file(folder, path)
+
+    def _viewer(self, path: str) -> bool:
+        """Answer a request for a 3D viewer file; False when `path` is not one."""
+        root = self.server.viewer_folder
+        assert root is not None
+        names = {f"/{map3d.PAGE}", f"/{map3d.SCRIPT}", f"/{map3d.THREE}"}
+        if path not in names and not re.fullmatch(rf"/{map3d.DATA_FOLDER}/[A-Za-z0-9_.-]+\.js", path):
+            return False
+        target = root / path[1:]
+        if not target.is_file():
+            self._missing()
+            return True
+        kind = "text/html" if path.endswith(".html") else "text/javascript"
+        self._send(HTTPStatus.OK, target.read_bytes(), f"{kind}; charset=utf-8")
+        return True
 
     def _resim(self, folder: Path, query: str) -> None:
         """Re-simulate one episode (`step` and `episode` in the query); the answer is what the player shows."""
@@ -435,11 +455,25 @@ class _Handler(BaseHTTPRequestHandler):
 class LiveServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, folder: Path, port: int, host: str = HOST) -> None:
+    def __init__(self, folder: Path, port: int, host: str = HOST, maps_dir: Path | None = None) -> None:
         super().__init__((host, port), _Handler)
         self.folder = folder
-        self.cache = PageCache(folder)
+        # The viewer files hold data derived from game content: they live in a temporary folder of this machine.
+        self._viewer_files = tempfile.TemporaryDirectory(prefix="map3d-") if maps_dir is not None else None
+        self.viewer_folder = Path(self._viewer_files.name) if self._viewer_files is not None else None
+        if maps_dir is not None and self.viewer_folder is not None:
+            try:
+                map3d.write_viewer(maps_dir, self.viewer_folder, dashboard=True)
+            except BaseException:
+                self.server_close()
+                raise
+        self.cache = PageCache(folder, viewer=maps_dir is not None)
         self.allowed_hosts = ALLOWED_HOSTS | {host}
+
+    def server_close(self) -> None:
+        super().server_close()
+        if self._viewer_files is not None:
+            self._viewer_files.cleanup()
 
     def serve_forever(self, poll_interval: float = 0.5) -> None:
         self.cache.start()
@@ -449,19 +483,21 @@ class LiveServer(ThreadingHTTPServer):
             self.cache.stop()
 
 
-def make_server(folder: Path, port: int = 8000, host: str = HOST) -> LiveServer:
+def make_server(folder: Path, port: int = 8000, host: str = HOST, maps_dir: Path | None = None) -> LiveServer:
     """A server for the run folder, on 127.0.0.1 unless `host` says otherwise; port 0 picks a free port.
 
     A request is answered only when its Host header names the loopback address, `localhost` or `host`.
     """
     if not folder.is_dir():
         raise base.DashboardError(f"{folder} is not a folder")
-    return LiveServer(folder, port, host)
+    return LiveServer(folder, port, host, maps_dir)
 
 
-def serve(folder: Path, port: int, announce: Callable[[str], None], host: str = HOST) -> None:
-    """Serve until Ctrl-C, then close the socket."""
-    server = make_server(folder, port, host)
+def serve(
+    folder: Path, port: int, announce: Callable[[str], None], host: str = HOST, maps_dir: Path | None = None
+) -> None:
+    """Serve until Ctrl-C, then close the socket. `maps_dir` (the folder of `sim export-regions`) adds the 3D viewer."""
+    server = make_server(folder, port, host, maps_dir)
     announce(f"http://{host}:{server.server_address[1]}/")
     try:
         server.serve_forever()
