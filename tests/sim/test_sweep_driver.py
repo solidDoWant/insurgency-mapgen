@@ -189,7 +189,7 @@ def test_status_writes_from_many_threads_at_once_all_succeed(tmp_path: Path) -> 
             barrier.wait()
             try:
                 driver.write_status()
-            except BaseException as error:  # noqa: BLE001
+            except BaseException as error:
                 errors.append(error)
 
     threads = [threading.Thread(target=hammer) for _ in range(threads_count)]
