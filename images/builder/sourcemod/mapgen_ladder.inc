@@ -103,13 +103,14 @@ float g_exitSpeed = 0.0;
 float g_gapBestX = 0.0;
 float g_gapHeadwayAt = 0.0;
 
-// Whether `kind` is a ladder or crouch try.
+// Whether `kind` is a ladder, crouch or lean try (mapgen_lean.inc).
 bool LadderKind(int kind)
 {
-    return kind == MEASURE_LADDER || kind == MEASURE_LADDER_EXIT || kind == MEASURE_CROUCH || kind == MEASURE_CROUCH_GAP;
+    return kind == MEASURE_LADDER || kind == MEASURE_LADDER_EXIT || kind == MEASURE_CROUCH || kind == MEASURE_CROUCH_GAP
+        || kind == MEASURE_LEAN;
 }
 
-// The stance a crouch or gap try settles in, -1 for a try of another kind.
+// The stance a crouch, gap or lean try settles in, -1 for a try of another kind.
 int LadderStance(int t)
 {
     if (g_tryKind[t] == MEASURE_CROUCH)
@@ -119,6 +120,10 @@ int LadderStance(int t)
     if (g_tryKind[t] == MEASURE_CROUCH_GAP)
     {
         return g_tryVariant[t];
+    }
+    if (g_tryKind[t] == MEASURE_LEAN)
+    {
+        return g_tryHeight[t];
     }
     return -1;
 }
@@ -248,6 +253,10 @@ void LadderAct(int client, int &buttons, float vel[3], float now, const float or
     else if (kind == MEASURE_CROUCH_GAP)
     {
         GapAct(client, buttons, vel, now, origin, map, uid);
+    }
+    else if (kind == MEASURE_LEAN)
+    {
+        LeanAct(client, buttons, now, map, uid);
     }
     else
     {

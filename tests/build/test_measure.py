@@ -72,7 +72,7 @@ def test_tries_of_one_weapon_and_kind_that_disagree_on_the_clip_after_the_reload
 
 def test_document_names_the_map_and_schema_version() -> None:
     doc = read()
-    assert doc["schema_version"] == 19
+    assert doc["schema_version"] == 20
     assert doc["map"] == "fixture_measure"
 
 

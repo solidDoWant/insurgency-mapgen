@@ -126,7 +126,7 @@ The plugin writes these lines to the game log. The game log is not open yet when
 
 The plugin calls `CINSWeapon::FindMuzzle` with `false` as the last argument (`useEyeData`). tug2's `gg2_heavy_ammo.sp` (`TraceShot`) makes the same call. The shot lines of the puppets show `muzzle_offset=0.0`, so the start point that the call gives for a puppet is the eye. This start point is correct for a puppet:
 
-- tug2 found that the muzzle start moves away from the eye only when the player leans. A puppet never leans.
+- tug2 found that the muzzle start moves away from the eye only when the player leans. A puppet leans only in the lean tries of the measurement mode.
 - The free-aim and sway error is in the direction of the barrel, not in its start point. The plugin aims the barrel to remove this error (see [Barrel aim](../../../docs/dev/puppet-protocol.md#barrel-aim)).
 
 Nobody read the server binary to find out which code path `false` selects, because the agents do not have the binary. If a leaning puppet is added, look at `muzzle_offset` in its shot lines again.
@@ -154,7 +154,7 @@ The operator also takes the list of stock weapon upgrades that change magazines 
 - `mapgen_puppet_measure_wall_angles`: the views that the wall test holds, one after the other, 8 at most. Each view is a pitch and a yaw in degrees, separated by a space. Commas separate the views, for example `0 0,0 90,0 180,0 270`. The default is `0 0` (level, facing +x).
 - `mapgen_puppet_measure_wall_rounds`: the rounds that each wall try fires, 1 to 30. The default is 30.
 - `mapgen_puppet_measure_wall_stances`: the stances that the wall test takes, separated by commas. The default is `stand,crouch,prone`. The plugin ignores a name that is not a stance.
-- `mapgen_puppet_measure_steps`: the steps that the run takes, separated by commas: `jump`, `mantle`, `reload_tactical`, `reload_empty`, `reload_interrupt`, `slide`, `rack`, `rack_kit`, `grenade`, `grenade_cancel`, `grenade_death`, `door`, `door_shot`, `breakable`, `pickup`, `pickup_load`, `drop_life`, `drop_limit`, `damage` and `wall`. The default is empty, and an empty list runs every step. The plugin ignores a name that is not a step. With `mapgen_puppet_measure_weapons`, it splits one measurement over several round servers.
+- `mapgen_puppet_measure_steps`: the steps that the run takes, separated by commas: `jump`, `mantle`, `reload_tactical`, `reload_empty`, `reload_interrupt`, `slide`, `rack`, `rack_kit`, `grenade`, `grenade_cancel`, `grenade_death`, `door`, `door_shot`, `breakable`, `pickup`, `pickup_load`, `drop_life`, `drop_limit`, `damage`, `wall`, `ladder`, `ladder_exit`, `crouch`, `crouch_gap` and `lean`. The default is empty, and an empty list runs every step. The plugin ignores a name that is not a step. With `mapgen_puppet_measure_weapons`, it splits one measurement over several round servers.
 - `mapgen_puppet_measure_grenades`: the throwable classnames whose fuse, cook, cancel and drop on death the plugin measures, separated by commas, 8 at most. The default is empty, and then the run has no grenade tries. The plugin contains no throwable names. The code of the grenade tries is in `mapgen_grenade.inc`.
 - `mapgen_puppet_measure_pickup`: the firearm and throwable classnames that a teammate drops for the pickup tries, separated by commas, 8 at most. The default is empty, and then the run has no pickup tries. The code of the pickup and drop tries is in `mapgen_pickup.inc`.
 - `mapgen_puppet_measure_damage`: the weapons of the damage tries, each with the theater name of its ammo, as `weapon=ammo`, separated by commas, 8 at most. The default is empty, and then the run has no damage tries. The code of the damage tries is in `mapgen_damage.inc`.
@@ -260,6 +260,12 @@ The code of these tries is in `mapgen_ladder.inc`. The ladder of `fixture_measur
 - `ladder_exit`: 2 tries with jump and 2 tries with crouch. The puppet climbs 64 units from the foot and stops. Then it presses jump for one command, or holds crouch. For 2 seconds, the plugin records whether the player leaves the ladder and the fastest fall.
 - `crouch`: 3 tries. The puppet holds crouch at `measure_ladder_foot`. After 1 second in the crouched stance, the plugin reads the eye height.
 - `crouch_gap`: each lane of the low gaps has the station `measure_gap_<height>` west of the block and `measure_gap_<height>_far` east of it. For each stance (standing, crouched, prone), the tries go from the highest gap to the lowest. The puppet settles in the stance and moves forward. It passed when it comes within 16 units of the far point. The gap blocked it when it moves less than 1 unit in 1.5 seconds. After the first gap that blocks a stance, the plugin skips the lower gaps of that stance, because they block it too.
+
+### Lean tries
+
+The code of these tries is in `mapgen_lean.inc`. The stock bot controller never leans, so these tries show whether a lean that a puppet presses in its user command moves the player. The lean buttons are `INS_LEAN_LEFT` (bit 13) and `INS_LEAN_RIGHT` (bit 14). `CINSNextBot::PressLeanLeftButton` and `PressLeanRightButton` in `server_srv.so` set these bits.
+
+- `lean`: at `measure_jump`, facing +x, one try for each stance (standing, crouched, prone) and each lean (none, left, right). The puppet settles in the stance and reads its eye, the start of its shot, the centre of its hull and where a ray from its left hits its hitboxes. Then it holds the lean button for 1.5 seconds and reads them again. The line gives the changes ([puppet protocol](../../../docs/dev/puppet-protocol.md#measurement-lines)). A prone try fails with `stance` when the puppet does not go prone, so these tries also show that prone works from a user command. The `jump` step already shows that jump works from a user command.
 
 ### Pickup and drop tries
 

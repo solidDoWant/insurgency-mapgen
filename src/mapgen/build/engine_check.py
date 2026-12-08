@@ -16,7 +16,7 @@ play at the same time (a lane plays its runs one after the other):
   drop on death. A death try needs a teammate next to the body, so the run starts two puppets.
 - ``pickup``: the pickup and drop steps (``PICKUP_STEPS``)
   of ``PICKUP_ITEMS``. A teammate puppet dies with each item, so the run also starts two puppets.
-- ``ladder``, after ``grenade`` on its round server: the ladder and crouch steps (``LADDER_STEPS``),
+- ``ladder``, after ``grenade`` on its round server: the ladder, crouch and lean steps (``LADDER_STEPS``),
   with the kit of ``aim_range_weapon``.
 
 The aim-distance test (``mapgen_puppet_measure_aim_range``) checks the brain's aim rule in the engine.
@@ -116,9 +116,10 @@ PICKUP_LIFE = ("weapon_m4a1", "weapon_m67")
 PICKUP_CARRIED = ("weapon_m249", "weapon_m4a1", "weapon_ump45")
 # The pickup tries need a teammate puppet to die with the item.
 PICKUP_PUPPETS = 2
-# The climbs, the exits and the crouches at the ladder and the low gaps; they need no weapon of their own.
+# The climbs, the exits and the crouches at the ladder and the low gaps, and the leans in each stance; they
+# need no weapon of their own.
 LADDER_RUN = "ladder"
-LADDER_STEPS = ("ladder", "ladder_exit", "crouch", "crouch_gap")
+LADDER_STEPS = ("ladder", "ladder_exit", "crouch", "crouch_gap", "lean")
 # Every run name a plan can hold; the build service serves only the files of these runs.
 RUN_NAMES = (
     "measure-1",
@@ -175,6 +176,8 @@ STEP_COST_SECONDS = {
     "ladder_exit": 4,
     "crouch": 3,
     "crouch_gap": 25,
+    # Not yet measured: 9 tries, each a settle of 2 game seconds in its stance and a lean held 1.5.
+    "lean": 10,
 }
 # The reloads and the slide of a sniper or a shotgun take longer: they reload one round at a time.
 CLASS_SCALE = {"sniper": 1.4, "shotgun": 1.4}

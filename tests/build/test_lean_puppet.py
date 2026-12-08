@@ -1,0 +1,127 @@
+"""The lean tries of the measurement puppet: the buttons they press, the line they log reads as the reader's
+rows, the engine check runs them, and their station leaves room to lean."""
+
+import re
+from pathlib import Path
+
+from srctools import VMF, Keyvalues, Vec
+
+from mapgen.build.engine_check import LADDER_RUN, LADDER_STEPS, plan
+from mapgen.build.measure import read_measurements
+
+ROOT = Path(__file__).resolve().parents[2]
+SOURCEMOD = ROOT / "images" / "builder" / "sourcemod"
+FIXTURE = ROOT / "tests" / "fixtures" / "src" / "fixture_measure.vmf"
+
+
+def _lean_source() -> str:
+    return (SOURCEMOD / "mapgen_lean.inc").read_text()
+
+
+def _function(source: str, name: str) -> str:
+    """The body of the plugin function `name`, up to the next top-level closing brace."""
+    found = re.search(rf"\n[\w ]+ {name}\([^)]*\)\n\{{\n(.*?)\n\}}\n", source, re.S)
+    assert found is not None, name
+    return found.group(1)
+
+
+def test_the_lean_buttons_are_the_bits_the_game_s_bots_press() -> None:
+    # CINSNextBot::PressLeanLeftButton ors 0x2000 into the bot's buttons, PressLeanRightButton 0x4000.
+    puppet = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    assert "#define INS_LEAN_LEFT (1 << 13)" in puppet
+    assert "#define INS_LEAN_RIGHT (1 << 14)" in puppet
+    buttons = _function(_lean_source(), "LeanButtons")
+    assert re.search(r"== 1\)\s*\{\s*return INS_LEAN_LEFT;", buttons)
+    assert re.search(r"== 2\)\s*\{\s*return INS_LEAN_RIGHT;", buttons)
+    assert 'char MEASURE_LEAN_NAMES[][] = {"none", "left", "right"};' in _lean_source()
+    # The measuring puppet presses no lean but the lean try's.
+    assert "| INS_LEAN_LEFT | INS_LEAN_RIGHT);" in (SOURCEMOD / "mapgen_measure.inc").read_text()
+
+
+def test_the_plugin_s_lean_line_reads_as_the_reader_s_rows() -> None:
+    formats = re.findall(r'LogToGame\("(mapgen_puppet measure lean [^"]*)"', _lean_source())
+    assert len(formats) == 1
+    lean = str(formats[0])
+    lines = [
+        lean % ("fixture_measure", 7, 1, "left", 0.5, 18.0, -4.0, 1, 0.5, 17.0, -4.0, 0.0, 0.0, 1, 16.0, 1, 1, 1, -1.0),
+        lean % ("fixture_measure", 7, 1, "none", 0.0, 0.0, 0.0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, -1, 0, 0, 0.0),
+        "mapgen_puppet measure step map=fixture_measure uid=7 name=lean weapon=none status=ok reason=none"
+        " tries=2 failed=0",
+    ]
+    document = read_measurements(lines, {})
+    assert document["lean"] == [
+        {
+            "stance": 1,
+            "lean": "left",
+            "tries": 1,
+            "moved": "yes",
+            "eye_dx": 0.5,
+            "eye_dy": 18.0,
+            "eye_dz": -4.0,
+            "shot_dx": 0.5,
+            "shot_dy": 17.0,
+            "shot_dz": -4.0,
+            "hull_dx": 0.0,
+            "hull_dy": 0.0,
+            "head_dy": 16.0,
+            "lean_type": [1],
+            "desired": [1],
+            "amount": -1.0,
+        },
+        {
+            "stance": 1,
+            "lean": "none",
+            "tries": 1,
+            "moved": "no",
+            "eye_dx": 0.0,
+            "eye_dy": 0.0,
+            "eye_dz": 0.0,
+            "shot_dx": None,
+            "shot_dy": None,
+            "shot_dz": None,
+            "hull_dx": 0.0,
+            "hull_dy": 0.0,
+            "head_dy": None,
+            "lean_type": [0],
+            "desired": [0],
+            "amount": 0.0,
+        },
+    ]
+
+
+def test_the_lean_step_is_planned_in_every_stance_and_runs_in_the_ladder_run() -> None:
+    measure = (SOURCEMOD / "mapgen_measure.inc").read_text()
+    names = re.search(r"char MEASURE_STEP_NAMES\[\]\[\] = \{([^}]*)\};", measure)
+    assert names is not None
+    listed = re.findall(r'"(\w+)"', names.group(1))
+    step = re.search(r"#define MEASURE_STEP_LEAN (\d+)", measure)
+    assert step is not None
+    assert listed[int(step.group(1))] == "lean"
+    assert "return MEASURE_STEP_LEAN;" in _function(measure, "MeasureStepOf")
+    assert "LadderAddTries();\n        LeanAddTries();" in measure
+    adds = _function(_lean_source(), "LeanAddTries")
+    assert "stance < sizeof(STANCE_NAMES)" in adds
+    assert "lean < sizeof(MEASURE_LEAN_NAMES)" in adds
+    puppet = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    assert '#include "mapgen_lean.inc"' in puppet
+    assert "images/builder/sourcemod/mapgen_lean.inc" in (ROOT / "images" / "builder" / "Dockerfile").read_text()
+    assert "!images/builder/sourcemod/mapgen_lean.inc" in (ROOT / ".dockerignore").read_text().splitlines()
+    assert "lean" in LADDER_STEPS
+    runs = [run for lane in plan({"weapon_m4a1": "rifle"}) for run in lane]
+    planned = [
+        run.name for run in runs if "lean" in dict(run.convars).get("mapgen_puppet_measure_steps", "").split(",")
+    ]
+    assert planned == [LADDER_RUN]
+
+
+def test_the_lean_station_has_no_brush_within_a_lean_of_the_player() -> None:
+    vmf = VMF.parse(Keyvalues.parse(FIXTURE.read_text(encoding="utf-8")))
+    (station,) = [ent for ent in vmf.by_class["info_target"] if ent["targetname"] == "measure_jump"]
+    origin = Vec.from_str(station["origin"])
+    # A standing player's hull and head, and as far to each side as the side ray reaches (64 units).
+    low = origin + Vec(-32, -72, 4)
+    high = origin + Vec(32, 72, 72)
+    for solid in vmf.brushes:
+        lo, hi = solid.get_bbox()
+        overlaps = all(lo[i] < high[i] and hi[i] > low[i] for i in range(3))
+        assert not overlaps, (lo, hi)
