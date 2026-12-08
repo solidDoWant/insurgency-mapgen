@@ -1560,6 +1560,38 @@ def _add_bench_parser(sim_commands: "argparse._SubParsersAction[argparse.Argumen
     bench.set_defaults(handler=_sim_bench)
 
 
+def _sim_net_latency(arguments: argparse.Namespace) -> int:
+    if arguments.bots < 1 or arguments.repetitions < 1 or any(h < 1 for h in arguments.hidden):
+        print("mapgen: --bots, --repetitions and --hidden must be at least 1", file=sys.stderr)
+        return 2
+    if arguments.cpu:
+        from mapgen.sim import inferbench  # noqa: PLC0415
+
+        inferbench.pin_cpu()
+    from mapgen.sim import netlatency  # noqa: PLC0415
+
+    for hidden in arguments.hidden:
+        print(json.dumps(netlatency.latency(hidden, arguments.bots, arguments.repetitions), sort_keys=True), flush=True)
+    return 0
+
+
+def _add_net_latency_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = sim_commands.add_parser(
+        "net-latency",
+        help="time one forward pass of the level-0 network for a batch of bots at each width",
+        description=(
+            "For each --hidden width print one JSON line with the p50 and p99 in milliseconds of one jitted forward "
+            "pass for --bots bots, including the copies to and from the device, on the device JAX picks (--cpu: "
+            "the CPU, 2 threads). Writes no file."
+        ),
+    )
+    parser.add_argument("--hidden", type=int, nargs="+", default=[64, 128, 256], help="the widths to time")
+    parser.add_argument("--bots", type=int, default=50, help="the bots in one batch (default: 50)")
+    parser.add_argument("--repetitions", type=int, default=500, help="timed calls per width (default: 500)")
+    parser.add_argument("--cpu", action="store_true", help="pin JAX to the CPU with 2 threads")
+    parser.set_defaults(handler=_sim_net_latency)
+
+
 def _sim_infer_bench(arguments: argparse.Namespace) -> int:
     from mapgen.sim import inferbench  # noqa: PLC0415
 
@@ -2079,6 +2111,7 @@ def _add_measure_parsers(sim_commands: "argparse._SubParsersAction[argparse.Argu
     _add_infer_bench_parser(sim_commands)
     _add_train_parser(sim_commands)
     _add_train_profile_parser(sim_commands)
+    _add_net_latency_parser(sim_commands)
     _add_sweep_parser(sim_commands)
 
 

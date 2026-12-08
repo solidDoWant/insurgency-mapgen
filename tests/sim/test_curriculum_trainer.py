@@ -443,3 +443,79 @@ def test_a_peak_then_fall_in_the_main_metric_collapses_the_stage(tmp_path: Path)
     assert entry["collapsed"] is True
     assert entry["best_checkpoint"] == 4
     assert entry["checkpoints"] == [2, 4, 6, 8, 10, 12]
+
+
+@dataclass
+class Retaining(Synthetic):
+    """A stage that can also examine a later stage's checkpoint: it scores `retained`."""
+
+    retained: float = 0.0
+    examined: list[bytes] = field(default_factory=list)
+
+    def examine(self, checkpoint: bytes) -> dict[str, Any]:
+        self.examined.append(checkpoint)
+        split = {"policy": {"score": self.retained}, "scripted": {"score": THRESHOLD}, "spread": {"score": self.spread}}
+        return {"training": split, "holdout": split}
+
+
+def _scored(name: str, starts_from: str | None = None) -> StageDeclaration:
+    return replace(_stage(name, starts_from), main_metric="score")
+
+
+def _retention_run(tmp_path: Path, retained: float) -> tuple[Any, Retaining, dict[str, Any]]:
+    # The first stage's best exam scores 0.875 with a spread of 0.0625, so its noise band is 0.125.
+    one = Retaining([0.5, 0.875, 0.875, 0.875], retained=retained)
+    two = Synthetic([0.5, 0.9, 0.9, 0.9])
+    stages = (_scored("one"), _scored("two", "one"))
+    result = CurriculumTrainer(tmp_path, {"one": one, "two": two}, stages=stages, checkpoint_every=EVERY).run()
+    return result, one, _status(tmp_path)
+
+
+def test_a_later_stage_that_keeps_an_earlier_stage_inside_its_noise_band_passes(tmp_path: Path) -> None:
+    result, one, status = _retention_run(tmp_path, 0.75)
+    assert result.stopped is None
+    assert len(one.examined) == 1
+    assert one.examined[0] == checkpoint_path(tmp_path, result.results[1].best or 0).read_bytes()
+    kept = status["two"]["retention"]
+    assert [(r["stage"], r["passes"], r["within_noise_band"], r["retained"]) for r in kept] == [
+        ("one", False, True, True)
+    ]
+    assert status["two"]["passed"] is True
+    assert "retention" not in status["one"] or status["one"]["retention"] == []
+
+
+def test_a_later_stage_that_forgets_an_earlier_stage_beyond_its_noise_band_fails(tmp_path: Path) -> None:
+    result, _, status = _retention_run(tmp_path, 0.749)
+    assert result.stopped is not None
+    assert status["two"]["state"] == "failed"
+    assert status["two"]["passed"] is False
+    assert status["two"]["forgot"] == ["one"]
+    assert status["two"]["result"] == "failed, forgot one"
+    assert result.results[1].passed is False
+
+
+def test_a_later_stage_that_still_passes_an_earlier_stage_passes_even_with_a_big_drop(tmp_path: Path) -> None:
+    # 0.8 is the rule's threshold: a pass is retained whatever the band.
+    one = Retaining([0.5, 0.99, 0.99, 0.99], retained=0.8)
+    two = Synthetic([0.5, 0.9, 0.9, 0.9])
+    stages = (_scored("one"), _scored("two", "one"))
+    result = CurriculumTrainer(tmp_path, {"one": one, "two": two}, stages=stages, checkpoint_every=EVERY).run()
+    assert result.stopped is None
+    assert _status(tmp_path)["two"]["retention"][0]["passes"] is True
+
+
+def test_retention_is_written_the_same_bytes_twice(tmp_path: Path) -> None:
+    for run in ("a", "b"):
+        _retention_run(tmp_path / run, 0.75)
+    assert (tmp_path / "a" / "stages.json").read_bytes() == (tmp_path / "b" / "stages.json").read_bytes()
+
+
+def test_the_stage_page_shows_which_earlier_stage_was_forgotten(tmp_path: Path) -> None:
+    _retention_run(tmp_path / "run", 0.749)
+    out = tmp_path / "site"
+    site.write_site(tmp_path / "run", out)
+    text = "\n".join(p.read_text(encoding="utf-8") for p in sorted(out.rglob("*.html")))
+    page = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text))
+    assert "Did it forget the earlier stages?" in page
+    assert f"{site.stage_title('one')} 0.749" in page
+    assert "forgotten" in page

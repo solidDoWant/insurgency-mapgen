@@ -22,7 +22,7 @@ from mapgen.sim.curriculum import LEVEL0_MOVEMENT
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Observation
 from mapgen.sim.level0exam import exam_config
-from mapgen.sim.trainer import REPLAY_DIR, TrainConfig, Trainer, to_intent
+from mapgen.sim.trainer import REPLAY_DIR, TrainConfig, Trainer, _State, level0_checkpoint, to_intent
 
 
 class MovementEnvironment:
@@ -60,6 +60,11 @@ class MovementEnvironment:
         (run_dir / REPLAY_DIR).mkdir(exist_ok=True)
         self.trainer._write_replay(at, self._played)
         self.trainer._write_light(at, self._played)
+
+    def examine(self, checkpoint: bytes) -> dict[str, Any]:
+        """This stage's exam of the network in any stage's checkpoint, without training it."""
+        params = self.trainer.params_from_bytes(level0_checkpoint(checkpoint))
+        return self.exam(_State(params, self.trainer.ppo_optimizer.init(params), self.trainer.config.bc_steps + 1))
 
     def exam(self, state: Any) -> dict[str, Any]:
         trainer = self.trainer

@@ -821,6 +821,28 @@ def _regression_list(run: Run, name: str) -> str:
     )
 
 
+def _retention_section(st: dict[str, Any]) -> str:
+    """The exams of the earlier stages on this stage's best checkpoint: one row each, with the verdict."""
+    kept = st.get("retention") or []
+    if not kept:
+        return ""
+    rows: list[str] = []
+    for r in kept:
+        verdict = "still passes" if r["passes"] else "within its noise band" if r["within_noise_band"] else "forgotten"
+        value = "" if r["value"] is None else number(r["value"])
+        own = "" if r["own_best"] is None else number(r["own_best"])
+        rows.append(
+            f'<tr><td class="rule">{escape(stage_title(r["stage"]))}</td><td class="num">{value}</td>'
+            f'<td class="num">{own}</td><td><span class="pill {"ok" if r["retained"] else "no"}">'
+            f"{escape(verdict)}</span></td></tr>"
+        )
+    table = (
+        "<table><thead><tr><th>Earlier stage</th><th>Main metric now</th><th>Its own best</th><th>Verdict</th>"
+        f"</tr></thead><tbody>{''.join(rows)}</tbody></table>"
+    )
+    return _section("01b", "Did it forget the earlier stages?", table)
+
+
 def _stage_page(run: Run, decl: dict[str, Any]) -> str:
     name = decl["name"]
     st = _state(run, name)
@@ -837,6 +859,7 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
     ]
     body.append(_section("01", "Is it still learning?", _learning(run, state, metrics, rows, name)))
     body.append(_regression_list(run, name))
+    body.append(_retention_section(st))
     warm = exams[0] if exams else None
     if not exams:
         body.append(

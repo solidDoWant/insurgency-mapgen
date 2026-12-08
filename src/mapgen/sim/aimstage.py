@@ -29,7 +29,7 @@ from mapgen.sim import aimexam
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Observation, scripted_policy
 from mapgen.sim.level0exam import exam_config
-from mapgen.sim.trainer import REPLAY_DIR, TrainConfig, Trainer, _State, to_intent
+from mapgen.sim.trainer import REPLAY_DIR, TrainConfig, Trainer, _State, level0_checkpoint, to_intent
 
 
 class AimEnvironment:
@@ -113,6 +113,11 @@ class AimEnvironment:
             returns.append(scores["return"])
         result["return"] = round(float(np.mean(returns)), 4)
         return result
+
+    def examine(self, checkpoint: bytes) -> dict[str, Any]:
+        """This stage's exam of the network in any stage's checkpoint, without training it."""
+        params = self.trainer.params_from_bytes(level0_checkpoint(checkpoint))
+        return self.exam(_State(params, self.trainer.ppo_optimizer.init(params), self.trainer.config.bc_steps + 1))
 
     def exam(self, state: _State) -> dict[str, Any]:
         trainer = self.trainer
