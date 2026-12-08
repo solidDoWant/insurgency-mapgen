@@ -38,6 +38,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,7 +46,7 @@ from typing import Any, Final, Protocol
 
 from mapgen.analyze.output import dumps
 from mapgen.sim.curriculum import CURRICULUM, PLATEAU_RELATIVE, StageDeclaration, curriculum_json, exam_score
-from mapgen.sim.trainer import write_log_line
+from mapgen.sim.trainer import device_usage, write_log_line
 
 CURRICULUM_NAME: Final = "curriculum.json"
 STAGES_NAME: Final = "stages.json"
@@ -85,6 +86,13 @@ class RecordingEnvironment(StageEnvironment, Protocol):
 
     def record(self, state: Any, step: int, run_dir: Path) -> None:
         """Write the replay records of the exam just run on `state`, named by `step` on the run's axis."""
+
+
+class BatchedEnvironment(StageEnvironment, Protocol):
+    """A stage environment that also runs several steps in one call (one device call, not one per step)."""
+
+    def steps(self, state: Any, step: int, count: int) -> Any:
+        """The state after `count` steps from `step`; the same as `count` calls of `step`."""
 
 
 @dataclass(frozen=True)
@@ -192,6 +200,9 @@ class CurriculumTrainer:
         self.log_every = log_every
         self._saved = 0
         self._episodes = 0
+        # Environment steps since the last logged line and its time, for the line's samples per second.
+        self._samples = 0
+        self._since = time.monotonic()
         self.exams: list[dict[str, Any]] = []
         self.status: dict[str, dict[str, Any]] = {}
 
@@ -217,7 +228,11 @@ class CurriculumTrainer:
             score = exam_score(exam, "training", "policy", metric.key)
             if score is not None:
                 line[metric.key] = round(score, 6)
-        write_log_line(self.run_dir, line)
+        timing = device_usage()
+        if self._samples:
+            timing["samples_per_second"] = round(self._samples / max(time.monotonic() - self._since, 1e-9), 1)
+        write_log_line(self.run_dir, line, timing)
+        self._samples, self._since = 0, time.monotonic()
 
     def _save(self, env: StageEnvironment, state: Any, step: int) -> None:
         path = checkpoint_path(self.run_dir, step)
@@ -225,6 +240,23 @@ class CurriculumTrainer:
         temporary = path.with_suffix(".tmp")
         temporary.write_bytes(env.save(state))
         temporary.replace(path)
+
+    def _advance(
+        self, decl: StageDeclaration, env: StageEnvironment, state: Any, step: int, local: int
+    ) -> tuple[Any, int]:
+        """The state after the next steps and their count: one step, or, when the environment runs several
+        in one call, every step up to the next logged step, checkpoint or the cap. Counts their episodes."""
+        if hasattr(env, "steps"):
+            ahead = [self.checkpoint_every - local % self.checkpoint_every, decl.step_cap - local]
+            if self.log_every is not None:
+                ahead.append(self.log_every - local % self.log_every)
+            count = max(1, min(ahead))
+            state = env.steps(state, step, count)
+        else:
+            count, state = 1, env.step(state, step)
+        self._episodes += getattr(env, "episodes", 0)
+        self._samples += getattr(env, "samples", 0)
+        return state, count
 
     def _train(
         self,
@@ -249,11 +281,10 @@ class CurriculumTrainer:
             state = env.start(checkpoint_path(self.run_dir, step).read_bytes())
             local = step - begun
         while True:
-            state = env.step(state, step)
-            step += 1
-            local += 1
+            state, count = self._advance(decl, env, state, step, local)
+            step += count
+            local += count
             capped = local >= decl.step_cap
-            self._episodes += getattr(env, "episodes", 0)
             checkpoint = local % self.checkpoint_every == 0 or capped
             if self.log_every is not None and not checkpoint and local % self.log_every == 0:
                 self._log(decl, env, step)

@@ -15,6 +15,11 @@ Training has two parts, counted on one step axis:
 2. Each later step is one PPO iteration: a batch of whole episodes played on the device (`lax.scan` over
    `level0env.step`, no host transfer inside), then `ppo_epochs` full-batch updates.
 
+The host runs several steps in one call of one compiled function (`Trainer.train_steps`): the key of each
+step, the reset of its episodes, the rollout, the advantages and every update stay on the device, and the
+logged numbers are only copied to the host at a `log_every` step. So the host's work per call is fixed and
+does not grow with the steps in it.
+
 Libraries: Flax for the network and its `serialization` for the checkpoints; Optax (Adam, with gradient
 clipping) for the optimiser; rlax, DeepMind's maintained JAX RL library, for the PPO parts it covers (the
 clipped surrogate loss and generalized advantage estimation). The device is `jax.default_backend()`.
@@ -28,7 +33,8 @@ The run folder holds everything needed to read the run, and the trainer writes n
     replays/step-N.json    the exam episodes on the training maps at each checkpoint
     replays/step-N.episode-K.light.json   the light record of each of those episodes (the seed, the action
                            codes and a keyframe every second), which `mapgen.sim.resim` re-runs on demand
-    timing.jsonl           the wall-clock time of each logged step (for the live dashboard's rate and ETA)
+    timing.jsonl           per logged step: the wall-clock time, the samples (environment steps) per second
+                           since the last line, and the device's use and peak memory when it reports them
     run.json               the device and its memory
 
 Every draw is a function of the seed and the step, and a checkpoint is written every `checkpoint_every`
@@ -41,6 +47,7 @@ from __future__ import annotations
 
 import json
 import math
+import shutil
 import signal
 import subprocess
 import sys
@@ -322,8 +329,9 @@ class Trainer:
         )
         self.env = self._env(c.rollout_episodes)
         self.stop = threading.Event()
-        self._bc_step = jax.jit(self._bc)
         self._ppo_step = jax.jit(self._ppo)
+        self._bc_steps = jax.jit(self._bc_loop)
+        self._ppo_steps = jax.jit(self._ppo_loop)
         self._act = jax.jit(lambda params, obs: _greedy(*self._apply(params, features(obs))[:2]))
         self._dataset: tuple[Any, Any, Any] | None = None
         self.episodes_per_minute: float | None = None
@@ -442,6 +450,63 @@ class Trainer:
         logged["learning_rate"] = jnp.asarray(c.ppo_learning_rate)
         logged["episode_length"] = jnp.asarray(float(self.env.steps))
         return params, opt_state, logged
+
+    def _bc_loop(self, params: Any, opt_state: Any, base: Any, first: Any, count: Any, *, data: Any) -> tuple[Any, ...]:
+        """`count` behaviour-cloning steps from step `first`, in one device call."""
+
+        def one(i: Any, carry: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
+            p, s, _ = carry
+            return self._bc(p, s, jax.random.fold_in(base, first + i), data)
+
+        start = self._bc(params, opt_state, jax.random.fold_in(base, first), data)
+        done: tuple[Any, ...] = jax.lax.fori_loop(1, count, one, start)
+        return done
+
+    def _ppo_loop(self, params: Any, opt_state: Any, base: Any, first: Any, count: Any) -> tuple[Any, ...]:
+        """`count` PPO iterations from step `first`, in one device call: reset, rollout, advantages, updates.
+
+        `count` is an argument, not a constant, so one compiled function serves every count.
+        """
+
+        def iteration(p: Any, s: Any, step: Any) -> tuple[Any, Any, Any]:
+            k_reset, k_play = jax.random.split(jax.random.fold_in(base, step))
+            env_state, obs = level0env.reset(k_reset, self.env)
+            return self._ppo(p, s, env_state, obs, k_play)
+
+        def one(i: Any, carry: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
+            p, s, _ = carry
+            return iteration(p, s, first + i)
+
+        done: tuple[Any, ...] = jax.lax.fori_loop(1, count, one, iteration(params, opt_state, first))
+        return done
+
+    def train_steps(self, state: _State, base: Any, count: int) -> tuple[_State, dict[str, Any], int]:
+        """`count` steps from `state`, in one device call per part (behaviour cloning, PPO) they cover.
+
+        Returns the new state, the logged numbers of the last step (still on the device) and the episodes
+        played. Every result is the same as `count` single steps.
+        """
+        c = self.config
+        logged: dict[str, Any] = {}
+        played = 0
+        while count > 0:
+            if state.step < c.bc_steps:
+                n = min(count, c.bc_steps - state.step)
+                first, many = jax.device_put(np.int32(state.step)), jax.device_put(np.int32(n))
+                params, opt_state, logged = self._bc_steps(
+                    state.params, state.opt_state, base, first, many, data=self._bc_data()
+                )
+            else:
+                n = count
+                opt_state = state.opt_state
+                if state.step == c.bc_steps:
+                    opt_state = self.ppo_optimizer.init(state.params)
+                first, many = jax.device_put(np.int32(state.step)), jax.device_put(np.int32(n))
+                params, opt_state, logged = self._ppo_steps(state.params, opt_state, base, first, many)
+                played += n * self.env.batch
+            state = _State(params, opt_state, state.step + n)
+            count -= n
+        return state, logged, played
 
     # The run folder.
 
@@ -650,22 +715,10 @@ class Trainer:
         self._write_replay(state, played)
         self._write_light(state, played)
 
-    def _train_step(self, state: _State, base: Any) -> tuple[_State, dict[str, Any], int]:
-        """One step from `state`: a behaviour-cloning step, or a PPO iteration. Returns the episodes played."""
-        key = jax.random.fold_in(base, state.step)
-        if state.step < self.config.bc_steps:
-            params, opt_state, logged = self._bc_step(state.params, state.opt_state, key, self._bc_data())
-            return _State(params, opt_state, state.step + 1), logged, 0
-        opt_state = state.opt_state
-        if state.step == self.config.bc_steps:
-            opt_state = self.ppo_optimizer.init(state.params)
-        k_reset, k_play = jax.random.split(key)
-        env_state, obs = level0env.reset(k_reset, self.env)
-        params, opt_state, logged = self._ppo_step(state.params, opt_state, env_state, obs, k_play)
-        return _State(params, opt_state, state.step + 1), logged, self.env.batch
-
-    def _log(self, state: _State, logged: dict[str, Any]) -> None:
+    def _log(self, state: _State, logged: dict[str, Any], rate: tuple[float, int] | None = None) -> None:
+        """Append the logged numbers of `state`; `rate` is the wall time and the samples since the last line."""
         c = self.config
+        usage = device_usage()  # read while the device still runs the queued steps
         line: dict[str, Any] = {
             "step": state.step,
             "stage": level0env.LEVEL0_STAGE.name,
@@ -676,7 +729,10 @@ class Trainer:
             iterations = state.step - c.bc_steps
             line["episodes"] = iterations * c.rollout_episodes
             line["env_steps"] = iterations * c.rollout_episodes * self.env.steps
-        write_log_line(self.run_dir, line)
+        timing: dict[str, Any] = dict(usage)
+        if rate is not None and rate[1] > 0:
+            timing["samples_per_second"] = round(rate[1] / max(rate[0], 1e-9), 1)
+        write_log_line(self.run_dir, line, timing)
 
     def _write_run_info(self) -> None:
         write_run_info(self.run_dir)
@@ -698,15 +754,24 @@ class Trainer:
         done = episodes = 0
         started = time.monotonic()
         steps = self.config.steps
+        c = self.config
+        last, samples = started, 0
         while state.step < steps:
             if self.stop.is_set() or (stop_after_steps is not None and done >= stop_after_steps):
                 break
-            state, logged, played = self._train_step(state, base)
-            done += 1
+            # Run up to the next step that is logged or checkpointed, or the stop, in one call.
+            ahead = [steps, c.bc_steps] + [state.step // n * n + n for n in (c.log_every, c.checkpoint_every)]
+            if stop_after_steps is not None:
+                ahead.append(state.step + stop_after_steps - done)
+            count = min(a for a in ahead if a > state.step) - state.step
+            state, logged, played = self.train_steps(state, base, count)
+            done += count
             episodes += played
-            if state.step % self.config.log_every == 0 or state.step in {self.config.bc_steps, steps}:
-                self._log(state, logged)
-            if state.step % self.config.checkpoint_every == 0 or state.step in {self.config.bc_steps, steps}:
+            samples += played * self.env.steps
+            if state.step % c.log_every == 0 or state.step in {c.bc_steps, steps}:
+                self._log(state, logged, (time.monotonic() - last, samples))
+                last, samples = time.monotonic(), 0
+            if state.step % c.checkpoint_every == 0 or state.step in {c.bc_steps, steps}:
                 self._checkpoint(state, exams)
         if episodes:
             self.episodes_per_minute = episodes / max(time.monotonic() - started, 1e-9) * 60
@@ -732,13 +797,34 @@ def write_run_info(run_dir: Path) -> None:
     path.write_bytes(dumps(info))
 
 
-def write_log_line(run_dir: Path, line: dict[str, Any]) -> None:
-    """Append one line to `metrics.jsonl` and the wall-clock time of the same step to `timing.jsonl`."""
+def write_log_line(run_dir: Path, line: dict[str, Any], timing: dict[str, Any] | None = None) -> None:
+    """Append one line to `metrics.jsonl`, and the wall-clock time of the same step and `timing` (the rate and
+    the device's use, which depend on the machine) to `timing.jsonl`."""
     with (run_dir / METRICS_NAME).open("a", encoding="utf-8") as metrics:
         metrics.write(json.dumps(line, sort_keys=True) + "\n")
-    stamp = {"step": line["step"], "time": round(time.time(), 3)}
-    with (run_dir / TIMING_NAME).open("a", encoding="utf-8") as timing:
-        timing.write(json.dumps(stamp, sort_keys=True) + "\n")
+    stamp = {**(timing or {}), "step": line["step"], "time": round(time.time(), 3)}
+    with (run_dir / TIMING_NAME).open("a", encoding="utf-8") as out:
+        out.write(json.dumps(stamp, sort_keys=True) + "\n")
+
+
+def device_usage() -> dict[str, Any]:
+    """The default device's use in percent and its peak memory in bytes, for the ones it reports.
+
+    JAX reports the peak memory; the use of an NVIDIA GPU comes from `nvidia-smi`, when it is installed.
+    """
+    device = jax.devices()[0]
+    usage: dict[str, Any] = {}
+    stats = device.memory_stats() if hasattr(device, "memory_stats") else None
+    if stats and isinstance(stats.get("peak_bytes_in_use"), int):
+        usage["device_memory_peak_bytes"] = stats["peak_bytes_in_use"]
+    if device.platform == "gpu" and shutil.which("nvidia-smi"):
+        query = ["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits", f"--id={device.id}"]
+        try:
+            out = subprocess.run(query, capture_output=True, text=True, timeout=5, check=True).stdout.strip()
+            usage["device_use_percent"] = float(out.splitlines()[0])
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+            pass
+    return usage
 
 
 def prepare_run(run_dir: Path, config: Path | None) -> None:
