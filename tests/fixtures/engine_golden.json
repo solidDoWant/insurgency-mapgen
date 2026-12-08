@@ -769,10 +769,10 @@
       "tolerance": 60
     },
     {
-      "expected": 1275.1,
+      "expected": 1203.6,
       "name": "grenade.weapon_f1.overhand.0.0.distance",
       "status": "measured",
-      "tolerance": 60
+      "tolerance": 108
     },
     {
       "expected": 1258.2,

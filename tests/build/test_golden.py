@@ -327,3 +327,21 @@ def test_the_committed_golden_values_hold_the_frag_fuse_and_the_molotov_cancel(
     report = _results(compare(golden, measure, None))
     names = ["grenade_fuse.weapon_m67.overhand.fuse_seconds", "grenade_cancel.weapon_molotov.switch.kept"]
     assert [report[name] for name in names] == results
+
+
+def _f1_throw_result(distance: float) -> str:
+    golden = json.loads(GOLDEN_FILE.read_text(encoding="utf-8"))
+    measure = {"grenade": [{"weapon": "weapon_f1", "mode": "overhand", "cook": 0.0, "distance": distance}]}
+    entries = [v for v in golden["values"] if v["name"] == "grenade.weapon_f1.overhand.0.0.distance"]
+    report = compare(_golden(*entries), measure, None)
+    return str(_results(report)["grenade.weapon_f1.overhand.0.0.distance"])
+
+
+@pytest.mark.parametrize("distance", [1275.1, 1203.6, 1095.6, 1311.6])
+def test_f1_overhand_throw_passes_inside_the_measured_spread(distance: float) -> None:
+    assert _f1_throw_result(distance) == "ok"
+
+
+@pytest.mark.parametrize("distance", [1095.5, 1311.7])
+def test_f1_overhand_throw_fails_outside_the_measured_spread(distance: float) -> None:
+    assert _f1_throw_result(distance) == "mismatch"
