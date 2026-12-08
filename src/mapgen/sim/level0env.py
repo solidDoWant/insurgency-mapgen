@@ -31,6 +31,7 @@ import functools
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Final, NamedTuple
 
 import jax
@@ -114,6 +115,8 @@ class Level0Config:
     vertical_targets: bool = False
     # Play exactly these maps instead of the configured ones (an exam on given regions).
     fixed_maps: tuple[MicroMap | Region, ...] | None = field(default=None, compare=False, repr=False)
+    # A folder that keeps the sampled regions between runs (see `sample_regions`).
+    region_cache: Path | None = field(default=None, compare=False, repr=False)
     _regions: dict[bool, tuple[Region, ...]] = field(default_factory=dict, init=False, compare=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -146,6 +149,7 @@ class Level0Config:
                     holdout=self.holdout,
                     held_out=self.held_out,
                     min_height_span=self.min_height_span,
+                    cache=self.region_cache,
                 )
             return self._regions[self.holdout]
         training, holdout = split(micro_maps(dict(self.map_sizes), self.map_seeds))

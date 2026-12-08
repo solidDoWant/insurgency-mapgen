@@ -56,6 +56,7 @@ def environments(config: TrainConfig, run_dir: Path) -> dict[str, StageEnvironme
     """The stage environments that exist, by stage name."""
     if config.curriculum == "level2":
         return {s.name: Level2Environment(config, run_dir, i) for i, s in enumerate(LEVEL2)}
+    config = config.model_copy(update={"region_cache": str(run_dir / "regions")})
     return {
         LEVEL0_MOVEMENT.name: MovementEnvironment(config, run_dir),
         LEVEL0_AIM.name: AimEnvironment(config),

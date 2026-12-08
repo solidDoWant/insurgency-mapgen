@@ -266,6 +266,8 @@ The pages update by themselves every 3 seconds, with no reload. They stay correc
 
 The trainer writes these extra metrics: `grad_norm`, `learning_rate`, `kl`, `clip_fraction`, `explained_variance` and `episode_length`. `timing.jsonl` holds the wall-clock time of each logged step (the rate and the time left come from it). A line after PPO steps also holds `samples_per_second`: the environment steps per second since the line before. In a curriculum run, only the movement stage reports its samples. When the device reports them, a line also holds `device_memory_peak_bytes` (from JAX) and `device_use_percent` (from `nvidia-smi`, on an NVIDIA GPU). `run.json` holds the device and its memory when JAX reports them. These two files depend on the machine, so a resumed run matches an uninterrupted one in every other file. A page says "not recorded" for anything the folder lacks.
 
+In a curriculum run, each stage start or resume also adds a line with `"phase": "setup"`, the `stage`, the `step` and `setup_seconds` (the time `start` took) to `timing.jsonl`. The readers of the logged steps skip it. The curriculum run saves the regions it samples in `regions/` of the run folder (`region_cache` in the config). The file name is a hash of the sources (areas, edges, sight data), the region count, the seed, the split and the limits, so a start with the same inputs loads the regions and a start with other inputs samples again. Within one process, the exams reuse the regions the same way.
+
 The JSON endpoints are `/api/progress`, `/api/metrics` and `/api/stages`.
 
 ## How the trainer runs its steps

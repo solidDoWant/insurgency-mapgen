@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 
 import jax
 import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import regions as regions_module
 from mapgen.sim.level0env import Level0Config, reset, rollout, scores, scripted_policy
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
@@ -132,3 +134,68 @@ def test_the_exam_targets_stand_on_other_floors_of_held_out_regions() -> None:
     learner = np.asarray(state.motors.position)[:, 0, 2]
     target = np.asarray(state.motors.position)[:, 1, 2]
     assert (np.abs(learner - target) >= 48.0).all()
+
+
+def _fresh(tmp_path: Path, **kwargs: object) -> tuple[tuple, int]:  # type: ignore[type-arg]
+    """Sample as a new process would: nothing in memory, the sources built again, the folder kept."""
+    regions_module.clear_memory()
+    before = regions_module.builds
+    regions = sample_regions(_sources(*NAMES), 6, 3, holdout=False, held_out=HELD, cache=tmp_path, **kwargs)  # type: ignore[arg-type]
+    return regions, regions_module.builds - before
+
+
+def test_a_second_start_loads_the_saved_regions_and_gets_the_same_ones(tmp_path: Path) -> None:
+    first, built = _fresh(tmp_path)
+    assert built == 1
+    second, built_again = _fresh(tmp_path)
+    assert built_again == 0
+    assert _signature(second) == _signature(first)
+    assert [r.edge_kinds for r in second] == [r.edge_kinds for r in first]
+    assert [r.neighbors for r in second] == [r.neighbors for r in first]
+    assert len(list(tmp_path.glob("regions-*.json"))) == 1
+
+
+def test_changed_inputs_sample_the_regions_again(tmp_path: Path) -> None:
+    _fresh(tmp_path)
+    _, built = _fresh(tmp_path, min_height_span=1.0)
+    assert built == 1
+    regions_module.clear_memory()
+    before = regions_module.builds
+    other = {n: RegionSource(_line(n, count=9), None) for n in NAMES}
+    sample_regions(other, 6, 3, holdout=False, held_out=HELD, cache=tmp_path)
+    assert regions_module.builds - before == 1
+    assert len(list(tmp_path.glob("regions-*.json"))) == 3
+
+
+def test_a_damaged_saved_file_is_sampled_again(tmp_path: Path) -> None:
+    first, _ = _fresh(tmp_path)
+    (saved,) = tmp_path.glob("regions-*.json")
+    saved.write_bytes(b"{")
+    second, built = _fresh(tmp_path)
+    assert built == 1
+    assert _signature(second) == _signature(first)
+
+
+def test_a_restarted_region_stage_loads_its_scenarios_and_plays_the_same_bytes(tmp_path: Path) -> None:
+    def play() -> tuple[bytes, int]:
+        regions_module.clear_memory()
+        before = regions_module.builds
+        config = Level0Config(
+            batch=4,
+            episode_seconds=1.0,
+            region_sources=_sources(*NAMES),
+            region_count=6,
+            region_cache=tmp_path,
+            held_out=tuple(sorted(HELD)),
+        )
+        played = rollout(jax.random.key(5), config, scripted_policy)
+        training = np.asarray(played.rewards).tobytes()
+        exam = exam_config(config, "mixed", 4)
+        held_out = np.asarray(rollout(jax.random.key(6), exam, scripted_policy).rewards).tobytes()
+        return training + held_out, regions_module.builds - before
+
+    fresh, built = play()
+    assert built == 2  # the training regions and the hold-out regions
+    restarted, built_again = play()
+    assert built_again == 0
+    assert restarted == fresh
