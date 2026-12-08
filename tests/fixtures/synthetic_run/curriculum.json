@@ -39,6 +39,7 @@
    "rules": [
     {
      "count_key": null,
+     "gate": true,
      "margin": -5.0,
      "metric": "path_error",
      "reference": "scripted",
@@ -47,6 +48,7 @@
     },
     {
      "count_key": null,
+     "gate": true,
      "margin": -0.05,
      "metric": "hit_rate",
      "reference": "scripted",
@@ -55,6 +57,7 @@
     },
     {
      "count_key": null,
+     "gate": true,
      "margin": 0.0,
      "metric": "return",
      "reference": "warm_start",
@@ -97,6 +100,7 @@
    "rules": [
     {
      "count_key": null,
+     "gate": true,
      "margin": -0.05,
      "metric": "hit_rate",
      "reference": "scripted",
@@ -105,6 +109,7 @@
     },
     {
      "count_key": null,
+     "gate": true,
      "margin": -5.0,
      "metric": "path_error",
      "reference": "scripted",
@@ -164,6 +169,7 @@
    "rules": [
     {
      "count_key": null,
+     "gate": true,
      "margin": 0.0,
      "metric": "skill_accuracy",
      "reference": "scripted",
@@ -172,6 +178,7 @@
     },
     {
      "count_key": null,
+     "gate": true,
      "margin": 0.6,
      "metric": "objective_rate",
      "reference": "value",
@@ -205,6 +212,7 @@
    "rules": [
     {
      "count_key": null,
+     "gate": true,
      "margin": -0.1,
      "metric": "cohesion",
      "reference": "scripted",
@@ -239,6 +247,7 @@
    "rules": [
     {
      "count_key": null,
+     "gate": true,
      "margin": 0.0,
      "metric": "capture_rate",
      "reference": "warm_start",
