@@ -13,8 +13,8 @@
 schema: 1
 settings:
   ppo_learning_rate: {target: config, kind: float, low: 0.00003, high: 0.003, log: true, stages: all}
-  ppo_lr_decay_iterations: {target: config, kind: int, low: 0, high: 5000, step: 250, stages: [level0-1-movement]}
-  ppo_lr_final_fraction: {target: config, kind: float, low: 0.01, high: 1.0, log: true, stages: [level0-1-movement]}
+  ppo_lr_decay_iterations: {target: config, kind: int, low: 0, high: 5000, step: 250, stages: all}
+  ppo_lr_final_fraction: {target: config, kind: float, low: 0.01, high: 1.0, log: true, stages: all}
   rollout_episodes: {target: config, kind: choice, values: [2048, 4096, 8192, 16384, 32768], stages: all}
   ppo_epochs: {target: config, kind: int, low: 1, high: 10, stages: all}
   clip_epsilon: {target: config, kind: float, low: 0.05, high: 0.4, stages: all}

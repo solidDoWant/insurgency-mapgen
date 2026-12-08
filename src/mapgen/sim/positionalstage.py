@@ -51,7 +51,7 @@ class PositionalEnvironment:
         self.config = config
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config.yaml").write_text(config.model_dump_json(), encoding="utf-8")
-            self.trainer = Trainer(Path(folder))
+            self.trainer = Trainer(Path(folder), lr_decay=config.positional_lr_decay_iterations)
         self.train_config = positionalexam.positional_config(self.trainer.env)
         self.base = jax.random.key(config.seed + 1)
 
@@ -89,7 +89,9 @@ class PositionalEnvironment:
         key = jax.random.fold_in(self.base, step)
         k_reset, k_play = jax.random.split(key)
         env_state, obs = positionalexam.reset_kinds(k_reset, self.train_config, self._kinds())
-        params, opt_state, self.logged = self.trainer._ppo_step(state.params, state.opt_state, env_state, obs, k_play)
+        params, opt_state, self.logged = self.trainer._ppo_step(
+            state.params, state.opt_state, env_state, obs, k_play, iteration=state.step
+        )
         self.episodes = self.train_config.batch
         return _State(params, opt_state, state.step + 1)
 

@@ -15,10 +15,11 @@ bc_steps: 5000
 bc_episodes: 1024
 bc_batch: 4096
 ppo_iterations: 5000
-aim_iterations: 2000
-shoot_iterations: 2000
-positional_iterations: 2000
-grenade_iterations: 2000
+# The stage caps are safety limits: a stage normally ends when its held-out exam stops improving.
+aim_iterations: 10000
+shoot_iterations: 10000
+positional_iterations: 10000
+grenade_iterations: 10000
 # From `mapgen sim train-profile` on the RTX 4090 (stock-map regions, fused steps, 20 steps per timing):
 #   rollout_episodes   PPO steps/s   episodes/s   peak device memory
 #              2,048          44.5          91k              0.35 GB
@@ -31,8 +32,8 @@ grenade_iterations: 2000
 # gives 3.6 times more updates per second than 65,536. PPO updates use the whole batch (no minibatches).
 rollout_episodes: 16384
 ppo_epochs: 4
-# PPO stability (docs/dev/sim-trainer.md): the learning rate falls to a tenth over the movement stage's PPO
-# iterations, and an iteration stops its epochs once the policy moved past the KL target.
+# PPO stability (docs/dev/sim-trainer.md): in every level-0 stage the learning rate falls to a tenth over the
+# stage's own PPO iterations (a stage can set its own length, for example `aim_lr_decay_iterations`), and an iteration stops its epochs once the policy moved past the KL target.
 ppo_lr_decay_iterations: 5000
 ppo_lr_final_fraction: 0.1
 target_kl: 0.02

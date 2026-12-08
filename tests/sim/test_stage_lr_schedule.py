@@ -1,0 +1,123 @@
+"""Every level-0 stage starts at the full PPO learning rate and decays over its own iterations."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import Any
+
+import jax
+import numpy as np
+import pytest
+
+from mapgen.sim import aimstage, curriculum, grenadestage, positionalstage, shootstage
+from mapgen.sim.trainer import TrainConfig
+from tests.sim.test_grenadeexam import FLOOR, WALL, _config
+
+RATE = 4e-4
+FINAL = 0.25
+DECAY = 3
+
+
+def _train_config(**settings: Any) -> TrainConfig:
+    base: dict[str, Any] = {
+        "hidden": 8,
+        "rollout_episodes": 8,
+        "exam_episodes": 8,
+        "episode_seconds": 1.0,
+        "bc_steps": 1,
+        "ppo_iterations": 2,
+        "ppo_epochs": 1,
+        "ppo_learning_rate": RATE,
+        "ppo_lr_final_fraction": FINAL,
+        "ppo_lr_decay_iterations": DECAY,
+    }
+    return TrainConfig(**{**base, **settings})
+
+
+def _rates(env: Any, steps: int) -> list[float]:
+    state = env.start(None)
+    rates = []
+    for step in range(steps):
+        state = env.step(state, step)
+        rates.append(float(env.logged["learning_rate"]))
+    return rates
+
+
+def _expected(count: int, decay: int = DECAY) -> list[float]:
+    return [RATE * (1 - (1 - FINAL) * min(i, decay) / decay) for i in range(count)]
+
+
+@pytest.mark.parametrize(
+    ("module", "name", "prefix"),
+    [
+        (aimstage, "AimEnvironment", "aim"),
+        (shootstage, "MoveAndShootEnvironment", "shoot"),
+        (positionalstage, "PositionalEnvironment", "positional"),
+    ],
+)
+def test_a_ppo_stage_starts_at_the_full_rate_and_reaches_the_final_fraction_after_its_decay(
+    module: Any, name: str, prefix: str
+) -> None:
+    rates = _rates(getattr(module, name)(_train_config()), DECAY + 2)
+    assert rates == pytest.approx(_expected(DECAY + 2), abs=1e-7)
+
+
+def test_a_stage_decay_length_overrides_the_shared_one() -> None:
+    config = _train_config(aim_lr_decay_iterations=1)
+    assert _rates(aimstage.AimEnvironment(config), 3) == pytest.approx(_expected(3, decay=1), abs=1e-7)
+
+
+def _grenade_update_sizes(config: TrainConfig, steps: int) -> list[float]:
+    env = grenadestage.GrenadeEnvironment(config)
+    env.train_config = replace(_config(FLOOR, WALL), batch=8)
+    state = env.start(None)
+    sizes = []
+    for step in range(steps):
+        new = env.step(state, step)
+        delta = jax.tree.map(
+            lambda a, b: np.abs(np.asarray(a) - np.asarray(b)).max(), new.params["throw"], state.params["throw"]
+        )
+        sizes.append(float(max(jax.tree.leaves(delta))))
+        state = new
+    return sizes
+
+
+def test_the_grenade_stage_updates_shrink_from_the_full_rate_over_its_decay() -> None:
+    sizes = _grenade_update_sizes(_train_config(grenade_lr_decay_iterations=2, ppo_lr_final_fraction=0.1), 4)
+    # Adam's first steps move each weight by about the rate, so the size follows the schedule.
+    assert sizes[0] == pytest.approx(RATE, rel=0.15)
+    assert sizes[3] < 0.5 * sizes[0]
+
+
+def _rule_exam(stage: curriculum.StageDeclaration, rule: curriculum.ExamRule, shortfall: float, band: float) -> Any:
+    metric = next(m for m in stage.metrics if m.key == rule.metric)
+    sign = 1.0 if metric.better == "higher" else -1.0
+    scripted = 0.5
+    policy = scripted - sign * shortfall
+    return {
+        "holdout": {"policy": {rule.metric: policy}, "scripted": {rule.metric: scripted}, "spread": {rule.metric: band}}
+    }
+
+
+def _scripted_rules() -> list[Any]:
+    return [
+        pytest.param(stage, rule, id=f"{stage.name}-{rule.metric}")
+        for stage in curriculum.CURRICULUM
+        if stage.level == 0
+        for rule in stage.rules
+        if rule.reference == "scripted"
+    ]
+
+
+@pytest.mark.parametrize(("stage", "rule"), _scripted_rules())
+def test_a_scripted_parity_rule_ties_inside_the_exam_spread_and_fails_outside_it(
+    stage: curriculum.StageDeclaration, rule: curriculum.ExamRule
+) -> None:
+    by_key = {m.key: m for m in stage.metrics}
+    band = 0.0625
+    inside = rule.achieved(by_key, _rule_exam(stage, rule, band, band), None)
+    outside = rule.achieved(by_key, _rule_exam(stage, rule, band + 0.015625, band), None)
+    assert inside is not None
+    assert outside is not None
+    assert inside >= 0
+    assert outside < 0
