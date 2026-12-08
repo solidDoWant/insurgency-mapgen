@@ -282,6 +282,57 @@ def _regressions(run: Run) -> list[Regression]:
     return found
 
 
+ALERT_EXAMS: Final = 3  # an alert needs this many exams in a row below the best
+NOISE_SIGMAS: Final = 2.0  # how many standard errors (or seed spreads) a drop must exceed to be more than noise
+
+
+def _noise_band(exam: dict[str, Any], key: str, best: float) -> float:
+    """How far an exam value may sit from the best by chance alone: the larger of the usual `REGRESSION_DROP` share,
+    the exam's seed spread, and, for a rate, the binomial standard error of the episode count the exam gives."""
+    band = REGRESSION_DROP * max(abs(best), 1e-9)
+    spread = _score(exam, "training", "spread", key)
+    if spread is not None:
+        band = max(band, NOISE_SIGMAS * spread)
+    suffix = key.removeprefix("reach_rate").removeprefix("fall_rate") if "rate" in key else None
+    if suffix is not None and 0.0 <= best <= 1.0:
+        count = _score(exam, "training", "policy", f"episodes{suffix}")
+        if count:
+            band = max(band, NOISE_SIGMAS * (best * (1.0 - best) / count) ** 0.5)
+    return band
+
+
+def stage_alert(run: Run, decl: dict[str, Any]) -> Regression | None:
+    """The one alert of a training stage: its worst main metric that is below its best, beyond the exam's noise,
+    at each of the last `ALERT_EXAMS` exams of the PPO phase. None when nothing sustained, or the stage recovered."""
+    exams = [e for e in _exams_of(run, decl["name"]) if e.get("phase", "ppo") == "ppo"]
+    if len(exams) < ALERT_EXAMS + 1:
+        return None
+    declared = {m["key"]: m for m in decl["metrics"]}
+    main = [k for k in (str(decl.get("main_metric")), "return") if k in declared] or sorted(declared)
+    worst: tuple[float, Regression] | None = None
+    for key in main:
+        metric = declared[key]
+        sign = 1.0 if metric["better"] == "higher" else -1.0
+        points = [(e, v) for e in exams if (v := _score(e, "training", "policy", key)) is not None]
+        if len(points) < ALERT_EXAMS + 1:
+            continue
+        best_exam, best = max(points[:-ALERT_EXAMS] or points, key=lambda p: sign * p[1])
+        tail = points[-ALERT_EXAMS:]
+        drops = [(sign * (best - v), _noise_band(e, key, best)) for e, v in tail]
+        if not all(drop > band for drop, band in drops):
+            continue
+        last_exam, last = tail[-1]
+        help_ = help_for(key)
+        label = help_.variant_label if help_ else str(metric["label"])
+        reg = Regression(
+            decl["name"], key, label, metric["better"], int(last_exam["step"]), last, best, int(best_exam["step"])
+        )
+        ratio = min(drop / band for drop, band in drops)
+        if worst is None or ratio > worst[0]:
+            worst = (ratio, reg)
+    return worst[1] if worst else None
+
+
 def _marks(run: Run, stage: str, key: str) -> list[Regression]:
     return [r for r in _regressions(run) if r.stage == stage and r.key == key]
 
@@ -407,6 +458,8 @@ def _timeline(run: Run) -> str:
 
 def _duration(seconds: float) -> str:
     minutes = round(seconds / 60)
+    if minutes < 1:
+        return "under 1 min"
     return f"{minutes // 60} h {minutes % 60:02d} min" if minutes >= 60 else f"{minutes} min"
 
 
@@ -483,20 +536,23 @@ def overview(run: Run) -> str:
         eta, rate = _progress(run, str(current)) if run.rows else (None, None)
         if base._is_number(run.status.get("eta_seconds")):
             eta = float(run.status["eta_seconds"])
-        if eta is not None:
+        if eta is not None and eta > 0:
             left = _duration(eta)
-            where += f" · about {left} left for this stage"
+            where += f" · {left if left.startswith('under') else 'about ' + left} left for this stage"
             stats += _stat("Left for this stage", f"≈ {left}")
+        else:
+            stats += _stat("Left for this stage", "unknown")
         if rate is not None:
             stats += _stat("Rate", f"{rate:.0f} episodes per minute")
     alerts = []
-    for reg in _regressions(run):
-        alerts.append(
-            f'<div class="alert bad" role="listitem"><span class="ico">✘ Regression</span><div>'
-            f"Regression at step {reg.step}: {escape(reg.text)}. "
-            f'<a href="checkpoints.html#ckpt-{reg.step}">See the checkpoint</a>{_watch(run, reg.step)}.</div></div>'
-        )
     if current in names:
+        reg = stage_alert(run, next(d for d in run.stages if d["name"] == current))
+        if reg is not None:
+            alerts.append(
+                f'<div class="alert bad" role="listitem"><span class="ico">✘ Regression</span><div>'
+                f"{escape(reg.text)}, for the last {ALERT_EXAMS} exams. "
+                f'<a href="stage-{slug(reg.stage)}.html">All regressions of this stage</a>.</div></div>'
+            )
         for key in _stalled(run, str(current)):
             alerts.append(
                 f'<div class="alert" role="listitem"><span class="ico">⚠ Stalled</span><div>Stalled metric: '
@@ -519,8 +575,8 @@ def overview(run: Run) -> str:
         '<div class="page-head"><span class="eyebrow">Overview</span><h1>Curriculum</h1>'
         f'<p class="lede">{where}</p>{notes}</div>'
         + (f'<div class="stats">{stats}</div>' if stats else "")
-        + (f'<div class="alerts" role="list">{"".join(alerts)}</div>' if alerts else "")
         + _timeline(run)
+        + (f'<section class="alerts" aria-label="Alerts" role="list">{"".join(alerts)}</section>' if alerts else "")
         + (
             _section(
                 "RATING",
@@ -687,6 +743,22 @@ def _learning(run: Run, state: str, metrics: dict[str, Any], rows: list[dict[str
     return "".join(learn)
 
 
+def _regression_list(run: Run, name: str) -> str:
+    """Every drop below the best checkpoint of one stage (the overview names only the worst sustained one)."""
+    every = [r for r in _regressions(run) if r.stage == name]
+    if not every:
+        return ""
+    items = "".join(
+        f'<li>{escape(r.text)}. <a href="checkpoints.html#ckpt-{r.step}">See the checkpoint</a>'
+        f"{_watch(run, r.step)}.</li>"
+        for r in every
+    )
+    return (
+        f'<details class="regression-list"><summary>All {len(every)} drops below the best checkpoint</summary>'
+        f"<ul>{items}</ul></details>"
+    )
+
+
 def _stage_page(run: Run, decl: dict[str, Any]) -> str:
     name = decl["name"]
     st = _state(run, name)
@@ -701,8 +773,8 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
         f'</span><div class="title-row"><h1>{escape(stage_title(name))}</h1>{_badge(state)}</div>'
         f'<p class="muted"><code>{escape(name)}</code> · {escape(level)} · {STATE_MARK[state]}</p></div>'
     ]
-    learn = _learning(run, state, metrics, rows, name)
-    body.append(_section("01", "Is it still learning?", learn))
+    body.append(_section("01", "Is it still learning?", _learning(run, state, metrics, rows, name)))
+    body.append(_regression_list(run, name))
     warm = exams[0] if exams else None
     if not exams:
         body.append(
