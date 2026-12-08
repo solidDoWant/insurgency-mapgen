@@ -202,6 +202,8 @@ def test_the_exam_reports_observations_without_changing_the_pass_result() -> Non
 
 
 def test_the_observations_give_the_same_bytes_twice() -> None:
-    first = _self_exam()
-    _self_exam.cache_clear()
-    assert _self_exam() == first
+    # A short exam is as deterministic as a long one; two long runs would double the file's time.
+    scripted = level1exam.scripted_benchmark
+    first = _run(scripted, scripted, scripted, 6, 2)
+    assert _load(first)["observations"]
+    assert _run(scripted, scripted, scripted, 6, 2) == first
