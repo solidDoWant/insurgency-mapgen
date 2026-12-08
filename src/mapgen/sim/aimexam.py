@@ -17,7 +17,14 @@ when all of these hold:
 - for every kind and setting, the hit rate is no more than `HIT_MARGIN` below the scripted benchmark's;
 - for every kind and setting, the time to first hit is at most `TIME_MARGIN` seconds above the benchmark's;
 - for every kind, the mixed-setting hit rate beats the warm start's;
-- for every kind, the hit rate never falls from low to mid to high skill.
+- for every kind, the hit rate never falls from low to mid to high skill;
+- at the mixed setting, the view leads the moving target (`lead_angle` is above zero). The lead of the other
+  settings is reported too.
+
+The lead measure is the mean signed angle between the bot's view (yaw and pitch) and the line to the
+target's current position, taken along the direction the target moves across the bot's view. It uses only
+the steps that count for the hit rate where the target moves and is in sight. A view that points at the
+current position scores 0 and one that lags behind scores below 0. It is reported for the `moving` kind only.
 """
 
 from __future__ import annotations
@@ -25,7 +32,7 @@ from __future__ import annotations
 import itertools
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -37,7 +44,7 @@ from mapgen.sim.level0env import VERTICAL_GAP, Level0Config, Level0State, Observ
 from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
 
 SCHEMA_NAME: Final = "aim_exam"
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 RESULTS_NAME: Final = "aim_exam.json"
 KINDS: Final = AIM_KINDS
 EXAM_SEED: Final = 20262
@@ -45,6 +52,8 @@ DEFAULT_BATCH: Final = 64
 # The most a hit rate may fall below the benchmark's, and the most a time to first hit may exceed it (seconds).
 HIT_MARGIN: Final = 0.05
 TIME_MARGIN: Final = 0.5
+# A target whose bearing changes by less than this per step (degrees) is not moving across the view.
+MIN_BEARING_CHANGE: Final = 1e-3
 _STATIC, _MOVING, _ABOVE, _BELOW = range(4)
 
 
@@ -110,14 +119,41 @@ def reset_kinds(key: jax.Array, config: Level0Config, kinds: jax.Array) -> tuple
     return state, _observe(state)
 
 
+class ViewTrace(NamedTuple):
+    """What the exam records of the view in each step (arrays of shape steps x episodes)."""
+
+    yaw: Any  # the bot's view, degrees
+    pitch: Any
+    bot: Any  # steps x episodes x 3: the bot's position
+    target: Any  # steps x episodes x 3: the target's position
+    in_sight: Any  # the target's eye sees the bot's eye
+    counted: Any  # the step began after the reaction time
+
+
+def _view(state: Level0State, info: Any) -> ViewTrace:
+    motors = state.motors
+    return ViewTrace(
+        motors.yaw[:, 0], motors.pitch[:, 0], motors.position[:, 0], motors.position[:, 1], info.exposed, info.counted
+    )
+
+
 def rollout(key: jax.Array, config: Level0Config, policy: Policy, kinds: jax.Array) -> Rollout:
     """Play `config.batch` whole episodes with targets of `kinds` (a copy of `level0env.rollout`)."""
+    return rollout_with_views(key, config, policy, kinds)[0]
+
+
+def rollout_with_views(
+    key: jax.Array, config: Level0Config, policy: Policy, kinds: jax.Array
+) -> tuple[Rollout, ViewTrace]:
+    """`rollout`, and the view of the bot in every step."""
     k_reset, k_policy = jax.random.split(key)
     state, obs = reset_kinds(k_reset, config, kinds)
-    observations, actions, rewards, infos = [], [], [], []
+    observations, actions, rewards, infos, views = [], [], [], [], []
     for k in jax.random.split(k_policy, config.steps):
         action = policy(obs, k)
+        before = state
         result = step(state, action)
+        views.append(_view(before, result.info))
         observations.append(obs)
         actions.append(action)
         rewards.append(result.reward)
@@ -127,7 +163,45 @@ def rollout(key: jax.Array, config: Level0Config, policy: Policy, kinds: jax.Arr
     def stack(items: list[Any]) -> Any:
         return jax.tree.map(lambda *xs: jnp.stack(xs), *items)
 
-    return Rollout(stack(observations), stack(actions), jnp.stack(rewards), stack(infos))
+    return Rollout(stack(observations), stack(actions), jnp.stack(rewards), stack(infos)), stack(views)
+
+
+def _bearing(origin: np.ndarray[Any, Any], target: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+    """The yaw and pitch in degrees from `origin` to `target` (last axis 3), as the motor measures them."""
+    d = target - origin
+    return np.stack(
+        [
+            np.degrees(np.arctan2(d[..., 1], d[..., 0])),
+            np.degrees(np.arctan2(d[..., 2], np.hypot(d[..., 0], d[..., 1]))),
+        ],
+        axis=-1,
+    )
+
+
+def _wrap(angle: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+    return (angle + 180.0) % 360.0 - 180.0
+
+
+def lead_angle(trace: ViewTrace) -> float | None:
+    """The mean signed angle (degrees) by which the view is ahead of the line to the target's current
+    position, along the direction the target's bearing is changing. None when no step qualifies."""
+    bot, target = np.asarray(trace.bot, np.float64), np.asarray(trace.target, np.float64)
+    bearing = _bearing(bot, target)
+    change = bearing[1:] - bearing[:-1]
+    change[..., 0] = _wrap(change[..., 0])
+    speed = np.hypot(change[..., 0], change[..., 1])
+    offset = np.stack(
+        [
+            _wrap(np.asarray(trace.yaw, np.float64) - bearing[..., 0]),
+            np.asarray(trace.pitch, np.float64) - bearing[..., 1],
+        ],
+        axis=-1,
+    )[1:]
+    chosen = (speed > MIN_BEARING_CHANGE) & np.asarray(trace.in_sight)[1:] & np.asarray(trace.counted)[1:]
+    if not chosen.any():
+        return None
+    along = (offset * change).sum(axis=-1)[chosen] / speed[chosen]
+    return float(along.mean())
 
 
 def aim_scores(played: Rollout, config: Level0Config) -> dict[str, float]:
@@ -160,6 +234,16 @@ def _scores(policy: Policy, training: Level0Config, batch: int, seed: int) -> di
     return out
 
 
+def _leads(policy: Policy, training: Level0Config, batch: int, seed: int) -> dict[str, float | None]:
+    """`lead_angle` of the policy against the moving target at each setting."""
+    leads: dict[str, float | None] = {}
+    for setting in SETTINGS:
+        config = aim_config(exam_config(training, setting, batch))
+        kinds = jnp.full(config.batch, KINDS.index("moving"), jnp.int32)
+        leads[setting] = lead_angle(rollout_with_views(jax.random.key(seed), config, policy, kinds)[1])
+    return leads
+
+
 def _rules(results: dict[str, Any]) -> dict[str, Any]:
     policy, bench, warm = results["policy"], results["benchmark"], results["warm_start"]
     near_benchmark = {
@@ -174,7 +258,14 @@ def _rules(results: dict[str, Any]) -> dict[str, Any]:
     monotone = {
         k: all(a <= b for a, b in itertools.pairwise(policy[k][s]["hit_rate"] for s in ORDERED_SETTINGS)) for k in KINDS
     }
-    return {"near_benchmark": near_benchmark, "beats_warm_start": beats_warm_start, "monotone": monotone}
+    mixed_lead = results["lead"]["policy"]["mixed"]
+    leads = mixed_lead is not None and mixed_lead > 0.0
+    return {
+        "near_benchmark": near_benchmark,
+        "beats_warm_start": beats_warm_start,
+        "monotone": monotone,
+        "leads_moving_target": leads,
+    }
 
 
 def run(
@@ -194,6 +285,10 @@ def run(
         "policy": _scores(policy, training, batch, seed),
         "benchmark": _scores(benchmark, training, batch, seed),
         "warm_start": _scores(warm_start, training, batch, seed),
+        "lead": {
+            "policy": _leads(policy, training, batch, seed),
+            "benchmark": _leads(benchmark, training, batch, seed),
+        },
     }
     rules = _rules(results)
     return {
@@ -207,7 +302,7 @@ def run(
         "rules": {"hit_margin": HIT_MARGIN, "time_margin_seconds": TIME_MARGIN},
         "results": results,
         **rules,
-        "passed": all(all(v.values()) for v in rules.values()),
+        "passed": all(all(v.values()) if isinstance(v, dict) else v for v in rules.values()),
     }
 
 
@@ -218,4 +313,16 @@ def write(report: dict[str, Any], run_dir: Path) -> Path:
     return path
 
 
-__all__ = ["KINDS", "RESULTS_NAME", "SCHEMA_NAME", "SCHEMA_VERSION", "aim_config", "run", "with_kinds", "write"]
+__all__ = [
+    "KINDS",
+    "RESULTS_NAME",
+    "SCHEMA_NAME",
+    "SCHEMA_VERSION",
+    "ViewTrace",
+    "aim_config",
+    "lead_angle",
+    "rollout_with_views",
+    "run",
+    "with_kinds",
+    "write",
+]

@@ -10,6 +10,7 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from mapgen.sim import aimexam, aimstage
 from mapgen.sim.jaxmotor import IntentArrays
@@ -146,3 +147,52 @@ def test_the_recorded_replay_names_the_map_each_episode_was_played_on(tmp_path: 
     for route, index in zip(document["route_points"], document["episode_map"], strict=True):
         centers = np.asarray(document["area_maps"][index]["areas"])
         assert np.linalg.norm(centers - np.asarray(route[0]), axis=1).min() < 1.0
+
+
+def _walking_target_trace(lead_degrees: float, *, in_sight: bool = True, moving: bool = True) -> aimexam.ViewTrace:
+    """A bot at the origin; the target walks along a line 1000 units away, and the view is `lead_degrees` ahead of
+    the line to the target's current position, in the direction the target moves."""
+    steps = 20
+    x = np.full(steps, 1000.0)
+    y = np.arange(steps) * 20.0 if moving else np.zeros(steps)
+    target = np.stack([x, y, np.zeros(steps)], axis=-1)[:, None, :]
+    bot = np.zeros((steps, 1, 3))
+    yaw = np.degrees(np.arctan2(y, x)) + lead_degrees
+    return aimexam.ViewTrace(
+        yaw[:, None],
+        np.zeros((steps, 1)),
+        bot,
+        target,
+        np.full((steps, 1), in_sight),
+        np.ones((steps, 1), dtype=bool),
+    )
+
+
+def test_a_view_ahead_of_the_walking_target_has_a_positive_lead() -> None:
+    lead = aimexam.lead_angle(_walking_target_trace(2.0))
+    assert lead is not None
+    assert lead == pytest.approx(2.0)
+
+
+def test_a_view_on_the_current_position_has_no_lead_and_one_behind_is_negative() -> None:
+    on = aimexam.lead_angle(_walking_target_trace(0.0))
+    behind = aimexam.lead_angle(_walking_target_trace(-2.0))
+    assert on is not None
+    assert on == pytest.approx(0.0, abs=1e-9)
+    assert behind is not None
+    assert behind == pytest.approx(-2.0)
+
+
+def test_the_lead_counts_only_steps_where_the_target_moves_in_sight() -> None:
+    assert aimexam.lead_angle(_walking_target_trace(2.0, moving=False)) is None
+    assert aimexam.lead_angle(_walking_target_trace(2.0, in_sight=False)) is None
+
+
+def test_the_exam_reports_the_lead_and_fails_a_view_that_does_not_lead(monkeypatch: pytest.MonkeyPatch) -> None:
+    for lead, passes in ((1.5, True), (0.0, False)):
+        monkeypatch.setattr(aimexam, "lead_angle", lambda trace, lead=lead: lead)
+        report = _exam(scripted_policy, scripted_policy)
+        assert report["results"]["lead"]["policy"]["mixed"] == lead
+        assert report["leads_moving_target"] is passes
+        if not passes:
+            assert not report["passed"]
