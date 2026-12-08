@@ -37,7 +37,7 @@ The tests are in `tests/sim/test_sweep.py`. They use a tiny fake stage on the CP
 
 ## The sweep driver
 
-`mapgen sim sweep start SWEEP_DIR --config config.yaml --stage STAGE [--trials 24 --seeds 1 2 3 --parallel N --trial-memory-mb M --checkpoint PATH --window 18:00 23:00]` runs the sweep. `mapgen.sim.sweep_driver.SweepDriver` is the code.
+`mapgen sim sweep start SWEEP_DIR --config config.yaml --stage STAGE [--trials 24 --seeds 1 2 3 --parallel N --trial-memory-mb M --checkpoint PATH --window 18:00 23:00 --smoke]` runs the sweep. `mapgen.sim.sweep_driver.SweepDriver` is the code.
 
 What it does:
 
@@ -47,7 +47,9 @@ What it does:
 - The study is `study.journal` in the sweep folder. A trial that was running when the driver stopped stays running in the study. The next run continues it first, under the same number, from its checkpoints. Only then does it start new trials, until `--trials` trials exist.
 - Stop: SIGTERM, the file `SWEEP_DIR/pause` (`mapgen sim sweep pause SWEEP_DIR` writes it; a start or resume removes it) or the time window `--window FROM TO` (local time) makes each running trial stop at its next checkpoint. No new trial starts.
 - Runs at once: `--parallel` is the most trials at once (threads, one process). The driver measures the seconds of a checkpoint for each number running at once, and uses the largest number whose slowdown stays under 1.5 times a single run (`choose_parallel`). With `--trial-memory-mb` (from `mapgen sim train-profile`) it starts no trial when `nvidia-smi` shows less free device memory than that.
-- `status.json` (schema `sweep_status`, version 1) is rewritten atomically after every change. It has the stage, every trial (`number`, `settings`, `seeds`, `status` of `done`, `running`, `pruned` or `failed`, `reason`, `score`, `seed_scores`, `seed_spread`, `seconds`, `run` relative to the sweep folder), the best trial, `elapsed_seconds`, `remaining_seconds` and the `gpu` state (`unknown` without `nvidia-smi`).
+- `status.json` (schema `sweep_status`, version 1) is rewritten atomically after every change. It has the stage, every trial (`number`, `settings`, `seeds`, `status` of `done`, `running`, `pruned` or `failed`, `reason`, `score`, `seed_scores`, `seed_spread`, `seconds`, `run` relative to the sweep folder), the best trial, `elapsed_seconds`, `remaining_seconds` and the `gpu` state (`unknown` when neither `nvidia-smi` nor JAX gives a figure). A failed trial (a seed raised) has `score` `null` and `null` for the failed seed in `seed_scores`; Optuna records it as failed, so it is never the best trial and never counts in `importance`.
+- GPU state: `nvidia-smi` from `PATH`, else `/usr/lib/wsl/lib/nvidia-smi` (WSL), else the memory figures of the JAX device (`utilisation` is `null` then).
+- `--smoke` checks the tools in minutes: it leaves `bc_steps`, `rollout_episodes` and `exam_episodes` out of the search, so every trial keeps the values of the base config (which also holds the stage iteration caps). Use it with a small base config such as `trainer/gpu-smoke.yaml`. A sweep without `--smoke` is unchanged.
 
 The tests are in `tests/sim/test_sweep_driver.py`.
 

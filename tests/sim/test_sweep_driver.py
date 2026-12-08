@@ -20,6 +20,7 @@ from mapgen.sim.sweep_driver import (
     SweepConfig,
     SweepDriver,
     choose_parallel,
+    gpu_state,
     in_window,
     pause,
 )
@@ -190,3 +191,95 @@ def test_the_time_window_may_span_midnight() -> None:
     assert in_window(overnight, datetime(2026, 1, 1, 3, 0))
     assert not in_window(overnight, datetime(2026, 1, 1, 12, 0))
     assert not in_window(None, datetime(2026, 1, 1, 12, 0))
+
+
+def test_a_trial_whose_seed_raises_fails_with_no_score(tmp_path: Path) -> None:
+    def make(settings: Any, folder: Path) -> Any:
+        broken = folder.parent.name == "trial-0001" and settings.seed == 2
+
+        def hook(step: int) -> None:
+            if broken and step > 2:  # after the first exam, so the trial has a reported value
+                raise RuntimeError("no device")
+
+        return {STAGE: Tiny(settings.seed, settings.learning_rate, hook)}
+
+    space = tmp_path / "space.yaml"
+    space.write_text(
+        "schema: 1\nsettings:\n  ppo_epochs: {target: config, kind: int, low: 1, high: 10, stages: all}\n".replace(
+            "\\n", "\n"
+        ),
+        encoding="utf-8",
+    )
+    config = SweepConfig(stage=STAGE, base=BASE, trials=6, startup_trials=3, space=str(space))
+    driver = SweepDriver(
+        tmp_path / "s",
+        config,
+        make_environments=make,
+        declaration=_declaration(),
+        gpu=lambda: dict(NO_GPU),
+        poll_seconds=0.01,
+    )
+    driver.run()
+    status = json.loads((tmp_path / "s" / STATUS_NAME).read_text())
+    failed = status["trials"][1]
+    assert failed["status"] == "failed"
+    assert failed["score"] is None
+    assert failed["seed_scores"][1] is None
+    assert driver.study.get_trials()[1].state.name == "FAIL"
+    assert driver.study.get_trials()[1].value is None
+    assert status["best"] != 1
+    assert (tmp_path / "s" / "trials" / "trial-0001").exists()
+
+
+def test_a_smoke_sweep_leaves_the_size_settings_to_the_base_config(tmp_path: Path) -> None:
+    space = tmp_path / "space.yaml"
+    space.write_text(
+        "schema: 1\\nsettings:\\n"
+        "  ppo_epochs: {target: config, kind: int, low: 1, high: 10, stages: all}\\n"
+        "  bc_steps: {target: config, kind: int, low: 500, high: 10000, step: 500, stages: all}\\n"
+        "  rollout_episodes: {target: config, kind: choice, values: [2048, 4096], stages: all}\\n"
+        "  exam_episodes: {target: config, kind: int, low: 128, high: 512, step: 64, stages: all}\\n".replace(
+            "\\n", "\n"
+        ),
+        encoding="utf-8",
+    )
+    base = {**BASE, "bc_steps": 7, "rollout_episodes": 11, "exam_episodes": 13}
+
+    def study(folder: Path, smoke: bool) -> SweepDriver:
+        config = SweepConfig(stage=STAGE, base=base, trials=3, startup_trials=3, space=str(space), smoke=smoke)
+        return SweepDriver(
+            folder,
+            config,
+            make_environments=lambda s, _d: {STAGE: Tiny(s.seed, s.learning_rate)},
+            declaration=_declaration(),
+            gpu=lambda: dict(NO_GPU),
+            poll_seconds=0.01,
+        )
+
+    smoke = study(tmp_path / "smoke", True)
+    smoke.run()
+    for t in json.loads((tmp_path / "smoke" / STATUS_NAME).read_text())["trials"]:
+        assert sorted(t["settings"]) == ["ppo_epochs"]
+    cfg = json.loads((tmp_path / "smoke" / "trials" / "trial-0000" / "seed-1" / "config.yaml").read_text())
+    assert (cfg["bc_steps"], cfg["rollout_episodes"], cfg["exam_episodes"]) == (7, 11, 13)
+
+    normal = study(tmp_path / "normal", False)
+    normal.run()
+    first = json.loads((tmp_path / "normal" / STATUS_NAME).read_text())["trials"][0]["settings"]
+    assert sorted(first) == ["bc_steps", "exam_episodes", "ppo_epochs", "rollout_episodes"]
+    again = study(tmp_path / "again", False)
+    again.run()
+    assert _table(tmp_path / "normal") == _table(tmp_path / "again")
+
+
+def test_nvidia_smi_is_found_at_the_wsl_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tool = tmp_path / "nvidia-smi"
+    tool.write_text("#!/bin/sh\necho '1024, 8192, 37'\n", encoding="utf-8")
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    state = gpu_state(wsl_tool=tool, jax_memory=lambda: None)
+    assert state == {"state": "ok", "memory_used_mb": 1024, "memory_total_mb": 8192, "utilisation": 37}
+    missing = gpu_state(wsl_tool=tmp_path / "none", jax_memory=lambda: None)
+    assert missing["state"] == "unknown"
+    fallback = gpu_state(wsl_tool=tmp_path / "none", jax_memory=lambda: (5, 100))
+    assert (fallback["memory_used_mb"], fallback["memory_total_mb"], fallback["utilisation"]) == (5, 100, None)
