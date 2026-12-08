@@ -33,7 +33,7 @@ from mapgen.sim.level2stage import LEVEL2, Level2Environment
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.positionalstage import PositionalEnvironment
 from mapgen.sim.shootstage import MoveAndShootEnvironment
-from mapgen.sim.trainer import TrainConfig, TrainerError, prepare_run, read_config
+from mapgen.sim.trainer import TrainConfig, TrainerError, prepare_run, read_config, write_run_info
 
 PID_NAME = "train.pid"
 
@@ -80,7 +80,10 @@ def train_curriculum(
         checkpoint_every=settings.checkpoint_every,
         continue_after_cap=settings.continue_after_cap,
         stop_after_checkpoints=stop_after_checkpoints,
+        log_every=settings.log_every if settings.curriculum == "level0" else None,
     )
+    if settings.curriculum == "level0":
+        write_run_info(run_dir)
     # The PID is written to the run folder so that the run can be stopped by PID (never by a command-line pattern).
     (run_dir / PID_NAME).write_text(f"{os.getpid()}\n", encoding="utf-8")
     print(f"mapgen: curriculum run, process {os.getpid()} (stop it with kill {os.getpid()})", file=sys.stderr)

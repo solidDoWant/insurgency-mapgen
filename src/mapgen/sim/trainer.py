@@ -676,22 +676,10 @@ class Trainer:
             iterations = state.step - c.bc_steps
             line["episodes"] = iterations * c.rollout_episodes
             line["env_steps"] = iterations * c.rollout_episodes * self.env.steps
-        with (self.run_dir / METRICS_NAME).open("a", encoding="utf-8") as metrics:
-            metrics.write(json.dumps(line, sort_keys=True) + "\n")
-        stamp = {"step": state.step, "time": round(time.time(), 3)}
-        with (self.run_dir / TIMING_NAME).open("a", encoding="utf-8") as timing:
-            timing.write(json.dumps(stamp, sort_keys=True) + "\n")
+        write_log_line(self.run_dir, line)
 
     def _write_run_info(self) -> None:
-        """The device JAX trains on and its memory, when JAX reports them, merged into `run.json`."""
-        path = self.run_dir / RUN_INFO_NAME
-        info: dict[str, Any] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-        device = jax.devices()[0]
-        info["device"] = f"{device.platform}: {device.device_kind}"
-        stats = device.memory_stats() if hasattr(device, "memory_stats") else None
-        if stats and isinstance(stats.get("bytes_limit"), int):
-            info["device_memory_bytes"] = stats["bytes_limit"]
-        path.write_bytes(dumps(info))
+        write_run_info(self.run_dir)
 
     def run(self, stop_after_steps: int | None = None) -> int:
         """Train to `config.steps`, or stop with a checkpoint after `stop_after_steps` steps. Return the step."""
@@ -727,6 +715,30 @@ class Trainer:
         if stopped and not self._checkpoint_path(state.step).exists():
             self._save(state)  # no exam or replay off the schedule, so a resumed run writes the same files
         return state.step
+
+
+def write_run_info(run_dir: Path) -> None:
+    """`run.json`: the commit, the device JAX trains on and its memory (when JAX reports them) and the command
+    that resumes the run, merged into what the file already holds."""
+    path = run_dir / RUN_INFO_NAME
+    info: dict[str, Any] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    device = jax.devices()[0]
+    info["commit"] = _commit()
+    info["device"] = f"{device.platform}: {device.device_kind}"
+    info["resume_command"] = f"mapgen sim train --config {run_dir / CONFIG_NAME} --run-dir {run_dir}"
+    stats = device.memory_stats() if hasattr(device, "memory_stats") else None
+    if stats and isinstance(stats.get("bytes_limit"), int):
+        info["device_memory_bytes"] = stats["bytes_limit"]
+    path.write_bytes(dumps(info))
+
+
+def write_log_line(run_dir: Path, line: dict[str, Any]) -> None:
+    """Append one line to `metrics.jsonl` and the wall-clock time of the same step to `timing.jsonl`."""
+    with (run_dir / METRICS_NAME).open("a", encoding="utf-8") as metrics:
+        metrics.write(json.dumps(line, sort_keys=True) + "\n")
+    stamp = {"step": line["step"], "time": round(time.time(), 3)}
+    with (run_dir / TIMING_NAME).open("a", encoding="utf-8") as timing:
+        timing.write(json.dumps(stamp, sort_keys=True) + "\n")
 
 
 def prepare_run(run_dir: Path, config: Path | None) -> None:
