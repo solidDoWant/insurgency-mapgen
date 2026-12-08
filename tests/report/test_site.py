@@ -11,7 +11,7 @@ from mapgen.cli import main
 from mapgen.report import site
 from mapgen.report.dashboard import natural_key
 from mapgen.report.episode_schema import EpisodeSchemaError, validate_full, validate_light
-from mapgen.sim.curriculum import CURRICULUM, INSPECTOR_FIELDS
+from mapgen.sim.curriculum import CURRICULUM, INSPECTOR_FIELDS, TERRAIN_KINDS, curriculum_json
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "synthetic_run"
 
@@ -230,6 +230,84 @@ def test_pages_apply_the_saved_theme_before_drawing(built: Path) -> None:
         html = _text(page)
         assert html.index("localStorage") < html.index('rel="stylesheet"')
         assert 'class="theme-toggle"' in html
+
+
+def _movement_run(
+    root: Path, *, exams: list[dict[str, Any]] | None, state: str | None = None, metrics: list[dict[str, Any]] | None
+) -> str:
+    """The movement stage page of a run folder written as the curriculum trainer writes it."""
+    folder = root / "run"
+    folder.mkdir()
+    (folder / "curriculum.json").write_text(json.dumps(curriculum_json(CURRICULUM)), encoding="utf-8")
+    if exams is not None:
+        (folder / "exams.json").write_text(
+            json.dumps({"schema": "trainer_exams", "version": 1, "exams": exams}), encoding="utf-8"
+        )
+    if state:
+        (folder / "stages.json").write_text(json.dumps({"stages": {"level0-1-movement": {"state": state}}}))
+    if metrics is not None:
+        (folder / "metrics.jsonl").write_text("".join(json.dumps(m) + "\n" for m in metrics), encoding="utf-8")
+    out = root / "site"
+    site.write_site(folder, out)
+    return _text(out / "stage-level0-1-movement.html")
+
+
+def _exam(step: int, value: float, kinds: tuple[str, ...] | None = None) -> dict[str, Any]:
+    def scores(v: float) -> dict[str, float]:
+        out = {f"{n}_{k}": v for k in kinds or TERRAIN_KINDS for n in ("reach_rate", "time", "fall_rate")}
+        return out | {"return": v}
+
+    return {
+        "stage": "level0-1-movement",
+        "step": step,
+        "phase": "ppo",
+        "training": {"policy": scores(value), "scripted": scores(0.9)},
+        "holdout": {"policy": scores(value), "scripted": scores(0.9), "spread": scores(0.01)},
+    }
+
+
+def test_stage_page_draws_the_exams_of_a_curriculum_written_run(tmp_path: Path) -> None:
+    page = _movement_run(tmp_path, exams=[_exam(3, 0.4), _exam(6, 0.5)], state="training", metrics=None)
+    section = page[page.index("Did this stage really pass") :]
+    assert section.count('data-kind="line"') == 16
+    assert "No exam yet" not in page
+    assert "No data yet" not in page
+
+
+def test_empty_training_boxes_name_the_missing_metrics_file(tmp_path: Path) -> None:
+    page = _movement_run(tmp_path, exams=[_exam(3, 0.4)], state="training", metrics=None)
+    assert "no training metrics: this run writes no metrics.jsonl" in page
+    assert page.count('<details class="empty-group">') == 1
+
+
+def test_empty_training_boxes_name_a_metrics_file_without_this_stage(tmp_path: Path) -> None:
+    other = [{"stage": "level0-2-aim", "step": 1, "return": 1.0}]
+    page = _movement_run(tmp_path, exams=[_exam(3, 0.4)], state="training", metrics=other)
+    assert "has no row with this stage" in page
+
+
+def test_empty_training_boxes_name_a_stage_that_has_not_started(tmp_path: Path) -> None:
+    page = _movement_run(tmp_path, exams=None, state="not started", metrics=None)
+    assert "stage not started" in page
+    assert "writes no metrics.jsonl" not in page
+
+
+def test_exam_section_says_the_exams_belong_to_other_stages(tmp_path: Path) -> None:
+    other = {**_exam(3, 0.4), "stage": "level0-2-aim"}
+    page = _movement_run(tmp_path, exams=[other], state="training", metrics=None)
+    assert "no exam for this stage yet: exams.json holds 1 exam(s), none for level0-1-movement" in page
+
+
+def test_exam_section_says_the_exam_file_holds_no_exam(tmp_path: Path) -> None:
+    page = _movement_run(tmp_path, exams=[], state="training", metrics=None)
+    assert "no exam for this stage yet: exams.json holds no exam" in page
+
+
+def test_exam_boxes_without_values_say_the_exam_played_no_such_episode(tmp_path: Path) -> None:
+    page = _movement_run(tmp_path, exams=[_exam(3, 0.4, kinds=("flat", "slope"))], state="training", metrics=None)
+    section = page[page.index("Did this stage really pass") :]
+    assert "hold no value for `reach_rate_drop`" in section
+    assert section.count('data-kind="line"') == 7
 
 
 def test_episodes_sort_by_number_not_text(tmp_path: Path) -> None:
