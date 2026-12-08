@@ -54,7 +54,7 @@ The trainer examines a stage at each checkpoint. The stage ends by one of these 
 
 If the config sets `run_to_cap: true`, rules 1 and 4 do not end a stage. Each stage trains to its `step_cap`, and `stages.json` still records whether it plateaued or collapsed. Use it for a comparison run that must show the whole training curve. The next stage still starts from the best checkpoint.
 
-The best checkpoint is the one with the largest pass margin. A rule with no value in an exam (for example a terrain kind that no episode reached) does not hide that exam from the ranking. The next stage starts from the best checkpoint, not from the last one.
+The best checkpoint is the one with the largest rank. A failed exam ranks by its smallest margin, which is below 0, so it ranks below every passed exam. On a passed exam a rule with a margin of exactly 0 (a tie with the benchmark, or a rate that cannot get better) measures no distance, so it stays out of the minimum. The rank is then the smallest margin over the rules that do measure a distance. If no rule does, the rank comes from the stage's main metric on the held-out exam, signed so that higher is better and mapped into the range 0 to 1. The sweep scores a trial with this same rank. A rule with no value in an exam (for example a terrain kind that no episode reached) does not hide that exam from the ranking. The next stage starts from the best checkpoint, not from the last one.
 
 The curriculum trainer writes these files to the run folder. The dashboard (`mapgen sim dashboard`) reads them.
 

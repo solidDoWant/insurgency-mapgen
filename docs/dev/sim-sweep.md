@@ -41,7 +41,7 @@ The tests are in `tests/sim/test_sweep.py`. They use a tiny fake stage on the CP
 
 What it does:
 
-- One Optuna trial is one setting. It runs the setting with every seed (`trials/trial-NNNN/seed-S`, each a trial run folder), one checkpoint at a time in step. After each round it reports the median exam rank of the seeds to the successive-halving pruner. The score of a finished trial is that median; `seed_scores` keeps each seed.
+- One Optuna trial is one setting. It runs the setting with every seed (`trials/trial-NNNN/seed-S`, each a trial run folder), one checkpoint at a time in step. After each round it reports the median exam rank of the seeds (the rank that picks the best checkpoint; see `sim-trainer.md`, so two passing settings with different margins score differently) to the successive-halving pruner. The score of a finished trial is that median; `seed_scores` keeps each seed.
 - The sampler is TPE with 12 random start trials. It is re-seeded from the trial number at each draw, so the study does not depend on where it was stopped.
 - `sweep.json` in the sweep folder keeps the settings of the sweep. Run the start command again after any stop and the sweep continues. A start command with other settings is an error. `sweep resume SWEEP_DIR` reads `sweep.json`.
 - The study is `study.journal` in the sweep folder. A trial that was running when the driver stopped stays running in the study. The next run continues it first, under the same number, from its checkpoints. Only then does it start new trials, until `--trials` trials exist.

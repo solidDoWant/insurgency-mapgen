@@ -210,10 +210,17 @@ class StageDeclaration:
         return min(value for value in found if value is not None)
 
     def rank(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> float | None:
-        """The exam's score for picking the best checkpoint: the smallest margin over the rules that have a value.
+        """The exam's score for picking the best checkpoint (the sweep scores a trial with the same number).
 
-        Unlike `margin` a rule with no value (no episode of a terrain kind reached the goal, say) does not hide
-        the exam: it is ranked on the rules that were measured. None only when no rule has a value.
+        A rule with no value (no episode of a terrain kind reached the goal, say) does not hide the exam: it is
+        ranked on the rules that were measured. None only when no rule has a value.
+
+        An exam that fails a rule ranks by its smallest margin (below 0), so it ranks below every passed exam. On a
+        passed exam a rule whose margin is exactly 0 (a tie with the benchmark, a rate stuck at its best value,
+        a shortfall inside the exam's spread) measures no distance past its line: it is a constraint and stays out of
+        the minimum. The rank is the smallest margin over the rules that have a distance. When none has, it is the
+        main metric of the held-out exam, signed so that higher is better and squeezed into (0, 1) so it still
+        ranks above every failed exam.
         """
         by_key = {m.key: m for m in self.metrics}
         found = [
@@ -221,7 +228,20 @@ class StageDeclaration:
             for v in (rule.achieved(by_key, exam, warm) for rule in self.rules if rule.measured(exam))
             if v is not None
         ]
-        return min(found) if found else None
+        if not found:
+            return None
+        lowest = min(found)
+        if lowest < -PASS_TOLERANCE:
+            return lowest
+        distances = [v for v in found if v > PASS_TOLERANCE]
+        if distances:
+            return min(distances)
+        main = next((m for m in self.metrics if m.key == self.main_metric), None)
+        value = None if main is None else exam_score(exam, "holdout", "policy", main.key)
+        if value is None:
+            return PASS_TOLERANCE
+        signed = value if main is not None and main.better == "higher" else -value
+        return 0.5 + math.atan(signed) / math.pi
 
     def not_measured(self, exam: Mapping[str, Any]) -> list[str]:
         """The metric keys of the rules the exam has no episodes for, sorted: these rules are not judged."""
