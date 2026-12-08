@@ -134,3 +134,37 @@ def test_the_lean_plan_says_whether_the_station_was_found_and_the_step_chosen() 
     assert "g_measureTries - before" in adds
     readme = (SOURCEMOD / "README.md").read_text()
     assert "| `mapgen_puppet lean_plan station=F chosen=C added=N steps=L` |" in readme
+
+
+def test_the_shot_origin_is_read_with_the_eye_data_that_carries_the_lean() -> None:
+    # CINSWeapon::FindMuzzle adds CINSPlayer::CalcPlayerLean only with useEyeData true; false reads the
+    # model's muzzle, which a lean does not move.
+    shot = _function(_lean_source(), "LeanShot")
+    assert "SDKCall(g_findMuzzle, weapon, start, direction, true);" in shot
+    assert "direction, false)" not in shot
+
+
+def test_the_head_reading_counts_only_head_hits_over_a_grid_of_rays() -> None:
+    source = _function(_lean_source(), "LeanHeadRay")
+    assert "TR_GetHitGroup() != LEAN_HITGROUP_HEAD" in source
+    assert "#define LEAN_HITGROUP_HEAD 1" in _lean_source()
+    head = _function(_lean_source(), "LeanHead")
+    assert "LeanHeadRay(client, from, 1.0, left) && LeanHeadRay(client, from, -1.0, right)" in head
+    assert "dx <= MEASURE_LEAN_SCAN_X" in head
+    assert "dz <= MEASURE_LEAN_SCAN_HIGH" in head
+
+
+def test_a_lean_try_reads_after_the_lean_is_full_and_logs_how_long_it_held() -> None:
+    act = _function(_lean_source(), "LeanAct")
+    assert "FloatAbs(lean) >= MEASURE_LEAN_FULL" in act
+    assert "now - g_leanFullAt >= MEASURE_LEAN_AFTER" in act
+    assert "if (!settled && now - g_measureSince < MEASURE_LEAN_HOLD)" in act
+    assert '"mapgen_puppet lean_held map=%s uid=%d stance=%d lean=%s held=%.3f"' in act
+    assert "MEASURE_LEAN_NAMES[g_tryVariant[t]], now - g_measureSince);" in act
+
+
+def test_a_standing_try_gets_a_prone_puppet_up() -> None:
+    # Prone is a toggle: a puppet that the try before left prone stays prone until it presses prone again.
+    stance = _function((SOURCEMOD / "mapgen_measure.inc").read_text(), "MeasureWallStance")
+    assert "if (stance == 0 && prone && wantsProne && !g_wallProneDown)" in stance
+    assert '"m_iDesiredStance"' in stance

@@ -79,6 +79,28 @@ def test_a_shift_along_the_view_also_counts_as_moved() -> None:
     assert rows([lean_line(lean="right", eye_dx="2.00")])[0]["moved"] == "yes"
 
 
+def test_a_shot_origin_that_leans_while_the_eye_stays_reads_as_moved() -> None:
+    # The game adds the lean to the shot start, not to the eye it reports.
+    assert rows([lean_line(lean="left", shot_dy="15.00")])[0]["moved"] == "yes"
+    assert rows([lean_line(lean="left", shot_dx="-1.50")])[0]["moved"] == "yes"
+
+
+def test_a_head_hitbox_that_leans_while_the_eye_stays_reads_as_moved() -> None:
+    assert rows([lean_line(lean="right", head_dy="-1.01")])[0]["moved"] == "yes"
+    assert rows([lean_line(lean="right", head_dy="-1.00")])[0]["moved"] == "no"
+
+
+def test_shifts_of_a_reading_that_failed_do_not_count_as_moved() -> None:
+    line = lean_line(lean="left", shot="0", shot_dy="15.00", head_hit="0", head_dy="15.00", group="-1")
+    assert rows([line])[0]["moved"] == "no"
+
+
+def test_the_time_held_line_leaves_the_document_unchanged() -> None:
+    held = "L 12/08/2026 - 09:00:00: mapgen_puppet lean_held map=m uid=2 stance=1 lean=left held=0.750"
+    lines = [lean_line(lean="left", shot_dy="15.00")]
+    assert to_json(read_measurements([held, *lines], CLASSES)) == to_json(read_measurements(lines, CLASSES))
+
+
 def test_a_lean_that_moved_in_some_tries_only_is_mixed() -> None:
     lines = [lean_line(lean="right", eye_dy="-18"), lean_line(lean="right")]
     assert rows(lines)[0]["moved"] == "mixed"
@@ -133,6 +155,7 @@ def test_lean_is_a_step_that_names_no_weapon() -> None:
         {"group": "-2"},
         {"lean_type": "17"},
         {"amount": "1001"},
+        {"held": "0.750"},
     ],
 )
 def test_a_malformed_lean_line_stops_the_read(changes: dict[str, str]) -> None:

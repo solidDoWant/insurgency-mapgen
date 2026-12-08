@@ -2493,8 +2493,11 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     return Plugin_Changed;
 }
 
-// The stance buttons of a wall try in `stance` (STANCE_NAMES order): duck held to crouch, and one
-// press of prone, released in the next command, while the puppet is not prone yet.
+// The stance buttons of a try in `stance` (STANCE_NAMES order): duck held to crouch, one press of
+// prone, released in the next command, while the puppet is not prone yet, and one press of prone to
+// get up while a puppet that should stand is still prone (prone is a toggle, so a puppet left prone
+// by the try before stays prone without it). The press to get up waits until the game no longer wants
+// the player prone (m_iDesiredStance), so a second press does not send it back down mid-rise.
 int MeasureWallStance(int client, int stance)
 {
     int buttons = 0;
@@ -2504,6 +2507,13 @@ int MeasureWallStance(int client, int stance)
     }
     bool prone = GetEntProp(client, Prop_Send, "m_iCurrentStance") == STANCE_PRONE;
     if (stance == STANCE_PRONE && !prone && !g_wallProneDown)
+    {
+        buttons |= INS_PRONE;
+    }
+    bool wantsProne = HasEntProp(client, Prop_Send, "m_iDesiredStance")
+        ? GetEntProp(client, Prop_Send, "m_iDesiredStance") == STANCE_PRONE
+        : prone;
+    if (stance == 0 && prone && wantsProne && !g_wallProneDown)
     {
         buttons |= INS_PRONE;
     }
