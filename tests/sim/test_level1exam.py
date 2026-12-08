@@ -36,8 +36,8 @@ def _sim() -> SimMap:
 
 @pytest.fixture(autouse=True)
 def _small_sweeps(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Two settings keep the sweeps short."""
-    monkeypatch.setattr(level1exam, "SETTING_NAMES", ("wave_count_attackers", "wave_dpr_attackers"))
+    """One setting with a range stands in for the listed ones, which have no range yet."""
+    monkeypatch.setattr(level1exam, "LISTED_SETTINGS", {"wave_count_attackers": ("wave_count_attackers", False)})
 
 
 def _run(policy: Any, warm: Any, benchmark: Any, episodes: int, elo_games: int) -> bytes:
@@ -161,3 +161,28 @@ def test_a_policy_no_stronger_than_the_warm_start_does_not_pass() -> None:
     assert not report["rules"]["elo_over_warm_start"]
     assert not report["rules"]["beats_warm_start_at_every_skill"]
     assert not report["passed"]
+
+
+def test_listed_settings_without_a_range_are_reported_not_swept_and_do_not_fail() -> None:
+    plan, skipped = level1exam.sweep_plan(CONFIG)
+    assert plan == ("wave_count_attackers",)
+    assert skipped == {}
+    listed = {n: (n, False) for n in ("bot_damage", "respawn_delay")}
+    listed["respawn_delay"] = ("wave_count_attackers", True)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(level1exam, "LISTED_SETTINGS", listed)
+        plan, skipped = level1exam.sweep_plan(CONFIG)
+    assert plan == ()
+    assert skipped == {"bot_damage": "no range yet", "respawn_delay": "off in this stage"}
+    report = _load(_synthetic(1.0))
+    report["sweeps"] = {"points": {}, "not_swept": skipped}
+    assert level1exam.pass_rules(report, 2.0)["sweeps_stay_sensible"]
+
+
+def test_a_win_rate_over_the_floor_with_a_wide_interval_does_not_beat_the_benchmark() -> None:
+    report = _load(_synthetic(1.0))
+    assert level1exam.pass_rules(report, 2.0)["beats_benchmark_at_every_skill"]
+    cell = report["cells"]["policy"]["mid"]
+    cell["win_rate"], cell["wilson_lower"] = 0.56, level1exam.wilson_lower(0.56 * 20, 20)
+    assert cell["wilson_lower"] < 0.5
+    assert not level1exam.pass_rules(report, 2.0)["beats_benchmark_at_every_skill"]

@@ -21,8 +21,9 @@ The pass rules (`pass_rules` lists them with the numbers; none depends on a name
    earlier checkpoint's;
 4. from low to mid to high skill the win rate falls by at most `MONOTONE_SLACK`;
 5. at every skill setting the exchange ratio is at least the benchmark's own;
-6. at every server-settings sweep point, the win rate is at least `SWEEP_FLOOR` and at most `SWEEP_DROP` under
-   the win rate at the centre of the ranges;
+6. at every server-settings sweep point that was played (a listed setting with no range yet, or off in the
+   stage, is reported under `not_swept`, never as a pass), the win rate is at least `SWEEP_FLOOR` and at most
+   `SWEEP_DROP` under the win rate at the centre of the ranges;
 7. the inference benchmark found p99 per tick under the budget.
 
 Every seed is fixed, so the same policies give the same bytes.
@@ -49,7 +50,6 @@ from mapgen.sim.level1env import (
     KNOB_RANGES,
     LEARNER_TEAM,
     OPPONENT_TEAM,
-    SETTING_NAMES,
     Action,
     Level1Config,
     Level1Env,
@@ -141,17 +141,44 @@ def skill_knobs(skill: str, count: int, seed: int) -> tuple[Level0Knobs, ...]:
     return tuple(out)
 
 
-def centre_settings(base: GameSettings) -> GameSettings:
-    """`base` with every setting level 1 sees at the centre of its range."""
-    kinds = {n: type(getattr(base, n)) for n in SETTING_NAMES}
-    return replace(base, **{n: kinds[n](SETTING_RANGES[n].centre) for n in SETTING_NAMES})
+# The server settings level 1 sees (the design's list): the exam field, the `GameSettings` field that holds it and
+# whether it applies only when the stage has respawns. A setting is swept when `SETTING_RANGES` has a range for
+# its field and the stage turns on what it needs; otherwise the report lists it as not swept, with the reason.
+LISTED_SETTINGS: Final[dict[str, tuple[str, bool]]] = {
+    "friendly_fire_explosives": ("friendly_fire_explosives", False),
+    "bot_damage": ("bot_damage", False),
+    "respawn_delay": ("respawn_delay", True),
+    "resupply_delay": ("resupply_delay", True),
+    "resupply_penalty": ("resupply_penalty", True),
+}
 
 
-def sweep_points(base: GameSettings) -> dict[str, GameSettings]:
-    """Each numeric setting level 1 sees at the low end, the centre and the high end; the rest at the centre."""
-    centre = centre_settings(base)
+def sweep_plan(config: Level1Config) -> tuple[tuple[str, ...], dict[str, str]]:
+    """The settings to sweep for the stage of `config` (fields of `GameSettings`), and the reason each other
+    listed setting is not swept."""
+    swept: list[str] = []
+    skipped: dict[str, str] = {}
+    for name, (field, respawn_only) in LISTED_SETTINGS.items():
+        if field not in SETTING_RANGES:
+            skipped[name] = "no range yet"
+        elif respawn_only and not config.stage.features.respawns:
+            skipped[name] = "off in this stage"
+        else:
+            swept.append(field)
+    return tuple(swept), skipped
+
+
+def centre_settings(base: GameSettings, names: Sequence[str] = ()) -> GameSettings:
+    """`base` with the settings `names` at the centre of their ranges."""
+    kinds = {n: type(getattr(base, n)) for n in names}
+    return replace(base, **{n: kinds[n](SETTING_RANGES[n].centre) for n in names})
+
+
+def sweep_points(base: GameSettings, names: Sequence[str]) -> dict[str, GameSettings]:
+    """Each setting of `names` at the low end, the centre and the high end; the rest at the centre."""
+    centre = centre_settings(base, names)
     out: dict[str, GameSettings] = {}
-    for name in SETTING_NAMES:
+    for name in names:
         r = SETTING_RANGES[name]
         kind = type(getattr(centre, name))
         for end, value in (("low", r.low), ("centre", r.centre), ("high", r.high)):
@@ -390,7 +417,8 @@ def run(
     if reserved & earlier.keys():
         raise ExamError(f"earlier checkpoints cannot be named {sorted(reserved)}")
     config = config or Level1Config(stage=LEVEL1_1V1.stage, episode_seconds=DEFAULT_SECONDS)
-    centre = centre_settings(config.settings)
+    swept, not_swept = sweep_plan(config)
+    centre = centre_settings(config.settings, swept)
     try:
         who = {"policy": policy, "warm_start": warm_start, "benchmark": benchmark}
         cells = {
@@ -422,7 +450,7 @@ def run(
                 seed=seed,
                 tables_for=tables_for,
             )
-            for name, s in sweep_points(config.settings).items()
+            for name, s in sweep_points(config.settings, swept).items()
         }
         pool: dict[str, PolicyFactory] = {
             BENCHMARK_NAME: benchmark,
@@ -445,8 +473,11 @@ def run(
         "cells": cells,
         "sweeps": {
             "points": points,
-            "centre_rate": points["wave_count_attackers/centre"]["win_rate"],
+            "not_swept": dict(sorted(not_swept.items())),
+            **({"centre_rate": points[f"{swept[0]}/centre"]["win_rate"]} if swept else {}),
         },
+        # Damage is not in the cores yet: kills stand in for it in the exchange ratio.
+        "exchange_ratio_counts": "kills",
         "elo": {k: round(v, 3) for k, v in sorted(ratings.items())},
         "inference": {"p99_ms": inference_p99_ms, "budget_ms": budget_ms},
     }
@@ -481,6 +512,7 @@ __all__ = [
     "run",
     "scripted_benchmark",
     "skill_knobs",
+    "sweep_plan",
     "sweep_points",
     "wilson_lower",
     "write",
