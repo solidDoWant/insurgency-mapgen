@@ -893,6 +893,7 @@ void AddCharge(JSONObject request)
 public void Event_RoundEnd(Event event, const char[] name, bool dontBroadcast)
 {
     g_roundLive = false;
+    WatchLogStates();
 }
 
 void AddEvent(int client, const char[] kind, const float position[3])

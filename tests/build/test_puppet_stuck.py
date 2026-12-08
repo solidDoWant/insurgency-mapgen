@@ -201,6 +201,19 @@ def test_the_door_states_line_gives_the_watched_doors_and_their_states() -> None
     assert doors.states == {"closed": 5, "opening": 0, "open": 1, "closing": 0, "broken": 1}
 
 
+def test_the_last_door_states_line_of_a_round_gives_the_states() -> None:
+    start = (
+        "L 12/01/2026 - 10:00:00: mapgen_puppet door_states watched=7 hammerid=7 bsp=0 unnamed=0 "
+        "closed=7 opening=0 open=0 closing=0 broken=0 t=0.25"
+    )
+    end = (
+        "L 12/01/2026 - 10:09:00: mapgen_puppet door_states watched=7 hammerid=7 bsp=0 unnamed=0 "
+        "closed=4 opening=0 open=2 closing=0 broken=1 t=540.00"
+    )
+    _, _, doors = read_puppet_lines([start, end])
+    assert doors.states == {"closed": 4, "opening": 0, "open": 2, "closing": 0, "broken": 1}
+
+
 def test_a_log_without_a_door_states_line_leaves_the_watched_count_unset() -> None:
     _, _, doors = read_puppet_lines([])
     assert doors.watched is None

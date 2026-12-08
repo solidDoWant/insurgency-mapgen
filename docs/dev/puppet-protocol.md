@@ -257,11 +257,11 @@ The plugin drops a time when the door is still closed 2 game seconds after the s
 
 ## Door states line
 
-Once per round, when the brain's `door_map` has been applied (or at the third request of the round, when no answer brought one), the plugin writes one line with the doors and windows it watches:
+Once per round, when the brain's `door_map` has been applied (or at the third request of the round, when no answer brought one), the plugin writes a line with the doors and windows it watches. It writes the same line again when the round ends, so a door opened or a window broken during the round shows in the second one:
 
 `mapgen_puppet door_states watched=W hammerid=H bsp=B unnamed=U closed=C opening=O open=P closing=L broken=K t=T`
 
-`W` is the number of watched entities, `H` of them are named by `hammerid`, `B` by the `door_map` and `U` have no name. The last five numbers count the watched entities in each state. The line proves that the plugin reads door state on a map where no door opens to a puppet. `mapgen.build.puppet_stuck.read_puppet_lines` reads the first such line of a round into the round's `puppet_doors` (`watched`, `by_hammerid`, `by_lump`, `unnamed`, `states`).
+`W` is the number of watched entities, `H` of them are named by `hammerid`, `B` by the `door_map` and `U` have no name. The last five numbers count the watched entities in each state. The line proves that the plugin reads door state on a map where no door opens to a puppet. `mapgen.build.puppet_stuck.read_puppet_lines` reads the last such line of a round into the round's `puppet_doors` (`watched`, `by_hammerid`, `by_lump`, `unnamed`, `states`).
 
 ## Timing line
 
