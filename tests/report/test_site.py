@@ -55,18 +55,18 @@ def test_overview_shows_every_stage_with_its_state_grouped_by_level(built: Path)
     assert [s["name"] for s in _curriculum()] == list(expected)
     positions = []
     for name, mark in expected.items():
-        assert f"{name} {mark}" in page
-        positions.append(page.index(f"{name} {mark}"))
+        assert f"{site.stage_title(name)} {mark}" in page
+        positions.append(page.index(f"{site.stage_title(name)} {mark}"))
     assert positions == sorted(positions)
     assert page.index("Level 0") < page.index("Level 1") < page.index("Level 2")
     level0, rest = page[page.index("Level 0: movement") :].split("Level 1: skills")
     level1, level2 = rest.split("Level 2: commander")
-    assert "level0-moving-targets" in level0
-    assert "level1" not in level0
-    assert "level1-squad-movement" in level1
-    assert "level2" not in level1
-    assert "level2-commander" in level2
-    assert "level0" not in level2
+    assert "Moving targets" in level0
+    assert "Skill choice" not in level0
+    assert "Squad movement" in level1
+    assert "Commander" not in level1
+    assert "Commander" in level2
+    assert "Moving targets" not in level2
     assert "Stage 3 of 5" in page
     assert "Pass margin: +0.12" in page
     assert "Regression at step 4500" in page
@@ -80,7 +80,7 @@ def test_overview_reads_the_code_curriculum_when_the_folder_has_none(tmp_path: P
     site.write_site(run, out)
     page = _plain(_text(out / "index.html"))
     for decl in CURRICULUM:
-        assert f"{decl.stage.name} ○ not started" in page
+        assert f"{site.stage_title(decl.stage.name)} ○ not started" in page
 
 
 def test_stage_page_shows_only_the_metrics_the_stage_declares(built: Path) -> None:
@@ -217,7 +217,9 @@ def test_charts_carry_their_numbers_in_a_values_table(built: Path) -> None:
         assert '<details class="values">' in figure
         assert '<table class="data">' in figure
     assert 'data-better="higher"' in html
-    assert 'data-regress="4500"' in html
+    marks = re.search(r'data-regress="([^"]*)"', html)
+    assert marks is not None
+    assert "4500" in marks.group(1)
 
 
 def test_compare_mode_keeps_the_other_cards_until_two_are_ticked() -> None:
@@ -361,3 +363,28 @@ def test_no_page_links_to_an_episode_page_or_says_mock_up(built: Path) -> None:
             assert "episode-" not in re.sub(r'href="player\.html[^"]*"', "", html).replace("data-ep-step", ""), (
                 page.name
             )
+
+
+@pytest.mark.parametrize(
+    ("name", "title"),
+    [
+        ("level0-1-movement", "Movement"),
+        ("level0-3-move-and-shoot", "Move and shoot"),
+        ("level1-skill-choice", "Skill choice"),
+        ("level2-commander", "Commander"),
+    ],
+)
+def test_a_stage_id_reads_as_a_title(name: str, title: str) -> None:
+    assert site.stage_title(name) == title
+
+
+def test_the_rating_section_is_absent_when_there_is_no_rating(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    shutil.copytree(FIXTURE, run)
+    exams = json.loads(_text(run / "exams.json"))
+    for exam in exams["exams"]:
+        exam.pop("elo", None)
+    (run / "exams.json").write_text(json.dumps(exams), encoding="utf-8")
+    out = tmp_path / "site"
+    site.write_site(run, out)
+    assert "Rating" not in _text(out / "index.html")

@@ -6,6 +6,7 @@ They skip when no browser is installed (CI has none). Set `MAPGEN_BROWSER` to a 
 
 import functools
 import http.server
+import itertools
 import json
 import re
 import shutil
@@ -17,9 +18,21 @@ import pytest
 
 from mapgen.report import site
 from mapgen.report.headless_browser import Browser, find_browser, launch
-from mapgen.report.site_charts import Series, line_chart
+from mapgen.report.site_charts import HLine, Series, line_chart
 
 pytestmark = pytest.mark.browser
+
+OVERLAPS = (
+    "(() => { const bad = [];"
+    " for (const fig of document.querySelectorAll('figure.chart[data-kind=\"line\"]')) {"
+    " const t = [...fig.querySelectorAll('svg text')].filter(e => e.textContent.trim())"
+    ".map(e => [e.textContent, e.getBoundingClientRect()]);"
+    " for (let i = 0; i < t.length; i++) for (let j = i + 1; j < t.length; j++) {"
+    " const a = t[i][1], b = t[j][1];"
+    " if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1)"
+    " bad.push([t[i][0], t[j][0]]); } }"
+    " return bad; })()"
+)
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "synthetic_run"
 
@@ -133,7 +146,7 @@ def replay_site(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(scope="module")
-def served_site(replay_site: Path) -> Iterator[str]:
+def served_replay_site(replay_site: Path) -> Iterator[str]:
 
     class Quiet(http.server.SimpleHTTPRequestHandler):
         def log_message(self, format: str, *args: object) -> None:
@@ -149,7 +162,7 @@ def served_site(replay_site: Path) -> Iterator[str]:
 
 
 def test_no_page_says_mock_up_and_every_replay_link_lands_on_the_player(
-    browser: Browser, replay_site: Path, served_site: str
+    browser: Browser, replay_site: Path, served_replay_site: str
 ) -> None:
     for redirect in replay_site.glob("episode-*.html"):  # these send the reader on at once: read them as text
         assert "mock-up" not in redirect.read_text(encoding="utf-8").lower(), redirect.name
@@ -157,7 +170,7 @@ def test_no_page_says_mock_up_and_every_replay_link_lands_on_the_player(
     assert len([p for p in pages if p.startswith("stage-")]) > 1
     links: set[tuple[str, str]] = set()
     for name in pages:
-        with browser.open(f"{served_site}/{name}", 1440, 900) as page:
+        with browser.open(f"{served_replay_site}/{name}", 1440, 900) as page:
             assert "mock-up" not in page.evaluate("document.documentElement.innerText").lower(), name
             found = page.evaluate(
                 "[...document.querySelectorAll('a[href], option[value]')]"
@@ -165,12 +178,12 @@ def test_no_page_says_mock_up_and_every_replay_link_lands_on_the_player(
             )
             links.update((name, href) for href in found)
     assert any(name.startswith("stage-") for name, _ in links)
-    with browser.open(f"{served_site}/stage-level1-skill-choice.html", 1440, 900) as page:
+    with browser.open(f"{served_replay_site}/stage-level1-skill-choice.html", 1440, 900) as page:
         labels = page.evaluate("[...document.querySelectorAll('.replays a.btn')].map(a => a.textContent)")
         assert "download replay data" in labels
         assert not any(label.endswith(".json") for label in labels)
     for name, href in sorted(links):
-        with browser.open(f"{served_site}/{href}", 1440, 900) as page:
+        with browser.open(f"{served_replay_site}/{href}", 1440, 900) as page:
             page.settle(1500)  # a redirect page may still be sending the reader on
             path, query = page.evaluate("[location.pathname, location.search]")
             assert path == "/player.html", (name, href)
@@ -178,3 +191,108 @@ def test_no_page_says_mock_up_and_every_replay_link_lands_on_the_player(
             assert "mock-up" not in page.evaluate("document.documentElement.innerText").lower()
             if "episode=" in href:
                 assert re.search(r"episode=\d+", query), (name, href)
+
+
+@pytest.fixture
+def served_site(built_site: Path) -> Iterator[str]:
+    """The built site over HTTP, the way the live dashboard serves it."""
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(built_site))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("width", [1440, 1920])
+def test_every_regression_mark_of_every_stage_page_lies_inside_its_chart_plot_area(
+    browser: Browser, built_site: Path, served_site: str, width: int
+) -> None:
+    script = """(() => {
+      const bad = []; let marks = 0;
+      for (const fig of document.querySelectorAll('figure.chart[data-kind="line"]')) {
+        const axis = fig.querySelector('line.axisline');
+        if (!axis) continue;
+        const a = axis.getBoundingClientRect();
+        for (const m of fig.querySelectorAll('.reg-line')) {
+          marks++;
+          const r = m.getBoundingClientRect();
+          if (r.left < a.left - 1 || r.right > a.right + 1) bad.push(fig.querySelector('figcaption').textContent);
+        }
+      }
+      return [marks, bad];
+    })()"""
+    total = 0
+    for stage_page in sorted(built_site.glob("stage-*.html")):
+        with browser.open(f"{served_site}/{stage_page.name}", width, 900) as page:
+            marks, outside = page.evaluate(script)
+            total += marks
+            assert outside == [], (stage_page.name, outside)
+    assert total > 0
+
+
+def test_a_flat_noisy_line_is_not_zoomed_into_its_noise(browser: Browser, tmp_path: Path, built_site: Path) -> None:
+    chart = line_chart(
+        "noise", [Series("train", tuple((float(i), v) for i, v in enumerate((0.8005, 0.8025, 0.8010, 0.8015))))], []
+    )
+    shutil.copy(built_site / "site.css", tmp_path / "site.css")
+    shutil.copy(built_site / "site.js", tmp_path / "site.js")
+    (tmp_path / "chart.html").write_text(
+        f'<link rel="stylesheet" href="site.css"><main>{chart}</main><script src="site.js"></script>', encoding="utf-8"
+    )
+    with browser.open((tmp_path / "chart.html").as_uri(), 1440, 900) as page:
+        labels = page.evaluate("[...document.querySelectorAll('figure svg text')].map(t => t.textContent)")
+    ticks = [float(t) for t in labels if t.replace(".", "", 1).isdigit() and "." in t]
+    assert max(ticks) - min(ticks) >= 0.03, ticks
+
+
+def test_regression_labels_close_together_never_overlap(browser: Browser, tmp_path: Path, built_site: Path) -> None:
+    marks = tuple((float(x), f"m at step {x}") for x in (500, 520, 540, 1500))
+    chart = line_chart(
+        "c",
+        [Series("train", tuple((float(x), 1.0 / x) for x in (500, 520, 540, 1000, 1500)), bad=marks)],
+        [],
+        better="lower",
+    )
+    shutil.copy(built_site / "site.css", tmp_path / "site.css")
+    shutil.copy(built_site / "site.js", tmp_path / "site.js")
+    (tmp_path / "chart.html").write_text(
+        f'<link rel="stylesheet" href="site.css"><main>{chart}</main><script src="site.js"></script>', encoding="utf-8"
+    )
+    with browser.open((tmp_path / "chart.html").as_uri(), 1440, 900) as page:
+        xs = page.evaluate(
+            "[...document.querySelectorAll('.reg-label')]"
+            ".map(t => t.getBoundingClientRect().left).sort((a, b) => a - b)"
+        )
+    assert len(xs) >= 2
+    assert all(b - a >= 8 for a, b in itertools.pairwise(xs)), xs
+
+
+@pytest.mark.parametrize("width", [1440, 1920])
+def test_no_text_of_a_chart_overlaps_another_text_of_it(
+    browser: Browser, built_site: Path, served_site: str, width: int
+) -> None:
+    pages = [*sorted(built_site.glob("stage-*.html")), built_site / "checkpoints.html"]
+    for target in pages:
+        with browser.open(f"{served_site}/{target.name}", width, 900) as page:
+            assert page.evaluate(OVERLAPS) == [], target.name
+
+
+def test_the_end_label_of_a_line_that_ends_at_the_bottom_stays_clear_of_the_x_ticks(
+    browser: Browser, tmp_path: Path, built_site: Path
+) -> None:
+    train = Series("train", ((500.0, 0.5), (1000.0, 0.6), (2500.0, 0.7)))
+    hold = Series("hold", ((500.0, 0.5), (1000.0, 0.3), (2500.0, 0.0)))
+    chart = line_chart(
+        "c", [train, hold], [HLine("bench", 0.0, "scripted benchmark")], better="higher", floor_zero=True
+    )
+    shutil.copy(built_site / "site.css", tmp_path / "site.css")
+    shutil.copy(built_site / "site.js", tmp_path / "site.js")
+    (tmp_path / "chart.html").write_text(
+        f'<link rel="stylesheet" href="site.css"><main>{chart}</main><script src="site.js"></script>', encoding="utf-8"
+    )
+    with browser.open((tmp_path / "chart.html").as_uri(), 1440, 900) as page:
+        assert page.evaluate(OVERLAPS) == []
