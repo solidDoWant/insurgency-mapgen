@@ -689,6 +689,8 @@ class Trainer:
             "route_points": np.round(track(obs.route_point), 2).tolist(),
             "target_track": np.round(target, 2).tolist(),
             "hits": np.asarray(played.info.hit).T.astype(int).tolist(),
+            # The summed reward of each episode, the number the player header shows.
+            "returns": np.round(np.asarray(played.rewards, np.float64).sum(axis=0), 4).tolist(),
         }
         (folder / f"step-{state.step:08d}.json").write_bytes(dumps(document))
 
