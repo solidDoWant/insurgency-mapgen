@@ -21,6 +21,12 @@ A stage is done when its exam has passed and plateaued, or when it reaches its s
 With `run_to_cap`, neither the plateau nor the collapse ends a stage: it trains to its step cap (a comparison
 run that shows the whole curve), and its best checkpoint is still the one the next stage starts from.
 
+Retention: when a stage is done on a checkpoint that passed, the trainer also runs the exam of every earlier
+stage of the run (`RetainingEnvironment.examine`) on that checkpoint. An earlier stage is retained when the
+checkpoint still passes its rules, or when its main metric is within the exam's noise band of the earlier
+stage's own best exam. A stage that forgot an earlier stage has not passed: it fails, "forgot" with the stage
+names. The checkpoint a run ends on is the last stage's best one, so it is examined on every stage.
+
 A stage that passed and plateaued, or passed and hit its cap ("capped, not plateaued"), advances. A stage
 that hit its cap without passing has failed and the run stops. The run also stops before a stage that has
 no environment yet, with a message saying so.
@@ -44,7 +50,7 @@ import re
 import threading
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final, Protocol
 
@@ -97,6 +103,13 @@ class RecordingEnvironment(StageEnvironment, Protocol):
 
     def record(self, state: Any, step: int, run_dir: Path) -> None:
         """Write the replay records of the exam just run on `state`, named by `step` on the run's axis."""
+
+
+class RetainingEnvironment(StageEnvironment, Protocol):
+    """A stage environment that can also examine a checkpoint of a later stage, without training it."""
+
+    def examine(self, checkpoint: bytes) -> dict[str, Any]:
+        """This stage's exam of the network in `checkpoint` (any stage's bytes), in the shape of `exam`."""
 
 
 class BatchedEnvironment(StageEnvironment, Protocol):
@@ -210,6 +223,35 @@ def _collapsed(decl: StageDeclaration, exams: list[dict[str, Any]], best: dict[s
         if rank is None or rank >= top - decl.collapse_drop:
             return False
     return True
+
+
+def retention_entry(decl: StageDeclaration, exam: dict[str, Any], exams: list[dict[str, Any]]) -> dict[str, Any]:
+    """How an earlier stage's exam of a later checkpoint compares with the stage's own result.
+
+    `exams` are the earlier stage's own exams: the first is its warm start, the best is its own passing result."""
+    own = best_exam(decl, exams)
+    passes = decl.passes(exam, exams[0])
+    metric, value, reference, band = decl.main_metric, None, None, None
+    within = False
+    main = next((m for m in decl.metrics if m.key == metric), None)
+    if main is not None and own is not None:
+        value = exam_score(exam, "holdout", "policy", main.key)
+        reference = exam_score(own, "holdout", "policy", main.key)
+        if value is not None and reference is not None:
+            band = noise_band(own, "holdout", main.key, reference)
+            sign = 1.0 if main.better == "higher" else -1.0
+            within = sign * (reference - value) <= band
+    return {
+        "stage": decl.name,
+        "passes": passes,
+        "within_noise_band": within,
+        "retained": passes or within,
+        "metric": metric,
+        "value": value,
+        "own_best": reference,
+        "band": band,
+        "step": int(exam["step"]),
+    }
 
 
 class CurriculumTrainer:
@@ -398,6 +440,11 @@ class CurriculumTrainer:
             )
             done = capped or (not self.run_to_cap and (result.advances or collapsed))
             if done and result.advances:
+                result = self._forget(decl, result, entry)
+            if done and entry.get("forgot"):
+                entry["state"] = "failed"
+                entry["result"] = "failed, forgot " + ", ".join(entry["forgot"])
+            elif done and result.advances:
                 entry["state"] = "passed"
                 entry["result"] = (
                     "passed, plateaued"
@@ -422,6 +469,33 @@ class CurriculumTrainer:
             limit = self.stop_after_checkpoints
             if self.stop.is_set() or (limit is not None and self._saved >= limit):
                 raise _Stopped
+
+    def _forget(self, decl: StageDeclaration, result: StageResult, entry: dict[str, Any]) -> StageResult:
+        """Record the retention exams of a stage that advances; a stage that forgot an earlier one has not passed."""
+        assert result.best is not None
+        entry["retention"] = self._retention(decl, result.best)
+        forgot = [r["stage"] for r in entry["retention"] if not r["retained"]]
+        if not forgot:
+            return result
+        entry["forgot"] = forgot
+        entry["passed"] = False
+        return replace(result, passed=False)
+
+    def _retention(self, decl: StageDeclaration, best: int) -> list[dict[str, Any]]:
+        """The exam of each earlier stage on the checkpoint at step `best`, in the order of the stages."""
+        data: bytes | None = None
+        found: list[dict[str, Any]] = []
+        for earlier in self.stages[: [s.name for s in self.stages].index(decl.name)]:
+            env = self.environments.get(earlier.name)
+            exams = [e for e in self.exams if e["stage"] == earlier.name]
+            examine = getattr(env, "examine", None)
+            if examine is None or not exams:
+                continue
+            if data is None:
+                data = checkpoint_path(self.run_dir, best).read_bytes()
+            exam = {**examine(data), "stage": earlier.name, "step": best}
+            found.append(retention_entry(earlier, exam, exams))
+        return found
 
     def _logged_episodes(self) -> int:
         """The episodes of the last logged step of the run folder, so a resumed run keeps counting from there."""

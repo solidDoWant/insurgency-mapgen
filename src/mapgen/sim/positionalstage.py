@@ -38,6 +38,7 @@ from mapgen.sim.trainer import (
     _returns,
     _State,
     features,
+    level0_checkpoint,
     teacher_rollout,
     to_intent,
 )
@@ -131,6 +132,11 @@ class PositionalEnvironment:
             returns.append(scores["return"])
         result["return"] = round(float(np.mean(returns)), 4)
         return result
+
+    def examine(self, checkpoint: bytes) -> dict[str, Any]:
+        """This stage's exam of the network in any stage's checkpoint, without training it."""
+        params = self.trainer.params_from_bytes(level0_checkpoint(checkpoint))
+        return self.exam(_State(params, self.trainer.ppo_optimizer.init(params), self.trainer.config.bc_steps + 1))
 
     def exam(self, state: _State) -> dict[str, Any]:
         trainer = self.trainer

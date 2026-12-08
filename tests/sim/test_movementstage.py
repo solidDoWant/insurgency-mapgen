@@ -54,3 +54,11 @@ def test_the_smoke_run_on_stock_regions_runs_and_gives_every_terrain_exam(corpus
     files = _run(tmp_path / "a", config)
     assert "reach_rate_stairs" in files["exams.json"].decode()
     assert (tmp_path / "a" / "stages.json").exists()
+
+
+def test_examining_a_saved_checkpoint_gives_the_exam_the_trainer_recorded(tmp_path: Path) -> None:
+    env = MovementEnvironment(SMOKE, tmp_path)
+    CurriculumTrainer(tmp_path, {STAGE.name: env}, stages=(STAGE,), checkpoint_every=3).run()
+    recorded = json.loads((tmp_path / "exams.json").read_text())["exams"][-1]
+    again = env.examine((tmp_path / "checkpoints" / "step-00000006.msgpack").read_bytes())
+    assert again["holdout"] == recorded["holdout"]

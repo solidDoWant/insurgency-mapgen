@@ -26,7 +26,7 @@ from mapgen.sim import level0env, shootexam
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Observation, scripted_policy
 from mapgen.sim.level0exam import exam_config
-from mapgen.sim.trainer import REPLAY_DIR, TrainConfig, Trainer, _State, to_intent
+from mapgen.sim.trainer import REPLAY_DIR, TrainConfig, Trainer, _State, level0_checkpoint, to_intent
 
 
 class MoveAndShootEnvironment:
@@ -86,6 +86,11 @@ class MoveAndShootEnvironment:
             env = exam_config(env, "mixed", c.exam_episodes)
         scores = shootexam.play_scores(policy, env, seed)
         return {k: round(v, 4) for k, v in scores.items()}
+
+    def examine(self, checkpoint: bytes) -> dict[str, Any]:
+        """This stage's exam of the network in any stage's checkpoint, without training it."""
+        params = self.trainer.params_from_bytes(level0_checkpoint(checkpoint))
+        return self.exam(_State(params, self.trainer.ppo_optimizer.init(params), self.trainer.config.bc_steps + 1))
 
     def exam(self, state: _State) -> dict[str, Any]:
         policy = self._policy(state)

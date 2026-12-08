@@ -61,7 +61,7 @@ The curriculum trainer writes these files to the run folder. The dashboard (`map
 | Path | Content |
 |---|---|
 | `curriculum.json` | The curriculum definition, with `starts_from`, `plateau_window` and `step_cap` for each stage. |
-| `stages.json` | For each stage that started: `state`, `passed`, `plateaued`, `plateau_from` and `plateau_to` (the first and last step of the plateau), `capped`, `collapsed`, `best_checkpoint`, `margin`, `checkpoints`, `starts_from_checkpoint` and `result`. |
+| `stages.json` | For each stage that started: `state`, `passed`, `plateaued`, `plateau_from` and `plateau_to` (the first and last step of the plateau), `capped`, `collapsed`, `best_checkpoint`, `margin`, `checkpoints`, `starts_from_checkpoint`, `result`, and `retention` and `forgot` (see below). |
 | `exams.json` | Schema `trainer_exams`. Each exam with its `stage` and `step`. The hold-out part has a `spread` for each metric. |
 | `checkpoints/step-N.msgpack` | The checkpoint that the stage environment saves. |
 
@@ -289,6 +289,14 @@ The trainer writes these extra metrics: `grad_norm`, `learning_rate`, `kl`, `cli
 In a curriculum run, each stage start or resume also adds a line with `"phase": "setup"`, the `stage`, the `step` and `setup_seconds` (the time `start` took) to `timing.jsonl`. The readers of the logged steps skip it. The curriculum run saves the regions it samples in `regions/` of the run folder (`region_cache` in the config). The file name is a hash of the sources (areas, edges, sight data), the region count, the seed, the split and the limits, so a start with the same inputs loads the regions and a start with other inputs samples again. Within one process, the exams reuse the regions the same way. The grenade stage saves its batches of throws (`throws-*.npz`) in the same folder, keyed by the regions, their sources, the seed and the asked geometries and kinds. Set `region_cache` to a folder outside the run to share both between runs and tuning trials on the same regions; the files are written atomically and named from the hash alone.
 
 The JSON endpoints are `/api/progress`, `/api/metrics` and `/api/stages`.
+
+## Retention exams
+
+When a stage ends on a checkpoint that passed, the trainer runs the exam of every earlier stage on that checkpoint (`examine` of the earlier stage's environment). The stage's `retention` entry lists one row per earlier stage: whether it still passes its rules, whether its main metric is within the noise band (`curriculum.noise_band`) of the stage's own best exam, and so `retained`. If any earlier stage is not retained, the stage fails with the result `failed, forgot <stages>` and the run stops. The last stage's best checkpoint is the final level-0 checkpoint, so it is examined on every earlier stage. The stage page shows the rows. A stage environment without `examine` is skipped.
+
+## Inference latency
+
+`mapgen sim net-latency [--hidden 64 128 256] [--bots 50] [--repetitions N] [--cpu]` prints one JSON line per width with the p50 and p99, in milliseconds, of one jitted forward pass of the level-0 network for a batch of bots. The time includes the copies to and from the device. `--cpu` pins JAX to the CPU with 2 threads. Nothing is written to a file.
 
 ## How the trainer runs its steps
 

@@ -428,6 +428,18 @@ def restore_checked(target: Any, data: bytes) -> Any:
     return loaded
 
 
+def level0_checkpoint(data: bytes) -> bytes:
+    """The `{"params": ...}` checkpoint of the level-0 network inside any stage checkpoint.
+
+    A stage that adds a head (grenades) stores `{"level0": ..., "throw": ...}` under `params`; the other stages
+    store the level-0 parameters themselves. Both give bytes `Trainer.params_from_bytes` reads, so an earlier
+    stage's exam can run on a later stage's checkpoint."""
+    stored = serialization.msgpack_restore(data)["params"]
+    if isinstance(stored, dict) and "level0" in stored:
+        return bytes(serialization.msgpack_serialize({"params": stored["level0"]}))
+    return data
+
+
 def _returns(rewards: Any, gamma: float) -> Any:
     """Discounted returns-to-go of whole episodes: rewards and result are steps by batch."""
 
