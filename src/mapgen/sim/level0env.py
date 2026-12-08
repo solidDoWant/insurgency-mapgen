@@ -213,6 +213,7 @@ class StepInfo(NamedTuple):
     reached: Any  # the bot has reached the goal by the end of the step
     fell: Any  # the bot is fallen at the end of the step
     exposed: Any  # the target's eye sees the agent's eye
+    map_id: Any  # index into `Level0Config.maps()` of the map the episode is played on
 
 
 class StepResult(NamedTuple):
@@ -439,7 +440,7 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
         _observe(new),
         reward,
         new.step >= new.steps,
-        StepInfo(path_error, hit, counted, new.reached, fell, exposed),
+        StepInfo(path_error, hit, counted, new.reached, fell, exposed, state.map_id),
     )
 
 

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import jax
@@ -134,3 +136,13 @@ def test_a_saved_checkpoint_starts_the_next_run() -> None:
     state = env.step(env.start(None), 0)
     again = env.start(env.save(state))
     assert jax.tree.all(jax.tree.map(lambda a, b: bool(np.array_equal(a, b)), again.params, state.params))
+
+
+def test_the_recorded_replay_names_the_map_each_episode_was_played_on(tmp_path: Path) -> None:
+    env = _environment()
+    env.record(env.start(None), 3, tmp_path)
+    document = json.loads((tmp_path / "replays" / "step-00000003.json").read_text(encoding="utf-8"))
+    assert len(set(document["episode_map"])) > 1
+    for route, index in zip(document["route_points"], document["episode_map"], strict=True):
+        centers = np.asarray(document["area_maps"][index]["areas"])
+        assert np.linalg.norm(centers - np.asarray(route[0]), axis=1).min() < 1.0
