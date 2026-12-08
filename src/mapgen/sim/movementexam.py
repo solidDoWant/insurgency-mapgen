@@ -10,7 +10,8 @@ An episode has a terrain kind: the hardest kind among the edges of the route up 
 ladder, drop, stairs, slope, flat. A walk edge is flat below `FLAT_RISE` units of height, a slope when its
 rise per unit walked is under `STAIRS_GRADE`, and stairs above it; jump edges count as stairs.
 
-The exam reports, for each kind, the episodes, the reach rate, the mean time and the fall rate of a policy.
+The exam reports, for each kind, the episodes, the reach rate, the mean time and the fall rate of a policy,
+and how near it stopped to its goal (final and closest distance), so the radius can be judged from data.
 The pass rule (`passes`) compares the policy with the scripted mover kind by kind. Everything is a function
 of the policy, the maps and the seed.
 """
@@ -64,8 +65,14 @@ def _area_walk(region: Any, points: np.ndarray) -> list[int]:
     return [int(np.argmin(np.linalg.norm(centers - p, axis=-1))) for p in points]
 
 
+def stopping_distances(distances: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """From the distance to the goal at each step (steps x episodes): the last one and the smallest one."""
+    return distances[-1], distances.min(axis=0)
+
+
 def play(policy: Policy, config: Level0Config, seed: int) -> list[dict[str, Any]]:
-    """One record per episode: terrain `kind`, `reached`, `time` and `fell`."""
+    """One record per episode: terrain `kind`, `reached`, `time`, `fell`, and the distance to the goal at the end
+    of the episode (`final_distance`) and at its closest (`closest_distance`)."""
     k_reset, k_policy = jax.random.split(jax.random.key(seed))
     state, obs = level0env.reset(k_reset, config)
     goal_distance = MAX_SPEED * config.episode_seconds * GOAL_FRACTION
@@ -81,6 +88,7 @@ def play(policy: Policy, config: Level0Config, seed: int) -> list[dict[str, Any]
         for i in range(batch)
     ]
     reached = np.zeros(batch, bool)
+    distances = []
     time = np.full(batch, config.episode_seconds, np.float64)
     fell = np.zeros(batch, bool)
     for k in jax.random.split(k_policy, config.steps):
@@ -88,21 +96,32 @@ def play(policy: Policy, config: Level0Config, seed: int) -> list[dict[str, Any]
         state, obs = result.state, result.observation
         position = np.asarray(state.motors.position)[:, LEARNER]
         now = float(np.asarray(state.time)[0])
-        near = np.linalg.norm(position - goals, axis=-1) <= REACH_RADIUS
+        distance = np.linalg.norm(position - goals, axis=-1)
+        distances.append(distance)
+        near = distance <= REACH_RADIUS
         first = near & ~reached
         time[first] = now
         reached |= near
         due = np.asarray(obs.route_point)
         fell |= position[:, 2] < due[:, 2] - FALL_DEPTH
+    final, closest = stopping_distances(np.stack(distances))
     return [
-        {"kind": kinds[i], "reached": bool(reached[i]), "time": float(time[i]), "fell": bool(fell[i])}
+        {
+            "kind": kinds[i],
+            "reached": bool(reached[i]),
+            "time": float(time[i]),
+            "fell": bool(fell[i]),
+            "final_distance": float(final[i]),
+            "closest_distance": float(closest[i]),
+        }
         for i in range(batch)
     ]
 
 
 def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
-    """Per terrain kind, `reach_rate_<kind>`, `time_<kind>`, `fall_rate_<kind>` and `episodes_<kind>`, and the
-    same over all episodes with no suffix. A kind with no episode has no entry."""
+    """Per terrain kind, `reach_rate_<kind>`, `time_<kind>`, `fall_rate_<kind>`, `episodes_<kind>` and the median
+    and 90th percentile of the final distance to the goal and the median closest distance, and the same over
+    all episodes with no suffix. A kind with no episode has no entry. `reach_radius` is the radius in force."""
     out: dict[str, float] = {}
     for name, chosen in [("", episodes), *[(f"_{k}", [e for e in episodes if e["kind"] == k]) for k in TERRAIN_KINDS]]:
         if not chosen:
@@ -112,6 +131,11 @@ def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
         out[f"time{name}"] = round(sum(e["time"] for e in chosen) / n, 4)
         out[f"fall_rate{name}"] = round(sum(e["fell"] for e in chosen) / n, 4)
         out[f"episodes{name}"] = float(n)
+        final = np.array([e["final_distance"] for e in chosen])
+        out[f"final_distance{name}"] = round(float(np.median(final)), 2)
+        out[f"final_distance_p90{name}"] = round(float(np.percentile(final, 90)), 2)
+        out[f"closest_distance{name}"] = round(float(np.median([e["closest_distance"] for e in chosen])), 2)
+    out["reach_radius"] = REACH_RADIUS
     return dict(sorted(out.items()))
 
 

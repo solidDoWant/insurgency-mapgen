@@ -65,6 +65,9 @@ Every exam metric has a plain label, a one-line description and a better directi
 | `reach_rate` | Reach rate | ↑ | Share of exam episodes where the bot reached its goal (per kind: `KIND regions only`) |
 | `time` | Time to goal | ↓ | Mean seconds the bot took to reach its goal (per kind: `KIND regions only`) |
 | `fall_rate` | Fall rate | ↓ | Share of exam episodes where the bot fell (per kind: `KIND regions only`) |
+| `final_distance` | Final distance to goal | ↓ | Median distance in units from the goal at the end of an exam episode (per kind: `KIND regions only`) |
+| `final_distance_p90` | Final distance to goal, worst tenth | ↓ | Distance in units from the goal at the end of an exam episode that 90% of episodes stay within (per kind: `KIND regions only`) |
+| `closest_distance` | Closest distance to goal | ↓ | Median of the closest distance in units the bot came to its goal in an exam episode (per kind: `KIND regions only`) |
 | `hit_rate` | Hit rate | ↑ | Share of shots that hit the target (per kind: `KIND targets only`) |
 | `exposed_seconds` | Seconds in sight | ↓ | Mean seconds the bot stood in the target's line of sight (per kind: `KIND scenario only`) |
 | `success` | Throws on target | ↑ | Share of grenade throws that went off close to the target (per kind: `KIND throws only`) |
