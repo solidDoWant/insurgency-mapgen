@@ -170,29 +170,35 @@ def page_html(maps: Sequence[str], dashboard: bool = False) -> str:
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>3D map</title>'
         '<link rel="stylesheet" href="site.css">'
-        "<style>#view{position:relative;width:100%;height:calc(100vh - 150px);min-height:420px;background:#14161a}"
+        "<style>html,body{height:100%}body{display:flex;flex-direction:column;margin:0}"
+        "#view{position:relative;flex:1 1 0;min-height:200px;width:100%;background:#14161a}"
         "#view canvas{width:100%;height:100%;display:block}"
-        ".bar{padding:.5rem 1rem;display:flex;gap:1rem;flex-wrap:wrap;align-items:center}"
-        "#info{padding:.25rem 1rem}</style></head><body>"
-        '<div class="bar"><strong>3D map</strong> '
+        ".bar{padding:.25rem .6rem;display:flex;gap:.6rem;flex-wrap:wrap;align-items:center;font-size:.8rem}"
+        ".bar select,.bar button{font-size:.8rem}"
+        "#layers{position:relative}#layers summary{cursor:pointer}"
+        "#layers .menu{position:absolute;z-index:30;top:1.6rem;left:0;display:grid;gap:.25rem;padding:.5rem .7rem;"
+        "background:var(--panel,#fff);border:1px solid var(--line,gray);border-radius:6px;white-space:nowrap}"
+        "#info{padding:.15rem .6rem;font-size:.8rem;min-height:1.2rem}</style></head><body>"
+        '<div class="bar" id="help" title="Drag: orbit. Right drag or Shift+drag: pan. Wheel: zoom. W A S D Q E: fly. '
+        "Click an area: show what it sees, move the view to it and cut the geometry above it. "
+        'Alt+click another area: draw the ray to it.">'
         + ('<a href="index.html">Back to the dashboard</a> ' if dashboard else "")
         + '<label>Map <select id="pick-map">'
         f"{options}</select></label>"
+        '<details id="layers"><summary>Layers</summary><div class="menu">'
         '<label><input type="checkbox" id="show-mesh" checked> geometry</label>'
         '<label><input type="checkbox" id="show-props" checked> props</label>'
         '<label><input type="checkbox" id="show-areas" checked> areas</label>'
         '<label><input type="checkbox" id="show-regions" checked> regions</label>'
+        '<label><input type="checkbox" id="areas-on-top"> areas on top</label>'
+        '<label><input type="checkbox" id="hide-outside"> hide outside the region</label>'
+        f"<span>Connections: {kinds}</span></div></details>"
         '<label><input type="checkbox" id="cut-on" checked> height cut</label>'
         '<label><input type="range" id="cut-height" min="0" max="1" step="1" value="1"> '
         '<span id="cut-value">0</span></label>'
-        '<label><input type="checkbox" id="areas-on-top"> areas on top</label>'
-        f"<span>Connections: {kinds}</span>"
         '<button id="focus-region" type="button" title="Frame the outlined region">Focus region</button>'
-        '<label><input type="checkbox" id="hide-outside"> hide outside the region</label>'
-        '<button id="reset-view" type="button">Reset view</button></div>'
-        '<div class="bar" id="help">Drag: orbit. Right drag or Shift+drag: pan. Wheel: zoom. W A S D Q E: fly. '
-        "Click an area: show what it sees, move the view to it and cut the geometry above it. "
-        "Alt+click another area: draw the ray to it.</div>"
+        '<button id="reset-view" type="button">Reset view</button>'
+        '<span title="Hover this bar for the mouse and key help">?</span></div>'
         '<div id="view"></div><div id="info" aria-live="polite"></div>'
         f'<script src="{THREE}"></script><script src="{SCRIPT}"></script></body></html>'
     )

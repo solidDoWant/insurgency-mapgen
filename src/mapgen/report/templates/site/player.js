@@ -411,10 +411,18 @@
   }
   window.playerHeightText = heightText;
 
+  // On a wide screen the map canvas takes the pixels of its box, so the map fills it with no empty band.
+  function fitCanvas(canvas) {
+    if (window.innerWidth <= 1000) { canvas.width = 960; canvas.height = 640; return; }
+    var w = Math.round(canvas.clientWidth), h = Math.round(canvas.clientHeight);
+    if (w >= 200 && h >= 200 && (canvas.width !== w || canvas.height !== h)) { canvas.width = w; canvas.height = h; }
+  }
+  window.addEventListener("resize", function () { draw(); });
   function draw() {
     var b = bounds();
     ["a", "b"].forEach(function (side) {
       var v = views[side];
+      fitCanvas(v.canvas);
       var g = v.canvas.getContext("2d");
       g.clearRect(0, 0, v.canvas.width, v.canvas.height);
       var ground = groundOf(v);

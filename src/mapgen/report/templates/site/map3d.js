@@ -424,14 +424,11 @@
       var eyeBall = new T.Mesh(new T.SphereGeometry(6, 12, 8), new T.MeshBasicMaterial({ color: 0xffffff }));
       var viewLine = new T.Line(new T.BufferGeometry().setFromPoints([new T.Vector3(), new T.Vector3(1, 0, 0)]),
         new T.LineBasicMaterial({ color: colour }));
-      // A beacon and a halo that show through walls, so the bot is easy to find indoors.
-      var beacon = new T.Line(new T.BufferGeometry().setFromPoints([new T.Vector3(), new T.Vector3(0, 0, 1)]),
-        new T.LineBasicMaterial({ color: colour, depthTest: false }));
-      beacon.renderOrder = 20;
+      // A halo that shows through walls, so the bot is easy to find indoors.
       var halo = new T.Sprite(new T.SpriteMaterial({ map: haloTexture(colour), depthTest: false, transparent: true, opacity: 0.8 }));
       halo.scale.set(70, 70, 1); halo.renderOrder = 21;
-      g.add(holderBody); g.add(eyeBall); g.add(viewLine); g.add(beacon); g.add(halo);
-      parts.beacons = (parts.beacons || []).concat([beacon]); parts.halos = (parts.halos || []).concat([halo]);
+      g.add(holderBody); g.add(eyeBall); g.add(viewLine); g.add(halo);
+      parts.halos = (parts.halos || []).concat([halo]);
       parts.bodies.push({ holder: holderBody, mesh: body }); parts.eyes.push(eyeBall); parts.views.push(viewLine);
     });
     parts.ring = new T.Mesh(new T.TorusGeometry(14, 1.5, 6, 20), new T.MeshBasicMaterial({ color: 0xffffff }));
@@ -510,7 +507,6 @@
     }
     for (var k = 0; k < 2; k++) {
       var pk = ep.bots[k].points[f];
-      parts.beacons[k].position.set(pk[0], pk[1], pk[2]); parts.beacons[k].scale.set(1, 1, 500);
       parts.halos[k].position.set(pk[0], pk[1], pk[2] + 40);
     }
     parts.bodies[0].holder.visible = replay.mode !== "eye";
@@ -525,7 +521,7 @@
     replay.last = { kind: "state", frame: f, camera: replay.mode,
       look: [view.target.x, view.target.y, view.target.z].map(function (v) { return Math.round(v * 100) / 100; }),
       botOnScreen: shown.z < 1 && Math.abs(shown.x) <= 1 && Math.abs(shown.y) <= 1,
-      cut: cutOn() ? cutPlane.constant : null, map: state.map, focus: !!replay.focus, regionOnScreen: regionOnScreen(), beacons: parts.beacons.length, sight: sight, selected: replay.selected, stances: stances, fired: fired,
+      cut: cutOn() ? cutPlane.constant : null, map: state.map, focus: !!replay.focus, regionOnScreen: regionOnScreen(), halos: parts.halos.length, sight: sight, selected: replay.selected, stances: stances, fired: fired,
       hit: hit, yaw: yaws.map(function (y) { return Math.round(y * 100) / 100; }), turn: Math.round(turn * 100) / 100,
       eyes: eyes.map(function (e) { return [e.x, e.y, e.z].map(function (v) { return Math.round(v * 100) / 100; }); }) };
     if (window.parent !== window) { window.parent.postMessage(replay.last, "*"); }

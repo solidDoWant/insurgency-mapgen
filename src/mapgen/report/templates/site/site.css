@@ -649,7 +649,7 @@ svg .t-ink, svg .t-strong { paint-order: stroke; stroke: var(--panel, #fff); str
 #stage #views { display: grid; grid-auto-rows: 1fr; min-height: 0; overflow: auto; }
 #stage figure.view { display: flex; flex-direction: column; min-height: 0; }
 #stage figure.view[hidden] { display: none; }
-#stage figure.view canvas { flex: 1 1 0; min-height: 0; height: 100%; max-width: none; object-fit: contain; background: var(--panel-2); }
+#stage figure.view canvas { flex: 1 1 0; min-height: 0; height: 100%; max-width: none; background: var(--panel-2); }
 #view3d-box { display: flex; flex-direction: column; min-height: 0; }
 #view3d { flex: 1 1 0; width: 100%; min-height: 0; border: 1px solid var(--line); border-radius: var(--r); }
 @media (max-width: 1000px) {

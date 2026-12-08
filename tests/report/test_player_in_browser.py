@@ -192,7 +192,7 @@ def test_the_bot_is_on_screen_in_3d_after_load_and_after_play(
         state = page.evaluate("window.view3dState")
         assert state["camera"] == "follow"
         assert state["botOnScreen"] is True
-        assert state["beacons"] == 2
+        assert state["halos"] == 2
         page.screenshot(1920, 1080, tmp_path / "player-loaded.png")
         page.click("#play")
         page.settle(1500)
@@ -371,3 +371,27 @@ def test_the_2d_view_draws_outside_areas_the_region_outline_and_walls_with_a_leg
         assert "Region outline" in legend
         assert "Wall" in legend
         page.screenshot(1920, 1080, tmp_path / "player-ground.png")
+
+
+def test_the_3d_toolbar_is_one_row_and_the_map_has_no_empty_band(
+    browser: Browser, player_with_3d: str, tmp_path: Path
+) -> None:
+    with browser.open(player_with_3d, 1920, 1080) as page:
+        page.settle(2500)
+        rows = page.evaluate(
+            "(() => { const d = document.getElementById('view3d').contentDocument;"
+            "const bar = d.getElementById('help').getBoundingClientRect();"
+            "const view = d.getElementById('view').getBoundingClientRect();"
+            "return {bar: bar.height, view: view.height, frame: window.innerHeight}; })()"
+        )
+        assert rows["bar"] < 45  # one row
+        three_d = _rect(page, "#view3d")
+        assert rows["view"] >= three_d["h"] - 80
+        assert three_d["h"] >= 0.7 * 1080 - 160
+        canvas = page.evaluate(
+            "(() => { const c = document.getElementById('canvas-a'); const r = c.getBoundingClientRect();"
+            "return {cw: c.width, ch: c.height, w: r.width, h: r.height}; })()"
+        )
+        assert abs(canvas["cw"] - canvas["w"]) <= 3  # the border is not in the pixels
+        assert abs(canvas["ch"] - canvas["h"]) <= 3
+        page.screenshot(1920, 1080, tmp_path / "player-compact.png")
