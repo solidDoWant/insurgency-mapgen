@@ -45,6 +45,7 @@ STATE_MARK: Final = {
     "not started": "○ not started",
 }
 REGRESSION_DROP: Final = 0.05  # a checkpoint whose main metric is worse than the previous one by this share
+WATCHED_METRICS: Final = frozenset({"return", "loss", "bc_loss", "policy_loss", "value_loss"})
 STALL_POINTS: Final = 3  # a metric with this many equal last values has stalled
 WEAK_SHARE: Final = 0.8  # a skill setting under this share of the best one is weak
 LEVEL_NAMES: Final = {0: "Level 0: movement and aim", 1: "Level 1: skills", 2: "Level 2: commander"}
@@ -342,10 +343,14 @@ def _bad(marks: list[Regression]) -> tuple[tuple[float, str], ...]:
 
 
 def _stalled(run: Run, stage: str) -> list[str]:
+    """Watched metrics (the return, the losses and the stage's declared exam metrics) with equal last values.
+    Settings, schedules and quantities a stage fixes are never watched, so a new logged field is not either."""
     rows = [r for r in run.rows if r.get("stage") == stage][-STALL_POINTS:]
     if len(rows) < STALL_POINTS:
         return []
-    keys = sorted({k for r in rows for k, v in r.items() if k not in base._SPECIAL_METRICS and base._is_number(v)})
+    decl = next((d for d in run.stages if d["name"] == stage), {})
+    watched = WATCHED_METRICS | {str(m["key"]) for m in decl.get("metrics", [])}
+    keys = sorted({k for r in rows for k, v in r.items() if k in watched and base._is_number(v)})
     return [k for k in keys if all(base._is_number(r.get(k)) for r in rows) and len({r[k] for r in rows}) == 1]
 
 
@@ -509,6 +514,35 @@ def _progress(run: Run, current: str) -> tuple[float | None, float | None]:
     return eta, rate
 
 
+def _stage_header(run: Run, current: str, names: list[str]) -> tuple[str, str]:
+    """The header line and stat tiles of the run: the current stage, or the next one while it is being set up."""
+    index = names.index(current)
+    between = _state(run, str(current)).get("state") == "passed" and index + 1 < len(names)
+    shown = names[index + 1] if between else str(current)
+    n = names.index(shown) + 1
+    if between:
+        where = f"Setting up stage {n} of {len(names)}: {escape(stage_title(shown))}"
+        stats = _stat("Setting up stage", f"{n} of {len(names)}", escape(stage_title(shown)), "now")
+    else:
+        where = f"Stage {n} of {len(names)}: {escape(stage_title(shown))} · step {int(run.status.get('step', 0))}"
+        stats = _stat("Stage", f"{n} of {len(names)}", escape(stage_title(shown)), "now") + _stat(
+            "Step", str(int(run.status.get("step", 0)))
+        )
+    if not between:
+        eta, rate = _progress(run, str(current)) if run.rows else (None, None)
+        if base._is_number(run.status.get("eta_seconds")):
+            eta = float(run.status["eta_seconds"])
+        if eta is not None and eta > 0:
+            left = _duration(eta)
+            where += f" · {left if left.startswith('under') else 'about ' + left} left for this stage"
+            stats += _stat("Left for this stage", f"≈ {left}")
+        else:
+            stats += _stat("Left for this stage", "unknown")
+        if rate is not None:
+            stats += _stat("Rate", f"{rate:.0f} episodes per minute")
+    return where, stats
+
+
 def overview(run: Run) -> str:
     current = run.status.get("current")
     names = [s["name"] for s in run.stages]
@@ -526,24 +560,7 @@ def overview(run: Run) -> str:
         where = f"Stopped: level {unbuilt_level} not built yet (no environment for {escape(str(unbuilt))})"
         stats = _stat("Stopped", f"level {unbuilt_level} not built yet", escape(str(unbuilt)), "now")
     elif current in names:
-        where = (
-            f"Stage {names.index(current) + 1} of {len(names)}: {escape(stage_title(str(current)))}"
-            f" · step {int(run.status.get('step', 0))}"
-        )
-        stats = _stat(
-            "Stage", f"{names.index(current) + 1} of {len(names)}", escape(stage_title(str(current))), "now"
-        ) + _stat("Step", str(int(run.status.get("step", 0))))
-        eta, rate = _progress(run, str(current)) if run.rows else (None, None)
-        if base._is_number(run.status.get("eta_seconds")):
-            eta = float(run.status["eta_seconds"])
-        if eta is not None and eta > 0:
-            left = _duration(eta)
-            where += f" · {left if left.startswith('under') else 'about ' + left} left for this stage"
-            stats += _stat("Left for this stage", f"≈ {left}")
-        else:
-            stats += _stat("Left for this stage", "unknown")
-        if rate is not None:
-            stats += _stat("Rate", f"{rate:.0f} episodes per minute")
+        where, stats = _stage_header(run, str(current), names)
     alerts = []
     if current in names:
         reg = stage_alert(run, next(d for d in run.stages if d["name"] == current))

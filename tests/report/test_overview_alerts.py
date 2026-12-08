@@ -120,3 +120,53 @@ def test_a_rate_drop_inside_the_binomial_error_of_its_episode_count_is_no_alert(
     assert site.stage_alert(run, decl) is None  # type: ignore[arg-type]
     run.exams = [exam(250 * (i + 1), v, 100) for i, v in enumerate(values)]  # type: ignore[attr-defined]
     assert site.stage_alert(run, decl) is not None  # type: ignore[arg-type]
+
+
+def _overview_run(tmp_path: Path, rows: list[dict[str, Any]], state: str = "training") -> Any:
+    stages = [
+        {
+            "name": "level0-1-first",
+            "level": 0,
+            "step_cap": 10,
+            "metrics": [{"key": "hit_rate", "label": "H", "better": "higher"}],
+        },
+        {"name": "level0-2-grenades", "level": 0, "step_cap": 10, "metrics": []},
+    ]
+    return site.Run(
+        folder=tmp_path,
+        out=tmp_path,
+        config={},
+        stages=stages,
+        status={"current": "level0-1-first", "step": 30, "stages": {"level0-1-first": {"state": state}}},
+        rows=rows,
+        exams=[],
+        info={},
+        checkpoints=frozenset(),
+        replay_steps=frozenset(),
+        lights={},
+    )
+
+
+def _rows(**fixed: float) -> list[dict[str, Any]]:
+    return [{"stage": "level0-1-first", "step": 10 * i, **fixed} for i in range(site.STALL_POINTS + 1)]
+
+
+def test_settings_that_never_change_raise_no_stall_alert(tmp_path: Path) -> None:
+    rows = [
+        {**r, "return": float(i)} for i, r in enumerate(_rows(epochs=4.0, learning_rate=3e-4, episode_length=200.0))
+    ]
+    assert "Stalled" not in site.overview(_overview_run(tmp_path, rows))
+
+
+def test_an_equal_return_or_exam_score_raises_a_stall_alert(tmp_path: Path) -> None:
+    for key in ("return", "hit_rate", "policy_loss"):
+        page = site.overview(_overview_run(tmp_path, _rows(**{key: 1.0, "epochs": 4.0})))
+        assert f"<code>{key}</code> has not changed" in page
+        assert "<code>epochs</code>" not in page
+
+
+def test_between_stages_the_header_names_the_next_stage(tmp_path: Path) -> None:
+    page = site.overview(_overview_run(tmp_path, _rows(), state="passed"))
+    assert "Setting up stage 2 of 2: Grenades" in page
+    assert "Stage 1 of 2" not in page
+    assert "Stage 1 of 2" in site.overview(_overview_run(tmp_path, _rows()))
