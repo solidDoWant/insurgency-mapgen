@@ -122,7 +122,7 @@
     if (view.ep.goal_reached !== null && view.ep.goal_reached !== undefined) {
       parts.push(view.ep.goal_reached ? "goal reached" : "goal not reached");
     }
-    parts.push(s.hits + " hit" + (s.hits === 1 ? "" : "s"));
+    if (view.ck.kind !== "movement") { parts.push(s.hits + " hit" + (s.hits === 1 ? "" : "s")); }
     parts.push((s.ticks * view.ck.dt).toFixed(1) + " s");
     parts.push("return " + (view.ep.return === null || view.ep.return === undefined ? "not recorded" : view.ep.return));
     return parts.join(", ");
@@ -144,11 +144,54 @@
 
   function scoreText(view) {
     var s = view.ep.score;
+    if (view.ck.kind === "movement") {
+      var reached = view.ep.goal_reached;
+      return "Result: " + (reached === null || reached === undefined ? "no goal recorded" :
+        reached ? "goal reached" : "goal not reached") + " in " + (s.ticks * view.ck.dt).toFixed(1) + " s";
+    }
     var text = "Score: " + s.hits + " hit" + (s.hits === 1 ? "" : "s") + " in " + s.ticks + " ticks";
     if (s.first_hit !== null) {
       text += "; first hit at tick " + s.first_hit + " (" + (s.first_hit * view.ck.dt).toFixed(1) + " s)";
     } else { text += "; the target was not hit"; }
     return text;
+  }
+
+  function groundOf(view) {
+    return view.ck && view.ep && view.ep.map !== null && view.ep.map !== undefined && view.ck.maps ?
+      view.ck.maps[view.ep.map] || null : null;
+  }
+  function css(name, fallback) {
+    var v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    return v || fallback;
+  }
+
+  // Walls are the empty ground: walkable areas are drawn as wide strokes along the links and discs at the
+  // area centres, lighter the higher the area is.
+  function drawGround(g, ground, to, scale) {
+    var zs = ground.areas.map(function (a) { return a[2]; });
+    var lo = Math.min.apply(null, zs), hi = Math.max.apply(null, zs);
+    var spans = ground.links.map(function (l) {
+      return Math.hypot(ground.areas[l[0]][0] - ground.areas[l[1]][0], ground.areas[l[0]][1] - ground.areas[l[1]][1]);
+    }).sort(function (x, y) { return x - y; });
+    var width = Math.max((spans.length ? spans[Math.floor(spans.length / 2)] : 100) * scale * 0.55, 6);
+    function shade(z) {
+      var t = hi > lo ? (z - lo) / (hi - lo) : 0.5;
+      var level = Math.round(70 + t * 130);
+      return "rgb(" + level + "," + level + "," + Math.min(255, level + 12) + ")";
+    }
+    g.lineCap = "round";
+    ground.links.forEach(function (l) {
+      var a = ground.areas[l[0]], b = ground.areas[l[1]];
+      var pa = to(a), pb = to(b);
+      var grad = g.createLinearGradient(pa[0], pa[1], pb[0], pb[1]);
+      grad.addColorStop(0, shade(a[2])); grad.addColorStop(1, shade(b[2]));
+      line(g, [pa, pb], grad, width);
+    });
+    ground.areas.forEach(function (a) {
+      var p = to(a);
+      g.fillStyle = shade(a[2]); g.beginPath(); g.arc(p[0], p[1], width / 2, 0, 2 * Math.PI); g.fill();
+    });
+    g.lineCap = "butt";
   }
 
   function bounds() {
@@ -159,6 +202,8 @@
       [ep.bot, ep.target, ep.route].forEach(function (track) {
         track.forEach(function (p) { xs.push(p[0]); ys.push(p[1]); });
       });
+      var ground = groundOf(views[side]);
+      if (ground) { ground.areas.forEach(function (p) { xs.push(p[0]); ys.push(p[1]); }); }
     });
     if (!xs.length) { return { x0: 0, y0: 0, x1: 1, y1: 1 }; }
     var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs);
@@ -193,23 +238,28 @@
       var v = views[side];
       var g = v.canvas.getContext("2d");
       g.clearRect(0, 0, v.canvas.width, v.canvas.height);
-      g.fillStyle = "#fafafa"; g.fillRect(0, 0, v.canvas.width, v.canvas.height);
+      var ground = groundOf(v);
+      g.fillStyle = ground ? "#2c302b" : css("--panel-2", "#fafafa");
+      g.fillRect(0, 0, v.canvas.width, v.canvas.height);
       if (!v.ep) { return; }
       var to = project(v, b);
+      if (ground) {
+        drawGround(g, ground, to, Math.min(v.canvas.width / (b.x1 - b.x0), v.canvas.height / (b.y1 - b.y0)));
+      }
       var i = Math.min(Math.floor(state.frame), v.ep.bot.length - 1);
-      line(g, v.ep.route.map(to), "#bbb", 1);
+      line(g, v.ep.route.map(to), ground ? "#e8ebe4" : "#bbb", 2);
       line(g, v.ep.bot.slice(0, i + 1).map(to), "#2a5db0", 2);
       var bot = to(v.ep.bot[i]), target = to(v.ep.target[i]);
       var start = to(v.ep.bot[0]);
-      dot(g, start, "#1a8a3a", 9, true);
+      dot(g, start, "#1a8a3a", 11, true);
       var goal = v.ep.route.length ? to(v.ep.route[v.ep.route.length - 1]) : null;
       if (goal) {
         g.fillStyle = "#7b3fa0"; g.beginPath();
-        g.moveTo(goal[0], goal[1] - 8); g.lineTo(goal[0] + 8, goal[1]);
-        g.lineTo(goal[0], goal[1] + 8); g.lineTo(goal[0] - 8, goal[1]); g.closePath(); g.fill();
+        g.moveTo(goal[0], goal[1] - 11); g.lineTo(goal[0] + 11, goal[1]);
+        g.lineTo(goal[0], goal[1] + 11); g.lineTo(goal[0] - 11, goal[1]); g.closePath(); g.fill();
       }
       if (v.ep.aim[i]) { line(g, [bot, target], "#e08a00", 2); }
-      g.fillStyle = "#c33"; g.fillRect(target[0] - 5, target[1] - 5, 10, 10);
+      if (v.ck.kind !== "movement") { g.fillStyle = "#c33"; g.fillRect(target[0] - 6, target[1] - 6, 12, 12); }
       dot(g, bot, "#2a5db0", 6, false);
       if (v.ep.hits[i]) { dot(g, target, "#1a8a3a", 12, true); }
       var chosen = state.picked && state.side === side ? [bot, target][state.bot] : null;
@@ -295,10 +345,14 @@
     var g = timeline.getContext("2d");
     var w = timeline.width, h = timeline.height;
     g.clearRect(0, 0, w, h);
-    g.fillStyle = "#fafafa"; g.fillRect(0, 0, w, h);
+    g.fillStyle = css("--panel-2", "#fafafa"); g.fillRect(0, 0, w, h);
     var ep = current();
     marksBox.replaceChildren();
     if (!ep || !state.picked) { return; }
+    var shown = (ep.marks[String(state.bot)] || []).length > 0 ||
+      ["health", "magazine"].some(function (name) { return ep.full.fields.indexOf(name) >= 0; });
+    timelineBox.hidden = !shown;
+    if (!shown) { return; }
     var n = ep.full.ticks.length;
     var x = function (t) { return n > 1 ? t / (n - 1) * (w - 1) : 0; };
     [["health", "#2a5db0"], ["magazine", "#e08a00"]].forEach(function (pair) {

@@ -265,3 +265,59 @@ def test_the_static_page_only_asks_the_server_through_the_rebuild_button(run: Pa
     script = (Path(site.__file__).parent / "templates" / "site" / "player.js").read_text(encoding="utf-8")
     assert script.count("/api/resim") == 1
     assert "if (rebuild)" in script
+
+
+def _movement_run(run: Path, stage: str) -> dict[str, Any]:
+    path = run / "replays" / "step-00004000.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["stage"] = stage
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return next(c for c in player.player_data(run)["checkpoints"] if c["step"] == 4000)
+
+
+def test_a_movement_episode_has_a_goal_result_and_no_hits(run: Path) -> None:
+    checkpoint = _movement_run(run, "level0-1-movement")
+    episode = checkpoint["episodes"][0]
+    assert checkpoint["kind"] == "movement"
+    assert episode["score"] == {"hits": 0, "first_hit": None, "ticks": TICKS}
+    assert sum(episode["hits"]) == 0
+    assert episode["goal_reached"] is not None
+
+
+def test_an_aim_episode_keeps_its_hits(run: Path) -> None:
+    checkpoint = _movement_run(run, "level0-movement-aim")
+    score = checkpoint["episodes"][0]["score"]
+    assert (checkpoint["kind"], score["hits"], score["first_hit"]) == ("aim", 10, 40)
+
+
+def test_the_player_script_words_a_movement_result_without_hits() -> None:
+    script = (Path(player.__file__).parent / "templates" / "site" / player.SCRIPT).read_text(encoding="utf-8")
+    assert 'view.ck.kind === "movement"' in script
+    assert "goal reached" in script
+
+
+def test_the_map_ground_of_the_replay_reaches_the_page(run: Path) -> None:
+    path = run / "replays" / "step-00004000.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["area_maps"] = [
+        {"areas": [[0, 0, 0], [100, 0, 64], [100, 100, 0]], "links": [[0, 1], [1, 2], [2, 9], [0, "x"]]}
+    ]
+    document["episode_map"] = [0, 0]
+    path.write_text(json.dumps(document), encoding="utf-8")
+    checkpoint = next(c for c in player.player_data(run)["checkpoints"] if c["step"] == 4000)
+    assert checkpoint["maps"] == {"0": {"areas": [[0, 0, 0], [100, 0, 64], [100, 100, 0]], "links": [[0, 1], [1, 2]]}}
+    assert [e["map"] for e in checkpoint["episodes"]] == ["0", "0"]
+
+
+def test_a_replay_without_ground_has_no_maps_and_the_legend_does_not_say_walls_are_hidden(run: Path) -> None:
+    checkpoint = next(c for c in player.player_data(run)["checkpoints"] if c["step"] == 4000)
+    assert checkpoint["maps"] == {}
+    assert all("not drawn" not in text for _, _, text in player.LEGEND)
+
+
+def test_stage_pages_label_the_raw_replay_file_as_a_download(run: Path, tmp_path: Path) -> None:
+    out = tmp_path / "site"
+    site.write_site(run, out)
+    html = "".join(p.read_text(encoding="utf-8") for p in sorted(out.glob("stage-*.html")))
+    assert ">download replay data</a>" in html
+    assert re.search(r">step-\d+\.json<", html) is None

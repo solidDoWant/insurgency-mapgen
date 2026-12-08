@@ -7,6 +7,8 @@ They skip when no browser is installed (CI has none). Set `MAPGEN_BROWSER` to a 
 import functools
 import http.server
 import itertools
+import json
+import re
 import shutil
 import threading
 from collections.abc import Iterator
@@ -119,6 +121,76 @@ def test_the_gap_chart_axis_starts_at_zero_for_positive_data_and_below_it_for_ne
     with browser.open((tmp_path / "chart.html").as_uri(), 1440, 900) as page:
         labels = page.evaluate("[...document.querySelectorAll('figure svg text')].map(t => t.textContent)")
         assert any(label[:1] in "-\u2212" and label[1:2].isdigit() for label in labels), labels
+
+
+@pytest.fixture(scope="module")
+def replay_site(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The multi-stage run with an exam trajectory at each checkpoint, so the stage pages link to the player."""
+    run = tmp_path_factory.mktemp("run") / "run"
+    shutil.copytree(FIXTURE, run)
+    ticks = range(20)
+    for path in sorted((run / "replays").glob("step-*.episode-0.light.json")):
+        step = int(path.name.split(".")[0][5:])
+        document = {
+            "step": step,
+            "time_step": 0.1,
+            "bot": [[[t * 10.0, 0.0, 0.0] for t in ticks]],
+            "target_track": [[[100.0, 50.0, 0.0] for _ in ticks]],
+            "route_points": [[[100.0, 0.0, 0.0] for _ in ticks]],
+            "hits": [[0 for _ in ticks]],
+        }
+        (run / "replays" / f"step-{step:08d}.json").write_text(json.dumps(document), encoding="utf-8")
+    out = tmp_path_factory.mktemp("replay-site")
+    site.write_site(run, out)
+    return out
+
+
+@pytest.fixture(scope="module")
+def served_replay_site(replay_site: Path) -> Iterator[str]:
+
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    handler = functools.partial(Quiet, directory=str(replay_site))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+    thread.join()
+
+
+def test_no_page_says_mock_up_and_every_replay_link_lands_on_the_player(
+    browser: Browser, replay_site: Path, served_replay_site: str
+) -> None:
+    for redirect in replay_site.glob("episode-*.html"):  # these send the reader on at once: read them as text
+        assert "mock-up" not in redirect.read_text(encoding="utf-8").lower(), redirect.name
+    pages = sorted(p.name for p in replay_site.glob("*.html") if not p.name.startswith("episode-"))
+    assert len([p for p in pages if p.startswith("stage-")]) > 1
+    links: set[tuple[str, str]] = set()
+    for name in pages:
+        with browser.open(f"{served_replay_site}/{name}", 1440, 900) as page:
+            assert "mock-up" not in page.evaluate("document.documentElement.innerText").lower(), name
+            found = page.evaluate(
+                "[...document.querySelectorAll('a[href], option[value]')]"
+                ".map(e => e.getAttribute('href') || e.value).filter(h => /player|episode-/.test(h))"
+            )
+            links.update((name, href) for href in found)
+    assert any(name.startswith("stage-") for name, _ in links)
+    with browser.open(f"{served_replay_site}/stage-level1-skill-choice.html", 1440, 900) as page:
+        labels = page.evaluate("[...document.querySelectorAll('.replays a.btn')].map(a => a.textContent)")
+        assert "download replay data" in labels
+        assert not any(label.endswith(".json") for label in labels)
+    for name, href in sorted(links):
+        with browser.open(f"{served_replay_site}/{href}", 1440, 900) as page:
+            page.settle(1500)  # a redirect page may still be sending the reader on
+            path, query = page.evaluate("[location.pathname, location.search]")
+            assert path == "/player.html", (name, href)
+            assert re.search(r"[?&]a=\d+", query), (name, href)
+            assert "mock-up" not in page.evaluate("document.documentElement.innerText").lower()
+            if "episode=" in href:
+                assert re.search(r"episode=\d+", query), (name, href)
 
 
 @pytest.fixture
