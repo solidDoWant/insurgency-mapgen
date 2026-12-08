@@ -130,7 +130,7 @@ def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0St
 def _observe(state: Level0State) -> Observation:
     from mapgen.sim import level0env  # noqa: PLC0415
 
-    observation: Observation = jax.vmap(level0env._observe)(state)
+    observation: Observation = level0env.map_episodes(level0env._observe, state)
     return observation
 
 

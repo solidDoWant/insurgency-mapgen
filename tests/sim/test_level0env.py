@@ -14,6 +14,7 @@ import numpy as np
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, STRAFE_SHOOT
 from mapgen.sim.level0env import (
     KNOBS,
+    MIN_SIGHT_SHARE,
     TARGET,
     Level0Config,
     reset,
@@ -151,3 +152,14 @@ def test_a_reset_over_many_maps_costs_no_more_than_a_reset_over_few() -> None:
     many = replace(few, map_sizes={"corridor": (4,), "corner": (4,)}, map_seeds=1500)
     assert len(many.maps()) > 100 * len(few.maps())
     assert _seconds(lambda k: reset(k, many)) < 8 * _seconds(lambda k: reset(k, few))
+
+
+def test_a_reset_with_the_sight_rule_grows_with_map_size_no_faster_than_the_maps() -> None:
+    """The sight tables are per map and shared by the episodes: maps eight times larger (sixty-four times the
+    table size) make a reset that redraws setups for the sight rule at most about eight times slower, not one that
+    copies each episode's table into every redraw."""
+    small = Level0Config(
+        batch=256, episode_seconds=1.0, map_sizes={"corridor": (40,)}, map_seeds=2, min_sight_share=MIN_SIGHT_SHARE
+    )
+    large = replace(small, map_sizes={"corridor": (320,)})
+    assert _seconds(lambda k: reset(k, large)) < 20 * _seconds(lambda k: reset(k, small))
