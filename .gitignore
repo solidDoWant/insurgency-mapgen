@@ -43,3 +43,4 @@ reports/
 /.claude/worktrees/
 # The bjw-s common library, fetched from Chart.lock by helm dependency build.
 deploy/chart/charts/
+.ci-memory-gate/

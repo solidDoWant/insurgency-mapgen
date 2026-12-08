@@ -11,7 +11,13 @@ SCRIPT = pathlib.Path(__file__).resolve().parent / "stage-memory.sh"
 
 
 def run(cgroup: pathlib.Path, *command: str) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "MEMORY_CGROUP_DIR": str(cgroup), "MEMORY_SAMPLE_AFTER": "0"}
+    env = {
+        **os.environ,
+        "MEMORY_CGROUP_DIR": str(cgroup),
+        "MEMORY_SAMPLE_AFTER": "0",
+        "MEMORY_GATE_SETTLE": "0",
+        "MEMORY_GATE_DIR": str(cgroup / "gate"),
+    }
     return subprocess.run([str(SCRIPT), "unit", *command], env=env, capture_output=True, text=True)
 
 
@@ -66,6 +72,8 @@ class StageMemory(unittest.TestCase):
                 "MEMORY_CGROUP_DIR": str(self.cgroup),
                 "MEMORY_SAMPLE_AFTER": "0",
                 "MEMORY_SAMPLE_EVERY": "1",
+                "MEMORY_GATE_SETTLE": "0",
+                "MEMORY_GATE_DIR": str(self.cgroup / "gate"),
             }
             result = subprocess.run([str(SCRIPT), "sim", "sleep", "2"], env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0)

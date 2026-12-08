@@ -11,6 +11,11 @@ The scheduler calls `StageWatch.step` on every poll. The rules are in docs/dev/c
 - When any stage is slow, the watcher files one open `ci-health` issue, or comments on it when one is open.
   The text names each slow stage, its last 5 times against the baseline, and the slowest tests of the
   stage's pytest `--durations` output in the newest run.
+- A stage's peak memory is the `::: peak memory of <stage>: N MiB` line in its check text. A stage whose
+  median peak of the last 5 runs is 20% or more over the median of its baseline runs is reported in the same
+  `ci-health` issue as a slow stage, with its last 5 peaks.
+- A master push run whose report shows `SidecarOOM` counts as a failure: the watcher files or comments once
+  on a `ci-health` issue naming the commit and run, even when no test failed.
 - It acts once per newly finished push run, and logs one `stage_watch` line per step.
 - On every step it also counts the master push runs that wait (their check run is `queued`). When more
   than 2 wait, it files or comments once on a second `ci-health` issue, naming the waiting runs and the
@@ -36,6 +41,8 @@ BASELINE_MIN_RUNS = 3
 LIMIT_SECONDS = 300
 GROWTH = 1.2
 SLOWEST_TESTS = 5
+OOM_ISSUE_TITLE = "ci: master push run killed by SidecarOOM"
+PEAK_RE = re.compile(r"^::: peak memory of (\S+): (\d+) MiB\s*$", re.MULTILINE)
 STAGE_TIME_RE = re.compile(r"^(\S+) passed in (\d+)s$")
 DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)s (?:call|setup|teardown)\s+(\S+::\S+)", re.MULTILINE)
 
@@ -68,6 +75,7 @@ def stage_times(runs: list[dict]) -> dict | None:
     push = max(pushes, key=lambda r: r.get("id") or 0)
     stages: dict[str, int] = {}
     slowest: dict[str, list] = {}
+    peaks: dict[str, int] = {}
     for r in sorted(runs, key=lambda r: r.get("id") or 0):
         name = r.get("name") or ""
         if not name.startswith(STAGE_PREFIX):
@@ -79,10 +87,23 @@ def stage_times(runs: list[dict]) -> dict | None:
         stages[m.group(1)] = int(m.group(2))
         found = [[float(sec), test] for sec, test in DURATION_RE.findall(str(out.get("text") or ""))]
         slowest[m.group(1)] = sorted(found, key=lambda t: (-t[0], t[1]))[:SLOWEST_TESTS]
+        peak = PEAK_RE.findall(str(out.get("text") or ""))
+        if peak:
+            peaks[m.group(1)] = int(peak[-1][1])
     at = push.get("completed_at") or ""
     if not at or not stages:
         return None
-    return {"at": at, "stages": stages, "slowest": slowest}
+    return {"at": at, "stages": stages, "slowest": slowest, "peaks": peaks}
+
+
+def sidecar_oom_runs(runs: list[dict]) -> list[str]:
+    """The names of the finished master push runs of one commit whose report shows `SidecarOOM`."""
+    found = []
+    for r in finished_pushes(runs):
+        out = r.get("output") or {}
+        if "SidecarOOM" in f"{out.get('title') or ''}\n{out.get('text') or ''}{out.get('summary') or ''}":
+            found.append(run_name(r))
+    return found
 
 
 def queued_runs(runs: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -152,7 +173,43 @@ def slow_stages(history: list[dict], now: datetime) -> list[dict]:
     return out
 
 
-def issue_body(slow: list[dict], latest: dict) -> str:
+def peak_growth(history: list[dict], now: datetime) -> list[dict]:
+    """The stages whose median peak memory of the last runs is GROWTH or more over its baseline.
+    `history` is `stage_times` results, newest first."""
+    out = []
+    since = now - timedelta(days=BASELINE_DAYS)
+    names = sorted({n for h in history[:RECENT_RUNS] for n in h.get("peaks", {})})
+    for name in names:
+        recent = [h["peaks"][name] for h in history if name in h.get("peaks", {})][:RECENT_RUNS]
+        if len(recent) < RECENT_RUNS:
+            continue
+        older = [
+            h["peaks"][name]
+            for h in history[RECENT_RUNS:]
+            if name in h.get("peaks", {}) and datetime.fromisoformat(h["at"].replace("Z", "+00:00")) >= since
+        ]
+        if len(older) < BASELINE_MIN_RUNS:
+            continue
+        recent_median, baseline = median(recent), median(older)
+        if recent_median >= baseline * GROWTH:
+            out.append({"stage": name, "recent": recent, "median": recent_median, "baseline": baseline})
+    return out
+
+
+def peak_lines(grown: list[dict]) -> list[str]:
+    lines = []
+    for g in grown:
+        times = ", ".join(f"{p} MiB" for p in g["recent"])
+        lines += [
+            f"## Stage `{g['stage']}`: median peak memory {g['median']:g} MiB ({GROWTH - 1:.0%} or more over its baseline)",
+            f"- last {RECENT_RUNS} runs: {times}",
+            f"- 7-day baseline median: {g['baseline']:g} MiB",
+            "",
+        ]
+    return lines
+
+
+def issue_body(slow: list[dict], latest: dict, grown: list[dict] | None = None) -> str:
     lines = [
         "Master's stage times, from the `stage: <name>` checks of the finished push runs (newest first). "
         "This is a report only: nothing is blocked.",
@@ -174,6 +231,7 @@ def issue_body(slow: list[dict], latest: dict) -> str:
             lines.append("- slowest tests in the newest run:")
             lines += [f"  - {sec:g} s `{test}`" for sec, test in tests]
         lines.append("")
+    lines += peak_lines(grown or [])
     return "\n".join(lines)
 
 
@@ -214,18 +272,39 @@ class StageWatch:
                 waiting, running = queued_runs(runs)
                 self.waiting += [{"sha": sha, **w} for w in waiting]
                 self.running += [{"sha": sha, **r} for r in running]
+                oom = sidecar_oom_runs(runs)
+                if oom:
+                    self.state.setdefault("oom", {})[sha] = oom
                 times = stage_times(runs)
                 if times is None:
                     if not finished_pushes(runs):
                         continue
                     # Finished with no stage times (superseded): final, so remember it and read it no more.
-                    times = {"at": "", "stages": {}, "slowest": {}}
+                    times = {"at": "", "stages": {}, "slowest": {}, "peaks": {}}
                 cache[sha] = times
             if cache[sha].get("stages"):
                 out.append({"sha": sha, **cache[sha]})
         for sha in [s for s in cache if s not in commits]:
             del cache[sha]
         return out
+
+    def check_oom(self) -> None:
+        """Reports each master push run that SidecarOOM killed, once."""
+        oom = self.state.setdefault("oom", {})
+        done = self.state.setdefault("oom_reported", [])
+        new = sorted(sha for sha in oom if sha not in done)
+        if not new:
+            return
+        self.decide(f"SidecarOOM in {len(new)} master runs: report")
+        title, phase = self.milestone()
+        labels = LABELS + ([f"phase:{phase}"] if phase else [])
+        body = "\n".join(
+            ["The pod's dind sidecar ran out of memory in these master push runs. This is a report only.", ""]
+            + [f"- `{sha[:10]}` `{run}`" for sha in new for run in oom[sha]]
+        )
+        if not self.dry_run:
+            self.gh.file_or_update_issue(OOM_ISSUE_TITLE, body, labels, title)
+        done += new
 
     def check_queue(self) -> None:
         """Reports once per pile-up when more than MAX_WAITING master push runs wait."""
@@ -246,6 +325,7 @@ class StageWatch:
     def step(self) -> None:
         history = self.history(self.gh.master_commits(self.cfg.get("commits", 100)))
         self.check_queue()
+        self.check_oom()
         if len(history) < RECENT_RUNS:
             self.decide(f"no action: {len(history)} finished master runs, need {RECENT_RUNS}")
             return
@@ -254,14 +334,15 @@ class StageWatch:
             self.decide(f"no action: {latest['sha'][:10]} already checked")
             return
         slow = slow_stages(history, self.now())
-        if not slow:
+        grown = peak_growth(history, self.now())
+        if not slow and not grown:
             self.state["reported"] = latest["sha"]
             self.decide(f"no action: no slow stage at {latest['sha'][:10]}")
             return
-        names = ", ".join(s["stage"] for s in slow)
+        names = ", ".join(sorted({s["stage"] for s in slow} | {g["stage"] for g in grown}))
         self.decide(f"slow stage {names} at {latest['sha'][:10]}: report")
         title, phase = self.milestone()
         labels = LABELS + ([f"phase:{phase}"] if phase else [])
         if not self.dry_run:
-            self.gh.file_or_update_issue(ISSUE_TITLE, issue_body(slow, latest), labels, title)
+            self.gh.file_or_update_issue(ISSUE_TITLE, issue_body(slow, latest, grown), labels, title)
         self.state["reported"] = latest["sha"]
