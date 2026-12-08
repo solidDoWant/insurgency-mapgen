@@ -400,3 +400,31 @@ def test_a_stage_that_passed_and_then_falls_back_collapses(tmp_path: Path) -> No
     assert entry["collapsed"] is True
     assert entry["best_checkpoint"] == 4
     assert entry["checkpoints"] == [2, 4, 6, 8, 10, 12, 14]
+
+
+def test_a_drop_inside_the_exam_noise_band_does_not_collapse_a_stage_with_a_main_metric(tmp_path: Path) -> None:
+    # The peak passes (0.95). The last exams sit 0.15 below it: more than the plain drop limit, inside the
+    # band of twice the seed spread (0.2).
+    one = Synthetic([0.95, 0.8, 0.8, 0.8], spread=0.1)
+    stage = replace(_stage("one", window=6, cap=8), main_metric="score")
+    CurriculumTrainer(tmp_path, {"one": one}, stages=(stage,), checkpoint_every=EVERY).run()
+    assert _status(tmp_path)["one"]["collapsed"] is False
+
+
+def test_a_drop_beyond_the_exam_noise_band_collapses_a_stage_with_a_main_metric(tmp_path: Path) -> None:
+    one = Synthetic([0.95, 0.7, 0.7, 0.7], spread=0.1)
+    stage = replace(_stage("one", window=6, cap=40), main_metric="score")
+    CurriculumTrainer(tmp_path, {"one": one}, stages=(stage,), checkpoint_every=EVERY).run()
+    entry = _status(tmp_path)["one"]
+    assert entry["collapsed"] is True
+    assert entry["best_checkpoint"] == 2
+
+
+def test_a_peak_then_fall_in_the_main_metric_collapses_the_stage(tmp_path: Path) -> None:
+    scores = [0.969, 0.988, 0.984, 0.898, 0.410, 0.270]
+    stage = replace(_stage("one", window=7, cap=40), main_metric="score")
+    CurriculumTrainer(tmp_path, {"one": Synthetic(scores, spread=0.0)}, stages=(stage,), checkpoint_every=EVERY).run()
+    entry = _status(tmp_path)["one"]
+    assert entry["collapsed"] is True
+    assert entry["best_checkpoint"] == 4
+    assert entry["checkpoints"] == [2, 4, 6, 8, 10, 12]

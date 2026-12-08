@@ -31,7 +31,7 @@ from mapgen.report import dashboard as base
 from mapgen.report import player
 from mapgen.report.site_charts import HLine, Series, bar_chart, line_chart, number
 from mapgen.report.site_observations import observations_section
-from mapgen.sim.curriculum import CURRICULUM, TERRAIN_KINDS, curriculum_json
+from mapgen.sim.curriculum import CURRICULUM, NOISE_SHARE, TERRAIN_KINDS, curriculum_json, noise_band
 from mapgen.sim.curriculum_trainer import best_exam
 from mapgen.sim.metric_help import ARROW, help_for
 
@@ -44,7 +44,7 @@ STATE_MARK: Final = {
     "exam pending": "… exam pending",
     "not started": "○ not started",
 }
-REGRESSION_DROP: Final = 0.05  # a checkpoint whose main metric is worse than the previous one by this share
+REGRESSION_DROP: Final = NOISE_SHARE  # a checkpoint whose main metric is worse than the previous one by this share
 WATCHED_METRICS: Final = frozenset({"return", "loss", "bc_loss", "policy_loss", "value_loss"})
 STALL_POINTS: Final = 3  # a metric with this many equal last values has stalled
 WEAK_SHARE: Final = 0.8  # a skill setting under this share of the best one is weak
@@ -286,22 +286,10 @@ def _regressions(run: Run) -> list[Regression]:
 
 
 ALERT_EXAMS: Final = 3  # an alert needs this many exams in a row below the best
-NOISE_SIGMAS: Final = 2.0  # how many standard errors (or seed spreads) a drop must exceed to be more than noise
 
 
 def _noise_band(exam: dict[str, Any], key: str, best: float) -> float:
-    """How far an exam value may sit from the best by chance alone: the larger of the usual `REGRESSION_DROP` share,
-    the exam's seed spread, and, for a rate, the binomial standard error of the episode count the exam gives."""
-    band = REGRESSION_DROP * max(abs(best), 1e-9)
-    spread = _score(exam, "training", "spread", key)
-    if spread is not None:
-        band = max(band, NOISE_SIGMAS * spread)
-    suffix = key.removeprefix("reach_rate").removeprefix("fall_rate") if "rate" in key else None
-    if suffix is not None and 0.0 <= best <= 1.0:
-        count = _score(exam, "training", "policy", f"episodes{suffix}")
-        if count:
-            band = max(band, NOISE_SIGMAS * (best * (1.0 - best) / count) ** 0.5)
-    return band
+    return noise_band(exam, "training", key, best)
 
 
 def stage_alert(run: Run, decl: dict[str, Any]) -> Regression | None:

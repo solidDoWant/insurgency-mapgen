@@ -42,6 +42,8 @@ COLLAPSE_WINDOW: Final = 3  # consecutive exams that must all sit below the best
 COLLAPSE_DROP: Final = 0.1  # how far below the best exam's margin each of those exams must be
 LEVEL0_MIN_EXAMS: Final = 10  # hold-out exams a level-0 stage takes before it may plateau
 STEP_CAP: Final = 1000  # training steps a stage may take, by default
+NOISE_SHARE: Final = 0.05  # a value this share of the best one is never counted as a real change
+NOISE_SIGMAS: Final = 2.0  # how many standard errors (or seed spreads) a drop must exceed to be more than noise
 PASS_TOLERANCE: Final = 1e-9  # a margin this close to 0 passes (float rounding of the exam values)
 
 # Every field the replay inspector can show: name to (group, label). A stage lists the names it carries.
@@ -149,6 +151,25 @@ def exam_score(exam: Mapping[str, Any] | None, split: str, who: str, key: str) -
     if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
         return None
     return float(value)
+
+
+def noise_band(exam: Mapping[str, Any], split: str, key: str, best: float) -> float:
+    """How far an exam value may sit from the best by chance alone. A drop beyond it is a real drop.
+
+    The larger of `NOISE_SHARE` of the best value, `NOISE_SIGMAS` times the exam's seed spread and, for a rate,
+    `NOISE_SIGMAS` binomial standard errors of the episode count the exam gives. The stall alerts of the dashboard
+    and the collapse guard of the trainer both use it.
+    """
+    band = NOISE_SHARE * max(abs(best), 1e-9)
+    spread = exam_score(exam, split, "spread", key)
+    if spread is not None:
+        band = max(band, NOISE_SIGMAS * spread)
+    suffix = key.removeprefix("reach_rate").removeprefix("fall_rate") if "rate" in key else None
+    if suffix is not None and 0.0 <= best <= 1.0:
+        count = exam_score(exam, split, "policy", f"episodes{suffix}")
+        if count:
+            band = max(band, NOISE_SIGMAS * (best * (1.0 - best) / count) ** 0.5)
+    return band
 
 
 @dataclass(frozen=True)
