@@ -78,16 +78,22 @@
       "tolerance": 0
     },
     {
+      "expected": 44.0,
       "name": "crouch_eye",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.5
     },
     {
+      "expected": 48.0,
       "name": "crouch_gap.1.highest_blocked",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
+      "expected": 52.0,
       "name": "crouch_gap.1.lowest_passed",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0
     },
     {
       "expected": 3.9062,
@@ -1008,76 +1014,106 @@
       "tolerance": 0.5
     },
     {
+      "expected": "no",
       "name": "ladder.down.aims",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 0.0,
       "name": "ladder.down.dismount",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 69.0,
       "name": "ladder.down.eye_high",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.5
     },
     {
+      "expected": 69.0,
       "name": "ladder.down.eye_low",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.5
     },
     {
+      "expected": "no",
       "name": "ladder.down.fires",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 0.718,
       "name": "ladder.down.mount",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 119.2,
       "name": "ladder.down.speed",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 1.5
     },
     {
+      "expected": "no",
       "name": "ladder.up.aims",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 0.281,
       "name": "ladder.up.dismount",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 69.0,
       "name": "ladder.up.eye_high",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.5
     },
     {
+      "expected": 69.0,
       "name": "ladder.up.eye_low",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.5
     },
     {
+      "expected": "no",
       "name": "ladder.up.fires",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 0.312,
       "name": "ladder.up.mount",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 119.95,
       "name": "ladder.up.speed",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 1.5
     },
     {
+      "expected": "no",
       "name": "ladder_exit.crouch.left",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 0.0,
       "name": "ladder_exit.crouch.speed",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
+      "expected": "yes",
       "name": "ladder_exit.jump.left",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 312.5,
       "name": "ladder_exit.jump.speed",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
       "expected": 48.0,
