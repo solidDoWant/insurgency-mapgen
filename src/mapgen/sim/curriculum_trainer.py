@@ -49,7 +49,14 @@ from pathlib import Path
 from typing import Any, Final, Protocol
 
 from mapgen.analyze.output import dumps
-from mapgen.sim.curriculum import CURRICULUM, PLATEAU_RELATIVE, StageDeclaration, curriculum_json, exam_score
+from mapgen.sim.curriculum import (
+    CURRICULUM,
+    PLATEAU_RELATIVE,
+    StageDeclaration,
+    curriculum_json,
+    exam_score,
+    noise_band,
+)
 from mapgen.sim.trainer import TIMING_NAME, device_usage, write_log_line
 
 CURRICULUM_NAME: Final = "curriculum.json"
@@ -175,7 +182,11 @@ def best_exam(decl: StageDeclaration, exams: list[dict[str, Any]]) -> dict[str, 
 
 
 def _collapsed(decl: StageDeclaration, exams: list[dict[str, Any]], best: dict[str, Any] | None, local: int) -> bool:
-    """Whether the last `collapse_window` exams all sit more than `collapse_drop` below the best exam.
+    """Whether the last `collapse_window` exams all sit clearly below the best exam.
+
+    "Clearly below" is, for a stage with a main metric, a drop of that metric beyond the exam's noise band
+    (`noise_band`, the same band the dashboard's stall alerts use); for another stage, a rank more than
+    `collapse_drop` below the best one.
 
     A stage cannot collapse while it clones the scripted controller (`local`, its steps so far, is within
     `collapse_after`), nor before its best exam has a positive rank: a stage that never passed is still learning.
@@ -185,7 +196,16 @@ def _collapsed(decl: StageDeclaration, exams: list[dict[str, Any]], best: dict[s
     top = decl.rank(best, exams[0])
     if top is None or top <= 0:
         return False
+    main = next((m for m in decl.metrics if m.key == decl.main_metric), None)
+    top_value = None if main is None else exam_score(best, "holdout", "policy", main.key)
     for exam in exams[-decl.collapse_window :]:
+        if main is not None and top_value is not None:
+            # The main metric must be worse than the best by more than the exam's noise band.
+            value = exam_score(exam, "holdout", "policy", main.key)
+            sign = 1.0 if main.better == "higher" else -1.0
+            if value is None or sign * (top_value - value) <= noise_band(exam, "holdout", main.key, top_value):
+                return False
+            continue
         rank = decl.rank(exam, exams[0])
         if rank is None or rank >= top - decl.collapse_drop:
             return False
