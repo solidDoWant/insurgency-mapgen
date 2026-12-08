@@ -145,7 +145,7 @@ def _plateau(decl: StageDeclaration, exams: list[dict[str, Any]]) -> tuple[int, 
     return int(window[0]["step"]), int(window[-1]["step"])
 
 
-def _best(decl: StageDeclaration, exams: list[dict[str, Any]]) -> dict[str, Any] | None:
+def best_exam(decl: StageDeclaration, exams: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The exam with the largest rank (the earliest on a tie); the last exam when none can be ranked."""
     best: dict[str, Any] | None = None
     best_rank = 0.0
@@ -304,7 +304,7 @@ class CurriculumTrainer:
                 env.record(state, step, self.run_dir)
             exams.append(exam)
             self.exams.append(exam)
-            best = _best(decl, exams)
+            best = best_exam(decl, exams)
             passed = best is not None and decl.passes(best, exams[0])
             window = _plateau(decl, exams)
             collapsed = _collapsed(decl, exams, best)
