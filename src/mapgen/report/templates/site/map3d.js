@@ -1,0 +1,297 @@
+"use strict";
+// The 3D map viewer. Map data arrives through MAP3D.register (one script file per map); text from the data is
+// written with textContent only. `window.map3d` exposes the state for the browser tests.
+(function () {
+  var maps = {};
+  window.MAP3D = { register: function (name, doc) { maps[name] = doc; if (window.map3d) { window.map3d.onData(name); } } };
+  var holder = document.getElementById("view");
+  if (!holder || !window.THREE) { return; }
+  var T = window.THREE;
+  var info = document.getElementById("info");
+  var renderer = new T.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  holder.appendChild(renderer.domElement);
+  var canvas = renderer.domElement;
+  var scene = new T.Scene();
+  scene.background = new T.Color(0x14161a);
+  var sky = new T.HemisphereLight(0xdde6ff, 0x586070, 0.55);
+  sky.position.set(0, 0, 1);
+  scene.add(sky);
+  var sun = new T.DirectionalLight(0xffffff, 0.35);
+  sun.position.set(0.4, -0.6, 1); sun.target.position.set(0, 0, 0); scene.add(sun.target);
+  scene.add(sun);
+  var camera = new T.PerspectiveCamera(60, 1, 5, 60000);
+  camera.up.set(0, 0, 1); // Hammer units: z is up
+  var EDGE_COLOURS = { walk: 0x6ec1ff, stairs: 0xffd166, drop: 0xff8c42, jump: 0xc792ea, ladder: 0x7ee787 };
+  var state = { map: null, doc: null, area: null, target: null, visibleCount: 0, kinds: {}, meshFaces: 0,
+    areaCount: 0, edgeCounts: {}, rayResult: null };
+  var view = { target: new T.Vector3(), yaw: 0.8, pitch: 0.9, dist: 2000 };
+  var groups = { mesh: null, areas: null, edges: {}, sight: null, ray: null };
+  var rows = null;
+
+  function decode(b64, Type) {
+    var bin = atob(b64);
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) { bytes[i] = bin.charCodeAt(i); }
+    return new Type(bytes.buffer);
+  }
+  function clear(key) {
+    var g = groups[key];
+    if (g) { scene.remove(g); g.traverse(function (o) { if (o.geometry) { o.geometry.dispose(); } }); groups[key] = null; }
+  }
+  function clearAll() {
+    clear("mesh"); clear("areas"); clear("sight"); clear("ray");
+    Object.keys(groups.edges).forEach(function (k) { scene.remove(groups.edges[k]); });
+    groups.edges = {};
+  }
+  function heightColour(z, lo, hi) {
+    var t = hi > lo ? (z - lo) / (hi - lo) : 0.5;
+    return new T.Color().setHSL(0.62 - 0.6 * t, 0.7, 0.5);
+  }
+  function sees(i, j) { return (rows.data[i * rows.stride + (j >> 3)] >> (7 - (j & 7))) & 1; }
+  function eye(i) { var c = state.doc.areas[i].center; return new T.Vector3(c[0], c[1], c[2] + state.doc.eye_heights[i]); }
+
+  function buildMesh(doc) {
+    var geometry = new T.BufferGeometry();
+    var positions = decode(doc.positions, Float32Array);
+    geometry.setAttribute("position", new T.BufferAttribute(positions, 3));
+    geometry.setIndex(new T.BufferAttribute(decode(doc.indices, Uint32Array), 1));
+    geometry.computeVertexNormals();
+    var mesh = new T.Mesh(geometry, new T.MeshLambertMaterial({ color: 0xb8bcc4,
+      side: T.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
+    groups.mesh = mesh;
+    scene.add(mesh);
+    state.meshFaces = geometry.index.count / 3;
+    geometry.computeBoundingBox();
+    var box = geometry.boundingBox;
+    return box;
+  }
+  function areaColours(doc) {
+    var zs = doc.areas.map(function (a) { return a.center[2]; });
+    var lo = Math.min.apply(null, zs), hi = Math.max.apply(null, zs);
+    return doc.areas.map(function (a) { return heightColour(a.center[2], lo, hi); });
+  }
+  function buildAreas(doc) {
+    var n = doc.areas.length;
+    var pos = new Float32Array(n * 6 * 3), col = new Float32Array(n * 6 * 3);
+    var colours = areaColours(doc);
+    doc.areas.forEach(function (a, i) {
+      var c = a.corners, order = [0, 1, 2, 0, 2, 3];
+      for (var k = 0; k < 6; k++) {
+        var p = c[order[k]], o = (i * 6 + k) * 3;
+        pos[o] = p[0]; pos[o + 1] = p[1]; pos[o + 2] = p[2] + 0.5;
+        col[o] = colours[i].r; col[o + 1] = colours[i].g; col[o + 2] = colours[i].b;
+      }
+    });
+    var geometry = new T.BufferGeometry();
+    geometry.setAttribute("position", new T.BufferAttribute(pos, 3));
+    geometry.setAttribute("color", new T.BufferAttribute(col, 3));
+    var mesh = new T.Mesh(geometry, new T.MeshBasicMaterial({ vertexColors: true, side: T.DoubleSide, transparent: true,
+      opacity: 0.85, depthWrite: false }));
+    mesh.userData.base = col.slice();
+    groups.areas = mesh;
+    mesh.visible = document.getElementById("show-areas").checked;
+    scene.add(mesh);
+    state.areaCount = n;
+  }
+  function buildEdges(doc) {
+    var by = {};
+    doc.edges.forEach(function (e) { (by[e[2]] = by[e[2]] || []).push(e); });
+    Object.keys(by).forEach(function (kind) {
+      var list = by[kind], pos = new Float32Array(list.length * 6);
+      list.forEach(function (e, i) {
+        var a = doc.areas[e[0]].center, b = doc.areas[e[1]].center;
+        pos.set([a[0], a[1], a[2] + 4, b[0], b[1], b[2] + 4], i * 6);
+      });
+      var geometry = new T.BufferGeometry();
+      geometry.setAttribute("position", new T.BufferAttribute(pos, 3));
+      var lines = new T.LineSegments(geometry, new T.LineBasicMaterial({ color: EDGE_COLOURS[kind] || 0xffffff }));
+      var box = document.querySelector('[data-kind="' + kind + '"]');
+      lines.visible = box ? box.checked : true;
+      groups.edges[kind] = lines;
+      scene.add(lines);
+      state.edgeCounts[kind] = list.length;
+    });
+  }
+
+  function paintAreas(selected, seen) {
+    var mesh = groups.areas;
+    if (!mesh) { return; }
+    var colour = mesh.geometry.getAttribute("color");
+    colour.array.set(mesh.userData.base);
+    var n = state.doc.areas.length;
+    for (var i = 0; i < n; i++) {
+      var tint = null;
+      if (i === selected) { tint = [1, 0.9, 0.2]; } else if (seen && seen[i]) { tint = [0.2, 1, 0.3]; }
+      else if (selected !== null) { tint = [0.12, 0.12, 0.14]; }
+      if (!tint) { continue; }
+      for (var k = 0; k < 6; k++) { colour.array.set(tint, (i * 6 + k) * 3); }
+    }
+    colour.needsUpdate = true;
+  }
+  function say(text) { info.textContent = text; }
+
+  function pickArea(i) {
+    if (!state.doc || i === null || i < 0 || i >= state.doc.areas.length) { return; }
+    clear("ray");
+    state.area = i; state.target = null; state.rayResult = null;
+    var seen = [], count = 0;
+    for (var j = 0; j < state.doc.areas.length; j++) { seen[j] = j === i ? 0 : sees(i, j); count += seen[j]; }
+    state.visibleCount = count;
+    paintAreas(i, seen);
+    say("Area " + state.doc.areas[i].id + " sees " + count + " of " + (state.doc.areas.length - 1) +
+      " other areas (" + state.doc.sight_source + " sight). Alt+click another area to draw the ray.");
+  }
+  function pickTarget(j) {
+    if (state.area === null || j === state.area) { return; }
+    clear("ray");
+    state.target = j;
+    var a = eye(state.area), b = eye(j), dir = b.clone().sub(a), dist = dir.length();
+    var ray = new T.Raycaster(a, dir.clone().normalize(), 0, dist);
+    var hits = ray.intersectObject(groups.mesh, false);
+    var blocked = hits.length > 0 && hits[0].distance < dist - 1;
+    var says = !!sees(state.area, j);
+    state.rayResult = { blocked: blocked, matrix: says };
+    var g = new T.BufferGeometry().setFromPoints([a, b]);
+    var line = new T.Line(g, new T.LineBasicMaterial({ color: blocked ? 0xff4d4d : 0x39ff7a }));
+    groups.ray = line;
+    scene.add(line);
+    say("Area " + state.doc.areas[state.area].id + " to area " + state.doc.areas[j].id + ": the ray is " +
+      (blocked ? "blocked" : "clear") + " at " + Math.round(dist) + " units; the matrix says " +
+      (says ? "visible" : "not visible") + (blocked === !says ? "." : ". They disagree."));
+  }
+
+  function areaAt(event) {
+    if (!groups.areas) { return null; }
+    var rect = canvas.getBoundingClientRect();
+    var ndc = new T.Vector2(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
+    var ray = new T.Raycaster();
+    ray.setFromCamera(ndc, camera);
+    var hits = ray.intersectObject(groups.areas, false);
+    return hits.length ? Math.floor(hits[0].faceIndex / 2) : null;
+  }
+  function screenOf(i) {
+    var c = state.doc.areas[i].center;
+    var v = new T.Vector3(c[0], c[1], c[2] + 0.5).project(camera), rect = canvas.getBoundingClientRect();
+    return { x: rect.left + (v.x + 1) / 2 * rect.width, y: rect.top + (1 - v.y) / 2 * rect.height };
+  }
+
+  function placeCamera() {
+    var cp = Math.cos(view.pitch);
+    camera.position.set(view.target.x + view.dist * cp * Math.cos(view.yaw), view.target.y + view.dist * cp * Math.sin(view.yaw),
+      view.target.z + view.dist * Math.sin(view.pitch));
+    camera.lookAt(view.target);
+  }
+  function resetView() {
+    var box = groups.mesh ? groups.mesh.geometry.boundingBox : null;
+    if (!box) { return; }
+    var size = box.getSize(new T.Vector3());
+    box.getCenter(view.target);
+    view.dist = Math.max(size.x, size.y, size.z) * 1.1;
+    view.yaw = 0.8; view.pitch = 0.9;
+    placeCamera();
+  }
+  function load(name) {
+    var doc = maps[name];
+    if (!doc) { return; }
+    clearAll();
+    state = { map: name, doc: doc, area: null, target: null, visibleCount: 0, kinds: {}, meshFaces: 0, areaCount: 0,
+      edgeCounts: {}, rayResult: null };
+    rows = { data: decode(doc.sight, Uint8Array), stride: doc.sight_row_bytes };
+    buildMesh(doc);
+    groups.mesh.visible = document.getElementById("show-mesh").checked;
+    buildAreas(doc);
+    buildEdges(doc);
+    resetView();
+    say(doc.areas.length + " areas, " + state.meshFaces + " faces. Click an area to see what it sees.");
+  }
+
+  var drag = null;
+  canvas.addEventListener("pointerdown", function (e) {
+    drag = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey, moved: false };
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener("pointermove", function (e) {
+    if (!drag) { return; }
+    var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 3) { drag.moved = true; }
+    drag.x = e.clientX; drag.y = e.clientY;
+    if (drag.pan) {
+      var s = view.dist * 0.0016, right = new T.Vector3().setFromMatrixColumn(camera.matrix, 0);
+      var up = new T.Vector3().setFromMatrixColumn(camera.matrix, 1);
+      view.target.addScaledVector(right, -dx * s).addScaledVector(up, dy * s);
+    } else {
+      view.yaw -= dx * 0.006;
+      view.pitch = Math.max(-1.5, Math.min(1.5, view.pitch + dy * 0.006));
+    }
+    placeCamera();
+  });
+  canvas.addEventListener("pointerup", function () { drag = null; });
+  canvas.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+  canvas.addEventListener("click", function (e) {
+    if (drag && drag.moved) { return; }
+    var i = areaAt(e);
+    if (i === null) { return; }
+    if (e.altKey) { pickTarget(i); } else { pickArea(i); }
+  });
+  canvas.addEventListener("wheel", function (e) {
+    e.preventDefault();
+    view.dist = Math.max(20, Math.min(50000, view.dist * Math.exp(e.deltaY * 0.001)));
+    placeCamera();
+  }, { passive: false });
+  var held = {};
+  window.addEventListener("keydown", function (e) { held[e.key.toLowerCase()] = true; });
+  window.addEventListener("keyup", function (e) { held[e.key.toLowerCase()] = false; });
+  function fly() {
+    var speed = view.dist * 0.01, forward = new T.Vector3();
+    camera.getWorldDirection(forward);
+    var right = new T.Vector3().crossVectors(forward, camera.up).normalize(), move = new T.Vector3();
+    if (held.w) { move.add(forward); } if (held.s) { move.sub(forward); }
+    if (held.d) { move.add(right); } if (held.a) { move.sub(right); }
+    if (held.e) { move.z += 1; } if (held.q) { move.z -= 1; }
+    if (move.lengthSq() > 0) { view.target.addScaledVector(move, speed); placeCamera(); }
+  }
+  function frame() {
+    var w = holder.clientWidth, h = holder.clientHeight;
+    if (canvas.width !== Math.floor(w * renderer.getPixelRatio()) || canvas.height !== Math.floor(h * renderer.getPixelRatio())) {
+      renderer.setSize(w, h, false);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    }
+    fly();
+    renderer.render(scene, camera);
+    requestAnimationFrame(frame);
+  }
+
+  document.getElementById("pick-map").addEventListener("change", function (e) { load(e.target.value); });
+  document.getElementById("show-mesh").addEventListener("change", function (e) { if (groups.mesh) { groups.mesh.visible = e.target.checked; } });
+  document.getElementById("show-areas").addEventListener("change", function (e) { if (groups.areas) { groups.areas.visible = e.target.checked; } });
+  document.getElementById("reset-view").addEventListener("click", resetView);
+  Array.prototype.forEach.call(document.querySelectorAll("[data-kind]"), function (box) {
+    box.addEventListener("change", function () {
+      var g = groups.edges[box.getAttribute("data-kind")];
+      if (g) { g.visible = box.checked; }
+    });
+  });
+
+  window.map3d = {
+    state: function () { return state; },
+    pickArea: pickArea, pickTarget: pickTarget, screenOf: screenOf, load: load,
+    areaAt: areaAt,
+    seenFlags: function () {
+      var out = [];
+      if (state.area === null) { return out; }
+      var mesh = groups.areas, colour = mesh.geometry.getAttribute("color");
+      for (var i = 0; i < state.doc.areas.length; i++) { out.push(colour.array[i * 18 + 1] > 0.9 && colour.array[i * 18] < 0.3); }
+      return out;
+    },
+    onData: function (name) { var pick = document.getElementById("pick-map"); if (!state.map && pick.value === name) { load(name); } }
+  };
+  window.addEventListener("load", function () {
+    var pick = document.getElementById("pick-map");
+    var wanted = new URLSearchParams(location.search).get("map");
+    if (wanted && maps[wanted]) { pick.value = wanted; }
+    if (pick.value) { load(pick.value); }
+  });
+  requestAnimationFrame(frame);
+})();
