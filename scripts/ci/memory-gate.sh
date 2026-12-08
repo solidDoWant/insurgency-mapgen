@@ -26,7 +26,7 @@ shift
 # Expected peak of each stage in MiB, from the peaks the runs print.
 expected_mib() {
 	case $1 in
-	sim-pipeline) echo 8704 ;;
+	sim-pipeline) echo 4096 ;;
 	sim-4) echo 2048 ;;
 	sim-3) echo 1792 ;;
 	sim) echo 1536 ;;
