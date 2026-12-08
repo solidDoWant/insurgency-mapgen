@@ -74,6 +74,7 @@ def _synthetic_games(  # noqa: PLR0917
     episode: Any,
     seed: int,
     tables: Any = None,
+    observed: Any = None,
 ) -> Any:
     """Games that the stronger side wins 80% of the time, so the pass rules see a stronger policy."""
     rng = np.random.default_rng(seed)
@@ -186,3 +187,21 @@ def test_a_win_rate_over_the_floor_with_a_wide_interval_does_not_beat_the_benchm
     cell["win_rate"], cell["wilson_lower"] = 0.56, level1exam.wilson_lower(0.56 * 20, 20)
     assert cell["wilson_lower"] < 0.5
     assert not level1exam.pass_rules(report, 2.0)["beats_benchmark_at_every_skill"]
+
+
+def test_the_exam_reports_observations_without_changing_the_pass_result() -> None:
+    report = _load(_self_exam())
+    assert report["schema_version"] == 2
+    assert sorted(report["observations"]) == sorted(level1exam.SETTINGS_SKILLS)
+    mid = report["observations"]["mid"]
+    assert mid["take_cover"]["not_measured"]
+    assert mid["engage"]["enemies_seen"] >= 0
+    rules = level1exam.pass_rules(report, report["inference"]["budget_ms"])
+    stripped = {k: v for k, v in report.items() if k != "observations"}
+    assert level1exam.pass_rules(stripped, report["inference"]["budget_ms"]) == rules
+
+
+def test_the_observations_give_the_same_bytes_twice() -> None:
+    first = _self_exam()
+    _self_exam.cache_clear()
+    assert _self_exam() == first

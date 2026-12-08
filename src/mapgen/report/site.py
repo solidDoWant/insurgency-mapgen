@@ -30,6 +30,7 @@ from mapgen.report import dashboard as base
 from mapgen.report import player
 from mapgen.report.episode_schema import EpisodeSchemaError, validate_full, validate_light
 from mapgen.report.site_charts import HLine, Series, bar_chart, line_chart, number
+from mapgen.report.site_observations import observations_section
 from mapgen.sim.curriculum import CURRICULUM, INSPECTOR_FIELDS, curriculum_json
 from mapgen.sim.curriculum_trainer import best_exam
 from mapgen.sim.metric_help import ARROW, help_for
@@ -772,8 +773,19 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
         skills = _skills(exams[-1], decl)
         if skills:
             body.append(_section("03", "Which skill settings are weak?", skills))
-    body.append(_section("04", "Replays", _replay_links(run, exams)))
+    body.extend(
+        [
+            _section("04", "Replays", _replay_links(run, exams)),
+            _observations_section(run, decl),
+        ]
+    )
     return _page(run, name, "index.html", "".join(body))
+
+
+def _observations_section(run: Run, decl: dict[str, Any]) -> str:
+    """The exam observations of a level-1 stage, when the run folder holds them."""
+    table = observations_section(run.folder) if int(decl.get("level", 0)) == 1 else ""
+    return _section("05", "What did the bots do? (exam observations)", table) if table else ""
 
 
 def _skills(exam: dict[str, Any], decl: dict[str, Any]) -> str:
