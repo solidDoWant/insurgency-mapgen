@@ -5,12 +5,14 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
+import jax
 import numpy as np
 import pytest
 
 from mapgen.report.dashboard import dashboard_html
-from mapgen.sim import exam_replays, trainer
+from mapgen.sim import exam_replays, level0env, trainer
 
 CONFIG = """seed: 3
 hidden: 8
@@ -209,3 +211,65 @@ def test_the_dashboard_lists_the_exams_of_a_trainer_run(tmp_path: Path) -> None:
         assert f"step-{step:08d}" in page
     assert "training policy return" in page
     assert "holdout scripted return" in page
+
+
+def _counted(owner: Any, name: str, calls: list[str]) -> None:
+    """Record each call of the compiled function `owner.name` in `calls`, then run it."""
+    compiled = getattr(owner, name)
+
+    def call(*args: Any) -> Any:
+        calls.append(name)
+        return compiled(*args)
+
+    setattr(owner, name, call)
+
+
+def test_several_ppo_steps_take_one_device_call_and_no_implicit_transfer(tmp_path: Path) -> None:
+    run = trainer.Trainer(_run_dir(tmp_path, "run"))
+    base = jax.random.key(run.config.seed + 1)
+    state, _, _ = run.train_steps(run._initial(), base, run.config.bc_steps + 1)  # warm start and first iteration
+    calls: list[str] = []
+    for name in ("_ppo_steps", "_ppo_step", "_bc_steps", "_act"):
+        _counted(run, name, calls)
+    with jax.transfer_guard("disallow"):
+        state, logged, played = run.train_steps(state, base, 6)
+        jax.block_until_ready((state.params, logged))  # type: ignore[no-untyped-call]
+    assert calls == ["_ppo_steps"]
+    assert played == 6 * run.config.rollout_episodes
+    assert state.step == run.config.bc_steps + 7
+
+
+def test_steps_run_together_equal_the_same_steps_run_one_at_a_time(tmp_path: Path) -> None:
+    run = trainer.Trainer(_run_dir(tmp_path, "run"))
+    c = run.config
+    base = jax.random.key(c.seed + 1)
+    together, logged, played = run.train_steps(run._initial(), base, c.bc_steps + 4)
+    assert played == 4 * c.rollout_episodes
+
+    # The reference: every step by hand from its own key, as the trainer defines it.
+    state = run._initial()
+    params, opt_state = state.params, state.opt_state
+    data = run._bc_data()
+    for step in range(c.bc_steps):
+        params, opt_state, _ = jax.jit(run._bc)(params, opt_state, jax.random.fold_in(base, step), data)
+    opt_state = run.ppo_optimizer.init(params)
+    for step in range(c.bc_steps, c.bc_steps + 4):
+        k_reset, k_play = jax.random.split(jax.random.fold_in(base, step))
+        env_state, obs = level0env.reset(k_reset, run.env)
+        params, opt_state, expected = run._ppo_step(params, opt_state, env_state, obs, k_play)
+
+    assert together.step == c.bc_steps + 4
+    for got, want in zip(jax.tree.leaves(together.params), jax.tree.leaves(params), strict=True):
+        np.testing.assert_allclose(np.asarray(got), np.asarray(want), rtol=1e-4, atol=1e-6)
+    assert sorted(logged) == sorted(expected)
+    np.testing.assert_allclose(float(logged["return"]), float(expected["return"]), rtol=1e-4)
+
+
+def test_the_timing_lines_give_the_samples_per_second_of_the_ppo_steps(tmp_path: Path) -> None:
+    folder = _run_dir(tmp_path, "run")
+    trainer.train(folder)
+    lines = [json.loads(line) for line in (folder / "timing.jsonl").read_text().splitlines()]
+    ppo = [line for line in lines if line["step"] > 10]
+    assert [line["step"] for line in ppo] == [15, 20]
+    assert all(line["samples_per_second"] > 0 for line in ppo)
+    assert all("samples_per_second" not in line for line in lines if line["step"] <= 10)  # no episodes played

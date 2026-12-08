@@ -242,3 +242,38 @@ def test_a_missing_rule_value_does_not_make_the_last_exam_the_best(tmp_path: Pat
     )
     CurriculumTrainer(tmp_path, {"one": Gappy([0.5, 0.95, 0.6, 0.5])}, stages=(decl,), checkpoint_every=EVERY).run()
     assert _status(tmp_path)["one"]["best_checkpoint"] == 4
+
+
+@dataclass
+class Batched(Synthetic):
+    """A synthetic stage that also runs several steps per call, and records each call's count."""
+
+    calls: list[int] = field(default_factory=list)
+
+    def steps(self, state: Any, step: int, count: int) -> Any:
+        self.calls.append(count)
+        self.samples = 10 * count
+        return {"origin": state["origin"], "steps": state["steps"] + count, "at": step + count - 1}
+
+
+def test_a_batched_stage_runs_to_each_checkpoint_in_one_call_with_the_same_files(tmp_path: Path) -> None:
+    scores = [0.5, 0.75, 0.9375, 0.875, 0.90625]
+    stages = (_stage("one", cap=11),)
+    single, batched = tmp_path / "single", tmp_path / "batched"
+    CurriculumTrainer(single, {"one": Synthetic(scores)}, stages=stages, checkpoint_every=3).run()
+    env = Batched(scores)
+    CurriculumTrainer(batched, {"one": env}, stages=stages, checkpoint_every=3).run()
+    assert env.calls == [3, 3, 3, 2]  # the last call stops at the step cap
+    files = sorted(p.relative_to(single) for p in single.rglob("*") if p.is_file())
+    assert files == sorted(p.relative_to(batched) for p in batched.rglob("*") if p.is_file())
+    for name in files:
+        assert (single / name).read_bytes() == (batched / name).read_bytes(), name
+
+
+def test_a_batched_stage_stops_at_each_logged_step_and_logs_its_samples_per_second(tmp_path: Path) -> None:
+    env = Batched([0.5, 0.75, 0.9375, 0.875, 0.90625])
+    CurriculumTrainer(tmp_path, {"one": env}, stages=(_stage("one", cap=11),), checkpoint_every=4, log_every=3).run()
+    assert env.calls == [3, 1, 2, 2, 1, 2]  # to step 3 (log), 4 (checkpoint), 6 (log), 8 (both), 9, 11 (cap)
+    timing = [json.loads(line) for line in (tmp_path / "timing.jsonl").read_text().splitlines()]
+    assert [line["step"] for line in timing] == [3, 4, 6, 8, 9, 11]
+    assert all(line["samples_per_second"] > 0 for line in timing)
