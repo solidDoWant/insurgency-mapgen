@@ -37,7 +37,7 @@ class MoveAndShootEnvironment:
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config.yaml").write_text(config.model_dump_json(), encoding="utf-8")
             self.trainer = Trainer(Path(folder), lr_decay=config.shoot_lr_decay_iterations)
-        self.train_config = self.trainer.env
+        self.train_config = replace(self.trainer.env, min_sight_share=level0env.MIN_SIGHT_SHARE)
         self.base = jax.random.key(config.seed + 2)
 
     def start(self, checkpoint: bytes | None) -> _State:

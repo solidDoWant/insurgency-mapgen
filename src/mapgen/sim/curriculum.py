@@ -317,9 +317,12 @@ LEVEL0_STAGE: Final = CurriculumStage(
 _LEVEL0_POLICY_FIELDS: Final = ("action", "policy_value", "policy_top_actions", "policy_entropy")
 _PATH_ERROR: Final = StageMetric("path_error", "Path error", "lower", " units")
 _HIT_RATE: Final = StageMetric("hit_rate", "Hit rate", "higher")
+# The hit rate over the steps with the target in sight: what the pass rules compare.
+_SIGHT_HIT_RATE: Final = StageMetric("hit_rate_in_sight", "Hit rate in sight", "higher")
+_SIGHT_HIT_RULE: Final = ExamRule("hit_rate_in_sight", "scripted", 0.0)
+_REJECTED: Final = StageMetric("setups_rejected", "Setups rejected", "lower")
 _RETURN: Final = StageMetric("return", "Return", "higher")
 _PATH_RULE: Final = ExamRule("path_error", "scripted", 0.0)
-_HIT_RULE: Final = ExamRule("hit_rate", "scripted", 0.0)
 _RETURN_RULE: Final = ExamRule("return", "warm_start", 0.0, split="training")
 
 
@@ -395,12 +398,18 @@ LEVEL0_MOVEMENT: Final = _level0(
 # and the time to first hit is at most 0.5 s longer than the benchmark's.
 AIM_KINDS: Final = ("static", "moving", "above", "below")
 _AIM_METRICS: Final = tuple(
-    StageMetric(f"hit_rate_{kind}", f"Hit rate, {kind} targets", "higher") for kind in AIM_KINDS
+    metric
+    for kind in AIM_KINDS
+    for metric in (
+        StageMetric(f"hit_rate_{kind}", f"Hit rate, {kind} targets", "higher"),
+        StageMetric(f"hit_rate_in_sight_{kind}", f"Hit rate in sight, {kind} targets", "higher"),
+        StageMetric(f"setups_rejected_{kind}", f"Setups rejected, {kind} targets", "lower"),
+    )
 )
 _AIM_LEAD: Final = StageMetric("lead", "Lead on moving targets", "higher", "°")
 # The lead rule (the view is ahead of the moving target) is reported, and does not gate the stage.
 _AIM_RULES: Final = (
-    *(ExamRule(f"hit_rate_{kind}", "scripted", 0.0) for kind in AIM_KINDS),
+    *(ExamRule(f"hit_rate_in_sight_{kind}", "scripted", 0.0) for kind in AIM_KINDS),
     ExamRule("lead", "value", 0.0, count_key="lead_measured", gate=False),
 )
 LEVEL0_AIM: Final = _level0(
@@ -409,15 +418,15 @@ LEVEL0_AIM: Final = _level0(
     (*_AIM_METRICS, _AIM_LEAD, _RETURN),
     (*_AIM_RULES, _RETURN_RULE),
     ("aim", "target"),
-    main_metric="hit_rate_moving",
+    main_metric="hit_rate_in_sight_moving",
 )
 LEVEL0_MOVE_AND_SHOOT: Final = _level0(
     "level0-3-move-and-shoot",
     LEVEL0_AIM.name,
-    (_PATH_ERROR, _HIT_RATE, _RETURN),
-    (_PATH_RULE, _HIT_RULE, _RETURN_RULE),
+    (_PATH_ERROR, _HIT_RATE, _SIGHT_HIT_RATE, _REJECTED, _RETURN),
+    (_PATH_RULE, _SIGHT_HIT_RULE, _RETURN_RULE),
     ("position", "aim", "target"),
-    main_metric="hit_rate",
+    main_metric="hit_rate_in_sight",
 )
 # The positional sub-stage is examined by scenario (`mapgen.sim.positionalexam`): the bot starts in cover, the
 # target cannot see it, and the bot may peek, slice the corner or do neither. Its pass rule: on the hold-out maps the
@@ -430,6 +439,8 @@ _POSITIONAL_METRICS: Final = tuple(
     for kind in POSITIONAL_KINDS
     for metric in (
         StageMetric(f"hit_rate_{kind}", f"Hit rate, {kind}", "higher"),
+        StageMetric(f"hit_rate_in_sight_{kind}", f"Hit rate in sight, {kind}", "higher"),
+        StageMetric(f"setups_rejected_{kind}", f"Setups rejected, {kind}", "lower"),
         StageMetric(f"exposed_seconds_{kind}", f"Seconds in sight, {kind}", "lower", " s"),
     )
 )
@@ -437,7 +448,7 @@ _POSITIONAL_RULES: Final = tuple(
     rule
     for kind in POSITIONAL_KINDS
     for rule in (
-        ExamRule(f"hit_rate_{kind}", "scripted", 0.0),
+        ExamRule(f"hit_rate_in_sight_{kind}", "scripted", 0.0),
         ExamRule(f"exposed_seconds_{kind}", "scripted", 0.0),
     )
 )
@@ -447,7 +458,7 @@ LEVEL0_POSITIONAL: Final = _level0(
     (*_POSITIONAL_METRICS, _RETURN),
     (*_POSITIONAL_RULES, _RETURN_RULE),
     ("position", "aim", "target"),
-    main_metric="hit_rate_peek",
+    main_metric="hit_rate_in_sight_peek",
 )
 # The grenade sub-stage is examined by the geometry of the throw (`mapgen.sim.grenadeexam`). Its pass rule: on the
 # hold-out maps, for each thrown kind (frag, smoke) and each geometry (open: the low arc is clear, over: only the high

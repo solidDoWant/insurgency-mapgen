@@ -28,10 +28,10 @@ import jax
 
 from mapgen.analyze.output import dumps
 from mapgen.sim.inferbench import DEFAULT_BUDGET_MS
-from mapgen.sim.level0env import Level0Config, Policy, rollout, scores
+from mapgen.sim.level0env import MIN_SIGHT_SHARE, Level0Config, Policy, rollout, scores
 
 SCHEMA_NAME: Final = "level0_exam"
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 RESULTS_NAME: Final = "level0_exam.json"
 # Skill settings in order from the lowest to the highest skill, then the mixed one.
 ORDERED_SETTINGS: Final = ("low", "mid", "high")
@@ -65,14 +65,14 @@ def exam_config(training: Level0Config, setting: str, batch: int = DEFAULT_BATCH
     ranges = dict(training.knob_ranges)
     if setting != "mixed":
         ranges = {name: (_pinned(setting, lo, hi),) * 2 for name, (lo, hi) in ranges.items()}
-    config = replace(training, holdout=True, batch=batch, knob_ranges=ranges)
+    config = replace(training, holdout=True, batch=batch, knob_ranges=ranges, min_sight_share=MIN_SIGHT_SHARE)
     if config.region_sources is not None:
         config = replace(config, vertical_targets=True, min_height_span=max(config.min_height_span, EXAM_HEIGHT_SPAN))
     return config
 
 
 def _play(policy: Policy, config: Level0Config, seed: int) -> dict[str, float]:
-    return scores(rollout(jax.random.key(seed), config, policy))
+    return scores(rollout(jax.random.key(seed), config, policy), config.dt)
 
 
 def _scores(policy: Policy, training: Level0Config, batch: int, seed: int) -> dict[str, dict[str, float]]:

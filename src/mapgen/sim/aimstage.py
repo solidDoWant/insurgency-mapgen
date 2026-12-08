@@ -105,6 +105,9 @@ class AimEnvironment:
             else:
                 scores = aimexam.kind_scores(policy, env, seed, kind)
             result[f"hit_rate_{kind}"] = round(scores["hit_rate"], 4)
+            result[f"hit_rate_in_sight_{kind}"] = round(scores["hit_rate_in_sight"], 4)
+            result[f"hits_per_visible_second_{kind}"] = round(scores["hits_per_visible_second"], 4)
+            result[f"setups_rejected_{kind}"] = scores.get("setups_rejected", 0.0)
             returns.append(scores["return"])
         result["return"] = round(float(np.mean(returns)), 4)
         return result

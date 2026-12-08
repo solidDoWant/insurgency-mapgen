@@ -343,9 +343,9 @@ def _aim_exam(policy: dict[str, float], *, scripted: float = 0.75, spread: float
     kinds = ("static", "moving", "above", "below")
     return {
         "holdout": {
-            "policy": {f"hit_rate_{k}": policy.get(k, scripted) for k in kinds},
-            "scripted": {f"hit_rate_{k}": scripted for k in kinds},
-            "spread": {f"hit_rate_{k}": spread for k in kinds},
+            "policy": {f"hit_rate_in_sight_{k}": policy.get(k, scripted) for k in kinds},
+            "scripted": {f"hit_rate_in_sight_{k}": scripted for k in kinds},
+            "spread": {f"hit_rate_in_sight_{k}": spread for k in kinds},
         },
         "training": {"policy": {"return": ret}, "scripted": {}},
     }

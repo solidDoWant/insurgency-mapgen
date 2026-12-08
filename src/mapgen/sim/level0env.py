@@ -86,6 +86,10 @@ REACH_RADIUS: Final = 48.0
 FALL_DEPTH: Final = 96.0
 # Reward terms in the order of `Level0State.weights`. Only the first two are required; the rest default to 0.
 REWARD_TERMS: Final = ("path_error", "hit", "goal", "time", "fall", "exposed")
+# An episode is playable when the target is in sight from the scripted route for at least this share of the steps.
+MIN_SIGHT_SHARE: Final = 0.3
+# A setup that fails its validity rule is drawn again this many times at most, then the last draw is kept.
+SETUP_ATTEMPTS: Final = 8
 
 
 class Level0EnvError(ValueError):
@@ -139,6 +143,9 @@ class Level0Config:
     vertical_targets: bool = False
     # Play exactly these maps instead of the configured ones (an exam on given regions).
     fixed_maps: tuple[MicroMap | Region, ...] | None = field(default=None, compare=False, repr=False)
+    # The least share of an episode's steps the target must be in sight from the scripted route (0 turns the rule
+    # off). A setup below it is drawn again.
+    min_sight_share: float = 0.0
     # A folder that keeps the sampled regions between runs (see `sample_regions`).
     region_cache: Path | None = field(default=None, compare=False, repr=False)
     _regions: dict[bool, tuple[Region, ...]] = field(default_factory=dict, init=False, compare=False, repr=False)
@@ -257,6 +264,7 @@ class StepInfo(NamedTuple):
     exposed: Any  # the target's eye sees the agent's eye
     map_id: Any  # index into `Level0Config.maps()` of the map the episode is played on
     style: Any  # the target's movement style this step (index of `target_styles.STYLES`)
+    in_sight: Any  # the agent's eye sees the target at the end of the step (what its hit needs)
 
 
 class StepResult(NamedTuple):
@@ -373,6 +381,11 @@ def seen_from(state: Level0State, target_area: jax.Array, point: jax.Array) -> j
     ix = jnp.clip(jnp.round((point[0] - x0) / jnp.maximum(x1 - x0, 1e-3) * last), 0, last).astype(jnp.int32)
     iy = jnp.clip(jnp.round((point[1] - y0) / jnp.maximum(y1 - y0, 1e-3) * last), 0, last).astype(jnp.int32)
     return jnp.asarray(state.sight[target_area, area, ix, iy])
+
+
+def area_of(state: Level0State, point: jax.Array) -> jax.Array:
+    """The index of the area of `state`'s map nearest `point`."""
+    return _area_of(state.centers, state.area_count, point)
 
 
 def _area_of(centers: jax.Array, count: jax.Array, point: jax.Array) -> jax.Array:
@@ -679,7 +692,7 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
         _observe(new),
         reward,
         new.step >= new.steps,
-        StepInfo(path_error, hit, counted, new.reached, fell, exposed, state.map_id, style),
+        StepInfo(path_error, hit, counted, new.reached, fell, exposed, state.map_id, style, _in_sight(new)),
     )
 
 
@@ -714,7 +727,100 @@ def _reset_batch(  # noqa: PLR0917
 
 def reset(key: jax.Array, config: Level0Config) -> tuple[Level0State, Observation]:
     """`config.batch` new episodes from `key`: maps of the configured side of the split, routes, targets
-    and knobs."""
+    and knobs. With `min_sight_share` set, a setup whose target is rarely in sight is drawn again."""
+    state, obs, _ = reset_counted(key, config)
+    return state, obs
+
+
+class Setups(NamedTuple):
+    """How many setups were kept and rejected for each map of `Level0Config.maps()`, over all the draws."""
+
+    kept: Any
+    rejected: Any
+    unmet: Any  # episodes still invalid after the last draw (kept as drawn)
+
+
+def setup_totals(setups: Setups) -> dict[str, float]:
+    """The counts of `setups` summed over the maps."""
+    return {
+        "setups_kept": float(np.sum(setups.kept)),
+        "setups_rejected": float(np.sum(setups.rejected)),
+        "setups_unmet": float(np.sum(setups.unmet)),
+    }
+
+
+def sight_share(state: Level0State, steps: int | None = None) -> jax.Array:
+    """For each episode, the share of its steps in which the target (walking its route at `MAX_SPEED`, or
+    standing) is in sight of the agent walking its route at `MAX_SPEED`: the setup's chance to score a hit."""
+
+    steps = int(state.steps[0]) if steps is None else steps
+    moments = jnp.arange(steps, dtype=jnp.float32) * state.dt[0]
+
+    def seen(s: Level0State, t: jax.Array) -> jax.Array:
+        me = _route_point(s.route, s.route_arc, MAX_SPEED * t)
+        target = _route_point(s.target_route, _arc(s.target_route), MAX_SPEED * t)
+        return seen_from(s, _area_of(s.centers, s.area_count, me), target)
+
+    shares: jax.Array = jax.vmap(lambda s: jax.vmap(lambda t: seen(s, t))(moments).mean())(state)
+    return shares
+
+
+def _choose(take: jax.Array, new: Level0State, old: Level0State) -> Level0State:
+    """`new` where `take` (one flag per episode) is set, else `old`."""
+    chosen: Level0State = jax.tree.map(
+        lambda n, o: jnp.where(take.reshape((-1,) + (1,) * (o.ndim - 1)), n, o), new, old
+    )
+    return chosen
+
+
+def reset_counted(
+    key: jax.Array,
+    config: Level0Config,
+    setup: Callable[[Level0State, jax.Array], Level0State] | None = None,
+    valid: Callable[[Level0State], jax.Array] | None = None,
+) -> tuple[Level0State, Observation, Setups]:
+    """`reset`, with the number of setups kept and rejected per map.
+
+    `setup` changes each drawn state (an exam's scenario) before it is judged. `valid` says which episodes are
+    playable (default: the target is in sight for `config.min_sight_share` of the steps, or all when that is 0).
+    An episode whose setup is not valid is drawn again, up to `SETUP_ATTEMPTS` draws; the last draw stays if none
+    was valid."""
+    maps = len(config.maps())
+    judged = valid
+    if valid is None:
+
+        def valid(s: Level0State) -> jax.Array:
+            if config.min_sight_share <= 0.0:
+                return jnp.ones(s.step.shape, jnp.bool_)
+            return sight_share(s, config.steps) >= config.min_sight_share
+
+    draws = SETUP_ATTEMPTS if (config.min_sight_share > 0.0 or judged is not None) else 1
+    state: Level0State | None = None
+    ok = jnp.zeros(config.batch, jnp.bool_)
+    kept = jnp.zeros(maps, jnp.int32)
+    rejected = jnp.zeros(maps, jnp.int32)
+    for attempt, k in enumerate(jax.random.split(key, draws)):
+        drawn = _draw(k if draws > 1 else key, config)
+        if setup is not None:
+            drawn = setup(drawn, jax.random.fold_in(k, 1))
+        good = valid(drawn)
+        pending = ~ok
+        last = attempt == draws - 1
+        take = pending if (state is None or last) else pending & good
+        state = drawn if state is None else _choose(take, drawn, state)
+        kept = kept.at[drawn.map_id].add((pending & good).astype(jnp.int32))
+        rejected = rejected.at[drawn.map_id].add((pending & ~good).astype(jnp.int32))
+        ok = ok | good
+        # Under `jit` the draws are all taken; eagerly, stop at the first draw that made every episode valid.
+        if not isinstance(ok, jax.core.Tracer) and bool(ok.all()):
+            break
+    assert state is not None
+    unmet = jnp.zeros(maps, jnp.int32).at[state.map_id].add((~ok).astype(jnp.int32))
+    return state, jax.vmap(_observe)(state), Setups(kept, rejected, unmet)
+
+
+def _draw(key: jax.Array, config: Level0Config) -> Level0State:
+    """`config.batch` new episodes from `key`, with no validity rule."""
     centers, neighbors, counts, visible, bounds, sight, half_width, terrain = (
         jnp.asarray(a) for a in _map_arrays(config.maps())
     )
@@ -776,8 +882,7 @@ def reset(key: jax.Array, config: Level0Config) -> tuple[Level0State, Observatio
         target_styles=styles,
         style_timing=timing,
     )
-    state = jax.vmap(_remember)(state)
-    return state, jax.vmap(_observe)(state)
+    return jax.vmap(_remember)(state)
 
 
 def step(state: Level0State, action: IntentArrays) -> StepResult:
@@ -829,14 +934,32 @@ def rollout(key: jax.Array, config: Level0Config, policy: Policy) -> Rollout:
     return Rollout(stack(observations), stack(actions), jnp.stack(rewards), stack(infos))
 
 
-def scores(played: Rollout) -> dict[str, float]:
-    """The mean path-following error (units) and the hit rate over the counted steps of a rollout."""
+def sight_scores(info: StepInfo, dt: float) -> dict[str, float]:
+    """The hit measures that leave out the steps with the target out of sight (steps are the first axis).
+
+    `hit_rate_in_sight` is the hits over the counted steps in sight; `hits_per_visible_second` is the hits over
+    the seconds of those steps; `sight_share` is the share of counted steps with the target in sight."""
+    counted = np.asarray(info.counted)
+    seen = counted & np.asarray(info.in_sight)
+    hits = np.asarray(info.hit) & seen
+    visible = int(seen.sum())
+    return {
+        "hit_rate_in_sight": float(hits.sum() / max(visible, 1)),
+        "hits_per_visible_second": float(hits.sum() / max(visible * dt, 1e-9)),
+        "sight_share": float(visible / max(int(counted.sum()), 1)),
+    }
+
+
+def scores(played: Rollout, dt: float = 0.1) -> dict[str, float]:
+    """The mean path-following error (units), the hit rate over the counted steps of a rollout and the hit
+    measures of the steps in sight (`sight_scores`)."""
     info = played.info
     counted = np.asarray(info.counted)
     hits = np.asarray(info.hit) & counted
     return {
         "path_error": float(np.mean(np.asarray(info.path_error))),
         "hit_rate": float(hits.sum() / max(int(counted.sum()), 1)),
+        **sight_scores(info, dt),
     }
 
 
@@ -851,13 +974,18 @@ __all__ = [
     "Observation",
     "Policy",
     "Rollout",
+    "Setups",
     "StepInfo",
     "StepResult",
     "placed",
     "reset",
+    "reset_counted",
     "rollout",
     "scores",
     "scripted_policy",
+    "setup_totals",
+    "sight_scores",
+    "sight_share",
     "step",
     "teacher_view",
 ]

@@ -251,7 +251,7 @@ def test_the_aim_stage_declares_a_lead_rule_that_does_not_gate_the_pass() -> Non
     rule = next(r for r in LEVEL0_AIM.as_json()["rules"] if r["metric"] == "lead")  # type: ignore[attr-defined]
     assert rule["gate"] is False
     assert rule["count_key"] == "lead_measured"
-    rates = {f"hit_rate_{kind}": 0.5 for kind in aimexam.KINDS}
+    rates = {f"hit_rate_in_sight_{kind}": 0.5 for kind in aimexam.KINDS}
     base = {"policy": {**rates, "return": 1.0}, "scripted": rates, "spread": {}}
     exam = {s: {**base, "policy": {**base["policy"], "lead": -5.0, "lead_measured": 1.0}} for s in SPLITS}
     without = {s: {**base, "policy": {**base["policy"], "lead": 5.0, "lead_measured": 1.0}} for s in SPLITS}

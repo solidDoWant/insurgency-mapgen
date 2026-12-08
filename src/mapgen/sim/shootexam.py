@@ -25,11 +25,12 @@ import jax
 import numpy as np
 
 from mapgen.analyze.output import dumps
+from mapgen.sim import level0env
 from mapgen.sim.level0env import Level0Config, Policy, rollout, scores
 from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
 
 SCHEMA_NAME: Final = "move_and_shoot_exam"
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 RESULTS_NAME: Final = "move_and_shoot_exam.json"
 EXAM_SEED: Final = 20263
 DEFAULT_BATCH: Final = 64
@@ -41,7 +42,12 @@ PATH_MARGIN: Final = 5.0
 def play_scores(policy: Policy, config: Level0Config, seed: int) -> dict[str, float]:
     """The hit rate, the path error (units) and the mean return of `policy` on `config`."""
     played = rollout(jax.random.key(seed), config, policy)
-    return {**scores(played), "return": float(np.mean(np.asarray(played.rewards).sum(axis=0)))}
+    rejected = level0env.reset_counted(jax.random.split(jax.random.key(seed))[0], config)[2]
+    return {
+        **scores(played, config.dt),
+        **level0env.setup_totals(rejected),
+        "return": float(np.mean(np.asarray(played.rewards).sum(axis=0))),
+    }
 
 
 def _scores(policy: Policy, training: Level0Config, batch: int, seed: int) -> dict[str, dict[str, float]]:
@@ -51,11 +57,11 @@ def _scores(policy: Policy, training: Level0Config, batch: int, seed: int) -> di
 def _rules(results: dict[str, Any]) -> dict[str, Any]:
     policy, bench, warm = results["policy"], results["benchmark"], results["warm_start"]
     near_benchmark = {
-        s: policy[s]["hit_rate"] >= bench[s]["hit_rate"] - HIT_MARGIN
+        s: policy[s]["hit_rate_in_sight"] >= bench[s]["hit_rate_in_sight"] - HIT_MARGIN
         and policy[s]["path_error"] <= bench[s]["path_error"] + PATH_MARGIN
         for s in SETTINGS
     }
-    hits = [policy[s]["hit_rate"] for s in ORDERED_SETTINGS]
+    hits = [policy[s]["hit_rate_in_sight"] for s in ORDERED_SETTINGS]
     return {
         "near_benchmark": near_benchmark,
         "beats_warm_start": policy["mixed"]["return"] > warm["mixed"]["return"],

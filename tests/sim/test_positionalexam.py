@@ -99,7 +99,7 @@ def _never_fires(obs: Observation, key: jax.Array) -> IntentArrays:
 
 
 def _exam(policy: Policy, benchmark: Policy) -> dict[str, Any]:
-    return positionalexam.run(policy, benchmark=benchmark, warm_start=_never_fires, training=_training(), batch=16)
+    return positionalexam.run(policy, benchmark=benchmark, warm_start=_never_fires, training=_training(), batch=64)
 
 
 def test_a_scenario_hides_the_bot_from_the_target_and_gives_the_opening_as_the_route() -> None:

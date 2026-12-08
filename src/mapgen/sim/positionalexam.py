@@ -50,15 +50,15 @@ from mapgen.sim.level0env import (
     Observation,
     Policy,
     Rollout,
-    reset,
     seen_from,
+    sight_scores,
     step,
 )
 from mapgen.sim.level0env import _observe as _observe_one
 from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
 
 SCHEMA_NAME: Final = "positional_exam"
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 RESULTS_NAME: Final = "positional_exam.json"
 KINDS: Final = POSITIONAL_KINDS
 EXAM_SEED: Final = 20264
@@ -78,6 +78,19 @@ def positional_config(training: Level0Config) -> Level0Config:
     """The training configuration with the reward of the positional stage and primitives allowed."""
     weights = {"path_error": 0.0, "hit": training.reward_weights["hit"], "exposed": EXPOSED_WEIGHT}
     return replace(training, reward_weights=weights, primitives=True)
+
+
+def peekable(state: Level0State) -> jax.Array:
+    """Which episodes can show the target by peeking: the target's eye sees the opening (the route's first point,
+    where the peek or the pie corner ends), from at least `MIN_RANGE` away. A setup with no such opening is
+    drawn again."""
+    opening = state.route[:, 0]
+    target = state.motors.position[:, TARGET]
+    areas = jax.vmap(level0env.area_of)(state, target)
+    in_view = jax.vmap(seen_from)(state, areas, opening)
+    far: jax.Array = jnp.linalg.norm((opening - target)[:, :2], axis=-1) >= MIN_RANGE
+    result: jax.Array = in_view & far
+    return result
 
 
 def _unit(v: jax.Array) -> jax.Array:
@@ -146,12 +159,20 @@ def _observe(state: Level0State) -> Observation:
 _play_step = jax.jit(step)  # compiled once: run eagerly, every step of every rollout dispatches its operations alone
 
 
+def reset_counted(
+    key: jax.Array, config: Level0Config, kinds: jax.Array
+) -> tuple[Level0State, Observation, level0env.Setups]:
+    """`config.batch` new episodes of the scenarios `kinds`, and the setups kept and rejected for each map.
+
+    A setup whose target cannot be shown by a peek at the opening (`peekable`) is drawn again."""
+    state, _, setups = level0env.reset_counted(key, config, lambda s, k: with_kinds(s, kinds, k), peekable)
+    return state, _observe(state), setups
+
+
 def reset_kinds(key: jax.Array, config: Level0Config, kinds: jax.Array) -> tuple[Level0State, Observation]:
     """`config.batch` new episodes of the scenarios `kinds`."""
-    k_reset, k_kind = jax.random.split(key)
-    state, _ = reset(k_reset, config)
-    state = with_kinds(state, kinds, k_kind)
-    return state, _observe(state)
+    state, obs, _ = reset_counted(key, config, kinds)
+    return state, obs
 
 
 def rollout(key: jax.Array, config: Level0Config, policy: Policy, kinds: jax.Array) -> Rollout:
@@ -174,23 +195,40 @@ def rollout(key: jax.Array, config: Level0Config, policy: Policy, kinds: jax.Arr
     return Rollout(stack(observations), stack(actions), jnp.stack(rewards), stack(infos))
 
 
+# Before the target has been seen, the scripted controller tries the sides in turn: each side for this many seconds.
+SIDE_SECONDS: Final = 1.0
+# How far past the opening the point that gives a peek its direction is, units.
+LINE_RANGE: Final = 400.0
+# The peek's line is snapped to this many directions in half a turn. A primitive restarts when its point changes,
+# so the point may not move with the bot or when the target is first seen.
+LINE_DIRECTIONS: Final = 8
+
+
 def scripted_positional(obs: Observation, key: jax.Array) -> IntentArrays:
     """The scripted controller: from the cover, peek or pie-corner toward the opening (the waypoint) with the
-    target in aim, firing. It picks the kind from the distance to the opening and the side from the geometry."""
+    target in aim, firing. It reads only what the bot has seen of the target. The line to the target is the
+    last place it was in sight; before that, the line across the way to the opening (the cover lies to one side
+    of the line), with the side of a pie corner tried in turn."""
     batch = obs.time.shape[0]
+    never = obs.target_never_seen
     to_open = (obs.waypoint - obs.position)[:, :2]
-    to_target = (obs.target_position - obs.position)[:, :2]
+    seen_line = (obs.target_seen - obs.waypoint)[:, :2]
+    across = jnp.stack([-to_open[:, 1], to_open[:, 0]], axis=-1)
+    line = jnp.where(never[:, None], across, seen_line)
+    step = jnp.pi / LINE_DIRECTIONS
+    index = jnp.round(jnp.arctan2(line[:, 1], line[:, 0]) / step).astype(jnp.int32) % LINE_DIRECTIONS
+    angle = index * step
+    direction = jnp.stack([jnp.cos(angle), jnp.sin(angle)], axis=-1)
+    line_point = obs.waypoint.at[:, :2].add(LINE_RANGE * direction)
     distance = jnp.linalg.norm(to_open, axis=-1)
     corner = distance > (PEEK_OFFSET + CORNER_RADIUS) / 2.0
-    yaw = jnp.arctan2(to_target[:, 1], to_target[:, 0])
-    right = jnp.stack([jnp.sin(yaw), -jnp.cos(yaw)], axis=-1)
+    right = jnp.stack([direction[:, 1], -direction[:, 0]], axis=-1)
     peek_side = jnp.sign(jnp.sum(right * to_open, axis=-1))
     # The pie sweep turns from the bot's side of the opening toward the target.
+    in_turn = jnp.where(jnp.floor(obs.time / SIDE_SECONDS) % 2 == 0, 1.0, -1.0)
     away = -to_open
-    pie_side = jnp.sign(
-        away[:, 0] * (obs.target_position - obs.waypoint)[:, 1]
-        - away[:, 1] * (obs.target_position - obs.waypoint)[:, 0]
-    )
+    pie_seen = jnp.sign(away[:, 0] * seen_line[:, 1] - away[:, 1] * seen_line[:, 0])
+    pie_side = jnp.where(never, in_turn, pie_seen)
     side = jnp.where(corner, pie_side, peek_side)
     return idle_intents(batch)._replace(
         has_move_point=jnp.ones(batch, jnp.bool_),
@@ -198,7 +236,7 @@ def scripted_positional(obs: Observation, key: jax.Array) -> IntentArrays:
         aim_at=jnp.full(batch, TARGET, jnp.int32),
         fire=jnp.ones(batch, jnp.bool_),
         primitive=jnp.where(corner, PIE_CORNER, PEEK).astype(jnp.int32),
-        primitive_point=jnp.where(corner[:, None], obs.waypoint, obs.target_position),
+        primitive_point=jnp.where(corner[:, None], obs.waypoint, line_point),
         primitive_side=jnp.where(side >= 0.0, 1, -1).astype(jnp.int32),
     )
 
@@ -210,6 +248,7 @@ def positional_scores(played: Rollout, config: Level0Config) -> dict[str, float]
     exposed = np.asarray(played.info.exposed)
     return {
         "hit_rate": float(hits.sum() / max(int(counted.sum()), 1)),
+        **sight_scores(played.info, config.dt),
         "exposed_seconds": float(exposed.sum(axis=0).mean() * config.dt),
         "return": float(np.mean(np.asarray(played.rewards).sum(axis=0))),
     }
@@ -221,7 +260,9 @@ def kind_scores(policy: Policy, config: Level0Config, seed: int, kind: str | Non
     each = []
     for name in names:
         kinds = jnp.full(config.batch, KINDS.index(name), jnp.int32)
-        each.append(positional_scores(rollout(jax.random.key(seed), config, policy, kinds), config))
+        scored = positional_scores(rollout(jax.random.key(seed), config, policy, kinds), config)
+        setups = reset_counted(jax.random.split(jax.random.key(seed))[0], config, kinds)[2]
+        each.append({**scored, **level0env.setup_totals(setups)})
     return {key: float(np.mean([e[key] for e in each])) for key in each[0]}
 
 
@@ -238,15 +279,18 @@ def _rules(results: dict[str, Any]) -> dict[str, Any]:
     policy, bench, warm = results["policy"], results["benchmark"], results["warm_start"]
     near_benchmark = {
         k: all(
-            policy[k][s]["hit_rate"] >= bench[k][s]["hit_rate"] - HIT_MARGIN
+            policy[k][s]["hit_rate_in_sight"] >= bench[k][s]["hit_rate_in_sight"] - HIT_MARGIN
             and policy[k][s]["exposed_seconds"] <= bench[k][s]["exposed_seconds"] + EXPOSURE_MARGIN
             for s in SETTINGS
         )
         for k in KINDS
     }
-    beats_warm_start = {k: policy[k]["mixed"]["hit_rate"] > warm[k]["mixed"]["hit_rate"] for k in KINDS}
+    beats_warm_start = {
+        k: policy[k]["mixed"]["hit_rate_in_sight"] > warm[k]["mixed"]["hit_rate_in_sight"] for k in KINDS
+    }
     monotone = {
-        k: all(a <= b for a, b in itertools.pairwise(policy[k][s]["hit_rate"] for s in ORDERED_SETTINGS)) for k in KINDS
+        k: all(a <= b for a, b in itertools.pairwise(policy[k][s]["hit_rate_in_sight"] for s in ORDERED_SETTINGS))
+        for k in KINDS
     }
     return {"near_benchmark": near_benchmark, "beats_warm_start": beats_warm_start, "monotone": monotone}
 
