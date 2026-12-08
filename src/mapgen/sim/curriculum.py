@@ -129,25 +129,31 @@ class ExamRule:
         self, metrics: dict[str, StageMetric], exam: Mapping[str, Any], warm: Mapping[str, Any] | None
     ) -> float | None:
         """How far the exam is past the rule's threshold (negative: short of it); None without the values."""
+        return self.assess(metrics, exam, warm)[0]
+
+    def assess(
+        self, metrics: dict[str, StageMetric], exam: Mapping[str, Any], warm: Mapping[str, Any] | None
+    ) -> tuple[float | None, bool]:
+        """`achieved`, and whether it is a tie: a shortfall inside the exam's spread that counts as no shortfall."""
         sign = 1.0 if metrics[self.metric].better == "higher" else -1.0
         got = exam_score(exam, self.split, "policy", self.metric)
         if got is None:
-            return None
+            return None, False
         if self.reference == "value":
-            return sign * (got - self.margin)
+            return sign * (got - self.margin), False
         if self.reference == "scripted":
             ref = exam_score(exam, self.split, "scripted", self.metric)
         else:
             ref = exam_score(warm, self.split, "policy", self.metric) if warm is not None else None
         if ref is None:
-            return None
+            return None, False
         gap = sign * (got - ref) - self.margin
         if self.reference == "scripted" and gap < 0:
             # A shortfall inside the exam's own run-to-run spread is a tie, not a failure.
             band = exam_score(exam, self.split, "spread", self.metric) or 0.0
             if -gap <= band:
-                return 0.0
-        return gap
+                return 0.0, True
+        return gap, False
 
 
 def exam_score(exam: Mapping[str, Any] | None, split: str, who: str, key: str) -> float | None:
@@ -279,6 +285,32 @@ class StageDeclaration:
         """Whether the exam meets every pass rule and learned something (a stage with no rule never passes)."""
         margin = self.margin(exam, warm)
         return margin is not None and margin >= -PASS_TOLERANCE and self.learned(exam, warm)
+
+    def rule_results(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+        """The verdict of each rule on the exam, in the declared order: what `passes` decides, rule by rule.
+
+        `status` is `not_used`, `not_measured` or `measured`. A measured rule has its `achieved` margin (None: no
+        value), `tie` (a shortfall inside the exam's spread) and `ok` (it meets its line). A rule that does not gate
+        the stage is `ok` only by its own margin and still does not enter the pass test.
+        """
+        by_key = {m.key: m for m in self.metrics}
+        results: list[dict[str, Any]] = []
+        for rule in self.rules:
+            entry: dict[str, Any] = {"metric": rule.metric, "split": rule.split, "gate": rule.gate}
+            if rule.unused:
+                entry["status"] = "not_used"
+            elif not rule.measured(exam):
+                entry["status"] = "not_measured"
+            else:
+                achieved, tie = rule.assess(by_key, exam, warm)
+                entry |= {
+                    "status": "measured",
+                    "achieved": None if achieved is None else round(achieved, 9),
+                    "tie": tie,
+                    "ok": achieved is not None and achieved >= -PASS_TOLERANCE,
+                }
+            results.append(entry)
+        return results
 
     def as_json(self) -> dict[str, object]:
         by_key = {m.key: m for m in self.metrics}

@@ -34,7 +34,10 @@ no environment yet, with a message saying so.
 The run folder (`mapgen sim dashboard` reads it):
 
     curriculum.json        the curriculum definition
-    stages.json            per stage: state, passed, plateaued, plateau_from and plateau_to, capped, best checkpoint
+    stages.json            per stage: state, passed, plateaued, plateau_from and plateau_to,
+                           plateau_flat (how many of the latest `plateau_window` exams are flat together),
+                           plateau_window, capped, best checkpoint,
+                           rule_results (each rule's verdict on the best checkpoint)
     exams.json             every exam, with its stage
     checkpoints/step-N.msgpack   the bytes the stage environment saves
     metrics.jsonl, timing.jsonl  one line per logged step, tagged with the stage (when `log_every` is set)
@@ -149,11 +152,8 @@ def checkpoint_path(run_dir: Path, step: int) -> Path:
     return run_dir / CHECKPOINT_DIR / f"step-{step:08d}.msgpack"
 
 
-def _plateau(decl: StageDeclaration, exams: list[dict[str, Any]]) -> tuple[int, int] | None:
-    """The first and last step of the plateau window, when the last exams are inside the spread."""
-    window = exams[-decl.plateau_window :]
-    if len(window) < decl.plateau_window or len(exams) < decl.min_exams or not decl.metrics:
-        return None
+def _flat(decl: StageDeclaration, window: list[dict[str, Any]]) -> bool:
+    """Whether every declared metric on the hold-out maps stays inside the plateau band over these exams."""
     for metric in decl.metrics:
         values = [exam_score(e, "holdout", "policy", metric.key) for e in window]
         if any(v is None for v in values):
@@ -162,8 +162,32 @@ def _plateau(decl: StageDeclaration, exams: list[dict[str, Any]]) -> tuple[int, 
         found = [v for v in values if v is not None]
         band = max(band, PLATEAU_RELATIVE * max(abs(v) for v in found))
         if max(found) - min(found) > band:
-            return None
+            return False
+    return True
+
+
+def _plateau(decl: StageDeclaration, exams: list[dict[str, Any]]) -> tuple[int, int] | None:
+    """The first and last step of the plateau window, when the last exams are inside the spread."""
+    window = exams[-decl.plateau_window :]
+    if len(window) < decl.plateau_window or len(exams) < decl.min_exams or not decl.metrics:
+        return None
+    if not _flat(decl, window):
+        return None
     return int(window[0]["step"]), int(window[-1]["step"])
+
+
+def _plateau_flat(decl: StageDeclaration, exams: list[dict[str, Any]]) -> int:
+    """How many of the latest exams, at most `plateau_window`, are flat together: `plateau_window` when `_plateau`
+    finds a window, fewer otherwise (also when the stage has too few exams to plateau yet)."""
+    if _plateau(decl, exams) is not None:
+        return decl.plateau_window
+    top = min(decl.plateau_window, len(exams))
+    if len(exams) < decl.min_exams or not decl.metrics:
+        top = min(top, decl.plateau_window - 1)
+    for count in range(top, 0, -1):
+        if _flat(decl, exams[-count:]):
+            return count
+    return 0
 
 
 def _learning(
@@ -427,6 +451,9 @@ class CurriculumTrainer:
                     "plateaued": result.plateaued,
                     "plateau_from": None if window is None else window[0],
                     "plateau_to": None if window is None else window[1],
+                    "plateau_flat": _plateau_flat(decl, exams),
+                    "plateau_window": decl.plateau_window,
+                    "rule_results": [] if best is None else decl.rule_results(best, exams[0]),
                     "capped": capped,
                     "collapsed": collapsed,
                     "checkpoint": result.best,

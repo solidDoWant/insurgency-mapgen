@@ -61,7 +61,7 @@ The curriculum trainer writes these files to the run folder. The dashboard (`map
 | Path | Content |
 |---|---|
 | `curriculum.json` | The curriculum definition, with `starts_from`, `plateau_window` and `step_cap` for each stage. |
-| `stages.json` | For each stage that started: `state`, `passed`, `plateaued`, `plateau_from` and `plateau_to` (the first and last step of the plateau), `capped`, `collapsed`, `best_checkpoint`, `margin`, `checkpoints`, `starts_from_checkpoint`, `result`, and `retention` and `forgot` (see below). |
+| `stages.json` | For each stage that started: `state`, `passed`, `plateaued`, `plateau_from` and `plateau_to` (the first and last step of the plateau), `plateau_flat` and `plateau_window` (how many of the latest `plateau_window` exams stay inside the plateau band together, and the window), `rule_results` (the verdict of each rule on the best checkpoint, from the code that decides `passed`: `status`, `achieved`, `tie`, `ok`), `capped`, `collapsed`, `best_checkpoint`, `margin`, `checkpoints`, `starts_from_checkpoint`, `result`, and `retention` and `forgot` (see below). |
 | `exams.json` | Schema `trainer_exams`. Each exam with its `stage` and `step`. The hold-out part has a `spread` for each metric. |
 | `checkpoints/step-N.msgpack` | The checkpoint that the stage environment saves. |
 

@@ -20,6 +20,7 @@ from mapgen.report import site
 from mapgen.report.headless_browser import Browser, find_browser, launch
 from mapgen.report.site_charts import HLine, Series, line_chart
 from mapgen.sim.curriculum import CURRICULUM, TERRAIN_KINDS, curriculum_json
+from tests.report.test_stage_verdicts import NAME, STAGE, _tie_exam
 
 pytestmark = pytest.mark.browser
 
@@ -506,3 +507,28 @@ def test_the_close_button_and_the_back_button_close_a_chart_and_a_link_reopens_i
     with browser.open(url + link, 1440, 900) as page:
         page.settle()
         assert page.count(".chart-overlay") == 1
+
+
+def test_a_tie_within_noise_reads_as_a_pass_and_a_passed_stage_that_still_trains_says_so(
+    browser: Browser, tmp_path: Path
+) -> None:
+    run = tmp_path / "run"
+    run.mkdir()
+    exam = _tie_exam()
+    (run / "curriculum.json").write_text(json.dumps(curriculum_json(CURRICULUM)), encoding="utf-8")
+    (run / "exams.json").write_text(json.dumps({"exams": [exam]}), encoding="utf-8")
+    entry = {
+        "state": "training",
+        "passed": True,
+        "plateaued": False,
+        "plateau_flat": 2,
+        "plateau_window": 4,
+        "rule_results": STAGE.rule_results(exam, exam),
+    }
+    (run / "stages.json").write_text(json.dumps({"stages": {NAME: entry}}), encoding="utf-8")
+    site.write_site(run, tmp_path / "site")
+    with browser.open((tmp_path / "site" / f"stage-{NAME}.html").as_uri(), 1440, 900) as page:
+        assert "✓ tie within noise (\u22120.020, band ±0.025)" in page.text("table.rules")
+        assert "✘ fails" not in page.text("table.rules")
+        assert "passed: training until it plateaus (2 of 4 checkpoints flat)" in page.text(".page-head")
+        page.screenshot(1440, 900, tmp_path / "tie.png")
