@@ -79,6 +79,7 @@ def train_curriculum(
         stages=stages_for(settings),
         checkpoint_every=settings.checkpoint_every,
         continue_after_cap=settings.continue_after_cap,
+        run_to_cap=settings.run_to_cap,
         stop_after_checkpoints=stop_after_checkpoints,
         log_every=settings.log_every if settings.curriculum == "level0" else None,
     )

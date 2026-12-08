@@ -21,8 +21,9 @@ logged numbers are only copied to the host at a `log_every` step. So the host's 
 does not grow with the steps in it.
 
 Libraries: Flax for the network and its `serialization` for the checkpoints; Optax (Adam, with gradient
-clipping) for the optimiser; rlax, DeepMind's maintained JAX RL library, for the PPO parts it covers (the
-clipped surrogate loss and generalized advantage estimation). The device is `jax.default_backend()`.
+clipping and a learning-rate schedule) for the optimiser; rlax, DeepMind's maintained JAX RL library, for the
+PPO parts it covers (the clipped surrogate loss and generalized advantage estimation). The device is
+`jax.default_backend()`.
 
 The run folder holds everything needed to read the run, and the trainer writes nothing outside it:
 
@@ -148,6 +149,16 @@ class TrainConfig(BaseModel):
     # The value head predicts returns times this, so that its loss does not swamp the policy's gradient.
     return_scale: float = Field(default=0.02, gt=0)
     entropy_coef: float = Field(default=0.0, ge=0)
+    # PPO stability. The learning rate falls linearly from `ppo_learning_rate` to `ppo_lr_final_fraction` of it
+    # over the first `ppo_lr_decay_iterations` PPO iterations of the level-0 trainer (the movement stage) and stays
+    # there (0: constant; the later level-0 stages keep `ppo_learning_rate`). Once the approximate KL divergence
+    # from the rollout's policy passes `target_kl`, the iteration's later epochs are skipped. `value_clip`
+    # limits how far the value prediction can move from the rollout's value in one iteration, in the value head's
+    # units (the return times `return_scale`). `None` turns a guard off.
+    ppo_lr_decay_iterations: int = Field(default=0, ge=0)
+    ppo_lr_final_fraction: float = Field(default=0.1, ge=0, le=1)
+    target_kl: float | None = Field(default=None, gt=0)
+    value_clip: float | None = Field(default=None, gt=0)
     initial_log_std: float = -1.5
     episode_seconds: float = Field(default=5.0, gt=0)
     checkpoint_every: int = Field(default=50, ge=1)
@@ -176,6 +187,9 @@ class TrainConfig(BaseModel):
     shoot_iterations: int = Field(default=100, ge=1)
     positional_iterations: int = Field(default=100, ge=1)
     continue_after_cap: bool = False
+    # `run_to_cap` trains each curriculum stage to its step cap: the plateau and the collapse do not end it (a
+    # comparison run that shows the whole curve). The best checkpoint still hands over to the next stage.
+    run_to_cap: bool = False
     # The level-2 curriculum: the compiled maps to train on and to hold out (never both), or `corpus` for the
     # calibration's split of the stock maps. Teams, rounds per environment and seconds per round, the exam's
     # rounds and seconds, and the PPO iterations of each stage (`level2_iterations`).
@@ -319,7 +333,16 @@ class Trainer:
         c = self.config
         self.net = Level0Net(hidden=c.hidden, initial_log_std=c.initial_log_std)
         self.bc_optimizer = optax.chain(optax.clip_by_global_norm(c.max_grad_norm), optax.adam(c.learning_rate))
-        self.ppo_optimizer = optax.chain(optax.clip_by_global_norm(c.max_grad_norm), optax.adam(c.ppo_learning_rate))
+        # Adam with a unit step: the step size of each iteration comes from `ppo_schedule`, so the optimiser
+        # state (and every checkpoint) has the same shape whether or not the learning rate decays.
+        self.ppo_optimizer = optax.chain(optax.clip_by_global_norm(c.max_grad_norm), optax.adam(1.0))
+        self.ppo_schedule = (
+            optax.linear_schedule(
+                c.ppo_learning_rate, c.ppo_learning_rate * c.ppo_lr_final_fraction, c.ppo_lr_decay_iterations
+            )
+            if c.ppo_lr_decay_iterations > 0
+            else optax.constant_schedule(c.ppo_learning_rate)
+        )
         self.sources = (
             load_sources(Path(c.corpus), c.region_maps or STOCK_MAPS)
             if c.corpus is not None
@@ -405,9 +428,13 @@ class Trainer:
         _, trajectory = jax.lax.scan(body, (env_state, obs), keys)
         return tuple(trajectory)
 
-    def _ppo(self, params: Any, opt_state: Any, env_state: Any, obs: Observation, key: Any) -> tuple[Any, Any, Any]:
+    def _ppo(
+        self, params: Any, opt_state: Any, env_state: Any, obs: Observation, key: Any, *, iteration: Any = 0
+    ) -> tuple[Any, Any, Any]:
+        """One PPO iteration; `iteration` counts the stage's PPO iterations from 0 and sets the learning rate."""
         c = self.config
         x, actions, old_logp, values, rewards = self._collect(params, env_state, obs, key)
+        old_values = values.reshape(-1)
         # Episodes have a fixed length and end at the last step, so nothing is bootstrapped past it.
         discounts = jnp.full_like(rewards, c.gamma).at[-1].set(0.0)
         values = values / c.return_scale
@@ -426,6 +453,9 @@ class Trainer:
             ratio = jnp.exp(log_ratio)
             policy = rlax.clipped_surrogate_pg_loss(ratio, flat_adv, c.clip_epsilon)
             value_loss = jnp.mean((value - targets) ** 2)
+            if c.value_clip is not None:
+                clipped = old_values + jnp.clip(value - old_values, -c.value_clip, c.value_clip)
+                value_loss = jnp.mean(jnp.maximum((value - targets) ** 2, (clipped - targets) ** 2))
             entropy = _entropy(logits, log_std)
             total = policy + c.value_coef * value_loss - c.entropy_coef * entropy
             terms = {
@@ -438,16 +468,28 @@ class Trainer:
             }
             return total, terms
 
-        def epoch(carry: Any, _: Any) -> tuple[Any, Any]:
-            p, s = carry
-            (_, terms), grads = jax.value_and_grad(loss_fn, has_aux=True)(p)
-            updates, s = self.ppo_optimizer.update(grads, s, p)
-            return (optax.apply_updates(p, updates), s), {**terms, "grad_norm": optax.global_norm(grads)}
+        learning_rate = self.ppo_schedule(iteration)
 
-        (params, opt_state), terms = jax.lax.scan(epoch, (params, opt_state), None, length=c.ppo_epochs)
+        def epoch(carry: Any, _: Any) -> tuple[Any, Any]:
+            p, s, stopped = carry
+            (_, terms), grads = jax.value_and_grad(loss_fn, has_aux=True)(p)
+            updates, new_s = self.ppo_optimizer.update(grads, s, p)
+            new_p = optax.apply_updates(p, jax.tree.map(lambda u: u * learning_rate, updates))
+            if c.target_kl is not None:
+                # The KL of the parameters this epoch starts from: past the target, this and later epochs are skipped.
+                stopped = stopped | (terms["kl"] > c.target_kl)
+                new_p = jax.tree.map(lambda new, old: jnp.where(stopped, old, new), new_p, p)
+                new_s = jax.tree.map(lambda new, old: jnp.where(stopped, old, new), new_s, s)
+            logged = {**terms, "grad_norm": optax.global_norm(grads), "updated": 1.0 - stopped.astype(jnp.float32)}
+            return (new_p, new_s, stopped), logged
+
+        start = (params, opt_state, jnp.asarray(False))
+        (params, opt_state, _), terms = jax.lax.scan(epoch, start, None, length=c.ppo_epochs)
+        updated = terms.pop("updated")
         logged = {name: value[-1] for name, value in terms.items()}
+        logged["epochs"] = jnp.sum(updated)
         logged["return"] = jnp.mean(jnp.sum(rewards, axis=0))
-        logged["learning_rate"] = jnp.asarray(c.ppo_learning_rate)
+        logged["learning_rate"] = jnp.asarray(learning_rate)
         logged["episode_length"] = jnp.asarray(float(self.env.steps))
         return params, opt_state, logged
 
@@ -471,7 +513,7 @@ class Trainer:
         def iteration(p: Any, s: Any, step: Any) -> tuple[Any, Any, Any]:
             k_reset, k_play = jax.random.split(jax.random.fold_in(base, step))
             env_state, obs = level0env.reset(k_reset, self.env)
-            return self._ppo(p, s, env_state, obs, k_play)
+            return self._ppo(p, s, env_state, obs, k_play, iteration=step - self.config.bc_steps)
 
         def one(i: Any, carry: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
             p, s, _ = carry

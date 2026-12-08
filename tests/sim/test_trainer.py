@@ -106,6 +106,7 @@ def test_ppo_steps_log_the_training_curve(tmp_path: Path) -> None:
         "explained_variance",
         "grad_norm",
         "learning_rate",
+        "epochs",
         "episode_length",
         "episodes",
         "env_steps",
