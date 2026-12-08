@@ -446,7 +446,7 @@ def test_rules_not_used_at_level_zero_are_listed_apart_greyed_and_never_counted_
         assert page.evaluate("document.querySelectorAll('.unused .pill.no, .unused .mval.no').length") == 0
         assert page.evaluate("getComputedStyle(document.querySelector('.unused')).opacity") != "1"
         assert "pass" in page.text(".verdict")
-||||||| parent of c026ca21 (feat(report): open a dashboard chart full-window on click)
+
 
 def first_stage_page(site_dir: Path) -> str:
     return sorted(p.name for p in site_dir.glob("stage-*.html"))[0]
