@@ -63,19 +63,22 @@ def test_a_config_without_the_rule_keeps_every_setup() -> None:
     assert int(np.sum(setups.kept)) == config.batch
 
 
+def _flags(*values: bool) -> jax.Array:
+    return jnp.asarray(values, jnp.bool_)[:, None]
+
+
 def test_the_hit_rate_in_sight_ignores_the_steps_with_the_target_out_of_sight() -> None:
     # 4 steps x 1 episode: counted in steps 1-3, in sight in steps 1 and 2, hits in steps 0 and 1 and 3.
-    flags = lambda *v: jnp.asarray(v, jnp.bool_)[:, None]  # noqa: E731
     zero = jnp.zeros((4, 1))
     info = StepInfo(
         zero,
-        flags(True, True, False, True),
-        flags(False, True, True, True),
-        flags(False, False, False, False),
-        flags(False, False, False, False),
-        flags(False, False, False, False),
+        _flags(True, True, False, True),
+        _flags(False, True, True, True),
+        _flags(False, False, False, False),
+        _flags(False, False, False, False),
+        _flags(False, False, False, False),
         jnp.zeros((4, 1), jnp.int32),
-        flags(True, True, True, False),
+        _flags(True, True, True, False),
     )
     out = level0env.sight_scores(info, 0.5)
     assert out["hit_rate_in_sight"] == 0.5  # 1 hit in 2 counted steps in sight
