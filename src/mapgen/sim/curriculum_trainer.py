@@ -49,7 +49,7 @@ from typing import Any, Final, Protocol
 
 from mapgen.analyze.output import dumps
 from mapgen.sim.curriculum import CURRICULUM, PLATEAU_RELATIVE, StageDeclaration, curriculum_json, exam_score
-from mapgen.sim.trainer import device_usage, write_log_line
+from mapgen.sim.trainer import TIMING_NAME, device_usage, write_log_line
 
 CURRICULUM_NAME: Final = "curriculum.json"
 STAGES_NAME: Final = "stages.json"
@@ -240,6 +240,15 @@ class CurriculumTrainer:
         write_log_line(self.run_dir, line, timing)
         self._samples, self._since = 0, time.monotonic()
 
+    def _log_setup(self, decl: StageDeclaration, step: int, seconds: float) -> None:
+        """Append the time the stage spent in `start` to `timing.jsonl` (the readers of the log steps skip it).
+        Written only when the run logs steps, as `timing.jsonl` is."""
+        if self.log_every is None:
+            return
+        line = {"phase": "setup", "stage": decl.name, "step": step, "setup_seconds": round(seconds, 3)}
+        with (self.run_dir / TIMING_NAME).open("a", encoding="utf-8") as out:
+            out.write(json.dumps({**line, "time": round(time.time(), 3)}, sort_keys=True) + "\n")
+
     def _save(self, env: StageEnvironment, state: Any, step: int) -> None:
         path = checkpoint_path(self.run_dir, step)
         path.parent.mkdir(exist_ok=True)
@@ -264,6 +273,26 @@ class CurriculumTrainer:
         self._samples += getattr(env, "samples", 0)
         return state, count
 
+    def _begin(
+        self,
+        decl: StageDeclaration,
+        env: StageEnvironment,
+        start: bytes | None,
+        step: int,
+        *,
+        origin: int | None,
+        begun: int | None,
+    ) -> tuple[Any, list[dict[str, Any]], dict[str, Any], int]:
+        """The state a stage starts or resumes from, the exams it has, its status entry and its steps so far."""
+        if begun is None:
+            entry: dict[str, Any] = {"state": "training", "starts_from_checkpoint": origin}
+            state = env.start(start)
+            self.status[decl.name] = entry
+            return state, [], entry, 0
+        exams = [e for e in self.exams if e["stage"] == decl.name]
+        state = env.start(checkpoint_path(self.run_dir, step).read_bytes())
+        return state, exams, self.status[decl.name], step - begun
+
     def _train(
         self,
         decl: StageDeclaration,
@@ -275,17 +304,9 @@ class CurriculumTrainer:
         begun: int | None = None,
     ) -> tuple[StageResult, int]:
         """Train a stage from `start`; `begun` is the step the stage began at when this call resumes it."""
-        exams: list[dict[str, Any]] = []
-        local = 0
-        if begun is None:
-            state = env.start(start)
-            entry: dict[str, Any] = {"state": "training", "starts_from_checkpoint": origin}
-            self.status[decl.name] = entry
-        else:
-            exams = [e for e in self.exams if e["stage"] == decl.name]
-            entry = self.status[decl.name]
-            state = env.start(checkpoint_path(self.run_dir, step).read_bytes())
-            local = step - begun
+        began = time.monotonic()
+        state, exams, entry, local = self._begin(decl, env, start, step, origin=origin, begun=begun)
+        self._log_setup(decl, step, time.monotonic() - began)
         while True:
             state, count = self._advance(decl, env, state, step, local)
             step += count

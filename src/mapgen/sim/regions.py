@@ -23,7 +23,9 @@ derived from game content: it never enters git or anything published.
 
 from __future__ import annotations
 
+import hashlib
 import itertools
+import json
 import re
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
@@ -77,6 +79,9 @@ MESH_SCHEMA: Final = "sim_region_mesh"
 MESH_VERSION: Final = 1
 MESH_SUFFIX: Final = ".simmesh.npz"
 MAP_SUFFIX: Final = ".simmap.json"
+# The saved regions of one sample, beside the run; bump the version when the sampler's output changes.
+CACHE_SCHEMA: Final = "sim_region_sample"
+CACHE_VERSION: Final = 1
 # A map name that names a file inside the folder and nothing else.
 _MAP_NAME: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
@@ -119,6 +124,24 @@ class RegionSource:
         self.mesh = mesh
         self._sight: dict[tuple[int, int], bool] = {}
         self._graph = sim.graph("human")
+        self._digest: str | None = None
+
+    @property
+    def digest(self) -> str:
+        """A hash of everything a sampled region depends on: the areas, the edges and the sight data."""
+        if self._digest is None:
+            h = hashlib.sha256()
+            for area in self.sim.areas:
+                h.update(repr((area.id, [float(x) for x in area.center])).encode())
+            for a, b, data in sorted(self._graph.edges(data=True), key=lambda e: (e[0], e[1])):
+                h.update(repr((a, b, float(data["distance"]), data.get("kind"))).encode())
+            for matrix in (self.sim.visibility, self.sim.ray_visibility):
+                h.update(b"-" if matrix is None else np.ascontiguousarray(matrix).tobytes())
+            if self.mesh is not None:
+                h.update(np.ascontiguousarray(self.mesh.vertices).tobytes())
+                h.update(np.ascontiguousarray(self.mesh.faces).tobytes())
+            self._digest = h.hexdigest()
+        return self._digest
 
     def sees(self, pairs: list[tuple[int, int]]) -> list[bool]:
         """Whether each pair of area ids sees each other, in either direction."""
@@ -177,7 +200,7 @@ def _region(source: RegionSource, name: str, anchor: int, radius: float, max_are
     return Region(name, anchor, ids, centers, neighbors, visible, kinds)
 
 
-def sample_regions(
+def _sample(
     sources: Mapping[str, RegionSource],
     count: int,
     seed: int,
@@ -213,6 +236,102 @@ def sample_regions(
         else:
             raise RegionError(f"no region of at least {min_height_span} units of height found in {TRIES} tries")
     return tuple(regions)
+
+
+_MEMO: dict[str, tuple[Region, ...]] = {}
+# How many times `_sample` ran in this process; tests read it to see that a second start did not build again.
+builds = 0
+
+
+def _encode(regions: tuple[Region, ...], key: str) -> bytes:
+    rows = [
+        {
+            "map_name": r.map_name,
+            "anchor": r.anchor,
+            "area_ids": list(r.area_ids),
+            "centers": [[float(x) for x in c] for c in r.centers],
+            "neighbors": [list(n) for n in r.neighbors],
+            "visible": [[bool(x) for x in v] for v in r.visible],
+            "edge_kinds": [[a, b, k] for (a, b), k in sorted(r.edge_kinds.items())],
+        }
+        for r in regions
+    ]
+    document = {"schema": CACHE_SCHEMA, "version": CACHE_VERSION, "key": key, "regions": rows}
+    return json.dumps(document, sort_keys=True).encode()
+
+
+def _decode(raw: bytes, key: str) -> tuple[Region, ...] | None:
+    """The saved regions, or None when the file is unreadable or was made for other inputs."""
+    try:
+        document = json.loads(raw)
+        if (document["schema"], document["version"], document["key"]) != (CACHE_SCHEMA, CACHE_VERSION, key):
+            return None
+        return tuple(
+            Region(
+                r["map_name"],
+                int(r["anchor"]),
+                tuple(int(a) for a in r["area_ids"]),
+                np.array(r["centers"], np.float32),
+                tuple(tuple(int(i) for i in n) for n in r["neighbors"]),
+                np.array(r["visible"], np.bool_),
+                {(int(a), int(b)): str(k) for a, b, k in r["edge_kinds"]},
+            )
+            for r in document["regions"]
+        )
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def sample_regions(
+    sources: Mapping[str, RegionSource],
+    count: int,
+    seed: int,
+    *,
+    holdout: bool,
+    held_out: Collection[str] | None = None,
+    radius: float = RADIUS,
+    max_areas: int = MAX_AREAS,
+    min_height_span: float = 0.0,
+    cache: Path | None = None,
+) -> tuple[Region, ...]:
+    """`_sample` with a memory of what it drew: the same inputs return the regions already drawn in this
+    process, or those saved in the `cache` folder, and a changed source, count, seed, split or limit draws
+    again (the file name and the key inside it are a hash of all of them)."""
+    global builds  # noqa: PLW0603 - a counter the tests read
+    held = held_out_maps() if held_out is None else frozenset(held_out)
+    names = sorted(sources)
+    inputs = [names, [sources[n].digest for n in names], count, seed, holdout, sorted(held), radius, max_areas]
+    key = hashlib.sha256(json.dumps([*inputs, min_height_span, CACHE_VERSION]).encode()).hexdigest()
+    if key in _MEMO:
+        return _MEMO[key]
+    path = None if cache is None else cache / f"regions-{key[:32]}.json"
+    regions = None
+    if path is not None and path.is_file():
+        regions = _decode(path.read_bytes(), key)
+    if regions is None:
+        builds += 1
+        regions = _sample(
+            sources,
+            count,
+            seed,
+            holdout=holdout,
+            held_out=held,
+            radius=radius,
+            max_areas=max_areas,
+            min_height_span=min_height_span,
+        )
+        if path is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_suffix(".tmp")
+            temporary.write_bytes(_encode(regions, key))
+            temporary.replace(path)
+    _MEMO[key] = regions
+    return regions
+
+
+def clear_memory() -> None:
+    """Forget the regions drawn in this process (the saved files stay)."""
+    _MEMO.clear()
 
 
 def _map_file(folder: Path, name: str, suffix: str) -> Path:
@@ -324,6 +443,7 @@ __all__ = [
     "Region",
     "RegionError",
     "RegionSource",
+    "clear_memory",
     "export_sources",
     "held_out_maps",
     "load_exported_sources",

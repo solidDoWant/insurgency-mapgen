@@ -59,8 +59,18 @@ LEGEND: Final = (
     ("start", "Start", "the green ring is where the bot began"),
     ("goal", "Goal", "the purple diamond is the end of the scripted path"),
     ("hit", "Hit", "the green ring round the target shows a hit on this tick"),
-    ("terrain", "Walls and height", "not drawn: the map shows positions seen from above only"),
+    (
+        "terrain",
+        "Walls and height",
+        "the dark ground is wall; the lighter tiles are walkable ground, and a darker tile is lower",
+    ),
 )
+
+
+def stage_kind(stage: str | None) -> str:
+    """`movement` for a stage that only trains the walk to the goal (it has no target to hit), else `aim`."""
+    word = next((w for w, _ in STAGE_TASKS if stage and w in stage), None)
+    return "movement" if word == "movement" else "aim"
 
 
 def link(step: int, other: int | None = None, episode: int | None = None) -> str:
@@ -110,6 +120,29 @@ def replay_steps(folder: Path) -> list[int]:
     return found
 
 
+def _area_maps(document: Any) -> dict[str, dict[str, Any]]:
+    """The walkable ground the exam rounds were played on, by id: area centres (x, y, z) and the links between them."""
+    raw = document.get("area_maps") if isinstance(document, dict) else None
+    found: dict[str, dict[str, Any]] = {}
+    for index, entry in enumerate(raw if isinstance(raw, list) else []):
+        areas = entry.get("areas") if isinstance(entry, dict) else None
+        links = entry.get("links") if isinstance(entry, dict) else None
+        if not isinstance(areas, list) or not isinstance(links, list):
+            continue
+        if not all(isinstance(a, list) and len(a) >= 3 and all(_is_num(v) for v in a[:3]) for a in areas):
+            continue
+        n = len(areas)
+        pairs = [
+            [int(link[0]), int(link[1])]
+            for link in links
+            if isinstance(link, list)
+            and len(link) == 2
+            and all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v < n for v in link)
+        ]
+        found[str(index)] = {"areas": [[round(float(v), 1) for v in a[:3]] for a in areas], "links": pairs}
+    return found
+
+
 def _episodes(document: Any) -> list[dict[str, Any]]:
     """The episodes of a trajectory file as {bot, target, route}, skipping any that is malformed."""
     if not isinstance(document, dict) or not isinstance(document.get("bot"), list):
@@ -117,6 +150,7 @@ def _episodes(document: Any) -> list[dict[str, Any]]:
     targets = document.get("target_track")
     routes = document.get("route_points")
     hits = document.get("hits")
+    episode_map = document.get("episode_map")
     found = []
     for index, raw in enumerate(document["bot"]):
         bot = _track(raw)
@@ -127,9 +161,11 @@ def _episodes(document: Any) -> list[dict[str, Any]]:
             continue
         route = _track(routes[index], len(bot)) if isinstance(routes, list) and index < len(routes) else None
         flags = hits[index] if isinstance(hits, list) and index < len(hits) else []
+        map_id = episode_map[index] if isinstance(episode_map, list) and index < len(episode_map) else None
         found.append(
             {
                 "index": index,
+                "map": str(map_id) if isinstance(map_id, int) and not isinstance(map_id, bool) else None,
                 "bot": bot,
                 "target": target,
                 "route": route or [],
@@ -231,7 +267,9 @@ def _goal_reached(episode: dict[str, Any]) -> bool | None:
     return math.hypot(x1 - x0, y1 - y0) <= GOAL_RADIUS
 
 
-def _scores(episode: dict[str, Any]) -> dict[str, Any]:
+def _scores(episode: dict[str, Any], kind: str = "aim") -> dict[str, Any]:
+    if kind == "movement":  # a movement stage has no target to hit: its result is the goal and the time
+        return {"hits": 0, "first_hit": None, "ticks": len(episode["bot"])}
     first = next((t for t, h in enumerate(episode["hits"]) if h), None)
     return {"hits": sum(episode["hits"]), "first_hit": first, "ticks": len(episode["bot"])}
 
@@ -251,7 +289,7 @@ def player_data(folder: Path) -> dict[str, Any]:
             k = episode["index"]
             light_path = folder / REPLAY_DIR / f"step-{step:08d}.episode-{k}.light.json"
             light = _read(light_path, folder)
-            entry: dict[str, Any] = {**episode, "score": _scores(episode), "seed": None, "aim": []}
+            entry: dict[str, Any] = {**episode, "seed": None, "aim": []}
             entry["goal_reached"] = _goal_reached(episode)
             ret = returns[k] if isinstance(returns, list) and k < len(returns) else None
             entry["return"] = round(float(ret), 3) if isinstance(ret, int | float) and _is_num(ret) else None
@@ -268,8 +306,28 @@ def player_data(folder: Path) -> dict[str, Any]:
             else:
                 entry.update({"state": "no-record", "full": None})
             episodes.append(entry)
-        stage = next((e["full"]["stage"] for e in episodes if e.get("full")), None) or _stage_at(stage_rows, step)
-        checkpoints.append({"step": step, "dt": dt, "stage": stage, "task": task_text(stage), "episodes": episodes})
+        recorded = document.get("stage")
+        stage = (
+            (recorded if isinstance(recorded, str) else None)
+            or next((e["full"]["stage"] for e in episodes if e.get("full")), None)
+            or _stage_at(stage_rows, step)
+        )
+        kind = stage_kind(stage)
+        for entry in episodes:
+            if kind == "movement":
+                entry["hits"] = [0] * len(entry["bot"])
+            entry["score"] = _scores(entry, kind)
+        checkpoints.append(
+            {
+                "step": step,
+                "dt": dt,
+                "stage": stage,
+                "kind": kind,
+                "task": task_text(stage),
+                "maps": _area_maps(document),
+                "episodes": episodes,
+            }
+        )
     return {
         "schema": DATA_SCHEMA,
         "run": folder.resolve().name,
@@ -294,9 +352,9 @@ def page_body(folder: Path, live: bool) -> str:
         return '<h1>Replay player</h1><p class="muted">No replays yet.</p>'
     controls = (
         '<div class="panel" id="player-controls">'
-        '<button type="button" id="play">Play</button> '
-        '<button type="button" id="back" aria-label="Previous frame">◀|</button> '
-        '<button type="button" id="forward" aria-label="Next frame">|▶</button> '
+        '<button type="button" class="btn primary" id="play">Play</button> '
+        '<button type="button" class="btn" id="back" aria-label="Previous frame">◀|</button> '
+        '<button type="button" class="btn" id="forward" aria-label="Next frame">|▶</button> '
         '<label>Frame <input type="range" id="scrub" min="0" max="0" value="0"></label> '
         '<span id="frame-text"></span> '
         '<label>Speed <select id="speed"><option value="0.25">0.25x</option><option value="0.5">0.5x</option>'
@@ -322,14 +380,16 @@ def page_body(folder: Path, live: bool) -> str:
     )
     views = (
         '<div id="views" class="charts">'
-        '<figure class="view"><figcaption id="title-a"></figcaption><canvas id="canvas-a" width="480" height="480" '
+        '<figure class="view"><figcaption id="title-a"></figcaption><canvas id="canvas-a" width="960" height="640" '
         'aria-label="Replay of the first checkpoint"></canvas><p id="score-a"></p>'
         '<p id="note-a" class="note"></p></figure>'
         '<figure class="view" id="view-b" hidden><figcaption id="title-b"></figcaption><canvas id="canvas-b" '
-        'width="480" height="480" aria-label="Replay of the second checkpoint"></canvas><p id="score-b"></p>'
+        'width="960" height="640" aria-label="Replay of the second checkpoint"></canvas><p id="score-b"></p>'
         '<p id="note-b" class="note"></p></figure></div>'
     )
-    rebuild_button = '<button type="button" id="rebuild" hidden>Re-simulate this episode</button>' if live else ""
+    rebuild_button = (
+        '<button type="button" class="btn" id="rebuild" hidden>Re-simulate this episode</button>' if live else ""
+    )
     inspector = (
         '<div class="panel" id="inspector"><h2>Bot inspector</h2>'
         '<p class="hint" id="inspect-hint">Click a bot on the map to inspect it, or pick it: '
@@ -343,7 +403,7 @@ def page_body(folder: Path, live: bool) -> str:
         '<div id="marks"></div></div></div>'
     )
     return (
-        "<h1>Replay player</h1>"
+        '<div class="page-head"><span class="eyebrow">Replay</span><h1>Replay player</h1></div>'
         f'<div id="player" data-live="self" data-rebuild="{"yes" if live else "no"}">'
         f"{header}{pickers}{controls}{views}{legend}{inspector}</div>"
         f'<script type="application/json" id="player-data">{embed(data)}</script>'

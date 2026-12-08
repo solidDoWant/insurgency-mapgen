@@ -1,8 +1,9 @@
 """The training dashboard as a static site: one page per question, drawn from a run folder.
 
 Pages: `index.html` (the curriculum timeline and alerts), `stage-<name>.html` (one stage: its declared metrics
-against its pass rule), `checkpoints.html` (the checkpoint explorer), `episode-<step>-<k>.html` (the replay
-inspector mock-up) and `run.html` (config, commit, device, rate history, resume command), with `site.css` and
+against its pass rule), `checkpoints.html` (the checkpoint explorer), `episode-<step>-<k>.html` (a redirect to the
+replay player with that episode open) and `run.html` (config, commit, device, rate history, resume command),
+with `site.css` and
 `site.js`. No server, no CDN and no network: plain JavaScript only drives the explorer, and the charts are
 inline SVG. Every text from the run folder is escaped. The same folder gives the same bytes.
 
@@ -28,10 +29,9 @@ from urllib.parse import quote
 
 from mapgen.report import dashboard as base
 from mapgen.report import player
-from mapgen.report.episode_schema import EpisodeSchemaError, validate_full, validate_light
 from mapgen.report.site_charts import HLine, Series, bar_chart, line_chart, number
 from mapgen.report.site_observations import observations_section
-from mapgen.sim.curriculum import CURRICULUM, INSPECTOR_FIELDS, curriculum_json
+from mapgen.sim.curriculum import CURRICULUM, curriculum_json
 from mapgen.sim.curriculum_trainer import best_exam
 from mapgen.sim.metric_help import ARROW, help_for
 
@@ -63,6 +63,8 @@ def timing(folder: Path) -> dict[int, float]:
     for line in base._read_text(path).splitlines():
         try:
             row = json.loads(line)
+            if row.get("phase") == "setup":
+                continue
             if base._is_number(row["step"]) and base._is_number(row["time"]):
                 found[int(row["step"])] = float(row["time"])
         except (ValueError, KeyError, TypeError):
@@ -315,14 +317,14 @@ THEME_SCRIPT: Final = (
 )
 
 
-def _page(run: Run, title: str, active: str, body: str) -> str:
+def _page(run: Run, title: str, active: str, body: str, head: str = "") -> str:
     nav = "".join(
         f'<a href="{href}"{' aria-current="page"' if href == active else ""}>{label}</a>' for href, label in NAV
     )
     return (
         '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        f'<title>{escape(title)}</title>{THEME_SCRIPT}<link rel="stylesheet" href="site.css"></head><body>'
+        f'<title>{escape(title)}</title>{head}{THEME_SCRIPT}<link rel="stylesheet" href="site.css"></head><body>'
         f'<header class="top"><span class="brand">{escape(str(run.config.get("name", run.folder.resolve().name)))}'
         f'</span><nav>{nav}</nav><button class="theme-toggle" type="button">Theme: auto</button></header>'
         f"<main>{body}</main>"
@@ -835,7 +837,7 @@ def _episode_picker(run: Run, stem: str) -> str:
     if not ids:
         return ""
     step = int(stem[5:])
-    href = {k: f"episode-{step}-{escape(k, quote=True)}.html" for k in ids}
+    href = {k: escape(player.link(step, episode=int(k) if k.isdigit() else None), quote=True) for k in ids}
     options = "".join(f'<option value="{href[k]}">Episode {escape(k)}</option>' for k in ids)
     notable = [("first", ids[0]), ("median", ids[len(ids) // 2]), ("last", ids[-1])]
     jumps = " ".join(f'<a href="{href[k]}">{name} ({escape(k)})</a>' for name, k in notable)
@@ -856,8 +858,12 @@ def _replay_files(run: Run, stem: str) -> list[str]:
     for suffix in (".gif", ".mp4", ".json"):
         path = run.folder / "replays" / f"{stem}{suffix}"
         if path.is_file():
-            links.append(f'<a class="btn" href="{_link(path, run)}">{escape(path.name)}</a>')
-    links.append(_episode_picker(run, stem))
+            label = "download replay data" if suffix == ".json" else path.name
+            links.append(
+                f'<a class="btn" href="{_link(path, run)}" title="{escape(path.name, quote=True)}">{escape(label)}</a>'
+            )
+    if step in run.replay_steps:  # the player opens only checkpoints that have a usable replay
+        links.append(_episode_picker(run, stem))
     return links
 
 
@@ -1021,196 +1027,17 @@ def _run_info(run: Run) -> str:
     )
 
 
-MOCK_FLAG: Final = (
-    '<div class="mockflag"><b>MOCK-UP</b><span>Mock-up: the player and its controls come later. '
-    "The panels below show what one re-simulated tick holds.</span></div>"
-)
-
-
-def _head(step: int, k: str, extra: str = "") -> str:
-    return (
-        f'<div class="page-head"><span class="eyebrow">Replay inspector</span>'
-        f"<h1>Replay inspector: step {step}, episode {escape(k)}</h1>{MOCK_FLAG}{extra}</div>"
+def _episode_redirect(run: Run, step: int, k: str) -> str:
+    """The page of an episode: it sends the reader to the player with that episode open."""
+    target = escape(player.link(step, episode=int(k) if k.isdigit() else None), quote=True)
+    body = (
+        '<div class="page-head"><span class="eyebrow">Replay</span>'
+        f"<h1>Step {step}, episode {escape(k)}</h1></div>"
+        f'<p>This episode plays in the replay player. <a class="btn primary" href="{target}">Open the player</a></p>'
     )
-
-
-def _state_card(heading: str, text: str, links: list[tuple[str, str]], bad: bool = False, extra: str = "") -> str:
-    actions = "".join(f'<a class="btn" href="{href}">{escape(label)}</a>' for href, label in links)
-    return (
-        f'<div class="state-card{" bad" if bad else ""}">'
-        f'<div class="big" aria-hidden="true">{"↯" if bad else "⊘"}</div>'
-        f'<div><h2>{heading}</h2><p>{text}</p>{extra}<div class="actions">{actions}</div></div></div>'
-    )
-
-
-def _fields(pairs: list[tuple[str, Any]]) -> str:
-    cells = []
-    for label, value in pairs:
-        text = json.dumps(value, sort_keys=True)
-        wide = ' class="wide"' if len(text) > 24 else ""
-        cells.append(f"<div{wide}><dt>{escape(label)}</dt><dd>{escape(text)}</dd></div>")
-    return f'<dl class="fields">{"".join(cells)}</dl>'
-
-
-def _probs(value: Any) -> str:
-    """The top action probabilities as bars, with the raw record under them."""
-    bars = []
-    if isinstance(value, list):
-        for entry in value:
-            if isinstance(entry, list) and len(entry) == 2 and base._is_number(entry[1]):
-                share = min(1.0, max(0.0, float(entry[1])))
-                bars.append(
-                    f'<div class="prob" style="--p:{share:g}"><span>action {escape(str(entry[0]))}</span>'
-                    f'<span class="track-bar"><i></i></span><span>{number(float(entry[1]))}</span></div>'
-                )
-    return f'<div class="probs">{"".join(bars)}</div><div class="raw">{escape(json.dumps(value, sort_keys=True))}</div>'
-
-
-def _panels(full: dict[str, Any], tick: int) -> list[str]:
-    """The inspector panels of one tick: bot state, the hierarchy and why the bot acted."""
-    state = full["ticks"][tick][0]
-    groups: dict[str, list[tuple[str, Any]]] = {}
-    for name in full["fields"]:
-        group, label = INSPECTOR_FIELDS.get(name, ("other", name))
-        groups.setdefault(group, []).append((label, state[name]))
-    panels = []
-    if "state" in groups:
-        panels.append(
-            '<div class="ipanel"><header><span class="tag">STATE</span><h3>Bot state</h3></header>'
-            f'<div class="body">{_fields(groups["state"])}</div></div>'
-        )
-    levels = [g for g in ("level 2", "level 1", "level 0") if g in groups]
-    if levels:
-        tag = "→".join(f"L{g[-1]}" for g in levels)
-        lvls = "".join(
-            f'<div class="lvl" data-l="L{g[-1]}"><h3>Hierarchy: {g}</h3><dl class="kvs">'
-            + "".join(f"<dt>{escape(a)}</dt><dd>{escape(json.dumps(b, sort_keys=True))}</dd>" for a, b in groups[g])
-            + "</dl></div>"
-            for g in levels
-        )
-        panels.append(
-            f'<div class="ipanel"><header><span class="tag">{tag}</span><h3>Hierarchy</h3></header>'
-            f'<div class="hier">{lvls}</div></div>'
-        )
-    for group in ("why", "other"):
-        if group not in groups:
-            continue
-        probs = ""
-        rest = []
-        for label, value in groups[group]:
-            if label == INSPECTOR_FIELDS["policy_top_actions"][1]:
-                probs = f'<div class="eyebrow tight">{escape(label)}</div>{_probs(value)}<div class="gap"></div>'
-            else:
-                rest.append((label, value))
-        title = "Why it acted (policy and observation)" if group == "why" else "Other fields"
-        panels.append(
-            f'<div class="ipanel why"><header><span class="tag">{"WHY" if group == "why" else "MORE"}</span>'
-            f'<h3>{title}</h3></header><div class="body">{probs}{_fields(rest)}</div></div>'
-        )
-    return panels
-
-
-def _inspector(run: Run, light_path: Path, step: int, k: str) -> str:
-    decls = {d["name"]: d for d in run.stages}
-    try:
-        light = json.loads(base._read_text(light_path))
-        validate_light(light)
-    except (ValueError, EpisodeSchemaError) as error:
-        return _page(
-            run,
-            "Replay inspector",
-            "index.html",
-            _head(step, k) + f'<div class="note">This record is not valid: {escape(str(error))}</div>',
-        )
-    back = [(f"checkpoints.html#ckpt-{step}", f"Checkpoint {step}")]
-    if step not in run.checkpoints:
-        card = _state_card(
-            "This replay can't be rebuilt.",
-            f"Checkpoint {step} is no longer in the run folder, and the episode needs it.",
-            back,
-        )
-        return _page(run, "Replay inspector", "index.html", _head(step, k) + card)
-    full_path = light_path.with_name(light_path.name.replace(".light.", ".full."))
-    if not full_path.is_file():
-        note = '<div class="note">No instrumented output for this episode yet. It is built on demand.</div>'
-        return _page(run, "Replay inspector", "index.html", _head(step, k) + note)
-    full = json.loads(base._read_text(full_path))
-    decl = decls.get(str(full.get("stage")))
-    if decl:
-        back.append((f"stage-{slug(decl['name'])}.html", decl["name"]))
-    try:
-        validate_full(full, tuple(decl["fields"]) if decl else ())
-    except EpisodeSchemaError as error:
-        note = f'<div class="note">This output is not valid: {escape(str(error))}</div>'
-        return _page(run, "Replay inspector", "index.html", _head(step, k) + note)
-    resim = full["resim"]
-    if resim["status"] == "drifted":
-        drift, limit = resim["max_keyframe_error"], resim["tolerance"]
-        top = max(float(drift), float(limit)) * 1.25 or 1.0
-        gauge = (
-            f'<div class="gauge" style="--v:{number(drift)};--lim:{number(limit)};--max:{number(top)}" role="img" '
-            f'aria-label="Drift {number(drift)} units against a limit of {number(limit)}">'
-            '<div class="g-track"><span class="g-val"></span><span class="g-lim"></span></div>'
-            f'<div class="g-axis"><span style="left:0;transform:none">0</span>'
-            f'<span class="l" style="left:{limit / top * 100:.1f}%">limit {number(limit)}</span>'
-            f'<span class="v" style="left:{min(drift / top * 100, 92):.1f}%">drift {number(drift)}</span></div></div>'
-        )
-        card = _state_card(
-            "This re-run drifted.",
-            f"It left the recorded path by {number(drift)} units, and the limit is {number(limit)}. "
-            "The replay is not shown, because it would be wrong.",
-            back,
-            bad=True,
-            extra=gauge,
-        )
-        return _page(run, "Replay inspector", "index.html", _head(step, k) + card)
-    tick = len(full["ticks"]) * 3 // 5
-    context = (
-        f'<p class="muted flush">Stage <code>{escape(full["stage"])}</code> · tick {tick} · '
-        f"bot 0 of {light['bots']}</p>"
-        f'<div class="ctx"><span><b>Stage</b><code>{escape(full["stage"])}</code></span>'
-        f'<span class="now"><b>Tick</b>{tick}</span><span><b>Bot</b>0 of {light["bots"]}</span></div>'
-    )
-    panels = _panels(full, tick)
     return _page(
-        run,
-        "Replay inspector",
-        "index.html",
-        _head(step, k, context)
-        + f'<div class="inspector">{"".join(panels)}</div>'
-        + _section("TIME", "Timeline", _strip(full, tick)),
+        run, "Replay episode", "checkpoints.html", body, head=f'<meta http-equiv="refresh" content="0; url={target}">'
     )
-
-
-def _strip(full: dict[str, Any], tick: int) -> str:
-    """The strip under the replay: health, ammo and event marks of bot 0 over time."""
-    n = len(full["ticks"])
-    last = max(n - 1, 1)
-    series = []
-    for field, cls in (("health", "health"), ("magazine", "ammo")):
-        if field in full["fields"]:
-            series.append(Series(cls, tuple((float(t), float(row[0][field])) for t, row in enumerate(full["ticks"]))))
-    ordered = sorted(full["events"], key=lambda e: (e["tick"], e["type"], e["bot"]))
-    text = ", ".join(f"{escape(e['type'])} at tick {e['tick']}" for e in ordered)
-    marks = "".join(
-        f'<div class="ev {escape(e["type"])}" style="--t:{int(e["tick"])};top:{8 + (int(e["bot"]) % 2) * 44}px">'
-        f'<i class="m"></i><span>{escape(e["type"])}</span><span class="t">{int(e["tick"])}</span></div>'
-        for e in ordered
-    )
-    axis = "".join(f'<span style="--t:{t}">{t}</span>' for t in range(0, last + 1, 10))
-    events = (
-        f'<div class="panel"><div class="events" style="--max:{last}" role="img" '
-        f'aria-label="Events: {escape(text or "none", quote=True)}; selected tick {tick}">'
-        '<div class="ruler"><div class="lane" style="top:15px"></div><div class="lane" style="top:59px"></div>'
-        f'{marks}<div class="cursor" style="--t:{tick}" data-t="{tick}"></div></div>'
-        f'<div class="axis">{axis}</div></div>'
-        f'<p class="muted small">Events: {text or "none"}</p></div>'
-    )
-    title = f"Health and ammo of bot 0 over {n} ticks (selected tick {tick})"
-    chart = (
-        f'<div class="charts wide spaced">{line_chart(title, series, [], "tick", cursor=tick)}</div>' if series else ""
-    )
-    return f'{events}{chart}<p class="muted small">Colours here: teal is health, violet is magazine ammo.</p>'
 
 
 def player_page(run: Run, live: bool = False) -> str:
@@ -1237,9 +1064,7 @@ def build_pages(run: Run) -> dict[str, str]:
         for name in names:
             m = _LIGHT_NAME.match(name)
             if m:
-                files[f"episode-{step}-{m.group(2)}.html"] = _inspector(
-                    run, run.folder / "replays" / name, step, m.group(2)
-                )
+                files[f"episode-{step}-{m.group(2)}.html"] = _episode_redirect(run, step, m.group(2))
     return files
 
 

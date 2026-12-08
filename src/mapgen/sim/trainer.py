@@ -71,7 +71,7 @@ from ruamel.yaml.error import YAMLError
 from mapgen.analyze.output import dumps
 from mapgen.report.episode_schema import LIGHT_SCHEMA
 from mapgen.sim import episode_record, level0env, movementexam
-from mapgen.sim.curriculum import MOVEMENT_REWARD
+from mapgen.sim.curriculum import LEVEL0_MOVEMENT, MOVEMENT_REWARD
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, PIE_CORNER, IntentArrays, idle_intents
 from mapgen.sim.level0env import TARGET, Level0Config, Observation
 from mapgen.sim.level0exam import exam_config
@@ -172,6 +172,9 @@ class TrainConfig(BaseModel):
     # Set at most one of the two.
     region_files: str | None = None
     region_count: int = Field(default=64, ge=1)
+    # A folder that keeps the sampled regions between starts (the curriculum run sets it to `regions/` in the run
+    # folder); a changed source, count, seed or split samples again.
+    region_cache: str | None = None
     # The stock maps the regions come from (all thirteen when empty): at least one held-out and one training map.
     region_maps: tuple[str, ...] = ()
     # `movement` trains the first sub-stage: the reward counts the path only (no hits), and each exam adds the
@@ -368,6 +371,7 @@ class Trainer:
             region_sources=self.sources,
             region_count=c.region_count,
             region_seed=c.seed,
+            region_cache=None if c.region_cache is None else Path(c.region_cache),
             reward_weights=dict(MOVEMENT_REWARD) if c.stage == "movement" else {"path_error": 0.01, "hit": 1.0},
         )
 
@@ -666,6 +670,10 @@ class Trainer:
         assert replay is not None
         return entry, replay
 
+    def _stage_name(self) -> str:
+        """The curriculum stage this run trains: the movement sub-stage when the config says so."""
+        return LEVEL0_MOVEMENT.name if self.config.stage == "movement" else level0env.LEVEL0_STAGE.name
+
     def _write_replay(self, state: _State, played: level0env.Rollout) -> None:
         folder = self.run_dir / REPLAY_DIR
         folder.mkdir(exist_ok=True)
@@ -675,10 +683,22 @@ class Trainer:
             return np.asarray(points, np.float64).transpose(1, 0, 2)  # episodes x steps x 3, Hammer units
 
         bot, target = track(obs.position), track(obs.target_position)
+        # The ground of the rounds: the same reset the exam played from gives each episode's map.
+        env = replace(self._env(self.config.exam_episodes), holdout=False)
+        episode_map = np.asarray(level0env.reset(jax.random.key(self.config.exam_seed), env)[0].map_id)
         document = {
             "schema": REPLAY_SCHEMA,
             "version": REPLAY_VERSION,
             "step": state.step,
+            "stage": self._stage_name(),
+            "area_maps": [
+                {
+                    "areas": np.round(np.asarray(m.centers, np.float64), 1).tolist(),
+                    "links": sorted({(min(a, b), max(a, b)) for a, near in enumerate(m.neighbors) for b in near}),
+                }
+                for m in env.maps()
+            ],
+            "episode_map": episode_map.astype(int).tolist(),
             # The keys that `mapgen sim exam-replays` draws: the bot's track and one target point per
             # episode (where the moving target ends), in its trajectory units of 1,000 Hammer units.
             "time_step": self.env.dt,
@@ -765,7 +785,7 @@ class Trainer:
         usage = device_usage()  # read while the device still runs the queued steps
         line: dict[str, Any] = {
             "step": state.step,
-            "stage": level0env.LEVEL0_STAGE.name,
+            "stage": self._stage_name(),
             "phase": "bc" if state.step <= c.bc_steps else "ppo",
         }
         line.update({name: round(float(value), 6) for name, value in logged.items()})
