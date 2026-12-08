@@ -341,3 +341,28 @@ def test_the_grenade_stage_page_says_it_has_no_replay_and_links_none(tmp_path: P
     page = (out / f"stage-{GRENADES}.html").read_text(encoding="utf-8")
     assert "Grenade episodes are single throws, so this stage has no replay." in page
     assert "watch in the player" not in page
+
+
+def test_a_noisy_run_shows_at_most_three_alerts_and_the_timeline_in_the_first_screen(
+    browser: Browser, tmp_path: Path
+) -> None:
+    folder = tmp_path / "noisy"
+    shutil.copytree(FIXTURE, folder)
+    doc = json.loads((folder / "exams.json").read_text(encoding="utf-8"))
+    template = next(e for e in doc["exams"] if e["stage"] == "level0-moving-targets")
+    for i in range(30):  # a finished stage whose exams wobble up and down
+        wobble = 0.3 if i % 2 else 0.0
+        extra = json.loads(json.dumps(template))
+        extra["step"] = 10_000 + 250 * i
+        extra["phase"] = "bc" if i < 10 else "ppo"
+        for split in ("training", "holdout"):
+            policy = extra[split]["policy"]
+            for key in policy:
+                policy[key] = policy[key] + wobble * (1 if key.endswith("error") else -1)
+        doc["exams"].append(extra)
+    (folder / "exams.json").write_text(json.dumps(doc), encoding="utf-8")
+    out = tmp_path / "site"
+    site.write_site(folder, out)
+    with browser.open((out / "index.html").as_uri(), 1920, 1080) as page:
+        assert page.evaluate("document.querySelectorAll('.alert').length") <= 3
+        assert page.evaluate("document.querySelector('.track').getBoundingClientRect().bottom") <= 1080

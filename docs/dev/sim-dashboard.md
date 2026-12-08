@@ -33,7 +33,7 @@ mapgen sim dashboard tests/fixtures/synthetic_run --site --out /tmp/preview
 
 | Page | Question it answers |
 | --- | --- |
-| `index.html` | Where is the run? Stages in order, grouped by level, with state, start, duration, passing checkpoint and margin. Stage k of n, the step, the ETA, a regression alert and a stalled-metric alert. |
+| `index.html` | Where is the run? Stages in order, grouped by level, with state, start, duration, passing checkpoint and margin. Stage k of n, the step, the ETA ("unknown" until it has a rate), and under the timeline an Alerts box: at most one regression line for the training stage (its main metrics, PPO exams only, below the best at each of the last three exams by more than the exam noise) and a stalled-metric line. A stage page lists every drop. |
 | `stage-NAME.html` | Is it still learning? Did this stage pass, and by how much? Is the hold-out score close to the training score? Which skill settings are weak? Links to the replays. |
 | `checkpoints.html` | Which checkpoint is good? All exams on training and hold-out maps, regressions marked, compare two or more. |
 | `episode-STEP-K.html` | A redirect to the replay player with that episode open. |

@@ -86,9 +86,9 @@ def test_every_exam_row_and_regression_marker_links_to_a_replay_that_loads(run: 
         card = re.search(rf'id="ckpt-{step}".*?</section>', checkpoints, re.S)
         assert card is not None
         assert f'href="player.html?a={step}"' in card.group(0)
-    assert "Regression at step 4500" in overview
-    assert re.search(r"Regression at step 4500.*?player\.html\?a=4500", overview)
-    for target in re.findall(r'href="(player\.html\?a=(\d+))"', checkpoints + overview):
+    stages = "".join(p.read_text(encoding="utf-8") for p in out.glob("stage-*.html"))
+    assert re.search(r'<details class="regression-list">.*?at step 4500.*?player\.html\?a=4500', stages, re.S)
+    for target in re.findall(r'href="(player\.html\?a=(\d+))"', checkpoints + overview + stages):
         assert int(target[1]) in steps
 
 
