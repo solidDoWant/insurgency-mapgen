@@ -37,6 +37,62 @@
       box: document.getElementById("view-b"), ep: null, ck: null }
   };
 
+  // The 3D view: the 3D map viewer in a frame. The player sends it the episode once and the frame on every draw;
+  // the viewer sends back what it shows, kept in `window.view3dState` for the browser tests.
+  var view3d = { box: document.getElementById("view3d-box"), frame: document.getElementById("view3d"),
+    button: document.getElementById("toggle-3d"), ready: false, sent: null };
+  window.view3dState = null;
+  function viewerAddress() {
+    var wanted = query.get("viewer") || "map3d/map3d.html";
+    try {
+      var url = new URL(wanted, location.href);
+      if (["file:", location.protocol].indexOf(url.protocol) < 0) { return null; }
+      if (query.get("map")) { url.searchParams.set("map", query.get("map")); }
+      return url.href;
+    } catch (e) { return null; }
+  }
+  function stanceOf(value) {
+    var text = String(value === null || value === undefined ? "" : value).toLowerCase();
+    return text.indexOf("prone") >= 0 ? "prone" : text.indexOf("crouch") >= 0 ? "crouch" : "stand";
+  }
+  function episode3d(ep) {
+    var full = ep.state === "ok" ? ep.full : null, bots = [ep.bot, ep.target], zs = [ep.bot_z, ep.target_z];
+    var look = [0, 1].map(function (b) {
+      return ep.bot.map(function (_, t) {
+        var row = full && full.ticks[Math.min(t, full.ticks.length - 1)][b];
+        var aim = row && full.fields.indexOf("aim") >= 0 && Array.isArray(row.aim) ? row.aim : null;
+        var stance = row && full.fields.indexOf("stance") >= 0 ? stanceOf(row.stance) : "stand";
+        return { aim: aim, stance: stance };
+      });
+    });
+    return { kind: "episode", dt: views.a.ck ? views.a.ck.dt : 0.1, eyeHeights: DATA.eye_heights,
+      bots: [0, 1].map(function (b) {
+        return { points: bots[b].map(function (p, t) { return [p[0], p[1], zs[b][t]]; }), look: look[b] };
+      }), hits: ep.hits, fire: ep.aim };
+  }
+  function sync3d() {
+    if (view3d.box.hidden || !view3d.ready) { return; }
+    var v = views.a, target = view3d.frame.contentWindow;
+    if (!v.ep || !target) { return; }
+    if (view3d.sent !== v.ep) { target.postMessage(episode3d(v.ep), "*"); view3d.sent = v.ep; }
+    target.postMessage({ kind: "frame", frame: Math.min(Math.floor(state.frame), v.ep.bot.length - 1),
+      selected: state.picked ? state.bot : null }, "*");
+  }
+  window.addEventListener("message", function (e) {
+    if (e.source === view3d.frame.contentWindow && e.data && e.data.kind === "state") { window.view3dState = e.data; }
+  });
+  view3d.frame.addEventListener("load", function () { view3d.ready = true; view3d.sent = null; sync3d(); });
+  view3d.button.addEventListener("click", function () {
+    view3d.box.hidden = !view3d.box.hidden;
+    view3d.button.setAttribute("aria-pressed", String(!view3d.box.hidden));
+    if (!view3d.box.hidden && !view3d.frame.getAttribute("src")) {
+      var address = viewerAddress();
+      if (address) { view3d.frame.setAttribute("src", address); }
+      else { document.getElementById("view3d-note").textContent = "The viewer address is not usable."; }
+    }
+    sync3d();
+  });
+
   function option(select, value, text) {
     var o = document.createElement("option");
     o.value = String(value);
@@ -277,6 +333,7 @@
     scrub.value = String(Math.floor(state.frame));
     frameText.textContent = "frame " + Math.floor(state.frame) + " of " + (frames() - 1);
     drawTimeline();
+    sync3d();
   }
 
   function fillBots() {

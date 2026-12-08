@@ -430,10 +430,25 @@ def load_sources(corpus: Path, names: Collection[str] = STOCK_MAPS) -> dict[str,
     return sources
 
 
+def write_mesh(path: Path, mesh: CollisionMesh) -> None:
+    """Write a collision mesh as `export_sources` does, with a mark for each face that comes from a static prop."""
+    write_npz(
+        path,
+        {
+            "schema": np.array(MESH_SCHEMA),
+            "version": np.array(MESH_VERSION),
+            "vertices": mesh.vertices,
+            "faces": mesh.faces,
+            "prop_faces": mesh.prop_faces,
+        },
+    )
+
+
 def export_sources(corpus: Path, out: Path, names: Collection[str] = STOCK_MAPS) -> list[Path]:
     """Write, for each corpus map in `names`, what `load_exported_sources` reads into `out`: the simulator map
     files (`<map>.simmap.json`, `<map>.simvis.npy`, `<map>.simray.npy`) and the collision mesh with the static
-    props applied (`<map>.simmesh.npz`). Copies no file of the corpus. Returns the files written, sorted."""
+    props applied (`<map>.simmesh.npz`, with a mark on each face that comes from a prop). Copies no file of the
+    corpus. Returns the files written, sorted."""
     written: list[Path] = []
     for name in sorted(names):
         mesh_path = _map_file(out, name, MESH_SUFFIX)
@@ -442,15 +457,7 @@ def export_sources(corpus: Path, out: Path, names: Collection[str] = STOCK_MAPS)
             raise RegionError(f"the simulator map of {name!r} is named {sim.map_name!r}")
         out.mkdir(parents=True, exist_ok=True)
         map_path = write_sim_map(sim, out)
-        write_npz(
-            mesh_path,
-            {
-                "schema": np.array(MESH_SCHEMA),
-                "version": np.array(MESH_VERSION),
-                "vertices": mesh.vertices,
-                "faces": mesh.faces,
-            },
-        )
+        write_mesh(mesh_path, mesh)
         written += [map_path, visibility_path(map_path), mesh_path]
         if sim.ray_visibility is not None:
             written.append(ray_visibility_path(map_path))
@@ -483,7 +490,10 @@ def _read_mesh(path: Path) -> CollisionMesh:
         raise RegionError(f"{path}: a face names a vertex the mesh does not have")
     if not np.isfinite(vertices).all():
         raise RegionError(f"{path}: a vertex is not finite")
-    return CollisionMesh(vertices, faces)
+    marks = arrays.get("prop_faces")  # absent in older exports: no face is marked
+    if marks is not None and (marks.dtype != np.bool_ or marks.shape != (len(faces),)):
+        raise RegionError(f"{path}: the prop face marks have the wrong shape or type")
+    return CollisionMesh(vertices, faces, marks)
 
 
 def load_exported_sources(folder: Path, names: Collection[str] = STOCK_MAPS) -> dict[str, RegionSource]:
@@ -522,4 +532,5 @@ __all__ = [
     "load_exported_sources",
     "load_sources",
     "sample_regions",
+    "write_mesh",
 ]
