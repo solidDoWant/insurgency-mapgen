@@ -31,6 +31,7 @@ from mapgen.report import player
 from mapgen.report.episode_schema import EpisodeSchemaError, validate_full, validate_light
 from mapgen.report.site_charts import HLine, Series, bar_chart, line_chart, number
 from mapgen.sim.curriculum import CURRICULUM, INSPECTOR_FIELDS, curriculum_json
+from mapgen.sim.metric_help import ARROW, help_for
 
 STATES: Final = ("not started", "training", "exam pending", "passed", "failed", "capped")
 STATE_MARK: Final = {
@@ -222,23 +223,67 @@ def _check(decl: dict[str, Any], exam: dict[str, Any], warm: dict[str, Any] | No
     return results
 
 
-def _regressions(run: Run) -> set[int]:
-    """Steps whose exam is worse than the previous exam of the same stage on the stage's main metric."""
-    found: set[int] = set()
-    for decl in run.stages:
-        if not decl.get("rules"):
-            continue
-        key = decl["rules"][0]["metric"]
-        sign = 1.0 if next(m["better"] for m in decl["metrics"] if m["key"] == key) == "higher" else -1.0
-        previous: float | None = None
-        for exam in _exams_of(run, decl["name"]):
-            value = _score(exam, "training", "policy", key)
-            if value is None:
-                continue
-            if previous is not None and sign * (previous - value) > REGRESSION_DROP * max(abs(previous), 1e-9):
-                found.add(int(exam["step"]))
-            previous = value
+@dataclass(frozen=True)
+class Regression:
+    """A metric of a stage that is worse at one exam than at the best earlier exam of the same stage."""
+
+    stage: str
+    key: str
+    label: str
+    better: str
+    step: int
+    value: float
+    best: float
+    best_step: int
+
+    @property
+    def text(self) -> str:
+        arrow = ARROW[self.better]
+        return (
+            f"{self.label} is {number(self.value)} at step {self.step}, {number(abs(self.value - self.best))} "
+            f"{'below' if self.better == 'higher' else 'above'} the best checkpoint "
+            f"(step {self.best_step}, {number(self.best)}); better {arrow}"
+        )
+
+
+def regressions_of(series: list[tuple[int, float]], better: str) -> list[tuple[int, float, int, float]]:
+    """(step, value, best step, best value) for each point worse than the best earlier point by more than
+    `REGRESSION_DROP` of it. Worse is lower for a higher-is-better metric and higher for a lower-is-better one."""
+    sign = 1.0 if better == "higher" else -1.0
+    found = []
+    best: tuple[int, float] | None = None
+    for step, value in series:
+        if best is not None and sign * (best[1] - value) > REGRESSION_DROP * max(abs(best[1]), 1e-9):
+            found.append((step, value, best[0], best[1]))
+        if best is None or sign * (value - best[1]) > 0:
+            best = (step, value)
     return found
+
+
+def _regressions(run: Run) -> list[Regression]:
+    """Every regression, per stage and per metric, on the training exam of the policy."""
+    found: list[Regression] = []
+    for decl in run.stages:
+        exams = _exams_of(run, decl["name"])
+        for metric in decl["metrics"]:
+            points = [
+                (int(e["step"]), v) for e in exams if (v := _score(e, "training", "policy", metric["key"])) is not None
+            ]
+            help_ = help_for(metric["key"])
+            label = help_.variant_label if help_ else str(metric["label"])
+            for step, value, best_step, best in regressions_of(points, metric["better"]):
+                found.append(
+                    Regression(decl["name"], metric["key"], label, metric["better"], step, value, best, best_step)
+                )
+    return found
+
+
+def _marks(run: Run, stage: str, key: str) -> list[Regression]:
+    return [r for r in _regressions(run) if r.stage == stage and r.key == key]
+
+
+def _bad(marks: list[Regression]) -> tuple[tuple[float, str], ...]:
+    return tuple((float(r.step), r.text) for r in marks)
 
 
 def _stalled(run: Run, stage: str) -> list[str]:
@@ -247,6 +292,12 @@ def _stalled(run: Run, stage: str) -> list[str]:
         return []
     keys = sorted({k for r in rows for k, v in r.items() if k not in base._SPECIAL_METRICS and base._is_number(v)})
     return [k for k in keys if all(base._is_number(r.get(k)) for r in rows) and len({r[k] for r in rows}) == 1]
+
+
+def stage_title(name: str) -> str:
+    """A stage's id as a title: `level0-1-movement` is "Movement"."""
+    words = re.sub(r"^level\d+-(\d+-)?", "", name).replace("-", " ")
+    return words[:1].upper() + words[1:] if words else name
 
 
 def _link(target: Path, run: Run) -> str:
@@ -338,7 +389,8 @@ def _timeline(run: Run) -> str:
                 f'<li class="tstage {TRACK_CLASS[state]}"><div class="rail"><span class="node" aria-hidden="true">'
                 f'{NODE[state]}</span></div><div class="tcard"><div class="tcard-top">'
                 f'<span class="eyebrow">Stage {number_}</span></div>'
-                f'<a class="tname" href="stage-{slug(decl["name"])}.html">{escape(decl["name"])}</a>'
+                f'<a class="tname" href="stage-{slug(decl["name"])}.html" title="{escape(decl["name"], quote=True)}">'
+                f"{escape(stage_title(decl['name']))}</a>"
                 f"{_badge(state)}{facts_html}</div></li>"
             )
         title = escape(LEVEL_NAMES.get(level, f"Level {level}"))
@@ -360,6 +412,8 @@ def _trend(values: list[float], better: str) -> str:
     sign = 1.0 if better == "higher" else -1.0
     tail = values[-max(2, len(values) // 4) :]
     span = (max(values) - min(values)) or 1.0
+    if span < REGRESSION_DROP * max(abs(v) for v in values):  # inside the noise of the exam: not a trend
+        return "has levelled off"
     change = sign * (tail[-1] - tail[0]) / span
     if change > 0.02:
         return "is still improving"
@@ -416,12 +470,12 @@ def overview(run: Run) -> str:
         stats = _stat("Stopped", f"level {unbuilt_level} not built yet", escape(str(unbuilt)), "now")
     elif current in names:
         where = (
-            f"Stage {names.index(current) + 1} of {len(names)}: {escape(str(current))}"
+            f"Stage {names.index(current) + 1} of {len(names)}: {escape(stage_title(str(current)))}"
             f" · step {int(run.status.get('step', 0))}"
         )
-        stats = _stat("Stage", f"{names.index(current) + 1} of {len(names)}", escape(str(current)), "now") + _stat(
-            "Step", str(int(run.status.get("step", 0)))
-        )
+        stats = _stat(
+            "Stage", f"{names.index(current) + 1} of {len(names)}", escape(stage_title(str(current))), "now"
+        ) + _stat("Step", str(int(run.status.get("step", 0))))
         eta, rate = _progress(run, str(current)) if run.rows else (None, None)
         if base._is_number(run.status.get("eta_seconds")):
             eta = float(run.status["eta_seconds"])
@@ -432,10 +486,11 @@ def overview(run: Run) -> str:
         if rate is not None:
             stats += _stat("Rate", f"{rate:.0f} episodes per minute")
     alerts = []
-    for step in sorted(_regressions(run)):
+    for reg in _regressions(run):
         alerts.append(
-            f'<div class="alert bad" role="listitem"><span class="ico">✘ Regression</span><div>Regression at step '
-            f'{step}: <a href="checkpoints.html#ckpt-{step}">see the checkpoint</a>{_watch(run, step)}.</div></div>'
+            f'<div class="alert bad" role="listitem"><span class="ico">✘ Regression</span><div>'
+            f"Regression at step {reg.step}: {escape(reg.text)}. "
+            f'<a href="checkpoints.html#ckpt-{reg.step}">See the checkpoint</a>{_watch(run, reg.step)}.</div></div>'
         )
     if current in names:
         for key in _stalled(run, str(current)):
@@ -450,7 +505,7 @@ def overview(run: Run) -> str:
         stats += _stat("Elo", number(elo[-1][1]), _delta([p[1] for p in elo], elo[-2][0]))
         chart = line_chart(
             f"Elo is {verdict}: {number(elo[0][1])} to {number(elo[-1][1])}",
-            [Series("train", tuple(elo), bad=frozenset(float(b) for b in _regressions(run)))],
+            [Series("train", tuple(elo))],
             [],
         )
     return _page(
@@ -462,7 +517,16 @@ def overview(run: Run) -> str:
         + (f'<div class="stats">{stats}</div>' if stats else "")
         + (f'<div class="alerts" role="list">{"".join(alerts)}</div>' if alerts else "")
         + _timeline(run)
-        + _section("RATING", "Rating", f'<div class="charts wide">{chart}</div>'),
+        + (
+            _section(
+                "RATING",
+                "Rating",
+                '<p class="muted">Elo of the policy at each exam: a rating from games against earlier checkpoints. '
+                f'It should go up.</p><div class="charts wide">{chart}</div>',
+            )
+            if chart
+            else ""
+        ),
     )
 
 
@@ -526,7 +590,7 @@ def _strip_of_stages(run: Run, current: str) -> str:
         sep = '<li class="sep" aria-hidden="true"></li>' if number_ > 1 else ""
         items.append(
             f'{sep}<li class="{kind}"><a href="stage-{slug(decl["name"])}.html"{aria} title="{STATE_MARK[state]}">'
-            f'<span class="dot"></span>{number_} · {escape(decl["name"])}</a></li>'
+            f'<span class="dot"></span>{number_} · {escape(stage_title(decl["name"]))}</a></li>'
         )
     return f'<ol class="strip" aria-label="All stages">{"".join(items)}</ol>'
 
@@ -575,22 +639,33 @@ def _empty_group(items: list[tuple[str, str]]) -> str:
     )
 
 
-def _learning(
-    run: Run, state: str, metrics: dict[str, Any], rows: list[dict[str, Any]], bad: set[int] | frozenset[int]
-) -> str:
-    """The training curves of a stage, with the empty ones folded into one list that says why."""
-    learn = [_kpis(metrics, rows), '<div class="charts">']
+def _learning(run: Run, state: str, metrics: dict[str, Any], rows: list[dict[str, Any]], stage: str) -> str:
+    """The key figures and the training curves of a stage, the per-kind variants grouped under their family;
+    the empty curves are folded into one list that says why."""
+    learn = [_kpis(metrics, rows)]
+    groups: dict[str, list[str]] = {}
     unfilled: list[tuple[str, str]] = []
     for key, metric in metrics.items():
+        info = help_for(key)
+        name_ = info.variant_label if info else str(metric["label"])
         points = tuple((float(r["step"]), float(r[key])) for r in rows if base._is_number(r.get(key)))
         if not points:
-            unfilled.append((metric["label"], _no_training_reason(run, state, rows)))
+            unfilled.append((name_, _no_training_reason(run, state, rows)))
             continue
-        title = f"{metric['label']} {_trend([p[1] for p in points], metric['better'])}"
-        learn.append(
-            line_chart(title, [Series("train", points, bad=frozenset(x for x, _ in points if int(x) in bad))], [])
+        title = f"{name_} {_trend([p[1] for p in points], metric['better'])}"
+        chart = line_chart(
+            title, [Series("train", points, bad=_bad(_marks(run, stage, key)))], [], better=metric["better"]
         )
-    learn.append("</div>")
+        groups.setdefault(info.family if info else key, []).append(chart)
+    for family, charts_ in groups.items():
+        info = help_for(family)
+        head = (
+            f'<h3 class="metric-head" title="{escape(info.description, quote=True)}">{escape(info.label)} '
+            f'<span class="dir">better {info.arrow}</span></h3><p class="muted">{escape(info.description)}.</p>'
+            if info
+            else ""
+        )
+        learn.append(f'<div class="metric-group">{head}<div class="charts">{"".join(charts_)}</div></div>')
     learn.append(_empty_group(unfilled))
     return "".join(learn)
 
@@ -602,15 +677,14 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
     metrics = {m["key"]: m for m in decl["metrics"]}
     rows = [r for r in run.rows if r.get("stage") == name]
     exams = _exams_of(run, name)
-    bad = _regressions(run)
     level = LEVEL_NAMES.get(int(decl.get("level", 0)), "")
     number_ = [d["name"] for d in run.stages].index(name) + 1
     body = [
         f'<div class="page-head">{_strip_of_stages(run, name)}<span class="eyebrow">Stage {number_} · {escape(level)}'
-        f'</span><div class="title-row"><h1 class="mono">{escape(name)}</h1>{_badge(state)}</div>'
-        f'<p class="muted">{escape(level)} · {STATE_MARK[state]}</p></div>'
+        f'</span><div class="title-row"><h1>{escape(stage_title(name))}</h1>{_badge(state)}</div>'
+        f'<p class="muted"><code>{escape(name)}</code> · {escape(level)} · {STATE_MARK[state]}</p></div>'
     ]
-    learn = _learning(run, state, metrics, rows, bad)
+    learn = _learning(run, state, metrics, rows, name)
     body.append(_section("01", "Is it still learning?", learn))
     warm = exams[0] if exams else None
     if not exams:
@@ -660,10 +734,17 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
             if train and hold:
                 worse = (hold[-1][1] < train[-1][1]) == (metric["better"] == "higher")
                 gap = f"; hold-out is {abs(train[-1][1] - hold[-1][1]):.3g} {'below' if worse else 'above'} training"
-            marks = frozenset(float(b) for b in bad)
-            series = [Series("train", train, bad=marks), Series("hold", hold)]
+            series = [Series("train", train, bad=_bad(_marks(run, name, key))), Series("hold", hold)]
+            info = help_for(key)
+            shown = info.variant_label if info else str(metric["label"])
             charts.append(
-                line_chart(f"{metric['label']} {verdict} its rule{gap}", series, lines, better=metric["better"])
+                line_chart(
+                    f"{shown}: {verdict} its rule{gap}",
+                    series,
+                    lines,
+                    better=metric["better"],
+                    sub=info.description if info else None,
+                )
             )
         body.append(
             _section(
@@ -768,7 +849,7 @@ def _checkpoint_timeline(run: Run, bad: set[int]) -> str:
         state = state if state in STATES else "not started"
         bands.append(
             f'<a class="tl-band" style="grid-column:{i + 1} / {j + 1}" href="stage-{slug(stage)}.html" '
-            f'title="{escape(stage, quote=True)}">{escape(stage)}{_badge(state)}</a>'
+            f'title="{escape(stage, quote=True)}">{escape(stage_title(stage))}{_badge(state)}</a>'
         )
         i = j
     for k, exam in enumerate(run.exams):
@@ -787,7 +868,7 @@ def _checkpoint_timeline(run: Run, bad: set[int]) -> str:
 
 
 def _checkpoints(run: Run) -> str:
-    bad = _regressions(run)
+    bad = {r.step for r in _regressions(run)}
     decls = {d["name"]: d for d in run.stages}
     cards = []
     for exam in run.exams:
@@ -807,7 +888,8 @@ def _checkpoints(run: Run) -> str:
         cards.append(
             f'<section class="ckpt{" regression" if step in bad else ""}" id="ckpt-{step}" data-step="{step}">'
             f'<div class="ckpt-head"><div><div class="ckpt-step"><small>Step</small>{step}</div>'
-            f'<div class="stage-name">{escape(str(exam.get("stage", "")))}</div></div>'
+            f'<div class="stage-name" title="{escape(str(exam.get("stage", "")), quote=True)}">'
+            f"{escape(stage_title(str(exam.get('stage', ''))))}</div></div>"
             '<div class="ckpt-tools"><label class="pick-wrap"><input type="checkbox" class="pick"> Compare</label>'
             f"{flag}</div></div>"
             '<div class="table-wrap"><table><thead><tr><th rowspan="2"></th><th colspan="2" class="grp train">'
@@ -815,27 +897,44 @@ def _checkpoints(run: Run) -> str:
             '<th class="num">scripted</th><th class="num">policy</th><th class="num">scripted</th></tr></thead>'
             f'<tbody>{"".join(rows)}</tbody></table></div><div class="foot">{links}</div></section>'
         )
-    gaps = []
-    for exam in run.exams:
-        decl = decls.get(str(exam.get("stage")))
-        if not decl or not decl["rules"]:
+    gaps: list[tuple[float, float]] = []
+    gap_marks: list[tuple[float, str]] = []
+    for decl in run.stages:
+        if not decl["rules"]:
             continue
         key = decl["rules"][0]["metric"]
-        t, h = _score(exam, "training", "policy", key), _score(exam, "holdout", "policy", key)
-        if t is not None and h is not None:
-            gaps.append((float(exam["step"]), abs(t - h) / max(abs(t), 1e-9) * 100))
+        stage_gaps = []
+        for exam in _exams_of(run, decl["name"]):
+            t, h = _score(exam, "training", "policy", key), _score(exam, "holdout", "policy", key)
+            if t is not None and h is not None:
+                stage_gaps.append((int(exam["step"]), abs(t - h) / max(abs(t), 1e-9) * 100))
+        gaps.extend((float(step), gap) for step, gap in stage_gaps)
+        for step, value, best_step, best in regressions_of(stage_gaps, "lower"):
+            gap_marks.append(
+                (
+                    float(step),
+                    f"Hold-out gap grew to {value:.1f}% at step {step}, from the best {best:.1f}% "
+                    f"at step {best_step} ({decl['name']}); better ↓",
+                )
+            )
+    gaps.sort()
     gap_section = ""
     if gaps:
         chart = line_chart(
             f"Hold-out trails training by {gaps[-1][1]:.1f}% at the latest checkpoint",
-            [Series("hold", tuple(gaps), bad=frozenset(float(b) for b in bad))],
+            [Series("hold", tuple(gaps), bad=tuple(sorted(gap_marks)))],
             [],
             "step (gap in %)",
             unit="%",
-            sub="Gap between training and hold-out, in % of training. Lower is better: hold-out is tracking training.",
+            better="lower",
+            sub=(
+                "Exam score on maps the bot trains on against maps it never sees, as the gap in % of the training "
+                "score. If the training score rises and the hold-out score does not, the bot is memorising maps, "
+                "not learning. A falling line is good: hold-out is keeping up with training."
+            ),
             floor_zero=True,
         )
-        gap_section = _section("GAP", "Is hold-out tracking training?", f'<div class="charts wide">{chart}</div>')
+        gap_section = _section("GAP", "Is the bot memorising maps?", f'<div class="charts wide">{chart}</div>')
     body = (
         '<div class="page-head"><span class="eyebrow">Checkpoint explorer</span><h1>Checkpoints</h1>'
         '<p class="lede">Tick two or more checkpoints to compare them. A red mark is a regression.</p></div>'

@@ -274,3 +274,15 @@ def test_the_timing_lines_give_the_samples_per_second_of_the_ppo_steps(tmp_path:
     assert [line["step"] for line in ppo] == [15, 20]
     assert all(line["samples_per_second"] > 0 for line in ppo)
     assert all("samples_per_second" not in line for line in lines if line["step"] <= 10)  # no episodes played
+
+
+def test_the_recorded_trajectories_carry_one_return_per_episode(tmp_path: Path) -> None:
+    folder = _run_dir(tmp_path, "run")
+    trainer.train(folder)
+    exams = json.loads((folder / "exams.json").read_text(encoding="utf-8"))
+    exams = exams["exams"] if isinstance(exams, dict) else exams
+    for exam in exams:
+        document = json.loads((folder / "replays" / f"step-{exam['step']:08d}.json").read_text(encoding="utf-8"))
+        returns = document["returns"]
+        assert len(returns) == len(document["bot"])
+        assert abs(float(np.mean(returns)) - exam["training"]["policy"]["return"]) < 1e-3
