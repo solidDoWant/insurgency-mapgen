@@ -37,7 +37,7 @@ from mapgen.sim import grenadeenv, grenadeexam
 from mapgen.sim.curriculum import THROW_KINDS
 from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, Action, Episode, scripted_policy
 from mapgen.sim.level0env import Level0Config
-from mapgen.sim.trainer import FEATURES, TrainConfig, Trainer, _State
+from mapgen.sim.trainer import FEATURES, TrainConfig, Trainer, _State, restore_checked
 
 ACTIONS = 4
 THROW_FEATURES = 3 + len(GRENADES) + len(GEOMETRIES)
@@ -176,12 +176,10 @@ class GrenadeEnvironment:
         if checkpoint is not None:
             stored = serialization.msgpack_restore(checkpoint)["params"]
             if "throw" in stored:
-                params = serialization.from_bytes(
-                    {"params": {"level0": level0, "throw": self._fresh_head()}}, checkpoint
-                )
+                params = restore_checked({"params": {"level0": level0, "throw": self._fresh_head()}}, checkpoint)
                 params = params["params"]
                 return _State(params, self.update_optimizer.init(params["throw"]), 0)
-            level0 = serialization.from_bytes({"params": level0}, checkpoint)["params"]
+            level0 = self.trainer.params_from_bytes(checkpoint)
         params = {"level0": level0, "throw": self._fresh_head()}
         opt_state = self.optimizer.init(params["throw"])
         for index in range(self.config.bc_steps):

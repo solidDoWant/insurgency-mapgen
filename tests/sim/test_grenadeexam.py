@@ -213,7 +213,8 @@ def test_a_level0_checkpoint_keeps_every_weight_it_has_and_training_never_change
 
 
 def test_behaviour_cloning_brings_the_network_to_the_scripted_throw() -> None:
-    env = _environment(bc_steps=400, hidden=16)
+    # Enough steps that the bound does not hang on the random start of the frozen level-0 trunk.
+    env = _environment(bc_steps=600, hidden=16)
     state = env.start(None)
     ep = env._episodes(5, env.train_config)
     learned = env._greedy(state.params, jnp.asarray(grenadestage.features(ep)))

@@ -3,15 +3,18 @@
 The environment is the level-0 curriculum stage of `mapgen.sim.level0env`: one learning bot follows a
 route on a micro-map and shoots at a passive target, with skill knobs sampled per episode. The policy is
 small and reactive: a Flax MLP reads the current observation only (relative positions of the next
-waypoint, the route's point and the target, the view angles, the episode time and the knobs). It gives a
-Gaussian move offset and two Bernoulli choices, aim at the target and fire. A separate MLP head gives the
-value.
+waypoint, the route's point and the target as seen `tracking_lag` seconds ago, the view angles, the episode
+time, the knobs, the target's velocity relative to the bot and the view's yaw and pitch rates). It gives a
+Gaussian move offset, a Gaussian view change (yaw and pitch for the tick, like a mouse; the motor clips it to
+the turn limit) and Bernoulli choices: fire, peek, pie corner and side. There is no aim choice: the policy
+aims by turning its view (the operator's decision on the level-0 gate). A separate MLP head gives the value.
 
 Training has two parts, counted on one step axis:
 
 1. Steps 1 to `bc_steps`: behaviour cloning of `level0env.scripted_policy` on scripted episodes of the
-   training maps (mean squared error on the move offset, cross-entropy on the choices, and the value on
-   the scripted returns). The checkpoint at `bc_steps` is the warm start.
+   training maps, its aim given as the teacher's view change (`level0env.teacher_view`): mean squared error
+   on the move offset and the view change, cross-entropy on the choices, and the value on the scripted
+   returns. The checkpoint at `bc_steps` is the warm start.
 2. Each later step is one PPO iteration: a batch of whole episodes played on the device (`lax.scan` over
    `level0env.step`, no host transfer inside), then `ppo_epochs` full-batch updates.
 
@@ -73,8 +76,9 @@ from mapgen.report.episode_schema import LIGHT_SCHEMA
 from mapgen.sim import episode_record, level0env, movementexam
 from mapgen.sim.curriculum import LEVEL0_MOVEMENT, MOVEMENT_REWARD
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, PIE_CORNER, IntentArrays, idle_intents
-from mapgen.sim.level0env import TARGET, Level0Config, Observation
+from mapgen.sim.level0env import TARGET, Level0Config, Observation, Policy
 from mapgen.sim.level0exam import exam_config
+from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.micromaps import SPACING
 from mapgen.sim.regions import STOCK_MAPS, load_exported_sources, load_sources
 
@@ -97,10 +101,15 @@ REPLAY_UNITS: Final = 1000.0  # Hammer units per trajectory unit of the replay v
 
 # Positions reach the network relative to the bot and in units of the micro-maps' area spacing.
 SCALE: Final = SPACING
-FEATURES: Final = 3 * 3 + 5 + len(level0env.KNOBS)
+# Velocities reach the network in units of the run speed, view rates in units of `VIEW_RATE_SCALE`.
+VELOCITY_SCALE: Final = MAX_SPEED
+VIEW_RATE_SCALE: Final = 360.0
+FEATURES: Final = 3 * 3 + 5 + len(level0env.KNOBS) + 3 + 2
 MOVE: Final = 3
-CHOICES: Final = 5  # aim at the target, fire, peek, pie corner, side (set: right, clear: left)
-ACTION: Final = MOVE + CHOICES
+VIEW: Final = 2  # the yaw and pitch change of the tick, in units of `episode_record.VIEW_SCALE` degrees
+GAUSSIAN: Final = MOVE + VIEW
+CHOICES: Final = 4  # fire, peek, pie corner, side (set: right, clear: left)
+ACTION: Final = GAUSSIAN + CHOICES
 LOG_2PI_E: Final = math.log(2 * math.pi * math.e)
 
 
@@ -250,50 +259,93 @@ def read_config(path: Path) -> TrainConfig:
 
 
 def features(obs: Observation) -> Any:
-    """The network input of each observation in a batch: FEATURES numbers."""
+    """The network input of each observation in a batch: FEATURES numbers. The target is where the bot saw it
+    `tracking_lag` seconds ago, never where it is now."""
 
     def relative(point: Any) -> Any:
         return (point - obs.position) / SCALE
 
     yaw, pitch = jnp.deg2rad(obs.yaw), jnp.deg2rad(obs.pitch)
     angles = jnp.stack([jnp.sin(yaw), jnp.cos(yaw), jnp.sin(pitch), jnp.cos(pitch), obs.time], axis=-1)
-    parts = [relative(obs.waypoint), relative(obs.route_point), relative(obs.target_position), angles, obs.knobs]
+    parts = [
+        relative(obs.waypoint),
+        relative(obs.route_point),
+        relative(obs.target_seen),
+        angles,
+        obs.knobs,
+        obs.target_velocity / VELOCITY_SCALE,
+        obs.view_rate / VIEW_RATE_SCALE,
+    ]
     return jnp.concatenate(parts, axis=-1).astype(jnp.float32)
 
 
 def positional_bits(actions: IntentArrays) -> Any:
-    """The choice bits of intents: aim, fire, peek, pie corner, right side (the inverse of `to_intent`)."""
+    """The choice bits of intents: fire, peek, pie corner, right side (the inverse of `to_intent`)."""
     kinds = actions.primitive
-    columns = [actions.aim_at == TARGET, actions.fire, kinds == PEEK, kinds == PIE_CORNER, actions.primitive_side > 0]
+    columns = [actions.fire, kinds == PEEK, kinds == PIE_CORNER, actions.primitive_side > 0]
     return jnp.stack(columns, axis=-1).astype(jnp.float32)
 
 
-def to_intent(obs: Observation, action: Any) -> IntentArrays:
-    """The level-0 intents of a batch of actions: move to an offset of the bot, aim at the target, fire.
+def teacher_actions(state: level0env.Level0State, obs: Observation, intents: IntentArrays) -> Any:
+    """The actions of the scripted `intents` in the policy's layout: the move offset, the teacher's view change
+    (`level0env.teacher_view`, the scripted aim as a view change) and the choice bits."""
+    move = (intents.move_point - obs.position) / SCALE
+    view = level0env.teacher_view(state, intents) / episode_record.VIEW_SCALE
+    return jnp.concatenate([move, view, positional_bits(intents)], axis=-1)
 
-    A peek (about the target's position) or a pie corner (around the offset point) replaces the move; the
-    environment drops them unless its stage lets the intents carry a primitive.
+
+def teacher_rollout(
+    key: Any,
+    env: Level0Config,
+    policy: Policy = level0env.scripted_policy,
+    start: tuple[level0env.Level0State, Observation] | None = None,
+) -> tuple[Any, Any, Any]:
+    """Scripted episodes played with the teacher's view change in place of the motor's own aim, as the policy
+    plays them: the observations, the actions in the policy's layout and the rewards (steps by batch). `start`
+    is the episodes' first state and observation (a fresh reset of `env` from `key` when None)."""
+    k_reset, k_policy = jax.random.split(key)
+    state, obs = level0env.reset(k_reset, env) if start is None else start
+    observations, actions, rewards = [], [], []
+    for k in jax.random.split(k_policy, env.steps):
+        action = teacher_actions(state, obs, policy(obs, k))
+        result = level0env.step(state, to_intent(obs, action))
+        observations.append(obs)
+        actions.append(action)
+        rewards.append(result.reward)
+        state, obs = result.state, result.observation
+    return jax.tree.map(lambda *xs: jnp.stack(xs), *observations), jnp.stack(actions), jnp.stack(rewards)
+
+
+def to_intent(obs: Observation, action: Any) -> IntentArrays:
+    """The level-0 intents of a batch of actions: move to an offset of the bot, turn the view, fire.
+
+    The intent always names the target: the motor holds the view still for the reaction time after it first
+    appears and fires only with the view on it. A peek (about where the target was seen) or a pie corner
+    (around the offset point) replaces the move; the environment drops them unless its stage lets the intents
+    carry a primitive.
 
     An action with one more column than `ACTION` (the slide bit, after the choices) also asks for a slide, which
     the environment drops unless the stage's `slide` switch is on. The usual `ACTION` columns decode as before.
     """
     batch = action.shape[0]
     point = obs.position + action[:, :MOVE] * SCALE
-    peek, pie = action[:, MOVE + 2] > 0.5, action[:, MOVE + 3] > 0.5
+    peek, pie = action[:, GAUSSIAN + 1] > 0.5, action[:, GAUSSIAN + 2] > 0.5
     return idle_intents(batch)._replace(
         has_move_point=jnp.ones(batch, jnp.bool_),
         move_point=point,
-        aim_at=jnp.where(action[:, MOVE] > 0.5, TARGET, -1).astype(jnp.int32),
-        fire=action[:, MOVE + 1] > 0.5,
+        aim_at=jnp.full(batch, TARGET, jnp.int32),
+        view_change=(action[:, MOVE:GAUSSIAN] * episode_record.VIEW_SCALE).astype(jnp.float32),
+        fire=action[:, GAUSSIAN] > 0.5,
         primitive=jnp.where(pie, PIE_CORNER, jnp.where(peek, PEEK, NO_PRIMITIVE)).astype(jnp.int32),
-        primitive_point=jnp.where(pie[:, None], point, obs.target_position),
-        primitive_side=jnp.where(action[:, MOVE + 4] > 0.5, 1, -1).astype(jnp.int32),
+        primitive_point=jnp.where(pie[:, None], point, obs.target_seen),
+        primitive_side=jnp.where(action[:, GAUSSIAN + 3] > 0.5, 1, -1).astype(jnp.int32),
         slide=action[:, ACTION] > 0.5 if action.shape[1] > ACTION else jnp.zeros(batch, jnp.bool_),
     )
 
 
 class Level0Net(linen.Module):
-    """The level-0 actor-critic: features in; move mean, choice logits, move log-std and value out."""
+    """The level-0 actor-critic: features in; the mean of the move and view change, the choice logits, their
+    log-std and the value out."""
 
     hidden: int
     initial_log_std: float = -1.5
@@ -302,19 +354,19 @@ class Level0Net(linen.Module):
     def __call__(self, x: Any) -> tuple[Any, Any, Any, Any]:
         actor = linen.tanh(linen.Dense(self.hidden)(x))
         actor = linen.tanh(linen.Dense(self.hidden)(actor))
-        mean = linen.Dense(MOVE)(actor)
+        mean = linen.Dense(GAUSSIAN)(actor)
         logits = linen.Dense(CHOICES)(actor)
         critic = linen.tanh(linen.Dense(self.hidden)(x))
         critic = linen.tanh(linen.Dense(self.hidden)(critic))
         value = linen.Dense(1)(critic)[..., 0]
-        log_std = self.param("log_std", linen.initializers.constant(self.initial_log_std), (MOVE,))
+        log_std = self.param("log_std", linen.initializers.constant(self.initial_log_std), (GAUSSIAN,))
         return mean, logits, log_std, value
 
 
 def _log_prob(mean: Any, logits: Any, log_std: Any, action: Any) -> Any:
-    move = action[..., :MOVE]
+    move = action[..., :GAUSSIAN]
     gaussian = -0.5 * (((move - mean) / jnp.exp(log_std)) ** 2 + 2 * log_std + math.log(2 * math.pi))
-    bits = action[..., MOVE:]
+    bits = action[..., GAUSSIAN:ACTION]
     bernoulli = bits * jax.nn.log_sigmoid(logits) + (1 - bits) * jax.nn.log_sigmoid(-logits)
     return jnp.sum(gaussian, axis=-1) + jnp.sum(bernoulli, axis=-1)
 
@@ -326,8 +378,30 @@ def _entropy(logits: Any, log_std: Any) -> Any:
 
 
 def _greedy(mean: Any, logits: Any) -> Any:
-    """The greedy action, its move offset on the grid of the light replay record."""
-    return jnp.concatenate([episode_record.snap(mean), (logits > 0).astype(jnp.float32)], axis=-1)
+    """The greedy action, its move offset and view change on the grids of the light replay record."""
+    move = episode_record.snap(mean[..., :MOVE])
+    view = episode_record.snap_view(mean[..., MOVE:GAUSSIAN])
+    return jnp.concatenate([move, view, (logits > 0).astype(jnp.float32)], axis=-1)
+
+
+def restore_checked(target: Any, data: bytes) -> Any:
+    """`target` filled from the msgpack checkpoint `data`. Raises `TrainerError` when an array of the checkpoint
+    has another shape than the same array of `target`: a level-0 checkpoint of an older network layout (the one
+    with an aim choice and no view change, or other features) is refused, never loaded into the wrong places."""
+    try:
+        loaded = serialization.from_bytes(target, data)
+    except (ValueError, KeyError, TypeError) as error:
+        raise TrainerError(f"not a usable checkpoint: {error}") from error
+    expected = jax.tree_util.tree_flatten_with_path(target)[0]
+    found = jax.tree_util.tree_leaves(loaded)
+    for (path, want), got in zip(expected, found, strict=True):
+        if np.shape(want) != np.shape(got):
+            raise TrainerError(
+                f"the checkpoint is of another network layout: {jax.tree_util.keystr(path)} has shape "
+                f"{np.shape(got)}, this trainer's has {np.shape(want)} (a level-0 checkpoint from before the "
+                "learned view change must be trained again)"
+            )
+    return loaded
 
 
 def _returns(rewards: Any, gamma: float) -> Any:
@@ -424,12 +498,8 @@ class Trainer:
         if self._dataset is None:
             c = self.config
             env = Level0Config(batch=c.bc_episodes, episode_seconds=c.episode_seconds)
-            played = level0env.rollout(jax.random.key(c.seed + 2), env, level0env.scripted_policy)
-            obs = played.observations
-            move = (played.actions.move_point - obs.position) / SCALE
-            bits = positional_bits(played.actions)
-            actions = jnp.concatenate([move, bits], axis=-1)
-            returns = _returns(played.rewards, c.gamma)
+            obs, actions, rewards = teacher_rollout(jax.random.key(c.seed + 2), env)
+            returns = _returns(rewards, c.gamma)
             flat = jax.vmap(features)(obs)
             self._dataset = (flat.reshape(-1, FEATURES), actions.reshape(-1, ACTION), returns.reshape(-1))
         return self._dataset
@@ -441,8 +511,8 @@ class Trainer:
 
         def loss_fn(p: Any) -> Any:
             mean, logits, _, value = self._apply(p, x)
-            move = jnp.mean(jnp.sum((mean - a[:, :MOVE]) ** 2, axis=-1))
-            choice = jnp.mean(jnp.sum(optax.sigmoid_binary_cross_entropy(logits, a[:, MOVE:]), axis=-1))
+            move = jnp.mean(jnp.sum((mean - a[:, :GAUSSIAN]) ** 2, axis=-1))
+            choice = jnp.mean(jnp.sum(optax.sigmoid_binary_cross_entropy(logits, a[:, GAUSSIAN:ACTION]), axis=-1))
             value_loss = jnp.mean((value - r * self.config.return_scale) ** 2)
             return move + choice + self.config.value_coef * value_loss
 
@@ -619,11 +689,17 @@ class Trainer:
         try:
             step = int(serialization.msgpack_restore(data)["step"])
             template = self._template(step)
-            target = {"params": template.params, "opt_state": template.opt_state, "step": 0}
-            loaded = serialization.from_bytes(target, data)
         except (ValueError, KeyError, TypeError) as error:
             raise TrainerError(f"not a usable checkpoint: {error}") from error
+        target = {"params": template.params, "opt_state": template.opt_state, "step": 0}
+        loaded = restore_checked(target, data)
         return _State(loaded["params"], loaded["opt_state"], int(loaded["step"]))
+
+    def params_from_bytes(self, data: bytes) -> Any:
+        """The network parameters of a stage checkpoint (`{"params": ...}`), the warm start of a later stage.
+        Raises `TrainerError` when the checkpoint is of another network layout."""
+        loaded: Any = restore_checked({"params": self._initial().params}, data)["params"]
+        return loaded
 
     def _save(self, state: _State) -> None:
         path = self._checkpoint_path(state.step)
@@ -638,9 +714,11 @@ class Trainer:
             step = int(path.stem.removeprefix("step-"))
             template = self._template(step)
             target = {"params": template.params, "opt_state": template.opt_state, "step": 0}
-            loaded = serialization.from_bytes(target, path.read_bytes())
+            loaded = restore_checked(target, path.read_bytes())
         except (OSError, ValueError, KeyError) as error:
             raise TrainerError(f"{path}: not a usable checkpoint: {error}") from error
+        except TrainerError as error:
+            raise TrainerError(f"{path}: {error}") from error
         return _State(loaded["params"], loaded["opt_state"], int(loaded["step"]))
 
     def _trim(self, step: int) -> list[dict[str, Any]]:
@@ -760,12 +838,13 @@ class Trainer:
         position = np.asarray(obs.position, np.float64)  # steps x episodes x 3
         target = np.asarray(obs.target_position, np.float64)
         offsets = (np.asarray(actions.move_point, np.float64) - position) / SCALE
-        aim, fire = np.asarray(actions.aim_at) == TARGET, np.asarray(actions.fire)
+        views = np.asarray(actions.view_change, np.float64) / episode_record.VIEW_SCALE
+        fire = np.asarray(actions.fire)
         every = max(round(KEYFRAME_SECONDS / self.env.dt), 1)
         commit = _commit()
         for episode in range(position.shape[1]):
             codes = [
-                [episode_record.encode(offsets[t, episode], bool(aim[t, episode]), bool(fire[t, episode])), 0]
+                [episode_record.encode(offsets[t, episode], views[t, episode], bool(fire[t, episode])), 0]
                 for t in range(position.shape[0])
             ]
             keyframes = [
@@ -795,12 +874,12 @@ class Trainer:
 
     def policy_outputs(self, params: Any, obs: Observation) -> dict[str, Any]:
         """What the policy at `params` makes of a batch of one observation: its value (in return units), the
-        probabilities of the four aim and fire choices (best first, as `[code, probability]`; the other choices are
-        left out) and its entropy."""
+        probabilities of the four fire and peek choices (best first, as `[code, probability]` with code
+        `2 * peek + fire`; the three most likely are kept) and its entropy."""
         _, logits, log_std, value = self._apply(params, features(obs))
-        p_aim, p_fire = (float(q) for q in np.asarray(jax.nn.sigmoid(logits))[0][:2])
+        p_fire, p_peek = (float(q) for q in np.asarray(jax.nn.sigmoid(logits))[0][:2])
         choices = [
-            [2 * a + f, (p_aim if a else 1 - p_aim) * (p_fire if f else 1 - p_fire)] for a in (0, 1) for f in (0, 1)
+            [2 * k + f, (p_peek if k else 1 - p_peek) * (p_fire if f else 1 - p_fire)] for k in (0, 1) for f in (0, 1)
         ]
         top = sorted(choices, key=lambda c: (-c[1], c[0]))[:3]
         return {

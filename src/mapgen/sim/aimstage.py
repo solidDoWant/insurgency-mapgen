@@ -45,7 +45,7 @@ class AimEnvironment:
         template = self.trainer._initial()
         params = template.params
         if checkpoint is not None:
-            params = serialization.from_bytes({"params": params}, checkpoint)["params"]
+            params = self.trainer.params_from_bytes(checkpoint)
         return _State(params, self.trainer.ppo_optimizer.init(params), 0)
 
     def step(self, state: _State, step: int) -> _State:

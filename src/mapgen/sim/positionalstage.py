@@ -33,13 +33,12 @@ from mapgen.sim.trainer import (
     ACTION,
     FEATURES,
     REPLAY_DIR,
-    SCALE,
     TrainConfig,
     Trainer,
     _returns,
     _State,
     features,
-    positional_bits,
+    teacher_rollout,
     to_intent,
 )
 
@@ -63,13 +62,10 @@ class PositionalEnvironment:
     def _clone(self, params: Any) -> Any:
         """Behaviour cloning of the scripted controller on scripted episodes of every kind."""
         c = self.config
-        played = positionalexam.rollout(
-            jax.random.fold_in(self.base, 10_000), self.train_config, scripted_positional, self._kinds()
-        )
-        obs = played.observations
-        move = (played.actions.move_point - obs.position) / SCALE
-        actions = jnp.concatenate([move, positional_bits(played.actions)], axis=-1)
-        returns = _returns(played.rewards, c.gamma)
+        k_reset, k_play = jax.random.split(jax.random.fold_in(self.base, 10_000))
+        start = positionalexam.reset_kinds(k_reset, self.train_config, self._kinds())
+        obs, actions, rewards = teacher_rollout(k_play, self.train_config, scripted_positional, start)
+        returns = _returns(rewards, c.gamma)
         data = (
             jax.vmap(features)(obs).reshape(-1, FEATURES),
             actions.reshape(-1, ACTION),
@@ -83,7 +79,7 @@ class PositionalEnvironment:
     def start(self, checkpoint: bytes | None) -> _State:
         params = self.trainer._initial().params
         if checkpoint is not None:
-            params = serialization.from_bytes({"params": params}, checkpoint)["params"]
+            params = self.trainer.params_from_bytes(checkpoint)
         params = self._clone(params)
         return _State(params, self.trainer.ppo_optimizer.init(params), 0)
 

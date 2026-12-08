@@ -300,8 +300,9 @@ def player_data(folder: Path) -> dict[str, Any]:
                 light = None
             if light is not None:
                 entry["seed"] = light["seed"]
-                # Bit 1 of an action code is "aim at the target" (`mapgen.sim.episode_record`).
-                entry["aim"] = [(tick[0] >> 1) & 1 for tick in light["actions"]][: len(episode["bot"])]
+                # The policy always aims at the target by turning its view; the line marks the ticks it fires,
+                # bit 0 of an action code (`mapgen.sim.episode_record`).
+                entry["aim"] = [tick[0] & 1 for tick in light["actions"]][: len(episode["bot"])]
                 entry.update(_full(folder, step, k, raw, declared, checkpoints=kept))
             else:
                 entry.update({"state": "no-record", "full": None})

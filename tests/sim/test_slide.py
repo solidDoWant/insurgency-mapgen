@@ -166,7 +166,7 @@ def test_the_switch_is_off_by_default_and_in_the_level0_stage() -> None:
 def test_the_action_layout_is_unchanged_and_an_extra_column_asks_for_a_slide() -> None:
     _, obs = reset(jax.random.key(0), SMALL)
     plain = jnp.zeros((8, trainer.ACTION), jnp.float32)
-    assert trainer.ACTION == 8
+    assert trainer.ACTION == 9  # move (3), view change (2), fire, peek, pie corner, side
     assert not bool(trainer.to_intent(obs, plain).slide.any())
     asked = jnp.concatenate([plain, jnp.ones((8, 1), jnp.float32)], axis=1)
     assert bool(trainer.to_intent(obs, asked).slide.all())
