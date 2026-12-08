@@ -25,7 +25,8 @@
 //   readings counted (HITGROUP_HEAD) or -1 when the second reading found no head;
 //
 // and the lean send props at the reading: m_iLeanType, m_iDesiredLeanType and m_flLean (-1 when the
-// player has no such prop), and held, the seconds from the first lean press to the reading. A prone try
+// player has no such prop). A lean_held line before it gives the seconds from the first lean press to the
+// reading. A prone try
 // that cannot take its stance fails with "stance", as the crouch and wall tries do, so these tries also
 // check prone pressed from a user command. A prone player that shows no lean state while the button is
 // held is a result (the game does not lean prone), not a failure.
@@ -231,13 +232,17 @@ void LeanAct(int client, int &buttons, float now, const char[] map, int uid)
     bool shotRead = g_leanShotRead && LeanShot(client, shot);
     LeanHull(client, hull);
     bool headRead = LeanHead(client, g_leanEye, headY, group) && g_leanHeadRead;
-    LogToGame("mapgen_puppet measure lean map=%s uid=%d stance=%d lean=%s eye_dx=%.2f eye_dy=%.2f eye_dz=%.2f shot=%d shot_dx=%.2f shot_dy=%.2f shot_dz=%.2f hull_dx=%.2f hull_dy=%.2f head_hit=%d head_dy=%.2f group=%d lean_type=%d desired=%d amount=%.3f held=%.3f",
+    // The time held is its own line: the lean line's fields are a contract with the reader of the
+    // deployed build worker, which rejects a field it does not know.
+    LogToGame("mapgen_puppet lean_held map=%s uid=%d stance=%d lean=%s held=%.3f", map, uid, stance,
+        MEASURE_LEAN_NAMES[g_tryVariant[t]], now - g_measureSince);
+    LogToGame("mapgen_puppet measure lean map=%s uid=%d stance=%d lean=%s eye_dx=%.2f eye_dy=%.2f eye_dz=%.2f shot=%d shot_dx=%.2f shot_dy=%.2f shot_dz=%.2f hull_dx=%.2f hull_dy=%.2f head_hit=%d head_dy=%.2f group=%d lean_type=%d desired=%d amount=%.3f",
         map, uid, stance, MEASURE_LEAN_NAMES[g_tryVariant[t]],
         eye[0] - g_leanEye[0], eye[1] - g_leanEye[1], eye[2] - g_leanEye[2],
         shotRead ? 1 : 0, shotRead ? shot[0] - g_leanShot[0] : 0.0, shotRead ? shot[1] - g_leanShot[1] : 0.0,
         shotRead ? shot[2] - g_leanShot[2] : 0.0,
         hull[0] - g_leanHull[0], hull[1] - g_leanHull[1],
         headRead ? 1 : 0, headRead ? headY - g_leanHeadY : 0.0, group,
-        LeanIntProp(client, "m_iLeanType"), LeanIntProp(client, "m_iDesiredLeanType"), lean, now - g_measureSince);
+        LeanIntProp(client, "m_iLeanType"), LeanIntProp(client, "m_iDesiredLeanType"), lean);
     MeasureNext(client);
 }

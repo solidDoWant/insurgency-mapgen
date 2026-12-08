@@ -24,7 +24,6 @@ STILL = {
     "lean_type": "0",
     "desired": "0",
     "amount": "0.000",
-    "held": "3.000",
 }
 
 
@@ -63,7 +62,6 @@ def test_a_lean_that_moves_the_eye_sideways_reads_as_moved_against_the_still_row
         "lean_type": [1],
         "desired": [0],
         "amount": 0.0,
-        "held": 3.0,
     }
     assert none["lean"] == "none"
     assert none["moved"] == "no"
@@ -97,9 +95,10 @@ def test_shifts_of_a_reading_that_failed_do_not_count_as_moved() -> None:
     assert rows([line])[0]["moved"] == "no"
 
 
-def test_the_row_gives_the_median_time_the_lean_was_held() -> None:
-    lines = [lean_line(lean="left", held="0.50"), lean_line(lean="left", held="0.70"), lean_line(lean="left")]
-    assert rows(lines)[0]["held"] == 0.7
+def test_the_time_held_line_leaves_the_document_unchanged() -> None:
+    held = "L 12/08/2026 - 09:00:00: mapgen_puppet lean_held map=m uid=2 stance=1 lean=left held=0.750"
+    lines = [lean_line(lean="left", shot_dy="15.00")]
+    assert to_json(read_measurements([held, *lines], CLASSES)) == to_json(read_measurements(lines, CLASSES))
 
 
 def test_a_lean_that_moved_in_some_tries_only_is_mixed() -> None:
@@ -156,9 +155,7 @@ def test_lean_is_a_step_that_names_no_weapon() -> None:
         {"group": "-2"},
         {"lean_type": "17"},
         {"amount": "1001"},
-        {"held": "-0.01"},
-        {"held": "60.01"},
-        {"held": "inf"},
+        {"held": "0.750"},
     ],
 )
 def test_a_malformed_lean_line_stops_the_read(changes: dict[str, str]) -> None:

@@ -43,30 +43,8 @@ def test_the_plugin_s_lean_line_reads_as_the_reader_s_rows() -> None:
     assert len(formats) == 1
     lean = str(formats[0])
     lines = [
-        lean
-        % (
-            "fixture_measure",
-            7,
-            1,
-            "left",
-            0.5,
-            18.0,
-            -4.0,
-            1,
-            0.5,
-            17.0,
-            -4.0,
-            0.0,
-            0.0,
-            1,
-            16.0,
-            1,
-            1,
-            1,
-            -1.0,
-            0.75,
-        ),
-        lean % ("fixture_measure", 7, 1, "none", 0.0, 0.0, 0.0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, -1, 0, 0, 0.0, 3.0),
+        lean % ("fixture_measure", 7, 1, "left", 0.5, 18.0, -4.0, 1, 0.5, 17.0, -4.0, 0.0, 0.0, 1, 16.0, 1, 1, 1, -1.0),
+        lean % ("fixture_measure", 7, 1, "none", 0.0, 0.0, 0.0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, -1, 0, 0, 0.0),
         "mapgen_puppet measure step map=fixture_measure uid=7 name=lean weapon=none status=ok reason=none"
         " tries=2 failed=0",
     ]
@@ -89,7 +67,6 @@ def test_the_plugin_s_lean_line_reads_as_the_reader_s_rows() -> None:
             "lean_type": [1],
             "desired": [1],
             "amount": -1.0,
-            "held": 0.75,
         },
         {
             "stance": 1,
@@ -108,7 +85,6 @@ def test_the_plugin_s_lean_line_reads_as_the_reader_s_rows() -> None:
             "lean_type": [0],
             "desired": [0],
             "amount": 0.0,
-            "held": 3.0,
         },
     ]
 
@@ -183,8 +159,8 @@ def test_a_lean_try_reads_after_the_lean_is_full_and_logs_how_long_it_held() -> 
     assert "FloatAbs(lean) >= MEASURE_LEAN_FULL" in act
     assert "now - g_leanFullAt >= MEASURE_LEAN_AFTER" in act
     assert "if (!settled && now - g_measureSince < MEASURE_LEAN_HOLD)" in act
-    assert "amount=%.3f held=%.3f" in act
-    assert "lean, now - g_measureSince);" in act
+    assert '"mapgen_puppet lean_held map=%s uid=%d stance=%d lean=%s held=%.3f"' in act
+    assert "MEASURE_LEAN_NAMES[g_tryVariant[t]], now - g_measureSince);" in act
 
 
 def test_a_standing_try_gets_a_prone_puppet_up() -> None:
