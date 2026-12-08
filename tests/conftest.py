@@ -58,13 +58,14 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 
 
 def _release_compiled_loops() -> None:
-    if "mapgen.sim.jaxbatch" not in sys.modules:
+    # Read from sys.modules, not imported: an import here would make every test file depend on the
+    # simulator sources in the result cache, which follows imports.
+    jaxbatch = sys.modules.get("mapgen.sim.jaxbatch")
+    if jaxbatch is None:
         return
     import jax  # noqa: PLC0415
 
-    from mapgen.sim.jaxbatch import clear_loop_cache  # noqa: PLC0415
-
-    clear_loop_cache()
+    jaxbatch.clear_loop_cache()
     jax.clear_caches()  # type: ignore[no-untyped-call]
     gc.collect()
 

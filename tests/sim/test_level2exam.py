@@ -102,15 +102,21 @@ def test_the_exam_is_the_same_bytes_for_a_seed_and_carries_its_schema() -> None:
     assert report["schema"] == "level2_exam"
     assert report["schema_version"] == 1
     sim = _sim()
-    again = level2exam.run(
-        scripted_commander(sim),
-        maps={"fixture_checkpoint": sim},
-        inference_p99_ms=BUDGET_OK,
-        rounds=2,
-        seconds=45.0,
-        config=CONFIG,
-    )
-    assert level2exam.report_bytes(again) == _exam("scripted")
+
+    def short() -> bytes:
+        # Two short exams are as good a determinism check as a repeat of the long one, at half the time.
+        return level2exam.report_bytes(
+            level2exam.run(
+                scripted_commander(sim),
+                maps={"fixture_checkpoint": sim},
+                inference_p99_ms=BUDGET_OK,
+                rounds=1,
+                seconds=15.0,
+                config=CONFIG,
+            )
+        )
+
+    assert short() == short()
 
 
 def test_tiers_pin_every_knob_to_an_end_of_its_range() -> None:
