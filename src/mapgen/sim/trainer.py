@@ -187,6 +187,9 @@ class TrainConfig(BaseModel):
     shoot_iterations: int = Field(default=100, ge=1)
     positional_iterations: int = Field(default=100, ge=1)
     continue_after_cap: bool = False
+    # `run_to_cap` trains each curriculum stage to its step cap: the plateau and the collapse do not end it (a
+    # comparison run that shows the whole curve). The best checkpoint still hands over to the next stage.
+    run_to_cap: bool = False
     # The level-2 curriculum: the compiled maps to train on and to hold out (never both), or `corpus` for the
     # calibration's split of the stock maps. Teams, rounds per environment and seconds per round, the exam's
     # rounds and seconds, and the PPO iterations of each stage (`level2_iterations`).
