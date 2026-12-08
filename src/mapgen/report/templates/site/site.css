@@ -597,7 +597,7 @@ svg .t-ink, svg .t-strong { paint-order: stroke; stroke: var(--panel, #fff); str
 /* ---------- sweep pages ---------- */
 .crumb { margin: 0 0 .6rem; font: 500 .85rem var(--f-mono); }
 .crumb a { color: var(--signal-ink); }
-.sweep-svg { display: block; width: 100%; max-width: 760px; height: auto; }
+.sweep-svg { display: block; width: 100%; height: auto; }
 .sweep-svg text { font-size: 14px; }
 .sweep-svg .dot { fill: var(--s-train); fill-opacity: .75; stroke: var(--panel); stroke-width: 1; }
 .sweep-svg .dot.chosen { fill: var(--s-hold); stroke: var(--ink); stroke-width: 2; }
@@ -614,3 +614,12 @@ svg .t-ink, svg .t-strong { paint-order: stroke; stroke: var(--panel, #fff); str
 .button { display: inline-block; padding: .35rem .8rem; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--ink); text-decoration: none; font-weight: 600; }
 .picks { display: flex; flex-wrap: wrap; gap: .4rem 1rem; margin: 0 0 1rem; }
 .js-hidden { display: none !important; }
+
+/* the trials table keeps every cell on one line and scrolls sideways; trial, status and score stay in view */
+.trial-scroll { overflow-x: auto; }
+#trial-table th, #trial-table td { white-space: nowrap; }
+#trial-table th:nth-child(-n+4), #trial-table td:nth-child(-n+4) { position: sticky; background: var(--panel); z-index: 1; }
+#trial-table th:nth-child(1), #trial-table td:nth-child(1) { left: 0; min-width: 2.6rem; width: 2.6rem; }
+#trial-table th:nth-child(2), #trial-table td:nth-child(2) { left: 2.6rem; min-width: 4.5rem; width: 4.5rem; }
+#trial-table th:nth-child(3), #trial-table td:nth-child(3) { left: 7.1rem; min-width: 5.5rem; width: 5.5rem; }
+#trial-table th:nth-child(4), #trial-table td:nth-child(4) { left: 12.6rem; min-width: 6rem; width: 6rem; }

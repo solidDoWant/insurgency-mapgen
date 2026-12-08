@@ -255,3 +255,43 @@ def test_the_live_server_follows_a_changed_status(sweep: Path) -> None:
     finally:
         server.server_close()
         shutil.rmtree(server.temporary, ignore_errors=True)
+
+
+def test_a_finished_sweep_says_finished_with_its_end_time_and_no_estimate(tmp_path: Path) -> None:
+    folder = make_sweep(tmp_path / "sweep", states=("done", "done", "pruned", "failed"))
+    status = json.loads(_read(folder / "status.json"))
+    status["trials_planned"] = 4
+    (folder / "status.json").write_text(json.dumps(status))
+    sweep_site.write(folder, tmp_path / "out")
+    text = _read(tmp_path / "out" / "index.html")
+    assert "finished" in text
+    assert re.search(r"ended \d{4}-\d\d-\d\d \d\d:\d\d UTC", text)
+    assert "an estimate" not in text
+
+
+def test_a_running_sweep_still_shows_the_estimate_of_time_left(sweep: Path, tmp_path: Path) -> None:
+    sweep_site.write(sweep, tmp_path / "out")
+    text = _read(tmp_path / "out" / "index.html")
+    assert "an estimate" in text
+    assert "finished" not in text
+
+
+def test_one_seed_is_not_written_as_plural_and_the_best_trial_tile_has_labels(tmp_path: Path) -> None:
+    folder = make_sweep(tmp_path / "sweep", seeds=(1,))
+    sweep_site.write(folder, tmp_path / "out")
+    text = _read(tmp_path / "out" / "index.html")
+    assert "run with 1 seed;" in text
+    assert "1 seeds" not in text
+    best = json.loads(_read(folder / "status.json"))["best"]
+    assert re.search(rf"trial <a href=\"trials.html#trial-{best}\">{best}</a>, score ", text)
+
+
+def test_only_the_served_site_polls_for_a_revision(sweep: Path, tmp_path: Path) -> None:
+    sweep_site.write(sweep, tmp_path / "out")
+    assert "var LIVE = false;" in _read(tmp_path / "out" / "sweep.js")
+    server = sweep_site.SweepServer(sweep, 0)
+    try:
+        assert "var LIVE = true;" in _read(server.current / "sweep.js")
+    finally:
+        server.server_close()
+        shutil.rmtree(server.temporary, ignore_errors=True)
