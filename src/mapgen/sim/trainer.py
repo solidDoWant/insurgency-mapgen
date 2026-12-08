@@ -82,7 +82,8 @@ from mapgen.sim.level0env import TARGET, Level0Config, Observation, Policy
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.micromaps import SPACING
-from mapgen.sim.regions import STOCK_MAPS, load_exported_sources, load_sources
+from mapgen.sim.regions import STOCK_MAPS, Region, load_exported_sources, load_sources
+from mapgen.sim.walls import wall_slices
 
 CHECKPOINT_DIR: Final = "checkpoints"
 REPLAY_DIR: Final = "replays"
@@ -867,6 +868,19 @@ class Trainer:
         """The curriculum stage this run trains: the movement sub-stage when the config says so."""
         return LEVEL0_MOVEMENT.name if self.config.stage == "movement" else level0env.LEVEL0_STAGE.name
 
+    def _ground_extras(self, region: Any) -> dict[str, Any]:
+        """What the player draws besides the areas: the wall slices of a region's collision mesh and the drops."""
+        if not isinstance(region, Region):
+            return {}
+        source = self.sources.get(region.map_name) if self.sources else None
+        drops = sorted(
+            [a, b]
+            for (a, b), kind in region.edge_kinds.items()
+            if kind == "drop" and float(region.centers[a][2]) > float(region.centers[b][2])
+        )
+        walls = wall_slices(source.mesh, region) if source is not None and source.mesh is not None else []
+        return {"drops": drops, "walls": walls}
+
     def _write_replay(self, state: _State, played: level0env.Rollout) -> None:
         folder = self.run_dir / REPLAY_DIR
         folder.mkdir(exist_ok=True)
@@ -888,6 +902,7 @@ class Trainer:
                 {
                     "areas": np.round(np.asarray(m.centers, np.float64), 1).tolist(),
                     "links": sorted({(min(a, b), max(a, b)) for a, near in enumerate(m.neighbors) for b in near}),
+                    **self._ground_extras(m),
                 }
                 for m in env.maps()
             ],

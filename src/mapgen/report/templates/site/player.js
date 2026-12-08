@@ -288,6 +288,44 @@
     g.strokeStyle = color; g.lineWidth = width; g.stroke();
   }
 
+  // The wall slice whose height is nearest to the bot's eye: its segments are the walls that block the bot.
+  function drawWalls(g, ground, to, z) {
+    var slices = ground.walls || [];
+    if (!slices.length) { return; }
+    var best = slices[0];
+    slices.forEach(function (s) { if (Math.abs(s.z - z) < Math.abs(best.z - z)) { best = s; } });
+    g.strokeStyle = "#f2c14e"; g.lineWidth = 2.5;
+    g.beginPath();
+    best.segments.forEach(function (s) {
+      var p = to([s[0], s[1]]), q = to([s[2], s[3]]);
+      g.moveTo(p[0], p[1]); g.lineTo(q[0], q[1]);
+    });
+    g.stroke();
+  }
+  // A drop is an arrow from the higher area to the lower one, dashed and red.
+  function drawDrops(g, ground, to) {
+    g.strokeStyle = "#d33"; g.fillStyle = "#d33"; g.lineWidth = 2; g.setLineDash([6, 4]);
+    (ground.drops || []).forEach(function (d) {
+      var p = to(ground.areas[d[0]]), q = to(ground.areas[d[1]]);
+      g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(q[0], q[1]); g.stroke();
+    });
+    g.setLineDash([]);
+    (ground.drops || []).forEach(function (d) {
+      var p = to(ground.areas[d[0]]), q = to(ground.areas[d[1]]);
+      var m = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2], a = Math.atan2(q[1] - p[1], q[0] - p[0]);
+      g.beginPath(); g.moveTo(m[0] + 7 * Math.cos(a), m[1] + 7 * Math.sin(a));
+      g.lineTo(m[0] + 7 * Math.cos(a + 2.5), m[1] + 7 * Math.sin(a + 2.5));
+      g.lineTo(m[0] + 7 * Math.cos(a - 2.5), m[1] + 7 * Math.sin(a - 2.5)); g.closePath(); g.fill();
+    });
+  }
+  // "bot z 310, target z 207, 103 up": what the aim line spans in height.
+  function heightText(botZ, targetZ) {
+    var d = Math.round(botZ - targetZ);
+    return "bot z " + Math.round(botZ) + ", target z " + Math.round(targetZ) + ", " +
+      (d === 0 ? "level" : Math.abs(d) + (d > 0 ? " above" : " below"));
+  }
+  window.playerHeightText = heightText;
+
   function draw() {
     var b = bounds();
     ["a", "b"].forEach(function (side) {
@@ -303,6 +341,10 @@
         drawGround(g, ground, to, Math.min(v.canvas.width / (b.x1 - b.x0), v.canvas.height / (b.y1 - b.y0)));
       }
       var i = Math.min(Math.floor(state.frame), v.ep.bot.length - 1);
+      if (ground) {
+        drawWalls(g, ground, to, v.ep.bot_z[i] + (DATA.eye_heights.stand || 0));
+        drawDrops(g, ground, to);
+      }
       line(g, v.ep.route.map(to), ground ? "#e8ebe4" : "#bbb", 2);
       line(g, v.ep.bot.slice(0, i + 1).map(to), "#2a5db0", 2);
       var bot = to(v.ep.bot[i]), target = to(v.ep.target[i]);
@@ -314,7 +356,16 @@
         g.moveTo(goal[0], goal[1] - 11); g.lineTo(goal[0] + 11, goal[1]);
         g.lineTo(goal[0], goal[1] + 11); g.lineTo(goal[0] - 11, goal[1]); g.closePath(); g.fill();
       }
-      if (v.ep.aim[i]) { line(g, [bot, target], "#e08a00", 2); }
+      if (v.ep.aim[i]) {
+        line(g, [bot, target], "#e08a00", 2);
+        if (v.ck.kind !== "movement") {
+          var label = heightText(v.ep.bot_z[i], v.ep.target_z[i]);
+          g.font = "600 12px sans-serif"; g.textBaseline = "middle";
+          var lx = (bot[0] + target[0]) / 2 + 6, ly = (bot[1] + target[1]) / 2 - 8;
+          g.fillStyle = "rgba(255,255,255,.88)"; g.fillRect(lx - 3, ly - 8, g.measureText(label).width + 6, 16);
+          g.fillStyle = "#222"; g.fillText(label, lx, ly);
+        }
+      }
       if (v.ck.kind !== "movement") { g.fillStyle = "#c33"; g.fillRect(target[0] - 6, target[1] - 6, 12, 12); }
       dot(g, bot, "#2a5db0", 6, false);
       if (v.ep.hits[i]) { dot(g, target, "#1a8a3a", 12, true); }
