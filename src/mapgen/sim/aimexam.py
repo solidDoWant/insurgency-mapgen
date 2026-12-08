@@ -53,7 +53,12 @@ DEFAULT_BATCH: Final = 64
 HIT_MARGIN: Final = 0.05
 TIME_MARGIN: Final = 0.5
 # A target whose bearing changes by less than this per step (degrees) is not moving across the view.
-MIN_BEARING_CHANGE: Final = 1e-3
+MIN_BEARING_CHANGE: Final = 0.05
+# Larger bearing changes are the bot and the target passing through each other, not a target crossing the view.
+MAX_BEARING_CHANGE: Final = 45.0
+# A view farther than this from the target (degrees) is still turning toward it, or has lost it: its offset is
+# the turn, not a lead.
+MAX_TRACKING_OFFSET: Final = 10.0
 _STATIC, _MOVING, _ABOVE, _BELOW = range(4)
 
 
@@ -197,7 +202,14 @@ def lead_angle(trace: ViewTrace) -> float | None:
         ],
         axis=-1,
     )[1:]
-    chosen = (speed > MIN_BEARING_CHANGE) & np.asarray(trace.in_sight)[1:] & np.asarray(trace.counted)[1:]
+    tracking = np.hypot(offset[..., 0], offset[..., 1]) <= MAX_TRACKING_OFFSET
+    chosen = (
+        tracking
+        & (speed > MIN_BEARING_CHANGE)
+        & (speed <= MAX_BEARING_CHANGE)
+        & np.asarray(trace.in_sight)[1:]
+        & np.asarray(trace.counted)[1:]
+    )
     if not chosen.any():
         return None
     along = (offset * change).sum(axis=-1)[chosen] / speed[chosen]

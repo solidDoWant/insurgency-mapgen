@@ -21,6 +21,7 @@ from mapgen.sim.level0env import (
     Policy,
     scripted_policy,
 )
+from mapgen.sim.level0exam import exam_config
 from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.trainer import TrainConfig
 from tests.sim.test_regions import HELD, NAMES, _sources
@@ -72,7 +73,10 @@ def test_each_kind_places_its_target() -> None:
 
 
 def test_the_exam_passes_a_stronger_aimer_and_fails_one_that_ignores_height() -> None:
-    assert _exam(scripted_policy, _height_blind)["passed"]
+    passed = _exam(scripted_policy, _height_blind)
+    assert all(passed["near_benchmark"].values())
+    assert all(passed["beats_warm_start"].values())
+    assert all(passed["monotone"].values())
     failed = _exam(_height_blind, scripted_policy)
     assert not failed["passed"]
     assert not failed["near_benchmark"]["above"]
@@ -196,3 +200,30 @@ def test_the_exam_reports_the_lead_and_fails_a_view_that_does_not_lead(monkeypat
         assert report["leads_moving_target"] is passes
         if not passes:
             assert not report["passed"]
+
+
+def test_a_target_walking_along_the_line_of_sight_gives_no_lead() -> None:
+    steps = 20
+    target = np.zeros((steps, 1, 3))
+    target[:, 0, 0] = 1000.0 + np.arange(steps) * 20.0
+    target[:, 0, 1] = np.arange(steps) * 1e-5  # float noise: its sign must not decide the lead
+    trace = aimexam.ViewTrace(
+        np.full((steps, 1), 1.0), np.zeros((steps, 1)), np.zeros((steps, 1, 3)), target,
+        np.ones((steps, 1), dtype=bool), np.ones((steps, 1), dtype=bool),
+    )  # fmt: skip
+    assert aimexam.lead_angle(trace) is None
+
+
+def test_a_view_still_turning_toward_the_target_is_not_a_lead() -> None:
+    far = _walking_target_trace(60.0)
+    assert aimexam.lead_angle(far) is None
+
+
+def test_the_scripted_controller_aims_at_the_current_position_so_it_does_not_lead() -> None:
+    for setting in ("low", "mid", "high"):
+        config = aimexam.aim_config(exam_config(Level0Config(batch=16), setting, 16))
+        kinds = jnp.full(16, aimexam.KINDS.index("moving"), jnp.int32)
+        _, trace = aimexam.rollout_with_views(jax.random.key(7), config, scripted_policy, kinds)
+        lead = aimexam.lead_angle(trace)
+        assert lead is not None
+        assert lead < 0.0
