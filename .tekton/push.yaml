@@ -76,6 +76,20 @@ spec:
                   matchLabels:
                     tekton.dev/pipelineTask: ci
                     pipelinesascode.tekton.dev/repository: insurgency-mapgen
+              # At most one master push run in the cluster: the second term
+              # matches push runs on any node (every CI node has the same
+              # kubernetes.io/os), so a newer master run waits in Pending and
+              # pull request runs keep two nodes. When it starts, the
+              # superseded check skips it if master has moved on, so a burst of
+              # merges coalesces to the running run and the newest one. Each
+              # run also starts from the golden cache of the run before it.
+              # Pull request pods do not carry the push label.
+              - topologyKey: kubernetes.io/os
+                labelSelector:
+                  matchLabels:
+                    tekton.dev/pipelineTask: ci
+                    pipelinesascode.tekton.dev/repository: insurgency-mapgen
+                    pipelinesascode.tekton.dev/event-type: push
       sidecarSpecs:
         - name: dind
           computeResources:
