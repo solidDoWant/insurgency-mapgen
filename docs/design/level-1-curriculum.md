@@ -1,31 +1,32 @@
-# Level-1 curriculum design: the skills stages
+# Level-1 curriculum design
 
-Status: proposal for the owner's review. The owner answered the first part of the review (2026-12-06), and this page follows that answer. The rest of the review is open. Nothing here changes a `SPEC.md` principle or the acceptance checklist.
+Status: approved by the owner (2026-12-08), with the changes of the two parts of the review applied. Nothing here changes a `SPEC.md` principle or the acceptance checklist.
 
 This page gives the detail of Order of work step 19 of [`phase-4.md`](phase-4.md). Part 10 of that design sets the level-1 stages only as rows of a table (item 5). This page decides the stages, the level-1 policy, the rewards, the warm start, the exams and the fields each stage declares for the dashboard. It also names each field that the simulator does not have yet.
 
-Level 1 is the skills level of the policy hierarchy (Part 9). A level-1 policy runs once for each bot at about 10 Hz. It gets a goal from level 2 and sends level-0 intents and primitives down. A primitive is a named level-0 move: pie a corner, peek, or strafe and shoot (`mapgen.sim.intent`).
+Level 1 is the level that Part 9 calls "skills". The name belongs to the level only: no stage, goal, action or reward names a skill. A level-1 policy runs once for each bot at about 10 Hz. It gets a goal from level 2 and sends level-0 intents and primitives down. A primitive is a named level-0 move: pie a corner, peek, or strafe and shoot (`mapgen.sim.intent`).
 
 ## The owner's rule: tactics are learned
 
-Only primitives are programmed. The uses of the skills, and the coordination between bots, are learned. This page follows the rule in four ways:
+Only primitives are programmed. How a bot reaches its goal, and the coordination between bots, are learned. This page follows the rule in five ways:
 
 1. The action space holds primitives and intents only. No action is named after a manoeuvre, for example "take cover" or "clear the room by the left wall".
 2. Rewards count outcomes only: damage, deaths, the goal's result and time. No reward term reads a stance, a primitive, a reload, a throw or a position relative to cover.
-3. Scenarios set the map, the goals, the opponents and the switches. They never place a bot in a tactical posture.
-4. Scripted behaviour is used only as the source of the warm start and as the exam opponent. This design adds no scripted tactic.
+3. Goals are area outcomes only: move to, take, hold or leave an area. A goal never says how to reach the outcome.
+4. Scenarios set the map, the goals, the opponents and the switches. They never place a bot in a tactical posture.
+5. Scripted behaviour is used only as the source of the warm start and as the exam opponent. This design adds no scripted tactic.
 
-The skills of the issue (engage, take cover, reload timing, grenades, suppression response, clear a room, hold an angle) are not separate programs. They are the behaviours that the exams measure. A bot "takes cover" when it learns that a crouch behind a wall costs it less damage. Nothing tells it to.
+Names such as "engage", "take cover", "reload timing", "grenades", "suppression response", "clear a room" and "hold an angle" appear only as exam observations on the dashboard (below). They are information. None of them is stage content, a goal, an action, a reward term or a pass rule. Whether a bot waits, flanks, clears or throws its way into an area is up to training.
 
 ## What level 1 builds on
 
 | Part | State on `master` | Used for |
 |---|---|---|
 | Guns, magazines and reloads (`jaxguns.py`, `guns.py`) | merged | Fire, ammo estimate, reloads |
-| Explosives: frag, smoke, launcher (`explosive_use.py`, `jaxexplosives.py`) | merged | Grenade use |
+| Explosives: frag, smoke, launcher (`explosive_use.py`, `jaxexplosives.py`) | merged | Throws |
 | Curriculum switches (`features.py`) | merged | The switches of each stage |
 | Level-0 stage, trainer, exam (`level0env.py`, `trainer.py`, `level0exam.py`) | merged | The frozen level 0 and the training loop |
-| Scripted level-1 skills (`jaxskills.py`, `team_skills.py`) | merged | Warm start and exam opponent |
+| Scripted level-1 policy (`jaxskills.py`, `team_skills.py`) | merged | Warm start and exam opponent |
 | Region sampler over the stock maps' simulator maps | open issue #1583 (level 0) | Training and hold-out regions |
 | Level-0 primitives and grenade throws, trained at level 0 | open issue #1584 | The frozen level 0 under level 1 |
 | Resupply zones and the cooldown | open issue (resupply and magazine tests) | The respawn stage |
@@ -41,18 +42,18 @@ Level 1 needs these. Each one is a separate implementation issue. A stage that n
 |---|---|---|---|---|
 | Health below 100, and damage per hit | the NumPy and JAX cores | Today a hit either kills or does nothing ("the cores keep no health below 100"). The rewards count damage. Without health, damage reduces to kills, and the rewards still work. | all, with kills as the stand-in | #1585 |
 | `health` | `TeamObservations` | The array observation has no health. The scripted fall-back on low health is missing for this reason too (`jaxskills.py`). | all | #1585 |
-| Suppression level and its effect on sway | the cores, and `suppression` in `TeamObservations` | Suppression response is a skill to learn. The mechanics inventory marks suppression "in before policy training". | all | #1188 |
-| Flash grenade | `explosive_use.py`, `jaxexplosives.py` | Room clearing has frags and flashes (item A). The inventory marks flash as later. | all, with the flash switch off until it exists | #1040 |
+| Suppression level and its effect on sway | the cores, and `suppression` in `TeamObservations` | The bot must see its suppression level, because suppression changes its aim. The mechanics inventory marks suppression "in before policy training". | all | #1188 |
+| Flash grenade | `explosive_use.py`, `jaxexplosives.py` | Item A lists flash among the explosives of a stage. The inventory marks flash as later. | all, with the flash switch off until it exists | #1040 |
 | Event history arrays | `TeamObservations` | Only the one-round `Observation` has events. Level 1 reads part of the event history (item 2). | all | #1586 |
-| `reload` | `IntentArrays` and `Intent` | Reload timing is a skill. Today the tactical reload is a fixed rule. | all | #1587 |
-| `throw_kind` and `throw_area` | `IntentArrays` and `Intent` | Grenade use. Level 0 turns them into an `ExplosiveCommand`. | all | #1587 |
+| `reload` | `IntentArrays` and `Intent` | The bot decides when to reload. Today the tactical reload is a fixed rule. | all | #1587 |
+| `throw_kind` and `throw_area` | `IntentArrays` and `Intent` | The bot decides when and where to throw. Level 0 turns them into an `ExplosiveCommand`. | all | #1587 |
 | Explosive counts by kind | `TeamObservations` | The bot must know what it holds (item B). The loadout issue (#1460) adds the rest of the loadout. | all | #1588 |
 | Server-settings ranges and a sampler | `settings.py` | Item 11 samples the server settings per episode. No range table exists. | all | #1589 |
 | Elo pool and rating fit | new module | The exam's Elo. Nothing in the code rates checkpoints. | all | #1590 |
 
 ## The stages
 
-There are three stages, the three level-1 rows of the Part 10 table. Each stage starts from the checkpoint that passed the stage before it. The first stage starts from the warm start.
+There are three stages, the three level-1 rows of the Part 10 table. Each stage starts from the result of the stage before it (see "When a stage ends"). The first stage starts from the warm start.
 
 | Stage | Name in the curriculum definition | Bots | Episode | Goals come from |
 |---|---|---|---|---|
@@ -62,22 +63,26 @@ There are three stages, the three level-1 rows of the Part 10 table. Each stage 
 
 An episode ends early when one side has no bot alive, or when the goal of every learner is done.
 
-The learner plays both sides. Half the episodes give it the attacking goal and half give it the defending goal. In the many-v-many stages, every bot of the learner's team runs the learned policy. The other team runs the scripted skills.
+The learner plays both sides. Half the episodes give it the attacking goal and half give it the defending goal. In the many-v-many stages, every bot of the learner's team runs the learned policy. The other team runs the scripted level-1 policy.
 
 ### Goals
 
-A goal is one of the level-1 goals that the scripted skills already play (`jaxskills.py`): move to an area, follow a route, hold an angle, clear a room and fall back. The goal says what to reach. It never says how.
+A goal names one nav area X and one outcome. Level 2 gives the goals in the many-v-many stages, and the goal sampler of the stage gives them in the 1v1 stage. There are four goals, and each is done by an outcome:
 
-- A move or a route is done when the bot is in the target area.
-- A room is clear when no enemy is alive in the room's areas and the bot is alive in the room.
-- A held angle succeeds when no enemy reaches the held area before the episode ends.
-- A fall back is done when the bot is in the target area.
+| Goal | Done when |
+|---|---|
+| Move to X | The bot is alive in X. |
+| Take X | The bot's team controls X: no enemy is alive in X, and a learner is alive in X. |
+| Hold X | At the end of the episode, the other side never took X, and a bot of the team is alive. |
+| Leave X | The bot is alive and not in X. |
 
-In the 1v1 stage, the goal sampler gives the two bots goals that meet. One bot gets "clear room R" or "move to X", and the other gets "hold an angle on R" or "hold X". The goal sampler picks the rooms and areas inside the episode's region (below). A room is the set of nav areas within a sampled radius of one area of the region.
+The level-2 objective rules join these goals later, at level 2. A route that level 2 gives with a goal is an input to the bot, not a rule: the bot can leave the route.
 
-### Skills per stage, and the switches
+In the 1v1 stage, the goal sampler gives the two bots goals on the same area X, picked inside the episode's region (below). The pairs are "take X" against "hold X", "move to X" against "hold X", and "leave X" against "take X".
 
-All three stages teach all seven skills. The later stages add teammates, respawns and kit choices around the same skills.
+### The switches of each stage
+
+The later stages add teammates, respawns and kit choices.
 
 | Switch (`Features` and item A) | L1 1v1 | L1 many-v-many | L1 many-v-many with respawns |
 |---|---|---|---|
@@ -94,18 +99,6 @@ All three stages teach all seven skills. The later stages add teammates, respawn
 | resupply | off | off | on |
 | loadout variety | off: one fixed kit per side | on | on |
 | doors and climbs | off | off | off |
-
-Skills and the outcome that teaches each:
-
-| Skill | What the bot can do | The outcome that rewards it |
-|---|---|---|
-| Engage | aim, fire, strafe and shoot | damage dealt |
-| Take cover | move, crouch | damage avoided |
-| Reload timing | `reload` | damage dealt and avoided (a dry gun in a fight costs both) |
-| Grenades | `throw_kind`, `throw_area` | damage dealt, goal done |
-| Suppression response | all the above, with the suppression level in the observation | damage avoided |
-| Clear a room | move, pie a corner, peek, throw | goal done, damage avoided |
-| Hold an angle | aim at a point, crouch, peek | goal held, damage dealt |
 
 Launchers, C4 and IEDs belong with caches, which are level-2 stages. Fire (molotov and incendiary) is not in the simulator yet. Counterattacks are a level-2 stage of the table. Objectives stay `none` because a level-1 goal is an area, and the objective rules belong to level 2.
 
@@ -146,7 +139,7 @@ The observation of one bot at one decision step has fixed-size parts. Positions 
 | Loadout | weapon class (one-hot), rate of fire, accuracy class, effective range, magazine size, optics, armour, explosives held by kind | 18 |
 | Knobs | the bot's own level-0 skill knobs (item 10) | 4 |
 | Server settings | the sampled settings of item 11 that change level 1 (friendly fire, `bot_damage`, respawn delay, resupply delay and penalty) | 6 |
-| Goal | kind (one-hot), target point, the next 3 waypoints, the held point, time since the goal started | 20 |
+| Goal | kind (one-hot over the four goals), the centre of X, the next 3 waypoints of the nav path to X, time since the goal started | 17 |
 | Nearby areas | the 8 nearest areas: relative centre, seen from the last known enemy position (from the sight table), and whether a throw reaches it | 8 x 5 |
 | Enemies | up to 4: relative position, seen now, time since last seen | 4 x 5 |
 | Allies | up to 5: relative position, alive, health, goal kind | 5 x 6 |
@@ -161,7 +154,7 @@ The event history is a list of the bot's last 16 events, newest first, padded wi
 5. A grenade or blast near the bot.
 6. A gun that clicked empty.
 
-A teammate's sighting reaches the bot after `SHARE_DELAY`, as in the scripted skills.
+A teammate's sighting reaches the bot after `SHARE_DELAY`, as in the scripted level-1 policy.
 
 The model reads the event rows with one attention layer (64 wide, 4 heads) and pools them. A two-layer MLP of 128 units reads the pooled history and the other parts. The size is about 150,000 parameters. That is inside "a few million parameters at most" (item 2).
 
@@ -184,7 +177,7 @@ Prone is not in `IntentArrays`, so it is not a choice. It can join later as a th
 
 Level 1 decides every 0.1 game seconds (`DECISION_STEP`). Level 0 holds the last intent between decisions. The decision noise knob (item 10) delays each new intent, as it does at level 0.
 
-The automatic tactical reload rule stays for the scripted skills. A learned level 1 sends `reload` instead, and the rule is off for its bots. The empty reload still starts when an empty gun clicks, as in the game.
+The automatic tactical reload rule stays for the scripted level-1 policy. A learned level 1 sends `reload` instead, and the rule is off for its bots. The empty reload still starts when an empty gun clicks, as in the game.
 
 ## Rewards
 
@@ -194,7 +187,7 @@ Each bot gets a reward at each decision step. Every term is an outcome.
 |---|---|---|
 | Damage dealt to enemies | +1.0 per 100 health | A kill counts 100 while the cores have no health below 100. |
 | Damage taken | -1.0 per 100 health | A death counts 100. |
-| Goal done | +2.0, once | The goal rule above. A held angle pays at the episode end. |
+| Goal done | +2.0, once | The goal table above. A hold pays at the episode end. |
 | Time | -0.01 per game second | Until the goal is done. |
 | Damage to teammates | -1.0 per 100 health | The same as damage taken by the own team. |
 
@@ -208,15 +201,26 @@ No reward term counts cover, stance, primitives, reloads, throws, shots fired or
 
 ## Warm start
 
-The warm start is behaviour cloning of the scripted skills (`jaxskills.py`) in the same stage. The steps are:
+The warm start is behaviour cloning of the scripted level-1 policy (`jaxskills.py`) in the same stage. Each goal of this page is played by one scripted goal, by a fixed table:
 
-1. Play episodes of the stage with the scripted skills on both sides.
+| Goal | Scripted goal that plays it in the clone episodes |
+|---|---|
+| Move to X | `MOVE_TO` X |
+| Take X | `FOLLOW_ROUTE` to X |
+| Hold X | `HOLD_ANGLE` at X, watching the direction of the other side's start |
+| Leave X | `FALL_BACK` to the nearest area outside X on the path away from the other side |
+
+The clone episodes never use `CLEAR_ROOM`. So no room-clearing pattern enters the warm start. The scripted policy is the demonstration only. Training changes what it learned from it.
+
+The steps are:
+
+1. Play episodes of the stage with the scripted level-1 policy on both sides.
 2. Write each scripted intent in the action heads above. A scripted move to an area is the nearby area on its path. A tactical reload by the rule is `reload`.
 3. Train each head with cross-entropy, and the value head on the scripted returns, as the level-0 trainer does.
 
-The scripted skills never throw, so the throw head learns "none" from the clones. Throws must come from training. The training keeps an entropy floor on the throw head for this reason. This design adds no scripted grenade use as a demonstration, because of the owner's rule.
+The scripted policy never throws, so the throw head learns "none" from the clones. Throws must come from training. The training keeps an entropy floor on the throw head for this reason. This design adds no scripted throw as a demonstration, because of the owner's rule.
 
-The warm start is good enough when its win rate against the scripted skills, on the training maps, is within 5 points of 50%. Then PPO training starts, with the trainer's loop.
+The warm start is good enough when its win rate against the scripted level-1 policy, on the training maps, is within 5 points of 50%. Then PPO training starts, with the trainer's loop.
 
 ## Exams
 
@@ -224,9 +228,9 @@ Each stage has one exam. It runs with the stage's switches, on hold-out maps onl
 
 ### The opponent and the win
 
-The benchmark is the scripted skills with the default `SkillParams`, on the same frozen level 0. The benchmark is frozen for the whole curriculum.
+The benchmark is the scripted level-1 policy with the default `SkillParams` and the goal table of the warm start, on the same frozen level 0. The benchmark is frozen for the whole curriculum.
 
-A side wins an episode when its goal is done and the other side's goal is not. A held angle that the other side never reaches is a win for the holder at the end. An episode where both or neither goal is done is a draw. A draw counts as half a win.
+A side wins an episode when its goal is done and the other side's goal is not, by the goal table above. An episode where both or neither goal is done is a draw. A draw counts as half a win.
 
 ### Pass rules
 
@@ -236,17 +240,15 @@ A stage passes when all of these are true:
 2. At every skill setting, the win rate is at least 5 points above the warm start's.
 3. The Elo of the checkpoint is at least 100 over the warm start, and not more than 25 under the best earlier checkpoint of the stage.
 4. From low to mid to high skill, the win rate never falls by more than 2 points.
-5. At every server-settings sweep point, the win rate is at least 50%, and not more than 10 points under the win rate at the centre of the ranges.
-6. `mapgen sim infer-bench` on the checkpoint, for 16 bots with level 0, level 1 and the scripted level 2, on 2 CPU threads, gives a p99 under 2 ms per tick.
+5. At every skill setting, the exchange ratio (damage dealt over damage taken) is at least the benchmark's at the same setting. This outcome rule is the "sensible style" check of Part 10 item 6.
+6. At every server-settings sweep point, the win rate is at least 50%, and not more than 10 points under the win rate at the centre of the ranges.
+7. `mapgen sim infer-bench` on the checkpoint, for 16 bots with level 0, level 1 and the scripted level 2, on 2 CPU threads, gives a p99 under 2 ms per tick.
 
 ### Skill settings
 
 The settings are low, mid, high and mixed, as in the level-0 exam. Low, mid and high set every knob of the learner's bots to the worst end, the middle and the best end of the training range. Mixed samples each knob for each bot. The benchmark's bots stay at mid.
 
-The exam also reports two style measures at each setting. They are reports, not reward terms:
-
-- The peek rate per minute. It must not rise from high to low skill (slow or inaccurate bots peek less).
-- The time in enemy sight per episode.
+The exam also reports the exam observations (below) at each setting. They are information, not pass rules.
 
 ### Server-settings sweeps
 
@@ -261,6 +263,17 @@ Two rule checks apply at the sweep points:
 
 Each stage keeps a pool: the warm start, the scripted benchmark and the last 8 checkpoints of the stage. Each new checkpoint plays 200 episodes against each pool member on the hold-out maps. A Bradley-Terry fit gives the ratings, with the scripted benchmark fixed at 1000. The fit comes from a maintained library, chosen in the implementation issue. The episodes are seeded, so the ratings are deterministic.
 
+## When a stage ends
+
+The pass rules are a minimum, not the stop. This is the owner's stage-completion rule, the same for every level:
+
+- A stage keeps training until its hold-out exam plateaus. A plateau is no improvement beyond a noise band over the last K checkpoints. The band is the exam's own run-to-run spread. K is 4 unless the stage declares another value.
+- A stage advances when it has passed and plateaued, or when it reaches its step cap. A capped stage records "capped, not plateaued". A stage that plateaus without passing does not advance.
+- The result of a stage is its best hold-out checkpoint, not its last one. The next stage starts from that checkpoint.
+- The run folder records for each stage: passed or not, plateaued or not, the plateau window (its first and last checkpoint), whether the step cap was reached, and the best checkpoint.
+
+The mechanism is the shared curriculum definition of the level-0 work (#1595). The level-1 stages declare themselves in it.
+
 ## Dashboard fields
 
 Each `CurriculumStage` declares its metrics and its replay fields, so the dashboard shows a new stage with no change.
@@ -272,17 +285,29 @@ All three stages declare these:
 - The win rate against the benchmark, by side and by skill setting.
 - Elo.
 - The return per episode.
-- The goal success rate, by goal kind.
-- Damage dealt and taken per episode, and kills per death.
+- The goal success rate, by goal (move to, take, hold, leave).
+- Damage dealt and taken per episode, the exchange ratio, and kills per death.
 - Time to the goal.
 - Rounds fired per kill.
-- Reloads started with an enemy in sight, as a fraction of reloads.
-- Throws per episode, and damage per throw.
-- Time spent suppressed.
-- The peek rate and the time in enemy sight.
 - The intent error: the path error and the aim error of level 0 under level-1 intents.
+- The stage state: passed, plateaued, capped, and the best checkpoint.
 
 The many-v-many stages add teammate damage by cause (`weapon`, `explosive`) and the team size. The respawn stage adds lives per episode, resupplies per life and the kit chosen at each respawn.
+
+### Exam observations
+
+The exam observations put names on what the bots did. They are information only. They are never a pass rule, a reward term, an action name or a goal name. Each one is counted from the exam episodes:
+
+| Observation | What the exam counts |
+|---|---|
+| Engage | The share of seen enemies that the bot fired at within 2 game seconds. |
+| Take cover | How often the bot left the shooter's sight within 2 game seconds of taking damage. |
+| Reload timing | The share of reloads started with an enemy in sight. |
+| Grenades | Throws per episode, and damage per throw. |
+| Suppression response | Time spent suppressed, and how often the bot left the shooter's sight while suppressed. |
+| Clear a room | For take goals: enemies killed in X before X was taken, and damage taken on the way. |
+| Hold an angle | For hold goals: the share of enemies that entered the bot's sight that it saw before they saw it. |
+| Peeks | The peek rate per minute, and the time in enemy sight per episode. |
 
 ### Replay fields
 
@@ -313,9 +338,15 @@ The replay fields are a subset of the re-simulation list of the dashboard design
 The owner answered these cases in the first part of the review (2026-12-06):
 
 1. Primitives and grenade throws are trained at level 0 (#1584) before level 1 depends on them. Level 0 stays frozen under level 1. The scripted level 0 does not stand in for them.
-2. Suppression follows the mechanics inventory: it comes in before policy training, and suppression response needs the suppression model first (#1188). Accepted as proposed.
+2. Suppression follows the mechanics inventory: it comes in before policy training, and the level-1 stages need the suppression model first (#1188). Accepted as proposed.
 3. Training uses regions of the 13 stock maps' simulator maps, not flat micro-maps. The held-out calibration maps stay out of training. Micro-maps are used at most for the first warm-up steps. Generated maps join later.
 4. `reload` is a primitive whose timing is learned. The automatic tactical reload stays only for scripted bots. Accepted as proposed.
 5. The reward weights, the team share of 0.5 and the pass numbers (55%, 5 points, 100 Elo, 2 and 10 points) are starting values. They are not from the corpus. Accepted as proposed.
 
-The rest of the review is open.
+The owner answered these cases in the second part of the review (2026-12-08):
+
+6. Goals are area outcomes only: move to, take, hold or leave an area. There is no "clear room" goal, and no room is defined as a radius of nav areas. "Hold an angle" became the goal "hold X".
+7. The seven named skills are not stage content. They appear only as exam observations on the dashboard, as information.
+8. The same slip is fixed in the scenario setup (the 1v1 goal pairs), the warm start (no `CLEAR_ROOM` in the clone episodes), the exam's win rule and pass rules (the peek-rate style rule became an exam observation, and the exchange-ratio rule replaced it), the missing-fields table and the dashboard fields.
+
+The owner approved the rest of the design as written (2026-12-08).
