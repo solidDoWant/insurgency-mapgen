@@ -26,7 +26,7 @@ import numpy.typing as npt
 from mapgen.sim.map import SimMap
 from mapgen.sim.regions import MAP_SUFFIX, RegionError, load_exported_sources
 
-SCHEMA: Final = "map3d/1"
+SCHEMA: Final = "map3d/2"
 PAGE: Final = "map3d.html"
 SCRIPT: Final = "map3d.js"
 THREE: Final = "three.min.js"
@@ -45,39 +45,60 @@ def exported_maps(folder: Path) -> list[str]:
 def reduce_mesh(
     vertices: npt.NDArray[np.float64], faces: npt.NDArray[np.int64], max_faces: int = MAX_FACES
 ) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.uint32]]:
+    """`reduce_marked_mesh` for a mesh with no marked faces."""
+    positions, indices, _ = reduce_marked_mesh(vertices, faces, np.zeros(len(faces), np.bool_), max_faces)
+    return positions, indices
+
+
+def reduce_marked_mesh(
+    vertices: npt.NDArray[np.float64],
+    faces: npt.NDArray[np.int64],
+    marks: npt.NDArray[np.bool_],
+    max_faces: int = MAX_FACES,
+) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.uint32], npt.NDArray[np.bool_]]:
     """Merge vertices closer than `MERGE_UNITS`, drop degenerate and repeated faces, keep the `max_faces` largest.
 
-    The result is a function of the input only, so the same mesh gives the same bytes."""
+    `marks` has one flag per face; the third result is the flag of each kept face. When two faces repeat, the
+    first one and its flag stay. The result is a function of the input only, so the same mesh gives the same bytes."""
     if len(faces) == 0:
-        return np.zeros((0, 3), np.float32), np.zeros((0, 3), np.uint32)
+        return np.zeros((0, 3), np.float32), np.zeros((0, 3), np.uint32), np.zeros(0, np.bool_)
     snapped = np.round(vertices / MERGE_UNITS).astype(np.int64)
     unique, inverse = np.unique(snapped, axis=0, return_inverse=True)
     merged = faces.astype(np.int64)
     merged = inverse.reshape(-1)[merged]
     keep = (merged[:, 0] != merged[:, 1]) & (merged[:, 1] != merged[:, 2]) & (merged[:, 0] != merged[:, 2])
-    merged = merged[keep]
+    merged, marks = merged[keep], marks[keep]
     if len(merged):  # a repeated face has the same vertices in any order; keep the first, with its winding
         _, first = np.unique(np.sort(merged, axis=1), axis=0, return_index=True)
-        merged = merged[np.sort(first)]
+        merged, marks = merged[np.sort(first)], marks[np.sort(first)]
     points = unique.astype(np.float64) * MERGE_UNITS
     a, b, c = (points[merged[:, i]] for i in range(3))
     area = np.linalg.norm(np.cross(b - a, c - a), axis=1)
-    merged = merged[area > 0]
+    merged, marks = merged[area > 0], marks[area > 0]
     area = area[area > 0]
     if len(merged) > max_faces:
         order = np.lexsort((np.arange(len(merged)), -area))[:max_faces]
-        merged = merged[np.sort(order)]
+        merged, marks = merged[np.sort(order)], marks[np.sort(order)]
     used, remap = np.unique(merged, return_inverse=True)
-    return points[used].astype(np.float32), remap.reshape(-1, 3).astype(np.uint32)
+    return points[used].astype(np.float32), remap.reshape(-1, 3).astype(np.uint32), marks
 
 
 def _b64(array: npt.NDArray[np.generic]) -> str:
     return base64.b64encode(np.ascontiguousarray(array).tobytes()).decode("ascii")
 
 
-def map_document(sim: SimMap, vertices: npt.NDArray[np.float64], faces: npt.NDArray[np.int64]) -> dict[str, object]:
-    """The data of one map for the page. Numbers are plain JSON or little-endian arrays in base64."""
-    positions, indices = reduce_mesh(vertices, faces)
+def map_document(
+    sim: SimMap,
+    vertices: npt.NDArray[np.float64],
+    faces: npt.NDArray[np.int64],
+    prop_faces: npt.NDArray[np.bool_] | None = None,
+) -> dict[str, object]:
+    """The data of one map for the page. Numbers are plain JSON or little-endian arrays in base64.
+
+    `indices` holds the faces of the world and `prop_indices` those that come from static props; both index
+    `positions`."""
+    marks = np.zeros(len(faces), np.bool_) if prop_faces is None else prop_faces
+    positions, indices, kept = reduce_marked_mesh(vertices, faces, marks)
     index = {a.id: i for i, a in enumerate(sim.areas)}
     matrix = sim.ray_visibility if sim.ray_visibility is not None else sim.visibility
     edges = sorted(
@@ -88,7 +109,8 @@ def map_document(sim: SimMap, vertices: npt.NDArray[np.float64], faces: npt.NDAr
         "map": sim.map_name,
         "sight_source": "ray" if sim.ray_visibility is not None else "nav",
         "positions": _b64(positions.astype("<f4")),
-        "indices": _b64(indices.astype("<u4")),
+        "indices": _b64(indices[~kept].astype("<u4")),
+        "prop_indices": _b64(indices[kept].astype("<u4")),
         "areas": [
             {"id": a.id, "center": [float(v) for v in a.center], "corners": [[float(v) for v in c] for c in a.corners]}
             for a in sim.areas
@@ -119,6 +141,7 @@ def page_html(maps: Sequence[str]) -> str:
         '<div class="bar"><strong>3D map</strong> <label>Map <select id="pick-map">'
         f"{options}</select></label>"
         '<label><input type="checkbox" id="show-mesh" checked> geometry</label>'
+        '<label><input type="checkbox" id="show-props" checked> props</label>'
         '<label><input type="checkbox" id="show-areas" checked> areas</label>'
         f"<span>Connections: {kinds}</span>"
         '<button id="reset-view" type="button">Reset view</button></div>'
@@ -142,7 +165,9 @@ def write_viewer(export_dir: Path, out: Path) -> list[Path]:
         mesh = source.mesh
         assert mesh is not None  # exported sources always carry a mesh
         path = out / DATA_FOLDER / f"{name}.js"
-        path.write_text(_data_script(map_document(source.sim, mesh.vertices, mesh.faces)), encoding="utf-8")
+        path.write_text(
+            _data_script(map_document(source.sim, mesh.vertices, mesh.faces, mesh.prop_faces)), encoding="utf-8"
+        )
         written.append(path)
     for asset in (THREE, SCRIPT, "site.css"):
         (out / asset).write_text((_TEMPLATES / asset).read_text(encoding="utf-8"), encoding="utf-8")

@@ -26,7 +26,8 @@
   var state = { map: null, doc: null, area: null, target: null, visibleCount: 0, kinds: {}, meshFaces: 0,
     areaCount: 0, edgeCounts: {}, rayResult: null };
   var view = { target: new T.Vector3(), yaw: 0.8, pitch: 0.9, dist: 2000 };
-  var groups = { mesh: null, areas: null, edges: {}, sight: null, ray: null };
+  var meshBox = null;
+  var groups = { mesh: null, props: null, areas: null, edges: {}, sight: null, ray: null };
   var rows = null;
 
   function decode(b64, Type) {
@@ -40,7 +41,7 @@
     if (g) { scene.remove(g); g.traverse(function (o) { if (o.geometry) { o.geometry.dispose(); } }); groups[key] = null; }
   }
   function clearAll() {
-    clear("mesh"); clear("areas"); clear("sight"); clear("ray");
+    clear("mesh"); clear("props"); clear("areas"); clear("sight"); clear("ray");
     Object.keys(groups.edges).forEach(function (k) { scene.remove(groups.edges[k]); });
     groups.edges = {};
   }
@@ -52,19 +53,27 @@
   function eye(i) { var c = state.doc.areas[i].center; return new T.Vector3(c[0], c[1], c[2] + state.doc.eye_heights[i]); }
 
   function buildMesh(doc) {
-    var geometry = new T.BufferGeometry();
     var positions = decode(doc.positions, Float32Array);
-    geometry.setAttribute("position", new T.BufferAttribute(positions, 3));
-    geometry.setIndex(new T.BufferAttribute(decode(doc.indices, Uint32Array), 1));
-    geometry.computeVertexNormals();
-    var mesh = new T.Mesh(geometry, new T.MeshLambertMaterial({ color: 0xb8bcc4,
-      side: T.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
-    groups.mesh = mesh;
-    scene.add(mesh);
-    state.meshFaces = geometry.index.count / 3;
-    geometry.computeBoundingBox();
-    var box = geometry.boundingBox;
-    return box;
+    function part(indices, colour) {
+      var geometry = new T.BufferGeometry();
+      geometry.setAttribute("position", new T.BufferAttribute(positions, 3));
+      geometry.setIndex(new T.BufferAttribute(indices, 1));
+      geometry.computeVertexNormals();
+      var mesh = new T.Mesh(geometry, new T.MeshLambertMaterial({ color: colour,
+        side: T.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
+      scene.add(mesh);
+      return mesh;
+    }
+    groups.mesh = part(decode(doc.indices, Uint32Array), 0xb8bcc4);
+    groups.props = part(decode(doc.prop_indices, Uint32Array), 0xc4b8a0);
+    state.worldFaces = groups.mesh.geometry.index.count / 3;
+    state.propFaces = groups.props.geometry.index.count / 3;
+    state.meshFaces = state.worldFaces + state.propFaces;
+    var all = new T.BufferGeometry();
+    all.setAttribute("position", new T.BufferAttribute(positions, 3));
+    all.computeBoundingBox();
+    meshBox = all.boundingBox;
+    return meshBox;
   }
   function areaColours(doc) {
     var zs = doc.areas.map(function (a) { return a.center[2]; });
@@ -148,7 +157,7 @@
     state.target = j;
     var a = eye(state.area), b = eye(j), dir = b.clone().sub(a), dist = dir.length();
     var ray = new T.Raycaster(a, dir.clone().normalize(), 0, dist);
-    var hits = ray.intersectObject(groups.mesh, false);
+    var hits = ray.intersectObjects([groups.mesh, groups.props], false);
     var blocked = hits.length > 0 && hits[0].distance < dist - 1;
     var says = !!sees(state.area, j);
     state.rayResult = { blocked: blocked, matrix: says };
@@ -183,7 +192,7 @@
     camera.lookAt(view.target);
   }
   function resetView() {
-    var box = groups.mesh ? groups.mesh.geometry.boundingBox : null;
+    var box = meshBox;
     if (!box) { return; }
     var size = box.getSize(new T.Vector3());
     box.getCenter(view.target);
@@ -200,6 +209,7 @@
     rows = { data: decode(doc.sight, Uint8Array), stride: doc.sight_row_bytes };
     buildMesh(doc);
     groups.mesh.visible = document.getElementById("show-mesh").checked;
+    groups.props.visible = document.getElementById("show-props").checked;
     buildAreas(doc);
     buildEdges(doc);
     resetView();
@@ -265,6 +275,7 @@
 
   document.getElementById("pick-map").addEventListener("change", function (e) { load(e.target.value); });
   document.getElementById("show-mesh").addEventListener("change", function (e) { if (groups.mesh) { groups.mesh.visible = e.target.checked; } });
+  document.getElementById("show-props").addEventListener("change", function (e) { if (groups.props) { groups.props.visible = e.target.checked; } });
   document.getElementById("show-areas").addEventListener("change", function (e) { if (groups.areas) { groups.areas.visible = e.target.checked; } });
   document.getElementById("reset-view").addEventListener("click", resetView);
   Array.prototype.forEach.call(document.querySelectorAll("[data-kind]"), function (box) {
@@ -276,6 +287,8 @@
 
   window.map3d = {
     state: function () { return state; },
+    propsShown: function () { return groups.props.visible; },
+    worldShown: function () { return groups.mesh.visible; },
     pickArea: pickArea, pickTarget: pickTarget, screenOf: screenOf, load: load,
     areaAt: areaAt,
     seenFlags: function () {

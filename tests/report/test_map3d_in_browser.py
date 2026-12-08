@@ -59,3 +59,16 @@ def test_the_ray_to_a_clicked_target_says_blocked_by_the_wall(browser: Browser, 
         assert page.evaluate("map3d.state().rayResult") == {"blocked": True, "matrix": False}
         page.evaluate("map3d.pickTarget(1)")
         assert page.evaluate("map3d.state().rayResult") == {"blocked": False, "matrix": True}
+
+
+def test_the_props_switch_hides_the_prop_faces(browser: Browser, viewer: Path) -> None:
+    with browser.open(viewer.as_uri(), 1280, 800) as page:
+        page.settle()
+        assert page.evaluate("map3d.state().propFaces") == 1
+        assert page.evaluate("map3d.propsShown()") is True
+        page.evaluate(
+            "(() => { const b = document.getElementById('show-props'); b.checked = false;"
+            "b.dispatchEvent(new Event('change')); })()"
+        )
+        assert page.evaluate("map3d.propsShown()") is False
+        assert page.evaluate("map3d.worldShown()") is True

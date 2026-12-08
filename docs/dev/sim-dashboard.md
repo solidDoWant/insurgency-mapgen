@@ -144,13 +144,13 @@ Tests: `tests/report/test_sweep_site.py` and, with a browser, `tests/report/test
 
 `mapgen sim map3d EXPORT_DIR --out VIEWER_DIR` writes a page that draws the space the simulator plays, in 3D, with three.js. `EXPORT_DIR` is a folder that `mapgen sim export-regions` wrote. Open `VIEWER_DIR/map3d.html` as a plain file; it needs no server and no network.
 
-The page shows the collision mesh (the rays hit this mesh), the areas as quads coloured by height, and the connections by kind (walk, stairs, drop, jump, ladder), each with a switch. The map picker lists every exported map.
+The page shows the collision mesh (the rays hit this mesh), the areas as quads coloured by height, and the connections by kind (walk, stairs, drop, jump, ladder), each with a switch. The export marks the faces that come from static props, and the page has a `props` switch that hides them (the ray check in the browser still hits them). Exports made before the marks existed show no prop faces. The map picker lists every exported map.
 
 - Drag to orbit, right drag or Shift+drag to pan, the wheel to zoom, W A S D Q E to fly.
 - Click an area: it turns yellow, every area it sees turns green and the rest go dark. Sight is the ray matrix of the map, or the nav matrix when the map has no ray matrix. The line under the view says how many areas it sees.
 - Alt+click a second area: a line is drawn between the two eyes, green when a ray cast against the mesh in the browser reaches, red when it does not. The line under the view also gives what the matrix says and warns when the two disagree.
 
-For the browser the mesh is reduced (`mapgen.report.map3d.reduce_mesh`): vertices closer than 0.5 units merge, degenerate and repeated faces go, and past 400,000 faces only the largest stay. The ray matrix still comes from the exact mesh.
+For the browser the mesh is reduced (`mapgen.report.map3d.reduce_marked_mesh`): vertices closer than 0.5 units merge, degenerate and repeated faces go, and past 400,000 faces only the largest stay. The ray matrix still comes from the exact mesh.
 
 The data files under `map3d-data/` come from game content. Write the viewer to a local folder, never to git or a published page. The copy of three.js (`three.min.js`, MIT licence) is kept as it was published.
 
