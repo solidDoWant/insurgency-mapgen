@@ -717,7 +717,7 @@ def _episode_picker(run: Run, stem: str) -> str:
     if not ids:
         return ""
     step = int(stem[5:])
-    href = {k: f"episode-{step}-{escape(k, quote=True)}.html" for k in ids}
+    href = {k: escape(player.link(step, episode=int(k) if k.isdigit() else None), quote=True) for k in ids}
     options = "".join(f'<option value="{href[k]}">Episode {escape(k)}</option>' for k in ids)
     notable = [("first", ids[0]), ("median", ids[len(ids) // 2]), ("last", ids[-1])]
     jumps = " ".join(f'<a href="{href[k]}">{name} ({escape(k)})</a>' for name, k in notable)

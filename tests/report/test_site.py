@@ -351,3 +351,13 @@ def test_a_smoke_run_shows_capped_stages_and_the_unbuilt_stop(tmp_path: Path) ->
     assert "capped" in text
     assert "not built yet" in text
     assert site._state(site._load(folder, out), first)["state"] == "capped"
+
+
+def test_no_page_links_to_an_episode_page_or_says_mock_up(built: Path) -> None:
+    for page in sorted(built.glob("*.html")):
+        html = _text(page)
+        assert "mock-up" not in html.lower(), page.name
+        if not page.name.startswith("episode-"):
+            assert "episode-" not in re.sub(r'href="player\.html[^"]*"', "", html).replace("data-ep-step", ""), (
+                page.name
+            )

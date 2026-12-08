@@ -4,7 +4,11 @@ They skip when no browser is installed (CI has none). Set `MAPGEN_BROWSER` to a 
 `MAPGEN_BROWSER="$(scripts/dashboard-browser.sh)" uv run pytest -m browser`.
 """
 
+import functools
+import http.server
+import re
 import shutil
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -103,3 +107,43 @@ def test_the_gap_chart_axis_starts_at_zero_for_positive_data_and_below_it_for_ne
     with browser.open((tmp_path / "chart.html").as_uri(), 1440, 900) as page:
         labels = page.evaluate("[...document.querySelectorAll('figure svg text')].map(t => t.textContent)")
         assert any(label[:1] in "-\u2212" and label[1:2].isdigit() for label in labels), labels
+
+
+@pytest.fixture(scope="module")
+def served_site(built_site: Path) -> Iterator[str]:
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(built_site))
+    handler.log_message = lambda *args, **kwargs: None  # type: ignore[method-assign]
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+    thread.join()
+
+
+def test_no_page_says_mock_up_and_every_replay_link_lands_on_the_player(
+    browser: Browser, built_site: Path, served_site: str
+) -> None:
+    for redirect in built_site.glob("episode-*.html"):  # these send the reader on at once: read them as text
+        assert "mock-up" not in redirect.read_text(encoding="utf-8").lower(), redirect.name
+    pages = sorted(p.name for p in built_site.glob("*.html") if not p.name.startswith("episode-"))
+    assert len([p for p in pages if p.startswith("stage-")]) > 1
+    links: set[tuple[str, str]] = set()
+    for name in pages:
+        with browser.open(f"{served_site}/{name}", 1440, 900) as page:
+            assert "mock-up" not in page.evaluate("document.documentElement.innerText").lower(), name
+            found = page.evaluate(
+                "[...document.querySelectorAll('a[href], option[value]')]"
+                ".map(e => e.getAttribute('href') || e.value).filter(h => /replay|player|episode-/.test(h))"
+            )
+            links.update((name, href) for href in found)
+    assert any(name.startswith("stage-") for name, _ in links)
+    for name, href in sorted(links):
+        with browser.open(f"{served_site}/{href}", 1440, 900) as page:
+            page.settle(1500)  # a redirect page may still be sending the reader on
+            path, query = page.evaluate("[location.pathname, location.search]")
+            assert path == "/player.html", (name, href)
+            assert re.search(r"[?&]a=\d+", query), (name, href)
+            assert "mock-up" not in page.evaluate("document.documentElement.innerText").lower()
+            if "episode=" in href:
+                assert re.search(r"episode=\d+", query), (name, href)
