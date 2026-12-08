@@ -154,6 +154,17 @@ def latest_by_name(runs: list[dict]) -> dict[str, dict]:
     return out
 
 
+def looks_unfinished(push: dict) -> bool:
+    """True when a push check run that reports a failure is really a run that only started.
+
+    Pipelines-as-Code can post a `failure` conclusion with the title "CI has Started" and the summary "is
+    running" while the PipelineRun still runs. Its start and end times are then equal."""
+    low = report_text(push).lower()
+    if "is running" in low or "ci has started" in low:
+        return True
+    return bool(push.get("started_at")) and push.get("started_at") == push.get("completed_at")
+
+
 def classify(runs: list[dict]) -> dict:
     """What master's push run on one commit says: {"kind", ...}.
 
@@ -161,7 +172,7 @@ def classify(runs: list[dict]) -> dict:
     seconds of another stage or was stopped at its time limit without naming a test, is an infrastructure
     failure.
 
-    kind is "pending" (no finished push run), "success", "cancelled", "infra" (with "reason") or "test" (with
+    kind is "pending" (no finished push run, or a failure report of a run that has only started), "success", "cancelled", "infra" (with "reason") or "test" (with
     "stages": [{name, url, tests}] and "cancelled": True when a newer push cancelled the run after a stage had
     failed a test). A cancelled run with no such stage is "cancelled". A failed run with no failed stage and no infrastructure sign stopped
     before any test ran, so it counts as an infrastructure failure."""
@@ -192,6 +203,9 @@ def classify(runs: list[dict]) -> dict:
         reason = None
     if reason:
         return {"kind": "infra", "reason": reason, **base}
+    if not stages and not cancelled and looks_unfinished(push):
+        # The run is still going: look again on a later poll.
+        return {"kind": "pending"}
     if not stages and not cancelled:
         return {"kind": "infra", "reason": "the run failed before any stage reported", **base}
     together = simultaneous(stages)
