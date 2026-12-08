@@ -150,10 +150,12 @@ The page shows the collision mesh (the rays hit this mesh), the areas as quads c
 - Click an area: it turns yellow, every area it sees turns green and the rest go dark. Sight is the ray matrix of the map, or the nav matrix when the map has no ray matrix. The line under the view says how many areas it sees.
 - Alt+click a second area: a line is drawn between the two eyes, green when a ray cast against the mesh in the browser reaches, red when it does not. The line under the view also gives what the matrix says and warns when the two disagree.
 
+- Add `--region [LEVEL:]MAP@ANCHOR` (repeat it for more) to outline an episode's region. `MAP@ANCHOR` is the name an episode gives its region; `LEVEL` is 0 or 1 and is 0 when left out. The viewer cuts the region around the anchor area with the sampler's default radius and size, outlines its areas (magenta for level 0, cyan for level 1) and marks the anchor with a pole and a diamond. The "regions" switch hides them.
+
 For the browser the mesh is reduced (`mapgen.report.map3d.reduce_mesh`): vertices closer than 0.5 units merge, degenerate and repeated faces go, and past 400,000 faces only the largest stay. The ray matrix still comes from the exact mesh.
 
 The data files under `map3d-data/` come from game content. Write the viewer to a local folder, never to git or a published page. The copy of three.js (`three.min.js`, MIT licence) is kept as it was published.
 
 The dashboard opens the viewer too. Add `--maps EXPORT_DIR` to `mapgen sim dashboard RUN_DIR --site --out SITE_DIR` or to `--serve`, and the nav gets a `3D map` link; the viewer has a link back. With `--site` the viewer files are written into `SITE_DIR`, so keep that folder on this machine. With `--serve` the files are made when the server starts, in a temporary folder that is removed when it stops. Without `--maps`, neither the site nor the server has the viewer. `--maps` does not work for a sweep folder.
 
-Not in the viewer yet: a switch for props (the exported mesh does not mark which faces are props), the region outline of an episode, and the replay in 3D.
+Not in the viewer yet: a switch for props (the exported mesh does not mark which faces are props) and the replay in 3D.

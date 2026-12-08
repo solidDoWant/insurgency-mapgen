@@ -18,13 +18,13 @@ import json
 from collections.abc import Sequence
 from html import escape
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple
 
 import numpy as np
 import numpy.typing as npt
 
 from mapgen.sim.map import SimMap
-from mapgen.sim.regions import MAP_SUFFIX, RegionError, load_exported_sources
+from mapgen.sim.regions import MAP_SUFFIX, RegionError, RegionSource, load_exported_sources, region_around
 
 SCHEMA: Final = "map3d/1"
 PAGE: Final = "map3d.html"
@@ -35,6 +35,39 @@ MERGE_UNITS: Final = 0.5
 MAX_FACES: Final = 400_000
 _TEMPLATES: Final = Path(__file__).parent / "templates" / "site"
 KINDS: Final = ("walk", "stairs", "drop", "jump", "ladder")
+
+
+class RegionRequest(NamedTuple):
+    """An episode's region to outline: its level (0 or 1), the map and the anchor area id."""
+
+    level: int
+    map_name: str
+    anchor: int
+
+
+def parse_region(text: str) -> RegionRequest:
+    """Read `[LEVEL:]MAP@ANCHOR` (the level is 0 when left out), the name an episode gives its region."""
+    level_text, colon, rest = text.rpartition(":")
+    name, at, anchor_text = (rest if colon else text).rpartition("@")
+    try:
+        level = int(level_text) if colon else 0
+        anchor = int(anchor_text)
+    except ValueError:
+        level, anchor = -1, -1
+    if not at or not name or level not in (0, 1) or anchor < 0:
+        raise RegionError(f"{text!r} is not a region: write [LEVEL:]MAP@ANCHOR, with LEVEL 0 or 1")
+    return RegionRequest(level, name, anchor)
+
+
+def region_documents(source: RegionSource, requests: Sequence[RegionRequest]) -> list[dict[str, object]]:
+    """The regions to outline on one map: level, anchor and the area ids, sorted by level then anchor."""
+    found: list[dict[str, object]] = []
+    for request in sorted(set(requests)):
+        region = region_around(source, request.anchor)
+        if region is None:
+            raise RegionError(f"{request.map_name}@{request.anchor}: too few areas around the anchor for a region")
+        found.append({"level": request.level, "anchor": request.anchor, "area_ids": sorted(region.area_ids)})
+    return found
 
 
 def exported_maps(folder: Path) -> list[str]:
@@ -75,7 +108,12 @@ def _b64(array: npt.NDArray[np.generic]) -> str:
     return base64.b64encode(np.ascontiguousarray(array).tobytes()).decode("ascii")
 
 
-def map_document(sim: SimMap, vertices: npt.NDArray[np.float64], faces: npt.NDArray[np.int64]) -> dict[str, object]:
+def map_document(
+    sim: SimMap,
+    vertices: npt.NDArray[np.float64],
+    faces: npt.NDArray[np.int64],
+    regions: Sequence[dict[str, object]] = (),
+) -> dict[str, object]:
     """The data of one map for the page. Numbers are plain JSON or little-endian arrays in base64."""
     positions, indices = reduce_mesh(vertices, faces)
     index = {a.id: i for i, a in enumerate(sim.areas)}
@@ -95,6 +133,7 @@ def map_document(sim: SimMap, vertices: npt.NDArray[np.float64], faces: npt.NDAr
         ],
         "eye_heights": [float(h) for h in sim.eye_heights],
         "edges": [list(e) for e in edges],
+        "regions": list(regions),
         "sight_row_bytes": int(matrix.shape[1]) if matrix.ndim == 2 else 0,
         "sight": _b64(matrix.astype(np.uint8)),
     }
@@ -122,6 +161,7 @@ def page_html(maps: Sequence[str], dashboard: bool = False) -> str:
         f"{options}</select></label>"
         '<label><input type="checkbox" id="show-mesh" checked> geometry</label>'
         '<label><input type="checkbox" id="show-areas" checked> areas</label>'
+        '<label><input type="checkbox" id="show-regions" checked> regions</label>'
         f"<span>Connections: {kinds}</span>"
         '<button id="reset-view" type="button">Reset view</button></div>'
         '<div class="bar" id="help">Drag: orbit. Right drag or Shift+drag: pan. Wheel: zoom. W A S D Q E: fly. '
@@ -131,13 +171,19 @@ def page_html(maps: Sequence[str], dashboard: bool = False) -> str:
     )
 
 
-def write_viewer(export_dir: Path, out: Path, dashboard: bool = False) -> list[Path]:
+def write_viewer(
+    export_dir: Path, out: Path, regions: Sequence[RegionRequest] = (), dashboard: bool = False
+) -> list[Path]:
     """Write the viewer for every exported map of `export_dir` into `out`; return the files written, sorted.
 
+    Each of `regions` is outlined, with its anchor, on its map. A region of a map that was not exported is an error.
     `dashboard` adds a link back to the dashboard page `index.html` beside it."""
     names = exported_maps(export_dir)
     if not names:
         raise RegionError(f"{export_dir}: no exported maps ({MAP_SUFFIX} files)")
+    unknown = sorted({r.map_name for r in regions} - set(names))
+    if unknown:
+        raise RegionError(f"{export_dir}: no exported map {', '.join(unknown)} for the regions asked")
     sources = load_exported_sources(export_dir, names)
     (out / DATA_FOLDER).mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
@@ -146,7 +192,17 @@ def write_viewer(export_dir: Path, out: Path, dashboard: bool = False) -> list[P
         mesh = source.mesh
         assert mesh is not None  # exported sources always carry a mesh
         path = out / DATA_FOLDER / f"{name}.js"
-        path.write_text(_data_script(map_document(source.sim, mesh.vertices, mesh.faces)), encoding="utf-8")
+        path.write_text(
+            _data_script(
+                map_document(
+                    source.sim,
+                    mesh.vertices,
+                    mesh.faces,
+                    region_documents(source, [r for r in regions if r.map_name == name]),
+                )
+            ),
+            encoding="utf-8",
+        )
         written.append(path)
     for asset in (THREE, SCRIPT, "site.css"):
         (out / asset).write_text((_TEMPLATES / asset).read_text(encoding="utf-8"), encoding="utf-8")

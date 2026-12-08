@@ -136,3 +136,37 @@ def test_the_live_server_serves_the_viewer_only_when_given_maps(tmp_path: Path) 
     assert b'href="map3d.html"' in get(export, "/index.html")[1]
     assert b'href="map3d.html"' not in get(None, "/index.html")[1]
     assert get(export, f"/{map3d.DATA_FOLDER}/..%2Fx.js")[0] == 404
+
+
+def test_a_requested_region_is_written_with_its_anchor_and_areas(tmp_path: Path) -> None:
+    export = tmp_path / "export"
+    write_export(export)
+    requests = [map3d.parse_region(f"1:{NAME}@11"), map3d.parse_region(f"{NAME}@10")]
+    map3d.write_viewer(export, tmp_path / "viewer", requests)
+    regions = _document(tmp_path / "viewer")["regions"]
+    assert regions == [
+        {"level": 0, "anchor": 10, "area_ids": [10, 11, 12, 13]},
+        {"level": 1, "anchor": 11, "area_ids": [10, 11, 12, 13]},
+    ]
+
+
+def test_without_requested_regions_the_document_has_none(written: tuple[Path, list[Path]]) -> None:
+    assert _document(written[0])["regions"] == []
+
+
+@pytest.mark.parametrize("text", ["nothing", "2:m@1", "m@x", "m@-1", "@3", "a:b:m@1", "x:m@1"])
+def test_a_malformed_region_is_an_error(text: str) -> None:
+    with pytest.raises(RegionError):
+        map3d.parse_region(text)
+
+
+def test_a_region_on_a_map_that_was_not_exported_is_an_error(tmp_path: Path) -> None:
+    write_export(tmp_path / "export")
+    with pytest.raises(RegionError):
+        map3d.write_viewer(tmp_path / "export", tmp_path / "v", [map3d.RegionRequest(0, "other", 10)])
+
+
+def test_an_anchor_that_is_not_an_area_is_an_error(tmp_path: Path) -> None:
+    write_export(tmp_path / "export")
+    with pytest.raises(RegionError):
+        map3d.write_viewer(tmp_path / "export", tmp_path / "v", [map3d.RegionRequest(0, NAME, 12345)])

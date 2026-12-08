@@ -94,3 +94,43 @@ def test_the_viewer_opens_from_the_live_server(browser: Browser, tmp_path: Path)
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+@pytest.fixture(scope="module")
+def viewer_with_regions(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("map3d-regions")
+    write_export(root / "export")
+    requests = [map3d.RegionRequest(0, "synthetic_map", 10), map3d.RegionRequest(1, "synthetic_map", 11)]
+    map3d.write_viewer(root / "export", root / "viewer", requests)
+    return root / "viewer" / map3d.PAGE
+
+
+def test_the_regions_of_an_episode_are_outlined_with_their_anchors(browser: Browser, viewer_with_regions: Path) -> None:
+    with browser.open(viewer_with_regions.as_uri(), 1280, 800) as page:
+        page.settle()
+        assert page.evaluate("map3d.state().regions") == [
+            {"level": 0, "anchor": 10, "areaCount": 4, "anchorIndex": 0},
+            {"level": 1, "anchor": 11, "areaCount": 4, "anchorIndex": 1},
+        ]
+        # four sides for each of the four areas, once for each region
+        assert page.evaluate("map3d.regionSegments()") == [16, 16]
+        assert page.evaluate("map3d.regionVisible()") is True
+        page.click("#show-regions")
+        assert page.evaluate("map3d.regionVisible()") is False
+
+
+def test_a_map_without_regions_draws_no_outline(browser: Browser, viewer: Path) -> None:
+    with browser.open(viewer.as_uri(), 1280, 800) as page:
+        page.settle()
+        assert page.evaluate("map3d.state().regions") == []
+        assert page.evaluate("map3d.regionSegments()") == []
+
+
+def test_the_outline_follows_the_sides_of_each_area(browser: Browser, viewer_with_regions: Path) -> None:
+    with browser.open(viewer_with_regions.as_uri(), 1280, 800) as page:
+        page.settle()
+        outline = page.evaluate("map3d.regionOutline(0)")
+        # the first area (centre x = 0, half side 45): its first side runs from corner (-45, -45) to (45, -45)
+        assert outline[:6] == [-45, -45, 2, 45, -45, 2]
+        # its second side runs on to corner (45, 45), so the sides join into a loop
+        assert outline[6:12] == [45, -45, 2, 45, 45, 2]
