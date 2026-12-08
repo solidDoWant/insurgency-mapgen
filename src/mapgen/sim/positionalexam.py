@@ -1,16 +1,16 @@
 """The positional sub-stage of level 0: peeking and corner slicing around the corners of a stock-map region.
 
-A scenario puts the bot where a static target cannot see it. The target stands in an area `b` that no
-area of the bot's start sees; the bot's route ends at the opening: an area `n` that sees `b`, which
-the observation gives as the waypoint. The kinds differ in the start:
+A scenario puts the bot where a static target cannot see it. The target stands in an area `b`. No ray from its
+eye reaches the bot's eye at the start. The bot's route ends at the opening: an area `n` whose centre the
+target's eye sees, which the observation gives as the waypoint. The kinds differ in the start:
 
 - `peek`: the bot stands `PEEK_OFFSET` units to the side of the opening, so a peek toward it puts the bot
   in the opening for `PEEK_HOLD` seconds and then back;
 - `corner`: the bot stands `CORNER_RADIUS` units from the opening, a quarter turn from the target's line,
   so a pie corner around the opening sweeps its view from the cover to the target's direction.
 
-The target never fires. The bot's cost of being seen is `exposed`: the seconds the target's area sees the
-bot's area (the stand-in for damage taken, which this passive target cannot deal). On a micro-map every area
+The target never fires. The bot's cost of being seen is `exposed`: the seconds the target's eye sees the
+bot's eye (the stand-in for damage taken, which this passive target cannot deal). On a micro-map every area
 sees every other, so the scenarios have no cover there; they are a warm-up. A region with no opening gives
 the best pair it has.
 
@@ -50,6 +50,7 @@ from mapgen.sim.level0env import (
     Policy,
     Rollout,
     reset,
+    seen_from,
     step,
 )
 from mapgen.sim.level0env import _observe as _observe_one
@@ -84,10 +85,9 @@ def _unit(v: jax.Array) -> jax.Array:
 
 def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0State:
     """`state` with each episode made a scenario of its kind (`kinds`: an index of `KINDS` per episode)."""
-    batch, areas = state.centers.shape[0], state.centers.shape[1]
+    batch = state.centers.shape[0]
     k_pairs, k_side = jax.random.split(key)
     count = state.area_count
-    on_map = jnp.arange(areas)[None, :] < count[:, None]
     side = jnp.where(jax.random.bernoulli(k_side, 0.5, (batch,)), 1.0, -1.0)
     corner = kinds == _CORNER
 
@@ -108,15 +108,16 @@ def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0St
     n_c = jnp.take_along_axis(state.centers, n[:, :, None], axis=1)
     b_c = jnp.take_along_axis(state.centers, b[:, :, None], axis=1)
     starts = start_of(n_c, b_c, corner[:, None], side[:, None])
-    near = jnp.linalg.norm(state.centers[:, None, :, :] - starts[:, :, None, :], axis=-1)
-    start_area = jnp.argmin(jnp.where(on_map[:, None, :], near, jnp.inf), axis=2)
 
-    def pair(table: jax.Array, i: jax.Array, j: jax.Array) -> jax.Array:
-        picked: jax.Array = jax.vmap(lambda v, a, c: v[a, c])(table, i, j)
-        return picked
+    def sight(areas: jax.Array, points: jax.Array) -> jax.Array:
+        """Whether the eye of a player in each of `areas` (batch x candidates) sees the eye at each of `points`."""
+        seen: jax.Array = jax.vmap(
+            lambda one, a, p: jax.vmap(lambda a_, p_: seen_from(one, a_, p_))(a, p),
+        )(state, areas, points)
+        return seen
 
-    sees = pair(state.visible, n, b)
-    start_sees = pair(state.visible, start_area, b)
+    sees = sight(b, n_c)
+    start_sees = sight(b, starts)
     far = jnp.linalg.norm((n_c - b_c)[..., :2], axis=-1) >= MIN_RANGE
     score = jnp.where(sees & far, 1.0, 0.0) + jnp.where(sees & far & ~start_sees, 2.0, 0.0)
     best = jnp.argmax(score, axis=1)[:, None]
