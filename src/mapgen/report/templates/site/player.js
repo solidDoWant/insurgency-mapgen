@@ -20,10 +20,14 @@
   var rebuild = document.getElementById("rebuild");
   var inspectorNote = document.getElementById("inspector-note");
   var fieldsBox = document.getElementById("inspector-fields");
+  var timelineBox = document.getElementById("timeline-box");
+  var headerLine = document.getElementById("header-line");
+  var headerTask = document.getElementById("header-task");
+  var headerResult = document.getElementById("header-result");
   var timeline = document.getElementById("timeline");
   var marksBox = document.getElementById("marks");
   var BOT_NAMES = ["Bot 0 (learner)", "Bot 1 (target)"];
-  var state = { frame: 0, playing: false, last: 0, bot: 0, side: "a", stepA: null, stepB: null, episode: 0 };
+  var state = { frame: 0, playing: false, last: 0, bot: 0, picked: false, hover: null, side: "a", stepA: null, stepB: null, episode: 0 };
   var views = {
     a: { canvas: document.getElementById("canvas-a"), title: document.getElementById("title-a"),
       score: document.getElementById("score-a"), note: document.getElementById("note-a"),
@@ -106,10 +110,36 @@
     scrub.max = String(frames() - 1);
     state.frame = Math.min(state.frame, frames() - 1);
     fillBots();
+    drawHeader();
     history.replaceState(null, "", "?a=" + state.stepA + (state.stepB === null ? "" : "&b=" + state.stepB) +
       "&episode=" + state.episode);
     draw();
     inspect();
+  }
+
+  function resultText(view) {
+    var s = view.ep.score, parts = [];
+    if (view.ep.goal_reached !== null && view.ep.goal_reached !== undefined) {
+      parts.push(view.ep.goal_reached ? "goal reached" : "goal not reached");
+    }
+    parts.push(s.hits + " hit" + (s.hits === 1 ? "" : "s"));
+    parts.push((s.ticks * view.ck.dt).toFixed(1) + " s");
+    parts.push("return " + (view.ep.return === null || view.ep.return === undefined ? "not recorded" : view.ep.return));
+    return parts.join(", ");
+  }
+
+  function drawHeader() {
+    var v = views.a;
+    if (!v.ck || !v.ep) {
+      headerLine.textContent = "Run " + DATA.run + ": no episode " + state.episode + " at this checkpoint.";
+      headerTask.textContent = ""; headerResult.textContent = "";
+      return;
+    }
+    headerLine.textContent = "Run " + DATA.run + " · stage " + (v.ck.stage || "unknown") + " · checkpoint " +
+      v.ck.step + " · episode " + state.episode;
+    headerTask.textContent = "Task: " + v.ck.task;
+    headerResult.textContent = "Result: " + resultText(v) + (views.b.ep ?
+      ". Second checkpoint " + views.b.ck.step + ": " + resultText(views.b) : "");
   }
 
   function scoreText(view) {
@@ -170,13 +200,29 @@
       line(g, v.ep.route.map(to), "#bbb", 1);
       line(g, v.ep.bot.slice(0, i + 1).map(to), "#2a5db0", 2);
       var bot = to(v.ep.bot[i]), target = to(v.ep.target[i]);
+      var start = to(v.ep.bot[0]);
+      dot(g, start, "#1a8a3a", 9, true);
+      var goal = v.ep.route.length ? to(v.ep.route[v.ep.route.length - 1]) : null;
+      if (goal) {
+        g.fillStyle = "#7b3fa0"; g.beginPath();
+        g.moveTo(goal[0], goal[1] - 8); g.lineTo(goal[0] + 8, goal[1]);
+        g.lineTo(goal[0], goal[1] + 8); g.lineTo(goal[0] - 8, goal[1]); g.closePath(); g.fill();
+      }
       if (v.ep.aim[i]) { line(g, [bot, target], "#e08a00", 2); }
       g.fillStyle = "#c33"; g.fillRect(target[0] - 5, target[1] - 5, 10, 10);
       dot(g, bot, "#2a5db0", 6, false);
       if (v.ep.hits[i]) { dot(g, target, "#1a8a3a", 12, true); }
-      var chosen = state.side === side ? [bot, target][state.bot] : null;
+      var chosen = state.picked && state.side === side ? [bot, target][state.bot] : null;
       if (chosen) { dot(g, chosen, "#000", 11, true); }
+      if (state.hover && state.hover.side === side && (state.hover.bot !== null)) {
+        dot(g, [bot, target][state.hover.bot], "#666", 15, true);
+      }
       v.canvas._points = [bot, target];
+      v.canvas._marks = [
+        { p: bot, text: "Bot 0 (learner): click to inspect it" },
+        { p: target, text: "Target: click to inspect it" },
+        { p: start, text: "Start: where the bot began" }
+      ].concat(goal ? [{ p: goal, text: "Goal: the end of the scripted path" }] : []);
     });
     scrub.value = String(Math.floor(state.frame));
     frameText.textContent = "frame " + Math.floor(state.frame) + " of " + (frames() - 1);
@@ -185,8 +231,9 @@
 
   function fillBots() {
     pickBot.replaceChildren();
+    if (!state.picked) { option(pickBot, "", "pick a bot"); }
     BOT_NAMES.forEach(function (name, i) { option(pickBot, i, name); });
-    pickBot.value = String(state.bot);
+    pickBot.value = state.picked ? String(state.bot) : "";
     pickSide.value = state.side;
   }
 
@@ -197,8 +244,13 @@
 
   function inspect() {
     fieldsBox.replaceChildren();
-    rebuild.hidden = true;
+    if (rebuild) { rebuild.hidden = true; }
+    timelineBox.hidden = !current() || !state.picked;
     var ep = views[state.side].ep;
+    if (!state.picked) {
+      inspectorNote.textContent = "No bot picked yet. Click a bot on the map to see what it knows and why it acts.";
+      return;
+    }
     if (!ep) { inspectorNote.textContent = "Nothing to inspect on this side."; return; }
     var step = views[state.side].ck.step;
     var full = ep.state === "ok" ? ep.full : null;
@@ -209,8 +261,8 @@
       inspectorNote.textContent = "This replay can't be rebuilt: checkpoint " + step + " is no longer in the run folder.";
     } else if (ep.state === "not-built" || ep.state === "no-record") {
       inspectorNote.textContent = ep.state === "no-record" ? "There is no light record of this episode." :
-        "This episode has not been re-simulated yet." + (CAN_REBUILD ? "" : " Open the live dashboard to build it.");
-      rebuild.hidden = !(CAN_REBUILD && ep.state === "not-built");
+        "This episode has not been re-simulated yet." + (CAN_REBUILD ? "" : " The static site cannot re-simulate it: run the dashboard with --serve to inspect this episode.");
+      if (rebuild) { rebuild.hidden = !(CAN_REBUILD && ep.state === "not-built"); }
     } else {
       inspectorNote.textContent = "Stage " + full.stage + ", " + BOT_NAMES[state.bot] + ", tick " + Math.floor(state.frame);
     }
@@ -246,7 +298,7 @@
     g.fillStyle = "#fafafa"; g.fillRect(0, 0, w, h);
     var ep = current();
     marksBox.replaceChildren();
-    if (!ep) { return; }
+    if (!ep || !state.picked) { return; }
     var n = ep.full.ticks.length;
     var x = function (t) { return n > 1 ? t / (n - 1) * (w - 1) : 0; };
     [["health", "#2a5db0"], ["magazine", "#e08a00"]].forEach(function (pair) {
@@ -294,11 +346,33 @@
         var d = Math.hypot(p[0] - px, p[1] - py);
         if (d <= 20 && (best === null || d < best.d)) { best = { d: d, bot: i }; }
       });
-      if (best) { state.bot = best.bot; state.side = side; fillBots(); draw(); inspect(); }
+      if (best) { state.bot = best.bot; state.side = side; state.picked = true; fillBots(); draw(); inspect(); }
+    });
+    views[side].canvas.addEventListener("mousemove", function (e) {
+      var canvas = views[side].canvas;
+      var rect = canvas.getBoundingClientRect();
+      var px = (e.clientX - rect.left) / rect.width * canvas.width;
+      var py = (e.clientY - rect.top) / rect.height * canvas.height;
+      var near = null, bot = null;
+      (canvas._marks || []).forEach(function (m, i) {
+        var d = Math.hypot(m.p[0] - px, m.p[1] - py);
+        if (d <= 20 && (near === null || d < near.d)) { near = { d: d, text: m.text }; bot = i < 2 ? i : null; }
+      });
+      canvas.style.cursor = bot !== null ? "pointer" : "default";
+      canvas.title = near ? near.text : "Map seen from above: see the legend for every mark";
+      var same = (state.hover === null && bot === null) ||
+        (state.hover !== null && state.hover.side === side && state.hover.bot === bot);
+      if (!same) { state.hover = bot === null ? null : { side: side, bot: bot }; draw(); }
+    });
+    views[side].canvas.addEventListener("mouseleave", function () {
+      if (state.hover) { state.hover = null; draw(); }
     });
   });
 
-  pickBot.addEventListener("change", function () { state.bot = parseInt(pickBot.value, 10); draw(); inspect(); });
+  pickBot.addEventListener("change", function () {
+    if (pickBot.value === "") { return; }
+    state.bot = parseInt(pickBot.value, 10); state.picked = true; fillBots(); draw(); inspect();
+  });
   pickSide.addEventListener("change", function () { state.side = pickSide.value; draw(); inspect(); });
   picks.a.addEventListener("change", function () { state.stepA = parseInt(picks.a.value, 10); fillEpisodes(); select(); });
   picks.b.addEventListener("change", function () {
@@ -329,7 +403,7 @@
     requestAnimationFrame(tickLoop);
   });
 
-  rebuild.addEventListener("click", function () {
+  if (rebuild) { rebuild.addEventListener("click", function () {
     var view = views[state.side];
     rebuild.hidden = true;
     inspectorNote.textContent = "Re-simulating, this can take a minute…";
@@ -341,7 +415,7 @@
     }).catch(function (error) {
       inspectorNote.textContent = "The server could not re-simulate this episode: " + error.message;
     });
-  });
+  }); }
 
   fillPickers();
   select();

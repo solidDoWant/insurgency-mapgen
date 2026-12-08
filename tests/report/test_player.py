@@ -198,3 +198,70 @@ def test_the_resim_endpoint_reports_a_missing_light_record(base_url: str) -> Non
 
 def test_the_replay_steps_are_in_order(run: Path) -> None:
     assert player.replay_steps(run) == [4000, 4500]
+
+
+def test_the_header_data_names_run_stage_checkpoint_task_and_result(run: Path, tmp_path: Path) -> None:
+    page = _page(run, tmp_path)
+    for needle in ('id="header-line"', 'id="header-task"', 'id="header-result"'):
+        assert needle in page
+    data = _data(page)
+    assert data["run"] == "run"
+    checkpoint = data["checkpoints"][0]
+    assert checkpoint["step"] == 4000
+    assert checkpoint["stage"] == "level1-skill-choice"
+    assert "enemy" in checkpoint["task"]
+    episode = checkpoint["episodes"][0]
+    assert episode["score"]["hits"] == 10
+    assert episode["goal_reached"] is False  # the bot ends at x=490, the route ends at x=400
+    assert episode["return"] is None
+
+
+@pytest.mark.parametrize(
+    ("end_x", "reached"),
+    [(400.0 + player.GOAL_RADIUS, True), (400.0 + player.GOAL_RADIUS + 1, False)],
+)
+def test_the_goal_is_reached_within_the_goal_radius_of_the_route_end(end_x: float, reached: bool) -> None:
+    episode = {"bot": [[0.0, 0.0], [end_x, 200.0]], "route": [[400.0, 200.0]] * 2}
+    assert player._goal_reached(episode) is reached
+
+
+def test_the_return_of_an_episode_comes_from_the_trajectory_file(run: Path, tmp_path: Path) -> None:
+    path = run / "replays" / "step-00004000.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["returns"] = [1.23456, 2.0]
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert _data(_page(run, tmp_path))["checkpoints"][0]["episodes"][0]["return"] == 1.235
+
+
+def test_the_legend_names_every_mark_the_map_draws(run: Path, tmp_path: Path) -> None:
+    page = _page(run, tmp_path)
+    legend = page[page.index('id="legend"') : page.index('id="inspector"')]
+    for name in ("Path taken", "Scripted path", "Aim line", "Target", "Start", "Goal", "Walls and height"):
+        assert f"{name}:" in legend
+    assert legend.count("title=") == len(player.LEGEND)
+
+
+def test_the_inspector_says_how_to_start_and_offers_no_dead_control_on_the_static_site(
+    run: Path, tmp_path: Path
+) -> None:
+    page = _page(run, tmp_path)
+    assert "Click a bot on the map to inspect it" in page
+    assert 'id="inspector-note"' in page
+    assert 'data-rebuild="no"' in page
+    assert 'id="rebuild"' not in page
+    script = (Path(site.__file__).parent / "templates" / "site" / "player.js").read_text(encoding="utf-8")
+    assert "--serve" in script  # the notice that replaces the re-simulate button
+
+
+def test_the_live_page_has_the_resimulate_button(run: Path) -> None:
+    from mapgen.report import site as site_module  # noqa: PLC0415
+
+    page = site_module.player_page(site_module._load(run, run / "out", live=True), live=True)
+    assert 'id="rebuild"' in page
+    assert 'data-rebuild="yes"' in page
+
+
+def test_the_static_page_only_asks_the_server_through_the_rebuild_button(run: Path, tmp_path: Path) -> None:
+    script = (Path(site.__file__).parent / "templates" / "site" / "player.js").read_text(encoding="utf-8")
+    assert script.count("/api/resim") == 1
+    assert "if (rebuild)" in script
