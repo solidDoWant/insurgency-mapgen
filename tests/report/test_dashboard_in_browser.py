@@ -16,9 +16,21 @@ import pytest
 
 from mapgen.report import site
 from mapgen.report.headless_browser import Browser, find_browser, launch
-from mapgen.report.site_charts import Series, line_chart
+from mapgen.report.site_charts import HLine, Series, line_chart
 
 pytestmark = pytest.mark.browser
+
+OVERLAPS = (
+    "(() => { const bad = [];"
+    " for (const fig of document.querySelectorAll('figure.chart[data-kind=\"line\"]')) {"
+    " const t = [...fig.querySelectorAll('svg text')].filter(e => e.textContent.trim())"
+    ".map(e => [e.textContent, e.getBoundingClientRect()]);"
+    " for (let i = 0; i < t.length; i++) for (let j = i + 1; j < t.length; j++) {"
+    " const a = t[i][1], b = t[j][1];"
+    " if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1)"
+    " bad.push([t[i][0], t[j][0]]); } }"
+    " return bad; })()"
+)
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "synthetic_run"
 
@@ -185,3 +197,30 @@ def test_regression_labels_close_together_never_overlap(browser: Browser, tmp_pa
         )
     assert len(xs) >= 2
     assert all(b - a >= 8 for a, b in itertools.pairwise(xs)), xs
+
+
+@pytest.mark.parametrize("width", [1440, 1920])
+def test_no_text_of_a_chart_overlaps_another_text_of_it(
+    browser: Browser, built_site: Path, served_site: str, width: int
+) -> None:
+    pages = [*sorted(built_site.glob("stage-*.html")), built_site / "checkpoints.html"]
+    for target in pages:
+        with browser.open(f"{served_site}/{target.name}", width, 900) as page:
+            assert page.evaluate(OVERLAPS) == [], target.name
+
+
+def test_the_end_label_of_a_line_that_ends_at_the_bottom_stays_clear_of_the_x_ticks(
+    browser: Browser, tmp_path: Path, built_site: Path
+) -> None:
+    train = Series("train", ((500.0, 0.5), (1000.0, 0.6), (2500.0, 0.7)))
+    hold = Series("hold", ((500.0, 0.5), (1000.0, 0.3), (2500.0, 0.0)))
+    chart = line_chart(
+        "c", [train, hold], [HLine("bench", 0.0, "scripted benchmark")], better="higher", floor_zero=True
+    )
+    shutil.copy(built_site / "site.css", tmp_path / "site.css")
+    shutil.copy(built_site / "site.js", tmp_path / "site.js")
+    (tmp_path / "chart.html").write_text(
+        f'<link rel="stylesheet" href="site.css"><main>{chart}</main><script src="site.js"></script>', encoding="utf-8"
+    )
+    with browser.open((tmp_path / "chart.html").as_uri(), 1440, 900) as page:
+        assert page.evaluate(OVERLAPS) == []

@@ -575,3 +575,4 @@ svg .better-label { fill: var(--muted, currentColor); font-size: 10px; letter-sp
 .metric-group { margin: 0 0 1.5rem; }
 .metric-head { margin: 0 0 .25rem; }
 .metric-head .dir { font-size: .8em; font-weight: 500; opacity: .75; }
+svg .t-ink, svg .t-strong { paint-order: stroke; stroke: var(--panel, #fff); stroke-width: 3px; stroke-linejoin: round; }

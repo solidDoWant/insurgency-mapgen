@@ -294,6 +294,12 @@ def _stalled(run: Run, stage: str) -> list[str]:
     return [k for k in keys if all(base._is_number(r.get(k)) for r in rows) and len({r[k] for r in rows}) == 1]
 
 
+def stage_title(name: str) -> str:
+    """A stage's id as a title: `level0-1-movement` is "Movement"."""
+    words = re.sub(r"^level\d+-(\d+-)?", "", name).replace("-", " ")
+    return words[:1].upper() + words[1:] if words else name
+
+
 def _link(target: Path, run: Run) -> str:
     return quote(Path(os.path.relpath(target, run.out)).as_posix())
 
@@ -383,7 +389,8 @@ def _timeline(run: Run) -> str:
                 f'<li class="tstage {TRACK_CLASS[state]}"><div class="rail"><span class="node" aria-hidden="true">'
                 f'{NODE[state]}</span></div><div class="tcard"><div class="tcard-top">'
                 f'<span class="eyebrow">Stage {number_}</span></div>'
-                f'<a class="tname" href="stage-{slug(decl["name"])}.html">{escape(decl["name"])}</a>'
+                f'<a class="tname" href="stage-{slug(decl["name"])}.html" title="{escape(decl["name"], quote=True)}">'
+                f"{escape(stage_title(decl['name']))}</a>"
                 f"{_badge(state)}{facts_html}</div></li>"
             )
         title = escape(LEVEL_NAMES.get(level, f"Level {level}"))
@@ -463,12 +470,12 @@ def overview(run: Run) -> str:
         stats = _stat("Stopped", f"level {unbuilt_level} not built yet", escape(str(unbuilt)), "now")
     elif current in names:
         where = (
-            f"Stage {names.index(current) + 1} of {len(names)}: {escape(str(current))}"
+            f"Stage {names.index(current) + 1} of {len(names)}: {escape(stage_title(str(current)))}"
             f" · step {int(run.status.get('step', 0))}"
         )
-        stats = _stat("Stage", f"{names.index(current) + 1} of {len(names)}", escape(str(current)), "now") + _stat(
-            "Step", str(int(run.status.get("step", 0)))
-        )
+        stats = _stat(
+            "Stage", f"{names.index(current) + 1} of {len(names)}", escape(stage_title(str(current))), "now"
+        ) + _stat("Step", str(int(run.status.get("step", 0))))
         eta, rate = _progress(run, str(current)) if run.rows else (None, None)
         if base._is_number(run.status.get("eta_seconds")):
             eta = float(run.status["eta_seconds"])
@@ -510,7 +517,16 @@ def overview(run: Run) -> str:
         + (f'<div class="stats">{stats}</div>' if stats else "")
         + (f'<div class="alerts" role="list">{"".join(alerts)}</div>' if alerts else "")
         + _timeline(run)
-        + _section("RATING", "Rating", f'<div class="charts wide">{chart}</div>'),
+        + (
+            _section(
+                "RATING",
+                "Rating",
+                '<p class="muted">Elo of the policy at each exam: a rating from games against earlier checkpoints. '
+                f'It should go up.</p><div class="charts wide">{chart}</div>',
+            )
+            if chart
+            else ""
+        ),
     )
 
 
@@ -574,7 +590,7 @@ def _strip_of_stages(run: Run, current: str) -> str:
         sep = '<li class="sep" aria-hidden="true"></li>' if number_ > 1 else ""
         items.append(
             f'{sep}<li class="{kind}"><a href="stage-{slug(decl["name"])}.html"{aria} title="{STATE_MARK[state]}">'
-            f'<span class="dot"></span>{number_} · {escape(decl["name"])}</a></li>'
+            f'<span class="dot"></span>{number_} · {escape(stage_title(decl["name"]))}</a></li>'
         )
     return f'<ol class="strip" aria-label="All stages">{"".join(items)}</ol>'
 
@@ -665,8 +681,8 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
     number_ = [d["name"] for d in run.stages].index(name) + 1
     body = [
         f'<div class="page-head">{_strip_of_stages(run, name)}<span class="eyebrow">Stage {number_} · {escape(level)}'
-        f'</span><div class="title-row"><h1 class="mono">{escape(name)}</h1>{_badge(state)}</div>'
-        f'<p class="muted">{escape(level)} · {STATE_MARK[state]}</p></div>'
+        f'</span><div class="title-row"><h1>{escape(stage_title(name))}</h1>{_badge(state)}</div>'
+        f'<p class="muted"><code>{escape(name)}</code> · {escape(level)} · {STATE_MARK[state]}</p></div>'
     ]
     learn = _learning(run, state, metrics, rows, name)
     body.append(_section("01", "Is it still learning?", learn))
@@ -833,7 +849,7 @@ def _checkpoint_timeline(run: Run, bad: set[int]) -> str:
         state = state if state in STATES else "not started"
         bands.append(
             f'<a class="tl-band" style="grid-column:{i + 1} / {j + 1}" href="stage-{slug(stage)}.html" '
-            f'title="{escape(stage, quote=True)}">{escape(stage)}{_badge(state)}</a>'
+            f'title="{escape(stage, quote=True)}">{escape(stage_title(stage))}{_badge(state)}</a>'
         )
         i = j
     for k, exam in enumerate(run.exams):
@@ -872,7 +888,8 @@ def _checkpoints(run: Run) -> str:
         cards.append(
             f'<section class="ckpt{" regression" if step in bad else ""}" id="ckpt-{step}" data-step="{step}">'
             f'<div class="ckpt-head"><div><div class="ckpt-step"><small>Step</small>{step}</div>'
-            f'<div class="stage-name">{escape(str(exam.get("stage", "")))}</div></div>'
+            f'<div class="stage-name" title="{escape(str(exam.get("stage", "")), quote=True)}">'
+            f"{escape(stage_title(str(exam.get('stage', ''))))}</div></div>"
             '<div class="ckpt-tools"><label class="pick-wrap"><input type="checkbox" class="pick"> Compare</label>'
             f"{flag}</div></div>"
             '<div class="table-wrap"><table><thead><tr><th rowspan="2"></th><th colspan="2" class="grp train">'

@@ -226,6 +226,12 @@
       return { s: s, p: p, y: Y(p.y) };
     }).sort(function (a, b) { return a.y - b.y; });
     for (var i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 26) ends[i].y = ends[i - 1].y + 26;
+    // keep the labels above the x axis ticks; push the stack up when it ends below the plot
+    var floor = m.t + ph - (narrow ? 6 : 18);
+    for (var j = ends.length - 1; j >= 0; j--) {
+      var cap = j === ends.length - 1 ? floor : ends[j + 1].y - 26;
+      if (ends[j].y > cap) ends[j].y = cap;
+    }
     ends.forEach(function (e) {
       var ex = X(e.p.x) + 9;
       svgEl("text", { "class": "t-strong", x: ex, y: e.y + (narrow || single ? 4 : -1) }, svg, e.p.raw + unit);
