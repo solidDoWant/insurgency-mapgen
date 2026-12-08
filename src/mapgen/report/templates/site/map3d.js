@@ -232,9 +232,21 @@
     view.yaw = 0.8; view.pitch = 0.9;
     placeCamera();
   }
+  // The data of a map is a script file, added to the page the first time the map is picked; a plain file page
+  // cannot fetch, but it can load a script.
+  var requested = {};
   function load(name) {
     var doc = maps[name];
-    if (!doc) { return; }
+    if (!doc) {
+      if (!requested[name] && /^[A-Za-z0-9_.-]+$/.test(name)) {
+        requested[name] = true;
+        var tag = document.createElement("script");
+        tag.src = "map3d-data/" + name + ".js";
+        document.body.appendChild(tag);
+        say("Loading " + name + "...");
+      }
+      return;
+    }
     clearAll();
     state = { map: name, doc: doc, area: null, target: null, visibleCount: 0, kinds: {}, meshFaces: 0, areaCount: 0,
       edgeCounts: {}, rayResult: null, regions: [] };
@@ -452,12 +464,13 @@
       for (var i = 0; i < state.doc.areas.length; i++) { out.push(colour.array[i * 18 + 1] > 0.9 && colour.array[i * 18] < 0.3); }
       return out;
     },
-    onData: function (name) { var pick = document.getElementById("pick-map"); if (!state.map && pick.value === name) { load(name); } }
+    drawCalls: function () { return renderer.info.render.calls; },
+    onData: function (name) { var pick = document.getElementById("pick-map"); if (state.map !== name && pick.value === name) { load(name); } }
   };
   window.addEventListener("load", function () {
     var pick = document.getElementById("pick-map");
     var wanted = new URLSearchParams(location.search).get("map");
-    if (wanted && maps[wanted]) { pick.value = wanted; }
+    if (wanted && Array.prototype.some.call(pick.options, function (o) { return o.value === wanted; })) { pick.value = wanted; }
     if (pick.value) { load(pick.value); }
   });
   requestAnimationFrame(frame);

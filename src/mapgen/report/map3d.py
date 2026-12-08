@@ -2,7 +2,8 @@
 
 `write_viewer` reads a folder that `mapgen.sim.regions.export_sources` wrote and writes a page (`map3d.html`),
 its script, a copy of three.js (MIT licence, header kept in the file) and, for each map, one script file under
-`map3d-data/` that registers the map's data. A script file is used instead of a fetch because a page opened as a
+`map3d-data/` that registers the map's data; the page adds a map's script when the
+map is picked. A script file is used instead of a fetch because a page opened as a
 plain file cannot fetch. The map files are derived from game content: write the viewer to a local folder, never
 to a published place or into git.
 
@@ -165,7 +166,6 @@ def _data_script(document: dict[str, object]) -> str:
 def page_html(maps: Sequence[str], dashboard: bool = False) -> str:
     options = "".join(f'<option value="{escape(m, quote=True)}">{escape(m)}</option>' for m in maps)
     kinds = "".join(f'<label><input type="checkbox" data-kind="{k}" checked> {k}</label> ' for k in KINDS)
-    scripts = "".join(f'<script src="{DATA_FOLDER}/{escape(m, quote=True)}.js" defer></script>' for m in maps)
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>3D map</title>'
         '<link rel="stylesheet" href="site.css">'
@@ -186,7 +186,7 @@ def page_html(maps: Sequence[str], dashboard: bool = False) -> str:
         '<div class="bar" id="help">Drag: orbit. Right drag or Shift+drag: pan. Wheel: zoom. W A S D Q E: fly. '
         "Click an area: show what it sees. Alt+click another area: draw the ray to it.</div>"
         '<div id="view"></div><div id="info" aria-live="polite"></div>'
-        f'<script src="{THREE}"></script><script src="{SCRIPT}"></script>{scripts}</body></html>'
+        f'<script src="{THREE}"></script><script src="{SCRIPT}"></script></body></html>'
     )
 
 

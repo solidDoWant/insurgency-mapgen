@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 
+from mapgen.geometry.collision import CollisionMesh
 from mapgen.report import live, map3d, site
-from mapgen.report.headless_browser import Browser, find_browser, launch
-from tests.report.map3d_fixture import write_export
+from mapgen.report.headless_browser import Browser, Page, find_browser, launch
+from mapgen.sim.map import write_sim_map
+from mapgen.sim.regions import MESH_SUFFIX, write_mesh
+from tests.report.map3d_fixture import synthetic_map, write_export
 
 pytestmark = pytest.mark.browser
 
@@ -147,3 +152,46 @@ def test_the_outline_follows_the_sides_of_each_area(browser: Browser, viewer_wit
         assert outline[:6] == [-45, -45, 2, 45, -45, 2]
         # its second side runs on to corner (45, 45), so the sides join into a loop
         assert outline[6:12] == [45, -45, 2, 45, 45, 2]
+
+
+def _data_files_requested(page: Page) -> list[str]:
+    names = page.evaluate("[...document.querySelectorAll('script[src]')].map(s => s.getAttribute('src'))")
+    return sorted(str(n).removeprefix("map3d-data/") for n in names if str(n).startswith("map3d-data/"))
+
+
+@pytest.fixture(scope="module")
+def two_map_viewer(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("map3d-two")
+    write_export(root / "export")
+    second = replace(synthetic_map(), map_name="second_map")
+    write_sim_map(second, root / "export")
+    write_mesh(
+        root / "export" / f"second_map{MESH_SUFFIX}",
+        CollisionMesh(
+            np.array([[0, 0, 0], [100, 0, 0], [0, 100, 0]], np.float64), np.array([[0, 1, 2]], np.int64), [False]
+        ),
+    )
+    map3d.write_viewer(root / "export", root / "viewer")
+    return root / "viewer" / map3d.PAGE
+
+
+def test_only_the_picked_maps_data_file_is_requested(browser: Browser, two_map_viewer: Path) -> None:
+    with browser.open(two_map_viewer.as_uri(), 1280, 800) as page:
+        page.settle()
+        assert page.evaluate("map3d.state().map") == "second_map"
+        assert _data_files_requested(page) == ["second_map.js"]
+        page.evaluate(
+            "(() => { const s = document.getElementById('pick-map'); s.value = 'synthetic_map';"
+            "s.dispatchEvent(new Event('change')); })()"
+        )
+        page.settle()
+        assert page.evaluate("map3d.state().map") == "synthetic_map"
+        assert page.evaluate("map3d.state().meshFaces") == 4
+        assert _data_files_requested(page) == ["second_map.js", "synthetic_map.js"]
+
+
+def test_a_map_draws_in_a_fixed_small_number_of_calls(browser: Browser, viewer_with_regions: Path) -> None:
+    with browser.open(viewer_with_regions.as_uri(), 1280, 800) as page:
+        page.settle()
+        # world, props, areas, five connection kinds at most, and three parts for each of the two regions
+        assert 0 < page.evaluate("map3d.drawCalls()") <= 16
