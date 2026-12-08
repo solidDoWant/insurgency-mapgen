@@ -3,16 +3,17 @@
 The stock bot controller never leans, so the plugin checks whether a lean pressed in a puppet's user
 command moves the player (``docs/dev/puppet-protocol.md``, "Measurement lines"). One line is one try in
 one stance (``STANCES``) and one lean (``LEANS``): the puppet faces +x (so +y is to its left), reads where
-it is, holds the lean button and reads again. The line gives the changes of the eye, of the shot origin
-(``shot`` 0 when the plugin could not read it), of the hull centre and of where a sideways ray hits the
-puppet's hitboxes (``head_hit`` 0 when a ray missed), and the lean send props after the hold. The
-``none`` lean holds no button: its changes are the noise of standing still.
+it is, holds the lean button until the lean is full and reads again. The line gives the changes of the
+eye (which the game does not lean), of the shot origin (the eye plus the lean; ``shot`` 0 when the plugin
+could not read it), of the hull centre and of the middle of the head hitbox (``head_hit`` 0 when a reading
+found no head), the lean send props at the reading and ``held``, the seconds from the press to the
+reading. The ``none`` lean holds no button: its changes are the noise of standing still.
 
-``rows`` gives one row for each stance and lean, with the tries, ``moved`` (``yes`` when the eye moved
-more than ``MOVED_UNITS`` along the floor in every try, ``no`` when in none, ``mixed`` otherwise), the
-median of each change (the shot and head medians only over the tries that read them, null without one),
-the distinct lean send prop values and the median ``m_flLean``. The rows are sorted, so the same lines
-give the same bytes.
+``rows`` gives one row for each stance and lean, with the tries, ``moved`` (``yes`` when the eye, the shot
+origin or the head moved more than ``MOVED_UNITS`` along the floor in every try, ``no`` when in none,
+``mixed`` otherwise), the median of each change (the shot and head medians only over the tries that read
+them, null without one), the distinct lean send prop values, the median ``m_flLean`` and the median
+``held``. The rows are sorted, so the same lines give the same bytes.
 
 The reader works on already parsed ``key=value`` fields; ``mapgen.build.measure`` parses the lines and calls
 it for the ``lean`` kind.
@@ -35,9 +36,11 @@ MAX_SHIFT = 256.0
 # The bounds of the lean send props and of the hit group; -1 means the player has no such prop.
 MAX_PROP = 16
 MAX_AMOUNT = 1000.0
+# The longest a try may hold a lean before its reading, in seconds.
+MAX_HELD = 60.0
 _SHIFTS = ("eye_dx", "eye_dy", "eye_dz", "shot_dx", "shot_dy", "shot_dz", "hull_dx", "hull_dy", "head_dy")
 FIELDS = frozenset(
-    {"map", "uid", "stance", "lean", "shot", "head_hit", "group", "lean_type", "desired", "amount", *_SHIFTS}
+    {"map", "uid", "stance", "lean", "shot", "head_hit", "group", "lean_type", "desired", "amount", "held", *_SHIFTS}
 )
 
 
@@ -55,6 +58,13 @@ def _float(fields: Mapping[str, str], key: str, bound: float) -> float:
     return value
 
 
+def _held(fields: Mapping[str, str]) -> float:
+    held = _float(fields, "held", MAX_HELD)
+    if held < 0:
+        raise LeanError(f"held must not be negative: {fields['held']!r}")
+    return held
+
+
 def _int(fields: Mapping[str, str], key: str, low: int, high: int) -> int:
     text = fields[key]
     if not text.lstrip("-").isdigit() or not low <= int(text) <= high:
@@ -70,6 +80,7 @@ class _LeanTry:
     lean_type: int
     desired: int
     amount: float
+    held: float
 
     @classmethod
     def read(cls, fields: Mapping[str, str]) -> _LeanTry:
@@ -81,10 +92,16 @@ class _LeanTry:
             lean_type=_int(fields, "lean_type", -1, MAX_PROP),
             desired=_int(fields, "desired", -1, MAX_PROP),
             amount=_float(fields, "amount", MAX_AMOUNT),
+            held=_held(fields),
         )
 
     def moved(self) -> bool:
-        return math.hypot(self.shifts["eye_dx"], self.shifts["eye_dy"]) > MOVED_UNITS
+        shifts = [math.hypot(self.shifts["eye_dx"], self.shifts["eye_dy"])]
+        if self.shot:
+            shifts.append(math.hypot(self.shifts["shot_dx"], self.shifts["shot_dy"]))
+        if self.head:
+            shifts.append(abs(self.shifts["head_dy"]))
+        return max(shifts) > MOVED_UNITS
 
 
 def _median(values: list[float]) -> float | None:
@@ -121,5 +138,6 @@ class Lean:
             row["lean_type"] = sorted({t.lean_type for t in tries})
             row["desired"] = sorted({t.desired for t in tries})
             row["amount"] = statistics.median(t.amount for t in tries)
+            row["held"] = statistics.median(t.held for t in tries)
             out.append(row)
         return out

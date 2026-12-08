@@ -4,25 +4,46 @@
 // The stock bot controller never leans, so these tries check whether a lean pressed in a puppet's user
 // command moves the player at all. At measure_jump, facing +x (so +y is to the left), for each stance
 // (STANCE_NAMES) and each lean (MEASURE_LEAN_NAMES), the puppet settles in the stance, reads where it is,
-// holds the lean button for MEASURE_LEAN_HOLD seconds and reads again. The "none" lean holds no button:
-// its changes are the noise of standing still. Each try logs the changes of:
+// holds the lean button until m_flLean reaches a full lean (at most MEASURE_LEAN_HOLD seconds), holds it
+// MEASURE_LEAN_AFTER seconds more so the model's pose follows, and reads again. The "none" lean holds no
+// button for MEASURE_LEAN_HOLD seconds: its changes are the noise of standing still. Each try logs the
+// changes of:
 //
-// - the eye (GetClientEyePosition);
-// - the shot origin: the start that CINSWeapon::FindMuzzle gives with useEyeData false, the call the
-//   plugin's line-of-fire check makes (mapgen_bullet.inc); 0 changes and shot=0 without the call or a
-//   weapon;
+// - the eye (GetClientEyePosition). CINSPlayer::EyePosition adds no lean, so this stays put while the
+//   player leans; it is the base the leaned positions are measured from;
+// - the shot origin: the start that CINSWeapon::FindMuzzle gives with useEyeData true. That path is
+//   CINSPlayer::CalculateMuzzleEyeData, the eye plus CINSPlayer::CalcPlayerLean, the same lean that
+//   CINSWeaponBallistic::FireBullet adds to a bullet's start through CalcThirdPersonMuzzleData
+//   (server_srv.so, sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483: FindMuzzle
+//   0x2f8120, CalculateMuzzleEyeData 0x290ab0, CalcThirdPersonMuzzleData 0x2909b0, CalcPlayerLean
+//   0x290130). With useEyeData false FindMuzzle reads the model's muzzle, which a lean does not move.
+//   0 changes and shot=0 without the call or a weapon;
 // - the hull centre: the origin plus the middle of the collision mins and maxs;
-// - the hitboxes: a ray at eye height from MEASURE_LEAN_REACH units to the left of the eye, toward it,
-//   that hits only the puppet (MASK_SHOT reaches the hitboxes); head_dy is the change of the y where it
-//   hits, head_hit is 1 when both rays hit, and group the hit group of the second ray (-1 on a miss);
+// - the head hitbox: a grid of rays across the player's head height (LeanHead) that hit only the puppet
+//   (MASK_SHOT reaches the hitboxes) and count only head hits; head_dy is the change of the middle of the
+//   head's extent in y, head_hit is 1 when both readings found the head, and group is the hit group the
+//   readings counted (HITGROUP_HEAD) or -1 when the second reading found no head;
 //
-// and the lean send props after the hold: m_iLeanType, m_iDesiredLeanType and m_flLean (-1 when the
-// player has no such prop). A prone try that cannot take its stance fails with "stance", as the crouch
-// and wall tries do, so these tries also check prone pressed from a user command.
+// and the lean send props at the reading: m_iLeanType, m_iDesiredLeanType and m_flLean (-1 when the
+// player has no such prop), and held, the seconds from the first lean press to the reading. A prone try
+// that cannot take its stance fails with "stance", as the crouch and wall tries do, so these tries also
+// check prone pressed from a user command. A prone player that shows no lean state while the button is
+// held is a result (the game does not lean prone), not a failure.
 
 #define MEASURE_LEAN_NONE 0
-#define MEASURE_LEAN_HOLD 1.5
+#define MEASURE_LEAN_HOLD 3.0
+#define MEASURE_LEAN_AFTER 0.25
+#define MEASURE_LEAN_FULL 0.999
 #define MEASURE_LEAN_REACH 64.0
+// The head scan: rays along y from MEASURE_LEAN_REACH to either side, every MEASURE_LEAN_STEP units
+// from MEASURE_LEAN_SCAN_X behind to in front of the eye and from MEASURE_LEAN_SCAN_LOW below to
+// MEASURE_LEAN_SCAN_HIGH above it.
+#define MEASURE_LEAN_STEP 2.0
+#define MEASURE_LEAN_SCAN_X 12.0
+#define MEASURE_LEAN_SCAN_LOW 16.0
+#define MEASURE_LEAN_SCAN_HIGH 8.0
+// As in the Source SDK's shareddefs.h.
+#define LEAN_HITGROUP_HEAD 1
 
 char MEASURE_LEAN_NAMES[][] = {"none", "left", "right"};
 
@@ -34,6 +55,8 @@ float g_leanHull[3];
 float g_leanHeadY = 0.0;
 bool g_leanShotRead = false;
 bool g_leanHeadRead = false;
+// When the lean reached its full amount in the running try, or -1.0 before.
+float g_leanFullAt = -1.0;
 
 // One lean try for each stance and each lean, at measure_jump.
 void LeanAddTries()
@@ -78,30 +101,63 @@ bool LeanOnlyPuppet(int entity, int contentsMask, any data)
     return entity == data;
 }
 
-// The y where a ray at eye height, from the left of the eye toward it, hits the puppet's hitboxes, and
-// the hit group it hit; false on a miss.
-bool LeanHead(int client, const float eye[3], float &y, int &group)
+// Where a ray along y from `from` toward the other side first hits the puppet, when it hits the head.
+bool LeanHeadRay(int client, const float from[3], float side, float &y)
 {
     float start[3];
-    start = eye;
-    start[1] += MEASURE_LEAN_REACH;
+    start = from;
+    start[1] += side * MEASURE_LEAN_REACH;
     float end[3];
-    end = eye;
-    end[1] -= MEASURE_LEAN_REACH;
+    end = from;
+    end[1] -= side * MEASURE_LEAN_REACH;
     TR_TraceRayFilter(start, end, MASK_SHOT, RayType_EndPoint, LeanOnlyPuppet, client);
-    if (!TR_DidHit() || TR_GetEntityIndex() != client)
+    if (!TR_DidHit() || TR_GetEntityIndex() != client || TR_GetHitGroup() != LEAN_HITGROUP_HEAD)
     {
-        group = -1;
         return false;
     }
     float hit[3];
     TR_GetEndPosition(hit);
     y = hit[1];
-    group = TR_GetHitGroup();
     return true;
 }
 
-// The start of the shot from CINSWeapon::FindMuzzle without eye data; false without the call or a weapon.
+// The middle in y of the puppet's head hitbox: over a grid of rays around the eye, the mean of the
+// middles between where a ray from the left and a ray from the right first hit the head. A single ray
+// at eye height misses the head, which sits off the eye. False when no pair of rays hit the head;
+// `group` is then -1, else LEAN_HITGROUP_HEAD.
+bool LeanHead(int client, const float eye[3], float &y, int &group)
+{
+    float sum = 0.0;
+    int hits = 0;
+    float from[3];
+    for (float dx = -MEASURE_LEAN_SCAN_X; dx <= MEASURE_LEAN_SCAN_X; dx += MEASURE_LEAN_STEP)
+    {
+        for (float dz = -MEASURE_LEAN_SCAN_LOW; dz <= MEASURE_LEAN_SCAN_HIGH; dz += MEASURE_LEAN_STEP)
+        {
+            from[0] = eye[0] + dx;
+            from[1] = eye[1];
+            from[2] = eye[2] + dz;
+            float left = 0.0;
+            float right = 0.0;
+            if (LeanHeadRay(client, from, 1.0, left) && LeanHeadRay(client, from, -1.0, right))
+            {
+                sum += (left + right) / 2.0;
+                hits++;
+            }
+        }
+    }
+    if (hits == 0)
+    {
+        group = -1;
+        return false;
+    }
+    y = sum / float(hits);
+    group = LEAN_HITGROUP_HEAD;
+    return true;
+}
+
+// The start of the shot from CINSWeapon::FindMuzzle with eye data, which adds the lean; false without
+// the call or a weapon.
 bool LeanShot(int client, float start[3])
 {
     int weapon = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
@@ -110,7 +166,7 @@ bool LeanShot(int client, float start[3])
         return false;
     }
     float direction[3];
-    SDKCall(g_findMuzzle, weapon, start, direction, false);
+    SDKCall(g_findMuzzle, weapon, start, direction, true);
     return true;
 }
 
@@ -153,10 +209,17 @@ void LeanAct(int client, int &buttons, float now, const char[] map, int uid)
         LeanHull(client, g_leanHull);
         g_leanHeadRead = LeanHead(client, g_leanEye, g_leanHeadY, group);
         g_measureSince = now;
+        g_leanFullAt = -1.0;
         g_measureStep = 1;
     }
     buttons |= LeanButtons(t);
-    if (now - g_measureSince < MEASURE_LEAN_HOLD)
+    float lean = HasEntProp(client, Prop_Send, "m_flLean") ? GetEntPropFloat(client, Prop_Send, "m_flLean") : -1.0;
+    if (LeanButtons(t) != 0 && g_leanFullAt < 0.0 && FloatAbs(lean) >= MEASURE_LEAN_FULL)
+    {
+        g_leanFullAt = now;
+    }
+    bool settled = g_leanFullAt >= 0.0 && now - g_leanFullAt >= MEASURE_LEAN_AFTER;
+    if (!settled && now - g_measureSince < MEASURE_LEAN_HOLD)
     {
         return;
     }
@@ -167,15 +230,14 @@ void LeanAct(int client, int &buttons, float now, const char[] map, int uid)
     GetClientEyePosition(client, eye);
     bool shotRead = g_leanShotRead && LeanShot(client, shot);
     LeanHull(client, hull);
-    bool headRead = LeanHead(client, eye, headY, group) && g_leanHeadRead;
-    float lean = HasEntProp(client, Prop_Send, "m_flLean") ? GetEntPropFloat(client, Prop_Send, "m_flLean") : -1.0;
-    LogToGame("mapgen_puppet measure lean map=%s uid=%d stance=%d lean=%s eye_dx=%.2f eye_dy=%.2f eye_dz=%.2f shot=%d shot_dx=%.2f shot_dy=%.2f shot_dz=%.2f hull_dx=%.2f hull_dy=%.2f head_hit=%d head_dy=%.2f group=%d lean_type=%d desired=%d amount=%.3f",
+    bool headRead = LeanHead(client, g_leanEye, headY, group) && g_leanHeadRead;
+    LogToGame("mapgen_puppet measure lean map=%s uid=%d stance=%d lean=%s eye_dx=%.2f eye_dy=%.2f eye_dz=%.2f shot=%d shot_dx=%.2f shot_dy=%.2f shot_dz=%.2f hull_dx=%.2f hull_dy=%.2f head_hit=%d head_dy=%.2f group=%d lean_type=%d desired=%d amount=%.3f held=%.3f",
         map, uid, stance, MEASURE_LEAN_NAMES[g_tryVariant[t]],
         eye[0] - g_leanEye[0], eye[1] - g_leanEye[1], eye[2] - g_leanEye[2],
         shotRead ? 1 : 0, shotRead ? shot[0] - g_leanShot[0] : 0.0, shotRead ? shot[1] - g_leanShot[1] : 0.0,
         shotRead ? shot[2] - g_leanShot[2] : 0.0,
         hull[0] - g_leanHull[0], hull[1] - g_leanHull[1],
         headRead ? 1 : 0, headRead ? headY - g_leanHeadY : 0.0, group,
-        LeanIntProp(client, "m_iLeanType"), LeanIntProp(client, "m_iDesiredLeanType"), lean);
+        LeanIntProp(client, "m_iLeanType"), LeanIntProp(client, "m_iDesiredLeanType"), lean, now - g_measureSince);
     MeasureNext(client);
 }

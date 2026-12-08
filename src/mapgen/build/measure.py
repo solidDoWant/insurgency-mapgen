@@ -184,7 +184,7 @@ from mapgen.build.measure_damage import Damage, DamageError
 from mapgen.build.measure_lean import FIELDS as LEAN_FIELDS
 from mapgen.build.measure_lean import Lean, LeanError
 
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 STEP_NAMES = (
     "jump",
     "mantle",

@@ -126,10 +126,10 @@ The plugin writes these lines to the game log. The game log is not open yet when
 
 The plugin calls `CINSWeapon::FindMuzzle` with `false` as the last argument (`useEyeData`). tug2's `gg2_heavy_ammo.sp` (`TraceShot`) makes the same call. The shot lines of the puppets show `muzzle_offset=0.0`, so the start point that the call gives for a puppet is the eye. This start point is correct for a puppet:
 
-- tug2 found that the muzzle start moves away from the eye only when the player leans. A puppet leans only in the lean tries of the measurement mode.
+- The muzzle start moves away from the eye only when the player leans. A puppet leans only in the lean tries of the measurement mode.
 - The free-aim and sway error is in the direction of the barrel, not in its start point. The plugin aims the barrel to remove this error (see [Barrel aim](../../../docs/dev/puppet-protocol.md#barrel-aim)).
 
-Nobody read the server binary to find out which code path `false` selects, because the agents do not have the binary. If a leaning puppet is added, look at `muzzle_offset` in its shot lines again.
+In `server_srv.so`, `FindMuzzle` with `true` calls `CINSPlayer::CalculateMuzzleEyeData`: the eye plus `CINSPlayer::CalcPlayerLean`. With `false`, it reads the muzzle of the player model, which a lean does not move. `CINSWeaponBallistic::FireBullet` also adds `CalcPlayerLean` to the start of a bullet. So the lean tries read the shot start with `true`. If puppets lean in rounds, the shot lines must use `true` too.
 
 For the puppets, the direction that the call gives is exactly +x (yaw 0, pitch 0) at every view. In the aim check logs of two builds, `muzzle_err` on each `input` line was the angle from +x to the target. So the plugin uses the eye and the view when the direction is +x, or more than 30 degrees from the view (see [Barrel aim](../../../docs/dev/puppet-protocol.md#barrel-aim)). The earlier reading of this output as the angles of the muzzle was wrong.
 
@@ -265,7 +265,7 @@ The code of these tries is in `mapgen_ladder.inc`. The ladder of `fixture_measur
 
 The code of these tries is in `mapgen_lean.inc`. The stock bot controller never leans, so these tries show whether a lean that a puppet presses in its user command moves the player. The lean buttons are `INS_LEAN_LEFT` (bit 13) and `INS_LEAN_RIGHT` (bit 14). `CINSNextBot::PressLeanLeftButton` and `PressLeanRightButton` in `server_srv.so` set these bits.
 
-- `lean`: at `measure_jump`, facing +x, one try for each stance (standing, crouched, prone) and each lean (none, left, right). The puppet settles in the stance and reads its eye, the start of its shot, the centre of its hull and where a ray from its left hits its hitboxes. Then it holds the lean button for 1.5 seconds and reads them again. The line gives the changes ([puppet protocol](../../../docs/dev/puppet-protocol.md#measurement-lines)). A prone try fails with `stance` when the puppet does not go prone, so these tries also show that prone works from a user command. The `jump` step already shows that jump works from a user command.
+- `lean`: at `measure_jump`, facing +x, one try for each stance (standing, crouched, prone) and each lean (none, left, right). The puppet settles in the stance and reads its eye, the start of its shot, the centre of its hull and the middle of its head hitbox. Then it holds the lean button until `m_flLean` is a full lean, holds it 0.25 seconds more, and reads them again. It waits at most 3 seconds for the full lean. The game adds no lean to the eye that `GetClientEyePosition` gives, so the eye stays put. The shot start is the eye plus the lean, as `FireBullet` uses it. A grid of rays from both sides finds the head hitbox: only rays that hit the head first count. If the puppet is prone from the try before, a standing try presses prone once to get up. If a prone puppet shows no lean state while it holds the button, the game does not lean prone. That is a result, not a failure. The line gives the changes ([puppet protocol](../../../docs/dev/puppet-protocol.md#measurement-lines)). A prone try fails with `stance` when the puppet does not go prone, so these tries also show that prone works from a user command. The `jump` step already shows that jump works from a user command.
 
 ### Pickup and drop tries
 
