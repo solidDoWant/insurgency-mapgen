@@ -33,7 +33,7 @@ from mapgen.build.models import (
     TheaterRecord,
 )
 from mapgen.build.puppet_rack import count_puppet_racks
-from mapgen.build.puppet_stuck import Obstacle, read_puppet_lines
+from mapgen.build.puppet_stuck import Obstacle, is_door_states_line, read_puppet_lines
 from mapgen.build.stuck import count_stuck_episodes
 from mapgen.build.telemetry import RoundTelemetry, parse_round
 from mapgen.model.botlog import parse_log
@@ -768,6 +768,25 @@ def racks_by_round(lines: Sequence[str], windows: Sequence[tuple[float, float]])
     return counts
 
 
+def door_states_by_round(lines: Sequence[str], windows: Sequence[tuple[float, float]]) -> list[list[str]]:
+    """The puppets' ``door_states`` lines of each ``(start, end)`` window.
+
+    The plugin logs them when a round's puppets spawn, before the worker starts timing the round. So a
+    line goes to the first window that has not ended at its time stamp, like a rack line. A line after
+    the last window's end, or without a stamp, is in no round.
+    """
+    parts: list[list[str]] = [[] for _ in windows]
+    for line in lines:
+        when = log_epoch(line)
+        if when is None or not is_door_states_line(line):
+            continue
+        for part, (_, end) in zip(parts, windows, strict=True):
+            if when <= math.floor(end):
+                part.append(line)
+                break
+    return parts
+
+
 def timescale_commands(timescale: int) -> list[str]:
     """Console lines that speed the round up; none at the default of 1."""
     return [] if timescale == 1 else ["sv_cheats 1", f"host_timescale {timescale}"]
@@ -824,6 +843,7 @@ def round_result(
     timescale: int = 1,
     *,
     obstacles: Sequence[Obstacle] = (),
+    door_lines: Sequence[str] = (),
 ) -> RoundResult:
     """Kills and stuck events of one round's log lines; bots from the log up to its end.
 
@@ -837,7 +857,7 @@ def round_result(
     events = parse_log("\n".join(without_leader(round_lines)), {})
     bots = count_bots(all_lines)
     telemetry = parse_round(round_lines)
-    puppet_found, puppet_seconds, puppet_doors = read_puppet_lines(round_lines, obstacles)
+    puppet_found, puppet_seconds, puppet_doors = read_puppet_lines([*round_lines, *door_lines], obstacles)
     return RoundResult(
         minutes=round(wall_minutes * timescale, 2),
         timescale=timescale,
