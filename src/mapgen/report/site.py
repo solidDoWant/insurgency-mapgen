@@ -533,6 +533,57 @@ def _kpis(metrics: dict[str, dict[str, Any]], rows: list[dict[str, Any]]) -> str
     return f'<div class="stats kpis">{"".join(tiles)}</div>' if tiles else ""
 
 
+def _no_training_reason(run: Run, state: str, rows: list[dict[str, Any]]) -> str:
+    """Why a training curve of a stage has no points."""
+    if state == "not started":
+        return "stage not started"
+    if not run.rows:
+        return "no training metrics: this run writes no metrics.jsonl"
+    if not rows:
+        return "no training metrics for this stage: metrics.jsonl has no row with this stage's name"
+    return "no training metrics for this metric: no row of this stage holds it"
+
+
+def _no_exam_reason(run: Run, name: str, state: str) -> str:
+    """Why a stage has no exam to show."""
+    if run.exams:
+        return f"no exam for this stage yet: exams.json holds {len(run.exams)} exam(s), none for {name}"
+    if state == "not started":
+        return "stage not started"
+    return "no exam for this stage yet: exams.json holds no exam"
+
+
+def _empty_group(items: list[tuple[str, str]]) -> str:
+    """The boxes with nothing to draw, folded into one list that says why each is empty."""
+    if not items:
+        return ""
+    lines = "".join(f"<li><strong>{escape(label)}</strong>: {escape(why)}</li>" for label, why in items)
+    return (
+        f'<details class="empty-group"><summary>{len(items)} chart(s) have no data</summary>'
+        f'<ul class="empty">{lines}</ul></details>'
+    )
+
+
+def _learning(
+    run: Run, state: str, metrics: dict[str, Any], rows: list[dict[str, Any]], bad: set[int] | frozenset[int]
+) -> str:
+    """The training curves of a stage, with the empty ones folded into one list that says why."""
+    learn = [_kpis(metrics, rows), '<div class="charts">']
+    unfilled: list[tuple[str, str]] = []
+    for key, metric in metrics.items():
+        points = tuple((float(r["step"]), float(r[key])) for r in rows if base._is_number(r.get(key)))
+        if not points:
+            unfilled.append((metric["label"], _no_training_reason(run, state, rows)))
+            continue
+        title = f"{metric['label']} {_trend([p[1] for p in points], metric['better'])}"
+        learn.append(
+            line_chart(title, [Series("train", points, bad=frozenset(x for x, _ in points if int(x) in bad))], [])
+        )
+    learn.append("</div>")
+    learn.append(_empty_group(unfilled))
+    return "".join(learn)
+
+
 def _stage_page(run: Run, decl: dict[str, Any]) -> str:
     name = decl["name"]
     st = _state(run, name)
@@ -548,30 +599,37 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
         f'</span><div class="title-row"><h1 class="mono">{escape(name)}</h1>{_badge(state)}</div>'
         f'<p class="muted">{escape(level)} · {STATE_MARK[state]}</p></div>'
     ]
-    learn = [_kpis(metrics, rows), '<div class="charts">']
-    for key, metric in metrics.items():
-        points = tuple((float(r["step"]), float(r[key])) for r in rows if base._is_number(r.get(key)))
-        title = f"{metric['label']} {_trend([p[1] for p in points], metric['better'])}"
-        learn.append(
-            line_chart(title, [Series("train", points, bad=frozenset(x for x, _ in points if int(x) in bad))], [])
-            if points
-            else line_chart(metric["label"], [], [])
-        )
-    learn.append("</div>")
-    body.append(_section("01", "Is it still learning?", "".join(learn)))
+    learn = _learning(run, state, metrics, rows, bad)
+    body.append(_section("01", "Is it still learning?", learn))
     warm = exams[0] if exams else None
     if not exams:
-        body.append(_section("02", "Did this stage really pass, and by how much?", '<p class="empty">No exam yet.</p>'))
+        body.append(
+            _section(
+                "02",
+                "Did this stage really pass, and by how much?",
+                f'<p class="empty">{escape(_no_exam_reason(run, name, state))}</p>',
+            )
+        )
     else:
         last = exams[-1]
         checks = _check(decl, last, warm)
         charts = []
+        empty_exam: list[tuple[str, str]] = []
         for rule in decl["rules"]:
             key, metric = rule["metric"], metrics[rule["metric"]]
             train = tuple(
                 (float(e["step"]), v) for e in exams if (v := _score(e, "training", "policy", key)) is not None
             )
             hold = tuple((float(e["step"]), v) for e in exams if (v := _score(e, "holdout", "policy", key)) is not None)
+            if not train and not hold:
+                empty_exam.append(
+                    (
+                        metric["label"],
+                        f"the {len(exams)} exam(s) of this stage hold no value for `{key}` "
+                        "(the exam played no episode of this kind)",
+                    )
+                )
+                continue
             lines: list[HLine] = []
             check = next(
                 (c for c in checks if c["rule"]["metric"] == key and c["rule"]["split"] == rule["split"]),
@@ -600,7 +658,9 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
             _section(
                 "02",
                 "Did this stage really pass, and by how much?",
-                _rules_table(checks, int(last["step"])) + f'<div class="charts spaced">{"".join(charts)}</div>',
+                _rules_table(checks, int(last["step"]))
+                + f'<div class="charts spaced">{"".join(charts)}</div>'
+                + _empty_group(empty_exam),
             )
         )
         skills = _skills(last, decl)
