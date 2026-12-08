@@ -164,17 +164,16 @@ def test_records_validate_and_carry_exactly_the_declared_fields() -> None:
         validate_light(light)
 
 
-def test_inspector_shows_the_panel_the_drift_and_the_missing_checkpoint(built: Path) -> None:
-    ok = _plain(_text(built / "episode-4000-0.html"))
-    for text in ("Bot state", "Hierarchy: level 2", "Why it acted", "Top action probabilities"):
-        assert text in ok
-    assert "Timeline" in ok
-    assert "Events:" in ok
-    assert "drifted" in _plain(_text(built / "episode-4500-0.html"))
-    assert "can't be rebuilt" in _plain(_text(built / "episode-2500-0.html"))
-    level0 = _plain(_text(built / "episode-1500-0.html"))
-    assert "Aim direction" in level0
-    assert "Magazine ammo" not in level0
+def test_episode_pages_redirect_to_the_player_with_that_episode_open(built: Path) -> None:
+    html = _text(built / "episode-4000-0.html")
+    assert '<meta http-equiv="refresh" content="0; url=player.html?a=4000&amp;episode=0">' in html
+    assert 'href="player.html?a=4000&amp;episode=0"' in html
+    assert "MOCK-UP" not in html
+
+
+def test_episode_pages_highlight_the_checkpoints_tab_not_overview(built: Path) -> None:
+    html = _text(built / "episode-4000-0.html")
+    assert re.findall(r'<a href="([^"]+)" aria-current="page">', html) == ["checkpoints.html"]
 
 
 def test_committed_fixture_matches_its_generator(tmp_path: Path) -> None:
@@ -219,14 +218,6 @@ def test_charts_carry_their_numbers_in_a_values_table(built: Path) -> None:
         assert '<table class="data">' in figure
     assert 'data-better="higher"' in html
     assert 'data-regress="4500"' in html
-
-
-def test_episode_chart_names_health_and_ammo_not_the_map_splits(built: Path) -> None:
-    html = _text(built / "episode-4000-0.html")
-    assert 'data-s="health"' in html
-    assert 'data-s="ammo"' in html
-    assert "Training maps" not in html
-    assert "Hold-out maps" not in html
 
 
 def test_compare_mode_keeps_the_other_cards_until_two_are_ticked() -> None:

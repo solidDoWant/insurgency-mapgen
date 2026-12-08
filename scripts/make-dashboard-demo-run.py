@@ -18,9 +18,19 @@ PLAYABLE = (4000, 4500)
 EXTRA_REPLAYS = 300
 
 
+def _ground() -> dict[str, object]:
+    """A made-up walkable ground along the demo path: a row of areas with a higher block at one end."""
+    areas = [[x * 100.0, y * 60.0, 0.0 if x < 4 else 64.0] for x in range(6) for y in range(5)]
+    links = [[x * 5 + y, x * 5 + y + 1] for x in range(6) for y in range(4)]
+    links += [[x * 5 + y, (x + 1) * 5 + y] for x in range(5) for y in range(5)]
+    return {"areas": areas, "links": links}
+
+
 def _trajectory(step: int) -> dict[str, object]:
     return {
         "step": step,
+        "area_maps": [_ground()],
+        "episode_map": [0, 0],
         "time_step": 0.1,
         "bot": [[[t * 10.0 + k * 20.0, t * 5.0 + (step % 7) * 3.0, 0.0] for t in range(TICKS)] for k in range(2)],
         "target_track": [[[400.0, 200.0, 0.0] for _ in range(TICKS)] for _ in range(2)],
