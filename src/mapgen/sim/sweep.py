@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import signal
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -157,6 +158,28 @@ def _inside(setting: Setting, value: Any) -> bool:
     return bool(setting.low <= value <= setting.high)
 
 
+def trial_declaration(
+    stage: str,
+    base: Mapping[str, Any],
+    values: Mapping[str, Any],
+    seed: int,
+    *,
+    space: Mapping[str, Setting] | None = None,
+    declaration: StageDeclaration | None = None,
+) -> tuple[TrainConfig, dict[str, Any], StageDeclaration]:
+    """The validated settings, the config dict and the stage declaration of a trial."""
+    space = load_space() if space is None else space
+    config, stage_fields, _ = trial_config(base, space, stage, values, seed)
+    try:
+        settings = TrainConfig.model_validate(config)
+    except ValueError as error:
+        raise SweepError(str(error)) from error
+    found = [declaration] if declaration is not None else [d for d in stages_for(settings) if d.name == stage]
+    if not found:
+        raise SweepError(f"unknown stage {stage!r}")
+    return settings, config, replace(found[0], starts_from=None, **stage_fields)
+
+
 def run_trial(
     trial_dir: Path,
     *,
@@ -169,23 +192,16 @@ def run_trial(
     make_environments: EnvironmentFactory = level0_environments,
     stop_after_checkpoints: int | None = None,
     declaration: StageDeclaration | None = None,
+    stop: threading.Event | None = None,
 ) -> CurriculumRun:
     """Run one trial in `trial_dir`: only `stage`, from `checkpoint`, with the settings `values` and `seed`.
 
     `declaration` replaces the stage declaration from the curriculum (a stage under test).
     A folder that already holds a trial continues it from its last checkpoint (its config must be the same).
-    SIGTERM stops the trial at its next checkpoint.
+    SIGTERM stops the trial at its next checkpoint; a caller that runs trials in threads passes `stop`, an event
+    that does the same when set, and no signal handler is installed.
     """
-    space = load_space() if space is None else space
-    config, stage_fields, _ = trial_config(base, space, stage, values, seed)
-    try:
-        settings = TrainConfig.model_validate(config)
-    except ValueError as error:
-        raise SweepError(str(error)) from error
-    found = [declaration] if declaration is not None else [d for d in stages_for(settings) if d.name == stage]
-    if not found:
-        raise SweepError(f"unknown stage {stage!r}")
-    decl: StageDeclaration = replace(found[0], starts_from=None, **stage_fields)
+    settings, config, decl = trial_declaration(stage, base, values, seed, space=space, declaration=declaration)
     trial_dir.mkdir(parents=True, exist_ok=True)
     text = _dump(config)
     target = trial_dir / CONFIG_NAME
@@ -201,13 +217,18 @@ def run_trial(
         stop_after_checkpoints=stop_after_checkpoints,
         log_every=settings.log_every,
     )
-    previous = signal.signal(signal.SIGTERM, lambda *_: trainer.stop.set())
+    previous = None
+    if stop is None:
+        previous = signal.signal(signal.SIGTERM, lambda *_: trainer.stop.set())
+    else:
+        trainer.stop = stop
     try:
         if (trial_dir / STAGES_NAME).exists():
             return trainer.run()
         return trainer.run(start=stage, checkpoint=checkpoint)
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        if previous is not None:
+            signal.signal(signal.SIGTERM, previous)
 
 
 def _dump(config: Mapping[str, Any]) -> str:

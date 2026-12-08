@@ -226,6 +226,15 @@ class TrainConfig(BaseModel):
         return self.bc_steps + self.ppo_iterations
 
 
+def read_yaml_mapping(path: Path) -> dict[str, Any]:
+    """The top-level map of a config file (safe YAML)."""
+    try:
+        data = YAML(typ="safe", pure=True).load(path.read_text(encoding="utf-8"))
+    except (OSError, YAMLError) as error:
+        raise TrainerError(f"{path}: {error}") from error
+    return dict(data) if data is not None else {}
+
+
 def read_config(path: Path) -> TrainConfig:
     """Read and validate a config file (safe YAML)."""
     try:

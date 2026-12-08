@@ -1,6 +1,6 @@
 # Sweep space and trial runner
 
-Tuning a stage means running many short trials of that stage with different settings. This page covers the two parts that exist so far: the file that says what may be tuned, and the runner for one trial. The plan is in `docs/design/hyperparameter-tuning.md`.
+Tuning a stage means running many short trials of that stage with different settings. This page covers the file that says what may be tuned, the runner for one trial and the sweep driver. The plan is in `docs/design/hyperparameter-tuning.md`.
 
 ## The sweep space file
 
@@ -31,4 +31,22 @@ Reward weights are not yet config keys of the stage environments. A trial that s
 - The folder is a normal curriculum run folder, so the run dashboard shows it unchanged.
 - SIGTERM stops the trial at its next checkpoint. Calling `run_trial` again on the folder continues from that checkpoint and ends with the same bytes as a trial that was never stopped.
 
+`run_trial` also takes `stop`, an event that stops the trial at its next checkpoint like SIGTERM does. A caller that runs trials in threads passes it.
+
 The tests are in `tests/sim/test_sweep.py`. They use a tiny fake stage on the CPU.
+
+## The sweep driver
+
+`mapgen sim sweep start SWEEP_DIR --config config.yaml --stage STAGE [--trials 24 --seeds 1 2 3 --parallel N --trial-memory-mb M --checkpoint PATH --window 18:00 23:00]` runs the sweep. `mapgen.sim.sweep_driver.SweepDriver` is the code.
+
+What it does:
+
+- One Optuna trial is one setting. It runs the setting with every seed (`trials/trial-NNNN/seed-S`, each a trial run folder), one checkpoint at a time in step. After each round it reports the median exam rank of the seeds to the successive-halving pruner. The score of a finished trial is that median; `seed_scores` keeps each seed.
+- The sampler is TPE with 12 random start trials. It is re-seeded from the trial number at each draw, so the study does not depend on where it was stopped.
+- `sweep.json` in the sweep folder keeps the settings of the sweep. Run the start command again after any stop and the sweep continues. A start command with other settings is an error. `sweep resume SWEEP_DIR` reads `sweep.json`.
+- The study is `study.journal` in the sweep folder. A trial that was running when the driver stopped stays running in the study. The next run continues it first, under the same number, from its checkpoints. Only then does it start new trials, until `--trials` trials exist.
+- Stop: SIGTERM, the file `SWEEP_DIR/pause` (`mapgen sim sweep pause SWEEP_DIR` writes it; a start or resume removes it) or the time window `--window FROM TO` (local time) makes each running trial stop at its next checkpoint. No new trial starts.
+- Runs at once: `--parallel` is the most trials at once (threads, one process). The driver measures the seconds of a checkpoint for each number running at once, and uses the largest number whose slowdown stays under 1.5 times a single run (`choose_parallel`). With `--trial-memory-mb` (from `mapgen sim train-profile`) it starts no trial when `nvidia-smi` shows less free device memory than that.
+- `status.json` (schema `sweep_status`, version 1) is rewritten atomically after every change. It has the stage, every trial (`number`, `settings`, `seeds`, `status` of `done`, `running`, `pruned` or `failed`, `reason`, `score`, `seed_scores`, `seed_spread`, `seconds`, `run` relative to the sweep folder), the best trial, `elapsed_seconds`, `remaining_seconds` and the `gpu` state (`unknown` without `nvidia-smi`).
+
+The tests are in `tests/sim/test_sweep_driver.py`.
