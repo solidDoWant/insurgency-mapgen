@@ -22,7 +22,7 @@ def test_an_extrapolating_controller_leads_the_moving_target_on_the_micro_map() 
     assert lead > 0.0
 
 
-def test_the_exam_rule_passes_for_the_extrapolating_controller_and_fails_for_the_scripted_one() -> None:
+def test_the_exam_reports_a_lead_for_the_extrapolating_controller_and_none_for_the_scripted_one() -> None:
     report = aimexam.run(
         extrapolating_policy(0.1),
         benchmark=scripted_policy,
