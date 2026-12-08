@@ -1,6 +1,6 @@
 # Design: tuning training hyperparameters per stage
 
-Status: for owner review. Nothing here changes a `SPEC.md` principle or the acceptance checklist. No code is built until the owner approves this page.
+Status: approved by the owner (2026-12-08), with the decisions at the end of this page. Nothing here changes a `SPEC.md` principle or the acceptance checklist.
 
 The owner's direction is that training settings come from multiple training runs, not from hand-set values, as far as the run time allows. Today every value in `trainer/config.yaml` is hand-set: learning rate, `rollout_episodes`, PPO epochs and clipping, entropy, network width (`hidden`), BC steps, and the exam and plateau settings. So are env constants such as the reach radius and the reward weights. This page decides how a sweep (a set of trial runs that compare settings) finds better values.
 
@@ -44,7 +44,7 @@ Each tunable setting has a range in `trainer/sweep_space.yaml`. The sweep never 
 
 Tuned freely (learning settings): learning rate, its decay length and final fraction, `rollout_episodes`, `ppo_epochs`, the PPO clip, `target_kl`, the entropy coefficient, the discount and GAE values, `hidden`, `bc_steps`, `bc_batch`, `exam_episodes`, `plateau_window` and `checkpoint_every`.
 
-Tuned only inside a range that keeps the owner's rule (outcomes, not scripted tactics): the weights of the outcome rewards (damage, deaths, the goal result, time) and radii such as the reach radius. A range must keep each weight positive and keep the order that the reward page states (for example an objective is worth more than one kill). No sweep adds a reward term, and none sets a weight on a stance, a primitive, a reload, a throw or a position. The ranges are written in the build issue and reviewed by the owner.
+Tuned only inside a range that keeps the owner's rule (outcomes, not scripted tactics): the weights of the outcome rewards (damage, deaths, the goal result, time) and radii such as the reach radius. A range must keep each weight positive and keep the order that the reward page states (for example an objective is worth more than one kill). No sweep adds a reward term, and none sets a weight on a stance, a primitive, a reload, a throw or a position. The agents set the ranges and post them for the operator to check before the first sweep.
 
 Never tuned: physics and game values that the simulator reads from the theater (speeds, damage, ranges, magazine sizes) and anything the calibration fits. The exam definition, its pass rules and the held-out maps are also fixed. A sweep that changed them would change the score it is trying to raise.
 
@@ -83,8 +83,8 @@ The dashboard (`mapgen sim dashboard`) gets a sweep page for each stage that has
 
 Each step is its own issue.
 
-## Questions for the owner
+## Owner decisions
 
-1. Is about 8 hours of GPU time per stage acceptable for a first sweep?
-2. Do you approve Optuna as a new dependency?
-3. Do you want to review the reward-weight ranges before the first sweep, or can the issue that builds the space file set them?
+1. About 8 hours of GPU time per stage is accepted. Sweeps start only after one complete level-0 run passes its stages on the fixed code. Long sweeps run overnight, when the owner is not at the PC, and the operator schedules them.
+2. Optuna is the library.
+3. The agents set the reward-weight ranges. The ranges must keep the owner's rule: outcomes only, and no term that rewards a tactic. The worker that builds the sweep space posts the ranges on the build issue before the first sweep, so the operator can check them.
