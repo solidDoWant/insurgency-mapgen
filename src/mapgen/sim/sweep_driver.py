@@ -55,7 +55,7 @@ STUDY: Final = "sweep"
 UNRANKED: Final = -1.0e9  # the rank of a checkpoint with no rule that has a value
 SLOWDOWN_LIMIT: Final = 1.5
 MIN_IMPORTANCE_TRIALS: Final = 4
-SIZE_SETTINGS: Final = ("bc_steps", "rollout_episodes")  # what makes a trial long
+SIZE_SETTINGS: Final = ("bc_steps", "exam_episodes", "rollout_episodes")  # what makes a trial long
 WSL_NVIDIA_SMI: Final = Path("/usr/lib/wsl/lib/nvidia-smi")  # on WSL the tool is not on PATH
 
 
