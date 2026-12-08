@@ -1,0 +1,86 @@
+"""The rank of an exam: the number that picks the best checkpoint and scores a sweep trial."""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+from mapgen.sim.curriculum import ExamRule, StageDeclaration, StageMetric
+from mapgen.sim.curriculum_trainer import best_exam
+from mapgen.sim.features import CurriculumStage
+from mapgen.sim.sweep_driver import _rank
+
+METRICS = (
+    StageMetric("error", "Error", "lower", " units"),
+    StageMetric("falls", "Falls", "lower"),
+)
+
+
+def _decl(main_metric: str | None = None, rules: tuple[ExamRule, ...] | None = None) -> StageDeclaration:
+    return StageDeclaration(
+        CurriculumStage(name="t", features=None),  # type: ignore[arg-type]
+        0,
+        METRICS,
+        rules or (ExamRule("error", "scripted", 0.0), ExamRule("falls", "scripted", 0.0)),
+        (),
+        main_metric=main_metric,
+    )
+
+
+def _r(decl: StageDeclaration, exam: dict[str, Any], warm: dict[str, Any]) -> float:
+    value = decl.rank(exam, warm)
+    assert value is not None
+    return value
+
+
+def _exam(error: float, falls: float, scripted_error: float = 10.0) -> dict[str, Any]:
+    return {
+        "holdout": {
+            "policy": {"error": error, "falls": falls},
+            "scripted": {"error": scripted_error, "falls": 0.0},
+            "spread": {},
+        }
+    }
+
+
+def test_passed_exams_with_a_tied_rule_rank_by_the_measured_distance() -> None:
+    decl = _decl()
+    worse = _exam(9.0, 0.0)
+    better = _exam(4.0, 0.0)
+    assert _r(decl, better, worse) > _r(decl, worse, worse) > 0
+
+
+def test_failed_exam_ranks_below_every_passed_exam() -> None:
+    decl = _decl()
+    failed = _exam(12.0, 0.0)
+    assert _r(decl, failed, failed) < 0
+    assert _r(decl, failed, failed) < _r(decl, _exam(9.9, 0.0), failed)
+    assert _r(decl, _exam(13.0, 0.0), failed) < _r(decl, failed, failed)
+
+
+def test_failing_a_true_or_false_rule_fails_the_exam() -> None:
+    decl = _decl()
+    assert _r(decl, _exam(4.0, 0.5), _exam(4.0, 0.0)) < 0
+
+
+def test_exam_with_only_tied_rules_ranks_by_the_main_metric_above_failed_ones() -> None:
+    decl = _decl(main_metric="error")
+    slow, fast = _exam(10.0, 0.0), _exam(-50.0, 0.0)
+    assert _r(decl, slow, slow) > 0
+    assert _r(decl, _exam(10.0, 0.0), slow) == _r(decl, slow, slow)
+    low_error = StageDeclaration(decl.stage, 0, METRICS, (ExamRule("falls", "scripted", 0.0),), (), main_metric="error")
+    assert _r(low_error, _exam(3.0, 0.0), slow) > _r(low_error, _exam(8.0, 0.0), slow) > 0
+    assert math.isfinite(_r(low_error, fast, slow))
+
+
+def test_best_exam_picks_the_larger_distance_not_the_first_pass() -> None:
+    decl = _decl()
+    exams = [_exam(9.0, 0.0), _exam(2.0, 0.0), _exam(6.0, 0.0)]
+    assert best_exam(decl, exams) is exams[1]
+
+
+def test_sweep_trial_rank_follows_the_same_order(tmp_path: Any) -> None:
+    decl = _decl()
+    exams = [_exam(9.0, 0.0), _exam(5.0, 0.0)]
+    assert _rank(decl, exams) == _r(decl, exams[1], exams[0]) > 0
+    assert _rank(decl, [_exam(12.0, 0.0)]) < _rank(decl, exams)
