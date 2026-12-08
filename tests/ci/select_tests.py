@@ -37,6 +37,13 @@ def _split_tests() -> list[str]:
     return [t for v in ("SIM_TESTS", "SOLVE_TESTS", "SMOKE_TESTS") for t in sc.makefile_tests(v)]
 
 
+def has_own_stage(file: str) -> bool:
+    """Whether a test file runs in a split stage rather than in `unit`."""
+    if file in sc.makefile_tests("UNIT_TESTS_IN_SPLIT_DIRS"):
+        return False
+    return any(file == s or file.startswith(f"{s}/") for s in _split_tests())
+
+
 def _graph_files() -> list[Path]:
     roots = [sc.ROOT / "tests", sc.ROOT / "src", *sorted((sc.ROOT / "packages").glob("*/src"))]
     return sorted(p for root in roots for p in root.rglob("*.py") if "__pycache__" not in p.parts)
@@ -105,8 +112,7 @@ def affected(changed: list[str]) -> list[str]:
             if dependent not in reached:
                 reached.add(dependent)
                 todo.append(dependent)
-    split = _split_tests()
-    tests = {f for f in reached if _is_test(f) and not any(f == s or f.startswith(f"{s}/") for s in split)}
+    tests = {f for f in reached if _is_test(f) and not has_own_stage(f)}
     return sorted({*tests, *ALWAYS})
 
 

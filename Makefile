@@ -72,8 +72,10 @@ SOLVE_TESTS := tests/generate/test_solvers.py tests/generate/test_held_territory
 # The smoke test runs alone in its process, so its peak memory is the peak of its own run.
 SMOKE_TESTS := tests/smoke
 SIM_PIPELINE_TESTS := tests/sim/test_calibrate_grouped.py tests/sim/test_calibrate_pipeline.py tests/sim/test_suspect_runs.py tests/sim/test_calibrate_progress.py tests/sim/test_evolve.py tests/sim/test_calibrate_loss_terms.py tests/sim/test_confirm.py tests/sim/test_fit_noise.py tests/sim/test_xlaflags.py tests/sim/test_jax_buckets.py tests/sim/test_level2exam.py tests/sim/test_level1exam.py tests/sim/test_level2stage.py tests/sim/test_curriculum_run.py
+# Light tests that sit in a split directory but run in `unit`, so a failure shows on the pull request (the fast lane never runs the `sim` stages).
+UNIT_TESTS_IN_SPLIT_DIRS := tests/sim/test_metric_help.py
 SPLIT_IGNORE := $(foreach t,$(SIM_TESTS) $(SOLVE_TESTS) $(SMOKE_TESTS),--ignore=$(t))
-SIM_FAST_IGNORE := $(foreach t,$(SIM_SLOW_TESTS) $(SIM_2_TESTS) $(SIM_3_TESTS) $(SIM_4_TESTS) $(SIM_PIPELINE_TESTS),--ignore=$(t))
+SIM_FAST_IGNORE := $(foreach t,$(UNIT_TESTS_IN_SPLIT_DIRS) $(SIM_SLOW_TESTS) $(SIM_2_TESTS) $(SIM_3_TESTS) $(SIM_4_TESTS) $(SIM_PIPELINE_TESTS),--ignore=$(t))
 PYTEST_ARGS = -n $(PYTEST_WORKERS) --dist worksteal --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run" --durations=40
 
 .PHONY: test-py
@@ -84,7 +86,7 @@ test-py: ## Run all the unit, property and JAX simulator tests (pytest, corpus t
 .PHONY: test-unit-py
 test-unit-py: ## Like test-py, without the JAX simulator tests (the CI `unit` stage). Also leaves out the solver tests (the `solve` stage).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SPLIT_IGNORE)
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SPLIT_IGNORE) $(UNIT_TESTS_IN_SPLIT_DIRS)
 
 .PHONY: test-selected-py
 test-selected-py: ## Run the given unit test files (TESTS="tests/a tests/b.py"): the pull request fast lane's `unit` stage.

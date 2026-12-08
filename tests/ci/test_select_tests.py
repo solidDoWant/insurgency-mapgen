@@ -31,7 +31,15 @@ def test_a_documentation_change_selects_nothing_else() -> None:
 
 def test_tests_with_their_own_stage_are_never_selected() -> None:
     selected = st.affected(["src/mapgen/sim/core.py"]) or []
-    assert not [f for f in selected if f.startswith("tests/sim/") or f.endswith("test_solvers.py")]
+    assert not [
+        f
+        for f in selected
+        if (f.startswith("tests/sim/") and f != "tests/sim/test_metric_help.py") or f.endswith("test_solvers.py")
+    ]
+
+
+def test_the_metric_help_test_runs_in_unit_when_an_exam_module_changes() -> None:
+    assert "tests/sim/test_metric_help.py" in (st.affected(["src/mapgen/sim/curriculum.py"]) or [])
 
 
 def test_a_changed_test_file_is_selected() -> None:

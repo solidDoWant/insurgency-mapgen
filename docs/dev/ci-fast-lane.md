@@ -9,7 +9,7 @@ A pull request gets a short CI run, the fast lane. A push to `master` runs every
   - A change to `ci.yaml`, `Makefile`, `.tekton/`, `pyproject.toml`, `uv.lock`, `flake.nix` or `flake.lock` selects no test by itself. `lint` and `tests/ci` check it, and `master` runs the rest.
   - A data file selects the test files whose source names it (a fixture folder counts by its folder name). If no test names it, any source file that names it is used. If none does, the Python files in the same directory stand for it.
   - A deleted Python file selects the test files that name its module.
-  - Tests that have their own stage (`SIM_TESTS`, `SOLVE_TESTS` and `SMOKE_TESTS` in the `Makefile`) are never selected.
+  - Tests that have their own stage (`SIM_TESTS`, `SOLVE_TESTS` and `SMOKE_TESTS` in the `Makefile`) are never selected, except the files in `UNIT_TESTS_IN_SPLIT_DIRS`: they run in `unit` (and not in their split stage), so a failure shows on the pull request.
 - Then the result cache removes the test files that already passed with the same inputs (below).
 - The pytest workers follow the selection: one per 100 tests, from 1 to 4 (`MAX_WORKERS` in `select_tests.py`). A master run sets `MAPGEN_MAX_PYTEST_WORKERS=2` for the `unit` stage, because there all test stages run at the same time in one pod (see the memory comment in `ci.yaml`).
 - `sim`, `sim-2`, `sim-3`, `sim-4`, `sim-slow`, `sim-slow-2`, `sim-pipeline`, `solve` and `scripts` are skipped. Their `paths` in `ci.yaml` are directory globs (`src/**`, `tests/**`, `packages/**` and the dependency files), so a new test file never changes `ci.yaml`. `trace-package` and `chart` keep their `paths`.
