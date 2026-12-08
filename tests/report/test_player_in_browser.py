@@ -313,3 +313,61 @@ def test_the_focus_region_button_brings_the_region_back_into_view(browser: Brows
         page.click("#focus-region")
         page.settle(600)
         assert page.evaluate("window.view3dState")["regionOnScreen"] is True
+
+
+@pytest.fixture(scope="module")
+def player_with_ground(tmp_path_factory: pytest.TempPathFactory) -> str:
+    root = tmp_path_factory.mktemp("playerground")
+    run = root / "run"
+    shutil.copytree(FIXTURE, run)
+
+    def tile(x: float, y: float) -> list[float]:
+        return [x - 40, y - 40, x + 40, y + 40]
+
+    document = {
+        "step": 4000,
+        "time_step": 0.1,
+        "bot": [[[t * 4.0, 0.0, 0.0] for t in range(TICKS)]],
+        "target_track": [[[300.0, 0.0, 0.0] for _ in range(TICKS)]],
+        "route_points": [[[300.0, 0.0, 0.0] for _ in range(TICKS)]],
+        "hits": [[0] * TICKS],
+        "episode_map": [0],
+        "area_maps": [
+            {
+                "areas": [[0, 0, 0], [100, 0, 0]],
+                "links": [[0, 1]],
+                "outline": [tile(0, 0), tile(100, 0)],
+                "outside": [[*tile(x, 120), 0] for x in (0, 100, 200)] + [[*tile(200, 0), 0]],
+                "walls": [{"z": 64, "segments": [[-60, -30, 260, -30]]}],
+            }
+        ],
+    }
+    (run / "replays" / "step-00004000.json").write_text(json.dumps(document), encoding="utf-8")
+    site.write_site(run, root / "site")
+    return (root / "site" / "player.html").as_uri()
+
+
+def test_the_2d_view_draws_outside_areas_the_region_outline_and_walls_with_a_legend(
+    browser: Browser, player_with_ground: str, tmp_path: Path
+) -> None:
+    with browser.open(player_with_ground, 1920, 1080) as page:
+        page.settle(2000)
+        counts = page.evaluate(
+            "(() => { const c = document.getElementById('canvas-a');"
+            "const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;"
+            "const n = {outline: 0, wall: 0, outside: 0};"
+            "for (let i = 0; i < d.length; i += 4) {"
+            "const r = d[i], g = d[i + 1], b = d[i + 2];"
+            "if (r === 46 && g === 196 && b === 214) n.outline++;"
+            "else if (r > 200 && g > 150 && b < 120) n.wall++;"
+            "else if (g > r + 20 && g > 60 && b < g && r < 100 && r > 50) n.outside++; }"
+            "return n; })()"
+        )
+        assert counts["outline"] > 100
+        assert counts["wall"] > 100
+        assert counts["outside"] > 1000
+        legend = page.text("#legend")
+        assert "Walkable, outside this episode's region" in legend
+        assert "Region outline" in legend
+        assert "Wall" in legend
+        page.screenshot(1920, 1080, tmp_path / "player-ground.png")

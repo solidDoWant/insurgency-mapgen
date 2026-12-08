@@ -7,14 +7,15 @@ mistaken for a wall. The output is a function of the mesh and the region only, s
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any, Final
 
 import numpy as np
 import trimesh
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim.map import EYE_HEIGHT
-from mapgen.sim.regions import Region
+from mapgen.sim.map import EYE_HEIGHT, SimArea
+from mapgen.sim.regions import Region, area_bounds
 
 # How far beyond the rectangle of the areas the slice reaches, in Hammer units.
 MARGIN: Final = 200.0
@@ -22,6 +23,8 @@ MARGIN: Final = 200.0
 LEVEL_MERGE: Final = 48.0
 # The most segments kept for one slice.
 MAX_SEGMENTS: Final = 3000
+# The most areas kept outside the region.
+MAX_OUTSIDE: Final = 1500
 
 
 def eye_levels(centers: np.ndarray[Any, Any]) -> list[float]:
@@ -54,3 +57,24 @@ def wall_slices(mesh: CollisionMesh, region: Region) -> list[dict[str, Any]]:
         rows = sorted(map(tuple, segments[keep].tolist()))[:MAX_SEGMENTS]
         slices.append({"z": round(z, 1), "segments": [list(r) for r in rows]})
     return slices
+
+
+def outside_areas(areas: Sequence[SimArea], region: Region) -> list[list[float]]:
+    """The map's walkable areas near the region but not in it, as `[x0, y0, x1, y1, z]` (rectangle and centre height).
+
+    The player draws them faintly so that ground the episode never uses is not mistaken for a drop or a wall.
+    "Near" is the rectangle of the region's areas grown by `MARGIN`."""
+    if region.bounds is None:
+        return []
+    lo = region.bounds[:, :2].min(axis=0) - MARGIN
+    hi = region.bounds[:, 2:].max(axis=0) + MARGIN
+    inside = set(region.area_ids)
+    found = []
+    for area in areas:
+        if area.id in inside:
+            continue
+        x0, y0, x1, y1 = (float(v) for v in area_bounds(area))
+        if x1 < lo[0] or x0 > hi[0] or y1 < lo[1] or y0 > hi[1]:
+            continue
+        found.append([round(v, 1) for v in (x0, y0, x1, y1, float(area.center[2]))])
+    return sorted(found)[:MAX_OUTSIDE]

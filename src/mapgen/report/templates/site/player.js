@@ -322,7 +322,12 @@
         track.forEach(function (p) { xs.push(p[0]); ys.push(p[1]); });
       });
       var ground = groundOf(views[side]);
-      if (ground) { ground.areas.forEach(function (p) { xs.push(p[0]); ys.push(p[1]); }); }
+      if (ground) {
+        ground.areas.forEach(function (p) { xs.push(p[0]); ys.push(p[1]); });
+        (ground.outside || []).concat(ground.outline || []).forEach(function (r) {
+          xs.push(r[0], r[2]); ys.push(r[1], r[3]);
+        });
+      }
     });
     if (!xs.length) { return { x0: 0, y0: 0, x1: 1, y1: 1 }; }
     var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs);
@@ -365,6 +370,23 @@
     });
     g.stroke();
   }
+  // Walkable areas the region leaves out, faint, so that empty space only means nothing is walkable.
+  function drawOutside(g, ground, to) {
+    g.fillStyle = "rgba(120,170,140,.28)"; g.strokeStyle = "rgba(160,210,180,.45)"; g.lineWidth = 1;
+    (ground.outside || []).forEach(function (r) {
+      var p = to([r[0], r[3]]), q = to([r[2], r[1]]);
+      g.fillRect(p[0], p[1], q[0] - p[0], q[1] - p[1]);
+      g.strokeRect(p[0], p[1], q[0] - p[0], q[1] - p[1]);
+    });
+  }
+  // The rectangle of each area of the region, in cyan.
+  function drawOutline(g, ground, to) {
+    g.strokeStyle = "#2ec4d6"; g.lineWidth = 2;
+    (ground.outline || []).forEach(function (r) {
+      var p = to([r[0], r[3]]), q = to([r[2], r[1]]);
+      g.strokeRect(p[0], p[1], q[0] - p[0], q[1] - p[1]);
+    });
+  }
   // A drop is an arrow from the higher area to the lower one, dashed and red.
   function drawDrops(g, ground, to) {
     g.strokeStyle = "#d33"; g.fillStyle = "#d33"; g.lineWidth = 2; g.setLineDash([6, 4]);
@@ -401,10 +423,12 @@
       if (!v.ep) { return; }
       var to = project(v, b);
       if (ground) {
+        drawOutside(g, ground, to);
         drawGround(g, ground, to, Math.min(v.canvas.width / (b.x1 - b.x0), v.canvas.height / (b.y1 - b.y0)));
       }
       var i = Math.min(Math.floor(state.frame), v.ep.bot.length - 1);
       if (ground) {
+        drawOutline(g, ground, to);
         drawWalls(g, ground, to, v.ep.bot_z[i] + (DATA.eye_heights.stand || 0));
         drawDrops(g, ground, to);
       }

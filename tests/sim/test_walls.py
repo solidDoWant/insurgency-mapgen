@@ -1,9 +1,9 @@
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim.map import EYE_HEIGHT
+from mapgen.sim.map import EYE_HEIGHT, SimArea
 from mapgen.sim.regions import Region
-from mapgen.sim.walls import eye_levels, wall_slices
+from mapgen.sim.walls import eye_levels, outside_areas, wall_slices
 
 
 def _box(x0: float, y0: float, z0: float, x1: float, y1: float, *, z1: float) -> CollisionMesh:
@@ -49,3 +49,21 @@ def test_the_slice_is_the_same_bytes_twice() -> None:
     region = _region([[0, 0, 0], [100, 0, 0]])
     mesh = _box(150, -50, -10, 170, 50, z1=100)
     assert wall_slices(mesh, region) == wall_slices(mesh, region)
+
+
+def _area(i: int, x: float) -> SimArea:
+    c = (x, 0.0, 10.0)
+    corners = ((x - 32, 32, 10), (x + 32, 32, 10), (x + 32, -32, 10), (x - 32, -32, 10))
+    return SimArea(i, c, 0, corners, None)
+
+
+def test_outside_areas_are_the_near_areas_the_region_leaves_out() -> None:
+    region = _region([[0, 0, 0], [100, 0, 0]])
+    areas = [_area(0, 0), _area(1, 100), _area(2, 200), _area(3, 5000)]
+    assert outside_areas(areas, region) == [[168.0, -32.0, 232.0, 32.0, 10.0]]
+
+
+def test_an_area_just_beyond_the_margin_is_left_out() -> None:
+    region = _region([[0, 0, 0]])
+    near, far = _area(1, 32 + 200 + 32), _area(2, 32 + 200 + 33)
+    assert outside_areas([near, far], region) == [[232.0, -32.0, 296.0, 32.0, 10.0]]

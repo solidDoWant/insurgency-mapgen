@@ -131,7 +131,7 @@ def _run(  # noqa: PLR0917
     # The exam batch is reset whole: an episode's draws depend on its place in the batch.
     k_reset, _ = jax.random.split(jax.random.key(int(record["seed"])))
     state, obs = level0env.reset(k_reset, _exam_env(trainer))
-    state = jax.tree.map(lambda a: a[episode : episode + 1], state)
+    state = level0env.episode_leaves(lambda a: a[episode : episode + 1], state)
     obs = jax.tree.map(lambda a: a[episode : episode + 1], obs)
     ticks: list[list[dict[str, Any]]] = []
     events: list[dict[str, Any]] = []

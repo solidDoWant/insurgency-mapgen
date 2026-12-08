@@ -117,7 +117,7 @@ def test_a_scenario_hides_the_bot_from_the_target_and_gives_the_opening_as_the_r
         near = np.linalg.norm(areas - np.asarray(obs.waypoint)[:, None, :], axis=-1)
         opening = near.argmin(axis=1)
         target = np.linalg.norm(areas - np.asarray(obs.target_position)[:, None, :], axis=-1).argmin(axis=1)
-        assert np.asarray(state.visible)[np.arange(32), opening, target].all()
+        assert np.asarray(state.visible)[np.asarray(state.map_id), opening, target].all()
 
 
 def test_a_peek_and_a_corner_slice_expose_the_bot_less_than_walking_in() -> None:

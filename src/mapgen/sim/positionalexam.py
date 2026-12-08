@@ -86,8 +86,9 @@ def peekable(state: Level0State) -> jax.Array:
     drawn again."""
     opening = state.route[:, 0]
     target = state.motors.position[:, TARGET]
-    areas = jax.vmap(level0env.area_of)(state, target)
-    in_view = jax.vmap(seen_from)(state, areas, opening)
+    axes = level0env.EPISODE_AXES
+    areas = jax.vmap(level0env.area_of, in_axes=(axes, 0))(state, target)
+    in_view = jax.vmap(seen_from, in_axes=(axes, 0, 0))(state, areas, opening)
     far: jax.Array = jnp.linalg.norm((opening - target)[:, :2], axis=-1) >= MIN_RANGE
     result: jax.Array = in_view & far
     return result
@@ -127,6 +128,7 @@ def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0St
         """Whether the eye of a player in each of `areas` (batch x candidates) sees the eye at each of `points`."""
         seen: jax.Array = jax.vmap(
             lambda one, a, p: jax.vmap(lambda a_, p_: seen_from(one, a_, p_))(a, p),
+            in_axes=(level0env.EPISODE_AXES, 0, 0),
         )(state, areas, points)
         return seen
 
@@ -152,7 +154,7 @@ def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0St
 
 
 def _observe(state: Level0State) -> Observation:
-    observation: Observation = jax.vmap(_observe_one)(state)
+    observation: Observation = level0env.map_episodes(_observe_one, state)
     return observation
 
 

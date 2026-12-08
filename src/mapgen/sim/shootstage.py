@@ -38,6 +38,8 @@ class MoveAndShootEnvironment:
             (Path(folder) / "config.yaml").write_text(config.model_dump_json(), encoding="utf-8")
             self.trainer = Trainer(Path(folder), lr_decay=config.shoot_lr_decay_iterations)
         self.train_config = replace(self.trainer.env, min_sight_share=level0env.MIN_SIGHT_SHARE)
+        # One compiled reset per iteration: run eagerly, the setup's draws dispatch op by op on the host.
+        self._reset = jax.jit(lambda key: level0env.reset(key, self.train_config))
         self.base = jax.random.key(config.seed + 2)
 
     def start(self, checkpoint: bytes | None) -> _State:
@@ -49,7 +51,7 @@ class MoveAndShootEnvironment:
     def step(self, state: _State, step: int) -> _State:
         key = jax.random.fold_in(self.base, step)
         k_reset, k_play = jax.random.split(key)
-        env_state, obs = level0env.reset(k_reset, self.train_config)
+        env_state, obs = self._reset(k_reset)
         params, opt_state, self.logged = self.trainer._ppo_step(
             state.params, state.opt_state, env_state, obs, k_play, iteration=state.step
         )

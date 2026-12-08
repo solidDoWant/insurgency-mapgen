@@ -83,7 +83,7 @@ from mapgen.sim.level0exam import exam_config
 from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.micromaps import SPACING
 from mapgen.sim.regions import STOCK_MAPS, Region, load_exported_sources, load_sources
-from mapgen.sim.walls import wall_slices
+from mapgen.sim.walls import outside_areas, wall_slices
 
 CHECKPOINT_DIR: Final = "checkpoints"
 REPLAY_DIR: Final = "replays"
@@ -879,7 +879,9 @@ class Trainer:
             if kind == "drop" and float(region.centers[a][2]) > float(region.centers[b][2])
         )
         walls = wall_slices(source.mesh, region) if source is not None and source.mesh is not None else []
-        return {"drops": drops, "walls": walls}
+        outside = outside_areas(source.sim.areas, region) if source is not None else []
+        outline = np.round(region.bounds, 1).tolist() if region.bounds is not None else []
+        return {"drops": drops, "walls": walls, "outside": outside, "outline": outline}
 
     @staticmethod
     def _source_of(region: Any) -> dict[str, Any]:
