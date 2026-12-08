@@ -32,10 +32,11 @@ from mapgen.report.episode_schema import EpisodeSchemaError, validate_full, vali
 from mapgen.report.site_charts import HLine, Series, bar_chart, line_chart, number
 from mapgen.sim.curriculum import CURRICULUM, INSPECTOR_FIELDS, curriculum_json
 
-STATES: Final = ("not started", "training", "exam pending", "passed", "failed")
+STATES: Final = ("not started", "training", "exam pending", "passed", "failed", "capped")
 STATE_MARK: Final = {
     "passed": "✔ passed",
     "failed": "✘ failed",
+    "capped": "◼ capped",
     "training": "▶ training",
     "exam pending": "… exam pending",
     "not started": "○ not started",
@@ -118,7 +119,7 @@ def _light_records(folder: Path) -> dict[int, list[str]]:
     found: dict[int, list[str]] = {}
     replays = folder / "replays"
     if replays.is_dir():
-        for name in sorted(p.name for p in replays.iterdir()):
+        for name in sorted((p.name for p in replays.iterdir()), key=base.natural_key):
             if m := _LIGHT_NAME.match(name):
                 found.setdefault(int(m.group(1)), []).append(name)
     return found
@@ -159,10 +160,19 @@ def _load(folder: Path, out: Path, live: bool = False) -> Run:
     )
 
 
+def is_smoke(run: Run) -> bool:
+    """A run that lets a capped stage hand on its checkpoint checks the plumbing, not the exams."""
+    return run.config.get("continue_after_cap") is True
+
+
 def _state(run: Run, name: str) -> dict[str, Any]:
     stages = run.status.get("stages", {})
     entry = stages.get(name) if isinstance(stages, dict) else None
-    return entry if isinstance(entry, dict) else {"state": "not started"}
+    if not isinstance(entry, dict):
+        return {"state": "not started"}
+    if entry.get("state") == "failed" and entry.get("capped") and is_smoke(run):
+        return {**entry, "state": "capped"}
+    return entry
 
 
 def _score(exam: dict[str, Any], split: str, who: str, key: str) -> float | None:
@@ -280,10 +290,11 @@ def _stat(label: str, value: str, detail: str = "", cls: str = "") -> str:
     return f'<div class="stat {cls}"><div class="k">{escape(label)}</div><div class="v">{value}</div>{more}</div>'
 
 
-NODE: Final = {"passed": "✔", "failed": "✘", "training": "▶", "exam pending": "◷", "not started": ""}
+NODE: Final = {"passed": "✔", "failed": "✘", "capped": "-", "training": "▶", "exam pending": "◷", "not started": ""}
 TRACK_CLASS: Final = {
     "passed": "is-passed",
     "failed": "is-failed",
+    "capped": "is-capped",
     "training": "is-current",
     "exam pending": "is-pending",
     "not started": "is-upcoming",
@@ -328,7 +339,7 @@ def _timeline(run: Run) -> str:
             )
         title = escape(LEVEL_NAMES.get(level, f"Level {level}"))
         parts.append(
-            f'<div class="track-level"><header><span class="lvl-num">L{level}</span>'
+            f'<div class="track-level" style="--cards:{len(cards)}"><header><span class="lvl-num">L{level}</span>'
             f'<h3 class="lvl-name">{title}</h3></header><ol class="track-stages">{"".join(cards)}</ol></div>'
         )
     return f'<section class="track" aria-label="Curriculum by level">{"".join(parts)}</section>'
@@ -388,7 +399,18 @@ def overview(run: Run) -> str:
     names = [s["name"] for s in run.stages]
     where = ""
     stats = ""
-    if current in names:
+    unbuilt = run.status.get("stopped_unbuilt")
+    notes = ""
+    if is_smoke(run):
+        notes += (
+            '<p class="note smoke"><strong>Smoke run.</strong> Stages stop at their step cap to check the plumbing, '
+            "so a capped stage was not trained to a result. It is not an exam failure.</p>"
+        )
+    if unbuilt in names:
+        unbuilt_level = next(int(s.get("level", 0)) for s in run.stages if s["name"] == unbuilt)
+        where = f"Stopped: level {unbuilt_level} not built yet (no environment for {escape(str(unbuilt))})"
+        stats = _stat("Stopped", f"level {unbuilt_level} not built yet", escape(str(unbuilt)), "now")
+    elif current in names:
         where = (
             f"Stage {names.index(current) + 1} of {len(names)}: {escape(str(current))}"
             f" · step {int(run.status.get('step', 0))}"
@@ -432,7 +454,7 @@ def overview(run: Run) -> str:
         "Overview",
         "index.html",
         '<div class="page-head"><span class="eyebrow">Overview</span><h1>Curriculum</h1>'
-        f'<p class="lede">{where}</p></div>'
+        f'<p class="lede">{where}</p>{notes}</div>'
         + (f'<div class="stats">{stats}</div>' if stats else "")
         + (f'<div class="alerts" role="list">{"".join(alerts)}</div>' if alerts else "")
         + _timeline(run)
@@ -623,6 +645,31 @@ def _watch(run: Run, step: int) -> str:
     return f' · <a href="{player.link(step)}">watch the replay</a>'
 
 
+def episode_ids(run: Run, stem: str) -> list[str]:
+    """The episode names recorded for a checkpoint, in numeric order."""
+    names = [m.group(2) for n in run.lights.get(int(stem[5:]), []) if (m := _LIGHT_NAME.match(n))]
+    return sorted(names, key=base.natural_key)
+
+
+def _episode_picker(run: Run, stem: str) -> str:
+    """One compact control for all the episodes of a checkpoint: a dropdown, previous and next, and the ends."""
+    ids = episode_ids(run, stem)
+    if not ids:
+        return ""
+    step = int(stem[5:])
+    href = {k: f"episode-{step}-{escape(k, quote=True)}.html" for k in ids}
+    options = "".join(f'<option value="{href[k]}">Episode {escape(k)}</option>' for k in ids)
+    notable = [("first", ids[0]), ("median", ids[len(ids) // 2]), ("last", ids[-1])]
+    jumps = " ".join(f'<a href="{href[k]}">{name} ({escape(k)})</a>' for name, k in notable)
+    return (
+        f'<div class="ep-picker"><label>Inspect episode <select data-ep-go aria-label="Episode of step {step}">'
+        f'<option value="">{len(ids)} episode{"" if len(ids) == 1 else "s"}</option>{options}</select></label>'
+        '<button type="button" class="btn" data-ep-step="-1">◂ previous</button>'
+        '<button type="button" class="btn" data-ep-step="1">next ▸</button>'
+        f'<span class="ep-jumps">Jump to: {jumps}</span></div>'
+    )
+
+
 def _replay_files(run: Run, stem: str) -> list[str]:
     links = []
     step = int(stem[5:])
@@ -632,11 +679,7 @@ def _replay_files(run: Run, stem: str) -> list[str]:
         path = run.folder / "replays" / f"{stem}{suffix}"
         if path.is_file():
             links.append(f'<a class="btn" href="{_link(path, run)}">{escape(path.name)}</a>')
-    for name in run.lights.get(step, []):
-        k = name.split(".episode-")[1].split(".")[0]
-        links.append(
-            f'<a class="btn primary" href="episode-{int(stem[5:])}-{escape(k)}.html">▸ inspect episode {escape(k)}</a>'
-        )
+    links.append(_episode_picker(run, stem))
     return links
 
 
@@ -719,6 +762,7 @@ def _checkpoints(run: Run) -> str:
             "step (gap in %)",
             unit="%",
             sub="Gap between training and hold-out, in % of training. Lower is better: hold-out is tracking training.",
+            floor_zero=True,
         )
         gap_section = _section("GAP", "Is hold-out tracking training?", f'<div class="charts wide">{chart}</div>')
     body = (

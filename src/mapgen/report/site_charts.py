@@ -53,6 +53,7 @@ def line_chart(
     unit: str | None = None,
     cursor: int | None = None,
     sub: str | None = None,
+    floor_zero: bool = False,
 ) -> str:
     """One figure: a caption, an empty plot that `site.js` draws, and the table of values it reads."""
     if not any(s.points for s in series):
@@ -70,6 +71,8 @@ def line_chart(
     regress = sorted({x for s in series for x in s.bad})
     if regress:
         attrs.append(f'data-regress="{",".join(number(x) for x in regress)}"')
+    if floor_zero:
+        attrs.append('data-floor-zero="1"')
     if unit:
         attrs.append(f'data-unit="{escape(unit, quote=True)}"')
     if cursor is not None:
