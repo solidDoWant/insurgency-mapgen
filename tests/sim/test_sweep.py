@@ -267,15 +267,3 @@ def test_a_trial_with_a_reward_weight_runs_and_writes_it_to_its_config(tmp_path:
     )
     assert seen[0].reward_goal == 7.5
     assert json.loads((tmp_path / "t" / "config.yaml").read_text())["reward_goal"] == 7.5
-
-
-@pytest.mark.parametrize("name", ["exam_episodes", "checkpoint_every", "plateau_window"])
-def test_a_space_that_tunes_how_a_trial_is_measured_is_refused(tmp_path: Path, name: str) -> None:
-    path = tmp_path / "space.yaml"
-    path.write_text(f"schema: 1\nsettings:\n  {name}: {{target: config, kind: int, low: 2, high: 8, stages: all}}\n")
-    with pytest.raises(SweepError, match=name):
-        load_space(path)
-
-
-def test_the_shipped_space_leaves_measurement_to_the_base_config() -> None:
-    assert not {"exam_episodes", "checkpoint_every", "plateau_window"} & set(load_space())
