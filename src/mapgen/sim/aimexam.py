@@ -43,9 +43,10 @@ from mapgen.sim import level0env
 from mapgen.sim.curriculum import AIM_KINDS
 from mapgen.sim.level0env import VERTICAL_GAP, Level0Config, Level0State, Observation, Policy, Rollout, reset, step
 from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
+from mapgen.sim.target_styles import STYLES
 
 SCHEMA_NAME: Final = "aim_exam"
-SCHEMA_VERSION: Final = 3
+SCHEMA_VERSION: Final = 4
 RESULTS_NAME: Final = "aim_exam.json"
 KINDS: Final = AIM_KINDS
 EXAM_SEED: Final = 20262
@@ -232,6 +233,29 @@ def aim_scores(played: Rollout, config: Level0Config) -> dict[str, float]:
     }
 
 
+def style_hit_rates(played: Rollout) -> dict[str, float | None]:
+    """The hit rate of the steps played in each target movement style (after the reaction time, and only
+    while the target is in sight of the bot's area: a hit needs sight), None for a style that never played."""
+    counted = np.asarray(played.info.counted)
+    hits = np.asarray(played.info.hit) & counted
+    style = np.asarray(played.info.style)
+    rates: dict[str, float | None] = {}
+    for index, name in enumerate(STYLES):
+        steps = counted & (style == index)
+        rates[name] = float(hits[steps].sum() / steps.sum()) if steps.any() else None
+    return rates
+
+
+def _style_scores(policy: Policy, training: Level0Config, batch: int, seed: int) -> dict[str, Any]:
+    """`style_hit_rates` of the moving kind at each skill setting."""
+    out: dict[str, Any] = {}
+    for setting in SETTINGS:
+        config = aim_config(exam_config(training, setting, batch))
+        kinds = jnp.full(config.batch, KINDS.index("moving"), jnp.int32)
+        out[setting] = style_hit_rates(rollout(jax.random.key(seed), config, policy, kinds))
+    return out
+
+
 def kind_scores(policy: Policy, config: Level0Config, seed: int, kind: str | None = None) -> dict[str, float]:
     """`aim_scores` of one kind, or of every kind in turn when `kind` is None (the mean over kinds)."""
     names = KINDS if kind is None else (kind,)
@@ -298,6 +322,10 @@ def run(
         "policy": _scores(policy, training, batch, seed),
         "benchmark": _scores(benchmark, training, batch, seed),
         "warm_start": _scores(warm_start, training, batch, seed),
+        "style_hit_rates": {
+            "policy": _style_scores(policy, training, batch, seed),
+            "benchmark": _style_scores(benchmark, training, batch, seed),
+        },
         "lead": {
             "policy": policy_leads,
             "benchmark": _leads(benchmark, training, batch, seed),
@@ -312,6 +340,7 @@ def run(
         "seed": seed,
         "batch": batch,
         "kinds": list(KINDS),
+        "styles": list(STYLES),
         "settings": list(SETTINGS),
         "rules": {"hit_margin": HIT_MARGIN, "time_margin_seconds": TIME_MARGIN},
         "results": results,
@@ -338,6 +367,7 @@ __all__ = [
     "lead_angle",
     "rollout_with_views",
     "run",
+    "style_hit_rates",
     "with_kinds",
     "write",
 ]
