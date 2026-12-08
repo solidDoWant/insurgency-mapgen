@@ -29,6 +29,8 @@ from mapgen.sim.trainer import CONFIG_NAME, TrainConfig, TrainerError
 SPACE_SCHEMA: Final = 1
 TARGETS: Final = ("config", "stage", "reward")
 KINDS: Final = ("float", "int", "choice")
+# How a trial is measured or stopped; a search over these could win by measuring differently.
+MEASUREMENT_SETTINGS: Final = ("checkpoint_every", "exam_episodes", "plateau_window")
 DEFAULT_SPACE: Final = Path(__file__).resolve().parents[3] / "trainer" / "sweep_space.yaml"
 
 EnvironmentFactory = Callable[[TrainConfig, Path], Mapping[str, StageEnvironment]]
@@ -108,6 +110,9 @@ def load_space(path: Path = DEFAULT_SPACE) -> dict[str, Setting]:
         raise SweepError(f"{path}: {error}") from error
     if not isinstance(data, dict) or data.get("schema") != SPACE_SCHEMA or not isinstance(data.get("settings"), dict):
         raise SweepError(f"{path}: expected schema {SPACE_SCHEMA} and a `settings` map")
+    fixed = sorted(set(data["settings"]) & set(MEASUREMENT_SETTINGS))
+    if fixed:
+        raise SweepError(f"{path}: {', '.join(fixed)} set how a trial is measured or stopped and may not be tuned")
     return {name: _setting(name, data["settings"][name]) for name in sorted(data["settings"])}
 
 

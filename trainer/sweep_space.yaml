@@ -8,6 +8,9 @@
 # declaration, `reward` is a weight of the stage's reward. Reward weights are outcomes only (reaching the goal,
 # time, falling, distance from the route, hits); no weight rewards a stance, a primitive, a reload, a throw or a
 # position. Every reward range stays above zero, and the goal weight never falls below the hit weight.
+# How a trial is measured and stopped is never in the space: `exam_episodes`, `checkpoint_every` and
+# `plateau_window` keep the base config's and the curriculum's values for every trial, so a search cannot win by
+# measuring differently (the sweep refuses them here).
 # `kind`: `float` (with `low`, `high`, optional `log`), `int` (the same, optional `step`) or `choice` (`values`).
 # `stages`: the stages the setting applies to (`all`, or a list of stage names).
 schema: 1
@@ -25,9 +28,6 @@ settings:
   hidden: {target: config, kind: choice, values: [32, 64, 128, 256], stages: all}
   bc_steps: {target: config, kind: int, low: 500, high: 10000, step: 500, stages: [level0-1-movement, level0-4-positional-primitives, level0-5-grenades]}
   bc_batch: {target: config, kind: choice, values: [1024, 2048, 4096, 8192], stages: [level0-1-movement, level0-4-positional-primitives, level0-5-grenades]}
-  exam_episodes: {target: config, kind: int, low: 128, high: 512, step: 64, stages: all}
-  checkpoint_every: {target: config, kind: int, low: 25, high: 500, step: 25, stages: all}
-  plateau_window: {target: stage, kind: int, low: 2, high: 8, stages: all}
   reward_goal: {target: reward, key: goal, kind: float, low: 2.0, high: 10.0, stages: [level0-1-movement]}
   reward_fall: {target: reward, key: fall, kind: float, low: 0.5, high: 5.0, stages: [level0-1-movement]}
   reward_path_error: {target: reward, key: path_error, kind: float, low: 0.002, high: 0.05, log: true, stages: [level0-1-movement]}
