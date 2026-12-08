@@ -40,12 +40,10 @@ The trainer examines a stage at each checkpoint. The stage ends by one of these 
 
 1. If the best checkpoint passes every pass rule and the stage plateaued, the stage passed. A plateau means that over the last `plateau_window` checkpoints, each declared metric on the hold-out maps stayed within the exam's own spread, or within 5% of its own value if that is larger.
 2. If the stage reaches `step_cap` and its best checkpoint passes, the stage passed with "capped, not plateaued".
-3. If the last 3 exams are each more than 0.1 below the best exam's margin, the stage collapsed. It stops at once. If its best checkpoint passes, the stage passed with "passed, stopped at best checkpoint after collapse" and the next stage starts from that best checkpoint. Otherwise it failed.
-
-The best checkpoint has the highest margin. A rule with no value in an exam (for example a terrain kind that no episode reached) does not hide that exam from the ranking.
 3. If the stage reaches `step_cap` and its best checkpoint does not pass, the stage failed and the run stops.
+4. If the last 3 exams are each more than 0.1 below the best exam's margin, the stage collapsed. It stops at once. If its best checkpoint passes, the stage passed with "passed, stopped at best checkpoint after collapse" and the next stage starts from that best checkpoint. Otherwise it failed.
 
-The best checkpoint is the one with the largest pass margin. The next stage starts from it, not from the last checkpoint.
+The best checkpoint is the one with the largest pass margin. A rule with no value in an exam (for example a terrain kind that no episode reached) does not hide that exam from the ranking. The next stage starts from the best checkpoint, not from the last one.
 
 The curriculum trainer writes these files to the run folder. The dashboard (`mapgen sim dashboard`) reads them.
 
