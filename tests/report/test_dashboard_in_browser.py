@@ -210,7 +210,8 @@ def test_every_stage_with_exams_links_its_replays_to_the_player(
 ) -> None:
     run = json.loads((FIXTURE / "exams.json").read_text(encoding="utf-8"))["exams"]
     stages = sorted({str(e["stage"]).replace("level0-moving-targets", POSITIONAL) for e in run} - set(NO_PLAYER))
-    assert POSITIONAL in stages and len(stages) > 1
+    assert POSITIONAL in stages
+    assert len(stages) > 1
     for stage in stages:
         with browser.open(f"{served_replay_site}/stage-{stage}.html", 1440, 900) as page:
             hrefs = page.evaluate(
