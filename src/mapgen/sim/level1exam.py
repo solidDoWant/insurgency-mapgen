@@ -1,0 +1,487 @@
+"""The level-1 exam: win rate against the frozen scripted benchmark, and Elo against frozen past checkpoints.
+
+A level-1 policy is built for each episode from the region's environment and the goal it is given
+(`PolicyFactory`): the scripted benchmark, the warm start and a checkpoint under test all sit the exam the same
+way. The benchmark is the scripted level-1 policy (`mapgen.sim.level1policy`) at mid skill; it only moves to the
+goal's area, so the exam adds no tactic. The exam plays hold-out regions only, with the feature switches of the
+stage's training.
+
+An episode is one pair of goals on one area X, one for each side (the learner's first): take X against hold X,
+move to X against hold X, and leave X against take X, each with the learner on either side. A goal is done by an
+outcome of the round (`goal_done`). A side wins when its goal is done and the other's is not; both or neither
+done is a draw, worth half a win. Damage is not in the cores yet, so the exchange ratio counts kills taken over
+kills lost.
+
+The pass rules (`pass_rules` lists them with the numbers; none depends on a named skill or manoeuvre):
+
+1. at every skill setting, the win rate is at least `MIN_WIN_RATE` and the lower end of its 95% Wilson interval
+   is over 0.5;
+2. at every skill setting, the win rate is `WARM_START_MARGIN` over the warm start's;
+3. the Elo is `ELO_OVER_WARM_START` over the warm start's and at most `ELO_UNDER_BEST_EARLIER` under the best
+   earlier checkpoint's;
+4. from low to mid to high skill the win rate falls by at most `MONOTONE_SLACK`;
+5. at every skill setting the exchange ratio is at least the benchmark's own;
+6. at every server-settings sweep point, the win rate is at least `SWEEP_FLOOR` and at most `SWEEP_DROP` under
+   the win rate at the centre of the ranges;
+7. the inference benchmark found p99 per tick under the budget.
+
+Every seed is fixed, so the same policies give the same bytes.
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any, Final
+
+import numpy as np
+
+from mapgen.analyze.output import dumps
+from mapgen.sim.curriculum import LEVEL1_1V1
+from mapgen.sim.elo import BENCHMARK_NAME, EloPool
+from mapgen.sim.explosives import ExplosiveTables
+from mapgen.sim.inferbench import DEFAULT_BUDGET_MS
+from mapgen.sim.level1env import (
+    KNOB_NAMES,
+    KNOB_RANGES,
+    LEARNER_TEAM,
+    OPPONENT_TEAM,
+    SETTING_NAMES,
+    Action,
+    Level1Config,
+    Level1Env,
+    Level1EnvError,
+    Level1Episode,
+)
+from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
+from mapgen.sim.map import SimMap
+from mapgen.sim.settings import SETTING_RANGES, GameSettings, Level0Knobs
+
+SCHEMA_NAME: Final = "level1_exam"
+SCHEMA_VERSION: Final = 1
+RESULTS_NAME: Final = "level1_exam.json"
+EXAM_SEED: Final = 20261
+WARM_START_NAME: Final = "warm_start"
+CHECKPOINT_NAME: Final = "checkpoint"
+SKILLS: Final = ("low", "mid", "high")
+SETTINGS_SKILLS: Final = (*SKILLS, "mixed")
+# The goals of the learner and of the other side; each pair is played with the learner on either side.
+GOAL_PAIRS: Final = (("take", "hold"), ("move", "hold"), ("leave", "take"))
+GOALS: Final = tuple(itertools.chain.from_iterable((p, p[::-1]) for p in GOAL_PAIRS))
+DEFAULT_EPISODES: Final = 2000
+DEFAULT_ELO_GAMES: Final = 200
+DEFAULT_SECONDS: Final = 20.0
+MIN_WIN_RATE: Final = 0.55
+WARM_START_MARGIN: Final = 0.05
+ELO_OVER_WARM_START: Final = 100.0
+ELO_UNDER_BEST_EARLIER: Final = 25.0
+MONOTONE_SLACK: Final = 0.02
+SWEEP_FLOOR: Final = 0.5
+SWEEP_DROP: Final = 0.10
+WILSON_Z: Final = 1.96
+# The knob ends that are the worst and the best of the training range.
+_WORST: Final = {"reaction_time": 1, "aim_spread": 1, "tracking_lag": 1, "turn_rate": 0}
+
+
+class ExamError(ValueError):
+    """An exam that cannot run as asked."""
+
+
+@dataclass(frozen=True)
+class Task:
+    """One goal on one area: `kind` is `move`, `take`, `hold` or `leave`."""
+
+    kind: str
+    area: int
+
+
+PolicyFactory = Callable[[Level1Env, Task], Level1Policy]
+# The explosive tables of a region's map, for a stage with explosives on; None gives no tables.
+TablesFor = Callable[[SimMap], ExplosiveTables | None]
+
+
+def _no_tables(_map: SimMap) -> ExplosiveTables | None:
+    return None
+
+
+def scripted_benchmark(env: Level1Env, task: Task) -> Level1Policy:
+    """The frozen benchmark: the scripted policy moves to the goal's area, whatever the goal."""
+    return ScriptedLevel1Policy(env, task.area)
+
+
+def wilson_lower(wins: float, games: int, z: float = WILSON_Z) -> float:
+    """The lower end of the Wilson score interval of a win rate of `wins` points in `games` games."""
+    if games < 1:
+        return 0.0
+    p = wins / games
+    denominator = 1.0 + z * z / games
+    centre = p + z * z / (2.0 * games)
+    spread = z * math.sqrt(p * (1.0 - p) / games + z * z / (4.0 * games * games))
+    return (centre - spread) / denominator
+
+
+def skill_knobs(skill: str, count: int, seed: int) -> tuple[Level0Knobs, ...]:
+    """The knobs of `count` bots at a skill setting: every knob at its worst end, its middle or its best end of
+    the training range; `mixed` draws each knob of each bot."""
+    rng = np.random.default_rng(np.random.SeedSequence([seed, 7]))
+    out = []
+    for _ in range(count):
+        values: dict[str, float] = {}
+        for name in KNOB_NAMES:
+            low, high = KNOB_RANGES[name]
+            if skill == "mixed":
+                values[name] = float(rng.uniform(low, high))
+            else:
+                worst, best = (high, low) if _WORST[name] else (low, high)
+                values[name] = {"low": worst, "mid": (low + high) / 2.0, "high": best}[skill]
+        out.append(Level0Knobs(**values))
+    return tuple(out)
+
+
+def centre_settings(base: GameSettings) -> GameSettings:
+    """`base` with every setting level 1 sees at the centre of its range."""
+    kinds = {n: type(getattr(base, n)) for n in SETTING_NAMES}
+    return replace(base, **{n: kinds[n](SETTING_RANGES[n].centre) for n in SETTING_NAMES})
+
+
+def sweep_points(base: GameSettings) -> dict[str, GameSettings]:
+    """Each numeric setting level 1 sees at the low end, the centre and the high end; the rest at the centre."""
+    centre = centre_settings(base)
+    out: dict[str, GameSettings] = {}
+    for name in SETTING_NAMES:
+        r = SETTING_RANGES[name]
+        kind = type(getattr(centre, name))
+        for end, value in (("low", r.low), ("centre", r.centre), ("high", r.high)):
+            out[f"{name}/{end}"] = replace(centre, **{name: kind(value)})
+    return out
+
+
+def goal_done(
+    kind: str, area: int, ids: np.ndarray[Any, Any], alive: np.ndarray[Any, Any], mine: np.ndarray[Any, Any]
+) -> np.ndarray[Any, Any]:
+    """Whether each round's goal of `kind` on `area` is done now for the side `mine` (a mask of the agents).
+
+    `ids` and `alive` are R x A. Move to: a bot of the side is alive in the area. Take: one is alive in it and no
+    enemy is. Leave: one is alive and not in it. (Hold needs the whole episode: see `Outcome`.)"""
+    inside = (ids == area) & alive
+    own_in = (inside & mine).any(axis=1)
+    enemy_in = (inside & ~mine).any(axis=1)
+    if kind == "move":
+        return np.asarray(own_in)
+    if kind == "take":
+        return np.asarray(own_in & ~enemy_in)
+    if kind == "leave":
+        return np.asarray((alive & ~inside & mine).any(axis=1))
+    raise ExamError(f"unknown goal {kind!r}")
+
+
+class Outcome:
+    """What the rounds of one group did: tracks whether either side ever took the area, then scores the goals."""
+
+    def __init__(self, env: Level1Env, learner: Task, other: Task) -> None:
+        self.env, self.tasks = env, (learner, other)
+        self.took = np.zeros((2, env.config.rounds), np.bool_)
+
+    def watch(self) -> None:
+        batch = self.env.batch
+        mine = batch.team == LEARNER_TEAM
+        ids, alive = np.asarray(batch.area_ids), np.asarray(batch.state["alive"])
+        area = self.tasks[0].area
+        for side, mask in enumerate((mine, ~mine)):
+            self.took[side] |= goal_done("take", area, ids, alive, mask)
+
+    def scores(self) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+        """The learner's score of each round (1, 0.5, 0), and its kills and deaths."""
+        batch = self.env.batch
+        mine = batch.team == LEARNER_TEAM
+        ids, alive = np.asarray(batch.area_ids), np.asarray(batch.state["alive"])
+        done = []
+        for side, (task, mask) in enumerate(zip(self.tasks, (mine, ~mine), strict=True)):
+            if task.kind == "hold":
+                done.append(~self.took[1 - side] & (alive & mask).any(axis=1))
+            else:
+                done.append(goal_done(task.kind, task.area, ids, alive, mask))
+        mine_done, other_done = done
+        score = np.where(mine_done & ~other_done, 1.0, np.where(other_done & ~mine_done, 0.0, 0.5))
+        dead = ~alive
+        return score, dead[:, ~mine].sum(axis=1).astype(np.float64), dead[:, mine].sum(axis=1).astype(np.float64)
+
+
+def play_group(  # noqa: PLR0917
+    sim_map: SimMap,
+    config: Level1Config,
+    learner: PolicyFactory,
+    other: PolicyFactory,
+    tasks: tuple[Task, Task],
+    episode: Level1Episode,
+    seed: int,
+    tables: ExplosiveTables | None = None,
+) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+    """One group of rounds: the learner's score, kills and deaths of each round."""
+    config = replace(config, opponents="goals")
+    env = Level1Env(sim_map, config, seed, episode=episode, explosive_tables=tables)
+    own, enemy = learner(env, tasks[0]), other(env, tasks[1])
+    outcome = Outcome(env, *tasks)
+    while not env.done:
+        a: Action = own(env.observation())
+        b: Action = enemy(env.observation(OPPONENT_TEAM))
+        env.step(a, b)
+        outcome.watch()
+    return outcome.scores()
+
+
+def _group_inputs(
+    regions: Sequence[SimMap], config: Level1Config, group: int, seed: int
+) -> tuple[SimMap, tuple[Task, Task], int]:
+    sim_map = regions[group % len(regions)]
+    rng = np.random.default_rng(np.random.SeedSequence([seed, 3, group]))
+    area = int(rng.choice(sorted(a.id for a in sim_map.areas)))
+    first, second = GOALS[group % len(GOALS)]
+    return sim_map, (Task(first, area), Task(second, area)), int(rng.integers(2**31 - 1))
+
+
+def play_cell(
+    regions: Sequence[SimMap],
+    config: Level1Config,
+    learner: PolicyFactory,
+    other: PolicyFactory,
+    *,
+    skill: str,
+    settings: GameSettings,
+    games: int,
+    seed: int,
+    tables_for: TablesFor = _no_tables,
+) -> dict[str, float]:
+    """`games` games of `learner` against `other` at a skill setting: win points, games, kills and deaths."""
+    rounds = config.rounds
+    points = kills = deaths = 0.0
+    played = 0
+    for group in range(math.ceil(games / rounds)):
+        sim_map, tasks, group_seed = _group_inputs(regions, config, group, seed)
+        learners, opponents = config.team_sizes()
+        knobs = (*skill_knobs(skill, learners, group_seed), *skill_knobs("mid", opponents, group_seed + 1))
+        score, k, d = play_group(
+            sim_map, config, learner, other, tasks, Level1Episode(knobs, settings), group_seed, tables_for(sim_map)
+        )
+        points += float(score.sum())
+        kills += float(k.sum())
+        deaths += float(d.sum())
+        played += rounds
+    return {
+        "games": float(played),
+        "points": points,
+        "win_rate": points / played,
+        "wilson_lower": wilson_lower(points, played),
+        "kills": kills,
+        "deaths": deaths,
+        "exchange_ratio": kills / max(deaths, 1.0),
+    }
+
+
+def elo_ratings(
+    pool: Mapping[str, PolicyFactory],
+    regions: Sequence[SimMap],
+    config: Level1Config,
+    *,
+    games: int,
+    settings: GameSettings,
+    seed: int,
+    tables_for: TablesFor = _no_tables,
+) -> dict[str, float]:
+    """The Bradley-Terry ratings of the pool, with the scripted benchmark fixed at 1000; every pair plays `games`."""
+    elo = EloPool(seed)
+    for name in pool:
+        if name != BENCHMARK_NAME:
+            elo.add(name)
+    one_game = replace(config, rounds=1)
+
+    def play(a: str, b: str, game: int) -> float:
+        cell = play_cell(
+            regions,
+            one_game,
+            pool[a],
+            pool[b],
+            skill="mid",
+            settings=settings,
+            games=1,
+            seed=game,
+            tables_for=tables_for,
+        )
+        return cell["points"]
+
+    elo.play_round(play, games)
+    return elo.ratings()
+
+
+def pass_rules(report: Mapping[str, Any], budget_ms: float) -> dict[str, bool]:
+    """Each numeric pass rule and whether it holds, from the cells of `report`."""
+    policy, warm, bench = (report["cells"][k] for k in ("policy", "warm_start", "benchmark"))
+    elo = report["elo"]
+    earlier = [v for k, v in elo.items() if k not in (CHECKPOINT_NAME, WARM_START_NAME, BENCHMARK_NAME)]
+    rate = {s: policy[s]["win_rate"] for s in SETTINGS_SKILLS}
+    sweep = report["sweeps"]
+    centre = sweep.get("centre_rate", rate["mid"])
+    return {
+        "beats_benchmark_at_every_skill": all(
+            policy[s]["win_rate"] >= MIN_WIN_RATE - 1e-9 and policy[s]["wilson_lower"] > 0.5 for s in SETTINGS_SKILLS
+        ),
+        "beats_warm_start_at_every_skill": all(
+            policy[s]["win_rate"] >= warm[s]["win_rate"] + WARM_START_MARGIN - 1e-9 for s in SETTINGS_SKILLS
+        ),
+        "elo_over_warm_start": elo[CHECKPOINT_NAME] >= elo[WARM_START_NAME] + ELO_OVER_WARM_START - 1e-9
+        and (not earlier or elo[CHECKPOINT_NAME] >= max(earlier) - ELO_UNDER_BEST_EARLIER - 1e-9),
+        "monotone_in_skill": all(rate[b] >= rate[a] - MONOTONE_SLACK - 1e-9 for a, b in itertools.pairwise(SKILLS)),
+        "exchange_ratio_at_least_benchmark": all(
+            policy[s]["exchange_ratio"] >= bench[s]["exchange_ratio"] - 1e-9 for s in SETTINGS_SKILLS
+        ),
+        "sweeps_stay_sensible": all(
+            v["win_rate"] >= SWEEP_FLOOR - 1e-9 and v["win_rate"] >= centre - SWEEP_DROP - 1e-9
+            for k, v in sweep["points"].items()
+        ),
+        "within_inference_budget": report["inference"]["p99_ms"] < budget_ms,
+    }
+
+
+def card_lines(report: Mapping[str, Any]) -> list[str]:
+    """The progress card lines of the exam, in plain words."""
+    cells = report["cells"]
+    mid = round(100 * cells["policy"]["mid"]["win_rate"])
+    warm = round(100 * cells["warm_start"]["mid"]["win_rate"])
+    rating = round(report["elo"][CHECKPOINT_NAME])
+    verdict = "passed" if report["passed"] else "not passed"
+    return [
+        f"level 1: wins {mid}% of games against the scripted benchmark at mid skill, the warm start {warm}%",
+        f"Elo {rating} against the frozen pool",
+        f"exam {verdict}",
+    ]
+
+
+def run(
+    policy: PolicyFactory,
+    *,
+    warm_start: PolicyFactory,
+    regions: Sequence[SimMap],
+    inference_p99_ms: float,
+    earlier: Mapping[str, PolicyFactory] | None = None,
+    benchmark: PolicyFactory = scripted_benchmark,
+    config: Level1Config | None = None,
+    episodes: int = DEFAULT_EPISODES,
+    elo_games: int = DEFAULT_ELO_GAMES,
+    seed: int = EXAM_SEED,
+    budget_ms: float = DEFAULT_BUDGET_MS,
+    tables_for: TablesFor = _no_tables,
+) -> dict[str, Any]:
+    """Sit `policy` on the exam in the hold-out `regions` (maps of regions) against the benchmark.
+
+    `warm_start` and `earlier` (the last checkpoints of the stage, by name) are the frozen pool the Elo is fitted
+    against, with the benchmark. `inference_p99_ms` is p99 per tick from the inference benchmark of the checkpoint.
+    """
+    if not regions:
+        raise ExamError("the exam needs at least one hold-out region")
+    if episodes < 1 or elo_games < 1:
+        raise ExamError("episodes and elo_games must each be at least 1")
+    if not math.isfinite(inference_p99_ms) or inference_p99_ms < 0.0:
+        raise ExamError("inference_p99_ms must be a finite time of at least 0")
+    earlier = dict(earlier or {})
+    reserved = {CHECKPOINT_NAME, WARM_START_NAME, BENCHMARK_NAME}
+    if reserved & earlier.keys():
+        raise ExamError(f"earlier checkpoints cannot be named {sorted(reserved)}")
+    config = config or Level1Config(stage=LEVEL1_1V1.stage, episode_seconds=DEFAULT_SECONDS)
+    centre = centre_settings(config.settings)
+    try:
+        who = {"policy": policy, "warm_start": warm_start, "benchmark": benchmark}
+        cells = {
+            name: {
+                s: play_cell(
+                    regions,
+                    config,
+                    factory,
+                    benchmark,
+                    skill=s,
+                    settings=centre,
+                    games=episodes,
+                    seed=seed,
+                    tables_for=tables_for,
+                )
+                for s in SETTINGS_SKILLS
+            }
+            for name, factory in who.items()
+        }
+        points = {
+            name: play_cell(
+                regions,
+                config,
+                policy,
+                benchmark,
+                skill="mid",
+                settings=s,
+                games=episodes,
+                seed=seed,
+                tables_for=tables_for,
+            )
+            for name, s in sweep_points(config.settings).items()
+        }
+        pool: dict[str, PolicyFactory] = {
+            BENCHMARK_NAME: benchmark,
+            WARM_START_NAME: warm_start,
+            **earlier,
+            CHECKPOINT_NAME: policy,
+        }
+        ratings = elo_ratings(pool, regions, config, games=elo_games, settings=centre, seed=seed, tables_for=tables_for)
+    except Level1EnvError as error:
+        raise ExamError(str(error)) from error
+    report: dict[str, Any] = {
+        "schema": SCHEMA_NAME,
+        "schema_version": SCHEMA_VERSION,
+        "stage": config.stage.name,
+        "seed": seed,
+        "episodes": episodes,
+        "elo_games": elo_games,
+        "seconds": config.episode_seconds,
+        "regions": sorted(m.map_name for m in regions),
+        "cells": cells,
+        "sweeps": {
+            "points": points,
+            "centre_rate": points["wave_count_attackers/centre"]["win_rate"],
+        },
+        "elo": {k: round(v, 3) for k, v in sorted(ratings.items())},
+        "inference": {"p99_ms": inference_p99_ms, "budget_ms": budget_ms},
+    }
+    report["rules"] = pass_rules(report, budget_ms)
+    report["passed"] = all(report["rules"].values())
+    return report
+
+
+def report_bytes(report: Mapping[str, Any]) -> bytes:
+    return dumps(report)
+
+
+def write(report: Mapping[str, Any], run_dir: Path) -> Path:
+    """Write the exam results into the run folder (`exams/` is the dashboard's input)."""
+    path = run_dir / "exams" / RESULTS_NAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(report_bytes(report))
+    return path
+
+
+__all__ = [
+    "RESULTS_NAME",
+    "SCHEMA_NAME",
+    "SCHEMA_VERSION",
+    "ExamError",
+    "PolicyFactory",
+    "Task",
+    "card_lines",
+    "goal_done",
+    "pass_rules",
+    "report_bytes",
+    "run",
+    "scripted_benchmark",
+    "skill_knobs",
+    "sweep_points",
+    "wilson_lower",
+    "write",
+]

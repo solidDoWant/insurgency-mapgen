@@ -167,3 +167,13 @@ def test_the_gradient_through_a_frozen_level0_is_zero() -> None:
 
     assert float(jax.grad(loss)(params, False)["scale"]) == 6.0
     assert float(jax.grad(loss)(params, True)["scale"]) == 0.0
+
+
+def test_opponents_of_the_goals_kind_walk_to_the_goals_they_are_given() -> None:
+    env = _env(0, opponents="goals")
+    target = max(a.id for a in env.sim_map.areas)
+    for _ in range(25):
+        env.step(None, _goto(env, target))
+    assert (np.asarray(env.observation(OPPONENT_TEAM).goal_area) == target).all()
+    with pytest.raises(Level1EnvError, match="goals"):
+        _env(0).set_action(_goto(env, target), OPPONENT_TEAM)

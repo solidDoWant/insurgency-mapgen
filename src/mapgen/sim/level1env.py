@@ -87,7 +87,7 @@ SETTING_NAMES: Final = (
     "wave_dpr_attackers",
     "wave_dpr_defenders",
 )
-Opponents = Literal["passive", "shooting"]
+Opponents = Literal["passive", "shooting", "goals"]
 # Level 0: the intents of a team in, its orders out. The first argument is the level-0 parameters.
 Level0 = Callable[[Any, IntentArrays], TeamOrders]
 
@@ -115,8 +115,8 @@ class Level1Config:
             raise Level1EnvError("learners, opponents_count and rounds must each be at least 1")
         if not self.episode_seconds >= DECISION_STEP:
             raise Level1EnvError("episode_seconds must be at least one decision step")
-        if self.opponents not in ("passive", "shooting"):
-            raise Level1EnvError(f"opponents must be 'passive' or 'shooting', not {self.opponents!r}")
+        if self.opponents not in ("passive", "shooting", "goals"):
+            raise Level1EnvError(f"opponents must be 'passive', 'shooting' or 'goals', not {self.opponents!r}")
 
     def team_sizes(self) -> tuple[int, int]:
         """Learners and opponents as the stage plays them: one each without teammates."""
@@ -351,6 +351,9 @@ class Level1Env:
             LEARNER_TEAM: JaxTeam(functools.partial(_learners, (ids, centers, level0)), learner_init, params),
             OPPONENT_TEAM: JaxTeam(functools.partial(_opponents, shoot), opponent_init, params),
         }
+        if self.config.opponents == "goals":
+            # The opponents are given goals like the learners, by `set_opponent_action`.
+            teams[OPPONENT_TEAM] = JaxTeam(functools.partial(_learners, (ids, centers, level0)), learner_init, params)
         return JaxPolicies(sim, teams, [int(a.id) for a in ordered])
 
     @property
@@ -361,12 +364,13 @@ class Level1Env:
     def done(self) -> bool:
         return bool(self.batch.finished)
 
-    def observation(self) -> Observation:
-        """What the learner sees now."""
-        batch, state, players = self.batch, self.batch.state, self._players
+    def observation(self, team: int = LEARNER_TEAM) -> Observation:
+        """What the learner sees now (with `team` the opponents' team, what the opponents see)."""
+        batch, state = self.batch, self.batch.state
+        players = self._players if team == LEARNER_TEAM else np.flatnonzero(batch.team == OPPONENT_TEAM)
         own = batch.hook_state[0]
         rounds = self.config.rounds
-        opponents = batch.team == OPPONENT_TEAM
+        opponents = batch.team == (OPPONENT_TEAM if team == LEARNER_TEAM else LEARNER_TEAM)
         ammo = np.zeros((rounds, len(players)), np.int32)
         magazines = np.zeros((rounds, len(players)), np.int32)
         if self.config.combat:
@@ -380,28 +384,36 @@ class Level1Env:
             position=jnp.asarray(np.asarray(state["positions"])[:, players]),
             sees_enemy=jnp.asarray(np.asarray(state["seen_enemy"])[:, players] >= 0),
             enemies_alive=jnp.asarray(np.asarray(state["alive"])[:, opponents].sum(axis=1).astype(np.int32)),
-            goal_kind=jnp.asarray(own[f"state.{LEARNER_TEAM}.0"]),
-            goal_area=jnp.asarray(own[f"state.{LEARNER_TEAM}.1"]),
+            goal_kind=jnp.asarray(own[f"state.{team}.0"]),
+            goal_area=jnp.asarray(own[f"state.{team}.1"]),
             ammo=jnp.asarray(ammo),
             magazines=jnp.asarray(magazines),
-            knobs=jnp.asarray(self.episode.knob_matrix(self.learners)),
+            knobs=jnp.asarray(
+                self.episode.knob_matrix(self.learners)
+                if team == LEARNER_TEAM
+                else self.episode.knob_matrix(len(self.episode.knobs))[self.learners :]
+            ),
             settings=jnp.asarray(self.episode.settings_vector()),
         )
 
-    def set_action(self, action: Action) -> None:
-        """Give the learners these goals (R x L arrays) from the next tick."""
+    def set_action(self, action: Action, team: int = LEARNER_TEAM) -> None:
+        """Give the learners these goals (R x L arrays) from the next tick (`team` the opponents' team: theirs)."""
+        if team != LEARNER_TEAM and self.config.opponents != "goals":
+            raise Level1EnvError("only opponents of the 'goals' kind take goals")
         own = self.batch.hook_state[0]
         for k, (name, value) in enumerate(zip(Action._fields, action, strict=True)):
-            leaf = own[f"state.{LEARNER_TEAM}.{k}"]
+            leaf = own[f"state.{team}.{k}"]
             new = np.asarray(value)
             if new.shape != leaf.shape:
                 raise Level1EnvError(f"action.{name} must have shape {leaf.shape}, not {new.shape}")
-            own[f"state.{LEARNER_TEAM}.{k}"] = new.astype(leaf.dtype)
+            own[f"state.{team}.{k}"] = new.astype(leaf.dtype)
 
-    def step(self, action: Action | None = None) -> StepInfo:
+    def step(self, action: Action | None = None, opponent_action: Action | None = None) -> StepInfo:
         """Set the goals (when given) and play one decision step (10 Hz) of level 1 and level 0."""
         if action is not None:
             self.set_action(action)
+        if opponent_action is not None:
+            self.set_action(opponent_action, OPPONENT_TEAM)
         state = self.batch.state
         alive = np.asarray(state["alive"]).copy()
         for _ in range(self._ticks):

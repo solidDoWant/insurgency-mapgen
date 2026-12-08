@@ -280,6 +280,11 @@ The trainer runs several steps in one call of one compiled JAX function (`Traine
 
 It writes no file. The peak memory is the peak of the whole process, so the command runs the values from smallest to largest. PPO updates use the whole batch, so `rollout_episodes` is the only batch size to sweep.
 
+
+## The level-1 exam
+
+`mapgen.sim.level1exam.run(policy, warm_start=..., regions=..., inference_p99_ms=...)` runs the exam of a level-1 stage on hold-out regions (maps cut by `region_sim_map`) with the stage's switches. A policy is given as a factory, `(Level1Env, Task) -> Level1Policy`, so it can read the region and the goal. The benchmark is the frozen scripted level-1 policy (`scripted_benchmark`); it only moves to the goal's area. An episode gives each side one goal on one area (take against hold, move to against hold, leave against take, each with the policy on either side). A win is the policy's goal done and the other's not; a draw counts half. The pass rules are in the module docstring, with their numbers. Skill settings (low, mid, high, mixed) set the policy's knobs; the benchmark stays at mid. Sweeps play the low end, centre and high end of each server setting that level 1 sees (the respawn waves). The friendly-fire, `bot_damage`, resupply-delay and respawn-delay settings are not modelled yet, so they are not swept. The exchange ratio counts kills, because the cores keep no damage yet. Elo is a Bradley-Terry fit over every pair of the pool (benchmark, warm start, earlier checkpoints, checkpoint), the benchmark fixed at 1000. `write` puts the result in the run folder as `exams/level1_exam.json` (`level1_exam`, with a schema version). The exam observations of the design are not counted yet.
+
 ## The level-2 exam
 
 `mapgen.sim.level2exam.run(commander, maps=..., inference_p99_ms=...)` runs the exam of a level-2 stage (`stage_index` picks it from `LEVEL2_STAGES`). Any commander policy can sit it. The exam plays the hold-out maps you pass in, with the stage's switches, against the fixed defender benchmark: the scripted defenders at mid skill. It compares the commander with a benchmark commander, which is the scripted commander unless you pass `benchmark=`.
