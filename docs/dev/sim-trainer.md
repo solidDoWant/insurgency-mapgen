@@ -99,6 +99,10 @@ Both bots move and aim through `jaxmotor.motor_step`. The played rounds do not c
 
 The policy sees its own knobs in `Observation.knobs`. Decision noise holds the policy's intent back by 0 to `decision_noise` seconds, with a new draw at each step. The applied intent never goes back to an older one. The stage removes the level-0 primitives (pie corner, peek, strafe and shoot) and nav-area moves from every intent, because it does not teach them.
 
+### The view change
+
+The intent field `view_change` (yaw and pitch, in degrees, for one tick) lets a policy turn its own view. It is `None` by default, and then `jaxmotor.motor_step` traces the same code as before, so every existing caller gives the same bytes. With it set, the motor clips the change to `view_limit`: the smaller of the `turn_rate` knob and the theater's turn limit for the bot's state (`mapgen.sim.turning`). It holds the change at zero for `reaction_time` seconds after a new aim target appears. It adds the target's aim error to where the bullets go. `jaxmotor.teacher_view_change` gives the scripted aim at the target as a view change within the same limit, for behaviour cloning. The design rule is in `docs/design/phase-4.md` (knobs at level 0, the aim command).
+
 ### The slide switch
 
 The `slide` feature switch (`mapgen.sim.features.Features`, off by default) gives a level-0 bot the slide. With it off, the stage drops every slide intent, and the action and observation layout does not change, so existing checkpoints load and a run gives the same bytes as before. The level-0 stages and the GPU run keep it off.

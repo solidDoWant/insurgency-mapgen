@@ -121,9 +121,8 @@ def _same_goal(a: Goals, b: Goals) -> jax.Array:
 
 def _pick(mask: jax.Array, a: IntentArrays, b: IntentArrays) -> IntentArrays:
     """`a` where `mask` (P) holds, else `b`."""
-    return IntentArrays(
-        *(jnp.where(mask.reshape((-1,) + (1,) * (x.ndim - 1)), x, y) for x, y in zip(a, b, strict=True))
-    )
+    picked: IntentArrays = jax.tree.map(lambda x, y: jnp.where(mask.reshape((-1,) + (1,) * (x.ndim - 1)), x, y), a, b)
+    return picked
 
 
 def _intent(base: IntentArrays, **fields: Any) -> IntentArrays:
