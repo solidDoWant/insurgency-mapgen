@@ -291,6 +291,7 @@ Gunfire friendly fire is in place on the JAX core, with guns turned on (`JaxEnga
 - Calibration reruns whenever the simulator, the policies or the builder image change, and on a schedule against a fixed sample of generated maps, so an optimizer can't drift into the simulator's blind spots (the surrogate-exploitation failure).
 - The engine confirmation loop (Part 9) is part of this guard. Puppets replay the top strategies in the engine, and each disagreement with the simulator goes back into calibration.
 - A bump of `uv.lock` can change the simulator's bytes and triggers recalibration.
+- **Known gap: movement off the nav mesh.** The simulated bot moves only along nav links, as the engine's own bots do. A learned bot in the game moves by keys. It can walk over ground the nav mesh does not cover, for example the gaps between flat nav areas on displacement hillsides such as heights_coop. The simulator does not model this, and it is not handled for now.
 - Out of scope at first: suppression, sound and leaning. Each is added only if the ranking test fails without it. Explosives are in scope (Part 10), and peeking is a level-0 primitive (Part 9).
 
     The owner added three items to decision 72 (A, B and C below). Where item C disagrees with items 4 and 7, item C wins, and those items say so.
