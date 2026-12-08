@@ -103,11 +103,16 @@ class GrenadeEnvironment:
         self.config = config
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config.yaml").write_text(config.model_dump_json(), encoding="utf-8")
-            self.trainer = Trainer(Path(folder))
+            self.trainer = Trainer(Path(folder), lr_decay=config.grenade_lr_decay_iterations)
         self.train_config: Level0Config = replace(self.trainer.env, batch=config.rollout_episodes, holdout=False)
         self.head = ThrowHead(config.hidden)
         self.optimizer = optax.chain(
             optax.clip_by_global_norm(config.max_grad_norm), optax.adam(config.ppo_learning_rate)
+        )
+        # Cloning keeps the constant rate; the policy updates follow the stage's decay from their first iteration.
+        self.update_optimizer = optax.chain(
+            optax.clip_by_global_norm(config.max_grad_norm),
+            optax.adam(self.trainer.ppo_schedule),
         )
         self.base = config.seed + 2
         self.warm_start_seed = config.seed + 3
@@ -158,7 +163,7 @@ class GrenadeEnvironment:
             return -jnp.mean(jnp.sum(logp, axis=-1) * advantage)
 
         grads = jax.grad(loss)(params["throw"])
-        updates, opt_state = self.optimizer.update(grads, opt_state, params["throw"])
+        updates, opt_state = self.update_optimizer.update(grads, opt_state, params["throw"])
         return {"level0": params["level0"], "throw": optax.apply_updates(params["throw"], updates)}, opt_state
 
     def _fresh_head(self) -> Any:
@@ -175,7 +180,7 @@ class GrenadeEnvironment:
                     {"params": {"level0": level0, "throw": self._fresh_head()}}, checkpoint
                 )
                 params = params["params"]
-                return _State(params, self.optimizer.init(params["throw"]), 0)
+                return _State(params, self.update_optimizer.init(params["throw"]), 0)
             level0 = serialization.from_bytes({"params": level0}, checkpoint)["params"]
         params = {"level0": level0, "throw": self._fresh_head()}
         opt_state = self.optimizer.init(params["throw"])
@@ -183,7 +188,7 @@ class GrenadeEnvironment:
             ep = self._episodes(self.warm_start_seed + index, self.train_config)
             target = from_action(scripted_policy(ep, 0))
             params, opt_state = self._clone(params, opt_state, jnp.asarray(features(ep)), target)
-        return _State(params, self.optimizer.init(params["throw"]), 0)
+        return _State(params, self.update_optimizer.init(params["throw"]), 0)
 
     def step(self, state: _State, step: int) -> _State:
         ep = self._episodes(self.base + step, self.train_config)

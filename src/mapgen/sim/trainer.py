@@ -150,13 +150,18 @@ class TrainConfig(BaseModel):
     return_scale: float = Field(default=0.02, gt=0)
     entropy_coef: float = Field(default=0.0, ge=0)
     # PPO stability. The learning rate falls linearly from `ppo_learning_rate` to `ppo_lr_final_fraction` of it
-    # over the first `ppo_lr_decay_iterations` PPO iterations of the level-0 trainer (the movement stage) and stays
-    # there (0: constant; the later level-0 stages keep `ppo_learning_rate`). Once the approximate KL divergence
+    # over the first `ppo_lr_decay_iterations` PPO iterations of each level-0 stage and stays there (0: constant).
+    # Every stage starts again at the full rate and counts its own iterations; `aim_lr_decay_iterations` and its
+    # siblings give one stage a decay length of its own (unset: the shared one). Once the approximate KL divergence
     # from the rollout's policy passes `target_kl`, the iteration's later epochs are skipped. `value_clip`
     # limits how far the value prediction can move from the rollout's value in one iteration, in the value head's
     # units (the return times `return_scale`). `None` turns a guard off.
     ppo_lr_decay_iterations: int = Field(default=0, ge=0)
     ppo_lr_final_fraction: float = Field(default=0.1, ge=0, le=1)
+    aim_lr_decay_iterations: int | None = Field(default=None, ge=0)
+    shoot_lr_decay_iterations: int | None = Field(default=None, ge=0)
+    positional_lr_decay_iterations: int | None = Field(default=None, ge=0)
+    grenade_lr_decay_iterations: int | None = Field(default=None, ge=0)
     target_kl: float | None = Field(default=None, gt=0)
     value_clip: float | None = Field(default=None, gt=0)
     initial_log_std: float = -1.5
@@ -336,6 +341,16 @@ def _returns(rewards: Any, gamma: float) -> Any:
     return totals
 
 
+def lr_schedule(config: TrainConfig, decay_iterations: int) -> Any:
+    """The PPO learning rate by iteration of one stage: full at iteration 0, `ppo_lr_final_fraction` of it from
+    `decay_iterations` on (0: always full)."""
+    if decay_iterations <= 0:
+        return optax.constant_schedule(config.ppo_learning_rate)
+    return optax.linear_schedule(
+        config.ppo_learning_rate, config.ppo_learning_rate * config.ppo_lr_final_fraction, decay_iterations
+    )
+
+
 @dataclass
 class _State:
     params: Any
@@ -346,7 +361,8 @@ class _State:
 class Trainer:
     """One run in one folder. `run` trains from the last checkpoint (or the start) up to `config.steps`."""
 
-    def __init__(self, run_dir: Path, config: TrainConfig | None = None) -> None:
+    def __init__(self, run_dir: Path, config: TrainConfig | None = None, *, lr_decay: int | None = None) -> None:
+        """`lr_decay`: the stage's own learning-rate decay length in PPO iterations (None: the config's shared one)."""
         self.run_dir = run_dir
         self.config = config if config is not None else read_config(run_dir / CONFIG_NAME)
         c = self.config
@@ -355,13 +371,7 @@ class Trainer:
         # Adam with a unit step: the step size of each iteration comes from `ppo_schedule`, so the optimiser
         # state (and every checkpoint) has the same shape whether or not the learning rate decays.
         self.ppo_optimizer = optax.chain(optax.clip_by_global_norm(c.max_grad_norm), optax.adam(1.0))
-        self.ppo_schedule = (
-            optax.linear_schedule(
-                c.ppo_learning_rate, c.ppo_learning_rate * c.ppo_lr_final_fraction, c.ppo_lr_decay_iterations
-            )
-            if c.ppo_lr_decay_iterations > 0
-            else optax.constant_schedule(c.ppo_learning_rate)
-        )
+        self.ppo_schedule = lr_schedule(c, c.ppo_lr_decay_iterations if lr_decay is None else lr_decay)
         self.sources = (
             load_sources(Path(c.corpus), c.region_maps or STOCK_MAPS)
             if c.corpus is not None

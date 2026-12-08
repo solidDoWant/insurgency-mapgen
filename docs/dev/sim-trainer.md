@@ -8,7 +8,7 @@ Three configurations ship in `trainer/`. `smoke.yaml` is the CPU smoke run of th
 
 Four settings keep PPO stable late in a long run. `max_grad_norm` is 0.5 by default. The other three are off by default, and `trainer/config.yaml` turns on the learning-rate decay and the KL target:
 
-- `ppo_lr_decay_iterations`: the PPO learning rate falls in a straight line from `ppo_learning_rate` to `ppo_lr_final_fraction` times it over this many PPO iterations, and then stays there. The value 0 keeps the rate constant. Only the level-0 trainer (one stage, or the movement stage of the curriculum) uses the decay. The later level-0 stages keep `ppo_learning_rate`.
+- `ppo_lr_decay_iterations`: the PPO learning rate falls in a straight line from `ppo_learning_rate` to `ppo_lr_final_fraction` times it over this many PPO iterations, and then stays there. The value 0 keeps the rate constant. Each level-0 stage counts its own iterations: it starts at the full rate and decays over the same length. A stage can set its own length with `aim_lr_decay_iterations`, `shoot_lr_decay_iterations`, `positional_lr_decay_iterations` or `grenade_lr_decay_iterations`; unset, it uses `ppo_lr_decay_iterations`.
 - `target_kl`: in each PPO iteration, an epoch first measures the approximate KL divergence (how far the policy moved) from the policy that played the episodes. If it is over `target_kl`, that epoch and the later epochs of the iteration make no update.
 - `max_grad_norm`: the gradient is scaled down to this global norm before Adam uses it.
 - `value_clip`: the value loss uses the larger of the plain error and the error of a value prediction kept within `value_clip` of the value at play time. The unit is the value head's unit, the return times `return_scale`.
