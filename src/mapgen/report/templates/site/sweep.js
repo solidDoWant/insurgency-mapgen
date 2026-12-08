@@ -85,6 +85,8 @@
     apply();
   }
 
+  var LIVE = false; // the server that serves the site sets this to true
+
   function live() {
     var revision = null;
     function poll() {
@@ -93,7 +95,7 @@
         revision = d.revision;
       }).catch(function () { /* a static page has no server */ });
     }
-    if (location.protocol !== "file:") { poll(); setInterval(poll, 3000); }
+    if (LIVE) { poll(); setInterval(poll, 3000); }
   }
 
   var table = document.getElementById("trial-table");

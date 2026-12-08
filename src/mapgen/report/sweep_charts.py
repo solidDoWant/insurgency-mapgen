@@ -12,7 +12,8 @@ from typing import Final
 
 WIDTH: Final = 640
 HEIGHT: Final = 300
-LEFT: Final = 56
+LEFT: Final = 56  # the least room left of the plot; the real gutter grows with the tick labels
+CHAR_WIDTH: Final = 8.6  # one monospace character at the 14 px the page draws chart text in
 RIGHT: Final = 30
 TOP: Final = 26
 BOTTOM: Final = 38
@@ -64,12 +65,19 @@ class Axis:
         return [math.exp(s) for s in steps] if self.log else steps
 
 
+def gutter(y: Axis) -> float:
+    """The room left of the plot: the widest y tick label as drawn, plus its margin."""
+    widest = max(len(number(t)) for t in y.ticks())
+    return max(float(LEFT), round(widest * CHAR_WIDTH + 14, 1))
+
+
 def _frame(x: Axis, y: Axis, x_label: str, y_label: str) -> str:
+    left = x.start
     parts = []
     for t in y.ticks():
         py = y.at(t)
-        parts.append(f'<line class="gridline" x1="{LEFT}" x2="{WIDTH - RIGHT}" y1="{py:.1f}" y2="{py:.1f}"/>')
-        parts.append(f'<text x="{LEFT - 6}" y="{py + 4:.1f}" text-anchor="end">{number(t)}</text>')
+        parts.append(f'<line class="gridline" x1="{left}" x2="{WIDTH - RIGHT}" y1="{py:.1f}" y2="{py:.1f}"/>')
+        parts.append(f'<text x="{left - 6}" y="{py + 4:.1f}" text-anchor="end">{number(t)}</text>')
     for t in x.ticks():
         px = x.at(t)
         parts.append(
@@ -77,10 +85,10 @@ def _frame(x: Axis, y: Axis, x_label: str, y_label: str) -> str:
         )
         parts.append(f'<text x="{px:.1f}" y="{HEIGHT - BOTTOM + 16}" text-anchor="middle">{number(t)}</text>')
     parts.append(
-        f'<line class="axisline" x1="{LEFT}" x2="{WIDTH - RIGHT}" y1="{HEIGHT - BOTTOM}" y2="{HEIGHT - BOTTOM}"/>'
+        f'<line class="axisline" x1="{left}" x2="{WIDTH - RIGHT}" y1="{HEIGHT - BOTTOM}" y2="{HEIGHT - BOTTOM}"/>'
     )
     parts.append(
-        f'<text x="{(LEFT + WIDTH - RIGHT) / 2:.1f}" y="{HEIGHT - 4}" text-anchor="middle">{escape(x_label)}</text>'
+        f'<text x="{(left + WIDTH - RIGHT) / 2:.1f}" y="{HEIGHT - 4}" text-anchor="middle">{escape(x_label)}</text>'
     )
     parts.append(f'<text x="4" y="12">{escape(y_label)}</text>')
     return "".join(parts)
@@ -110,10 +118,10 @@ def best_over_trials(title: str, points: list[tuple[int, float]]) -> str:
         return empty(title)
     xs = [float(n) for n, _ in points]
     ys = [s for _, s in points]
-    x = Axis(xs, LEFT, WIDTH - RIGHT, allow_log=False)
+    y = Axis(ys, HEIGHT - BOTTOM, TOP, allow_log=False)
+    x = Axis(xs, gutter(y), WIDTH - RIGHT, allow_log=False)
     x.low, x.high = (min(xs) - 0.5, max(xs) + 0.5)
     x.whole = True
-    y = Axis(ys, HEIGHT - BOTTOM, TOP, allow_log=False)
     best = -math.inf
     steps: list[str] = []
     rows = []
@@ -133,8 +141,8 @@ def score_against_setting(title: str, name: str, points: list[tuple[float, float
     """Score against one setting; one dot per trial, the best trial marked."""
     if not points:
         return empty(title)
-    x = Axis([p[0] for p in points], LEFT, WIDTH - RIGHT)
     y = Axis([p[1] for p in points], HEIGHT - BOTTOM, TOP, allow_log=False)
+    x = Axis([p[0] for p in points], gutter(y), WIDTH - RIGHT)
     dots = "".join(
         f'<circle class="dot{" chosen" if n == best else ""}" cx="{x.at(v):.1f}" cy="{y.at(s):.1f}" '
         f'r="{5 if n == best else 3.5}"><title>trial {n}: {number(s)}</title></circle>'
@@ -175,8 +183,8 @@ def curves(title: str, series: list[tuple[int, list[tuple[float, float]]]], y_la
         return empty(title)
     xs = [p[0] for _, pts in drawn for p in pts]
     ys = [p[1] for _, pts in drawn for p in pts]
-    x = Axis(xs, LEFT, WIDTH - RIGHT, allow_log=False)
     y = Axis(ys, HEIGHT - BOTTOM, TOP, allow_log=False)
+    x = Axis(xs, gutter(y), WIDTH - RIGHT, allow_log=False)
     lines = "".join(
         f'<polyline class="ln trial-line c{n % 8}" data-trial="{n}" '
         f'points="{" ".join(f"{x.at(a):.1f},{y.at(b):.1f}" for a, b in pts)}"><title>trial {n}</title></polyline>'

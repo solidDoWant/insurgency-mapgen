@@ -19,6 +19,7 @@ import statistics
 import tempfile
 import threading
 from collections.abc import Callable
+from datetime import UTC, datetime
 from html import escape
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -181,7 +182,20 @@ def _counts(status: dict[str, Any]) -> dict[str, int]:
     return out
 
 
-def _overview(status: dict[str, Any], up: str | None) -> str:
+def _is_finished(status: dict[str, Any]) -> bool:
+    """Every planned trial has ended and none is still running."""
+    counts = _counts(status)
+    planned = status.get("trials_planned")
+    ended = counts["done"] + counts["pruned"] + counts["failed"]
+    return bool(status["trials"]) and counts["running"] == 0 and isinstance(planned, int) and ended >= planned
+
+
+def _ended_at(folder: Path) -> str:
+    stamp = (folder / STATUS_NAME).stat().st_mtime
+    return datetime.fromtimestamp(stamp, tz=UTC).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _overview(status: dict[str, Any], up: str | None, ended: str = "") -> str:
     counts = _counts(status)
     best = _best(status)
     planned = status.get("trials_planned")
@@ -201,11 +215,15 @@ def _overview(status: dict[str, Any], up: str | None) -> str:
         )
         tiles += site._stat(
             "Best trial",
-            f'<a href="trials.html#trial-{best["number"]}">{best["number"]}</a> · {_score_text(best.get("score"))}',
+            f'trial <a href="trials.html#trial-{best["number"]}">{best["number"]}</a>, '
+            f"score {_score_text(best.get('score'))}",
             escape(detail),
         )
     tiles += site._stat("Elapsed", _seconds(status.get("elapsed_seconds")))
-    tiles += site._stat("Left", _seconds(status.get("remaining_seconds")), "an estimate")
+    if _is_finished(status):
+        tiles += site._stat("Status", "finished", escape(f"ended {ended}" if ended else ""))
+    else:
+        tiles += site._stat("Left", _seconds(status.get("remaining_seconds")), "an estimate")
     raw_gpu = status.get("gpu")
     gpu: dict[str, Any] = raw_gpu if isinstance(raw_gpu, dict) else {}
     used, total = _num(gpu.get("memory_used_mb")), _num(gpu.get("memory_total_mb"))
@@ -227,12 +245,17 @@ def _overview(status: dict[str, Any], up: str | None) -> str:
     )
     head = (
         f'<div class="page-head"><span class="eyebrow">Sweep</span><h1>{escape(str(status.get("stage", "")))}</h1>'
-        f'<p class="lede">Tuning one stage. Each trial is one setting run with {len(status.get("seeds") or [])} '
-        f"seeds; its score is the median over its seeds.</p>{note}</div>"
+        '<p class="lede">Tuning one stage. Each trial is one setting run with '
+        f"{_seeds_text(len(status.get('seeds') or []))}; "
+        f"its score is the median over its seeds.</p>{note}</div>"
     )
     points = [(t["number"], float(t["score"])) for t in _finished(status)]
     chart = sweep_charts.best_over_trials(_best_title(points), points)
     return head + f'<div class="stats">{tiles}</div>' + alerts + f'<div class="charts wide">{chart}</div>'
+
+
+def _seeds_text(count: int) -> str:
+    return f"{count} seed" if count == 1 else f"{count} seeds"
 
 
 def _best_title(points: list[tuple[int, float]]) -> str:
@@ -285,7 +308,8 @@ def _trials(folder: Path, status: dict[str, Any], seen: set[str]) -> str:
         cells.append(f"<td>{links}</td>")
         rows.append(f'<tr data-trial="{n}">{"".join(cells)}</tr>')
     table = (
-        f'<div class="scroll"><table class="data sortable" id="trial-table"><thead><tr><th></th>{head}</tr></thead>'
+        '<div class="trial-scroll"><table class="data sortable" id="trial-table">'
+        f"<thead><tr><th></th>{head}</tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table></div>"
     )
     return (
@@ -423,7 +447,10 @@ def pages(folder: Path, status: dict[str, Any], seen: set[str] | None = None, up
     built = {_page_dir(t["number"], s) for t in status["trials"] for s, _ in _seed_dirs(folder, t)}
     shown = built if seen is None else seen
     bodies = {
-        "index.html": ("Overview", _overview(status, up)),
+        "index.html": (
+            "Overview",
+            _overview(status, up, _ended_at(folder) if (folder / STATUS_NAME).is_file() else ""),
+        ),
         "trials.html": ("Trials", _trials(folder, status, shown)),
         "charts.html": ("Charts", _charts(status)),
         "compare.html": ("Compare", _compare(folder, status)),
@@ -603,6 +630,8 @@ class SweepServer(ThreadingHTTPServer):
                 shutil.copytree(self.current, target)
                 self.cache = {target / p.relative_to(self.current): r for p, r in self.cache.items()}
             write(self.folder, target, self.cache)
+            for script in target.rglob("sweep.js"):  # only a served site has a revision to poll
+                script.write_text(script.read_text(encoding="utf-8").replace("var LIVE = false;", "var LIVE = true;"))
             previous, self.current = self.current, target
             self.revision, self.error = revision, None
             shutil.rmtree(previous, ignore_errors=True)
