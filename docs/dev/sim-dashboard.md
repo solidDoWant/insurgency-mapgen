@@ -144,7 +144,7 @@ Tests: `tests/report/test_sweep_site.py` and, with a browser, `tests/report/test
 
 `mapgen sim map3d EXPORT_DIR --out VIEWER_DIR` writes a page that draws the space the simulator plays, in 3D, with three.js. `EXPORT_DIR` is a folder that `mapgen sim export-regions` wrote. Open `VIEWER_DIR/map3d.html` as a plain file; it needs no server and no network.
 
-The page shows the collision mesh (the rays hit this mesh), the areas as quads coloured by height, and the connections by kind (walk, stairs, drop, jump, ladder), each with a switch. The map picker lists every exported map.
+The page shows the collision mesh (the rays hit this mesh), the areas as quads coloured by height, and the connections by kind (walk, stairs, drop, jump, ladder), each with a switch. The export marks the faces that come from static props, and the page has a `props` switch that hides them (the ray check in the browser still hits them). Exports made before the marks existed show no prop faces. The map picker lists every exported map.
 
 - Drag to orbit, right drag or Shift+drag to pan, the wheel to zoom, W A S D Q E to fly.
 - Click an area: it turns yellow, every area it sees turns green and the rest go dark. Sight is the ray matrix of the map, or the nav matrix when the map has no ray matrix. The line under the view says how many areas it sees.
@@ -152,7 +152,7 @@ The page shows the collision mesh (the rays hit this mesh), the areas as quads c
 
 - Add `--region [LEVEL:]MAP@ANCHOR` (repeat it for more) to outline an episode's region. `MAP@ANCHOR` is the name an episode gives its region; `LEVEL` is 0 or 1 and is 0 when left out. The viewer cuts the region around the anchor area with the sampler's default radius and size, outlines its areas (magenta for level 0, cyan for level 1) and marks the anchor with a pole and a diamond. The "regions" switch hides them.
 
-For the browser the mesh is reduced (`mapgen.report.map3d.reduce_mesh`): vertices closer than 0.5 units merge, degenerate and repeated faces go, and past 400,000 faces only the largest stay. The ray matrix still comes from the exact mesh.
+For the browser the mesh is reduced (`mapgen.report.map3d.reduce_marked_mesh`): vertices closer than 0.5 units merge, degenerate and repeated faces go, and past 400,000 faces only the largest stay. The ray matrix still comes from the exact mesh.
 
 The data files under `map3d-data/` come from game content. Write the viewer to a local folder, never to git or a published page. The copy of three.js (`three.min.js`, MIT licence) is kept as it was published.
 
