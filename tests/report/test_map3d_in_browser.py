@@ -74,13 +74,11 @@ def test_the_ray_to_a_clicked_target_says_blocked_by_the_wall(browser: Browser, 
 def _reach_the_viewer(browser: Browser, url: str) -> None:
     with browser.open(url, 1440, 900) as page:
         page.settle()
-        page.click("header.top nav a[href='map3d.html']")
-        page.settle(1500)
+        page.follow("header.top nav a[href='map3d.html']")
         assert page.evaluate("location.pathname.endsWith('map3d.html')")
         assert page.evaluate("map3d.state().meshFaces") == 4
         assert page.evaluate("map3d.state().areaCount") == 4
-        page.click("a[href='index.html']")
-        page.settle()
+        page.follow("a[href='index.html']")
         assert page.evaluate("location.pathname.endsWith('index.html')")
 
 

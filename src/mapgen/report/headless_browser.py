@@ -60,6 +60,16 @@ class Page:
         if not found:
             raise LookupError(f"nothing matches {selector!r}")
 
+    def follow(self, selector: str) -> None:
+        """Click a link and wait until the page it opens has loaded and its scripts have run.
+
+        Waiting on the load event keeps the next call from running in the page that the click is replacing.
+        """
+        self._browser.clear_events()
+        self.click(selector)
+        self._browser.wait_event("Page.loadEventFired")
+        self.settle()
+
     def text(self, selector: str) -> str:
         """The text of the first element matching the selector (what a reader sees)."""
         value = self.evaluate(
@@ -158,6 +168,12 @@ class Browser:
                     raise RuntimeError(f"{method}: {message['error']}")
                 result: dict[str, Any] = message["result"]
                 return result
+
+    def clear_events(self) -> None:
+        self._events.clear()
+
+    def wait_event(self, name: str) -> None:
+        self._wait_event(name)
 
     def _wait_event(self, name: str) -> None:
         while name not in self._events:
