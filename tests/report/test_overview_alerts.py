@@ -94,3 +94,29 @@ def test_the_overview_has_at_most_three_alerts_and_the_timeline_comes_first(tmp_
 def test_unknown_time_left_is_not_shown_as_zero_minutes() -> None:
     assert site._duration(20) == "under 1 min"
     assert site._duration(120) == "2 min"
+
+
+def test_a_rate_drop_inside_the_binomial_error_of_its_episode_count_is_no_alert() -> None:
+    decl = {
+        "name": "s",
+        "metrics": [{"key": "reach_rate", "label": "Reach", "better": "higher"}],
+        "main_metric": "reach_rate",
+    }
+
+    def exam(step: int, value: float, episodes: float) -> dict[str, Any]:
+        return {
+            "stage": "s",
+            "step": step,
+            "phase": "ppo",
+            "training": {"policy": {"reach_rate": value, "episodes": episodes}},
+        }
+
+    class R:
+        pass
+
+    run = R()
+    values = [0.5, 0.8, 0.65, 0.65, 0.65]  # a 0.15 drop: two standard errors are 0.2 over 16 episodes, 0.08 over 100
+    run.exams = [exam(250 * (i + 1), v, 16) for i, v in enumerate(values)]  # type: ignore[attr-defined]
+    assert site.stage_alert(run, decl) is None  # type: ignore[arg-type]
+    run.exams = [exam(250 * (i + 1), v, 100) for i, v in enumerate(values)]  # type: ignore[attr-defined]
+    assert site.stage_alert(run, decl) is not None  # type: ignore[arg-type]
