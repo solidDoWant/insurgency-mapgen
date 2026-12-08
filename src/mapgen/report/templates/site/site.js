@@ -195,10 +195,12 @@
     var regInfo = {};
     var regs = [];
     try { JSON.parse(ds.regress || "[]").forEach(function (r) { if (r.x >= xmin && r.x <= xmax) { regs.push(r.x); regInfo[r.x] = r.text; } }); } catch (e) { regs = []; }
-    regs.forEach(function (rx) {
+    var lastLabel = -1e9;
+    regs.sort(function (a, b) { return a - b; }).forEach(function (rx) {
       var ln = svgEl("line", { "class": "reg-line", x1: X(rx), x2: X(rx), y1: m.t - 6, y2: m.t + ph }, svg);
       svgEl("title", {}, ln, regInfo[rx]);
-      svgEl("text", { "class": "reg-label", x: X(rx), y: m.t - 8, "text-anchor": "middle" }, svg, "✘");
+      // marks that fall close together share one glyph, so the labels never pile up; each line keeps its tooltip
+      if (X(rx) - lastLabel >= 14) { svgEl("text", { "class": "reg-label", x: X(rx), y: m.t - 8, "text-anchor": "middle" }, svg, "✘"); lastLabel = X(rx); }
     });
     if (ds.better === "higher" || ds.better === "lower") {
       svgEl("text", { "class": "better-label", x: m.l + 4, y: m.t - 6 }, svg, "better " + (ds.better === "higher" ? "↑" : "↓"));

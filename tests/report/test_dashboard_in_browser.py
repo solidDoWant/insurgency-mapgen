@@ -6,6 +6,7 @@ They skip when no browser is installed (CI has none). Set `MAPGEN_BROWSER` to a 
 
 import functools
 import http.server
+import itertools
 import shutil
 import threading
 from collections.abc import Iterator
@@ -162,3 +163,24 @@ def test_a_flat_noisy_line_is_not_zoomed_into_its_noise(browser: Browser, tmp_pa
         labels = page.evaluate("[...document.querySelectorAll('figure svg text')].map(t => t.textContent)")
     ticks = [float(t) for t in labels if t.replace(".", "", 1).isdigit() and "." in t]
     assert max(ticks) - min(ticks) >= 0.03, ticks
+
+
+def test_regression_labels_close_together_never_overlap(browser: Browser, tmp_path: Path, built_site: Path) -> None:
+    marks = tuple((float(x), f"m at step {x}") for x in (500, 520, 540, 1500))
+    chart = line_chart(
+        "c",
+        [Series("train", tuple((float(x), 1.0 / x) for x in (500, 520, 540, 1000, 1500)), bad=marks)],
+        [],
+        better="lower",
+    )
+    shutil.copy(built_site / "site.css", tmp_path / "site.css")
+    shutil.copy(built_site / "site.js", tmp_path / "site.js")
+    (tmp_path / "chart.html").write_text(
+        f'<link rel="stylesheet" href="site.css"><main>{chart}</main><script src="site.js"></script>', encoding="utf-8"
+    )
+    with browser.open((tmp_path / "chart.html").as_uri(), 1440, 900) as page:
+        xs = page.evaluate(
+            "[...document.querySelectorAll('.reg-label')].map(t => t.getBoundingClientRect().left).sort((a, b) => a - b)"
+        )
+    assert len(xs) >= 2
+    assert all(b - a >= 8 for a, b in itertools.pairwise(xs)), xs
