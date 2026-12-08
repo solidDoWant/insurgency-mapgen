@@ -33,6 +33,12 @@
   // Geometry above the cut height is clipped from the mesh materials only, so the area overlay and the bots stay.
   var CUT_ABOVE_FLOOR = 72;
   var cutPlane = new T.Plane(new T.Vector3(0, 0, -1), 1e9);
+  // Four vertical planes that keep only the ground inside a region's box; open (far away) until a region is focused
+  // with "hide outside" on.
+  var boxPlanes = [new T.Plane(new T.Vector3(1, 0, 0), 1e9), new T.Plane(new T.Vector3(-1, 0, 0), 1e9),
+    new T.Plane(new T.Vector3(0, 1, 0), 1e9), new T.Plane(new T.Vector3(0, -1, 0), 1e9)];
+  var BOX_MARGIN = 150;
+  var regionIds = []; // the area indices of each entry of state.regions
   renderer.localClippingEnabled = true;
   function cutOn() { return document.getElementById("cut-on").checked; }
   function onTop() { return document.getElementById("areas-on-top").checked; }
@@ -82,7 +88,7 @@
       geometry.computeVertexNormals();
       var mesh = new T.Mesh(geometry, new T.MeshLambertMaterial({ color: colour,
         side: T.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
-        clippingPlanes: [cutPlane] }));
+        clippingPlanes: [cutPlane].concat(boxPlanes) }));
       scene.add(mesh);
       return mesh;
     }
@@ -153,8 +159,15 @@
   // a diamond above its centre.
   function buildRegions(doc) {
     var group = new T.Group(), index = {};
+    regionIds = [];
     doc.areas.forEach(function (a, i) { index[a.id] = i; });
-    (doc.regions || []).forEach(function (region) {
+    var listed = (doc.regions || []).slice();
+    var own = replay.region;
+    if (own && own.map_name === state.map && index[own.anchor] !== undefined &&
+        !listed.some(function (r) { return r.level === 0 && r.anchor === own.anchor; })) {
+      listed.push({ level: 0, anchor: own.anchor, area_ids: own.area_ids.filter(function (id) { return index[id] !== undefined; }) });
+    }
+    listed.forEach(function (region) {
       var colour = REGION_COLOURS[region.level] || 0xffffff, lift = 2 + 2 * region.level, pos = [];
       region.area_ids.forEach(function (id) {
         var c = doc.areas[index[id]].corners;
@@ -175,6 +188,7 @@
       group.add(diamond);
       state.regions.push({ level: region.level, anchor: region.anchor, areaCount: region.area_ids.length,
         anchorIndex: index[region.anchor] });
+      regionIds.push(region.area_ids.map(function (id) { return index[id]; }));
     });
     group.visible = document.getElementById("show-regions").checked;
     groups.regions = group;
@@ -305,6 +319,7 @@
       return;
     }
     clearAll();
+    applyHideOutside(null);
     state = { map: name, doc: doc, area: null, target: null, visibleCount: 0, kinds: {}, meshFaces: 0, areaCount: 0,
       edgeCounts: {}, rayResult: null, regions: [] };
     rows = { data: decode(doc.sight, Uint8Array), stride: doc.sight_row_bytes };
@@ -321,7 +336,7 @@
 
   // The replay of an episode, driven by the player page that holds this page in a frame: it sends the episode
   // once ("episode") and the frame to show ("frame"); the page answers with what it shows ("state").
-  var replay = { ep: null, frame: 0, selected: null, group: null, parts: null, last: null, mode: "follow", eyeCam: null };
+  var replay = { ep: null, frame: 0, selected: null, group: null, parts: null, last: null, mode: "follow", eyeCam: null, region: null, focus: false };
   var BOT_COLOURS = [0x2f8cff, 0xff3b3b]; // the blue and red of the bot and the target in the top-down view
   function haloTexture(colour) {
     var c = document.createElement("canvas"); c.width = c.height = 64;
@@ -331,6 +346,62 @@
     g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
     return new T.CanvasTexture(c);
   }
+  // The region's areas as a box: its corners (8 points) and the highest area centre in it.
+  function regionBox(region) {
+    var box = new T.Box3(), top = -1e9;
+    regionIds[state.regions.indexOf(region)].forEach(function (i) {
+      var a = state.doc.areas[i];
+      a.corners.forEach(function (c) { box.expandByPoint(new T.Vector3(c[0], c[1], c[2])); });
+      top = Math.max(top, a.center[2]);
+    });
+    return { box: box, top: top };
+  }
+  function boxCorners(box) {
+    var out = [];
+    [box.min.x, box.max.x].forEach(function (x) { [box.min.y, box.max.y].forEach(function (y) {
+      [box.min.z, box.max.z].forEach(function (z) { out.push(new T.Vector3(x, y, z)); }); }); });
+    return out;
+  }
+  function cornersOnScreen(points, limit) {
+    camera.updateMatrixWorld();
+    return points.every(function (p) {
+      var v = p.clone().project(camera);
+      return v.z < 1 && Math.abs(v.x) <= limit && Math.abs(v.y) <= limit;
+    });
+  }
+  function applyHideOutside(region) {
+    var on = document.getElementById("hide-outside").checked && region, b = region ? regionBox(region).box : null;
+    var far = 1e9;
+    boxPlanes[0].constant = on ? -(b.min.x - BOX_MARGIN) : far; boxPlanes[1].constant = on ? b.max.x + BOX_MARGIN : far;
+    boxPlanes[2].constant = on ? -(b.min.y - BOX_MARGIN) : far; boxPlanes[3].constant = on ? b.max.y + BOX_MARGIN : far;
+  }
+  // Frame a region: its box from above and aside, the roof cut away over its height band, and (when the switch is on)
+  // the ground outside it hidden.
+  function focusRegion(index) {
+    var region = state.regions[index === undefined ? 0 : index];
+    if (!region || !regionIds[state.regions.indexOf(region)].length) { return false; }
+    var info = regionBox(region), centre = info.box.getCenter(new T.Vector3()), rect = canvas.getBoundingClientRect();
+    camera.aspect = rect.width > 0 && rect.height > 0 ? rect.width / rect.height : 1.6;
+    camera.updateProjectionMatrix();
+    view.target.copy(centre); view.yaw = 0.8; view.pitch = 1.0;
+    var points = boxCorners(info.box), size = info.box.getSize(new T.Vector3());
+    view.dist = Math.max(size.x, size.y, 200);
+    for (var n = 0; n < 60; n++) {
+      placeCamera();
+      if (cornersOnScreen(points, 0.92)) { break; }
+      view.dist *= 1.12;
+    }
+    document.getElementById("cut-on").checked = true;
+    setCut(info.top + CUT_ABOVE_FLOOR);
+    applyHideOutside(region);
+    state.focused = index === undefined ? 0 : index;
+    placeCamera();
+    return true;
+  }
+  function regionOnScreen() {
+    var region = state.regions[state.focused === undefined ? 0 : state.focused];
+    return !!region && cornersOnScreen(boxCorners(regionBox(region).box), 1);
+  }
   // Frame the bot from behind and above, looking towards the target, with the roof cut away around it.
   function frameEpisode() {
     var p = replay.ep.bots[0].points[0], q = replay.ep.bots[1].points[0];
@@ -339,6 +410,9 @@
     view.yaw = Math.atan2(p[1] - q[1], p[0] - q[0]); view.pitch = 0.5;
     document.getElementById("cut-on").checked = true;
     placeCamera();
+    // A replay on a region opens in the region view; it follows the bot once it plays.
+    replay.focus = false;
+    if (replay.region && state.regions.length && focusRegion(0)) { replay.focus = true; }
   }
   function wrap(angle) { return ((angle + 540) % 360) - 180; }
   function buildReplayParts() {
@@ -442,8 +516,8 @@
     parts.bodies[0].holder.visible = replay.mode !== "eye";
     var pb = ep.bots[0].points[f];
     if (replay.mode === "eye") { replay.eyeCam = { pos: eyes[0].clone(), dir: parts.views[0].userData.dir.clone() }; }
-    else if (replay.mode === "follow") { view.target.set(pb[0], pb[1], pb[2] + 40); }
-    if (replay.mode !== "free" && cutOn()) { setCut(pb[2] + CUT_ABOVE_FLOOR); }
+    else if (replay.mode === "follow" && !replay.focus) { view.target.set(pb[0], pb[1], pb[2] + 40); }
+    if (replay.mode !== "free" && !replay.focus && cutOn()) { setCut(pb[2] + CUT_ABOVE_FLOOR); }
     placeCamera();
     camera.updateMatrixWorld();
     var shown = new T.Vector3(pb[0], pb[1], pb[2] + 40).project(camera);
@@ -451,7 +525,7 @@
     replay.last = { kind: "state", frame: f, camera: replay.mode,
       look: [view.target.x, view.target.y, view.target.z].map(function (v) { return Math.round(v * 100) / 100; }),
       botOnScreen: shown.z < 1 && Math.abs(shown.x) <= 1 && Math.abs(shown.y) <= 1,
-      cut: cutOn() ? cutPlane.constant : null, beacons: parts.beacons.length, sight: sight, selected: replay.selected, stances: stances, fired: fired,
+      cut: cutOn() ? cutPlane.constant : null, map: state.map, focus: !!replay.focus, regionOnScreen: regionOnScreen(), beacons: parts.beacons.length, sight: sight, selected: replay.selected, stances: stances, fired: fired,
       hit: hit, yaw: yaws.map(function (y) { return Math.round(y * 100) / 100; }), turn: Math.round(turn * 100) / 100,
       eyes: eyes.map(function (e) { return [e.x, e.y, e.z].map(function (v) { return Math.round(v * 100) / 100; }); }) };
     if (window.parent !== window) { window.parent.postMessage(replay.last, "*"); }
@@ -464,9 +538,17 @@
     if (m.kind === "episode" && Array.isArray(m.bots) && m.bots.length === 2) {
       if (replay.group) { scene.remove(replay.group); replay.group = null; replay.parts = null; }
       replay.ep = m; replay.frame = 0; replay.mode = "follow"; replay.eyeCam = null;
+      replay.region = m.region && typeof m.region.map_name === "string" && Array.isArray(m.region.area_ids) ? m.region : null;
+      var pick = document.getElementById("pick-map");
+      var wanted = replay.region ? replay.region.map_name : null;
+      var known = wanted && Array.prototype.some.call(pick.options, function (o) { return o.value === wanted; });
+      if (known && state.map !== wanted) { pick.value = wanted; load(wanted); }
+      else if (known) { clear("regions"); state.regions = []; buildRegions(state.doc); }
       frameEpisode();
     } else if (m.kind === "camera" && replay.ep) {
       if (m.mode === "follow" || m.mode === "eye" || m.mode === "free") { replay.mode = m.mode; }
+      if (m.mode !== "follow" || m.focus) { replay.focus = false; }
+      if (m.focus === "region") { replay.focus = focusRegion(0); }
       if (m.focus === "target" || m.focus === "bot") {
         var pf = replay.ep.bots[m.focus === "bot" ? 0 : 1].points[replay.frame];
         view.target.set(pf[0], pf[1], pf[2] + 40);
@@ -474,6 +556,7 @@
       }
       placeCamera(); showFrame();
     } else if (m.kind === "frame" && replay.ep) {
+      if ((m.frame | 0) !== 0 || m.playing) { replay.focus = false; }
       replay.frame = m.frame | 0; replay.selected = m.selected === 0 || m.selected === 1 ? m.selected : null;
       showFrame();
     }
@@ -548,6 +631,10 @@
   document.getElementById("cut-height").addEventListener("input", applyCut);
   document.getElementById("areas-on-top").addEventListener("change", applyOnTop);
   document.getElementById("reset-view").addEventListener("click", resetView);
+  document.getElementById("focus-region").addEventListener("click", function () { replay.focus = focusRegion(0); });
+  document.getElementById("hide-outside").addEventListener("change", function () {
+    applyHideOutside(state.focused === undefined ? null : state.regions[state.focused]);
+  });
   Array.prototype.forEach.call(document.querySelectorAll("[data-kind]"), function (box) {
     box.addEventListener("change", function () {
       var g = groups.edges[box.getAttribute("data-kind")];
@@ -566,6 +653,9 @@
     pickArea: pickArea, pickTarget: pickTarget, screenOf: screenOf, load: load,
     areaAt: areaAt,
     replayState: function () { return replay.last; },
+    regionOnScreen: regionOnScreen,
+    boxPlaneConstants: function () { return boxPlanes.map(function (p) { return p.constant; }); },
+    focusRegion: function () { return focusRegion(0); },
     regionVisible: function () { return !!groups.regions && groups.regions.visible; },
     regionSegments: function () {
       var out = [];
