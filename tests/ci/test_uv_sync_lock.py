@@ -1,4 +1,4 @@
-"""scripts/ci/uv-sync.sh runs the installs of parallel stages one at a time."""
+"""scripts/ci/uv-sync.sh runs the package installs of parallel stages one at a time."""
 
 import os
 import stat
@@ -14,9 +14,10 @@ def _fake_uv(bin_dir: Path, log: Path) -> None:
     uv.write_text(
         "#!/usr/bin/env bash\n"
         'if [ "$1" = cache ]; then echo "$FAKE_CACHE"; exit 0; fi\n'
-        f'echo "start $$" >> {log}\n'
+        'case "$*" in *--no-install-workspace*) kind=packages;; *) kind=project;; esac\n'
+        f'echo "start $kind" >> {log}\n'
         "sleep 0.5\n"
-        f'echo "end $$" >> {log}\n'
+        f'echo "end $kind" >> {log}\n'
     )
     uv.chmod(uv.stat().st_mode | stat.S_IEXEC)
 
@@ -38,5 +39,7 @@ def test_parallel_syncs_do_not_overlap(tmp_path: Path) -> None:
     deadline = time.monotonic() + 30
     for p in procs:
         assert p.wait(timeout=max(1, deadline - time.monotonic())) == 0
-    kinds = [line.split()[0] for line in log.read_text().splitlines()]
-    assert kinds == ["start", "end"] * 4
+    lines = log.read_text().splitlines()
+    packages = [x.split()[0] for x in lines if x.endswith("packages")]
+    assert packages == ["start", "end"] * 4
+    assert sum(x == "start project" for x in lines) == 4
