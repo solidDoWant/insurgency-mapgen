@@ -246,18 +246,39 @@ def test_the_ladder_and_crouch_lines_of_the_fixture_log_read_into_their_sections
     assert [(row["stance"], row["lowest_passed"], row["highest_blocked"]) for row in gaps] == [(1, 56.0, 48.0)]
 
 
-def test_the_golden_file_lists_the_ladder_and_crouch_values_as_pending() -> None:
+def test_the_golden_file_holds_the_measured_ladder_and_crouch_values() -> None:
     golden = json.loads((FIXTURES / "engine_golden.json").read_text(encoding="utf-8"))
-    names = {entry["name"]: entry["status"] for entry in golden["values"]}
-    wanted = [
-        *(
-            f"ladder.{direction}.{quantity}"
-            for direction in ("down", "up")
-            for quantity in ("speed", "mount", "dismount", "eye_low", "eye_high", "fires", "aims")
-        ),
-        *(f"ladder_exit.{name}.{quantity}" for name in ("crouch", "jump") for quantity in ("left", "speed")),
-        "crouch_eye",
-        "crouch_gap.1.lowest_passed",
-        "crouch_gap.1.highest_blocked",
-    ]
-    assert {name: names.get(name) for name in wanted} == dict.fromkeys(wanted, "pending")
+    entries = {entry["name"]: entry for entry in golden["values"]}
+    # The values of the operator's measurement run on fixture_measure.
+    measured: dict[str, float | str] = {
+        "ladder.up.speed": 119.95,
+        "ladder.up.mount": 0.312,
+        "ladder.up.dismount": 0.281,
+        "ladder.up.eye_low": 69.0,
+        "ladder.up.eye_high": 69.0,
+        "ladder.up.fires": "no",
+        "ladder.up.aims": "no",
+        "ladder.down.speed": 119.2,
+        "ladder.down.mount": 0.718,
+        "ladder.down.dismount": 0.0,
+        "ladder.down.eye_low": 69.0,
+        "ladder.down.eye_high": 69.0,
+        "ladder.down.fires": "no",
+        "ladder.down.aims": "no",
+        "ladder_exit.jump.left": "yes",
+        "ladder_exit.jump.speed": 312.5,
+        "ladder_exit.crouch.left": "no",
+        "ladder_exit.crouch.speed": 0.0,
+        "crouch_eye": 44.0,
+        "crouch_gap.1.lowest_passed": 52.0,
+        "crouch_gap.1.highest_blocked": 48.0,
+    }
+    for name, value in measured.items():
+        entry = entries[name]
+        assert (entry["status"], entry["expected"]) == ("measured", value), name
+        # A number keeps a tolerance smaller than the step between the values it tells apart.
+        if isinstance(value, float):
+            assert 0 <= entry["tolerance"] < 4, name
+    # The gaps are 4 units apart, so the hull height has no tolerance.
+    assert entries["crouch_gap.1.lowest_passed"]["tolerance"] == 0
+    assert entries["crouch_gap.1.highest_blocked"]["tolerance"] == 0
