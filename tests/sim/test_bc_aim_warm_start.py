@@ -1,0 +1,72 @@
+"""The behaviour-cloning warm start copies the scripted teacher's aim through the policy-controlled view."""
+
+from dataclasses import replace
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.sim import aimexam, level0env
+from mapgen.sim.aimstage import AimEnvironment
+from mapgen.sim.trainer import TrainConfig, features
+
+BC_STEPS = 3000
+# The share of the teacher's static hit rate the warm start must reach. Without the view-error features the
+# same run reaches 0.35 of it; with them 0.49.
+MIN_SHARE = 0.42
+
+
+def _observation(yaw: float, pitch: float, target: tuple[float, float, float]) -> level0env.Observation:
+    zeros3 = jnp.zeros((1, 3), jnp.float32)
+    return level0env.Observation(
+        time=jnp.zeros(1, jnp.float32),
+        position=zeros3,
+        yaw=jnp.full(1, yaw, jnp.float32),
+        pitch=jnp.full(1, pitch, jnp.float32),
+        knobs=jnp.zeros((1, len(level0env.KNOBS)), jnp.float32),
+        waypoint=zeros3,
+        route_point=zeros3,
+        target_position=jnp.asarray([target], jnp.float32),
+        target_visible=jnp.ones(1, jnp.bool_),
+        target_seen=jnp.asarray([target], jnp.float32),
+        target_velocity=zeros3,
+        view_rate=jnp.zeros((1, 2), jnp.float32),
+    )
+
+
+def _error(yaw: float, pitch: float, target: tuple[float, float, float]) -> np.ndarray:
+    x = np.asarray(features(_observation(yaw, pitch, target)))[0]
+    # After the three relative points, the five view angles and the knobs.
+    start = 3 * 3 + 5 + len(level0env.KNOBS)
+    return np.asarray(x[start : start + 3])
+
+
+def test_the_features_hold_the_view_error_to_the_seen_target() -> None:
+    # The target is straight ahead and level: no error.
+    assert np.allclose(_error(0.0, 0.0, (100.0, 0.0, 0.0)), [0.0, 1.0, 0.0], atol=1e-6)
+    # The target is 90 degrees to the left of the view.
+    assert np.allclose(_error(0.0, 0.0, (0.0, 100.0, 0.0)), [1.0, 0.0, 0.0], atol=1e-6)
+    # The view is already turned to the target.
+    assert np.allclose(_error(90.0, 0.0, (0.0, 100.0, 0.0)), [0.0, 1.0, 0.0], atol=1e-6)
+    # The target is 45 degrees above the level view.
+    assert np.allclose(_error(0.0, 0.0, (100.0, 0.0, 100.0))[2], 0.5, atol=1e-6)
+
+
+def test_a_short_warm_start_copies_the_teacher_with_the_policy_controlled_view() -> None:
+    config = TrainConfig(
+        seed=1, hidden=64, bc_steps=BC_STEPS, bc_episodes=256, bc_batch=1024, exam_episodes=128, rollout_episodes=64
+    )
+    env = AimEnvironment(config)
+    trainer = env.trainer
+    state, _, _ = trainer.train_steps(trainer._initial(), jax.random.key(2), BC_STEPS)
+    from mapgen.sim.level0env import scripted_policy  # noqa: PLC0415
+    from mapgen.sim.trainer import to_intent  # noqa: PLC0415
+
+    def learned(obs: level0env.Observation, _key: object) -> object:
+        return to_intent(obs, trainer._act(state.params, obs))
+
+    exam = replace(env.train_config, batch=config.exam_episodes, holdout=False)
+    policy = aimexam.kind_scores(learned, exam, config.exam_seed, "static")["hit_rate"]  # type: ignore[arg-type]
+    teacher = aimexam.kind_scores(scripted_policy, exam, config.exam_seed, "static")["hit_rate"]
+    assert teacher > 0.5
+    assert policy >= MIN_SHARE * teacher
