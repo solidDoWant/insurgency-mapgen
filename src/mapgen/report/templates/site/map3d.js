@@ -183,14 +183,36 @@
     say("Area " + state.doc.areas[i].id + " sees " + count + " of " + (state.doc.areas.length - 1) +
       " other areas (" + state.doc.sight_source + " sight). Alt+click another area to draw the ray.");
   }
+  function samples(i) {
+    var area = state.doc.areas[i], c = area.center, h = state.doc.eye_heights[i], out = [eye(i)];
+    for (var k = 0; k < area.corners.length; k++) {
+      var q = area.corners[k];
+      out.push(new T.Vector3((c[0] + q[0]) / 2, (c[1] + q[1]) / 2, (c[2] + q[2]) / 2 + h));
+    }
+    return out;
+  }
+  function rayClear(a, b) {
+    var dir = b.clone().sub(a), dist = dir.length();
+    if (dist < 1e-6) { return true; }
+    var hits = new T.Raycaster(a, dir.clone().normalize(), 0, dist).intersectObjects([groups.mesh, groups.props], false);
+    return !(hits.length > 0 && hits[0].distance < dist - 1);
+  }
   function pickTarget(j) {
     if (state.area === null || j === state.area) { return; }
     clear("ray");
     state.target = j;
-    var a = eye(state.area), b = eye(j), dir = b.clone().sub(a), dist = dir.length();
-    var ray = new T.Raycaster(a, dir.clone().normalize(), 0, dist);
-    var hits = ray.intersectObjects([groups.mesh, groups.props], false);
-    var blocked = hits.length > 0 && hits[0].distance < dist - 1;
+    // The matrix counts a pair as seen when any of the 5 x 5 pairs of sample points (area centre and the
+    // points halfway to each corner, at eye height) has a clear ray, and only within its sight range.
+    var a = eye(state.area), b = eye(j), dist = b.clone().sub(a).length();
+    var reached = null, from = samples(state.area), to = samples(j);
+    for (var p = 0; p < from.length && !reached; p++) {
+      for (var q = 0; q < to.length; q++) {
+        if (rayClear(from[p], to[q])) { reached = [from[p], to[q]]; break; }
+      }
+    }
+    var inRange = dist <= state.doc.max_range;
+    var blocked = !reached || !inRange;
+    if (reached) { a = reached[0]; b = reached[1]; }
     var says = !!sees(state.area, j);
     state.rayResult = { blocked: blocked, matrix: says };
     var g = new T.BufferGeometry().setFromPoints([a, b]);
@@ -198,7 +220,7 @@
     groups.ray = line;
     scene.add(line);
     say("Area " + state.doc.areas[state.area].id + " to area " + state.doc.areas[j].id + ": the ray is " +
-      (blocked ? "blocked" : "clear") + " at " + Math.round(dist) + " units; the matrix says " +
+      (blocked ? (inRange ? "blocked" : "out of range") : "clear") + " at " + Math.round(dist) + " units; the matrix says " +
       (says ? "visible" : "not visible") + (blocked === !says ? "." : ". They disagree."));
   }
 
