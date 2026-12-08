@@ -70,7 +70,7 @@ def test_overview_shows_every_stage_with_its_state_grouped_by_level(built: Path)
     assert "Stage 3 of 5" in page
     assert "Pass margin: +0.12" in page
     assert page.count("✘ Regression") <= 1
-    assert "Stalled metric" in page
+    assert "Stalled metric" not in page
 
 
 def test_overview_reads_the_code_curriculum_when_the_folder_has_none(tmp_path: Path) -> None:
