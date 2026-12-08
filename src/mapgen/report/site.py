@@ -775,7 +775,7 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
         body.extend(_extra_sections(exams, decl))
     body.extend(
         [
-            _section("05", "Replays", _replay_links(run, exams)),
+            _section("05", "Replays", _replay_links(run, exams, name)),
             _observations_section(run, decl),
         ]
     )
@@ -854,7 +854,12 @@ def _skills(exam: dict[str, Any], decl: dict[str, Any]) -> str:
     return f'<div class="charts">{bar_chart(title, bars)}</div>'
 
 
-def _replay_links(run: Run, exams: list[dict[str, Any]]) -> str:
+NO_REPLAY_STAGES: Final = frozenset({"level0-5-grenades"})  # an episode is one throw: no track for the player
+
+
+def _replay_links(run: Run, exams: list[dict[str, Any]], stage: str = "") -> str:
+    if stage in NO_REPLAY_STAGES:
+        return '<p class="empty">Grenade episodes are single throws, so this stage has no replay.</p>'
     items = []
     for exam in exams:
         step = int(exam["step"])

@@ -123,14 +123,26 @@ def test_the_gap_chart_axis_starts_at_zero_for_positive_data_and_below_it_for_ne
         assert any(label[:1] in "-\u2212" and label[1:2].isdigit() for label in labels), labels
 
 
+POSITIONAL = "level0-4-positional-primitives"
+GRENADES = "level0-5-grenades"
+NO_PLAYER = {GRENADES: "a grenade episode is one throw: it has no track for the player"}
+
+
+def rename_stage(run: Path, old: str, new: str) -> None:
+    """Give a stage of a copied run another name, in every file that carries it."""
+    for path in sorted(run.glob("*.json*")):
+        path.write_text(path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+
+
 @pytest.fixture(scope="module")
 def replay_site(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """The multi-stage run with an exam trajectory at each checkpoint, so the stage pages link to the player."""
     run = tmp_path_factory.mktemp("run") / "run"
     shutil.copytree(FIXTURE, run)
+    rename_stage(run, "level0-moving-targets", POSITIONAL)
     ticks = range(20)
-    for path in sorted((run / "replays").glob("step-*.episode-0.light.json")):
-        step = int(path.name.split(".")[0][5:])
+    exam_steps = [int(e["step"]) for e in json.loads((run / "exams.json").read_text(encoding="utf-8"))["exams"]]
+    for step in sorted(set(exam_steps)):
         document = {
             "step": step,
             "time_step": 0.1,
@@ -191,6 +203,28 @@ def test_no_page_says_mock_up_and_every_replay_link_lands_on_the_player(
             assert "mock-up" not in page.evaluate("document.documentElement.innerText").lower()
             if "episode=" in href:
                 assert re.search(r"episode=\d+", query), (name, href)
+
+
+def test_every_stage_with_exams_links_its_replays_to_the_player(
+    browser: Browser, replay_site: Path, served_replay_site: str
+) -> None:
+    run = json.loads((FIXTURE / "exams.json").read_text(encoding="utf-8"))["exams"]
+    stages = sorted({str(e["stage"]).replace("level0-moving-targets", POSITIONAL) for e in run} - set(NO_PLAYER))
+    assert POSITIONAL in stages
+    assert len(stages) > 1
+    for stage in stages:
+        with browser.open(f"{served_replay_site}/stage-{stage}.html", 1440, 900) as page:
+            hrefs = page.evaluate(
+                "[...document.querySelectorAll('.replays a.btn')].map(a => a.getAttribute('href'))"
+                ".filter(h => h.startsWith('player.html'))"
+            )
+        assert hrefs, stage
+        with browser.open(f"{served_replay_site}/{hrefs[0]}", 1440, 900) as page:
+            page.settle(1500)
+            path, query, text = page.evaluate("[location.pathname, location.search, document.body.innerText]")
+            assert path == "/player.html", stage
+            assert re.search(r"[?&]a=\d+", query), stage
+            assert "episode" in text.lower(), stage
 
 
 @pytest.fixture
@@ -296,3 +330,14 @@ def test_the_end_label_of_a_line_that_ends_at_the_bottom_stays_clear_of_the_x_ti
     )
     with browser.open((tmp_path / "chart.html").as_uri(), 1440, 900) as page:
         assert page.evaluate(OVERLAPS) == []
+
+
+def test_the_grenade_stage_page_says_it_has_no_replay_and_links_none(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    shutil.copytree(FIXTURE, run)
+    rename_stage(run, "level0-moving-targets", GRENADES)
+    out = tmp_path / "site"
+    site.write_site(run, out)
+    page = (out / f"stage-{GRENADES}.html").read_text(encoding="utf-8")
+    assert "Grenade episodes are single throws, so this stage has no replay." in page
+    assert "watch in the player" not in page

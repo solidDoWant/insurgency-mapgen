@@ -190,6 +190,7 @@ def stages_document(folder: Path) -> dict[str, Any]:
             window = {"from": record["plateau_from"], "to": record["plateau_to"]}
         plateaued = record.get("plateaued")
         best = record.get("best_checkpoint")
+        learning = record.get("learning")
         out.append(
             {
                 "stage": name,
@@ -197,6 +198,7 @@ def stages_document(folder: Path) -> dict[str, Any]:
                 "passed": None if state in ("not started", "training", "exam pending") else state == "passed",
                 "plateaued": plateaued if isinstance(plateaued, bool) else None,
                 "plateau": window,
+                "learning": learning if isinstance(learning, dict) else None,
                 "best_checkpoint": int(best) if isinstance(best, int | float) and base._is_number(best) else None,
             }
         )
@@ -230,8 +232,21 @@ def _stage_facts(entry: dict[str, Any]) -> str:
     window = ""
     if entry["plateau"] is not None:
         window = f" (steps {entry['plateau']['from']:g} to {entry['plateau']['to']:g})"
+    learning = ""
+    if entry["learning"] is not None:
+        info = entry["learning"]
+
+        def cell(key: str) -> str:
+            value = info.get(key)
+            return "not recorded" if not base._is_number(value) else f"{value:g}"
+
+        learning = (
+            f"<dt>Learned? ({escape(str(info.get('metric')))})</dt><dd>warm start {cell('warm_start')}, "
+            f"best {cell('best')}, scripted {cell('scripted')}</dd>"
+        )
     return (
         '<section class="panel"><dl>'
+        f"{learning}"
         f"<dt>Passed</dt><dd>{passed}</dd>"
         f"<dt>Plateaued</dt><dd>{_yes_no(entry['plateaued'])}{window}</dd>"
         f"<dt>Best checkpoint</dt><dd>{escape(best)}</dd></dl></section>"

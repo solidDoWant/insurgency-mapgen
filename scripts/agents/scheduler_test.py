@@ -1813,6 +1813,30 @@ class MasterGuardTest(unittest.TestCase):
         self.assertEqual(len(retries), 1)
         self.assertTrue(retries[0].startswith("retrying insurgency-mapgen-push-jkp6f: "))
 
+    def test_a_failure_report_of_a_run_that_only_started_is_pending_and_nothing_is_done(self):
+        run = "insurgency-mapgen-push-7hglf"
+        push = push_run(1, "failure", run)
+        push["started_at"] = push["completed_at"] = "2026-12-08T08:22:17Z"
+        push["output"] = {"title": "CI has Started",
+                          "summary": "Tekton CI/insurgency-mapgen-push- is running.", "text": ""}
+        self.assertEqual(s.master_guard.classify([push]), {"kind": "pending"})
+        gh = FakeGuardGitHub([self.C], {self.C: [push]})
+        guard, _ = self.guard(gh)
+        guard.step()
+        guard.step()
+        self.assertEqual(gh.writes, [])
+        self.assertEqual(self.decisions(), ["cccccccccc (pending): no action: pending"] * 2)
+
+    def test_equal_start_and_end_times_without_stages_are_pending(self):
+        push = push_run(1, "failure", "insurgency-mapgen-push-abcde")
+        push["started_at"] = push["completed_at"] = "2026-12-08T08:22:17Z"
+        self.assertEqual(s.master_guard.classify([push])["kind"], "pending")
+
+    def test_an_early_failure_with_a_failure_report_is_still_infrastructure(self):
+        push = push_run(1, "failure", "insurgency-mapgen-push-abcde")
+        push["started_at"], push["completed_at"] = "2026-12-08T08:22:17Z", "2026-12-08T08:25:40Z"
+        self.assertEqual(s.master_guard.classify([push])["kind"], "infra")
+
     def test_a_named_failing_test_is_still_reverted(self):
         gh = FakeGuardGitHub([self.C], {self.C: fixture_runs("named_test_failure")})
         named = s.master_guard.failing_tests("\n".join(report_text_of(r) for r in gh.runs[self.C]))
