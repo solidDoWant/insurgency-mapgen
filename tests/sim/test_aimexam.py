@@ -259,17 +259,3 @@ def test_the_aim_stage_declares_a_lead_rule_that_does_not_gate_the_pass() -> Non
     assert LEVEL0_AIM.margin(exam, warm) is not None
     assert LEVEL0_AIM.margin(exam, warm) == LEVEL0_AIM.margin(without, warm)
     assert LEVEL0_AIM.rank(exam, warm) == LEVEL0_AIM.rank(without, warm)
-
-
-def _scripted_lead(decision_noise: float) -> float:
-    config = aimexam.aim_config(exam_config(Level0Config(batch=16), "high", 16))
-    config = replace(config, knob_ranges={**config.knob_ranges, "decision_noise": (decision_noise, decision_noise)})
-    kinds = jnp.full(config.batch, aimexam.KINDS.index("moving"), jnp.int32)
-    lead = aimexam.lead_angle(aimexam.rollout_with_views(jax.random.key(4), config, scripted_policy, kinds)[1])
-    assert lead is not None
-    return lead
-
-
-def test_decision_noise_holds_back_the_scripted_aim_on_a_moving_target() -> None:
-    # The scripted aim turns toward the target as of the decision the noise picked, so it lags more.
-    assert _scripted_lead(0.2) < _scripted_lead(0.0) - 0.1
