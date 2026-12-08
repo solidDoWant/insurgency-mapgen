@@ -4,6 +4,7 @@ They skip when no browser is installed (CI has none). Set `MAPGEN_BROWSER` to a 
 `MAPGEN_BROWSER="$(scripts/dashboard-browser.sh)" uv run pytest -m browser`.
 """
 
+import shutil
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -11,6 +12,7 @@ import pytest
 
 from mapgen.report import site
 from mapgen.report.headless_browser import Browser, find_browser, launch
+from mapgen.report.site_charts import Series, line_chart
 
 pytestmark = pytest.mark.browser
 
@@ -43,3 +45,61 @@ def test_the_theme_button_changes_its_label_when_clicked(browser: Browser, built
 def test_the_checkpoints_page_draws_its_charts_with_script(browser: Browser, built_site: Path) -> None:
     with browser.open((built_site / "checkpoints.html").as_uri(), 1920, 1080) as page:
         assert page.count("svg") > 0
+
+
+def test_show_all_brings_back_the_checkpoints_hidden_by_a_comparison(browser: Browser, built_site: Path) -> None:
+    with browser.open((built_site / "checkpoints.html").as_uri(), 1920, 1080) as page:
+        total = page.count(".ckpt")
+        assert total > 2
+        page.evaluate(
+            "document.querySelectorAll('input.pick')[0].click(); document.querySelectorAll('input.pick')[1].click()"
+        )
+        page.settle()
+        assert page.count(".ckpt") == 2
+        page.click("#clear-picks")
+        page.settle()
+        assert page.count(".ckpt") == total
+        assert page.evaluate("document.querySelectorAll('input.pick:checked').length") == 0
+
+
+@pytest.mark.parametrize("width", [1440, 1920])
+def test_stage_cards_on_the_overview_never_overlap_and_keep_their_label_on_one_line(
+    browser: Browser, built_site: Path, width: int
+) -> None:
+    script = """(() => {
+      const r = [...document.querySelectorAll('.tcard')].map(e => e.getBoundingClientRect());
+      let overlaps = 0;
+      for (let i = 0; i < r.length; i++) for (let j = i + 1; j < r.length; j++) {
+        const a = r[i], b = r[j];
+        if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) overlaps++;
+      }
+      const lines = [...document.querySelectorAll('.facts dt')].filter(e => e.getClientRects()[0].height > 20).length;
+      return [r.length, overlaps, lines, document.documentElement.scrollWidth <= window.innerWidth];
+    })()"""
+    with browser.open((built_site / "index.html").as_uri(), width, 900) as page:
+        cards, overlaps, wrapped_labels, fits = page.evaluate(script)
+        assert cards == 5
+        assert overlaps == 0
+        assert wrapped_labels == 0
+        assert fits
+
+
+def test_the_gap_chart_axis_starts_at_zero_for_positive_data_and_below_it_for_negative_data(
+    browser: Browser, built_site: Path, tmp_path: Path
+) -> None:
+    ticks = (
+        "[...document.querySelectorAll('figure[data-floor-zero] svg text')]"
+        ".map(t => t.textContent).filter(t => t.endsWith('%') && !t.includes('.'))"
+    )
+    with browser.open((built_site / "checkpoints.html").as_uri(), 1440, 900) as page:
+        assert page.evaluate(ticks)[0] == "0%"
+    # a chart with a negative value keeps the axis below zero
+    chart = line_chart("gap", [Series("hold", ((1.0, -10.0), (2.0, 5.0)))], [], floor_zero=True)
+    shutil.copy(built_site / "site.css", tmp_path / "site.css")
+    shutil.copy(built_site / "site.js", tmp_path / "site.js")
+    (tmp_path / "chart.html").write_text(
+        f'<link rel="stylesheet" href="site.css"><main>{chart}</main><script src="site.js"></script>', encoding="utf-8"
+    )
+    with browser.open((tmp_path / "chart.html").as_uri(), 1440, 900) as page:
+        labels = page.evaluate("[...document.querySelectorAll('figure svg text')].map(t => t.textContent)")
+        assert any(label[:1] in "-\u2212" and label[1:2].isdigit() for label in labels), labels

@@ -9,6 +9,7 @@ import pytest
 
 from mapgen.cli import main
 from mapgen.report import site
+from mapgen.report.dashboard import natural_key
 from mapgen.report.episode_schema import EpisodeSchemaError, validate_full, validate_light
 from mapgen.sim.curriculum import CURRICULUM, INSPECTOR_FIELDS, TERRAIN_KINDS, curriculum_json
 
@@ -316,3 +317,46 @@ def test_exam_boxes_without_values_say_the_exam_played_no_such_episode(tmp_path:
     section = page[page.index("Did this stage really pass") :]
     assert "hold no value for `reach_rate_drop`" in section
     assert section.count('data-kind="line"') == 7
+
+
+def test_episodes_sort_by_number_not_text(tmp_path: Path) -> None:
+    folder = tmp_path / "run"
+    shutil.copytree(FIXTURE, folder)
+    replays = folder / "replays"
+    source = next(replays.glob("step-*.episode-0.light.json"))
+    stem = source.name.split(".episode-")[0]
+    for k in (1, 2, 9, 10, 100):
+        shutil.copy(source, replays / f"{stem}.episode-{k}.light.json")
+    run = site._load(folder, tmp_path / "out")
+    assert site.episode_ids(run, stem) == ["0", "1", "2", "9", "10", "100"]
+    html = site._episode_picker(run, stem)
+    assert html.index("Episode 9<") < html.index("Episode 10<") < html.index("Episode 100<")
+    assert "6 episodes" in html
+    assert "Inspect episode" in html
+    assert html.count("<a ") == 3
+
+
+def test_file_names_sort_by_number_not_text() -> None:
+    names = ["step-10.json", "step-9.json", "step-100.json", "step-1.json"]
+    assert sorted(names, key=natural_key) == ["step-1.json", "step-9.json", "step-10.json", "step-100.json"]
+
+
+def test_a_smoke_run_shows_capped_stages_and_the_unbuilt_stop(tmp_path: Path) -> None:
+    folder = tmp_path / "run"
+    shutil.copytree(FIXTURE, folder)
+    stages = json.loads(_text(folder / "stages.json"))
+    first = next(iter(stages["stages"]))
+    stages["stages"][first].update({"state": "failed", "capped": True})
+    last = _curriculum()[-1]["name"]
+    stages["current"] = last
+    stages["stopped_unbuilt"] = last
+    (folder / "stages.json").write_text(json.dumps(stages), encoding="utf-8")
+    config = folder / "config.yaml"
+    config.write_text(config.read_text(encoding="utf-8") + "\ncontinue_after_cap: true\n", encoding="utf-8")
+    out = tmp_path / "out"
+    site.write_site(folder, out)
+    text = _plain(_text(out / "index.html"))
+    assert "Smoke run" in text
+    assert "capped" in text
+    assert "not built yet" in text
+    assert site._state(site._load(folder, out), first)["state"] == "capped"
