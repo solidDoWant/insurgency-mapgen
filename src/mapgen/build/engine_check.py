@@ -146,6 +146,8 @@ MEASURE_END = "mapgen_puppet measure_done "
 # The line the plugin writes when a step ends, whatever its status.
 STEP_END = "mapgen_puppet measure step "
 PLUGIN_LINE = "mapgen_puppet "
+# The line of one damage measurement; a damage step of a bolt-action weapon runs longer than STEP_SECONDS.
+DAMAGE_LINE = "mapgen_puppet measure damage "
 # Wall seconds a run may go without a step ending; at ``TIMESCALE`` that is 480 game seconds.
 STEP_SECONDS = 120.0
 # The plugin writes its measurement lines only to the game log; ``sv_logecho`` copies them to the console.
@@ -188,9 +190,9 @@ STEP_COST_SECONDS = {
     "crouch_gap": 25,
     # Not yet measured: 9 tries, each a settle of 2 game seconds in its stance and a lean held 1.5.
     "lean": 10,
-    # Not yet measured: one weapon and one armour item (or none): 7 hit groups at 2 distances, each a settle
-    # and up to a few bullets a gap apart.
-    "damage": 30,
+    # Measured: a lane of 8 weapons with 4 armour items and none took 282 wall seconds, 7 s for each weapon
+    # and armour item (a bolt-action weapon takes about twice as long as a rifle).
+    "damage": 7,
 }
 # The reloads and the slide of a sniper or a shotgun take longer: they reload one round at a time.
 CLASS_SCALE = {"sniper": 1.4, "shotgun": 1.4}
@@ -255,14 +257,15 @@ class RunProgress:
     last_step_at: float | None = None
 
     def read(self, line: str, now: float = 0.0) -> bool:
-        """Note ``line``, read at clock reading ``now``; whether it ends a step."""
+        """Note ``line``, read at clock reading ``now``; whether it shows progress: a step ended, or a
+        damage try wrote its measurement (a step of a slow weapon takes longer than the step limit)."""
         if PLUGIN_LINE not in line:
             return False
         self.last_line = line
         if self.first_at is None:
             self.first_at = now
         if STEP_END not in line:
-            return False
+            return DAMAGE_LINE in line
         self.last_step_at = now
         fields = dict(part.split("=", 1) for part in line.split(STEP_END, 1)[1].split() if "=" in part)
         self.step = f"{fields.get('name', '?')} weapon={fields.get('weapon', '?')} status={fields.get('status', '?')}"
