@@ -78,6 +78,7 @@ def test_the_hit_rate_in_sight_ignores_the_steps_with_the_target_out_of_sight() 
         _flags(False, False, False, False),
         _flags(False, False, False, False),
         jnp.zeros((4, 1), jnp.int32),
+        jnp.zeros((4, 1), jnp.int32),
         _flags(True, True, True, False),
     )
     out = level0env.sight_scores(info, 0.5)
