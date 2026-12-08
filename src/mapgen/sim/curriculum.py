@@ -11,7 +11,8 @@ declares three things besides its switches:
 A stage also says how it is trained in a run (`mapgen.sim.curriculum_trainer`): `starts_from`, the stage whose
 best hold-out checkpoint it starts from (None: a new policy or a checkpoint given to the run); `plateau_window`,
 the number of last checkpoints over which its hold-out exam must stay inside the exam's own spread to count as
-plateaued; and `step_cap`, the most training steps it may take.
+plateaued, and only after `min_exams` exams; `main_metric`, the metric that must beat the stage's own warm
+start for the stage to pass; and `step_cap`, the most training steps it may take.
 
 Level 0 is five ordered sub-stages: movement, aim, move-and-shoot, positional primitives and grenades. A
 sub-stage is declared here before its environment exists; the trainer stops before a stage that has none.
@@ -39,6 +40,7 @@ PLATEAU_WINDOW: Final = 4  # checkpoints the hold-out exam must stay inside its 
 PLATEAU_RELATIVE: Final = 0.05  # a window also counts as flat when each metric moves less than this share of itself
 COLLAPSE_WINDOW: Final = 3  # consecutive exams that must all sit below the best one to end a stage as collapsed
 COLLAPSE_DROP: Final = 0.1  # how far below the best exam's margin each of those exams must be
+LEVEL0_MIN_EXAMS: Final = 10  # hold-out exams a level-0 stage takes before it may plateau
 STEP_CAP: Final = 1000  # training steps a stage may take, by default
 PASS_TOLERANCE: Final = 1e-9  # a margin this close to 0 passes (float rounding of the exam values)
 
@@ -130,7 +132,15 @@ class ExamRule:
             ref = exam_score(exam, self.split, "scripted", self.metric)
         else:
             ref = exam_score(warm, self.split, "policy", self.metric) if warm is not None else None
-        return None if ref is None else sign * (got - ref) - self.margin
+        if ref is None:
+            return None
+        gap = sign * (got - ref) - self.margin
+        if self.reference == "scripted" and gap < 0:
+            # A shortfall inside the exam's own run-to-run spread is a tie, not a failure.
+            band = exam_score(exam, self.split, "spread", self.metric) or 0.0
+            if -gap <= band:
+                return 0.0
+        return gap
 
 
 def exam_score(exam: Mapping[str, Any] | None, split: str, who: str, key: str) -> float | None:
@@ -155,6 +165,10 @@ class StageDeclaration:
     step_cap: int = STEP_CAP
     collapse_window: int = COLLAPSE_WINDOW
     collapse_drop: float = COLLAPSE_DROP
+    # The metric the stage must improve over its own warm start (None: no such gate), and the fewest hold-out
+    # exams a stage takes before a plateau may be declared, so a stage cannot end on its first checkpoints.
+    main_metric: str | None = None
+    min_exams: int = 0
 
     def __post_init__(self) -> None:
         if self.plateau_window < 1 or self.step_cap < 1:
@@ -190,10 +204,29 @@ class StageDeclaration:
         """The metric keys of the rules the exam has no episodes for, sorted: these rules are not judged."""
         return sorted(rule.metric for rule in self.rules if not rule.measured(exam))
 
+    def learned(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> bool:
+        """Whether the exam beats the warm start on the main metric by more than the exam's spread.
+
+        A stage with no main metric has nothing to check and counts as learned.
+        """
+        if self.main_metric is None:
+            return True
+        metric = next(m for m in self.metrics if m.key == self.main_metric)
+        got = exam_score(exam, "holdout", "policy", metric.key)
+        start = exam_score(warm, "holdout", "policy", metric.key)
+        if got is None or start is None:
+            return False
+        sign = 1.0 if metric.better == "higher" else -1.0
+        band = max(
+            exam_score(exam, "holdout", "spread", metric.key) or 0.0,
+            exam_score(warm, "holdout", "spread", metric.key) or 0.0,
+        )
+        return sign * (got - start) > band + PASS_TOLERANCE
+
     def passes(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> bool:
-        """Whether the exam meets every pass rule of the stage (a stage with no rule never passes)."""
+        """Whether the exam meets every pass rule and learned something (a stage with no rule never passes)."""
         margin = self.margin(exam, warm)
-        return margin is not None and margin >= -PASS_TOLERANCE
+        return margin is not None and margin >= -PASS_TOLERANCE and self.learned(exam, warm)
 
     def as_json(self) -> dict[str, object]:
         by_key = {m.key: m for m in self.metrics}
@@ -216,6 +249,8 @@ class StageDeclaration:
             "starts_from": self.starts_from,
             "plateau_window": self.plateau_window,
             "step_cap": self.step_cap,
+            "main_metric": self.main_metric,
+            "min_exams": self.min_exams,
         }
 
 
@@ -229,8 +264,8 @@ _LEVEL0_POLICY_FIELDS: Final = ("action", "policy_value", "policy_top_actions", 
 _PATH_ERROR: Final = StageMetric("path_error", "Path error", "lower", " units")
 _HIT_RATE: Final = StageMetric("hit_rate", "Hit rate", "higher")
 _RETURN: Final = StageMetric("return", "Return", "higher")
-_PATH_RULE: Final = ExamRule("path_error", "scripted", -5.0)
-_HIT_RULE: Final = ExamRule("hit_rate", "scripted", -0.05)
+_PATH_RULE: Final = ExamRule("path_error", "scripted", 0.0)
+_HIT_RULE: Final = ExamRule("hit_rate", "scripted", 0.0)
 _RETURN_RULE: Final = ExamRule("return", "warm_start", 0.0, split="training")
 
 
@@ -240,18 +275,30 @@ def _level0(
     metrics: tuple[StageMetric, ...],
     rules: tuple[ExamRule, ...],
     fields: tuple[str, ...],
+    *,
+    main_metric: str,
 ) -> StageDeclaration:
     stage = CurriculumStage(name=name, features=LEVEL0_STAGE.features)
-    return StageDeclaration(stage, 0, metrics, rules, (*fields, *_LEVEL0_POLICY_FIELDS), starts_from=starts_from)
+    return StageDeclaration(
+        stage,
+        0,
+        metrics,
+        rules,
+        (*fields, *_LEVEL0_POLICY_FIELDS),
+        starts_from=starts_from,
+        main_metric=main_metric,
+        min_exams=LEVEL0_MIN_EXAMS,
+    )
 
 
 # The movement exam sorts its episodes by terrain kind (`mapgen.sim.movementexam`). For each kind the policy must
 # reach its goal at most REACH_MARGIN less often, take at most TIME_MARGIN seconds longer and fall at most
-# FALL_MARGIN more often than the scripted mover, on regions of the held-out maps.
+# FALL_MARGIN more often than the scripted mover (all zero: parity, with the exam's spread as a tie), on regions of
+# the held-out maps.
 TERRAIN_KINDS: Final = ("flat", "slope", "stairs", "ladder", "drop")
-REACH_MARGIN: Final = 0.05
-TIME_MARGIN: Final = 0.25
-FALL_MARGIN: Final = 0.05
+REACH_MARGIN: Final = 0.0
+TIME_MARGIN: Final = 0.0
+FALL_MARGIN: Final = 0.0
 # The movement reward per step (`Level0Config.reward_weights`): minus path_error x the distance in units from
 # the route's point of that moment; plus goal on the step the bot first reaches the goal; minus time x each
 # second before it has; minus fall x each step it is fallen. No term names a place or a move.
@@ -276,22 +323,25 @@ LEVEL0_MOVEMENT: Final = _level0(
     (*_MOVEMENT_METRICS, _RETURN),
     (*_MOVEMENT_RULES, _RETURN_RULE),
     ("position",),
+    main_metric="time_flat",
 )
 # The aim sub-stage is examined by target kind (`mapgen.sim.aimexam`). Its pass rule: on the hold-out maps the hit
-# rate of each kind (static, moving, above, below) is within 0.05 of the scripted benchmark's, and the training
-# return beats the warm start. The full exam (`aimexam.run`) adds the skill sweep: low, mid and high skill never
-# fall in hit rate, and the time to first hit is at most 0.5 s longer than the benchmark's.
+# rate of each kind (static, moving, above, below) is at least the scripted benchmark's (a shortfall inside the
+# exam's spread is a tie), the moving-target hit rate is better than the warm start's, and the training return beats
+# the warm start. The full exam (`aimexam.run`) adds the skill sweep: low, mid and high skill never fall in hit rate,
+# and the time to first hit is at most 0.5 s longer than the benchmark's.
 AIM_KINDS: Final = ("static", "moving", "above", "below")
 _AIM_METRICS: Final = tuple(
     StageMetric(f"hit_rate_{kind}", f"Hit rate, {kind} targets", "higher") for kind in AIM_KINDS
 )
-_AIM_RULES: Final = tuple(ExamRule(f"hit_rate_{kind}", "scripted", -0.05) for kind in AIM_KINDS)
+_AIM_RULES: Final = tuple(ExamRule(f"hit_rate_{kind}", "scripted", 0.0) for kind in AIM_KINDS)
 LEVEL0_AIM: Final = _level0(
     "level0-2-aim",
     LEVEL0_MOVEMENT.name,
     (*_AIM_METRICS, _RETURN),
     (*_AIM_RULES, _RETURN_RULE),
     ("aim", "target"),
+    main_metric="hit_rate_moving",
 )
 LEVEL0_MOVE_AND_SHOOT: Final = _level0(
     "level0-3-move-and-shoot",
@@ -299,11 +349,12 @@ LEVEL0_MOVE_AND_SHOOT: Final = _level0(
     (_PATH_ERROR, _HIT_RATE, _RETURN),
     (_PATH_RULE, _HIT_RULE, _RETURN_RULE),
     ("position", "aim", "target"),
+    main_metric="hit_rate",
 )
 # The positional sub-stage is examined by scenario (`mapgen.sim.positionalexam`): the bot starts in cover, the
 # target cannot see it, and the bot may peek, slice the corner or do neither. Its pass rule: on the hold-out maps the
-# hit rate of each kind is within 0.05 of the scripted controller's and the seconds the bot spends in the target's
-# sight (the stand-in for damage taken) are at most 0.25 above it, and the training return beats the warm start. The
+# hit rate of each kind is at least the scripted controller's and the seconds the bot spends in the target's
+# sight (the stand-in for damage taken) are at most its, and the training return beats the warm start. The
 # full exam (`positionalexam.run`) adds the skill sweep: the hit rate never falls from low to mid to high skill.
 POSITIONAL_KINDS: Final = ("peek", "corner")
 _POSITIONAL_METRICS: Final = tuple(
@@ -318,8 +369,8 @@ _POSITIONAL_RULES: Final = tuple(
     rule
     for kind in POSITIONAL_KINDS
     for rule in (
-        ExamRule(f"hit_rate_{kind}", "scripted", -0.05),
-        ExamRule(f"exposed_seconds_{kind}", "scripted", -0.25),
+        ExamRule(f"hit_rate_{kind}", "scripted", 0.0),
+        ExamRule(f"exposed_seconds_{kind}", "scripted", 0.0),
     )
 )
 LEVEL0_POSITIONAL: Final = _level0(
@@ -328,20 +379,20 @@ LEVEL0_POSITIONAL: Final = _level0(
     (*_POSITIONAL_METRICS, _RETURN),
     (*_POSITIONAL_RULES, _RETURN_RULE),
     ("position", "aim", "target"),
+    main_metric="hit_rate_peek",
 )
 # The grenade sub-stage is examined by the geometry of the throw (`mapgen.sim.grenadeexam`). Its pass rule: on the
 # hold-out maps, for each thrown kind (frag, smoke) and each geometry (open: the low arc is clear, over: only the high
 # arc is clear; both found with the map's collision mesh) the share of throws that go off within 150 units of the
-# target is at most 0.05 below the scripted thrower's, the mean distance of the blast to the target is at most
-# 20 units above it and the mean seconds the grenade lies on the ground before it goes off are at most 0.25 s
-# above it; and the return on the training maps beats the warm start.
-# A bank shot off a wall is left out: nobody has measured the bounce.
+# target is at least the scripted thrower's, the mean distance of the blast to the target is at most its
+# and the mean seconds the grenade lies on the ground before it goes off are at most its; and the return on the
+# training maps beats the warm start. A bank shot off a wall is left out: nobody has measured the bounce.
 THROW_GRENADES: Final = ("frag", "smoke")
 THROW_GEOMETRIES: Final = ("open", "over")
 THROW_KINDS: Final = tuple(f"{g}_{c}" for g in THROW_GRENADES for c in THROW_GEOMETRIES)
-THROW_SUCCESS_MARGIN: Final = 0.05
-THROW_ERROR_MARGIN: Final = 20.0
-THROW_DWELL_MARGIN: Final = 0.25
+THROW_SUCCESS_MARGIN: Final = 0.0
+THROW_ERROR_MARGIN: Final = 0.0
+THROW_DWELL_MARGIN: Final = 0.0
 _THROW_METRICS: Final = tuple(
     metric
     for kind in THROW_KINDS
@@ -366,6 +417,7 @@ LEVEL0_GRENADES: Final = _level0(
     (*_THROW_METRICS, _RETURN),
     (*_THROW_RULES, _RETURN_RULE),
     ("position", "aim"),
+    main_metric="error_open_frag",
 )
 
 LEVEL0: Final[tuple[StageDeclaration, ...]] = (

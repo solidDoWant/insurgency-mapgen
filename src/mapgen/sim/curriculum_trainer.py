@@ -131,7 +131,7 @@ def checkpoint_path(run_dir: Path, step: int) -> Path:
 def _plateau(decl: StageDeclaration, exams: list[dict[str, Any]]) -> tuple[int, int] | None:
     """The first and last step of the plateau window, when the last exams are inside the spread."""
     window = exams[-decl.plateau_window :]
-    if len(window) < decl.plateau_window or not decl.metrics:
+    if len(window) < decl.plateau_window or len(exams) < decl.min_exams or not decl.metrics:
         return None
     for metric in decl.metrics:
         values = [exam_score(e, "holdout", "policy", metric.key) for e in window]
@@ -143,6 +143,21 @@ def _plateau(decl: StageDeclaration, exams: list[dict[str, Any]]) -> tuple[int, 
         if max(found) - min(found) > band:
             return None
     return int(window[0]["step"]), int(window[-1]["step"])
+
+
+def _learning(
+    decl: StageDeclaration, exams: list[dict[str, Any]], best: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """The main metric at the warm start, at the best checkpoint and for the scripted benchmark."""
+    if decl.main_metric is None or best is None or not exams:
+        return None
+    key = decl.main_metric
+    values = {
+        "warm_start": exam_score(exams[0], "holdout", "policy", key),
+        "best": exam_score(best, "holdout", "policy", key),
+        "scripted": exam_score(best, "holdout", "scripted", key),
+    }
+    return {"metric": key, **{k: None if v is None else round(v, 6) for k, v in values.items()}}
 
 
 def best_exam(decl: StageDeclaration, exams: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -350,6 +365,7 @@ class CurriculumTrainer:
                     "checkpoint": result.best,
                     "best_checkpoint": result.best,
                     "margin": None if margin is None else round(margin, 6),
+                    "learning": _learning(decl, exams, best),
                     "not_measured": [] if best is None else decl.not_measured(best),
                     "checkpoints": [int(e["step"]) for e in exams],
                 }
