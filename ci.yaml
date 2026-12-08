@@ -51,7 +51,7 @@ stages:
   # With 2 to 4 workers per stage a master run peaked at 12.1 GiB and the sidecar was OOM-killed.
   # So the push `run` lines give each stage few workers: 2 for the longest stages (`sim-3`,
   # `sim-4`, which set the run's length) and for `sim` and `unit`, 1 for the others, 2 for `solve`
-  # (no JAX), 6 for `sim-pipeline` (alone at the end). The aim is a peak under 9 GiB. A pull request
+  # (no JAX), 2 for `sim-pipeline` (alone at the end; each of its workers and the smoke test is a JAX process of about 0.9 GiB, so the stage peaks near 2.7 GiB, down from 8.5 GiB with 6 workers). The aim is a peak under 9 GiB. A pull request
   # runs few tests per stage (the fast lane), so its `run-pull-request` lines keep their counts.
   lint:
     # ruff, mypy --strict, shellcheck, image references, tracking IDs.
@@ -159,9 +159,9 @@ stages:
     # The simulator tests that run a whole calibration or fit pipeline (SIM_PIPELINE_TESTS in the Makefile), and beside them the
     # calibration smoke test (docs/admin/calibration-smoke.md) with a wall-time budget of 90 s. `last: true` starts the
     # stage after every other stage has ended, so it has the cores to itself. Each of its workers and the smoke test
-    # is a JAX process of about 0.9 GiB: 8 workers peaked at 7.8 to 8.1 GiB, so a push run uses 6 (an estimate of 6.2 GiB from the 8-worker peak). Same setup and limits as `sim`.
+    # is a JAX process of about 0.9 GiB: 8 workers peaked at 7.8 to 8.1 GiB, so a push run uses 2 (about 2.7 GiB with the smoke test; 6 workers peaked at 8.5 GiB). Same setup and limits as `sim`.
     last: true
-    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-pipeline JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-pipeline" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 MAPGEN_SMOKE_WALL_SECONDS=90 PYTEST_WORKERS=6 ./scripts/ci/stage-memory.sh sim-pipeline timeout -s INT -k 10 1800 make test-sim-pipeline-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-pipeline stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-pipeline JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-pipeline" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 MAPGEN_SMOKE_WALL_SECONDS=90 PYTEST_WORKERS=2 ./scripts/ci/stage-memory.sh sim-pipeline timeout -s INT -k 10 1800 make test-sim-pipeline-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-pipeline stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request skips it (no label changes that).
     run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-pipeline MAPGEN_COMPILE_BUDGET_PROGRAMS=10 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-pipeline" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 MAPGEN_SMOKE_WALL_SECONDS=90 PYTEST_WORKERS=8 ./scripts/ci/stage-memory.sh sim-pipeline timeout -s INT -k 10 1800 ./scripts/ci/fast-lane.sh sim-pipeline make test-sim-pipeline-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-pipeline stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
   sim-slow:
