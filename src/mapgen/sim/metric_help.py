@@ -45,6 +45,27 @@ FAMILIES: Final[tuple[Family, ...]] = (
         ", {kind} regions only",
     ),
     Family(
+        "final_distance",
+        "Final distance to goal",
+        "Median distance in units from the goal at the end of an exam episode{scope}",
+        "lower",
+        ", {kind} regions only",
+    ),
+    Family(
+        "final_distance_p90",
+        "Final distance to goal, worst tenth",
+        "Distance in units from the goal at the end of an exam episode that 90% of episodes stay within{scope}",
+        "lower",
+        ", {kind} regions only",
+    ),
+    Family(
+        "closest_distance",
+        "Closest distance to goal",
+        "Median of the closest distance in units the bot came to its goal in an exam episode{scope}",
+        "lower",
+        ", {kind} regions only",
+    ),
+    Family(
         "hit_rate",
         "Hit rate",
         "Share of shots that hit the target{scope}",

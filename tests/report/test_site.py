@@ -413,3 +413,13 @@ def test_the_rating_section_is_absent_when_there_is_no_rating(tmp_path: Path) ->
     out = tmp_path / "site"
     site.write_site(run, out)
     assert "Rating" not in _text(out / "index.html")
+
+
+def test_stage_page_draws_the_stopping_distance_with_the_reach_radius(tmp_path: Path) -> None:
+    exam = _exam(3, 0.4, kinds=("flat",))
+    for split in ("training", "holdout"):
+        exam[split]["policy"].update({"final_distance_flat": 21.5, "reach_radius": 48.0})
+    page = _movement_run(tmp_path, exams=[exam], state="training", metrics=None)
+    section = page[page.index("How near does the bot stop") :]
+    assert "reach radius 48" in section
+    assert "Final distance to goal" in section

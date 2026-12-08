@@ -30,7 +30,7 @@ from urllib.parse import quote
 from mapgen.report import dashboard as base
 from mapgen.report import player
 from mapgen.report.site_charts import HLine, Series, bar_chart, line_chart, number
-from mapgen.sim.curriculum import CURRICULUM, curriculum_json
+from mapgen.sim.curriculum import CURRICULUM, TERRAIN_KINDS, curriculum_json
 from mapgen.sim.curriculum_trainer import best_exam
 from mapgen.sim.metric_help import ARROW, help_for
 
@@ -771,11 +771,57 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
                 + _empty_group(empty_exam),
             )
         )
-        skills = _skills(exams[-1], decl)
-        if skills:
-            body.append(_section("03", "Which skill settings are weak?", skills))
-    body.append(_section("04", "Replays", _replay_links(run, exams)))
+        body.extend(_extra_sections(exams, decl))
+    body.append(_section("05", "Replays", _replay_links(run, exams)))
     return _page(run, name, "index.html", "".join(body))
+
+
+STOP_FAMILIES: Final = ("final_distance", "final_distance_p90", "closest_distance")
+
+
+def _stopping(exams: list[dict[str, Any]]) -> str:
+    """Charts of the distance to the goal that the exam records, per kind of ground, with the reach radius."""
+    radius = next(
+        (r for e in reversed(exams) if (r := _score(e, "holdout", "policy", "reach_radius")) is not None), None
+    )
+    groups = []
+    for family in STOP_FAMILIES:
+        info = help_for(family)
+        assert info is not None
+        charts = []
+        for suffix in ("", *(f"_{k}" for k in TERRAIN_KINDS)):
+            key = family + suffix
+            series = []
+            for cls, split, who in (("train", "training", "policy"), ("hold", "holdout", "policy")):
+                points = tuple((float(e["step"]), v) for e in exams if (v := _score(e, split, who, key)) is not None)
+                series.append(Series(cls, points))
+            if not any(s.points for s in series):
+                continue
+            lines = [] if radius is None else [HLine("thr", radius, f"reach radius {radius:g}")]
+            label = help_for(key)
+            charts.append(
+                line_chart(
+                    label.variant_label if label else key,
+                    series,
+                    lines,
+                    better="lower",
+                    sub=label.description if label else None,
+                )
+            )
+        if charts:
+            groups.append(
+                f'<div class="metric-group"><h3 class="metric-head">{escape(info.label)}</h3>'
+                f'<p class="muted">{escape(info.description)}.</p><div class="charts">{"".join(charts)}</div></div>'
+            )
+    return "".join(groups)
+
+
+def _extra_sections(exams: list[dict[str, Any]], decl: dict[str, Any]) -> list[str]:
+    stop, skills = _stopping(exams), _skills(exams[-1], decl)
+    return [
+        *([_section("03", "How near does the bot stop to its goal?", stop)] if stop else []),
+        *([_section("04", "Which skill settings are weak?", skills)] if skills else []),
+    ]
 
 
 def _skills(exam: dict[str, Any], decl: dict[str, Any]) -> str:

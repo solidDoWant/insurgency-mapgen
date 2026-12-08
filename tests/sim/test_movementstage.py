@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -33,6 +34,10 @@ def test_the_smoke_run_on_flat_micro_maps_gives_the_same_bytes_for_a_seed(tmp_pa
     assert _run(tmp_path / "b", SMOKE) == first
     assert "step-00000006.msgpack" in "".join(first)
     assert "reach_rate_flat" in first["exams.json"].decode()
+    holdout = json.loads(first["exams.json"])["exams"][-1]["holdout"]["policy"]
+    assert holdout["reach_radius"] == 48.0
+    assert holdout["closest_distance_flat"] <= holdout["final_distance_flat"]
+    assert holdout["final_distance_flat"] <= holdout["final_distance_p90_flat"]
 
 
 def test_a_different_seed_gives_other_bytes(tmp_path: Path) -> None:
