@@ -165,6 +165,19 @@ def test_a_lean_try_reads_after_the_lean_is_full_and_logs_how_long_it_held() -> 
 
 def test_a_standing_try_gets_a_prone_puppet_up() -> None:
     # Prone is a toggle: a puppet that the try before left prone stays prone until it presses prone again.
-    stance = _function((SOURCEMOD / "mapgen_measure.inc").read_text(), "MeasureWallStance")
-    assert "if (stance == 0 && prone && wantsProne && !g_wallProneDown)" in stance
-    assert '"m_iDesiredStance"' in stance
+    # A settled prone player's m_iDesiredStance is -1, so the press waits only while the game already
+    # takes the player up (desired stand or crouch), never for a desired prone.
+    source = (SOURCEMOD / "mapgen_measure.inc").read_text()
+    stance = _function(source, "MeasureWallStance")
+    assert "bool rising = desired == 0 || desired == 1;" in stance
+    assert "if (stance == 0 && prone && !rising && !g_wallProneDown)" in stance
+    assert "STANCE_PRONE" not in stance.split("int desired")[1]
+    desired = _function(source, "MeasureDesiredStance")
+    assert 'GetEntProp(client, Prop_Send, "m_iDesiredStance") : -1;' in desired
+
+
+def test_a_try_that_misses_its_stance_logs_the_stance_it_wanted_and_the_game_s_stances() -> None:
+    fail = _function((SOURCEMOD / "mapgen_measure.inc").read_text(), "MeasureFail")
+    assert 'else if (StrEqual(reason, "stance"))' in fail
+    assert '" want=%d current=%d desired=%d"' in fail
+    assert 'GetEntProp(client, Prop_Send, "m_iCurrentStance"), MeasureDesiredStance(client));' in fail
