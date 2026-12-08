@@ -156,6 +156,12 @@ The page shows the collision mesh (the rays hit this mesh), the areas as quads c
 
 For the browser the mesh is reduced (`mapgen.report.map3d.reduce_marked_mesh`): vertices closer than 0.5 units merge, degenerate and repeated faces go, and past 400,000 faces only the largest stay. The ray matrix still comes from the exact mesh.
 
+Most areas are inside buildings, so roofs hide them. Three controls help:
+
+- **Height cut** (on by default): geometry above the slider height is hidden. The slider starts at the top of the map. When you pick an area, the cut moves to 72 units above that area's centre, so you look into the room. Move the slider to cut higher or lower. Only the mesh is cut; the area overlay, the rays and the bots stay.
+- **Areas on top**: draws the area overlay and the sight ray without a depth test, so they show through the mesh.
+- **Picking an area** moves the camera target to that area.
+
 The data files under `map3d-data/` come from game content. Write the viewer to a local folder, never to git or a published page. The copy of three.js (`three.min.js`, MIT licence) is kept as it was published.
 
 The dashboard opens the viewer too. Add `--maps EXPORT_DIR` to `mapgen sim dashboard RUN_DIR --site --out SITE_DIR` or to `--serve`, and the nav gets a `3D map` link; the viewer has a link back. With `--site` the viewer files are written into `SITE_DIR`, so keep that folder on this machine. With `--serve` the files are made when the server starts, in a temporary folder that is removed when it stops. Without `--maps`, neither the site nor the server has the viewer. `--maps` does not work for a sweep folder.

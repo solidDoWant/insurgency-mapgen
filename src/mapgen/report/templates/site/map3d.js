@@ -30,6 +30,26 @@
   var meshBox = null;
   var groups = { mesh: null, props: null, areas: null, edges: {}, sight: null, ray: null, regions: null };
   var rows = null;
+  // Geometry above the cut height is clipped from the mesh materials only, so the area overlay and the bots stay.
+  var CUT_ABOVE_FLOOR = 72;
+  var cutPlane = new T.Plane(new T.Vector3(0, 0, -1), 1e9);
+  renderer.localClippingEnabled = true;
+  function cutOn() { return document.getElementById("cut-on").checked; }
+  function onTop() { return document.getElementById("areas-on-top").checked; }
+  function applyCut() {
+    var slider = document.getElementById("cut-height");
+    cutPlane.constant = cutOn() ? parseFloat(slider.value) : 1e9;
+    document.getElementById("cut-value").textContent = Math.round(parseFloat(slider.value));
+  }
+  function setCut(z) {
+    var slider = document.getElementById("cut-height");
+    slider.value = Math.max(parseFloat(slider.min), Math.min(parseFloat(slider.max), z));
+    applyCut();
+  }
+  function applyOnTop() {
+    if (groups.areas) { groups.areas.material.depthTest = !onTop(); groups.areas.renderOrder = onTop() ? 10 : 0; }
+    if (groups.ray) { groups.ray.material.depthTest = !onTop(); groups.ray.renderOrder = 11; }
+  }
 
   function decode(b64, Type) {
     var bin = atob(b64);
@@ -61,7 +81,8 @@
       geometry.setIndex(new T.BufferAttribute(indices, 1));
       geometry.computeVertexNormals();
       var mesh = new T.Mesh(geometry, new T.MeshLambertMaterial({ color: colour,
-        side: T.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
+        side: T.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+        clippingPlanes: [cutPlane] }));
       scene.add(mesh);
       return mesh;
     }
@@ -74,6 +95,9 @@
     all.setAttribute("position", new T.BufferAttribute(positions, 3));
     all.computeBoundingBox();
     meshBox = all.boundingBox;
+    var slider = document.getElementById("cut-height");
+    slider.min = Math.floor(meshBox.min.z); slider.max = Math.ceil(meshBox.max.z);
+    setCut(meshBox.max.z);
     return meshBox;
   }
   function areaColours(doc) {
@@ -102,6 +126,7 @@
     groups.areas = mesh;
     mesh.visible = document.getElementById("show-areas").checked;
     scene.add(mesh);
+    applyOnTop();
     state.areaCount = n;
   }
   function buildEdges(doc) {
@@ -180,6 +205,10 @@
     for (var j = 0; j < state.doc.areas.length; j++) { seen[j] = j === i ? 0 : sees(i, j); count += seen[j]; }
     state.visibleCount = count;
     paintAreas(i, seen);
+    var c = state.doc.areas[i].center;
+    view.target.set(c[0], c[1], c[2]);
+    placeCamera();
+    if (cutOn()) { setCut(c[2] + CUT_ABOVE_FLOOR); }
     say("Area " + state.doc.areas[i].id + " sees " + count + " of " + (state.doc.areas.length - 1) +
       " other areas (" + state.doc.sight_source + " sight). Alt+click another area to draw the ray.");
   }
@@ -196,6 +225,7 @@
     var g = new T.BufferGeometry().setFromPoints([a, b]);
     var line = new T.Line(g, new T.LineBasicMaterial({ color: blocked ? 0xff4d4d : 0x39ff7a }));
     groups.ray = line;
+    applyOnTop();
     scene.add(line);
     say("Area " + state.doc.areas[state.area].id + " to area " + state.doc.areas[j].id + ": the ray is " +
       (blocked ? "blocked" : "clear") + " at " + Math.round(dist) + " units; the matrix says " +
@@ -420,6 +450,12 @@
   document.getElementById("show-props").addEventListener("change", function (e) { if (groups.props) { groups.props.visible = e.target.checked; } });
   document.getElementById("show-areas").addEventListener("change", function (e) { if (groups.areas) { groups.areas.visible = e.target.checked; } });
   document.getElementById("show-regions").addEventListener("change", function (e) { if (groups.regions) { groups.regions.visible = e.target.checked; } });
+  document.getElementById("cut-on").addEventListener("change", function (e) {
+    var c = state.area === null ? null : state.doc.areas[state.area].center;
+    if (e.target.checked && c) { setCut(c[2] + CUT_ABOVE_FLOOR); } else { applyCut(); }
+  });
+  document.getElementById("cut-height").addEventListener("input", applyCut);
+  document.getElementById("areas-on-top").addEventListener("change", applyOnTop);
   document.getElementById("reset-view").addEventListener("click", resetView);
   Array.prototype.forEach.call(document.querySelectorAll("[data-kind]"), function (box) {
     box.addEventListener("change", function () {
@@ -432,6 +468,9 @@
     state: function () { return state; },
     propsShown: function () { return groups.props.visible; },
     worldShown: function () { return groups.mesh.visible; },
+    cameraTarget: function () { return [view.target.x, view.target.y, view.target.z]; },
+    setView: function (yaw, pitch, dist) { view.yaw = yaw; view.pitch = pitch; view.dist = dist; placeCamera(); },
+    cutHeight: function () { return cutOn() ? cutPlane.constant : null; },
     pickArea: pickArea, pickTarget: pickTarget, screenOf: screenOf, load: load,
     areaAt: areaAt,
     replayState: function () { return replay.last; },
