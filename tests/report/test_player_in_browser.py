@@ -94,7 +94,6 @@ def test_the_3d_view_follows_the_scrubbed_frame_and_colours_the_sight_line(
 ) -> None:
     with browser.open(player_with_3d, 1440, 900) as page:
         page.settle()
-        page.click("#toggle-3d")
         page.settle(1500)
         for frame in range(SIGHT_TICKS):
             _scrub_to(page, frame)
@@ -112,7 +111,6 @@ def test_the_3d_view_follows_the_scrubbed_frame_and_colours_the_sight_line(
 def test_the_3d_view_marks_the_bot_picked_in_the_inspector(browser: Browser, player_with_3d: str) -> None:
     with browser.open(player_with_3d, 1440, 900) as page:
         page.settle()
-        page.click("#toggle-3d")
         page.settle(1500)
         assert page.evaluate("window.view3dState")["selected"] is None
         page.evaluate(
@@ -121,3 +119,112 @@ def test_the_3d_view_marks_the_bot_picked_in_the_inspector(browser: Browser, pla
         )
         page.settle(400)
         assert page.evaluate("window.view3dState")["selected"] == 1
+
+
+def _rect(page: Page, selector: str) -> dict[str, float]:
+    result: dict[str, float] = page.evaluate(
+        f"(() => {{ const r = document.querySelector('{selector}').getBoundingClientRect();"
+        "return {x: r.x, y: r.y, w: r.width, h: r.height}; })()"
+    )
+    return result
+
+
+def test_both_views_and_the_control_bar_fill_the_screen_without_scrolling(
+    browser: Browser, player_with_3d: str, tmp_path: Path
+) -> None:
+    with browser.open(player_with_3d, 1920, 1080) as page:
+        page.settle(2500)
+        two_d, three_d = _rect(page, "#canvas-a"), _rect(page, "#view3d")
+        bar = _rect(page, "#player-bar")
+        assert two_d["x"] + two_d["w"] <= three_d["x"] + 1  # side by side
+        assert abs(two_d["y"] - three_d["y"]) < 80
+        assert min(two_d["h"], three_d["h"]) >= 0.7 * 1080 - 160  # tall, below the site header and the bar
+        assert max(two_d["y"] + two_d["h"], three_d["y"] + three_d["h"]) <= 1080
+        assert bar["y"] + bar["h"] <= two_d["y"] + 1
+        assert bar["y"] >= 0
+        page.screenshot(1920, 1080, tmp_path / "player-both.png")
+
+
+def test_the_control_bar_stays_in_view_when_the_page_scrolls(browser: Browser, player_with_3d: str) -> None:
+    with browser.open(player_with_3d, 1920, 1080) as page:
+        page.settle(1500)
+        page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+        page.settle(300)
+        bar = _rect(page, "#player-bar")
+        assert page.evaluate("window.scrollY") > 0
+        assert 0 <= bar["y"] < 120
+
+
+def test_space_plays_and_the_arrow_keys_step_a_frame(browser: Browser, player_with_3d: str) -> None:
+    with browser.open(player_with_3d, 1440, 900) as page:
+        page.settle(1000)
+        key = "document.dispatchEvent(new KeyboardEvent('keydown', {key: '%s', bubbles: true}))"
+        page.evaluate(key % "ArrowRight")
+        assert page.evaluate("document.getElementById('scrub').value") == "1"
+        page.evaluate(key % "ArrowLeft")
+        assert page.evaluate("document.getElementById('scrub').value") == "0"
+        page.evaluate(key % " ")
+        assert page.text("#play") == "Pause"
+        page.evaluate(key % " ")
+        assert page.text("#play") == "Play"
+
+
+def test_the_view_switch_shows_one_view_or_both(browser: Browser, player_with_3d: str) -> None:
+    with browser.open(player_with_3d, 1920, 1080) as page:
+        page.settle(1000)
+        page.click("#mode-2d")
+        assert _rect(page, "#view3d")["w"] == 0
+        assert _rect(page, "#canvas-a")["w"] > 0
+        page.click("#mode-3d")
+        assert _rect(page, "#canvas-a")["w"] == 0
+        assert _rect(page, "#view3d")["w"] > 1000
+        page.click("#mode-both")
+        assert _rect(page, "#canvas-a")["w"] > 0
+        assert _rect(page, "#view3d")["w"] > 0
+
+
+def test_the_bot_is_on_screen_in_3d_after_load_and_after_play(
+    browser: Browser, player_with_3d: str, tmp_path: Path
+) -> None:
+    with browser.open(player_with_3d, 1920, 1080) as page:
+        page.settle(2500)
+        state = page.evaluate("window.view3dState")
+        assert state["camera"] == "follow"
+        assert state["botOnScreen"] is True
+        assert state["beacons"] == 2
+        page.screenshot(1920, 1080, tmp_path / "player-loaded.png")
+        page.click("#play")
+        page.settle(1500)
+        assert int(page.evaluate("document.getElementById('scrub').value")) > 0
+        assert page.evaluate("window.view3dState")["botOnScreen"] is True
+        page.screenshot(1920, 1080, tmp_path / "player-playing.png")
+
+
+def test_the_camera_buttons_switch_between_follow_free_and_eye(browser: Browser, player_with_3d: str) -> None:
+    with browser.open(player_with_3d, 1920, 1080) as page:
+        page.settle(2500)
+        page.click("#focus-target")
+        page.settle(500)
+        assert page.evaluate("window.view3dState")["camera"] == "free"
+        page.click("#focus-bot")
+        page.settle(500)
+        assert page.evaluate("window.view3dState")["camera"] == "follow"
+        page.click("#cam-eye")
+        page.settle(500)
+        assert page.evaluate("window.view3dState")["camera"] == "eye"
+
+
+def test_follow_keeps_the_camera_on_the_bot_as_it_moves(browser: Browser, player_with_3d: str) -> None:
+    with browser.open(player_with_3d, 1920, 1080) as page:
+        page.settle(2500)
+        for frame in (0, SIGHT_TICKS - 1):
+            _scrub_to(page, frame)
+            look = page.evaluate("window.view3dState")["look"]
+            assert look[0] == BOT_X[frame]
+        page.evaluate("document.getElementById('cam-follow').click()")  # follow off: the camera stays put
+        page.settle(300)
+        _scrub_to(page, 1)
+        assert page.evaluate("window.view3dState")["look"][0] == BOT_X[SIGHT_TICKS - 1]
+        page.evaluate("window.followBot(true)")
+        page.settle(300)
+        assert page.evaluate("window.view3dState")["look"][0] == BOT_X[1]
