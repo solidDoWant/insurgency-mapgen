@@ -57,9 +57,9 @@ TEST_TIMEOUT ?= 900
 SIM_TESTS := tests/sim tests/build/test_puppet_brain.py tests/generate/test_sim_screen.py tests/generate/test_exploit_shadow.py
 # The slowest of them (about half the time) run in a second stage (`sim-slow`), in parallel with `sim`,
 # so that a loaded CI machine does not push one stage past its limit.
-SIM_SLOW_TESTS := tests/sim/test_calibrate.py tests/sim/test_calibrate_fit.py
+SIM_SLOW_TESTS := tests/sim/test_calibrate.py tests/sim/test_calibrate_fit.py tests/sim/test_bc_aim_warm_start.py
 # `sim-slow` runs the first of the slow files and `sim-slow-2` the second.
-SIM_SLOW_1_TESTS := tests/sim/test_calibrate.py
+SIM_SLOW_1_TESTS := tests/sim/test_calibrate.py tests/sim/test_bc_aim_warm_start.py
 SIM_SLOW_2_TESTS := tests/sim/test_calibrate_fit.py
 # Half of the other simulator files run in a fourth stage (`sim-2`), so that each stage ends well before its limit.
 SIM_2_TESTS := tests/sim/test_play.py tests/sim/test_play_loop.py tests/sim/test_checkpoint.py tests/sim/test_jax_cache.py tests/sim/test_jax_scripted.py tests/sim/test_jax_layered.py tests/sim/test_bench_explosives.py
@@ -74,7 +74,7 @@ SMOKE_TESTS := tests/smoke
 SIM_PIPELINE_TESTS := tests/sim/test_calibrate_grouped.py tests/sim/test_calibrate_pipeline.py tests/sim/test_suspect_runs.py tests/sim/test_calibrate_progress.py tests/sim/test_evolve.py tests/sim/test_calibrate_loss_terms.py tests/sim/test_confirm.py tests/sim/test_fit_noise.py tests/sim/test_xlaflags.py tests/sim/test_jax_buckets.py tests/sim/test_level2exam.py tests/sim/test_level1exam.py tests/sim/test_level2stage.py tests/sim/test_curriculum_run.py
 SPLIT_IGNORE := $(foreach t,$(SIM_TESTS) $(SOLVE_TESTS) $(SMOKE_TESTS),--ignore=$(t))
 SIM_FAST_IGNORE := $(foreach t,$(SIM_SLOW_TESTS) $(SIM_2_TESTS) $(SIM_3_TESTS) $(SIM_4_TESTS) $(SIM_PIPELINE_TESTS),--ignore=$(t))
-PYTEST_ARGS = -n $(PYTEST_WORKERS) --dist worksteal --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run" --durations=10
+PYTEST_ARGS = -n $(PYTEST_WORKERS) --dist worksteal --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run" --durations=40
 
 .PHONY: test-py
 test-py: ## Run all the unit, property and JAX simulator tests (pytest, corpus tests excluded). Prints the time of each step and the 10 slowest tests.
