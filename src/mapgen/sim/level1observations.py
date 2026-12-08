@@ -1,0 +1,295 @@
+"""The exam observations of level 1: counts that put names on what the learner's bots did.
+
+They are information only. They are never a pass rule, a reward term, an action name or a goal name: the exam
+computes its pass result from the cells alone, and these counts sit beside it. Each one is counted from a
+`Recording`, the per-step facts of one round. An observation whose field is missing from the recording (damage
+below a kill, suppression) is reported as `{"not_measured": <field>}`, never as 0.
+
+The counts use the learner's side as the subject and the other side as the enemy. A time window is
+`WINDOW_SECONDS` of game time.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any, Final
+
+import numpy as np
+
+from mapgen.sim.policy import DECISION_STEP
+
+WINDOW_SECONDS: Final = 2.0
+MISSING_DAMAGE: Final = "damage below a kill (health)"
+MISSING_SUPPRESSION: Final = "suppression"
+
+
+@dataclass(frozen=True)
+class Recording:
+    """One round, step by step (T steps, A agents). `sight[t, a, b]` is true when `a` sees `b`.
+
+    `learner` marks the subject's agents. `goal_kind` and `goal_area` are the learner's goal. `damage_taken` and
+    `suppressed` are None when the simulator has no such field."""
+
+    step_seconds: float
+    learner: np.ndarray[Any, Any]
+    alive: np.ndarray[Any, Any]
+    area: np.ndarray[Any, Any]
+    sight: np.ndarray[Any, Any]
+    fired: np.ndarray[Any, Any]
+    reload_started: np.ndarray[Any, Any]
+    throws: np.ndarray[Any, Any]
+    goal_kind: str
+    goal_area: int
+    damage_taken: np.ndarray[Any, Any] | None = None
+    suppressed: np.ndarray[Any, Any] | None = None
+
+
+@dataclass
+class Counts:
+    """The sums over rounds; `observations` turns them into the report."""
+
+    episodes: int = 0  # learner bots x rounds
+    bot_seconds: float = 0.0
+    seen: int = 0
+    seen_and_fired: int = 0
+    reloads: int = 0
+    reloads_in_sight: int = 0
+    throws: int = 0
+    take_rounds: int = 0
+    take_kills: int = 0
+    hold_entries: int = 0
+    hold_saw_first: int = 0
+    peeks: int = 0
+    seconds_in_sight: float = 0.0
+    damaged: int = 0
+    left_sight_after_damage: int = 0
+    suppressed_seconds: float = 0.0
+    suppressed_in_sight: int = 0
+    left_sight_while_suppressed: int = 0
+    take_damage: float = 0.0
+    has_damage: bool = False
+    has_suppression: bool = False
+
+
+def _window(seconds: float, step: float) -> int:
+    return max(1, round(seconds / step))
+
+
+def count_round(counts: Counts, rec: Recording) -> None:
+    """Add one round to `counts`."""
+    steps, agents = rec.alive.shape
+    window = _window(WINDOW_SECONDS, rec.step_seconds)
+    mine = [int(i) for i in np.flatnonzero(rec.learner)]
+    enemies = np.flatnonzero(~rec.learner)
+    counts.episodes += len(mine)
+    counts.has_damage = rec.damage_taken is not None
+    counts.has_suppression = rec.suppressed is not None
+    counts.throws += int(rec.throws[:, mine].sum())
+    for a in mine:
+        counts.bot_seconds += float(rec.alive[:, a].sum()) * rec.step_seconds
+        sees = rec.sight[:, a][:, :] & rec.alive  # sees[t, b]: the bot sees b
+        seen_by = (rec.sight[:, :, a] & rec.alive)[:, enemies].any(axis=1) & rec.alive[:, a]
+        ahead = np.zeros(agents, bool)
+        in_sight_since: int | None = None
+        for t in range(steps):
+            if not rec.alive[t, a]:
+                in_sight_since, ahead = None, np.zeros(agents, bool)
+                continue
+            for b in enemies:
+                if sees[t, b] and not (t and sees[t - 1, b]):
+                    counts.seen += 1
+                    counts.seen_and_fired += int(rec.fired[t : t + window + 1, a].any())
+                pair = sees[t, b] or rec.sight[t, b, a]
+                if rec.goal_kind == "hold" and pair and not ahead[b]:
+                    counts.hold_entries += 1
+                    counts.hold_saw_first += int(sees[t, b] and not rec.sight[t, b, a])
+                ahead[b] = pair
+            if rec.reload_started[t, a]:
+                counts.reloads += 1
+                counts.reloads_in_sight += int(sees[t, enemies].any())
+            if seen_by[t]:
+                counts.seconds_in_sight += rec.step_seconds
+                in_sight_since = t if in_sight_since is None else in_sight_since
+            elif in_sight_since is not None:
+                counts.peeks += int(t - in_sight_since <= window)
+                in_sight_since = None
+        _count_cover(counts, rec, a, seen_by, window)
+    if rec.goal_kind == "take":
+        counts.take_rounds += len(mine)
+        counts.take_kills += _kills_in_area_before_taken(rec)
+        if rec.damage_taken is not None:
+            counts.take_damage += float(rec.damage_taken[:, mine].sum())
+
+
+def _count_cover(counts: Counts, rec: Recording, a: int, seen_by: np.ndarray[Any, Any], window: int) -> None:
+    """The observations that need damage or suppression, for the learner's agent `a`, when the recording has them."""
+    if rec.damage_taken is not None:
+        for hit in np.flatnonzero(rec.damage_taken[:, a] > 0):
+            counts.damaged += 1
+            counts.left_sight_after_damage += int(not seen_by[hit + 1 : hit + window + 1].all())
+    if rec.suppressed is not None:
+        counts.suppressed_seconds += float(rec.suppressed[:, a].sum()) * rec.step_seconds
+        onsets = rec.suppressed[:, a] & ~np.r_[False, rec.suppressed[:-1, a]] & seen_by
+        for onset in np.flatnonzero(onsets):
+            counts.suppressed_in_sight += 1
+            counts.left_sight_while_suppressed += int(not seen_by[onset + 1 : onset + window + 1].all())
+
+
+def _kills_in_area_before_taken(rec: Recording) -> int:
+    """Enemies that died standing in the goal area before a learner was alone in it (or in the whole round)."""
+    inside = (rec.area == rec.goal_area) & rec.alive
+    own_in = (inside & rec.learner).any(axis=1)
+    enemy_in = (inside & ~rec.learner).any(axis=1)
+    taken = np.flatnonzero(own_in & ~enemy_in)
+    end = int(taken[0]) if len(taken) else rec.alive.shape[0] - 1
+    kills = 0
+    for t in range(1, end + 1):
+        died = rec.alive[t - 1] & ~rec.alive[t] & ~rec.learner
+        kills += int((died & (rec.area[t - 1] == rec.goal_area)).sum())
+    return kills
+
+
+def _share(part: int, whole: int) -> float | None:
+    return None if whole == 0 else part / whole
+
+
+def _per(total: float, count: float) -> float | None:
+    return None if count == 0 else total / count
+
+
+def observations(counts: Counts) -> dict[str, Any]:
+    """The report of `counts`: one entry for each observation of the design, with the number of cases behind it.
+
+    An observation that needs a field the recordings lacked names the field instead of a number."""
+    damage, suppression = counts.has_damage, counts.has_suppression
+    missing_damage = {"not_measured": MISSING_DAMAGE}
+    missing_suppression = {"not_measured": MISSING_SUPPRESSION}
+    minutes = counts.bot_seconds / 60.0
+    return {
+        "engage": {
+            "enemies_seen": counts.seen,
+            "fired_within_window": counts.seen_and_fired,
+            "share": _share(counts.seen_and_fired, counts.seen),
+        },
+        "take_cover": {
+            "damage_events": counts.damaged,
+            "left_sight_within_window": counts.left_sight_after_damage,
+            "share": _share(counts.left_sight_after_damage, counts.damaged),
+        }
+        if damage
+        else missing_damage,
+        "reload_timing": {
+            "reloads": counts.reloads,
+            "with_enemy_in_sight": counts.reloads_in_sight,
+            "share": _share(counts.reloads_in_sight, counts.reloads),
+        },
+        "grenades": {
+            "throws": counts.throws,
+            "throws_per_episode": _per(counts.throws, counts.episodes),
+            "damage_per_throw": missing_damage,
+        },
+        "suppression_response": {
+            "seconds_suppressed_per_episode": _per(counts.suppressed_seconds, counts.episodes),
+            "suppressions_in_sight": counts.suppressed_in_sight,
+            "left_sight_while_suppressed": counts.left_sight_while_suppressed,
+        }
+        if suppression
+        else missing_suppression,
+        "clear_a_room": {
+            "take_episodes": counts.take_rounds,
+            "enemy_kills_in_area_before_taken_per_episode": _per(counts.take_kills, counts.take_rounds),
+            "damage_taken_per_episode": _per(counts.take_damage, counts.take_rounds) if damage else missing_damage,
+        },
+        "hold_an_angle": {
+            "enemies_entering_sight": counts.hold_entries,
+            "seen_first": counts.hold_saw_first,
+            "share": _share(counts.hold_saw_first, counts.hold_entries),
+        },
+        "peeks": {
+            "peeks": counts.peeks,
+            "peeks_per_minute": _per(counts.peeks, minutes),
+            "seconds_in_enemy_sight_per_episode": _per(counts.seconds_in_sight, counts.episodes),
+        },
+        "window_seconds": WINDOW_SECONDS,
+    }
+
+
+class Recorder:
+    """Records the rounds of a `Level1Env` step by step, reading only: call `step` after each environment step
+    (the constructor records the start), then `recordings` once the rounds are over. The environment has no
+    damage or suppression field, so those stay None."""
+
+    def __init__(self, env: Any, learner_team: int, goal_kind: str, goal_area: int) -> None:
+        self.env, self.goal_kind, self.goal_area = env, goal_kind, goal_area
+        self.learner = np.asarray(env.batch.team) == learner_team
+        self.frames: list[dict[str, np.ndarray[Any, Any]]] = []
+        self._gun = env.batch.hook_state[env.batch.hooks.index(env._engagement)] if env.config.combat else None
+        self.step()
+
+    def step(self) -> None:
+        batch, state = self.env.batch, self.env.batch.state
+        area = np.asarray(batch.area_ids)
+        index = np.asarray(state["area_index"])
+        visible = np.asarray(batch._vis)[index[:, :, None], index[:, None, :]]
+        enemies = np.asarray(batch.team)[:, None] != np.asarray(batch.team)[None, :]
+        alive = np.asarray(state["alive"])
+        self.frames.append(
+            {
+                "alive": alive.copy(),
+                "area": area.copy(),
+                "sight": visible & enemies[None] & alive[:, :, None] & alive[:, None, :],
+                "shots": np.asarray(self._gun["gun_shots"]).copy() if self._gun else np.zeros_like(area),
+                "reloading": np.asarray(self._gun["gun_kind"]).copy() if self._gun else np.zeros_like(area),
+                "explosives": np.asarray(state["explosive_count"]).sum(axis=-1)
+                if "explosive_count" in state
+                else np.zeros_like(area),
+            }
+        )
+
+    def recordings(self) -> list[Recording]:
+        stack = {k: np.stack([f[k] for f in self.frames]) for k in self.frames[0]}  # T x R x A
+
+        def first_false(x: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+            return np.zeros_like(x[:1], dtype=bool)
+
+        fired = np.concatenate([first_false(stack["shots"]), stack["shots"][1:] > stack["shots"][:-1]])
+        busy = stack["reloading"] > 0
+        started = np.concatenate([first_false(busy), busy[1:] & ~busy[:-1]])
+        spent = np.maximum(stack["explosives"][:-1] - stack["explosives"][1:], 0)
+        throws = np.concatenate([np.zeros_like(stack["explosives"][:1]), spent])
+        return [
+            Recording(
+                step_seconds=DECISION_STEP,
+                learner=self.learner,
+                alive=stack["alive"][:, r],
+                area=stack["area"][:, r],
+                sight=stack["sight"][:, r],
+                fired=fired[:, r],
+                reload_started=started[:, r],
+                throws=throws[:, r],
+                goal_kind=self.goal_kind,
+                goal_area=self.goal_area,
+            )
+            for r in range(stack["alive"].shape[1])
+        ]
+
+
+def observe(recordings: Sequence[Recording]) -> dict[str, Any]:
+    """The observations of a list of rounds."""
+    counts = Counts()
+    for rec in recordings:
+        count_round(counts, rec)
+    return observations(counts)
+
+
+__all__ = [
+    "MISSING_DAMAGE",
+    "MISSING_SUPPRESSION",
+    "Counts",
+    "Recorder",
+    "Recording",
+    "count_round",
+    "observations",
+    "observe",
+]

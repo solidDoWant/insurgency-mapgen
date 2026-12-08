@@ -30,6 +30,7 @@ from urllib.parse import quote
 from mapgen.report import dashboard as base
 from mapgen.report import player
 from mapgen.report.site_charts import HLine, Series, bar_chart, line_chart, number
+from mapgen.report.site_observations import observations_section
 from mapgen.sim.curriculum import CURRICULUM, TERRAIN_KINDS, curriculum_json
 from mapgen.sim.curriculum_trainer import best_exam
 from mapgen.sim.metric_help import ARROW, help_for
@@ -772,7 +773,12 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
             )
         )
         body.extend(_extra_sections(exams, decl))
-    body.append(_section("05", "Replays", _replay_links(run, exams)))
+    body.extend(
+        [
+            _section("05", "Replays", _replay_links(run, exams)),
+            _observations_section(run, decl),
+        ]
+    )
     return _page(run, name, "index.html", "".join(body))
 
 
@@ -822,6 +828,12 @@ def _extra_sections(exams: list[dict[str, Any]], decl: dict[str, Any]) -> list[s
         *([_section("03", "How near does the bot stop to its goal?", stop)] if stop else []),
         *([_section("04", "Which skill settings are weak?", skills)] if skills else []),
     ]
+
+
+def _observations_section(run: Run, decl: dict[str, Any]) -> str:
+    """The exam observations of a level-1 stage, when the run folder holds them."""
+    table = observations_section(run.folder) if int(decl.get("level", 0)) == 1 else ""
+    return _section("06", "What did the bots do? (exam observations)", table) if table else ""
 
 
 def _skills(exam: dict[str, Any], decl: dict[str, Any]) -> str:

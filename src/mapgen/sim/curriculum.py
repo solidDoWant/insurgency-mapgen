@@ -155,6 +155,8 @@ class StageDeclaration:
     step_cap: int = STEP_CAP
     collapse_window: int = COLLAPSE_WINDOW
     collapse_drop: float = COLLAPSE_DROP
+    # Stage steps spent cloning the scripted controller: no exam up to this step can collapse the stage.
+    collapse_after: int = 0
 
     def __post_init__(self) -> None:
         if self.plateau_window < 1 or self.step_cap < 1:
