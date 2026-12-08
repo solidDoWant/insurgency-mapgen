@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from dataclasses import replace
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -127,3 +130,24 @@ def test_the_target_never_fires() -> None:
         result = step(state, scripted_policy(obs, jax.random.key(0)))
         state, obs = result.state, result.observation
         assert not np.any(np.asarray(state.motors.fired[:, TARGET]))
+
+
+def _seconds(call: Callable[[Any], Any], repeats: int = 5) -> float:
+    """The best of `repeats` timed calls of a compiled function, after one warm-up call."""
+    run = jax.jit(call)
+    jax.tree.map(lambda a: a.block_until_ready(), run(jax.random.key(0)))
+    best = float("inf")
+    for i in range(repeats):
+        start = time.perf_counter()
+        jax.tree.map(lambda a: a.block_until_ready(), run(jax.random.key(i + 1)))
+        best = min(best, time.perf_counter() - start)
+    return best
+
+
+def test_a_reset_over_many_maps_costs_no_more_than_a_reset_over_few() -> None:
+    """Drawing an episode's terrain must not scan every edge of every map: the cost of a reset stays flat as the
+    number of maps grows, so a reset that scales with the edge count (a 100x slower one here) fails."""
+    few = Level0Config(batch=1024, episode_seconds=1.0, map_sizes={"corridor": (4,)}, map_seeds=4)
+    many = replace(few, map_sizes={"corridor": (4,), "corner": (4,)}, map_seeds=1500)
+    assert len(many.maps()) > 100 * len(few.maps())
+    assert _seconds(lambda k: reset(k, many)) < 8 * _seconds(lambda k: reset(k, few))

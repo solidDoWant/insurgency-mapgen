@@ -323,6 +323,18 @@ def _terrain_array(maps: tuple[MicroMap | Region, ...], degree: int, areas: int)
     return out
 
 
+def _edge_table(terrain: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """For each terrain kind, the flat indices (into `terrain`) of its edges, padded with 0, and how many there
+    are: drawing an edge of a kind is then one random index, not a scan of every edge of every map."""
+    kinds = len(TERRAIN_KINDS)
+    flat = terrain.reshape(-1)
+    counts = np.asarray([int((flat == k).sum()) for k in range(kinds)], np.int32)
+    table = np.zeros((kinds, max(1, int(counts.max()))), np.int32)
+    for k in range(kinds):
+        table[k, : counts[k]] = np.flatnonzero(flat == k)
+    return table, counts
+
+
 def _map_arrays(maps: tuple[MicroMap | Region, ...]) -> tuple[np.ndarray, ...]:
     areas = max(len(m.centers) for m in maps)
     degree = max(len(n) for m in maps for n in m.neighbors)
@@ -441,6 +453,8 @@ def _reset_one(  # noqa: PLR0917
     vertical: jax.Array,
     terrain: jax.Array,
     shares: jax.Array,
+    edge_table: jax.Array,
+    edge_count: jax.Array,
 ) -> tuple[Any, ...]:
     k_map, k_start, k_route, k_tstart, k_troute, k_knobs, k_yaw, k_next = jax.random.split(key, 8)
     map_id = jax.random.randint(k_map, (), 0, centers.shape[0])
@@ -450,10 +464,11 @@ def _reset_one(  # noqa: PLR0917
     k_kind, k_edge = jax.random.split(jax.random.fold_in(key, 1))
     kind = jax.random.uniform(k_kind, ()) < jnp.cumsum(shares)
     wanted = jnp.argmax(kind)
-    edges = (terrain == wanted) & jnp.any(kind)
-    forced = jnp.any(edges)
-    flat_edge = jax.random.categorical(k_edge, jnp.where(edges.reshape(-1), 0.0, -jnp.inf))
-    f_map, f_start, f_slot = jnp.unravel_index(flat_edge, edges.shape)
+    available = edge_count[wanted]
+    forced = jnp.any(kind) & (available > 0)
+    pick = jax.random.randint(k_edge, (), 0, jnp.maximum(available, 1))
+    flat_edge = edge_table[wanted, pick]
+    f_map, f_start, f_slot = jnp.unravel_index(flat_edge, terrain.shape)
     map_id = jnp.where(forced, f_map, map_id)
     start = jnp.where(forced, f_start, start).astype(jnp.int32)
     count = counts[map_id]
@@ -715,10 +730,24 @@ def _reset_batch(  # noqa: PLR0917
     vertical: jax.Array,
     terrain: jax.Array,
     shares: jax.Array,
+    edge_table: jax.Array,
+    edge_count: jax.Array,
 ) -> tuple[Any, ...]:
     def one(k: jax.Array) -> tuple[Any, ...]:
         return _reset_one(
-            k, centers, neighbors, counts, ranges, turn_rate, route_points, history, vertical, terrain, shares
+            k,
+            centers,
+            neighbors,
+            counts,
+            ranges,
+            turn_rate,
+            route_points,
+            history,
+            vertical,
+            terrain,
+            shares,
+            edge_table,
+            edge_count,
         )
 
     result: tuple[Any, ...] = jax.vmap(one)(keys)
@@ -756,12 +785,16 @@ def sight_share(state: Level0State, steps: int | None = None) -> jax.Array:
     steps = int(state.steps[0]) if steps is None else steps
     moments = jnp.arange(steps, dtype=jnp.float32) * state.dt[0]
 
-    def seen(s: Level0State, t: jax.Array) -> jax.Array:
+    def seen(s: Level0State, target_arc: jax.Array, t: jax.Array) -> jax.Array:
         me = _route_point(s.route, s.route_arc, MAX_SPEED * t)
-        target = _route_point(s.target_route, _arc(s.target_route), MAX_SPEED * t)
+        target = _route_point(s.target_route, target_arc, MAX_SPEED * t)
         return seen_from(s, _area_of(s.centers, s.area_count, me), target)
 
-    shares: jax.Array = jax.vmap(lambda s: jax.vmap(lambda t: seen(s, t))(moments).mean())(state)
+    def share(s: Level0State) -> jax.Array:
+        target_arc = _arc(s.target_route)
+        return jax.vmap(lambda t: seen(s, target_arc, t))(moments).mean()
+
+    shares: jax.Array = jax.vmap(share)(state)
     return shares
 
 
@@ -821,9 +854,9 @@ def reset_counted(
 
 def _draw(key: jax.Array, config: Level0Config) -> Level0State:
     """`config.batch` new episodes from `key`, with no validity rule."""
-    centers, neighbors, counts, visible, bounds, sight, half_width, terrain = (
-        jnp.asarray(a) for a in _map_arrays(config.maps())
-    )
+    arrays = _map_arrays(config.maps())
+    table, count_of = _edge_table(arrays[-1])
+    centers, neighbors, counts, visible, bounds, sight, half_width, terrain = (jnp.asarray(a) for a in arrays)
     shares = jnp.asarray([config.terrain_shares.get(k, 0.0) for k in TERRAIN_KINDS], jnp.float32)
     ranges = jnp.asarray([config.knob_ranges[name] for name in KNOBS], jnp.float32)
     route_points, history = _route_points(config), _history_length(config)
@@ -842,6 +875,8 @@ def _draw(key: jax.Array, config: Level0Config) -> Level0State:
         jnp.bool_(config.vertical_targets),
         terrain,
         shares,
+        jnp.asarray(table),
+        jnp.asarray(count_of),
     )
     batch = config.batch
     styles, timing = target_styles.draw(jax.random.fold_in(key, STYLE_STREAM), batch)
