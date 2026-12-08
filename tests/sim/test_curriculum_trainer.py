@@ -317,6 +317,8 @@ def test_a_batched_stage_stops_at_each_logged_step_and_logs_its_samples_per_seco
     env = Batched([0.5, 0.75, 0.9375, 0.875, 0.90625])
     CurriculumTrainer(tmp_path, {"one": env}, stages=(_stage("one", cap=11),), checkpoint_every=4, log_every=3).run()
     assert env.calls == [3, 1, 2, 2, 1, 2]  # to step 3 (log), 4 (checkpoint), 6 (log), 8 (both), 9, 11 (cap)
-    timing = [json.loads(line) for line in (tmp_path / "timing.jsonl").read_text().splitlines()]
+    lines = [json.loads(line) for line in (tmp_path / "timing.jsonl").read_text().splitlines()]
+    timing = [line for line in lines if line.get("phase") != "setup"]
     assert [line["step"] for line in timing] == [3, 4, 6, 8, 9, 11]
+    assert [line["stage"] for line in lines if line.get("phase") == "setup"] == ["one"]
     assert all(line["samples_per_second"] > 0 for line in timing)

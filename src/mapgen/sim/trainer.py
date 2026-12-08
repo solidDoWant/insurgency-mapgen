@@ -172,6 +172,9 @@ class TrainConfig(BaseModel):
     # Set at most one of the two.
     region_files: str | None = None
     region_count: int = Field(default=64, ge=1)
+    # A folder that keeps the sampled regions between starts (the curriculum run sets it to `regions/` in the run
+    # folder); a changed source, count, seed or split samples again.
+    region_cache: str | None = None
     # The stock maps the regions come from (all thirteen when empty): at least one held-out and one training map.
     region_maps: tuple[str, ...] = ()
     # `movement` trains the first sub-stage: the reward counts the path only (no hits), and each exam adds the
@@ -368,6 +371,7 @@ class Trainer:
             region_sources=self.sources,
             region_count=c.region_count,
             region_seed=c.seed,
+            region_cache=None if c.region_cache is None else Path(c.region_cache),
             reward_weights=dict(MOVEMENT_REWARD) if c.stage == "movement" else {"path_error": 0.01, "hit": 1.0},
         )
 

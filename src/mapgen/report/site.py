@@ -62,6 +62,8 @@ def timing(folder: Path) -> dict[int, float]:
     for line in base._read_text(path).splitlines():
         try:
             row = json.loads(line)
+            if row.get("phase") == "setup":
+                continue
             if base._is_number(row["step"]) and base._is_number(row["time"]):
                 found[int(row["step"])] = float(row["time"])
         except (ValueError, KeyError, TypeError):
