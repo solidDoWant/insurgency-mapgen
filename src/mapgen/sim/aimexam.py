@@ -41,7 +41,17 @@ import numpy as np
 from mapgen.analyze.output import dumps
 from mapgen.sim import level0env
 from mapgen.sim.curriculum import AIM_KINDS
-from mapgen.sim.level0env import VERTICAL_GAP, Level0Config, Level0State, Observation, Policy, Rollout, reset, step
+from mapgen.sim.level0env import (
+    MIN_SIGHT_SHARE,
+    VERTICAL_GAP,
+    Level0Config,
+    Level0State,
+    Observation,
+    Policy,
+    Rollout,
+    sight_scores,
+    step,
+)
 from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
 from mapgen.sim.target_styles import STYLES
 
@@ -65,8 +75,12 @@ _STATIC, _MOVING, _ABOVE, _BELOW = range(4)
 
 
 def aim_config(training: Level0Config) -> Level0Config:
-    """The training configuration with the reward of the aim stage: hits only."""
-    return replace(training, reward_weights={"path_error": 0.0, "hit": training.reward_weights["hit"]})
+    """The training configuration with the reward of the aim stage (hits only) and the sight rule of its setups."""
+    return replace(
+        training,
+        reward_weights={"path_error": 0.0, "hit": training.reward_weights["hit"]},
+        min_sight_share=MIN_SIGHT_SHARE,
+    )
 
 
 def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0State:
@@ -120,12 +134,20 @@ def _observe(state: Level0State) -> Observation:
     return observation
 
 
+def reset_counted(
+    key: jax.Array, config: Level0Config, kinds: jax.Array
+) -> tuple[Level0State, Observation, level0env.Setups]:
+    """`config.batch` new episodes whose targets are of `kinds`, and the setups kept and rejected for each map.
+
+    A setup whose target is out of sight for most of the episode (`Level0Config.min_sight_share`) is drawn again."""
+    state, _, setups = level0env.reset_counted(key, config, lambda s, k: with_kinds(s, kinds, k))
+    return state, _observe(state), setups
+
+
 def reset_kinds(key: jax.Array, config: Level0Config, kinds: jax.Array) -> tuple[Level0State, Observation]:
     """`config.batch` new episodes whose targets are of `kinds`."""
-    k_reset, k_kind = jax.random.split(key)
-    state, _ = reset(k_reset, config)
-    state = with_kinds(state, kinds, k_kind)
-    return state, _observe(state)
+    state, obs, _ = reset_counted(key, config, kinds)
+    return state, obs
 
 
 class ViewTrace(NamedTuple):
@@ -228,6 +250,7 @@ def aim_scores(played: Rollout, config: Level0Config) -> dict[str, float]:
     first = np.where(hits.any(axis=0), hits.argmax(axis=0) * config.dt, config.steps * config.dt)
     return {
         "hit_rate": float(hits.sum() / max(int(counted.sum()), 1)),
+        **sight_scores(played.info, config.dt),
         "time_to_first_hit": float(first.mean()),
         "return": float(np.mean(np.asarray(played.rewards).sum(axis=0))),
     }
@@ -256,13 +279,22 @@ def _style_scores(policy: Policy, training: Level0Config, batch: int, seed: int)
     return out
 
 
+def setup_counts(seed: int, config: Level0Config, kinds: jax.Array) -> dict[str, float]:
+    """How many setups the exam drew again (`rejected`), kept and could not make valid (`unmet`), for the
+    episodes `rollout` plays from `seed`."""
+    key = jax.random.split(jax.random.key(seed))[0]
+    setups = reset_counted(key, config, kinds)[2]
+    return level0env.setup_totals(setups)
+
+
 def kind_scores(policy: Policy, config: Level0Config, seed: int, kind: str | None = None) -> dict[str, float]:
     """`aim_scores` of one kind, or of every kind in turn when `kind` is None (the mean over kinds)."""
     names = KINDS if kind is None else (kind,)
     each = []
     for name in names:
         kinds = jnp.full(config.batch, KINDS.index(name), jnp.int32)
-        each.append(aim_scores(rollout(jax.random.key(seed), config, policy, kinds), config))
+        scored = aim_scores(rollout(jax.random.key(seed), config, policy, kinds), config)
+        each.append({**scored, **setup_counts(seed, config, kinds)})
     return {key: float(np.mean([e[key] for e in each])) for key in each[0]}
 
 
@@ -287,15 +319,18 @@ def _rules(results: dict[str, Any]) -> dict[str, Any]:
     policy, bench, warm = results["policy"], results["benchmark"], results["warm_start"]
     near_benchmark = {
         k: all(
-            policy[k][s]["hit_rate"] >= bench[k][s]["hit_rate"] - HIT_MARGIN
+            policy[k][s]["hit_rate_in_sight"] >= bench[k][s]["hit_rate_in_sight"] - HIT_MARGIN
             and policy[k][s]["time_to_first_hit"] <= bench[k][s]["time_to_first_hit"] + TIME_MARGIN
             for s in SETTINGS
         )
         for k in KINDS
     }
-    beats_warm_start = {k: policy[k]["mixed"]["hit_rate"] > warm[k]["mixed"]["hit_rate"] for k in KINDS}
+    beats_warm_start = {
+        k: policy[k]["mixed"]["hit_rate_in_sight"] > warm[k]["mixed"]["hit_rate_in_sight"] for k in KINDS
+    }
     monotone = {
-        k: all(a <= b for a, b in itertools.pairwise(policy[k][s]["hit_rate"] for s in ORDERED_SETTINGS)) for k in KINDS
+        k: all(a <= b for a, b in itertools.pairwise(policy[k][s]["hit_rate_in_sight"] for s in ORDERED_SETTINGS))
+        for k in KINDS
     }
     return {
         "near_benchmark": near_benchmark,

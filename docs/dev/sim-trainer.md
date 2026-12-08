@@ -196,6 +196,12 @@ The moving target draws a movement style for each episode and may switch style e
 
 The curriculum declares the hit rate of each kind (at least the scripted benchmark's, on the hold-out maps) and the return (above the warm start, on the training maps) as the rules the trainer checks. The results are deterministic JSON (`aim_exam`, with a schema version).
 
+### Episodes need the target in sight
+
+The aim and move-and-shoot stages and their exams draw a setup again when the target is in sight for less than `MIN_SIGHT_SHARE` (0.3) of the steps. The check walks the agent and the target along their routes at `MAX_SPEED` and uses the sight test of the environment (`level0env.sight_share`). A setup is drawn at most 8 times. `Level0Config.min_sight_share` turns the rule on (0 is off); the exam configuration of every stage turns it on, so the held-out set follows the same rule as training. The positional stage keeps its hidden start. Its setup must have an opening that the target's eye sees, at least 100 units away, so a peek can show the target (`positionalexam.peekable`). The scripted positional controller reads only the sight-limited memory of the target. Before it has seen the target it tries the two sides in turn.
+
+Every exam reports the hit measures of the steps with the target in sight: `hit_rate_in_sight` (hits divided by the counted steps in sight), `hits_per_visible_second` and `sight_share`, next to the plain `hit_rate`. The pass rules of the aim, move-and-shoot and positional stages compare `hit_rate_in_sight`. The exams also report `setups_kept`, `setups_rejected` and `setups_unmet` (setups still invalid after the last draw). The stage page shows `setups_rejected`.
+
 ## The move-and-shoot sub-stage
 
 The third level-0 sub-stage trains a bot to follow its route and fire at a walking target (`mapgen.sim.shootstage.MoveAndShootEnvironment`). It may keep walking while it fires (strafe-shooting) or stop and fire (stop-to-shoot). It chooses which, because only the primitives are programmed. The reward counts outcomes only: the hit weight (1) for each hit, minus 0.01 for each unit from the route's point of that moment. The stage uses the same motor as the played rounds, so the speed limit, reaction time, aim spread and tracking lag apply to every action. The simulator has no speed-dependent spread yet, because the game's formula is not measured. The stage starts from the checkpoint of the aim sub-stage, or from a new network. The cap is `shoot_iterations` steps. The target never fires, so the reward has no damage-taken term yet.
