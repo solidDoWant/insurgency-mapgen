@@ -177,6 +177,7 @@ KEYS: Final = (
             "speed/speed_sprint",
             "speed/frac_side_move",
             "speed/frac_back_move",
+            "turning/*",
             "suppression/suppression_resistance",
             "suppression/suppression_recovery_rate",
             "damage/damagehitgroups/*",
