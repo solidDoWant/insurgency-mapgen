@@ -155,6 +155,10 @@ corpus-check: ## Run the corpus tests against the official corpus (MAPGEN_CORPUS
 	@[ "$${MAPGEN_LIVE_TESTS:-}" = 1 ] || { echo "corpus-check: the corpus tests skip unless MAPGEN_LIVE_TESTS=1 is set: run 'MAPGEN_LIVE_TESTS=1 make corpus-check'" >&2; exit 1; }
 	MAPGEN_CORPUS_MAPS="$(MAPS)" $(UV_RUN) pytest -m corpus --durations=0
 
+.PHONY: dashboard-shots
+dashboard-shots: ## Save full-page PNGs of the dashboard at 1920 and 1440 px: make dashboard-shots [RUN=run-folder] [OUT=/tmp/dashboard-shots].
+	./scripts/screenshot-dashboard.sh $(RUN) $(OUT)
+
 .PHONY: corpus-ranges
 corpus-ranges: ## Rewrite src/mapgen/generate/corpus_ranges.json (the ranges the prompts quote) from the corpus on the VM: runs `mapgen corpus run` into build/corpus-run first. Commit the result.
 	$(UV_RUN) mapgen corpus run --out build/corpus-run
