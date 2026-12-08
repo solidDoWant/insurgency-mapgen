@@ -1636,7 +1636,10 @@ def _sim_dashboard(arguments: argparse.Namespace) -> int:
             from mapgen.report import live  # noqa: PLC0415
 
             live.serve(
-                arguments.run_dir, arguments.port, lambda url: print(f"Serving {url} (Ctrl-C stops)", flush=True)
+                arguments.run_dir,
+                arguments.port,
+                lambda url: print(f"Serving {url} (Ctrl-C stops)", flush=True),
+                arguments.host,
             )
             return 0
         if arguments.site:
@@ -1701,6 +1704,12 @@ def _add_dashboard_parser(sim_commands: "argparse._SubParsersAction[argparse.Arg
         help="serve the live dashboard of the run folder on 127.0.0.1 and update it while the trainer writes",
     )
     parser.add_argument("--port", type=int, default=8000, help="the port of --serve (default 8000)")
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="the address --serve binds to and accepts in the Host header (default 127.0.0.1; "
+        "use the WSL address to open the page from Windows)",
+    )
     parser.set_defaults(handler=_sim_dashboard)
 
 

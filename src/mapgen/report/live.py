@@ -1,11 +1,13 @@
 """The live training dashboard: a local server over a run folder that the trainer is still writing.
 
-It serves the pages of `mapgen.report.site`, drawn again from the folder at every request, plus small JSON
+It serves the pages of `mapgen.report.site`, built in the background whenever the folder changes (a request only
+reads the latest build), plus small JSON
 endpoints that `live.js` polls to update progress, stage states and curves in place. Extras that exist only
 here (the progress panel, the stage facts, the metric explorer) are added to the pages, so the static site
 stays as it was.
 
-The server binds to 127.0.0.1, answers only GET and HEAD, reads only the run folder and serves a file only
+The server binds to 127.0.0.1 (or the address of `--host`), answers only GET and HEAD, reads only the run
+folder and serves a file only
 from `replays/` and `checkpoints/` inside it. Every text from the folder is escaped on the server, and the
 script writes it with `textContent`. The only inputs are the run folder files, so a half-written last line of
 `metrics.jsonl` is skipped instead of being an error.
@@ -19,6 +21,7 @@ import json
 import mimetypes
 import re
 import statistics
+import threading
 import time
 from collections.abc import Callable
 from html import escape
@@ -39,6 +42,7 @@ ALLOWED_HOSTS: Final = frozenset({"127.0.0.1", "localhost"})
 LIVE_SECONDS: Final = 30.0  # a run that wrote nothing for longer than this (and 3 log intervals) has stopped
 DOWNTIME_FACTOR: Final = 5.0  # a log interval this many times longer than the usual one is a stop, not slow work
 RATE_WINDOW: Final = 20
+POLL_SECONDS: Final = 1.0  # how often the page cache looks for a changed run folder
 # What the trainer writes when it computes it; the page says "not recorded" for the ones a folder lacks.
 EXPECTED_METRICS: Final = (
     "bc_loss",
@@ -281,26 +285,73 @@ def _metrics_page(run: site.Run) -> str:
     return site._page(run, "Metrics", "metrics.html", body)
 
 
-def render_page(folder: Path, name: str) -> str | None:
-    """The live page `name` drawn from the folder now, or None when there is no such page."""
+def render_pages(folder: Path) -> dict[str, str]:
+    """Every live page drawn from the folder now, by file name."""
     run = site._load(folder, folder / "_live", live=True)
     pages = site.build_pages(run)
     pages["metrics.html"] = _metrics_page(run)
     pages[player.PAGE] = site.player_page(run, live=True)
-    html = pages.get(name)
-    if html is None:
-        return None
-    extra = ""
-    if name in ("index.html", "run.html"):
-        extra = _panel(progress(folder, time.time()))
-    if name.startswith("stage-"):
-        entries = {site.slug(e["stage"]): e for e in stages_document(folder)["stages"]}
-        entry = entries.get(name.removeprefix("stage-").removesuffix(".html"))
-        extra = _stage_facts(entry) if entry else ""
-    html = html.replace("<main>", f"<main>{extra}", 1)
-    return html.replace(
-        '<script src="site.js"></script>', '<script src="site.js"></script><script src="live.js"></script>', 1
-    )
+    panel = _panel(progress(folder, time.time()))
+    entries = {site.slug(e["stage"]): e for e in stages_document(folder)["stages"]}
+    out = {}
+    for name, page in pages.items():
+        extra = ""
+        if name in ("index.html", "run.html"):
+            extra = panel
+        elif name.startswith("stage-"):
+            entry = entries.get(name.removeprefix("stage-").removesuffix(".html"))
+            extra = _stage_facts(entry) if entry else ""
+        html = page.replace("<main>", f"<main>{extra}", 1)
+        out[name] = html.replace(
+            '<script src="site.js"></script>', '<script src="site.js"></script><script src="live.js"></script>', 1
+        )
+    return out
+
+
+def render_page(folder: Path, name: str) -> str | None:
+    """The live page `name` drawn from the folder now, or None when there is no such page."""
+    return render_pages(folder).get(name)
+
+
+class PageCache:
+    """The latest built pages. One thread rebuilds them when the run folder changes; requests only read.
+
+    The first build happens in `__init__`, so the server never answers before it has pages. A failed
+    rebuild (a file half written) keeps the last good pages and is tried again at the next change.
+    """
+
+    def __init__(self, folder: Path, interval: float = POLL_SECONDS) -> None:
+        self.folder = folder
+        self.interval = interval
+        self.pages: dict[str, str] = {}
+        self.error: str | None = None
+        self.revision = ""
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self.refresh()
+
+    def refresh(self) -> None:
+        try:
+            revision = _revision(self.folder)
+            if revision == self.revision and self.pages:
+                return
+            self.pages = render_pages(self.folder)
+            self.revision = revision
+            self.error = None
+        except (base.DashboardError, OSError) as error:
+            self.error = str(error)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread.is_alive():
+            self._thread.join()
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self.interval):
+            self.refresh()
 
 
 def _json_bytes(document: Any) -> bytes:
@@ -331,7 +382,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]")
-        if host not in ALLOWED_HOSTS:
+        if host not in self.server.allowed_hosts:
             self._send(HTTPStatus.FORBIDDEN, b"forbidden\n", "text/plain; charset=utf-8")
             return
         path = unquote(urlsplit(self.path).path)
@@ -361,7 +412,10 @@ class _Handler(BaseHTTPRequestHandler):
             kind = "text/css" if path.endswith(".css") else "text/javascript"
             self._send(HTTPStatus.OK, source.read_bytes(), f"{kind}; charset=utf-8")
         elif re.fullmatch(r"/[A-Za-z0-9_.-]+\.html", path):
-            html = render_page(folder, path[1:])
+            cache = self.server.cache
+            html = cache.pages.get(path[1:])
+            if cache.error is not None:
+                raise base.DashboardError(cache.error)
             if html is None:
                 self._missing()
             else:
@@ -401,22 +455,34 @@ class _Handler(BaseHTTPRequestHandler):
 class LiveServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, folder: Path, port: int) -> None:
-        super().__init__((HOST, port), _Handler)
+    def __init__(self, folder: Path, port: int, host: str = HOST) -> None:
+        super().__init__((host, port), _Handler)
         self.folder = folder
+        self.cache = PageCache(folder)
+        self.allowed_hosts = ALLOWED_HOSTS | {host}
+
+    def serve_forever(self, poll_interval: float = 0.5) -> None:
+        self.cache.start()
+        try:
+            super().serve_forever(poll_interval)
+        finally:
+            self.cache.stop()
 
 
-def make_server(folder: Path, port: int = 8000) -> LiveServer:
-    """A server on 127.0.0.1 for the run folder; port 0 picks a free port (see `server_address`)."""
+def make_server(folder: Path, port: int = 8000, host: str = HOST) -> LiveServer:
+    """A server for the run folder, on 127.0.0.1 unless `host` says otherwise; port 0 picks a free port.
+
+    A request is answered only when its Host header names the loopback address, `localhost` or `host`.
+    """
     if not folder.is_dir():
         raise base.DashboardError(f"{folder} is not a folder")
-    return LiveServer(folder, port)
+    return LiveServer(folder, port, host)
 
 
-def serve(folder: Path, port: int, announce: Callable[[str], None]) -> None:
+def serve(folder: Path, port: int, announce: Callable[[str], None], host: str = HOST) -> None:
     """Serve until Ctrl-C, then close the socket."""
-    server = make_server(folder, port)
-    announce(f"http://{HOST}:{server.server_address[1]}/")
+    server = make_server(folder, port, host)
+    announce(f"http://{host}:{server.server_address[1]}/")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

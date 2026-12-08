@@ -1,5 +1,6 @@
 import json
 import threading
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
@@ -167,7 +168,11 @@ def test_a_half_written_last_line_is_skipped(folder: Path, base_url: str) -> Non
 
 def test_a_malformed_line_in_the_middle_is_reported_not_served(folder: Path, base_url: str) -> None:
     (folder / "metrics.jsonl").write_text("not json\n" + _row(20), encoding="utf-8")
+    deadline = time.monotonic() + 10
     status, body, _ = _get(base_url + "/index.html")
+    while status != 503 and time.monotonic() < deadline:
+        time.sleep(0.2)
+        status, body, _ = _get(base_url + "/index.html")
     assert status == 503
     assert b"line 1" in body
 
@@ -249,3 +254,66 @@ def test_the_serve_flag_serves_and_ctrl_c_stops_it(folder: Path, monkeypatch: py
     monkeypatch.setattr(live.LiveServer, "serve_forever", interrupt)
     assert main(["sim", "dashboard", str(folder), "--serve", "--port", "0"]) == 0
     assert seen[0][0] == "127.0.0.1"
+
+
+def test_a_folder_with_many_replays_answers_every_request_within_a_second(
+    folder: Path, base_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for number in range(1200):
+        step = 10 + number % 12
+        (folder / "replays" / f"step-{step:08d}.episode-{number:04d}.light.json").write_text("{}", encoding="utf-8")
+    server = live.make_server(folder, 0)
+    built: list[int] = []
+    real = live.render_pages
+
+    def counted(path: Path) -> dict[str, str]:
+        built.append(1)
+        return real(path)
+
+    monkeypatch.setattr(live, "render_pages", counted)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        for path in ("/", "/index.html", "/api/progress", "/api/metrics"):
+            started = time.monotonic()
+            assert _get(url + path)[0] == 200
+            assert time.monotonic() - started < 1.0, path
+        assert built == []
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_a_page_is_built_again_only_when_the_folder_changes(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+    real = live.render_pages
+
+    def counted(path: Path) -> dict[str, str]:
+        calls.append(1)
+        return real(path)
+
+    monkeypatch.setattr(live, "render_pages", counted)
+    cache = live.PageCache(folder)
+    cache.refresh()
+    cache.refresh()
+    assert len(calls) == 1
+    with (folder / "metrics.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(_row(30, entropy=1.4))
+    cache.refresh()
+    assert len(calls) == 2
+
+
+def test_the_host_option_binds_and_accepts_that_address(folder: Path) -> None:
+    server = live.make_server(folder, 0, "127.0.0.2")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.2:{server.server_address[1]}/"
+        assert _get(url)[0] == 200
+        assert _get(url, host="10.9.9.9")[0] == 403
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
