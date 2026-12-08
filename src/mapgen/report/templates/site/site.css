@@ -339,6 +339,8 @@ td.num, th.num { text-align: right; font-family: var(--f-mono); }
 /* pass-rule table */
 .verdict { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; margin-bottom: .8rem; }
 .verdict .score { font: 700 1.5rem/1 var(--f-display); }
+.verdict .score.warn { color: var(--warn); }
+.rule-note { font-size: .8rem; }
 .rules td { padding-top: .6rem; padding-bottom: .6rem; }
 .rules .rule { min-width: 12rem; }
 .mcell { min-width: 150px; }

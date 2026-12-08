@@ -19,6 +19,7 @@ import pytest
 from mapgen.report import site
 from mapgen.report.headless_browser import Browser, find_browser, launch
 from mapgen.report.site_charts import HLine, Series, line_chart
+from mapgen.sim.curriculum import CURRICULUM, TERRAIN_KINDS, curriculum_json
 
 pytestmark = pytest.mark.browser
 
@@ -366,3 +367,66 @@ def test_a_noisy_run_shows_at_most_three_alerts_and_the_timeline_in_the_first_sc
     with browser.open((out / "index.html").as_uri(), 1920, 1080) as page:
         assert page.evaluate("document.querySelectorAll('.alert').length") <= 3
         assert page.evaluate("document.querySelector('.track').getBoundingClientRect().bottom") <= 1080
+
+
+@pytest.fixture(scope="module")
+def margins_site(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A movement run whose exam has a zero-against-zero fall rate, a large and a small time margin and no ladder."""
+    root = tmp_path_factory.mktemp("margins")
+    run = root / "run"
+    run.mkdir()
+    (run / "curriculum.json").write_text(json.dumps(curriculum_json(CURRICULUM)), encoding="utf-8")
+    kinds = [k for k in TERRAIN_KINDS if k != "ladder"]
+
+    def scores(reach: float, time: float) -> dict[str, float]:
+        out: dict[str, float] = {"return": 1.0}
+        for k in kinds:
+            out |= {f"reach_rate_{k}": reach, f"time_{k}": time, f"fall_rate_{k}": 0.0, f"episodes_{k}": 66.0}
+        out["episodes_ladder"] = 0.0
+        return out
+
+    policy, scripted = scores(0.906, 10.513), scores(0.8, 11.026)
+    policy["time_drop"], scripted["time_drop"] = 5.0, 5.4  # a small share of the reference
+    exam = {
+        "stage": "level0-1-movement",
+        "step": 3,
+        "phase": "ppo",
+        "training": {"policy": policy, "scripted": scripted},
+        "holdout": {"policy": policy, "scripted": scripted, "spread": dict.fromkeys(policy, 0.01)},
+    }
+    (run / "exams.json").write_text(json.dumps({"exams": [exam]}), encoding="utf-8")
+    out = root / "site"
+    site.write_site(run, out)
+    return out
+
+
+ROWS = (
+    "(() => Object.fromEntries([...document.querySelectorAll('table.rules tbody tr')].map(r => [r.cells[0]"
+    ".childNodes[0].textContent, [r.cells[3].innerText.trim(), r.querySelector('.mbar i') ? "
+    "r.querySelector('.mbar i').getBoundingClientRect().width / r.querySelector('.mbar').getBoundingClientRect().width"
+    " : null, r.cells[0].innerText]])))()"
+)
+
+
+def test_the_rules_table_shows_best_possible_scaled_bars_and_a_headline_that_is_not_green(
+    browser: Browser, margins_site: Path
+) -> None:
+    with browser.open((margins_site / "stage-level0-1-movement.html").as_uri(), 1920, 1080) as page:
+        rows = page.evaluate(ROWS)
+        fall = next(v for k, v in rows.items() if "Fall rate on flat" in k)
+        time_ = next(v for k, v in rows.items() if "Time to goal on flat" in k)
+        reach = next(v for k, v in rows.items() if "Reach rate on flat" in k)
+        assert "best possible" in fall[0]
+        assert fall[1] == pytest.approx(0.5, abs=0.02)  # the full bar is half the track: it fills the good side
+        assert time_[0].endswith(" s")
+        assert "+0.513" in time_[0]
+        assert "+0.106" in reach[0]
+        assert time_[1] < reach[1]  # same-looking absolute margins no longer fill the same bar
+        assert "lower is better" in time_[2]
+        assert page.evaluate("document.querySelector('.verdict .score').className").split()[-1] == "warn"
+        assert re.search(r"of \d+", page.text(".verdict .score"))
+        assert "not measured" in page.text(".verdict")
+        assert "not measured" in page.text("table.rules")
+        shot = margins_site / "stage.png"
+        page.screenshot(1920, 1080, shot)
+        assert shot.stat().st_size > 0

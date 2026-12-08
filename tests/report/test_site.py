@@ -446,3 +446,101 @@ def test_level1_stage_page_shows_the_exam_observations_and_names_the_missing_fie
     assert "not measured: damage below a kill &lt;b&gt;" in html
     level0 = [d["name"] for d in _curriculum() if d.get("level") == 0]
     assert "exam observations" not in _text(out / f"stage-{site.slug(level0[0])}.html")
+
+
+def _movement_decl() -> dict[str, Any]:
+    metrics = [
+        {"key": "fall_rate_flat", "label": "Fall rate", "better": "lower", "unit": ""},
+        {"key": "time_flat", "label": "Time", "better": "lower", "unit": " s"},
+        {"key": "reach_rate_flat", "label": "Reach", "better": "higher", "unit": ""},
+        {"key": "time_ladder", "label": "Time ladder", "better": "lower", "unit": " s"},
+    ]
+    rules = [
+        {
+            "metric": "fall_rate_flat",
+            "reference": "scripted",
+            "margin": 0.0,
+            "split": "holdout",
+            "count_key": "episodes_flat",
+            "text": "fall rule",
+        },
+        {
+            "metric": "time_flat",
+            "reference": "scripted",
+            "margin": 0.0,
+            "split": "holdout",
+            "count_key": "episodes_flat",
+            "text": "time rule",
+        },
+        {
+            "metric": "reach_rate_flat",
+            "reference": "scripted",
+            "margin": 0.0,
+            "split": "holdout",
+            "count_key": "episodes_flat",
+            "text": "reach rule",
+        },
+        {
+            "metric": "time_ladder",
+            "reference": "scripted",
+            "margin": 0.0,
+            "split": "holdout",
+            "count_key": "episodes_ladder",
+            "text": "ladder rule",
+        },
+    ]
+    return {"metrics": metrics, "rules": rules}
+
+
+def _movement_exam() -> dict[str, Any]:
+    policy = {
+        "fall_rate_flat": 0.0,
+        "time_flat": 10.513,
+        "reach_rate_flat": 0.906,
+        "episodes_flat": 66.0,
+        "episodes_ladder": 0.0,
+    }
+    scripted = {"fall_rate_flat": 0.0, "time_flat": 11.026, "reach_rate_flat": 0.8, "episodes_flat": 66.0}
+    return {"holdout": {"policy": policy, "scripted": scripted}}
+
+
+def _movement_rows(html: str) -> dict[str, str]:
+    rows = re.findall(r"<tr><td class=\"rule\">.*?</tr>", html, flags=re.S)
+    return {
+        name: next(r for r in rows if name in r) for name in ("fall rule", "time rule", "reach rule", "ladder rule")
+    }
+
+
+def test_zero_against_zero_is_best_possible_with_a_full_bar() -> None:
+    row = _movement_rows(site._rules_table(site._check(_movement_decl(), _movement_exam(), None), 1))["fall rule"]
+    assert "best possible" in row
+    assert "--w:1" in row
+    assert "+0.000" not in row
+
+
+def test_bars_scale_per_rule_and_margins_carry_units() -> None:
+    rows = _movement_rows(site._rules_table(site._check(_movement_decl(), _movement_exam(), None), 1))
+    assert "--w:1" not in rows["time rule"]  # +0.513 s of 11 s is a small share
+    assert "+0.513 s" in rows["time rule"]
+    assert "+0.106<" in rows["reach rule"]
+    widths = {k: re.search(r"--w:([0-9.]+)", v) for k, v in rows.items()}
+    time_w, reach_w = widths["time rule"], widths["reach rule"]
+    assert time_w is not None
+    assert reach_w is not None
+    assert float(time_w.group(1)) < float(reach_w.group(1))
+
+
+def test_rows_say_lower_is_better_and_show_episodes_and_noise_band() -> None:
+    rows = _movement_rows(site._rules_table(site._check(_movement_decl(), _movement_exam(), None), 1))
+    assert "lower is better" in rows["time rule"]
+    assert "lower is better" not in rows["reach rule"]
+    assert "on 66 episodes" in rows["time rule"]
+    assert "noise band" in rows["time rule"]
+
+
+def test_headline_counts_unmeasured_rules_and_is_not_green() -> None:
+    html = site._rules_table(site._check(_movement_decl(), _movement_exam(), None), 1)
+    assert "3 of 4" in html
+    assert "1 not measured" in html
+    assert 'class="score warn"' in html
+    assert "not measured: time_ladder" in _movement_rows(html)["ladder rule"]

@@ -195,6 +195,7 @@ def _exams_of(run: Run, name: str) -> list[dict[str, Any]]:
 def _check(decl: dict[str, Any], exam: dict[str, Any], warm: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Each rule of the stage against one exam: values, the achieved margin and whether it holds."""
     better = {m["key"]: m["better"] for m in decl["metrics"]}
+    units = {m["key"]: m.get("unit", "") for m in decl["metrics"]}
     results = []
     for rule in decl["rules"]:
         key, split = rule["metric"], rule["split"]
@@ -217,6 +218,9 @@ def _check(decl: dict[str, Any], exam: dict[str, Any], warm: dict[str, Any] | No
         needed = sign * rule["margin"] if rule["reference"] == "value" else rule["margin"]
         if rule["reference"] == "value":
             achieved, needed = sign * got, sign * rule["margin"]
+        # What a margin is measured against: the reference value, or the noise band when the reference is zero.
+        band = noise_band(exam, split, key, got)
+        scale = abs(rule["margin"]) if rule["reference"] == "value" else max(abs(ref), band)
         results.append(
             {
                 "rule": rule,
@@ -225,6 +229,13 @@ def _check(decl: dict[str, Any], exam: dict[str, Any], warm: dict[str, Any] | No
                 "achieved": achieved - needed,
                 "ok": achieved >= needed - 1e-9,
                 "needed": needed,
+                "better": better[key],
+                "unit": units[key],
+                "scale": scale,
+                "band": band,
+                "episodes": None if count_key is None else _score(exam, split, "policy", count_key),
+                # Both at the best possible value of a "count of bad events" statistic: nothing left to gain.
+                "ideal": better[key] == "lower" and rule["reference"] != "value" and got == 0.0 and ref == 0.0,
             }
         )
     return results
@@ -612,7 +623,7 @@ def _margin_width(check: dict[str, Any]) -> float:
     if check["achieved"] is None:
         return 0.0
     rule = check["rule"]
-    threshold = abs(float(rule["margin"]))
+    threshold = float(check.get("scale") or abs(float(rule["margin"])))
     if threshold == 0:
         return 0.0 if check["achieved"] == 0 else 1.0
     return round(min(1.0, abs(float(check["achieved"])) / threshold / MARGIN_FULL), 3)
@@ -631,8 +642,18 @@ def _judged_exam(decl: dict[str, Any], exams: list[dict[str, Any]]) -> tuple[dic
     return (best if best is not None else exams[-1]), {**decl, "rules": code.as_json()["rules"]}
 
 
+def _margin_text(c: dict[str, Any]) -> str:
+    """The margin cell text: the signed margin with its unit, or a plain statement at the best possible value."""
+    if c.get("ideal"):
+        return "best possible"
+    unit = c.get("unit", "")
+    return f"{c['achieved']:+.3f}{escape(unit)}"
+
+
 def _rules_table(checks: list[dict[str, Any]], step: int) -> str:
-    holds = sum(1 for c in checks if c["ok"])
+    unmeasured = sum(1 for c in checks if c.get("not_measured"))
+    holds = sum(1 for c in checks if c["ok"] and not c.get("not_measured"))
+    total = len(checks)
     rows = []
     for c in checks:
         if c.get("not_measured"):
@@ -644,10 +665,18 @@ def _rules_table(checks: list[dict[str, Any]], step: int) -> str:
             continue
         # A rule against a fixed value has no reference measurement: its reference is the value itself.
         ref = c["rule"]["margin"] if c["rule"]["reference"] == "value" else c["ref"]
-        achieved = "" if c["achieved"] is None else f"{c['achieved']:+.3f}"
-        width = _margin_width(c)
+        achieved = "" if c["achieved"] is None else _margin_text(c)
+        width = 1.0 if c.get("ideal") else _margin_width(c)
+        notes = []
+        if c.get("better") == "lower":
+            notes.append("lower is better")
+        if c.get("episodes") is not None:
+            notes.append(f"on {int(c['episodes'])} episodes")
+        if c.get("band"):
+            notes.append(f"noise band {number(c['band'])}{escape(c.get('unit', ''))}")
+        note = f'<div class="muted rule-note">{escape(", ".join(notes))}</div>' if notes else ""
         rows.append(
-            f'<tr><td class="rule">{escape(c["rule"]["text"])}</td>'
+            f'<tr><td class="rule">{escape(c["rule"]["text"])}{note}</td>'
             f'<td class="num" data-label="Policy">{"" if c["got"] is None else number(c["got"])}</td>'
             f'<td class="num" data-label="Reference">{"" if ref is None else number(ref)}</td>'
             f'<td class="mcell"><div class="mwrap"><span class="mbar {"pos" if c["ok"] else "neg"}" '
@@ -655,15 +684,22 @@ def _rules_table(checks: list[dict[str, Any]], step: int) -> str:
             f'<span class="mval {"ok" if c["ok"] else "no"}">{achieved}</span></div></td>'
             f'<td><span class="pill {"ok" if c["ok"] else "no"}">{"✔ holds" if c["ok"] else "✘ fails"}</span></td></tr>'
         )
+    summary = f"{holds} of {total}"
+    tail = f"rules hold, {unmeasured} not measured." if unmeasured else "rules hold."
+    state = "no" if holds + unmeasured < total else ("warn" if unmeasured else "ok")
     return (
-        f'<div class="panel"><div class="verdict"><span class="score {"ok" if holds == len(checks) else "no"}">'
-        f"{holds} of {len(checks)}</span><span>rules hold.</span>"
-        f'<span class="muted">Pass rule: every line below must hold on the best checkpoint (step {step}).</span></div>'
+        f'<div class="panel"><div class="verdict"><span class="score {state}">'
+        f"{summary}</span><span>{tail}</span>"
+        f'<span class="muted">Pass rule: every measured line below must hold on the best checkpoint '
+        f"(step {step}).</span></div>"
         '<div class="table-wrap"><table class="rules"><thead><tr><th>Rule</th><th class="num">Policy</th>'
         '<th class="num">Reference</th><th>Margin</th><th>Verdict</th></tr></thead>'
         f"<tbody>{''.join(rows)}</tbody></table></div>"
         '<p class="scale-note">Margin bar: centred on zero (just passing); red to the left fails, green to the '
-        "right holds. Bar length is the margin as a share of the pass threshold, full at ±60%.</p></div>"
+        "right holds. Bar length is the margin as a share of the reference value (or of the noise band when the "
+        "reference is zero), full at ±60%. A statistic that counts bad events and is zero in both shows "
+        "&ldquo;best possible&rdquo; and a full bar. Margins carry their unit: seconds for time, a fraction "
+        "for rates.</p></div>"
     )
 
 
