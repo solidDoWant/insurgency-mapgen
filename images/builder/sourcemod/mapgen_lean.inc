@@ -39,18 +39,24 @@ bool g_leanHeadRead = false;
 void LeanAddTries()
 {
     float station[3];
-    if (!MeasureStation("measure_jump", station))
+    bool found = MeasureStation("measure_jump", station);
+    int before = g_measureTries;
+    if (found)
     {
-        return;
-    }
-    for (int stance = 0; stance < sizeof(STANCE_NAMES); stance++)
-    {
-        for (int lean = 0; lean < sizeof(MEASURE_LEAN_NAMES); lean++)
+        for (int stance = 0; stance < sizeof(STANCE_NAMES); stance++)
         {
-            // The stance rides in the try's height, the lean in its input.
-            MeasureAdd(MEASURE_LEAN, station, stance, lean, "");
+            for (int lean = 0; lean < sizeof(MEASURE_LEAN_NAMES); lean++)
+            {
+                // The stance rides in the try's height, the lean in its input.
+                MeasureAdd(MEASURE_LEAN, station, stance, lean, "");
+            }
         }
     }
+    // Says why a run that names the lean step plans no lean try: no station, or the step not chosen.
+    char steps[256];
+    g_measureSteps.GetString(steps, sizeof(steps));
+    LogToGame("mapgen_puppet lean_plan station=%d chosen=%d added=%d steps=%s", found,
+        MeasureStepChosen(MEASURE_STEP_LEAN), g_measureTries - before, steps);
 }
 
 // The lean buttons of try `t`.

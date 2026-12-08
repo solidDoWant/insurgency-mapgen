@@ -230,6 +230,22 @@ RUNS: dict[str, Any] = {
 }
 
 
+def _every_step(runs: dict[str, Any]) -> dict[str, Any]:
+    """``runs`` with a step line, before the last line, for each step a run names and has no line for."""
+    planned = {run.name: run for lane in ec.plan(WEAPONS) for run in lane}
+    out: dict[str, Any] = {}
+    for name, lines in runs.items():
+        if name in planned and isinstance(lines, list):
+            missing = ec.missing_steps(planned[name], lines)
+            out[name] = [*lines[:-1], *(_step(step) for step in missing), lines[-1]]
+        else:
+            out[name] = lines
+    return out
+
+
+RUNS = _every_step(RUNS)
+
+
 def _seen(tmp_path: Path) -> list[dict[str, str]]:
     return [json.loads(line) for line in (tmp_path / "seen.jsonl").read_text().splitlines()]
 
@@ -262,14 +278,33 @@ def test_every_run_plays_with_its_settings_and_the_results_hold_every_run(tmp_pa
     measure = json.loads((folder / "measure.json").read_text())
     assert measure["jump_apex"]["value"] == 49.75
     assert measure["fire_control"]["shots_in_line"] == 0
-    assert [s["name"] for s in measure["steps"]] == [
+    # Every planned step wrote a step line (the fakes add the ones a run above leaves out).
+    assert {s["name"] for s in measure["steps"]} == {
+        "breakable",
         "crouch",
+        "crouch_gap",
+        "door",
+        "door_shot",
+        "drop_life",
+        "drop_limit",
         "fire_control",
         "grenade",
+        "grenade_cancel",
+        "grenade_death",
         "jump",
+        "ladder",
+        "ladder_exit",
+        "lean",
+        "mantle",
         "pickup",
+        "pickup_load",
+        "rack",
+        "rack_kit",
+        "reload_empty",
+        "reload_interrupt",
         "reload_tactical",
-    ]
+        "slide",
+    }
     assert measure["crouch_eye"] == {"value": 44.0, "tries": 1}
     assert [(p["weapon"], p["picked"]) for p in measure["pickup"]] == [("weapon_ump45", "yes")]
     assert [(g["weapon"], g["distance"]) for g in measure["grenade"]] == [("weapon_m67", 812.5)]
@@ -282,6 +317,21 @@ def test_every_run_plays_with_its_settings_and_the_results_hold_every_run(tmp_pa
     aim_range = json.loads((folder / "aim_range.json").read_text())
     assert [(g["distance"], g["shots"]) for g in aim_range["groups"]] == [(250.0, 1)]
     assert "aim_range.json" in result.files
+
+
+def test_a_planned_step_that_wrote_no_step_line_fails_the_check_and_is_named(tmp_path: Path) -> None:
+    ladder = [line for line in RUNS["ladder"] if "name=lean " not in line]
+    acts, _ = _setup(tmp_path, {**RUNS, "ladder": ladder})
+    result = _check(acts)
+    assert result.status == "runs_failed"
+    assert result.errors == ["ladder: planned steps wrote no step line: lean"]
+
+
+def test_a_failed_step_still_counts_as_a_step_that_ran(tmp_path: Path) -> None:
+    ladder = [line.replace("status=ok reason=none", "status=failed reason=stance") for line in RUNS["ladder"]]
+    acts, _ = _setup(tmp_path, {**RUNS, "ladder": ladder})
+    result = _check(acts)
+    assert result.status == "ok", result.errors
 
 
 def test_each_lane_plays_on_its_own_round_server(tmp_path: Path) -> None:

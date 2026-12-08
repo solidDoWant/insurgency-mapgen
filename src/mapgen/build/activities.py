@@ -1662,10 +1662,13 @@ class BuildActivities:
         order = [run.name for lane in lanes for run in lane]
         result.runs = [runs[name] for name in order if name in runs]
         result.files += [name for n in order for name in ec.run_files(n) if (folder / name).is_file()]
-        if any(run.status != "ok" for run in result.runs):
-            result.status = "runs_failed"
-            result.errors += [f"{run.name}: {run.status}: {run.error}" for run in result.runs if run.status != "ok"]
         complete = {name: lines for name, lines in logs.items() if runs[name].status == "ok"}
+        # A finished run whose plugin left out a planned step fails too: no golden value shows the gap.
+        failed = [f"{run.name}: {run.status}: {run.error}" for run in result.runs if run.status != "ok"]
+        failed += ec.missing_step_errors(lanes, complete)
+        if failed:
+            result.status = "runs_failed"
+            result.errors += failed
         stalled = {name: lines for name, lines in logs.items() if runs[name].status == "timeout"}
         try:
             measure, aim, aim_range = ec.results(lanes, complete, request.weapons, stalled)

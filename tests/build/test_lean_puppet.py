@@ -125,3 +125,12 @@ def test_the_lean_station_has_no_brush_within_a_lean_of_the_player() -> None:
         lo, hi = solid.get_bbox()
         overlaps = all(lo[i] < high[i] and hi[i] > low[i] for i in range(3))
         assert not overlaps, (lo, hi)
+
+
+def test_the_lean_plan_says_whether_the_station_was_found_and_the_step_chosen() -> None:
+    adds = _function(_lean_source(), "LeanAddTries")
+    assert '"mapgen_puppet lean_plan station=%d chosen=%d added=%d steps=%s"' in adds
+    assert "MeasureStepChosen(MEASURE_STEP_LEAN)" in adds
+    assert "g_measureTries - before" in adds
+    readme = (SOURCEMOD / "README.md").read_text()
+    assert "| `mapgen_puppet lean_plan station=F chosen=C added=N steps=L` |" in readme

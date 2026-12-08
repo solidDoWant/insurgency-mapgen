@@ -463,6 +463,31 @@ def step_game_seconds(lines: Sequence[str]) -> dict[str, float]:
     return times
 
 
+def missing_steps(run: EngineRun, lines: Sequence[str]) -> list[str]:
+    """The steps that ``run`` names in ``mapgen_puppet_measure_steps`` and that wrote no step line.
+
+    A step the plugin never plans writes no line at all, so no golden value fails for it; this is how
+    the check notices it.
+    """
+    named = [step for key, value in run.convars if key == "mapgen_puppet_measure_steps" for step in value.split(",")]
+    ended = set()
+    for line in lines:
+        if PLUGIN_LINE in line and STEP_END in line:
+            fields = dict(part.split("=", 1) for part in line.split(STEP_END, 1)[1].split() if "=" in part)
+            ended.add(fields.get("name"))
+    return [step for step in named if step and step not in ended]
+
+
+def missing_step_errors(lanes: Sequence[Sequence[EngineRun]], logs: Mapping[str, Sequence[str]]) -> list[str]:
+    """One error for each run in ``logs`` (the runs that finished) with planned steps that wrote no step line."""
+    errors = []
+    for run in (run for lane in lanes for run in lane if run.name in logs):
+        missing = missing_steps(run, logs[run.name])
+        if missing:
+            errors.append(f"{run.name}: planned steps wrote no step line: {', '.join(missing)}")
+    return errors
+
+
 def bsp_cache_key(vmf: bytes, compile_image: str) -> str:
     """The key of a compiled map in the cache: the SHA-256 of the VMF and of the compile image reference."""
     digest = hashlib.sha256()
