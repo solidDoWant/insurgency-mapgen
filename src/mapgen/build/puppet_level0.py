@@ -12,7 +12,12 @@ same constants. It follows the shared aim model of `mapgen.sim.kinematics`:
   after the plugin first holds it in sight.
 - The view aims at where the target was `tracking_lag` seconds ago (`TargetHistory`), so it trails a
   moving target as a person's aim does.
-- The view then turns at most `turn_rate` degrees per second so that the barrel, not the view, points at
+- Decision noise holds the aim back as the simulator's scripted aim is held back (`DecisionLag`): at each
+  decision step the plugin draws 0 to `decision_noise` seconds in whole steps, never going back to an
+  older decision, and the view aims at the target as it was that much earlier, on top of the tracking lag.
+- The view then turns at most `turn_limits` degrees per second for the puppet's state (`turn_state`): the
+  smaller of `turn_rate` and the theater's turn limit for the state (`mapgen.sim.turning`), as the
+  simulator's motor turns. It turns so that the barrel, not the view, points at
   the target plus the aim error. Free aim and sway hold the barrel a few degrees off the view, and the
   bullets follow the barrel. The view aims at the target less an estimate of that offset, which each
   tick moves `OFFSET_GAIN` of the way toward the offset read from the game and never grows past
@@ -48,9 +53,10 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
+from mapgen.sim import turning
 from mapgen.sim.intent import PEEK, STRAFE_SHOOT, Intent
-from mapgen.sim.kinematics import FIRE_CONE
-from mapgen.sim.limits import AIM_ERROR_DEG, MIN_REACTION, TURN_RATE, aim_spread_at
+from mapgen.sim.kinematics import FIRE_CONE, SPRINT_SHARE
+from mapgen.sim.limits import AIM_ERROR_DEG, MAX_SPEED, MIN_REACTION, TURN_RATE, aim_spread_at
 from mapgen.sim.policy import Contact, Observation, Vec3
 
 # A wished move whose read speed stays below this many units per second for STUCK_SECONDS is stuck.
@@ -99,31 +105,96 @@ SPACING_AHEAD = 256.0
 # aim knobs (`AimKnobs`), until human traces measure it.
 TRACKING_LAG = 0.1
 
+# Seconds between the brain's decisions: the plugin's step, and the step of the simulator's decision noise.
+DECISION_STEP = 0.1
+# The states whose theater turn limit the plugin applies, in the simulator motor's names: the stances, a
+# standing puppet that sprints, and a prone puppet that moves (crawls).
+TURN_STATES = ("stand", "crouch", "prone", "sprint", "crawl")
+# A standing puppet this fast, in units per second, turns as a sprinting one: the simulator's motor counts a
+# standing step of at least `SPRINT_SHARE` of the full step at `MAX_SPEED` as sprinting.
+SPRINT_SPEED = round(SPRINT_SHARE * MAX_SPEED, 6)
+# A prone puppet faster than this, in units per second, crawls. Not zero, so that the small speed the engine
+# reports for a player lying still does not count as a crawl.
+CRAWL_SPEED = 1.0
+
 
 @dataclass(frozen=True)
 class AimKnobs:
     """How human a puppet's aim is: the level-0 skill knobs, in the simulator's names and units.
 
     `reaction_time` is in seconds, `aim_spread` the standard deviation of the aim error in degrees on each
-    axis, `tracking_lag` in seconds and `turn_rate` in degrees per game second. The defaults are the
-    simulator's values (`mapgen.sim.limits`): interim, with no measured source yet.
+    axis, `tracking_lag` in seconds, `turn_rate` in degrees per game second and `decision_noise` in seconds.
+    The defaults are the simulator's values (`mapgen.sim.limits`): interim, with no measured source yet. The
+    simulator's scripted rounds run with no decision noise, so its default is 0.
     """
 
     reaction_time: float = MIN_REACTION
     aim_spread: float = AIM_ERROR_DEG
     tracking_lag: float = TRACKING_LAG
     turn_rate: float = TURN_RATE
+    decision_noise: float = 0.0
 
     def to_dict(self) -> dict[str, float]:
         return asdict(self)
 
     def convar_lines(self) -> list[str]:
-        """The plugin settings that apply the knobs the plugin runs; the brain applies `aim_spread`."""
+        """The plugin settings that apply the knobs the plugin runs and the theater's turn limits; the brain
+        applies `aim_spread`."""
         return [
             f"mapgen_puppet_reaction_time {self.reaction_time!r}",
             f"mapgen_puppet_tracking_lag {self.tracking_lag!r}",
             f"mapgen_puppet_turn_rate {self.turn_rate!r}",
+            f"mapgen_puppet_decision_noise {self.decision_noise!r}",
+            *(f"mapgen_puppet_turn_limit_{state} {limit!r}" for state, limit in theater_turn_limits().items()),
+            f"mapgen_puppet_sprint_speed {SPRINT_SPEED!r}",
         ]
+
+
+def theater_turn_limits() -> dict[str, float]:
+    """The theater's turn limit of each of `TURN_STATES`, in degrees per second (`mapgen.sim.turning`).
+
+    The theater limits yaw and pitch alike; the smaller of the two is taken, so the plugin needs one value."""
+    limits = {state: turning.turn_limit(state) for state in TURN_STATES}
+    return {state: min(limit.yaw, limit.pitch) for state, limit in limits.items()}
+
+
+def turn_limits(knobs: AimKnobs) -> dict[str, float]:
+    """The most the view turns in each of `TURN_STATES`, in degrees per second: the smaller of the
+    `turn_rate` knob and the theater's limit, as the simulator's motor (`mapgen.sim.jaxmotor.view_limit`)."""
+    return {state: min(knobs.turn_rate, limit) for state, limit in theater_turn_limits().items()}
+
+
+def turn_state(stance: str, speed: float, *, sprinting: bool = False) -> str:
+    """The state of `TURN_STATES` whose turn limit applies to a puppet in `stance` (stand, crouch or prone)
+    moving at `speed` units per second on the map plane: a prone puppet that moves crawls, and a standing one
+    sprints when it holds sprint or moves at `SPRINT_SPEED` or faster."""
+    if stance == "prone":
+        return "crawl" if speed > CRAWL_SPEED else "prone"
+    if stance == "stand" and (sprinting or speed >= SPRINT_SPEED):
+        return "sprint"
+    return stance
+
+
+@dataclass
+class DecisionLag:
+    """How far decision noise holds a puppet's aim back, drawn at each decision step (`draw`).
+
+    It follows the simulator's level-0 environment: each step draws a whole number of steps from 0 to
+    `noise` / `DECISION_STEP`, and the held-back aim never goes back to an older decision than the one before,
+    so the number of steps grows by one at most. The aim then trails the target by this many decision steps
+    more than its tracking lag.
+    """
+
+    noise: float
+    rng: np.random.Generator
+    steps: int = 0
+
+    def draw(self) -> float:
+        """The seconds the aim is held back by for the next decision step."""
+        most = math.floor(self.noise / DECISION_STEP + 1e-6)
+        drawn = int(self.rng.integers(0, most + 1))
+        self.steps = min(drawn, self.steps + 1)
+        return self.steps * DECISION_STEP
 
 
 # The engine's team numbers; the puppets play Security.
@@ -242,6 +313,7 @@ class TickAim:
         dt: float,
         *,
         barrel: tuple[float, float] = (0.0, 0.0),
+        state: str = "stand",
     ) -> tuple[float, float]:
         """Turn for the tick at `now`; `wanted` is the (yaw, pitch) to the target, or None when it is out of sight.
 
@@ -249,7 +321,7 @@ class TickAim:
         `reaction_time` seconds after it is back in sight.
 
         `barrel` is the (yaw, pitch) of the barrel less that of the view, read before the turn. Pitch
-        grows upward.
+        grows upward. `state` (one of `TURN_STATES`) picks the turn limit (`turn_limits`).
         """
         if key != self._key:
             self._key = key
@@ -266,7 +338,7 @@ class TickAim:
             self._since = now
         if now < self._since + self.knobs.reaction_time - 1e-9:
             return self.yaw, self.pitch
-        step = self.knobs.turn_rate * dt
+        step = turn_limits(self.knobs)[state] * dt
         read_yaw = wrap(barrel[0])
         read_pitch = wrap(barrel[1])
         if abs(read_yaw) > BARREL_TRUST or abs(read_pitch) > BARREL_TRUST:

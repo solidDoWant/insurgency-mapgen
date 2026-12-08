@@ -52,18 +52,33 @@ The view does not use the live aim point. It aims at the lagged aim point: the e
 
 ## Aim knobs
 
-Four knobs set how human the aim of a puppet is. They have the names and the units of the level-0 knobs of the simulator. `mapgen.build.puppet_level0.AimKnobs` holds them. The build worker writes the plugin settings into `mapgen_puppet.cfg` and gives the aim spread to the brain. The build summary records the values in `puppet_aim` (see the [build summary](../user/build-summary.md)).
+Five knobs set how human the aim of a puppet is. They have the names and the units of the level-0 knobs of the simulator. `mapgen.build.puppet_level0.AimKnobs` holds them. The build worker writes the plugin settings into `mapgen_puppet.cfg` and gives the aim spread to the brain. The build summary records the values in `puppet_aim` (see the [build summary](../user/build-summary.md)).
 
 | Knob | Unit | Default | Plugin setting | What it does |
 | --- | --- | --- | --- | --- |
 | `reaction_time` | s | 0.3 | `mapgen_puppet_reaction_time` | The view holds still for this time after the target changes, or after an agent target comes into sight again. The plugin checks sight in each tick, with the sight rule of the request (world geometry only). |
 | `aim_spread` | degrees | 1.5 | none (the brain) | The standard deviation of the aim error on each axis, for a target 500 units away or nearer. The brain draws one error for each new target of a puppet. For a farther target, the angle is smaller: the same offset at the target, but never less than 0.25 degrees (`mapgen.sim.limits.aim_spread_at`, the same rule as the simulator). |
 | `tracking_lag` | s | 0.1 | `mapgen_puppet_tracking_lag` | The view aims at where the target was this long ago (see [Live target](#live-target)). |
-| `turn_rate` | degrees per s | 360 | `mapgen_puppet_turn_rate` | The largest turn of the view on each axis. |
+| `turn_rate` | degrees per s | 360 | `mapgen_puppet_turn_rate` | The largest turn of the view on each axis. The theater limit of the puppet's state can be lower (see [Turn limit](#turn-limit)). |
+| `decision_noise` | s | 0 | `mapgen_puppet_decision_noise` | Decision noise holds the aim back by 0 to this many seconds, in whole decision steps of 0.1 s. The plugin draws a new value at each decision step. The value grows by one step at most, so the aim never goes back to an older decision. The view aims at where the target was the tracking lag plus this time ago. The simulator holds back its scripted aim with the same rule. `mapgen.build.puppet_level0.DecisionLag` is the Python form. The simulator's scripted rounds have no decision noise, so the default is 0. |
 
 The defaults are interim values, with no measured source. No human traces exist yet. The reaction time, the aim spread and the turn rate are the values of the simulator (`mapgen.sim.limits`), so that calibration runs the simulator and the puppets with the same values. The reaction time is in the 150 to 600 ms range that training samples (decision 73 of the playtest-model design). The tracking lag is the planner's interim value. No published human-factors value is cited for any knob. Human traces replace the values when they exist.
 
 The same knobs apply to a command with an intent and to one without. The puppet fires only after the reaction time, because it fires only when the barrel is inside the fire cone of the point it steers to.
+
+## Turn limit
+
+The view turns at most the smaller of `turn_rate` and the theater's turn limit for the state of the puppet. The simulator's motor uses the same rule (`mapgen.sim.jaxmotor.view_limit`). The build worker writes the theater limits from `mapgen.sim.turning` into these plugin settings:
+
+| State | Plugin setting | Stock value (degrees per s) | When the puppet is in it |
+| --- | --- | --- | --- |
+| stand | `mapgen_puppet_turn_limit_stand` | 180 | Standing, slower than the sprint speed. |
+| crouch | `mapgen_puppet_turn_limit_crouch` | 180 | Crouching. |
+| prone | `mapgen_puppet_turn_limit_prone` | 180 | Prone and still. |
+| sprint | `mapgen_puppet_turn_limit_sprint` | 153 | Standing, and the puppet holds sprint or moves at `mapgen_puppet_sprint_speed` or faster. |
+| crawl | `mapgen_puppet_turn_limit_crawl` | 90 | Prone and faster than 1 unit per second. |
+
+`mapgen_puppet_sprint_speed` is 168.3 units per second: 0.99 of the run speed. The simulator counts a standing step at that speed as a sprint, so the plugin does the same. A puppet never presses sprint. The plugin reads the stance and the speed of the puppet in each tick. `mapgen.build.puppet_level0.turn_state` and `turn_limits` are the Python form. The build summary records the limits in `puppet_aim`.
 
 ## Barrel aim
 
@@ -303,7 +318,7 @@ The brain sends this document:
 
 - `move` is one of `stop`, `n`, `ne`, `e`, `se`, `s`, `sw`, `w` or `nw`, or `{"point": [x, y, z]}`. A direction is a compass direction on the map plane. `+x` is east and `+y` is north. The puppet walks toward a point. It stops when it is less than 16 units away in x and y.
 - `stance` is `stand`, `crouch` or `prone`.
-- `aim` is `null`, `{"agent": userid}` or `{"point": [x, y, z]}`. After the reaction time, the view turns so that the barrel points at the lagged eyes of the agent, or at the point, plus `aim_error` (see [Aim knobs](#aim-knobs) and [Barrel aim](#barrel-aim)). It turns at most `mapgen_puppet_turn_rate` degrees per game second, so it does not jump.
+- `aim` is `null`, `{"agent": userid}` or `{"point": [x, y, z]}`. After the reaction time, the view turns so that the barrel points at the lagged eyes of the agent, or at the point, plus `aim_error` (see [Aim knobs](#aim-knobs) and [Barrel aim](#barrel-aim)). It turns at most the turn limit of the puppet's state (see [Turn limit](#turn-limit)), so it does not jump.
 - `aim_error` is in a command with an `aim` and no `intent`. It has the form and the meaning of the `aim_error` of an intent (see [Intents](#intents)). It is optional for the plugin, and 0 when it is not there.
 - `fire` is `true` or `false`.
 
@@ -332,7 +347,7 @@ An intent is the level-0 order of one bot (`mapgen.sim.intent.Intent`): where to
 The plugin keeps the last intent of each puppet. In each tick, in `OnPlayerRunCmd`, it runs level 0 as the simulator does (`mapgen.sim.kinematics`). The brain decides 10 times per game second, and the server runs 64 ticks per game second, so the plugin fills the ticks between two answers:
 
 - Move. The puppet walks toward `move_point` at `speed`. The speed is cut to the speed of the game for the stance. A primitive replaces the walk. The plugin computes the point where the primitive puts the puppet in this tick, with the constants of the simulator, and steers to it.
-- Aim. The aim target is `aim_at`, then `aim_point`, then the point of a `peek` or a `strafe_shoot`. When the target changes, or an agent target comes back into sight, the view does not turn for `mapgen_puppet_reaction_time` game seconds. Then it turns so that the barrel points at the lagged target plus `aim_error` (see [Barrel aim](#barrel-aim)), at most `mapgen_puppet_turn_rate` degrees per game second. The view never jumps. The puppet fires only when the barrel points inside the fire cone (see [Barrel aim](#barrel-aim)).
+- Aim. The aim target is `aim_at`, then `aim_point`, then the point of a `peek` or a `strafe_shoot`. When the target changes, or an agent target comes back into sight, the view does not turn for `mapgen_puppet_reaction_time` game seconds. Then it turns so that the barrel points at the lagged target plus `aim_error` (see [Barrel aim](#barrel-aim)), at most the turn limit of the puppet's state (see [Turn limit](#turn-limit)). The view never jumps. The puppet fires only when the barrel points inside the fire cone (see [Barrel aim](#barrel-aim)).
 - Fire. The puppet fires only when `fire` is true, the target is an `aim_at` player of the other team that is alive and in sight, and the view is within 5 degrees of the target.
 
 When no good answer comes for 1.0 game second, the plugin stops the walk, the primitive and the fire of the intent. The aim stays. `mapgen.build.puppet_level0` is the Python form of the aim in each tick. Its tests show that the view turns no faster than the aim model allows. A test also makes sure that the constants in the plugin source are the constants of the simulator.

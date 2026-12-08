@@ -4,6 +4,7 @@ import math
 import statistics
 from itertools import pairwise
 
+import numpy as np
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -20,6 +21,7 @@ from mapgen.build.puppet_level0 import (
     STUCK_SPEED,
     AimErrors,
     AimKnobs,
+    DecisionLag,
     FireDecision,
     LineOfFireHold,
     StuckGuard,
@@ -33,6 +35,8 @@ from mapgen.build.puppet_level0 import (
     recovery_direction,
     spaced_move_point,
     stuck_from_input,
+    turn_limits,
+    turn_state,
     view_frame_move,
     wrap,
 )
@@ -60,14 +64,16 @@ def _run(intents: list[Intent], positions: dict[int, tuple[float, float, float]]
     return yaws
 
 
-def test_per_tick_aim_between_two_intents_turns_no_faster_than_the_turn_rate() -> None:
+def test_per_tick_aim_between_two_intents_turns_no_faster_than_the_standing_turn_limit() -> None:
     # The target flips from east to west every half second, so each tick after the reaction wants a half turn.
+    # The turn rate knob (360) is above the theater's standing limit (180 degrees per second), so the limit holds.
     east, west = Intent(aim_point=(1000.0, 0.0, 0.0)), Intent(aim_point=(-1000.0, 10.0, 0.0))
     intents = [east if (i // 5) % 2 else west for i in range(40)]
     yaws = _run(intents, {}, 4.0)
     steps = [abs(wrap(b - a)) for a, b in pairwise(yaws)]
 
-    assert TURN_RATE * TICK * 0.99 < max(steps) <= TURN_RATE * TICK + 1e-9
+    assert TURN_RATE > 180.0
+    assert 180.0 * TICK * 0.99 < max(steps) <= 180.0 * TICK + 1e-9
 
 
 def test_a_held_target_is_reached_without_a_snap_after_the_reaction_time() -> None:
@@ -113,14 +119,15 @@ def test_the_view_turns_until_the_barrel_not_the_view_points_at_the_target() -> 
     assert abs(aim.pitch + barrel[1]) < 0.1
 
 
-def test_the_turn_toward_the_barrel_error_is_limited_to_the_turn_rate() -> None:
+def test_the_turn_toward_the_barrel_error_is_limited_to_the_turn_limit() -> None:
     aim = TickAim()
     aim.tick(("point", (0.0, 0.0, 0.0)), (0.0, 0.0), (0.0, 0.0), 0.0, TICK)
     # The target is straight back: the largest turn there is.
     yaws = [0.0, *_hold(aim, (179.0, 0.0), (2.0, 0.0), 32)]
     steps = [abs(wrap(b - a)) for a, b in pairwise(yaws)]
 
-    assert TURN_RATE * TICK * 0.99 < max(steps) <= TURN_RATE * TICK + 1e-9
+    # The theater's standing limit, 180 degrees per second, is below the turn rate knob.
+    assert 180.0 * TICK * 0.99 < max(steps) <= 180.0 * TICK + 1e-9
 
 
 def test_a_small_barrel_error_is_closed_over_several_ticks_not_at_once() -> None:
@@ -554,13 +561,14 @@ def test_a_target_that_leaves_sight_waits_the_reaction_time_again_when_it_comes_
     assert back[react] != held
 
 
-@pytest.mark.parametrize("rate", [90.0, 360.0, 720.0])
-def test_the_view_turns_no_faster_than_the_turn_rate_knob(rate: float) -> None:
+# Standing, the theater limits the turn to 180 degrees per second, whatever the knob.
+@pytest.mark.parametrize(("rate", "limit"), [(90.0, 90.0), (180.0, 180.0), (181.0, 180.0), (720.0, 180.0)])
+def test_the_view_turns_no_faster_than_the_turn_rate_knob_or_the_theater_limit(rate: float, limit: float) -> None:
     aim = TickAim(knobs=AimKnobs(reaction_time=0.0, turn_rate=rate))
     yaws = [aim.tick(("point", (0.0, 0.0, 0.0)), (170.0, 0.0), (0.0, 0.0), n * TICK, TICK)[0] for n in range(32)]
     steps = [abs(wrap(b - a)) for a, b in pairwise([0.0, *yaws])]
 
-    assert max(steps) == pytest.approx(rate * TICK)
+    assert max(steps) == pytest.approx(limit * TICK)
 
 
 def test_the_view_settles_on_the_target_plus_the_aim_error() -> None:
@@ -614,9 +622,87 @@ def test_the_view_aims_at_where_the_target_was_the_tracking_lag_ago(lag: float, 
 def test_the_aim_knobs_set_the_plugin_settings_and_default_to_the_simulator_s_values() -> None:
     knobs = AimKnobs()
 
-    assert knobs.to_dict() == {"reaction_time": 0.3, "aim_spread": 1.5, "tracking_lag": 0.1, "turn_rate": 360.0}
-    assert AimKnobs(reaction_time=0.25, tracking_lag=0.05, turn_rate=180.0).convar_lines() == [
+    assert knobs.to_dict() == {
+        "reaction_time": 0.3,
+        "aim_spread": 1.5,
+        "tracking_lag": 0.1,
+        "turn_rate": 360.0,
+        "decision_noise": 0.0,
+    }
+    assert AimKnobs(reaction_time=0.25, tracking_lag=0.05, turn_rate=180.0, decision_noise=0.2).convar_lines() == [
         "mapgen_puppet_reaction_time 0.25",
         "mapgen_puppet_tracking_lag 0.05",
         "mapgen_puppet_turn_rate 180.0",
+        "mapgen_puppet_decision_noise 0.2",
+        "mapgen_puppet_turn_limit_stand 180.0",
+        "mapgen_puppet_turn_limit_crouch 180.0",
+        "mapgen_puppet_turn_limit_prone 180.0",
+        "mapgen_puppet_turn_limit_sprint 153.0",
+        "mapgen_puppet_turn_limit_crawl 90.0",
+        "mapgen_puppet_sprint_speed 168.3",
     ]
+
+
+# The stock theater's turn limits in degrees per second: 180 standing, crouching and prone, 153 sprinting
+# (frac_turn_sprint 0.85) and 90 crawling (frac_turn_crawl 0.5).
+@pytest.mark.parametrize(
+    ("rate", "expected"),
+    [
+        (360.0, {"stand": 180.0, "crouch": 180.0, "prone": 180.0, "sprint": 153.0, "crawl": 90.0}),
+        (160.0, {"stand": 160.0, "crouch": 160.0, "prone": 160.0, "sprint": 153.0, "crawl": 90.0}),
+        (60.0, {"stand": 60.0, "crouch": 60.0, "prone": 60.0, "sprint": 60.0, "crawl": 60.0}),
+    ],
+)
+def test_the_turn_limit_of_each_state_is_the_smaller_of_the_turn_rate_and_the_theater_limit(
+    rate: float, expected: dict[str, float]
+) -> None:
+    assert turn_limits(AimKnobs(turn_rate=rate)) == expected
+
+
+@pytest.mark.parametrize(
+    ("stance", "speed", "sprinting", "state"),
+    [
+        ("stand", 0.0, False, "stand"),
+        ("stand", 168.2, False, "stand"),
+        ("stand", 168.3, False, "sprint"),
+        ("stand", 0.0, True, "sprint"),
+        ("crouch", 170.0, False, "crouch"),
+        ("prone", 0.0, False, "prone"),
+        ("prone", 1.0, False, "prone"),
+        ("prone", 1.1, False, "crawl"),
+    ],
+)
+def test_the_turn_state_follows_the_stance_and_the_speed_as_the_simulator_s_motor(
+    stance: str, speed: float, sprinting: bool, state: str
+) -> None:
+    assert turn_state(stance, speed, sprinting=sprinting) == state
+
+
+@pytest.mark.parametrize(("state", "limit"), [("stand", 180.0), ("sprint", 153.0), ("crawl", 90.0)])
+def test_the_view_turns_no_faster_than_the_theater_limit_of_its_state(state: str, limit: float) -> None:
+    aim = TickAim(knobs=AimKnobs(reaction_time=0.0, turn_rate=360.0))
+    yaws = [
+        aim.tick(("point", (0.0, 0.0, 0.0)), (170.0, 0.0), (0.0, 0.0), n * TICK, TICK, state=state)[0]
+        for n in range(32)
+    ]
+    steps = [abs(wrap(b - a)) for a, b in pairwise([0.0, *yaws])]
+
+    assert max(steps) == pytest.approx(limit * TICK)
+
+
+@pytest.mark.parametrize(("noise", "most"), [(0.0, 0), (0.1, 1), (0.19, 1), (0.2, 2)])
+def test_decision_noise_holds_the_aim_back_by_whole_decisions_up_to_the_noise(noise: float, most: int) -> None:
+    lag = DecisionLag(noise, np.random.default_rng(5))
+    draws = [lag.draw() for _ in range(2000)]
+
+    assert {round(d / DECISION) for d in draws} == set(range(most + 1))
+    assert all(d == pytest.approx(round(d / DECISION) * DECISION) for d in draws)
+
+
+def test_decision_noise_never_goes_back_to_an_older_decision() -> None:
+    lag = DecisionLag(0.5, np.random.default_rng(9))
+    steps = [round(lag.draw() / DECISION) for _ in range(2000)]
+
+    # Each decision step the held-back aim moves on by one decision or more: its lag grows by one at most.
+    assert all(b <= a + 1 for a, b in pairwise([0, *steps]))
+    assert max(steps) == 5
