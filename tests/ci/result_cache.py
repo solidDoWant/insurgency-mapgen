@@ -98,9 +98,8 @@ def key(test_file: str) -> str:
 
 def unit_tests() -> list[str]:
     """Every test file of the `unit` stage: all test files except the ones with their own stage."""
-    split = st._split_tests()
     files = sorted(str(p.relative_to(sc.ROOT)) for p in (sc.ROOT / "tests").rglob("*.py"))
-    return [f for f in files if st._is_test(f) and not any(f == s or f.startswith(f"{s}/") for s in split)]
+    return [f for f in files if st._is_test(f) and not st.has_own_stage(f)]
 
 
 def _expand(entries: list[str]) -> list[str]:

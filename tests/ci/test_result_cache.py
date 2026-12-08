@@ -94,7 +94,12 @@ def test_a_folder_entry_stands_for_the_test_files_under_it(
 def test_unit_tests_leave_out_the_files_with_their_own_stage() -> None:
     files = rc.unit_tests()
     assert "tests/ci/test_result_cache.py" in files
-    assert not [f for f in files if f.startswith("tests/sim/") or f == "tests/generate/test_solvers.py"]
+    assert not [
+        f
+        for f in files
+        if (f.startswith("tests/sim/") and f != "tests/sim/test_metric_help.py")
+        or f == "tests/generate/test_solvers.py"
+    ]
     assert not [f for f in files if f.startswith("tests/smoke/")]
     assert set(files) >= {f for f in st.affected(["src/mapgen/analyze/doors.py"]) if f.endswith(".py")}
 
