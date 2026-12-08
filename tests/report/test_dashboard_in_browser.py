@@ -446,3 +446,63 @@ def test_rules_not_used_at_level_zero_are_listed_apart_greyed_and_never_counted_
         assert page.evaluate("document.querySelectorAll('.unused .pill.no, .unused .mval.no').length") == 0
         assert page.evaluate("getComputedStyle(document.querySelector('.unused')).opacity") != "1"
         assert "pass" in page.text(".verdict")
+
+
+def first_stage_page(site_dir: Path) -> str:
+    return sorted(p.name for p in site_dir.glob("stage-*.html"))[0]
+
+
+def test_a_clicked_chart_fills_the_window_with_its_labels_unclipped_and_esc_closes_it(
+    browser: Browser, built_site: Path
+) -> None:
+    with browser.open((built_site / first_stage_page(built_site)).as_uri(), 1920, 1080) as page:
+        page.evaluate(
+            "document.querySelector('figure.chart[data-kind=\"line\"] .plot')"
+            ".dispatchEvent(new MouseEvent('click', {bubbles: true}))"
+        )
+        page.settle()
+        assert page.count(".chart-overlay") == 1
+        panel = page.evaluate(
+            "(() => { const r = document.querySelector('.chart-overlay-panel').getBoundingClientRect();"
+            " return [r.width, r.height]; })()"
+        )
+        assert panel[0] > 1920 * 0.9
+        assert panel[1] > 1080 * 0.9
+        svg = page.evaluate(
+            "(() => { const s = document.querySelector('.chart-overlay svg'); const r = s.getBoundingClientRect();"
+            " const clipped = [...s.querySelectorAll('text')].filter(t => { const b = t.getBoundingClientRect();"
+            " return b.width > 0 && (b.left < r.left - 1 || b.right > r.right + 1 || b.top < 0 ||"
+            " b.bottom > innerHeight); }).length;"
+            " return [r.width, r.height, clipped]; })()"
+        )
+        assert svg[0] > 1920 * 0.8
+        assert svg[1] > 1080 * 0.5
+        assert svg[2] == 0
+        assert "view=" in page.evaluate("location.hash")
+        page.evaluate("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
+        page.settle()
+        assert page.count(".chart-overlay") == 0
+
+
+def test_the_close_button_and_the_back_button_close_a_chart_and_a_link_reopens_it(
+    browser: Browser, built_site: Path
+) -> None:
+    url = (built_site / first_stage_page(built_site)).as_uri()
+    with browser.open(url, 1440, 900) as page:
+        page.evaluate("document.querySelector('figure.chart .plot').click()")
+        page.settle()
+        assert page.count(".chart-overlay") == 1
+        page.evaluate("history.back()")
+        page.settle()
+        assert page.count(".chart-overlay") == 0
+        page.evaluate("document.querySelector('figure.chart .plot').click()")
+        page.settle()
+        page.click(".chart-close")
+        page.settle()
+        assert page.count(".chart-overlay") == 0
+        page.evaluate("document.querySelector('figure.chart .plot').click()")
+        page.settle()
+        link = page.evaluate("location.hash")
+    with browser.open(url + link, 1440, 900) as page:
+        page.settle()
+        assert page.count(".chart-overlay") == 1

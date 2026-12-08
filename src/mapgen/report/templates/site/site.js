@@ -110,6 +110,8 @@
     var W = Math.max(260, plot.clientWidth);
     var narrow = W < 480;
     var H = narrow ? 210 : 250;
+    // the full-window view fills the panel, so axes and labels stay at their normal size
+    if (fig.classList.contains("expanded")) H = Math.max(300, plot.clientHeight);
     var ds = fig.dataset;
     var unit = ds.unit || "";
 
@@ -351,6 +353,108 @@
     });
     figs.forEach(function (f) { ro.observe(f); });
   }
+
+  /* ---------------- full-window chart view ---------------- */
+  // Click a chart to open it in an overlay that fills the window. A figure with data is redrawn at the new
+  // size; any other chart (server-drawn SVG, live explorer) is shown as vector graphics scaled up.
+  // The URL fragment "#view=<id>" names the open chart, so Back closes it and a link reopens it.
+  (function () {
+    var SELECTOR = "figure.chart, #metric-charts > div";
+    var overlay = null, openId = null, pushed = false, viewRo = null;
+    var seq = 0;
+    document.querySelectorAll("figure.chart").forEach(function (f) {
+      seq += 1;
+      if (!f.getAttribute("data-chart-id")) f.setAttribute("data-chart-id", f.id || "chart-" + seq);
+    });
+    function chartId(el) {
+      var id = el.getAttribute("data-chart-id");
+      if (id) return id;
+      var h = el.querySelector("h3");
+      return h ? "metric-" + h.textContent.trim() : null;
+    }
+    function find(id) {
+      var all = document.querySelectorAll(SELECTOR);
+      for (var i = 0; i < all.length; i++) if (chartId(all[i]) === id) return all[i];
+      return null;
+    }
+    function hashId() {
+      var m = /^#view=(.+)$/.exec(window.location.hash);
+      if (!m) return null;
+      try { return decodeURIComponent(m[1]); } catch (e) { return m[1]; }
+    }
+    function show(id) {
+      var src = find(id);
+      if (!src) return;
+      hide();
+      overlay = document.createElement("div");
+      overlay.className = "chart-overlay";
+      var panel = document.createElement("div");
+      panel.className = "chart-overlay-panel";
+      panel.setAttribute("role", "dialog");
+      panel.setAttribute("aria-modal", "true");
+      var close = document.createElement("button");
+      close.type = "button"; close.className = "chart-close"; close.setAttribute("aria-label", "Close"); close.textContent = "✕";
+      close.addEventListener("click", function () { requestClose(); });
+      var copy = src.cloneNode(true);
+      copy.removeAttribute("id");
+      copy.classList.add("expanded");
+      copy.querySelectorAll(".legend").forEach(function (n) { n.remove(); });
+      var kind = copy.getAttribute("data-kind");
+      var plot = copy.querySelector(".plot");
+      if (kind && plot) plot.replaceChildren();
+      panel.appendChild(close);
+      panel.appendChild(copy);
+      overlay.appendChild(panel);
+      overlay.addEventListener("click", function (e) { if (e.target === overlay) requestClose(); });
+      document.body.appendChild(overlay);
+      document.body.classList.add("chart-open");
+      openId = id;
+      if (kind && plot) {
+        draw(copy);
+        if ("ResizeObserver" in window) {
+          var last = "";
+          viewRo = new ResizeObserver(function () {
+            var size = plot.clientWidth + "x" + plot.clientHeight;
+            if (size !== last) { last = size; draw(copy); }
+          });
+          viewRo.observe(plot);
+        }
+      }
+      close.focus();
+    }
+    function hide() {
+      if (viewRo) { viewRo.disconnect(); viewRo = null; }
+      if (overlay) { overlay.remove(); overlay = null; }
+      document.body.classList.remove("chart-open");
+      openId = null;
+    }
+    function requestClose() {
+      if (!overlay) return;
+      if (pushed) { pushed = false; window.history.back(); return; }
+      hide();
+      if (hashId() !== null) window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+    function open(id) {
+      if (openId === id) return;
+      show(id);
+      if (overlay && hashId() !== id) { window.location.hash = "view=" + encodeURIComponent(id); pushed = true; }
+    }
+    window.addEventListener("hashchange", function () {
+      var id = hashId();
+      if (id === null) { pushed = false; hide(); } else if (id !== openId) show(id);
+    });
+    document.addEventListener("keydown", function (e) { if (e.key === "Escape" && overlay) requestClose(); });
+    document.addEventListener("click", function (e) {
+      if (overlay && overlay.contains(e.target)) return;
+      var t = e.target;
+      if (!t.closest || t.closest("details, summary, a, button, input, select, label")) return;
+      var el = t.closest(SELECTOR);
+      var id = el && chartId(el);
+      if (id) open(id);
+    });
+    var initial = hashId();
+    if (initial !== null) show(initial);
+  })();
 
   /* ---------------- checkpoint explorer ---------------- */
   (function () {

@@ -661,3 +661,13 @@ svg .t-ink, svg .t-strong { paint-order: stroke; stroke: var(--panel, #fff); str
   #view3d { height: 70vh; flex: none; }
 }
 #player label { white-space: nowrap; }
+
+/* ---------- full-window chart view ---------- */
+figure.chart, #metric-charts > div { cursor: zoom-in; }
+.chart-open { overflow: hidden; }
+.chart-overlay { position: fixed; inset: 0; z-index: 100; background: rgba(0, 0, 0, .6); display: flex; align-items: center; justify-content: center; }
+.chart-overlay-panel { position: relative; width: 96vw; height: 94vh; background: var(--panel); border-radius: var(--r); padding: 1rem 1.2rem; display: flex; flex-direction: column; box-sizing: border-box; overflow: auto; }
+.chart-overlay-panel figure.chart { cursor: default; flex: 1; display: flex; flex-direction: column; border: 0; box-shadow: none; padding: 0; min-height: 0; background: transparent; }
+.chart-overlay-panel figure.chart .plot { flex: 1; min-height: 0; }
+.chart-overlay-panel figure.chart > svg, .chart-overlay-panel > div > svg { width: 100%; height: auto; max-height: 80vh; }
+.chart-close { position: absolute; top: .6rem; right: .8rem; z-index: 1; font: inherit; cursor: pointer; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: .2rem .55rem; }
