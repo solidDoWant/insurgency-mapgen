@@ -1609,6 +1609,70 @@ def _add_train_parser(sim_commands: "argparse._SubParsersAction[argparse.Argumen
     parser.set_defaults(handler=_sim_train)
 
 
+def _sim_sweep(arguments: argparse.Namespace) -> int:
+    from mapgen.sim import sweep, sweep_driver, trainer  # noqa: PLC0415
+
+    directory: Path = arguments.sweep_dir
+    try:
+        if arguments.action == "pause":
+            sweep_driver.pause(directory)
+            print(f"paused: {directory / sweep_driver.PAUSE_NAME}; trials stop at their next checkpoint")
+            return 0
+        sweep_driver.clear_pause(directory)
+        if arguments.action == "resume" or (
+            arguments.config is None and (directory / sweep_driver.CONFIG_NAME).exists()
+        ):
+            config = sweep_driver.SweepConfig.from_json((directory / sweep_driver.CONFIG_NAME).read_text("utf-8"))
+        else:
+            if arguments.config is None or arguments.stage is None:
+                print("mapgen: a new sweep needs --config and --stage", file=sys.stderr)
+                return 2
+            trainer.read_config(arguments.config)
+            base = json.loads(json.dumps(trainer.read_yaml_mapping(arguments.config)))
+            config = sweep_driver.SweepConfig(
+                stage=arguments.stage,
+                base=base,
+                trials=arguments.trials,
+                seeds=tuple(arguments.seeds),
+                sampler_seed=arguments.sampler_seed,
+                parallel=arguments.parallel,
+                trial_memory_mb=arguments.trial_memory_mb,
+                checkpoint=None if arguments.checkpoint is None else str(arguments.checkpoint.resolve()),
+                window=None if arguments.window is None else (arguments.window[0], arguments.window[1]),
+            )
+        finished = sweep_driver.SweepDriver(directory, config).run()
+    except (sweep.SweepError, trainer.TrainerError, *INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    print("sweep finished" if finished else f"sweep stopped; run the same command again to continue: {directory}")
+    return 0
+
+
+def _add_sweep_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = sim_commands.add_parser(
+        "sweep",
+        help="run, resume or pause a hyperparameter sweep of one training stage",
+        description=(
+            "start: run a sweep in SWEEP_DIR, or continue it when SWEEP_DIR already holds one (run the same "
+            "command again after any stop, crash or reboot). resume: continue from the saved settings. pause: "
+            "ask a running sweep to stop each trial at its next checkpoint and start none. SIGTERM does the "
+            "same. status.json in SWEEP_DIR is the live status."
+        ),
+    )
+    parser.add_argument("action", choices=("start", "resume", "pause"))
+    parser.add_argument("sweep_dir", type=Path)
+    parser.add_argument("--config", type=Path, default=None, help="the base run settings (config.yaml)")
+    parser.add_argument("--stage", default=None, help="the stage to tune")
+    parser.add_argument("--trials", type=int, default=24, help="settings to try (default: 24)")
+    parser.add_argument("--seeds", type=int, nargs="+", default=[1, 2, 3], help="the seeds of every setting")
+    parser.add_argument("--sampler-seed", type=int, default=0)
+    parser.add_argument("--parallel", type=int, default=1, help="most trials at once (default: 1)")
+    parser.add_argument("--trial-memory-mb", type=int, default=None, help="device memory of one trial")
+    parser.add_argument("--checkpoint", type=Path, default=None, help="the checkpoint the stage starts from")
+    parser.add_argument("--window", nargs=2, metavar=("FROM", "TO"), default=None, help="no trials in HH:MM-HH:MM")
+    parser.set_defaults(handler=_sim_sweep)
+
+
 def _sim_train_profile(arguments: argparse.Namespace) -> int:
     from mapgen.sim import trainer, trainprofile  # noqa: PLC0415
 
@@ -1930,6 +1994,7 @@ def _add_measure_parsers(sim_commands: "argparse._SubParsersAction[argparse.Argu
     _add_infer_bench_parser(sim_commands)
     _add_train_parser(sim_commands)
     _add_train_profile_parser(sim_commands)
+    _add_sweep_parser(sim_commands)
 
 
 def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:

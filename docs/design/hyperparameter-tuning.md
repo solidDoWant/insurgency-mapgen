@@ -62,6 +62,14 @@ Runs at once: while the step loop is overhead-bound, several small runs share th
 
 Yielding the GPU: the owner runs `mapgen sim sweep pause SWEEP_DIR`, or the driver sees a pause file in the sweep folder. Each running trial stops at its next checkpoint and exits (SIGTERM already does this). No new trial starts. `mapgen sim sweep resume SWEEP_DIR` continues from the same study and resumes the stopped trials from their checkpoints. The driver can also read a time window in its configuration (for example "no trials from 18:00 to 23:00") and pause itself.
 
+Owner requirement: the sweep is checkpointed and resumable. These rules hold:
+
+- The Optuna study is a journal file in the sweep folder, so finished and pruned trials survive any stop.
+- Each trial is a normal run folder with checkpoints. After a stop, a trial that was running continues from its checkpoint under the same trial number. It is not lost, not marked failed, not counted twice, and no new trial replaces it.
+- One command: stop the driver in any way (kill, reboot, WSL restart), then run the same start command again. The sweep continues where it left off. Nothing lives only in memory or in `/tmp`.
+- Clean stop: on SIGTERM or when `mapgen sim sweep pause SWEEP_DIR` writes the pause file, each running trial stops at its next checkpoint and exits, and no new trial starts.
+- The driver writes `status.json` in the sweep folder after every change (atomic write), for the dashboard.
+
 The sweep is a command the operator or owner runs on the 4090 machine. It is not part of CI, and no agent runs it. The tests of the driver use a tiny fake stage that finishes in seconds.
 
 ## 6. Output
