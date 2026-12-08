@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -367,3 +367,36 @@ def test_plateau_is_not_declared_before_the_stage_minimum_of_exams(tmp_path: Pat
         folder = tmp_path / str(minimum)
         CurriculumTrainer(folder, {"one": Synthetic(scores)}, stages=(decl,), checkpoint_every=EVERY).run()
         assert len(_status(folder)["one"]["checkpoints"]) == expected
+
+
+def test_a_stage_that_never_passed_does_not_collapse_when_its_exams_wobble_downward(tmp_path: Path) -> None:
+    # Every exam is short of the threshold (negative margin) and the last three sit far below the best one.
+    one = Synthetic([0.3, 0.45, 0.4, 0.15, 0.1, 0.05], spread=0.0)
+    CurriculumTrainer(tmp_path, {"one": one}, stages=(_stage("one", window=6, cap=12),), checkpoint_every=EVERY).run()
+    entry = _status(tmp_path)["one"]
+    assert entry["collapsed"] is False
+    assert entry["checkpoints"] == [2, 4, 6, 8, 10, 12]
+
+
+def test_a_stage_cannot_collapse_while_it_clones_the_scripted_controller(tmp_path: Path) -> None:
+    scores = [0.5, 0.95, 0.9, 0.6, 0.4, 0.3, 0.2, 0.1]
+    cloning = replace(_stage("one", cap=40), collapse_after=12)
+    CurriculumTrainer(tmp_path, {"one": Synthetic(scores)}, stages=(cloning,), checkpoint_every=EVERY).run()
+    entry = _status(tmp_path)["one"]
+    assert entry["collapsed"] is True
+    assert entry["checkpoints"] == [2, 4, 6, 8, 10, 12, 14]
+    assert entry["best_checkpoint"] == 4
+
+
+def test_a_stage_that_passed_and_then_falls_back_collapses(tmp_path: Path) -> None:
+    scores = [0.969, 0.988, 0.984, 0.898, 0.410, 0.270, 0.2]
+    CurriculumTrainer(
+        tmp_path,
+        {"one": Synthetic(scores, spread=0.0)},
+        stages=(_stage("one", window=7, cap=40),),
+        checkpoint_every=EVERY,
+    ).run()
+    entry = _status(tmp_path)["one"]
+    assert entry["collapsed"] is True
+    assert entry["best_checkpoint"] == 4
+    assert entry["checkpoints"] == [2, 4, 6, 8, 10, 12, 14]

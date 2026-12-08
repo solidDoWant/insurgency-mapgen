@@ -169,6 +169,8 @@ class StageDeclaration:
     # exams a stage takes before a plateau may be declared, so a stage cannot end on its first checkpoints.
     main_metric: str | None = None
     min_exams: int = 0
+    # Stage steps spent cloning the scripted controller: no exam up to this step can collapse the stage.
+    collapse_after: int = 0
 
     def __post_init__(self) -> None:
         if self.plateau_window < 1 or self.step_cap < 1:

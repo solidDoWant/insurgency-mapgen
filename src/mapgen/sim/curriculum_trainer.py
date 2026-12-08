@@ -14,7 +14,8 @@ A stage is done when its exam has passed and plateaued, or when it reaches its s
   within `PLATEAU_RELATIVE` of its own value, whichever is larger. A metric with no value in the window is skipped.
 - best: the checkpoint with the largest rank (`StageDeclaration.rank`: the smallest margin over the rules that
   have a value; the earliest on a tie). The next stage starts from it.
-- collapsed: the last `collapse_window` exams are all more than `collapse_drop` below the best one. The stage ends
+- collapsed: the last `collapse_window` exams are all more than `collapse_drop` below the best one, after the
+  behaviour-cloning steps (`collapse_after`) and only when the best one has a positive rank. The stage ends
   there, on its best checkpoint, and advances if that checkpoint passed.
 
 With `run_to_cap`, neither the plateau nor the collapse ends a stage: it trains to its step cap (a comparison
@@ -173,12 +174,16 @@ def best_exam(decl: StageDeclaration, exams: list[dict[str, Any]]) -> dict[str, 
     return best if best is not None else (exams[-1] if exams else None)
 
 
-def _collapsed(decl: StageDeclaration, exams: list[dict[str, Any]], best: dict[str, Any] | None) -> bool:
-    """Whether the last `collapse_window` exams all sit more than `collapse_drop` below the best exam."""
-    if best is None or len(exams) < decl.collapse_window:
+def _collapsed(decl: StageDeclaration, exams: list[dict[str, Any]], best: dict[str, Any] | None, local: int) -> bool:
+    """Whether the last `collapse_window` exams all sit more than `collapse_drop` below the best exam.
+
+    A stage cannot collapse while it clones the scripted controller (`local`, its steps so far, is within
+    `collapse_after`), nor before its best exam has a positive rank: a stage that never passed is still learning.
+    """
+    if best is None or len(exams) < decl.collapse_window or local <= decl.collapse_after:
         return False
     top = decl.rank(best, exams[0])
-    if top is None:
+    if top is None or top <= 0:
         return False
     for exam in exams[-decl.collapse_window :]:
         rank = decl.rank(exam, exams[0])
@@ -343,7 +348,7 @@ class CurriculumTrainer:
             best = best_exam(decl, exams)
             passed = best is not None and decl.passes(best, exams[0])
             window = _plateau(decl, exams)
-            collapsed = _collapsed(decl, exams, best)
+            collapsed = _collapsed(decl, exams, best, local)
             result = StageResult(
                 decl.name,
                 passed,

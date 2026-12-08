@@ -50,7 +50,7 @@ The trainer examines a stage at each checkpoint. The stage ends by one of these 
 1. If the best checkpoint passes every pass rule and the stage plateaued, the stage passed. A plateau means that over the last `plateau_window` checkpoints, each declared metric on the hold-out maps stayed within the exam's own spread, or within 5% of its own value if that is larger.
 2. If the stage reaches `step_cap` and its best checkpoint passes, the stage passed with "capped, not plateaued".
 3. If the stage reaches `step_cap` and its best checkpoint does not pass, the stage failed and the run stops.
-4. If the last 3 exams are each more than 0.1 below the best exam's margin, the stage collapsed. It stops at once. If its best checkpoint passes, the stage passed with "passed, stopped at best checkpoint after collapse" and the next stage starts from that best checkpoint. Otherwise it failed.
+4. If the last 3 exams are each more than 0.1 below the best exam's margin, the stage collapsed. This rule is off while the stage is still cloning the scripted controller (the first `bc_steps` steps of the movement, positional and grenade stages), and it is off until the best exam's margin is above 0. A stage that never got there is still learning, not collapsed. It stops at once. If its best checkpoint passes, the stage passed with "passed, stopped at best checkpoint after collapse" and the next stage starts from that best checkpoint. Otherwise it failed.
 
 If the config sets `run_to_cap: true`, rules 1 and 4 do not end a stage. Each stage trains to its `step_cap`, and `stages.json` still records whether it plateaued or collapsed. Use it for a comparison run that must show the whole training curve. The next stage still starts from the best checkpoint.
 
