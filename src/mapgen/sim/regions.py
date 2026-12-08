@@ -83,7 +83,11 @@ MESH_SUFFIX: Final = ".simmesh.npz"
 MAP_SUFFIX: Final = ".simmap.json"
 # The saved regions of one sample, beside the run; bump the version when the sampler's output changes.
 CACHE_SCHEMA: Final = "sim_region_sample"
-CACHE_VERSION: Final = 2
+CACHE_VERSION: Final = 3
+# Every STRATUM_PERIOD-th region is anchored at an edge of the kind in STRATA at that position of the cycle, so the
+# regions hold ladders and drops (a random anchor seldom lands near one). A kind no map of the side has is skipped.
+STRATUM_PERIOD: Final = 6
+STRATA: Final = {2: "ladder", 5: "drop"}
 # A map name that names a file inside the folder and nothing else.
 _MAP_NAME: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
@@ -246,6 +250,11 @@ def _region(source: RegionSource, name: str, anchor: int, radius: float, max_are
     return Region(name, anchor, ids, centers, neighbors, visible, kinds, bounds, sight)
 
 
+def _edge_starts(source: RegionSource, kind: str) -> list[int]:
+    """The ids, sorted, of the areas an edge of movement kind `kind` leaves."""
+    return sorted({a for a, _, data in source._graph.edges(data=True) if data.get("kind") == kind})
+
+
 def _sample(
     sources: Mapping[str, RegionSource],
     count: int,
@@ -270,11 +279,18 @@ def _sample(
         raise RegionError(f"no {'held-out' if holdout else 'training'} map among {sorted(sources)}")
     rng = np.random.default_rng(seed)
     regions: list[Region] = []
-    for _ in range(count):
+    for index in range(count):
+        stratum = STRATA.get(index % STRATUM_PERIOD)
+        starts = {n: _edge_starts(sources[n], stratum) for n in names} if stratum else {}
+        with_edges = [n for n in names if starts.get(n)]
         for _try in range(TRIES):
-            name = names[int(rng.integers(len(names)))]
+            if with_edges:
+                name = with_edges[int(rng.integers(len(with_edges)))]
+                anchor = starts[name][int(rng.integers(len(starts[name])))]
+            else:
+                name = names[int(rng.integers(len(names)))]
+                anchor = sources[name].sim.areas[int(rng.integers(len(sources[name].sim.areas)))].id
             source = sources[name]
-            anchor = source.sim.areas[int(rng.integers(len(source.sim.areas)))].id
             region = _region(source, name, anchor, radius, max_areas)
             if region is not None and region.height_span >= min_height_span:
                 regions.append(region)

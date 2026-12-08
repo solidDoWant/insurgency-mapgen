@@ -199,3 +199,10 @@ def test_a_restarted_region_stage_loads_its_scenarios_and_plays_the_same_bytes(t
     restarted, built_again = play()
     assert built_again == 0
     assert restarted == fresh
+
+
+def test_a_share_of_the_regions_holds_a_ladder_wherever_the_maps_have_one() -> None:
+    sources = {n: RegionSource(_line(n, count=40), None) for n in NAMES}
+    regions = sample_regions(sources, 12, 5, holdout=False, held_out=HELD, radius=300.0, max_areas=8)
+    with_ladder = sum("ladder" in r.edge_kinds.values() for r in regions)
+    assert with_ladder >= 12 // regions_module.STRATUM_PERIOD

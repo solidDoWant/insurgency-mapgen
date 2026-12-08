@@ -372,7 +372,7 @@ def test_rules_table_judges_the_best_checkpoint_not_the_last(tmp_path: Path) -> 
     assert "latest exam" not in page
 
 
-def test_unmeasured_ladder_rules_read_not_measured_even_from_an_old_curriculum_file(tmp_path: Path) -> None:
+def test_unmeasured_drop_rules_read_not_measured_even_from_an_old_curriculum_file(tmp_path: Path) -> None:
     folder = tmp_path / "run"
     folder.mkdir()
     old = curriculum_json(CURRICULUM)
@@ -383,11 +383,20 @@ def test_unmeasured_ladder_rules_read_not_measured_even_from_an_old_curriculum_f
     exam = _exam(3, 0.9)
     for split in ("training", "holdout"):
         for who in ("policy", "scripted"):
-            exam[split][who] = {k: v for k, v in exam[split][who].items() if "ladder" not in k}
+            exam[split][who] = {k: v for k, v in exam[split][who].items() if "drop" not in k}
     (folder / "exams.json").write_text(json.dumps({"exams": [exam]}), encoding="utf-8")
     site.write_site(folder, tmp_path / "site")
     page = _text(tmp_path / "site" / "stage-level0-1-movement.html")
-    assert "not measured: reach_rate_ladder" in page
+    assert "not measured: reach_rate_drop" in page
+
+
+def test_ladder_rules_read_not_used_on_these_maps_and_are_not_counted(tmp_path: Path) -> None:
+    page = _movement_run(tmp_path, exams=[_exam(3, 0.9)], state="training", metrics=None)
+    text = _plain(page)
+    assert text.count("not used on these maps") == 3
+    assert "not measured: reach_rate_ladder" not in page
+    movement = next(s for s in CURRICULUM if s.name == "level0-1-movement")
+    assert f" of {len(movement.rules) - 3} rules hold" in text
 
 
 @pytest.mark.parametrize(
