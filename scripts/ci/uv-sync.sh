@@ -23,9 +23,14 @@ lock_dir="${venv%/}.uv-tmp"
 mkdir -p "$lock_dir"
 export TMPDIR=$lock_dir RUST_LOG=${RUST_LOG:-uv=info}
 
-if command -v flock >/dev/null 2>&1; then
-	install_lock="$(uv cache dir)/ci-sync.lock"
-	mkdir -p "$(dirname "$install_lock")"
-	exec flock -x "$install_lock" uv sync --locked "$@"
-fi
-exec uv sync --locked "$@"
+# The CI image has no flock(1), so the lock comes from Python's fcntl; the lock
+# file stays open (inheritable) across the exec, so it is held until uv exits.
+install_lock="$(uv cache dir)/ci-sync.lock"
+mkdir -p "$(dirname "$install_lock")"
+exec python3 -c '
+import fcntl, os, sys
+f = open(sys.argv[1], "a")
+fcntl.flock(f, fcntl.LOCK_EX)
+os.set_inheritable(f.fileno(), True)
+os.execvp(sys.argv[2], sys.argv[2:])
+' "$install_lock" uv sync --locked "$@"
