@@ -180,7 +180,8 @@ def test_regression_labels_close_together_never_overlap(browser: Browser, tmp_pa
     )
     with browser.open((tmp_path / "chart.html").as_uri(), 1440, 900) as page:
         xs = page.evaluate(
-            "[...document.querySelectorAll('.reg-label')].map(t => t.getBoundingClientRect().left).sort((a, b) => a - b)"
+            "[...document.querySelectorAll('.reg-label')]"
+            ".map(t => t.getBoundingClientRect().left).sort((a, b) => a - b)"
         )
     assert len(xs) >= 2
     assert all(b - a >= 8 for a, b in itertools.pairwise(xs)), xs
