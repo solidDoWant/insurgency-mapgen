@@ -1,0 +1,152 @@
+"""The 3D map viewer: the space the simulator plays, drawn in the browser with three.js.
+
+`write_viewer` reads a folder that `mapgen.sim.regions.export_sources` wrote and writes a page (`map3d.html`),
+its script, a copy of three.js (MIT licence, header kept in the file) and, for each map, one script file under
+`map3d-data/` that registers the map's data. A script file is used instead of a fetch because a page opened as a
+plain file cannot fetch. The map files are derived from game content: write the viewer to a local folder, never
+to a published place or into git.
+
+The mesh is the exact collision mesh the rays use. For the browser it is reduced: vertices are merged at
+`MERGE_UNITS`, degenerate and repeated faces go, and past `MAX_FACES` only the largest faces stay. Sight is
+the ray matrix of the map when it has one, else the nav matrix.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+from collections.abc import Sequence
+from html import escape
+from pathlib import Path
+from typing import Final
+
+import numpy as np
+import numpy.typing as npt
+
+from mapgen.sim.map import SimMap
+from mapgen.sim.regions import MAP_SUFFIX, RegionError, load_exported_sources
+
+SCHEMA: Final = "map3d/1"
+PAGE: Final = "map3d.html"
+SCRIPT: Final = "map3d.js"
+THREE: Final = "three.min.js"
+DATA_FOLDER: Final = "map3d-data"
+MERGE_UNITS: Final = 0.5
+MAX_FACES: Final = 400_000
+_TEMPLATES: Final = Path(__file__).parent / "templates" / "site"
+KINDS: Final = ("walk", "stairs", "drop", "jump", "ladder")
+
+
+def exported_maps(folder: Path) -> list[str]:
+    """The names of the maps `export_sources` wrote into `folder`, sorted."""
+    return sorted(p.name.removesuffix(MAP_SUFFIX) for p in folder.glob(f"*{MAP_SUFFIX}"))
+
+
+def reduce_mesh(
+    vertices: npt.NDArray[np.float64], faces: npt.NDArray[np.int64], max_faces: int = MAX_FACES
+) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.uint32]]:
+    """Merge vertices closer than `MERGE_UNITS`, drop degenerate and repeated faces, keep the `max_faces` largest.
+
+    The result is a function of the input only, so the same mesh gives the same bytes."""
+    if len(faces) == 0:
+        return np.zeros((0, 3), np.float32), np.zeros((0, 3), np.uint32)
+    snapped = np.round(vertices / MERGE_UNITS).astype(np.int64)
+    unique, inverse = np.unique(snapped, axis=0, return_inverse=True)
+    merged = faces.astype(np.int64)
+    merged = inverse.reshape(-1)[merged]
+    keep = (merged[:, 0] != merged[:, 1]) & (merged[:, 1] != merged[:, 2]) & (merged[:, 0] != merged[:, 2])
+    merged = merged[keep]
+    if len(merged):  # a repeated face has the same vertices in any order; keep the first, with its winding
+        _, first = np.unique(np.sort(merged, axis=1), axis=0, return_index=True)
+        merged = merged[np.sort(first)]
+    points = unique.astype(np.float64) * MERGE_UNITS
+    a, b, c = (points[merged[:, i]] for i in range(3))
+    area = np.linalg.norm(np.cross(b - a, c - a), axis=1)
+    merged = merged[area > 0]
+    area = area[area > 0]
+    if len(merged) > max_faces:
+        order = np.lexsort((np.arange(len(merged)), -area))[:max_faces]
+        merged = merged[np.sort(order)]
+    used, remap = np.unique(merged, return_inverse=True)
+    return points[used].astype(np.float32), remap.reshape(-1, 3).astype(np.uint32)
+
+
+def _b64(array: npt.NDArray[np.generic]) -> str:
+    return base64.b64encode(np.ascontiguousarray(array).tobytes()).decode("ascii")
+
+
+def map_document(sim: SimMap, vertices: npt.NDArray[np.float64], faces: npt.NDArray[np.int64]) -> dict[str, object]:
+    """The data of one map for the page. Numbers are plain JSON or little-endian arrays in base64."""
+    positions, indices = reduce_mesh(vertices, faces)
+    index = {a.id: i for i, a in enumerate(sim.areas)}
+    matrix = sim.ray_visibility if sim.ray_visibility is not None else sim.visibility
+    edges = sorted(
+        {(index[e.source], index[e.target], e.kind) for e in sim.edges if e.source in index and e.target in index}
+    )
+    return {
+        "schema": SCHEMA,
+        "map": sim.map_name,
+        "sight_source": "ray" if sim.ray_visibility is not None else "nav",
+        "positions": _b64(positions.astype("<f4")),
+        "indices": _b64(indices.astype("<u4")),
+        "areas": [
+            {"id": a.id, "center": [float(v) for v in a.center], "corners": [[float(v) for v in c] for c in a.corners]}
+            for a in sim.areas
+        ],
+        "eye_heights": [float(h) for h in sim.eye_heights],
+        "edges": [list(e) for e in edges],
+        "sight_row_bytes": int(matrix.shape[1]) if matrix.ndim == 2 else 0,
+        "sight": _b64(matrix.astype(np.uint8)),
+    }
+
+
+def _data_script(document: dict[str, object]) -> str:
+    body = json.dumps(document, sort_keys=True, separators=(",", ":"))
+    return f"MAP3D.register({json.dumps(document['map'])},{body});\n"
+
+
+def page_html(maps: Sequence[str]) -> str:
+    options = "".join(f'<option value="{escape(m, quote=True)}">{escape(m)}</option>' for m in maps)
+    kinds = "".join(f'<label><input type="checkbox" data-kind="{k}" checked> {k}</label> ' for k in KINDS)
+    scripts = "".join(f'<script src="{DATA_FOLDER}/{escape(m, quote=True)}.js" defer></script>' for m in maps)
+    return (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>3D map</title>'
+        '<link rel="stylesheet" href="site.css">'
+        "<style>#view{position:relative;width:100%;height:calc(100vh - 150px);min-height:420px;background:#14161a}"
+        "#view canvas{width:100%;height:100%;display:block}"
+        ".bar{padding:.5rem 1rem;display:flex;gap:1rem;flex-wrap:wrap;align-items:center}"
+        "#info{padding:.25rem 1rem}</style></head><body>"
+        '<div class="bar"><strong>3D map</strong> <label>Map <select id="pick-map">'
+        f"{options}</select></label>"
+        '<label><input type="checkbox" id="show-mesh" checked> geometry</label>'
+        '<label><input type="checkbox" id="show-areas" checked> areas</label>'
+        f"<span>Connections: {kinds}</span>"
+        '<button id="reset-view" type="button">Reset view</button></div>'
+        '<div class="bar" id="help">Drag: orbit. Right drag or Shift+drag: pan. Wheel: zoom. W A S D Q E: fly. '
+        "Click an area: show what it sees. Alt+click another area: draw the ray to it.</div>"
+        '<div id="view"></div><div id="info" aria-live="polite"></div>'
+        f'<script src="{THREE}"></script><script src="{SCRIPT}"></script>{scripts}</body></html>'
+    )
+
+
+def write_viewer(export_dir: Path, out: Path) -> list[Path]:
+    """Write the viewer for every exported map of `export_dir` into `out`; return the files written, sorted."""
+    names = exported_maps(export_dir)
+    if not names:
+        raise RegionError(f"{export_dir}: no exported maps ({MAP_SUFFIX} files)")
+    sources = load_exported_sources(export_dir, names)
+    (out / DATA_FOLDER).mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+    for name in names:
+        source = sources[name]
+        mesh = source.mesh
+        assert mesh is not None  # exported sources always carry a mesh
+        path = out / DATA_FOLDER / f"{name}.js"
+        path.write_text(_data_script(map_document(source.sim, mesh.vertices, mesh.faces)), encoding="utf-8")
+        written.append(path)
+    for asset in (THREE, SCRIPT, "site.css"):
+        (out / asset).write_text((_TEMPLATES / asset).read_text(encoding="utf-8"), encoding="utf-8")
+        written.append(out / asset)
+    (out / PAGE).write_text(page_html(names), encoding="utf-8")
+    written.append(out / PAGE)
+    return sorted(written)

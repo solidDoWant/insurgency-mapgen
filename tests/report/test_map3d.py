@@ -1,0 +1,89 @@
+"""The 3D map viewer's data and files, from a map built in code."""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from mapgen.report import map3d
+from mapgen.sim.regions import RegionError
+from tests.report.map3d_fixture import NAME, SEES, write_export
+
+
+def _document(out: Path) -> dict[str, object]:
+    text = (out / map3d.DATA_FOLDER / f"{NAME}.js").read_text(encoding="utf-8")
+    match = re.fullmatch(r'MAP3D\.register\("[^"]+",(.*)\);\n', text, re.S)
+    assert match
+    document: dict[str, object] = json.loads(match.group(1))
+    return document
+
+
+@pytest.fixture
+def written(tmp_path: Path) -> tuple[Path, list[Path]]:
+    export = tmp_path / "export"
+    write_export(export)
+    return tmp_path / "viewer", map3d.write_viewer(export, tmp_path / "viewer")
+
+
+def test_viewer_has_the_page_the_script_and_one_data_file_per_map(written: tuple[Path, list[Path]]) -> None:
+    out, files = written
+    names = {p.relative_to(out).as_posix() for p in files}
+    assert {"map3d.html", "map3d.js", "three.min.js", f"map3d-data/{NAME}.js"} <= names
+    assert NAME in (out / "map3d.html").read_text(encoding="utf-8")
+
+
+def test_data_holds_the_sight_matrix_rows_the_map_has(written: tuple[Path, list[Path]]) -> None:
+    document = _document(written[0])
+    rows = np.frombuffer(base64.b64decode(str(document["sight"])), np.uint8).reshape(
+        4, int(str(document["sight_row_bytes"]))
+    )
+    seen = np.unpackbits(rows, axis=1)[:, :4]
+    for i, sees in SEES.items():
+        assert [int(j) for j in np.flatnonzero(seen[i])] == sees
+
+
+def test_data_lists_every_connection_kind_between_area_indices(written: tuple[Path, list[Path]]) -> None:
+    edges = _document(written[0])["edges"]
+    assert edges == [[0, 1, "walk"], [1, 0, "walk"], [1, 2, "ladder"], [2, 3, "drop"], [3, 2, "jump"]]
+
+
+def test_viewer_files_are_the_same_bytes_on_a_second_run(tmp_path: Path) -> None:
+    export = tmp_path / "export"
+    write_export(export)
+    first = {p.name: p.read_bytes() for p in map3d.write_viewer(export, tmp_path / "a")}
+    second = {p.name: p.read_bytes() for p in map3d.write_viewer(export, tmp_path / "b")}
+    assert first == second
+
+
+def test_an_empty_export_folder_is_an_error(tmp_path: Path) -> None:
+    with pytest.raises(RegionError):
+        map3d.write_viewer(tmp_path, tmp_path / "out")
+
+
+def test_reduce_mesh_merges_close_vertices_and_drops_degenerate_and_repeated_faces() -> None:
+    vertices = np.array([[0, 0, 0], [10, 0, 0], [0, 10, 0], [0.1, 0, 0], [5, 5, 0]], np.float64)
+    faces = np.array([[0, 1, 2], [3, 1, 2], [0, 3, 1], [1, 2, 2]], np.int64)
+    positions, indices = map3d.reduce_mesh(vertices, faces)
+    assert len(indices) == 1
+    assert len(positions) == 3
+
+
+def test_reduce_mesh_keeps_the_largest_faces_over_the_cap() -> None:
+    vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 0], [100, 0, 0], [0, 100, 0]], np.float64)
+    faces = np.array([[0, 1, 2], [3, 4, 5]], np.int64)
+    positions, indices = map3d.reduce_mesh(vertices, faces, max_faces=1)
+    assert len(indices) == 1
+    assert float(positions.max()) == 100.0
+
+
+def test_reduce_mesh_keeps_the_winding_of_each_face() -> None:
+    vertices = np.array([[0, 0, 0], [10, 0, 0], [0, 10, 0], [10, 10, 0]], np.float64)
+    faces = np.array([[0, 1, 2], [3, 2, 1]], np.int64)
+    positions, indices = map3d.reduce_mesh(vertices, faces)
+    normals = [np.cross(positions[t[1]] - positions[t[0]], positions[t[2]] - positions[t[0]]) for t in indices]
+    assert [float(n[2]) for n in normals] == [100.0, 100.0]

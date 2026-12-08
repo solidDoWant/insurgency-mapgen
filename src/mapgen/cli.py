@@ -1805,6 +1805,34 @@ def _sim_exam_replays(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _sim_map3d(arguments: argparse.Namespace) -> int:
+    from mapgen.report import map3d  # noqa: PLC0415
+    from mapgen.sim.regions import RegionError  # noqa: PLC0415
+
+    try:
+        for path in map3d.write_viewer(arguments.export_dir, arguments.out):
+            print(path)
+    except (RegionError, *INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _add_map3d_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = sim_commands.add_parser(
+        "map3d",
+        help="write the 3D map viewer for the exported stock maps",
+        description=(
+            "Write a page that draws the collision mesh, the areas, their connections and their sight in 3D, "
+            "from a folder `sim export-regions` wrote. The files hold data derived from game content: write them "
+            "to a local folder, never to a published place."
+        ),
+    )
+    parser.add_argument("export_dir", type=Path, help="the folder of exported simulator map files")
+    parser.add_argument("--out", type=Path, required=True, help="the folder to write the viewer into")
+    parser.set_defaults(handler=_sim_map3d)
+
+
 def _add_exam_replays_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     parser = sim_commands.add_parser(
         "exam-replays",
@@ -1816,6 +1844,7 @@ def _add_exam_replays_parser(sim_commands: "argparse._SubParsersAction[argparse.
     )
     parser.add_argument("run_dir", type=Path, help="the training run folder")
     parser.set_defaults(handler=_sim_exam_replays)
+    _add_map3d_parser(sim_commands)
 
 
 def _add_dashboard_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
