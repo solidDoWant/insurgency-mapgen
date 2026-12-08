@@ -2466,6 +2466,42 @@ class StageWatchTest(unittest.TestCase):
         w.step()
         self.assertEqual(self.filed, [])
 
+class StagePeakWatchTest(unittest.TestCase):
+    """Peak memory growth of a stage and SidecarOOM runs."""
+
+    def watch(self, peaks, oom_at=None):
+        """`peaks` lists the unit stage peak in MiB of master runs, newest first, 12 hours apart."""
+        shas = [f"{i:040x}" for i in range(len(peaks))]
+        runs = {}
+        for i, (sha, peak) in enumerate(zip(shas, peaks)):
+            runs[sha] = watch_run(i, 1 + 12 * i, {"unit": 100}, text=f"::: peak memory of unit: {peak} MiB\n")
+            if i == oom_at:
+                runs[sha][0]["output"]["text"] = "sidecar-dind: SidecarOOM"
+        self.gh = FakeGuardGitHub(shas, runs)
+        self.filed = []
+        self.gh.file_or_update_issue = lambda title, body, labels, milestone=None: self.filed.append(
+            (title, body, labels, milestone))
+        self.state = {}
+        return s.stage_watch.StageWatch(self.gh, self.state, {}, lambda kind, **f: None,
+                                        lambda: ("Phase 4", 4), lambda: WATCH_NOW)
+
+    def test_a_median_peak_20_percent_over_the_baseline_is_reported(self):
+        self.watch([1200] * 5 + [1000] * 3).step()
+        self.assertEqual(len(self.filed), 1)
+        self.assertIn("Stage `unit`: median peak memory 1200 MiB", self.filed[0][1])
+        self.assertIn("baseline median: 1000 MiB", self.filed[0][1])
+
+    def test_a_median_peak_under_20_percent_over_the_baseline_is_not_reported(self):
+        self.watch([1199] * 5 + [1000] * 3).step()
+        self.assertEqual(self.filed, [])
+
+    def test_a_run_killed_by_sidecar_oom_is_reported_once(self):
+        w = self.watch([1000] * 3, oom_at=1)
+        w.step()
+        w.step()
+        self.assertEqual([f[0] for f in self.filed], [s.stage_watch.OOM_ISSUE_TITLE])
+        self.assertIn(f"{1:040x}"[:10], self.filed[0][1])
+
 
 class SchedulerMasterGuardTest(unittest.TestCase):
     setUp = SchedulerTest.setUp

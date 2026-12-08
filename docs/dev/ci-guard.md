@@ -59,3 +59,17 @@ A stage is slow when its recent time is **over 300 s**, or **20% or more over it
 The watcher also counts the master push runs that wait to start (their check run is `queued`) on each poll. When **more than 2** wait at once, it files one open issue titled `ci: more than 2 master push runs wait to start` (same labels and milestone), or comments on it when it is open. The text names each waiting run (commit, run name, time created) and the running master run. It reports once: while the count stays above 2 it adds no new comment. When the count is back to 2 or fewer, it reports again at the next pile-up. It only reports.
 
 Every step writes one `stage_watch` line to the scheduler log with the decision (`no action: ...` or `slow stage <names> at <sha>: report`). The state is in `.pm/scheduler/state.json` under `stage_watch`. Set `stage_watch.enabled` to `false` in `.pm/scheduler.json` to turn it off. The dry run only logs.
+
+## Peak memory
+
+Every stage prints `::: peak memory of <stage>: N MiB` at its end. The watcher reads that line from the stage check. It compares the median peak of the last 5 runs with the median peak of the baseline runs (the same 7 days and the same 3-run minimum). A stage whose peak is **20% or more over its baseline** goes into the same issue as a slow stage, with its last 5 peaks.
+
+A master push run whose report shows `SidecarOOM` counts as a failure, even when no test failed. The watcher files or comments once on an open issue titled `ci: master push run killed by SidecarOOM` that names the commit and the run.
+
+# Memory budget of the stages
+
+All stages of a push run start at once in one pod, and the dind sidecar that runs them has a 12 GiB limit. That limit stays. Do not raise any memory limit in `.tekton/`.
+
+Instead, each stage runs through `scripts/ci/memory-gate.sh` (called by `scripts/ci/stage-memory.sh`). The gate holds a table of the expected peak of each stage in MiB. A stage starts only when its expected peak and the expected peaks of the stages that run now stay under 80% of the limit (the cgroup's `memory.max`, or 12 GiB when that is higher or unset). The biggest waiting stage goes first. The others wait, so a run takes longer instead of using more memory. A stage that is not in the table starts at once. The stage log shows the plan: `::: memory plan of <stage>: expected ..., budget ..., running ..., waited ... s`. The measured peak of the stage is the `peak memory` line.
+
+**A change that raises a stage's peak must say why in its PR.** When the measured peak of a stage grows, update its value in the table of `memory-gate.sh` in the same PR. The wait of a stage is part of the time of a run, so a new stage or a bigger peak also makes other stages wait.

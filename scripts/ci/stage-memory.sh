@@ -9,6 +9,8 @@
 # At the end it prints the peak of the stage container's own cgroup
 # (memory.peak; MEMORY_CGROUP_DIR overrides /sys/fs/cgroup for tests).
 #
+# The command starts only when its expected peak fits the memory budget (memory-gate.sh).
+#
 # When the command fails, the `FAILED`/`ERROR` test lines pytest recorded are repeated last.
 #
 # Usage: scripts/ci/stage-memory.sh LABEL COMMAND [ARGS...]
@@ -47,7 +49,7 @@ fi
 # No pipe: the command's output goes straight to the log, as it always did.
 failed_file=$(mktemp)
 rm -f "$failed_file"
-MAPGEN_STAGE_LABEL=$label MAPGEN_FAILED_TESTS_FILE=$failed_file "$@"
+MAPGEN_STAGE_LABEL=$label MAPGEN_FAILED_TESTS_FILE=$failed_file "$(dirname "$0")/memory-gate.sh" "$label" "$@"
 status=$?
 
 if [ -n "$sampler" ]; then

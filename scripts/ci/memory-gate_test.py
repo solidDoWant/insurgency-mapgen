@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Tests scripts/ci/memory-gate.sh: stages whose peaks do not fit the budget run one after another."""
+
+import os
+import pathlib
+import subprocess
+import tempfile
+import unittest
+
+SCRIPT = pathlib.Path(__file__).resolve().parent / "memory-gate.sh"
+
+# Each fake stage logs its start and end with a timestamp-free counter, so the order is exact.
+BODY = 'echo "start $0" >>"$LOG"; sleep 1; echo "end $0" >>"$LOG"'
+
+
+class MemoryGate(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = pathlib.Path(tmp.name)
+        self.log = self.dir / "log"
+
+    def launch(self, label: str, expected: int, limit: int = 1000, settle: str = "1") -> subprocess.Popen[str]:
+        env = {
+            **os.environ,
+            "MEMORY_GATE_DIR": str(self.dir / "gate"),
+            "MEMORY_EXPECTED_MIB": str(expected),
+            "MEMORY_POD_LIMIT_MIB": str(limit),
+            "MEMORY_CGROUP_DIR": str(self.dir),
+            "MEMORY_GATE_SETTLE": settle,
+            "MEMORY_GATE_POLL": "0.2",
+            "LOG": str(self.log),
+        }
+        return subprocess.Popen(
+            [str(SCRIPT), label, "sh", "-c", BODY, label], env=env, stderr=subprocess.PIPE, text=True
+        )
+
+    def events(self) -> list[str]:
+        return self.log.read_text().split("\n")[:-1]
+
+    def test_stages_over_the_budget_run_in_sequence_biggest_first(self) -> None:
+        # Budget is 800 MiB: 500 and 400 together do not fit.
+        small = self.launch("small", 400)
+        big = self.launch("big", 500)
+        for p in (small, big):
+            p.communicate(timeout=60)
+        self.assertEqual(self.events(), ["start big", "end big", "start small", "end small"])
+
+    def test_stages_that_fit_together_run_together(self) -> None:
+        a = self.launch("a", 300)
+        b = self.launch("b", 400)
+        for p in (a, b):
+            p.communicate(timeout=60)
+        self.assertEqual(sorted(self.events()[:2]), ["start a", "start b"])
+
+    def test_keeps_the_exit_status_of_the_command(self) -> None:
+        env = {
+            **os.environ,
+            "MEMORY_GATE_DIR": str(self.dir / "gate"),
+            "MEMORY_EXPECTED_MIB": "10",
+            "MEMORY_GATE_SETTLE": "0",
+        }
+        result = subprocess.run([str(SCRIPT), "x", "sh", "-c", "exit 5"], env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 5)
+
+    def test_prints_the_plan(self) -> None:
+        p = self.launch("only", 100, settle="0")
+        _, out = p.communicate(timeout=60)
+        self.assertIn("::: memory plan of only: expected 100 MiB, budget 800 MiB", out)
+
+    def test_a_stage_without_an_expected_peak_is_not_gated(self) -> None:
+        env = {**os.environ, "MEMORY_GATE_DIR": str(self.dir / "gate")}
+        result = subprocess.run([str(SCRIPT), "lint", "echo", "hi"], env=env, capture_output=True, text=True)
+        self.assertEqual(result.stdout, "hi\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

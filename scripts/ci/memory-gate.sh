@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Starts a CI stage command only when its expected peak memory fits the budget
+# left by the stages already running, then runs it. All stages of a push run
+# start at once in one pod under the dind sidecar's memory limit, and their
+# peaks add up; this queues the ones that do not fit. The exit status is the
+# command's.
+#
+# The stages share the source tree, so they share the gate directory
+# (MEMORY_GATE_DIR, default .ci-memory-gate in the working directory). Each
+# running stage keeps a file `run.LABEL` with its expected MiB, touched every
+# few seconds; each waiting stage keeps `wait.LABEL`. A file not touched for
+# MEMORY_GATE_STALE seconds (default 60) belongs to a dead stage and is ignored.
+# The biggest waiting stage goes first; ties go to the label that sorts first.
+# A stage with no expected peak in the table below, or with no usable gate
+# directory, runs at once.
+#
+# The budget is MEMORY_BUDGET_PERCENT (default 80) of the pod limit:
+# MEMORY_POD_LIMIT_MIB (default 12288), or the cgroup's memory.max when that is lower.
+#
+# Usage: scripts/ci/memory-gate.sh LABEL COMMAND [ARGS...]
+set -u
+
+label=$1
+shift
+
+# Expected peak of each stage in MiB, from the peaks the runs print.
+expected_mib() {
+	case $1 in
+	sim-pipeline) echo 8704 ;;
+	sim-4) echo 2048 ;;
+	sim-3) echo 1792 ;;
+	sim) echo 1536 ;;
+	sim-2 | sim-slow | sim-slow-2) echo 1280 ;;
+	unit | solve) echo 1024 ;;
+	*) echo 0 ;;
+	esac
+}
+
+mine=${MEMORY_EXPECTED_MIB:-$(expected_mib "$label")}
+dir=${MEMORY_GATE_DIR:-.ci-memory-gate}
+stale=${MEMORY_GATE_STALE:-60}
+poll=${MEMORY_GATE_POLL:-2}
+
+limit=${MEMORY_POD_LIMIT_MIB:-12288}
+max=$(cat "${MEMORY_CGROUP_DIR:-/sys/fs/cgroup}/memory.max" 2>/dev/null || true)
+if [ -n "$max" ] && [ "$max" -gt 0 ] 2>/dev/null && [ "$((max / 1048576))" -lt "$limit" ]; then
+	limit=$((max / 1048576))
+fi
+budget=$((limit * ${MEMORY_BUDGET_PERCENT:-80} / 100))
+
+if [ "$mine" -le 0 ] || ! mkdir -p "$dir" 2>/dev/null; then
+	exec "$@"
+fi
+
+# The files of live stages whose name starts with $1, as "MiB label" lines.
+live() {
+	local f
+	for f in "$dir"/"$1".*; do
+		[ -f "$f" ] || continue
+		if [ "$(($(date +%s) - $(stat -c %Y "$f")))" -gt "$stale" ]; then
+			continue
+		fi
+		printf '%s %s\n' "$(cat "$f")" "${f#"$dir/$1."}"
+	done
+}
+
+lock="$dir/lock"
+take_lock() {
+	until mkdir "$lock" 2>/dev/null; do
+		# A lock held for over 10 s was left by a killed stage.
+		if [ "$(($(date +%s) - $(stat -c %Y "$lock" 2>/dev/null || date +%s)))" -gt 10 ]; then
+			rmdir "$lock" 2>/dev/null
+		fi
+		sleep 0.1
+	done
+}
+
+# Give the other stages a moment to register, so the biggest really goes first.
+sleep "${MEMORY_GATE_SETTLE:-3}"
+echo "$mine" >"$dir/wait.$label"
+started=$SECONDS
+while true; do
+	take_lock
+	running=$(live run | awk '{ s += $1 } END { print s + 0 }')
+	# Waiting stages that go before this one.
+	ahead=$(live wait | awk -v m="$mine" -v l="$label" '$1 > m || ($1 == m && $2 < l) { n++ } END { print n + 0 }')
+	# An empty pod admits the first stage even when it is over the budget.
+	if [ "$ahead" -eq 0 ] && { [ "$running" -eq 0 ] || [ "$((running + mine))" -le "$budget" ]; }; then
+		echo "$mine" >"$dir/run.$label"
+		rm -f "$dir/wait.$label"
+		rmdir "$lock"
+		break
+	fi
+	touch "$dir/wait.$label"
+	rmdir "$lock"
+	sleep "$poll"
+done
+echo "::: memory plan of $label: expected $mine MiB, budget $budget MiB, running $running MiB, waited $((SECONDS - started)) s" >&2
+
+(
+	while true; do
+		sleep 5
+		touch "$dir/run.$label"
+	done
+) &
+beat=$!
+# shellcheck disable=SC2329  # runs from the EXIT trap
+release() {
+	kill "$beat" 2>/dev/null
+	rm -f "$dir/run.$label" "$dir/wait.$label"
+}
+trap release EXIT
+"$@"
+status=$?
+exit "$status"
