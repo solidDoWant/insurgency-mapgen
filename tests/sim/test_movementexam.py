@@ -87,7 +87,7 @@ def test_a_mover_that_follows_the_route_passes_against_the_scripted_mover() -> N
 def test_a_mover_that_never_climbs_fails_on_the_climbing_kinds() -> None:
     verdict = movementexam.passes(_sit(_never_climbs), _sit(scripted_policy))
     assert verdict["flat"]
-    assert not all(verdict[k] for k in ("stairs", "ladder"))
+    assert not all(verdict[k] for k in ("stairs", "drop"))
     assert not movementexam.verdict_all(_sit(_never_climbs), _sit(scripted_policy))
 
 
@@ -178,7 +178,7 @@ def test_every_terrain_kind_gets_a_share_of_the_episodes() -> None:
     counts = dict.fromkeys(movementexam.TERRAIN_KINDS, 0)
     for episode in movementexam.play(scripted_policy, config, SEED):
         counts[episode["kind"]] += 1
-    for kind in ("ladder", "drop", "stairs"):
+    for kind in ("drop", "stairs"):
         assert counts[kind] >= 40, counts
 
 

@@ -28,7 +28,13 @@ import jax
 import numpy as np
 
 from mapgen.sim import level0env
-from mapgen.sim.curriculum import FALL_MARGIN, REACH_MARGIN, TERRAIN_KINDS, TIME_MARGIN
+from mapgen.sim.curriculum import (
+    FALL_MARGIN,
+    REACH_MARGIN,
+    TERRAIN_KINDS,
+    TIME_MARGIN,
+    UNUSED_TERRAIN_KINDS,
+)
 from mapgen.sim.level0env import FALL_DEPTH, GOAL_FRACTION, LEARNER, REACH_RADIUS, Level0Config, Policy
 from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.terrain import edge_terrain
@@ -153,9 +159,11 @@ def sit(
 def passes(policy: Mapping[str, float], scripted: Mapping[str, float]) -> dict[str, bool]:
     """For each terrain kind, whether the policy meets the pass rule against the scripted mover: the reach
     rate at most `REACH_MARGIN` lower, the mean time at most `TIME_MARGIN` seconds longer and the fall rate
-    at most `FALL_MARGIN` higher. A kind with fewer than `MIN_EPISODES` episodes in either is not passed."""
+    at most `FALL_MARGIN` higher.
+    The kinds in `UNUSED_TERRAIN_KINDS` have no entry. A kind with fewer than `MIN_EPISODES` episodes in either is
+    not passed."""
     verdict: dict[str, bool] = {}
-    for kind in TERRAIN_KINDS:
+    for kind in (k for k in TERRAIN_KINDS if k not in UNUSED_TERRAIN_KINDS):
         p, s = policy.get(f"episodes_{kind}", 0.0), scripted.get(f"episodes_{kind}", 0.0)
         verdict[kind] = bool(
             min(p, s) >= MIN_EPISODES

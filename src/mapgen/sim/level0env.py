@@ -130,9 +130,7 @@ class Level0Config:
     # The share of episodes whose route starts with an edge of each terrain kind (`mapgen.sim.terrain`), drawn
     # among the edges of that kind in the maps; a kind the maps lack leaves the episode as drawn without it.
     # Kinds not named have no share. Flat is the route as drawn (the walk), so its share is the remainder.
-    terrain_shares: Mapping[str, float] = field(
-        default_factory=lambda: {"slope": 0.15, "stairs": 0.15, "ladder": 0.15, "drop": 0.15}
-    )
+    terrain_shares: Mapping[str, float] = field(default_factory=lambda: {"slope": 0.15, "stairs": 0.15, "drop": 0.15})
     # Place the target at least `VERTICAL_GAP` above or below the bot when the region has such an area.
     vertical_targets: bool = False
     # Play exactly these maps instead of the configured ones (an exam on given regions).

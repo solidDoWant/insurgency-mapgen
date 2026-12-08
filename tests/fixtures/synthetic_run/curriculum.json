@@ -44,7 +44,8 @@
      "metric": "path_error",
      "reference": "scripted",
      "split": "holdout",
-     "text": "Path error within 5 units of the scripted benchmark"
+     "text": "Path error within 5 units of the scripted benchmark",
+     "unused": false
     },
     {
      "count_key": null,
@@ -53,7 +54,8 @@
      "metric": "hit_rate",
      "reference": "scripted",
      "split": "holdout",
-     "text": "Hit rate within 0.05 of the scripted benchmark"
+     "text": "Hit rate within 0.05 of the scripted benchmark",
+     "unused": false
     },
     {
      "count_key": null,
@@ -62,7 +64,8 @@
      "metric": "return",
      "reference": "warm_start",
      "split": "training",
-     "text": "Return beats the warm start"
+     "text": "Return beats the warm start",
+     "unused": false
     }
    ],
    "starts_from": null,
@@ -105,7 +108,8 @@
      "metric": "hit_rate",
      "reference": "scripted",
      "split": "holdout",
-     "text": "Hit rate within 0.05 of the scripted benchmark"
+     "text": "Hit rate within 0.05 of the scripted benchmark",
+     "unused": false
     },
     {
      "count_key": null,
@@ -114,7 +118,8 @@
      "metric": "path_error",
      "reference": "scripted",
      "split": "holdout",
-     "text": "Path error within 5 units of the scripted benchmark"
+     "text": "Path error within 5 units of the scripted benchmark",
+     "unused": false
     }
    ],
    "starts_from": null,
@@ -174,7 +179,8 @@
      "metric": "skill_accuracy",
      "reference": "scripted",
      "split": "holdout",
-     "text": "Skill choice accuracy matches the scripted benchmark"
+     "text": "Skill choice accuracy matches the scripted benchmark",
+     "unused": false
     },
     {
      "count_key": null,
@@ -183,7 +189,8 @@
      "metric": "objective_rate",
      "reference": "value",
      "split": "holdout",
-     "text": "Objectives taken at least 0.6"
+     "text": "Objectives taken at least 0.6",
+     "unused": false
     }
    ],
    "starts_from": null,
@@ -217,7 +224,8 @@
      "metric": "cohesion",
      "reference": "scripted",
      "split": "holdout",
-     "text": "Squad cohesion within 0.1 of the scripted benchmark"
+     "text": "Squad cohesion within 0.1 of the scripted benchmark",
+     "unused": false
     }
    ],
    "starts_from": null,
@@ -252,7 +260,8 @@
      "metric": "capture_rate",
      "reference": "warm_start",
      "split": "holdout",
-     "text": "Captures beats the warm start"
+     "text": "Captures beats the warm start",
+     "unused": false
     }
    ],
    "starts_from": null,

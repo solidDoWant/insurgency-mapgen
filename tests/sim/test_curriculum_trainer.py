@@ -269,7 +269,7 @@ def test_a_missing_rule_value_does_not_make_the_last_exam_the_best(tmp_path: Pat
 
 
 def test_movement_rules_for_a_terrain_kind_without_episodes_are_not_measured_rather_than_failed() -> None:
-    kinds = ("flat", "slope", "stairs", "drop")
+    kinds = ("flat", "slope", "stairs")
     values = {f"{n}_{k}": v for k in kinds for n, v in (("reach_rate", 0.9), ("time", 3.0), ("fall_rate", 0.0))}
     values.update({f"episodes_{k}": 10.0 for k in kinds})
     exam = {
@@ -277,7 +277,7 @@ def test_movement_rules_for_a_terrain_kind_without_episodes_are_not_measured_rat
         "training": {"policy": {"return": -5.0}, "scripted": {}},
     }
     warm = {"training": {"policy": {"return": -9.0}}, "holdout": {"policy": {"time_flat": 4.0}}}
-    assert LEVEL0_MOVEMENT.not_measured(exam) == ["fall_rate_ladder", "reach_rate_ladder", "time_ladder"]
+    assert LEVEL0_MOVEMENT.not_measured(exam) == ["fall_rate_drop", "reach_rate_drop", "time_drop"]
     assert LEVEL0_MOVEMENT.passes(exam, warm)
     margin = LEVEL0_MOVEMENT.margin(exam, warm)
     assert margin is not None
@@ -285,6 +285,21 @@ def test_movement_rules_for_a_terrain_kind_without_episodes_are_not_measured_rat
     # A kind with episodes but a missing value still fails.
     del exam["holdout"]["policy"]["time_flat"]
     assert not LEVEL0_MOVEMENT.passes(exam, warm)
+
+
+def test_ladder_rules_are_not_used_on_the_stock_maps_and_never_gate_the_movement_stage() -> None:
+    kinds = ("flat", "slope", "stairs", "drop", "ladder")
+    good = {f"{n}_{k}": v for k in kinds for n, v in (("reach_rate", 0.9), ("time", 3.0), ("fall_rate", 0.0))}
+    good.update({f"episodes_{k}": 10.0 for k in kinds})
+    bad = {**good, "reach_rate_ladder": 0.0, "time_ladder": 9.0, "fall_rate_ladder": 1.0}
+    exam = {
+        "holdout": {"policy": bad, "scripted": dict(good)},
+        "training": {"policy": {"return": -5.0}, "scripted": {}},
+    }
+    warm = {"training": {"policy": {"return": -9.0}}, "holdout": {"policy": {"time_flat": 4.0}}}
+    assert LEVEL0_MOVEMENT.not_used() == ["fall_rate_ladder", "reach_rate_ladder", "time_ladder"]
+    assert LEVEL0_MOVEMENT.not_measured(exam) == []
+    assert LEVEL0_MOVEMENT.passes(exam, warm)
 
 
 @dataclass
