@@ -24,6 +24,9 @@ from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.settings import SETTING_RANGES
 
+# The three heaviest files share a worker, so two of them never hold their memory at once.
+pytestmark = pytest.mark.xdist_group("sim_pipeline_heavy")
+
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 CONFIG = Level2Config(stage=LEVEL2_STAGES[1], attackers=3, defenders=3)
 BUDGET_OK = 0.5
