@@ -916,7 +916,7 @@ public void Event_PlayerHurt(Event event, const char[] name, bool dontBroadcast)
     int victim = GetClientOfUserId(event.GetInt("userid"));
     int attacker = GetClientOfUserId(event.GetInt("attacker"));
     GrenadeHurt(victim, event.GetInt("dmg_health"));
-    DamageHurt(victim, attacker, event.GetInt("hitgroup"));
+    DamageHurt(victim, attacker, event.GetInt("hitgroup"), event.GetInt("dmg_health"));
     if (g_roundLive && victim != 0 && attacker != 0 && attacker != victim && IsPuppet(attacker))
     {
         // Every hit a puppet lands, so a check can count hits per shot against the weapon_fire lines.

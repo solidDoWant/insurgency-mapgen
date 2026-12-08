@@ -9,16 +9,24 @@
 // station measure_damage_<distance> of fixture_measure and shoots the target, a second living puppet on
 // its team, which stands still at measure_damage_target and faces the shooter.
 //
-// - Target: the target's health is raised to MEASURE_DAMAGE_HEALTH before each bullet, so no bullet
-//   kills it, and the health it lost is read back after the hit. The line caps the loss at
+// - Target: the target's health and its maximum health (m_iMaxHealth) are raised to MEASURE_DAMAGE_HEALTH
+//   before each bullet, so no bullet kills it. The health lost is the player_hurt event's dmg_health, the
+//   damage the game took off for that hit: a measured run read the health back after the hit and always
+//   got the cap, because the raised health did not hold. The line caps the loss at
 //   MEASURE_DAMAGE_SPAWN_HEALTH, the health that a spawn gives, as the game would at full health. The
-//   target is a teammate, so the try turns on mp_friendlyfire for the step and puts it back after; the
-//   damage_setup line logs mp_friendlyfire_damage, which the plugin does not change.
-// - Armour: the plugin removes all of the target's gear (CINSPlayer::RemoveAllGear) and, for an armour
-//   try, equips the item with the game's give_gear command, which takes a theater gear name. The game
-//   runs give_gear only with sv_cheats on, so the try turns it on for the command and back off at once.
-//   The target wears armour when an entry of m_EquippedGear (the gear ids that tug2's LoadoutSaver.sp
-//   reads) is above 0; a try whose equip or removal does not hold fails with no_armour.
+//   target is a teammate, so the try sets mp_friendlyfire to 1 and mp_friendlyfire_damage (the factor the
+//   game puts on a teammate's damage: a measured run's arm and chest hits were a quarter of the theater's)
+//   to 1 for the step and puts both back after; the damage_setup line logs the values the step runs with.
+// - Armour: the plugin removes all of the target's gear (CINSPlayer::RemoveAllGear) and sets every entry of
+//   m_EquippedGear (the gear ids that tug2's LoadoutSaver.sp reads) to DAMAGE_NO_GEAR, the value that
+//   CINSPlayer::RemoveGear writes into an empty slot (server_srv.so, sha256
+//   5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483, at 0x69b43f). For an armour try it
+//   then equips the item with the game's give_gear command, which takes a theater gear name. The game
+//   runs a command that a client sends only when the command has FCVAR_GAMEDLL_FOR_REMOTE_CLIENTS
+//   (the inventory_* commands the puppet buys with have it, give_gear does not), and give_gear only with
+//   sv_cheats on, so the try adds the flag and turns sv_cheats on for the command and puts both back at
+//   once. The target wears armour when an entry of m_EquippedGear is a gear id (not DAMAGE_NO_GEAR); a try
+//   whose equip or removal does not hold fails with no_armour.
 // - Hit group: the puppet aims at a fixed point for each hit group (MEASURE_DAMAGE_AIM), given in the
 //   target's frame: across (to the target's right) and up from its origin. The target stands, faces the
 //   shooter and does not move. The puppet holds the aim input (sights) and fires one bullet each
@@ -41,6 +49,11 @@
 #define MEASURE_DAMAGE_MAX_ARMOUR 8
 #define MEASURE_DAMAGE_GROUPS 7
 #define MEASURE_DAMAGE_DISTANCES 2
+// The m_EquippedGear value of an empty gear slot.
+#define DAMAGE_NO_GEAR -1
+// FCVAR_GAMEDLL_FOR_REMOTE_CLIENTS of the game's engine (1 << 10, the bit the inventory_* commands carry):
+// the server runs the command when a client sends it.
+#define DAMAGE_CLIENT_CAN_RUN (1 << 10)
 
 int MEASURE_DAMAGE_DISTANCE[MEASURE_DAMAGE_DISTANCES] = {300, 3000};
 // The planned groups, in try order, with the game's hit group number of each (insurgencydy.inc in tug2:
@@ -61,7 +74,8 @@ char g_tryAmmo[MEASURE_MAX_TRIES][64];
 char g_tryArmour[MEASURE_MAX_TRIES][64];
 float g_damageTarget[3];
 // The running damage try: its target, the planned group, the bullets fired at it, the time of the last
-// bullet, whether a hit of that bullet came, and the game's mp_friendlyfire before the step.
+// bullet, whether a hit of that bullet came, and the game's mp_friendlyfire and mp_friendlyfire_damage
+// before the step.
 int g_damageVictim = 0;
 int g_damageGroup = 0;
 int g_damageShots = 0;
@@ -69,6 +83,7 @@ float g_damageShotAt = -1.0;
 float g_damageGroupAt = -1.0;
 bool g_damageHit = false;
 int g_damageFriendlyFire = -1;
+float g_damageFriendlyScale = 1.0;
 
 void DamageCreateConVars()
 {
@@ -151,13 +166,13 @@ void DamageAddTries()
     }
 }
 
-// Whether `client` wears gear: an entry of m_EquippedGear above 0.
+// Whether `client` wears gear: an entry of m_EquippedGear that holds a gear id.
 bool DamageWearsGear(int client)
 {
     int slots = GetEntPropArraySize(client, Prop_Send, "m_EquippedGear");
     for (int i = 0; i < slots; i++)
     {
-        if (GetEntProp(client, Prop_Send, "m_EquippedGear", _, i) > 0)
+        if (GetEntProp(client, Prop_Send, "m_EquippedGear", _, i) != DAMAGE_NO_GEAR)
         {
             return true;
         }
@@ -180,9 +195,14 @@ bool DamageSetTarget(int client, int t)
         ConVar friendly = FindConVar("mp_friendlyfire");
         ConVar scale = FindConVar("mp_friendlyfire_damage");
         g_damageFriendlyFire = friendly == null ? 0 : friendly.IntValue;
+        g_damageFriendlyScale = scale == null ? 1.0 : scale.FloatValue;
         if (friendly != null)
         {
             friendly.IntValue = 1;
+        }
+        if (scale != null)
+        {
+            scale.FloatValue = 1.0;
         }
         LogToGame("mapgen_puppet measure_damage_setup uid=%d friendlyfire=%d friendlyfire_damage=%.4f",
             GetClientUserId(client), friendly == null ? -1 : friendly.IntValue, scale == null ? -1.0 : scale.FloatValue);
@@ -194,17 +214,14 @@ bool DamageSetTarget(int client, int t)
         return false;
     }
     SDKCall(g_removeAllGear, g_damageVictim);
-    if (StrEqual(g_tryArmour[t], "none"))
+    // The game leaves gear ids of the kit in m_EquippedGear after the removal (every no-armour try of a
+    // measured run failed with no_armour), so every slot is emptied as the game empties one.
+    int slots = GetEntPropArraySize(g_damageVictim, Prop_Send, "m_EquippedGear");
+    for (int i = 0; i < slots; i++)
     {
-        // The game leaves the gear ids of the kit in m_EquippedGear after the removal (every no-armour try
-        // of a measured run failed with no_armour), so clear them: a target with no armour wears none.
-        int slots = GetEntPropArraySize(g_damageVictim, Prop_Send, "m_EquippedGear");
-        for (int i = 0; i < slots; i++)
-        {
-            SetEntProp(g_damageVictim, Prop_Send, "m_EquippedGear", 0, _, i);
-        }
+        SetEntProp(g_damageVictim, Prop_Send, "m_EquippedGear", DAMAGE_NO_GEAR, _, i);
     }
-    else
+    if (!StrEqual(g_tryArmour[t], "none"))
     {
         ConVar cheats = FindConVar("sv_cheats");
         int was = cheats == null ? 0 : cheats.IntValue;
@@ -212,7 +229,16 @@ bool DamageSetTarget(int client, int t)
         {
             cheats.IntValue = 1;
         }
+        int flags = GetCommandFlags("give_gear");
+        if (flags != INVALID_FCVAR_FLAGS)
+        {
+            SetCommandFlags("give_gear", flags | DAMAGE_CLIENT_CAN_RUN);
+        }
         FakeClientCommand(g_damageVictim, "give_gear %s", g_tryArmour[t]);
+        if (flags != INVALID_FCVAR_FLAGS)
+        {
+            SetCommandFlags("give_gear", flags);
+        }
         if (cheats != null)
         {
             cheats.IntValue = was;
@@ -303,7 +329,17 @@ void DamageReset()
     g_damageHit = false;
 }
 
-// Puts mp_friendlyfire back once the damage tries are over.
+// Raises the target's health and maximum health, so that no bullet kills it.
+void DamageRaiseHealth()
+{
+    if (HasEntProp(g_damageVictim, Prop_Data, "m_iMaxHealth"))
+    {
+        SetEntProp(g_damageVictim, Prop_Data, "m_iMaxHealth", MEASURE_DAMAGE_HEALTH);
+    }
+    SetEntityHealth(g_damageVictim, MEASURE_DAMAGE_HEALTH);
+}
+
+// Puts mp_friendlyfire and mp_friendlyfire_damage back once the damage tries are over.
 void DamageRestore()
 {
     if (g_damageFriendlyFire == -1)
@@ -314,6 +350,11 @@ void DamageRestore()
     if (friendly != null)
     {
         friendly.IntValue = g_damageFriendlyFire;
+    }
+    ConVar scale = FindConVar("mp_friendlyfire_damage");
+    if (scale != null)
+    {
+        scale.FloatValue = g_damageFriendlyScale;
     }
     g_damageFriendlyFire = -1;
 }
@@ -329,7 +370,7 @@ void DamageAct(int client, int &buttons, float now)
         {
             return;
         }
-        SetEntityHealth(g_damageVictim, MEASURE_DAMAGE_HEALTH);
+        DamageRaiseHealth();
         g_damageGroupAt = now;
         g_measureStep = 1;
         return;
@@ -363,6 +404,10 @@ void DamageAct(int client, int &buttons, float now)
         g_measureStep = 1;
         if (g_damageGroup >= MEASURE_DAMAGE_GROUPS)
         {
+            if (HasEntProp(g_damageVictim, Prop_Data, "m_iMaxHealth"))
+            {
+                SetEntProp(g_damageVictim, Prop_Data, "m_iMaxHealth", MEASURE_DAMAGE_SPAWN_HEALTH);
+            }
             SetEntityHealth(g_damageVictim, MEASURE_DAMAGE_SPAWN_HEALTH);
             MeasureNext(client);
             return;
@@ -392,7 +437,7 @@ void DamageAct(int client, int &buttons, float now)
     }
     if (!triggerDown && WeaponReady(weapon) && !InReload(weapon))
     {
-        SetEntityHealth(g_damageVictim, MEASURE_DAMAGE_HEALTH);
+        DamageRaiseHealth();
         buttons |= INS_ATTACK1;
         g_measureTriggerDown = true;
         g_damageShots++;
@@ -402,8 +447,8 @@ void DamageAct(int client, int &buttons, float now)
 }
 
 // A player_hurt event: when the measuring puppet hit the target of the running damage try, logs the
-// bullet's line. `hitgroup` is the game's hit group of the bullet.
-void DamageHurt(int victim, int attacker, int hitgroup)
+// bullet's line. `hitgroup` is the game's hit group of the bullet and `damage` the event's dmg_health.
+void DamageHurt(int victim, int attacker, int hitgroup, int damage)
 {
     if (attacker == 0 || attacker != g_measureClient || victim == 0 || victim != g_damageVictim
         || g_measureState != MEASURE_ACT || !DamageKind(g_tryKind[g_measureTry]) || g_damageShotAt < 0.0
@@ -424,7 +469,7 @@ void DamageHurt(int victim, int attacker, int hitgroup)
         return;
     }
     g_damageHit = true;
-    int lost = MEASURE_DAMAGE_HEALTH - GetClientHealth(victim);
+    int lost = damage;
     if (lost > MEASURE_DAMAGE_SPAWN_HEALTH)
     {
         lost = MEASURE_DAMAGE_SPAWN_HEALTH;
@@ -443,5 +488,5 @@ void DamageHurt(int victim, int attacker, int hitgroup)
     LogToGame("mapgen_puppet measure damage map=%s uid=%d weapon=%s ammo=%s armour=%s hitgroup=%s traced=%s distance=%d lost=%d",
         map, GetClientUserId(attacker), g_tryWeapon[t], g_tryAmmo[t], g_tryArmour[t], MEASURE_DAMAGE_GROUP_NAMES[g_damageGroup],
         MEASURE_DAMAGE_GROUP_NAMES[traced], MEASURE_DAMAGE_DISTANCE[g_tryVariant[t]], lost);
-    SetEntityHealth(victim, MEASURE_DAMAGE_HEALTH);
+    DamageRaiseHealth();
 }
