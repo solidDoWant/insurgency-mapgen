@@ -39,6 +39,7 @@ from mapgen.sim.kinematics import (
     PEEK_HOLD,
     PEEK_OFFSET,
     PIE_SWEEP,
+    SPRINT_SHARE,
     STRAFE_PERIOD,
     STRAFE_SPEED_FACTOR,
     TRACK_HISTORY,
@@ -79,8 +80,6 @@ SLIDE_EYE_HEIGHT = 44.0
 # bot's height, so the micro-maps (flat) and the slopes down are the cases it covers.
 SLIDE_MIN_SPRINT = 1.5
 SLIDE_MIN_PAUSE = 1.5
-# A step counts as sprinting when it covers at least this share of the full step at `MAX_SPEED`.
-SPRINT_SHARE = 0.99
 NEVER = -1e9
 
 

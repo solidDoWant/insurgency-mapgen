@@ -37,6 +37,8 @@ PEEK_HOLD = 0.4
 STRAFE_PERIOD = 0.6
 STRAFE_SPEED_FACTOR = 0.5
 FIRE_CONE = 5.0
+# A step counts as sprinting when it covers at least this share of the full step at the top speed.
+SPRINT_SHARE = 0.99
 # Positions of the aim target a bot remembers for its tracking lag, one for each step.
 TRACK_HISTORY = 64
 # Times are compared with this slack, so a sample exactly at the lagged time counts as reached.
@@ -204,6 +206,7 @@ __all__ = [
     "PEEK_HOLD",
     "PEEK_OFFSET",
     "PIE_SWEEP",
+    "SPRINT_SHARE",
     "STRAFE_PERIOD",
     "TRACK_HISTORY",
     "Motor",

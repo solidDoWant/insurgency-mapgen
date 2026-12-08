@@ -49,14 +49,15 @@ def test_without_a_kl_target_every_epoch_updates(tmp_path: Path) -> None:
 
 
 def test_an_update_stops_once_the_kl_passes_the_target(tmp_path: Path) -> None:
-    # The first epoch starts from the rollout's own policy (KL 0); any later epoch is past a tiny target.
-    _, lines = _run(tmp_path, "run", ppo_iterations=2, target_kl=1e-12)
+    # The first epoch starts from the rollout's own policy (KL 0 up to float rounding); any later epoch is past a
+    # target far above that rounding.
+    _, lines = _run(tmp_path, "run", ppo_iterations=2, target_kl=1e-7)
     assert [line["epochs"] for line in lines] == [1.0, 1.0]
-    assert all(line["kl"] > 1e-12 for line in lines)
+    assert all(line["kl"] > 1e-7 for line in lines)
 
 
 def test_a_stopped_update_leaves_the_parameters_of_its_last_epoch(tmp_path: Path) -> None:
-    stopped, _ = _run(tmp_path, "stopped", ppo_iterations=1, target_kl=1e-12)
+    stopped, _ = _run(tmp_path, "stopped", ppo_iterations=1, target_kl=1e-7)
     one_epoch, _ = _run(tmp_path, "one", ppo_iterations=1, ppo_epochs=1)
     four_epochs, _ = _run(tmp_path, "four", ppo_iterations=1)
     # A one-epoch scan and a stopped four-epoch scan compile to different programs, which may round the last bit
