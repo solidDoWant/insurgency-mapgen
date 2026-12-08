@@ -1614,6 +1614,12 @@ def _sim_sweep(arguments: argparse.Namespace) -> int:
 
     directory: Path = arguments.sweep_dir
     try:
+        if arguments.action == "result":
+            from mapgen.sim import sweep_result  # noqa: PLC0415
+
+            for path in sweep_result.write_result(directory, arguments.out):
+                print(path)
+            return 0
         if arguments.action == "pause":
             sweep_driver.pause(directory)
             print(f"paused: {directory / sweep_driver.PAUSE_NAME}; trials stop at their next checkpoint")
@@ -1656,10 +1662,17 @@ def _add_sweep_parser(sim_commands: "argparse._SubParsersAction[argparse.Argumen
             "start: run a sweep in SWEEP_DIR, or continue it when SWEEP_DIR already holds one (run the same "
             "command again after any stop, crash or reboot). resume: continue from the saved settings. pause: "
             "ask a running sweep to stop each trial at its next checkpoint and start none. SIGTERM does the "
-            "same. status.json in SWEEP_DIR is the live status."
+            "same. result: write trainer/tuned/STAGE.yaml and STAGE-sweep.json (see --out) from the sweep. "
+            "status.json in SWEEP_DIR is the live status."
         ),
     )
-    parser.add_argument("action", choices=("start", "resume", "pause"))
+    parser.add_argument("action", choices=("start", "resume", "pause", "result"))
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=Path("trainer/tuned"),
+        help="with result: the folder for STAGE.yaml and STAGE-sweep.json",
+    )
     parser.add_argument("sweep_dir", type=Path)
     parser.add_argument("--config", type=Path, default=None, help="the base run settings (config.yaml)")
     parser.add_argument("--stage", default=None, help="the stage to tune")
@@ -1732,6 +1745,23 @@ def _sim_dashboard(arguments: argparse.Namespace) -> int:
     from mapgen.report import dashboard  # noqa: PLC0415
 
     try:
+        from mapgen.report import sweep_site  # noqa: PLC0415
+
+        above_runs = sweep_site.is_sweep(arguments.run_dir) or sweep_site.is_root(arguments.run_dir)
+        if arguments.serve and above_runs:
+            sweep_site.serve(
+                arguments.run_dir,
+                arguments.port,
+                lambda url: print(f"Serving {url} (Ctrl-C stops)", flush=True),
+                arguments.host,
+            )
+            return 0
+        if arguments.site and above_runs:
+            if arguments.out is None:
+                raise dashboard.DashboardError("--site needs --out, the folder to write")
+            for path in sweep_site.write(arguments.run_dir, arguments.out):
+                print(path)
+            return 0
         if arguments.serve:
             from mapgen.report import live  # noqa: PLC0415
 

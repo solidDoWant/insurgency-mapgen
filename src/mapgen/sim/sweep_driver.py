@@ -17,6 +17,7 @@ import statistics
 import subprocess
 import threading
 import time
+import warnings
 from collections.abc import Callable, Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
@@ -25,6 +26,7 @@ from pathlib import Path
 from typing import Any, Final
 
 import optuna
+from optuna.importance import PedAnovaImportanceEvaluator, get_param_importances
 from optuna.samplers import TPESampler
 from optuna.storages import JournalStorage
 from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock
@@ -50,6 +52,7 @@ STUDY_NAME: Final = "study.journal"
 STUDY: Final = "sweep"
 UNRANKED: Final = -1.0e9  # the rank of a checkpoint with no rule that has a value
 SLOWDOWN_LIMIT: Final = 1.5
+MIN_IMPORTANCE_TRIALS: Final = 4
 
 
 @dataclass(frozen=True)
@@ -171,6 +174,7 @@ class SweepDriver:
             load_if_exists=True,
         )
         self.active: dict[int, str] = {}
+        self._importance_cache: tuple[int, dict[str, float]] = (-1, {})
         self.seconds: dict[int, list[float]] = {}
         self.parallel = max(1, self.config.parallel)
         previous = self.directory / STATUS_NAME
@@ -407,7 +411,25 @@ class SweepDriver:
             "elapsed_seconds": round(elapsed, 3),
             "remaining_seconds": None if remaining is None else round(remaining, 3),
             "gpu": self.gpu(),
+            "importance": self._importance(done),
         }
+
+    def _importance(self, done: list[FrozenTrial]) -> dict[str, float]:
+        """How much each setting explains the score (Optuna's PED-ANOVA); kept until a trial finishes.
+
+        Empty with fewer than four finished trials, where the estimate says nothing.
+        """
+        if len(done) < MIN_IMPORTANCE_TRIALS:
+            return {}
+        if self._importance_cache[0] != len(done):
+            with self.lock, warnings.catch_warnings():
+                warnings.simplefilter("ignore")  # the evaluator is marked experimental
+                try:
+                    found = get_param_importances(self.study, evaluator=PedAnovaImportanceEvaluator())
+                except (ValueError, RuntimeError):
+                    found = {}
+            self._importance_cache = (len(done), {k: round(float(v), 6) for k, v in sorted(found.items())})
+        return self._importance_cache[1]
 
     def _row(self, t: FrozenTrial) -> dict[str, Any]:
         state = {
