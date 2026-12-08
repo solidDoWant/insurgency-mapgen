@@ -102,6 +102,7 @@ class Run:
     checkpoints: frozenset[int]
     replay_steps: frozenset[int]  # checkpoints with a usable trajectory file
     lights: dict[int, list[str]]  # light record names of each checkpoint, sorted
+    crumb: tuple[str, str] | None = None  # (link, text) back to the sweep this run is a trial of
 
 
 def slug(name: str) -> str:
@@ -131,7 +132,7 @@ def _light_records(folder: Path) -> dict[int, list[str]]:
     return found
 
 
-def _load(folder: Path, out: Path, live: bool = False) -> Run:
+def _load(folder: Path, out: Path, live: bool = False, crumb: tuple[str, str] | None = None) -> Run:
     if not folder.is_dir():
         raise base.DashboardError(f"{folder} is not a folder")
     curriculum = _json(folder / "curriculum.json", curriculum_json(CURRICULUM))
@@ -163,6 +164,7 @@ def _load(folder: Path, out: Path, live: bool = False) -> Run:
         found,
         frozenset(player.replay_steps(folder)),
         _light_records(folder),
+        crumb,
     )
 
 
@@ -373,6 +375,13 @@ THEME_SCRIPT: Final = (
 )
 
 
+def _crumb(run: Run) -> str:
+    if run.crumb is None:
+        return ""
+    link, text = run.crumb
+    return f'<p class="crumb"><a href="{escape(link, quote=True)}">{escape(text)}</a> &rsaquo;</p>'
+
+
 def _page(run: Run, title: str, active: str, body: str, head: str = "") -> str:
     nav = "".join(
         f'<a href="{href}"{' aria-current="page"' if href == active else ""}>{label}</a>' for href, label in NAV
@@ -383,7 +392,7 @@ def _page(run: Run, title: str, active: str, body: str, head: str = "") -> str:
         f'<title>{escape(title)}</title>{head}{THEME_SCRIPT}<link rel="stylesheet" href="site.css"></head><body>'
         f'<header class="top"><span class="brand">{escape(str(run.config.get("name", run.folder.resolve().name)))}'
         f'</span><nav>{nav}</nav><button class="theme-toggle" type="button">Theme: auto</button></header>'
-        f"<main>{body}</main>"
+        f"<main>{_crumb(run)}{body}</main>"
         '<script src="site.js"></script></body></html>\n'
     )
 
@@ -1208,9 +1217,9 @@ def build_pages(run: Run) -> dict[str, str]:
     return files
 
 
-def write_site(folder: Path, out: Path) -> list[Path]:
-    """Write the site into `out`; return the files written, sorted."""
-    run = _load(folder, out)
+def write_site(folder: Path, out: Path, crumb: tuple[str, str] | None = None) -> list[Path]:
+    """Write the site into `out`; return the files written, sorted. `crumb` adds a link back to a sweep."""
+    run = _load(folder, out, crumb=crumb)
     out.mkdir(parents=True, exist_ok=True)
     files = build_pages(run)
     written = []

@@ -593,3 +593,24 @@ svg .better-label { fill: var(--muted, currentColor); font-size: 10px; letter-sp
 .metric-head { margin: 0 0 .25rem; }
 .metric-head .dir { font-size: .8em; font-weight: 500; opacity: .75; }
 svg .t-ink, svg .t-strong { paint-order: stroke; stroke: var(--panel, #fff); stroke-width: 3px; stroke-linejoin: round; }
+
+/* ---------- sweep pages ---------- */
+.crumb { margin: 0 0 .6rem; font: 500 .85rem var(--f-mono); }
+.crumb a { color: var(--signal-ink); }
+.sweep-svg { display: block; width: 100%; max-width: 760px; height: auto; }
+.sweep-svg text { font-size: 14px; }
+.sweep-svg .dot { fill: var(--s-train); fill-opacity: .75; stroke: var(--panel); stroke-width: 1; }
+.sweep-svg .dot.chosen { fill: var(--s-hold); stroke: var(--ink); stroke-width: 2; }
+.sweep-svg .ln.best { stroke: var(--s-hold); }
+.sweep-svg .bar { fill: var(--s-train); }
+.c0 { --k: var(--s-train); } .c1 { --k: var(--s-hold); } .c2 { --k: var(--s-warm); } .c3 { --k: var(--s-health); }
+.c4 { --k: var(--s-ammo); } .c5 { --k: var(--s-bench); } .c6 { --k: var(--ok); } .c7 { --k: var(--bad); }
+.sweep-svg .trial-line { stroke: var(--k); }
+.legend { display: flex; flex-wrap: wrap; gap: .3rem 1rem; margin: .4rem 0 0; font: .8rem var(--f-mono); }
+.legend .key::before { content: ""; display: inline-block; width: 1.2rem; height: 3px; margin-right: .35rem; vertical-align: middle; background: var(--k); }
+.sortable button.sort { all: unset; cursor: pointer; font: inherit; color: inherit; }
+.sortable button.sort[aria-sort="ascending"]::after { content: " ▲"; }
+.sortable button.sort[aria-sort="descending"]::after { content: " ▼"; }
+.button { display: inline-block; padding: .35rem .8rem; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--ink); text-decoration: none; font-weight: 600; }
+.picks { display: flex; flex-wrap: wrap; gap: .4rem 1rem; margin: 0 0 1rem; }
+.js-hidden { display: none !important; }

@@ -98,9 +98,10 @@ The dev shell has no browser. The flake offers one as a package, nixpkgs' `chrom
 ```
 make dashboard-shots                 # a demo run, into /tmp/dashboard-shots
 make dashboard-shots RUN=path/to/run OUT=/tmp/my-shots
+make dashboard-shots RUN=sweep       # a demo sweep; RUN=path/to/sweep-folder takes a real one
 ```
 
-The command builds the site, opens each page with JavaScript running, and writes `OUT/{index,stage,checkpoints,player}-{1920,1440}.png`: full-page PNGs at 1920×1080 and 1440×900. Without `RUN`, it builds a demo run from the synthetic fixture plus 300 exam replays. Open the PNGs with your image reader. Before you mark a dashboard PR ready, look at all eight and check that the page you changed looks right, including the map on the player page. Keep `OUT` outside the repository: screenshots are build output and never go into git.
+The command builds the site, opens each page with JavaScript running, and writes `OUT/{index,stage,checkpoints,player}-{1920,1440}.png`: full-page PNGs at 1920×1080 and 1440×900. Without `RUN`, it builds a demo run from the synthetic fixture plus 300 exam replays. Open the PNGs with your image reader. Before you mark a dashboard PR ready, look at all eight and check that the page you changed looks right, including the map on the player page. For a sweep folder it writes `OUT/sweep-{overview,trials,charts,compare,run}-{1920,1440}.png` instead (`run` is one trial's own overview). Keep `OUT` outside the repository: screenshots are build output and never go into git.
 
 Tests that need a browser carry the `browser` marker and use `Browser` from `mapgen.report.headless_browser`: it opens a page, runs its script, clicks an element and reads the DOM (`tests/report/test_dashboard_in_browser.py` is the example). They skip with a message when there is no browser, and CI has none. To run them:
 
@@ -115,3 +116,23 @@ MAPGEN_BROWSER="$(scripts/dashboard-browser.sh)" uv run pytest -m browser
 `stages.json` may hold these optional fields for each stage. A page says "not recorded" when one is missing: `plateaued` (true or false), `plateau_from` and `plateau_to` (steps, drawn as a band on the metric curves) and `best_checkpoint` (a step). Together with `state`, they give "passed", "plateaued" and "best checkpoint" for each stage.
 
 The server answers GET and HEAD only, and refuses a `Host` other than `127.0.0.1` or `localhost`. It serves a file only from `replays/` and `checkpoints/`, after it resolves the path (so `..` and links that leave the run folder give 404). A `metrics.jsonl` last line that is not yet whole is skipped. Any other malformed line gives a 503 that names the line.
+
+## The sweep dashboard
+
+A sweep is the level above a run: sweep, then trial, then that trial's run pages, unchanged. `mapgen sim dashboard SWEEP_DIR --site --out SITE_DIR` (or `--serve`) works on a sweep folder, one that holds a `status.json` of schema `sweep_status` (`docs/dev/sim-sweep.md`). The code is `mapgen.report.sweep_site`, with the charts in `sweep_charts`. The same command on a folder that holds sweeps and run folders writes a top page that lists them, one site for each, and every run page gets an "All runs" link.
+
+Pages, all drawn from `status.json` and the seed run folders:
+
+| Page | Content |
+| --- | --- |
+| `index.html` | Trials done, running, pruned and failed; the best trial with its seed spread; elapsed time and an estimate of the time left; the GPU state; the best score over trials. |
+| `trials.html` | Every trial: its settings, score, mean ± spread over its seeds, status, why it was pruned, and links to the run pages of each seed. Click a column name to sort. Tick trials to compare. |
+| `charts.html` | Parameter importance (Optuna PED-ANOVA, stored in `status.json`) and the score against each setting. |
+| `compare.html` | Pick two or more trials (`?t=1,3,6` or the ticks of the trials page): the exam numbers on the hold-out maps (mean over seeds) and the learning curves side by side. |
+| `trial-NNNN/seed-S/` | The ordinary run site of that seed folder, with a breadcrumb back to the sweep overview. |
+
+At most one alert shows: the search is not improving, when the last 6 finished trials each fail to beat the best earlier trial by more than that trial's seed spread. A trial appears once, by its number, so a stopped and resumed sweep shows no duplicate. A `run` path in `status.json` that leaves the sweep folder is not followed.
+
+`--serve` on a sweep folder (`SweepServer`) builds the site into a temporary folder and builds it again when `status.json` or a run's `exams.json` or `metrics.jsonl` changes; `sweep.js` reloads the page when the revision from `/api/revision` changes. It keeps the same host rules as the run server. The trial run pages of a served sweep are the static ones: replay videos are linked only in a site written with `--site`. Without `sweep.js` (no JavaScript) the pages still show: the table and the comparison list every trial.
+
+Tests: `tests/report/test_sweep_site.py` and, with a browser, `tests/report/test_sweep_in_browser.py`. They build a sweep folder from `tests/report/sweep_fixture.py` (made-up trials; each seed is a copy of the synthetic run).

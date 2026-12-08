@@ -50,3 +50,12 @@ What it does:
 - `status.json` (schema `sweep_status`, version 1) is rewritten atomically after every change. It has the stage, every trial (`number`, `settings`, `seeds`, `status` of `done`, `running`, `pruned` or `failed`, `reason`, `score`, `seed_scores`, `seed_spread`, `seconds`, `run` relative to the sweep folder), the best trial, `elapsed_seconds`, `remaining_seconds` and the `gpu` state (`unknown` without `nvidia-smi`).
 
 The tests are in `tests/sim/test_sweep_driver.py`.
+
+## The result files
+
+`mapgen sim sweep result SWEEP_DIR [--out trainer/tuned]` writes two files from the sweep (`mapgen.sim.sweep_result`):
+
+- `STAGE-sweep.json` (schema `sweep_result`, version 1): every trial sorted by number (settings, seed scores, score, status, whether it was pruned, seconds), the ranges of the stage's settings, the seeds, the chosen trial, the parameter importance, and `check`. `check` is the content of `SWEEP_DIR/check.json` (the winner run on new seeds) or null. The file holds no clock time and no path, and the same sweep gives the same bytes.
+- `STAGE.yaml`: the winning settings under the key names of `trainer/config.yaml` (a reward weight is `reward_<key>`). With no finished trial there is no winner, and the command stops with an error.
+
+`status.json` also holds `importance`: how much each setting explains the score, from Optuna's PED-ANOVA. It is empty until 4 trials finished. The sweep dashboard draws from these files: `docs/dev/sim-dashboard.md`.
