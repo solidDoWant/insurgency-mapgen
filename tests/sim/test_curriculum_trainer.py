@@ -215,6 +215,30 @@ def test_a_stage_ends_on_its_best_checkpoint_when_the_score_collapses_after_the_
     assert two.starts == [checkpoint_path(tmp_path, 4).read_bytes()]
 
 
+def test_with_run_to_cap_a_stage_that_peaks_and_falls_trains_to_its_cap(tmp_path: Path) -> None:
+    one = Synthetic([0.5, 0.95, 0.9, 0.6, 0.4, 0.3, 0.2, 0.1])
+    two = Synthetic([0.9])
+    stages = (_stage("one", cap=20), _stage("two", "one", cap=2))
+    CurriculumTrainer(tmp_path, {"one": one, "two": two}, stages=stages, checkpoint_every=EVERY, run_to_cap=True).run()
+    entry = _status(tmp_path)["one"]
+    assert entry["checkpoints"] == list(range(2, 21, 2))
+    assert entry["capped"] is True
+    assert entry["best_checkpoint"] == 4
+    assert entry["passed"] is True
+    assert two.starts == [checkpoint_path(tmp_path, 4).read_bytes()]
+
+
+def test_with_run_to_cap_a_plateau_does_not_end_the_stage(tmp_path: Path) -> None:
+    one = Synthetic([0.9], spread=0.0)
+    CurriculumTrainer(
+        tmp_path, {"one": one}, stages=(_stage("one", cap=12),), checkpoint_every=EVERY, run_to_cap=True
+    ).run()
+    entry = _status(tmp_path)["one"]
+    assert entry["checkpoints"] == [2, 4, 6, 8, 10, 12]
+    assert entry["plateaued"] is True
+    assert entry["state"] == "passed"
+
+
 def test_a_drop_of_exactly_the_collapse_limit_does_not_end_the_stage(tmp_path: Path) -> None:
     # Peak 0.96875 (margin 0.16875); the next exams sit 0.09375 below it, inside the limit of 0.1.
     one = Synthetic([0.96875, 0.875, 0.875, 0.875, 0.875], spread=0.0)

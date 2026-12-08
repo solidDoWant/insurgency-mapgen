@@ -22,6 +22,11 @@ positional_iterations: 2000
 grenade_iterations: 2000
 rollout_episodes: 2048
 ppo_epochs: 4
+# PPO stability (docs/dev/sim-trainer.md): the learning rate falls to a tenth over the movement stage's PPO
+# iterations, and an iteration stops its epochs once the policy moved past the KL target.
+ppo_lr_decay_iterations: 5000
+ppo_lr_final_fraction: 0.1
+target_kl: 0.02
 checkpoint_every: 250
 log_every: 10
 exam_episodes: 256

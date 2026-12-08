@@ -17,6 +17,9 @@ A stage is done when its exam has passed and plateaued, or when it reaches its s
 - collapsed: the last `collapse_window` exams are all more than `collapse_drop` below the best one. The stage ends
   there, on its best checkpoint, and advances if that checkpoint passed.
 
+With `run_to_cap`, neither the plateau nor the collapse ends a stage: it trains to its step cap (a comparison
+run that shows the whole curve), and its best checkpoint is still the one the next stage starts from.
+
 A stage that passed and plateaued, or passed and hit its cap ("capped, not plateaued"), advances. A stage
 that hit its cap without passing has failed and the run stops. The run also stops before a stage that has
 no environment yet, with a message saying so.
@@ -180,6 +183,7 @@ class CurriculumTrainer:
         stages: tuple[StageDeclaration, ...] = CURRICULUM,
         checkpoint_every: int = 50,
         continue_after_cap: bool = False,
+        run_to_cap: bool = False,
         stop_after_checkpoints: int | None = None,
         log_every: int | None = None,
     ) -> None:
@@ -192,6 +196,8 @@ class CurriculumTrainer:
         # A stage that hit its cap without passing normally ends the run; with this it still hands its best
         # checkpoint to the next stage (a smoke run that checks the plumbing, not the exam).
         self.continue_after_cap = continue_after_cap
+        # Train every stage to its step cap: the plateau and the collapse do not end a stage.
+        self.run_to_cap = run_to_cap
         # Stop at a checkpoint when `stop` is set (SIGTERM) or after this many checkpoints of this call.
         self.stop = threading.Event()
         self.stop_after_checkpoints = stop_after_checkpoints
@@ -327,7 +333,8 @@ class CurriculumTrainer:
                     "checkpoints": [int(e["step"]) for e in exams],
                 }
             )
-            if result.advances:
+            done = capped or (not self.run_to_cap and (result.advances or collapsed))
+            if done and result.advances:
                 entry["state"] = "passed"
                 entry["result"] = (
                     "passed, plateaued"
@@ -336,7 +343,7 @@ class CurriculumTrainer:
                     if collapsed
                     else "capped, not plateaued"
                 )
-            elif capped or collapsed:
+            elif done:
                 entry["state"] = "failed"
                 entry["result"] = (
                     "failed, collapsed"
@@ -346,7 +353,7 @@ class CurriculumTrainer:
                     else "failed, capped, not plateaued"
                 )
             self._write(decl.name, step)
-            if result.advances or capped or collapsed:
+            if done:
                 return result, step
             self._saved += 1
             limit = self.stop_after_checkpoints

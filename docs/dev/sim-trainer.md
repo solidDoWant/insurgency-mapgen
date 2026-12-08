@@ -6,6 +6,15 @@ The policy is a small Flax MLP that reads only the current observation. It gives
 
 Three configurations ship in `trainer/`. `smoke.yaml` is the CPU smoke run of the single stage: on the VM it takes about 40 seconds and plays about 38,000 episodes per minute. `gpu-smoke.yaml` is the GPU smoke run of the level-0 curriculum: movement, then aim, a few minutes on an RTX 4090, with at least two checkpoints and an exam for each stage, and replay records. It sets `continue_after_cap`, so aim starts even when movement does not pass its exam: it checks that the run works, not that the stages pass. `config.yaml` is the full level-0 curriculum run for the RTX 4090. Its comment gives the expected length. `trainer/run.sh` runs any of them.
 
+Four settings keep PPO stable late in a long run. `max_grad_norm` is 0.5 by default. The other three are off by default, and `trainer/config.yaml` turns on the learning-rate decay and the KL target:
+
+- `ppo_lr_decay_iterations`: the PPO learning rate falls in a straight line from `ppo_learning_rate` to `ppo_lr_final_fraction` times it over this many PPO iterations, and then stays there. The value 0 keeps the rate constant. Only the level-0 trainer (one stage, or the movement stage of the curriculum) uses the decay. The later level-0 stages keep `ppo_learning_rate`.
+- `target_kl`: in each PPO iteration, an epoch first measures the approximate KL divergence (how far the policy moved) from the policy that played the episodes. If it is over `target_kl`, that epoch and the later epochs of the iteration make no update.
+- `max_grad_norm`: the gradient is scaled down to this global norm before Adam uses it.
+- `value_clip`: the value loss uses the larger of the plain error and the error of a value prediction kept within `value_clip` of the value at play time. The unit is the value head's unit, the return times `return_scale`.
+
+The PPO lines of `metrics.jsonl` show the guards: `learning_rate` is the rate of that iteration, `epochs` is the number of epochs that made an update, and `kl` is the KL divergence at the start of the last epoch.
+
 A config that has `curriculum: level0` runs the level-0 sub-stages in order through the curriculum trainer (see the next section) instead of one stage. Movement takes at most `bc_steps + ppo_iterations` steps, aim takes at most `aim_iterations`, move-and-shoot takes at most `shoot_iterations`, positional `positional_iterations` and grenades `grenade_iterations`; `checkpoint_every` counts steps of one stage. A stage must pass its exam to hand its best checkpoint to the next one, unless `continue_after_cap` is set. The grenade stage needs `corpus` or `region_files`, because it throws on regions with a collision mesh; it loads the positional checkpoint into its trunk and adds a new throw head. The run stops before the first sub-stage that has no environment yet, and says so. `corpus` (or the region files) reaches all five environments. The command prints its process number and writes it to `train.pid` in the run folder. Stop a run with `kill PID`, never with a pattern match on command lines. SIGTERM stops at the next checkpoint.
 
 Run the same command again to continue. The folder holds `stages.json` and `exams.json`, so finished stages are kept and a stage that was stopped continues from its last checkpoint. The movement checkpoint holds the optimiser too, so a resumed movement stage gives the same bytes as one run. An aim checkpoint holds the weights only, so a resumed aim stage restarts its optimiser. A sub-stage that gets its environment later is trained by running the command again on the same folder: the run continues from the stage that had no environment, starting from the best checkpoint of the stage before it.
@@ -42,6 +51,8 @@ The trainer examines a stage at each checkpoint. The stage ends by one of these 
 2. If the stage reaches `step_cap` and its best checkpoint passes, the stage passed with "capped, not plateaued".
 3. If the stage reaches `step_cap` and its best checkpoint does not pass, the stage failed and the run stops.
 4. If the last 3 exams are each more than 0.1 below the best exam's margin, the stage collapsed. It stops at once. If its best checkpoint passes, the stage passed with "passed, stopped at best checkpoint after collapse" and the next stage starts from that best checkpoint. Otherwise it failed.
+
+If the config sets `run_to_cap: true`, rules 1 and 4 do not end a stage. Each stage trains to its `step_cap`, and `stages.json` still records whether it plateaued or collapsed. Use it for a comparison run that must show the whole training curve. The next stage still starts from the best checkpoint.
 
 The best checkpoint is the one with the largest pass margin. A rule with no value in an exam (for example a terrain kind that no episode reached) does not hide that exam from the ranking. The next stage starts from the best checkpoint, not from the last one.
 
