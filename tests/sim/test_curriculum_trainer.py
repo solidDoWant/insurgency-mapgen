@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from mapgen.report import live, site
-from mapgen.sim.curriculum import CURRICULUM, LEVEL0_MOVEMENT, ExamRule, StageDeclaration, StageMetric
+from mapgen.sim.curriculum import CURRICULUM, LEVEL0_AIM, LEVEL0_MOVEMENT, ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.curriculum_trainer import CurriculumError, CurriculumTrainer, checkpoint_path
 from mapgen.sim.features import CurriculumStage
 
@@ -276,7 +276,7 @@ def test_movement_rules_for_a_terrain_kind_without_episodes_are_not_measured_rat
         "holdout": {"policy": dict(values), "scripted": dict(values)},
         "training": {"policy": {"return": -5.0}, "scripted": {}},
     }
-    warm = {"training": {"policy": {"return": -9.0}}}
+    warm = {"training": {"policy": {"return": -9.0}}, "holdout": {"policy": {"time_flat": 4.0}}}
     assert LEVEL0_MOVEMENT.not_measured(exam) == ["fall_rate_ladder", "reach_rate_ladder", "time_ladder"]
     assert LEVEL0_MOVEMENT.passes(exam, warm)
     margin = LEVEL0_MOVEMENT.margin(exam, warm)
@@ -322,6 +322,51 @@ def test_a_batched_stage_stops_at_each_logged_step_and_logs_its_samples_per_seco
     assert [line["step"] for line in timing] == [3, 4, 6, 8, 9, 11]
     assert [line["stage"] for line in lines if line.get("phase") == "setup"] == ["one"]
     assert all(line["samples_per_second"] > 0 for line in timing)
+
+
+def _aim_exam(policy: dict[str, float], *, scripted: float = 0.75, spread: float = 0.005, ret: float = -5.0) -> Any:
+    kinds = ("static", "moving", "above", "below")
+    return {
+        "holdout": {
+            "policy": {f"hit_rate_{k}": policy.get(k, scripted) for k in kinds},
+            "scripted": {f"hit_rate_{k}": scripted for k in kinds},
+            "spread": {f"hit_rate_{k}": spread for k in kinds},
+        },
+        "training": {"policy": {"return": ret}, "scripted": {}},
+    }
+
+
+def test_aim_stage_that_only_equals_its_warm_start_does_not_pass() -> None:
+    warm = _aim_exam({})
+    assert not LEVEL0_AIM.passes(_aim_exam({}, ret=-4.0), warm)
+
+
+def test_aim_stage_short_of_the_scripted_benchmark_by_more_than_the_spread_does_not_pass() -> None:
+    warm = _aim_exam({"moving": 0.6})
+    assert not LEVEL0_AIM.passes(_aim_exam({"moving": 0.74}, ret=-4.0), warm)
+
+
+def test_aim_stage_that_learned_and_ties_the_benchmark_within_the_spread_passes() -> None:
+    warm = _aim_exam({"moving": 0.6, "static": 0.745})
+    exam = _aim_exam({"moving": 0.752, "static": 0.746}, ret=-4.0)
+    assert LEVEL0_AIM.passes(exam, warm)
+
+
+def test_aim_stage_improvement_inside_the_spread_is_not_learning() -> None:
+    warm = _aim_exam({"moving": 0.75}, spread=0.01)
+    assert not LEVEL0_AIM.passes(_aim_exam({"moving": 0.755}, spread=0.01, ret=-4.0), warm)
+
+
+def test_plateau_is_not_declared_before_the_stage_minimum_of_exams(tmp_path: Path) -> None:
+    scores = [0.9] * 20
+    for minimum, expected in ((0, 3), (6, 6)):
+        decl = _stage("one", window=3)
+        decl = StageDeclaration(
+            decl.stage, 0, decl.metrics, decl.rules, decl.fields, plateau_window=3, step_cap=40, min_exams=minimum
+        )
+        folder = tmp_path / str(minimum)
+        CurriculumTrainer(folder, {"one": Synthetic(scores)}, stages=(decl,), checkpoint_every=EVERY).run()
+        assert len(_status(folder)["one"]["checkpoints"]) == expected
 
 
 def test_a_stage_that_never_passed_does_not_collapse_when_its_exams_wobble_downward(tmp_path: Path) -> None:
