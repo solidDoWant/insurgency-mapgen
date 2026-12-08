@@ -16,7 +16,8 @@ the policy (`Observation.knobs`). They are limits on top of the policy's decisio
 spread and the turn rate work inside the motor, tracking lag delays what the policy sees of the target
 (`Observation.target_seen` and `target_velocity` are the target's position and velocity `tracking_lag`
 seconds ago), and decision-timing noise holds the policy's intent back by 0 to `decision_noise` seconds,
-drawn at every step (never going back to an older intent).
+drawn at every step (never going back to an older intent). An intent with no view change is held back too:
+the motor aims at the target as it was at the decision the noise picked.
 
 An intent may carry a `view_change` (the learned aim: the motor turns the view by it within its limits) or
 none (the motor's own aim at the target, as the scripted controller plays). `teacher_view` gives the scripted
@@ -514,10 +515,19 @@ def _applied(state: Level0State, action: IntentArrays, key: jax.Array) -> tuple[
     return history, applied._replace(view_change=None) if scripted else applied, lag
 
 
+def _held_back(learner: MotorState, applied: IntentArrays, lag: Any, dt: Any) -> MotorState:
+    """The learner as its motor aims this step. The motor's own aim (no view change) is held back by the
+    decision noise as a view change is: it turns toward the target as of the decision the noise picked, `lag`
+    steps ago, so its tracking lag grows by that delay."""
+    if applied.view_change is not None:
+        return learner
+    return learner._replace(tracking_lag=learner.tracking_lag + lag * dt)
+
+
 def _teacher_one(state: Level0State, action: IntentArrays) -> jax.Array:
     _, k_lag, k_learner, _ = jax.random.split(state.key, 4)
-    _, applied, _ = _applied(state, action._replace(view_change=None), k_lag)
-    learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
+    _, applied, lag = _applied(state, action._replace(view_change=None), k_lag)
+    learner = _held_back(jax.tree.map(lambda a: a[LEARNER], state.motors), applied, lag, state.dt)
     agents, present = _known_agents(state)
     nowhere = jnp.zeros(3, jnp.float32)
     return teacher_view_change(
@@ -549,7 +559,17 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
     present = jnp.ones(2, jnp.bool_)
     nowhere = jnp.zeros(3, jnp.float32)
     no_walk = jnp.bool_(False)
-    learner = motor_step(learner, applied, now, state.dt, known, known_present, nowhere, no_walk, k_learner)
+    learner = motor_step(
+        _held_back(learner, applied, lag, state.dt),
+        applied,
+        now,
+        state.dt,
+        known,
+        known_present,
+        nowhere,
+        no_walk,
+        k_learner,
+    )._replace(tracking_lag=before.tracking_lag)
     target = motor_step(target, target_intent, now, state.dt, agents, present, nowhere, no_walk, k_target)
     # Nothing walks through a wall: the ground is all there is to stand on.
     learner = learner._replace(position=on_ground(state, learner.position))
