@@ -559,6 +559,198 @@
       "tolerance": 0
     },
     {
+      "name": "flash.blocked.1200.0.0.0.alpha",
+      "status": "pending"
+    },
+    {
+      "name": "flash.blocked.1200.0.0.0.duration",
+      "status": "pending"
+    },
+    {
+      "name": "flash.blocked.1200.0.180.0.alpha",
+      "status": "pending"
+    },
+    {
+      "name": "flash.blocked.1200.0.180.0.duration",
+      "status": "pending"
+    },
+    {
+      "name": "flash.blocked.1200.0.45.0.alpha",
+      "status": "pending"
+    },
+    {
+      "name": "flash.blocked.1200.0.45.0.duration",
+      "status": "pending"
+    },
+    {
+      "name": "flash.blocked.1200.0.90.0.alpha",
+      "status": "pending"
+    },
+    {
+      "name": "flash.blocked.1200.0.90.0.duration",
+      "status": "pending"
+    },
+    {
+      "name": "flash.blocked.200.0.0.0.alpha",
+      "status": "pending"
+    },
+    {
+      "name": "flash.blocked.200.0.0.0.duration",
+      "status": "pending"
+    },
+    {
+      "name": "flash.blocked.200.0.180.0.alpha",
+      "status": "pending"
+    },
+    {
+      "name": "flash.blocked.200.0.180.0.duration",
+      "status": "pending"
+    },
+    {
+      "name": "flash.blocked.200.0.45.0.alpha",
+      "status": "pending"
+    },
+    {
+      "name": "flash.blocked.200.0.45.0.duration",
+      "status": "pending"
+    },
+    {
+      "name": "flash.blocked.200.0.90.0.alpha",
+      "status": "pending"
+    },
+    {
+      "name": "flash.blocked.200.0.90.0.duration",
+      "status": "pending"
+    },
+    {
+      "name": "flash.blocked.600.0.0.0.alpha",
+      "status": "pending"
+    },
+    {
+      "name": "flash.blocked.600.0.0.0.duration",
+      "status": "pending"
+    },
+    {
+      "name": "flash.blocked.600.0.180.0.alpha",
+      "status": "pending"
+    },
+    {
+      "name": "flash.blocked.600.0.180.0.duration",
+      "status": "pending"
+    },
+    {
+      "name": "flash.blocked.600.0.45.0.alpha",
+      "status": "pending"
+    },
+    {
+      "name": "flash.blocked.600.0.45.0.duration",
+      "status": "pending"
+    },
+    {
+      "name": "flash.blocked.600.0.90.0.alpha",
+      "status": "pending"
+    },
+    {
+      "name": "flash.blocked.600.0.90.0.duration",
+      "status": "pending"
+    },
+    {
+      "name": "flash.clear.1200.0.0.0.alpha",
+      "status": "pending"
+    },
+    {
+      "name": "flash.clear.1200.0.0.0.duration",
+      "status": "pending"
+    },
+    {
+      "name": "flash.clear.1200.0.180.0.alpha",
+      "status": "pending"
+    },
+    {
+      "name": "flash.clear.1200.0.180.0.duration",
+      "status": "pending"
+    },
+    {
+      "name": "flash.clear.1200.0.45.0.alpha",
+      "status": "pending"
+    },
+    {
+      "name": "flash.clear.1200.0.45.0.duration",
+      "status": "pending"
+    },
+    {
+      "name": "flash.clear.1200.0.90.0.alpha",
+      "status": "pending"
+    },
+    {
+      "name": "flash.clear.1200.0.90.0.duration",
+      "status": "pending"
+    },
+    {
+      "name": "flash.clear.200.0.0.0.alpha",
+      "status": "pending"
+    },
+    {
+      "name": "flash.clear.200.0.0.0.duration",
+      "status": "pending"
+    },
+    {
+      "name": "flash.clear.200.0.180.0.alpha",
+      "status": "pending"
+    },
+    {
+      "name": "flash.clear.200.0.180.0.duration",
+      "status": "pending"
+    },
+    {
+      "name": "flash.clear.200.0.45.0.alpha",
+      "status": "pending"
+    },
+    {
+      "name": "flash.clear.200.0.45.0.duration",
+      "status": "pending"
+    },
+    {
+      "name": "flash.clear.200.0.90.0.alpha",
+      "status": "pending"
+    },
+    {
+      "name": "flash.clear.200.0.90.0.duration",
+      "status": "pending"
+    },
+    {
+      "name": "flash.clear.600.0.0.0.alpha",
+      "status": "pending"
+    },
+    {
+      "name": "flash.clear.600.0.0.0.duration",
+      "status": "pending"
+    },
+    {
+      "name": "flash.clear.600.0.180.0.alpha",
+      "status": "pending"
+    },
+    {
+      "name": "flash.clear.600.0.180.0.duration",
+      "status": "pending"
+    },
+    {
+      "name": "flash.clear.600.0.45.0.alpha",
+      "status": "pending"
+    },
+    {
+      "name": "flash.clear.600.0.45.0.duration",
+      "status": "pending"
+    },
+    {
+      "name": "flash.clear.600.0.90.0.alpha",
+      "status": "pending"
+    },
+    {
+      "name": "flash.clear.600.0.90.0.duration",
+      "status": "pending"
+    },
+    {
       "expected": 1082.9,
       "name": "grenade.weapon_anm14.overhand.0.0.distance",
       "status": "measured",
@@ -1114,6 +1306,30 @@
       "name": "ladder_exit.jump.speed",
       "status": "measured",
       "tolerance": 1.0
+    },
+    {
+      "name": "light.bright.first_shot",
+      "status": "pending"
+    },
+    {
+      "name": "light.bright.shot",
+      "status": "pending"
+    },
+    {
+      "name": "light.dark.first_shot",
+      "status": "pending"
+    },
+    {
+      "name": "light.dark.shot",
+      "status": "pending"
+    },
+    {
+      "name": "light.medium.first_shot",
+      "status": "pending"
+    },
+    {
+      "name": "light.medium.shot",
+      "status": "pending"
     },
     {
       "expected": 48.0,
