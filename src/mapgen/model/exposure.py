@@ -37,7 +37,8 @@ STEP: Final = 64.0
 COVER_DISTANCE: Final = 128.0
 COVER_RADII: Final = (64.0, COVER_DISTANCE)
 RING_DIRECTIONS: Final = 8
-CROUCH_EYE_HEIGHT: Final = 40.0
+# Measured in the game (`crouch_eye` in the engine golden values).
+CROUCH_EYE_HEIGHT: Final = 44.0
 KNEE_HEIGHT: Final = 18.0
 # A pair of defenders needs this many segments per ray batch to stay in memory.
 _BATCH: Final = 200_000

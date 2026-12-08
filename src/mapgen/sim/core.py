@@ -44,7 +44,7 @@ from __future__ import annotations
 import itertools
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Final, Protocol
+from typing import Any, Final, Protocol
 
 import networkx as nx
 import numpy as np
@@ -52,9 +52,10 @@ import numpy.typing as npt
 
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.model.navgraph import LADDER_SPEED
 from mapgen.sim import ladders
 from mapgen.sim.map import Movement, SimArea, SimMap
-from mapgen.sim.movement import GAIT_SPEEDS
+from mapgen.sim.movement import GAIT_SPEEDS, RUN_SPEED
 from mapgen.sim.policy import LoadoutView
 
 SCHEMA_NAME: Final = "sim_rounds"
@@ -131,6 +132,19 @@ def _rect(area: SimArea) -> tuple[float, float, float, float]:
     return min(xs), min(ys), max(xs), max(ys)
 
 
+def distance_travelled(xp: Any, fraction: Any, fraction_knots: Any, distance_knots: Any) -> Any:
+    """The distance an agent has covered along its edge `fraction` of the way through the edge's time, between
+    the knots of `_Geometry.fraction_knots` and `_Geometry.distance_knots`. `xp` is numpy or jax.numpy."""
+    index = (fraction[..., None] >= fraction_knots[..., 1:5]).sum(axis=-1)[..., None]
+    f0 = xp.take_along_axis(fraction_knots, index, axis=-1)[..., 0]
+    f1 = xp.take_along_axis(fraction_knots, index + 1, axis=-1)[..., 0]
+    d0 = xp.take_along_axis(distance_knots, index, axis=-1)[..., 0]
+    d1 = xp.take_along_axis(distance_knots, index + 1, axis=-1)[..., 0]
+    span = f1 - f0
+    t = xp.clip(xp.where(span > 0, (fraction - f0) / xp.where(span > 0, span, 1.0), 0.0), 0.0, 1.0)
+    return d0 + (d1 - d0) * t
+
+
 class _Geometry:
     """Per-area and per-edge arrays of a simulator map."""
 
@@ -145,10 +159,7 @@ class _Geometry:
         count = len(sim_map.edges)
         self.distance = np.array([e.distance for e in sim_map.edges], dtype=np.float64)
         self.ladder = np.array([e.kind == "ladder" for e in sim_map.edges], dtype=bool)
-        # Getting on and off a ladder adds to the climb's graph time.
-        climb_extra = ladders.MOUNT_SECONDS + ladders.DISMOUNT_SECONDS
         seconds = np.array([e.seconds for e in sim_map.edges], dtype=np.float64)
-        self.seconds = np.where(self.ladder, seconds + climb_extra, seconds) if count else seconds
         self.source = np.array([self.index[e.source] for e in sim_map.edges], dtype=np.int64)
         self.target = np.array([self.index[e.target] for e in sim_map.edges], dtype=np.int64)
         self.crossing = np.array([e.kind in _CROSSING_KINDS for e in sim_map.edges], dtype=bool)
@@ -170,10 +181,34 @@ class _Geometry:
             stay = ~self.crossing
             points[:, 2, :2] = np.where(stay[:, None], exit_xy, entry_xy)
             points[:, 2, 2] = np.where(stay, np.where(self.ladder, entry_z, exit_z), entry_z)
-            points[:, 3] = np.where(stay[:, None], points[:, 2], self.centers[self.target])
+            # A ladder's last leg is the walk from the top of the climb to the middle of the area it reaches.
+            points[:, 3] = np.where(stay[:, None] & ~self.ladder[:, None], points[:, 2], self.centers[self.target])
         self.points = points
         legs = np.sqrt(((points[:, 1:] - points[:, :-1]) ** 2).sum(axis=2)) if count else np.zeros((0, 3))
         self.legs = legs
+        # Each ladder edge is timed leg by leg: walk to the foot, mount, climb at the ladder speed, dismount,
+        # walk to the middle of the area. `fraction_knots` are the fractions of the edge's time at which
+        # each of those phases ends, `distance_knots` the distance travelled then.
+        total = legs.sum(axis=1) if count else np.zeros(0)
+        self.fraction_knots = np.zeros((count, 6), dtype=np.float64)
+        self.fraction_knots[:, 1:] = 1.0
+        self.distance_knots = np.repeat(total[:, None], 6, axis=1)
+        self.distance_knots[:, 0] = 0.0
+        if count:
+            up = points[:, 2, 2] > points[:, 1, 2]
+            mount = np.where(up, ladders.MOUNT_UP_SECONDS, ladders.MOUNT_DOWN_SECONDS)
+            dismount = np.where(up, ladders.DISMOUNT_UP_SECONDS, ladders.DISMOUNT_DOWN_SECONDS)
+            phases = np.stack(
+                [legs[:, 0] / RUN_SPEED, mount, legs[:, 1] / LADDER_SPEED, dismount, legs[:, 2] / RUN_SPEED], axis=1
+            )
+            times = np.cumsum(phases, axis=1)
+            moved = np.cumsum(np.stack([legs[:, 0], 0 * mount, legs[:, 1], 0 * mount, legs[:, 2]], axis=1), axis=1)
+            safe = np.where(times[:, -1] > 0, times[:, -1], 1.0)
+            ladder = self.ladder
+            self.fraction_knots[ladder, 1:] = (times / safe[:, None])[ladder]
+            self.distance_knots[ladder, 1:] = moved[ladder]
+            seconds = np.where(ladder, times[:, -1], seconds)
+        self.seconds = seconds
 
     def height_at(self, areas: Ints, xy: Floats) -> Floats:
         """Surface height of each area at its (x, y), bilinear between the corners."""
@@ -456,7 +491,7 @@ class Batch:
         fraction = np.clip(np.divide(self.progress, duration, out=np.zeros_like(duration), where=duration > 0), 0, 1)
         legs = g.legs[edge] if len(g.legs) else np.zeros((*edge.shape, 3))
         points = g.points[edge] if len(g.points) else np.zeros((*edge.shape, 4, 3))
-        travelled = fraction * legs.sum(axis=-1)
+        travelled = distance_travelled(np, fraction, g.fraction_knots[edge], g.distance_knots[edge])
         ends = np.cumsum(legs, axis=-1)
         starts = ends - legs
         leg = np.minimum((travelled[..., None] > ends).sum(axis=-1), 2)
