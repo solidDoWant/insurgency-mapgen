@@ -535,8 +535,15 @@ def build_sim_map(bsp_path: Path, nav_path: Path | None = None, script_path: Pat
     script = read_map_script(bsp_path.with_suffix(".txt") if script_path is None else script_path, name)
     entities = merge_script_entities(read_bsp_entities(bsp_path, name), script)
     objectives = build_objective_graph(entities, script, nav)
-    sim = with_broken_areas(
+    models = bsp_path.parent.parent / "models"
+    from mapgen.sim.ground import snap_to_ground  # noqa: PLC0415 - ground builds on this module
+
+    grounded, _ = snap_to_ground(
         sim_map_from_parts(name, nav, objectives, bsp_path, hashlib.sha256(nav_bytes).hexdigest()),
+        load_collision_mesh(bsp_path, models if models.is_dir() else None),
+    )
+    sim = with_broken_areas(
+        grounded,
         objectives,
         *bsp_brush_reader(bsp_path),
     )
@@ -1014,7 +1021,11 @@ def cached_sim_map(bsp_path: Path, cache: Path, build: Callable[[Path], SimMap])
     otherwise `build` makes it, the rays are added, the files are written to `cache` and read back."""
     target = cache / f"{bsp_path.stem}{_MAP_SUFFIX}"
     stamp = _source_stamp_path(target)
-    sources = {"bsp_sha256": _file_sha256(bsp_path), "nav_sha256": _file_sha256(bsp_path.with_suffix(".nav"))}
+    sources = {
+        "bsp_sha256": _file_sha256(bsp_path),
+        "nav_sha256": _file_sha256(bsp_path.with_suffix(".nav")),
+        "heights": "mesh-ground",
+    }
     try:
         if json.loads(stamp.read_text(encoding="utf-8")) == sources:
             sim = read_sim_map(target, bsp_path)
