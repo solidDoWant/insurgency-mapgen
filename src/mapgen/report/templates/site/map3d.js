@@ -270,6 +270,11 @@
   }
 
   function placeCamera() {
+    if (replay.mode === "eye" && replay.eyeCam) {
+      camera.position.copy(replay.eyeCam.pos);
+      camera.lookAt(replay.eyeCam.pos.clone().add(replay.eyeCam.dir));
+      return;
+    }
     var cp = Math.cos(view.pitch);
     camera.position.set(view.target.x + view.dist * cp * Math.cos(view.yaw), view.target.y + view.dist * cp * Math.sin(view.yaw),
       view.target.z + view.dist * Math.sin(view.pitch));
@@ -311,30 +316,59 @@
     buildRegions(doc);
     resetView();
     say(doc.areas.length + " areas, " + state.meshFaces + " faces. Click an area to see what it sees.");
-    if (replay.ep) { showFrame(); }
+    if (replay.ep) { frameEpisode(); showFrame(); }
   }
 
   // The replay of an episode, driven by the player page that holds this page in a frame: it sends the episode
   // once ("episode") and the frame to show ("frame"); the page answers with what it shows ("state").
-  var replay = { ep: null, frame: 0, selected: null, group: null, parts: null, last: null };
-  var BOT_COLOURS = [0x4aa3ff, 0xff5a5a];
+  var replay = { ep: null, frame: 0, selected: null, group: null, parts: null, last: null, mode: "follow", eyeCam: null };
+  var BOT_COLOURS = [0x2f8cff, 0xff3b3b]; // the blue and red of the bot and the target in the top-down view
+  function haloTexture(colour) {
+    var c = document.createElement("canvas"); c.width = c.height = 64;
+    var g = c.getContext("2d"), css = "#" + ("000000" + colour.toString(16)).slice(-6);
+    var grad = g.createRadialGradient(32, 32, 4, 32, 32, 30);
+    grad.addColorStop(0, css); grad.addColorStop(0.45, css); grad.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
+    return new T.CanvasTexture(c);
+  }
+  // Frame the bot from behind and above, looking towards the target, with the roof cut away around it.
+  function frameEpisode() {
+    var p = replay.ep.bots[0].points[0], q = replay.ep.bots[1].points[0];
+    var gap = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    view.target.set(p[0], p[1], p[2] + 40); view.dist = Math.max(350, Math.min(900, gap * 0.6));
+    view.yaw = Math.atan2(p[1] - q[1], p[0] - q[0]); view.pitch = 0.5;
+    document.getElementById("cut-on").checked = true;
+    placeCamera();
+  }
   function wrap(angle) { return ((angle + 540) % 360) - 180; }
   function buildReplayParts() {
     var g = new T.Group(), parts = { bodies: [], eyes: [], views: [], ring: null, sight: null, shot: null, hit: null };
     BOT_COLOURS.forEach(function (colour) {
-      var body = new T.Mesh(new T.CylinderGeometry(8, 8, 1, 12), new T.MeshBasicMaterial({ color: colour }));
+      var body = new T.Mesh(new T.CylinderGeometry(14, 14, 1, 16), new T.MeshBasicMaterial({ color: colour }));
       body.rotation.x = Math.PI / 2; // the cylinder runs along z, not y
       var holderBody = new T.Group(); holderBody.add(body);
       var eyeBall = new T.Mesh(new T.SphereGeometry(6, 12, 8), new T.MeshBasicMaterial({ color: 0xffffff }));
       var viewLine = new T.Line(new T.BufferGeometry().setFromPoints([new T.Vector3(), new T.Vector3(1, 0, 0)]),
         new T.LineBasicMaterial({ color: colour }));
-      g.add(holderBody); g.add(eyeBall); g.add(viewLine);
+      // A beacon and a halo that show through walls, so the bot is easy to find indoors.
+      var beacon = new T.Line(new T.BufferGeometry().setFromPoints([new T.Vector3(), new T.Vector3(0, 0, 1)]),
+        new T.LineBasicMaterial({ color: colour, depthTest: false }));
+      beacon.renderOrder = 20;
+      var halo = new T.Sprite(new T.SpriteMaterial({ map: haloTexture(colour), depthTest: false, transparent: true, opacity: 0.8 }));
+      halo.scale.set(70, 70, 1); halo.renderOrder = 21;
+      g.add(holderBody); g.add(eyeBall); g.add(viewLine); g.add(beacon); g.add(halo);
+      parts.beacons = (parts.beacons || []).concat([beacon]); parts.halos = (parts.halos || []).concat([halo]);
       parts.bodies.push({ holder: holderBody, mesh: body }); parts.eyes.push(eyeBall); parts.views.push(viewLine);
     });
     parts.ring = new T.Mesh(new T.TorusGeometry(14, 1.5, 6, 20), new T.MeshBasicMaterial({ color: 0xffffff }));
     parts.ring.visible = false; g.add(parts.ring);
     parts.sight = new T.Line(new T.BufferGeometry().setFromPoints([new T.Vector3(), new T.Vector3(1, 0, 0)]),
-      new T.LineBasicMaterial({ color: 0x39ff7a }));
+      new T.LineBasicMaterial({ color: 0x39ff7a, depthTest: false }));
+    parts.sight.renderOrder = 19;
+    var route = replay.ep.route || [];
+    parts.route = new T.Line(new T.BufferGeometry().setFromPoints(route.map(function (p) { return new T.Vector3(p[0], p[1], p[2] + 4); })),
+      new T.LineBasicMaterial({ color: 0xcccccc }));
+    g.add(parts.route);
     g.add(parts.sight);
     parts.shot = new T.Line(new T.BufferGeometry().setFromPoints([new T.Vector3(), new T.Vector3(1, 0, 0)]),
       new T.LineBasicMaterial({ color: 0xffa500 }));
@@ -400,8 +434,24 @@
       var q = ep.bots[replay.selected].points[f];
       parts.ring.position.set(q[0], q[1], q[2] + 1);
     }
+    for (var k = 0; k < 2; k++) {
+      var pk = ep.bots[k].points[f];
+      parts.beacons[k].position.set(pk[0], pk[1], pk[2]); parts.beacons[k].scale.set(1, 1, 500);
+      parts.halos[k].position.set(pk[0], pk[1], pk[2] + 40);
+    }
+    parts.bodies[0].holder.visible = replay.mode !== "eye";
+    var pb = ep.bots[0].points[f];
+    if (replay.mode === "eye") { replay.eyeCam = { pos: eyes[0].clone(), dir: parts.views[0].userData.dir.clone() }; }
+    else if (replay.mode === "follow") { view.target.set(pb[0], pb[1], pb[2] + 40); }
+    if (replay.mode !== "free" && cutOn()) { setCut(pb[2] + CUT_ABOVE_FLOOR); }
+    placeCamera();
+    camera.updateMatrixWorld();
+    var shown = new T.Vector3(pb[0], pb[1], pb[2] + 40).project(camera);
     var turn = f > 0 ? wrap(yawOf(0, f) - yawOf(0, f - 1)) : 0;
-    replay.last = { kind: "state", frame: f, sight: sight, selected: replay.selected, stances: stances, fired: fired,
+    replay.last = { kind: "state", frame: f, camera: replay.mode,
+      look: [view.target.x, view.target.y, view.target.z].map(function (v) { return Math.round(v * 100) / 100; }),
+      botOnScreen: shown.z < 1 && Math.abs(shown.x) <= 1 && Math.abs(shown.y) <= 1,
+      cut: cutOn() ? cutPlane.constant : null, beacons: parts.beacons.length, sight: sight, selected: replay.selected, stances: stances, fired: fired,
       hit: hit, yaw: yaws.map(function (y) { return Math.round(y * 100) / 100; }), turn: Math.round(turn * 100) / 100,
       eyes: eyes.map(function (e) { return [e.x, e.y, e.z].map(function (v) { return Math.round(v * 100) / 100; }); }) };
     if (window.parent !== window) { window.parent.postMessage(replay.last, "*"); }
@@ -413,9 +463,16 @@
     if (!m || typeof m !== "object" || e.source !== window.parent) { return; }
     if (m.kind === "episode" && Array.isArray(m.bots) && m.bots.length === 2) {
       if (replay.group) { scene.remove(replay.group); replay.group = null; replay.parts = null; }
-      replay.ep = m; replay.frame = 0;
-      var p = m.bots[0].points[0];
-      view.target.set(p[0], p[1], p[2]); view.dist = 900; placeCamera();
+      replay.ep = m; replay.frame = 0; replay.mode = "follow"; replay.eyeCam = null;
+      frameEpisode();
+    } else if (m.kind === "camera" && replay.ep) {
+      if (m.mode === "follow" || m.mode === "eye" || m.mode === "free") { replay.mode = m.mode; }
+      if (m.focus === "target" || m.focus === "bot") {
+        var pf = replay.ep.bots[m.focus === "bot" ? 0 : 1].points[replay.frame];
+        view.target.set(pf[0], pf[1], pf[2] + 40);
+        if (m.focus === "bot") { replay.mode = "follow"; } else { replay.mode = "free"; }
+      }
+      placeCamera(); showFrame();
     } else if (m.kind === "frame" && replay.ep) {
       replay.frame = m.frame | 0; replay.selected = m.selected === 0 || m.selected === 1 ? m.selected : null;
       showFrame();
@@ -502,6 +559,7 @@
     state: function () { return state; },
     propsShown: function () { return groups.props.visible; },
     worldShown: function () { return groups.mesh.visible; },
+    cameraMode: function () { return replay.mode; },
     cameraTarget: function () { return [view.target.x, view.target.y, view.target.z]; },
     setView: function (yaw, pitch, dist) { view.yaw = yaw; view.pitch = pitch; view.dist = dist; placeCamera(); },
     cutHeight: function () { return cutOn() ? cutPlane.constant : null; },

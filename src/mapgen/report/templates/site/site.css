@@ -628,3 +628,31 @@ svg .t-ink, svg .t-strong { paint-order: stroke; stroke: var(--panel, #fff); str
 #trial-table th:nth-child(2), #trial-table td:nth-child(2) { left: 2.6rem; min-width: 4.5rem; width: 4.5rem; }
 #trial-table th:nth-child(3), #trial-table td:nth-child(3) { left: 7.1rem; min-width: 5.5rem; width: 5.5rem; }
 #trial-table th:nth-child(4), #trial-table td:nth-child(4) { left: 12.6rem; min-width: 6rem; width: 6rem; }
+
+/* replay player: the control bar stays in view, and the 2D and 3D views fill the screen below it */
+#player-bar {
+  position: sticky; top: 52px; z-index: 15; display: flex; gap: .4rem .8rem; flex-wrap: wrap; align-items: center;
+  padding: .45rem .8rem; margin: 0;
+}
+#player-bar input[type=range] { min-width: 8rem; }
+#player-bar .seg { display: inline-flex; gap: .3rem; align-items: center; }
+#player-bar [aria-pressed=true] { background: var(--signal); color: var(--on-signal); }
+#player-bar [hidden] { display: none; }
+#player { gap: .5rem; }
+#player-header { padding: .35rem .8rem; }
+#stage { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; height: calc(100vh - 260px); min-height: 460px; }
+#stage[data-mode="2d"] { grid-template-columns: 1fr; }
+#stage[data-mode="3d"] { grid-template-columns: 1fr; }
+#stage[data-mode="2d"] #view3d-box, #stage[data-mode="3d"] #views { display: none; }
+#stage #views { display: grid; grid-auto-rows: 1fr; min-height: 0; overflow: auto; }
+#stage figure.view { display: flex; flex-direction: column; min-height: 0; }
+#stage figure.view[hidden] { display: none; }
+#stage figure.view canvas { flex: 1 1 0; min-height: 0; height: 100%; max-width: none; object-fit: contain; background: var(--panel-2); }
+#view3d-box { display: flex; flex-direction: column; min-height: 0; }
+#view3d { flex: 1 1 0; width: 100%; min-height: 0; border: 1px solid var(--line); border-radius: var(--r); }
+@media (max-width: 1000px) {
+  #stage { grid-template-columns: 1fr; height: auto; }
+  #stage figure.view canvas { height: auto; flex: none; }
+  #view3d { height: 70vh; flex: none; }
+}
+#player label { white-space: nowrap; }

@@ -40,7 +40,7 @@
   // The 3D view: the 3D map viewer in a frame. The player sends it the episode once and the frame on every draw;
   // the viewer sends back what it shows, kept in `window.view3dState` for the browser tests.
   var view3d = { box: document.getElementById("view3d-box"), frame: document.getElementById("view3d"),
-    button: document.getElementById("toggle-3d"), ready: false, sent: null };
+    stage: document.getElementById("stage"), ready: false, sent: null, mode: "both" };
   window.view3dState = null;
   function viewerAddress() {
     var wanted = query.get("viewer") || "map3d.html";
@@ -65,16 +65,17 @@
         return { aim: aim, stance: stance };
       });
     });
-    return { kind: "episode", dt: views.a.ck ? views.a.ck.dt : 0.1, eyeHeights: DATA.eye_heights,
+    return { kind: "episode", route: ep.route.map(function (p, t) { return [p[0], p[1], zs[1][t]]; }), dt: views.a.ck ? views.a.ck.dt : 0.1, eyeHeights: DATA.eye_heights,
       bots: [0, 1].map(function (b) {
         return { points: bots[b].map(function (p, t) { return [p[0], p[1], zs[b][t]]; }), look: look[b] };
       }), hits: ep.hits, fire: ep.aim };
   }
+  function shows3d() { return view3d.mode !== "2d"; }
   function sync3d() {
-    if (view3d.box.hidden || !view3d.ready) { return; }
+    if (!shows3d() || !view3d.ready) { return; }
     var v = views.a, target = view3d.frame.contentWindow;
     if (!v.ep || !target) { return; }
-    if (view3d.sent !== v.ep) { target.postMessage(episode3d(v.ep), "*"); view3d.sent = v.ep; }
+    if (view3d.sent !== v.ep) { target.postMessage(episode3d(v.ep), "*"); view3d.sent = v.ep; sendCamera(); }
     target.postMessage({ kind: "frame", frame: Math.min(Math.floor(state.frame), v.ep.bot.length - 1),
       selected: state.picked ? state.bot : null }, "*");
   }
@@ -82,15 +83,50 @@
     if (e.source === view3d.frame.contentWindow && e.data && e.data.kind === "state") { window.view3dState = e.data; }
   });
   view3d.frame.addEventListener("load", function () { view3d.ready = true; view3d.sent = null; sync3d(); });
-  view3d.button.addEventListener("click", function () {
-    view3d.box.hidden = !view3d.box.hidden;
-    view3d.button.setAttribute("aria-pressed", String(!view3d.box.hidden));
-    if (!view3d.box.hidden && !view3d.frame.getAttribute("src")) {
+  var camFollow = document.getElementById("cam-follow"), camEye = document.getElementById("cam-eye");
+  function sendCamera(focus) {
+    if (!view3d.ready || !view3d.frame.contentWindow) { return; }
+    var mode = camEye.checked ? "eye" : camFollow.checked ? "follow" : "free";
+    view3d.frame.contentWindow.postMessage({ kind: "camera", mode: mode, focus: focus || null }, "*");
+  }
+  camFollow.addEventListener("change", function () { if (camFollow.checked) { camEye.checked = false; } sendCamera(); });
+  camEye.addEventListener("change", function () { if (camEye.checked) { camFollow.checked = false; } sendCamera(); });
+  document.getElementById("focus-bot").addEventListener("click", function () {
+    camEye.checked = false; camFollow.checked = true; sendCamera("bot");
+  });
+  document.getElementById("focus-target").addEventListener("click", function () {
+    camEye.checked = false; camFollow.checked = false; sendCamera("target");
+  });
+  // Switch the 3D camera to following the bot (or off); other code on the page can call this.
+  window.followBot = function (on) {
+    camFollow.checked = !!on; if (on) { camEye.checked = false; }
+    sendCamera(on ? "bot" : null);
+  };
+  function setMode(mode) {
+    view3d.mode = mode;
+    view3d.stage.setAttribute("data-mode", mode);
+    ["2d", "3d", "both"].forEach(function (m) {
+      document.getElementById("mode-" + m).setAttribute("aria-pressed", String(m === mode));
+    });
+    document.getElementById("camera-tools").hidden = mode === "2d";
+    if (shows3d() && !view3d.frame.getAttribute("src")) {
       var address = viewerAddress();
       if (address) { view3d.frame.setAttribute("src", address); }
       else { document.getElementById("view3d-note").textContent = "The viewer address is not usable."; }
     }
     sync3d();
+  }
+  ["2d", "3d", "both"].forEach(function (m) {
+    document.getElementById("mode-" + m).addEventListener("click", function () { setMode(m); });
+  });
+  // Space plays and pauses; the arrow keys step a frame. A key typed in a field or on a button is left alone.
+  window.addEventListener("keydown", function (e) {
+    var tag = e.target && e.target.tagName;
+    if (e.ctrlKey || e.metaKey || e.altKey || tag === "SELECT" || tag === "TEXTAREA" || tag === "BUTTON" ||
+        (tag === "INPUT" && e.target.type !== "range")) { return; }
+    if (e.key === " ") { e.preventDefault(); playButton.click(); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); document.getElementById("back").click(); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); document.getElementById("forward").click(); }
   });
 
   function option(select, value, text) {
@@ -583,4 +619,5 @@
 
   fillPickers();
   select();
+  setMode("both");
 })();

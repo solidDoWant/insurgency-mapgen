@@ -402,7 +402,6 @@ def page_body(folder: Path, live: bool) -> str:
     if not data["checkpoints"]:
         return '<h1>Replay player</h1><p class="muted">No replays yet.</p>'
     controls = (
-        '<div class="panel" id="player-controls">'
         '<button type="button" class="btn primary" id="play">Play</button> '
         '<button type="button" class="btn" id="back" aria-label="Previous frame">◀|</button> '
         '<button type="button" class="btn" id="forward" aria-label="Next frame">|▶</button> '
@@ -410,7 +409,7 @@ def page_body(folder: Path, live: bool) -> str:
         '<span id="frame-text"></span> '
         '<label>Speed <select id="speed"><option value="0.25">0.25x</option><option value="0.5">0.5x</option>'
         '<option value="1" selected>1x</option><option value="2">2x</option><option value="4">4x</option>'
-        "</select></label></div>"
+        "</select></label>"
     )
     header = (
         '<div class="panel" id="player-header"><p id="header-line"></p><p id="header-task"></p>'
@@ -425,10 +424,22 @@ def page_body(folder: Path, live: bool) -> str:
         + "</ul></div>"
     )
     pickers = (
-        '<div class="panel"><label>Checkpoint <select id="pick-a"></select></label> '
+        '<label>Checkpoint <select id="pick-a"></select></label> '
         '<label>Compare with <select id="pick-b"></select></label> '
-        '<label>Episode <select id="pick-episode"></select></label></div>'
+        '<label>Episode <select id="pick-episode"></select></label>'
     )
+    modes = (
+        '<span class="seg" role="group" aria-label="Views">'
+        '<button type="button" class="btn" id="mode-2d" aria-pressed="false">2D</button>'
+        '<button type="button" class="btn" id="mode-3d" aria-pressed="false">3D</button>'
+        '<button type="button" class="btn" id="mode-both" aria-pressed="true">Both</button></span>'
+        '<span id="camera-tools" class="seg" role="group" aria-label="3D camera">'
+        '<label><input type="checkbox" id="cam-follow" checked> Follow</label>'
+        '<label><input type="checkbox" id="cam-eye"> Bot\'s eye</label>'
+        '<button type="button" class="btn" id="focus-bot">Focus bot</button>'
+        '<button type="button" class="btn" id="focus-target">Focus target</button></span>'
+    )
+    bar = f'<div id="player-bar" class="panel">{controls}{pickers}{modes}</div>'
     views = (
         '<div id="views" class="charts">'
         '<figure class="view"><figcaption id="title-a"></figcaption><canvas id="canvas-a" width="960" height="640" '
@@ -439,12 +450,8 @@ def page_body(folder: Path, live: bool) -> str:
         '<p id="note-b" class="note"></p></figure></div>'
     )
     view3d = (
-        '<div class="panel" id="view3d-panel">'
-        '<button type="button" class="btn primary" id="toggle-3d" aria-pressed="false">'
-        'Check in 3D</button> <span id="view3d-note" class="muted">Doubtful frame? See this episode in the 3D map '
-        "viewer, in step with this player. Pass <code>viewer=</code> to name its page.</span>"
-        '<div id="view3d-box" hidden><iframe id="view3d" title="3D replay" width="960" height="540" '
-        'style="width:100%;height:540px;border:0"></iframe></div></div>'
+        '<div id="view3d-box"><iframe id="view3d" title="3D replay"></iframe>'
+        '<p id="view3d-note" class="muted">Pass <code>viewer=</code> to name the page of the 3D viewer.</p></div>'
     )
     rebuild_button = (
         '<button type="button" class="btn" id="rebuild" hidden>Re-simulate this episode</button>' if live else ""
@@ -462,9 +469,8 @@ def page_body(folder: Path, live: bool) -> str:
         '<div id="marks"></div></div></div>'
     )
     return (
-        '<div class="page-head"><span class="eyebrow">Replay</span><h1>Replay player</h1></div>'
         f'<div id="player" data-live="self" data-rebuild="{"yes" if live else "no"}">'
-        f"{header}{pickers}{controls}{view3d}{views}{legend}{inspector}</div>"
+        f'{header}{bar}<div id="stage" data-mode="both">{views}{view3d}</div>{legend}{inspector}</div>'
         f'<script type="application/json" id="player-data">{embed(data)}</script>'
         f"<noscript><p>{escape('The player needs JavaScript.')}</p></noscript>"
     )
