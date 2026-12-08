@@ -39,3 +39,9 @@ target_kl: 0.02
 checkpoint_every: 250
 log_every: 10
 exam_episodes: 256
+# Level-0 reward weights (outcomes only; docs/dev/sim-trainer.md). These are the defaults; a sweep trial sets them.
+reward_goal: 5.0
+reward_fall: 2.0
+reward_path_error: 0.01
+reward_time: 0.5
+reward_hit: 1.0
