@@ -124,7 +124,8 @@ def test_the_engine_check_runs_the_ladder_steps_once_without_making_any_lane_lon
     weapons = json.loads((ROOT / "tests" / "fixtures" / "engine_golden.json").read_text(encoding="utf-8"))["weapons"]
     lanes = plan(weapons)
     runs = [run for lane in lanes for run in lane]
-    assert LADDER_STEPS == STEPS
+    # The lean step rides in the same run (tests/build/test_lean_puppet.py).
+    assert (*STEPS, "lean") == LADDER_STEPS
     for step in STEPS:
         planned = [
             run.name for run in runs if step in dict(run.convars).get("mapgen_puppet_measure_steps", "").split(",")

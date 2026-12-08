@@ -130,6 +130,12 @@
 #define INS_RELOAD (1 << 11)
 #define INS_FIREMODE (1 << 12)
 #define INS_SPRINT (1 << 15)
+// The lean buttons, read from server_srv.so (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483):
+// CINSNextBot::PressLeanLeftButton (0x733b00) ors 0x2000 into the bot's buttons and
+// CINSNextBot::PressLeanRightButton (0x733a40) ors 0x4000. They are button bits, not offsets, so the
+// plugin does not check the library when it loads.
+#define INS_LEAN_LEFT (1 << 13)
+#define INS_LEAN_RIGHT (1 << 14)
 
 #define MOVE_POINT -1
 #define AIM_NONE 0
@@ -429,6 +435,7 @@ char COST_NAMES[][] = {"run_cmd", "game_frame"};
 #include "mapgen_door.inc"
 #include "mapgen_breakable.inc"
 #include "mapgen_damage.inc"
+#include "mapgen_lean.inc"
 #include "mapgen_ladder.inc"
 #include "mapgen_pickup.inc"
 #include "mapgen_fire_control.inc"

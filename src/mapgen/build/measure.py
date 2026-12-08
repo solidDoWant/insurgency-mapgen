@@ -142,6 +142,9 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
 - ``crouch_gap``: for each stance (``STANCES``) held under a low overhang, the tries, ``lowest_passed`` (the
   lowest gap a try passed under) and ``highest_blocked`` (the highest one that blocked it). The hull
   height of the stance is above ``highest_blocked`` and at most ``lowest_passed``.
+- ``lean``: for each stance and lean (``left``, ``none`` or ``right``) that the puppet held, whether the
+  lean moved the player and the median changes of its eye, shot origin, hull and hitboxes; see
+  ``mapgen.build.measure_lean``.
 
 Throwables are not firearms: their lines and steps name a throwable that the class table need not list. The
 explosive tries of a breakable step name ``blast``, the blast damage the plugin deals, which it does not list
@@ -178,8 +181,10 @@ from pathlib import Path
 
 from mapgen.build.measure_damage import FIELDS as DAMAGE_FIELDS
 from mapgen.build.measure_damage import Damage, DamageError
+from mapgen.build.measure_lean import FIELDS as LEAN_FIELDS
+from mapgen.build.measure_lean import Lean, LeanError
 
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 STEP_NAMES = (
     "jump",
     "mantle",
@@ -206,6 +211,7 @@ STEP_NAMES = (
     "ladder_exit",
     "crouch",
     "crouch_gap",
+    "lean",
 )
 STEP_STATUSES = ("failed", "ok", "skipped")
 # The order of the steps in the document: by name, then weapon; the other fields only break ties.
@@ -343,6 +349,7 @@ _FIELDS = {
     "crouch": {"map", "uid", "eye"},
     "crouch_gap": {"map", "uid", "stance", "gap", "passed"},
     "damage": set(DAMAGE_FIELDS),
+    "lean": set(LEAN_FIELDS),
 }
 # Fields a line may leave out, with the value that the absence means. A plugin that writes no ``full``
 # field only logs reloads that loaded a full magazine.
@@ -1531,6 +1538,13 @@ def _add_damage(damage: Damage, fields: Mapping[str, str]) -> None:
         raise MeasureError(str(exc)) from exc
 
 
+def _add_lean(lean: Lean, fields: Mapping[str, str]) -> None:
+    try:
+        lean.add(fields)
+    except LeanError as exc:
+        raise MeasureError(str(exc)) from exc
+
+
 def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[str, object]:
     """The measurement document of the lines. ``classes`` maps a weapon classname to its weapon class."""
     check_classes(classes)
@@ -1541,7 +1555,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     weapons = per_weapon.weapons
     kits = _Kits()
     grenades = _Grenades()
-    obstacles, pickups, damage, crouch = _Obstacles(), _Pickups(), Damage(), _Crouch()
+    obstacles, pickups, damage, crouch, lean = _Obstacles(), _Pickups(), Damage(), _Crouch(), Lean()
     # The kinds of line that name no firearm.
     by_kind: dict[str, Callable[[str, Mapping[str, str]], None]] = {
         "rack_kit": lambda _, fields: kits.add(fields),
@@ -1550,6 +1564,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         **dict.fromkeys(PICKUP_KINDS, pickups.add),
         **dict.fromkeys(CROUCH_KINDS, crouch.add),
         "damage": lambda _, fields: _add_damage(damage, fields),
+        "lean": lambda _, fields: _add_lean(lean, fields),
     }
     controls: list[tuple[int, int, int, int]] = []
     steps: list[dict[str, object]] = []
@@ -1674,6 +1689,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         "ladder_exit": crouch.exit_rows(),
         "crouch_eye": crouch.eye(),
         "crouch_gap": crouch.gap_rows(),
+        "lean": lean.rows(),
         "steps": sorted(steps, key=lambda s: tuple("" if s[key] is None else str(s[key]) for key in _STEP_ORDER)),
     }
 
