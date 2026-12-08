@@ -903,6 +903,11 @@ Lighting is **in** for the simulator:
 - A target's own lit light or laser makes the target easier to see in the dark.
 - The strength is fitted from engine rounds. It is not set from the files.
 
+| Mechanic | What it does | Source | Map evaluation | Decision |
+|---|---|---|---|---|
+| Detection by light level | How fast a stock bot shoots at a player who stands still in a dark area, a medium-lit area and an area that faces a bright light. The bot code reads light: the server library has the cvars `bot_silhouette_light_threshold_low`, `bot_silhouette_light_threshold_medium`, `bot_silhouette_readtime_dark`, `bot_attack_aimpenalty_amt_frac_dark` and `bot_attack_aimpenalty_time_frac_dark`. **Pending engine measurement.** | Engine measurement by the measurement puppet on `fixture_measure` (the `light` lines): the time to the first shot of the bot, several tries in each area. The values are `pending` in `tests/fixtures/engine_golden.json`: `light.dark.*`, `light.medium.*` and `light.bright.*`. | yes, only on dark maps | **In** for the simulator: the measured times set the multiplier for each light level (above). |
+| Flashbang blindness | The flash that a flashbang sets on a player, at 200, 600 and 1200 units, at 0, 45, 90 and 180 degrees off the view, with and without a line of sight. The game sets the send props `m_flFlashDuration` and `m_flFlashMaxAlpha` on the player (`CINSPlayer::Blind`, the `player_blind` event). The theater gives a flash of 12 s (`DetonateFlashDuration`, see [Explosives](#explosives-decision-72)). The bots have their own cvars, `bot_hearing_flashbang_effect_max_distance` and `bot_hearing_flashbang_effect_max_time`. **Pending engine measurement.** | Engine measurement by the measurement puppet on `fixture_measure` (the `flash` lines). The values are `pending` in `tests/fixtures/engine_golden.json`: `flash.SIGHT.DISTANCE.ANGLE.duration` and `.alpha`. | yes (where a flashbang can reach) | **In** for the simulator: the rows give the strength curve of the flash model by distance, angle and sight. |
+
 ## Dark maps
 
 Everything here comes from the 13 stock maps in the corpus (names, numbers and key names only). The "Night key" column is the map script key `nightlighting`. The brightness columns are the fourth number of the BSP's `light_environment` keys `_light` (sun) and `_ambient` (sky light). The `light` column counts the point lights in the BSP.
@@ -1117,6 +1122,8 @@ Pending engine measurement:
 - The exact shortest sprint that slides (more than 1.2 s, at most 1.5 s), and any pause between slides shorter than 1.5 s.
 - Throwables: the fuse, cooking, cancelling, the throw distances and a death while armed, for the six thrown grenades (see [Throwables](#throwables-cooking-cancelling-and-death-while-armed)).
 - Drops and pickups: the exact time that a dropped item stays (more than 120 s), and the exact limit on dropped items (more than 20), if the game has one.
+- Light: the time to the first shot of a stock bot in dark, medium and bright light (see [Lighting in the simulator](#lighting-in-the-simulator-decision)).
+- Flashbang: the flash duration and alpha by distance, view angle and line of sight (see [Lighting in the simulator](#lighting-in-the-simulator-decision)).
 - Suppression: the decay per second, whether a bullet that passes through a wall is tested again after the wall, how much the level changes bot aim, and how far a sway radius moves the point of aim (see [Suppression in the server library](#suppression-in-the-server-library)).
 
 ## Weapon numbers from the theater report
