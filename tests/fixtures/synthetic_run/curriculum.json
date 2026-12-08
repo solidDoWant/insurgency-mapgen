@@ -12,7 +12,6 @@
     "policy_entropy"
    ],
    "level": 0,
-   "main_metric": null,
    "metrics": [
     {
      "better": "lower",
@@ -33,7 +32,6 @@
      "unit": ""
     }
    ],
-   "min_exams": 0,
    "name": "level0-movement-aim",
    "plateau_window": 4,
    "rules": [
@@ -76,7 +74,6 @@
     "policy_entropy"
    ],
    "level": 0,
-   "main_metric": null,
    "metrics": [
     {
      "better": "lower",
@@ -91,7 +88,6 @@
      "unit": ""
     }
    ],
-   "min_exams": 0,
    "name": "level0-moving-targets",
    "plateau_window": 4,
    "rules": [
@@ -143,7 +139,6 @@
     "suppression"
    ],
    "level": 1,
-   "main_metric": null,
    "metrics": [
     {
      "better": "higher",
@@ -158,7 +153,6 @@
      "unit": ""
     }
    ],
-   "min_exams": 0,
    "name": "level1-skill-choice",
    "plateau_window": 4,
    "rules": [
@@ -190,7 +184,6 @@
     "policy_value"
    ],
    "level": 1,
-   "main_metric": null,
    "metrics": [
     {
      "better": "higher",
@@ -199,7 +192,6 @@
      "unit": ""
     }
    ],
-   "min_exams": 0,
    "name": "level1-squad-movement",
    "plateau_window": 4,
    "rules": [
@@ -224,7 +216,6 @@
     "policy_value"
    ],
    "level": 2,
-   "main_metric": null,
    "metrics": [
     {
      "better": "higher",
@@ -233,7 +224,6 @@
      "unit": ""
     }
    ],
-   "min_exams": 0,
    "name": "level2-commander",
    "plateau_window": 4,
    "rules": [

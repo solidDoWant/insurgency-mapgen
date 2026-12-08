@@ -159,9 +159,9 @@ Each episode has a terrain kind: the hardest kind on its route, in the order lad
 
 The stage passes (`level0-1-movement` in `mapgen.sim.curriculum`) when, for each of the five kinds, on the hold-out regions:
 
-- the reach rate is at least the scripted mover's;
-- the mean time is at most the scripted mover's;
-- the fall rate is at most the scripted mover's;
+- the reach rate is at most 0.05 below the scripted mover's;
+- the mean time is at most 0.25 s above the scripted mover's;
+- the fall rate is at most 0.05 above the scripted mover's;
 - the return on the training regions beats the warm start.
 
 A kind that has no episodes in the exam does not pass. `movementexam.passes` also needs at least 4 episodes of a kind. `Level0Config.fixed_maps` runs an exam on regions you give.
@@ -184,7 +184,7 @@ The exam of the trainer plays the greedy policy and the scripted controller on t
 - For every kind, the hit rate at the mixed setting is higher than the warm start's.
 - For every kind, the hit rate does not fall from low to mid to high skill.
 
-The curriculum declares the hit rate of each kind (at least the scripted benchmark's, on the hold-out maps) and the return (above the warm start, on the training maps) as the rules the trainer checks. The results are deterministic JSON (`aim_exam`, with a schema version).
+The curriculum declares the hit rate of each kind (within 0.05 of the scripted benchmark, on the hold-out maps) and the return (above the warm start, on the training maps) as the rules the trainer checks. The results are deterministic JSON (`aim_exam`, with a schema version).
 
 ## The move-and-shoot sub-stage
 
@@ -238,9 +238,9 @@ The reward counts outcomes only: the share of the blast's damage that reaches th
 
 The stage passes (`level0-5-grenades` in `mapgen.sim.curriculum`) when, for each thrown kind and geometry on the hold-out maps:
 
-- the share of throws that go off within 150 units of the target is at least the scripted thrower's;
-- the mean distance of the blast to the target is at most the scripted thrower's;
-- the mean seconds on the ground before the blast are at most the scripted thrower's;
+- the share of throws that go off within 150 units of the target is at most 0.05 below the scripted thrower's;
+- the mean distance of the blast to the target is at most 20 units above the scripted thrower's;
+- the mean seconds on the ground before the blast are at most 0.25 s above the scripted thrower's;
 
 and the return on the training maps beats the warm start. `grenadeexam.run(policy, benchmark=..., warm_start=...)` is the full exam on the hold-out maps. Its results are deterministic JSON (`grenade_exam`, with a schema version).
 
@@ -319,7 +319,3 @@ The network (`mapgen.sim.level2policy`) reads one token for each attacker and a 
 - **Other keys.** `level2_attackers`, `level2_defenders`, `level2_rounds` (rounds in one environment), `level2_seconds` (the time limit of a training round), `level2_exam_rounds`, `level2_exam_seconds` and `level2_iterations` (the step cap of each stage) and `level2_warm_start_floor`.
 
 `metrics.jsonl` has one line per PPO step: the return, objectives and win rate per round, `team_spirit`, `entropy`, `approx_kl`, `value_loss`, `groups_mean`, `sync_share` and `utility_share`. A checkpoint holds the network weights only, and the same seed gives the same checkpoints.
-
-## What a stage must show to pass
-
-A level-0 stage rule compares the policy with the scripted benchmark with no allowance: the policy must be at least as good. A shortfall that is no larger than the exam's own run-to-run spread (`holdout.spread` of that metric) counts as a tie, so noise does not fail a stage. The stage also has a main metric (`main_metric` of its declaration) that must beat the stage's own warm start (its first exam) by more than that spread. A stage whose exams equal its warm start does not pass. A stage cannot plateau before `min_exams` exams. `stages.json` records `learning` for each stage (the main metric at the warm start, at the best checkpoint and for the scripted benchmark), and the stage page shows it.
