@@ -8,10 +8,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from PIL import Image
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.report import live, map3d, site
-from mapgen.report.headless_browser import Browser, find_browser, launch
+from mapgen.report.headless_browser import Browser, Page, find_browser, launch
 from mapgen.sim.map import write_sim_map
 from mapgen.sim.regions import MESH_SUFFIX, write_mesh
 from tests.report import map3d_fixture
@@ -152,6 +153,67 @@ def test_the_outline_follows_the_sides_of_each_area(browser: Browser, viewer_wit
         assert outline[:6] == [-45, -45, 2, 45, -45, 2]
         # its second side runs on to corner (45, 45), so the sides join into a loop
         assert outline[6:12] == [45, -45, 2, 45, 45, 2]
+
+
+@pytest.fixture(scope="module")
+def viewer_with_roof(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("map3d-roof")
+    write_export(root / "export", roof=True)
+    map3d.write_viewer(root / "export", root / "viewer")
+    return root / "viewer" / map3d.PAGE
+
+
+def _yellow_pixels(shot: Path) -> int:
+    with Image.open(shot) as image:
+        raw = image.convert("RGB").tobytes()
+    return sum(1 for r, g, b in zip(raw[0::3], raw[1::3], raw[2::3], strict=True) if r > 200 and g > 170 and b < 120)
+
+
+def _look_down_at_area(page: Page) -> None:
+    page.evaluate("map3d.pickArea(0)")
+    page.evaluate("map3d.setView(0, 1.5, 400)")
+    page.settle(300)
+
+
+def test_the_picked_area_shows_through_a_roof_when_the_cut_is_on(
+    browser: Browser, viewer_with_roof: Path, tmp_path: Path
+) -> None:
+    with browser.open(viewer_with_roof.as_uri(), 1280, 800) as page:
+        page.settle()
+        _look_down_at_area(page)
+        assert page.evaluate("map3d.cutHeight()") == 72
+        assert page.evaluate("map3d.cameraTarget()") == [0, 0, 0]
+        page.screenshot(1280, 800, tmp_path / "cut.png")
+        assert _yellow_pixels(tmp_path / "cut.png") > 500
+        page.click("#cut-on")
+        assert page.evaluate("map3d.cutHeight()") is None
+        page.settle(300)
+        page.screenshot(1280, 800, tmp_path / "roofed.png")
+        assert _yellow_pixels(tmp_path / "roofed.png") == 0
+
+
+def test_areas_on_top_draws_the_picked_area_through_the_roof(
+    browser: Browser, viewer_with_roof: Path, tmp_path: Path
+) -> None:
+    with browser.open(viewer_with_roof.as_uri(), 1280, 800) as page:
+        page.settle()
+        _look_down_at_area(page)
+        page.click("#cut-on")
+        page.settle(300)
+        page.screenshot(1280, 800, tmp_path / "hidden.png")
+        assert _yellow_pixels(tmp_path / "hidden.png") == 0
+        page.click("#areas-on-top")
+        page.settle(300)
+        page.screenshot(1280, 800, tmp_path / "top.png")
+        assert _yellow_pixels(tmp_path / "top.png") > 500
+
+
+def test_picking_an_area_moves_the_camera_to_it(browser: Browser, viewer: Path) -> None:
+    with browser.open(viewer.as_uri(), 1280, 800) as page:
+        page.settle()
+        assert page.evaluate("map3d.cameraTarget()") != [200, 0, 0]
+        page.evaluate("map3d.pickArea(2)")
+        assert page.evaluate("map3d.cameraTarget()") == [200, 0, 0]
 
 
 def test_the_ray_agrees_with_the_matrix_when_only_a_corner_sample_sees_through(

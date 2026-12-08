@@ -34,8 +34,10 @@ def synthetic_map() -> SimMap:
     return replace(SimMap(NAME, None, areas, edges, visibility, ()), ray_visibility=visibility)
 
 
-def write_export(folder: Path) -> None:
-    """The files `export_sources` writes for the synthetic map: a floor and a wall at x = 150."""
+def write_export(folder: Path, roof: bool = False) -> None:
+    """The files `export_sources` writes for the synthetic map: a floor and a wall at x = 150.
+
+    `roof` adds a ceiling at height 100 over the first two areas."""
     sim = synthetic_map()
     write_sim_map(sim, folder)
     vertices = np.array(
@@ -51,5 +53,10 @@ def write_export(folder: Path) -> None:
         ],
         np.float64,
     )
-    faces = np.array([[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]], np.int64)
-    write_mesh(folder / f"{NAME}{MESH_SUFFIX}", CollisionMesh(vertices, faces, PROP_FACES))
+    faces = [[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]]
+    flags = list(PROP_FACES)
+    if roof:
+        vertices = np.vstack([vertices, [[-100, -100, 100], [100, -100, 100], [100, 100, 100], [-100, 100, 100]]])
+        faces += [[8, 9, 10], [8, 10, 11]]
+        flags += [False, False]
+    write_mesh(folder / f"{NAME}{MESH_SUFFIX}", CollisionMesh(vertices, np.array(faces, np.int64), flags))
