@@ -57,12 +57,12 @@ TEST_TIMEOUT ?= 900
 SIM_TESTS := tests/sim tests/build/test_puppet_brain.py tests/generate/test_sim_screen.py tests/generate/test_exploit_shadow.py
 # The slowest of them (about half the time) run in a second stage (`sim-slow`), in parallel with `sim`,
 # so that a loaded CI machine does not push one stage past its limit.
-SIM_SLOW_TESTS := tests/sim/test_calibrate.py tests/sim/test_calibrate_fit.py tests/sim/test_bc_aim_warm_start.py
+SIM_SLOW_TESTS := tests/sim/test_calibrate.py tests/sim/test_calibrate_fit.py tests/sim/test_bc_aim_warm_start.py tests/sim/test_slide.py
 # `sim-slow` runs the first of the slow files and `sim-slow-2` the second.
 SIM_SLOW_1_TESTS := tests/sim/test_calibrate.py tests/sim/test_bc_aim_warm_start.py
-SIM_SLOW_2_TESTS := tests/sim/test_calibrate_fit.py
+SIM_SLOW_2_TESTS := tests/sim/test_calibrate_fit.py tests/sim/test_slide.py
 # Half of the other simulator files run in a fourth stage (`sim-2`), so that each stage ends well before its limit.
-SIM_2_TESTS := tests/sim/test_play.py tests/sim/test_play_loop.py tests/sim/test_checkpoint.py tests/sim/test_jax_cache.py tests/sim/test_jax_scripted.py tests/sim/test_jax_layered.py tests/sim/test_bench_explosives.py tests/sim/test_trainprofile.py tests/sim/test_slide.py
+SIM_2_TESTS := tests/sim/test_play.py tests/sim/test_play_loop.py tests/sim/test_checkpoint.py tests/sim/test_jax_cache.py tests/sim/test_jax_scripted.py tests/sim/test_jax_layered.py tests/sim/test_bench_explosives.py tests/sim/test_trainprofile.py
 # Two more groups leave `sim` (stages `sim-3` and `sim-4`). Each extra stage adds a pytest pool to the one pod, and a fifth sim stage ran its sidecar out of memory, so the files are spread over these.
 SIM_3_TESTS := tests/sim/test_jaxcore.py tests/sim/test_level0exam.py tests/sim/test_render.py tests/generate/test_exploit_shadow.py tests/sim/test_screen.py tests/sim/test_aimexam.py tests/sim/test_shootexam.py tests/sim/test_positionalexam.py tests/sim/test_movementexam.py tests/sim/test_walks.py tests/sim/test_climbs.py tests/sim/test_doors.py tests/sim/test_jax_event_history.py tests/sim/test_jax_guns.py tests/sim/test_jax_policies.py tests/sim/test_jax_racking.py tests/sim/test_jax_resupply.py tests/sim/test_jax_spread.py tests/sim/test_jaxplay.py
 SIM_4_TESTS := tests/sim/test_level0env.py tests/sim/test_jax_stock.py tests/sim/test_policy_levels.py tests/sim/test_jaxbatch.py tests/build/test_puppet_brain.py tests/sim/test_exploit.py tests/sim/test_sanity.py tests/sim/test_jax_ammo_estimate.py tests/sim/test_level2env.py tests/sim/test_level2_sides.py tests/sim/test_level2_utility.py tests/sim/test_curriculum_trainer.py tests/sim/test_trainer.py tests/sim/test_level0_knobs.py tests/sim/test_level1_combat.py tests/sim/test_level1_stages.py tests/sim/test_level1env.py tests/sim/test_level1policy.py tests/sim/test_level_skills.py tests/sim/test_grenadeexam.py tests/sim/test_explosive_use.py tests/sim/test_explosives.py tests/sim/test_batch_policy.py tests/sim/test_batch_reload_throw.py
@@ -71,7 +71,7 @@ SOLVE_TESTS := tests/generate/test_solvers.py tests/generate/test_held_territory
 # The whole-pipeline tests, the heaviest level-2 and curriculum tests (they only need spare workers: the stage runs alone, last) and the calibration smoke test run in a master-only stage (`sim-pipeline`).
 # The smoke test runs alone in its process, so its peak memory is the peak of its own run.
 SMOKE_TESTS := tests/smoke
-SIM_PIPELINE_TESTS := tests/sim/test_calibrate_grouped.py tests/sim/test_calibrate_pipeline.py tests/sim/test_suspect_runs.py tests/sim/test_calibrate_progress.py tests/sim/test_evolve.py tests/sim/test_calibrate_loss_terms.py tests/sim/test_confirm.py tests/sim/test_fit_noise.py tests/sim/test_xlaflags.py tests/sim/test_jax_buckets.py tests/sim/test_level2exam.py tests/sim/test_level1exam.py tests/sim/test_level2stage.py tests/sim/test_curriculum_run.py tests/sim/test_ppo_guards.py tests/sim/test_extrapolating_lead.py
+SIM_PIPELINE_TESTS := tests/sim/test_calibrate_grouped.py tests/sim/test_calibrate_pipeline.py tests/sim/test_suspect_runs.py tests/sim/test_calibrate_progress.py tests/sim/test_evolve.py tests/sim/test_calibrate_loss_terms.py tests/sim/test_confirm.py tests/sim/test_fit_noise.py tests/sim/test_xlaflags.py tests/sim/test_jax_buckets.py tests/sim/test_level2exam.py tests/sim/test_level1exam.py tests/sim/test_level2stage.py tests/sim/test_curriculum_run.py tests/sim/test_extrapolating_lead.py
 # Light tests that sit in a split directory but run in `unit`, so a failure shows on the pull request (the fast lane never runs the `sim` stages).
 UNIT_TESTS_IN_SPLIT_DIRS := tests/sim/test_metric_help.py
 SPLIT_IGNORE := $(foreach t,$(SIM_TESTS) $(SOLVE_TESTS) $(SMOKE_TESTS),--ignore=$(t))
