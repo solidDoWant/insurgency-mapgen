@@ -418,6 +418,85 @@ LOW_GAP_X1 = -1840
 LOW_GAP_STAND = 48
 
 
+# The east strip of the hall, from MEASURE_EAST_X0 to the east wall, holds the light rooms and the flashbang
+# lane, clear of the other stations.
+MEASURE_EAST_X0 = 256
+MEASURE_EAST_X1 = 768
+
+# The light rooms, along +y in the east strip: one closed room per light level, LIGHT_ROOM_LENGTH long, with
+# a wall of its own on the west and the hall's east wall on the east. A stock bot stands at
+# `measure_light_<area>_bot` near the south end, facing north, and the puppet at `measure_light_<area>`,
+# LIGHT_DISTANCE units north of it, facing the bot. A player comes in through a doorway in the west wall at
+# the south end; a baffle inside the doorway keeps the light of the hall from shining in. The dark room has
+# no light. The medium room has one light at LIGHT_MEDIUM over the middle of the room. The bright room has a
+# light of LIGHT_BRIGHT just behind the puppet at eye height, so a bot that looks at the puppet faces it.
+LIGHT_AREAS = ("dark", "medium", "bright")
+LIGHT_ROOM_X0 = 336
+LIGHT_ROOM_Y0 = 1300
+LIGHT_ROOM_LENGTH = 960
+LIGHT_DISTANCE = 768
+LIGHT_STATION_X = 584
+LIGHT_BOT_GAP = 96
+LIGHT_DOOR_WIDTH = 64
+LIGHT_DOOR_HEIGHT = 112
+LIGHT_BAFFLE_X = 400
+LIGHT_BAFFLE_LENGTH = 192
+LIGHT_MEDIUM = 300
+LIGHT_MEDIUM_HEIGHT = 256
+LIGHT_BRIGHT = 3000
+LIGHT_BRIGHT_BEHIND = 72
+EYE_HEIGHT = 72
+
+# The flashbang lane, south of the light rooms in the east strip. A flashbang goes off at
+# `measure_flash_bang`, at the eye height of a standing puppet. The stations `measure_flash_<distance>`
+# stand north of it with nothing in between, and `measure_flash_<distance>_blocked` stand south of it,
+# behind a floor-to-ceiling wall across the strip; each station's eye is `distance` units from the point and
+# each station faces it.
+FLASH_BANG = (544, 0, EYE_HEIGHT)
+FLASH_DISTANCES = (200, 600, 1200)
+FLASH_WALL_Y = (-48, -32)
+
+
+def light_rooms(vmf: VMF) -> None:
+    """The three light rooms, their doorways, baffles and lights, and the two stations of each room."""
+    x0, x1 = LIGHT_ROOM_X0, MEASURE_EAST_X1
+    for i, area in enumerate(LIGHT_AREAS):
+        y0 = LIGHT_ROOM_Y0 + (LIGHT_ROOM_LENGTH + THICK) * i
+        y1 = y0 + LIGHT_ROOM_LENGTH
+        box(vmf, (x0 - THICK, y0 - THICK, 0), (x1, y0, MEASURE_CEILING))
+        door_lo, door_hi = y0 + THICK, y0 + THICK + LIGHT_DOOR_WIDTH
+        box(vmf, (x0 - THICK, y0, 0), (x0, door_lo, MEASURE_CEILING))
+        box(vmf, (x0 - THICK, door_lo, LIGHT_DOOR_HEIGHT), (x0, door_hi, MEASURE_CEILING))
+        box(vmf, (x0 - THICK, door_hi, 0), (x0, y1, MEASURE_CEILING))
+        box(vmf, (LIGHT_BAFFLE_X, y0, 0), (LIGHT_BAFFLE_X + THICK, y0 + LIGHT_BAFFLE_LENGTH, MEASURE_CEILING))
+        bot_y = y0 + LIGHT_BOT_GAP
+        puppet_y = bot_y + LIGHT_DISTANCE
+        bot = f"{LIGHT_STATION_X} {bot_y} 8"
+        vmf.create_ent("info_target", origin=bot, angles="0 90 0", targetname=f"measure_light_{area}_bot")
+        puppet = f"{LIGHT_STATION_X} {puppet_y} 8"
+        vmf.create_ent("info_target", origin=puppet, angles="0 270 0", targetname=f"measure_light_{area}")
+        if area == "medium":
+            middle = f"{LIGHT_STATION_X} {(bot_y + puppet_y) // 2} {LIGHT_MEDIUM_HEIGHT}"
+            vmf.create_ent("light", origin=middle, _light=f"255 255 255 {LIGHT_MEDIUM}")
+        elif area == "bright":
+            behind = f"{LIGHT_STATION_X} {puppet_y + LIGHT_BRIGHT_BEHIND} {EYE_HEIGHT}"
+            vmf.create_ent("light", origin=behind, _light=f"255 255 255 {LIGHT_BRIGHT}")
+    last = LIGHT_ROOM_Y0 + (LIGHT_ROOM_LENGTH + THICK) * len(LIGHT_AREAS) - THICK
+    box(vmf, (x0 - THICK, last, 0), (x1, last + THICK, MEASURE_CEILING))
+
+
+def flash_lane(vmf: VMF) -> None:
+    """The flashbang point, the wall south of it and the stations in sight of it and behind the wall."""
+    x, y, z = FLASH_BANG
+    vmf.create_ent("info_target", origin=f"{x} {y} {z}", angles="0 0 0", targetname="measure_flash_bang")
+    box(vmf, (MEASURE_EAST_X0, FLASH_WALL_Y[0], 0), (MEASURE_EAST_X1, FLASH_WALL_Y[1], MEASURE_CEILING))
+    for distance in FLASH_DISTANCES:
+        north = f"{x} {y + distance} 8"
+        vmf.create_ent("info_target", origin=north, angles="0 270 0", targetname=f"measure_flash_{distance}")
+        south = f"{x} {y - distance} 8"
+        vmf.create_ent("info_target", origin=south, angles="0 90 0", targetname=f"measure_flash_{distance}_blocked")
+
+
 def ladder(vmf: VMF) -> None:
     """The ladder's platform, the func_ladder on its east face and its two stations."""
     (x0, y0, z0), (x1, y1) = LADDER_PLATFORM
@@ -546,8 +625,9 @@ def measure_room() -> tuple[VMF, str]:
     The slide stations (`SLIDE_STATIONS`) stand in the west part of the hall, with the ramp of the slope lane.
     The door lanes (`DOORS`) and the breakables (`breakables`) stand north of the slide lanes.
     The ladder (`ladder`) and the low gaps (`low_gaps`) stand in the north-west corner of the hall.
+    The light rooms (`light_rooms`) and the flashbang lane (`flash_lane`) stand in the east strip of the hall.
     """
-    vmf = new_map((-2048, -1248, 0), (256, 4600, MEASURE_CEILING))
+    vmf = new_map((-2048, -1248, 0), (MEASURE_EAST_X1, 4600, MEASURE_CEILING))
     vmf.create_ent("info_target", origin="-448 0 8", angles="0 0 0", targetname="measure_jump")
     x, y, z = AIM_STATION
     vmf.create_ent("info_target", origin=f"{x} {y} {z}", angles="0 0 0", targetname="measure_reload")
@@ -570,6 +650,8 @@ def measure_room() -> tuple[VMF, str]:
     breakables(vmf)
     ladder(vmf)
     low_gaps(vmf)
+    light_rooms(vmf)
+    flash_lane(vmf)
     for i, height in enumerate(MEASURE_LEDGES):
         y = -1200 + 96 * i
         box(vmf, (-128, y - 32, 0), (0, y + 32, height))

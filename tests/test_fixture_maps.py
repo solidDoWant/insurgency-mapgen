@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 import trimesh
 from srctools import Keyvalues, Vec
-from srctools.vmf import VMF, Solid
+from srctools.vmf import VMF, Entity, Solid
 
 SRC = Path(__file__).parent / "fixtures" / "src"
 NAMES = ["fixture_box", "fixture_rooms", "fixture_checkpoint", "fixture_ladder", "fixture_slope", "fixture_measure"]
@@ -144,6 +144,9 @@ def test_measure_fixture_has_one_station_for_each_ledge_height_in_front_of_a_led
             "measure_ladder_foot",
             "measure_ladder_top",
             *(f"measure_gap_{h}{end}" for h in range(24, 77, 4) for end in ("", "_far")),
+            *(f"measure_light_{area}{end}" for area in ("dark", "medium", "bright") for end in ("", "_bot")),
+            "measure_flash_bang",
+            *(f"measure_flash_{d}{end}" for d in (200, 600, 1200) for end in ("", "_blocked")),
         ]
     )
     boxes = [b.get_bbox() for b in vmf.brushes]
@@ -423,3 +426,77 @@ def test_measure_fixture_has_a_row_of_low_gaps_each_open_below_its_height_and_cl
         # On both sides of the gap a wall stands between the two sides from the floor up.
         for side in (-48.0, 48.0):
             assert _first_hit(mesh, np.array([station.x, station.y + side, 1.0]), east) < reach
+
+
+def _brightness(light: Entity) -> float:
+    return float(light["_light"].split()[3])
+
+
+def _clear(mesh: trimesh.Trimesh, start: np.ndarray, end: np.ndarray) -> bool:
+    gap = float(np.linalg.norm(end - start))
+    return _first_hit(mesh, start, (end - start) / gap) > gap
+
+
+def test_measure_fixture_has_a_dark_a_medium_and_a_bright_room_each_with_a_bot_in_clear_view_of_the_puppet() -> None:
+    vmf = load_vmf("fixture_measure")
+    mesh = _boxes(list(vmf.brushes) + [s for e in vmf.entities for s in e.solids])
+    lights = [e for e in vmf.entities if e["classname"] == "light"]
+    reaching: dict[str, list[tuple[Entity, np.ndarray]]] = {}
+    for area in ("dark", "medium", "bright"):
+        puppet, bot = _station(vmf, f"measure_light_{area}"), _station(vmf, f"measure_light_{area}_bot")
+        assert puppet.z == bot.z == 8
+        assert (puppet - bot).len() == pytest.approx(768)
+        # Each station faces the other, and nothing stands between their eyes.
+        yaw = math.degrees(math.atan2(puppet.y - bot.y, puppet.x - bot.x)) % 360
+        assert _yaw(vmf, f"measure_light_{area}_bot") == pytest.approx(yaw)
+        assert _yaw(vmf, f"measure_light_{area}") == pytest.approx((yaw + 180) % 360)
+        eye, bot_eye = np.array([puppet.x, puppet.y, 72.0]), np.array([bot.x, bot.y, 72.0])
+        assert _clear(mesh, bot_eye, eye)
+        # The lights with a direct line to the puppet's eye light its area.
+        reaching[area] = []
+        for light in lights:
+            origin = light.get_origin()
+            spot = np.array([origin.x, origin.y, origin.z])
+            if _clear(mesh, spot, eye):
+                reaching[area].append((light, spot - eye))
+        # A doorway from the hall (west) leads in at the south end of the room, so a bot can walk in, and
+        # a baffle stops every straight line through it before the bot's station, so the light of the hall
+        # does not shine in.
+        east = np.array([1.0, 0.0, 0.0])
+        hall = bot.x - 300
+        entries = []
+        for y in np.arange(bot.y - 96, bot.y + 1, 8.0):
+            reach = _first_hit(mesh, np.array([hall, y, 56.0]), east)
+            if reach > bot.x - 248 - hall:
+                entries.append(reach)
+        assert entries, area
+        assert all(reach < bot.x - 64 - hall for reach in entries), area
+    # No light reaches the dark area, not even the light of the hall.
+    assert reaching["dark"] == []
+    (medium,) = reaching["medium"]
+    bright, behind = max(reaching["bright"], key=lambda pair: _brightness(pair[0]))
+    assert _brightness(bright) >= 4 * _brightness(medium[0])
+    # The bright light stands just behind the puppet, so a bot that looks at the puppet faces it.
+    puppet, bot = _station(vmf, "measure_light_bright"), _station(vmf, "measure_light_bright_bot")
+    view = np.array([puppet.x - bot.x, puppet.y - bot.y, 0.0])
+    assert float(np.dot(behind, view)) > 0
+    assert float(np.linalg.norm(behind)) <= 128
+
+
+def test_measure_fixture_has_a_flashbang_point_with_stations_in_sight_and_behind_a_wall() -> None:
+    vmf = load_vmf("fixture_measure")
+    mesh = _boxes(list(vmf.brushes) + [s for e in vmf.entities for s in e.solids])
+    bang = _station(vmf, "measure_flash_bang")
+    point = np.array([bang.x, bang.y, bang.z])
+    for distance in (200, 600, 1200):
+        for suffix, sight in (("", True), ("_blocked", False)):
+            name = f"measure_flash_{distance}{suffix}"
+            station = _station(vmf, name)
+            assert station.z == 8
+            # The eye of a standing puppet (64 units above the station) is `distance` units from the point.
+            eye = np.array([station.x, station.y, station.z + 64.0])
+            assert float(np.linalg.norm(eye - point)) == pytest.approx(distance), name
+            assert _clear(mesh, point, eye) is sight, name
+            # The station faces the point, so the puppet turns from there to each view angle.
+            yaw = math.degrees(math.atan2(bang.y - station.y, bang.x - station.x)) % 360
+            assert _yaw(vmf, name) == pytest.approx(yaw), name
