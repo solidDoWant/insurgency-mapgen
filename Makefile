@@ -71,7 +71,7 @@ SOLVE_TESTS := tests/generate/test_solvers.py tests/generate/test_held_territory
 # The whole-pipeline tests, the heaviest level-2 and curriculum tests (they only need spare workers: the stage runs alone, last) and the calibration smoke test run in a master-only stage (`sim-pipeline`).
 # The smoke test runs alone in its process, so its peak memory is the peak of its own run.
 SMOKE_TESTS := tests/smoke
-SIM_PIPELINE_TESTS := tests/sim/test_calibrate_grouped.py tests/sim/test_calibrate_pipeline.py tests/sim/test_suspect_runs.py tests/sim/test_calibrate_progress.py tests/sim/test_evolve.py tests/sim/test_calibrate_loss_terms.py tests/sim/test_confirm.py tests/sim/test_fit_noise.py tests/sim/test_xlaflags.py tests/sim/test_jax_buckets.py tests/sim/test_level2exam.py tests/sim/test_level2stage.py tests/sim/test_curriculum_run.py
+SIM_PIPELINE_TESTS := tests/sim/test_calibrate_grouped.py tests/sim/test_calibrate_pipeline.py tests/sim/test_suspect_runs.py tests/sim/test_calibrate_progress.py tests/sim/test_evolve.py tests/sim/test_calibrate_loss_terms.py tests/sim/test_confirm.py tests/sim/test_fit_noise.py tests/sim/test_xlaflags.py tests/sim/test_jax_buckets.py tests/sim/test_level2exam.py tests/sim/test_level1exam.py tests/sim/test_level2stage.py tests/sim/test_curriculum_run.py
 SPLIT_IGNORE := $(foreach t,$(SIM_TESTS) $(SOLVE_TESTS) $(SMOKE_TESTS),--ignore=$(t))
 SIM_FAST_IGNORE := $(foreach t,$(SIM_SLOW_TESTS) $(SIM_2_TESTS) $(SIM_3_TESTS) $(SIM_4_TESTS) $(SIM_PIPELINE_TESTS),--ignore=$(t))
 PYTEST_ARGS = -n $(PYTEST_WORKERS) --dist worksteal --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run" --durations=10
