@@ -263,13 +263,10 @@ def test_a_smoke_sweep_leaves_the_size_settings_to_the_base_config(tmp_path: Pat
         "schema: 1\\nsettings:\\n"
         "  ppo_epochs: {target: config, kind: int, low: 1, high: 10, stages: all}\\n"
         "  bc_steps: {target: config, kind: int, low: 500, high: 10000, step: 500, stages: all}\\n"
-        "  rollout_episodes: {target: config, kind: choice, values: [2048, 4096], stages: all}\\n"
-        "  exam_episodes: {target: config, kind: int, low: 128, high: 512, step: 64, stages: all}\\n".replace(
-            "\\n", "\n"
-        ),
+        "  rollout_episodes: {target: config, kind: choice, values: [2048, 4096], stages: all}\\n".replace("\\n", "\n"),
         encoding="utf-8",
     )
-    base = {**BASE, "bc_steps": 7, "rollout_episodes": 11, "exam_episodes": 13}
+    base = {**BASE, "bc_steps": 7, "rollout_episodes": 11}
 
     def study(folder: Path, smoke: bool) -> SweepDriver:
         config = SweepConfig(stage=STAGE, base=base, trials=3, startup_trials=3, space=str(space), smoke=smoke)
@@ -287,12 +284,12 @@ def test_a_smoke_sweep_leaves_the_size_settings_to_the_base_config(tmp_path: Pat
     for t in json.loads((tmp_path / "smoke" / STATUS_NAME).read_text())["trials"]:
         assert sorted(t["settings"]) == ["ppo_epochs"]
     cfg = json.loads((tmp_path / "smoke" / "trials" / "trial-0000" / "seed-1" / "config.yaml").read_text())
-    assert (cfg["bc_steps"], cfg["rollout_episodes"], cfg["exam_episodes"]) == (7, 11, 13)
+    assert (cfg["bc_steps"], cfg["rollout_episodes"]) == (7, 11)
 
     normal = study(tmp_path / "normal", False)
     normal.run()
     first = json.loads((tmp_path / "normal" / STATUS_NAME).read_text())["trials"][0]["settings"]
-    assert sorted(first) == ["bc_steps", "exam_episodes", "ppo_epochs", "rollout_episodes"]
+    assert sorted(first) == ["bc_steps", "ppo_epochs", "rollout_episodes"]
     again = study(tmp_path / "again", False)
     again.run()
     assert _table(tmp_path / "normal") == _table(tmp_path / "again")
