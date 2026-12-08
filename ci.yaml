@@ -42,7 +42,8 @@ stages:
   # another was installing into it. The venvs live in /tmp and die with the
   # pod, so they symlink to uv's cache instead of copying it. uv syncs run through
   # scripts/ci/uv-sync.sh, which gives each venv its own uv lock file (with one
-  # shared lock file the stages' syncs queued for 22 to 31 s);
+  # shared lock file the stages' syncs queued for 22 to 31 s) and runs the installs one at a
+  # time, so a cold cache is filled once instead of by every stage at once (38 to 54 s);
   # flake.nix sets copy mode for the agents' VM, where it must stay.
   #
   # Memory: on a push run every test stage starts at once in one pod, under the dind sidecar's
