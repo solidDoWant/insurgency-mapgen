@@ -8,6 +8,7 @@ import shutil
 from collections.abc import Iterator
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from mapgen.report import site
@@ -228,6 +229,90 @@ def test_follow_keeps_the_camera_on_the_bot_as_it_moves(browser: Browser, player
         page.evaluate("window.followBot(true)")
         page.settle(300)
         assert page.evaluate("window.view3dState")["look"][0] == BOT_X[1]
+
+
+@pytest.fixture(scope="module")
+def player_on_second_map(tmp_path_factory: pytest.TempPathFactory) -> str:
+    """A replay recorded on the map that sorts last of two exported maps, with its region recorded."""
+    from dataclasses import replace  # noqa: PLC0415
+
+    from mapgen.geometry.collision import CollisionMesh  # noqa: PLC0415
+    from mapgen.sim.map import write_sim_map  # noqa: PLC0415
+    from mapgen.sim.regions import MESH_SUFFIX, write_mesh  # noqa: PLC0415
+    from tests.report.map3d_fixture import synthetic_map, write_export  # noqa: PLC0415
+
+    root = tmp_path_factory.mktemp("player-map")
+    run = root / "run"
+    shutil.copytree(FIXTURE, run)
+    centres = [[x, 0.0, 0.0] for x in (0.0, 100.0, 200.0, 300.0)]
+    document = {
+        "step": 4000,
+        "time_step": 0.1,
+        "bot": [[[x, 0.0, 0.0] for x in BOT_X]],
+        "target_track": [[[390.0, 0.0, 0.0] for _ in BOT_X]],
+        "route_points": [[[390.0, 0.0, 0.0] for _ in BOT_X]],
+        "hits": [[0, 0, 0, 0, 0, 1]],
+        "area_maps": [
+            {
+                "areas": centres,
+                "links": [[0, 1], [2, 3]],
+                "map_name": "synthetic_map",
+                "anchor": 11,
+                "area_ids": [10, 11, 12],
+            }
+        ],
+        "episode_map": [0],
+    }
+    (run / "replays" / "step-00004000.json").write_text(json.dumps(document), encoding="utf-8")
+    write_export(root / "export")
+    write_sim_map(replace(synthetic_map(), map_name="another_map"), root / "export")
+    write_mesh(
+        root / "export" / f"another_map{MESH_SUFFIX}",
+        CollisionMesh(
+            np.array([[0, 0, 0], [100, 0, 0], [0, 100, 0]], np.float64), np.array([[0, 1, 2]], np.int64), [False]
+        ),
+    )
+    site.write_site(run, root / "site", maps_dir=root / "export")
+    return (root / "site" / "player.html").as_uri()
+
+
+def test_the_header_names_the_map_and_the_3d_view_opens_it_with_the_region_in_view(
+    browser: Browser, player_on_second_map: str, tmp_path: Path
+) -> None:
+    with browser.open(player_on_second_map, 1920, 1080) as page:
+        page.settle(3000)
+        assert "synthetic_map, region around area 11" in page.evaluate(
+            "document.getElementById('header-line').textContent"
+        )
+        frame = "document.getElementById('view3d').contentWindow"
+        assert page.evaluate(f"{frame}.document.getElementById('pick-map').value") == "synthetic_map"
+        state = page.evaluate("window.view3dState")
+        assert state["map"] == "synthetic_map"
+        assert state["focus"] is True
+        assert state["regionOnScreen"] is True
+        page.screenshot(1920, 1080, tmp_path / "player-region.png")
+        page.click("#play")
+        page.settle(1500)
+        assert page.evaluate("window.view3dState")["focus"] is False
+        assert page.evaluate("window.view3dState")["camera"] == "follow"
+        # The picker still lets the owner explore another map.
+        page.evaluate(
+            f"(() => {{ const s = {frame}.document.getElementById('pick-map'); s.value = 'another_map';"
+            "s.dispatchEvent(new Event('change')); })()"
+        )
+        page.settle(800)
+        assert page.evaluate(f"{frame}.map3d.state().map") == "another_map"
+
+
+def test_the_focus_region_button_brings_the_region_back_into_view(browser: Browser, player_on_second_map: str) -> None:
+    with browser.open(player_on_second_map, 1920, 1080) as page:
+        page.settle(3000)
+        page.click("#play")
+        page.settle(1200)
+        page.click("#play")
+        page.click("#focus-region")
+        page.settle(600)
+        assert page.evaluate("window.view3dState")["regionOnScreen"] is True
 
 
 @pytest.fixture(scope="module")

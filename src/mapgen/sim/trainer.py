@@ -883,6 +883,17 @@ class Trainer:
         outline = np.round(region.bounds, 1).tolist() if region.bounds is not None else []
         return {"drops": drops, "walls": walls, "outside": outside, "outline": outline}
 
+    @staticmethod
+    def _source_of(region: Any) -> dict[str, Any]:
+        """Which stock map a region came from and where: its map name, anchor area id and area ids."""
+        if not isinstance(region, Region):
+            return {}
+        return {
+            "map_name": region.map_name,
+            "anchor": int(region.anchor),
+            "area_ids": sorted(map(int, region.area_ids)),
+        }
+
     def _write_replay(self, state: _State, played: level0env.Rollout) -> None:
         folder = self.run_dir / REPLAY_DIR
         folder.mkdir(exist_ok=True)
@@ -905,6 +916,7 @@ class Trainer:
                     "areas": np.round(np.asarray(m.centers, np.float64), 1).tolist(),
                     "links": sorted({(min(a, b), max(a, b)) for a, near in enumerate(m.neighbors) for b in near}),
                     **self._ground_extras(m),
+                    **self._source_of(m),
                 }
                 for m in env.maps()
             ],
@@ -936,7 +948,11 @@ class Trainer:
         fire = np.asarray(actions.fire)
         every = max(round(KEYFRAME_SECONDS / self.env.dt), 1)
         commit = _commit()
+        maps = replace(self._env(self.config.exam_episodes), holdout=False).maps()
+        episode_map = np.asarray(played.info.map_id)[0]
         for episode in range(position.shape[1]):
+            index = int(episode_map[episode])
+            source = self._source_of(maps[index]) if 0 <= index < len(maps) else {}
             codes = [
                 [episode_record.encode(offsets[t, episode], views[t, episode], bool(fire[t, episode])), 0]
                 for t in range(position.shape[0])
@@ -955,6 +971,7 @@ class Trainer:
                 "bots": 2,
                 "actions": codes,
                 "keyframes": keyframes,
+                **{k: v for k, v in source.items() if k != "area_ids"},
             }
             name = f"step-{state.step:08d}.episode-{episode}{LIGHT_SUFFIX}"
             (folder / name).write_bytes(dumps(document))

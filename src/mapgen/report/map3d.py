@@ -187,6 +187,8 @@ def page_html(maps: Sequence[str], dashboard: bool = False) -> str:
         '<span id="cut-value">0</span></label>'
         '<label><input type="checkbox" id="areas-on-top"> areas on top</label>'
         f"<span>Connections: {kinds}</span>"
+        '<button id="focus-region" type="button" title="Frame the outlined region">Focus region</button>'
+        '<label><input type="checkbox" id="hide-outside"> hide outside the region</label>'
         '<button id="reset-view" type="button">Reset view</button></div>'
         '<div class="bar" id="help">Drag: orbit. Right drag or Shift+drag: pan. Wheel: zoom. W A S D Q E: fly. '
         "Click an area: show what it sees, move the view to it and cut the geometry above it. "

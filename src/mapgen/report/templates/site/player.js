@@ -10,7 +10,7 @@
   var query = new URLSearchParams(location.search);
   var checkpoints = DATA.checkpoints;
   var picks = { a: document.getElementById("pick-a"), b: document.getElementById("pick-b"),
-    episode: document.getElementById("pick-episode") };
+    episode: document.getElementById("pick-episode"), map: document.getElementById("pick-map-filter") };
   var scrub = document.getElementById("scrub");
   var speed = document.getElementById("speed");
   var playButton = document.getElementById("play");
@@ -65,7 +65,10 @@
         return { aim: aim, stance: stance };
       });
     });
-    return { kind: "episode", route: ep.route.map(function (p, t) { return [p[0], p[1], zs[1][t]]; }), dt: views.a.ck ? views.a.ck.dt : 0.1, eyeHeights: DATA.eye_heights,
+    var ground = groundOf(views.a);
+    var region = ep.map_name && ground && ground.area_ids ?
+      { map_name: ep.map_name, anchor: ep.anchor, area_ids: ground.area_ids } : null;
+    return { kind: "episode", region: region, route: ep.route.map(function (p, t) { return [p[0], p[1], zs[1][t]]; }), dt: views.a.ck ? views.a.ck.dt : 0.1, eyeHeights: DATA.eye_heights,
       bots: [0, 1].map(function (b) {
         return { points: bots[b].map(function (p, t) { return [p[0], p[1], zs[b][t]]; }), look: look[b] };
       }), hits: ep.hits, fire: ep.aim };
@@ -77,7 +80,7 @@
     if (!v.ep || !target) { return; }
     if (view3d.sent !== v.ep) { target.postMessage(episode3d(v.ep), "*"); view3d.sent = v.ep; sendCamera(); }
     target.postMessage({ kind: "frame", frame: Math.min(Math.floor(state.frame), v.ep.bot.length - 1),
-      selected: state.picked ? state.bot : null }, "*");
+      selected: state.picked ? state.bot : null, playing: !!state.playing }, "*");
   }
   window.addEventListener("message", function (e) {
     if (e.source === view3d.frame.contentWindow && e.data && e.data.kind === "state") { window.view3dState = e.data; }
@@ -93,6 +96,9 @@
   camEye.addEventListener("change", function () { if (camEye.checked) { camFollow.checked = false; } sendCamera(); });
   document.getElementById("focus-bot").addEventListener("click", function () {
     camEye.checked = false; camFollow.checked = true; sendCamera("bot");
+  });
+  document.getElementById("focus-region").addEventListener("click", function () {
+    camEye.checked = false; camFollow.checked = false; sendCamera("region");
   });
   document.getElementById("focus-target").addEventListener("click", function () {
     camEye.checked = false; camFollow.checked = false; sendCamera("target");
@@ -148,10 +154,27 @@
   function frames() { return Math.max(length(views.a), length(views.b), 1); }
   function at(view, list) { return list[Math.min(Math.floor(state.frame), list.length - 1)]; }
 
+  function mapsOf(ck) {
+    var names = [];
+    ck.episodes.forEach(function (ep) { if (ep.map_name && names.indexOf(ep.map_name) < 0) { names.push(ep.map_name); } });
+    return names.sort();
+  }
+  function mapsLabel(ck) { var n = mapsOf(ck); return n.length ? " (" + n.join(", ") + ")" : ""; }
+  function fillMapFilter() {
+    var names = [];
+    checkpoints.forEach(function (ck) { mapsOf(ck).forEach(function (n) { if (names.indexOf(n) < 0) { names.push(n); } }); });
+    names.sort();
+    option(picks.map, "", "all maps");
+    names.forEach(function (n) { option(picks.map, n, n); });
+    picks.map.disabled = names.length === 0;
+    picks.map.addEventListener("change", function () { fillEpisodes(); select(); });
+  }
   function fillPickers() {
+    fillMapFilter();
     checkpoints.forEach(function (ck) {
-      option(picks.a, ck.step, "step " + ck.step);
-      option(picks.b, ck.step, "step " + ck.step);
+      var label = "step " + ck.step + mapsLabel(ck);
+      option(picks.a, ck.step, label);
+      option(picks.b, ck.step, label);
     });
     picks.b.insertBefore(Object.assign(document.createElement("option"), { value: "", textContent: "none" }),
       picks.b.firstChild);
@@ -172,8 +195,9 @@
     [byStep(state.stepA), byStep(state.stepB)].forEach(function (ck) {
       (ck ? ck.episodes : []).forEach(function (ep) {
         if (seen[ep.index]) { return; }
+        if (picks.map.value && ep.map_name !== picks.map.value) { return; }
         seen[ep.index] = true;
-        option(picks.episode, ep.index, "episode " + ep.index);
+        option(picks.episode, ep.index, "episode " + ep.index + (ep.map_name ? " · " + ep.map_name : ""));
       });
     });
     picks.episode.value = String(state.episode);
@@ -220,6 +244,9 @@
     return parts.join(", ");
   }
 
+  function mapText(ep) {
+    return ep.map_name ? ep.map_name + ", region around area " + ep.anchor : "map unknown";
+  }
   function drawHeader() {
     var v = views.a;
     if (!v.ck || !v.ep) {
@@ -228,7 +255,7 @@
       return;
     }
     headerLine.textContent = "Run " + DATA.run + " · stage " + (v.ck.stage || "unknown") + " · checkpoint " +
-      v.ck.step + " · episode " + state.episode;
+      v.ck.step + " · episode " + state.episode + " · " + mapText(v.ep);
     headerTask.textContent = "Task: " + v.ck.task;
     headerResult.textContent = "Result: " + resultText(v) + (views.b.ep ?
       ". Second checkpoint " + views.b.ck.step + ": " + resultText(views.b) : "");

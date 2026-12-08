@@ -386,3 +386,33 @@ def test_the_view_switch_is_in_the_control_bar_and_the_3d_frame_sits_beside_the_
 
 def test_the_legend_names_walls_drops_and_heights() -> None:
     assert {"wall", "drop", "height", "outside", "outline"} <= {css for css, _, _ in player.LEGEND}
+
+
+def test_an_episode_carries_its_source_map_and_anchor_and_old_records_say_unknown(run: Path) -> None:
+    path = run / "replays" / "step-00004000.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["area_maps"] = [
+        {
+            "areas": [[0, 0, 0], [100, 0, 0]],
+            "links": [[0, 1]],
+            "map_name": "heights_coop",
+            "anchor": 9709,
+            "area_ids": [9709, 9710, 9710],
+        },
+        {"areas": [[0, 0, 0], [100, 0, 0]], "links": [[0, 1]]},
+    ]
+    document["episode_map"] = [0, 1]
+    path.write_text(json.dumps(document), encoding="utf-8")
+    checkpoint = next(c for c in player.player_data(run)["checkpoints"] if c["step"] == 4000)
+    first, second = checkpoint["episodes"]
+    assert (first["map_name"], first["anchor"]) == ("heights_coop", 9709)
+    assert checkpoint["maps"]["0"]["area_ids"] == [9709, 9710]
+    assert (second["map_name"], second["anchor"]) == (None, None)
+    older = next(c for c in player.player_data(run)["checkpoints"] if c["step"] == 4500)
+    assert [e["map_name"] for e in older["episodes"]] == [None, None]
+
+
+def test_the_player_script_words_the_header_and_filters_by_map() -> None:
+    script = (Path(player.__file__).parent / "templates" / "site" / "player.js").read_text(encoding="utf-8")
+    assert "region around area" in script
+    assert "map unknown" in script

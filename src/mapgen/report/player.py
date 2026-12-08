@@ -164,10 +164,22 @@ def _area_maps(document: Any) -> dict[str, dict[str, Any]]:
             "links": pairs,
             "drops": _pairs(entry.get("drops"), n),
             "walls": _walls(entry.get("walls")),
+            **_source(entry),
             "outside": _boxes(entry.get("outside"), 5),
             "outline": _boxes(entry.get("outline"), 4),
         }
     return found
+
+
+def _source(entry: dict[str, Any]) -> dict[str, Any]:
+    """The source map name, anchor area id and area ids a replay recorded for a region; nothing for an old record."""
+    name, anchor, ids = entry.get("map_name"), entry.get("anchor"), entry.get("area_ids")
+    if not isinstance(name, str) or not name or not isinstance(anchor, int) or isinstance(anchor, bool) or anchor < 0:
+        return {}
+    kept = (
+        [i for i in ids if isinstance(i, int) and not isinstance(i, bool) and i >= 0] if isinstance(ids, list) else []
+    )
+    return {"map_name": name, "anchor": anchor, "area_ids": sorted(set(kept))}
 
 
 def _pairs(value: Any, n: int) -> list[list[int]]:
@@ -381,7 +393,11 @@ def player_data(folder: Path) -> dict[str, Any]:
             or _stage_at(stage_rows, step)
         )
         kind = stage_kind(stage)
+        maps = _area_maps(document)
         for entry in episodes:
+            source = maps.get(entry["map"] or "", {})
+            entry["map_name"] = source.get("map_name")
+            entry["anchor"] = source.get("anchor")
             if kind == "movement":
                 entry["hits"] = [0] * len(entry["bot"])
             entry["score"] = _scores(entry, kind)
@@ -392,7 +408,7 @@ def player_data(folder: Path) -> dict[str, Any]:
                 "stage": stage,
                 "kind": kind,
                 "task": task_text(stage),
-                "maps": _area_maps(document),
+                "maps": maps,
                 "episodes": episodes,
             }
         )
@@ -444,7 +460,8 @@ def page_body(folder: Path, live: bool) -> str:
     pickers = (
         '<label>Checkpoint <select id="pick-a"></select></label> '
         '<label>Compare with <select id="pick-b"></select></label> '
-        '<label>Episode <select id="pick-episode"></select></label>'
+        '<label>Episode <select id="pick-episode"></select></label> '
+        '<label>Map <select id="pick-map-filter"></select></label>'
     )
     modes = (
         '<span class="seg" role="group" aria-label="Views">'
@@ -454,6 +471,7 @@ def page_body(folder: Path, live: bool) -> str:
         '<span id="camera-tools" class="seg" role="group" aria-label="3D camera">'
         '<label><input type="checkbox" id="cam-follow" checked> Follow</label>'
         '<label><input type="checkbox" id="cam-eye"> Bot\'s eye</label>'
+        '<button type="button" class="btn" id="focus-region">Focus region</button>'
         '<button type="button" class="btn" id="focus-bot">Focus bot</button>'
         '<button type="button" class="btn" id="focus-target">Focus target</button></span>'
     )

@@ -280,3 +280,31 @@ def test_the_ray_agrees_with_the_matrix_when_only_a_corner_sample_sees_through(
         page.evaluate("map3d.pickArea(0)")
         page.evaluate("map3d.pickTarget(1)")
         assert page.evaluate("map3d.state().rayResult") == {"blocked": False, "matrix": True}
+
+
+def test_the_focus_region_button_frames_the_whole_region(
+    browser: Browser, viewer_with_regions: Path, tmp_path: Path
+) -> None:
+    with browser.open(viewer_with_regions.as_uri(), 1920, 1080) as page:
+        page.settle()
+        page.evaluate("map3d.setView(0.8, 1.2, 40)")  # zoomed in on one spot, so the region is not in view
+        assert page.evaluate("map3d.regionOnScreen()") is False
+        page.click("#focus-region")
+        page.settle(300)
+        assert page.evaluate("map3d.regionOnScreen()") is True
+        page.screenshot(1920, 1080, tmp_path / "focus-region.png")
+
+
+def test_hide_outside_the_region_clips_the_ground_around_it(browser: Browser, viewer_with_regions: Path) -> None:
+    with browser.open(viewer_with_regions.as_uri(), 1280, 800) as page:
+        page.settle()
+        page.click("#focus-region")
+        before = page.evaluate("map3d.drawCalls()")
+        assert before > 0
+        assert page.evaluate("map3d.boxPlaneConstants()") == [1e9, 1e9, 1e9, 1e9]
+        page.evaluate(
+            "(() => { const b = document.getElementById('hide-outside'); b.checked = true;"
+            "b.dispatchEvent(new Event('change')); })()"
+        )
+        constants = page.evaluate("map3d.boxPlaneConstants()")
+        assert all(c < 1e8 for c in constants)
