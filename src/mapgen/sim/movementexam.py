@@ -75,7 +75,7 @@ def play(policy: Policy, config: Level0Config, seed: int) -> list[dict[str, Any]
     arc = np.asarray(state.route_arc)
     batch = route.shape[0]
     goal_index = np.array([min(int(np.searchsorted(arc[i], goal_distance)), route.shape[1] - 1) for i in range(batch)])
-    goals = route[np.arange(batch), goal_index]
+    goals = np.asarray(state.goal)
     maps = config.maps()
     map_ids = np.asarray(state.map_id)
     kinds = [

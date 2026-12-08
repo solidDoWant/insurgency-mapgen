@@ -8,7 +8,7 @@ import numpy as np
 
 from mapgen.sim import level0env, movementexam
 from mapgen.sim.jaxmotor import IntentArrays
-from mapgen.sim.level0env import Level0Config, Observation, scripted_policy
+from mapgen.sim.level0env import REACH_RADIUS, Level0Config, Observation, scripted_policy
 from mapgen.sim.regions import Region
 
 TRAINING = Level0Config(episode_seconds=5.0)
@@ -186,3 +186,39 @@ def test_a_map_without_a_kind_leaves_that_share_to_the_walk() -> None:
     config = movementexam.exam_config(TRAINING, (_line("flat", [0.0] * 5),), 64)
     kinds = {e["kind"] for e in movementexam.play(scripted_policy, config, SEED)}
     assert kinds == {"flat"}
+
+
+def test_a_bot_that_reaches_the_goal_ends_the_episode_there() -> None:
+    config = Level0Config(
+        episode_seconds=5.0,
+        batch=16,
+        reward_weights={"path_error": 0.0, "hit": 0.0, "goal": 1.0},
+        fixed_maps=tuple(m for m in _maps() if m.map_name == "flat"),
+    )
+    state, obs = level0env.reset(jax.random.key(SEED), config)
+    goal = np.asarray(state.goal)
+    ended = np.zeros(config.batch, bool)
+    for k in jax.random.split(jax.random.key(SEED + 1), config.steps):
+        result = level0env.step(state, scripted_policy(obs, k))
+        state, obs = result.state, result.observation
+        position = np.asarray(state.motors.position)[:, 0]
+        distance = np.linalg.norm(position - goal, axis=-1)
+        done = np.asarray(result.done)
+        first = done & ~ended
+        if first.any():
+            assert np.all(distance[first] <= REACH_RADIUS)
+        ended |= done
+        before = position
+    assert ended.all()
+    assert np.all(np.linalg.norm(before - goal, axis=-1) <= REACH_RADIUS)
+
+
+def test_the_exam_final_distance_is_the_distance_at_arrival() -> None:
+    config = Level0Config(
+        episode_seconds=5.0,
+        batch=16,
+        reward_weights={"path_error": 0.0, "hit": 0.0, "goal": 1.0},
+        fixed_maps=tuple(m for m in _maps() if m.map_name == "flat"),
+    )
+    episodes = movementexam.play(scripted_policy, config, SEED)
+    assert all(e["reached"] and e["final_distance"] <= REACH_RADIUS for e in episodes)

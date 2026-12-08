@@ -649,6 +649,26 @@ def teacher_view(state: Level0State, action: IntentArrays) -> jax.Array:
 
 
 def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
+    """One step of an episode. An episode with a goal reward ends the step the bot first reaches the goal: it
+    is `done` from then on, the bot stays where it stopped and nothing more is paid."""
+    over = state.reached & (state.weights[2] > 0.0)
+    new, obs, reward, done, info = _play_step(state, action)
+    held = state._replace(step=new.step, time=new.time)
+    kept = {
+        name: jax.tree.map(
+            lambda frozen, moved: jnp.where(over, frozen, moved), getattr(held, name), getattr(new, name)
+        )
+        for name in Level0State._fields
+        if name not in SHARED_FIELDS
+    }
+    new = new._replace(**kept)
+    obs = jax.tree.map(lambda frozen, moved: jnp.where(over, frozen, moved), _observe(new), obs)
+    ended = new.reached & (new.weights[2] > 0.0)
+    info = info._replace(reached=new.reached)
+    return new, obs, jnp.where(over, 0.0, reward), done | ended, info
+
+
+def _play_step(state: Level0State, action: IntentArrays) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
     key, k_lag, k_learner, k_target = jax.random.split(state.key, 4)
     history, applied, lag = _applied(state, action, k_lag)
     now = state.time
