@@ -1773,6 +1773,36 @@ class MasterGuardTest(unittest.TestCase):
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.B))
 
+    def test_a_commit_that_passed_once_is_not_the_culprit_when_a_later_superseded_run_hides_it(self):
+        hidden = green(1, "run-c1") + [push_run(20, "success", "run-c2"),
+                                       stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c2")]
+        gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: hidden,
+                                                        self.B: red(10, "run-b")})
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.D))
+
+    def test_one_failed_run_is_decided_once_even_when_the_revert_pr_is_closed(self):
+        gh = FakeGuardGitHub([self.D, self.C], {self.D: red(30, "run-d"), self.C: red(10, "run-c")})
+        guard, state = self.guard(gh)
+        guard.step()
+        state["revert"] = None  # the revert PR was closed by hand
+        state["handled"].clear()
+        guard.step()
+        self.assertEqual(self.kinds(gh).count("revert"), 1)
+
+    def test_a_failed_arming_still_records_the_revert(self):
+        gh = FakeGuardGitHub([self.C, self.B], {self.C: red(10, "run-c"), self.B: green(1, "run-b")})
+
+        def refuse(pr, sha):
+            raise RuntimeError("Pull request is in clean status")
+
+        gh.arm_auto_merge = refuse
+        guard, state = self.guard(gh)
+        guard.step()
+        guard.step()
+        self.assertEqual(self.kinds(gh).count("revert"), 1)
+        self.assertEqual(state["revert"]["pr"], 77)
+
     def test_a_revert_that_conflicts_files_one_bug_issue_and_is_not_tried_again(self):
         gh = FakeGuardGitHub([self.C, self.B], {self.C: red(10, "run-c"), self.B: green(1, "run-b")})
 

@@ -217,6 +217,21 @@ def classify(runs: list[dict]) -> dict:
     }
 
 
+def passed_once(runs: list[dict]) -> bool:
+    """True when any push run of the commit finished green with its stages run (not superseded).
+
+    A retest or a later superseded run can replace the newest push check run of a commit that already passed;
+    the commit is not a culprit then."""
+    return any(
+        r.get("name") == PUSH_CHECK
+        and r.get("status") == "completed"
+        and (r.get("conclusion") or "").lower() == "success"
+        and not is_superseded(r)
+        and not all_stages_superseded(latest_by_name([x for x in runs if run_name(x) == run_name(r)]))
+        for r in runs
+    )
+
+
 def infra_runs(runs: list[dict]) -> list[str]:
     """The names of the push runs on one commit that failed for infrastructure reasons, oldest first."""
     found = []
@@ -251,7 +266,7 @@ class MasterGuard:
 
     def __init__(self, gh: GuardGitHub, state: dict, cfg: dict, log: Callable[..., Any], dry_run: bool = False):
         self.gh, self.state, self.cfg, self.log, self.dry_run = gh, state, cfg, log, dry_run
-        for table in ("handled", "retried"):
+        for table in ("handled", "retried", "decided"):
             self.state.setdefault(table, {})
         self._inputs: dict[tuple[str, tuple[str, ...]], dict[str, list[str]]] = {}
 
@@ -291,7 +306,9 @@ class MasterGuard:
             self.decide(name, f"no action: fixed on a newer commit {fixed[:10]}")
         elif verdict["kind"] == "test":
             culprit, passed_over = self.first_red(commits, sha, verdict)
-            if culprit in self.state["handled"] or any(
+            if verdict["run"] in self.state["decided"]:
+                self.decide(name, f"already decided for this run ({self.state['decided'][verdict['run']][:10]})")
+            elif culprit in self.state["handled"] or any(
                 r.get("reverted_sha") == culprit for r in self.state.get("history", [])
             ):
                 self.decide(name, f"already handled, reverted {culprit[:10]}")
@@ -385,8 +402,9 @@ class MasterGuard:
         changed a file a failing test depends on."""
         row: list[tuple[str, dict]] = [(newest_red, verdict)]
         for sha in commits[commits.index(newest_red) + 1 :]:
-            older = classify(self.gh.commit_check_runs(sha))
-            if older["kind"] == "success":
+            older_runs = self.gh.commit_check_runs(sha)
+            older = classify(older_runs)
+            if older["kind"] == "success" or passed_once(older_runs):
                 break
             row.append((sha, older))
         cancelled = [sha for sha, v in row if v["kind"] == "cancelled"]
@@ -448,9 +466,14 @@ class MasterGuard:
         except Exception as err:  # noqa: BLE001 - a conflicting revert needs a person; one bug issue says so
             self.revert_failed(sha, merged, verdict, err)
             return
+        self.state["decided"][verdict["run"]] = sha
+        self.state["handled"][sha] = "reverted"
         if opened:
             pr, head = opened
-            self.act(f"arm auto-merge on revert PR #{pr}", lambda: self.gh.arm_auto_merge(pr, head))
+            try:
+                self.act(f"arm auto-merge on revert PR #{pr}", lambda: self.gh.arm_auto_merge(pr, head))
+            except Exception as err:  # noqa: BLE001 - the PR exists; the guard must still follow it
+                self.log("master_guard", action=f"arming auto-merge on revert PR #{pr} failed", error=str(err)[:300])
         else:
             pr = None
         note = (
