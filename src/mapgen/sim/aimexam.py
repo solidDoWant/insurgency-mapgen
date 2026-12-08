@@ -17,9 +17,9 @@ when all of these hold:
 - for every kind and setting, the hit rate is no more than `HIT_MARGIN` below the scripted benchmark's;
 - for every kind and setting, the time to first hit is at most `TIME_MARGIN` seconds above the benchmark's;
 - for every kind, the mixed-setting hit rate beats the warm start's;
-- for every kind, the hit rate never falls from low to mid to high skill;
-- at the mixed setting, the view leads the moving target (`lead_angle` is above zero). The lead of the other
-  settings is reported too.
+- for every kind, the hit rate never falls from low to mid to high skill.
+
+The lead is reported only and never decides the pass: hits are the outcome, and a lead is a style.
 
 The lead measure is the mean signed angle between the bot's view (yaw and pitch) and the line to the
 target's current position, taken along the direction the target moves across the bot's view. It uses only
@@ -45,7 +45,7 @@ from mapgen.sim.level0env import VERTICAL_GAP, Level0Config, Level0State, Observ
 from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
 
 SCHEMA_NAME: Final = "aim_exam"
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
 RESULTS_NAME: Final = "aim_exam.json"
 KINDS: Final = AIM_KINDS
 EXAM_SEED: Final = 20262
@@ -273,13 +273,10 @@ def _rules(results: dict[str, Any]) -> dict[str, Any]:
     monotone = {
         k: all(a <= b for a, b in itertools.pairwise(policy[k][s]["hit_rate"] for s in ORDERED_SETTINGS)) for k in KINDS
     }
-    mixed_lead = results["lead"]["policy"]["mixed"]
-    leads = mixed_lead is not None and mixed_lead > 0.0
     return {
         "near_benchmark": near_benchmark,
         "beats_warm_start": beats_warm_start,
         "monotone": monotone,
-        "leads_moving_target": leads,
     }
 
 
@@ -296,16 +293,18 @@ def run(
     if batch < 1:
         raise ExamError("batch must be at least 1")
     training = training or Level0Config()
+    policy_leads = _leads(policy, training, batch, seed)
     results = {
         "policy": _scores(policy, training, batch, seed),
         "benchmark": _scores(benchmark, training, batch, seed),
         "warm_start": _scores(warm_start, training, batch, seed),
         "lead": {
-            "policy": _leads(policy, training, batch, seed),
+            "policy": policy_leads,
             "benchmark": _leads(benchmark, training, batch, seed),
         },
     }
     rules = _rules(results)
+    mixed_lead = policy_leads["mixed"]
     return {
         "schema": SCHEMA_NAME,
         "schema_version": SCHEMA_VERSION,
@@ -317,6 +316,7 @@ def run(
         "rules": {"hit_margin": HIT_MARGIN, "time_margin_seconds": TIME_MARGIN},
         "results": results,
         **rules,
+        "leads_moving_target": mixed_lead is not None and mixed_lead > 0.0,  # reported, not a pass rule
         "passed": all(all(v.values()) if isinstance(v, dict) else v for v in rules.values()),
     }
 

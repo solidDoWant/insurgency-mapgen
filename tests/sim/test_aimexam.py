@@ -193,14 +193,17 @@ def test_the_lead_counts_only_steps_where_the_target_moves_in_sight() -> None:
     assert aimexam.lead_angle(_walking_target_trace(2.0, in_sight=False)) is None
 
 
-def test_the_exam_reports_the_lead_and_fails_a_view_that_does_not_lead(monkeypatch: pytest.MonkeyPatch) -> None:
-    for lead, passes in ((1.5, True), (0.0, False)):
+def test_the_exam_reports_the_lead_and_a_negative_lead_does_not_fail_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    baseline = _exam(scripted_policy, scripted_policy)
+    assert baseline["passed"]
+    for lead, leads in ((1.5, True), (-3.0, False)):
         monkeypatch.setattr(aimexam, "lead_angle", lambda trace, lead=lead: lead)
         report = _exam(scripted_policy, scripted_policy)
         assert report["results"]["lead"]["policy"]["mixed"] == lead
-        assert report["leads_moving_target"] is passes
-        if not passes:
-            assert not report["passed"]
+        assert report["leads_moving_target"] is leads
+        assert report["passed"]
+    monkeypatch.setattr(aimexam, "lead_angle", lambda trace: None)
+    assert _exam(scripted_policy, scripted_policy)["passed"]
 
 
 def test_a_target_walking_along_the_line_of_sight_gives_no_lead() -> None:
