@@ -26,8 +26,11 @@ before it went off. Every result depends on its inputs and the seed only.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any, Final, NamedTuple
 
 import numpy as np
@@ -157,7 +160,67 @@ def _meshes(config: Level0Config) -> dict[int, CollisionMesh]:
     return meshes
 
 
+_MEMO: dict[str, Episode] = {}
+# How many batches `_reset` built in this process; tests read it to see that a second start did not build again.
+builds = 0
+EPISODE_CACHE_VERSION: Final = 1
+
+
+def _episode_key(seed: int, config: Level0Config, geometries: Any, grenades: Any) -> str:
+    """A hash of everything a batch of throws depends on: the regions played, their sources, the seed and the asks."""
+    maps = config.maps()
+    sources = config.region_sources or {}
+    h = hashlib.sha256()
+    for region in maps:
+        assert isinstance(region, Region)
+        h.update(repr((region.map_name, region.anchor, region.area_ids)).encode())
+        h.update(np.ascontiguousarray(region.centers).tobytes())
+        source = sources.get(region.map_name)
+        h.update(b"-" if source is None else source.digest.encode())
+    h.update(np.ascontiguousarray(geometries, np.int64).tobytes())
+    h.update(b"-" if grenades is None else np.ascontiguousarray(grenades, np.int64).tobytes())
+    constants = [seed, CANDIDATES, ARC_SEGMENTS, MIN_DISTANCE, MAX_DISTANCE, THROW_SPEED, EPISODE_CACHE_VERSION]
+    h.update(json.dumps(constants).encode())
+    return h.hexdigest()
+
+
+def clear_memory() -> None:
+    """Forget the batches built in this process (the saved files stay)."""
+    _MEMO.clear()
+
+
 def reset(seed: int, config: Level0Config, geometries: npt.NDArray[np.integer[Any]], grenades: Any = None) -> Episode:
+    """`_reset` with a memory of what it built: the same inputs return the batch built in this process, or the
+    one saved in `config.region_cache`; a changed region, source, seed or ask builds again. The ray casts of the
+    arcs are most of the cost of a stage start, and a start with the same inputs repeats them."""
+    global builds  # noqa: PLW0603 - a counter the tests read
+    key = _episode_key(seed, config, geometries, grenades)
+    if key in _MEMO:
+        return _MEMO[key]
+    folder: Path | None = config.region_cache
+    path = None if folder is None else folder / f"throws-{key[:32]}.npz"
+    episode = None
+    if path is not None and path.is_file():
+        try:
+            with np.load(path, allow_pickle=False) as saved:
+                if str(saved["key"]) == key:
+                    episode = Episode(*(saved[name] for name in Episode._fields))
+        except (OSError, ValueError, KeyError):
+            episode = None
+    if episode is None:
+        builds += 1
+        episode = _reset(seed, config, geometries, grenades)
+        if path is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_suffix(".tmp.npz")
+            arrays: dict[str, Any] = {n: np.asarray(v) for n, v in episode._asdict().items()}
+            np.savez(temporary, key=np.array(key), **arrays)
+            temporary.replace(path)
+    _MEMO[key] = episode
+    return episode
+
+
+def _reset(seed: int, config: Level0Config, geometries: npt.NDArray[np.integer[Any]], grenades: Any = None) -> Episode:
     """`len(geometries)` throws, each on a pair of areas whose geometry is the one asked for (an index into
     GEOMETRIES), on the maps of the config. `grenades` (indices into GRENADES) default to alternating kinds.
 

@@ -54,6 +54,8 @@ class PositionalEnvironment:
             self.trainer = Trainer(Path(folder), lr_decay=config.positional_lr_decay_iterations)
         self.train_config = positionalexam.positional_config(self.trainer.env)
         self.base = jax.random.key(config.seed + 1)
+        # Compiled once: run eagerly, each of the `bc_steps` steps dispatches its operations one by one.
+        self._clone_step = jax.jit(self.trainer._bc)
 
     def _kinds(self) -> jax.Array:
         return jnp.arange(self.train_config.batch) % len(positionalexam.KINDS)
@@ -75,7 +77,7 @@ class PositionalEnvironment:
         )
         opt_state = self.trainer.bc_optimizer.init(params)
         for i in range(c.bc_steps):
-            params, opt_state, _ = self.trainer._bc(params, opt_state, jax.random.fold_in(self.base, 20_000 + i), data)
+            params, opt_state, _ = self._clone_step(params, opt_state, jax.random.fold_in(self.base, 20_000 + i), data)
         return params
 
     def start(self, checkpoint: bytes | None) -> _State:
