@@ -116,12 +116,13 @@ def _scores(reach: float, time: float, fall: float) -> dict[str, float]:
     }
 
 
-def test_the_pass_rule_margins_hold_at_the_edge_and_fail_just_past_it() -> None:
+def test_the_pass_rule_needs_parity_and_fails_just_past_it() -> None:
     base = _scores(0.8, 3.0, 0.1)
-    assert movementexam.verdict_all(_scores(0.75, 3.25, 0.15), base)
-    assert not movementexam.verdict_all(_scores(0.7, 3.0, 0.1), base)
-    assert not movementexam.verdict_all(_scores(0.8, 3.3, 0.1), base)
-    assert not movementexam.verdict_all(_scores(0.8, 3.0, 0.2), base)
+    assert movementexam.verdict_all(_scores(0.8, 3.0, 0.1), base)
+    assert movementexam.verdict_all(_scores(0.85, 2.9, 0.05), base)
+    assert not movementexam.verdict_all(_scores(0.79, 3.0, 0.1), base)
+    assert not movementexam.verdict_all(_scores(0.8, 3.01, 0.1), base)
+    assert not movementexam.verdict_all(_scores(0.8, 3.0, 0.11), base)
 
 
 def _rewards(policy: object, name: str, **weights: float) -> np.ndarray:
