@@ -16,7 +16,8 @@ the policy (`Observation.knobs`). They are limits on top of the policy's decisio
 spread and the turn rate work inside the motor, tracking lag delays what the policy sees of the target
 (`Observation.target_seen` and `target_velocity` are the target's position and velocity `tracking_lag`
 seconds ago), and decision-timing noise holds the policy's intent back by 0 to `decision_noise` seconds,
-drawn at every step (never going back to an older intent).
+drawn at every step (never going back to an older intent). An intent with no view change is held back too:
+the motor aims at the target as it was at the decision the noise picked.
 
 An intent may carry a `view_change` (the learned aim: the motor turns the view by it within its limits) or
 none (the motor's own aim at the target, as the scripted controller plays). `teacher_view` gives the scripted
@@ -44,7 +45,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import jaxcache
+from mapgen.sim import jaxcache, target_styles
 from mapgen.sim.curriculum import LEVEL0_STAGE, TERRAIN_KINDS
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.jaxmotor import (
@@ -62,6 +63,9 @@ from mapgen.sim.micromaps import JITTER, SPACING, MicroMap, micro_maps, split
 from mapgen.sim.regions import SIGHT_GRID, Region, RegionSource, sample_regions
 from mapgen.sim.settings import DEFAULT_KNOBS
 from mapgen.sim.terrain import edge_terrain
+
+# Folded into a reset key to draw the target's movement styles without moving any other draw.
+STYLE_STREAM = 0x57
 
 jaxcache.configure()
 
@@ -237,6 +241,8 @@ class Level0State(NamedTuple):
     seen_points: Any  # S x 3
     velocity: Any  # 3: the agent's velocity over the last step
     view_rate: Any  # 2: the agent's yaw and pitch change over the last step, degrees per second
+    target_styles: Any  # SEGMENTS: the target's movement style (index of `target_styles.STYLES`) in each segment
+    style_timing: Any  # SEGMENTS: the number in [0, 1) that sets the timing of the style of each segment
 
 
 class StepInfo(NamedTuple):
@@ -250,6 +256,7 @@ class StepInfo(NamedTuple):
     fell: Any  # the bot is fallen at the end of the step
     exposed: Any  # the target's eye sees the agent's eye
     map_id: Any  # index into `Level0Config.maps()` of the map the episode is played on
+    style: Any  # the target's movement style this step (index of `target_styles.STYLES`)
 
 
 class StepResult(NamedTuple):
@@ -556,9 +563,20 @@ def _applied(state: Level0State, action: IntentArrays, key: jax.Array) -> tuple[
     return history, applied._replace(view_change=None) if scripted else applied, lag
 
 
+def _held_back(learner: MotorState, applied: IntentArrays, lag: Any, dt: Any) -> MotorState:
+    """The learner as its motor aims this step. The motor's own aim (no view change) is held back by the
+    decision noise as a view change is: it turns toward the target as of the decision the noise picked, `lag`
+    steps ago, so its tracking lag grows by that delay."""
+    if applied.view_change is not None:
+        return learner
+    return learner._replace(tracking_lag=learner.tracking_lag + lag * dt)
+
+
 def _teacher_one(state: Level0State, action: IntentArrays) -> jax.Array:
     _, k_lag, k_learner, _ = jax.random.split(state.key, 4)
     _, applied, _ = _applied(state, action._replace(view_change=None), k_lag)
+    # The label is the turn decided now, from the current view: `step` holds the played view change back by
+    # the decision noise, so holding it back here as well would delay the teacher's aim twice.
     learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
     agents, present = _known_agents(state)
     nowhere = jnp.zeros(3, jnp.float32)
@@ -571,7 +589,8 @@ def _teacher_one(state: Level0State, action: IntentArrays) -> jax.Array:
 def teacher_view(state: Level0State, action: IntentArrays) -> jax.Array:
     """The view change (batch x 2, degrees) of the scripted aim of `action` this step, for every episode: the
     behaviour-cloning teacher of the learned aim (`mapgen.sim.jaxmotor.teacher_view_change`). The decision noise
-    holds the intent back as `step` does."""
+    holds the intent's choices back as `step` does; the turn is the one decided now, since `step` holds the played
+    view change back."""
     result: jax.Array = jax.vmap(_teacher_one)(state, action)
     return result
 
@@ -583,15 +602,35 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
     learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
     before = learner
     target = jax.tree.map(lambda a: a[TARGET], state.motors)
+    moves = jnp.any(state.target_route != state.target_route[0])
+    style = target_styles.style_at(state.target_styles, now, moves)
+    point, going, crouch, speed = target_styles.target_command(
+        style,
+        state.style_timing[target_styles.segment(now)],
+        now,
+        target.position,
+        state.target_route[state.target_next],
+        state.target_route[jnp.maximum(state.target_next - 1, 0)],
+    )
     target_intent = jax.tree.map(lambda a: a[0], idle_intents(1))._replace(
-        has_move_point=jnp.bool_(True), move_point=state.target_route[state.target_next]
+        has_move_point=going, move_point=point, crouch=crouch, speed=speed
     )
     agents = state.motors.position
     known, known_present = _known_agents(state)
     present = jnp.ones(2, jnp.bool_)
     nowhere = jnp.zeros(3, jnp.float32)
     no_walk = jnp.bool_(False)
-    learner = motor_step(learner, applied, now, state.dt, known, known_present, nowhere, no_walk, k_learner)
+    learner = motor_step(
+        _held_back(learner, applied, lag, state.dt),
+        applied,
+        now,
+        state.dt,
+        known,
+        known_present,
+        nowhere,
+        no_walk,
+        k_learner,
+    )._replace(tracking_lag=before.tracking_lag)
     target = motor_step(target, target_intent, now, state.dt, agents, present, nowhere, no_walk, k_target)
     # Nothing walks through a wall: the ground is all there is to stand on.
     learner = learner._replace(position=on_ground(state, learner.position))
@@ -640,7 +679,7 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
         _observe(new),
         reward,
         new.step >= new.steps,
-        StepInfo(path_error, hit, counted, new.reached, fell, exposed, state.map_id),
+        StepInfo(path_error, hit, counted, new.reached, fell, exposed, state.map_id, style),
     )
 
 
@@ -699,6 +738,7 @@ def reset(key: jax.Array, config: Level0Config) -> tuple[Level0State, Observatio
         shares,
     )
     batch = config.batch
+    styles, timing = target_styles.draw(jax.random.fold_in(key, STYLE_STREAM), batch)
     state = Level0State(
         key=k_next,
         step=jnp.zeros(batch, jnp.int32),
@@ -733,6 +773,8 @@ def reset(key: jax.Array, config: Level0Config) -> tuple[Level0State, Observatio
         seen_points=jnp.repeat(motors.position[:, TARGET][:, None], seen, axis=1),
         velocity=jnp.zeros((batch, 3), jnp.float32),
         view_rate=jnp.zeros((batch, 2), jnp.float32),
+        target_styles=styles,
+        style_timing=timing,
     )
     state = jax.vmap(_remember)(state)
     return state, jax.vmap(_observe)(state)
