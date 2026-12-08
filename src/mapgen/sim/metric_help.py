@@ -73,6 +73,12 @@ FAMILIES: Final[tuple[Family, ...]] = (
         ", {kind} targets only",
     ),
     Family(
+        "lead",
+        "Lead on moving targets",
+        "Degrees the view is ahead of the moving target, mean over the steps where it moved{scope}",
+        "higher",
+    ),
+    Family(
         "exposed_seconds",
         "Seconds in sight",
         "Mean seconds the bot stood in the target's line of sight{scope}",

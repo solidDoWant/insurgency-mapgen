@@ -100,6 +100,8 @@ class ExamRule:
     # An exam key counting what the rule judges (episodes of a terrain kind, say). When the exam has none
     # of them the rule is "not measured": it is named in the report and left out of the pass test.
     count_key: str | None = None
+    # False: the rule is shown with its value and verdict but does not enter the stage's pass test or its rank.
+    gate: bool = True
 
     def measured(self, exam: Mapping[str, Any]) -> bool:
         """False when the rule has a `count_key` and the exam's policy entry has no such episode."""
@@ -204,7 +206,7 @@ class StageDeclaration:
     def margin(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> float | None:
         """The smallest margin over the stage's rules: at least 0 when the exam passes. None: no rule, or no value."""
         by_key = {m.key: m for m in self.metrics}
-        found = [rule.achieved(by_key, exam, warm) for rule in self.rules if rule.measured(exam)]
+        found = [rule.achieved(by_key, exam, warm) for rule in self.rules if rule.gate and rule.measured(exam)]
         if not found or any(value is None for value in found):
             return None
         return min(value for value in found if value is not None)
@@ -225,7 +227,7 @@ class StageDeclaration:
         by_key = {m.key: m for m in self.metrics}
         found = [
             v
-            for v in (rule.achieved(by_key, exam, warm) for rule in self.rules if rule.measured(exam))
+            for v in (rule.achieved(by_key, exam, warm) for rule in self.rules if rule.gate and rule.measured(exam))
             if v is not None
         ]
         if not found:
@@ -284,6 +286,7 @@ class StageDeclaration:
                     "margin": r.margin,
                     "split": r.split,
                     "count_key": r.count_key,
+                    "gate": r.gate,
                     "text": r.describe(by_key),
                 }
                 for r in self.rules
@@ -377,11 +380,16 @@ AIM_KINDS: Final = ("static", "moving", "above", "below")
 _AIM_METRICS: Final = tuple(
     StageMetric(f"hit_rate_{kind}", f"Hit rate, {kind} targets", "higher") for kind in AIM_KINDS
 )
-_AIM_RULES: Final = tuple(ExamRule(f"hit_rate_{kind}", "scripted", 0.0) for kind in AIM_KINDS)
+_AIM_LEAD: Final = StageMetric("lead", "Lead on moving targets", "higher", "°")
+# The lead rule (the view is ahead of the moving target) is reported, and does not gate the stage.
+_AIM_RULES: Final = (
+    *(ExamRule(f"hit_rate_{kind}", "scripted", 0.0) for kind in AIM_KINDS),
+    ExamRule("lead", "value", 0.0, count_key="lead_measured", gate=False),
+)
 LEVEL0_AIM: Final = _level0(
     "level0-2-aim",
     LEVEL0_MOVEMENT.name,
-    (*_AIM_METRICS, _RETURN),
+    (*_AIM_METRICS, _AIM_LEAD, _RETURN),
     (*_AIM_RULES, _RETURN_RULE),
     ("aim", "target"),
     main_metric="hit_rate_moving",
