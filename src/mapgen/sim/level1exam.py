@@ -56,12 +56,13 @@ from mapgen.sim.level1env import (
     Level1EnvError,
     Level1Episode,
 )
+from mapgen.sim.level1observations import Counts, Recorder, count_round, observations
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import SETTING_RANGES, GameSettings, Level0Knobs
 
 SCHEMA_NAME: Final = "level1_exam"
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 RESULTS_NAME: Final = "level1_exam.json"
 EXAM_SEED: Final = 20261
 WARM_START_NAME: Final = "warm_start"
@@ -246,17 +247,25 @@ def play_group(  # noqa: PLR0917
     episode: Level1Episode,
     seed: int,
     tables: ExplosiveTables | None = None,
+    observed: Counts | None = None,
 ) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]:
-    """One group of rounds: the learner's score, kills and deaths of each round."""
+    """One group of rounds: the learner's score, kills and deaths of each round. With `observed`, the rounds
+    are also counted into it for the exam observations; that only reads the rounds."""
     config = replace(config, opponents="goals")
     env = Level1Env(sim_map, config, seed, episode=episode, explosive_tables=tables)
     own, enemy = learner(env, tasks[0]), other(env, tasks[1])
     outcome = Outcome(env, *tasks)
+    recorder = Recorder(env, LEARNER_TEAM, tasks[0].kind, tasks[0].area) if observed is not None else None
     while not env.done:
         a: Action = own(env.observation())
         b: Action = enemy(env.observation(OPPONENT_TEAM))
         env.step(a, b)
         outcome.watch()
+        if recorder is not None:
+            recorder.step()
+    if observed is not None and recorder is not None:
+        for recording in recorder.recordings():
+            count_round(observed, recording)
     return outcome.scores()
 
 
@@ -281,8 +290,10 @@ def play_cell(
     games: int,
     seed: int,
     tables_for: TablesFor = _no_tables,
+    observed: Counts | None = None,
 ) -> dict[str, float]:
-    """`games` games of `learner` against `other` at a skill setting: win points, games, kills and deaths."""
+    """`games` games of `learner` against `other` at a skill setting: win points, games, kills and deaths.
+    `observed` collects the exam observations of the learner's rounds."""
     rounds = config.rounds
     points = kills = deaths = 0.0
     played = 0
@@ -290,8 +301,17 @@ def play_cell(
         sim_map, tasks, group_seed = _group_inputs(regions, config, group, seed)
         learners, opponents = config.team_sizes()
         knobs = (*skill_knobs(skill, learners, group_seed), *skill_knobs("mid", opponents, group_seed + 1))
+        extra = {} if observed is None else {"observed": observed}
         score, k, d = play_group(
-            sim_map, config, learner, other, tasks, Level1Episode(knobs, settings), group_seed, tables_for(sim_map)
+            sim_map,
+            config,
+            learner,
+            other,
+            tasks,
+            Level1Episode(knobs, settings),
+            group_seed,
+            tables_for(sim_map),
+            **extra,
         )
         points += float(score.sum())
         kills += float(k.sum())
@@ -419,6 +439,7 @@ def run(
     config = config or Level1Config(stage=LEVEL1_1V1.stage, episode_seconds=DEFAULT_SECONDS)
     swept, not_swept = sweep_plan(config)
     centre = centre_settings(config.settings, swept)
+    counted = {s: Counts() for s in SETTINGS_SKILLS}
     try:
         who = {"policy": policy, "warm_start": warm_start, "benchmark": benchmark}
         cells = {
@@ -433,6 +454,7 @@ def run(
                     games=episodes,
                     seed=seed,
                     tables_for=tables_for,
+                    observed=counted[s] if name == "policy" else None,
                 )
                 for s in SETTINGS_SKILLS
             }
@@ -471,6 +493,8 @@ def run(
         "seconds": config.episode_seconds,
         "regions": sorted(m.map_name for m in regions),
         "cells": cells,
+        # Information only: no pass rule reads them.
+        "observations": {s: observations(counted[s]) for s in SETTINGS_SKILLS},
         "sweeps": {
             "points": points,
             "not_swept": dict(sorted(not_swept.items())),
