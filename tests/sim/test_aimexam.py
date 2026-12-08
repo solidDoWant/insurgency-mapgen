@@ -10,6 +10,7 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from mapgen.sim import aimexam, aimstage
 from mapgen.sim.jaxmotor import IntentArrays
@@ -20,6 +21,7 @@ from mapgen.sim.level0env import (
     Policy,
     scripted_policy,
 )
+from mapgen.sim.level0exam import exam_config
 from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.trainer import TrainConfig
 from tests.sim.test_regions import HELD, NAMES, _sources
@@ -71,7 +73,10 @@ def test_each_kind_places_its_target() -> None:
 
 
 def test_the_exam_passes_a_stronger_aimer_and_fails_one_that_ignores_height() -> None:
-    assert _exam(scripted_policy, _height_blind)["passed"]
+    passed = _exam(scripted_policy, _height_blind)
+    assert all(passed["near_benchmark"].values())
+    assert all(passed["beats_warm_start"].values())
+    assert all(passed["monotone"].values())
     failed = _exam(_height_blind, scripted_policy)
     assert not failed["passed"]
     assert not failed["near_benchmark"]["above"]
@@ -146,3 +151,79 @@ def test_the_recorded_replay_names_the_map_each_episode_was_played_on(tmp_path: 
     for route, index in zip(document["route_points"], document["episode_map"], strict=True):
         centers = np.asarray(document["area_maps"][index]["areas"])
         assert np.linalg.norm(centers - np.asarray(route[0]), axis=1).min() < 1.0
+
+
+def _walking_target_trace(lead_degrees: float, *, in_sight: bool = True, moving: bool = True) -> aimexam.ViewTrace:
+    """A bot at the origin; the target walks along a line 1000 units away, and the view is `lead_degrees` ahead of
+    the line to the target's current position, in the direction the target moves."""
+    steps = 20
+    x = np.full(steps, 1000.0)
+    y = np.arange(steps) * 20.0 if moving else np.zeros(steps)
+    target = np.stack([x, y, np.zeros(steps)], axis=-1)[:, None, :]
+    bot = np.zeros((steps, 1, 3))
+    yaw = np.degrees(np.arctan2(y, x)) + lead_degrees
+    return aimexam.ViewTrace(
+        yaw[:, None],
+        np.zeros((steps, 1)),
+        bot,
+        target,
+        np.full((steps, 1), in_sight),
+        np.ones((steps, 1), dtype=bool),
+    )
+
+
+def test_a_view_ahead_of_the_walking_target_has_a_positive_lead() -> None:
+    lead = aimexam.lead_angle(_walking_target_trace(2.0))
+    assert lead is not None
+    assert lead == pytest.approx(2.0)
+
+
+def test_a_view_on_the_current_position_has_no_lead_and_one_behind_is_negative() -> None:
+    on = aimexam.lead_angle(_walking_target_trace(0.0))
+    behind = aimexam.lead_angle(_walking_target_trace(-2.0))
+    assert on is not None
+    assert on == pytest.approx(0.0, abs=1e-9)
+    assert behind is not None
+    assert behind == pytest.approx(-2.0)
+
+
+def test_the_lead_counts_only_steps_where_the_target_moves_in_sight() -> None:
+    assert aimexam.lead_angle(_walking_target_trace(2.0, moving=False)) is None
+    assert aimexam.lead_angle(_walking_target_trace(2.0, in_sight=False)) is None
+
+
+def test_the_exam_reports_the_lead_and_fails_a_view_that_does_not_lead(monkeypatch: pytest.MonkeyPatch) -> None:
+    for lead, passes in ((1.5, True), (0.0, False)):
+        monkeypatch.setattr(aimexam, "lead_angle", lambda trace, lead=lead: lead)
+        report = _exam(scripted_policy, scripted_policy)
+        assert report["results"]["lead"]["policy"]["mixed"] == lead
+        assert report["leads_moving_target"] is passes
+        if not passes:
+            assert not report["passed"]
+
+
+def test_a_target_walking_along_the_line_of_sight_gives_no_lead() -> None:
+    steps = 20
+    target = np.zeros((steps, 1, 3))
+    target[:, 0, 0] = 1000.0 + np.arange(steps) * 20.0
+    target[:, 0, 1] = np.arange(steps) * 1e-5  # float noise: its sign must not decide the lead
+    trace = aimexam.ViewTrace(
+        np.full((steps, 1), 1.0), np.zeros((steps, 1)), np.zeros((steps, 1, 3)), target,
+        np.ones((steps, 1), dtype=bool), np.ones((steps, 1), dtype=bool),
+    )  # fmt: skip
+    assert aimexam.lead_angle(trace) is None
+
+
+def test_a_view_still_turning_toward_the_target_is_not_a_lead() -> None:
+    far = _walking_target_trace(60.0)
+    assert aimexam.lead_angle(far) is None
+
+
+def test_the_scripted_controller_aims_at_the_current_position_so_it_does_not_lead() -> None:
+    for setting in ("low", "mid", "high"):
+        config = aimexam.aim_config(exam_config(Level0Config(batch=16), setting, 16))
+        kinds = jnp.full(16, aimexam.KINDS.index("moving"), jnp.int32)
+        _, trace = aimexam.rollout_with_views(jax.random.key(7), config, scripted_policy, kinds)
+        lead = aimexam.lead_angle(trace)
+        assert lead is not None
+        assert lead < 0.0
