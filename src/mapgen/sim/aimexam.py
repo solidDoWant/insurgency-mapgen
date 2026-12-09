@@ -19,7 +19,8 @@ when all of these hold:
 - for every kind, the mixed-setting hit rate beats the warm start's;
 - for every kind, the hit rate never falls from low to mid to high skill.
 
-The lead is reported only and never decides the pass: hits are the outcome, and a lead is a style.
+The lead is reported only and never decides the pass: bullets are hitscan, so no lead is needed, and the right
+aim is on the target. What matters is the aim offset at the moment of each shot (`fire_offsets`).
 
 The lead measure is the mean signed angle between the bot's view (yaw and pitch) and the line to the
 target's current position, taken along the direction the target moves across the bot's view. It uses only
@@ -41,6 +42,7 @@ import numpy as np
 from mapgen.analyze.output import dumps
 from mapgen.sim import level0env
 from mapgen.sim.curriculum import AIM_KINDS
+from mapgen.sim.jaxguns import BODY_RADIUS
 from mapgen.sim.level0env import (
     MIN_SIGHT_SHARE,
     VERTICAL_GAP,
@@ -71,6 +73,8 @@ MAX_BEARING_CHANGE: Final = 45.0
 # A view farther than this from the target (degrees) is still turning toward it, or has lost it: its offset is
 # the turn, not a lead.
 MAX_TRACKING_OFFSET: Final = 10.0
+# The target's hit box, as a radius around the point the bot aims at (units): the body of a player.
+HIT_BOX_RADIUS: Final = BODY_RADIUS
 _STATIC, _MOVING, _ABOVE, _BELOW = range(4)
 
 
@@ -159,12 +163,19 @@ class ViewTrace(NamedTuple):
     target: Any  # steps x episodes x 3: the target's position
     in_sight: Any  # the target's eye sees the bot's eye
     counted: Any  # the step began after the reaction time
+    fire: Any = None  # the bot held the trigger in this step (steps x episodes); None when not recorded
 
 
-def _view(state: Level0State, info: Any) -> ViewTrace:
+def _view(state: Level0State, info: Any, fire: Any) -> ViewTrace:
     motors = state.motors
     return ViewTrace(
-        motors.yaw[:, 0], motors.pitch[:, 0], motors.position[:, 0], motors.position[:, 1], info.exposed, info.counted
+        motors.yaw[:, 0],
+        motors.pitch[:, 0],
+        motors.position[:, 0],
+        motors.position[:, 1],
+        info.exposed,
+        info.counted,
+        fire,
     )
 
 
@@ -184,7 +195,7 @@ def rollout_with_views(
         action = policy(obs, k)
         before = state
         result = step(state, action)
-        views.append(_view(before, result.info))
+        views.append(_view(before, result.info, action.fire))
         observations.append(obs)
         actions.append(action)
         rewards.append(result.reward)
@@ -240,6 +251,34 @@ def lead_angle(trace: ViewTrace) -> float | None:
         return None
     along = (offset * change).sum(axis=-1)[chosen] / speed[chosen]
     return float(along.mean())
+
+
+def fire_offsets(trace: ViewTrace) -> np.ndarray[Any, Any]:
+    """The aim offset of every shot attempt, in target sizes: the angle between the bot's view and the line to the
+    target's hit box centre, divided by the angle that the hit box subtends at that distance.
+
+    Bullets are hitscan, so a shot is on target when the view, with the bot's aim error, is on the target at the
+    moment of the shot; there is no lead to add. The view and positions are those at the end of the step that
+    fired (the start of the next one). 1 is the edge of the hit box. A step counts when the bot held the trigger,
+    after its reaction time and with the target in sight, so the same shots count as for the hit rate in sight."""
+    if trace.fire is None:
+        return np.zeros(0)
+    bot, target = np.asarray(trace.bot, np.float64)[1:], np.asarray(trace.target, np.float64)[1:]
+    bearing = _bearing(bot, target)
+    off = np.hypot(
+        _wrap(np.asarray(trace.yaw, np.float64)[1:] - bearing[..., 0]),
+        np.asarray(trace.pitch, np.float64)[1:] - bearing[..., 1],
+    )
+    size = np.degrees(np.arctan2(HIT_BOX_RADIUS, np.linalg.norm(target - bot, axis=-1)))
+    chosen = np.asarray(trace.fire)[:-1] & np.asarray(trace.in_sight)[:-1] & np.asarray(trace.counted)[:-1]
+    return np.asarray((off / size)[chosen])
+
+
+def fire_on_target(trace: ViewTrace) -> float | None:
+    """The share of shot attempts with the view inside the target's hit box (`fire_offsets` at most 1); None
+    when there is none."""
+    offsets = fire_offsets(trace)
+    return float((offsets <= 1.0).mean()) if offsets.size else None
 
 
 def aim_scores(played: Rollout, config: Level0Config) -> dict[str, float]:
@@ -399,6 +438,8 @@ __all__ = [
     "SCHEMA_VERSION",
     "ViewTrace",
     "aim_config",
+    "fire_offsets",
+    "fire_on_target",
     "lead_angle",
     "rollout_with_views",
     "run",
