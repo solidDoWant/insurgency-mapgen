@@ -6,6 +6,7 @@ import itertools
 
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.clipcheck import clip_check
@@ -18,7 +19,9 @@ from mapgen.sim.hullfield import (
     build_field,
     hull_move,
     hull_move_substeps,
+    hull_moves,
     link_passable,
+    split_buffer,
 )
 
 STAND, CROUCH, PRONE = STANCE_HEIGHTS
@@ -257,3 +260,60 @@ def test_a_free_tick_ends_where_one_move_puts_it() -> None:
     grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
     out = hull_move_substeps(grid, jnp.asarray([0.0, 0.0, 5.0]), jnp.asarray([13.0, 7.0, 5.0]), jnp.float32(STAND))
     assert np.array_equal(np.asarray(out), _move(field, [0.0, 0.0, 5.0], [13.0, 7.0, 5.0]))
+
+
+# Steps 8 high and 8 deep from x 20 across the whole field: a 24-unit tick up them is blocked as one move and
+# climbs as short moves, so every bot walking up them needs the split move in the same tick.
+_STAIRS = tuple((20.0 + 8.0 * (k - 1), -200.0, 0.0, 200.0, 200.0, 8.0 * k) for k in range(1, 9))
+
+
+def _batch_moves(field: HullField, starts: np.ndarray, ends: np.ndarray, buffer: int | None = None) -> np.ndarray:
+    count = len(starts)
+    out = hull_moves(
+        jnp.asarray(field.floors)[None],
+        jnp.asarray(field.free)[None],
+        jnp.zeros(count, jnp.int32),
+        jnp.broadcast_to(jnp.asarray(field.origin), (count, 2)),
+        jnp.asarray(starts, jnp.float32),
+        jnp.asarray(ends, jnp.float32),
+        jnp.full(count, STAND, jnp.float32),
+        jnp.ones(count, jnp.bool_),
+        buffer,
+    )
+    return np.asarray(out)
+
+
+def _walk_up_the_stairs(field: HullField, ys: list[float], ticks: int) -> np.ndarray:
+    """The feet of bots at y `ys` walking up the stairs in 24-unit ticks, one batch, tick by tick."""
+    here = np.array([[0.0, y, 0.0] for y in ys], np.float32)
+    path = []
+    for _ in range(ticks):
+        here = _batch_moves(field, here, here + np.array([24.0, 0.0, 0.0], np.float32))
+        path.append(here)
+    return np.stack(path, axis=1)
+
+
+def test_a_bots_path_is_the_same_alone_and_among_more_blocked_bots_than_one_split_pass_holds() -> None:
+    field = _field(*_STAIRS)
+    others = [float(y) for y in np.linspace(-150.0, 150.0, 39)]
+    assert split_buffer(len(others) + 1) < len(others) + 1
+    alone = _walk_up_the_stairs(field, [0.0], 4)[0]
+    # The bot comes last in the batch, so the split passes reach it only after every other blocked bot.
+    crowded = _walk_up_the_stairs(field, [*others, 0.0], 4)[-1]
+    assert alone.tobytes() == crowded.tobytes()
+    assert alone[-1][2] > 3 * STEP_HEIGHT
+
+
+@pytest.mark.parametrize("blocked", [3, 4])
+def test_every_blocked_bot_gets_the_split_move_when_the_blocked_bots_fill_or_overflow_the_buffer(
+    blocked: int,
+) -> None:
+    field = _field(*_STAIRS)
+    grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+    starts = np.array([[0.0, -100.0 + 50.0 * k, 0.0] for k in range(blocked)], np.float32)
+    ends = starts + np.array([24.0, 0.0, 0.0], np.float32)
+    alone = [
+        np.asarray(hull_move_substeps(grid, jnp.asarray(s), jnp.asarray(e), jnp.float32(STAND)))
+        for s, e in zip(starts, ends, strict=True)
+    ]
+    assert np.array_equal(_batch_moves(field, starts, ends, buffer=3), np.stack(alone))
