@@ -151,6 +151,10 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   bot fired at it and the median seconds to its first shot; see ``mapgen.build.measure_light``.
 - ``flash``: for each sight, distance and view angle of a flashbang, whether it blinded the puppet and the
   median flash duration and alpha that the game set on it; see ``mapgen.build.measure_light``.
+- ``magazine_sequence``: for each pattern of shots and reloads that the magazine run played with one weapon
+  and one upgrade (null for none), the reloads in order, each with the rounds of every carried magazine
+  before and after it, the clip, the chambered round and the reload time; see
+  ``mapgen.build.measure_sequence``. Its weapon need not be in the class table.
 
 Throwables are not firearms: their lines and steps name a throwable that the class table need not list. The
 explosive tries of a breakable step name ``blast``, the blast damage the plugin deals, which it does not list
@@ -194,8 +198,11 @@ from mapgen.build.measure_lean import Lean, LeanError
 from mapgen.build.measure_light import FIELDS as LIGHT_FIELDS
 from mapgen.build.measure_light import KINDS as LIGHT_KINDS
 from mapgen.build.measure_light import Light, LightError
+from mapgen.build.measure_sequence import FIELDS as SEQUENCE_FIELDS
+from mapgen.build.measure_sequence import KIND as SEQUENCE_KIND
+from mapgen.build.measure_sequence import SequenceError, Sequences
 
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 STEP_NAMES = (
     "jump",
     "mantle",
@@ -226,6 +233,7 @@ STEP_NAMES = (
     "hitgroup",
     "light",
     "flash",
+    "magazine_sequence",
 )
 STEP_STATUSES = ("failed", "ok", "skipped")
 # The order of the steps in the document: by name, then weapon; the other fields only break ties.
@@ -365,6 +373,7 @@ _FIELDS = {
     "damage": set(DAMAGE_FIELDS),
     "lean": set(LEAN_FIELDS),
     "hitgroup": set(HITGROUP_FIELDS),
+    SEQUENCE_KIND: set(SEQUENCE_FIELDS),
     **{kind: set(fields) for kind, fields in LIGHT_FIELDS.items()},
 }
 # Fields a line may leave out, with the value that the absence means. A plugin that writes no ``full``
@@ -941,7 +950,7 @@ OBSTACLE_KINDS = ("door", "door_shot", "breakable")
 PICKUP_KINDS = ("pickup", "pickup_load", "drop_life", "drop_limit")
 # A breakable step can break its target with blast damage, which the weapon class table does not list.
 # A damage step fires a weapon for its ammo type, which can be any firearm of a kit.
-_UNCLASSED_STEPS = (*GRENADE_STEPS, "breakable", *PICKUP_KINDS, "damage")
+_UNCLASSED_STEPS = (*GRENADE_STEPS, "breakable", *PICKUP_KINDS, "damage", SEQUENCE_KIND)
 # The weapon slots of a player's inventory, numbered from 0.
 MAX_SLOT = 5
 # The most items one drop_limit try drops.
@@ -1568,6 +1577,15 @@ def _add_hitgroup(groups: HitGroups, fields: Mapping[str, str]) -> None:
         raise MeasureError(str(exc)) from exc
 
 
+def _add_sequence(sequences: Sequences, fields: Mapping[str, str]) -> None:
+    for key in ("weapon", "upgrade"):
+        _name(fields, key)
+    try:
+        sequences.add(fields)
+    except SequenceError as exc:
+        raise MeasureError(str(exc)) from exc
+
+
 def _add_light(light: Light, kind: str, fields: Mapping[str, str]) -> None:
     try:
         light.add(kind, fields)
@@ -1585,7 +1603,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     weapons = per_weapon.weapons
     kits = _Kits()
     grenades = _Grenades()
-    obstacles, pickups, damage, crouch, lean, light, hitgroups = (
+    obstacles, pickups, damage, crouch, lean, light, hitgroups, sequences = (
         _Obstacles(),
         _Pickups(),
         Damage(),
@@ -1593,6 +1611,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         Lean(),
         Light(),
         HitGroups(),
+        Sequences(),
     )
     # The kinds of line that name no firearm.
     by_kind: dict[str, Callable[[str, Mapping[str, str]], None]] = {
@@ -1604,6 +1623,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         "damage": lambda _, fields: _add_damage(damage, fields),
         "lean": lambda _, fields: _add_lean(lean, fields),
         "hitgroup": lambda _, fields: _add_hitgroup(hitgroups, fields),
+        SEQUENCE_KIND: lambda _, fields: _add_sequence(sequences, fields),
         **dict.fromkeys(LIGHT_KINDS, lambda kind, fields: _add_light(light, kind, fields)),
     }
     controls: list[tuple[int, int, int, int]] = []
@@ -1733,6 +1753,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         "hitgroup": hitgroups.rows(),
         "light": light.light_rows(),
         "flash": light.flash_rows(),
+        "magazine_sequence": sequences.rows(),
         "steps": sorted(steps, key=lambda s: tuple("" if s[key] is None else str(s[key]) for key in _STEP_ORDER)),
     }
 

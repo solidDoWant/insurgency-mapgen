@@ -28,6 +28,7 @@ from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.worker import Worker
 from ulid import ULID
 
+from mapgen.build import engine_check as ec
 from mapgen.build.gateway import (
     BUILD_ID,
     MAX_UPLOAD_BYTES,
@@ -1391,3 +1392,20 @@ def test_an_engine_check_upload_reads_the_damage_options_and_refuses_armour_with
     for bad in ({"damage_armour": ["gear_a"]}, {"damage": True, "damage_armour": [f"g{n}" for n in range(9)]}):
         with pytest.raises(UploadError):
             read_engine_check_upload(make_tar(engine_check_files(**bad)))
+
+
+def test_an_engine_check_upload_reads_the_magazine_sequence_and_refuses_a_bad_one() -> None:
+    sequence = {"weapon": "weapon_m4a1", "upgrades": ["perk_quick_reload"]}
+    options, _, _ = read_engine_check_upload(make_tar(engine_check_files(magazine_sequence=sequence)))
+    assert options.magazine_sequence is not None
+    assert options.magazine_sequence.sequence() == ec.MagazineSequence(
+        "weapon_m4a1", ("perk_quick_reload",), ("fire 5", "reload", "fire 10", "reload")
+    )
+    for bad in (
+        {"weapon": "m4a1"},
+        {"weapon": "weapon_m4a1", "pattern": ["fire 5"]},
+        {"weapon": "weapon_m4a1", "upgrades": ["perk a"]},
+        {"weapon": "weapon_m4a1", "extra": 1},
+    ):
+        with pytest.raises(UploadError):
+            read_engine_check_upload(make_tar(engine_check_files(magazine_sequence=bad)))

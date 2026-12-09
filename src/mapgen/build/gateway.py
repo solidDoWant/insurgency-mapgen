@@ -279,6 +279,27 @@ class BaselineRequest(pydantic.BaseModel):
         return value
 
 
+class MagazineSequenceOptions(pydantic.BaseModel):
+    """The ``magazine_sequence`` of an engine-check upload: the magazine run (``ec.MagazineSequence``)."""
+
+    model_config = pydantic.ConfigDict(extra="forbid", strict=True)
+
+    weapon: str
+    upgrades: list[str] = pydantic.Field(default_factory=list, max_length=ec.MAX_SEQUENCE_UPGRADES)
+    pattern: list[str] = pydantic.Field(default_factory=lambda: list(ec.DEFAULT_PATTERN), max_length=ec.MAX_PATTERN)
+
+    @pydantic.model_validator(mode="after")
+    def _valid_sequence(self) -> MagazineSequenceOptions:
+        try:
+            self.sequence()
+        except ec.EngineCheckError as error:
+            raise ValueError(f"magazine_sequence: {error}") from error
+        return self
+
+    def sequence(self) -> ec.MagazineSequence:
+        return ec.MagazineSequence(self.weapon, tuple(self.upgrades), tuple(self.pattern))
+
+
 class EngineCheckOptions(pydantic.BaseModel):
     """``options.json`` in an engine-check upload."""
 
@@ -292,6 +313,8 @@ class EngineCheckOptions(pydantic.BaseModel):
     # Plan the damage lane; ``damage_armour`` names the armour items instead of the theater's ``player_gear``.
     damage: bool = False
     damage_armour: list[str] = pydantic.Field(default_factory=list, max_length=ec.MAX_DAMAGE_ARMOUR)
+    # Add the magazine run: a weapon's pattern of shots and reloads, with and without upgrades.
+    magazine_sequence: MagazineSequenceOptions | None = None
 
     @pydantic.field_validator("damage_armour")
     @classmethod
@@ -696,6 +719,8 @@ async def _post_engine_check(request: web.Request) -> web.Response:
         stored["damage"] = True
         if options.damage_armour:
             stored["damage_armour"] = options.damage_armour
+    if options.magazine_sequence is not None:
+        stored["magazine_sequence"] = options.magazine_sequence.model_dump()
     (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
     check = EngineCheckInput(
         build_id=build_id,
@@ -704,6 +729,9 @@ async def _post_engine_check(request: web.Request) -> web.Response:
         theater=options.theater,
         damage=options.damage,
         damage_armour=options.damage_armour,
+        magazine_weapon=None if options.magazine_sequence is None else options.magazine_sequence.weapon,
+        magazine_upgrades=[] if options.magazine_sequence is None else options.magazine_sequence.upgrades,
+        magazine_pattern=[] if options.magazine_sequence is None else options.magazine_sequence.pattern,
     )
     await request.app[_CLIENT].start_workflow(
         "EngineCheck", check, id=build_id, task_queue=task_queue_for("engine_check", os.environ)
