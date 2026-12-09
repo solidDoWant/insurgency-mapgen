@@ -1154,9 +1154,9 @@ def reset_counted(
 
     `setup` changes each drawn state (an exam's scenario) before it is judged. `valid` says which episodes are
     playable (default: the target is in sight for `config.min_sight_share` of the steps, or all when that is 0).
-    A setup whose route stops short (`route_whole`) is never valid. An episode whose setup is not valid is drawn
-    again, up to `SETUP_ATTEMPTS` draws; the last draw stays if none
-    was valid."""
+    A drawn walk that stops short (`route_whole`, judged before `setup`) is never valid.
+    An episode whose setup is not valid is drawn again, up to `SETUP_ATTEMPTS` draws; the last draw stays if
+    none was valid."""
     maps = len(config.maps())
     judged = valid
     if valid is None:
@@ -1176,9 +1176,11 @@ def reset_counted(
     rejected = jnp.zeros(maps, jnp.int32)
     for attempt, k in enumerate(jax.random.split(key, draws)):
         drawn, drawn_fell = _draw(k if draws > 1 else key, config, buckets)
+        # The route check judges the drawn walk: a setup may hold a bot or target still on purpose.
+        walks = route_whole(drawn)
         if setup is not None:
             drawn = setup(drawn, jax.random.fold_in(k, 1))
-        good = valid(drawn) & route_whole(drawn)
+        good = valid(drawn) & walks
         pending = ~ok
         last = attempt == draws - 1
         take = pending if (state is None or last) else pending & good
