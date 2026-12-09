@@ -300,7 +300,7 @@ def test_build_runs_the_compile_and_playtest_activities_then_writes_the_summary(
     ]
     assert names == ["compile", "playtest", "write_summary"]
     registered = sorted(activity._Definition.must_from_callable(a).name or "" for a in BuildActivities().activities())
-    assert registered == ["baseline", "calibrate", "compile", "engine_check", "playtest", "write_summary"]
+    assert registered == ["baseline", "compile", "engine_check", "playtest", "write_summary"]
 
 
 def scheduled_names(events: list[Any]) -> list[str]:

@@ -59,22 +59,17 @@ worker:
   baselineMaxReplicas: 4
   # The most engine-check Jobs that run at once when KEDA is on. Only engine checks use them.
   engineCheckMaxReplicas: 1
-  # The most calibration Jobs that run at once when KEDA is on. A calibration fits on the CPU
-  # cores of one big pod, so one at a time is enough.
-  calibrateMaxReplicas: 1
   # The fewest Jobs that KEDA keeps running for each worker group, even with no backlog.
   # 0 keeps none. A kept Job is a warm worker, but it exits after its idle time, so
   # set the idle exit with it.
   minReplicas: 0
   baselineMinReplicas: 0
   engineCheckMinReplicas: 0
-  calibrateMinReplicas: 0
   # Seconds a worker waits for an activity before it exits, per worker group, when KEDA
   # is on. Unset (null) leaves the worker's own default (300). 0 turns the exit off.
   idleExitSeconds: null
   baselineIdleExitSeconds: null
   engineCheckIdleExitSeconds: null
-  calibrateIdleExitSeconds: null
   # The KEDA ScaledJob scaling strategy: default, custom, accurate or eager. Keep
   # accurate: a Job runs one activity and never polls again, so a running Job
   # never takes queued work, and Temporal's backlog already leaves out tasks in
@@ -89,12 +84,6 @@ worker:
     cpu: "4"
     memory: 8Gi
   terminationGracePeriodSeconds: 6600
-  # The calibration worker group: a CPU node pod with no game volumes' needs. Memory request
-  # equals the limit; there is no CPU limit. The worker sets JAX to this many threads from the
-  # cores the pod gets (the cgroup CPU quota). See docs/admin/build-service-chart.md for how the numbers were measured.
-  calibrateResources:
-    cpu: "16"
-    memory: 16Gi
   # The size of a baseline pod (three round servers). Unset: the baseline pods get `resources`. Same shape
   # as `resources`: `cpu` and `memory`; the memory request equals the limit.
   # baselineResources:
@@ -109,14 +98,6 @@ volumes:
   serverStorageClass: ""
   # Shared by the gateway and the workers.
   artifacts: build-artifacts
-  # A claim with the official-map corpus (the `mapgen sim calibrate` input), mounted read-only at
-  # /corpus in the calibration pods only. Empty mounts nothing; the calibration then needs the
-  # corpus some other way.
-  corpus: ""
-  # A claim for the simulator maps that `mapgen sim calibrate` builds from the corpus, mounted
-  # read-write at /sim-cache in the calibration pods only, with MAPGEN_SIM_CACHE set to it. Empty
-  # mounts nothing; each job then rebuilds the maps and loses them when the pod exits.
-  simCache: ""
 # Human trace ingest, run by the worker pods. See docs/admin/trace-ingest.md.
 traces:
   # The trace bucket. Empty: no ingest (the default).

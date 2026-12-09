@@ -13,6 +13,7 @@ from mapgen.sim.xlaflags import (
     COMMAND_BUFFER_FLAG,
     CPU_FLAG,
     GPU_FLAG,
+    available_cores,
     command_buffer_flags,
     command_buffer_line,
     gpu_backend,
@@ -22,6 +23,18 @@ from mapgen.sim.xlaflags import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.parametrize(
+    ("quota", "cpus", "expected"),
+    [("1600000 100000", 64, 16), ("max 100000", 8, 8), ("150000 100000", 64, 1), ("garbage", 8, 8)],
+)
+def test_the_core_count_follows_the_cgroup_quota(tmp_path: Path, quota: str, cpus: int, expected: int) -> None:
+    cgroup = tmp_path / "cpu.max"
+    cgroup.write_text(quota)
+    assert available_cores(affinity=cpus, cgroup=cgroup) == expected
+    assert available_cores(affinity=cpus, cgroup=tmp_path / "missing") == cpus
+
 
 LOSSES = """
 import json, sys

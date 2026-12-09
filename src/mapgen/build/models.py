@@ -19,20 +19,17 @@ TASK_QUEUE = "mapgen-build"
 # crowd of long baselines can neither starve a playtest nor an engine check.
 BASELINE_TASK_QUEUE = f"{TASK_QUEUE}-baseline"
 ENGINE_CHECK_TASK_QUEUE = f"{TASK_QUEUE}-engine-check"
-# Calibration fits on the CPU cores of a big pod, so it has its own queue and worker group too.
-CALIBRATE_TASK_QUEUE = f"{TASK_QUEUE}-calibrate"
 # Set to ``1`` where one worker group serves every workflow (the chart without KEDA).
 SINGLE_QUEUE_ENV = "MAPGEN_SINGLE_QUEUE"
 
 
 def task_queue_for(kind: str, environ: Mapping[str, str]) -> str:
-    """The task queue a workflow of this kind starts on: ``build``, ``baseline``, ``engine_check`` or ``calibrate``."""
+    """The task queue a workflow of this kind starts on: ``build``, ``baseline`` or ``engine_check``."""
     if environ.get(SINGLE_QUEUE_ENV) == "1":
         return TASK_QUEUE
     queues = {
         "baseline": BASELINE_TASK_QUEUE,
         "engine_check": ENGINE_CHECK_TASK_QUEUE,
-        "calibrate": CALIBRATE_TASK_QUEUE,
     }
     return queues.get(kind, TASK_QUEUE)
 
@@ -60,8 +57,8 @@ PUPPETS_MAX = 32
 
 BuildState = Literal["queued", "running", "succeeded", "failed"]
 # A build compiles our map; a baseline plays a stock map with its shipped nav; an engine check plays the
-# measurement fixture with the measurement puppet; a calibration fits the simulator to stored baselines.
-BuildKind = Literal["build", "baseline", "engine_check", "calibrate"]
+# measurement fixture with the measurement puppet.
+BuildKind = Literal["build", "baseline", "engine_check"]
 # Which puppet plugin an engine check ran: the image's, or one compiled from the upload's source.
 PluginOrigin = Literal["baked", "tar"]
 # The game mode a round server starts: ``push`` is for stock-map baselines only.
@@ -75,7 +72,6 @@ FailureKind = Literal[
     "bot_round_failed",
     "objective_check_failed",
     "engine_check_failed",
-    "calibrate_failed",
     "infrastructure",
 ]
 
@@ -561,40 +557,6 @@ class EngineCheckInput:
     # of the theater's ``player_gear``.
     damage: bool = False
     damage_armour: list[str] = field(default_factory=list)
-    schema_version: int = SCHEMA_VERSION
-
-
-@dataclass
-class CalibrateInput:
-    """What the gateway hands to Calibrate: the stored baselines to fit on and the options of ``calibrate``.
-
-    ``baselines`` maps a stock map name to run folder names, each the id of a finished baseline build.
-    ``options`` holds the ``mapgen sim calibrate`` flags by long name without the dashes (for example
-    ``max_iterations``); the activity checks the names.
-    """
-
-    build_id: str
-    baselines: dict[str, dict[str, str]]
-    options: dict[str, int] = field(default_factory=dict)
-    # The id of an earlier calibration build whose saved fit replaces the fit (only the report runs).
-    fit_from: str | None = None
-    # Skip the fit and run the report with the neutral parameters (`mapgen sim calibrate --neutral`).
-    neutral: bool = False
-    schema_version: int = SCHEMA_VERSION
-
-
-@dataclass
-class CalibrateResult:
-    """``calibration.json`` is in ``files`` when the fit finished."""
-
-    status: Literal["ok", "failed"]
-    # Wall seconds of the fit and the peak resident memory of the process, in MiB; ``None`` when it did not run.
-    fit_seconds: float | None = None
-    peak_rss_mib: float | None = None
-    cores: int | None = None
-    files: list[str] = field(default_factory=list)
-    errors: list[str] = field(default_factory=list)
-    started_epoch: float | None = None
     schema_version: int = SCHEMA_VERSION
 
 

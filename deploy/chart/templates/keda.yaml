@@ -18,26 +18,8 @@ ScaledObject could only switch between 0 and 1.
   {{- /* An unset idle exit renders nothing, so the worker keeps its own default. */ -}}
   {{- if not (kindIs "invalid" $q.idle) }}{{ $env = append $env (dict "name" "MAPGEN_WORKER_IDLE_EXIT_AFTER" "value" (toString $q.idle)) }}{{ end -}}
   {{- /* A group with its own size (the baseline group, when baselineResources is set) replaces the general one. */ -}}
-  {{- if and $q.resources (not $q.calibrate) }}{{ $_ := set $c "resources" (include "mapgen.resources" $q.resources | fromYaml) }}{{ end -}}
-  {{- /* The calibration pod fits on CPU cores: its own size, JAX on the CPU, the corpus claim, no game clones. */ -}}
-  {{- if $q.calibrate -}}
-    {{- if $root.Values.volumes.corpus }}{{ $env = append $env (dict "name" "MAPGEN_CORPUS" "value" "/corpus") }}{{ end -}}
-    {{- if $root.Values.volumes.simCache }}{{ $env = append $env (dict "name" "MAPGEN_SIM_CACHE" "value" "/sim-cache") }}{{ $env = append $env (dict "name" "MAPGEN_JAX_CACHE" "value" "/sim-cache/jax") }}{{ end -}}
-    {{- $_ := set $c "resources" (include "mapgen.resources" $root.Values.worker.calibrateResources | fromYaml) -}}
-    {{- $mounts := list -}}
-    {{- range $m := $c.volumeMounts }}{{ if not (has $m.name (list "client-windows" "server")) }}{{ $mounts = append $mounts $m }}{{ end }}{{ end -}}
-    {{- if $root.Values.volumes.corpus }}{{ $mounts = append $mounts (dict "name" "corpus" "mountPath" "/corpus" "readOnly" true) }}{{ end -}}
-    {{- if $root.Values.volumes.simCache }}{{ $mounts = append $mounts (dict "name" "sim-cache" "mountPath" "/sim-cache") }}{{ end -}}
-    {{- $_ := set $c "volumeMounts" $mounts -}}
-  {{- end -}}
+  {{- if $q.resources }}{{ $_ := set $c "resources" (include "mapgen.resources" $q.resources | fromYaml) }}{{ end -}}
   {{- $_ := set $c "env" $env -}}
-{{- end -}}
-{{- if $q.calibrate -}}
-  {{- $volumes := list -}}
-  {{- range $v := $template.spec.volumes }}{{ if not (has $v.name (list "client-windows" "server")) }}{{ $volumes = append $volumes $v }}{{ end }}{{ end -}}
-  {{- if $root.Values.volumes.corpus }}{{ $volumes = append $volumes (dict "name" "corpus" "persistentVolumeClaim" (dict "claimName" $root.Values.volumes.corpus "readOnly" true)) }}{{ end -}}
-  {{- if $root.Values.volumes.simCache }}{{ $volumes = append $volumes (dict "name" "sim-cache" "persistentVolumeClaim" (dict "claimName" $root.Values.volumes.simCache)) }}{{ end -}}
-  {{- $_ := set $template.spec "volumes" $volumes -}}
 {{- end -}}
 {{- $apiKey := $t.keda.apiKey.secretKeyRef -}}
 {{- $ca := dict -}}

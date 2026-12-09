@@ -23,7 +23,6 @@ _SUBMIT_ROUTES = {
     "/builds": "build",
     "/baselines": "baseline",
     "/engine-checks": "engine_check",
-    "/calibrations": "calibrate",
 }
 ACCEPTED = 202
 

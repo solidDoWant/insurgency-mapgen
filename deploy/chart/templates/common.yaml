@@ -25,13 +25,12 @@ the library's, so it is left out of the values the library sees.
     {{- end }}
     {{- if eq ($obj.kind | default "") "Job" }}
 ---
-{{- /* One worker group per queue (the calibrate group has its own resources and no game volumes); the baseline group's size is the cap on running baselines. */}}
+{{- /* One worker group per queue; the baseline group's size is the cap on running baselines. */}}
 {{- $base := $.Values.config.temporal.taskQueue }}
 {{- $queues := list
       (dict "suffix" "" "name" $base "max" $.Values.worker.maxReplicas "min" $.Values.worker.minReplicas "idle" $.Values.worker.idleExitSeconds)
       (dict "suffix" "-baseline" "name" (printf "%s-baseline" $base) "max" $.Values.worker.baselineMaxReplicas "min" $.Values.worker.baselineMinReplicas "idle" $.Values.worker.baselineIdleExitSeconds "resources" $.Values.worker.baselineResources)
-      (dict "suffix" "-engine-check" "name" (printf "%s-engine-check" $base) "max" $.Values.worker.engineCheckMaxReplicas "min" $.Values.worker.engineCheckMinReplicas "idle" $.Values.worker.engineCheckIdleExitSeconds)
-      (dict "suffix" "-calibrate" "name" (printf "%s-calibrate" $base) "max" $.Values.worker.calibrateMaxReplicas "min" $.Values.worker.calibrateMinReplicas "idle" $.Values.worker.calibrateIdleExitSeconds "calibrate" true) }}
+      (dict "suffix" "-engine-check" "name" (printf "%s-engine-check" $base) "max" $.Values.worker.engineCheckMaxReplicas "min" $.Values.worker.engineCheckMinReplicas "idle" $.Values.worker.engineCheckIdleExitSeconds) }}
 {{- range $q := $queues }}
 ---
 {{ include "mapgen.scaledJob" (dict "root" $ "job" $obj "queue" $q) }}

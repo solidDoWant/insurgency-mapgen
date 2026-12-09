@@ -11,8 +11,7 @@ import os
 from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 
-from mapgen.build.calibrate_job import available_cores
-
+CGROUP_CPU_MAX = Path("/sys/fs/cgroup/cpu.max")
 GPU_FLAG = "--xla_gpu_force_compilation_parallelism"
 CPU_FLAG = "--xla_cpu_parallel_codegen_split_count"
 COMMAND_BUFFER_FLAG = "--xla_gpu_enable_command_buffer"
@@ -20,6 +19,20 @@ COMMAND_BUFFER_KINDS = "FUSION,CUBLAS,CUSTOM_CALL,WHILE,CONDITIONAL"
 # The NVIDIA driver's control device on Linux, and the GPU device that WSL2 gives instead (it has no
 # /dev/nvidia*; its libcuda lives in /usr/lib/wsl/lib). A device check works on both and needs no JAX call.
 GPU_DEVICES = (Path("/dev/nvidiactl"), Path("/dev/dxg"))
+
+
+def available_cores(affinity: int | None = None, cgroup: Path = CGROUP_CPU_MAX, count: int | None = None) -> int:
+    """The cores this process may use: the CPU count, capped by the cgroup quota (``max`` means no cap)."""
+    cores = affinity if affinity is not None else len(os.sched_getaffinity(0))
+    if count is not None:
+        cores = min(cores, count)
+    try:
+        quota, period = cgroup.read_text(encoding="utf-8").split()[:2]
+        if quota != "max":
+            cores = min(cores, max(1, int(quota) // int(period)))
+    except (OSError, ValueError):
+        pass
+    return max(1, cores)
 
 
 def parallel_codegen_flags(existing: str, cores: int) -> str:

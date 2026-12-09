@@ -284,6 +284,14 @@ def test_build_without_a_worker_is_queued_and_unknown_builds_are_not_found(tmp_p
     asyncio.run(go())
 
 
+def test_the_calibrations_path_is_not_found(tmp_path: Path) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path, worker=False) as (http, _client):
+            assert (await http.post("/calibrations", data=b"{}", headers=AUTH)).status == 404
+
+    asyncio.run(go())
+
+
 def test_a_queued_build_can_be_cancelled_and_a_finished_one_cannot(tmp_path: Path) -> None:
     async def go() -> None:
         async with gateway(tmp_path, worker=False) as (http, _client):
