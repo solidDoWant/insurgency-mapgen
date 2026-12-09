@@ -210,6 +210,18 @@ def write_run_files(root: Path, run: ec.EngineRun) -> None:
         target.write_text(text, encoding="utf-8")
 
 
+def _install_engine_nav(nav: Path | None, server: Path) -> Path:
+    """Copy the upload's nav mesh beside the map in the round server ``server``; the copy's path."""
+    if nav is None:
+        raise ApplicationError("a run asks for bots, and the check found no nav mesh for it", non_retryable=True)
+    target = pt.maps_dir(server) / nav.name
+    try:
+        shutil.copyfile(nav, target)
+    except OSError as exc:
+        raise infrastructure(f"could not put the nav mesh beside the map: {exc}") from exc
+    return target
+
+
 def _restore_gamedata(root: Path, sourcemod_home: Path, names: list[str]) -> None:
     """Put back the image's gamedata files that a check's upload replaced, and remove the ones it added.
 
@@ -1659,20 +1671,15 @@ class BuildActivities:
         if not await self._engine_bsp(request, folder, result):
             return result
         root = self.paths.server_root
-        roots, gamedata = self._engine_servers(request.map_name, folder, plugin, len(lanes), nav)
+        roots, gamedata = self._engine_servers(request.map_name, folder, plugin, len(lanes))
         logs: dict[str, list[str]] = {}
         runs: dict[str, EngineRunResult] = {}
 
         async def play_lane(number: int, lane: Sequence[ec.EngineRun]) -> None:
             for run in lane:
-                # A server that dies before the plugin says anything never played; the game
-                # sometimes loses its Steam handshake when servers start together.
-                for _ in range(ENGINE_START_ATTEMPTS):
-                    runs[run.name], logs[run.name] = await self._engine_run(
-                        run, request.map_name, number, roots[number - 1], folder, theater=request.theater
-                    )
-                    if runs[run.name].status != "crashed" or any(ec.PLUGIN_LINE in n for n in logs[run.name]):
-                        break
+                runs[run.name], logs[run.name] = await self._engine_attempts(
+                    run, request, number, roots[number - 1], folder, nav=nav
+                )
 
         lanes_began = self.clock()
         result.setup_seconds = round(lanes_began - activity_began, 1)
@@ -1753,19 +1760,38 @@ class BuildActivities:
             raise ApplicationError(error, non_retryable=True)
         return nav
 
+    async def _engine_attempts(
+        self, run: ec.EngineRun, request: EngineCheckInput, number: int, root: Path, folder: Path, *, nav: Path | None
+    ) -> tuple[EngineRunResult, list[str]]:
+        """Play ``run`` on round server ``number``, again when the server died before the plugin said anything.
+
+        Such a server never played; the game sometimes loses its Steam handshake when servers start together.
+        The game fills the Insurgent team with its own bots in every run, and with a nav mesh they hunt the
+        puppet; so only a run that asks for bots plays with ``nav`` beside the map.
+        """
+        run_nav = _install_engine_nav(nav, root) if run.bots else None
+        try:
+            for _ in range(ENGINE_START_ATTEMPTS - 1):
+                played, lines = await self._engine_run(
+                    run, request.map_name, number, root, folder, theater=request.theater
+                )
+                if played.status != "crashed" or any(ec.PLUGIN_LINE in line for line in lines):
+                    return played, lines
+            return await self._engine_run(run, request.map_name, number, root, folder, theater=request.theater)
+        finally:
+            if run_nav is not None:
+                run_nav.unlink(missing_ok=True)
+
     def _engine_servers(
-        self, map_name: str, folder: Path, plugin: Path | None, count: int, nav: Path | None = None
+        self, map_name: str, folder: Path, plugin: Path | None, count: int
     ) -> tuple[list[Path], list[str]]:
-        """Prepare the server folder with the check's plugin (and ``nav``, for runs with bots) and clone it
-        ``count`` times.
+        """Prepare the server folder with the check's plugin and clone it ``count`` times.
 
         Returns the clones and the gamedata file names the upload's plugin put in place.
         """
         root = self.paths.server_root
         try:
             pt.prepare_clone(root, map_name, folder / f"{map_name}.bsp", folder / f"{map_name}.txt")
-            if nav is not None:
-                shutil.copyfile(nav, pt.maps_dir(root) / nav.name)
             pt.install_sourcemod(root, self.paths.sourcemod_home, puppets=True, puppet_charges=False)
             gamedata = _install_upload_plugin(root, folder, plugin)
             x64_console = pt.console_log(root)

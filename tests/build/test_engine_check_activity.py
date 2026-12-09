@@ -71,6 +71,7 @@ SERVER = """
         port = sys.argv[sys.argv.index("-port") + 1]
         seen = {"run": run, "cfg": cfg, "port": port, "plugin": plugin, "gamedata": gamedata, "offsets": offsets}
         seen["at"] = time.time()
+        seen["nav"] = sorted(p.name for p in pathlib.Path("insurgency/maps").glob("*.nav"))
         seen["args"] = sys.argv[1:]
         f.write(json.dumps(seen) + "\\n")
     what = plan["runs"].get(run, [])

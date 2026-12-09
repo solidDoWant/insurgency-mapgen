@@ -14,7 +14,7 @@ from temporalio.testing import ActivityEnvironment
 from mapgen.build import engine_check as ec
 from mapgen.build.gateway import UploadError, read_engine_check_upload
 from mapgen.build.models import EngineCheckInput
-from tests.build.test_engine_check_activity import BUILD, MAP, RUNS, WEAPONS, _setup
+from tests.build.test_engine_check_activity import BUILD, MAP, RUNS, WEAPONS, _seen, _setup
 from tests.build.test_gateway import engine_check_files, make_tar
 
 NAV = b"\xce\xfa\xed\xfe nav stand-in"
@@ -70,14 +70,19 @@ def test_a_nav_made_from_another_vmf_is_refused_naming_both_hashes() -> None:
     assert hashlib.sha256(new).hexdigest() in error
 
 
-def test_a_run_with_bots_puts_the_nav_beside_the_map_and_sends_the_bot_command(
+def test_only_a_run_with_bots_has_the_nav_beside_the_map_and_sends_the_bot_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The game fills the Insurgent team with its own bots in every run; with a nav mesh they hunt the puppet.
     _with_bots(monkeypatch, 1)
     acts, folder = _setup(tmp_path, RUNS)
     _nav(folder, (folder / f"{MAP}.vmf").read_bytes())
     _run(acts)
-    assert (tmp_path / "server" / "insurgency" / "maps" / f"{MAP}.nav").read_bytes() == NAV
+    navs: dict[str, object] = {seen["run"]: seen["nav"] for seen in _seen(tmp_path)}
+    assert navs.pop(ec.LIGHT_RUN) == [f"{MAP}.nav"]
+    assert navs
+    assert not any(navs.values())
+    assert not list(tmp_path.glob(f"server/**/{MAP}.nav"))
     sent = (tmp_path / "stdin.txt").read_text().splitlines()
     assert sent.index("light ins_bot_add_t2 1") > sent.index("light sv_logecho 1")
     assert not [line for line in sent if "ins_bot_add" in line and not line.startswith("light ")]
