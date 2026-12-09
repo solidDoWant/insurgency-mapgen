@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -10,6 +12,7 @@ from mapgen.sim import level0env, movementexam
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import REACH_RADIUS, Level0Config, Observation, scripted_policy
 from mapgen.sim.regions import Region
+from mapgen.sim.trainer import TrainConfig
 
 TRAINING = Level0Config(episode_seconds=5.0)
 SEED = 3
@@ -244,3 +247,24 @@ def test_the_scripted_mover_reaches_the_goal_when_the_floor_is_below_the_area_ce
     )
     scores = movementexam.sit(scripted_policy, TRAINING, SEED, (region,))
     assert scores["reach_rate_flat"] == 1.0
+
+
+def test_movement_goals_are_over_a_thousand_units_along_the_route_at_the_stage_length() -> None:
+    training = Level0Config(episode_seconds=TrainConfig(stage="movement").seconds)
+    config = movementexam.exam_config(training, None, 32)
+    episodes = movementexam.play(scripted_policy, config, SEED)
+    scored = movementexam.scores(episodes)
+    assert scored["goal_distance_p90"] > 1000.0
+
+
+def test_movement_exam_episodes_are_byte_identical_for_a_seed() -> None:
+    training = Level0Config(episode_seconds=TrainConfig(stage="movement").seconds)
+    config = movementexam.exam_config(training, None, 16)
+    first = json.dumps(movementexam.play(scripted_policy, config, SEED), sort_keys=True)
+    assert json.dumps(movementexam.play(scripted_policy, config, SEED), sort_keys=True) == first
+
+
+def test_only_the_movement_stage_gets_a_longer_episode_by_default() -> None:
+    assert TrainConfig(stage="movement").seconds == 9.0
+    assert TrainConfig(stage="aim").seconds == 5.0
+    assert TrainConfig(stage="movement", episode_seconds=2.0).seconds == 2.0
