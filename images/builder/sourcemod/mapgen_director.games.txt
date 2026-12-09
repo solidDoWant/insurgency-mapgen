@@ -147,6 +147,18 @@
 				"library"	"server"
 				"linux"		"@_ZN10CINSPlayer8ResupplyEv"
 			}
+			// CINSPlayer::GiveAmmo(int count, int ammoType, bool suppressSound): the game's own gift of
+			// ammo, which calls GiveAmmo(count, ammoType, -1, suppressSound, -1). For an ammo type with
+			// the AMMO_USE_MAGAZINES flag it creates the player's magazine object of that type
+			// (CINSPlayer::GetMagazines) and adds `count` full magazines (CINSWeaponMagazines::AddMags);
+			// for any other type it adds `count` rounds to m_iAmmo. Called with SDKCall by the
+			// magazine_sequence step of mapgen_puppet, not detoured. The symbol of server_srv.so (sha256
+			// 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483).
+			"CINSPlayer::GiveAmmo"
+			{
+				"library"	"server"
+				"linux"		"@_ZN10CINSPlayer8GiveAmmoEiib"
+			}
 			// CINSPlayer::RemoveAllGear(): takes off every gear item of a player, the damage target's
 			// armour before each damage try. Args: (this CINSPlayer*). Called with SDKCall by mapgen_puppet,
 			// not detoured. The symbol of server_srv.so (sha256

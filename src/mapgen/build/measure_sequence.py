@@ -7,7 +7,9 @@ weapon, the upgrade (``none`` without one), the reload's number in the pattern (
 since the previous reload, ``m_iClip1`` at the press and at the end, the chambered round at the end
 (``m_bChamberedRound``: 1 or 0, -1 when the weapon has no such prop), the seconds from the press to the end
 of the reload, and the rounds of every magazine the puppet carries (its ``CINSWeaponMagazines`` list, in list
-order, ``none`` for no magazine) before the press and at the end.
+order, ``none`` for no magazine) before the press and at the end. A weapon whose ammo uses no magazines
+(a revolver: the game keeps its rounds in the reserve) writes ``no_magazines`` for both lists, which read as
+null.
 
 ``rows`` gives one row per played pattern: the weapon, the upgrade and the reloads in the order the pattern
 played them. A line with reload 1 starts a pattern; a later reload must follow the reload before it of the
@@ -59,9 +61,12 @@ def _int(fields: Mapping[str, str], key: str, low: int, high: int) -> int:
     return int(text)
 
 
-def _magazines(fields: Mapping[str, str], key: str) -> list[int]:
-    """The round counts of a magazine list such as ``30_17_30``; ``none`` is the empty list."""
+def _magazines(fields: Mapping[str, str], key: str) -> list[int] | None:
+    """The round counts of a magazine list such as ``30_17_30``; ``none`` is the empty list and
+    ``no_magazines`` (a weapon whose ammo uses no magazines) is null."""
     text = fields[key]
+    if text == "no_magazines":
+        return None
     if text == "none":
         return []
     parts = text.split("_")

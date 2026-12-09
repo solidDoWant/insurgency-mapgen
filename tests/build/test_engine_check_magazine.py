@@ -29,13 +29,14 @@ def _sequence_line(
     weapon: str = "weapon_m4a1",
     upgrade: str = "none",
     reload: int = 1,
+    before: str = "30_30_30",
     after: str = "30_30_25",
     chambered: int = 1,
     seconds: str = "2.250",
 ) -> str:
     return (
         f"{STAMP} measure magazine_sequence map={MAP} uid=2 weapon={weapon} upgrade={upgrade} reload={reload} "
-        f"fired=5 clip_before=26 clip_after=31 chambered={chambered} seconds={seconds} before=30_30_30 after={after}"
+        f"fired=5 clip_before=26 clip_after=31 chambered={chambered} seconds={seconds} before={before} after={after}"
     )
 
 
@@ -101,6 +102,13 @@ def test_an_unknown_chambered_round_reads_as_null_and_none_as_no_magazine() -> N
     rows = _rows([_sequence_line(after="none", chambered=-1)])
     assert rows[0]["reloads"][0]["chambered"] is None
     assert rows[0]["reloads"][0]["magazines_after"] == []
+
+
+def test_a_weapon_without_magazines_reads_as_null_magazine_lists() -> None:
+    rows = _rows([_sequence_line(weapon="weapon_cobra", before="no_magazines", after="no_magazines")])
+    reload = rows[0]["reloads"][0]
+    assert reload["magazines_before"] is None
+    assert reload["magazines_after"] is None
 
 
 def test_the_magazine_run_sets_the_weapon_the_upgrades_and_the_pattern() -> None:
@@ -230,3 +238,27 @@ def test_the_plugin_writes_the_fields_the_reader_reads_and_reads_the_planned_set
     assert created == {key for key in planned if key.startswith("mapgen_puppet_measure_sequence_")}
     assert '"magazine_sequence"' in (SOURCEMOD / "mapgen_measure.inc").read_text()
     assert '#include "mapgen_magazine.inc"' in (SOURCEMOD / "mapgen_puppet.sp").read_text()
+
+
+# The ConCommand that calls CC_Install_Weapon_Upgrade, read from the ConCommand constructor call in the
+# static initializer of server_srv.so (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483).
+GAME_UPGRADE_COMMAND = "give_upgrade"
+
+
+def test_the_plugin_installs_an_upgrade_with_the_games_command() -> None:
+    source = (SOURCEMOD / "mapgen_magazine.inc").read_text()
+    sent = re.findall(r'FakeClientCommand\(client, "([a-z_]+) %s", name\)', source)
+    assert sent == [GAME_UPGRADE_COMMAND]
+    flagged = set(re.findall(r'(?:Get|Set)CommandFlags\("([a-z_]+)"', source))
+    assert flagged == {GAME_UPGRADE_COMMAND}
+
+
+def test_the_plugin_creates_the_magazines_with_the_games_give_ammo_and_logs_a_weapon_without_them() -> None:
+    games = (SOURCEMOD / "mapgen_director.games.txt").read_text()
+    assert '"linux"\t\t"@_ZN10CINSPlayer8GiveAmmoEiib"' in games
+    measure = (SOURCEMOD / "mapgen_measure.inc").read_text()
+    assert 'SDKConf_Signature, "CINSPlayer::GiveAmmo"' in measure
+    source = (SOURCEMOD / "mapgen_magazine.inc").read_text()
+    assert "SDKCall(g_giveAmmo, client, MEASURE_ADD_MAGAZINES, type, true)" in source
+    # The reader's token for a weapon whose ammo uses no magazines.
+    assert source.count('"no_magazines"') == 2

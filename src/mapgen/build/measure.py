@@ -153,8 +153,8 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   median flash duration and alpha that the game set on it; see ``mapgen.build.measure_light``.
 - ``magazine_sequence``: for each pattern of shots and reloads that the magazine run played with one weapon
   and one upgrade (null for none), the reloads in order, each with the rounds of every carried magazine
-  before and after it, the clip, the chambered round and the reload time; see
-  ``mapgen.build.measure_sequence``. Its weapon need not be in the class table.
+  before and after it (null for a weapon whose ammo uses no magazines), the clip, the chambered round and
+  the reload time; see ``mapgen.build.measure_sequence``. Its weapon need not be in the class table.
 
 Throwables are not firearms: their lines and steps name a throwable that the class table need not list. The
 explosive tries of a breakable step name ``blast``, the blast damage the plugin deals, which it does not list
@@ -202,7 +202,7 @@ from mapgen.build.measure_sequence import FIELDS as SEQUENCE_FIELDS
 from mapgen.build.measure_sequence import KIND as SEQUENCE_KIND
 from mapgen.build.measure_sequence import SequenceError, Sequences
 
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 STEP_NAMES = (
     "jump",
     "mantle",

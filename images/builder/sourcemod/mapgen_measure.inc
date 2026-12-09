@@ -561,6 +561,7 @@ Handle g_roundCount = null;
 // the gamedata lacks them.
 Handle g_addMags = null;
 Handle g_resupply = null;
+Handle g_giveAmmo = null;
 Handle g_getMaxClip = null;
 // The classname of the weapon the puppet held when the measurements began.
 char g_measureFirst[64];
@@ -615,7 +616,8 @@ void MeasurePrepareSwitch()
 }
 
 // Prepares the calls of CINSWeaponMagazines::RoundCount() and AddMags(int count) on the player's
-// magazine object of an ammo type (MeasureMagazines), of CINSPlayer::Resupply() and of the weapon's
+// magazine object of an ammo type (MeasureMagazines), of CINSPlayer::Resupply(), of
+// CINSPlayer::GiveAmmo(count, ammoType, suppressSound) and of the weapon's
 // CBaseCombatWeapon::GetMaxClip1(), from mapgen_director.games.
 void MeasurePrepareMagazines()
 {
@@ -640,6 +642,15 @@ void MeasurePrepareMagazines()
     if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CINSPlayer::Resupply"))
     {
         g_resupply = EndPrepSDKCall();
+    }
+    StartPrepSDKCall(SDKCall_Player);
+    if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CINSPlayer::GiveAmmo"))
+    {
+        PrepSDKCall_AddParameter(SDKType_PlainOldData, SDKPass_Plain);
+        PrepSDKCall_AddParameter(SDKType_PlainOldData, SDKPass_Plain);
+        PrepSDKCall_AddParameter(SDKType_Bool, SDKPass_Plain);
+        PrepSDKCall_SetReturnInfo(SDKType_PlainOldData, SDKPass_Plain);
+        g_giveAmmo = EndPrepSDKCall();
     }
     StartPrepSDKCall(SDKCall_Entity);
     if (PrepSDKCall_SetFromConf(conf, SDKConf_Virtual, "CBaseCombatWeapon::GetMaxClip1"))

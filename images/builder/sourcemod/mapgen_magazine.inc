@@ -6,10 +6,11 @@
 // mapgen_puppet_measure_weapons. The step has one try with no upgrade, then one try for each theater
 // upgrade name of mapgen_puppet_measure_sequence_upgrades, in that order. Each try stands at measure_reload,
 // strips the puppet, gives the weapon and switches to it, as a reload try does. Once the weapon is idle the
-// try installs its upgrade on the active weapon with the game's install_weapon_upgrade command, which takes
-// a theater upgrade name (CC_Install_Weapon_Upgrade at 0x6c7970 of server_srv.so, sha256
-// 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483, finds the name in the theater's upgrade
-// table and calls CINSWeapon::InstallWeaponUpgrade). It runs only with sv_cheats on, and the server runs
+// try installs its upgrade on the active weapon with the game's give_upgrade command, which takes a theater
+// upgrade name (the ConCommand give_upgrade runs CC_Install_Weapon_Upgrade at 0x6c7970 of server_srv.so,
+// sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483, which finds the name in the
+// theater's upgrade table and calls CINSWeapon::InstallWeaponUpgrade; its usage text names it
+// install_weapon_upgrade, but no command has that name). It runs only with sv_cheats on, and the server runs
 // a command a client sends only with FCVAR_GAMEDLL_FOR_REMOTE_CLIENTS, so the try sets both for that one
 // command and puts them back, as the damage tries do for give_gear. The upgrade holds when the weapon has
 // one more filled entry of m_upgradeSlots than before (an empty entry is 0 or 255, the 8-bit marker tug2's
@@ -18,7 +19,11 @@
 // server starts, so the failure line shows only a weapon that refuses the upgrade.
 //
 // Then the try fills the reserve and the carried magazines (MeasureFillReserve, MeasureAddMagazines with
-// the weapon's magazine size, read after the upgrade) and plays mapgen_puppet_measure_sequence_pattern:
+// the weapon's magazine size, read after the upgrade). The game creates a player's magazine object of an
+// ammo type only on its first use, so a weapon given to a puppet whose kit never held that ammo has none:
+// the try first gives MEASURE_ADD_MAGAZINES magazines with the game's CINSPlayer::GiveAmmo, which creates
+// the object for an ammo type with AMMO_USE_MAGAZINES. When there is still no object, the ammo uses no
+// magazines (a revolver's) and both lists of each line are no_magazines. and plays mapgen_puppet_measure_sequence_pattern:
 // comma-separated entries, "fire N" or "reload". fire N taps the trigger, a rising edge each time the
 // weapon can fire, until the clip dropped N times or the magazine is empty. reload presses reload once the
 // weapon is idle and waits until m_bInReload is 0 again with a loaded clip, after it was seen set. Each
@@ -27,7 +32,7 @@
 // weapon has no such prop), the seconds from the press to the end, and the rounds of each magazine in the
 // player's CINSWeaponMagazines list (MeasureReadMagazines, in list order) before the press and at the end.
 // A reload that is not seen within MAGAZINE_START_SECONDS fails with no_reload; one that has not ended
-// within MEASURE_RELOAD_SECONDS fails with reload_timeout; a list that does not read fails with
+// within MEASURE_RELOAD_SECONDS fails with reload_timeout; an object whose list does not read fails with
 // unreadable_magazines.
 
 // The most upgrades of one run (the reader's and the engine check's limit) and pattern entries.
@@ -40,6 +45,8 @@
 
 ConVar g_magazineUpgrades;
 ConVar g_magazinePattern;
+// Whether the weapon of the try has no magazines (MagazineCreate), so its lists are no_magazines.
+bool g_magazineNone;
 // The upgrade of each try ("none" for the try with none).
 char g_tryUpgrade[MEASURE_MAX_TRIES][64];
 // The parsed pattern: rounds to fire for a fire entry, 0 for a reload.
@@ -165,15 +172,15 @@ bool MagazineInstall(int client, int weapon, const char[] name)
     {
         cheats.IntValue = 1;
     }
-    int flags = GetCommandFlags("install_weapon_upgrade");
+    int flags = GetCommandFlags("give_upgrade");
     if (flags != INVALID_FCVAR_FLAGS)
     {
-        SetCommandFlags("install_weapon_upgrade", flags | DAMAGE_CLIENT_CAN_RUN);
+        SetCommandFlags("give_upgrade", flags | DAMAGE_CLIENT_CAN_RUN);
     }
-    FakeClientCommand(client, "install_weapon_upgrade %s", name);
+    FakeClientCommand(client, "give_upgrade %s", name);
     if (flags != INVALID_FCVAR_FLAGS)
     {
-        SetCommandFlags("install_weapon_upgrade", flags);
+        SetCommandFlags("give_upgrade", flags);
     }
     if (cheats != null)
     {
@@ -183,6 +190,28 @@ bool MagazineInstall(int client, int weapon, const char[] name)
     LogToGame("mapgen_puppet measure_sequence_upgrade uid=%d weapon=%s upgrade=%s command=%d slots_before=%d slots_after=%d",
         GetClientUserId(client), g_tryWeapon[g_measureTry], name, flags != INVALID_FCVAR_FLAGS, before, after);
     return before >= 0 && after == before + 1;
+}
+
+// Whether the puppet has a magazine object of `weapon`'s ammo type. Without one it gives
+// MEASURE_ADD_MAGAZINES magazines with the game's CINSPlayer::GiveAmmo, which creates the object only for
+// ammo that uses magazines. Without that call it answers true, so an object that is missing then still
+// fails the try with unreadable_magazines instead of passing for a weapon with no magazines.
+bool MagazineCreate(int client, int weapon)
+{
+    if (MeasureMagazines(client, weapon) != Address_Null || g_giveAmmo == null)
+    {
+        return true;
+    }
+    int type = MeasureAmmoType(client, weapon);
+    if (type < 0)
+    {
+        return true;
+    }
+    SDKCall(g_giveAmmo, client, MEASURE_ADD_MAGAZINES, type, true);
+    bool created = MeasureMagazines(client, weapon) != Address_Null;
+    LogToGame("mapgen_puppet measure_sequence_give_ammo uid=%d weapon=%s type=%d magazines=%d",
+        GetClientUserId(client), g_tryWeapon[g_measureTry], type, created);
+    return created;
 }
 
 // m_bChamberedRound of `weapon`: 1 or 0, -1 when the weapon has no such prop.
@@ -230,6 +259,7 @@ void MagazineAct(int client, int &buttons, float now, const char[] map, int uid)
             MeasureFail(client, "no_max_clip");
             return;
         }
+        g_magazineNone = !MagazineCreate(client, weapon);
         MeasureFillReserve(client, weapon);
         MeasureAddMagazines(client, weapon, false);
         g_magazineAt = 0;
@@ -295,7 +325,11 @@ void MagazineAct(int client, int &buttons, float now, const char[] map, int uid)
             }
             return;
         }
-        if (!MeasureReadMagazines(MeasureMagazines(client, weapon), g_magazineBefore, sizeof(g_magazineBefore)))
+        if (g_magazineNone)
+        {
+            strcopy(g_magazineBefore, sizeof(g_magazineBefore), "no_magazines");
+        }
+        else if (!MeasureReadMagazines(MeasureMagazines(client, weapon), g_magazineBefore, sizeof(g_magazineBefore)))
         {
             MeasureFail(client, "unreadable_magazines");
             return;
@@ -325,7 +359,11 @@ void MagazineAct(int client, int &buttons, float now, const char[] map, int uid)
     if (g_magazineInReload && !InReload(weapon) && clip > 0)
     {
         char after[MEASURE_LIST_MAGAZINES * 5 + 1];
-        if (!MeasureReadMagazines(MeasureMagazines(client, weapon), after, sizeof(after)))
+        if (g_magazineNone)
+        {
+            strcopy(after, sizeof(after), "no_magazines");
+        }
+        else if (!MeasureReadMagazines(MeasureMagazines(client, weapon), after, sizeof(after)))
         {
             MeasureFail(client, "unreadable_magazines");
             return;
