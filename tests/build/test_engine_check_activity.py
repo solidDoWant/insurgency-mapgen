@@ -694,3 +694,11 @@ def test_a_step_that_keeps_writing_damage_lines_does_not_time_out_before_it_ends
     acts, _ = _setup(tmp_path, {**RUNS, "measure-2": [*steps, _step("damage", "weapon_m1"), DONE]}, step_seconds=2.0)
     result = _check(acts)
     assert {run.name: run.status for run in result.runs}["measure-2"] == "ok", result.errors
+
+
+def test_the_result_names_the_builder_image_of_the_worker_that_ran_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MAPGEN_BUILDER_TAG", "sha-0123456789ab")
+    acts, _folder = _setup(tmp_path, RUNS)
+    assert _check(acts).builder_tag == "sha-0123456789ab"

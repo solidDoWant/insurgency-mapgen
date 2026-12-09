@@ -1873,3 +1873,14 @@ def test_baseline_puppet_stuck_next_to_a_door_names_it_and_the_summary_keeps_the
 def test_the_recordings_of_the_puppet_rounds_are_artifacts_a_baseline_serves() -> None:
     for number in range(1, pt.MAX_ROUNDS + 1):
         assert recording_name(number) in gateway.BASELINE_ARTIFACT_NAMES
+
+
+def test_write_summary_keeps_the_builder_tag_of_the_worker_that_ran_the_game(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MAPGEN_BUILDER_TAG", "sha-newnewnewnew")
+    acts = BuildActivities(paths(tmp_path))
+    summary = BuildSummary(build_id=BUILD, map_name=MAP, state="failed", builder_tag="sha-oldoldoldold")
+    run(acts.write_summary, SummaryInput(summary=summary))
+    written = json.loads((tmp_path / "artifacts" / BUILD / "summary.json").read_text())
+    assert written["builder_tag"] == "sha-oldoldoldold"

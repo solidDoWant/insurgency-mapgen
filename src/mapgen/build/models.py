@@ -609,6 +609,9 @@ class EngineCheckResult:
     files: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     started_epoch: float | None = None
+    # The builder image tag of the worker that ran the check; the engine-check pool can run an older image
+    # than the worker that writes the summary.
+    builder_tag: str | None = None
     schema_version: int = SCHEMA_VERSION
 
 
