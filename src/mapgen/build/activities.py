@@ -55,6 +55,7 @@ from mapgen.build.compile_log import read_compile_log, spec_ids_of_faults
 from mapgen.build.measure import to_json as measure_json
 from mapgen.build.models import (
     ARTIFACTS_ROOT,
+    ENGINE_CHECK_OPTION_KEYS,
     CompileInput,
     CompileResult,
     EngineCheckInput,
@@ -515,6 +516,17 @@ def _write_theater_compare(folder: Path, theater: th.Theater, measure: dict[str,
     comparison = tcmp.compare(json.loads(th.report_json(theater)), measure)
     (folder / ec.THEATER_COMPARE_FILE).write_text(tcmp.to_json(comparison), encoding="utf-8")
     return [ec.THEATER_COMPARE_FILE]
+
+
+def _refuse_unknown_options(request: EngineCheckInput) -> None:
+    """Raise a non-retryable error naming each ``options.json`` key this worker does not know."""
+    unknown = sorted(set(request.option_keys) - ENGINE_CHECK_OPTION_KEYS)
+    if unknown:
+        raise ApplicationError(
+            f"this worker (builder {builder_tag(os.environ) or 'unknown'}) does not know the engine-check "
+            f"option {', '.join(unknown)}: it runs an older image than the gateway",
+            non_retryable=True,
+        )
 
 
 class BuildActivities:
@@ -1696,6 +1708,7 @@ class BuildActivities:
 
     def _engine_plan(self, request: EngineCheckInput) -> tuple[list[list[ec.EngineRun]], th.Theater | None]:
         """The lanes of the check, and the theater the server plays (``None`` when the server has none)."""
+        _refuse_unknown_options(request)
         found = tc.read_theater(self.paths.server_root / pt.GAME / th.VPK_NAME, request.theater)
         slots = None if found is None else tc.weapon_slots(found, sorted(request.weapons))
         work = None

@@ -75,3 +75,12 @@ The service accepts compile-only builds (`rounds: 0`) and a full build that reus
 The gateway never answers 401 to a valid token while it starts or stops. Until it has read the token file, every call answers 503 and `/healthz` answers 503. The readiness probe calls `/healthz`, so the new pod gets traffic only after it has its token and can reach Temporal. When a pod stops, a `preStop` wait of 10 seconds lets requests in flight finish. The build client retries 503 with a growing wait; it does not retry 401.
 
 After the next deploy, check that a merge to `master` during an aim check gives no 401 on the log fetches.
+
+## Engine checks that meet a worker from an older image
+
+Right after a deploy, an engine-check worker from the old image can still take an engine check. The build fails at once in two cases:
+
+- The worker does not know an `options.json` key of the request. The error names the key and says the worker runs an older image than the gateway.
+- The result has no builder tag, or a tag that differs from the gateway's. The error reads `the engine check ran on builder <tag>, but the gateway runs <tag>`, and names both tags.
+
+In both cases, wait for the deploy to finish (`./scripts/agents/wait-deploy.sh`) and build again. The build record's `builder_tag` is the tag of the worker that ran the game.

@@ -14,13 +14,15 @@ from typing import Any
 
 import pytest
 from srctools.vpk import VPK
+from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
 from mapgen.build import activities
 from mapgen.build import engine_check as ec
 from mapgen.build import playtest as pt
 from mapgen.build.activities import BuildActivities, WorkerPaths
-from mapgen.build.models import EngineCheckInput, EngineCheckResult
+from mapgen.build.gateway import EngineCheckOptions
+from mapgen.build.models import ENGINE_CHECK_OPTION_KEYS, EngineCheckInput, EngineCheckResult
 from mapgen.build.plugin_source import source_sha256
 
 BUILD = "build-01ENGINECHECK"
@@ -702,3 +704,20 @@ def test_the_result_names_the_builder_image_of_the_worker_that_ran_the_check(
     monkeypatch.setenv("MAPGEN_BUILDER_TAG", "sha-0123456789ab")
     acts, _folder = _setup(tmp_path, RUNS)
     assert _check(acts).builder_tag == "sha-0123456789ab"
+
+
+def test_a_request_with_an_option_key_the_worker_does_not_know_is_refused_and_names_the_key(
+    tmp_path: Path,
+) -> None:
+    acts, _ = _setup(tmp_path, RUNS)
+    request = EngineCheckInput(
+        build_id=BUILD, map_name=MAP, weapons=WEAPONS, option_keys=["map_name", "weapons", "future_run"]
+    )
+    with pytest.raises(ApplicationError, match="future_run") as raised:
+        asyncio.run(ActivityEnvironment().run(acts.engine_check, request))
+    assert raised.value.non_retryable
+    assert not (tmp_path / "seen.jsonl").exists()
+
+
+def test_every_option_key_the_gateway_accepts_is_one_the_worker_knows() -> None:
+    assert set(EngineCheckOptions.model_fields) == ENGINE_CHECK_OPTION_KEYS

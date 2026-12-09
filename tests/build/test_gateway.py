@@ -98,6 +98,7 @@ COMPILED: list[str] = []
 FROM_BUILD: dict[str, str | None] = {}
 ROUNDS_ASKED: dict[str, int] = {}
 # The weapon table the engine_check activity received, by build id.
+ENGINE_REQUESTS: dict[str, EngineCheckInput] = {}
 ENGINE_WEAPONS: dict[str, dict[str, str]] = {}
 PLUGIN_HASH = "ab" * 32
 
@@ -161,6 +162,7 @@ def activities(root: Path, compile_status: str) -> list[Callable[..., Any]]:
     @activity.defn(name="engine_check")
     async def engine_check(arg: EngineCheckInput) -> EngineCheckResult:
         ENGINE_WEAPONS[arg.build_id] = dict(arg.weapons)
+        ENGINE_REQUESTS[arg.build_id] = arg
         folder = root / arg.build_id
         for name in ("measure.json", "aim.json", "engine-aim.log", f"{arg.map_name}.bsp"):
             (folder / name).write_text("made-by-this-test\n")
@@ -1091,6 +1093,25 @@ def test_a_gateway_without_its_token_answers_503_and_is_not_ready(tmp_path: Path
 
 FIXTURE = "fixture_measure"
 CHECK_WEAPONS = {"weapon_m4a1": "rifle", "weapon_m590": "shotgun"}
+
+
+def test_an_engine_check_request_carries_the_option_keys_and_the_gateways_builder_tag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MAPGEN_BUILDER_TAG", "sha-0123456789ab")
+
+    async def go() -> None:
+        async with gateway(tmp_path) as (http, client):
+            files = engine_check_files(theater="th")
+            resp = await http.post("/engine-checks", data=make_tar(files), headers=AUTH)
+            assert resp.status == 202, await resp.text()
+            build_id = (await resp.json())["build_id"]
+            await finished(http, client, build_id)
+            sent = ENGINE_REQUESTS[build_id]
+            assert sent.option_keys == ["map_name", "theater", "weapons"]
+            assert sent.gateway_builder_tag == "sha-0123456789ab"
+
+    asyncio.run(go())
 
 
 def engine_check_files(**options: Any) -> dict[str, bytes]:
