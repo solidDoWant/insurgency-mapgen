@@ -1995,8 +1995,21 @@ class MasterGuardTest(unittest.TestCase):
         gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: superseded,
                                                         self.B: green(1, "run-b")})
         gh.changes[self.C] = (self.B, ["tests/sim/test_walk.py"])
+        gh.changes[self.D] = (self.C, ["docs/user/x.md"])
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.C))
+
+    def test_the_failing_runs_own_commit_is_the_culprit_before_a_superseded_commit_tied_by_data(self):
+        superseded = [push_run(20, "success", "run-c"),
+                      stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c")]
+        gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: superseded,
+                                                        self.B: green(1, "run-b")})
+        gh.changes[self.C] = (self.B, ["tests/fixtures/fixture_measure/fixture_measure.nav"])
+        gh.changes[self.D] = (self.C, ["tests/sim/test_walk.py"])
+        gh.inputs[self.C] = {"tests/sim/test_walk.py": ["tests/sim/test_walk.py",
+                                                        "tests/fixtures/fixture_measure/fixture_measure.nav"]}
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.D))
 
     def test_a_cancelled_run_with_no_failed_stage_stays_cancelled(self):
         runs = [push_run(20, "cancelled", "run-c"), stage_run(21, "unit", "cancelled", "stopped", "run-c"),

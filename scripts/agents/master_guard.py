@@ -182,7 +182,7 @@ def classify(runs: list[dict]) -> dict:
         conclusion == "skipped" and any(is_superseded(r) for r in [push, *latest.values()])
     ):
         # A newer master commit took over before any stage ran: this run proves nothing about its commit.
-        return {"kind": "cancelled", **base}
+        return {"kind": "cancelled", "superseded": True, **base}
     if conclusion in ("success", "neutral", "skipped"):
         return {"kind": "success", **base}
     cancelled = conclusion == "cancelled"
@@ -471,7 +471,12 @@ class MasterGuard:
             row.append((sha, older))
         cancelled = [sha for sha, v in row if v["kind"] == "cancelled"]
         culprit = newest_red
+        # The failing run's own commit comes first: a superseded commit before it is a candidate only when the
+        # merge of the run's own commit changed no input of a failing test.
+        head_tied = self.tied_to(newest_red, verdict)
         for sha, v in reversed(row):  # oldest first
+            if v.get("superseded") and head_tied:
+                continue
             hidden = v["kind"] in ("cancelled", "selective")
             if v["kind"] == "test" or (hidden and self.tied_to(sha, verdict, strict=True)):
                 culprit = sha
