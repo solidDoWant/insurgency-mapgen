@@ -36,7 +36,9 @@ MAX_DISTANCE = 100000.0
 _LINE = re.compile(r"mapgen_puppet aim_range (?P<rest>.*)$")
 _PAIR = re.compile(r"^(?P<key>[a-z_]{1,16})=(?P<value>[A-Za-z0-9_.,\-]{1,96})$")
 _NAME = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
-_FIELDS = {"uid", "weapon", "distance", "drawn", "pos", "eye", "view", "t", "fire_tick", "tick"}
+_FIELDS = {"uid", "weapon", "distance", "drawn", "pos", "eye", "view", "t"}
+_TICK_LINE = re.compile(r"mapgen_puppet aim_range_tick (?P<rest>.*)$")
+_TICK_FIELDS = {"weapon", "distance", "fire_tick", "tick"}
 
 
 class AimRangeError(ValueError):
@@ -56,8 +58,8 @@ def _numbers(text: str, count: int, key: str) -> tuple[float, ...]:
     return values
 
 
-def _parse(text: str) -> tuple[str, float, tuple[float, float], float, float, int] | None:
-    """The (weapon, distance, drawn, yaw error, pitch error, delay in ticks) of an ``aim_range`` line, or None."""
+def _parse(text: str) -> tuple[str, float, tuple[float, float], float, float] | None:
+    """The (weapon, distance, drawn, yaw error, pitch error) of an ``aim_range`` line, or None."""
     if len(text) > MAX_LINE:
         raise AimRangeError("aim_range line too long")
     match = _LINE.search(text)
@@ -81,6 +83,27 @@ def _parse(text: str) -> tuple[str, float, tuple[float, float], float, float, in
     view_pitch, view_yaw = _numbers(fields["view"], 2, "view")
     if not -90.0 <= view_pitch <= 90.0:
         raise AimRangeError(f"view pitch {view_pitch} is outside -90..90")
+    bullet_pitch, bullet_yaw = _bullet_angles(_numbers(fields["eye"], 3, "eye"), _numbers(fields["pos"], 3, "pos"))
+    return weapon, distance, (drawn_yaw, drawn_pitch), _wrap(bullet_yaw - view_yaw), bullet_pitch - view_pitch
+
+
+def _parse_tick(text: str) -> tuple[str, float, int] | None:
+    """The (weapon, distance, ticks from trigger to strike) of an ``aim_range_tick`` line, or None."""
+    if len(text) > MAX_LINE:
+        raise AimRangeError("aim_range_tick line too long")
+    match = _TICK_LINE.search(text)
+    if match is None:
+        return None
+    fields: dict[str, str] = {}
+    for token in match.group("rest").split():
+        pair = _PAIR.match(token)
+        if pair is None:
+            raise AimRangeError(f"malformed field {token[:40]!r}")
+        fields[pair.group("key")] = pair.group("value")
+    if set(fields) != _TICK_FIELDS:
+        raise AimRangeError(f"aim_range_tick line has fields {sorted(fields)}, wants {sorted(_TICK_FIELDS)}")
+    if _NAME.match(fields["weapon"]) is None:
+        raise AimRangeError(f"weapon {fields['weapon'][:40]!r} is not a classname")
     ticks = []
     for key in ("fire_tick", "tick"):
         if not fields[key].isdecimal():
@@ -88,15 +111,8 @@ def _parse(text: str) -> tuple[str, float, tuple[float, float], float, float, in
         ticks.append(int(fields[key]))
     if ticks[1] < ticks[0]:
         raise AimRangeError("the strike tick is before the trigger tick")
-    bullet_pitch, bullet_yaw = _bullet_angles(_numbers(fields["eye"], 3, "eye"), _numbers(fields["pos"], 3, "pos"))
-    return (
-        weapon,
-        distance,
-        (drawn_yaw, drawn_pitch),
-        _wrap(bullet_yaw - view_yaw),
-        bullet_pitch - view_pitch,
-        ticks[1] - ticks[0],
-    )
+    (distance,) = _numbers(fields["distance"], 1, "distance")
+    return fields["weapon"], round(distance, 2) + 0.0, ticks[1] - ticks[0]
 
 
 def _axis(measured: list[float], drawn: list[float]) -> dict[str, float]:
@@ -109,28 +125,36 @@ def _axis(measured: list[float], drawn: list[float]) -> dict[str, float]:
 
 def read_aim_range(lines: Iterable[str]) -> dict[str, object]:
     """The aim-range document: per weapon and distance, the deviation of each axis and the shot count."""
-    groups: dict[tuple[str, float], list[tuple[float, float, float, float, int]]] = {}
+    groups: dict[tuple[str, float], list[tuple[float, float, float, float]]] = {}
+    delays: dict[tuple[str, float], list[int]] = {}
     for number, text in enumerate(lines, start=1):
         try:
             parsed = _parse(text.rstrip("\n"))
         except AimRangeError as exc:
             raise AimRangeError(f"line {number}: {exc}") from exc
         if parsed is None:
+            try:
+                tick = _parse_tick(text.rstrip("\n"))
+            except AimRangeError as exc:
+                raise AimRangeError(f"line {number}: {exc}") from exc
+            if tick is not None:
+                delays.setdefault((tick[0], tick[1]), []).append(tick[2])
             continue
-        weapon, distance, drawn, yaw, pitch, delay = parsed
-        groups.setdefault((weapon, round(distance, 2) + 0.0), []).append((yaw, pitch, drawn[0], drawn[1], delay))
+        weapon, distance, drawn, yaw, pitch = parsed
+        groups.setdefault((weapon, round(distance, 2) + 0.0), []).append((yaw, pitch, drawn[0], drawn[1]))
     entries: list[dict[str, object]] = []
     for (weapon, distance), shots in sorted(groups.items()):
-        entries.append(
-            {
-                "weapon": weapon,
-                "distance": distance,
-                "shots": len(shots),
-                "yaw": _axis([s[0] for s in shots], [s[2] for s in shots]),
-                "pitch": _axis([s[1] for s in shots], [s[3] for s in shots]),
-                "delay_ticks": {"min": min(s[4] for s in shots), "max": max(s[4] for s in shots)},
-            }
-        )
+        entry: dict[str, object] = {
+            "weapon": weapon,
+            "distance": distance,
+            "shots": len(shots),
+            "yaw": _axis([s[0] for s in shots], [s[2] for s in shots]),
+            "pitch": _axis([s[1] for s in shots], [s[3] for s in shots]),
+        }
+        if (weapon, distance) in delays:
+            ticks = delays[(weapon, distance)]
+            entry["delay_ticks"] = {"min": min(ticks), "max": max(ticks)}
+        entries.append(entry)
     return {"schema_version": SCHEMA_VERSION, "groups": entries}
 
 
