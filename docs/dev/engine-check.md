@@ -34,6 +34,8 @@ Each angle is the drawn offset plus the spread of the weapon. So `mapgen.build.a
 
 A comparison passes when the value is inside a chi-square bound for the shot count. This bound is the range that the standard deviation of that many normal shots falls in, 95% of the time. The 95% is for the whole check: the check splits it over its 20 comparisons. So a correct engine fails the check 5% of the time at most. With 60 shots, the bound is about 26% under to 29% over the expected value. A distance with fewer than 30 shots on its wall has no data.
 
+Each `aim_range` line also holds the server tick of the trigger press and of the strike. `aim_range.json` gives the least and the most delay in ticks for each distance (`delay_ticks`). If the delay is the same at 250 and at 3000 units, bullets are hitscan. If it grows with the distance, bullets travel, and the delay and the distance give their speed.
+
 Every run plays at `host_timescale 4`. The plugin measures in game time, so the values do not change with the timescale.
 
 Before the round starts, each run sends `log on` and `sv_logecho 1` to the server. The plugin writes its measurement lines only to the game log. Without `log on`, the server drops them. `sv_logecho 1` copies them to the console, which the run reads.

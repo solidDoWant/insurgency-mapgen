@@ -13,7 +13,13 @@ from mapgen.build.aim_range import AimRangeError, main, read_aim_range, to_json
 
 
 def _line(
-    weapon: str, distance: float, drawn: tuple[float, float], view: tuple[float, float], eye_z: float = 64.0
+    weapon: str,
+    distance: float,
+    drawn: tuple[float, float],
+    view: tuple[float, float],
+    *,
+    eye_z: float = 64.0,
+    delay: int = 0,
 ) -> str:
     # The bullet struck along the view turned by the drawn offset (yaw, pitch).
     yaw, pitch = math.radians(view[1] + drawn[0]), math.radians(view[0] + drawn[1])
@@ -26,6 +32,7 @@ def _line(
         f"L 12/03/2026 - 10:00:00: mapgen_puppet aim_range uid=2 weapon={weapon} distance={distance:.1f}"
         f" drawn={drawn[0]:.4f},{drawn[1]:.4f} pos={pos[0]:.4f},{pos[1]:.4f},{pos[2]:.4f}"
         f" eye=0.00,0.00,{eye_z:.2f} view={view[0]:.2f},{view[1]:.2f} t=1.25"
+        f" fire_tick=1000 tick={1000 + delay}"
     )
 
 
@@ -73,6 +80,9 @@ def test_residual_follows_the_aim_the_engine_added_beyond_the_drawn_offset() -> 
         lambda s: s.replace("weapon=w", "weapon=a/b"),
         lambda s: s.replace("eye=0.00,0.00,64.00", "eye=nan,0.00,64.00"),
         lambda s: s.replace("distance=500.0", "distance=-5"),
+        lambda s: s.replace("tick=1000", "tick=soon"),
+        lambda s: s.replace("tick=1000", "tick=-3"),
+        lambda s: s.replace(" fire_tick=1000", ""),
     ],
 )
 def test_a_malformed_line_stops_the_read_and_names_the_line(mutate) -> None:  # type: ignore[no-untyped-def]
@@ -89,7 +99,7 @@ def test_two_runs_give_the_same_bytes(tmp_path: Path) -> None:
         assert main([str(log), "--out", str(tmp_path / name)]) == 0
         outs.append((tmp_path / name).read_bytes())
     assert outs[0] == outs[1]
-    assert json.loads(outs[0])["schema_version"] == 1
+    assert json.loads(outs[0])["schema_version"] == 2
     assert to_json(read_aim_range(_lines())).encode() == outs[0]
 
 
@@ -98,3 +108,15 @@ def test_main_reports_a_bad_line(tmp_path: Path, capsys: pytest.CaptureFixture[s
     log.write_text("mapgen_puppet aim_range uid=2\n", encoding="utf-8")
     assert main([str(log), "--out", str(tmp_path / "o.json")]) == 1
     assert "line 1" in capsys.readouterr().err
+
+
+def test_delay_ticks_give_the_range_between_trigger_press_and_strike_for_each_distance() -> None:
+    lines = [
+        _line("w", 250.0, (0.0, 0.0), (0.0, 0.0), delay=1),
+        _line("w", 250.0, (0.0, 0.0), (0.0, 0.0), delay=2),
+        _line("w", 3000.0, (0.0, 0.0), (0.0, 0.0), delay=1),
+        _line("w", 3000.0, (0.0, 0.0), (0.0, 0.0), delay=5),
+    ]
+    groups = {g["distance"]: g for g in read_aim_range(lines)["groups"]}  # type: ignore[attr-defined]
+    assert groups[250.0]["delay_ticks"] == {"min": 1, "max": 2}
+    assert groups[3000.0]["delay_ticks"] == {"min": 1, "max": 5}

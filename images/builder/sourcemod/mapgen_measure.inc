@@ -439,6 +439,7 @@ int g_rangeCount[MEASURE_AIM_RANGE_WALLS];
 float g_rangeOffset[MEASURE_AIM_RANGE_SHOTS][2];
 float g_rangeView[3];
 float g_rangeLastShot = -1000.0;
+int g_rangeFireTick = 0; // the server tick of the last trigger press of an aim-distance try
 
 // The puppet that measures in this round, 0 before one is chosen.
 int g_measureClient = 0;
@@ -2606,6 +2607,7 @@ void MeasureWallAct(int client, int &buttons, float elapsed)
     {
         buttons |= INS_ATTACK1;
         g_measureTriggerDown = true;
+        g_rangeFireTick = GetGameTickCount();
     }
     g_measureLastClip = clip;
 }
@@ -3737,8 +3739,8 @@ public void MeasureAimRangeDamage(int victim, int attacker, int inflictor, float
     int shot = g_rangeFirst[wall] + g_measureShots;
     float eye[3];
     GetClientEyePosition(attacker, eye);
-    LogToGame("mapgen_puppet aim_range uid=%d weapon=%s distance=%d drawn=%.3f,%.3f pos=%.2f,%.2f,%.2f eye=%.2f,%.2f,%.2f view=%.2f,%.2f t=%.2f",
+    LogToGame("mapgen_puppet aim_range uid=%d weapon=%s distance=%d drawn=%.3f,%.3f pos=%.2f,%.2f,%.2f eye=%.2f,%.2f,%.2f view=%.2f,%.2f t=%.2f fire_tick=%d tick=%d",
         GetClientUserId(attacker), g_tryWeapon[t], g_rangeDistance[wall], g_rangeOffset[shot][0], g_rangeOffset[shot][1],
         damagePosition[0], damagePosition[1], damagePosition[2], eye[0], eye[1], eye[2], g_rangeView[0], g_rangeView[1],
-        RoundTime());
+        RoundTime(), g_rangeFireTick, GetGameTickCount());
 }

@@ -2033,7 +2033,7 @@ def test_the_aim_range_test_turns_each_shot_by_the_drawn_offset_and_logs_a_line_
     damage = _function(measure, "MeasureAimRangeDamage")
     line = re.search(r'LogToGame\("(mapgen_puppet aim_range [^"]*)"', damage)
     assert line is not None
-    values = (2, "weapon_m4a1", 250, 1.5, -0.5, 6.54, 250.0, 64.0, 0.0, 0.0, 64.0, 0.0, 90.0, 1.0)
+    values = (2, "weapon_m4a1", 250, 1.5, -0.5, 6.54, 250.0, 64.0, 0.0, 0.0, 64.0, 0.0, 90.0, 1.0, 500, 501)
     logged = line.group(1) % values
     document = read_aim_range([f"L 12/05/2026 - 10:00:00: {logged}"])
     assert document["groups"] == [
@@ -2043,8 +2043,11 @@ def test_the_aim_range_test_turns_each_shot_by_the_drawn_offset_and_logs_a_line_
             "shots": 1,
             "yaw": {"measured_std": 0.0, "residual_std": 0.0},
             "pitch": {"measured_std": 0.0, "residual_std": 0.0},
+            "delay_ticks": {"min": 1, "max": 1},
         }
     ]
+    assert "g_rangeFireTick, GetGameTickCount());" in damage
+    assert "g_rangeFireTick = GetGameTickCount();" in _function(measure, "MeasureWallAct")
     assert "g_rangeOffset[shot][0], g_rangeOffset[shot][1]" in damage
     assert "g_rangeView[0], g_rangeView[1]" in damage
 

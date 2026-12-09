@@ -3,9 +3,11 @@
 For each bullet of the range test the plugin logs one ``mapgen_puppet aim_range`` line
 (``docs/dev/puppet-protocol.md``, "Aim range line"): the ``weapon``, the ``distance`` to the struck
 point, ``drawn=YAW,PITCH`` (the aim offset the engine check asked for, in degrees), the struck position
-``pos``, and the puppet's ``eye`` and ``view=PITCH,YAW``. This module groups the lines by weapon and
-distance. Per group and per axis it gives the standard deviation of the measured angle (the bullet
-direction from the eye, less the view) and of the measured angle less the drawn offset, with the shot
+``pos``, the puppet's ``eye`` and ``view=PITCH,YAW``, and the server ticks of the trigger press
+(``fire_tick``) and of the strike (``tick``): the same delay at every distance means the bullet is
+hitscan. This module groups the lines by weapon and distance. Per group and per axis it gives the
+standard deviation of the measured angle (the bullet direction from
+the eye, less the view) and of the measured angle less the drawn offset, with the shot
 count. The standard deviation is the population one, so a group of one shot has 0.
 
 Angles follow the Source engine (``mapgen.build.aim``). The log is untrusted input: a malformed
@@ -26,7 +28,7 @@ from pathlib import Path
 from mapgen.analyze.output import dumps
 from mapgen.build.aim import MIN_DISTANCE, _bullet_angles, _wrap
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 DECIMALS = 3
 MAX_LINE = 512
 MAX_DISTANCE = 100000.0
@@ -34,7 +36,7 @@ MAX_DISTANCE = 100000.0
 _LINE = re.compile(r"mapgen_puppet aim_range (?P<rest>.*)$")
 _PAIR = re.compile(r"^(?P<key>[a-z_]{1,16})=(?P<value>[A-Za-z0-9_.,\-]{1,96})$")
 _NAME = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
-_FIELDS = {"uid", "weapon", "distance", "drawn", "pos", "eye", "view", "t"}
+_FIELDS = {"uid", "weapon", "distance", "drawn", "pos", "eye", "view", "t", "fire_tick", "tick"}
 
 
 class AimRangeError(ValueError):
@@ -54,8 +56,8 @@ def _numbers(text: str, count: int, key: str) -> tuple[float, ...]:
     return values
 
 
-def _parse(text: str) -> tuple[str, float, tuple[float, float], float, float] | None:
-    """The (weapon, distance, drawn, yaw error, pitch error) of an ``aim_range`` line, or None."""
+def _parse(text: str) -> tuple[str, float, tuple[float, float], float, float, int] | None:
+    """The (weapon, distance, drawn, yaw error, pitch error, delay in ticks) of an ``aim_range`` line, or None."""
     if len(text) > MAX_LINE:
         raise AimRangeError("aim_range line too long")
     match = _LINE.search(text)
@@ -79,8 +81,22 @@ def _parse(text: str) -> tuple[str, float, tuple[float, float], float, float] | 
     view_pitch, view_yaw = _numbers(fields["view"], 2, "view")
     if not -90.0 <= view_pitch <= 90.0:
         raise AimRangeError(f"view pitch {view_pitch} is outside -90..90")
+    ticks = []
+    for key in ("fire_tick", "tick"):
+        if not fields[key].isdecimal():
+            raise AimRangeError(f"{key}={fields[key][:20]!r} is not a tick count")
+        ticks.append(int(fields[key]))
+    if ticks[1] < ticks[0]:
+        raise AimRangeError("the strike tick is before the trigger tick")
     bullet_pitch, bullet_yaw = _bullet_angles(_numbers(fields["eye"], 3, "eye"), _numbers(fields["pos"], 3, "pos"))
-    return weapon, distance, (drawn_yaw, drawn_pitch), _wrap(bullet_yaw - view_yaw), bullet_pitch - view_pitch
+    return (
+        weapon,
+        distance,
+        (drawn_yaw, drawn_pitch),
+        _wrap(bullet_yaw - view_yaw),
+        bullet_pitch - view_pitch,
+        ticks[1] - ticks[0],
+    )
 
 
 def _axis(measured: list[float], drawn: list[float]) -> dict[str, float]:
@@ -93,7 +109,7 @@ def _axis(measured: list[float], drawn: list[float]) -> dict[str, float]:
 
 def read_aim_range(lines: Iterable[str]) -> dict[str, object]:
     """The aim-range document: per weapon and distance, the deviation of each axis and the shot count."""
-    groups: dict[tuple[str, float], list[tuple[float, float, float, float]]] = {}
+    groups: dict[tuple[str, float], list[tuple[float, float, float, float, int]]] = {}
     for number, text in enumerate(lines, start=1):
         try:
             parsed = _parse(text.rstrip("\n"))
@@ -101,8 +117,8 @@ def read_aim_range(lines: Iterable[str]) -> dict[str, object]:
             raise AimRangeError(f"line {number}: {exc}") from exc
         if parsed is None:
             continue
-        weapon, distance, drawn, yaw, pitch = parsed
-        groups.setdefault((weapon, round(distance, 2) + 0.0), []).append((yaw, pitch, drawn[0], drawn[1]))
+        weapon, distance, drawn, yaw, pitch, delay = parsed
+        groups.setdefault((weapon, round(distance, 2) + 0.0), []).append((yaw, pitch, drawn[0], drawn[1], delay))
     entries: list[dict[str, object]] = []
     for (weapon, distance), shots in sorted(groups.items()):
         entries.append(
@@ -112,6 +128,7 @@ def read_aim_range(lines: Iterable[str]) -> dict[str, object]:
                 "shots": len(shots),
                 "yaw": _axis([s[0] for s in shots], [s[2] for s in shots]),
                 "pitch": _axis([s[1] for s in shots], [s[3] for s in shots]),
+                "delay_ticks": {"min": min(s[4] for s in shots), "max": max(s[4] for s in shots)},
             }
         )
     return {"schema_version": SCHEMA_VERSION, "groups": entries}
