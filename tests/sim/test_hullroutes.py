@@ -204,3 +204,46 @@ def test_only_stages_the_hull_cuts_off_are_warned_about(caplog: pytest.LogCaptur
         with_hull_links(sim, source.mesh)
     warned = [r.getMessage() for r in caplog.records if "no walk" in r.getMessage()]
     assert warned == ["yard_coop stage 0: no walk the hull passes leads from the attacker spawn to the objective"]
+
+
+def test_a_link_whose_centre_line_meets_a_pillar_is_passed_round_it() -> None:
+    source = _yard("yard_coop")
+    # A pillar on the straight line between the centres of areas 20 and 21, narrower than the gap the hull
+    # needs on one side: the two areas border each other, so a player walks round it.
+    pillar = (378.0, 40.0, 0.0, 390.0, 56.0, 100.0)
+    mesh = _box_mesh([(-200.0, -200.0, -20.0, 580.0, 580.0, 0.0), pillar])
+    sim = with_hull_links(source.sim, mesh)
+    assert (20, 21) not in sim.blocked_links
+    assert (21, 20) not in sim.blocked_links
+
+
+def test_a_link_whose_border_is_walled_off_stays_left_out() -> None:
+    source = _yard("yard_coop")
+    # A wall along the whole border between areas 20 and 21: no way round it.
+    wall = (300.0, 40.0, 0.0, 470.0, 56.0, 100.0)
+    mesh = _box_mesh([(-200.0, -200.0, -20.0, 580.0, 580.0, 0.0), wall])
+    sim = with_hull_links(source.sim, mesh)
+    assert (20, 21) in sim.blocked_links
+    assert (21, 20) in sim.blocked_links
+
+
+def test_an_open_roof_far_above_the_links_does_not_hide_the_floor_under_it() -> None:
+    source = _yard("yard_coop")
+    ground = _box_mesh([(-200.0, -200.0, -20.0, 580.0, 580.0, 0.0)])
+    # One upward-facing sheet 200 units over the floor, with no underside: read as a solid, it would bury the floor.
+    corners = np.array([(-200.0, -200.0, 200.0), (580.0, -200.0, 200.0), (580.0, 580.0, 200.0), (-200.0, 580.0, 200.0)])
+    roof = CollisionMesh(
+        np.concatenate([ground.vertices, corners]),
+        np.concatenate([ground.faces, np.array([[8, 9, 10], [8, 10, 11]], np.int64)]),
+    )
+    sim = with_hull_links(source.sim, roof)
+    assert sim.blocked_links == frozenset()
+
+
+def test_a_link_from_an_area_whose_centre_has_no_room_is_walked_from_its_border() -> None:
+    source = _yard("yard_coop")
+    # A post beside the centre of area 20 leaves no room for the hull there, but the border to area 21 is clear.
+    post = (395.0, -10.0, 0.0, 420.0, 10.0, 100.0)
+    mesh = _box_mesh([(-200.0, -200.0, -20.0, 580.0, 580.0, 0.0), post])
+    sim = with_hull_links(source.sim, mesh)
+    assert (20, 21) not in sim.blocked_links

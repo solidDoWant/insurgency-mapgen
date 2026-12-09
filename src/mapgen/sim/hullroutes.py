@@ -34,21 +34,23 @@ import numpy.typing as npt
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import hullfield
-from mapgen.sim.map import SimMap, SimMapError
+from mapgen.sim.map import SimArea, SimMap, SimMapError
 
 logger = logging.getLogger(__name__)
 
 SCHEMA_NAME: Final = "mapgen.sim.hull-links"
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 _SUFFIX: Final = ".simhull.json"
 # Strides a link walk gets per stride of its straight length.
 _SLACK: Final = 4
 # Links walked in one jitted call: bounds the memory of the batch.
 _CHUNK: Final = 4096
+# Areas further apart than this (units) share no border to walk through.
+TILE_LINK_GAP: Final = 64.0
 # The whole map's links are walked on fields over tiles of this side (units) and height bands of this
 # height (units), by the start of each link.
 TILE: Final = 1024.0
-BAND: Final = 256.0
+BAND: Final = 64.0
 
 
 @functools.partial(jax.jit, static_argnames="strides")
@@ -84,6 +86,24 @@ def _walked(
         )
         passes[first : first + count] = np.asarray(out)[:count]
     return passes
+
+
+@jax.jit
+def _fit_at(floors: jax.Array, free: jax.Array, origin: jax.Array, feet: jax.Array) -> jax.Array:
+    def one(foot: jax.Array) -> jax.Array:
+        fits, _ = hullfield._fits(
+            (floors, free, origin), foot[2], foot[:2], hullfield.STANCE_HEIGHTS[0], hullfield.STEP_HEIGHT
+        )
+        return jnp.asarray(fits)
+
+    out: jax.Array = jax.vmap(one)(feet)
+    return out
+
+
+def _standing(grid: tuple[Any, ...], feet: npt.NDArray[np.float32]) -> npt.NDArray[np.bool_]:
+    """Whether a standing hull fits with its feet at each of `feet` on the field `grid`."""
+    floors, free, origin = (jnp.asarray(g) for g in grid)
+    return np.asarray(_fit_at(floors, free, origin, jnp.asarray(feet)))
 
 
 def _strides(starts: npt.NDArray[np.float32], ends: npt.NDArray[np.float32]) -> int:
@@ -142,6 +162,45 @@ def _stamp(sim: SimMap, mesh: CollisionMesh) -> dict[str, object]:
     }
 
 
+# Where along the border two areas share a link is tried, as fractions of the shared stretch.
+_PORTAL_FRACTIONS: Final = (0.5, 0.2, 0.8)
+
+
+def _plane_height(corners: npt.NDArray[np.float64], x: float, y: float) -> float:
+    """The height at (x, y) of the plane that fits the four `corners` of an area (their mean when the area is
+    too thin to fit one)."""
+    design = np.column_stack([corners[:, 0], corners[:, 1], np.ones(len(corners))])
+    coef, *_ = np.linalg.lstsq(design, corners[:, 2], rcond=None)
+    height = float(coef[0] * x + coef[1] * y + coef[2])
+    return height if math.isfinite(height) else float(corners[:, 2].mean())
+
+
+def _portals(source: SimArea, target: SimArea) -> list[tuple[npt.NDArray[np.float32], npt.NDArray[np.float32]]]:
+    """Feet positions on the border between two areas, each as (on the source's floor, on the target's floor).
+    The straight line between two centres may cross a pillar or a wall end the areas' boxes overlap, while a
+    player walks round it through the border. Empty when the areas share no stretch of border."""
+    a = np.asarray(source.corners, np.float64)
+    b = np.asarray(target.corners, np.float64)
+    lo_a, hi_a, lo_b, hi_b = a[:, :2].min(0), a[:, :2].max(0), b[:, :2].min(0), b[:, :2].max(0)
+    # The axis the areas are apart along; the other axis holds the shared stretch.
+    gap = np.maximum(lo_b - hi_a, lo_a - hi_b)
+    axis = int(np.argmax(gap))
+    other = 1 - axis
+    start, stop = max(lo_a[other], lo_b[other]), min(hi_a[other], hi_b[other])
+    if gap[axis] > TILE_LINK_GAP or stop <= start:
+        return []
+    out = []
+    for fraction in _PORTAL_FRACTIONS:
+        point = np.empty(2)
+        point[other] = start + (stop - start) * fraction
+        # Stand just inside each area, at the border between them.
+        point[axis] = (hi_a[axis] + lo_b[axis]) / 2 if lo_b[axis] >= hi_a[axis] else (lo_a[axis] + hi_b[axis]) / 2
+        here = np.array([*point, _plane_height(a, point[0], point[1])], np.float32)
+        there = np.array([*point, _plane_height(b, point[0], point[1])], np.float32)
+        out.append((here, there))
+    return out
+
+
 def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]]:
     """The links (source, target area ids) of `sim` a standing hull does not pass (`hullfield.link_passable`),
     on fields over tiles of the map."""
@@ -152,6 +211,7 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]
     unknown = sorted({a for pair in pairs for a in pair if a not in index})
     if unknown:
         raise SimMapError(f"simulator map {sim.map_name!r}: links name areas {unknown[:5]} it does not have")
+    areas = {area.id: area for area in sim.areas}
     centers = np.array([area.center for area in sim.areas], np.float32)
     starts = centers[[index[a] for a, _ in pairs]]
     ends = centers[[index[b] for _, b in pairs]]
@@ -168,10 +228,29 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]
         heights = np.concatenate([starts[members, 2], ends[members, 2]])
         box = np.array([tx * TILE - reach, ty * TILE - reach, (tx + 1) * TILE + reach, (ty + 1) * TILE + reach])
         # The heights around the links only, as for a level-0 region: the mesh is not closed everywhere (the
-        # sky sides of brushes are left out), so a surface far above would make the floor under it solid.
-        span = (float(heights.min()) - hullfield.PAD * 4, float(heights.max()) + hullfield.PAD * 4)
+        # sky sides of brushes are left out), so a surface far above would make the floor under it solid. Room
+        # above is one and a half times the padding: more than a standing hull and a step, and a roof or a
+        # high floor over the links stays out of the field.
+        span = (float(heights.min()) - hullfield.PAD * 4, float(heights.max()) + hullfield.PAD * 1.5)
         field = hullfield.build_field(mesh, box, span)
-        passes[members] = _walked((field.floors, field.free, field.origin), starts[members], ends[members], strides)
+        grid = (field.floors, field.free, field.origin)
+        passes[members] = _walked(grid, starts[members], ends[members], strides)
+        # A link the straight walk fails may still be walked through the border of its two areas.
+        failed = [k for k in members if not passes[k]]
+        for fraction in range(len(_PORTAL_FRACTIONS)):
+            tries = [(k, _portals(areas[pairs[k][0]], areas[pairs[k][1]])) for k in failed]
+            tries = [(k, p) for k, p in tries if p]
+            if not tries:
+                break
+            ids = [k for k, _ in tries]
+            first = np.array([p[fraction][0] for _, p in tries], np.float32)
+            second = np.array([p[fraction][1] for _, p in tries], np.float32)
+            # An area whose centre a hull does not fit at (at the foot of a stair, under a low edge) has no walk
+            # from the centre to its border; it is walked from the border.
+            out = _walked(grid, starts[ids], first, strides) | ~_standing(grid, starts[ids])
+            there = out & _walked(grid, second, ends[ids], strides)
+            passes[ids] |= there
+            failed = [k for k in failed if not passes[k]]
     # Routes on a whole map are shortest walks to a target, so a walk enters a part it cannot leave only when
     # its target is there: an objective down a drop the hull cannot climb back up stays reachable. So no
     # strongly connected rule here.
