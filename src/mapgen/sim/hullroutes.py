@@ -45,6 +45,10 @@ _SUFFIX: Final = ".simhull.json"
 _SLACK: Final = 4
 # Links walked in one jitted call: bounds the memory of the batch.
 _CHUNK: Final = 4096
+# Fewest links a walk call is padded to, and the multiple the field's sides are padded up to: a call then
+# compiles for few shapes, however many fields and groups of links a map has.
+_MIN_BATCH: Final = 64
+_GRID_BUCKET: Final = 256
 # Areas further apart than this (units) share no border to walk through.
 TILE_LINK_GAP: Final = 64.0
 # The whole map's links are walked on fields over tiles of this side (units) and height bands of this
@@ -64,16 +68,29 @@ def _walk_links(
     return result
 
 
+def _bucketed(grid: tuple[Any, ...]) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """The field `grid` with its sides padded up to a multiple of `_GRID_BUCKET` cells. Padding cells hold no
+    floor, which a hull cannot stand on, as it cannot beyond the field's edge."""
+    floors, free, origin = (np.asarray(g) for g in grid)
+    nx, ny = floors.shape[:2]
+    pad = ((0, -nx % _GRID_BUCKET), (0, -ny % _GRID_BUCKET), (0, 0))
+    return (
+        jnp.asarray(np.pad(floors, pad, constant_values=-np.inf)),
+        jnp.asarray(np.pad(free, pad)),
+        jnp.asarray(origin),
+    )
+
+
 def _walked(
     grid: tuple[Any, ...], starts: npt.NDArray[np.float32], ends: npt.NDArray[np.float32], strides: int
 ) -> npt.NDArray[np.bool_]:
     """Whether a standing hull passes each link from `starts` to `ends` on the field `grid`."""
     passes = np.zeros(len(starts), np.bool_)
-    floors, free, origin = (jnp.asarray(g) for g in grid)
+    floors, free, origin = _bucketed(grid)
     for first in range(0, len(starts), _CHUNK):
         count = min(_CHUNK, len(starts) - first)
         # Batches are padded to a power of two, so the walk compiles for few sizes.
-        size = 1 << max(count - 1, 0).bit_length()
+        size = max(_MIN_BATCH, 1 << max(count - 1, 0).bit_length())
         pad = ((0, size - count), (0, 0))
         part = slice(first, first + count)
         out = _walk_links(
@@ -102,8 +119,10 @@ def _fit_at(floors: jax.Array, free: jax.Array, origin: jax.Array, feet: jax.Arr
 
 def _standing(grid: tuple[Any, ...], feet: npt.NDArray[np.float32]) -> npt.NDArray[np.bool_]:
     """Whether a standing hull fits with its feet at each of `feet` on the field `grid`."""
-    floors, free, origin = (jnp.asarray(g) for g in grid)
-    return np.asarray(_fit_at(floors, free, origin, jnp.asarray(feet)))
+    floors, free, origin = _bucketed(grid)
+    size = max(_MIN_BATCH, 1 << max(len(feet) - 1, 0).bit_length())
+    padded = np.pad(feet, ((0, size - len(feet)), (0, 0)))
+    return np.asarray(_fit_at(floors, free, origin, jnp.asarray(padded)))[: len(feet)]
 
 
 def _strides(starts: npt.NDArray[np.float32], ends: npt.NDArray[np.float32]) -> int:
