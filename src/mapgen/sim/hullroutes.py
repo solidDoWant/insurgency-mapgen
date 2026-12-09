@@ -151,15 +151,16 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]
     centers = np.array([area.center for area in sim.areas], np.float32)
     starts = centers[[index[a] for a, _ in pairs]]
     ends = centers[[index[b] for _, b in pairs]]
-    strides = _strides(starts, ends)
-    # Each tile's field reaches past the tile by the longest link, so every link from the tile lies on it.
-    reach = hullfield.PAD + strides * hullfield.STRIDE
     tiles: dict[tuple[int, int, int], list[int]] = {}
     for k, (x, y, z) in enumerate(starts):
         key = (math.floor(x / TILE), math.floor(y / TILE), math.floor(z / BAND))
         tiles.setdefault(key, []).append(k)
     passes = np.zeros(len(pairs), np.bool_)
     for (tx, ty, _), members in sorted(tiles.items()):
+        # Strides for the tile's longest link, rounded up to a power of two so the walk compiles for few
+        # shapes; the field reaches past the tile by that length, so every link from the tile lies on it.
+        strides = 1 << (_strides(starts[members], ends[members]) - 1).bit_length()
+        reach = hullfield.PAD + strides * hullfield.STRIDE
         heights = np.concatenate([starts[members, 2], ends[members, 2]])
         box = np.array([tx * TILE - reach, ty * TILE - reach, (tx + 1) * TILE + reach, (ty + 1) * TILE + reach])
         # The heights around the links only, as for a level-0 region: the mesh is not closed everywhere (the
