@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -20,13 +21,24 @@ def _block(name: str, body: str) -> str:
     return f'    "{name}"\n    {{\n{body}\n    }}\n'
 
 
-def theater_text(weapons: dict[str, str], armour: list[str], thrown: frozenset[str] = frozenset()) -> str:
+def theater_text(
+    weapons: dict[str, str],
+    armour: list[str],
+    thrown: frozenset[str] = frozenset(),
+    rpm: dict[str, int] | None = None,
+) -> str:
     """A theater: each weapon with its ammo type, one rifleman class that can carry them all, the armour.
 
-    An ammo type in ``thrown`` has no damage curve, as a grenade's has none.
+    An ammo type in ``thrown`` has no damage curve, as a grenade's has none. ``rpm`` gives the
+    ``rounds_per_minute`` of a weapon; by default every weapon has 600, the others none.
     """
+    rates = dict.fromkeys(weapons, 600) if rpm is None else rpm
     guns = "".join(
-        _block(name, f'        "ammo_clip"\n        {{\n            "ammo_type" "{ammo}"\n        }}')
+        _block(
+            name,
+            f'        "ammo_clip"\n        {{\n            "ammo_type" "{ammo}"\n        }}'
+            + (f'\n        "rounds_per_minute" "{rates[name]}"' if name in rates else ""),
+        )
         for name, ammo in weapons.items()
     )
     ammo = "".join(
@@ -60,8 +72,8 @@ def theater_text(weapons: dict[str, str], armour: list[str], thrown: frozenset[s
     )
 
 
-def _theater(weapons: dict[str, str], armour: list[str]) -> Theater:
-    return load(lambda _name: theater_text(weapons, armour).encode("latin-1"), "t.theater")
+def _theater(weapons: dict[str, str], armour: list[str], rpm: dict[str, int] | None = None) -> Theater:
+    return load(lambda _name: theater_text(weapons, armour, rpm=rpm).encode("latin-1"), "t.theater")
 
 
 def _guns(count: int) -> dict[str, str]:
@@ -72,13 +84,70 @@ def _damage_runs(lanes: list[list[ec.EngineRun]]) -> list[ec.EngineRun]:
     return sorted((r for lane in lanes for r in lane if r.name.startswith("damage-")), key=lambda r: r.name)
 
 
+def _run_pairs(run: ec.EngineRun) -> list[str]:
+    return dict(run.convars)["mapgen_puppet_measure_damage"].split(",")
+
+
+def _run_seconds(run: ec.EngineRun, work: ec.DamageWork) -> float:
+    return ec.planned_seconds([run], WEAPON_TABLE, work)
+
+
 def test_the_pairs_split_into_runs_of_at_most_eight_each_pair_once() -> None:
     work = damage_work(_theater(_guns(17), ["gear_a"]))
     runs = _damage_runs(ec.plan(WEAPON_TABLE, None, work))
-    sizes = [len(dict(r.convars)["mapgen_puppet_measure_damage"].split(",")) for r in runs]
-    assert sizes == [8, 8, 1]
-    given = [p for r in runs for p in dict(r.convars)["mapgen_puppet_measure_damage"].split(",")]
+    sizes = sorted(len(_run_pairs(r)) for r in runs)
+    assert sizes == [5, 6, 6]
+    given = [p for r in runs for p in _run_pairs(r)]
     assert sorted(given) == sorted(f"{w}={a}" for w, a in _guns(17).items())
+
+
+def _stock_like_work() -> ec.DamageWork:
+    """17 pairs and 4 armour items, as the stock theater has, with 3 weapons that cycle by hand."""
+    guns = _guns(17)
+    hand = {"weapon_g08", "weapon_g09", "weapon_g10"}
+    rpm = {name: 700 for name in guns if name not in hand}
+    return damage_work(_theater(guns, ["gear_a", "gear_b", "gear_c", "gear_d"], rpm))
+
+
+def test_a_weapon_without_rounds_per_minute_cycles_by_hand() -> None:
+    assert _stock_like_work().manual == {"weapon_g08", "weapon_g09", "weapon_g10"}
+
+
+def test_no_damage_run_plans_more_than_its_share_of_the_run_limit() -> None:
+    work = _stock_like_work()
+    runs = _damage_runs(ec.plan(WEAPON_TABLE, None, work))
+    assert all(_run_seconds(run, work) <= ec.DAMAGE_RUN_SECONDS for run in runs)
+    # The stock theater's longest damage steps, over 4 items and none: 59 wall seconds for a weapon with a
+    # rate of fire and 167 for one without. Each run stays well below the worker's 600 s limit.
+    measured = [
+        ec.RUN_START_SECONDS + sum(167 if p.split("=")[0] in work.manual else 59 for p in _run_pairs(run))
+        for run in runs
+    ]
+    assert max(measured) <= 600 / 2
+
+
+def test_the_weapons_that_cycle_by_hand_are_spread_over_the_runs() -> None:
+    work = _stock_like_work()
+    runs = _damage_runs(ec.plan(WEAPON_TABLE, None, work))
+    by_hand = [sum(p.split("=")[0] in work.manual for p in _run_pairs(run)) for run in runs]
+    assert max(by_hand) == 1
+
+
+def test_a_run_holds_damage_work_up_to_the_planned_limit_and_not_past_it() -> None:
+    # One armour item and no rate of fire: as many pairs as fit within the run's planned limit share a run.
+    per_pair = 2 * ec.STEP_COST_SECONDS["damage_manual"]
+    count = (ec.DAMAGE_RUN_SECONDS - ec.RUN_START_SECONDS) // per_pair
+    one_run = damage_work(_theater(_guns(count), ["gear_a"], rpm={}))
+    assert len(_damage_runs(ec.plan(WEAPON_TABLE, None, one_run))) == 1
+    over = damage_work(_theater(_guns(count + 1), ["gear_a"], rpm={}))
+    assert len(_damage_runs(ec.plan(WEAPON_TABLE, None, over))) == 2
+
+
+def test_a_pair_longer_than_a_run_may_plan_gets_a_run_of_its_own() -> None:
+    work = damage_work(_theater(_guns(2), [f"gear_{n}" for n in range(8)], rpm={}))
+    assert work.pair_seconds("weapon_g00") > ec.DAMAGE_RUN_SECONDS - ec.RUN_START_SECONDS
+    runs = _damage_runs(ec.plan(WEAPON_TABLE, None, work))
+    assert [len(_run_pairs(r)) for r in runs] == [1, 1]
 
 
 def test_a_damage_run_sets_the_damage_step_and_the_armour_names() -> None:
@@ -170,6 +239,8 @@ def test_a_damage_measurement_line_counts_as_progress_but_other_lines_do_not() -
     assert progress.last_step_at == 7.0
 
 
-def test_the_damage_step_cost_is_the_measured_seconds_of_a_weapon_and_armour_item() -> None:
-    # 17 weapons took 3936 game seconds at timescale 4 for 8 of their 10 tries: 14.5 s a weapon and item.
-    assert ec.STEP_COST_SECONDS["damage"] == round(3936 / 4 / 17 * 10 / 8 / 5)
+def test_the_damage_step_costs_are_the_measured_seconds_of_a_weapon_and_armour_item() -> None:
+    # The longest damage steps of the stock theater, 4 armour items and none, at timescale 4: 236 game
+    # seconds for a weapon with a rate of fire, 668 for a bolt action.
+    assert ec.STEP_COST_SECONDS["damage"] == math.ceil(236 / 4 / 5)
+    assert ec.STEP_COST_SECONDS["damage_manual"] == math.ceil(668 / 4 / 5)

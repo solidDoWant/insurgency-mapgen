@@ -4,7 +4,8 @@ The damage tries need ``weapon=ammo`` pairs and the armour items the target wear
 weapon for each ammo type that a Security class can carry (the first by name, so the same theater gives the
 same pairs) and that has a ``damage`` curve (a grenade, a rocket or a charge fires no bullet, so the try
 could not equip or measure it), and the armour items from the theater's ``player_gear`` that scale a hit
-group, or the items the request names.
+group, or the items the request names. A weapon with no positive ``rounds_per_minute`` cycles by hand (a
+bolt action or a pump), so its damage step takes longer and the plan gives it a longer cost.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from mapgen.build.theater_classes import allowed_weapons, security_slots, weapon
 AMMO_TYPE_FIELD = "ammo_clip/ammo_type"
 HIT_GROUP_PREFIX = "damagehitgroups/"
 DAMAGE_CURVE_PREFIX = "damage/"
+RPM_FIELD = "rounds_per_minute"
 
 
 def _name(record: Record, field: str) -> str | None:
@@ -54,8 +56,20 @@ def gear_armour(theater: Theater) -> tuple[str, ...]:
     )
 
 
+def manual_weapons(theater: Theater) -> frozenset[str]:
+    """The weapons of ``theater`` with no positive ``rounds_per_minute``: they cycle by hand."""
+    manual = set()
+    for record in records(theater)["weapons"]:
+        found = record.values.get(RPM_FIELD)
+        rpm = found.value if found is not None else None
+        if not isinstance(rpm, int | float) or rpm <= 0:
+            manual.add(record.name)
+    return frozenset(manual)
+
+
 def damage_work(theater: Theater, armour: Sequence[str] | None = None) -> DamageWork:
     """The damage lane of ``theater``; ``armour`` replaces the armour items the theater gives."""
     pairs = damage_pairs(theater)
     names = tuple(armour) if armour else gear_armour(theater)
-    return DamageWork(pairs, names, weapon_slots(theater, [weapon for weapon, _ in pairs]))
+    weapons = [weapon for weapon, _ in pairs]
+    return DamageWork(pairs, names, weapon_slots(theater, weapons), manual_weapons(theater) & frozenset(weapons))
