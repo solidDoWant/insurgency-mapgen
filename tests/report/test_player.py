@@ -421,3 +421,27 @@ def test_the_player_script_words_the_header_and_filters_by_map() -> None:
 def test_the_player_page_shows_no_viewer_parameter_hint(run: Path, tmp_path: Path) -> None:
     page = _page(run, tmp_path)
     assert "viewer=" not in re.sub(r"<script.*?</script>", "", page, flags=re.S)
+
+
+def test_a_frame_between_keyframes_gets_the_recorded_per_tick_height(run: Path) -> None:
+    path = run / "replays" / "step-00004000.episode-0.light.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert all(frame["tick"] % 10 == 0 for frame in record["keyframes"][:3])
+    record["heights"] = [[32.0 + t % 7, 5.0 + t % 3] for t in range(TICKS)]
+    path.write_text(json.dumps(record), encoding="utf-8")
+    episode = player.player_data(run)["checkpoints"][0]["episodes"][0]
+    assert episode["bot_z"][13] == 32.0 + 13 % 7
+    assert episode["bot_z"] == [32.0 + t % 7 for t in range(TICKS)]
+    assert episode["target_z"] == [5.0 + t % 3 for t in range(TICKS)]
+
+
+def test_a_replay_without_heights_takes_the_height_from_the_floor_under_the_xy(run: Path) -> None:
+    replay = run / "replays" / "step-00004000.json"
+    document = json.loads(replay.read_text(encoding="utf-8"))
+    document["bot"][0] = [[t * 10.0, 0.0] for t in range(TICKS)]
+    document["episode_map"] = [0, 0]
+    document["area_maps"] = [{"areas": [[0.0, 0.0, 10.0], [400.0, 0.0, 80.0]], "links": [[0, 1]]}]
+    replay.write_text(json.dumps(document), encoding="utf-8")
+    episode = player.player_data(run)["checkpoints"][0]["episodes"][0]
+    assert episode["bot_z"][1] == 10.0
+    assert episode["bot_z"][TICKS - 1] == 80.0

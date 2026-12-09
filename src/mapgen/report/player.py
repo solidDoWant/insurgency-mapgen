@@ -124,10 +124,36 @@ def _track(value: Any, length: int | None = None) -> list[list[float]] | None:
     return [[round(float(p[0]), 2), round(float(p[1]), 2)] for p in value]
 
 
-def _heights(value: Any, length: int) -> list[float]:
-    """The z of each point of a track of `length` points; 0 for a point that has no z."""
+def _heights(value: Any, length: int) -> list[float | None]:
+    """The z of each point of a track of `length` points; None for a point that has no z."""
     points = value if isinstance(value, list) and len(value) == length else [None] * length
-    return [round(float(p[2]), 2) if isinstance(p, list) and len(p) >= 3 and _is_num(p[2]) else 0.0 for p in points]
+    return [round(float(p[2]), 2) if isinstance(p, list) and len(p) >= 3 and _is_num(p[2]) else None for p in points]
+
+
+def _recorded_heights(light: Any, length: int) -> tuple[list[float], list[float]] | None:
+    """The per-tick heights `(bot, target)` of a light record, or None when it has none for `length` ticks."""
+    rows = light.get("heights") if isinstance(light, dict) else None
+    if not isinstance(rows, list) or len(rows) != length:
+        return None
+    if not all(isinstance(r, list) and len(r) >= 2 and _is_num(r[0]) and _is_num(r[1]) for r in rows):
+        return None
+    return [round(float(r[0]), 2) for r in rows], [round(float(r[1]), 2) for r in rows]
+
+
+def _floor_under(point: list[float], areas: list[list[float]]) -> float:
+    """The height of the walkable area whose centre is nearest to the xy of `point`; 0 when the map has none."""
+    if not areas:
+        return 0.0
+    return min(areas, key=lambda a: (a[0] - point[0]) ** 2 + (a[1] - point[1]) ** 2)[2]
+
+
+def _fill_heights(entry: dict[str, Any], areas: list[list[float]]) -> None:
+    """Replace each missing height of the bot and target tracks with the floor under its xy."""
+    for track, heights in (("bot", "bot_z"), ("target", "target_z")):
+        entry[heights] = [
+            z if z is not None else _floor_under(point, areas)
+            for z, point in zip(entry[heights], entry[track], strict=True)
+        ]
 
 
 def replay_steps(folder: Path) -> list[int]:
@@ -379,6 +405,10 @@ def player_data(folder: Path) -> dict[str, Any]:
                 light = None
             if light is not None:
                 entry["seed"] = light["seed"]
+                # The recorded height of every tick, not a line between the keyframes.
+                recorded = _recorded_heights(light, len(episode["bot"]))
+                if recorded is not None:
+                    entry["bot_z"], entry["target_z"] = recorded
                 # The policy always aims at the target by turning its view; the line marks the ticks it fires,
                 # bit 0 of an action code (`mapgen.sim.episode_record`).
                 entry["aim"] = [tick[0] & 1 for tick in light["actions"]][: len(episode["bot"])]
@@ -398,6 +428,7 @@ def player_data(folder: Path) -> dict[str, Any]:
             source = maps.get(entry["map"] or "", {})
             entry["map_name"] = source.get("map_name")
             entry["anchor"] = source.get("anchor")
+            _fill_heights(entry, source.get("areas", []))
             if kind == "movement":
                 entry["hits"] = [0] * len(entry["bot"])
             entry["score"] = _scores(entry, kind)
