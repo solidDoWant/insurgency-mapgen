@@ -60,7 +60,7 @@ from mapgen.sim.jaxmotor import (
 )
 from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.micromaps import JITTER, SPACING, MicroMap, micro_maps, split
-from mapgen.sim.ranges import RANGE_RANGE_NAMES, RANGE_NAMES
+from mapgen.sim.ranges import RANGE_BUCKETS, RANGE_NAMES
 from mapgen.sim.regions import SIGHT_GRID, Region, RegionSource, sample_regions
 from mapgen.sim.settings import DEFAULT_KNOBS
 from mapgen.sim.terrain import edge_terrain
@@ -156,7 +156,9 @@ class Level0Config:
     # The share of episodes whose target starts in each range bucket (`mapgen.sim.ranges`), measured from the bot's
     # start; the remainder is drawn without a range rule. A bucket no setup of the drawn map holds falls back to
     # any area (counted in `Setups.range_fallbacks`).
-    range_shares: Mapping[str, float] = field(default_factory=lambda: {name: 1 / len(RANGE_NAMES) for name in RANGE_NAMES})
+    range_shares: Mapping[str, float] = field(
+        default_factory=lambda: {name: 1 / len(RANGE_NAMES) for name in RANGE_NAMES}
+    )
     # Place the target at least `VERTICAL_GAP` above or below the bot when the region has such an area.
     vertical_targets: bool = False
     # Play exactly these maps instead of the configured ones (an exam on given regions).
@@ -1008,7 +1010,7 @@ def _draw(key: jax.Array, config: Level0Config, buckets: jax.Array) -> tuple[Lev
         _reset_batch(
             keys,
             buckets,
-            jnp.asarray([(low, high) for _, low, high in RANGE_RANGE_NAMES], jnp.float32),
+            jnp.asarray([(low, high) for _, low, high in RANGE_BUCKETS], jnp.float32),
             centers,
             neighbors,
             counts,
