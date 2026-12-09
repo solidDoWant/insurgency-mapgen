@@ -231,7 +231,7 @@ STAMP_PATTERN = re.compile(r"L \d\d/\d\d/\d{4} - (?P<h>\d\d):(?P<m>\d\d):(?P<s>\
 # What one planned item costs in wall seconds at ``TIMESCALE``, used only to balance the lanes. They are
 # fitted to the measured play time of the runs (a lane of three rifle, smg and lmg weapons, a lane of a
 # sniper and a shotgun with the jump and mantle tries, the aim run and the fire-control run); the log
-# prints each step's real game time so they can be refreshed. The rack steps are not yet measured: rack
+# prints each step's real game time so they can be refreshed. The rack steps are measured below: rack
 # adds a shot to each pickup and resupply try and a buy and a resupply to each resupply try, and rack_kit
 # adds a respawn and a second firearm, over the costs of the earlier rack tries. The resupply tries now
 # resupply twice without the game's delay, and the kit holds the class's secondary as well.
@@ -241,8 +241,11 @@ STEP_COST_SECONDS = {
     "reload_empty": 17,
     "reload_interrupt": 15,
     "slide": 16,
-    "rack": 18,
-    "rack_kit": 10,
+    # Measured: per weapon, the mean of 5 weapons in a build-service engine check (lmg 56, sniper 72, smg
+    # 40, rifle 48 and shotgun 56 game seconds) over the timescale.
+    "rack": 14,
+    # Measured: 24 game seconds in a build-service engine check over the timescale.
+    "rack_kit": 6,
     # Measured: 12 game seconds (the same in two build-service engine checks) over the timescale.
     "jump": 3,
     # Measured: 356 game seconds in two build-service engine checks over the timescale.
@@ -251,10 +254,12 @@ STEP_COST_SECONDS = {
     # settle and up to a 6 game-second wait for a door that does not open or an open, a pass and a 3
     # game-second wait for one that does.
     "door": 47,
-    # Not yet measured: 8 tries, each a give, a settle at a closed door and 5 taps of the trigger.
-    "door_shot": 20,
-    # Not yet measured: 8 tries, each a respawn, a settle and a few shots or up to 15 game seconds of blast steps.
-    "breakable": 24,
+    # Measured: 24 game seconds in a build-service engine check over the timescale. 8 tries, each a give, a
+    # settle at a closed door and 5 taps of the trigger.
+    "door_shot": 6,
+    # Measured: the blast step (12 game seconds) and the weapon step (8) of a build-service engine check
+    # over the timescale. Each try is a respawn, a settle and a few shots or blast steps.
+    "breakable": 5,
     # Measured: the game seconds of each step in a build-service run over the timescale (ladder 28,
     # ladder_exit 16, crouch 12, crouch_gap 100 for 24 gap tries).
     "ladder": 7,
