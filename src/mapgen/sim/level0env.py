@@ -515,10 +515,11 @@ def _passable(m: MicroMap | Region, grid: tuple[np.ndarray, ...]) -> np.ndarray:
 
 def grounded(state: Level0State, start: jax.Array, end: jax.Array, crouched: jax.Array) -> jax.Array:
     """Where a bot standing at `start` that the motor moved to `end` ends the step. On a map with a hull field,
-    its hull (crouched or standing) moves against the collision mesh: it cannot end inside solid space, climbs
-    at most a stair step and falls down a drop. Without a field it is put on the nav ground (`on_ground`)."""
+    its hull (crouched or standing) moves against the collision mesh (`hullfield.hull_move_substeps`): it cannot
+    end inside solid space, climbs at most a stair step and falls down a drop. Without a field it is put on the
+    nav ground (`on_ground`)."""
     height = jnp.where(crouched, hullfield.STANCE_HEIGHTS[1], hullfield.STANCE_HEIGHTS[0])
-    hull = hullfield.hull_move(
+    hull = hullfield.hull_move_substeps(
         (state.hull_floors[state.map_id], state.hull_free[state.map_id], state.hull_origin), start, end, height
     )
     result: jax.Array = jnp.where(state.has_hull, hull, on_ground(state, end))

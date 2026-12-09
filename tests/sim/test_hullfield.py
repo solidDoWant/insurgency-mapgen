@@ -17,6 +17,7 @@ from mapgen.sim.hullfield import (
     HullField,
     build_field,
     hull_move,
+    hull_move_substeps,
     link_passable,
 )
 
@@ -236,3 +237,24 @@ def test_a_hull_walks_under_two_slabs_that_meet_above_a_grid_line() -> None:
     # bottoms are at one height: the two faces leaving them there must both count.
     field = _field((0.0, -200.0, 100.0, 40.0, 200.0, 150.0), (40.0, -200.0, 100.0, 80.0, 200.0, 170.0))
     assert _link(field, [40.0, -60.0, 0.0], [40.0, 60.0, 0.0])
+
+
+def test_a_tick_up_steep_stairs_climbs_in_short_moves_where_one_long_move_stops() -> None:
+    # Steps 10 high and 8 deep from x 20: one 20-unit move puts the hull's front over three steps, two of them
+    # above a stair step from its feet, so it stops; four 5-unit moves climb a step at a time, as the engine's
+    # short moves do.
+    steps = [(20.0 + 8.0 * (k - 1), -200.0, 0.0, 200.0, 200.0, 10.0 * k) for k in range(1, 9)]
+    field = _field(*steps)
+    grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+    start, end = jnp.asarray([0.0, 0.0, 0.0]), jnp.asarray([20.0, 0.0, 0.0])
+    assert _move(field, [0.0, 0.0, 0.0], [20.0, 0.0, 0.0])[0] < 20.0
+    climbed = np.asarray(hull_move_substeps(grid, start, end, jnp.float32(STAND)))
+    assert np.allclose(climbed[:2], [20.0, 0.0])
+    assert climbed[2] > STEP_HEIGHT
+
+
+def test_a_free_tick_ends_where_one_move_puts_it() -> None:
+    field = _field()
+    grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+    out = hull_move_substeps(grid, jnp.asarray([0.0, 0.0, 5.0]), jnp.asarray([13.0, 7.0, 5.0]), jnp.float32(STAND))
+    assert np.array_equal(np.asarray(out), _move(field, [0.0, 0.0, 5.0], [13.0, 7.0, 5.0]))

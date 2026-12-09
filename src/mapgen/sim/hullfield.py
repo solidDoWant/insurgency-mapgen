@@ -11,6 +11,8 @@ any drop, it stands on the highest floor under its footprint that it can reach, 
 cell of that footprint has a floor in reach and the free height over it holds its stance's height.
 When the whole move does not fit, it slides along x, then along y, then takes a part of the move, else it
 stays. A bot whose own place does not fit (a spawn inside a prop) is let out, so it is never stuck.
+`hull_move_substeps` moves a blocked tick again as short moves, as the engine does, so a hull gets round a
+corner or up steep stairs that one long move does not.
 `link_passable` walks a hull along a nav link with this rule: a route uses only the links a hull can pass.
 
 Hull sizes come from the Insurgency server's view vectors (`g_InsViewVectors`, set by a static initializer of
@@ -253,6 +255,31 @@ def hull_move(grid: tuple[Any, Any, Any], start: Any, end: Any, height: Any, ris
     xy = jnp.where(ok[pick], tries[pick], start[:2])
     z = jnp.where(ok[pick] & jnp.isfinite(floor[pick]), floor[pick], start[2])
     result: jax.Array = jnp.concatenate([xy, z[None]])
+    return result
+
+
+# A tick whose whole move is blocked or slides is moved again as this many equal parts, each from where the last
+# ended: a corner that one long move cannot get round, the engine's short moves can.
+SUBSTEPS: Final = 4
+# A whole move that ends this near (units) its target was not blocked.
+_FREE_SLACK: Final = 1e-2
+
+
+def hull_move_substeps(
+    grid: tuple[Any, Any, Any], start: Any, end: Any, height: Any, substeps: int = SUBSTEPS
+) -> jax.Array:
+    """`hull_move` from `start` toward `end`, and when that move does not reach `end` (a wall blocked it or it
+    slid), the `substeps` moves of an equal part of it instead, each from where the last ended. A free move ends
+    where `hull_move` puts it."""
+    whole = hull_move(grid, start, end, height)
+    part = (end[:2] - start[:2]) / substeps
+
+    def one(here: jax.Array, _: Any) -> tuple[jax.Array, None]:
+        return hull_move(grid, here, here.at[:2].add(part), height), None
+
+    stepped, _ = jax.lax.scan(one, start, None, length=substeps)
+    free = jnp.linalg.norm(whole[:2] - end[:2]) <= _FREE_SLACK
+    result: jax.Array = jnp.where(free, whole, stepped)
     return result
 
 
