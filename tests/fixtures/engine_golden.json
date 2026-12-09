@@ -1308,28 +1308,37 @@
       "tolerance": 1.0
     },
     {
+      "expected": 7.55,
       "name": "light.bright.first_shot",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 7.51
     },
     {
+      "expected": "yes",
       "name": "light.bright.shot",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 7.55,
       "name": "light.dark.first_shot",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 7.51
     },
     {
+      "expected": "yes",
       "name": "light.dark.shot",
-      "status": "pending"
+      "status": "measured"
     },
     {
+      "expected": 7.55,
       "name": "light.medium.first_shot",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 7.51
     },
     {
+      "expected": "yes",
       "name": "light.medium.shot",
-      "status": "pending"
+      "status": "measured"
     },
     {
       "expected": 48.0,
