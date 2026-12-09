@@ -1,6 +1,7 @@
 """The scripted objective check's stage plan, console reading and pass rule, from console text written here."""
 
 import datetime
+import functools
 import itertools
 from dataclasses import replace
 from pathlib import Path
@@ -12,12 +13,46 @@ from mapgen.build import objective as obj
 from mapgen.build import playtest as pt
 from mapgen.build.activities import OBJECTIVE_STAGE_SECONDS, BuildActivities
 from mapgen.build.models import ObjectiveStage, PlaytestResult
-from mapgen.build.vmf import build_map
+from mapgen.build.vmf import BuiltMap, build_map
 from mapgen.spec import Spec, parse_spec
 from mapgen.spec.lint import lint_data, load_yaml
 from tests.build import test_build_activities as act
 
 # Tick lines that run the fake server's clock past one stage's wait.
+# The shared fake-server timing with every real wait cut short: these tests send dozens of commands, and each
+# one waits for its reply window. The reply order does not depend on the window, so a short one is enough.
+FAST_TIMING = replace(
+    act.TIMING,
+    quiet_seconds=0.05,
+    poll_seconds=0.01,
+    cheats_wait_seconds=0.02,
+    reply_seconds=0.003,
+    reply_wait_seconds=0.05,
+    spawn_protection_seconds=0.02,
+    cache_interval_seconds=0.005,
+)
+
+
+_real_stage_plan = obj.stage_plan
+
+
+@functools.cache
+def _plan_of(script: str, vmf: str, name: str) -> tuple[obj.StagePlan, ...]:
+    return tuple(_real_stage_plan(script, vmf, name))
+
+
+def _cached_stage_plan(script: str, vmf: str, name: str) -> list[obj.StagePlan]:
+    return list(_plan_of(script, vmf, name))
+
+
+@pytest.fixture(autouse=True)
+def _fast_timing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(act, "TIMING", FAST_TIMING)
+    monkeypatch.setattr(act, "READY_PAUSE", 0.02)
+    # Reading the stages parses the whole VMF each time; the plan is a pure function of its inputs.
+    monkeypatch.setattr(obj, "stage_plan", _cached_stage_plan)
+
+
 STAGE_TICKS = int(OBJECTIVE_STAGE_SECONDS / act.TICK_SECONDS) + 1
 FIRST = Path(__file__).parents[2] / "specs" / "examples" / "first.yaml"
 
@@ -28,6 +63,12 @@ def _first() -> Spec:
     assert lint_data(data) == []
     assert spec is not None, findings
     return spec
+
+
+@functools.cache
+def _first_built() -> BuiltMap:
+    # The built files are immutable, and building them takes about 0.3 s: once for the whole file.
+    return build_map(_first())
 
 
 def zone(name: str, state: str, team: int) -> str:
@@ -117,7 +158,7 @@ def test_capture_command_limits_the_ring_to_half_the_zones_half_size() -> None:
 
 
 def test_the_stage_plan_reads_each_capture_zones_half_size_from_the_vmf() -> None:
-    built = build_map(_first())
+    built = _first_built()
     plan = obj.stage_plan(built.script, built.vmf, built.name)
     # The spec zone of stage_plaza is the whole plaza less the 8-unit inset: 496 wide, half 248.
     assert plan[0].zone_half == 248.0
@@ -370,7 +411,7 @@ def test_the_timed_round_loads_the_map_again_when_the_game_is_still_in_its_post_
 
 
 def test_bots_of_the_check_do_not_count_as_joined_after_the_map_is_loaded_again(tmp_path: Path) -> None:
-    built = build_map(_first())
+    built = _first_built()
     plan = obj.stage_plan(built.script, built.vmf, built.name)
     assert plan[0].target is not None
     assert plan[2].target is not None
@@ -486,7 +527,7 @@ def test_a_cache_turns_developer_on_when_its_stage_starts(tmp_path: Path) -> Non
 
 def test_a_destroyed_cache_records_the_attempt_and_the_delay_after_the_stage_start(tmp_path: Path) -> None:
     boom = obj.cache_commands("stage_bunker")[0]
-    built = build_map(_first())
+    built = _first_built()
     rear = obj.stage_plan(built.script, built.vmf, built.name)[2]
     assert rear.target is not None
     # The last stage gets no reply; the server's clock runs past its wait so the check ends.
@@ -594,7 +635,7 @@ def test_a_failed_cache_keeps_the_developer_lines_that_name_the_explosion_and_th
 
 def test_a_cache_is_not_fired_again_once_its_destroyed_line_is_logged(tmp_path: Path) -> None:
     boom = obj.cache_commands("stage_bunker")[0]
-    built = build_map(_first())
+    built = _first_built()
     rear = obj.stage_plan(built.script, built.vmf, built.name)[2]
     assert rear.target is not None
     # The last stage gets no reply; the server's clock runs past its wait so the check ends.
@@ -605,7 +646,7 @@ def test_a_cache_is_not_fired_again_once_its_destroyed_line_is_logged(tmp_path: 
         tmp_path,
         {boom: [DESTROYED_1, *moved("spawnzone_2", "spawnzone_3"), started(2)], **ticks},
         ordered=True,
-        reply_seconds=0.5,
+        reply_seconds=0.1,
     )
     assert [c for _, c in _stamped(folder)].count(boom) == 1
 
@@ -644,7 +685,7 @@ def _check_round_result(
     cheats_wait_seconds: float | None = None,
     reply_seconds: float | None = None,
 ) -> tuple[Path, str, PlaytestResult]:
-    built = build_map(_first())
+    built = _first_built()
     plaza = obj.stage_plan(built.script, built.vmf, built.name)[0]
     assert plaza.target is not None
     capture = obj.capture_commands(plaza)[0]
@@ -732,7 +773,7 @@ def test_the_check_runs_once_on_the_first_round_server_and_not_on_the_others(tmp
 
 
 def _three_round_check(tmp_path: Path, responses_for_cache: list[str], director: bool = False) -> PlaytestResult:
-    built = build_map(_first())
+    built = _first_built()
     plan = obj.stage_plan(built.script, built.vmf, built.name)
     assert plan[0].target is not None
     assert plan[2].target is not None
@@ -786,7 +827,7 @@ def test_a_passing_check_still_plays_every_round(tmp_path: Path) -> None:
 
 
 def _scaled_check(tmp_path: Path, timescale: int) -> Path:
-    built = build_map(_first())
+    built = _first_built()
     plaza = obj.stage_plan(built.script, built.vmf, built.name)[0]
     assert plaza.target is not None
     capture = obj.capture_commands(plaza)[0]
@@ -807,7 +848,7 @@ def _scaled_check(tmp_path: Path, timescale: int) -> Path:
             },
         },
     )
-    acts.round_timing = replace(act.TIMING, spawn_protection_seconds=2.0)
+    acts.round_timing = replace(act.TIMING, spawn_protection_seconds=0.4)
     (folder / f"{act.MAP}.txt").write_text(built.script, encoding="utf-8")
     (folder / f"{act.MAP}.vmf").write_text(built.vmf, encoding="utf-8")
     req = act.request()
@@ -835,9 +876,9 @@ def test_the_check_shortens_the_spawn_protection_wait_by_the_timescale(
 
     monkeypatch.setattr(BuildActivities, "_read_for", staticmethod(spy))
     _scaled_check(tmp_path, 4)
-    # The first wait of the check is the spawn protection: 2 game seconds at timescale 4 are 0.5 wall seconds.
-    assert 0.5 in waits
-    assert 2.0 not in waits
+    # The first wait of the check is the spawn protection: 0.4 game seconds at timescale 4 are 0.1 wall seconds.
+    assert 0.1 in waits
+    assert 0.4 not in waits
 
 
 def test_the_check_at_timescale_1_sends_no_timescale_command_and_waits_the_full_time(tmp_path: Path) -> None:
@@ -845,7 +886,7 @@ def test_the_check_at_timescale_1_sends_no_timescale_command_and_waits_the_full_
     assert not any(c.startswith("host_timescale") for _, c in stamps)
     restart = next(t for t, c in stamps if c == "mp_restartround 1")
     teleport = next(t for t, c in stamps if c.startswith("mapgen_teleport"))
-    assert (teleport - restart).total_seconds() >= 2.0
+    assert (teleport - restart).total_seconds() >= 0.4
 
 
 PASSING_CACHE = [DESTROYED_1, *moved("spawnzone_2", "spawnzone_3"), started(2)]
@@ -959,12 +1000,12 @@ def test_state_lines_keep_only_the_plugin_state_lines() -> None:
 
 
 def _first_plan_inputs() -> tuple[str, str, str]:
-    built = build_map(_first())
+    built = _first_built()
     return built.script, built.vmf, built.name
 
 
 def _first_capture_command() -> str:
-    built = build_map(_first())
+    built = _first_built()
     return obj.capture_commands(obj.stage_plan(built.script, built.vmf, built.name)[0])[0]
 
 
@@ -1034,7 +1075,7 @@ def _late_last_capture(
         responses[command] = [*done, *moved(stage.zone, plan[i + 1].zone), started(i + 1)]
     responses[obj.capture_commands(plan[-1])[0]] = [act.TICK_LINE] * STAGE_TICKS
     responses[obj.STATE_COMMAND] = _captured_by_plugin(count - 1)
-    built = build_map(_first())
+    built = _first_built()
     bots = [
         connected("BOT I", 40),
         joined("BOT I", 40, "Insurgent"),
