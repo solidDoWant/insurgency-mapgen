@@ -6,7 +6,8 @@ gives the seconds from the moment the puppet stood in view to the bot's first sh
 bot did not fire in the watch. Each area has a ``near`` bot station and a ``far`` one (``STATIONS``); the
 line's ``station`` names the one the bot stood at, and a line without it is from the near station.
 ``light_rows`` gives one row for each area and station with the tries, ``shot`` (``yes`` when the bot fired
-in every try, ``no`` when in none, ``mixed`` otherwise), the median ``first_shot`` over the tries in which it
+in every try, ``no`` when in none, ``mixed`` otherwise), ``shot_share`` (the share of tries in which it fired),
+the median ``first_shot`` over the tries in which it
 fired (null without one), the median ``distance`` and the longest ``watch``.
 
 A ``flash`` line is one flashbang that went off ``distance`` units from the puppet's eye, ``angle`` degrees
@@ -137,6 +138,7 @@ class Light:
                 "station": station,
                 "tries": len(tries),
                 "shot": _yes_no([t.seconds is not None for t in tries]),
+                "shot_share": sum(t.seconds is not None for t in tries) / len(tries),
                 "first_shot": _median([t.seconds for t in tries if t.seconds is not None]),
                 "distance": statistics.median(t.distance for t in tries),
                 "watch": max(t.watch for t in tries),

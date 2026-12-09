@@ -379,3 +379,32 @@ def test_a_grenade_throw_fails_one_unit_away_from_the_distance_the_builder_repea
 def test_the_grenade_distance_that_failed_a_check_by_chance_is_the_distance_of_the_builder() -> None:
     assert _throw_result("weapon_m67", 1348.1) == "mismatch"
     assert _throw_result("weapon_m67", 1284.7) == "ok"
+
+
+def _light_measure(rows: list[dict[str, object]]) -> dict[str, object]:
+    return {"light": rows}
+
+
+_LIGHT_GOLDEN = _golden(_measured("light.dark.near.first_shot", 2.0, 4.0))
+
+
+def test_a_light_room_without_a_shot_in_any_try_is_reported_and_does_not_fail() -> None:
+    row = {"area": "dark", "station": "near", "tries": 3, "shot": "no", "first_shot": None}
+    report = compare(_LIGHT_GOLDEN, _light_measure([row]), None)
+    assert _results(report) == {"light.dark.near.first_shot": "not_observed"}
+    assert report["pass"] is True
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [],
+        [{"area": "dark", "station": "near", "tries": 0, "shot": "no", "first_shot": None}],
+        [{"area": "dark", "station": "far", "tries": 3, "shot": "no", "first_shot": None}],
+        [{"area": "dark", "station": "near", "tries": 3, "shot": "mixed", "first_shot": None}],
+    ],
+)
+def test_a_light_value_that_is_absent_for_another_reason_still_fails(rows: list[dict[str, object]]) -> None:
+    report = compare(_LIGHT_GOLDEN, _light_measure(rows), None)
+    assert _results(report) == {"light.dark.near.first_shot": "missing"}
+    assert report["pass"] is False
