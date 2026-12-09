@@ -1311,6 +1311,10 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
                 continue
             if (sess.get("handoff") or {}).get("state") in ("incomplete", "wait-pr") or sess.get("interrupted"):
                 continue  # queued above as a continuation, or waiting on a PR
+            if (sess.get("handoff") or {}).get("state") in ("done", "pr-ready"):
+                # The work went out in a merged PR (for example one that said `Refs`); the planner moves the issue on.
+                plan.skipped.append((target, f"worker handed back {(sess['handoff'])['state']} and no PR is open: planner"))
+                continue
             add(Job(key, "issue-worker", 4, issue_sort(n), "in-progress, no PR, no agent",
                     f"Issue #{n} is status:in-progress but has no open PR and no running agent. An earlier agent "
                     f"may have left a branch (`git branch -r --list 'origin/*-{n}'`): continue from it if so, "

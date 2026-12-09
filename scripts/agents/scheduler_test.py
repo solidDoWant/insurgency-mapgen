@@ -287,6 +287,21 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(keys(plan), ["worker:1"])
         self.assertEqual(plan.jobs[0].tier, 4)
 
+    def test_in_progress_issue_after_done_handoff_waits_for_the_planner(self):
+        def worker(**extra):
+            return {"worker:1": {"role": "issue-worker", "issue": 1, **extra}}
+        for state in ("done", "pr-ready"):
+            plan = plan_for(snap([issue(1, status="status:in-progress")]),
+                            {"sessions": worker(handoff={"state": state})})
+            self.assertEqual(keys(plan), [])
+            self.assertTrue(any(t == "#1" and state in why for t, why in plan.skipped))
+        # A worker that never handed back is restarted.
+        self.assertEqual(keys(plan_for(snap([issue(1, status="status:in-progress")]), {"sessions": worker()})),
+                         ["worker:1"])
+        # The planner sets the issue back to todo: the worker is queued.
+        plan = plan_for(snap([issue(1)]), {"sessions": worker(handoff={"state": "done"})})
+        self.assertEqual(keys(plan), ["worker:1"])
+
     def test_continuations_and_wait_pr(self):
         sessions = {
             "worker:1": {"role": "issue-worker", "issue": 1, "handoff": {"state": "incomplete"}},
