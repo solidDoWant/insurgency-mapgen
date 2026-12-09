@@ -25,6 +25,8 @@ printf '%s\n' 'Types: deb' "URIs: https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SN
   'Components: main universe restricted multiverse' \
   'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' > /etc/apt/sources.list.d/ubuntu.sources
 echo 'Acquire::https::snapshot.ubuntu.com::Verify-Peer "false";' > /etc/apt/apt.conf.d/99snapshot-bootstrap
+# snapshot.ubuntu.com answers 502/503 now and then: retry each download instead of failing the build.
+printf '%s\n' 'Acquire::Retries "10";' 'Acquire::Retries::Delay::Maximum "60";' > /etc/apt/apt.conf.d/80retries
 apt-get update
 # Also upgrade what the base image ships (libc6, libdbus, ...). Harbor refuses images with
 # High CVEs, and nothing else updates the base image's own packages.
