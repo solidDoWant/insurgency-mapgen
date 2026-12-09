@@ -265,10 +265,10 @@ def test_the_lead_is_an_observation_and_the_shots_on_target_are_a_rule_within_no
     def exam(share: float) -> dict[str, Any]:
         policy = {**rates, "return": 1.0, "fire_on_target": share, "fire_measured": 1.0}
         scripted = {**rates, "fire_on_target": 0.70, "fire_measured": 1.0}
-        return {s: {"policy": policy, "scripted": scripted, "spread": {}} for s in SPLITS}
+        return {s: {"policy": policy, "scripted": scripted, "spread": {"fire_on_target": 0.05}} for s in SPLITS}
 
     warm = {s: {"policy": {"return": 0.0}} for s in SPLITS}
-    # Exactly the noise below the scripted share passes, and a hair more fails.
+    # Exactly the exam's spread below the scripted share passes, and a hair more fails.
     assert LEVEL0_AIM.margin(exam(0.65), warm) is not None
     assert LEVEL0_AIM.margin(exam(0.65), warm) >= -1e-9  # type: ignore[operator]
     assert LEVEL0_AIM.margin(exam(0.64), warm) < -1e-9  # type: ignore[operator]
