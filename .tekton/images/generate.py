@@ -220,6 +220,10 @@ here = Path(__file__).parent
 for image in IMAGES:
     tag = ' IMAGE_TAG="sha-$(echo $(params.revision) | cut -c1-12)"' if image in ROOT_BUILT else ""
     input_globs = [f"images/{image}/***", "images/image.mk", ".tekton/images/***", *ROOT_BUILT.get(image, [])]
+    # A change only to src/ cannot break the image build (the Dockerfile copies src/ wholesale and
+    # the project install is a pure-Python sync), so pull requests skip it and the push run, which
+    # still triggers on src/, checks the image after the merge.
+    pr_paths = " || ".join(f'"{path}".pathChanged()' for path in input_globs if path != "src/***")
     paths = " || ".join(f'"{path}".pathChanged()' for path in input_globs)
     inputs = [glob.removesuffix("/***") for glob in input_globs]
     chart = image == "builder"
@@ -249,5 +253,6 @@ for image in IMAGES:
         ca_workspace = CA_WORKSPACE if chart and push else ""
         action_check = "" if push else ACTION_CHECK
         (here / name).write_text(RUN.format(
-            image=image, pipeline=pipeline_for(tag, chart and push, inputs if push else None), paths=paths,
+            image=image, pipeline=pipeline_for(tag, chart and push, inputs if push else None),
+            paths=paths if push else pr_paths,
             action_check=action_check, ca_workspace=ca_workspace, **values))
