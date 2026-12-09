@@ -1308,58 +1308,88 @@
       "tolerance": 1.0
     },
     {
+      "expected": 4.0465,
       "name": "light.bright.far.first_shot",
-      "status": "pending"
+      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Median over the 36 tries with a shot. Tolerance: covers the p10 to p90 of those tries (1.36 to 12.74 s) around the median.",
+      "status": "measured",
+      "tolerance": 9.0
     },
     {
-      "name": "light.bright.far.shot",
-      "status": "pending"
+      "expected": 0.6,
+      "name": "light.bright.far.shot_share",
+      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Tolerance: the share of a fresh run of 3 tries per room and station can be 0 to 1, so it covers every value.",
+      "status": "measured",
+      "tolerance": 0.6
     },
     {
+      "expected": 2.312,
       "name": "light.bright.near.first_shot",
-      "reason": "the light measurement of 30 rounds sets this value; 3 tries per room and station is too few to tell a stock-bot miss from a rule",
-      "status": "pending"
+      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Median over the 38 tries with a shot. Tolerance: covers the p10 to p90 of those tries (0.09 to 14.23 s) around the median.",
+      "status": "measured",
+      "tolerance": 12.0
     },
     {
-      "name": "light.bright.near.shot",
-      "reason": "the light measurement of 30 rounds sets this value; 3 tries per room and station is too few to tell a stock-bot miss from a rule",
-      "status": "pending"
+      "expected": 0.6333,
+      "name": "light.bright.near.shot_share",
+      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Tolerance: the share of a fresh run of 3 tries per room and station can be 0 to 1, so it covers every value.",
+      "status": "measured",
+      "tolerance": 0.65
     },
     {
+      "expected": 1.2265000000000001,
       "name": "light.dark.far.first_shot",
-      "status": "pending"
+      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Median over the 40 tries with a shot. Tolerance: covers the p10 to p90 of those tries (0.09 to 4.52 s) around the median.",
+      "status": "measured",
+      "tolerance": 3.5
     },
     {
-      "name": "light.dark.far.shot",
-      "status": "pending"
+      "expected": 0.6667,
+      "name": "light.dark.far.shot_share",
+      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Tolerance: the share of a fresh run of 3 tries per room and station can be 0 to 1, so it covers every value.",
+      "status": "measured",
+      "tolerance": 0.7
     },
     {
+      "expected": 1.406,
       "name": "light.dark.near.first_shot",
-      "reason": "the light measurement of 30 rounds sets this value; 3 tries per room and station is too few to tell a stock-bot miss from a rule",
-      "status": "pending"
+      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Median over the 44 tries with a shot. Tolerance: covers the p10 to p90 of those tries (0.55 to 9.57 s) around the median.",
+      "status": "measured",
+      "tolerance": 8.5
     },
     {
-      "name": "light.dark.near.shot",
-      "reason": "the light measurement of 30 rounds sets this value; 3 tries per room and station is too few to tell a stock-bot miss from a rule",
-      "status": "pending"
+      "expected": 0.7333,
+      "name": "light.dark.near.shot_share",
+      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Tolerance: the share of a fresh run of 3 tries per room and station can be 0 to 1, so it covers every value.",
+      "status": "measured",
+      "tolerance": 0.75
     },
     {
+      "expected": 1.671,
       "name": "light.medium.far.first_shot",
-      "status": "pending"
+      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Median over the 39 tries with a shot. Tolerance: covers the p10 to p90 of those tries (0.11 to 8.61 s) around the median.",
+      "status": "measured",
+      "tolerance": 7.0
     },
     {
-      "name": "light.medium.far.shot",
-      "status": "pending"
+      "expected": 0.65,
+      "name": "light.medium.far.shot_share",
+      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Tolerance: the share of a fresh run of 3 tries per room and station can be 0 to 1, so it covers every value.",
+      "status": "measured",
+      "tolerance": 0.65
     },
     {
+      "expected": 2.062,
       "name": "light.medium.near.first_shot",
-      "reason": "the light measurement of 30 rounds sets this value; 3 tries per room and station is too few to tell a stock-bot miss from a rule",
-      "status": "pending"
+      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Median over the 43 tries with a shot. Tolerance: covers the p10 to p90 of those tries (0.14 to 13.42 s) around the median.",
+      "status": "measured",
+      "tolerance": 11.5
     },
     {
-      "name": "light.medium.near.shot",
-      "reason": "the light measurement of 30 rounds sets this value; 3 tries per room and station is too few to tell a stock-bot miss from a rule",
-      "status": "pending"
+      "expected": 0.7167,
+      "name": "light.medium.near.shot_share",
+      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Tolerance: the share of a fresh run of 3 tries per room and station can be 0 to 1, so it covers every value.",
+      "status": "measured",
+      "tolerance": 0.75
     },
     {
       "expected": 48.0,

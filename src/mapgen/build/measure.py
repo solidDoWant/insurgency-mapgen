@@ -204,7 +204,7 @@ from mapgen.build.measure_sequence import FIELDS as SEQUENCE_FIELDS
 from mapgen.build.measure_sequence import KIND as SEQUENCE_KIND
 from mapgen.build.measure_sequence import SequenceError, Sequences
 
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 25
 STEP_NAMES = (
     "jump",
     "mantle",

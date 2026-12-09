@@ -97,7 +97,7 @@ _LISTS = (
     ("ladder", ("direction",), ("speed", "mount", "dismount", "eye_low", "eye_high", "fires", "aims")),
     ("ladder_exit", ("input",), ("left", "speed")),
     ("crouch_gap", ("stance",), ("lowest_passed", "highest_blocked")),
-    ("light", ("area", "station"), ("shot", "first_shot")),
+    ("light", ("area", "station"), ("shot_share", "first_shot")),
     ("flash", ("sight", "distance", "angle"), ("duration", "alpha")),
 )
 _SLIDE_THRESHOLDS = ("sprint", "gap")
@@ -150,7 +150,7 @@ def flatten(document: Mapping[str, object]) -> dict[str, Value]:
     ``drop_limit.WEAPON.remaining|capped``;
     ``ladder.DIRECTION.speed|mount|dismount|eye_low|eye_high|fires|aims``; ``ladder_exit.INPUT.left|speed``;
     ``crouch_eye``; ``crouch_gap.STANCE.lowest_passed|highest_blocked``;
-    ``light.AREA.STATION.shot|first_shot``; ``flash.SIGHT.DISTANCE.ANGLE.duration|alpha``.
+    ``light.AREA.STATION.shot_share|first_shot``; ``flash.SIGHT.DISTANCE.ANGLE.duration|alpha``.
     """
     out: dict[str, object] = {}
     apex = document.get("jump_apex")

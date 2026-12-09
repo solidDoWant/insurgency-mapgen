@@ -46,6 +46,7 @@ def test_a_light_row_gives_the_median_time_to_the_first_shot_in_each_area() -> N
             "station": "near",
             "tries": 1,
             "shot": "yes",
+            "shot_share": 1.0,
             "first_shot": 0.5,
             "distance": 800.0,
             "watch": 10.0,
@@ -55,6 +56,7 @@ def test_a_light_row_gives_the_median_time_to_the_first_shot_in_each_area() -> N
             "station": "near",
             "tries": 3,
             "shot": "yes",
+            "shot_share": 1.0,
             "first_shot": 4.5,
             "distance": 800.0,
             "watch": 12.0,
@@ -85,6 +87,12 @@ def test_the_first_shot_counts_only_the_tries_in_which_the_bot_fired() -> None:
     (row,) = section(lines, "light")
     assert row["shot"] == "mixed"
     assert row["first_shot"] == 6.0
+
+
+def test_the_shot_share_is_the_share_of_tries_in_which_the_bot_fired() -> None:
+    seconds = ["-1", "2.0", "3.0", "-1", "4.0", "5.0", "6.0", "-1"]
+    (row,) = section([light_line(area="dark", seconds=s) for s in seconds], "light")
+    assert row["shot_share"] == 5 / 8
 
 
 def test_an_area_where_the_bot_never_fired_has_no_first_shot() -> None:
@@ -203,7 +211,7 @@ def test_the_light_and_flash_values_are_golden_values() -> None:
         flash_line(distance="600", angle="45", sight="0", duration="1.5", alpha="128"),
     ]
     values = flatten(read_measurements(lines, CLASSES))
-    assert values["light.dark.near.shot"] == "yes"
+    assert values["light.dark.near.shot_share"] == 1.0
     assert values["light.dark.near.first_shot"] == 4.0
     assert values["flash.blocked.600.0.45.0.duration"] == 1.5
     assert values["flash.blocked.600.0.45.0.alpha"] == 128.0
@@ -237,25 +245,25 @@ def test_the_light_and_flash_lines_of_the_fixture_log_read_into_their_sections()
     assert [(row["sight"], row["blinded"]) for row in flash] == [("blocked", "no"), ("clear", "yes")]
 
 
-def test_the_golden_file_leaves_the_light_values_pending_until_the_full_measurement() -> None:
+def test_the_golden_file_sets_every_light_room_from_the_pooled_measurement() -> None:
     golden = Path(__file__).parent.parent / "fixtures" / "engine_golden.json"
     entries = {entry["name"]: entry for entry in json.loads(golden.read_text(encoding="utf-8"))["values"]}
-    names = [
-        f"light.{area}.{station}.{q}"
-        for area in ("dark", "medium", "bright")
-        for station in ("near", "far")
-        for q in ("shot", "first_shot")
-    ]
-    for sight in ("clear", "blocked"):
-        for distance in ("200.0", "600.0", "1200.0"):
-            for angle in ("0.0", "45.0", "90.0", "180.0"):
-                names += [f"flash.{sight}.{distance}.{angle}.{q}" for q in ("duration", "alpha")]
-    assert all(entries[name]["status"] == "pending" for name in names)
+    for area in ("dark", "medium", "bright"):
+        for station in ("near", "far"):
+            share = entries[f"light.{area}.{station}.shot_share"]
+            first = entries[f"light.{area}.{station}.first_shot"]
+            assert share["status"] == first["status"] == "measured"
+            assert "sha-5a05a30b2528" in share["reason"]
+            assert "sha-5a05a30b2528" in first["reason"]
+            # A check of 3 tries can show a share of 0 or 1, so the tolerance must reach both.
+            assert share["tolerance"] >= max(share["expected"], 1 - share["expected"])
+            assert 0 < first["expected"] < 20 and first["tolerance"] > 0
+    assert "light.dark.near.shot" not in entries
 
 
 def test_a_light_row_without_a_station_counts_as_the_near_station_in_the_golden_values() -> None:
     # A measure document from a build worker that predates the station field.
-    document = {"light": [{"area": "dark", "tries": 2, "shot": "yes", "first_shot": 4.0, "distance": 768.0}]}
+    document = {"light": [{"area": "dark", "tries": 2, "shot_share": 1.0, "first_shot": 4.0, "distance": 768.0}]}
     values = flatten(document)
-    assert values["light.dark.near.shot"] == "yes"
+    assert values["light.dark.near.shot_share"] == 1.0
     assert values["light.dark.near.first_shot"] == 4.0
