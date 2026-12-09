@@ -23,12 +23,24 @@ every=${MASTER_FULL_EVERY:-4}
 repo=${MASTER_LANE_REPO:-solidDoWant/insurgency-mapgen}
 push_check=${MASTER_LANE_CHECK:-Tekton CI / insurgency-mapgen-push-}
 
+api=${MASTER_LANE_API:-https://api.github.com}
 reason=
 base=
 decide() {
   if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
-    # Several stages fetch at once in one source tree; the lock lets one do it.
-    flock .git/master-lane.lock git fetch --quiet --unshallow origin master 2>/dev/null || [ "$(git rev-parse --is-shallow-repository)" = false ] || { reason="no full history"; return 1; }
+    # Several stages fetch at once in one source tree; the lock lets one do it. The CI image has no flock(1)
+    # or curl, so the lock and the API call come from Python.
+    local err
+    err=$(python3 -c '
+import fcntl, subprocess, sys
+with open(sys.argv[1], "a") as f:
+    fcntl.flock(f, fcntl.LOCK_EX)
+    r = subprocess.run(["git", "fetch", "--quiet", "--unshallow", "origin", "master"], capture_output=True, text=True)
+    if r.returncode != 0:
+        shallow = subprocess.run(["git", "rev-parse", "--is-shallow-repository"], capture_output=True, text=True).stdout.strip()
+        if shallow != "false":
+            sys.exit((r.stderr.strip() or "git fetch failed") + "\n")
+' .git/master-lane.lock 2>&1) || { reason="no full history: ${err//$'\n'/ }"; return 1; }
   fi
   local count k
   count=$(git rev-list --count --first-parent HEAD) || { reason="cannot count commits"; return 1; }
@@ -36,8 +48,16 @@ decide() {
   if [ "$k" -eq 0 ]; then reason="every ${every}th commit"; return 1; fi
   base=$(git rev-parse "HEAD~$k") || { reason="no base commit"; return 1; }
   local checks
-  checks=$(curl -fsS --max-time 20 ${GITHUB_TOKEN:+-H "Authorization: Bearer $GITHUB_TOKEN"} \
-    "https://api.github.com/repos/$repo/commits/$base/check-runs?per_page=100") || { reason="GitHub API did not answer"; return 1; }
+  checks=$(python3 -c '
+import os, sys, urllib.request
+req = urllib.request.Request(sys.argv[1])
+if os.environ.get("GITHUB_TOKEN"):
+    req.add_header("Authorization", "Bearer " + os.environ["GITHUB_TOKEN"])
+try:
+    sys.stdout.write(urllib.request.urlopen(req, timeout=20).read().decode())
+except Exception as e:
+    sys.exit(f"{type(e).__name__}: {e}")
+' "$api/repos/$repo/commits/$base/check-runs?per_page=100" 2>&1) || { reason="GitHub API did not answer: ${checks//$'\n'/ }"; return 1; }
   printf '%s' "$checks" | python3 -c '
 import json, sys
 name = sys.argv[1]
