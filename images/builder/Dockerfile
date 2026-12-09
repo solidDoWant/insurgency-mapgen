@@ -14,7 +14,7 @@ FROM ${BASE_IMAGE} AS base
 # The snapshot host only serves HTTPS and the base image has no CA certificates yet, so the first
 # install skips the TLS peer check. apt still verifies the package signatures. The check is back
 # on once ca-certificates is installed.
-ARG UBUNTU_SNAPSHOT=20261130T120000Z
+ARG UBUNTU_SNAPSHOT=20261209T120000Z
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
@@ -26,6 +26,9 @@ printf '%s\n' 'Types: deb' "URIs: https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SN
   'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' > /etc/apt/sources.list.d/ubuntu.sources
 echo 'Acquire::https::snapshot.ubuntu.com::Verify-Peer "false";' > /etc/apt/apt.conf.d/99snapshot-bootstrap
 apt-get update
+# Also upgrade what the base image ships (libc6, libdbus, ...). Harbor refuses images with
+# High CVEs, and nothing else updates the base image's own packages.
+DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
   wine wine32:i386 wine64 xvfb xauth python3 ca-certificates curl tini \
   lib32gcc-s1 lib32stdc++6 libc6-i386 lib32z1
