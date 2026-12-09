@@ -95,6 +95,17 @@ def _whole_run(root: Path) -> tuple[Path, CurriculumRun]:
     return folder, train_curriculum(folder, config=folder / "source.yaml")
 
 
+@functools.cache
+def _command_run(root: Path) -> tuple[Path, int]:
+    """The same config run through the command, played once per process: its folder is also the second run that
+    the determinism check compares with the first."""
+    folder = _folder(root / "command")
+    code = main(["sim", "train", "--config", str(folder / "source.yaml"), "--run-dir", str(folder)])
+    return folder, code
+
+
+# The tests that share a played run sit in one xdist group, so no second worker plays the same run again.
+@pytest.mark.xdist_group("curriculum_run")
 def test_the_curriculum_runs_all_five_stages_and_writes_the_run_folder(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
@@ -119,13 +130,14 @@ def test_the_curriculum_runs_all_five_stages_and_writes_the_run_folder(
         assert (folder / "replays" / f"step-{step:08d}.episode-0.light.json").exists()
 
 
-def test_two_runs_give_the_same_bytes(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> None:
+@pytest.mark.xdist_group("curriculum_run")
+def test_two_runs_give_the_same_bytes(tmp_path_factory: pytest.TempPathFactory) -> None:
     first, _run = _whole_run(tmp_path_factory.getbasetemp())
-    second = _folder(tmp_path / "b")
-    train_curriculum(second, config=second / "source.yaml")
+    second, _code = _command_run(tmp_path_factory.getbasetemp())
     assert _files(first) == _files(second)
 
 
+@pytest.mark.xdist_group("curriculum_run")
 def test_a_run_stopped_after_the_first_checkpoint_resumes_to_the_same_bytes(
     tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -148,9 +160,10 @@ def test_a_run_stopped_after_the_first_checkpoint_resumes_to_the_same_bytes(
     assert _files(split) == _files(whole)
 
 
-def test_the_command_runs_the_curriculum_config(tmp_path: Path) -> None:
-    folder = _folder(tmp_path / "run")
-    assert main(["sim", "train", "--config", str(folder / "source.yaml"), "--run-dir", str(folder)]) == 0
+@pytest.mark.xdist_group("curriculum_run")
+def test_the_command_runs_the_curriculum_config(tmp_path_factory: pytest.TempPathFactory) -> None:
+    folder, code = _command_run(tmp_path_factory.getbasetemp())
+    assert code == 0
     assert (folder / "stages.json").exists()
 
 
@@ -170,6 +183,7 @@ def test_the_gpu_smoke_config_gives_two_checkpoints_to_each_stage() -> None:
     assert config.continue_after_cap
 
 
+@pytest.mark.xdist_group("curriculum_run")
 def test_the_run_folder_has_the_files_the_dashboard_reads(tmp_path_factory: pytest.TempPathFactory) -> None:
     folder, _run = _whole_run(tmp_path_factory.getbasetemp())
     rows = [json.loads(line) for line in (folder / "metrics.jsonl").read_text().splitlines()]

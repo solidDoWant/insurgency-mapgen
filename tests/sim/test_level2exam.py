@@ -71,6 +71,7 @@ def _load(raw: bytes) -> dict[str, Any]:
     return document
 
 
+@pytest.mark.xdist_group("level2_exam_scripted")
 def test_the_scripted_commander_against_itself_does_not_pass() -> None:
     report = _load(_exam("scripted"))
     assert report["results"]["policy"] == report["results"]["benchmark"]
@@ -78,12 +79,14 @@ def test_the_scripted_commander_against_itself_does_not_pass() -> None:
     assert not report["passed"]
 
 
+@pytest.mark.xdist_group("level2_exam_idle")
 def test_a_commander_that_takes_objectives_a_benchmark_cannot_passes() -> None:
     report = _load(_exam("idle"))
     assert all(report["rules"].values()), report["rules"]
     assert report["passed"]
 
 
+@pytest.mark.xdist_group("level2_exam_idle")
 def test_a_commander_over_the_inference_budget_does_not_pass() -> None:
     # The budget rule reads only the played results and the p99, so the passing idle exam's results are judged again
     # with a p99 at the budget instead of playing a whole second exam.
@@ -97,6 +100,7 @@ def test_a_commander_over_the_inference_budget_does_not_pass() -> None:
     assert all(under.values())
 
 
+@pytest.mark.xdist_group("level2_exam_scripted")
 def test_the_exam_is_the_same_bytes_for_a_seed_and_carries_its_schema() -> None:
     report = _load(_exam("scripted"))
     assert report["schema"] == "level2_exam"
