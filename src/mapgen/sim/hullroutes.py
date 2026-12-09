@@ -39,7 +39,7 @@ from mapgen.sim.map import SimArea, SimMap, SimMapError
 logger = logging.getLogger(__name__)
 
 SCHEMA_NAME: Final = "mapgen.sim.hull-links"
-SCHEMA_VERSION: Final = 4
+SCHEMA_VERSION: Final = 5
 _SUFFIX: Final = ".simhull.json"
 # Strides a link walk gets per stride of its straight length.
 _SLACK: Final = 4
@@ -245,11 +245,27 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]
         for shift in _GRID_SHIFTS:
             if not failed:
                 break
-            # Over the failed links only: a field over the whole tile for each shift would cost most of the build.
-            around = np.concatenate([starts[failed, :2], ends[failed, :2]])
-            near = np.concatenate([around.min(axis=0), around.max(axis=0)]) + np.array([-1.0, -1.0, 1.0, 1.0]) * reach
-            moved = hullfield.build_field(mesh, near + np.array([shift[0], shift[1], shift[0], shift[1]]), span)
-            passes[failed] = _walked((moved.floors, moved.free, moved.origin), starts[failed], ends[failed], strides)
+            # Over small groups of the failed links only: a field over the whole tile for each shift would cost
+            # most of the build. A group shares a quarter-tile cell and the bands of both its ends.
+            groups: dict[tuple[int, int, int, int], list[int]] = {}
+            for k in failed:
+                x, y, z = starts[k]
+                key = (
+                    math.floor(x / (TILE / 4)),
+                    math.floor(y / (TILE / 4)),
+                    math.floor(z / BAND),
+                    math.floor(ends[k][2] / BAND),
+                )
+                groups.setdefault(key, []).append(k)
+            for _, ids in sorted(groups.items()):
+                around = np.concatenate([starts[ids, :2], ends[ids, :2]])
+                near = (
+                    np.concatenate([around.min(axis=0), around.max(axis=0)]) + np.array([-1.0, -1.0, 1.0, 1.0]) * reach
+                )
+                level = np.concatenate([starts[ids, 2], ends[ids, 2]])
+                local = (float(level.min()) - hullfield.PAD * 4, float(level.max()) + hullfield.PAD * 1.5)
+                moved = hullfield.build_field(mesh, near + np.array([shift[0], shift[1], shift[0], shift[1]]), local)
+                passes[ids] = _walked((moved.floors, moved.free, moved.origin), starts[ids], ends[ids], strides)
             failed = [k for k in failed if not passes[k]]
         # A link the straight walk fails may still be walked through the border of its two areas.
         for fraction in range(len(_PORTAL_FRACTIONS)):
