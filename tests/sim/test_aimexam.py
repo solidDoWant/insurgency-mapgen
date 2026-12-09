@@ -25,6 +25,7 @@ from mapgen.sim.level0env import (
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.trainer import TrainConfig
+from tests.sim.test_hull_clip import _yard
 from tests.sim.test_regions import HELD, NAMES, _sources
 
 STEP = 0.1
@@ -339,3 +340,13 @@ def _scripted_lead(decision_noise: float) -> float:
 def test_decision_noise_holds_back_the_scripted_aim_on_a_moving_target() -> None:
     # The scripted aim turns toward the target as of the decision the noise picked, so it lags more.
     assert _scripted_lead(0.2) < _scripted_lead(0.0) - 0.1
+
+
+def test_aim_reset_runs_inside_jit_on_regions_with_a_hull_field() -> None:
+    names = ("yard_coop",)
+    config = Level0Config(batch=4, episode_seconds=1.0, region_sources={n: _yard(n) for n in names}, region_count=1)
+    config = replace(config, held_out=())
+    kinds = jnp.zeros(4, jnp.int32)
+    state, obs = jax.jit(lambda k: aimexam.reset_kinds(k, config, kinds))(jax.random.key(1))
+    assert bool(state.has_hull.all())
+    assert obs.position.shape[0] == 4

@@ -493,7 +493,10 @@ def route_links(
         if not has[i]:
             continue
         if m.name not in _PASSABLE:
-            _PASSABLE[m.name] = _passable(m, (floors[i], free[i], origin[i]))
+            # The table depends only on the region and its field, so it is computed on the host even when
+            # the caller is being traced.
+            with jax.ensure_compile_time_eval():
+                _PASSABLE[m.name] = _passable(m, (floors[i], free[i], origin[i]))
             total = sum(len(near) for near in m.neighbors)
             removed = total - int(_PASSABLE[m.name].sum())
             logger.info("route links of %s: %d of %d removed (the hull cannot pass them)", m.name, removed, total)
