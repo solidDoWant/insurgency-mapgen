@@ -247,3 +247,45 @@ def test_a_link_from_an_area_whose_centre_has_no_room_is_walked_from_its_border(
     mesh = _box_mesh([(-200.0, -200.0, -20.0, 580.0, 580.0, 0.0), post])
     sim = with_hull_links(source.sim, mesh)
     assert (20, 21) not in sim.blocked_links
+
+
+def test_a_link_on_the_ground_is_passed_although_a_far_link_in_the_tile_ends_under_many_floors() -> None:
+    source = _yard("yard_coop")
+    ground = _box_mesh([(-200.0, -200.0, -20.0, 580.0, 580.0, 0.0)])
+    corners = [(-200.0, -200.0), (580.0, -200.0), (580.0, 580.0), (-200.0, 580.0)]
+    heights = (120.0, 160.0, 200.0, 240.0, 280.0)
+    vertices = [ground.vertices]
+    faces = [ground.faces]
+    for n, z in enumerate(heights):
+        base = len(ground.vertices) + 4 * n
+        vertices.append(np.array([(x, y, z) for x, y in corners]))
+        faces.append(np.array([[base, base + 1, base + 2], [base, base + 2, base + 3]], np.int64))
+    mesh = CollisionMesh(np.concatenate(vertices), np.concatenate(faces))
+    # Area 23 stands far above the ground, so the link from area 24 to it ends under every slab.
+    areas = tuple(replace(a, center=(a.center[0], a.center[1], 300.0)) if a.id == 23 else a for a in source.sim.areas)
+    sim = with_hull_links(replace(source.sim, areas=areas), mesh)
+    assert (20, 21) not in sim.blocked_links
+
+
+def _corridor(gap: float, offset: float) -> CollisionMesh:
+    """The yard's ground with two walls along area 20's link to area 21, `gap` apart, centred `offset` off the line."""
+    low, high = 384.0 + offset - gap / 2, 384.0 + offset + gap / 2
+    return _box_mesh(
+        [
+            (-200.0, -200.0, -20.0, 580.0, 580.0, 0.0),
+            (low - 100.0, -100.0, 0.0, low, 200.0, 100.0),
+            (high, -100.0, 0.0, high + 100.0, 200.0, 100.0),
+        ]
+    )
+
+
+def test_a_passage_as_wide_as_the_hull_is_passed_wherever_the_grid_falls_on_its_walls() -> None:
+    source = _yard("yard_coop")
+    for offset in (0.0, 1.0, 2.0, 3.0):
+        sim = with_hull_links(source.sim, _corridor(34.0, offset))
+        assert (20, 21) not in sim.blocked_links, offset
+
+
+def test_a_passage_narrower_than_the_hull_stays_left_out() -> None:
+    sim = with_hull_links(_yard("yard_coop").sim, _corridor(20.0, 0.0))
+    assert (20, 21) in sim.blocked_links

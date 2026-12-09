@@ -13,8 +13,8 @@ from mapgen.sim.regions import load_sources
 
 pytestmark = pytest.mark.corpus
 
-# Stages still cut off by the hull whose cause is not yet found (one link rises 32 units over 112): map -> stages.
-KNOWN_GAPS: dict[str, tuple[int, ...]] = {"verticality_coop": (1,)}
+# Stages the hull cuts off because their walk needs a ladder or a jump: map -> stages. None today.
+KNOWN_GAPS: dict[str, tuple[int, ...]] = {}
 
 MAPS = ("buhriz_coop", "heights_coop", "ministry_coop", "sinjar_coop", "verticality_coop")
 

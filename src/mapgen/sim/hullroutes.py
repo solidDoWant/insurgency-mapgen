@@ -39,7 +39,7 @@ from mapgen.sim.map import SimArea, SimMap, SimMapError
 logger = logging.getLogger(__name__)
 
 SCHEMA_NAME: Final = "mapgen.sim.hull-links"
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 4
 _SUFFIX: Final = ".simhull.json"
 # Strides a link walk gets per stride of its straight length.
 _SLACK: Final = 4
@@ -162,6 +162,8 @@ def _stamp(sim: SimMap, mesh: CollisionMesh) -> dict[str, object]:
     }
 
 
+# Shifts of the field grid (units) a failed link is walked on again.
+_GRID_SHIFTS: Final = ((0.0, hullfield.CELL / 2), (hullfield.CELL / 2, 0.0), (hullfield.CELL / 2, hullfield.CELL / 2))
 # Where along the border two areas share a link is tried, as fractions of the shared stretch.
 _PORTAL_FRACTIONS: Final = (0.5, 0.2, 0.8)
 
@@ -215,12 +217,14 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]
     centers = np.array([area.center for area in sim.areas], np.float32)
     starts = centers[[index[a] for a, _ in pairs]]
     ends = centers[[index[b] for _, b in pairs]]
-    tiles: dict[tuple[int, int, int], list[int]] = {}
+    tiles: dict[tuple[int, int, int, int], list[int]] = {}
     for k, (x, y, z) in enumerate(starts):
-        key = (math.floor(x / TILE), math.floor(y / TILE), math.floor(z / BAND))
+        # By the height of both ends: a field over a tall span keeps only its top floors in each cell, so a
+        # link up a high stair must not share a field with the floors far above or below it.
+        key = (math.floor(x / TILE), math.floor(y / TILE), math.floor(z / BAND), math.floor(ends[k][2] / BAND))
         tiles.setdefault(key, []).append(k)
     passes = np.zeros(len(pairs), np.bool_)
-    for (tx, ty, _), members in sorted(tiles.items()):
+    for (tx, ty, _, _), members in sorted(tiles.items()):
         # Strides for the tile's longest link, rounded up to a power of two so the walk compiles for few
         # shapes; the field reaches past the tile by that length, so every link from the tile lies on it.
         strides = 1 << (_strides(starts[members], ends[members]) - 1).bit_length()
@@ -235,8 +239,16 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]
         field = hullfield.build_field(mesh, box, span)
         grid = (field.floors, field.free, field.origin)
         passes[members] = _walked(grid, starts[members], ends[members], strides)
-        # A link the straight walk fails may still be walked through the border of its two areas.
         failed = [k for k in members if not passes[k]]
+        # A stair about as wide as the hull passes or fails by where the grid falls on its edges, so a failed
+        # link is walked again on grids shifted by half a cell.
+        for shift in _GRID_SHIFTS:
+            if not failed:
+                break
+            moved = hullfield.build_field(mesh, box + np.array([shift[0], shift[1], shift[0], shift[1]]), span)
+            passes[failed] = _walked((moved.floors, moved.free, moved.origin), starts[failed], ends[failed], strides)
+            failed = [k for k in failed if not passes[k]]
+        # A link the straight walk fails may still be walked through the border of its two areas.
         for fraction in range(len(_PORTAL_FRACTIONS)):
             tries = [(k, _portals(areas[pairs[k][0]], areas[pairs[k][1]])) for k in failed]
             tries = [(k, p) for k, p in tries if p]
