@@ -1639,7 +1639,7 @@ class BuildActivities:
             lanes, found = self._engine_plan(request)
         except (ec.EngineCheckError, th.TheaterError) as exc:
             raise ApplicationError(str(exc), non_retryable=True) from exc
-        result = EngineCheckResult(status="ok")
+        result = EngineCheckResult(status="ok", builder_tag=builder_tag(os.environ))
         activity_began = self.clock()
         plugin = await self._engine_plugin(folder, result)
         if result.status != "ok":
@@ -1895,5 +1895,7 @@ class BuildActivities:
 
     @activity.defn(name="write_summary")
     async def write_summary(self, request: SummaryInput) -> None:
-        request.summary.builder_tag = builder_tag(os.environ)
+        # A tag already set names the worker that played the game; keep it.
+        if request.summary.builder_tag is None:
+            request.summary.builder_tag = builder_tag(os.environ)
         write_summary(request.summary, self.folder(request.summary.build_id))

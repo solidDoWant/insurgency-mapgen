@@ -181,6 +181,7 @@ async def _engine_check(check: EngineCheckInput, summary: BuildSummary) -> None:
     summary.engine_setup_seconds = result.setup_seconds
     summary.engine_finish_seconds = result.finish_seconds
     summary.engine_runs = result.runs
+    summary.builder_tag = result.builder_tag
     summary.files += result.files
     if result.status == "ok":
         summary.state = "succeeded"
