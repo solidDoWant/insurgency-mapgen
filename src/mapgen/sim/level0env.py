@@ -72,7 +72,8 @@ jaxcache.configure()
 LEARNER, TARGET = 0, 1
 # The knobs the stage samples, in the order of `Observation.knobs`.
 KNOBS: Final = ("reaction_time", "aim_spread", "tracking_lag", "decision_noise")
-# A bot this close to a waypoint has reached it.
+# A bot this close to a waypoint, measured along the ground, has reached it: the ground sets the bot's height,
+# which need not equal the height of the area centre the waypoint is at.
 REACHED: Final = 1.0
 # Route points are counted for areas no closer than this, so a region of small nav areas still has enough.
 MIN_ROUTE_SPACING: Final = 32.0
@@ -82,6 +83,16 @@ VERTICAL_GAP: Final = 48.0
 GOAL_FRACTION: Final = 0.8
 # The bot has reached the goal within this distance of it.
 REACH_RADIUS: Final = 48.0
+
+
+def within_reach(position: Any, goal: Any) -> Any:
+    """Whether `position` (last axis x, y, z) is within `REACH_RADIUS` of `goal` along the ground and less than
+    `VERTICAL_GAP` from it in height: the ground sets a bot's height, which differs from the height of the area
+    centre the goal is at."""
+    offset = jnp.asarray(position) - jnp.asarray(goal)
+    return (jnp.linalg.norm(offset[..., :2], axis=-1) <= REACH_RADIUS) & (jnp.abs(offset[..., 2]) < VERTICAL_GAP)
+
+
 # The bot has fallen when it is this far below the route's point of that moment.
 FALL_DEPTH: Final = 96.0
 # Reward terms in the order of `Level0State.weights`. Only the first two are required; the rest default to 0.
@@ -755,9 +766,9 @@ def _play_step(state: Level0State, action: IntentArrays) -> tuple[Level0State, O
     velocity = (learner.position - before.position) / state.dt
     view_rate = jnp.stack([_wrap(learner.yaw - before.yaw), learner.pitch - before.pitch]) / state.dt
     last = state.route.shape[0] - 1
-    reached = jnp.linalg.norm(learner.position - state.route[state.progress]) <= REACHED
+    reached = jnp.linalg.norm((learner.position - state.route[state.progress])[:2]) <= REACHED
     progress = jnp.where(reached, jnp.minimum(state.progress + 1, last), state.progress)
-    target_reached = jnp.linalg.norm(target.position - state.target_route[state.target_next]) <= REACHED
+    target_reached = jnp.linalg.norm((target.position - state.target_route[state.target_next])[:2]) <= REACHED
     target_next = jnp.where(target_reached, jnp.minimum(state.target_next + 1, last), state.target_next)
     time = now + state.dt
     path_error = jnp.linalg.norm(learner.position - _route_point(state.route, state.route_arc, MAX_SPEED * time))
@@ -765,7 +776,7 @@ def _play_step(state: Level0State, action: IntentArrays) -> tuple[Level0State, O
     visible = state.visible[state.map_id, area, _area_of(state.centers, state.area_count, target.position)]
     hit = learner.fired & visible
     counted = now >= learner.reaction_time
-    near = jnp.linalg.norm(learner.position - state.goal) <= REACH_RADIUS
+    near = within_reach(learner.position, state.goal)
     reached_now = near & ~state.reached
     route_now = _route_point(state.route, state.route_arc, MAX_SPEED * time)
     fell = learner.position[2] < route_now[2] - FALL_DEPTH
@@ -1114,4 +1125,5 @@ __all__ = [
     "sight_share",
     "step",
     "teacher_view",
+    "within_reach",
 ]

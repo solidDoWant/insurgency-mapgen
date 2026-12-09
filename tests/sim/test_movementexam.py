@@ -222,3 +222,25 @@ def test_the_exam_final_distance_is_the_distance_at_arrival() -> None:
     )
     episodes = movementexam.play(scripted_policy, config, SEED)
     assert all(e["reached"] and e["final_distance"] <= REACH_RADIUS for e in episodes)
+
+
+def test_the_scripted_mover_reaches_the_goal_when_the_floor_is_below_the_area_centres() -> None:
+    n = 6
+    centers = np.array([[100.0 * i, 0.0, 10.0] for i in range(n)], np.float32)
+    neighbors = tuple(tuple(j for j in (i - 1, i + 1) if 0 <= j < n) for i in range(n))
+    kinds = {(i, i + 1): "walk" for i in range(n - 1)} | {(i + 1, i): "walk" for i in range(n - 1)}
+    bounds = np.array([[c[0] - 50, -50, c[0] + 50, 50] for c in centers], np.float32)
+    region = Region(
+        "raised",
+        0,
+        tuple(range(n)),
+        centers,
+        neighbors,
+        np.ones((n, n), np.bool_),
+        kinds,
+        bounds,
+        np.ones((n, n, 5, 5), np.bool_),
+        np.zeros((n, 5, 5), np.float32),  # the mesh floor is 10 units under every centre
+    )
+    scores = movementexam.sit(scripted_policy, TRAINING, SEED, (region,))
+    assert scores["reach_rate_flat"] == 1.0

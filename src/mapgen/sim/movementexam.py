@@ -35,7 +35,7 @@ from mapgen.sim.curriculum import (
     TIME_MARGIN,
     UNUSED_TERRAIN_KINDS,
 )
-from mapgen.sim.level0env import FALL_DEPTH, GOAL_FRACTION, LEARNER, REACH_RADIUS, Level0Config, Policy
+from mapgen.sim.level0env import FALL_DEPTH, GOAL_FRACTION, LEARNER, REACH_RADIUS, Level0Config, Policy, within_reach
 from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.terrain import edge_terrain
 
@@ -91,9 +91,8 @@ def play(policy: Policy, config: Level0Config, seed: int) -> list[dict[str, Any]
         state, obs = result.state, result.observation
         position = np.asarray(state.motors.position)[:, LEARNER]
         now = float(np.asarray(state.time)[0])
-        distance = np.linalg.norm(position - goals, axis=-1)
-        distances.append(distance)
-        near = distance <= REACH_RADIUS
+        distances.append(np.linalg.norm(position - goals, axis=-1))
+        near = np.asarray(within_reach(position, goals))
         first = near & ~reached
         time[first] = now
         reached |= near

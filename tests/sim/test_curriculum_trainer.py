@@ -548,3 +548,24 @@ def test_the_record_holds_the_verdict_of_each_rule_on_the_best_checkpoint(tmp_pa
     assert rule["status"] == "measured"
     assert rule["ok"] is True
     assert rule["achieved"] == pytest.approx(0.1)
+
+
+def _drop_exam(policy_falls: float, count: float) -> dict[str, Any]:
+    values = {"fall_rate_drop": policy_falls, "episodes_drop": count}
+    return {
+        "holdout": {
+            "policy": values,
+            "scripted": {"fall_rate_drop": 0.0},
+            "spread": {"fall_rate_drop": 0.0017},
+        }
+    }
+
+
+def test_a_fall_rate_one_episode_above_the_benchmark_is_a_tie_but_two_episodes_are_not() -> None:
+    rule = ExamRule("fall_rate_drop", "scripted", 0.0, count_key="episodes_drop")
+    metrics = {"fall_rate_drop": StageMetric("fall_rate_drop", "Falls", "lower")}
+    assert rule.assess(metrics, _drop_exam(round(1 / 51, 4), 51.0), None) == (0.0, True)
+    gap, tie = rule.assess(metrics, _drop_exam(round(2 / 51, 4), 51.0), None)
+    assert not tie
+    assert gap is not None
+    assert gap < 0

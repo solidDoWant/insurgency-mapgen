@@ -151,6 +151,11 @@ class ExamRule:
         if self.reference == "scripted" and gap < 0:
             # A shortfall inside the exam's own run-to-run spread is a tie, not a failure.
             band = exam_score(exam, self.split, "spread", self.metric) or 0.0
+            if self.count_key is not None and "rate" in self.metric:
+                # A rate over n episodes moves in steps of 1/n: one episode's difference is never a real one.
+                count = exam_score(exam, self.split, "policy", self.count_key)
+                if count:
+                    band = max(band, 1.0 / count)
             if -gap <= band:
                 return 0.0, True
         return gap, False
