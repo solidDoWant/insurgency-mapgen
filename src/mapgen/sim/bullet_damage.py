@@ -6,13 +6,17 @@ two points. The curve and both hit-group tables come from the committed theater 
 (`mapgen.sim.theater_values`); nothing here is fitted.
 
 Two tables scale a hit by hit group: the ammo's ``DamageHitgroups`` and the player's ``DamageHitgroups``.
-Static analysis of the server does not settle how the two combine, so `hit` returns them as separate factors
-and this module never multiplies them. A theater that leaves a table unset gives ``None`` for that factor.
+`hit` returns them as separate factors; a theater that leaves a table unset gives ``None`` for that factor.
+`health_lost` combines them as the engine measurement confirmed (``mapgen.build.theater_compare``): the curve
+damage times both factors, capped at a spawn's full health, then rounded as ``CINSPlayer::OnTakeDamage`` does
+(add 0.5 and truncate). It covers a target with no armour: an armour plate also scales the damage by the ammo's
+``PenetrationDamage`` curve, which the values file does not hold.
 """
 
 from __future__ import annotations
 
 import itertools
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
@@ -23,6 +27,8 @@ HIT_GROUPS: Final = ("head", "chest", "stomach", "leftarm", "rightarm", "leftleg
 _CURVE: Final = "damage/"
 _AMMO_GROUPS: Final = "damagehitgroups/hitgroup_"
 _PLAYER_GROUPS: Final = "damage/damagehitgroups/hitgroup_"
+# The server sets each spawn's health and max health to 100.
+FULL_HEALTH: Final = 100.0
 
 
 @dataclass(frozen=True)
@@ -81,9 +87,18 @@ def hit(values: Mapping[str, object], weapon: str, group: str, distance: float, 
     )
 
 
+def health_lost(values: Mapping[str, object], weapon: str, group: str, distance: float, theater: str = "stock") -> int:
+    """The whole health points that one bullet of ``weapon`` takes from an unarmoured target hit in ``group``."""
+    parts = hit(values, weapon, group, distance, theater)
+    if parts.ammo_factor is None or parts.player_factor is None:
+        raise ValueError(f"the {theater} theater sets no hit-group factor for {weapon} {group}")
+    damage = min(parts.curve_damage * parts.ammo_factor * parts.player_factor, FULL_HEALTH)
+    return math.floor(damage + 0.5)
+
+
 def committed_hit(weapon: str, group: str, distance: float, theater: str = "stock") -> Hit:
     """`hit` over the committed values file."""
     return hit(theater_values.load(), weapon, group, distance, theater)
 
 
-__all__ = ["HIT_GROUPS", "Hit", "ammo_curve", "committed_hit", "curve_damage", "hit"]
+__all__ = ["FULL_HEALTH", "HIT_GROUPS", "Hit", "ammo_curve", "committed_hit", "curve_damage", "health_lost", "hit"]

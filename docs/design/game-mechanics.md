@@ -126,34 +126,34 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | player | `player_settings` | `turning/frac_turn_sprint` | 0.85 | 0.85 |  |
 | player | `player_settings` | `turning/prone_yaw_limit_amount` | 80 | 80 |  |
 | player | `player_settings` | `turning/prone_yaw_limit_approach` | 20 | 20 |  |
-| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_chest` | 1 | 0.1 |  |
-| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_head` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
-| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_leftarm` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
-| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_leftleg` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
-| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_rightarm` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
-| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_rightleg` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
-| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_stomach` | 1 | 0.1 |  |
-| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_chest` | 1 | 0.4 |  |
-| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_head` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
-| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_leftarm` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
-| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_leftleg` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
-| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_rightarm` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
-| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_rightleg` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
-| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_stomach` | 1 | 0.4 |  |
-| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_chest` | 1 | 0.1 |  |
-| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_head` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
-| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_leftarm` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
-| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_leftleg` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
-| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_rightarm` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
-| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_rightleg` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
-| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_stomach` | 1 | 0.1 |  |
-| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_chest` | 1 | 0.4 |  |
-| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_head` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
-| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_leftarm` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
-| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_leftleg` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
-| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_rightarm` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
-| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_rightleg` | unset | 1 | 1 (`gearDefinition_t::ComputeDamageModification(int, float&) const` at `0x2c7156`) |
-| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_stomach` | 1 | 0.4 |  |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_chest` | 0.1 | 0.1 |  |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_head` | 1 | 1 |  |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_leftarm` | 1 | 1 |  |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_leftleg` | 1 | 1 |  |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_rightarm` | 1 | 1 |  |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_rightleg` | 1 | 1 |  |
+| player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_stomach` | 0.1 | 0.1 |  |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_chest` | 0.4 | 0.4 |  |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_head` | 1 | 1 |  |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_leftarm` | 1 | 1 |  |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_leftleg` | 1 | 1 |  |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_rightarm` | 1 | 1 |  |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_rightleg` | 1 | 1 |  |
+| player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_stomach` | 0.4 | 0.4 |  |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_chest` | 0.1 | 0.1 |  |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_head` | 1 | 1 |  |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_leftarm` | 1 | 1 |  |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_leftleg` | 1 | 1 |  |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_rightarm` | 1 | 1 |  |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_rightleg` | 1 | 1 |  |
+| player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_stomach` | 0.1 | 0.1 |  |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_chest` | 0.4 | 0.4 |  |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_head` | 1 | 1 |  |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_leftarm` | 1 | 1 |  |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_leftleg` | 1 | 1 |  |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_rightarm` | 1 | 1 |  |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_rightleg` | 1 | 1 |  |
+| player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_stomach` | 0.4 | 0.4 |  |
 | player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_chest` | no definition | 0.1 |  |
 | player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_head` | no definition | 1 |  |
 | player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 |  |
@@ -164,7 +164,6 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_akm` | `carry` | 12 (`762x38_box`) | 12 (`762x38_box`) |  |
 | weapon_ammo | `weapon_akm` | `damage/10` | 100 (`762x38_box`) | 100 (`762x38_box`) |  |
 | weapon_ammo | `weapon_akm` | `damage/12000` | 80 (`762x38_box`) | 80 (`762x38_box`) |  |
-| weapon_ammo | `weapon_akm` | `damage/8000` | 60 (`762x38_box`) | 60 (`762x38_box`) |  |
 | weapon_ammo | `weapon_akm` | `damagehitgroups/hitgroup_chest` | 1 (`762x38_box`) | 1 (`762x38_box`) |  |
 | weapon_ammo | `weapon_akm` | `damagehitgroups/hitgroup_head` | 1 (`762x38_box`) | 1 (`762x38_box`) |  |
 | weapon_ammo | `weapon_akm` | `damagehitgroups/hitgroup_leftarm` | 1 (`762x38_box`) | 1 (`762x38_box`) |  |
@@ -189,7 +188,6 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_fal` | `carry` | 12 (`762x51_box_20rnd`) | 12 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_fal` | `damage/10` | 160 (`762x51_box_20rnd`) | 160 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_fal` | `damage/20000` | 100 (`762x51_box_20rnd`) | 100 (`762x51_box_20rnd`) |  |
-| weapon_ammo | `weapon_fal` | `damage/8000` | 60 (`762x51_box_20rnd`) | 60 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_fal` | `damagehitgroups/hitgroup_chest` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_fal` | `damagehitgroups/hitgroup_head` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_fal` | `damagehitgroups/hitgroup_leftarm` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
@@ -202,10 +200,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_galil_sar` | `carry` | 12 (`556_35box`) | 12 (`556_35box`) |  |
 | weapon_ammo | `weapon_galil_sar` | `damage/10` | 110 (`556_35box`) | 110 (`556_35box`) |  |
 | weapon_ammo | `weapon_galil_sar` | `damage/10000` | 46 (`556_35box`) | 46 (`556_35box`) |  |
-| weapon_ammo | `weapon_galil_sar` | `damage/12000` | 46 (`556_35box`) | 46 (`556_35box`) |  |
-| weapon_ammo | `weapon_galil_sar` | `damage/2700` | 80 (`556_35box`) | 80 (`556_35box`) |  |
 | weapon_ammo | `weapon_galil_sar` | `damage/450` | 80 (`556_35box`) | 80 (`556_35box`) |  |
-| weapon_ammo | `weapon_galil_sar` | `damage/8000` | 60 (`556_35box`) | 60 (`556_35box`) |  |
 | weapon_ammo | `weapon_galil_sar` | `damagehitgroups/hitgroup_chest` | 1 (`556_35box`) | 1 (`556_35box`) |  |
 | weapon_ammo | `weapon_galil_sar` | `damagehitgroups/hitgroup_head` | 1 (`556_35box`) | 1 (`556_35box`) |  |
 | weapon_ammo | `weapon_galil_sar` | `damagehitgroups/hitgroup_leftarm` | 1 (`556_35box`) | 1 (`556_35box`) |  |
@@ -218,7 +213,6 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_l1a1` | `carry` | 12 (`762x51_box_20rnd`) | 12 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_l1a1` | `damage/10` | 160 (`762x51_box_20rnd`) | 160 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_l1a1` | `damage/20000` | 100 (`762x51_box_20rnd`) | 100 (`762x51_box_20rnd`) |  |
-| weapon_ammo | `weapon_l1a1` | `damage/8000` | 60 (`762x51_box_20rnd`) | 60 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_l1a1` | `damagehitgroups/hitgroup_chest` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_l1a1` | `damagehitgroups/hitgroup_head` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_l1a1` | `damagehitgroups/hitgroup_leftarm` | 1 (`762x51_box_20rnd`) | 1 (`762x51_box_20rnd`) |  |
@@ -231,7 +225,6 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_m14` | `carry` | 12 (`762x51_mag`) | 12 (`762x51_mag`) |  |
 | weapon_ammo | `weapon_m14` | `damage/10` | 160 (`762x51_mag`) | 160 (`762x51_mag`) |  |
 | weapon_ammo | `weapon_m14` | `damage/20000` | 100 (`762x51_mag`) | 100 (`762x51_mag`) |  |
-| weapon_ammo | `weapon_m14` | `damage/8000` | 60 (`762x51_mag`) | 60 (`762x51_mag`) |  |
 | weapon_ammo | `weapon_m14` | `damagehitgroups/hitgroup_chest` | 1 (`762x51_mag`) | 1 (`762x51_mag`) |  |
 | weapon_ammo | `weapon_m14` | `damagehitgroups/hitgroup_head` | 1 (`762x51_mag`) | 1 (`762x51_mag`) |  |
 | weapon_ammo | `weapon_m14` | `damagehitgroups/hitgroup_leftarm` | 1 (`762x51_mag`) | 1 (`762x51_mag`) |  |
@@ -245,7 +238,6 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_m16a4` | `damage/10` | 110 (`556_stanag`) | 110 (`556_stanag`) |  |
 | weapon_ammo | `weapon_m16a4` | `damage/12000` | 46 (`556_stanag`) | 46 (`556_stanag`) |  |
 | weapon_ammo | `weapon_m16a4` | `damage/2700` | 80 (`556_stanag`) | 80 (`556_stanag`) |  |
-| weapon_ammo | `weapon_m16a4` | `damage/8000` | 60 (`556_stanag`) | 60 (`556_stanag`) |  |
 | weapon_ammo | `weapon_m16a4` | `damagehitgroups/hitgroup_chest` | 1 (`556_stanag`) | 1 (`556_stanag`) |  |
 | weapon_ammo | `weapon_m16a4` | `damagehitgroups/hitgroup_head` | 1 (`556_stanag`) | 1 (`556_stanag`) |  |
 | weapon_ammo | `weapon_m16a4` | `damagehitgroups/hitgroup_leftarm` | 1 (`556_stanag`) | 1 (`556_stanag`) |  |
@@ -258,7 +250,6 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_m1a1` | `carry` | 12 (`30_carbine`) | 12 (`30_carbine`) |  |
 | weapon_ammo | `weapon_m1a1` | `damage/10` | 100 (`30_carbine`) | 100 (`30_carbine`) |  |
 | weapon_ammo | `weapon_m1a1` | `damage/12000` | 80 (`30_carbine`) | 80 (`30_carbine`) |  |
-| weapon_ammo | `weapon_m1a1` | `damage/8000` | 60 (`30_carbine`) | 60 (`30_carbine`) |  |
 | weapon_ammo | `weapon_m1a1` | `damagehitgroups/hitgroup_chest` | 1 (`30_carbine`) | 1 (`30_carbine`) |  |
 | weapon_ammo | `weapon_m1a1` | `damagehitgroups/hitgroup_head` | 1 (`30_carbine`) | 1 (`30_carbine`) |  |
 | weapon_ammo | `weapon_m1a1` | `damagehitgroups/hitgroup_leftarm` | 1 (`30_carbine`) | 1 (`30_carbine`) |  |
@@ -272,7 +263,6 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_m249` | `damage/10` | 110 (`556_m27`) | 110 (`556_m27`) |  |
 | weapon_ammo | `weapon_m249` | `damage/12000` | 46 (`556_m27`) | 46 (`556_m27`) |  |
 | weapon_ammo | `weapon_m249` | `damage/2700` | 80 (`556_m27`) | 80 (`556_m27`) |  |
-| weapon_ammo | `weapon_m249` | `damage/8000` | 60 (`556_m27`) | 60 (`556_m27`) |  |
 | weapon_ammo | `weapon_m249` | `damagehitgroups/hitgroup_chest` | 1 (`556_m27`) | 1 (`556_m27`) |  |
 | weapon_ammo | `weapon_m249` | `damagehitgroups/hitgroup_head` | 1 (`556_m27`) | 1 (`556_m27`) |  |
 | weapon_ammo | `weapon_m249` | `damagehitgroups/hitgroup_leftarm` | 1 (`556_m27`) | 1 (`556_m27`) |  |
@@ -285,7 +275,6 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_m40a1` | `carry` | 120 (`762x51mm`) | 120 (`762x51mm`) |  |
 | weapon_ammo | `weapon_m40a1` | `damage/10` | 160 (`762x51mm`) | 160 (`762x51mm`) |  |
 | weapon_ammo | `weapon_m40a1` | `damage/20000` | 100 (`762x51mm`) | 100 (`762x51mm`) |  |
-| weapon_ammo | `weapon_m40a1` | `damage/8000` | 60 (`762x51mm`) | 60 (`762x51mm`) |  |
 | weapon_ammo | `weapon_m40a1` | `damagehitgroups/hitgroup_chest` | 1 (`762x51mm`) | 1 (`762x51mm`) |  |
 | weapon_ammo | `weapon_m40a1` | `damagehitgroups/hitgroup_head` | 1 (`762x51mm`) | 1 (`762x51mm`) |  |
 | weapon_ammo | `weapon_m40a1` | `damagehitgroups/hitgroup_leftarm` | 1 (`762x51mm`) | 1 (`762x51mm`) |  |
@@ -298,10 +287,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_m4a1` | `carry` | 12 (`556_stanag_m4`) | 12 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_m4a1` | `damage/10` | 110 (`556_stanag_m4`) | 110 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_m4a1` | `damage/10000` | 46 (`556_stanag_m4`) | 46 (`556_stanag_m4`) |  |
-| weapon_ammo | `weapon_m4a1` | `damage/12000` | 46 (`556_stanag_m4`) | 46 (`556_stanag_m4`) |  |
-| weapon_ammo | `weapon_m4a1` | `damage/2700` | 80 (`556_stanag_m4`) | 80 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_m4a1` | `damage/450` | 80 (`556_stanag_m4`) | 80 (`556_stanag_m4`) |  |
-| weapon_ammo | `weapon_m4a1` | `damage/8000` | 60 (`556_stanag_m4`) | 60 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_m4a1` | `damagehitgroups/hitgroup_chest` | 1 (`556_stanag_m4`) | 1 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_m4a1` | `damagehitgroups/hitgroup_head` | 1 (`556_stanag_m4`) | 1 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_m4a1` | `damagehitgroups/hitgroup_leftarm` | 1 (`556_stanag_m4`) | 1 (`556_stanag_m4`) |  |
@@ -312,25 +298,22 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_m4a1` | `magsize` | 30 (`556_stanag_m4`) | 30 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_m4a1` | `suppressionincrement` | 50 (`556_stanag_m4`) | 50 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_m590` | `carry` | 72 (`buckshot`) | 72 (`4buckshot`) |  |
-| weapon_ammo | `weapon_m590` | `damage/10` | 100 (`buckshot`) | 100 (`4buckshot`) |  |
-| weapon_ammo | `weapon_m590` | `damage/2000` | 30 (`buckshot`) | 35 (`4buckshot`) |  |
-| weapon_ammo | `weapon_m590` | `damage/7000` | 5 (`buckshot`) | 20 (`4buckshot`) |  |
-| weapon_ammo | `weapon_m590` | `damage/800` | 40 (`buckshot`) | 35 (`4buckshot`) |  |
-| weapon_ammo | `weapon_m590` | `damage/8000` | 60 (`buckshot`) | 60 (`4buckshot`) |  |
-| weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_chest` | 1 (`buckshot`) | 0.65 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m590` | `damage/2000` | 14 (`buckshot`) | 35 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m590` | `damage/7000` | 4 (`buckshot`) | 20 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m590` | `damage/800` | 27 (`buckshot`) | 35 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_chest` | 0.6 (`buckshot`) | 0.65 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_head` | 1 (`buckshot`) | 0.6 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_leftarm` | 1 (`buckshot`) | 0.8 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_leftleg` | 1 (`buckshot`) | 0.75 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_rightarm` | 1 (`buckshot`) | 0.8 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_rightleg` | 1 (`buckshot`) | 0.75 (`4buckshot`) |  |
-| weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_stomach` | 1 (`buckshot`) | 0.7 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m590` | `damagehitgroups/hitgroup_stomach` | 0.6 (`buckshot`) | 0.7 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `magsize` | 30 (`buckshot`) | 30 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `suppressionincrement` | 60 (`buckshot`) | 80 (`4buckshot`) |  |
 | weapon_ammo | `weapon_mini14` | `carry` | 12 (`556_box`) | 12 (`556_box`) |  |
 | weapon_ammo | `weapon_mini14` | `damage/10` | 110 (`556_box`) | 110 (`556_box`) |  |
 | weapon_ammo | `weapon_mini14` | `damage/12000` | 46 (`556_box`) | 46 (`556_box`) |  |
 | weapon_ammo | `weapon_mini14` | `damage/2700` | 80 (`556_box`) | 80 (`556_box`) |  |
-| weapon_ammo | `weapon_mini14` | `damage/8000` | 60 (`556_box`) | 60 (`556_box`) |  |
 | weapon_ammo | `weapon_mini14` | `damagehitgroups/hitgroup_chest` | 1 (`556_box`) | 1 (`556_box`) |  |
 | weapon_ammo | `weapon_mini14` | `damagehitgroups/hitgroup_head` | 1 (`556_box`) | 1 (`556_box`) |  |
 | weapon_ammo | `weapon_mini14` | `damagehitgroups/hitgroup_leftarm` | 1 (`556_box`) | 1 (`556_box`) |  |
@@ -343,10 +326,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_mk18` | `carry` | 12 (`556_stanag_m4`) | 12 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_mk18` | `damage/10` | 110 (`556_stanag_m4`) | 110 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_mk18` | `damage/10000` | 46 (`556_stanag_m4`) | 46 (`556_stanag_m4`) |  |
-| weapon_ammo | `weapon_mk18` | `damage/12000` | 46 (`556_stanag_m4`) | 46 (`556_stanag_m4`) |  |
-| weapon_ammo | `weapon_mk18` | `damage/2700` | 80 (`556_stanag_m4`) | 80 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_mk18` | `damage/450` | 80 (`556_stanag_m4`) | 80 (`556_stanag_m4`) |  |
-| weapon_ammo | `weapon_mk18` | `damage/8000` | 60 (`556_stanag_m4`) | 60 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_mk18` | `damagehitgroups/hitgroup_chest` | 1 (`556_stanag_m4`) | 1 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_mk18` | `damagehitgroups/hitgroup_head` | 1 (`556_stanag_m4`) | 1 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_mk18` | `damagehitgroups/hitgroup_leftarm` | 1 (`556_stanag_m4`) | 1 (`556_stanag_m4`) |  |
@@ -359,7 +339,6 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_mosin` | `carry` | 120 (`762x54mm`) | 120 (`762x54mm`) |  |
 | weapon_ammo | `weapon_mosin` | `damage/10` | 160 (`762x54mm`) | 160 (`762x54mm`) |  |
 | weapon_ammo | `weapon_mosin` | `damage/20000` | 100 (`762x54mm`) | 100 (`762x54mm`) |  |
-| weapon_ammo | `weapon_mosin` | `damage/8000` | 60 (`762x54mm`) | 60 (`762x54mm`) |  |
 | weapon_ammo | `weapon_mosin` | `damagehitgroups/hitgroup_chest` | 1 (`762x54mm`) | 1 (`762x54mm`) |  |
 | weapon_ammo | `weapon_mosin` | `damagehitgroups/hitgroup_head` | 1 (`762x54mm`) | 1 (`762x54mm`) |  |
 | weapon_ammo | `weapon_mosin` | `damagehitgroups/hitgroup_leftarm` | 1 (`762x54mm`) | 1 (`762x54mm`) |  |
@@ -370,12 +349,8 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_mosin` | `magsize` | 30 (`762x54mm`) | 30 (`762x54mm`) |  |
 | weapon_ammo | `weapon_mosin` | `suppressionincrement` | 90 (`762x54mm`) | 90 (`762x54mm`) |  |
 | weapon_ammo | `weapon_mp40` | `carry` | 12 (`9x19mm_smg`) | 12 (`9x19mm_smg`) |  |
-| weapon_ammo | `weapon_mp40` | `damage/1` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_mp40` | `damage/10` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
-| weapon_ammo | `weapon_mp40` | `damage/100` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_mp40` | `damage/16000` | 32 (`9x19mm_smg`) | 32 (`9x19mm_smg`) |  |
-| weapon_ammo | `weapon_mp40` | `damage/5000` | 32 (`9x19mm_smg`) | 32 (`9x19mm_smg`) |  |
-| weapon_ammo | `weapon_mp40` | `damage/8000` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_mp40` | `damagehitgroups/hitgroup_chest` | 0.6 (`9x19mm_smg`) | 0.6 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_mp40` | `damagehitgroups/hitgroup_head` | 1 (`9x19mm_smg`) | 1 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_mp40` | `damagehitgroups/hitgroup_leftarm` | 1.3 (`9x19mm_smg`) | 1.3 (`9x19mm_smg`) |  |
@@ -386,12 +361,8 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_mp40` | `magsize` | 30 (`9x19mm_smg`) | 30 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_mp40` | `suppressionincrement` | 20 (`9x19mm_smg`) | 20 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_mp5` | `carry` | 12 (`9x19mm_smg`) | 12 (`9x19mm_smg`) |  |
-| weapon_ammo | `weapon_mp5` | `damage/1` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_mp5` | `damage/10` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
-| weapon_ammo | `weapon_mp5` | `damage/100` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_mp5` | `damage/16000` | 32 (`9x19mm_smg`) | 32 (`9x19mm_smg`) |  |
-| weapon_ammo | `weapon_mp5` | `damage/5000` | 32 (`9x19mm_smg`) | 32 (`9x19mm_smg`) |  |
-| weapon_ammo | `weapon_mp5` | `damage/8000` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_mp5` | `damagehitgroups/hitgroup_chest` | 0.6 (`9x19mm_smg`) | 0.6 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_mp5` | `damagehitgroups/hitgroup_head` | 1 (`9x19mm_smg`) | 1 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_mp5` | `damagehitgroups/hitgroup_leftarm` | 1.3 (`9x19mm_smg`) | 1.3 (`9x19mm_smg`) |  |
@@ -404,7 +375,6 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_rpk` | `carry` | 6 (`762x38_drum`) | 6 (`762x38_drum`) |  |
 | weapon_ammo | `weapon_rpk` | `damage/10` | 100 (`762x38_drum`) | 100 (`762x38_drum`) |  |
 | weapon_ammo | `weapon_rpk` | `damage/12000` | 80 (`762x38_drum`) | 80 (`762x38_drum`) |  |
-| weapon_ammo | `weapon_rpk` | `damage/8000` | 60 (`762x38_drum`) | 60 (`762x38_drum`) |  |
 | weapon_ammo | `weapon_rpk` | `damagehitgroups/hitgroup_chest` | 1 (`762x38_drum`) | 1 (`762x38_drum`) |  |
 | weapon_ammo | `weapon_rpk` | `damagehitgroups/hitgroup_head` | 1 (`762x38_drum`) | 1 (`762x38_drum`) |  |
 | weapon_ammo | `weapon_rpk` | `damagehitgroups/hitgroup_leftarm` | 1 (`762x38_drum`) | 1 (`762x38_drum`) |  |
@@ -417,7 +387,6 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_sks` | `carry` | 12 (`762x38mm_clip`) | 12 (`762x38mm_clip`) |  |
 | weapon_ammo | `weapon_sks` | `damage/10` | 100 (`762x38mm_clip`) | 100 (`762x38mm_clip`) |  |
 | weapon_ammo | `weapon_sks` | `damage/12000` | 80 (`762x38mm_clip`) | 80 (`762x38mm_clip`) |  |
-| weapon_ammo | `weapon_sks` | `damage/8000` | 60 (`762x38mm_clip`) | 60 (`762x38mm_clip`) |  |
 | weapon_ammo | `weapon_sks` | `damagehitgroups/hitgroup_chest` | 1 (`762x38mm_clip`) | 1 (`762x38mm_clip`) |  |
 | weapon_ammo | `weapon_sks` | `damagehitgroups/hitgroup_head` | 1 (`762x38mm_clip`) | 1 (`762x38mm_clip`) |  |
 | weapon_ammo | `weapon_sks` | `damagehitgroups/hitgroup_leftarm` | 1 (`762x38mm_clip`) | 1 (`762x38mm_clip`) |  |
@@ -428,12 +397,8 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_sks` | `magsize` | 20 (`762x38mm_clip`) | 20 (`762x38mm_clip`) |  |
 | weapon_ammo | `weapon_sks` | `suppressionincrement` | 60 (`762x38mm_clip`) | 60 (`762x38mm_clip`) |  |
 | weapon_ammo | `weapon_sterling` | `carry` | 12 (`9x19mm_smg`) | 12 (`9x19mm_smg`) |  |
-| weapon_ammo | `weapon_sterling` | `damage/1` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_sterling` | `damage/10` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
-| weapon_ammo | `weapon_sterling` | `damage/100` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_sterling` | `damage/16000` | 32 (`9x19mm_smg`) | 32 (`9x19mm_smg`) |  |
-| weapon_ammo | `weapon_sterling` | `damage/5000` | 32 (`9x19mm_smg`) | 32 (`9x19mm_smg`) |  |
-| weapon_ammo | `weapon_sterling` | `damage/8000` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_sterling` | `damagehitgroups/hitgroup_chest` | 0.6 (`9x19mm_smg`) | 0.6 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_sterling` | `damagehitgroups/hitgroup_head` | 1 (`9x19mm_smg`) | 1 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_sterling` | `damagehitgroups/hitgroup_leftarm` | 1.3 (`9x19mm_smg`) | 1.3 (`9x19mm_smg`) |  |
@@ -444,18 +409,16 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_sterling` | `magsize` | 30 (`9x19mm_smg`) | 30 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_sterling` | `suppressionincrement` | 20 (`9x19mm_smg`) | 20 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_toz` | `carry` | 72 (`buckshot`) | 72 (`4buckshot`) |  |
-| weapon_ammo | `weapon_toz` | `damage/10` | 100 (`buckshot`) | 100 (`4buckshot`) |  |
-| weapon_ammo | `weapon_toz` | `damage/2000` | 30 (`buckshot`) | 35 (`4buckshot`) |  |
-| weapon_ammo | `weapon_toz` | `damage/7000` | 5 (`buckshot`) | 20 (`4buckshot`) |  |
-| weapon_ammo | `weapon_toz` | `damage/800` | 40 (`buckshot`) | 35 (`4buckshot`) |  |
-| weapon_ammo | `weapon_toz` | `damage/8000` | 60 (`buckshot`) | 60 (`4buckshot`) |  |
-| weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_chest` | 1 (`buckshot`) | 0.65 (`4buckshot`) |  |
+| weapon_ammo | `weapon_toz` | `damage/2000` | 14 (`buckshot`) | 35 (`4buckshot`) |  |
+| weapon_ammo | `weapon_toz` | `damage/7000` | 4 (`buckshot`) | 20 (`4buckshot`) |  |
+| weapon_ammo | `weapon_toz` | `damage/800` | 27 (`buckshot`) | 35 (`4buckshot`) |  |
+| weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_chest` | 0.6 (`buckshot`) | 0.65 (`4buckshot`) |  |
 | weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_head` | 1 (`buckshot`) | 0.6 (`4buckshot`) |  |
 | weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_leftarm` | 1 (`buckshot`) | 0.8 (`4buckshot`) |  |
 | weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_leftleg` | 1 (`buckshot`) | 0.75 (`4buckshot`) |  |
 | weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_rightarm` | 1 (`buckshot`) | 0.8 (`4buckshot`) |  |
 | weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_rightleg` | 1 (`buckshot`) | 0.75 (`4buckshot`) |  |
-| weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_stomach` | 1 (`buckshot`) | 0.7 (`4buckshot`) |  |
+| weapon_ammo | `weapon_toz` | `damagehitgroups/hitgroup_stomach` | 0.6 (`buckshot`) | 0.7 (`4buckshot`) |  |
 | weapon_ammo | `weapon_toz` | `magsize` | 30 (`buckshot`) | 30 (`4buckshot`) |  |
 | weapon_ammo | `weapon_toz` | `suppressionincrement` | 60 (`buckshot`) | 80 (`4buckshot`) |  |
 | weapon_ammo | `weapon_ump45` | `carry` | 12 (`45acp`) | 12 (`45acp`) |  |
@@ -662,7 +625,7 @@ A curve is a list of points (x, value). The engine reads a curve with one rule e
 |---|---|---|---|---|
 | Rate of fire | weapon `rounds_per_minute`, `fire_cycle`, `rounds_per_minute_slow`, `fire_cycle_slow` | `weapon_m4a1` 740, `weapon_m249` 775, `weapon_ump45` 600. Unset for `weapon_m40a1`, `weapon_mosin`, `weapon_m590` and `weapon_toz`. | The time between two shots is 60 / `rounds_per_minute` seconds. If `rounds_per_minute` is unset or 0, the engine uses `fire_cycle` (seconds) instead. A weapon in its slow fire mode uses `rounds_per_minute_slow` or `fire_cycle_slow` by the same rule. Each shot sets the time of the next shot to the current time plus that cycle. | `weaponDefinition_t::InitFromKV` (`0x2d28b0`): read at `0x2d2b93`, 60 / value at `0x2d2bb7` to `0x2d2bc3`, `fire_cycle` at `0x2d467f`, slow mode at `0x2d2be8` to `0x2d2c18`. `CINSWeaponBallistic::GetFireCycle` (`0x2f0740`). Next shot time in `CINSWeaponBallistic::FireBullet` (`0x2f09d0`) at `0x2f0a7b` to `0x2f0ac9`. |
 | Bullet damage and its falloff with range | ammo `Damage` (a curve of distance and damage) | In the values file: `damage/<distance>` for the ammo of each gun. Read with `mapgen.sim.bullet_damage`. | The damage of one bullet is the `Damage` curve at the distance d. d is the straight-line distance from the start of the shot to the point that the bullet hits. A player's shot uses the theater distances without a scale (factor 1.0). So the damage is constant before the first point and after the last point, and linear in d between them. | `Ammo_t::InitFromKV` (`0x1b6650`) reads the curve at `0x1b699e`. `TraceBullet` (`0x212210`): distance at `0x212a99` to `0x212ade`, curve lookup at `0x212c7f` to `0x212d45`, interpolation at `0x214438` to `0x21445b`. Distance factor 1.0 passed by `CINSWeaponBallistic::FireBullet` at `0x2f0b4c`. |
-| Damage after a wall, and by hit group | ammo `PenetrationDamage`, `DamageHitgroups`; player `damage/DamageHitgroups` | `DamageHitgroups` of the ammo and of the player are in the values file (the stock player table is not read yet). `PenetrationDamage` is not. `mapgen.sim.bullet_damage` keeps the two hit group factors separate. | The bullet damage is multiplied by the `PenetrationDamage` curve at a penetration value of the trace. **Needs measurement:** the health that a target loses from one bullet, for each hit group (head, chest, stomach, arm, leg), at two known distances, with no wall and through one known wall. Static analysis did not settle how the hit group factors of the ammo and the player combine. | `TraceBullet`: second curve lookup at `0x212d4e` to `0x212e06`, product at `0x212e16`. |
+| Damage after a wall, and by hit group | ammo `PenetrationDamage`, `DamageHitgroups`; player `damage/DamageHitgroups` | `DamageHitgroups` of the ammo, of the player and of the armour gear are in the values file. `PenetrationDamage` is not. `mapgen.sim.bullet_damage.health_lost` gives the health lost from one bullet with no armour. | The health lost from one bullet is the curve damage × the ammo hit group factor × the player hit group factor, and × the armour hit group factor when the target wears armour. The result is capped at 100. The engine then adds 0.5 and truncates. An armour plate also adds its `penetration_power_loss` to the penetration value, and the `PenetrationDamage` curve at that value scales the damage. The engine damage runs on both theaters confirm this rule (`mapgen.build.theater_compare`, every compared row `ok`). | `TraceBullet`: second curve lookup at `0x212d4e` to `0x212e06`, product at `0x212e16`. `CINSPlayer::OnTakeDamage`: rounding at `0x6a04ea`. |
 | Range limit | weapon `ballistics/maxrange` | `weapon_m4a1` 10000, `weapon_m249` 8000, `weapon_ump45` 8000, `weapon_m40a1` 40000, `weapon_mosin` 20000, `weapon_m590` 3000, `weapon_toz` 5000 | **Needs measurement:** whether a target farther than `maxrange` takes damage. Static analysis found where the key is read, not how the bullet uses it. | `weaponDefinition_t::InitFromKV`, read at `0x2d49fa`. |
 | Pellets per shot | ammo `bulletcount`, weapon `ballistics/bulletcount` | Weapon key: 1 for the rifles, the machine gun and the SMG, unset for the shotguns. The server does not read the weapon key. It reads `bulletcount` only from the ammo, and an ammo that does not set it fires 1 pellet. | Each pellet is a separate bullet. Each pellet gets its own spread sample, its own trace and its own damage. | `Ammo_t::InitFromKV`, read at `0x1b6674`. `FireGenericBullets` (`0x215510`): one trace for each pellet in the loop from `0x215710` to `0x215828`. |
 | Spread | weapon `ballistics/spread` (three angles in degrees) | Not in the values file (the stock report is older than schema 2). | The shot spread is the theater `spread` multiplied by the spread factor of the next row. Call its first two angles sx and sy. For each bullet the engine takes a random r, uniform from −sy to sy degrees, and a random angle a, uniform from 0 to 360 degrees. It adds r × (sx / sy) × sin(a) to the pitch of the aim and r × cos(a) to the yaw. If sx is 0, the ratio is 1. If sy is 0, the bullet has no spread. The third angle is not used here. So the spread is a cone with a half-angle of sy degrees, and the distance from the aim is uniform, not the area. | `weaponDefinition_t::InitFromKV`: `UTIL_ParseAngles` at `0x2d4a2a`. Product in `CINSWeaponBallistic::FireBullet` at `0x2f0ae7` to `0x2f0b26`. `FireGenericBullets`: ratio at `0x215645` to `0x21567b`, random values at `0x215735` and `0x21575d`, angles at `0x215770` to `0x2157fe`. |
@@ -684,8 +647,8 @@ A curve is a list of points (x, value). The engine reads a curve with one rule e
 
 | Mechanic | What it does | Source | Map evaluation | Decision |
 |---|---|---|---|---|
-| Damage by hit group | Each hit group multiplies the damage of a hit. Head 3, chest 3.00, stomach 2.50, arms 1.60 and 1.65, legs 0.70 and 0.75. | theater player: `damage/DamageHitgroups/*`. Each ammo type also has a table `DamageHitgroups` (all 1.00 in the base ammo). | no | **Later.** The engagement model gives a kill rate, not hits. Hit groups matter when weapon and armour choice is trained (loadout stage). |
-| Bullet damage and range | Damage per bullet falls from 100 at distance 10 to 60 at distance 8000 (base ammo). | theater ammo: `default_m16a1/Damage`. | no | **Later.** The distance falloff of the kill rate is already fitted (`half_distance`). |
+| Damage by hit group | Each hit group multiplies the damage of a hit. Head 3, chest 3.00, stomach 2.50, arms 1.60 and 1.65, legs 0.70 and 0.75. | theater player: `damage/DamageHitgroups/*`. Each ammo type also has a table `DamageHitgroups` (all 1.00 in the base ammo). | no | **In**, behind a switch that is off by default (operator decision). A fired round hits when its direction (aim point, aim error and weapon spread and recoil) meets a hitbox of the target. The hit group is that hitbox, so the policy learns where to aim. The damage is the product above. The simulator cores do not have this hit model yet. It needs the hitbox sizes of each stance. |
+| Bullet damage and range | Damage per bullet falls from 100 at distance 10 to 60 at distance 8000 (base ammo). | theater ammo: `default_m16a1/Damage`. | no | **In**, with damage by hit group and behind the same switch. When the switch is off, the fitted kill rate stays as it is (`half_distance`). |
 | Armour | Armour gear scales the hit group multipliers: light armour 0.40 on chest and stomach, heavy armour 0.10. Head and limbs stay 1.00. | theater gear: `sec_light_armor/DamageHitgroups`, `sec_heavy_armor/DamageHitgroups`. | no | **Later**, with loadouts. A fixed armour value goes into the observation (loadout item). |
 | Wounds and fatal chance | A kill is "minor", "moderate" or "critical" by the damage taken: up to 100 is minor, up to 300 is moderate (live values). A kill is fatal (no revive) by chance 0.10, head 0.375. Fatal damage limits: chest 170, head 200, limb 180, burn 80, explosive 220. | respawn cfg: `sm_minor_wound_dmg`, `sm_moderate_wound_dmg`, `sm_respawn_fatal_chance`, `sm_respawn_fatal_head_chance`. Limits are code defaults in bm2_respawn: `sm_respawn_fatal_*_dmg`. | no | **Later**, together with revive (see plugins below). |
 | Bleeding | There is no bleed cvar (`find bleed` on the round server finds none), and the theater player block has no bleed-out. | none found | no | **Out.** |
