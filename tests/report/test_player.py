@@ -416,3 +416,8 @@ def test_the_player_script_words_the_header_and_filters_by_map() -> None:
     script = (Path(player.__file__).parent / "templates" / "site" / "player.js").read_text(encoding="utf-8")
     assert "region around area" in script
     assert "map unknown" in script
+
+
+def test_the_player_page_shows_no_viewer_parameter_hint(run: Path, tmp_path: Path) -> None:
+    page = _page(run, tmp_path)
+    assert "viewer=" not in re.sub(r"<script.*?</script>", "", page, flags=re.S)

@@ -487,7 +487,7 @@ def page_body(folder: Path, live: bool) -> str:
     )
     view3d = (
         '<div id="view3d-box"><iframe id="view3d" title="3D replay"></iframe>'
-        '<p id="view3d-note" class="muted">Pass <code>viewer=</code> to name the page of the 3D viewer.</p></div>'
+        '<p id="view3d-note" class="muted"></p></div>'
     )
     rebuild_button = (
         '<button type="button" class="btn" id="rebuild" hidden>Re-simulate this episode</button>' if live else ""
