@@ -75,9 +75,9 @@ def _bucketed(grid: tuple[Any, ...]) -> tuple[jax.Array, jax.Array, jax.Array]:
     nx, ny = floors.shape[:2]
     pad = ((0, -nx % _GRID_BUCKET), (0, -ny % _GRID_BUCKET), (0, 0))
     return (
-        jnp.asarray(np.pad(floors, pad, constant_values=-np.inf)),
-        jnp.asarray(np.pad(free, pad)),
-        jnp.asarray(origin),
+        jax.device_put(np.pad(floors, pad, constant_values=-np.inf)),
+        jax.device_put(np.pad(free, pad)),
+        jax.device_put(origin),
     )
 
 
@@ -97,8 +97,8 @@ def _walked(
             floors,
             free,
             origin,
-            jnp.asarray(np.pad(starts[part], pad)),
-            jnp.asarray(np.pad(ends[part], pad)),
+            jax.device_put(np.pad(starts[part], pad)),
+            jax.device_put(np.pad(ends[part], pad)),
             strides=strides,
         )
         passes[first : first + count] = np.asarray(out)[:count]
@@ -122,7 +122,7 @@ def _standing(grid: tuple[Any, ...], feet: npt.NDArray[np.float32]) -> npt.NDArr
     floors, free, origin = _bucketed(grid)
     size = max(_MIN_BATCH, 1 << max(len(feet) - 1, 0).bit_length())
     padded = np.pad(feet, ((0, size - len(feet)), (0, 0)))
-    return np.asarray(_fit_at(floors, free, origin, jnp.asarray(padded)))[: len(feet)]
+    return np.asarray(_fit_at(floors, free, origin, jax.device_put(padded)))[: len(feet)]
 
 
 def _strides(starts: npt.NDArray[np.float32], ends: npt.NDArray[np.float32]) -> int:
@@ -243,6 +243,7 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]
         key = (math.floor(x / TILE), math.floor(y / TILE), math.floor(z / BAND), math.floor(ends[k][2] / BAND))
         tiles.setdefault(key, []).append(k)
     passes = np.zeros(len(pairs), np.bool_)
+    triangles = hullfield.mesh_triangles(mesh)
     for (tx, ty, _, _), members in sorted(tiles.items()):
         # Strides for the tile's longest link, rounded up to a power of two so the walk compiles for few
         # shapes; the field reaches past the tile by that length, so every link from the tile lies on it.
@@ -255,7 +256,7 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]
         # above is one and a half times the padding: more than a standing hull and a step, and a roof or a
         # high floor over the links stays out of the field.
         span = (float(heights.min()) - hullfield.PAD * 4, float(heights.max()) + hullfield.PAD * 1.5)
-        field = hullfield.build_field(mesh, box, span)
+        field = hullfield.build_field(triangles, box, span)
         grid = (field.floors, field.free, field.origin)
         passes[members] = _walked(grid, starts[members], ends[members], strides)
         failed = [k for k in members if not passes[k]]
@@ -283,7 +284,9 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]
                 )
                 level = np.concatenate([starts[ids, 2], ends[ids, 2]])
                 local = (float(level.min()) - hullfield.PAD * 4, float(level.max()) + hullfield.PAD * 1.5)
-                moved = hullfield.build_field(mesh, near + np.array([shift[0], shift[1], shift[0], shift[1]]), local)
+                moved = hullfield.build_field(
+                    triangles, near + np.array([shift[0], shift[1], shift[0], shift[1]]), local
+                )
                 passes[ids] = _walked((moved.floors, moved.free, moved.origin), starts[ids], ends[ids], strides)
             failed = [k for k in failed if not passes[k]]
         # A link the straight walk fails may still be walked through the border of its two areas.
