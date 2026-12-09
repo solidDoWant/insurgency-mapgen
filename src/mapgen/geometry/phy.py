@@ -24,6 +24,10 @@ The layout follows the Source SDK 2013 headers (``phyfile.h``,
   after the last triangle.
 - Points are 16 bytes each (x, y, z, unused floats). The ledges end where the
   first ledge's points begin.
+- The low two bits of a ledge's flags word (``has_chilren_flag`` in IVP) are
+  set on the convex hull that the ledge tree keeps of a group of pieces, for a
+  quick test before the pieces. A hull is not part of the shape (it would fill
+  an arch or the space under a stair), so it is skipped.
 
 IVP coordinates are metres with y pointing down; model space is inches with z
 up: ``(x, y, z) -> (x, z, -y) / 0.0254``.
@@ -47,6 +51,8 @@ _POINT_SIZE = 16
 _VPHY = b"VPHY"
 _COMPACT_SURFACE = 0
 _METRES_TO_INCHES = 1 / 0.0254
+# The bits of a ledge's flags that mark a hull of other ledges.
+_HULL_FLAGS = 0b11
 # A sane ceiling on solids per model; real props have one or a few.
 _MAX_SOLIDS = 1024
 
@@ -98,13 +104,16 @@ def _read_ledges(data: bytes, start: int, end: int, solid: int) -> list[ConvexPi
     while ledge < points_start:
         where = f"solid {solid}, ledge at {ledge}"
         _check(ledge + _LEDGE.size <= end, f"{where}: header runs past the solid")
-        point_offset, _client, _flags, triangle_count, _pad = _LEDGE.unpack_from(data, ledge)
+        point_offset, _client, flags, triangle_count, _pad = _LEDGE.unpack_from(data, ledge)
         triangles_end = ledge + _LEDGE.size + triangle_count * _TRIANGLE_SIZE
         _check(triangle_count > 0, f"{where}: triangle count {triangle_count}")
         _check(triangles_end <= min(end, points_start), f"{where}: {triangle_count} triangles run past its data")
         points = ledge + point_offset
         _check(start < points <= end and (points - start) % 4 == 0, f"{where}: point offset {point_offset}")
         points_start = min(points_start, points)
+        if flags & _HULL_FLAGS:
+            ledge = triangles_end
+            continue
         edges = np.frombuffer(data, dtype="<u4", count=triangle_count * 4, offset=ledge + _LEDGE.size)
         indices = (edges.reshape(triangle_count, 4)[:, 1:] & 0xFFFF).astype(np.int64)
         used = int(indices.max()) + 1

@@ -38,14 +38,18 @@ def ivp_cube(low: Sequence[float], high: Sequence[float]) -> list[tuple[float, f
 
 def phy_bytes(
     pieces: Sequence[tuple[Sequence[tuple[float, float, float]], Sequence[tuple[int, int, int]]]],
+    hulls: Sequence[int] = (),
 ) -> bytes:
-    """A one-solid .phy file whose compact surface holds the given convex pieces (points, triangles)."""
+    """A one-solid .phy file whose compact surface holds the given convex pieces (points, triangles); the pieces
+    at the indices in `hulls` are marked as hulls of the others, as the ledge tree marks them."""
     ledges = b""
     point_blocks = []
     ledge_offsets = []
-    for _points, triangles in pieces:
+    for number, (_points, triangles) in enumerate(pieces):
         ledge_offsets.append(len(ledges))
-        ledges += struct.pack("<iiIhh", 0, 0, 0, len(triangles), 0)
+        # The flags word also holds the compact flag and the size; only the low two bits mark a hull.
+        flags = (1 if number in hulls else 0) | (1 << 2) | (0x40 << 8)
+        ledges += struct.pack("<iiIhh", 0, 0, flags, len(triangles), 0)
         for index, triangle in enumerate(triangles):
             # Upper bits of each edge word hold other data the reader must ignore.
             ledges += struct.pack("<I3I", index, *((corner | (0x1234 << 16)) for corner in triangle))
@@ -76,6 +80,14 @@ def test_every_convex_piece_is_read() -> None:
         phy_bytes([(ivp_cube((0, 0, 0), (1, 1, 1)), CUBE_TRIANGLES), (ivp_cube((5, 5, 5), (7, 7, 7)), CUBE_TRIANGLES)])
     )
     assert [p.points.max(axis=0).round(3).tolist() for p in pieces] == [[1, 1, 1], [7, 7, 7]]
+
+
+def test_a_hull_of_the_pieces_is_not_read_as_a_piece() -> None:
+    # Two posts and, as the ledge tree stores it, their hull: the gap between the posts stays open.
+    posts = [(ivp_cube((0, 0, 0), (1, 1, 10)), CUBE_TRIANGLES), (ivp_cube((9, 0, 0), (10, 1, 10)), CUBE_TRIANGLES)]
+    hull = (ivp_cube((0, 0, 0), (10, 1, 10)), CUBE_TRIANGLES)
+    pieces = read_phy(phy_bytes([*posts, hull], hulls=[2]))
+    assert [p.points.max(axis=0).round(3).tolist() for p in pieces] == [[1, 1, 10], [10, 1, 10]]
 
 
 def test_triangles_face_away_from_the_piece() -> None:

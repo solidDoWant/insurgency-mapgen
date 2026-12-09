@@ -436,13 +436,15 @@ class SimMap:
         row = np.unpackbits(self.visibility[self._index[source]], count=len(self.areas)).astype(bool)
         return tuple(sorted(self.areas[i].id for i in np.flatnonzero(row)))
 
-    def collision_mesh(self, models_root: Path | None = None) -> CollisionMesh:
+    def collision_mesh(self, models_root: Path | None = None, *, player_clip: bool = False) -> CollisionMesh:
         """The BSP's sight-blocking geometry, for exact ray checks.
 
-        `models_root` holds the `models/` tree of static props; without it props are left out."""
+        `models_root` is the folder that holds the `models/` tree of static props (the props' model names start
+        with `models/`); without it props are left out. `player_clip` adds the player clip a player stands on
+        (`load_collision_mesh`)."""
         if self.bsp_path is None:
             raise SimMapError(f"simulator map {self.map_name!r} was not built from a BSP")
-        return load_collision_mesh(self.bsp_path, models_root)
+        return load_collision_mesh(self.bsp_path, models_root, player_clip=player_clip)
 
     def ray_sees(self, mesh: CollisionMesh, source: int, target: int) -> bool:
         """Whether a ray links the two areas: some sample eye of `source` sees a sample point of `target`."""
@@ -535,12 +537,13 @@ def build_sim_map(bsp_path: Path, nav_path: Path | None = None, script_path: Pat
     script = read_map_script(bsp_path.with_suffix(".txt") if script_path is None else script_path, name)
     entities = merge_script_entities(read_bsp_entities(bsp_path, name), script)
     objectives = build_objective_graph(entities, script, nav)
-    models = bsp_path.parent.parent / "models"
+    # The corpus folder: it holds the `models/` tree, and the props' model names start with `models/`.
+    corpus = bsp_path.parent.parent
     from mapgen.sim.ground import snap_to_ground  # noqa: PLC0415 - ground builds on this module
 
     grounded, _ = snap_to_ground(
         sim_map_from_parts(name, nav, objectives, bsp_path, hashlib.sha256(nav_bytes).hexdigest()),
-        load_collision_mesh(bsp_path, models if models.is_dir() else None),
+        load_collision_mesh(bsp_path, corpus if (corpus / "models").is_dir() else None, player_clip=True),
     )
     sim = with_broken_areas(
         grounded,
@@ -1024,7 +1027,7 @@ def cached_sim_map(bsp_path: Path, cache: Path, build: Callable[[Path], SimMap])
     sources = {
         "bsp_sha256": _file_sha256(bsp_path),
         "nav_sha256": _file_sha256(bsp_path.with_suffix(".nav")),
-        "heights": "mesh-ground",
+        "heights": "mesh-ground-props-clip",
     }
     try:
         if json.loads(stamp.read_text(encoding="utf-8")) == sources:

@@ -40,18 +40,9 @@ class GroundReport:
 def _ground_heights(mesh: CollisionMesh, points: np.ndarray) -> np.ndarray:
     """The first surface at or below `HEADROOM` above each point, in z, with NaN where there is none within
     `SNAP_LIMIT` below the point."""
-    heights = np.full(len(points), np.nan, dtype=np.float64)
-    intersector = mesh._intersector
-    if intersector is None or len(points) == 0:
-        return heights
-    origins = points + np.array([0.0, 0.0, HEADROOM])
-    _, rays, hits = intersector.intersects_id(
-        origins, np.tile([0.0, 0.0, -1.0], (len(origins), 1)), multiple_hits=False, return_locations=True
-    )
-    found = hits[:, 2]
-    close = (points[rays, 2] - found) <= SNAP_LIMIT
-    heights[rays[close]] = found[close]
-    return heights
+    found = mesh.floor_below(np.asarray(points, np.float64).reshape(-1, 3) + np.array([0.0, 0.0, HEADROOM]))
+    close = np.isfinite(found) & ((points[:, 2] - found) <= SNAP_LIMIT)
+    return np.where(close, found, np.nan)
 
 
 def _snapped(heights: np.ndarray, z: np.ndarray) -> np.ndarray:
