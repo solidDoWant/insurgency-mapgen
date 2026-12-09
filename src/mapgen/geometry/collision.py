@@ -23,7 +23,9 @@ What goes into the mesh:
 - Brush sides flagged as 2D or 3D sky are left out (the sky is not a wall), and
   so are bevel planes, which the compiler adds for collision and which have no
   area. Nodraw sides of a solid brush stay: the brush is still solid.
-- Displacements (terrain), every one, as the triangles of their displaced
+- Nothing inside the 3D skybox: the area that holds a ``sky_camera`` is not playable space, so its brushes,
+  displacements and props are dropped (``SkyAreas``).
+- Displacements (terrain), every one outside the skybox, as the triangles of their displaced
   grid (``mapgen.geometry.displacement``).
 
 - Static props whose solidity is not 0 (not solid) and whose model has a
@@ -44,6 +46,7 @@ from __future__ import annotations
 
 import itertools
 import struct
+import weakref
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -52,7 +55,7 @@ import numpy as np
 import trimesh
 from numpy.typing import ArrayLike, NDArray
 from srctools import Entity
-from srctools.bsp import BSP, Brush, StaticProp
+from srctools.bsp import BSP, BSP_LUMPS, Brush, StaticProp
 from srctools.const import BSPContents, SurfFlags
 from srctools.filesys import RawFileSystem
 from srctools.math import Matrix, Vec
@@ -214,6 +217,124 @@ def toggle_brushes(bsp: BSP) -> list[ToggleBrush]:
     return [found[number] for number in sorted(found)]
 
 
+# How far (map units) a brush may stand from the sky area's leaves and still be one of its walls.
+_SKY_MARGIN = 8
+_LEAF = struct.Struct("<ihH6h4Hhh")  # dleaf_t, version 1: 32 bytes
+_NODE = struct.Struct("<i2i6hHHhh")  # dnode_t: 32 bytes
+_PLANE = struct.Struct("<4fi")  # dplane_t: 20 bytes
+
+
+class SkyAreas:
+    """The areas of a map that hold a ``sky_camera`` (the 3D skybox miniature, not playable space), read from the
+    raw leaf and node lumps because srctools does not decode a leaf's area. Area 0 is solid space outside every
+    area and never counts. Lumps that do not have the expected layout give no sky areas."""
+
+    def __init__(self, bsp: BSP) -> None:
+        self.areas: frozenset[int] = frozenset()
+        self._leaf_area: list[int] = []
+        self._brush_areas: dict[int, set[int]] = {}
+        self._brush_bounds: dict[int, tuple[NDArray[np.int64], NDArray[np.int64]]] = {}
+        self._interior: tuple[NDArray[np.int64], NDArray[np.int64]] | None = None
+        self._nodes = b""
+        self._planes = b""
+        self._head = 0
+        cameras = list(bsp.ents.by_class.get("sky_camera", ()))
+        if not cameras:
+            return
+        leaves = bsp.lumps[BSP_LUMPS.LEAFS]
+        if leaves.version != 1 or len(leaves.data) % _LEAF.size:
+            return
+        self._nodes = bsp.lumps[BSP_LUMPS.NODES].data
+        self._planes = bsp.lumps[BSP_LUMPS.PLANES].data
+        models = bsp.lumps[BSP_LUMPS.MODELS].data
+        if len(models) < 48 or len(self._nodes) % _NODE.size or len(self._planes) % _PLANE.size:
+            return
+        self._head = struct.unpack_from("<i", models, 36)[0]
+        count = len(leaves.data) // _LEAF.size
+        leaf_brushes = np.frombuffer(bsp.lumps[BSP_LUMPS.LEAFBRUSHES].data, dtype="<u2")
+        for index in range(count):
+            fields = _LEAF.unpack_from(leaves.data, index * _LEAF.size)
+            area = fields[2] & 0x1FF
+            self._leaf_area.append(area)
+            low, high = np.array(fields[3:6], dtype=np.int64), np.array(fields[6:9], dtype=np.int64)
+            first, number = fields[11], fields[12]
+            for brush in leaf_brushes[first : first + number]:
+                key = int(brush)
+                self._brush_areas.setdefault(key, set()).add(area)
+                old = self._brush_bounds.get(key)
+                self._brush_bounds[key] = (
+                    (low, high) if old is None else (np.minimum(old[0], low), np.maximum(old[1], high))
+                )
+        found = {self.area_at(Vec.from_str(camera["origin", "0 0 0"])) for camera in cameras}
+        self.areas = frozenset(found - {0})
+        inside = [
+            (np.array(f[3:6], dtype=np.int64), np.array(f[6:9], dtype=np.int64))
+            for f in (_LEAF.unpack_from(leaves.data, i * _LEAF.size) for i in range(count))
+            if f[2] & 0x1FF in self.areas
+        ]
+        if inside:
+            self._interior = (
+                np.asarray(np.min([lo for lo, _ in inside], axis=0), dtype=np.int64),
+                np.asarray(np.max([hi for _, hi in inside], axis=0), dtype=np.int64),
+            )
+
+    def area_at(self, point: Vec) -> int:
+        """The area of the leaf that holds a point (0 when the lumps do not say)."""
+        node = self._head
+        for _ in range(len(self._nodes) // _NODE.size + 1):
+            if node < 0:
+                leaf = -1 - node
+                return self._leaf_area[leaf] if leaf < len(self._leaf_area) else 0
+            if node * _NODE.size >= len(self._nodes):
+                return 0
+            fields = _NODE.unpack_from(self._nodes, node * _NODE.size)
+            plane = fields[0]
+            if not 0 <= plane < len(self._planes) // _PLANE.size:
+                return 0
+            nx, ny, nz, dist, _kind = _PLANE.unpack_from(self._planes, plane * _PLANE.size)
+            front = nx * point.x + ny * point.y + nz * point.z - dist >= 0
+            node = fields[1] if front else fields[2]
+        return 0
+
+    def holds_point(self, point: Vec) -> bool:
+        return bool(self.areas) and self.area_at(point) in self.areas
+
+    def holds_box(self, low: NDArray[np.float64], high: NDArray[np.float64]) -> bool:
+        """Whether a box (a displacement's bounds) lies inside the sky area's own leaves, within the margin."""
+        if self._interior is None:
+            return False
+        inner_low, inner_high = self._interior
+        return bool((low >= inner_low - _SKY_MARGIN).all() and (high <= inner_high + _SKY_MARGIN).all())
+
+    def holds_brush(self, index: int) -> bool:
+        """Whether a brush (by its index in the BSP) is part of a sky area: it touches no other area, and the box
+        of the leaves that list it meets the box of the sky area's own leaves, so the walls of the miniature
+        room go with its interior."""
+        if self._interior is None or index not in self._brush_bounds:
+            return False
+        if self._brush_areas[index] - {0} - self.areas:
+            return False
+        low, high = self._brush_bounds[index]
+        inner_low, inner_high = self._interior
+        margin = _SKY_MARGIN
+        return bool((low <= inner_high + margin).all() and (high >= inner_low - margin).all())
+
+
+_SKY_CACHE: weakref.WeakKeyDictionary[BSP, SkyAreas] = weakref.WeakKeyDictionary()
+
+
+def sky_areas(bsp: BSP) -> SkyAreas:
+    """The sky areas of a map, read once: srctools drops a lump's raw data once it has parsed the objects built
+    from it, so a second read would find nothing."""
+    try:
+        found = _SKY_CACHE.get(bsp)
+        if found is None:
+            found = _SKY_CACHE[bsp] = SkyAreas(bsp)
+    except TypeError:  # a stand-in object that cannot be weakly referenced
+        return SkyAreas(bsp)
+    return found
+
+
 def collision_brushes(
     bsp: BSP, contents: BSPContents = BLOCKING_CONTENTS, exclude: BSPContents = BSPContents.EMPTY
 ) -> Iterator[BrushPlanes]:
@@ -222,6 +343,8 @@ def collision_brushes(
     worldspawn = bsp.ents.by_class["worldspawn"]
     world = next(iter(worldspawn), None)
     placements: dict[int, tuple[Matrix | None, Vec | None]] = {}
+    sky = sky_areas(bsp)
+    brush_index = {id(brush): i for i, brush in enumerate(bsp.brushes)}
     for entity, model in bsp.bmodels.items():
         classname = entity["classname"].lower()
         if entity is world:
@@ -237,6 +360,8 @@ def collision_brushes(
             continue
         for leaf in model.node.iter_leafs():
             for brush in leaf.brushes:
+                if entity is world and sky.holds_brush(brush_index[id(brush)]):
+                    continue
                 placements.setdefault(id(brush), placement)
     for brush in bsp.brushes:
         found = placements.get(id(brush))
@@ -399,8 +524,9 @@ def static_prop_pieces(bsp: BSP, models_root: Path) -> Iterator[tuple[NDArray[np
     holding ``models/``). Bounding-box props collide as the box of their
     model's hull; other props without a ``.phy`` are left out."""
     shapes: dict[tuple[str, bool], list[ConvexPiece]] = {}
+    sky = sky_areas(bsp)
     for prop in bsp.props:
-        if not prop.solidity:
+        if not prop.solidity or sky.holds_point(prop.origin):
             continue
         key = (prop.model, prop.solidity == SOLID_BBOX)
         if key not in shapes:
@@ -424,7 +550,12 @@ def load_collision_mesh(bsp_path: Path, models_root: Path | None = None, *, play
     bsp = open_bsp(bsp_path)
     brushes = mesh_from_brushes(collision_brushes(bsp))
     parts = [(brushes.vertices, brushes.faces)]
-    parts += [(disp.vertices, disp.triangles()) for disp in read_displacements(bsp)]
+    sky = sky_areas(bsp)
+    parts += [
+        (disp.vertices, disp.triangles())
+        for disp in read_displacements(bsp)
+        if not sky.holds_box(disp.vertices.min(axis=0), disp.vertices.max(axis=0))
+    ]
     sheets = len(brushes.faces), len(_merge(parts).faces)
     world = _merge(parts)
     props = [] if models_root is None else list(static_prop_pieces(bsp, models_root))

@@ -9,7 +9,13 @@ from typing import Any
 import pytest
 from srctools.bsp import BSP
 
-from mapgen.geometry.collision import collision_brushes, mesh_from_brushes, toggle_brushes, unknown_brush_classes
+from mapgen.geometry.collision import (
+    collision_brushes,
+    load_collision_mesh,
+    mesh_from_brushes,
+    toggle_brushes,
+    unknown_brush_classes,
+)
 
 BOX = Path(__file__).parent.parent / "fixtures" / "fixture_box" / "fixture_box.bsp"
 
@@ -101,3 +107,32 @@ def test_toggleable_brushes_are_listed_with_their_start_state() -> None:
 )
 def test_entities_that_never_toggle_are_not_listed(classname: str, keys: dict[str, str]) -> None:
     assert toggle_brushes(_as_entity(classname, **keys)) == []
+
+
+def _box_faces(camera: str | None) -> int:
+    bsp = BSP(BOX)
+    if camera is not None:
+        bsp.ents.create_ent(classname="sky_camera", origin=camera)
+    return len(mesh_from_brushes(collision_brushes(bsp)).faces)
+
+
+def test_everything_in_the_area_of_the_sky_camera_is_left_out() -> None:
+    assert _box_faces("-128 -128 64") == 0
+
+
+def test_brushes_outside_the_area_of_the_sky_camera_stay() -> None:
+    # A camera in solid space outside the room is in no area.
+    assert _box_faces("-5000 -5000 5000") > 0
+
+
+def test_a_map_without_a_sky_camera_keeps_its_brushes() -> None:
+    assert _box_faces(None) > 0
+
+
+def test_displacements_in_the_area_of_the_sky_camera_are_left_out(tmp_path: Path) -> None:
+    slope = BOX.parent.parent / "fixture_slope" / "fixture_slope.bsp"
+    bsp = BSP(slope)
+    bsp.ents.create_ent(classname="sky_camera", origin="-200 0 64")
+    bsp.save(str(tmp_path / "sky.bsp"))
+    assert len(load_collision_mesh(tmp_path / "sky.bsp").faces) == 0
+    assert len(load_collision_mesh(slope).faces) > 0
