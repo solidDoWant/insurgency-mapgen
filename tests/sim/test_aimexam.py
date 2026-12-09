@@ -54,6 +54,19 @@ def _exam(policy: Policy, benchmark: Policy) -> dict[str, Any]:
     return aimexam.run(policy, benchmark=benchmark, warm_start=_never_fires, training=_training(), batch=16)
 
 
+@pytest.fixture(scope="module")
+def stronger_aimer_exam() -> dict[str, Any]:
+    """One exam of the scripted aimer against the height-blind benchmark, shared by the tests that read it."""
+    return _exam(scripted_policy, _height_blind)
+
+
+@pytest.fixture(scope="module")
+def stage_exam() -> dict[str, Any]:
+    """One exam of the untrained stage policy, shared by the tests that read its report."""
+    env = _environment()
+    return env.exam(env.start(None))
+
+
 def test_each_kind_places_its_target() -> None:
     config = replace(_training(batch=32), holdout=True, min_height_span=64.0)
     for kind, sign in (("above", 1.0), ("below", -1.0)):
@@ -74,8 +87,11 @@ def test_each_kind_places_its_target() -> None:
     ).any()
 
 
-def test_the_exam_passes_a_stronger_aimer_and_fails_one_that_ignores_height() -> None:
-    passed = _exam(scripted_policy, _height_blind)
+@pytest.mark.xdist_group("aimexam_exams")
+def test_the_exam_passes_a_stronger_aimer_and_fails_one_that_ignores_height(
+    stronger_aimer_exam: dict[str, Any],
+) -> None:
+    passed = stronger_aimer_exam
     assert all(passed["near_benchmark"].values())
     assert all(passed["beats_warm_start"].values())
     assert all(passed["monotone"].values())
@@ -85,15 +101,10 @@ def test_the_exam_passes_a_stronger_aimer_and_fails_one_that_ignores_height() ->
     assert not failed["near_benchmark"]["below"]
 
 
-def test_the_exam_is_the_same_bytes_twice() -> None:
-    assert (
-        aimexam.run(scripted_policy, benchmark=_height_blind, warm_start=_never_fires, training=_training(), batch=8)[
-            "results"
-        ]
-        == aimexam.run(
-            scripted_policy, benchmark=_height_blind, warm_start=_never_fires, training=_training(), batch=8
-        )["results"]
-    )
+@pytest.mark.xdist_group("aimexam_exams")
+def test_the_exam_is_the_same_bytes_twice(stronger_aimer_exam: dict[str, Any]) -> None:
+    again = _exam(scripted_policy, _height_blind)
+    assert again["results"] == stronger_aimer_exam["results"]
 
 
 def _greedy(obs: Observation, key: jax.Array) -> IntentArrays:
@@ -200,9 +211,24 @@ def test_the_lead_counts_only_steps_where_the_target_moves_in_sight() -> None:
     assert aimexam.lead_angle(_walking_target_trace(2.0, in_sight=False)) is None
 
 
+@pytest.mark.xdist_group("aimexam_exams")
 def test_the_exam_reports_the_lead_and_a_negative_lead_does_not_fail_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    baseline = _exam(scripted_policy, scripted_policy)
-    assert baseline["passed"]
+    # The lead is measured after the rollouts that score the exam, and no score reads it, so the scored rollouts
+    # of the first run are replayed for the runs that only change the lead.
+    scored: dict[tuple[str, int, int, int], Any] = {}
+
+    def replaying(real: Any) -> Any:
+        def wrapper(policy: Policy, training: Level0Config, batch: int, seed: int) -> Any:
+            key = (real.__name__, id(policy), batch, seed)
+            if key not in scored:
+                scored[key] = real(policy, training, batch, seed)
+            return scored[key]
+
+        return wrapper
+
+    monkeypatch.setattr(aimexam, "_scores", replaying(aimexam._scores))
+    monkeypatch.setattr(aimexam, "_style_scores", replaying(aimexam._style_scores))
+    assert _exam(scripted_policy, scripted_policy)["passed"]
     for lead, leads in ((1.5, True), (-3.0, False)):
         monkeypatch.setattr(aimexam, "lead_angle", lambda trace, lead=lead: lead)
         report = _exam(scripted_policy, scripted_policy)
@@ -240,9 +266,11 @@ def test_the_scripted_controller_aims_at_the_current_position_so_it_does_not_lea
         assert lead < 0.0
 
 
-def test_the_stage_exam_reports_the_lead_on_the_moving_target_for_both_players_and_splits() -> None:
-    env = _environment()
-    exam = env.exam(env.start(None))
+@pytest.mark.xdist_group("aimexam_stage")
+def test_the_stage_exam_reports_the_lead_on_the_moving_target_for_both_players_and_splits(
+    stage_exam: dict[str, Any],
+) -> None:
+    exam = stage_exam
     for split in ("training", "holdout"):
         for who in ("policy", "scripted"):
             entry = exam[split][who]
@@ -314,9 +342,9 @@ def test_only_steps_with_the_trigger_held_and_the_target_in_sight_count_as_shots
     assert aimexam.fire_on_target(unrecorded) is None
 
 
-def test_the_stage_exam_reports_the_share_of_shots_on_target_for_both_players() -> None:
-    env = _environment()
-    exam = env.exam(env.start(None))
+@pytest.mark.xdist_group("aimexam_stage")
+def test_the_stage_exam_reports_the_share_of_shots_on_target_for_both_players(stage_exam: dict[str, Any]) -> None:
+    exam = stage_exam
     for split in ("training", "holdout"):
         for who in ("policy", "scripted"):
             entry = exam[split][who]
