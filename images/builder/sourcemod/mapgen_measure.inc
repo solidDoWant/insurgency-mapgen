@@ -194,6 +194,8 @@
 #define MEASURE_MAGAZINE_SEQUENCE 24
 // The flashbang tries are in mapgen_flash.inc.
 #define MEASURE_FLASH 25
+// The light tries, which need a stock Insurgent bot, are in mapgen_light.inc.
+#define MEASURE_LIGHT 26
 #define MEASURE_VARIANT_HOLD 0
 #define MEASURE_VARIANT_DOUBLE 1
 #define MEASURE_VARIANT_CROUCH 2
@@ -338,7 +340,8 @@ char MEASURE_RELOAD_KINDS[][] = {"tactical", "empty", "interrupt"};
 #define MEASURE_STEP_HITGROUP 25
 #define MEASURE_STEP_MAGAZINE_SEQUENCE 26
 #define MEASURE_STEP_FLASH 27
-char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable", "pickup", "pickup_load", "drop_life", "drop_limit", "damage", "ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup", "magazine_sequence", "flash"};
+#define MEASURE_STEP_LIGHT 28
+char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable", "pickup", "pickup_load", "drop_life", "drop_limit", "damage", "ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup", "magazine_sequence", "flash", "light"};
 
 // The inputs of a rack try (MeasureRackAct) and how the puppet gets the weapon, as the rack line names them.
 #define MEASURE_RACK_WAIT 0
@@ -591,7 +594,7 @@ void MeasureCreateConVars()
     g_measureWallRounds = CreateConVar("mapgen_puppet_measure_wall_rounds", "30", "The rounds each wall try fires, at most MEASURE_WALL_ROUNDS", _, true, 1.0, true, float(MEASURE_WALL_ROUNDS));
     g_measureWallStances = CreateConVar("mapgen_puppet_measure_wall_stances", "stand,crouch,prone", "The stances the wall test takes, separated by commas");
     g_measureAimRange = CreateConVar("mapgen_puppet_measure_aim_range", "0", "1: the measurement runs only the aim-distance test: one try per measure_aim_range_<distance> wall, each shot turned by the next offset of data/mapgen_aim_range.txt", _, true, 0.0, true, 1.0);
-    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death, door, door_shot, breakable, pickup, pickup_load, drop_life, drop_limit, damage, ladder, ladder_exit, crouch, crouch_gap, lean, hitgroup, magazine_sequence, flash); empty runs every step");
+    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death, door, door_shot, breakable, pickup, pickup_load, drop_life, drop_limit, damage, ladder, ladder_exit, crouch, crouch_gap, lean, hitgroup, magazine_sequence, flash, light); empty runs every step");
     GrenadeCreateConVars();
     FlashCreateConVars();
     DamageCreateConVars();
@@ -831,6 +834,10 @@ int MeasureStepOf(int kind, int input)
     if (kind == MEASURE_FLASH)
     {
         return MEASURE_STEP_FLASH;
+    }
+    if (kind == MEASURE_LIGHT)
+    {
+        return MEASURE_STEP_LIGHT;
     }
     return MEASURE_STEP_WALL;
 }
@@ -1158,6 +1165,7 @@ void MeasureBegin(int client)
         BreakAddTries(firstWeapon);
         PickupAddTries();
         FlashAddTries();
+        LightAddTries();
         DamageAddTries();
         LadderAddTries();
         LeanAddTries();
@@ -2214,6 +2222,12 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     if (g_tryKind[t] == MEASURE_FLASH)
     {
         FlashAct(client, now, map, uid);
+        return Plugin_Changed;
+    }
+
+    if (g_tryKind[t] == MEASURE_LIGHT)
+    {
+        LightAct(client, now, map, uid);
         return Plugin_Changed;
     }
 

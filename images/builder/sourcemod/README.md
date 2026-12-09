@@ -154,7 +154,7 @@ The operator also takes the list of stock weapon upgrades that change magazines 
 - `mapgen_puppet_measure_wall_angles`: the views that the wall test holds, one after the other, 8 at most. Each view is a pitch and a yaw in degrees, separated by a space. Commas separate the views, for example `0 0,0 90,0 180,0 270`. The default is `0 0` (level, facing +x).
 - `mapgen_puppet_measure_wall_rounds`: the rounds that each wall try fires, 1 to 30. The default is 30.
 - `mapgen_puppet_measure_wall_stances`: the stances that the wall test takes, separated by commas. The default is `stand,crouch,prone`. The plugin ignores a name that is not a stance.
-- `mapgen_puppet_measure_steps`: the steps that the run takes, separated by commas: `jump`, `mantle`, `reload_tactical`, `reload_empty`, `reload_interrupt`, `slide`, `rack`, `rack_kit`, `grenade`, `grenade_cancel`, `grenade_death`, `door`, `door_shot`, `breakable`, `pickup`, `pickup_load`, `drop_life`, `drop_limit`, `damage`, `wall`, `ladder`, `ladder_exit`, `crouch`, `crouch_gap`, `lean`, `hitgroup`, `magazine_sequence` and `flash`. The default is empty, and an empty list runs every step. The plugin ignores a name that is not a step. With `mapgen_puppet_measure_weapons`, it splits one measurement over several round servers.
+- `mapgen_puppet_measure_steps`: the steps that the run takes, separated by commas: `jump`, `mantle`, `reload_tactical`, `reload_empty`, `reload_interrupt`, `slide`, `rack`, `rack_kit`, `grenade`, `grenade_cancel`, `grenade_death`, `door`, `door_shot`, `breakable`, `pickup`, `pickup_load`, `drop_life`, `drop_limit`, `damage`, `wall`, `ladder`, `ladder_exit`, `crouch`, `crouch_gap`, `lean`, `hitgroup`, `magazine_sequence`, `flash` and `light`. The default is empty, and an empty list runs every step. The plugin ignores a name that is not a step. With `mapgen_puppet_measure_weapons`, it splits one measurement over several round servers.
 - `mapgen_puppet_measure_grenades`: the throwable classnames whose fuse, cook, cancel and drop on death the plugin measures, separated by commas, 8 at most. The default is empty, and then the run has no grenade tries. The plugin contains no throwable names. The code of the grenade tries is in `mapgen_grenade.inc`.
 - `mapgen_puppet_measure_pickup`: the firearm and throwable classnames that a teammate drops for the pickup tries, separated by commas, 8 at most. The default is empty, and then the run has no pickup tries. The code of the pickup and drop tries is in `mapgen_pickup.inc`.
 - `mapgen_puppet_measure_damage`: the weapons of the damage tries, each with the theater name of its ammo, as `weapon=ammo`, separated by commas, 8 at most. The default is empty, and then the run has no damage tries. The code of the damage tries is in `mapgen_damage.inc`.
@@ -228,6 +228,21 @@ The hold of 1 second is shorter than the shortest fuse of the stock throwables i
 The `measure_failed` line of a rack try has `source=` and `variant=`, and that of a kit try has `source=`.
 
 The `measure_failed` line of any other try that fails with `stance` has `want=S current=C desired=D`. `S` is the stance that the try wants, `C` is `m_iCurrentStance` and `D` is `m_iDesiredStance` at the failure (0 stand, 1 crouch, 2 prone). The game sets `m_iDesiredStance` to -1 when no stance change runs.
+
+### Light tries
+
+The light tries measure how long a stock Insurgent bot takes to fire at a player in a dark, a medium-lit and a bright room. The run must have 1 stock bot (see [Stock bots in a measurement run](../../../docs/dev/puppet-protocol.md#stock-bots-in-a-measurement-run)). In `fixture_measure`, each room has a puppet station `measure_light_AREA` and a bot station `measure_light_AREA_bot`, 768 units apart. The `light` step does 3 rounds of the rooms: dark, medium, bright, then again. So two tries in a row are in different rooms. In each try, these things occur:
+
+1. The puppet stands at the station of the room. It holds no weapon, so it does not fire back. Its health goes up to 10000, so that the shots of the bot do not end the round.
+2. The plugin finds the live stock bot: a fake client on the Insurgent team that is not a puppet. The first try also writes `mapgen_puppet measure_bot uid=U bot=B team=T alive=A`, so the log shows the live bot.
+3. The plugin moves the bot to the bot station of the room. The bot faces the eye of the puppet. The clock starts.
+4. The first `weapon_fire` event of the bot in 20 game seconds ends the try. The `light` line gives the seconds from the move to that shot, or -1 when the bot did not fire. The distance is from the eye of the puppet to the eye of the bot at the move.
+
+The plugin gives the bot no commands. The bot remembers what it saw in the try before, and each room has the same condition.
+
+If no live bot is on the server 20 game seconds after the try starts, the try fails with `no_bot`.
+
+The bots of the game do not read the light from the BSP. They read four light values at the corners of each nav area, from the `.nav` file. A nav mesh that a dedicated server generates has the value 1.0 (fully lit) at every corner. So the rooms differ for the bot only when the nav mesh has light values from a listen server (`nav_update_lighting`).
 
 ### Door tries
 

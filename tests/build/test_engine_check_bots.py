@@ -21,12 +21,12 @@ NAV = b"\xce\xfa\xed\xfe nav stand-in"
 
 
 def _with_bots(monkeypatch: pytest.MonkeyPatch, bots: int) -> None:
-    """Give the pickup run ``bots`` stock bots in every plan."""
+    """Give the light run ``bots`` stock bots, and every other run none, in every plan."""
     real = ec.plan
 
     def plan(*args: object, **kwargs: object) -> list[list[ec.EngineRun]]:
         lanes = real(*args, **kwargs)  # type: ignore[arg-type]
-        return [[dataclasses.replace(r, bots=bots) if r.name == ec.PICKUP_RUN else r for r in lane] for lane in lanes]
+        return [[dataclasses.replace(r, bots=bots if r.name == ec.LIGHT_RUN else 0) for r in lane] for lane in lanes]
 
     monkeypatch.setattr(ec, "plan", plan)
 
@@ -79,11 +79,12 @@ def test_a_run_with_bots_puts_the_nav_beside_the_map_and_sends_the_bot_command(
     _run(acts)
     assert (tmp_path / "server" / "insurgency" / "maps" / f"{MAP}.nav").read_bytes() == NAV
     sent = (tmp_path / "stdin.txt").read_text().splitlines()
-    assert sent.index("pickup ins_bot_add_t2 1") > sent.index("pickup sv_logecho 1")
-    assert not [line for line in sent if "ins_bot_add" in line and not line.startswith("pickup ")]
+    assert sent.index("light ins_bot_add_t2 1") > sent.index("light sv_logecho 1")
+    assert not [line for line in sent if "ins_bot_add" in line and not line.startswith("light ")]
 
 
-def test_a_check_without_bots_ships_no_nav(tmp_path: Path) -> None:
+def test_a_check_without_bots_ships_no_nav(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _with_bots(monkeypatch, 0)
     acts, folder = _setup(tmp_path, RUNS)
     _nav(folder, (folder / f"{MAP}.vmf").read_bytes())
     _run(acts)
@@ -112,7 +113,9 @@ def test_a_run_with_bots_fails_the_check_when_the_upload_has_no_nav(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _with_bots(monkeypatch, 1)
-    acts, _ = _setup(tmp_path, RUNS)
+    acts, folder = _setup(tmp_path, RUNS)
+    (folder / f"{MAP}.nav").unlink()
+    (folder / f"{MAP}{ec.NAV_SOURCE_SUFFIX}").unlink()
     with pytest.raises(ApplicationError, match=f"no {MAP}.nav"):
         _run(acts)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import random
@@ -41,11 +42,19 @@ WRONG_AIM = {
 }
 
 
+NAV = b"\xce\xfa\xed\xfe nav"
+VMF_HASH = hashlib.sha256(b"versioninfo {}\n").hexdigest()
+
+
 def _repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     (repo / "tests" / "fixtures" / "src").mkdir(parents=True)
     (repo / "tests" / "fixtures" / "src" / "fixture_measure.vmf").write_text("versioninfo {}\n")
     (repo / "tests" / "fixtures" / "src" / "fixture_measure.txt").write_text('"theaters" {}\n')
+    nav = repo / "tests" / "fixtures" / "fixture_measure"
+    nav.mkdir()
+    (nav / "fixture_measure.nav").write_bytes(NAV)
+    (nav / "fixture_measure.vmf.sha256").write_text(f"{VMF_HASH}  fixture_measure.vmf\n")
     (repo / "tests" / "fixtures" / "engine_golden.json").write_text(json.dumps(GOLDEN))
     plugin = repo / "images" / "builder" / "sourcemod"
     plugin.mkdir(parents=True)
@@ -138,15 +147,22 @@ def test_a_failed_check_fails_the_gate_and_shows_its_errors(tmp_path: Path) -> N
     assert "  the plugin source did not compile (spcomp exit 1): error 017" in said
 
 
-def test_the_upload_holds_the_fixture_the_golden_weapons_and_only_the_plugin_source(tmp_path: Path) -> None:
+def test_the_upload_holds_the_fixture_its_nav_the_golden_weapons_and_only_the_plugin_source(tmp_path: Path) -> None:
     options, members, plugin = read_engine_check_upload(pack_check(_repo(tmp_path)))
     assert options.weapons == GOLDEN["weapons"]
-    assert members == {"fixture_measure.vmf": b"versioninfo {}\n", "fixture_measure.txt": b'"theaters" {}\n'}
+    assert members == {
+        "fixture_measure.vmf": b"versioninfo {}\n",
+        "fixture_measure.txt": b'"theaters" {}\n',
+        "fixture_measure.nav": NAV,
+        "fixture_measure.vmf.sha256": f"{VMF_HASH}  fixture_measure.vmf\n".encode(),
+    }
     assert plugin == PLUGIN
 
 
 def test_the_repository_s_own_check_is_an_upload_the_service_accepts() -> None:
-    _, _, plugin = read_engine_check_upload(pack_check(REPO))
+    _, members, plugin = read_engine_check_upload(pack_check(REPO))
+    # The light run's stock bot needs the committed nav mesh, made from the committed VMF.
+    assert {"fixture_measure.nav", "fixture_measure.vmf.sha256"} <= set(members)
     assert "mapgen_puppet.sp" in plugin
     sources = REPO / "images" / "builder" / "sourcemod"
     assert set(plugin) == {

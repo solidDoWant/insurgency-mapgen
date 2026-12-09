@@ -461,4 +461,4 @@ A measurement run can ask for stock Insurgent bots, for example for a try in whi
 3. The worker copies the nav mesh beside the BSP in the maps folder of the round server.
 4. The worker sends `ins_bot_add_t2 N` with the start commands of the run, after `log on`, `sv_logecho 1` and `host_timescale`. The server takes these commands when its console is quiet.
 
-The plugin does not wait for the bots. In a measurement run it seats the puppet at once (`ServerReady` in `mapgen_seating.inc`).
+The `light` run of the engine check is the one run with a bot. The plugin does not wait for the bots. In a measurement run it seats the puppet at once (`ServerReady` in `mapgen_seating.inc`).

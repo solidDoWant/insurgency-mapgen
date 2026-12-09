@@ -18,7 +18,7 @@ metadata:
       target_branch == "master" &&
       body.action != "ready_for_review" &&
       !body.sender.login.matches("(?i)renovate") &&
-      ("images/builder/sourcemod/***".pathChanged() || "tests/fixtures/src/fixture_measure.*".pathChanged() || "tests/fixtures/engine_golden.json".pathChanged() || "src/mapgen/build/engine_gate.py".pathChanged() || "src/mapgen/build/golden.py".pathChanged() || "src/mapgen/build/theater_compare.py".pathChanged() || "src/mapgen/build/plugin_source.py".pathChanged() || "src/mapgen/build/remote.py".pathChanged() || ".tekton/engine-check.yaml".pathChanged())
+      ("images/builder/sourcemod/***".pathChanged() || "tests/fixtures/src/fixture_measure.*".pathChanged() || "tests/fixtures/fixture_measure/***".pathChanged() || "tests/fixtures/engine_golden.json".pathChanged() || "src/mapgen/build/engine_gate.py".pathChanged() || "src/mapgen/build/golden.py".pathChanged() || "src/mapgen/build/theater_compare.py".pathChanged() || "src/mapgen/build/plugin_source.py".pathChanged() || "src/mapgen/build/remote.py".pathChanged() || ".tekton/engine-check.yaml".pathChanged())
     pipelinesascode.tekton.dev/max-keep-runs: "5"
     # Only the newest commit's check matters; an older one holds a slot on the build service.
     pipelinesascode.tekton.dev/cancel-in-progress: "true"
