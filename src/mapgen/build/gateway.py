@@ -94,6 +94,9 @@ PORT = 8080
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 # The map's .vmf and .txt and options.json: any further member is refused at once.
 MAX_UPLOAD_MEMBERS = 3
+# An engine-check upload may add the fixture's nav mesh and the hash of the VMF it was made from, which
+# runs with stock bots need.
+NAV_SUFFIXES = (".nav", ec.NAV_SOURCE_SUFFIX)
 RETENTION = timedelta(days=14)
 PRUNE_INTERVAL = timedelta(hours=1)
 
@@ -459,18 +462,33 @@ def read_engine_check_upload(data: bytes) -> tuple[EngineCheckOptions, dict[str,
     The map files follow the rules of ``read_upload``. The plugin source (``mapgen.build.plugin_source``)
     is keyed by plain file name, and is empty when the upload carries none.
     """
-    members = _read_members(data, MAX_UPLOAD_MEMBERS + ps.MAX_PLUGIN_FILES)
+    members = _read_members(data, MAX_UPLOAD_MEMBERS + len(NAV_SUFFIXES) + ps.MAX_PLUGIN_FILES)
     try:
         options = EngineCheckOptions.model_validate_json(members.pop(OPTIONS_FILE))
     except pydantic.ValidationError as exc:
         raise UploadError(f"{OPTIONS_FILE}: {exc.errors(include_url=False)}") from exc
     plugin = {name: members.pop(name) for name in sorted(members) if ps.is_plugin_member(name)}
+    if len(plugin) > ps.MAX_PLUGIN_FILES:
+        raise UploadError(f"upload holds more than {ps.MAX_PLUGIN_FILES} plugin files")
+    nav = {name: members.pop(name) for name in [f"{options.map_name}{s}" for s in NAV_SUFFIXES] if name in members}
     _check_map_files(members, options.map_name)
+    if nav:
+        _check_nav(nav, members[f"{options.map_name}.vmf"], options.map_name)
+    members.update(nav)
     try:
         source = ps.check_plugin_files(plugin)
     except ps.PluginSourceError as exc:
         raise UploadError(str(exc)) from exc
     return options, members, source
+
+
+def _check_nav(nav: dict[str, bytes], vmf: bytes, map_name: str) -> None:
+    """Refuse a nav mesh without the hash of its VMF, or one made from another VMF (naming both hashes)."""
+    if len(nav) != len(NAV_SUFFIXES):
+        raise UploadError(f"the nav mesh and the hash of its VMF go together, got only {sorted(nav)}")
+    error = ec.nav_source_error(vmf, nav[f"{map_name}{ec.NAV_SOURCE_SUFFIX}"])
+    if error is not None:
+        raise UploadError(error)
 
 
 def _check_map_files(members: dict[str, bytes], map_name: str) -> None:

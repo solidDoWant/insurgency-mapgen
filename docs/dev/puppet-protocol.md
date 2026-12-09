@@ -451,3 +451,14 @@ python -m mapgen.build.aim GAME.log --out aim.json
 ```
 
 The reader uses only the [`wall_hit` lines](#bullet-lines). The direction of a bullet is the direction from `eye` to `pos`. The reader groups the lines by weapon and by view. For each group, it takes the angle from the view to the direction of each bullet, in yaw and in pitch. The angles follow the engine: yaw turns from +x to +y, and a positive pitch looks down. A yaw of -90 and a yaw of 270 are the same view. The document gives one entry in `views` for each group: `weapon`, `view_pitch`, `view_yaw` (0 to 360), `impacts`, and the median errors `yaw_error` and `pitch_error` in degrees, rounded to 0.001. The median stops one stray pellet from failing a group. An entry passes when both errors are at most 2 degrees (`tolerance_degrees`). The engine check also gives the reader the groups that it planned: each weapon at each of the 8 views. `missing` lists each planned group that has no `wall_hit` line, with `weapon`, `view_pitch` and `view_yaw`. The command line reader plans no group, so its `missing` is empty. The document passes when it has at least one entry, `missing` is empty, and every entry passes. A malformed `wall_hit` line, or one with `pos` less than 1 unit from `eye`, stops the read with an error. The document has schema version 3.
+
+### Stock bots in a measurement run
+
+A measurement run can ask for stock Insurgent bots, for example for a try in which a bot shoots at the puppet. The number of bots is the `bots` field of the run (`mapgen.build.engine_check.EngineRun`), from 0 to 8. The default is 0. A run with bots works in this way:
+
+1. The engine-check upload carries the nav mesh of the fixture, `fixture_measure.nav`, and the file `fixture_measure.vmf.sha256`. The second file holds the SHA-256 of the VMF that the nav mesh was made from, in the `sha256sum` format. The committed copies are in `tests/fixtures/fixture_measure/`. Bots need a nav mesh to move.
+2. The gateway compares that hash with the SHA-256 of the uploaded VMF. If they are not the same, it refuses the upload with 400. The worker compares them again before a run with bots, and the check then fails at once and does not retry. Both errors name both hashes. Generate the nav mesh again after each change to the VMF.
+3. The worker copies the nav mesh beside the BSP in the maps folder of the round server.
+4. The worker sends `ins_bot_add_t2 N` with the start commands of the run, after `log on`, `sv_logecho 1` and `host_timescale`. The server takes these commands when its console is quiet.
+
+The plugin does not wait for the bots. In a measurement run it seats the puppet at once (`ServerReady` in `mapgen_seating.inc`).

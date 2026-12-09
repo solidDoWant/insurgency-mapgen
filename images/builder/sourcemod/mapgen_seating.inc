@@ -412,10 +412,12 @@ void SpawnPuppet(int client, float age)
 // about a second after the map config, never finished connecting: it stayed out of the game and off
 // every team. The Insurgent bots that ins_bot_add puts in during pregame are the sign that the
 // server takes clients. Each second the server is not ready, the timer logs why.
-// A measurement run is the exception: its map has no nav mesh, so no Insurgent bot ever joins, and
-// with no client in the game the server never runs frames. There the puppet is made at once and its
-// own fake client makes the server run frames; a puppet that does not enter the game in
-// PUPPET_JOIN_SECONDS is kicked and made again by SeatPuppets.
+// A measurement run is the exception: most of its runs add no Insurgent bot, and with no client in
+// the game the server never runs frames. There the puppet is made at once and its own fake client
+// makes the server run frames; a puppet that does not enter the game in PUPPET_JOIN_SECONDS is kicked
+// and made again by SeatPuppets. A measurement run that asks for stock bots gets the fixture's nav
+// mesh, and the worker sends ins_bot_add_t2 with its start commands, once the server takes commands;
+// the bots join while the puppet seats, so the puppet does not wait for them either.
 bool ServerReady()
 {
     if (Measuring())

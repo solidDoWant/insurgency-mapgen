@@ -1648,7 +1648,7 @@ class BuildActivities:
         folder = self.folder(request.build_id, request.map_name)
         try:
             # The measurement puppet buys each weapon with a Security class that can carry it.
-            lanes, found = self._engine_plan(request)
+            lanes, found, nav = self._engine_plan(request, folder)
         except (ec.EngineCheckError, th.TheaterError) as exc:
             raise ApplicationError(str(exc), non_retryable=True) from exc
         result = EngineCheckResult(status="ok", builder_tag=builder_tag(os.environ))
@@ -1659,7 +1659,7 @@ class BuildActivities:
         if not await self._engine_bsp(request, folder, result):
             return result
         root = self.paths.server_root
-        roots, gamedata = self._engine_servers(request.map_name, folder, plugin, len(lanes))
+        roots, gamedata = self._engine_servers(request.map_name, folder, plugin, len(lanes), nav)
         logs: dict[str, list[str]] = {}
         runs: dict[str, EngineRunResult] = {}
 
@@ -1706,8 +1706,11 @@ class BuildActivities:
         result.finish_seconds = round(self.clock() - lanes_ended, 1)
         return result
 
-    def _engine_plan(self, request: EngineCheckInput) -> tuple[list[list[ec.EngineRun]], th.Theater | None]:
-        """The lanes of the check, and the theater the server plays (``None`` when the server has none)."""
+    def _engine_plan(
+        self, request: EngineCheckInput, folder: Path
+    ) -> tuple[list[list[ec.EngineRun]], th.Theater | None, Path | None]:
+        """The lanes of the check, the theater the server plays (``None`` when the server has none) and the
+        upload's nav mesh when a run asks for bots (``None`` without such a run)."""
         _refuse_unknown_options(request)
         found = tc.read_theater(self.paths.server_root / pt.GAME / th.VPK_NAME, request.theater)
         slots = None if found is None else tc.weapon_slots(found, sorted(request.weapons))
@@ -1727,18 +1730,42 @@ class BuildActivities:
             magazine.check_theater(
                 [record.name for record in sections["weapons"]], [record.name for record in sections["weapon_upgrades"]]
             )
-        return ec.plan(request.weapons, slots, work, magazine), found
+        lanes = ec.plan(request.weapons, slots, work, magazine)
+        nav = self._engine_nav(request.map_name, folder) if any(run.bots for lane in lanes for run in lane) else None
+        return lanes, found, nav
+
+    def _engine_nav(self, map_name: str, folder: Path) -> Path:
+        """The upload's nav mesh of the fixture, for runs with bots; raises a non-retryable error when the
+        upload has none or the nav was made from another VMF (the message names both hashes)."""
+        nav = folder / f"{map_name}.nav"
+        recorded = folder / f"{map_name}{ec.NAV_SOURCE_SUFFIX}"
+        for path in (nav, recorded):
+            if not path.is_file() or path.is_symlink():
+                raise ApplicationError(
+                    f"a run asks for bots, and the upload has no {path.name}: bots need the fixture's nav mesh",
+                    non_retryable=True,
+                )
+        try:
+            error = ec.nav_source_error((folder / f"{map_name}.vmf").read_bytes(), recorded.read_bytes())
+        except OSError as exc:
+            raise infrastructure(f"cannot read the fixture: {exc}") from exc
+        if error is not None:
+            raise ApplicationError(error, non_retryable=True)
+        return nav
 
     def _engine_servers(
-        self, map_name: str, folder: Path, plugin: Path | None, count: int
+        self, map_name: str, folder: Path, plugin: Path | None, count: int, nav: Path | None = None
     ) -> tuple[list[Path], list[str]]:
-        """Prepare the server folder with the check's plugin and clone it ``count`` times.
+        """Prepare the server folder with the check's plugin (and ``nav``, for runs with bots) and clone it
+        ``count`` times.
 
         Returns the clones and the gamedata file names the upload's plugin put in place.
         """
         root = self.paths.server_root
         try:
             pt.prepare_clone(root, map_name, folder / f"{map_name}.bsp", folder / f"{map_name}.txt")
+            if nav is not None:
+                shutil.copyfile(nav, pt.maps_dir(root) / nav.name)
             pt.install_sourcemod(root, self.paths.sourcemod_home, puppets=True, puppet_charges=False)
             gamedata = _install_upload_plugin(root, folder, plugin)
             x64_console = pt.console_log(root)
@@ -1880,7 +1907,7 @@ class BuildActivities:
         try:
             await self._await_quiet_console(con)
             started = round(self.clock() - began, 1)
-            await con.send(list(ec.START_COMMANDS))
+            await con.send(run.start_commands())
             sent = self.clock()
             step_by = self.clock() + self.paths.engine_step_seconds
             run_by = began + self.paths.engine_run_seconds

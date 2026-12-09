@@ -180,6 +180,12 @@ STEP_SECONDS = 120.0
 LOG_COMMANDS = ("log on", "sv_logecho 1")
 # What a run sends once the server is quiet, before the round starts and the puppets measure.
 START_COMMANDS = (*LOG_COMMANDS, *timescale_commands(TIMESCALE))
+# The most stock Insurgent bots one run can ask for.
+MAX_BOTS = 8
+# The file beside the fixture's nav mesh that records the SHA-256 of the VMF the nav was made from, in the
+# ``sha256sum`` format (``<hash>  <name>``).
+NAV_SOURCE_SUFFIX = ".vmf.sha256"
+_RECORDED_HASH = re.compile(r"([0-9a-f]{64})(?:\s|$)")
 
 
 # A game log line starts with ``L MM/DD/YYYY - HH:MM:SS: ``.
@@ -269,6 +275,16 @@ class EngineRun:
     convars: tuple[tuple[str, str], ...]
     # Files the run's round server needs, as (path under the game folder, text).
     files: tuple[tuple[str, str], ...] = ()
+    # Stock Insurgent bots the run adds once the server takes commands; they need the fixture's nav mesh.
+    bots: int = 0
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.bots <= MAX_BOTS:
+            raise EngineCheckError(f"run {self.name} asks for {self.bots} bots; a run takes 0 to {MAX_BOTS}")
+
+    def start_commands(self) -> list[str]:
+        """What the run sends once the server is quiet: the log and timescale commands, then its bots."""
+        return [*START_COMMANDS, *([f"ins_bot_add_t2 {self.bots}"] if self.bots else [])]
 
     def convar_lines(self) -> list[str]:
         """The plugin settings of the run, one server command each."""
@@ -699,6 +715,24 @@ def missing_step_errors(lanes: Sequence[Sequence[EngineRun]], logs: Mapping[str,
         if missing:
             errors.append(f"{run.name}: planned steps wrote no step line: {', '.join(missing)}")
     return errors
+
+
+def nav_source_error(vmf: bytes, recorded: bytes) -> str | None:
+    """Why the fixture's nav mesh does not fit ``vmf``, naming both hashes; ``None`` when it fits.
+
+    ``recorded`` is the text of the nav's ``NAV_SOURCE_SUFFIX`` file: the hash of the VMF the nav was made
+    from. A nav made from another VMF has areas where the map has none, so its bots would walk through walls.
+    """
+    current = hashlib.sha256(vmf).hexdigest()
+    found = _RECORDED_HASH.match(recorded.decode("ascii", errors="replace"))
+    if found is None:
+        return f"the nav's {MAP_NAME}{NAV_SOURCE_SUFFIX} holds no SHA-256; the VMF's is {current}"
+    if found.group(1) != current:
+        return (
+            f"the nav mesh of {MAP_NAME} was made from the VMF with SHA-256 {found.group(1)}, "
+            f"but this VMF has SHA-256 {current}: generate the nav again"
+        )
+    return None
 
 
 def bsp_cache_key(vmf: bytes, compile_image: str) -> str:
