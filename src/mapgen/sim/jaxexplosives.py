@@ -17,6 +17,7 @@ import numpy as np
 
 from mapgen.sim.explosive_use import (
     EYE_HEIGHT,
+    FLASH,
     GONE_OFF,
     LAUNCHER,
     NOTHING,
@@ -24,6 +25,8 @@ from mapgen.sim.explosive_use import (
     SMOKE,
     WAITING,
     ExplosiveSettings,
+    flash_blinds,
+    stand_in_yaw,
     ticks,
 )
 from mapgen.sim.grenadeenv import FUSE_START, RELEASE
@@ -90,6 +93,13 @@ class JaxExplosives(ExplosiveSettings):
             batch.state["smoke_center"] = np.zeros((rounds, width, 3), dtype=np.float32)
             batch.state["smoke_until"] = np.full((rounds, width), -1, dtype=np.int32)
             batch.smoke_radius = self.smoke_radius
+        if self.features.flash:
+            batch.state["view_yaw"] = np.zeros((rounds, agents), dtype=np.float32)
+            # No position yet: the first tick keeps the yaw.
+            batch.state["view_from"] = np.full((rounds, agents, 3), np.nan, dtype=np.float32)
+            batch.state["blind_peak"] = np.zeros((rounds, agents), dtype=np.float32)
+            batch.state["blind_from"] = np.zeros((rounds, agents), dtype=np.int32)
+            batch.state["blind_ticks"] = np.zeros((rounds, agents), dtype=np.int32)
         if self.features.launcher:
             batch.state["cache_hit"] = np.full(rounds, -1, dtype=np.int32)
         # What each agent holds, for the observation: a resupply sets it back to the starting counts.
@@ -152,6 +162,10 @@ class JaxExplosives(ExplosiveSettings):
             hit = jnp.full_like(hit, -1)
         smoke_center, smoke_until = core.get("smoke_center"), core.get("smoke_until")
         kills = own["blast_kills"]
+        flash = self.features.flash
+        if flash:
+            yaw = stand_in_yaw(jnp, core["view_yaw"], core["view_from"], positions, sight)
+            blind = (core["blind_peak"], core["blind_from"], core["blind_ticks"])
         timing = self.features.fuse_timing
         local, release = own.get("local"), own.get("release")
         for i in range(state.shape[0]):
@@ -205,12 +219,26 @@ class JaxExplosives(ExplosiveSettings):
             alive = alive & ~killed
             if hit is not None:
                 hit = jnp.where(off & (kind == LAUNCHER), target, hit)
+            if flash:
+                flashes = off & (kind == FLASH)
+                source = jnp.where(at_holder, area[agent], target)
+                sees = (self._sight[source][area] | (area == source)) & alive
+                eyes = positions + jnp.asarray([0.0, 0.0, EYE_HEIGHT], jnp.float32)
+                after = flash_blinds(jnp, eyes, yaw, centre, sees, tick=tick, blind=blind)
+                blind = (
+                    jnp.where(flashes, after[0], blind[0]),
+                    jnp.where(flashes, after[1], blind[1]),
+                    jnp.where(flashes, after[2], blind[2]),
+                )
             if smoke_center is not None and smoke_until is not None:
                 smokes = off & (kind == SMOKE)
                 cloud = centre + jnp.asarray([0.0, 0.0, EYE_HEIGHT], jnp.float32)
                 smoke_center = smoke_center.at[i].set(jnp.where(smokes, cloud, smoke_center[i]))
                 smoke_until = smoke_until.at[i].set(jnp.where(smokes, tick + self._smoke_ticks + 1, smoke_until[i]))
         core = {**core, "alive": alive, "health": health, "explosive_count": count}
+        if flash:
+            core["view_yaw"], core["view_from"] = yaw, positions
+            core["blind_peak"], core["blind_from"], core["blind_ticks"] = blind
         if hit is not None:
             core["cache_hit"] = hit
         if smoke_center is not None and smoke_until is not None:

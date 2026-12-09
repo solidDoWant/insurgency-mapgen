@@ -665,7 +665,7 @@ class Level2Env:
         ]
         self.rules = JaxCheckpointRules(self.sim_map, self.settings)
         self.tables = attack_tables(self.sim_map, RouteBook(config.scripted))
-        self.explosives = features.explosives
+        self.explosives = replace(features.explosives, flash=features.flash)
         self._throws = any(self.explosives.enabled())
         if self._throws and explosive_tables is None:
             raise Level2EnvError("a stage with explosives on needs the explosive tables of the map")

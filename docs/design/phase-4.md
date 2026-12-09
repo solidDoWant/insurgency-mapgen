@@ -414,8 +414,22 @@ Part 10 (decision 72) adds these steps. **The game-mechanics inventory (step 15)
 
 ## Flash strength curve
 
-`mapgen.sim.flash.flash_strength(distance, angle, sight, t)` gives the strength of a flashbang, 0 to 1, `t` seconds after the blast. It is behind `Features.flash` and is not wired into a round yet.
+`mapgen.sim.flash.flash_strength(distance, angle, sight, t)` gives the strength of a flashbang, 0 to 1, `t` seconds after the blast. It is behind `Features.flash`.
 
 - The strength at the blast is `alpha / 255`, and the duration is in seconds. Both are read from the `flash.clear.*` rows of `tests/fixtures/engine_golden.json` and interpolated bilinearly in distance and angle. Between the last measured distance (1200) and the 1500-unit radius, the last row holds. Beyond 1500, and without line of sight, the flash is 0 (the `flash.blocked.*` rows are all 0).
 - Facing away (180°) keeps about 60% of the duration and 71% of the alpha. At 200 units: 4.80 s against 8.00 s, and alpha 180 against 255 (`flash.clear.200.0.180.0.*` and `flash.clear.200.0.0.0.*`).
 - **Assumption:** the fade is linear, from the blast strength to 0 over the duration. The static reading found no fade shape: `CINSPlayer::Blind` (`server_srv.so` 0x690fb0) sets the properties, and the client overlay has no symbols.
+
+### Flashbangs in a round
+
+The explosives hooks of both cores (`mapgen.sim.explosive_use`) have a fourth kind, `flash` (`grenade_m84`). Its switch is `ExplosiveFeatures.flash`, and the level-1 and level-2 environments set it from `Features.flash`. A flashbang is thrown like a frag. When it goes off, its blast does the theater's damage over the theater's radius, like any blast.
+
+The flash also gives each living agent a blind state: the strength at the blast, the blast tick and the duration in ticks. The values come from the curve above. The distance is from the agent's eye to the grenade. The angle is between the agent's view and the grenade, in the horizontal plane. Line of sight comes from the area ray matrix of the map. If a flash is stronger than the agent's current flash, it replaces the current flash.
+
+The view of an agent:
+
+- Where the level-0 motor runs, the flash uses its real view direction (`MotorState.yaw`).
+- The batch cores have no view direction, so they use a stand-in. **This is an approximation.** While an agent sees an enemy, its view points at the nearest enemy that it sees. If it sees no enemy, the view is the direction of its last move. An agent that stands still keeps its last view.
+- **Limitation:** with the stand-in, agents in the batch simulator cannot learn to turn away from a flash. Real players do this. When the batch state gets a real view direction for another reason (aim, or perception noise), the flash must use that direction.
+
+The level-2 commander does not order flashbangs. Its utility head keeps the three kinds frag, smoke and launcher.

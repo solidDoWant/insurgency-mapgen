@@ -280,7 +280,7 @@ class Level1Env:
         agents = [AgentSpec(LEARNER_TEAM, tuple((i,) for i in ids)) for _ in range(self.learners)] + [
             AgentSpec(OPPONENT_TEAM, tuple((i,) for i in ids)) for _ in range(opponents)
         ]
-        self.explosives = features.explosives
+        self.explosives = replace(features.explosives, flash=features.flash)
         throws = any(self.explosives.enabled())
         if throws and explosive_tables is None:
             raise Level1EnvError("a stage with explosives on needs the explosive tables of the map")

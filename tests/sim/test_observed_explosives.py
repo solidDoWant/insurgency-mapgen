@@ -83,24 +83,24 @@ def _seen(batch: JaxBatch) -> list[int]:
 def test_the_observation_holds_the_starting_counts_by_kind() -> None:
     batch = _batch()
     batch.step()
-    assert _seen(batch) == [2, 1, 0]
+    assert _seen(batch) == [2, 1, 0, 0]
 
 
 def test_the_counts_fall_after_a_throw() -> None:
     batch = _batch()
     for _ in range(3):
         batch.step()
-    assert _seen(batch) == [1, 1, 0]
+    assert _seen(batch) == [1, 1, 0, 0]
 
 
 def test_the_counts_refill_on_a_resupply() -> None:
     batch = _batch(resupply_at=100)
     for _ in range(99):
         batch.step()
-    assert _seen(batch) == [1, 1, 0]
+    assert _seen(batch) == [1, 1, 0, 0]
     for _ in range(3):
         batch.step()
-    assert _seen(batch) == [2, 1, 0]
+    assert _seen(batch) == [2, 1, 0, 0]
 
 
 def test_the_same_seed_gives_the_same_bytes() -> None:

@@ -6,11 +6,12 @@ through an `ExplosiveCommand`: at a tick, throw a grenade or fire a launcher at 
 policies send no such command (tactics are learned, not programmed), so today only the caller and the tests
 send them.
 
-Kinds. Three kinds, each behind its own switch of `ExplosiveFeatures` (all off by default):
+Kinds. Four kinds, each behind its own switch of `ExplosiveFeatures` (all off by default):
 
 * ``frag``: a thrown fragmentation grenade (`grenade_m67` by default);
 * ``smoke``: a thrown smoke grenade (`grenade_m18`);
-* ``launcher``: a rocket or grenade launcher (`rocket_rpg7` by default).
+* ``launcher``: a rocket or grenade launcher (`rocket_rpg7` by default);
+* ``flash``: a thrown flashbang (`grenade_m84`).
 
 A command of a kind that is switched off does nothing. A batch without the hook, or with every switch off,
 plays the same bytes as before: the hook changes no core state unless a switch is on.
@@ -33,6 +34,11 @@ Rules, for each command at its tick (ticks count from 1, as `Batch.tick` does):
 * A smoke grenade makes a cloud of `smoke_radius`, `EYE_HEIGHT` above the centre of the target area. From the
   tick after it goes off, for `smoke_seconds`, two agents do not see each other when the line between their
   eyes passes through the cloud.
+* A flashbang is thrown like a frag, and its blast damages like one. It also blinds each living agent that the
+  blast's area sees (the ray matrix): `flash_blinds` gives the strength and duration from the measured curve
+  (`mapgen.sim.flash`), by the distance from the agent's eye and the angle off its view. The view is a stand-in
+  (`stand_in_yaw`): toward the nearest enemy the agent sees, else its last move. A flash stronger than an
+  agent's current one replaces it, and `blind_strength` gives the strength at a tick.
 
 Parameters the theater does not hold, each with its default and where it comes from:
 
@@ -53,14 +59,20 @@ import numpy as np
 
 from mapgen.sim.core import TICK, SimCoreError
 from mapgen.sim.explosives import ExplosiveTables, Fact, explosive_facts
+from mapgen.sim.flash import flash_peaks
 from mapgen.sim.map import MAX_RANGE
 
 if TYPE_CHECKING:
     from mapgen.sim.core import Batch, Bools
 
-KINDS: Final = ("frag", "smoke", "launcher")
-FRAG, SMOKE, LAUNCHER = 0, 1, 2
-DEFAULT_DEFINITIONS: Final = {"frag": "grenade_m67", "smoke": "grenade_m18", "launcher": "rocket_rpg7"}
+KINDS: Final = ("frag", "smoke", "launcher", "flash")
+FRAG, SMOKE, LAUNCHER, FLASH = 0, 1, 2, 3
+DEFAULT_DEFINITIONS: Final = {
+    "frag": "grenade_m67",
+    "smoke": "grenade_m18",
+    "launcher": "rocket_rpg7",
+    "flash": "grenade_m84",
+}
 DEFAULT_SMOKE_SECONDS: Final = 18.0
 DEFAULT_SMOKE_RADIUS: Final = 256.0
 DEFAULT_LAUNCHER_RANGE: Final = float(MAX_RANGE)
@@ -77,12 +89,13 @@ class ExplosiveFeatures:
     frag: bool = False
     smoke: bool = False
     launcher: bool = False
+    flash: bool = False
     # Off: a thrown grenade goes off its fuse after the command's tick. On, the command is the press of the throw
     # and the fuse starts where the game starts it (`JaxExplosives` only): see `mapgen.sim.jaxexplosives`.
     fuse_timing: bool = False
 
-    def enabled(self) -> tuple[bool, bool, bool]:
-        return (self.frag, self.smoke, self.launcher)
+    def enabled(self) -> tuple[bool, bool, bool, bool]:
+        return (self.frag, self.smoke, self.launcher, self.flash)
 
 
 @dataclass(frozen=True)
@@ -117,6 +130,49 @@ def smoke_blocks(xp: Any, eyes: Any, centers: Any, until: Any, *, radius: float,
     return (inside & (tick < until)[None, None, :]).any(-1)
 
 
+def blind_strength(xp: Any, peak: Any, start: Any, length: Any, tick: Any) -> Any:
+    """Each agent's flash strength at `tick`: its peak at the blast tick `start`, fading in a straight line to 0
+    over `length` ticks (`mapgen.sim.flash`). `xp` is `numpy` or `jax.numpy`."""
+    since = (tick - start).astype(xp.float32)
+    fade = 1.0 - since / xp.maximum(length, 1).astype(xp.float32)
+    return xp.where((since >= 0) & (since < length), peak * fade, 0.0)
+
+
+def stand_in_yaw(xp: Any, yaw: Any, last: Any, positions: Any, sight: Any) -> Any:
+    """The view yaw (radians) of agents with no view of their own: toward the nearest enemy each sees, else the
+    direction of its last move, else the yaw it had. `yaw` is A, `last` and `positions` A x 3 (the positions of
+    the tick before and of this one) and `sight` A x A (who sees which enemy)."""
+    step = positions[:, :2] - last[:, :2]
+    moved = (step**2).sum(-1) > 1e-6
+    yaw = xp.where(moved, xp.arctan2(step[:, 1], step[:, 0]), yaw)
+    gap = positions[None, :, :2] - positions[:, None, :2]
+    far = xp.where(sight, (gap**2).sum(-1), xp.inf)
+    nearest = xp.argmin(far, axis=1)
+    to_enemy = xp.take_along_axis(gap, nearest[:, None, None], axis=1)[:, 0]
+    return xp.where(sight.any(axis=1), xp.arctan2(to_enemy[:, 1], to_enemy[:, 0]), yaw)
+
+
+def flash_blinds(xp: Any, eyes: Any, yaw: Any, centre: Any, sees: Any, *, tick: Any, blind: Any) -> Any:
+    """The blind state (`blind_peak`, `blind_from`, `blind_ticks`, each A) after a flash at `centre` this tick.
+    `eyes` is A x 3, `yaw` A (radians) and `sees` A (whether the blast sees each agent). A flash that is stronger
+    now than an agent's current one replaces it."""
+    peak0, start0, length0 = blind
+    line = centre[None, :] - eyes
+    distance = xp.sqrt((line**2).sum(-1))
+    # The angle is in the horizontal plane, as the view of an agent is a yaw.
+    flat = xp.sqrt((line[:, :2] ** 2).sum(-1))
+    cos = (line[:, 0] * xp.cos(yaw) + line[:, 1] * xp.sin(yaw)) / xp.maximum(flat, 1e-6)
+    angle = xp.where(flat > 1e-6, xp.degrees(xp.arccos(xp.clip(cos, -1.0, 1.0))), 0.0)
+    peak, seconds = flash_peaks(xp, distance, angle, sees)
+    length = xp.round(seconds / TICK).astype(xp.int32)
+    stronger = (length > 0) & (peak > blind_strength(xp, peak0, start0, length0, tick))
+    return (
+        xp.where(stronger, peak, peak0).astype(xp.float32),
+        xp.where(stronger, tick, start0).astype(xp.int32),
+        xp.where(stronger, length, length0).astype(xp.int32),
+    )
+
+
 class ExplosiveSettings:
     """What both cores' hooks take. `counts` gives each agent its count of each kind (a mapping from kind to
     count; a missing kind is 0)."""
@@ -133,7 +189,7 @@ class ExplosiveSettings:
         smoke_seconds: float = DEFAULT_SMOKE_SECONDS,
         smoke_radius: float = DEFAULT_SMOKE_RADIUS,
         launcher_range: float = DEFAULT_LAUNCHER_RANGE,
-        fuse_from_pin: Sequence[bool] = (True, True, False),
+        fuse_from_pin: Sequence[bool] = (True, True, False, True),
     ) -> None:
         for command in commands:
             if command.kind not in KINDS:
@@ -147,6 +203,7 @@ class ExplosiveSettings:
         self.commands = tuple(commands)
         self.features = ExplosiveFeatures() if features is None else features
         self.smoke_seconds, self.smoke_radius, self.launcher_range = smoke_seconds, smoke_radius, launcher_range
+        definitions = {**DEFAULT_DEFINITIONS, **definitions}
         fact = [known[definitions[kind]] for kind in KINDS]
         self.fuse_from_pin = tuple(bool(v) for v in fuse_from_pin)
         # The engine's default of `Cookable` is 1, so a grenade whose theater leaves it unset is cookable.
@@ -154,7 +211,7 @@ class ExplosiveSettings:
         self.fuse = tuple(f["fuse"].value if "fuse" in f else 0.0 for f in fact)
         self.radius = tuple(f["radius"].value if "radius" in f else 0.0 for f in fact)
         self.damage = tuple(f["damage"].value if "damage" in f else 0.0 for f in fact)
-        for kind in (FRAG, LAUNCHER):
+        for kind in (FRAG, LAUNCHER, FLASH):
             if self.radius[kind] > 0 and self.radius[kind] not in tables.radii:
                 raise SimCoreError(f"the blast tables hold no radius {self.radius[kind]} for {KINDS[kind]}")
 
@@ -190,7 +247,9 @@ class ExplosiveSettings:
                 table["command_cook"][r, i] = ticks(c.cook)
                 table["command_under"][r, i] = int(c.underhand)
                 table["command_cancel"][r, i] = int(c.cancel)
-        counts = np.array([[c.get(k, 0) for k in KINDS] for c in self.counts], dtype=np.int32).reshape(agents, 3)
+        counts = np.array([[c.get(k, 0) for k in KINDS] for c in self.counts], dtype=np.int32).reshape(
+            agents, len(KINDS)
+        )
         table["count"] = np.tile(counts, (rounds, 1, 1))
         return table
 
@@ -233,6 +292,13 @@ class Explosives(ExplosiveSettings):
                 np.full((rounds, width), -1, dtype=np.int64),
                 self.smoke_radius,
             )
+        if self.features.flash:
+            self.state["view_yaw"] = np.zeros((rounds, agents), dtype=np.float32)
+            # No position yet: the first tick keeps the yaw.
+            self.state["view_from"] = np.full((rounds, agents, 3), np.nan)
+            self.state["blind_peak"] = np.zeros((rounds, agents), dtype=np.float32)
+            self.state["blind_from"] = np.zeros((rounds, agents), dtype=np.int32)
+            self.state["blind_ticks"] = np.zeros((rounds, agents), dtype=np.int32)
         self._batch = batch
 
     def __call__(self, batch: Batch, sight: Bools) -> None:
@@ -241,6 +307,10 @@ class Explosives(ExplosiveSettings):
         s = self.state
         tick = batch.tick
         live = ~batch.round_over
+        if self.features.flash:
+            for r in np.flatnonzero(live):
+                s["view_yaw"][r] = stand_in_yaw(np, s["view_yaw"][r], s["view_from"][r], batch.positions[r], sight[r])
+            s["view_from"] = np.array(batch.positions, dtype=np.float64)
         if self.features.launcher:
             batch.cache_hit = np.full(len(live), -1, dtype=np.int64)
         for r in np.flatnonzero(live):
@@ -271,6 +341,20 @@ class Explosives(ExplosiveSettings):
                 batch.smoke[0][r, i] = centre + np.array([0.0, 0.0, EYE_HEIGHT])
                 batch.smoke[1][r, i] = tick + ticks(self.smoke_seconds) + 1
             return
+        if kind == FLASH and self.features.flash:
+            eyes = batch.positions[r] + np.array([0.0, 0.0, EYE_HEIGHT])
+            sees = self._vis[target][batch.area_index[r]] | (batch.area_index[r] == target)
+            blind = (s["blind_peak"][r], s["blind_from"][r], s["blind_ticks"][r])
+            peak, start, length = flash_blinds(
+                np,
+                eyes,
+                s["view_yaw"][r],
+                centre,
+                sees & batch.alive[r],
+                tick=tick,
+                blind=blind,
+            )
+            s["blind_peak"][r], s["blind_from"][r], s["blind_ticks"][r] = peak, start, length
         if kind == LAUNCHER and batch.cache_hit is not None:
             batch.cache_hit[r] = target
         if self.radius[kind] <= 0:
