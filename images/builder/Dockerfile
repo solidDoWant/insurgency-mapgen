@@ -10,31 +10,32 @@
 ARG BASE_IMAGE=public.ecr.aws/docker/library/ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
 FROM ${BASE_IMAGE} AS base
 
-# Ubuntu packages come from a dated snapshot, so a build does not depend on the live mirrors.
-# The snapshot host only serves HTTPS and the base image has no CA certificates yet, so the first
-# install skips the TLS peer check. apt still verifies the package signatures. The check is back
-# on once ca-certificates is installed.
-ARG UBUNTU_SNAPSHOT=20261209T120000Z
+# Ubuntu packages come from the main archive (a fast CDN) over HTTP; apt verifies every package
+# against the archive signing key. The dated snapshot host (snapshot.ubuntu.com) was too slow and
+# unreliable to rebuild this stage: a base rebuild took over an hour and failed on 503s.
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
 RUN <<EOT
 dpkg --add-architecture i386
-printf '%s\n' 'Types: deb' "URIs: https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}" \
+printf '%s\n' 'Types: deb' 'URIs: http://archive.ubuntu.com/ubuntu' \
   'Suites: noble noble-updates noble-backports noble-security' \
   'Components: main universe restricted multiverse' \
   'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' > /etc/apt/sources.list.d/ubuntu.sources
-echo 'Acquire::https::snapshot.ubuntu.com::Verify-Peer "false";' > /etc/apt/apt.conf.d/99snapshot-bootstrap
-# snapshot.ubuntu.com answers 502/503 now and then: retry each download instead of failing the build.
+# Mirrors answer 5xx now and then: retry each download, and retry the download step as a whole. apt keeps finished downloads in /var/cache/apt/archives,
+# so each retry only fetches what is still missing.
 printf '%s\n' 'Acquire::Retries "10";' 'Acquire::Retries::Delay::Maximum "60";' > /etc/apt/apt.conf.d/80retries
-apt-get update
+retry() { for i in $(seq 30); do "$@" && return 0; echo "retry $i/30: $*" >&2; sleep 60; done; return 1; }
+export DEBIAN_FRONTEND=noninteractive
+pkgs=(wine wine32:i386 wine64 xvfb xauth python3 ca-certificates curl tini
+  lib32gcc-s1 lib32stdc++6 libc6-i386 lib32z1)
+retry apt-get update
 # Also upgrade what the base image ships (libc6, libdbus, ...). Harbor refuses images with
 # High CVEs, and nothing else updates the base image's own packages.
-DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends
-DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-  wine wine32:i386 wine64 xvfb xauth python3 ca-certificates curl tini \
-  lib32gcc-s1 lib32stdc++6 libc6-i386 lib32z1
-rm /etc/apt/apt.conf.d/99snapshot-bootstrap
+retry apt-get upgrade -y --no-install-recommends --download-only
+apt-get upgrade -y --no-install-recommends
+retry apt-get install -y --no-install-recommends --download-only "${pkgs[@]}"
+apt-get install -y --no-install-recommends "${pkgs[@]}"
 apt-get clean
 rm -rf /var/lib/apt/lists/*
 EOT
@@ -90,7 +91,9 @@ FROM base AS deps
 ARG UV_VERSION=0.8.22
 
 RUN <<EOT
-apt-get update
+retry() { for i in $(seq 30); do "$@" && return 0; echo "retry $i/30: $*" >&2; sleep 60; done; return 1; }
+retry apt-get update
+retry env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --download-only python3-venv python3-pip
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-venv python3-pip
 python3 -m venv /opt/uv
 /opt/uv/bin/pip install --no-cache-dir "uv==${UV_VERSION}"

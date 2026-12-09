@@ -1,0 +1,11 @@
+"cpsetup.txt"
+{
+	"checkpoint"
+	{
+		"AttackingTeam"		"security"
+		"spawnzones"
+		{
+			"disablespawns" "1"
+		}
+	}
+}
