@@ -111,14 +111,7 @@ def build_field(
     # Highest hit first; at one height, the faces that leave a solid before those that enter one.
     order = np.lexsort((faces, crossing[faces], -np.round(heights, 3), rays))
     heights, rays, faces = heights[order], rays[order], faces[order]
-    starts = np.searchsorted(rays, np.arange(nx * ny + 1))
-    for ray in range(nx * ny):
-        found = _layers(
-            heights[starts[ray] : starts[ray + 1]], faces[starts[ray] : starts[ray + 1]], crossing, walkable
-        )
-        i, j = divmod(ray, ny)
-        for k, (z, room) in enumerate(sorted(found)[-LAYERS:]):
-            floors[i, j, k], free[i, j, k] = z, room
+    _fill_layers(floors, free, rays, heights, faces, crossing, walkable, ny)
     return HullField(origin, floors, free)
 
 
@@ -166,38 +159,76 @@ def _vertical_hits(
     return np.concatenate(cells), np.concatenate(owners), np.concatenate(heights)
 
 
-def _layers(
+def _fill_layers(
+    floors: npt.NDArray[np.float32],
+    free: npt.NDArray[np.float32],
+    rays: npt.NDArray[np.int64],
     heights: npt.NDArray[np.float64],
     faces: npt.NDArray[np.int64],
     crossing: npt.NDArray[np.int64],
     walkable: npt.NDArray[np.bool_],
-) -> list[tuple[float, float]]:
-    """The floors along one ray (hits highest first) and the free height over each: a walkable face reached
-    from open space, up to the surface that closes that space above it."""
-    found: list[tuple[float, float]] = []
-    depth = 0
-    ceiling = np.inf
-    seen: set[tuple[float, int]] = set()
-    for z, face in zip(heights, faces, strict=True):
-        step = int(crossing[face])
-        # A ray down a shared edge hits both triangles of one side: count that side once.
-        key = (round(float(z), 3), step)
-        if key in seen and step != 0:
-            continue
-        seen.add(key)
-        room = min(ceiling - z, OPEN)
+    ny: int,
+) -> int:
+    """Fill `floors` and `free` from the hits of every ray (sorted by ray, then highest first). Along one ray
+    a walkable face reached from open space is a floor, with the free height up to the surface that closes
+    that space above it; the highest `LAYERS` floors are kept, lowest first. All rays advance together, one
+    hit per step, so the work is a few array operations per hit rank instead of a loop per ray. Returns the
+    number of steps, the most hits on one ray."""
+    if len(rays) == 0:
+        return 0
+    ray_ids, first, sizes = np.unique(rays, return_index=True, return_counts=True)
+    count = len(ray_ids)
+    depth = np.zeros(count, np.int64)
+    ceiling = np.full(count, np.inf)
+    found = np.zeros(count, np.int64)
+    last = np.zeros(count)
+    kept_z = np.zeros((count, LAYERS))
+    kept_room = np.zeros((count, LAYERS))
+    steps = crossing[faces]
+    # Hits of one surface are adjacent (the sort puts equal rounded heights and equal steps together).
+    rounded = np.round(heights, 3)
+    for rank in range(int(sizes.max())):
+        live = np.flatnonzero(sizes > rank)
+        at = first[live] + rank
+        step, z, face = steps[at], heights[at], faces[at]
+        if rank > 0:
+            # A ray down a shared edge hits both triangles of one side: count that side once.
+            before = np.maximum(at - 1, 0)
+            same = (rounded[at] == rounded[before]) & (step == steps[before]) & (step != 0)
+            keep = ~same
+            live, step, z, face = live[keep], step[keep], z[keep], face[keep]
+        d, c = depth[live], ceiling[live]
+        room = np.minimum(c - z, OPEN)
         # A floor with less room than the lowest stance holds no bot: keeping it could push a real floor
         # below it out of the cell's `LAYERS` (a stack of thin beams over a walkway). A cell with no floor
-        # left is solid, as before.
-        roomy = room >= STANCE_HEIGHTS[-1]
-        if step >= 0 and depth == 0 and walkable[face] and roomy and (not found or found[-1][0] - z >= _SAME):
-            found.append((float(z), float(room)))
-        if step == 0 and depth == 0:
-            ceiling = float(z)
-        depth = max(depth + step, 0)
-        if step < 0 and depth == 0:
-            ceiling = float(z)
-    return found
+        # left is solid.
+        floor = (
+            (step >= 0)
+            & (d == 0)
+            & walkable[face]
+            & (room >= STANCE_HEIGHTS[-1])
+            & ((found[live] == 0) | (last[live] - z >= _SAME))
+        )
+        add = live[floor]
+        slot = found[add]
+        stored = slot < LAYERS
+        kept_z[add[stored], slot[stored]] = z[floor][stored]
+        kept_room[add[stored], slot[stored]] = room[floor][stored]
+        found[add] += 1
+        last[add] = z[floor]
+        ceiling[live] = np.where((step == 0) & (d == 0), z, c)
+        d = np.maximum(d + step, 0)
+        depth[live] = d
+        ceiling[live] = np.where((step < 0) & (d == 0), z, ceiling[live])
+    kept = np.minimum(found, LAYERS)
+    for slot in range(LAYERS):
+        # Slot k holds the k-th lowest of the kept floors: the kept ones were found highest first.
+        has = kept > slot
+        source = np.where(has, kept - 1 - slot, 0)
+        i, j = np.divmod(ray_ids[has], ny)
+        floors[i, j, slot] = kept_z[np.flatnonzero(has), source[has]]
+        free[i, j, slot] = kept_room[np.flatnonzero(has), source[has]]
+    return int(sizes.max())
 
 
 def _fits(grid: tuple[Any, Any, Any], z: Any, xy: Any, height: Any, rise: Any) -> tuple[Any, Any]:
