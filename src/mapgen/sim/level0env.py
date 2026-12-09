@@ -386,15 +386,9 @@ def _map_arrays(maps: tuple[MicroMap | Region, ...]) -> tuple[np.ndarray, ...]:
     return centers, neighbors, counts, visible, bounds, sight, half_width, _terrain_array(maps, degree, areas)
 
 
-# Units of ground distance one unit of height difference is worth when two strips are equally near.
-HEIGHT_TIE: Final = 1e-3
-
-
 def on_ground(state: Level0State, point: jax.Array) -> jax.Array:
     """`point` moved to the nearest place of the walkable ground (the strips along the links and the discs at
-    the area centres); a point on the ground stays where it is in x and y. Its height is the ground's height
-    under it: the height of the centres, blended along a strip, so a bot never hangs above a floor or sinks
-    into a stair. Where strips overlap (a stair over a landing) the one nearest the bot's own height is used."""
+    the area centres); a point on the ground stays where it is. Only x and y change."""
     count = state.area_count
     here = jnp.arange(state.centers.shape[0]) < count
     start = state.centers[:, None, :2]
@@ -406,14 +400,10 @@ def on_ground(state: Level0State, point: jax.Array) -> jax.Array:
     offset = point[:2] - nearest
     distance = jnp.linalg.norm(offset, axis=-1)
     pulled = nearest + offset * (jnp.minimum(state.half_width, distance) / jnp.maximum(distance, 1e-6))[..., None]
-    start_z = state.centers[:, None, 2]
-    end_z = jnp.where(state.links >= 0, state.centers[jnp.maximum(state.links, 0)][..., 2], start_z)
-    floor = start_z + (end_z - start_z) * t
     cost = jnp.where(here[:, None], jnp.maximum(distance - state.half_width, 0.0), jnp.inf)
-    best = jnp.argmin(cost + HEIGHT_TIE * jnp.abs(floor - point[2]))
+    best = jnp.argmin(cost)
     chosen = pulled.reshape(-1, 2)[best]
-    moved = point.at[:2].set(jnp.where(cost.reshape(-1)[best] > 0.0, chosen, point[:2]))
-    return moved.at[2].set(floor.reshape(-1)[best])
+    return jnp.where(cost.reshape(-1)[best] > 0.0, point.at[:2].set(chosen), point)
 
 
 def seen_from(state: Level0State, target_area: jax.Array, point: jax.Array) -> jax.Array:
@@ -717,7 +707,6 @@ def _play_step(state: Level0State, action: IntentArrays) -> tuple[Level0State, O
     target = motor_step(target, target_intent, now, state.dt, agents, present, nowhere, no_walk, k_target)
     # Nothing walks through a wall: the ground is all there is to stand on.
     learner = learner._replace(position=on_ground(state, learner.position))
-    target = target._replace(position=on_ground(state, target.position))
     velocity = (learner.position - before.position) / state.dt
     view_rate = jnp.stack([_wrap(learner.yaw - before.yaw), learner.pitch - before.pitch]) / state.dt
     last = state.route.shape[0] - 1
