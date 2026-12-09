@@ -91,6 +91,7 @@ from mapgen.sim.core import (
 from mapgen.sim.engagement import DEFAULT_PARAMS
 from mapgen.sim.explosive_use import EYE_HEIGHT, smoke_blocks
 from mapgen.sim.guns import Gun
+from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxguns import (
     BODY_RADIUS,
     GunTables,
@@ -1541,6 +1542,8 @@ class JaxEngagement:
         ammo_noise: AmmoNoise = DEFAULT_AMMO_NOISE,
         optics: Sequence[str] | None = None,
         racking: bool = False,
+        bullet_weapons: Sequence[str] | None = None,
+        theater: str = "stock",
     ) -> None:
         known = {name for name, _ in params.base_rate}
         for weapon in weapons:
@@ -1551,6 +1554,7 @@ class JaxEngagement:
             ("rate_scales", rate_scales),
             ("guns", guns),
             ("optics", optics),
+            ("bullet_weapons", bullet_weapons),
         ):
             if values is not None and len(values) != len(weapons):
                 raise ValueError(f"the engagement model needs one of {name} for each agent")
@@ -1568,6 +1572,14 @@ class JaxEngagement:
         self.racking = racking
         self._guns = None if self.guns is None else gun_tables(self.guns + self.kits)
         self.ammo_noise = ammo_noise
+        # The bullet-damage switch: rounds hit by hitbox and take read health (`mapgen.sim.jaxbullets`).
+        self._bullets: BulletHits | None = None
+        if bullet_weapons is not None:
+            if guns is None or kits:
+                raise ValueError("bullet damage needs guns and no kits to change to")
+            if any(g.cycle is None for g in guns):
+                raise ValueError("bullet damage needs every gun's cycle")
+            self._bullets = BulletHits(bullet_weapons, [float(g.cycle or 0.0) for g in guns], theater=theater)
 
     def setup(self, batch: JaxBatch) -> State:
         count = len(batch.agents)
@@ -1595,6 +1607,12 @@ class JaxEngagement:
         }
         if self.guns is not None and self._guns is not None:
             own.update({_GUN + k: v for k, v in gun_state(self.guns, self._guns, rounds, racking=self.racking).items()})
+        if self._bullets is not None:
+            # The hit group each shooter aims at (`mapgen.sim.bullet_damage.HIT_GROUPS`); a policy may write it.
+            own["aim_group"] = self._bullets.initial_aim(rounds, count)
+            self._stance = jnp.asarray(
+                [2 if spec.gait == "prone" else int(spec.gait == "crouch") for spec in batch.agents]
+            )
         return own
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
@@ -1645,6 +1663,11 @@ class JaxEngagement:
         shot = has & (jax.random.uniform(key, (len(self.weapons),)) < chance) & ~core["round_over"]
         hits = jnp.zeros(len(self.weapons), bool).at[nearest].max(shot)
         direct = shot[:, None] & (jnp.arange(count)[None, :] == nearest[:, None])
+        if self._bullets is not None:
+            core, hits, direct = self._bullet_hits(
+                core, own, key=key, guns=guns, tables=tables, has=has, target=nearest, distance=d
+            )
+            after["aim_group"] = own["aim_group"]
         if self._guns is None:
             alive = core["alive"] & ~hits
             after["kills"] = own["kills"] + self._kills_of(direct, core["alive"], alive)
@@ -1667,12 +1690,47 @@ class JaxEngagement:
         mates = (fired[:, None] & mates).any(axis=0)
         killed = (mates & core["alive"]).sum().astype(jnp.int32)
         alive = core["alive"] & ~hits & ~stray & ~mates
+        if self._bullets is not None:
+            core = {**core, "health": jnp.where(alive, core["health"], 0.0)}
         after["kills"] = own["kills"] + self._kills_of(direct | (fired[:, None] & strays), core["alive"], alive)
         return {
             **core,
             "alive": alive,
             "friendly_kills": core["friendly_kills"] + killed,
         }, after
+
+    def _bullet_hits(
+        self,
+        core: State,
+        own: State,
+        *,
+        key: Any,
+        guns: State,
+        tables: GunTables,
+        has: Any,
+        target: Any,
+        distance: Any,
+    ) -> tuple[State, Any, Any]:
+        """The switch's direct hits: each round fired at the nearest target takes read health; a target at 0
+        dies. Gives the core with the new health, who died (A) and which shooter reached which agent (A x A)."""
+        assert self._bullets is not None
+        count = len(self.weapons)
+        fired = has & ~core["round_over"]
+        crouched = self._crouch_only[core["area_index"]]
+        stance = jnp.where(crouched & (self._stance == 0), 1, self._stance)
+        lost, landed = self._bullets.tick(
+            key=key,
+            shots=jnp.where(fired, guns["shots"], 0),
+            target=target,
+            distance=distance,
+            stance=stance,
+            aim_group=own["aim_group"],
+            spread_tan=tables.spread_tan,
+        )
+        health = jnp.maximum(core["health"] - lost, 0.0)
+        died = core["alive"] & (health <= 0.0)
+        direct = (fired & (landed > 0))[:, None] & (jnp.arange(count)[None, :] == target[:, None])
+        return {**core, "health": health}, died, direct
 
     def _kills_of(self, reached: Any, before: Any, after: Any) -> Any:
         """The enemies each shooter killed this tick (A): `reached` (S x J) is who each shooter's rounds hit. An

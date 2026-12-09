@@ -1,0 +1,248 @@
+"""Per-round bullet hits: where a fired round meets the target's hitboxes, and the health it takes.
+
+This is the hit model behind the cores' bullet-damage switch (off by default). With it off, a shooter kills
+with the engagement model's calibrated rate; with it on, every round a gun fires is one hit test:
+
+* **Direction.** The round leaves toward the shooter's aim point on the target (`aim_height` units above
+  the target's origin, on its centre line) plus an aim error, a normal angle of standard deviation
+  `mapgen.sim.limits.aim_spread_at` of the distance in yaw and in pitch, plus the gun's spread
+  (`mapgen.sim.guns.Gun.spread`, a normal angle of that standard deviation; 0 in the gun table today).
+  At distance d an angle e moves the point d * tan(e) across and up.
+* **Hit group.** The point is looked up in the target's hit-group map for its stance (`HitGroupMap`): a
+  grid of rays, 2 units apart, that the measurement puppet cast at a player in the engine
+  (``mapgen.build.measure_hitgroup``), with each ray's hit group or a miss. The cores keep no facing, so
+  the target is seen from the ``front`` view. The map of the theater the sim plays is used for every
+  weapon. The split between groups is exact only for the pose of the weapon the puppet held (stock
+  ``weapon_mp5``, TUG ``weapon_m4a1``): about 2 % of the prone front cells move between the stomach and
+  the arms with another weapon, and the head cells do not move. Per-weapon poses are not modelled.
+* **Damage.** A hit takes `mapgen.sim.bullet_damage.health_lost` of the weapon, group and distance: the
+  ammo's damage curve times the ammo and player hit-group factors, capped at full health, rounded as the
+  engine rounds. Nothing here is fitted.
+
+`DamageTable` holds each weapon's curve and factors as arrays, and `round_damage` (NumPy) and
+`jax_round_damage` (JAX) give the health that rounds take from the same inputs, so the two cores agree.
+The committed maps are ``hit_groups/<theater>.json``: numbers only, written by
+``python -m mapgen.build.measure_hitgroup`` from the operator's measurement.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from functools import cache
+from pathlib import Path
+from typing import Any, Final
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import numpy.typing as npt
+
+from mapgen.sim import bullet_damage, theater_values
+
+MAP_DIR: Final = Path(__file__).with_name("hit_groups")
+THEATER_MAPS: Final = {"stock": "stock.json", "tug": "tug.json"}
+STANCES: Final = ("stand", "crouch", "prone")
+VIEW: Final = "front"
+# A cell that no hitbox covers.
+MISS: Final = -1
+# The measured map's group numbers (the Source SDK's hit groups) of `bullet_damage.HIT_GROUPS`, in order.
+_GROUP_NUMBERS: Final = {"head": 1, "chest": 2, "stomach": 3, "leftarm": 4, "rightarm": 5, "leftleg": 6, "rightleg": 7}
+
+Ints = npt.NDArray[np.int32]
+Floats = npt.NDArray[np.float64]
+
+
+class HitGroupMapError(ValueError):
+    """A hit-group map file that this module cannot read."""
+
+
+@dataclass(frozen=True)
+class HitGroupMap:
+    """The front-view hit-group grid of each stance, stacked: `cells` is S x H x W, each cell an index into
+    `bullet_damage.HIT_GROUPS` or `MISS`. Cell (s, i, j) is the ray at height `bottom + i * step` and at
+    `left + j * step` across the target's centre line (S x H x W share one grid: smaller grids pad with
+    `MISS`)."""
+
+    cells: Ints
+    left: float
+    bottom: float
+    step: float
+
+    def stance_index(self, stance: str) -> int:
+        return STANCES.index(stance)
+
+    def groups(self, stance: Ints, across: Floats, up: Floats) -> Ints:
+        """The hit group index (or `MISS`) of the points (`across`, `up`) on targets in `stance` (indices)."""
+        col = np.rint((np.asarray(across) - self.left) / self.step).astype(np.int64)
+        row = np.rint((np.asarray(up) - self.bottom) / self.step).astype(np.int64)
+        _, height, width = self.cells.shape
+        inside = (col >= 0) & (col < width) & (row >= 0) & (row < height)
+        found = self.cells[np.asarray(stance), np.clip(row, 0, height - 1), np.clip(col, 0, width - 1)]
+        result: Ints = np.where(inside, found, MISS).astype(np.int32)
+        return result
+
+    def middle(self, stance: str, group: str) -> float:
+        """The mean height of the cells of `group` in `stance`: a default aim point."""
+        rows, _ = np.nonzero(self.cells[self.stance_index(stance)] == bullet_damage.HIT_GROUPS.index(group))
+        if rows.size == 0:
+            raise HitGroupMapError(f"the {stance} map has no {group} cells")
+        return float(self.bottom + self.step * rows.mean())
+
+
+def read_map(document: Mapping[str, Any]) -> HitGroupMap:
+    """The `HitGroupMap` of a ``hit_group_map`` document (``mapgen.build.measure_hitgroup``)."""
+    if document.get("schema_version") != 1:
+        raise HitGroupMapError("unknown hit-group map schema")
+    stances = document.get("stances")
+    if not isinstance(stances, Mapping) or set(stances) != set(STANCES):
+        raise HitGroupMapError(f"the map needs the stances {list(STANCES)}")
+    miss = str(document.get("miss", "."))
+    by_number = {n: i for i, n in enumerate(_GROUP_NUMBERS[g] for g in bullet_damage.HIT_GROUPS)}
+    views = [stances[s][VIEW] for s in STANCES]
+    steps = {float(v["step"]) for v in views}
+    if len(steps) != 1:
+        raise HitGroupMapError("the stances' grids have different steps")
+    step = steps.pop()
+    left = min(float(r["from"]) for v in views for r in v["rows"])
+    bottom = min(float(r["z"]) for v in views for r in v["rows"])
+    top = max(float(r["z"]) for v in views for r in v["rows"])
+    right = max(float(r["from"]) + step * (len(r["cells"]) - 1) for v in views for r in v["rows"])
+    height = round((top - bottom) / step) + 1
+    width = round((right - left) / step) + 1
+    cells = np.full((len(STANCES), height, width), MISS, dtype=np.int32)
+    for s, view in enumerate(views):
+        for row in view["rows"]:
+            i = round((float(row["z"]) - bottom) / step)
+            j0 = round((float(row["from"]) - left) / step)
+            for k, char in enumerate(str(row["cells"])):
+                # Groups the damage tables do not hold (generic, gear) take no health: a miss here.
+                if char != miss:
+                    cells[s, i, j0 + k] = by_number.get(int(char, 16), MISS)
+    return HitGroupMap(cells, left, bottom, step)
+
+
+@cache
+def committed_map(theater: str = "stock") -> HitGroupMap:
+    """The committed hit-group map of `theater` (``stock`` or ``tug``)."""
+    if theater not in THEATER_MAPS:
+        raise HitGroupMapError(f"no hit-group map for theater {theater!r}")
+    return read_map(json.loads((MAP_DIR / THEATER_MAPS[theater]).read_text()))
+
+
+@dataclass(frozen=True)
+class DamageTable:
+    """Each agent's weapon as arrays: its damage curve (A x P distances and damages, padded by repeating the
+    last point, which keeps the curve flat after it) and the product of the ammo and player factors of each
+    hit group (A x G)."""
+
+    distances: Floats
+    damages: Floats
+    factors: Floats
+
+
+def damage_table(
+    weapons: Sequence[str], theater: str = "stock", values: Mapping[str, object] | None = None
+) -> DamageTable:
+    """The `DamageTable` of `weapons` (one per agent) from the theater values (the committed file by default)."""
+    values = theater_values.load() if values is None else values
+    curves = []
+    factors = []
+    for weapon in weapons:
+        points = bullet_damage.ammo_curve(values, weapon, theater)
+        if not points:
+            raise ValueError(f"the {theater} theater values hold no damage curve for {weapon}")
+        curves.append(points)
+        row = []
+        for group in bullet_damage.HIT_GROUPS:
+            hit = bullet_damage.hit(values, weapon, group, 0.0, theater)
+            if hit.ammo_factor is None or hit.player_factor is None:
+                raise ValueError(f"the {theater} theater sets no hit-group factor for {weapon} {group}")
+            row.append(hit.ammo_factor * hit.player_factor)
+        factors.append(row)
+    longest = max(len(c) for c in curves)
+    padded = [c + [c[-1]] * (longest - len(c)) for c in curves]
+    return DamageTable(
+        np.array([[d for d, _ in c] for c in padded]),
+        np.array([[v for _, v in c] for c in padded]),
+        np.array(factors),
+    )
+
+
+def _offsets(distance: Any, error: Any, xp: Any) -> Any:
+    return distance * xp.tan(error)
+
+
+def round_damage(
+    hit_map: HitGroupMap,
+    table: DamageTable,
+    *,
+    shooter: Ints,
+    stance: Ints,
+    distance: Floats,
+    aim_height: Floats,
+    yaw_error: Floats,
+    pitch_error: Floats,
+) -> tuple[Ints, Floats]:
+    """The hit group (or `MISS`) and the health taken by each round (NumPy). Every argument has one entry
+    per round; the errors are radians, already drawn."""
+    across = _offsets(distance, yaw_error, np)
+    up = aim_height + _offsets(distance, pitch_error, np)
+    group = hit_map.groups(stance, across, up)
+    curve = np.array(
+        [np.interp(d, table.distances[s], table.damages[s]) for s, d in zip(shooter, distance, strict=True)]
+    ).reshape(np.shape(distance))
+    factor = table.factors[shooter, np.maximum(group, 0)]
+    lost = np.floor(np.minimum(curve * factor, bullet_damage.FULL_HEALTH) + 0.5)
+    return group, np.where(group == MISS, 0.0, lost)
+
+
+def jax_round_damage(
+    cells: Any,
+    *,
+    left: float,
+    bottom: float,
+    step: float,
+    distances: Any,
+    damages: Any,
+    factors: Any,
+    shooter: Any,
+    stance: Any,
+    distance: Any,
+    aim_height: Any,
+    yaw_error: Any,
+    pitch_error: Any,
+) -> tuple[Any, Any]:
+    """`round_damage` in JAX, on the arrays of a `HitGroupMap` and a `DamageTable` (as float32 device arrays)."""
+    across = _offsets(distance, yaw_error, jnp)
+    up = aim_height + _offsets(distance, pitch_error, jnp)
+    col = jnp.round((across - left) / step).astype(jnp.int32)
+    row = jnp.round((up - bottom) / step).astype(jnp.int32)
+    _, height, width = cells.shape
+    inside = (col >= 0) & (col < width) & (row >= 0) & (row < height)
+    found = cells[stance, jnp.clip(row, 0, height - 1), jnp.clip(col, 0, width - 1)]
+    group = jnp.where(inside, found, MISS)
+    curve = _jax_interp(distance, distances[shooter], damages[shooter])
+    factor = jnp.take_along_axis(factors[shooter], jnp.maximum(group, 0)[..., None], axis=-1)[..., 0]
+    lost = jnp.floor(jnp.minimum(curve * factor, bullet_damage.FULL_HEALTH) + 0.5)
+    return group, jnp.where(group == MISS, 0.0, lost)
+
+
+def _jax_interp(x: Any, xs: Any, ys: Any) -> Any:
+    """Piecewise-linear interpolation of each row (`xs`, `ys` are N x P, `x` is N), flat outside."""
+    return jax.vmap(jnp.interp)(x, xs, ys)
+
+
+__all__ = [
+    "MISS",
+    "STANCES",
+    "DamageTable",
+    "HitGroupMap",
+    "HitGroupMapError",
+    "committed_map",
+    "damage_table",
+    "jax_round_damage",
+    "read_map",
+    "round_damage",
+]
