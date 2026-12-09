@@ -243,11 +243,14 @@ STEP_COST_SECONDS = {
     "slide": 16,
     "rack": 18,
     "rack_kit": 10,
-    "jump": 30,
-    "mantle": 52,
-    # Not yet measured: 24 tries, each a settle and up to a 6 game-second wait for a door that does not
-    # open or an open, a pass and a 3 game-second wait for one that does.
-    "door": 54,
+    # Measured: 12 game seconds (the same in two build-service engine checks) over the timescale.
+    "jump": 3,
+    # Measured: 356 game seconds in two build-service engine checks over the timescale.
+    "mantle": 89,
+    # Measured: 188 game seconds in two build-service engine checks over the timescale. 24 tries, each a
+    # settle and up to a 6 game-second wait for a door that does not open or an open, a pass and a 3
+    # game-second wait for one that does.
+    "door": 47,
     # Not yet measured: 8 tries, each a give, a settle at a closed door and 5 taps of the trigger.
     "door_shot": 20,
     # Not yet measured: 8 tries, each a respawn, a settle and a few shots or up to 15 game seconds of blast steps.
