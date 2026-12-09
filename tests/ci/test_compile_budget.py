@@ -1,5 +1,8 @@
 from pathlib import Path
 
+import pytest
+
+from tests import compile_budget
 from tests.compile_budget import load_baseline, merge_counts, merge_seconds, over_budget, save_baseline, top_lines
 
 
@@ -45,3 +48,16 @@ def test_baseline_round_trips_and_a_missing_or_broken_file_is_empty(tmp_path: Pa
     assert path.read_bytes() == first
     path.write_text("not json")
     assert load_baseline(path) == {}
+
+
+def test_cache_loads_do_not_count_toward_the_budget_but_misses_do(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(compile_budget, "_current_test", "t")
+    monkeypatch.setattr(compile_budget, "_counts", {})
+    monkeypatch.setattr(compile_budget, "_seconds", {})
+    for _ in range(24):
+        compile_budget.record(0.01)
+    assert compile_budget._counts == {}
+    assert compile_budget._seconds["t"] > 0
+    compile_budget.record_miss()
+    compile_budget.record_miss()
+    assert compile_budget._counts == {"t": 2}
