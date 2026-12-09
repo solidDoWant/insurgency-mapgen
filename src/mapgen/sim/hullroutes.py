@@ -50,7 +50,7 @@ TILE_LINK_GAP: Final = 64.0
 # The whole map's links are walked on fields over tiles of this side (units) and height bands of this
 # height (units), by the start of each link.
 TILE: Final = 1024.0
-BAND: Final = 256.0
+BAND: Final = 64.0
 
 
 @functools.partial(jax.jit, static_argnames="strides")
@@ -211,9 +211,9 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]
         box = np.array([tx * TILE - reach, ty * TILE - reach, (tx + 1) * TILE + reach, (ty + 1) * TILE + reach])
         # The heights around the links only, as for a level-0 region: the mesh is not closed everywhere (the
         # sky sides of brushes are left out), so a surface far above would make the floor under it solid. Room
-        # above is twice the padding: more than a standing hull and a step, and a roof or a high floor over
+        # above is one and a half times the padding: more than a standing hull and a step, and a roof or a high floor over
         # the links stays out of the field.
-        span = (float(heights.min()) - hullfield.PAD * 4, float(heights.max()) + hullfield.PAD * 2)
+        span = (float(heights.min()) - hullfield.PAD * 4, float(heights.max()) + hullfield.PAD * 1.5)
         field = hullfield.build_field(mesh, box, span)
         grid = (field.floors, field.free, field.origin)
         passes[members] = _walked(grid, starts[members], ends[members], strides)
