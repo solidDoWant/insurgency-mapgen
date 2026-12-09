@@ -130,12 +130,19 @@ def _movement_checkpoint(run_dir: Path) -> bytes:
     return movement.save(state)
 
 
+@pytest.fixture(scope="module")
+def movement_checkpoint(tmp_path_factory: pytest.TempPathFactory) -> bytes:
+    """One trained movement checkpoint shared by the stages that start from it: training it is most of their time."""
+    return _movement_checkpoint(tmp_path_factory.mktemp("movement"))
+
+
+@pytest.mark.xdist_group("movement-checkpoint")
 @pytest.mark.parametrize("stage", [AimEnvironment, MoveAndShootEnvironment, PositionalEnvironment, GrenadeEnvironment])
-def test_every_stage_trains_a_few_steps_from_the_movement_checkpoint(stage: Any, tmp_path: Path) -> None:
+def test_every_stage_trains_a_few_steps_from_the_movement_checkpoint(stage: Any, movement_checkpoint: bytes) -> None:
     env = stage(CONFIG)
     if stage is GrenadeEnvironment:  # throws need a region with a collision mesh: the one-wall test region
         env.train_config = replace(_config(FLOOR, WALL), batch=CONFIG.rollout_episodes)
-    state = env.start(_movement_checkpoint(tmp_path))
+    state = env.start(movement_checkpoint)
     started = state.params
     for step in range(2):
         state = env.step(state, step)
