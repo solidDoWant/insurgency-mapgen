@@ -65,7 +65,7 @@ from mapgen.corpus.run import DEFAULT_JOBS, format_timings, run_corpus
 from mapgen.generate.brief import BriefError, dump_brief, load_brief, new_brief
 from mapgen.generate.gate import STREAK_FILE, TARGET, git_commit, run_gate
 from mapgen.generate.llm import LLM as LanguageModel
-from mapgen.generate.llm import ClaudeCodeLLM, LLMError, RecordedLLM
+from mapgen.generate.llm import AnthropicLLM, ClaudeCodeLLM, LLMError, RecordedLLM
 from mapgen.generate.loop import (
     DEFAULT_MAX_REVISIONS,
     BuildRunner,
@@ -256,6 +256,26 @@ def _sim_choice(arguments: argparse.Namespace) -> tuple[SimMode, SimScreen | Non
     return ("screen" if arguments.sim else "shadow"), SimScreen(thresholds)
 
 
+def _backend(arguments: argparse.Namespace) -> "ClaudeCodeLLM | AnthropicLLM":
+    """The LLM backend of --llm; auto picks the API only when ANTHROPIC_API_KEY is set."""
+    choice = arguments.llm
+    if choice == "auto":
+        choice = "api" if os.environ.get("ANTHROPIC_API_KEY") else "claude"
+    backend = AnthropicLLM() if choice == "api" else ClaudeCodeLLM()
+    print(f"mapgen: LLM backend: {backend.name}", file=sys.stderr)
+    return backend
+
+
+def _add_llm_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--llm",
+        choices=("auto", "claude", "api"),
+        default="auto",
+        help="LLM backend: claude (`claude -p`), api (Anthropic API, needs ANTHROPIC_API_KEY); "
+        "auto uses api only when ANTHROPIC_API_KEY is set (default)",
+    )
+
+
 def _generate(arguments: argparse.Namespace) -> int:
     progress = lambda message: print(message, file=sys.stderr)  # noqa: E731
     try:
@@ -270,7 +290,7 @@ def _generate(arguments: argparse.Namespace) -> int:
             transcript = Transcript.from_json(json.loads(arguments.replay.read_text(encoding="utf-8")))
             llm, runner, version = RecordedLLM(transcript.calls), RecordedBuilds(transcript.builds), None
         else:
-            claude = ClaudeCodeLLM()
+            claude = _backend(arguments)
             llm, version = claude, claude.version()
             options = _gate_round_options(arguments)
             runner = RemoteRunner(
@@ -331,7 +351,7 @@ def _gate(arguments: argparse.Namespace) -> int:
         sim_mode, screen = _sim_choice(arguments)
         exploit = _exploit_choice(arguments)
         baselines = json.loads(arguments.baselines.read_text(encoding="utf-8"))["stuck_baselines"]
-        claude = ClaudeCodeLLM()
+        claude = _backend(arguments)
         version = claude.version()
         options = _gate_round_options(arguments)
         runner = RemoteRunner(Gateway(*service_from_environment()), options, arguments.wait_minutes * 60.0, progress)
@@ -917,6 +937,7 @@ def _add_gate_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPars
     parser.add_argument("--target", type=int, default=TARGET, help=f"streak that passes the gate (default: {TARGET})")
     parser.add_argument("--max-maps", type=int, default=100, help="most maps for one call (default: 100)")
     parser.add_argument("--parallel", type=int, default=5, help="seeds to run at once (default: 5)")
+    _add_llm_option(parser)
     parser.add_argument("--max-revisions", type=int, default=DEFAULT_MAX_REVISIONS, help="most Builder outputs per map")
     parser.add_argument(
         "--baselines", type=Path, default=DEFAULT_BASELINES, help=f"stuck-rate baselines (default: {DEFAULT_BASELINES})"
@@ -959,6 +980,7 @@ def _add_generate_parser(commands: "argparse._SubParsersAction[argparse.Argument
     parser.add_argument("--round-minutes", type=int, default=15, help="game minutes per bot round (default: 15)")
     parser.add_argument("--timescale", type=int, default=4, help="engine time scale of the rounds (default: 4)")
     parser.add_argument("--wait-minutes", type=float, default=240.0, help="longest wait per build (default: 240)")
+    _add_llm_option(parser)
     _add_sim_options(parser)
     parser.set_defaults(handler=_generate)
 

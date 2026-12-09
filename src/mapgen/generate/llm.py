@@ -1,4 +1,9 @@
-"""The LLM interface and its two implementations.
+"""The LLM interface and its implementations.
+
+`AnthropicLLM` calls the Messages API directly with the `anthropic` SDK and an
+`ANTHROPIC_API_KEY` from the environment. The model sees only the prompt, the prompt
+is cached, and the SDK retries 429 and 5xx answers with backoff. Cost comes from the
+price table below, because the API reports tokens and not dollars.
 
 `ClaudeCodeLLM` runs headless Claude Code (`claude -p`) with the machine's existing
 login. Each call is isolated so the model sees only the prompt: an empty temporary
@@ -12,17 +17,27 @@ and the prompt of each call must have the sha256 recorded with it.
 
 import hashlib
 import json
+import os
 import subprocess
 import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
+
+import anthropic
 
 # The model for both the Director and the Builder. Changing it is an operator decision.
 MODEL = "claude-sonnet-5-5"
 CLAUDE_EXECUTABLE = "claude"
 # Upper bound on one call, so a hung CLI fails the run instead of stalling it.
 TIMEOUT_SECONDS = 1800.0
+# Largest answer of one call; a spec is far smaller.
+API_MAX_TOKENS = 32000
+# The SDK retries 429, 5xx and connection errors this many times, with backoff.
+API_MAX_RETRIES = 5
+API_KEY_VARIABLE = "ANTHROPIC_API_KEY"
+# US dollars per million tokens: input, output, cache write (5 minute), cache read.
+API_PRICES: dict[str, tuple[float, float, float, float]] = {MODEL: (2.0, 10.0, 2.5, 0.1)}
 
 
 USAGE_KEYS = (
@@ -119,6 +134,8 @@ def claude_arguments(executable: str, model: str) -> list[str]:
 class ClaudeCodeLLM:
     """`claude -p` as a subprocess, one isolated call per prompt."""
 
+    name = "claude"
+
     def __init__(
         self, model: str = MODEL, executable: str = CLAUDE_EXECUTABLE, timeout: float = TIMEOUT_SECONDS
     ) -> None:
@@ -180,6 +197,65 @@ class ClaudeCodeLLM:
             raise LLMError(f"cannot run `{self.executable}`: it is not installed or not on PATH") from error
         except subprocess.TimeoutExpired as error:
             raise LLMError(f"`{self.executable}` did not answer within {timeout:g} s") from error
+
+
+def api_cost(model: str, usage: object) -> float | None:
+    """Dollars for one response's usage, or None when the model has no known price."""
+    prices = API_PRICES.get(model)
+    counts = [_token_count(usage, key) for key in USAGE_KEYS[:4]]
+    if prices is None or counts[0] is None or counts[1] is None:
+        return None
+    total = sum(count * price for count, price in zip(counts, prices, strict=True) if count is not None)
+    return round(total / 1_000_000, 6)
+
+
+class AnthropicLLM:
+    """The Messages API through the `anthropic` SDK, one call per prompt."""
+
+    name = "api"
+
+    def __init__(self, model: str = MODEL, client: Any = None, timeout: float = TIMEOUT_SECONDS) -> None:
+        self.model = model
+        if client is None:
+            if not os.environ.get(API_KEY_VARIABLE):
+                raise LLMError(f"the API backend needs {API_KEY_VARIABLE} in the environment")
+            client = anthropic.Anthropic(max_retries=API_MAX_RETRIES, timeout=timeout)
+        self.client = client
+
+    def version(self) -> str:
+        return f"anthropic-sdk {anthropic.__version__}"
+
+    def complete(self, prompt: str) -> LLMResponse:
+        try:
+            with self.client.messages.stream(
+                model=self.model,
+                max_tokens=API_MAX_TOKENS,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [{"type": "text", "text": prompt, "cache_control": {"type": "ephemeral"}}],
+                    }
+                ],
+            ) as stream:
+                message = stream.get_final_message()
+        except anthropic.APIError as error:
+            raise LLMError(f"the Anthropic API failed: {type(error).__name__}: {str(error)[:500]}") from error
+        if message.stop_reason in ("refusal", "max_tokens"):
+            raise LLMError(f"the Anthropic API stopped with {message.stop_reason}")
+        text = "".join(block.text for block in message.content if block.type == "text")
+        if not text:
+            raise LLMError("the Anthropic API returned no text")
+        usage = message.usage
+        counts = {key: _token_count(vars(usage), key) for key in USAGE_KEYS[:4]}
+        return LLMResponse(
+            text=text,
+            model=message.model,
+            input_tokens=counts["input_tokens"],
+            output_tokens=counts["output_tokens"],
+            cache_creation_input_tokens=counts["cache_creation_input_tokens"],
+            cache_read_input_tokens=counts["cache_read_input_tokens"],
+            total_cost_usd=api_cost(message.model, counts),
+        )
 
 
 @dataclass(frozen=True)

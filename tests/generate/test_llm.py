@@ -5,11 +5,13 @@ import os
 import stat
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from mapgen.generate.llm import (
     MODEL,
+    AnthropicLLM,
     ClaudeCodeLLM,
     LLMError,
     LLMResponse,
@@ -229,3 +231,64 @@ def test_recorded_round_trips_through_json() -> None:
 def test_recorded_rejects_malformed_recordings(items: object) -> None:
     with pytest.raises(LLMError):
         RecordedLLM.from_json(items)
+
+
+class _FakeStream:
+    def __init__(self, message: object) -> None:
+        self.message = message
+
+    def __enter__(self) -> "_FakeStream":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def get_final_message(self) -> object:
+        return self.message
+
+
+class _FakeClient:
+    """Records the request and answers with a canned Messages API response."""
+
+    def __init__(self, message: object) -> None:
+        self.requests: list[dict[str, object]] = []
+        self.messages = self
+        self._message = message
+
+    def stream(self, **request: object) -> _FakeStream:
+        self.requests.append(request)
+        return _FakeStream(self._message)
+
+
+def _api_message(stop_reason: str = "end_turn") -> object:
+    usage = SimpleNamespace(
+        input_tokens=1_000, output_tokens=2_000, cache_creation_input_tokens=10_000, cache_read_input_tokens=100_000
+    )
+    content = [SimpleNamespace(type="text", text="spec: yes")]
+    return SimpleNamespace(content=content, model=MODEL, usage=usage, stop_reason=stop_reason)
+
+
+def test_api_backend_reports_text_tokens_and_cost() -> None:
+    client = _FakeClient(_api_message())
+    response = AnthropicLLM(client=client).complete("hello")
+    assert (response.text, response.model) == ("spec: yes", MODEL)
+    assert (response.input_tokens, response.output_tokens) == (1_000, 2_000)
+    assert (response.cache_creation_input_tokens, response.cache_read_input_tokens) == (10_000, 100_000)
+    # 1000*2 + 2000*10 + 10000*2.5 + 100000*0.1 dollars per million tokens
+    assert response.total_cost_usd == pytest.approx(0.057)
+    request = client.requests[0]
+    assert request["model"] == MODEL
+    content = request["messages"][0]["content"]  # type: ignore[index]
+    assert content[0]["text"] == "hello"
+    assert content[0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_api_backend_fails_on_a_stopped_answer() -> None:
+    with pytest.raises(LLMError, match="max_tokens"):
+        AnthropicLLM(client=_FakeClient(_api_message("max_tokens"))).complete("hello")
+
+
+def test_api_backend_needs_a_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    with pytest.raises(LLMError, match="ANTHROPIC_API_KEY"):
+        AnthropicLLM()
