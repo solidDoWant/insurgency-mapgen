@@ -12,6 +12,14 @@ rules respawn it.
 
 Each round draws its random numbers from its own generator (`Batch.generators`),
 one per agent and tick, so a round's kills do not depend on the batch size.
+
+The bullet-damage switch (`bullet_weapons`, off by default) replaces the kill
+chance on the target: each shooter fires its weapon's rounds on its gun's cycle
+(no magazines here), and each round is a hit test of `mapgen.sim.bullet_hits`,
+aimed at the middle of the target's chest with the aim error of
+`mapgen.sim.limits.aim_spread_at`. A round takes the read health of its weapon,
+hit group and distance, and a target at 0 health is dead. The errors are drawn
+after the kill draws of the tick, so with the switch off nothing changes.
 """
 
 from __future__ import annotations
@@ -22,8 +30,9 @@ from dataclasses import dataclass
 import numpy as np
 import numpy.typing as npt
 
-from mapgen.sim import ladders
+from mapgen.sim import bullet_damage, bullet_hits, ladders
 from mapgen.sim.core import TICK, Batch, Bools, Floats
+from mapgen.sim.limits import AIM_ERROR_DEG, aim_spread_at
 from mapgen.sim.map import crouch_only
 from mapgen.sim.settings import EngagementParams
 
@@ -54,6 +63,10 @@ class Engagement:
         weapons: Sequence[str],
         params: EngagementParams = DEFAULT_PARAMS,
         exposure: ExposureFn = full_exposure,
+        *,
+        bullet_weapons: Sequence[str] | None = None,
+        cycles: Sequence[float] | None = None,
+        theater: str = "stock",
     ) -> None:
         known = {name for name, _ in params.base_rate}
         for weapon in weapons:
@@ -66,6 +79,13 @@ class Engagement:
         self._half: npt.NDArray[np.float64] | None = None
         self._visible_for: Floats | None = None
         self.kills: list[list[Kill]] = []
+        self._bullets: tuple[bullet_hits.HitGroupMap, bullet_hits.DamageTable] | None = None
+        if bullet_weapons is not None:
+            if cycles is None or len(cycles) != len(bullet_weapons) or len(bullet_weapons) != len(self.weapons):
+                raise ValueError("bullet damage needs one weapon and one cycle for each agent")
+            self._bullets = (bullet_hits.committed_map(theater), bullet_hits.damage_table(bullet_weapons, theater))
+            self._cycles = np.asarray(cycles, dtype=np.float64)
+            self._wait: Floats | None = None
 
     def __call__(self, batch: Batch, sight: Bools) -> None:
         count = len(batch.agents)
@@ -105,6 +125,9 @@ class Engagement:
         chance = np.where(has, 1 - np.exp(-rate * TICK), 0.0)
 
         now = batch.time
+        if self._bullets is not None:
+            self._bullet_tick(batch, has, nearest, d)
+            return
         hits = np.zeros(sight.shape[:2], dtype=bool)
         for r in range(rounds):
             if batch.round_over[r]:
@@ -115,3 +138,54 @@ class Engagement:
                 hits[r, victim] = True
                 self.kills[r].append(Kill(now, int(a), victim))
         batch.alive = batch.alive & ~hits
+
+    def _bullet_tick(self, batch: Batch, has: Bools, nearest: npt.NDArray[np.int64], d: Floats) -> None:
+        """The switch: each ready shooter fires every cycle that starts in this tick; each round takes read health."""
+        assert self._bullets is not None
+        hit_map, table = self._bullets
+        rounds, count = has.shape
+        if self._wait is None:
+            self._wait = np.zeros((rounds, count))
+        wait = self._wait
+        fires = has & batch.alive & ~batch.round_over[:, None]
+        # Every cycle that starts inside this tick, as `mapgen.sim.jaxguns` fires them.
+        can = fires & (wait < TICK - 1e-6)
+        cycles = np.floor((TICK - 1e-6 - wait) / self._cycles[None, :]).astype(np.int64) + 1
+        shots = np.where(can, cycles, 0)
+        self._wait = np.where(shots > 0, wait + shots * self._cycles[None, :] - TICK, np.maximum(wait - TICK, 0.0))
+        chest = bullet_damage.HIT_GROUPS.index("chest")
+        crouched = crouch_only(batch.sim_map)[batch.area_index]
+        gait = np.array([int(spec.gait == "crouch") for spec in batch.agents])
+        stance = np.where(crouched, 1, gait[None, :])
+        lost = np.zeros((rounds, count))
+        for r in range(rounds):
+            shooters = np.flatnonzero(shots[r])
+            if shooters.size == 0:
+                continue
+            each = np.repeat(shooters, shots[r, shooters])
+            target = nearest[r, each]
+            distance = d[r, each]
+            target_stance = stance[r, target]
+            sigma = np.radians([aim_spread_at(AIM_ERROR_DEG, x) for x in distance])
+            draws = batch.generators[r].normal(size=(2, each.size))
+            aim = np.array(
+                [hit_map.middle(bullet_hits.STANCES[s], bullet_damage.HIT_GROUPS[chest]) for s in target_stance]
+            )
+            _, health = bullet_hits.round_damage(
+                hit_map,
+                table,
+                shooter=each.astype(np.int32),
+                stance=target_stance.astype(np.int32),
+                distance=distance,
+                aim_height=aim,
+                yaw_error=sigma * draws[0],
+                pitch_error=sigma * draws[1],
+            )
+            np.add.at(lost[r], target, health)
+            before = batch.alive[r].copy()
+            after = np.maximum(batch.health[r] - lost[r], 0.0)
+            for victim in np.flatnonzero(before & (after <= 0.0)):
+                killer = int(each[np.flatnonzero((target == victim) & (health > 0))[0]])
+                self.kills[r].append(Kill(batch.time, killer, int(victim)))
+        batch.health = np.maximum(batch.health - lost, 0.0)
+        batch.alive = batch.alive & (batch.health > 0.0)

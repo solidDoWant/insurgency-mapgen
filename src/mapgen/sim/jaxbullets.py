@@ -1,0 +1,115 @@
+"""The bullet-damage switch of the JAX engagement model (`mapgen.sim.jaxbatch.JaxEngagement`).
+
+With the switch on, each round a shooter's gun fires this tick (``shots`` of `mapgen.sim.jaxguns`) is one
+hit test on its target (`mapgen.sim.bullet_hits`): the round goes to the shooter's aim point, the middle of
+the hit group it aims at (``aim_group``, an index into `mapgen.sim.bullet_damage.HIT_GROUPS`, chest at
+first; a policy may write it) on the target's stance, plus a normal aim error of standard deviation
+`mapgen.sim.jaxmotor.aim_spread_at` of the distance and the gun's spread, in yaw and in pitch. A round
+takes the read health of its weapon, hit group and distance; a target at 0 health is dead. The calibrated
+kill rate is not used for the target. The errors come from their own random stream, so the other draws of
+a tick keep their bytes.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from typing import Any, Final
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.sim import bullet_damage, bullet_hits
+from mapgen.sim.core import TICK
+from mapgen.sim.jaxmotor import aim_spread_at
+from mapgen.sim.limits import AIM_ERROR_DEG
+
+# The random stream of the hit errors (`jax.random.fold_in` of the tick's key).
+STREAM: Final = 3
+DEFAULT_AIM: Final = "chest"
+
+
+class BulletHits:
+    """Device tables for one batch: the hit-group map of `theater` and the damage of each agent's weapon.
+
+    `weapons` names each agent's weapon (``weapon_m4a1``); `cycles` is each agent's gun cycle (seconds),
+    which bounds the rounds of one tick. `aim_spread` is the aim error knob (degrees), one per agent."""
+
+    def __init__(
+        self,
+        weapons: Sequence[str],
+        cycles: Sequence[float],
+        *,
+        theater: str = "stock",
+        aim_spread: Sequence[float] | None = None,
+    ) -> None:
+        hit_map = bullet_hits.committed_map(theater)
+        table = bullet_hits.damage_table(weapons, theater)
+        f = jnp.float32
+        self.cells = jnp.asarray(hit_map.cells)
+        self.left, self.bottom, self.step = hit_map.left, hit_map.bottom, hit_map.step
+        self.distances = jnp.asarray(table.distances, f)
+        self.damages = jnp.asarray(table.damages, f)
+        self.factors = jnp.asarray(table.factors, f)
+        # The middle height of each hit group in each stance (S x G), NaN where a stance has none of it.
+        middles = np.full((len(bullet_hits.STANCES), len(bullet_damage.HIT_GROUPS)), np.nan)
+        for s, stance in enumerate(bullet_hits.STANCES):
+            for g, group in enumerate(bullet_damage.HIT_GROUPS):
+                if (hit_map.cells[s] == g).any():
+                    middles[s, g] = hit_map.middle(stance, group)
+        self.middles = jnp.asarray(np.where(np.isnan(middles), middles[:, [1]], middles), f)
+        spreads = [AIM_ERROR_DEG] * len(weapons) if aim_spread is None else list(aim_spread)
+        self.aim_spread = jnp.asarray(spreads, f)
+        # A gun fires at most every cycle that starts inside a tick.
+        self.rounds = math.floor(TICK / min(cycles)) + 1
+
+    def initial_aim(self, rounds: int, count: int) -> np.ndarray[Any, np.dtype[np.int32]]:
+        return np.full((rounds, count), bullet_damage.HIT_GROUPS.index(DEFAULT_AIM), np.int32)
+
+    def tick(
+        self,
+        *,
+        key: Any,
+        shots: Any,
+        target: Any,
+        distance: Any,
+        stance: Any,
+        aim_group: Any,
+        spread_tan: Any,
+    ) -> tuple[Any, Any]:
+        """The health each agent loses this tick (A) and how many of each shooter's rounds hit (A).
+
+        `shots` (A) is the rounds each shooter fired at `target` (A, agent index) `distance` (A) away;
+        `stance` (A) is each agent's stance index in `bullet_hits.STANCES`."""
+        count = shots.shape[0]
+        shooter = jnp.arange(count)
+        sigma = jnp.radians(aim_spread_at(self.aim_spread, distance))
+        spread = jnp.arctan(spread_tan)
+        draws = jax.random.normal(jax.random.fold_in(key, STREAM), (self.rounds, 4, count))
+        aim = self.middles[stance[target], aim_group]
+        lost = jnp.zeros(count, jnp.float32)
+        landed = jnp.zeros(count, jnp.int32)
+        for k in range(self.rounds):
+            group, health = bullet_hits.jax_round_damage(
+                self.cells,
+                left=self.left,
+                bottom=self.bottom,
+                step=self.step,
+                distances=self.distances,
+                damages=self.damages,
+                factors=self.factors,
+                shooter=shooter,
+                stance=stance[target],
+                distance=distance,
+                aim_height=aim,
+                yaw_error=sigma * draws[k, 0] + spread * draws[k, 2],
+                pitch_error=sigma * draws[k, 1] + spread * draws[k, 3],
+            )
+            fired = k < shots
+            lost = lost.at[target].add(jnp.where(fired, health, 0.0))
+            landed = landed + (fired & (group != bullet_hits.MISS)).astype(jnp.int32)
+        return lost, landed
+
+
+__all__ = ["DEFAULT_AIM", "STREAM", "BulletHits"]
