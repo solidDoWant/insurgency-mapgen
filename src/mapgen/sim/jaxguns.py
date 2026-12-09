@@ -28,7 +28,8 @@ has passed; with a cycle shorter than a tick it fires several rounds in one tick
 starts an empty reload. With no enemy in sight, a gun that is not full starts a tactical reload when a
 carried magazine (or a loose round) can add rounds. A magazine reload takes the magazine the weapon's
 choice rule picks (the fullest, or the first with rounds) and puts the old one at the end of the list
-with its rounds; a tactical reload on a closed-bolt weapon keeps the chambered round (magazine + 1). An
+with its rounds (a gun with `Gun.drop_partial` loses it); a tactical reload on a closed-bolt
+weapon keeps the chambered round. An
 empty reload takes the empty time and keeps no round. A round-by-round reload loads one round per step
 until the gun is full or no loose round is left; a shooter with a target and a round in the gun stops it
 and fires `interrupt` seconds later. Reloads start at the end of a tick and end inside one, and the gun
@@ -87,6 +88,7 @@ class GunTables(NamedTuple):
     cutoff: Any  # inf without a cutoff
     friendly: Any
     rack: Any
+    drop_partial: Any
 
 
 def gun_tables(guns: Sequence[Gun]) -> GunTables:
@@ -125,6 +127,7 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         cutoff=jnp.asarray([np.inf if g.cutoff is None else g.cutoff for g in guns], jnp.float32),
         friendly=floats("friendly"),
         rack=floats("rack"),
+        drop_partial=jnp.asarray([g.drop_partial for g in guns]),
     )
 
 
@@ -201,7 +204,8 @@ def _take_magazine(t: GunTables, g: dict[str, Any], done: Any) -> dict[str, Any]
     kept = ((g["kind"] == TACTICAL) & t.chamber & (clip > 0)).astype(jnp.int32)
     j = jnp.arange(slots)[None, :]
     rest = jnp.take_along_axis(mags, jnp.minimum(j + (j >= chosen[:, None]), slots - 1), axis=1)
-    shifted = jnp.where(j == slots - 1, (clip - kept)[:, None], rest)
+    returned = jnp.where(t.drop_partial, 0, clip - kept)
+    shifted = jnp.where(j == slots - 1, returned[:, None], rest)
     return {
         **g,
         "clip": jnp.where(done, taken + kept, clip),

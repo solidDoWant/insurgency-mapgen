@@ -8,7 +8,7 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.sim.core import TICK, AgentSpec
-from mapgen.sim.guns import GUNS, Choice, Gun
+from mapgen.sim.guns import GUNS, Choice, Gun, with_upgrade
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 
@@ -188,3 +188,53 @@ def test_a_shooter_in_a_magazine_reload_fires_nothing_until_it_ends_even_with_ro
     first = next(i for i, s in enumerate(states) if s["shots"][0] > 0)
     assert states[first]["shot_at"][0] >= RIFLE.tactical - 1e-4  # type: ignore[operator]
     assert states[first]["clip"][0] + states[first]["shots"][0] == 31
+
+
+def _reload_once(gun: Gun, clip: int, mags: list[int]) -> dict[str, np.ndarray[Any, Any]]:
+    """The gun state when an out-of-sight agent with `clip` rounds and `mags` has finished its reload."""
+    batch, _ = _agent_out_of_sight_with(clip, gun)
+    batch.hook_state[0]["gun_mags"][0, :] = mags
+    states = _steps(batch, 60)
+    return next(s for s in states if s["kind"][0] == 0)
+
+
+def _fire_5_reload_fire_10_reload(gun: Gun) -> tuple[list[int], list[int]]:
+    """The carried magazines after the first and the second reload of an engine-check pattern: 5 rounds
+    fired from a full gun with a round racked, a reload, 10 rounds fired, a reload."""
+    first = _reload_once(gun, 25, [30, 30, 30])
+    second = _reload_once(gun, int(first["clip"][0]) - 10, first["mags"][0].tolist())
+    return first["mags"][0].tolist(), second["mags"][0].tolist()
+
+
+def test_reloads_keep_the_partial_magazines_with_their_rounds_and_refill_nothing() -> None:
+    # Engine check, no upgrade and quick reload: 30_30_30 -> 30_30_24 -> 30_24_20.
+    for gun in (RIFLE, with_upgrade(RIFLE, "perk_quick_reload")):
+        first, second = _fire_5_reload_fire_10_reload(gun)
+        assert sorted(first) == [24, 30, 30]
+        assert sorted(second) == [20, 24, 30]
+
+
+def test_the_speed_reload_upgrade_drops_the_partial_magazine_and_reloads_faster() -> None:
+    # Engine check: 30_30_30 -> 30_30 -> 30, reload 1.421 s against 2.843 s without it.
+    first, second = _fire_5_reload_fire_10_reload(with_upgrade(RIFLE, "weapon_mod_speed_reload"))
+    assert sorted(m for m in first if m) == [30, 30]
+    assert sorted(m for m in second if m) == [30]
+
+
+def test_reload_upgrades_scale_the_magazine_reload_times_by_the_theater_speed() -> None:
+    base = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.843, empty=2.843)
+    quick = with_upgrade(base, "perk_quick_reload")
+    speed = with_upgrade(base, "weapon_mod_speed_reload")
+    assert abs(quick.tactical - 1.890) < 0.01  # type: ignore[operator]
+    assert abs(speed.tactical - 1.421) < 0.01  # type: ignore[operator]
+    assert [base.drop_partial, quick.drop_partial, speed.drop_partial] == [False, False, True]
+
+
+def test_a_player_who_reloads_often_ends_up_carrying_partial_magazines() -> None:
+    batch, _ = _agent_out_of_sight_with(12, RIFLE)
+    for _ in range(3):
+        states = _steps(batch, 40)
+        batch.hook_state[0]["gun_clip"][:] = 12
+        batch.hook_state[0]["gun_estimate"][:] = 12
+    mags = states[-1]["mags"][0]
+    assert any(0 < m < RIFLE.magazine for m in mags.tolist())
