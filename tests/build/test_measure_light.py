@@ -257,7 +257,8 @@ def test_the_golden_file_sets_every_light_room_from_the_pooled_measurement() -> 
             assert "sha-5a05a30b2528" in first["reason"]
             # A check of 3 tries can show a share of 0 or 1, so the tolerance must reach both.
             assert share["tolerance"] >= max(share["expected"], 1 - share["expected"])
-            assert 0 < first["expected"] < 20 and first["tolerance"] > 0
+            assert 0 < first["expected"] < 20
+            assert first["tolerance"] > 0
     assert "light.dark.near.shot" not in entries
 
 
