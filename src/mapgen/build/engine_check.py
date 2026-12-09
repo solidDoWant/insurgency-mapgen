@@ -17,8 +17,9 @@ play at the same time (a lane plays its runs one after the other):
 - ``pickup``: the pickup and drop steps (``PICKUP_STEPS``)
   of ``PICKUP_ITEMS``. A teammate puppet dies with each item, so the run also starts two puppets.
 - ``damage-1``, ``damage-2``, ...: only when the check asks for the damage lane (``DamageWork``). The
-  weapon=ammo pairs go in runs of at most ``DAMAGE_PAIRS_PER_RUN``, each run on the lane with the least
-  planned time so far; ``theater_compare.json`` then holds the comparison with the theater.
+  weapon=ammo pairs go, longest first, into the fewest runs of at most ``DAMAGE_PAIRS_PER_RUN`` pairs whose
+  planned time stays within ``DAMAGE_RUN_SECONDS``, each run on the lane with the least planned time so far;
+  ``theater_compare.json`` then holds the comparison with the theater.
 - ``ladder``, after ``grenade`` on its round server: the ladder, crouch and lean steps (``LADDER_STEPS``),
   with the kit of ``aim_range_weapon``.
 
@@ -127,7 +128,11 @@ LADDER_RUN = "ladder"
 DAMAGE_RUN = "damage"
 DAMAGE_PAIRS_PER_RUN = 8
 MAX_DAMAGE_ARMOUR = 8
-MAX_DAMAGE_RUNS = 4
+MAX_DAMAGE_PAIRS = 32
+MAX_DAMAGE_RUNS = 8
+# The planned wall seconds a damage run may hold, its start included: half the worker's 600 s limit of a
+# run, because a weapon whose bullets stray from the aimed hit group fires every shot of each group.
+DAMAGE_RUN_SECONDS = 300
 LADDER_STEPS = ("ladder", "ladder_exit", "crouch", "crouch_gap", "lean")
 # Every run name a plan can hold; the build service serves only the files of these runs.
 RUN_NAMES = (
@@ -190,10 +195,12 @@ STEP_COST_SECONDS = {
     "crouch_gap": 25,
     # Not yet measured: 9 tries, each a settle of 2 game seconds in its stance and a lean held 1.5.
     "lean": 10,
-    # Measured: the 17 bullet weapons of the stock theater took 3936 game seconds at timescale 4 for 8 of
-    # their 10 tries (4 armour items and none, 2 distances), 14 wall seconds for each weapon and armour item
-    # once all 10 run (a bolt-action weapon takes about three times as long as a rifle).
-    "damage": 14,
+    # Measured: a damage step of the stock theater, 4 armour items and none at 2 distances, took at most
+    # 236 game seconds at timescale 4 for a weapon that has a rounds_per_minute: 12 wall seconds for each
+    # weapon and armour item. A weapon without one cycles by hand (a bolt action or a pump) and took up to
+    # 668 game seconds: 34 wall seconds for each weapon and armour item.
+    "damage": 12,
+    "damage_manual": 34,
 }
 # The reloads and the slide of a sniper or a shotgun take longer: they reload one round at a time.
 CLASS_SCALE = {"sniper": 1.4, "shotgun": 1.4}
@@ -312,12 +319,14 @@ def class_slots_value(weapons: Sequence[str], slots: Mapping[str, tuple[int, int
 
 @dataclass(frozen=True)
 class DamageWork:
-    """What the damage lane measures: ``weapon=ammo`` pairs, the armour items the target wears in turn, and
-    the Security squad slot of each pair's weapon (empty when the theater was not read)."""
+    """What the damage lane measures: ``weapon=ammo`` pairs, the armour items the target wears in turn, the
+    Security squad slot of each pair's weapon (empty when the theater was not read), and the weapons that
+    cycle by hand (``STEP_COST_SECONDS["damage_manual"]``)."""
 
     pairs: tuple[tuple[str, str], ...]
     armour: tuple[str, ...]
     slots: Mapping[str, tuple[int, int]] = field(default_factory=dict)
+    manual: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         if not self.pairs:
@@ -326,17 +335,43 @@ class DamageWork:
             raise EngineCheckError(
                 f"the damage lane takes at most {MAX_DAMAGE_ARMOUR} armour items: {len(self.armour)}"
             )
-        if len(self.pairs) > DAMAGE_PAIRS_PER_RUN * MAX_DAMAGE_RUNS:
-            raise EngineCheckError(
-                f"the damage lane takes at most {DAMAGE_PAIRS_PER_RUN * MAX_DAMAGE_RUNS} pairs: {len(self.pairs)}"
-            )
+        if len(self.pairs) > MAX_DAMAGE_PAIRS:
+            raise EngineCheckError(f"the damage lane takes at most {MAX_DAMAGE_PAIRS} pairs: {len(self.pairs)}")
+        damage_groups(self)
+
+    def pair_seconds(self, weapon: str) -> float:
+        """The planned wall seconds of one pair of ``weapon``: one try with no armour and one with each item."""
+        step = "damage_manual" if weapon in self.manual else DAMAGE_RUN
+        return (1 + len(self.armour)) * STEP_COST_SECONDS[step]
+
+
+def damage_groups(work: DamageWork) -> list[list[tuple[str, str]]]:
+    """The pairs of each damage run, sorted: the fewest runs of at most ``DAMAGE_PAIRS_PER_RUN`` pairs whose
+    planned time stays within ``DAMAGE_RUN_SECONDS``.
+
+    The pairs go longest first, each to the run with the least planned time that has room (ties to the lower
+    run). A pair too long for any run alone gets a run of its own.
+    """
+    order = sorted(work.pairs, key=lambda pair: (-work.pair_seconds(pair[0]), pair))
+    fewest = -(-len(order) // DAMAGE_PAIRS_PER_RUN)
+    for count in range(fewest, min(len(order), MAX_DAMAGE_RUNS) + 1):
+        groups: list[list[tuple[str, str]]] = [[] for _ in range(count)]
+        load = [float(RUN_START_SECONDS)] * count
+        for pair in order:
+            run = min((n for n in range(count) if len(groups[n]) < DAMAGE_PAIRS_PER_RUN), key=lambda n: (load[n], n))
+            groups[run].append(pair)
+            load[run] += work.pair_seconds(pair[0])
+        if all(seconds <= DAMAGE_RUN_SECONDS or len(group) == 1 for seconds, group in zip(load, groups, strict=True)):
+            return [sorted(group) for group in groups]
+    raise EngineCheckError(
+        f"the damage pairs do not fit in {MAX_DAMAGE_RUNS} runs of at most {DAMAGE_RUN_SECONDS} planned seconds"
+    )
 
 
 def _damage_runs(work: DamageWork) -> list[EngineRun]:
-    """The damage runs: the pairs, in order, in runs of at most ``DAMAGE_PAIRS_PER_RUN``."""
+    """The damage runs of :func:`damage_groups`, numbered from 1."""
     runs = []
-    for number, start in enumerate(range(0, len(work.pairs), DAMAGE_PAIRS_PER_RUN), start=1):
-        pairs = work.pairs[start : start + DAMAGE_PAIRS_PER_RUN]
+    for number, pairs in enumerate(damage_groups(work), start=1):
         weapons = [weapon for weapon, _ in pairs]
         runs.append(
             EngineRun(
@@ -479,13 +514,14 @@ def plan(
     lanes.append([grenade, ladder])
     lanes.append([fire_control, pickup])
     for run in _damage_runs(damage) if damage is not None else []:
-        shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons), n))
+        shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
         lanes[shortest].append(run)
     return lanes
 
 
-def planned_seconds(lane: Sequence[EngineRun], weapons: Mapping[str, str]) -> float:
-    """The planned wall seconds of a lane, from ``STEP_COST_SECONDS`` and the run costs."""
+def planned_seconds(lane: Sequence[EngineRun], weapons: Mapping[str, str], damage: DamageWork | None = None) -> float:
+    """The planned wall seconds of a lane, from ``STEP_COST_SECONDS`` and the run costs; ``damage`` names
+    the weapons of the damage runs that cycle by hand."""
     total = 0.0
     for run in lane:
         total += RUN_START_SECONDS
@@ -501,9 +537,11 @@ def planned_seconds(lane: Sequence[EngineRun], weapons: Mapping[str, str]) -> fl
         elif run.name == PICKUP_RUN:
             total += PICKUP_SECONDS
         elif run.name.startswith(f"{DAMAGE_RUN}-"):
-            pairs = len(convars["mapgen_puppet_measure_damage"].split(","))
             armour = len([name for name in convars["mapgen_puppet_measure_armour"].split(",") if name])
-            total += pairs * (1 + armour) * STEP_COST_SECONDS[DAMAGE_RUN]
+            manual = damage.manual if damage is not None else frozenset()
+            for pair in convars["mapgen_puppet_measure_damage"].split(","):
+                step = "damage_manual" if pair.split("=")[0] in manual else DAMAGE_RUN
+                total += (1 + armour) * STEP_COST_SECONDS[step]
         elif run.name == LADDER_RUN:
             total += sum(STEP_COST_SECONDS[step] for step in LADDER_STEPS)
         else:
