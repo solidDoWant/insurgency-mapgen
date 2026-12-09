@@ -70,7 +70,7 @@ def test_gateway_counts_accepted_builds_by_kind_and_not_refused_ones(tmp_path: P
     async def go() -> None:
         env = await start_test_server()
         async with env, TestClient(TestServer(create_app(env.client, TOKEN, tmp_path, runtime.metric_meter))) as http:
-            assert (await http.post("/calibrations", data=b"{}", headers=auth)).status == 400
+            assert (await http.post("/baselines", data=b"{}", headers=auth)).status == 400
             assert (await http.post("/baselines", data=baseline_body(), headers=auth)).status == 202
 
     asyncio.run(go())

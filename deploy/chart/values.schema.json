@@ -258,8 +258,6 @@
         "maxReplicas",
         "baselineMaxReplicas",
         "engineCheckMaxReplicas",
-        "calibrateMaxReplicas",
-        "calibrateResources",
         "keda",
         "scalingStrategy",
         "terminationGracePeriodSeconds",
@@ -278,18 +276,6 @@
           "type": "integer",
           "minimum": 1
         },
-        "calibrateMaxReplicas": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "calibrateMinReplicas": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "calibrateIdleExitSeconds": {
-          "type": ["integer", "null"],
-          "minimum": 0
-        },
         "minReplicas": {
           "type": "integer",
           "minimum": 0
@@ -303,15 +289,24 @@
           "minimum": 0
         },
         "idleExitSeconds": {
-          "type": ["integer", "null"],
+          "type": [
+            "integer",
+            "null"
+          ],
           "minimum": 0
         },
         "baselineIdleExitSeconds": {
-          "type": ["integer", "null"],
+          "type": [
+            "integer",
+            "null"
+          ],
           "minimum": 0
         },
         "engineCheckIdleExitSeconds": {
-          "type": ["integer", "null"],
+          "type": [
+            "integer",
+            "null"
+          ],
           "minimum": 0
         },
         "scalingStrategy": {
@@ -325,25 +320,6 @@
         "terminationGracePeriodSeconds": {
           "type": "integer",
           "minimum": 0
-        },
-        "calibrateResources": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "cpu",
-            "memory"
-          ],
-          "properties": {
-            "cpu": {
-              "type": [
-                "string",
-                "number"
-              ]
-            },
-            "memory": {
-              "$ref": "#/definitions/name"
-            }
-          }
         },
         "baselineResources": {
           "type": "object",
@@ -412,11 +388,25 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "bucket": {"type": "string"},
-        "endpoint": {"type": "string"},
-        "credentialsSecret": {"type": "string"},
-        "prefix": {"type": "string"},
-        "ingestMinutes": {"type": ["integer", "null"], "minimum": 1}
+        "bucket": {
+          "type": "string"
+        },
+        "endpoint": {
+          "type": "string"
+        },
+        "credentialsSecret": {
+          "type": "string"
+        },
+        "prefix": {
+          "type": "string"
+        },
+        "ingestMinutes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
       }
     },
     "volumes": {
@@ -429,12 +419,6 @@
         "artifacts"
       ],
       "properties": {
-        "corpus": {
-          "type": "string"
-        },
-        "simCache": {
-          "type": "string"
-        },
         "clientWindows": {
           "$ref": "#/definitions/name"
         },

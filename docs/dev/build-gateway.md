@@ -10,7 +10,7 @@ Every request needs the header `Authorization: Bearer <token>`. The only excepti
 
 `GET /healthz` returns 200 when the gateway can reach Temporal, and 503 when it cannot. The JSON body has `status` and `builder_tag`, the builder image tag of the gateway. `GET /builds/<id>` has `builder_tag` too: the tag of the worker that ran the build. The chart sets both from `image.tag` in the variable `MAPGEN_BUILDER_TAG`.
 
-The gateway starts each kind of workflow on its own Temporal task queue: `mapgen-build` for builds, `mapgen-build-baseline` for baselines and `mapgen-build-engine-check` for engine checks and `mapgen-build-calibrate` for calibrations. Each queue has its own worker group, so a crowd of baselines cannot delay an engine check. `MAPGEN_SINGLE_QUEUE=1` puts every kind on `mapgen-build`; the chart sets it when KEDA is off.
+The gateway starts each kind of workflow on its own Temporal task queue: `mapgen-build` for builds, `mapgen-build-baseline` for baselines and `mapgen-build-engine-check` for engine checks. Each queue has its own worker group, so a crowd of baselines cannot delay an engine check. `MAPGEN_SINGLE_QUEUE=1` puts every kind on `mapgen-build`; the chart sets it when KEDA is off.
 
 ## Start a build
 
@@ -78,17 +78,6 @@ An engine check plays the measurement map `fixture_measure` with the measurement
 - Optionally, the source of the puppet plugin, at most 24 files under `plugin/`: `plugin/NAME.sp`, `plugin/NAME.inc` and `plugin/NAME.games.txt`. `NAME` has only letters, digits and `_`. The files must include `plugin/mapgen_puppet.sp`. The check then compiles this source and runs it in place of the plugin in the builder image ([the engine check](engine-check.md#test-the-plugin-of-your-branch)).
 
 The gateway refuses these uploads with 400 and stores nothing: another map name, a weapon table that the check cannot plan, any other key, any other file, a compiled plugin or extension (`.smx`, `.so`), and a plugin file that holds a zero byte. If the upload is good, the gateway writes `request.json` with `"kind": "engine_check"` (and `plugin_sha256` when the tar has plugin source), starts the `EngineCheck` workflow and returns 202 with the same JSON as `POST /builds`.
-
-## Start a calibration
-
-`POST /calibrations` takes a JSON object, with the same token and limit as `POST /baselines`. It runs `mapgen sim calibrate` on baselines that finished earlier and stores the report as `calibration.json` with the build's other results. The object holds these keys:
-
-- `baselines` (required): an object from a stock map name to an object from a run name to the id of a baseline build. The service links each build folder as `<map>/<run>` in the engine folder that `calibrate` reads. Every id must be a baseline build that the service knows, or the answer is 400.
-- `fit_from` (optional): the id of an earlier calibration build that has a `calibration.fit.json`. The fit is skipped and only the report runs, from that file's fitted parameters. The answer is 400 when the id is not a calibration build, or the build has no fit file. The service reads the file only inside that build's folder.
-- `neutral` (optional, `true` or `false`): skip the fit and run only the report with the neutral parameters (`mapgen sim calibrate --neutral`). The answer is 400 when `fit_from` is set too.
-- `options`: whole numbers for these flags of `mapgen sim calibrate`: `seed`, `split_seed`, `held_out`, `rounds`, `fit_rounds`, `max_iterations`, `population` and `fit_maps_at_once` (the maps the fit scores at once; at least 1). Any other name, or a `fit_maps_at_once` below 1, gets 400.
-
-The answer is 202 with the build id. The summary has `kind` `calibrate` and the fit time (`fit_seconds`), the peak memory of the fit (`peak_rss_mib`) and the core count (`cores`). The fit is saved as `calibration.fit.json` when it ends, before the report starts, so a build whose report fails (for example from lack of memory) still lists it in its files. A fit that fails ends the build with the failure `calibrate_failed` and the last lines of the output in `errors`. The job runs on the calibration worker group ([the chart](../admin/build-service-chart.md#calibration-pods)).
 
 ## Read a build
 
