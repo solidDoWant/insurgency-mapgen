@@ -961,7 +961,7 @@ OBSTACLE_KINDS = ("door", "door_shot", "breakable")
 PICKUP_KINDS = ("pickup", "pickup_load", "drop_life", "drop_limit")
 # A breakable step can break its target with blast damage, which the weapon class table does not list.
 # A damage step fires a weapon for its ammo type, which can be any firearm of a kit.
-_UNCLASSED_STEPS = (*GRENADE_STEPS, "breakable", *PICKUP_KINDS, "damage", SEQUENCE_KIND)
+_UNCLASSED_STEPS = (*GRENADE_STEPS, "breakable", *PICKUP_KINDS, "damage", SEQUENCE_KIND, CACHE_KIND)
 # The weapon slots of a player's inventory, numbered from 0.
 MAX_SLOT = 5
 # The most items one drop_limit try drops.

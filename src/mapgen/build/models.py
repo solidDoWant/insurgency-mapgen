@@ -546,7 +546,7 @@ class BuildSummary:
 # The ``options.json`` keys of an engine-check upload. The gateway's options model must have exactly these
 # fields, and a worker refuses a request that names any other key.
 ENGINE_CHECK_OPTION_KEYS: Final = frozenset(
-    {"map_name", "weapons", "theater", "damage", "damage_armour", "magazine_sequence", "light_rounds"}
+    {"map_name", "weapons", "theater", "damage", "damage_armour", "magazine_sequence", "light_rounds", "cache"}
 )
 
 
@@ -571,6 +571,8 @@ class EngineCheckInput:
     magazine_pattern: list[str] = field(default_factory=list)
     # The rounds of light tries (``mapgen.build.engine_check.plan``); none keeps the plugin's default.
     light_rounds: int | None = None
+    # Add the two cache runs (``mapgen.build.engine_check.plan``).
+    cache: bool = False
     # The ``options.json`` keys the upload set, and the builder image tag of the gateway that took it. A worker
     # refuses a key it does not know; the workflow fails the build when the worker's tag differs.
     option_keys: list[str] = field(default_factory=list)

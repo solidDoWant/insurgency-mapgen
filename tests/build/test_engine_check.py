@@ -366,3 +366,22 @@ def test_the_aim_range_run_hands_the_plugin_offsets_drawn_by_the_brain_s_rule() 
     assert near == pytest.approx(aim_spread_at(AIM_ERROR_DEG, 250.0), rel=0.3)
     assert far == pytest.approx(aim_spread_at(AIM_ERROR_DEG, 3000.0), rel=0.3)
     assert plan(WEAPONS) == plan(WEAPONS)
+
+
+def test_a_check_without_the_cache_option_plans_no_cache_run() -> None:
+    assert not [name for name in _runs(plan(WEAPONS)) if name.startswith("cache")]
+
+
+def test_the_cache_runs_damage_a_cache_from_a_security_puppet_and_from_an_insurgent_one() -> None:
+    runs = _runs(plan(WEAPONS, cache=True))
+    attacker, defender = runs["cache-attacker"], runs["cache-defender"]
+    assert (attacker.puppets, attacker.insurgent_puppets) == (1, 0)
+    assert (defender.puppets, defender.insurgent_puppets) == (0, 1)
+    for run in (attacker, defender):
+        convars = _convars(run)
+        assert convars["mapgen_puppet_measure_steps"] == "cache"
+        assert convars["mapgen_puppet_measure_cache_blast"] == "weapon_m67=grenade_m67,weapon_rpg7=rocket_rpg7"
+        assert (
+            convars["mapgen_puppet_measure_cache_fire"] == "weapon_molotov=grenade_molotov,weapon_anm14=grenade_anm14"
+        )
+        assert convars["mapgen_puppet_measure_cache_bullet"] == "weapon_m4a1"

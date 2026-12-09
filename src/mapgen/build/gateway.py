@@ -321,6 +321,8 @@ class EngineCheckOptions(pydantic.BaseModel):
     magazine_sequence: MagazineSequenceOptions | None = None
     # The rounds of light tries; none keeps the plugin's default, which the gate runs.
     light_rounds: int | None = pydantic.Field(default=None, ge=1, le=ec.MAX_LIGHT_ROUNDS)
+    # Add the cache runs: the damage a weapon cache takes from each team's explosives, fire and bullets.
+    cache: bool = False
 
     @pydantic.field_validator("damage_armour")
     @classmethod
@@ -749,6 +751,8 @@ async def _post_engine_check(request: web.Request) -> web.Response:
         stored["magazine_sequence"] = options.magazine_sequence.model_dump()
     if options.light_rounds is not None:
         stored["light_rounds"] = options.light_rounds
+    if options.cache:
+        stored["cache"] = True
     (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
     check = EngineCheckInput(
         build_id=build_id,
@@ -761,6 +765,7 @@ async def _post_engine_check(request: web.Request) -> web.Response:
         magazine_upgrades=[] if options.magazine_sequence is None else options.magazine_sequence.upgrades,
         magazine_pattern=[] if options.magazine_sequence is None else options.magazine_sequence.pattern,
         light_rounds=options.light_rounds,
+        cache=options.cache,
         option_keys=sorted(options.model_fields_set),
         gateway_builder_tag=builder_tag(os.environ),
     )

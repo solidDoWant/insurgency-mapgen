@@ -17,7 +17,7 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 PLAN: dict[str, dict[str, tuple[int, ...]]] = {
     "blast": {"weapon_m67": (100, 300, 600), "weapon_rpg7": (100, 300, 600)},
     "fire": {"weapon_molotov": (50, 200), "weapon_anm14": (50, 200)},
-    "bullet": {"weapon_m4a1": (200, 1000)},
+    "bullet": {"weapon_m4a1": (200, 1200)},
 }
 
 
