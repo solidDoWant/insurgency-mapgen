@@ -1,9 +1,9 @@
 """A simulator map cut to one region of a stock map, for the level-1 environment.
 
 `region_sim_map` keeps the areas of a region (`mapgen.sim.regions.Region`) and what lies wholly inside
-them: the edges with both ends in the region, the sight between its areas, the climb areas and edges,
-and the doors with a crossing inside it. Sight is the source's ray matrix when it has one, else its nav
-matrix, restricted to the region.
+them: the edges with both ends in the region and those of them the hull cannot pass, the sight between
+its areas, the climb areas and edges, and the doors with a crossing inside it. Sight is the source's ray
+matrix when it has one, else its nav matrix, restricted to the region.
 
 The cut map leaves out everything else of the source: every stage, so no objective, spawn zone or
 attacking team (the spawns and goals of a game on it are nav areas of the region), the edges and doors
@@ -55,4 +55,5 @@ def region_sim_map(source: SimMap, region: Region) -> SimMap:
         doors=doors,
         climb_areas=tuple(a for a in source.climb_areas if a.id in wanted),
         climb_edges=tuple(e for e in source.climb_edges if inside(e)),
+        blocked_links=frozenset(link for link in source.blocked_links if link[0] in wanted and link[1] in wanted),
     )

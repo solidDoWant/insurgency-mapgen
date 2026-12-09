@@ -285,6 +285,9 @@ class SimMap:
     # leaves out; not played until `mapgen.sim.climbs.apply_climbs` adds them.
     climb_areas: tuple[SimArea, ...] = ()
     climb_edges: tuple[SimEdge, ...] = ()
+    # The links (source, target area ids) the player's hull cannot pass (`mapgen.sim.hullroutes`): no route
+    # of any movement class takes them. Empty for a map whose links were not checked.
+    blocked_links: frozenset[tuple[int, int]] = frozenset()
 
     @cached_property
     def _index(self) -> dict[int, int]:
@@ -305,10 +308,16 @@ class SimMap:
         return heights
 
     def usable_edges(self, movement: Movement) -> list[tuple[int, SimEdge]]:
-        """The edges a player of the movement class uses, with their index into `edges`."""
+        """The edges a player of the movement class uses, with their index into `edges`: none of the
+        `blocked_links`."""
         if movement not in MOVEMENT_CLASSES:
             raise SimMapError(f"movement class {movement!r} is not one of {list(MOVEMENT_CLASSES)}")
-        return [(i, e) for i, e in enumerate(self.edges) if movement == "human" or e.stock_bots]
+        blocked = self.blocked_links
+        return [
+            (i, e)
+            for i, e in enumerate(self.edges)
+            if (movement == "human" or e.stock_bots) and (e.source, e.target) not in blocked
+        ]
 
     def graph(self, movement: Movement = "human") -> nx.DiGraph[int]:
         """The walkable graph of a movement class: node = area id, edge attributes `distance`, `time` and `kind`.

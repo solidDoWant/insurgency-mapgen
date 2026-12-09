@@ -1,0 +1,235 @@
+"""The nav links a player's hull can pass, for every route of the simulator.
+
+A route walks nav links; a bot that walks a link it cannot pass in the game ends a tick inside solid space
+or above empty space. A standing hull walks each link on a hull field (`mapgen.sim.hullfield.link_passable`:
+it fits at the start and after every stride, climbs at most a stair step and survives every drop).
+
+Level 0 runs `passable_links` on each region's field and keeps a link only inside a strongly connected
+part of the passed links, so its route walks never enter a part they cannot leave. `with_hull_links` walks
+every link of a whole map, on fields over tiles of the map, each over the heights of its links only, and
+gives the map the links that fail (`mapgen.sim.map.SimMap.blocked_links`), so the level-1 and level-2
+batches and the puppets' routes walk only the links the hull passes. Those routes are shortest walks to a
+target, so the strongly connected rule is not applied there. The result is kept beside the map files
+(`hull_links_path`), stamped with the hashes of the nav, the edges and the mesh, so it is built once per map.
+"""
+
+from __future__ import annotations
+
+import functools
+import hashlib
+import json
+import logging
+import math
+from collections.abc import Sequence
+from dataclasses import replace
+from pathlib import Path
+from typing import Any, Final
+
+import jax
+import jax.numpy as jnp
+import networkx as nx
+import numpy as np
+import numpy.typing as npt
+
+from mapgen.analyze.output import dumps
+from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import hullfield
+from mapgen.sim.map import SimMap, SimMapError
+
+logger = logging.getLogger(__name__)
+
+SCHEMA_NAME: Final = "mapgen.sim.hull-links"
+SCHEMA_VERSION: Final = 1
+_SUFFIX: Final = ".simhull.json"
+# Links walked in one jitted call: bounds the memory of the batch.
+_CHUNK: Final = 4096
+# The whole map's links are walked on fields over tiles of this side (units) and height bands of this
+# height (units), by the start of each link.
+TILE: Final = 1024.0
+BAND: Final = 256.0
+
+
+@functools.partial(jax.jit, static_argnames="strides")
+def _walk_links(
+    floors: jax.Array, free: jax.Array, origin: jax.Array, starts: jax.Array, ends: jax.Array, *, strides: int
+) -> jax.Array:
+    def one(start: jax.Array, end: jax.Array) -> jax.Array:
+        return hullfield.link_passable((floors, free, origin), start, end, hullfield.STANCE_HEIGHTS[0], strides)
+
+    result: jax.Array = jax.vmap(one)(starts, ends)
+    return result
+
+
+def _walked(
+    grid: tuple[Any, ...], starts: npt.NDArray[np.float32], ends: npt.NDArray[np.float32], strides: int
+) -> npt.NDArray[np.bool_]:
+    """Whether a standing hull passes each link from `starts` to `ends` on the field `grid`."""
+    passes = np.zeros(len(starts), np.bool_)
+    floors, free, origin = (jnp.asarray(g) for g in grid)
+    for first in range(0, len(starts), _CHUNK):
+        count = min(_CHUNK, len(starts) - first)
+        # Batches are padded to a power of two, so the walk compiles for few sizes.
+        size = 1 << max(count - 1, 0).bit_length()
+        pad = ((0, size - count), (0, 0))
+        part = slice(first, first + count)
+        out = _walk_links(
+            floors,
+            free,
+            origin,
+            jnp.asarray(np.pad(starts[part], pad)),
+            jnp.asarray(np.pad(ends[part], pad)),
+            strides=strides,
+        )
+        passes[first : first + count] = np.asarray(out)[:count]
+    return passes
+
+
+def _strides(starts: npt.NDArray[np.float32], ends: npt.NDArray[np.float32]) -> int:
+    longest = float(np.linalg.norm((ends - starts)[:, :2], axis=1).max()) if len(starts) else 0.0
+    return math.ceil(longest / hullfield.STRIDE) + 2
+
+
+def passable_links(
+    grid: tuple[Any, ...], centers: npt.NDArray[np.float32], pairs: Sequence[tuple[int, int]]
+) -> npt.NDArray[np.bool_]:
+    """For each link (`pairs`: indices into `centers`, feet positions), whether a route may take it on the
+    field `grid` (floors, free heights, origin): a standing hull passes it and it lies inside a strongly
+    connected part of the passed links."""
+    if not pairs:
+        return np.zeros(0, np.bool_)
+    index = np.asarray(pairs, np.int64)
+    starts, ends = centers[index[:, 0]], centers[index[:, 1]]
+    passes = _walked(grid, starts, ends, _strides(starts, ends))
+    graph: nx.DiGraph[int] = nx.DiGraph()
+    graph.add_edges_from((int(a), int(b)) for (a, b), good in zip(index, passes, strict=True) if good)
+    # A walk that enters a part of the graph it cannot leave stops there: keep only the links inside a part
+    # where every area leads back to every other (a strongly connected component of more than one area).
+    part_of = {area: k for k, areas in enumerate(nx.strongly_connected_components(graph)) for area in areas}
+    return np.array(
+        [bool(good) and part_of[int(a)] == part_of[int(b)] for (a, b), good in zip(index, passes, strict=True)],
+        np.bool_,
+    )
+
+
+def hull_links_path(folder: Path, map_name: str) -> Path:
+    """The file in `folder` that keeps the links of `map_name` the hull cannot pass."""
+    if not map_name or Path(map_name).name != map_name or map_name in {".", ".."}:
+        raise SimMapError(f"map name {map_name!r} cannot name a file")
+    return folder / f"{map_name}{_SUFFIX}"
+
+
+def _stamp(sim: SimMap, mesh: CollisionMesh) -> dict[str, object]:
+    edges = hashlib.sha256()
+    for area in sim.areas:
+        edges.update(repr((area.id, [float(x) for x in area.center])).encode())
+    for e in sim.edges:
+        edges.update(repr((e.source, e.target)).encode())
+    faces = hashlib.sha256()
+    faces.update(np.ascontiguousarray(mesh.vertices, dtype="<f8").tobytes())
+    faces.update(np.ascontiguousarray(mesh.faces, dtype="<i8").tobytes())
+    faces.update(np.ascontiguousarray(mesh.sheet_faces, dtype=np.bool_).tobytes())
+    return {
+        "schema": SCHEMA_NAME,
+        "version": SCHEMA_VERSION,
+        "map": sim.map_name,
+        "nav_sha256": sim.nav_sha256,
+        "edges_sha256": edges.hexdigest(),
+        "mesh_sha256": faces.hexdigest(),
+    }
+
+
+def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]]:
+    """The links (source, target area ids) of `sim` a standing hull does not pass (`hullfield.link_passable`),
+    on fields over tiles of the map."""
+    pairs = sorted({(e.source, e.target) for e in sim.edges})
+    if not pairs:
+        return frozenset()
+    index = {area.id: i for i, area in enumerate(sim.areas)}
+    unknown = sorted({a for pair in pairs for a in pair if a not in index})
+    if unknown:
+        raise SimMapError(f"simulator map {sim.map_name!r}: links name areas {unknown[:5]} it does not have")
+    centers = np.array([area.center for area in sim.areas], np.float32)
+    starts = centers[[index[a] for a, _ in pairs]]
+    ends = centers[[index[b] for _, b in pairs]]
+    strides = _strides(starts, ends)
+    # Each tile's field reaches past the tile by the longest link, so every link from the tile lies on it.
+    reach = hullfield.PAD + strides * hullfield.STRIDE
+    tiles: dict[tuple[int, int, int], list[int]] = {}
+    for k, (x, y, z) in enumerate(starts):
+        key = (math.floor(x / TILE), math.floor(y / TILE), math.floor(z / BAND))
+        tiles.setdefault(key, []).append(k)
+    passes = np.zeros(len(pairs), np.bool_)
+    for (tx, ty, _), members in sorted(tiles.items()):
+        heights = np.concatenate([starts[members, 2], ends[members, 2]])
+        box = np.array([tx * TILE - reach, ty * TILE - reach, (tx + 1) * TILE + reach, (ty + 1) * TILE + reach])
+        # The heights around the links only, as for a level-0 region: the mesh is not closed everywhere (the
+        # sky sides of brushes are left out), so a surface far above would make the floor under it solid.
+        span = (float(heights.min()) - hullfield.PAD * 4, float(heights.max()) + hullfield.PAD * 4)
+        field = hullfield.build_field(mesh, box, span)
+        passes[members] = _walked((field.floors, field.free, field.origin), starts[members], ends[members], strides)
+    # Routes on a whole map are shortest walks to a target, so a walk enters a part it cannot leave only when
+    # its target is there: an objective down a drop the hull cannot climb back up stays reachable. So no
+    # strongly connected rule here.
+    return frozenset(pair for pair, good in zip(pairs, passes, strict=True) if not good)
+
+
+def with_hull_links(sim: SimMap, mesh: CollisionMesh, cache: Path | None = None) -> SimMap:
+    """`sim` with the links its hull cannot pass left out of every route (`SimMap.blocked_links`).
+
+    With `cache`, the links are read from `hull_links_path` when its stamp matches the map and the mesh, and
+    otherwise built and written there (a folder that cannot be written is only logged)."""
+    stamp = _stamp(sim, mesh)
+    path = None if cache is None else hull_links_path(cache, sim.map_name)
+    blocked: frozenset[tuple[int, int]] | None = None
+    if path is not None:
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+            if {k: document.get(k) for k in stamp} == stamp:
+                blocked = frozenset((int(a), int(b)) for a, b in document["blocked"])
+        except (OSError, ValueError, KeyError, TypeError):
+            blocked = None
+    if blocked is None:
+        blocked = blocked_links(sim, mesh)
+        if path is not None:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(dumps({**stamp, "blocked": [list(pair) for pair in sorted(blocked)]}))
+            except OSError as error:
+                logger.warning("cannot keep the hull links of %s in %s: %s", sim.map_name, path, error)
+    total = len({(e.source, e.target) for e in sim.edges})
+    logger.info("route links of %s: %d of %d left out (the hull cannot pass them)", sim.map_name, len(blocked), total)
+    checked = replace(sim, blocked_links=blocked)
+    for stage in cut_off_stages(checked):
+        logger.warning(
+            "%s stage %d: no walk the hull passes leads from the attacker spawn to the objective", sim.map_name, stage
+        )
+    return checked
+
+
+def cut_off_stages(sim: SimMap) -> list[int]:
+    """The stages of `sim` with an objective and an attacker spawn where no route (`SimMap.graph`) leads from a
+    spawn area to an objective area."""
+    graph = sim.graph("human")
+    out = []
+    for k, stage in enumerate(sim.stages):
+        if stage.attacker_spawn is None:
+            continue
+        spawns = [a for a in stage.attacker_spawn.nav_areas if a in graph]
+        goals = set(stage.objective_areas)
+        if not spawns or not goals:
+            continue
+        reached = set(spawns).union(*(nx.descendants(graph, a) for a in spawns))
+        if not reached & goals:
+            out.append(k)
+    return out
+
+
+__all__ = [
+    "SCHEMA_NAME",
+    "SCHEMA_VERSION",
+    "blocked_links",
+    "cut_off_stages",
+    "hull_links_path",
+    "passable_links",
+    "with_hull_links",
+]

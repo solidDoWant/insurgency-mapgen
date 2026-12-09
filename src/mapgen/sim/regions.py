@@ -16,9 +16,10 @@ level-0 environment plays either.
 Level 1 uses the same sampler.
 
 `export_sources` writes what `load_sources` reads from the corpus into one folder of derived files (the
-simulator map files and the collision mesh with the props applied), and `load_exported_sources` reads that
-folder alone, without the BSP, the nav or the models, giving the same sources. The folder holds files
-derived from game content: it never enters git or anything published.
+simulator map files, the collision mesh with the props applied and the links the player's hull cannot pass,
+`mapgen.sim.hullroutes`), and `load_exported_sources` reads that folder alone, without the BSP, the nav or
+the models, giving the same sources. The folder holds files derived from game content: it never enters git
+or anything published.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ import numpy.typing as npt
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs
+from mapgen.sim.hullroutes import hull_links_path, with_hull_links
 from mapgen.sim.map import (
     SimArea,
     SimMap,
@@ -82,7 +84,7 @@ MIN_AREAS: Final = 4
 TRIES: Final = 64
 # The collision mesh file of an exported map, beside its simulator map files.
 MESH_SCHEMA: Final = "sim_region_mesh"
-MESH_VERSION: Final = 1
+MESH_VERSION: Final = 2
 MESH_SUFFIX: Final = ".simmesh.npz"
 MAP_SUFFIX: Final = ".simmap.json"
 # The export check's report of a map (`mapgen.sim.export_check`), beside its simulator map files.
@@ -550,7 +552,8 @@ def load_sources(corpus: Path, names: Collection[str] = STOCK_MAPS) -> dict[str,
     sources: dict[str, RegionSource] = {}
     for name in sorted(names):
         sim, mesh = _corpus_source(corpus, name)
-        sources[name] = RegionSource(apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh)
+        sim = with_hull_links(apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh, sim_cache_dir())
+        sources[name] = RegionSource(sim, mesh)
     return sources
 
 
@@ -565,6 +568,7 @@ def write_mesh(path: Path, mesh: CollisionMesh) -> None:
             "faces": mesh.faces,
             "prop_faces": mesh.prop_faces,
             "clip_faces": mesh.clip_faces,
+            "sheet_faces": mesh.sheet_faces,
         },
     )
 
@@ -572,9 +576,9 @@ def write_mesh(path: Path, mesh: CollisionMesh) -> None:
 def export_sources(corpus: Path, out: Path, names: Collection[str] = STOCK_MAPS) -> list[Path]:
     """Write, for each corpus map in `names`, what `load_exported_sources` reads into `out`: the simulator map
     files (`<map>.simmap.json`, `<map>.simvis.npy`, `<map>.simray.npy`) and the collision mesh with the static
-    props applied (`<map>.simmesh.npz`, with a mark on each face that comes from a prop), and the export check's
-    report (`<map>.simcheck.json`, `mapgen.sim.export_check`). Copies no file of the corpus. Returns the files
-    written, sorted.
+    props applied (`<map>.simmesh.npz`, with a mark on each face that comes from a prop), the links the hull
+    cannot pass (`<map>.simhull.json`), and the export check's report (`<map>.simcheck.json`,
+    `mapgen.sim.export_check`). Copies no file of the corpus. Returns the files written, sorted.
 
     Raises `RegionError`, after writing every map, when the check fails on any map, naming each reason."""
     from mapgen.geometry.collision import unknown_brush_classes  # noqa: PLC0415 - only the export reads the BSP
@@ -594,7 +598,8 @@ def export_sources(corpus: Path, out: Path, names: Collection[str] = STOCK_MAPS)
         map_path = write_sim_map(sim, out)
         write_mesh(mesh_path, mesh)
         check_path.write_text(json.dumps(report, sort_keys=True, indent=1) + "\n", encoding="utf-8")
-        written += [map_path, visibility_path(map_path), mesh_path, check_path]
+        with_hull_links(apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh, out)
+        written += [map_path, visibility_path(map_path), mesh_path, check_path, hull_links_path(out, name)]
         if sim.ray_visibility is not None:
             written.append(ray_visibility_path(map_path))
         reasons += failures(report)
@@ -635,7 +640,10 @@ def _read_mesh(path: Path) -> CollisionMesh:
     clips = arrays.get("clip_faces")  # absent in older exports: no player clip
     if clips is not None and (clips.dtype != np.bool_ or clips.shape != (len(faces),)):
         raise RegionError(f"{path}: the player clip face marks have the wrong shape or type")
-    return CollisionMesh(vertices, faces, marks, clips)
+    sheets = arrays.get("sheet_faces")  # absent: no displacement
+    if sheets is not None and (sheets.dtype != np.bool_ or sheets.shape != (len(faces),)):
+        raise RegionError(f"{path}: the displacement face marks have the wrong shape or type")
+    return CollisionMesh(vertices, faces, marks, clips, sheets)
 
 
 def load_exported_sources(folder: Path, names: Collection[str] = STOCK_MAPS) -> dict[str, RegionSource]:
@@ -654,9 +662,9 @@ def load_exported_sources(folder: Path, names: Collection[str] = STOCK_MAPS) -> 
             raise RegionError(str(error)) from error
         if sim.map_name != name:
             raise RegionError(f"{map_path}: holds map {sim.map_name!r}")
-        sources[name] = RegionSource(
-            apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), _read_mesh(mesh_path)
-        )
+        mesh = _read_mesh(mesh_path)
+        sim = with_hull_links(apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh, folder)
+        sources[name] = RegionSource(sim, mesh)
     return sources
 
 
