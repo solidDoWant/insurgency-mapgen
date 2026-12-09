@@ -15,7 +15,10 @@ play at the same time (a lane plays its runs one after the other):
 - ``grenade``: the grenade steps of each throwable of ``THROWABLES``: the throws, the cancels and the
   drop on death. A death try needs a teammate next to the body, so the run starts two puppets.
 - ``pickup``: the pickup and drop steps (``PICKUP_STEPS``)
-  of ``PICKUP_ITEMS``. A teammate puppet dies with each item, so the run also starts two puppets.
+  of ``PICKUP_ITEMS``. A teammate puppet dies with each item, so the run also starts two puppets. Then the
+  flash step: one ``FLASHBANG`` set off at the fixture's flashbang point for each flash station and view
+  angle, which logs the flash the game set on the puppet. It rides in this run because its lane is the
+  shortest of the fixed lanes; after the grenade run, that lane would become the longest of the check.
 - ``damage-1``, ``damage-2``, ...: only when the check asks for the damage lane (``DamageWork``). The
   weapon=ammo pairs go, longest first, into the fewest runs of at most ``DAMAGE_PAIRS_PER_RUN`` pairs whose
   planned time stays within ``DAMAGE_RUN_SECONDS``, each run on the lane with the least planned time so far;
@@ -110,10 +113,12 @@ GRENADE_RUN = "grenade"
 THROWABLES = ("weapon_anm14", "weapon_f1", "weapon_m18", "weapon_m67", "weapon_m84", "weapon_molotov")
 FIRE_THROWABLES = ("weapon_anm14", "weapon_molotov")
 GRENADE_STEPS = ("grenade", "grenade_cancel", "grenade_death")
+# The explosive the flash step sets off: the theater's name of the M84 stun grenade.
+FLASHBANG = "grenade_m84"
 # The death tries need a teammate puppet next to the body.
 GRENADE_PUPPETS = 2
 PICKUP_RUN = "pickup"
-PICKUP_STEPS = ("pickup", "pickup_load", "drop_life", "drop_limit")
+PICKUP_STEPS = ("pickup", "pickup_load", "drop_life", "drop_limit", "flash")
 # The items a teammate drops on death for the puppet to pick up (a firearm of the held weapon's slot, one
 # of the same class and a throwable), the weapon the puppet holds, and the firearms whose magazines a load
 # try carries into the held weapon: the same firearm, another with the same ammo, and one with other ammo.
@@ -233,6 +238,9 @@ AIM_RANGE_SECONDS = 110
 FIRE_CONTROL_SECONDS = 71
 # Measured: the play of the grenade run on a build-service engine check.
 GRENADE_SECONDS = 241
+# Not yet measured: the flash step of the pickup run, 24 tries of a settle of 2 game seconds and the
+# flashbang's fuse of 1.8 (the theater's FuseTime), about 94 game seconds at TIMESCALE.
+FLASH_SECONDS = 24
 # Measured: the play of the pickup steps alone on a build-service round server (15 pickups and 6 loads,
 # 2 drop_life tries of a 120 game-second watch, one drop_limit try).
 PICKUP_SECONDS = 188
@@ -589,6 +597,7 @@ def plan(
             ("mapgen_puppet_measure_pickup_held", PICKUP_HELD),
             ("mapgen_puppet_measure_pickup_life", ",".join(PICKUP_LIFE)),
             ("mapgen_puppet_measure_pickup_carried", ",".join(PICKUP_CARRIED)),
+            ("mapgen_puppet_measure_flash", FLASHBANG),
         ),
     )
     # The three fixed lanes carry the measured play times (aim 141 s and aim-distance 118 s, grenade 249 s,
@@ -624,7 +633,7 @@ def planned_seconds(lane: Sequence[EngineRun], weapons: Mapping[str, str], damag
         elif run.name == GRENADE_RUN:
             total += GRENADE_SECONDS
         elif run.name == PICKUP_RUN:
-            total += PICKUP_SECONDS
+            total += PICKUP_SECONDS + FLASH_SECONDS
         elif run.name.startswith(f"{DAMAGE_RUN}-"):
             armour = len([name for name in convars["mapgen_puppet_measure_armour"].split(",") if name])
             manual = damage.manual if damage is not None else frozenset()

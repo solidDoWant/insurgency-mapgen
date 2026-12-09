@@ -449,6 +449,7 @@ char COST_NAMES[][] = {"run_cmd", "game_frame"};
 
 #include "mapgen_bullet.inc"
 #include "mapgen_grenade.inc"
+#include "mapgen_flash.inc"
 #include "mapgen_door.inc"
 #include "mapgen_breakable.inc"
 #include "mapgen_damage.inc"
@@ -990,6 +991,7 @@ public void Event_GrenadeThrown(Event event, const char[] name, bool dontBroadca
 public void Event_GrenadeDetonate(Event event, const char[] name, bool dontBroadcast)
 {
     GrenadeDetonated(GetClientOfUserId(event.GetInt("userid")), event.GetFloat("x"), event.GetFloat("y"), event.GetFloat("z"));
+    FlashDetonated();
 }
 
 public void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast)

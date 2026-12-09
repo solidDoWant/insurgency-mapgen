@@ -73,7 +73,7 @@ def test_the_pickup_run_measures_the_items_the_golden_file_names() -> None:
     names = {entry["name"] for entry in golden["values"]}
     runs = {run.name: run for lane in ec.plan(golden["weapons"]) for run in lane}
     convars = dict(runs[ec.PICKUP_RUN].convars)
-    assert convars["mapgen_puppet_measure_steps"].split(",") == list(PICKUP_KINDS)
+    assert convars["mapgen_puppet_measure_steps"].split(",") == [*PICKUP_KINDS, "flash"]
     items = convars["mapgen_puppet_measure_pickup"].split(",")
     held = convars["mapgen_puppet_measure_pickup_held"]
     carried = convars["mapgen_puppet_measure_pickup_carried"].split(",")

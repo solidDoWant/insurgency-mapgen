@@ -52,6 +52,7 @@ COPY images/builder/sourcemod/SHA256SUMS images/builder/sourcemod/mapgen_telemet
      images/builder/sourcemod/mapgen_measure.inc images/builder/sourcemod/mapgen_bullet.inc \
      images/builder/sourcemod/mapgen_fire_control.inc images/builder/sourcemod/mapgen_seating.inc \
      images/builder/sourcemod/mapgen_drive.inc images/builder/sourcemod/mapgen_grenade.inc \
+     images/builder/sourcemod/mapgen_flash.inc \
      images/builder/sourcemod/mapgen_door.inc images/builder/sourcemod/mapgen_breakable.inc \
      images/builder/sourcemod/mapgen_door_state.inc images/builder/sourcemod/mapgen_pickup.inc \
      images/builder/sourcemod/mapgen_damage.inc images/builder/sourcemod/mapgen_ladder.inc \
