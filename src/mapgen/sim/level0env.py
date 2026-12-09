@@ -35,6 +35,7 @@ scripted level-0 controller with the signature of a policy, `policy(obs, key) ->
 from __future__ import annotations
 
 import functools
+import logging
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -45,7 +46,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import jaxcache, target_styles
+from mapgen.sim import hullfield, hullroutes, jaxcache, target_styles
 from mapgen.sim.curriculum import LEVEL0_STAGE, TERRAIN_KINDS
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.jaxmotor import (
@@ -65,6 +66,8 @@ from mapgen.sim.regions import LINK_SAMPLES, SIGHT_GRID, Region, RegionSource, s
 from mapgen.sim.settings import DEFAULT_KNOBS
 from mapgen.sim.terrain import edge_terrain
 
+logger = logging.getLogger(__name__)
+
 # Folded into a reset key to draw the target's movement styles without moving any other draw.
 STYLE_STREAM = 0x57
 # Folded into a reset key to draw each episode's range bucket, once for all the redraws of its setup.
@@ -78,6 +81,11 @@ KNOBS: Final = ("reaction_time", "aim_spread", "tracking_lag", "decision_noise")
 # A bot this close to a waypoint, measured along the ground, has reached it: the ground sets the bot's height,
 # which need not equal the height of the area centre the waypoint is at.
 REACHED: Final = 1.0
+# A bot whose hull the mesh stopped this step has reached a waypoint this close: the nav mesh puts some
+# waypoints nearer a wall corner than the hull's half width, so the hull can never come within `REACHED`.
+BLOCKED_REACH: Final = hullfield.CELL
+# The mesh stopped a hull when it ends a step this far (units, along the ground) from where the motor moved it.
+BLOCKED_SLACK: Final = 0.5
 # Route points are counted for areas no closer than this, so a region of small nav areas still has enough.
 MIN_ROUTE_SPACING: Final = 32.0
 # A target on another floor is at least this many units above or below the bot.
@@ -279,12 +287,17 @@ class Level0State(NamedTuple):
     view_rate: Any  # 2: the agent's yaw and pitch change over the last step, degrees per second
     target_styles: Any  # SEGMENTS: the target's movement style (index of `target_styles.STYLES`) in each segment
     style_timing: Any  # SEGMENTS: the number in [0, 1) that sets the timing of the style of each segment
+    # M x X x Y x L: the hull field of each map (`mapgen.sim.hullfield`), floors and free heights (shared)
+    hull_floors: Any
+    hull_free: Any
+    hull_origin: Any  # 2: the corner of the episode's map's field
+    has_hull: Any  # the episode's map has a field: the hull moves against the mesh, else on the nav ground
 
 
 # The fields of `Level0State` that hold one table per map, shared by every episode of the batch: an episode reads
 # its own map's rows through `map_id`. They have no batch axis, so copying them into each episode (and into each
 # redraw of a setup) does not scale the cost of a reset with the batch.
-SHARED_FIELDS: Final = ("visible", "sight")
+SHARED_FIELDS: Final = ("visible", "sight", "hull_floors", "hull_free")
 # The `in_axes` / `out_axes` of a `jax.vmap` over the episodes of a `Level0State`.
 EPISODE_AXES: Final[Any] = Level0State._make(None if name in SHARED_FIELDS else 0 for name in Level0State._fields)
 
@@ -299,7 +312,7 @@ def episode_leaves(fn: Callable[..., Any], *states: Level0State) -> Level0State:
     """`fn` applied to each per-episode leaf of `states` (as `jax.tree.map`); the shared tables are taken from the
     first state unchanged."""
     shared = {name: getattr(states[0], name) for name in SHARED_FIELDS}
-    stripped = [s._replace(visible=None, sight=None) for s in states]
+    stripped = [s._replace(**dict.fromkeys(SHARED_FIELDS)) for s in states]  # type: ignore[arg-type]
     result: Level0State = jax.tree.map(fn, *stripped)._replace(**shared)
     return result
 
@@ -429,6 +442,90 @@ def _map_arrays(maps: tuple[MicroMap | Region, ...]) -> tuple[np.ndarray, ...]:
     return centers, neighbors, counts, visible, bounds, sight, half_width, terrain, floors, link_floors
 
 
+# The hull fields built in this process, by region name: a field depends only on the region and its mesh.
+_FIELDS: dict[str, hullfield.HullField] = {}
+
+
+def _hull_arrays(
+    maps: tuple[MicroMap | Region, ...], sources: Mapping[str, RegionSource] | None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """For each map, its hull field padded to the largest (floors -inf past its end), its corner, and whether
+    it has one: a region whose source has a collision mesh does, a micro-map does not."""
+    fields: list[hullfield.HullField | None] = []
+    for m in maps:
+        mesh = None if sources is None or not isinstance(m, Region) else sources[m.map_name].mesh
+        if mesh is None or not isinstance(m, Region) or m.bounds is None:
+            fields.append(None)
+            continue
+        if m.name not in _FIELDS:
+            box = np.concatenate([m.bounds[:, :2].min(axis=0), m.bounds[:, 2:].max(axis=0)]).astype(np.float64)
+            box += np.array([-1.0, -1.0, 1.0, 1.0]) * hullfield.PAD
+            span = (float(m.centers[:, 2].min()) - hullfield.PAD * 4, float(m.centers[:, 2].max()) + hullfield.PAD * 4)
+            _FIELDS[m.name] = hullfield.build_field(mesh, box, span)
+        fields.append(_FIELDS[m.name])
+    nx = max([f.floors.shape[0] for f in fields if f is not None], default=1)
+    ny = max([f.floors.shape[1] for f in fields if f is not None], default=1)
+    floors = np.full((len(maps), nx, ny, hullfield.LAYERS), -np.inf, np.float32)
+    free = np.zeros((len(maps), nx, ny, hullfield.LAYERS), np.float32)
+    origin = np.zeros((len(maps), 2), np.float32)
+    has = np.zeros(len(maps), np.bool_)
+    for i, f in enumerate(fields):
+        if f is not None:
+            floors[i, : f.floors.shape[0], : f.floors.shape[1]] = f.floors
+            free[i, : f.free.shape[0], : f.free.shape[1]] = f.free
+            origin[i], has[i] = f.origin, True
+    return floors, free, origin, has
+
+
+# The nav links a standing hull passes on each region's field, by region name (area x neighbour slot).
+_PASSABLE: dict[str, np.ndarray] = {}
+
+
+def route_links(
+    maps: tuple[MicroMap | Region, ...], neighbors: np.ndarray, hulls: tuple[np.ndarray, ...]
+) -> np.ndarray:
+    """`neighbors` with the links a route may take: on a map with a hull field (`hulls`, from `_hull_arrays`),
+    only the links `hullroutes.passable_links` keeps; the others become -1. A route needs the motor to follow it, and
+    the motor cannot jump or climb a ladder."""
+    floors, free, origin, has = hulls
+    out = neighbors.copy()
+    for i, m in enumerate(maps):
+        if not has[i]:
+            continue
+        if m.name not in _PASSABLE:
+            _PASSABLE[m.name] = _passable(m, (floors[i], free[i], origin[i]))
+            total = sum(len(near) for near in m.neighbors)
+            removed = total - int(_PASSABLE[m.name].sum())
+            logger.info("route links of %s: %d of %d removed (the hull cannot pass them)", m.name, removed, total)
+        ok = _PASSABLE[m.name]
+        part = out[i, : ok.shape[0], : ok.shape[1]]
+        out[i, : ok.shape[0], : ok.shape[1]] = np.where(ok, part, -1)
+    return out
+
+
+def _passable(m: MicroMap | Region, grid: tuple[np.ndarray, ...]) -> np.ndarray:
+    degree = max((len(near) for near in m.neighbors), default=0)
+    ok = np.zeros((len(m.centers), degree), np.bool_)
+    slots = [(a, slot, b) for a, near in enumerate(m.neighbors) for slot, b in enumerate(near)]
+    passes = hullroutes.passable_links(grid, np.asarray(m.centers, np.float32), [(a, b) for a, _, b in slots])
+    for (a, slot, _), good in zip(slots, passes, strict=True):
+        ok[a, slot] = good
+    return ok
+
+
+def grounded(state: Level0State, start: jax.Array, end: jax.Array, crouched: jax.Array) -> jax.Array:
+    """Where a bot standing at `start` that the motor moved to `end` ends the step. On a map with a hull field,
+    its hull (crouched or standing) moves against the collision mesh (`hullfield.hull_move_substeps`): it cannot
+    end inside solid space, climbs at most a stair step and falls down a drop. Without a field it is put on the
+    nav ground (`on_ground`)."""
+    height = jnp.where(crouched, hullfield.STANCE_HEIGHTS[1], hullfield.STANCE_HEIGHTS[0])
+    hull = hullfield.hull_move_substeps(
+        (state.hull_floors[state.map_id], state.hull_free[state.map_id], state.hull_origin), start, end, height
+    )
+    result: jax.Array = jnp.where(state.has_hull, hull, on_ground(state, end))
+    return result
+
+
 # Units of ground distance one unit of height difference is worth when two strips are equally near.
 HEIGHT_TIE: Final = 1e-3
 
@@ -533,7 +630,7 @@ def _walk(
     key: jax.Array, start: jax.Array, neighbors: jax.Array, length: int, previous: jax.Array | int = -1
 ) -> jax.Array:
     """A seeded walk of `length` areas from `start` that turns back only at a dead end (`previous` is the area
-    it came from, -1 for none)."""
+    it came from, -1 for none), and stays where no link leads out."""
 
     def one(carry: tuple[jax.Array, jax.Array, jax.Array], k: jax.Array) -> tuple[Any, jax.Array]:
         here, previous, _ = carry
@@ -542,7 +639,8 @@ def _walk(
         onward = valid & (near != previous)
         allowed = jnp.where(jnp.any(onward), onward, valid)
         choice = jax.random.categorical(k, jnp.where(allowed, 0.0, -jnp.inf))
-        nxt = near[choice]
+        # An area with no link out (every one removed for the hull) holds the walk: the route is not whole.
+        nxt = jnp.where(jnp.any(valid), near[choice], here)
         return (nxt, here, nxt), nxt
 
     _, rest = jax.lax.scan(one, (start, jnp.int32(previous), start), jax.random.split(key, length - 1))
@@ -776,6 +874,15 @@ def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Ob
     return new, obs, jnp.where(over, 0.0, reward), done | ended, info
 
 
+def waypoint_reached(state: Level0State, position: jax.Array, wanted: jax.Array, waypoint: jax.Array) -> jax.Array:
+    """Whether a bot the mover put at `position` (the motor wanted `wanted`) has reached `waypoint`: within
+    `REACHED` along the ground, or within `BLOCKED_REACH` when its hull was stopped by the mesh."""
+    distance = jnp.linalg.norm((position - waypoint)[:2])
+    blocked = state.has_hull & (jnp.linalg.norm((wanted - position)[:2]) > BLOCKED_SLACK)
+    result: jax.Array = (distance <= REACHED) | (blocked & (distance <= BLOCKED_REACH))
+    return result
+
+
 def _play_step(state: Level0State, action: IntentArrays) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
     key, k_lag, k_learner, k_target = jax.random.split(state.key, 4)
     history, applied, lag = _applied(state, action, k_lag)
@@ -813,15 +920,18 @@ def _play_step(state: Level0State, action: IntentArrays) -> tuple[Level0State, O
         k_learner,
     )._replace(tracking_lag=before.tracking_lag)
     target = motor_step(target, target_intent, now, state.dt, agents, present, nowhere, no_walk, k_target)
-    # Nothing walks through a wall: the ground is all there is to stand on.
-    learner = learner._replace(position=on_ground(state, learner.position))
-    target = target._replace(position=on_ground(state, target.position))
+    # Nothing walks through a wall: the hull moves against the mesh, or onto the nav ground without one.
+    learner_wanted, target_wanted = learner.position, target.position
+    learner = learner._replace(position=grounded(state, before.position, learner.position, applied.crouch))
+    target = target._replace(
+        position=grounded(state, jax.tree.map(lambda a: a[TARGET], state.motors).position, target.position, crouch)
+    )
     velocity = (learner.position - before.position) / state.dt
     view_rate = jnp.stack([_wrap(learner.yaw - before.yaw), learner.pitch - before.pitch]) / state.dt
     last = state.route.shape[0] - 1
-    reached = jnp.linalg.norm((learner.position - state.route[state.progress])[:2]) <= REACHED
+    reached = waypoint_reached(state, learner.position, learner_wanted, state.route[state.progress])
     progress = jnp.where(reached, jnp.minimum(state.progress + 1, last), state.progress)
-    target_reached = jnp.linalg.norm((target.position - state.target_route[state.target_next])[:2]) <= REACHED
+    target_reached = waypoint_reached(state, target.position, target_wanted, state.target_route[state.target_next])
     target_next = jnp.where(target_reached, jnp.minimum(state.target_next + 1, last), state.target_next)
     time = now + state.dt
     path_error = jnp.linalg.norm(learner.position - _route_point(state.route, state.route_arc, MAX_SPEED * time))
@@ -960,6 +1070,18 @@ def sight_share(state: Level0State, steps: int | None = None) -> jax.Array:
     return shares
 
 
+def route_whole(state: Level0State) -> jax.Array:
+    """For each episode, whether its route and the target's route move at every point: a walk that found no
+    link out of an area (all removed because the hull cannot pass them, or the hull does not fit there) stays
+    there, and the bot could never finish it or stands inside solid space."""
+
+    def moves(route: jax.Array) -> jax.Array:
+        return jnp.all(jnp.any(route[:, 1:] != route[:, :-1], axis=-1), axis=-1)
+
+    result: jax.Array = moves(state.route) & moves(state.target_route)
+    return result
+
+
 def _choose(take: jax.Array, new: Level0State, old: Level0State) -> Level0State:
     """`new` where `take` (one flag per episode) is set, else `old`."""
     return episode_leaves(lambda n, o: jnp.where(take.reshape((-1,) + (1,) * (o.ndim - 1)), n, o), new, old)
@@ -975,7 +1097,8 @@ def reset_counted(
 
     `setup` changes each drawn state (an exam's scenario) before it is judged. `valid` says which episodes are
     playable (default: the target is in sight for `config.min_sight_share` of the steps, or all when that is 0).
-    An episode whose setup is not valid is drawn again, up to `SETUP_ATTEMPTS` draws; the last draw stays if none
+    A setup whose route stops short (`route_whole`) is never valid. An episode whose setup is not valid is drawn
+    again, up to `SETUP_ATTEMPTS` draws; the last draw stays if none
     was valid."""
     maps = len(config.maps())
     judged = valid
@@ -986,7 +1109,8 @@ def reset_counted(
                 return jnp.ones(s.step.shape, jnp.bool_)
             return sight_share(s, config.steps) >= config.min_sight_share
 
-    draws = SETUP_ATTEMPTS if (config.min_sight_share > 0.0 or judged is not None) else 1
+    hull = config.region_sources is not None
+    draws = SETUP_ATTEMPTS if (config.min_sight_share > 0.0 or judged is not None or hull) else 1
     state: Level0State | None = None
     fell = jnp.zeros(config.batch, jnp.bool_)
     buckets = _buckets(key, config)
@@ -997,7 +1121,7 @@ def reset_counted(
         drawn, drawn_fell = _draw(k if draws > 1 else key, config, buckets)
         if setup is not None:
             drawn = setup(drawn, jax.random.fold_in(k, 1))
-        good = valid(drawn)
+        good = valid(drawn) & route_whole(drawn)
         pending = ~ok
         last = attempt == draws - 1
         take = pending if (state is None or last) else pending & good
@@ -1028,6 +1152,11 @@ def _draw(key: jax.Array, config: Level0Config, buckets: jax.Array) -> tuple[Lev
     """`config.batch` new episodes from `key` with the range bucket of each, and which of them found no area in
     their bucket. No validity rule."""
     arrays = _map_arrays(config.maps())
+    hulls = _hull_arrays(config.maps(), config.region_sources)
+    hull_floors, hull_free, hull_origin, has_hull = (jnp.asarray(a) for a in hulls)
+    routes = route_links(config.maps(), arrays[1], hulls)
+    # A route starts on a drawn terrain kind only along a link it may take.
+    arrays = (*arrays[:7], np.where(routes >= 0, arrays[7], -1).astype(arrays[7].dtype), *arrays[8:])
     table, count_of = _edge_table(arrays[7])
     centers, neighbors, counts, visible, bounds, sight, half_width, terrain, floors, link_floors = (
         jnp.asarray(a) for a in arrays
@@ -1044,7 +1173,7 @@ def _draw(key: jax.Array, config: Level0Config, buckets: jax.Array) -> tuple[Lev
             buckets,
             jnp.asarray([(low, high) for _, low, high in RANGE_BUCKETS], jnp.float32),
             centers,
-            neighbors,
+            jnp.asarray(routes),
             counts,
             ranges,
             jnp.float32(config.turn_rate),
@@ -1097,6 +1226,10 @@ def _draw(key: jax.Array, config: Level0Config, buckets: jax.Array) -> tuple[Lev
         view_rate=jnp.zeros((batch, 2), jnp.float32),
         target_styles=styles,
         style_timing=timing,
+        hull_floors=hull_floors,
+        hull_free=hull_free,
+        hull_origin=hull_origin[map_id],
+        has_hull=has_hull[map_id],
     )
     result: Level0State = jax.vmap(_remember, in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES)(state)
     return result, fell_back

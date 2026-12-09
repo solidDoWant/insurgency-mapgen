@@ -1,0 +1,323 @@
+"""The player's hull against the collision mesh: a layered height field per region, and the move rule on it.
+
+A bot moves as a box (the player hull) that may not end a tick inside solid space. The field is built once per
+region from the collision mesh (world brushes, displacements, solid static props and player clip) with vertical
+lines on a square grid (numpy): each cell keeps up to `LAYERS` walkable floors, lowest first, and the free height above
+each up to the next surface. A move reads only the cells under the hull's footprint, so it costs the same for
+every bot and fuses into the jitted step.
+
+The move rule follows the engine's ground movement: the hull may step up at most `STEP_HEIGHT` and falls down
+any drop, it stands on the highest floor under its footprint that it can reach, and it fits only where every
+cell of that footprint has a floor in reach and the free height over it holds its stance's height.
+When the whole move does not fit, it slides along x, then along y, then takes a part of the move, else it
+stays. A bot whose own place does not fit (a spawn inside a prop) is let out, so it is never stuck.
+`hull_move_substeps` moves a blocked tick again as short moves, as the engine does, so a hull gets round a
+corner or up steep stairs that one long move does not.
+`link_passable` walks a hull along a nav link with this rule: a route uses only the links a hull can pass.
+
+Hull sizes come from the Insurgency server's view vectors (`g_InsViewVectors`, set by a static initializer of
+`server_srv.so`, sha256 `HULL_SOURCE_SHA256`): a 34 x 34 box, 75 high standing, 49 crouched, 24 prone.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Final
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import numpy.typing as npt
+
+from mapgen.geometry.collision import CollisionMesh
+
+HULL_SOURCE_SHA256: Final = "5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483"
+HULL_HALF_WIDTH: Final = 17.0
+# Hull heights by stance, in the order of `mapgen.sim.jaxmotor.STANCES` (stand, crouch, prone).
+STANCE_HEIGHTS: Final = (75.0, 49.0, 24.0)
+# The engine's step size (sv_stepsize): the highest rise a walk takes without a jump.
+STEP_HEIGHT: Final = 18.0
+# Floors per cell: the walkable surfaces one over another (a floor, a landing over it, a roof).
+LAYERS: Final = 4
+# Grid spacing of the field, units: under half the hull, so the footprint spans whole cells.
+CELL: Final = 8.0
+# A surface is walkable when its normal is this near vertical (the engine's 0.7 floor limit).
+WALKABLE_NZ: Final = 0.7
+# The field reaches this far past the region's areas, units.
+PAD: Final = 64.0
+# Free height above the highest floor of a cell (nothing over it).
+OPEN: Final = 1e4
+# The parts of a blocked move a hull tries, largest first, when no whole move or slide fits.
+_PARTS: Final = (0.5, 0.25, 0.125)
+# Two hits closer than this (units) are one surface: the two faces of a thin brush.
+_SAME: Final = 1.0
+# A face whose normal is this near horizontal is a wall: a vertical line only grazes it.
+_WALL_NZ: Final = 1e-2
+
+
+@dataclass(frozen=True)
+class HullField:
+    """`floors` (nx x ny x LAYERS, -inf where no floor) and `free` (the same shape) over the grid whose cell
+    (0, 0) is at `origin` (x, y)."""
+
+    origin: npt.NDArray[np.float32]
+    floors: npt.NDArray[np.float32]
+    free: npt.NDArray[np.float32]
+
+
+def build_field(
+    mesh: CollisionMesh, box: npt.NDArray[np.float64], z_span: tuple[float, float], cell: float = CELL
+) -> HullField:
+    """The field over `box` (min x, min y, max x, max y) from the mesh's triangles between the heights of
+    `z_span`. Every face counts (player clip blocks a player as a wall does). Faces other than displacements
+    bound closed solids and face out of them, so a floor under a crate (the crate's underside on it) has no
+    room. Deterministic: the hits are sorted."""
+    tri = np.asarray(mesh.vertices, np.float64)[np.asarray(mesh.faces)]
+    lo, hi = tri.min(axis=1), tri.max(axis=1)
+    keep = (
+        (hi[:, 0] >= box[0])
+        & (lo[:, 0] <= box[2])
+        & (hi[:, 1] >= box[1])
+        & (lo[:, 1] <= box[3])
+        & (hi[:, 2] >= z_span[0])
+        & (lo[:, 2] <= z_span[1])
+    )
+    tri = tri[keep]
+    sheet = np.asarray(mesh.sheet_faces)[keep]
+    # Grid points at half units: brush edges lie on whole units, and a vertical line down the edge two brushes
+    # share would cross both their faces at one height, which the inside count reads as one crossing.
+    corner = np.floor(np.asarray(box[:2], np.float64)) - 0.5
+    nx = int(np.ceil((box[2] - corner[0]) / cell)) + 1
+    ny = int(np.ceil((box[3] - corner[1]) / cell)) + 1
+    floors = np.full((nx, ny, LAYERS), -np.inf, np.float32)
+    free = np.zeros((nx, ny, LAYERS), np.float32)
+    origin = corner.astype(np.float32)
+    box = np.array([corner[0], corner[1], box[2], box[3]], np.float64)
+    if len(tri) == 0:
+        return HullField(origin, floors, free)
+    normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    nz = normals[:, 2] / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
+    # A wall a fraction of a degree off vertical is still crossed by a line through its edge or its thin
+    # shadow, and that lone crossing would count as entering a solid and hide every floor below it.
+    upright = np.abs(nz) < _WALL_NZ
+    tri, sheet, nz = tri[~upright], sheet[~upright], nz[~upright]
+    if len(tri) == 0:
+        return HullField(origin, floors, free)
+    walkable = (np.abs(nz) >= WALKABLE_NZ) & (sheet | (nz > 0))
+    # Going down a ray: +1 into a solid (a face that looks up), -1 out of one, 0 across a displacement.
+    crossing = np.where(sheet, 0, np.where(nz > 0, 1, np.where(nz < 0, -1, 0)))
+    rays, faces, heights = _vertical_hits(tri, box, cell, nx, ny)
+    # Highest hit first; at one height, the faces that leave a solid before those that enter one.
+    order = np.lexsort((faces, crossing[faces], -np.round(heights, 3), rays))
+    heights, rays, faces = heights[order], rays[order], faces[order]
+    starts = np.searchsorted(rays, np.arange(nx * ny + 1))
+    for ray in range(nx * ny):
+        found = _layers(
+            heights[starts[ray] : starts[ray + 1]], faces[starts[ray] : starts[ray + 1]], crossing, walkable
+        )
+        i, j = divmod(ray, ny)
+        for k, (z, room) in enumerate(sorted(found)[-LAYERS:]):
+            floors[i, j, k], free[i, j, k] = z, room
+    return HullField(origin, floors, free)
+
+
+def _vertical_hits(
+    tri: npt.NDArray[np.float64], box: npt.NDArray[np.float64], cell: float, nx: int, ny: int
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64], npt.NDArray[np.float64]]:
+    """Every crossing of the vertical line through each grid point with a triangle: the point's flat index,
+    the triangle and the height. Unlike a ray cast that steps past each hit, it keeps two faces at one height
+    (a brush's top under another brush's bottom), which the inside count needs."""
+    lo = np.floor((tri[:, :, :2].min(axis=1) - box[:2]) / cell).astype(np.int64) + 1
+    hi = np.floor((tri[:, :, :2].max(axis=1) - box[:2]) / cell).astype(np.int64)
+    lo, hi = np.maximum(lo - 1, 0), np.minimum(hi, [nx - 1, ny - 1])
+    counts = np.maximum(hi[:, 0] - lo[:, 0] + 1, 0) * np.maximum(hi[:, 1] - lo[:, 1] + 1, 0)
+    cells: list[npt.NDArray[np.int64]] = []
+    owners: list[npt.NDArray[np.int64]] = []
+    heights: list[npt.NDArray[np.float64]] = []
+    chunk = 200_000
+    starts = np.concatenate([[0], np.cumsum(counts)])
+    first = 0
+    while first < len(tri):
+        last = int(np.searchsorted(starts, starts[first] + chunk, side="right")) - 1
+        last = max(last, first + 1)
+        span = np.arange(first, last)
+        owner = np.repeat(span, counts[span])
+        offset = np.arange(len(owner)) - np.repeat(starts[span] - starts[first], counts[span])
+        width = np.maximum(hi[owner, 1] - lo[owner, 1] + 1, 1)
+        i, j = lo[owner, 0] + offset // width, lo[owner, 1] + offset % width
+        px, py = box[0] + i * cell, box[1] + j * cell
+        a, b, c = tri[owner, 0], tri[owner, 1], tri[owner, 2]
+        v0x, v0y, v1x, v1y = c[:, 0] - a[:, 0], c[:, 1] - a[:, 1], b[:, 0] - a[:, 0], b[:, 1] - a[:, 1]
+        v2x, v2y = px - a[:, 0], py - a[:, 1]
+        den = v0x * v1y - v1x * v0y
+        ok = np.abs(den) > 1e-9
+        den = np.where(ok, den, 1.0)
+        u = (v2x * v1y - v1x * v2y) / den
+        v = (v0x * v2y - v2x * v0y) / den
+        hit = ok & (u >= -1e-9) & (v >= -1e-9) & (u + v <= 1 + 1e-9)
+        z = a[:, 2] + u * (c[:, 2] - a[:, 2]) + v * (b[:, 2] - a[:, 2])
+        cells.append((i * ny + j)[hit])
+        owners.append(owner[hit])
+        heights.append(z[hit])
+        first = last
+    if not cells:
+        return np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float64)
+    return np.concatenate(cells), np.concatenate(owners), np.concatenate(heights)
+
+
+def _layers(
+    heights: npt.NDArray[np.float64],
+    faces: npt.NDArray[np.int64],
+    crossing: npt.NDArray[np.int64],
+    walkable: npt.NDArray[np.bool_],
+) -> list[tuple[float, float]]:
+    """The floors along one ray (hits highest first) and the free height over each: a walkable face reached
+    from open space, up to the surface that closes that space above it."""
+    found: list[tuple[float, float]] = []
+    depth = 0
+    ceiling = np.inf
+    seen: set[tuple[float, int]] = set()
+    for z, face in zip(heights, faces, strict=True):
+        step = int(crossing[face])
+        # A ray down a shared edge hits both triangles of one side: count that side once.
+        key = (round(float(z), 3), step)
+        if key in seen and step != 0:
+            continue
+        seen.add(key)
+        room = min(ceiling - z, OPEN)
+        # A floor with less room than the lowest stance holds no bot: keeping it could push a real floor
+        # below it out of the cell's `LAYERS` (a stack of thin beams over a walkway). A cell with no floor
+        # left is solid, as before.
+        roomy = room >= STANCE_HEIGHTS[-1]
+        if step >= 0 and depth == 0 and walkable[face] and roomy and (not found or found[-1][0] - z >= _SAME):
+            found.append((float(z), float(room)))
+        if step == 0 and depth == 0:
+            ceiling = float(z)
+        depth = max(depth + step, 0)
+        if step < 0 and depth == 0:
+            ceiling = float(z)
+    return found
+
+
+def _fits(grid: tuple[Any, Any, Any], z: Any, xy: Any, height: Any, rise: Any) -> tuple[Any, Any]:
+    """Whether a hull of `height` with its feet near `z` fits with its centre at `xy`, and the floor it then
+    stands on: the highest floor under the footprint at most `rise` above `z`."""
+    floors, free, origin = grid
+    span = round(2 * HULL_HALF_WIDTH / CELL) + 1
+    base = jnp.floor((xy - HULL_HALF_WIDTH - origin) / CELL).astype(jnp.int32) + 1
+    ii = base[0] + jnp.arange(span)
+    jj = base[1] + jnp.arange(span)
+    inside = ((ii >= 0) & (ii < floors.shape[0]))[:, None] & ((jj >= 0) & (jj < floors.shape[1]))[None, :]
+    # The grid points under the footprint: the window of `span` points may reach past its far side.
+    near = (origin[0] + ii * CELL <= xy[0] + HULL_HALF_WIDTH)[:, None] & (
+        origin[1] + jj * CELL <= xy[1] + HULL_HALF_WIDTH
+    )[None, :]
+    f = floors[jnp.clip(ii, 0, floors.shape[0] - 1)[:, None], jnp.clip(jj, 0, floors.shape[1] - 1)[None, :]]
+    room = free[jnp.clip(ii, 0, free.shape[0] - 1)[:, None], jnp.clip(jj, 0, free.shape[1] - 1)[None, :]]
+    f = jnp.where(inside[..., None], f, -jnp.inf)
+    reach = (f <= z + rise) & near[..., None]
+    support = jnp.max(jnp.where(reach, f, -jnp.inf))
+    # A floor that rises into the hull (above what the hull can reach, below its top) is a wall.
+    wall = jnp.any((f > z + rise) & (f < support + height) & near[..., None])
+    # In each cell, the floor the hull's feet are over and the roof above it.
+    under = jnp.where(reach, f, -jnp.inf)
+    layer = jnp.argmax(under, axis=-1)
+    floor = jnp.max(under, axis=-1)
+    roof = floor + jnp.take_along_axis(room, layer[..., None], axis=-1)[..., 0]
+    low = jnp.any(jnp.isfinite(floor) & (roof < support + height))
+    # A cell with no floor in reach is solid up to its lowest floor, or open to nothing.
+    solid = jnp.any(~jnp.isfinite(floor) & near)
+    return ~solid & ~wall & ~low & jnp.all(inside | ~near), support
+
+
+def hull_move(grid: tuple[Any, Any, Any], start: Any, end: Any, height: Any, rise: Any = STEP_HEIGHT) -> jax.Array:
+    """Where a hull of `height` that stands at `start` (feet, 3) and moves toward `end` (x and y used) ends
+    the tick, on the field `grid` (its floors, free heights and origin): the whole move, else the move along x
+    only, else along y only, else a part of the move (`_PARTS`, so a hull comes up close to a wall), else
+    `start`, with its feet on the floor there. A `start` that does not fit itself lets the whole move through."""
+    delta = end[:2] - start[:2]
+    tries = jnp.stack(
+        [
+            start[:2] + delta,
+            start[:2] + delta * jnp.array([1.0, 0.0]),
+            start[:2] + delta * jnp.array([0.0, 1.0]),
+            *(start[:2] + delta * part for part in _PARTS),
+            start[:2],
+        ]
+    )
+    ok, floor = jax.vmap(lambda xy: _fits(grid, start[2], xy, height, rise))(tries)
+    # A slide with nothing along its axis goes nowhere: it must not win over a part of the move.
+    moves = jnp.any(tries != start[:2], axis=-1).at[-1].set(True)
+    stuck = ~ok[-1]
+    ok = ok & moves
+    ok = ok.at[0].set(ok[0] | stuck)
+    pick = jnp.argmax(ok)
+    xy = jnp.where(ok[pick], tries[pick], start[:2])
+    z = jnp.where(ok[pick] & jnp.isfinite(floor[pick]), floor[pick], start[2])
+    result: jax.Array = jnp.concatenate([xy, z[None]])
+    return result
+
+
+# A tick whose whole move is blocked or slides is moved again as this many equal parts, each from where the last
+# ended: a corner that one long move cannot get round, the engine's short moves can.
+SUBSTEPS: Final = 2
+# A whole move that ends this near (units) its target was not blocked.
+_FREE_SLACK: Final = 1e-2
+
+
+def hull_move_substeps(
+    grid: tuple[Any, Any, Any], start: Any, end: Any, height: Any, substeps: int = SUBSTEPS
+) -> jax.Array:
+    """`hull_move` from `start` toward `end`, and when that move does not reach `end` (a wall blocked it or it
+    slid), the `substeps` moves of an equal part of it instead, each from where the last ended. A free move ends
+    where `hull_move` puts it."""
+    whole = hull_move(grid, start, end, height)
+    part = (end[:2] - start[:2]) / substeps
+
+    def one(here: jax.Array, _: Any) -> tuple[jax.Array, None]:
+        return hull_move(grid, here, here.at[:2].add(part), height), None
+
+    stepped, _ = jax.lax.scan(one, start, None, length=substeps)
+    free = jnp.linalg.norm(whole[:2] - end[:2]) <= _FREE_SLACK
+    result: jax.Array = jnp.where(free, whole, stepped)
+    return result
+
+
+# The engine's fall limits (`server_srv.so`, sha256 `HULL_SOURCE_SHA256`): the ConVar defaults
+# `mp_fall_speed_fatal` "720" and `sv_gravity` "800". A fall lands at sqrt(2 * gravity * height), so a drop
+# higher than this kills a player.
+FATAL_FALL_SPEED: Final = 720.0
+GRAVITY: Final = 800.0
+FATAL_DROP: Final = FATAL_FALL_SPEED**2 / (2 * GRAVITY)
+# Length of one stride (units) when a hull is walked along a nav link to test it: half a cell, so no wall
+# thinner than a cell is stepped over.
+STRIDE: Final = CELL / 2
+
+
+def link_passable(
+    grid: tuple[Any, Any, Any], start: Any, end: Any, height: Any, strides: int, *, reach: float = CELL
+) -> jax.Array:
+    """Whether a standing hull walked from `start` toward `end` (feet, 3) on the field `grid` gets there in
+    `strides` moves of `STRIDE`: it fits at `start` and after every move (it is never let out of solid
+    space), climbs at most a stair step, survives every drop (`FATAL_DROP`), and ends within `reach` of `end` along the
+    ground and at most a stair step from the floor a hull placed at `end` stands on."""
+
+    def one(here: jax.Array, _: Any) -> tuple[jax.Array, jax.Array]:
+        offset = end[:2] - here[:2]
+        distance = jnp.linalg.norm(offset)
+        move = offset * jnp.minimum(1.0, STRIDE / jnp.maximum(distance, 1e-6))
+        target = here.at[:2].add(move)
+        moved = hull_move(grid, here, target, height)
+        # The mover lets a hull out of solid space; a link must not lead through it that way.
+        fits, _ = _fits(grid, moved[2], moved[:2], height, 0.0)
+        return moved, fits & (here[2] - moved[2] < FATAL_DROP)
+
+    there, fitted = jax.lax.scan(one, start, None, length=strides)
+    starts, _ = _fits(grid, start[2], start[:2], height, STEP_HEIGHT)
+    # On stairs the hull stands on the highest step under its footprint, above the area's own height: the
+    # walk ends at the height a hull placed at `end` stands on.
+    _, settled = _fits(grid, end[2], end[:2], height, STEP_HEIGHT)
+    level = jnp.where(jnp.isfinite(settled), settled, end[2])
+    close = jnp.linalg.norm((there - end)[:2]) <= reach
+    result: jax.Array = close & (jnp.abs(there[2] - level) <= STEP_HEIGHT) & jnp.all(fitted) & starts
+    return result

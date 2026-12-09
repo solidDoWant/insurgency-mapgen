@@ -362,6 +362,7 @@ def load_collision_mesh(bsp_path: Path, models_root: Path | None = None, *, play
     brushes = mesh_from_brushes(collision_brushes(bsp))
     parts = [(brushes.vertices, brushes.faces)]
     parts += [(disp.vertices, disp.triangles()) for disp in read_displacements(bsp)]
+    sheets = len(brushes.faces), len(_merge(parts).faces)
     world = _merge(parts)
     props = [] if models_root is None else list(static_prop_pieces(bsp, models_root))
     solid = _merge(parts + props)
@@ -375,7 +376,9 @@ def load_collision_mesh(bsp_path: Path, models_root: Path | None = None, *, play
     prop_faces[len(world.faces) : len(solid.faces)] = True
     clip_faces = np.zeros(count, dtype=np.bool_)
     clip_faces[len(solid.faces) :] = True
-    return CollisionMesh(merged.vertices, merged.faces, prop_faces, clip_faces)
+    sheet_faces = np.zeros(count, dtype=np.bool_)
+    sheet_faces[sheets[0] : sheets[1]] = True
+    return CollisionMesh(merged.vertices, merged.faces, prop_faces, clip_faces, sheet_faces)
 
 
 def _marks(marks: ArrayLike | None, count: int, name: str) -> NDArray[np.bool_]:
@@ -397,14 +400,18 @@ class CollisionMesh:
         faces: ArrayLike,
         prop_faces: ArrayLike | None = None,
         clip_faces: ArrayLike | None = None,
+        sheet_faces: ArrayLike | None = None,
     ) -> None:
         """`prop_faces` marks, per face, the faces that come from static props (none when left out);
         `clip_faces` the faces of player clip, which a player stands on but which do not block sight (none when
-        left out). Sight and `inside_solid` use every face but those; `floor_below` uses every face."""
+        left out). Sight and `inside_solid` use every face but those; `floor_below` uses every face.
+        `sheet_faces` marks the faces of displacements: open surfaces, wound either way, where every other face
+        bounds a closed solid and faces out of it."""
         self.vertices = np.asarray(vertices, dtype=np.float64).reshape(-1, 3)
         self.faces = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
         self.prop_faces = _marks(prop_faces, len(self.faces), "prop_faces")
         self.clip_faces = _marks(clip_faces, len(self.faces), "clip_faces")
+        self.sheet_faces = _marks(sheet_faces, len(self.faces), "sheet_faces")
         self._sight_faces = self.faces[~self.clip_faces]
         self._mesh = trimesh.Trimesh(self.vertices, self._sight_faces, process=False, validate=False)
         self._intersector = trimesh.ray.ray_pyembree.RayMeshIntersector(self._mesh) if len(self._sight_faces) else None

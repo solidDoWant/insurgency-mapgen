@@ -171,11 +171,17 @@ def scripted_of(side: Side, sim: SimMap, tables: AttackTables) -> Any:
 
 
 def _load(paths: tuple[str, ...]) -> dict[str, SimMap]:
-    from mapgen.sim.screen import load_sim_map  # noqa: PLC0415 - heavy import, only a level-2 run needs it
+    from mapgen.sim.hullroutes import with_hull_links  # noqa: PLC0415 - heavy import, only a level-2 run needs it
+    from mapgen.sim.map import sim_cache_dir  # noqa: PLC0415
+    from mapgen.sim.screen import load_sim_map  # noqa: PLC0415
 
     maps: dict[str, SimMap] = {}
     for p in paths:
-        maps[Path(p).stem] = load_sim_map(Path(p))
+        sim = load_sim_map(Path(p))
+        # A corpus folder holds `models/`, so the props block the hull; player clip blocks it too.
+        models = Path(p).parent.parent
+        mesh = sim.collision_mesh(models if (models / "models").is_dir() else None, player_clip=True)
+        maps[Path(p).stem] = with_hull_links(sim, mesh, sim_cache_dir())
     return maps
 
 

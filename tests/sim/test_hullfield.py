@@ -1,0 +1,259 @@
+"""A bot's hull cannot end a move inside solid space: it steps up, ducks under, slides along walls."""
+
+from __future__ import annotations
+
+import itertools
+
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim.clipcheck import clip_check
+from mapgen.sim.hullfield import (
+    CELL,
+    HULL_HALF_WIDTH,
+    STANCE_HEIGHTS,
+    STEP_HEIGHT,
+    HullField,
+    build_field,
+    hull_move,
+    hull_move_substeps,
+    link_passable,
+)
+
+STAND, CROUCH, PRONE = STANCE_HEIGHTS
+BOX = np.array([-200.0, -200.0, 200.0, 200.0])
+
+
+def _boxes(*boxes: tuple[float, float, float, float, float, float]) -> CollisionMesh:
+    """A mesh of axis-aligned boxes (min x, min y, min z, max x, max y, max z)."""
+    vertices: list[np.ndarray] = []
+    faces: list[list[int]] = []
+    quads = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+    for x0, y0, z0, x1, y1, z1 in boxes:
+        base = len(vertices) * 8
+        vertices.append(np.array(list(itertools.product((x0, x1), (y0, y1), (z0, z1))), np.float64))
+        corners = vertices[-1]
+        middle = corners.mean(axis=0)
+        for quad in quads:
+            normal = np.cross(corners[quad[1]] - corners[quad[0]], corners[quad[2]] - corners[quad[0]])
+            outward = normal @ (corners[list(quad)].mean(axis=0) - middle) >= 0
+            side = quad if outward else (quad[0], quad[3], quad[2], quad[1])  # wind each side to face out
+            a, b, c, d = (base + q for q in side)
+            faces += [[a, b, c], [a, c, d]]
+    return CollisionMesh(np.concatenate(vertices), np.array(faces, np.int64))
+
+
+GROUND = (-300.0, -300.0, -20.0, 300.0, 300.0, 0.0)
+
+
+def _field(*boxes: tuple[float, float, float, float, float, float]) -> HullField:
+    return build_field(_boxes(GROUND, *boxes), BOX, (-100.0, 300.0))
+
+
+def _move(field: HullField, start: list[float], end: list[float], height: float = STAND) -> np.ndarray:
+    out = hull_move(
+        (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin)),
+        jnp.asarray(start, jnp.float32),
+        jnp.asarray(end, jnp.float32),
+        jnp.float32(height),
+    )
+    return np.asarray(out)
+
+
+def _assert_stopped_at(out: np.ndarray, wall: float) -> None:
+    """The hull moved toward a wall at x `wall` but stopped short of the 10-unit move, on the floor, its
+    front inside the wall by less than the field's cell."""
+    assert out[0] < 10.0
+    assert out[0] + HULL_HALF_WIDTH < wall + CELL
+    assert np.allclose(out[1:], [0.0, 0.0])
+
+
+def test_a_blocked_hull_comes_up_close_to_the_wall() -> None:
+    # The wall starts at x 20: a 10-unit move would put the hull's front at 27, half of it at 22.
+    out = _move(_field((20.0, -100.0, 0.0, 40.0, 100.0, 120.0)), [0.0, 0.0, 0.0], [10.0, 0.0, 0.0])
+    assert out[0] > 0.0
+    _assert_stopped_at(out, 20.0)
+
+
+def test_a_move_on_open_ground_is_taken_with_the_feet_on_the_floor() -> None:
+    out = _move(_field(), [0.0, 0.0, 5.0], [12.0, 5.0, 5.0])
+    assert np.allclose(out, [12.0, 5.0, 0.0])
+
+
+def test_a_step_of_the_step_height_is_climbed_and_one_higher_is_a_wall() -> None:
+    # A block ahead (x from 20), its top at the step height, then one unit higher.
+    climbed = _move(_field((20.0, -100.0, 0.0, 100.0, 100.0, STEP_HEIGHT)), [0.0, 0.0, 0.0], [10.0, 0.0, 0.0])
+    blocked = _move(_field((20.0, -100.0, 0.0, 100.0, 100.0, STEP_HEIGHT + 1.0)), [0.0, 0.0, 0.0], [10.0, 0.0, 0.0])
+    assert np.allclose(climbed, [10.0, 0.0, STEP_HEIGHT])
+    _assert_stopped_at(blocked, 20.0)
+
+
+def test_an_overhang_blocks_a_standing_hull_but_not_a_crouched_one() -> None:
+    # A beam over the floor ahead whose underside is just above the crouched hull, below the standing one.
+    field = _field((20.0, -100.0, CROUCH + 1.0, 100.0, 100.0, 120.0))
+    standing = _move(field, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0], STAND)
+    crouched = _move(field, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0], CROUCH)
+    _assert_stopped_at(standing, 20.0)
+    assert np.allclose(crouched, [10.0, 0.0, 0.0])
+
+
+def test_a_hull_does_not_walk_into_a_pillar_on_the_floor() -> None:
+    # A pillar taller than the hull, standing on the ground: inside it is solid, not a room as tall as it is.
+    out = _move(_field((20.0, -100.0, 0.0, 60.0, 100.0, 200.0)), [0.0, 0.0, 0.0], [10.0, 0.0, 0.0])
+    _assert_stopped_at(out, 20.0)
+
+
+def test_a_brush_inside_another_gives_no_floor() -> None:
+    # A low block inside a tall one (overlapping brushes): the low block's top is inside solid space.
+    field = _field((20.0, -100.0, 0.0, 60.0, 100.0, 200.0), (20.0, -100.0, 0.0, 60.0, 100.0, 10.0))
+    out = _move(field, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0])
+    _assert_stopped_at(out, 20.0)
+
+
+def test_a_hull_fits_right_up_to_a_wall() -> None:
+    # The wall starts at x 20; a hull centred at 2 reaches 19.
+    out = _move(_field((20.0, -100.0, 0.0, 40.0, 100.0, 120.0)), [0.0, 0.0, 0.0], [2.0, 0.0, 0.0])
+    assert np.allclose(out, [2.0, 0.0, 0.0])
+
+
+def test_a_hull_walks_under_a_ceiling_of_two_stacked_slabs() -> None:
+    # One slab's top is the other's bottom: both faces count, so the room under them stays open.
+    field = _field((-150.0, -150.0, 100.0, 150.0, 150.0, 110.0), (-150.0, -150.0, 110.0, 150.0, 150.0, 130.0))
+    out = _move(field, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0])
+    assert np.allclose(out, [10.0, 0.0, 0.0])
+
+
+def test_a_hull_blocked_across_slides_along_the_wall() -> None:
+    # A wall ahead in x; the move has a y part, which is taken.
+    out = _move(_field((20.0, -100.0, 0.0, 40.0, 100.0, 120.0)), [0.0, 0.0, 0.0], [10.0, 8.0, 0.0])
+    assert np.allclose(out, [0.0, 8.0, 0.0])
+
+
+def test_a_hull_inside_solid_space_is_let_out() -> None:
+    # A spawn inside a crate: no place near it fits, so the move goes through rather than freeze the bot.
+    out = _move(_field((-30.0, -30.0, 0.0, 30.0, 30.0, 40.0)), [0.0, 0.0, 0.0], [10.0, 0.0, 0.0])
+    assert np.allclose(out[:2], [10.0, 0.0])
+
+
+def test_the_field_is_the_same_on_every_build() -> None:
+    mesh = _boxes(GROUND, (20.0, -100.0, 0.0, 100.0, 100.0, 30.0), (-80.0, 40.0, 60.0, 0.0, 90.0, 70.0))
+    first = build_field(mesh, BOX, (-100.0, 300.0))
+    second = build_field(mesh, BOX, (-100.0, 300.0))
+    assert first.floors.tobytes() == second.floors.tobytes()
+    assert first.free.tobytes() == second.free.tobytes()
+
+
+def test_the_clip_check_counts_a_surface_inside_the_hull_of_the_stance() -> None:
+    # A beam whose underside is 60 over the floor: inside a standing hull, above a crouched one.
+    mesh = _boxes(GROUND, (-50.0, -50.0, 60.0, 50.0, 50.0, 80.0))
+    clipped, floating = clip_check(mesh, [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 40.0]], [0, 1, 0])
+    assert clipped.tolist() == [True, False, True]
+    assert floating.tolist() == [False, False, True]
+
+
+def test_a_walkway_under_a_stack_of_thin_beams_keeps_its_floor() -> None:
+    # More slabs stacked overhead (from x 20) than the field keeps floors: the walkway under them stays walkable.
+    slabs = [(20.0, -150.0, 150.0 + 2.0 * k, 150.0, 150.0, 152.0 + 2.0 * k) for k in range(6)]
+    out = _move(_field(*slabs), [0.0, 0.0, 0.0], [10.0, 0.0, 0.0])
+    assert np.allclose(out, [10.0, 0.0, 0.0])
+
+
+def _link(field: HullField, start: list[float], end: list[float]) -> bool:
+    grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+    return bool(link_passable(grid, jnp.asarray(start, jnp.float32), jnp.asarray(end, jnp.float32), STAND, 40))
+
+
+def test_a_link_through_a_wall_is_not_passable_and_one_beside_it_is() -> None:
+    field = _field((40.0, -20.0, 0.0, 60.0, 20.0, 120.0))
+    assert not _link(field, [0.0, 0.0, 0.0], [100.0, 0.0, 0.0])
+    assert _link(field, [0.0, 60.0, 0.0], [100.0, 60.0, 0.0])
+
+
+def test_a_link_down_a_drop_is_passable_and_back_up_it_is_not() -> None:
+    # A platform 40 up from x -200 to 30: off its edge the hull falls to the ground; it cannot climb back.
+    field = _field((-200.0, -200.0, 0.0, 30.0, 200.0, 40.0))
+    assert _link(field, [0.0, 0.0, 40.0], [100.0, 0.0, 0.0])
+    assert not _link(field, [100.0, 0.0, 0.0], [0.0, 0.0, 40.0])
+
+
+def test_a_link_up_a_stair_step_is_passable() -> None:
+    field = _field((40.0, -200.0, 0.0, 200.0, 200.0, STEP_HEIGHT))
+    assert _link(field, [0.0, 0.0, 0.0], [100.0, 0.0, STEP_HEIGHT])
+
+
+def test_a_link_from_an_area_centre_inside_a_crate_is_not_passable() -> None:
+    # The mover lets a hull out of the crate, but a route must not start through it.
+    field = _field((-30.0, -30.0, 0.0, 30.0, 30.0, 40.0))
+    assert not _link(field, [0.0, 0.0, 0.0], [100.0, 0.0, 0.0])
+
+
+def test_a_link_whose_start_overlaps_a_crate_is_not_passable_even_if_one_stride_clears_it() -> None:
+    # The crate ends at x -14: a hull at 0 reaches -17, one stride on it is clear.
+    field = _field((-40.0, -30.0, 0.0, -14.0, 30.0, 40.0))
+    assert not _link(field, [0.0, 0.0, 0.0], [100.0, 0.0, 0.0])
+
+
+def test_a_link_down_a_drop_the_fall_would_kill_is_not_passable() -> None:
+    # The engine kills a player landing at 720 u/s or faster under gravity 800: from 324 units up.
+    def drop(height: float) -> bool:
+        field = build_field(
+            _boxes((-300.0, -300.0, -20.0, 300.0, 300.0, 0.0), (-200.0, -200.0, 0.0, 30.0, 200.0, height)),
+            BOX,
+            (-100.0, height + 300.0),
+        )
+        return _link(field, [0.0, 0.0, height], [100.0, 0.0, 0.0])
+
+    assert drop(320.0)
+    assert not drop(324.0)
+
+
+def test_a_link_down_steep_stairs_to_an_area_centre_on_a_low_step_is_passable() -> None:
+    # Steps 10 high and 8 deep from a landing at 70: at x 36 the area lies on the step at 20, but the hull's
+    # footprint still reaches the step at 40, which it stands on, as the engine's hull does.
+    steps = [(8.0 * (k - 1), -200.0, 0.0, 8.0 * k, 200.0, 70.0 - 10.0 * k) for k in range(1, 7)]
+    field = _field((-200.0, -200.0, 0.0, 0.0, 200.0, 70.0), *steps)
+    assert _link(field, [-50.0, 0.0, 70.0], [36.0, 0.0, 20.0])
+
+
+def test_a_wall_face_a_little_off_vertical_does_not_hide_the_floor_at_its_foot() -> None:
+    # The exported mesh is not closed everywhere, so a wall face can stand alone; tilted by a fraction of a
+    # degree, a vertical line through the grid point at the origin still crosses it.
+    ground = _boxes(GROUND)
+    wall = np.array([[-0.05, -50.0, 10.0], [-0.05, 50.0, 10.0], [0.05, 0.0, 60.0]])
+    normal = np.cross(wall[1] - wall[0], wall[2] - wall[0])
+    order = [0, 1, 2] if normal[2] > 0 else [0, 2, 1]
+    mesh = CollisionMesh(
+        np.concatenate([ground.vertices, wall]),
+        np.concatenate([ground.faces, [[len(ground.vertices) + k for k in order]]]),
+    )
+    field = build_field(mesh, BOX, (-100.0, 300.0))
+    i, j = (np.array([0.0, 0.0]) - BOX[:2]) / CELL
+    assert 0.0 in field.floors[int(i), int(j)].tolist()
+
+
+def test_a_hull_walks_under_two_slabs_that_meet_above_a_grid_line() -> None:
+    # The slabs meet at x 40, on a line of the field's grid if it started at the box corner, and their
+    # bottoms are at one height: the two faces leaving them there must both count.
+    field = _field((0.0, -200.0, 100.0, 40.0, 200.0, 150.0), (40.0, -200.0, 100.0, 80.0, 200.0, 170.0))
+    assert _link(field, [40.0, -60.0, 0.0], [40.0, 60.0, 0.0])
+
+
+def test_a_tick_up_steep_stairs_climbs_in_short_moves_where_one_long_move_stops() -> None:
+    # Steps 8 high and 8 deep from x 20: one 24-unit move puts the hull's front over more than a stair step
+    # of rise, and it stops; two 12-unit moves climb at most two steps each, as the engine's short moves do.
+    steps = [(20.0 + 8.0 * (k - 1), -200.0, 0.0, 200.0, 200.0, 8.0 * k) for k in range(1, 9)]
+    field = _field(*steps)
+    grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+    start, end = jnp.asarray([0.0, 0.0, 0.0]), jnp.asarray([24.0, 0.0, 0.0])
+    assert _move(field, [0.0, 0.0, 0.0], [24.0, 0.0, 0.0])[0] < 24.0
+    climbed = np.asarray(hull_move_substeps(grid, start, end, jnp.float32(STAND)))
+    assert np.allclose(climbed[:2], [24.0, 0.0])
+    assert climbed[2] > STEP_HEIGHT
+
+
+def test_a_free_tick_ends_where_one_move_puts_it() -> None:
+    field = _field()
+    grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+    out = hull_move_substeps(grid, jnp.asarray([0.0, 0.0, 5.0]), jnp.asarray([13.0, 7.0, 5.0]), jnp.float32(STAND))
+    assert np.array_equal(np.asarray(out), _move(field, [0.0, 0.0, 5.0], [13.0, 7.0, 5.0]))

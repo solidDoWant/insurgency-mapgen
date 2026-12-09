@@ -1,0 +1,206 @@
+"""The links a player's hull cannot pass are left out of every route of a whole map, kept beside the map
+files, and carried into a region cut from it."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import hullroutes
+from mapgen.sim.hullroutes import cut_off_stages, hull_links_path, with_hull_links
+from mapgen.sim.map import (
+    SimArea,
+    SimEdge,
+    SimMap,
+    SimObjective,
+    SimStage,
+    SimZone,
+    visibility_matrix,
+    write_sim_map,
+)
+from mapgen.sim.regionmap import region_sim_map
+from mapgen.sim.regions import Region, load_exported_sources, write_mesh
+from tests.sim.test_hull_clip import _box_mesh, _yard
+from tests.sim.test_hullfield import _field
+
+# Area ids of the yard are x * 5 + y. The first crate stands on the link between areas 0 and 5 (and over
+# area 5's centre); areas 20 and 21 are far from every crate.
+THROUGH_CRATE = ((0, 5), (5, 0))
+CLEAR = ((20, 21), (21, 20))
+
+
+def _walk(sim: SimMap, start: int, target: int) -> list[tuple[int, int]]:
+    first, _ = sim.next_hops([target])
+    index = {a.id: i for i, a in enumerate(sim.areas)}
+    here, links = start, []
+    while here != target:
+        edge = sim.edges[int(first[0, index[here]])]
+        links.append((edge.source, edge.target))
+        here = edge.target
+    return links
+
+
+def test_a_link_through_a_crate_is_in_no_route_and_a_clear_link_is() -> None:
+    source = _yard("yard_coop")
+    assert source.mesh is not None
+    sim = with_hull_links(source.sim, source.mesh)
+    for link in THROUGH_CRATE:
+        assert link in sim.blocked_links
+        assert not sim.graph("human").has_edge(*link)
+        assert not sim.graph("stock_bot").has_edge(*link)
+    for link in CLEAR:
+        assert link not in sim.blocked_links
+        assert sim.graph("human").has_edge(*link)
+    walk = _walk(sim, 0, 20)
+    assert walk[-1][1] == 20
+    assert not set(walk) & sim.blocked_links
+
+
+def test_a_map_without_checked_links_routes_over_every_link() -> None:
+    sim = _yard("yard_coop").sim
+    assert sim.graph("human").has_edge(0, 5)
+    assert _walk(sim, 0, 20)[0] in {(0, 5), (0, 1)}
+
+
+def test_the_left_out_links_are_kept_beside_the_map_and_read_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _yard("yard_coop")
+    assert source.mesh is not None
+    built = with_hull_links(source.sim, source.mesh, tmp_path)
+    kept = hull_links_path(tmp_path, "yard_coop").read_bytes()
+    again = tmp_path / "again"
+    with_hull_links(source.sim, source.mesh, again)
+    assert hull_links_path(again, "yard_coop").read_bytes() == kept
+
+    def refuse(*_: object) -> frozenset[tuple[int, int]]:
+        raise AssertionError("the kept links were built again")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hullroutes, "blocked_links", refuse)
+        assert with_hull_links(source.sim, source.mesh, tmp_path).blocked_links == built.blocked_links
+
+    # Another mesh (no crates) does not match the stamp: the links are built again, and none is left out.
+    ground = _box_mesh([(-200.0, -200.0, -20.0, 580.0, 580.0, 0.0)])
+    assert with_hull_links(source.sim, ground, tmp_path).blocked_links == frozenset()
+
+
+def test_a_region_cut_from_the_map_keeps_the_left_out_links_inside_it() -> None:
+    source = _yard("yard_coop")
+    assert source.mesh is not None
+    sim = with_hull_links(source.sim, source.mesh)
+    ids = (0, 1, 5, 6)
+    region = Region("yard_coop", 0, ids, np.zeros((4, 3), np.float32), ((),) * 4, np.eye(4, dtype=np.bool_))
+    cut = region_sim_map(sim, region)
+    assert set(THROUGH_CRATE) <= cut.blocked_links
+    assert all(a in ids and b in ids for a, b in cut.blocked_links)
+    assert not cut.graph("human").has_edge(0, 5)
+
+
+def test_exported_region_sources_route_only_over_links_the_hull_passes(tmp_path: Path) -> None:
+    source = _yard("yard_coop")
+    assert source.mesh is not None
+    write_sim_map(source.sim, tmp_path)
+    write_mesh(tmp_path / "yard_coop.simmesh.npz", source.mesh)
+    sim = load_exported_sources(tmp_path, ["yard_coop"])["yard_coop"].sim
+    assert set(THROUGH_CRATE) <= sim.blocked_links
+    assert not sim.graph("human").has_edge(0, 5)
+    assert hull_links_path(tmp_path, "yard_coop").is_file()
+
+
+def test_a_stage_whose_objective_only_crates_lead_to_is_reported_cut_off() -> None:
+    source = _yard("yard_coop")
+    assert source.mesh is not None
+    spawn = SimZone("spawn", 2, (), (0,))
+
+    def stage(index: int, objective: int) -> SimStage:
+        return SimStage(index, SimObjective("cache", (0.0, 0.0, 0.0), (objective,)), spawn, None)
+
+    # Area 5 stands inside the first crate, so the hull passes no link into it; area 20 is in the open.
+    sim = replace(source.sim, stages=(stage(0, 20), stage(1, 5)))
+    assert cut_off_stages(sim) == []
+    assert cut_off_stages(with_hull_links(sim, source.mesh)) == [1]
+
+
+def test_an_objective_down_a_drop_the_hull_cannot_climb_back_stays_reachable() -> None:
+    # A platform 100 units high (areas 0 and 1) and the ground in front of it (area 2): the hull drops from
+    # 1 to 2 but cannot climb back.
+    spots = ((0.0, 0.0, 100.0), (96.0, 0.0, 100.0), (240.0, 0.0, 0.0))
+    areas = tuple(
+        SimArea(
+            i, (x, y, z), 0, ((x - 40, y - 40, z), (x + 40, y - 40, z), (x + 40, y + 40, z), (x - 40, y + 40, z)), None
+        )
+        for i, (x, y, z) in enumerate(spots)
+    )
+    links = ((0, 1), (1, 0), (1, 2), (2, 1))
+    edges = tuple(SimEdge(a, b, 96.0, 1.0, "walk" if a != 1 or b != 2 else "drop") for a, b in links)
+    objective = SimObjective("cache", spots[2], (2,))
+    stage = SimStage(0, objective, SimZone("spawn", 2, (), (0,)), None)
+    every = {i: [0, 1, 2] for i in range(3)}
+    sim = SimMap("ledge_coop", 2, areas, edges, visibility_matrix([0, 1, 2], every), (stage,))
+    mesh = _box_mesh([(-200.0, -200.0, -20.0, 400.0, 200.0, 0.0), (-60.0, -60.0, 0.0, 140.0, 60.0, 100.0)])
+    checked = with_hull_links(sim, mesh)
+    assert (2, 1) in checked.blocked_links
+    assert (1, 2) not in checked.blocked_links
+    assert cut_off_stages(checked) == []
+
+
+def _area(i: int, x: float, y: float, z: float) -> SimArea:
+    corners = ((x - 40, y - 40, z), (x + 40, y - 40, z), (x + 40, y + 40, z), (x - 40, y + 40, z))
+    return SimArea(i, (x, y, z), 0, corners, None)
+
+
+def test_a_link_under_a_brush_open_at_the_bottom_high_above_stays_passable() -> None:
+    # The exporter leaves out the sky sides of brushes, so a brush high over the ground can lack its
+    # underside. Areas 0 and 1 stand on the ground under such a brush (700 to 800 units up); areas 2 and 3
+    # stand on a tower 650 units high far away, so the map's heights reach the brush.
+    ground = (-200.0, -200.0, -20.0, 3300.0, 200.0, 0.0)
+    tower = (2900.0, -100.0, 0.0, 3200.0, 100.0, 650.0)
+    open_box = _box_mesh([(-100.0, -100.0, 700.0, 200.0, 100.0, 800.0)])
+    underside = [8, 9]  # the two triangles of the box's bottom side
+    open_faces = np.delete(open_box.faces, underside, axis=0)
+    solid = _box_mesh([ground, tower])
+    mesh = CollisionMesh(
+        np.concatenate([solid.vertices, open_box.vertices]),
+        np.concatenate([solid.faces, open_faces + len(solid.vertices)]),
+    )
+    areas = (
+        _area(0, 0.0, 0.0, 0.0),
+        _area(1, 96.0, 0.0, 0.0),
+        _area(2, 3000.0, 0.0, 650.0),
+        _area(3, 3096.0, 0.0, 650.0),
+    )
+    links = ((0, 1), (1, 0), (2, 3), (3, 2))
+    edges = tuple(SimEdge(a, b, 96.0, 1.0, "walk") for a, b in links)
+    every = {i: [0, 1, 2, 3] for i in range(4)}
+    sim = SimMap("sky_coop", 2, areas, edges, visibility_matrix([0, 1, 2, 3], every), ())
+    assert with_hull_links(sim, mesh).blocked_links == frozenset()
+
+
+def test_a_link_whose_walk_slides_around_a_pillar_is_passable() -> None:
+    # The pillar stands across the diagonal: the hull slides along it, in moves shorter than a stride.
+    field = _field((55.0, 30.0, 0.0, 85.0, 50.0, 120.0))
+    grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+    centers = np.array([[0.0, 0.0, 0.0], [140.0, 140.0, 0.0]], np.float32)
+    assert hullroutes.passable_links(grid, centers, [(0, 1), (1, 0)]).tolist() == [True, True]
+
+
+def test_only_stages_the_hull_cuts_off_are_warned_about(caplog: pytest.LogCaptureFixture) -> None:
+    source = _yard("yard_coop")
+    assert source.mesh is not None
+    spawn = SimZone("spawn", 2, (), (0,))
+
+    def stage(index: int, objective: int) -> SimStage:
+        return SimStage(index, SimObjective("cache", (0.0, 0.0, 0.0), (objective,)), spawn, None)
+
+    # Area 5 stands inside the first crate; no nav link at all leads to area 999.
+    sim = replace(source.sim, stages=(stage(0, 5), stage(1, 999)))
+    with caplog.at_level("WARNING", logger="mapgen.sim.hullroutes"):
+        with_hull_links(sim, source.mesh)
+    warned = [r.getMessage() for r in caplog.records if "no walk" in r.getMessage()]
+    assert warned == ["yard_coop stage 0: no walk the hull passes leads from the attacker spawn to the objective"]

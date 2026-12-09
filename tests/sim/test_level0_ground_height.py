@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import itertools
 from types import SimpleNamespace
 from typing import Any
 
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim.level0env import on_ground
+from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim.hullfield import HullField, build_field
+from mapgen.sim.level0env import grounded, on_ground, route_links, route_whole, waypoint_reached
 from mapgen.sim.regions import LINK_SAMPLES
 
 
@@ -87,3 +90,116 @@ def test_a_point_off_every_area_rectangle_keeps_the_strip_height() -> None:
     )
     out = np.asarray(on_ground(ground, jnp.asarray([50.0, 0.0, 0.0])))
     assert out[2] == np.float32(20.0)
+
+
+def _with_hull(ground: Any, field: HullField, on: bool = True) -> Any:
+    ground.hull_floors = jnp.asarray(field.floors)[None]
+    ground.hull_free = jnp.asarray(field.free)[None]
+    ground.hull_origin = jnp.asarray(field.origin)
+    ground.has_hull = jnp.bool_(on)
+    ground.map_id = jnp.int32(0)
+    return ground
+
+
+def _ledge(top: float) -> HullField:
+    # Open ground with a block from x 20 whose top is `top` units up.
+    mesh = CollisionMesh(*_box_mesh([(-300, -300, -20, 300, 300, 0), (20, -100, 0, 100, 100, top)]))
+    return build_field(mesh, np.array([-200.0, -200.0, 200.0, 200.0]), (-100.0, 300.0))
+
+
+def _box_mesh(boxes: list[tuple[float, ...]]) -> tuple[np.ndarray, np.ndarray]:
+    vertices: list[np.ndarray[Any, Any]] = []
+    faces: list[list[int]] = []
+    sides = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+    for x0, y0, z0, x1, y1, z1 in boxes:
+        corners = np.array(list(itertools.product((x0, x1), (y0, y1), (z0, z1))), np.float64)
+        middle, base = corners.mean(axis=0), len(vertices) * 8
+        for side in sides:
+            normal = np.cross(corners[side[1]] - corners[side[0]], corners[side[2]] - corners[side[0]])
+            out = side if normal @ (corners[list(side)].mean(axis=0) - middle) >= 0 else side[::-1]
+            faces += [[base + out[0], base + out[1], base + out[2]], [base + out[0], base + out[2], base + out[3]]]
+        vertices.append(corners)
+    return np.concatenate(vertices), np.array(faces, np.int64)
+
+
+def test_with_a_hull_field_a_bot_stops_at_a_wall_the_nav_ground_lets_it_cross() -> None:
+    # The nav strip runs through the block (it is too high to climb); only the hull field knows it is there.
+    ground = _ground([[0, 0, 0], [100, 0, 0]], [[1], [0]])
+    start, end = jnp.asarray([0.0, 0.0, 0.0]), jnp.asarray([10.0, 0.0, 0.0])
+    hull = np.asarray(grounded(_with_hull(ground, _ledge(60.0)), start, end, jnp.bool_(False)))
+    nav = np.asarray(grounded(_with_hull(ground, _ledge(60.0), on=False), start, end, jnp.bool_(False)))
+    assert hull[0] < 10.0
+    assert np.allclose(hull[1:], [0.0, 0.0])
+    assert np.allclose(nav, [10.0, 0.0, 0.0])
+
+
+def test_a_hull_does_not_climb_a_ledge_above_a_stair_step_where_the_nav_ground_rises() -> None:
+    # The nav says the next area is 40 up (a jump): the motor cannot jump, so the ledge is a wall.
+    ground = _ground([[0, 0, 0], [60, 0, 40]], [[1], [0]], half_width=40.0)
+    out = np.asarray(
+        grounded(
+            _with_hull(ground, _ledge(40.0)),
+            jnp.asarray([0.0, 0.0, 0.0]),
+            jnp.asarray([30.0, 0.0, 0.0]),
+            jnp.bool_(False),
+        )
+    )
+    assert out[0] < 30.0
+    assert out[2] == 0.0
+
+
+def test_a_hull_the_wall_stops_short_of_a_waypoint_still_reaches_it() -> None:
+    # The waypoint is 16 units from the wall: the 17-unit half width keeps the hull 5 units short of it.
+    ground = _with_hull(_ground([[0, 0, 0], [100, 0, 0]], [[1], [0]]), _ledge(60.0))
+    waypoint = jnp.asarray([4.0, 0.0, 0.0])
+    stopped, wanted = jnp.asarray([-1.0, 0.0, 0.0]), jnp.asarray([3.0, 0.0, 0.0])
+    assert bool(waypoint_reached(ground, stopped, wanted, waypoint))
+    assert not bool(waypoint_reached(ground, stopped, stopped, waypoint))
+    assert not bool(waypoint_reached(_off(ground), stopped, wanted, waypoint))
+
+
+def test_a_blocked_hull_does_not_reach_a_waypoint_more_than_a_cell_away() -> None:
+    ground = _with_hull(_ground([[0, 0, 0], [100, 0, 0]], [[1], [0]]), _ledge(60.0))
+    stopped, wanted = jnp.asarray([-1.0, 0.0, 0.0]), jnp.asarray([3.0, 0.0, 0.0])
+    assert bool(waypoint_reached(ground, stopped, wanted, jnp.asarray([7.0, 0.0, 0.0])))
+    assert not bool(waypoint_reached(ground, stopped, wanted, jnp.asarray([7.5, 0.0, 0.0])))
+
+
+def _off(ground: Any) -> Any:
+    ground.has_hull = jnp.bool_(False)
+    return ground
+
+
+def test_a_route_that_stops_at_an_area_is_not_whole() -> None:
+    # The second route stays at its second point: the walk found no link out there. Either the bot's route
+    # or the target's may be the one that stops.
+    route = jnp.asarray(
+        [
+            [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [20.0, 0.0, 0.0]],
+            [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+        ]
+    )
+    whole = route[:1].repeat(2, axis=0)
+    learner_stops: Any = SimpleNamespace(route=route, target_route=whole)
+    target_stops: Any = SimpleNamespace(route=whole, target_route=route)
+    assert np.asarray(route_whole(learner_stops)).tolist() == [True, False]
+    assert np.asarray(route_whole(target_stops)).tolist() == [True, False]
+
+
+def test_a_route_link_into_a_part_a_walk_cannot_leave_is_left_out() -> None:
+    # Area 0 is on a platform 40 up: the hull drops from it to area 1 but cannot climb back, so the drop
+    # leads nowhere a walk could come back from. Areas 1 and 2 on the ground link both ways.
+    field = build_field(
+        CollisionMesh(*_box_mesh([(-300, -300, -20, 300, 300, 0), (-200, -100, 0, -60, 100, 40)])),
+        np.array([-200.0, -200.0, 200.0, 200.0]),
+        (-100.0, 300.0),
+    )
+    region: Any = SimpleNamespace(
+        name="platform-and-floor",
+        centers=np.array([[-100.0, 0.0, 40.0], [0.0, 0.0, 0.0], [100.0, 0.0, 0.0]], np.float32),
+        neighbors=[[1], [0, 2], [1]],
+    )
+    neighbors = np.array([[[1, -1], [0, 2], [1, -1]]], np.int32)
+    hulls = (field.floors[None], field.free[None], field.origin[None], np.array([True]))
+    links = route_links((region,), neighbors, hulls)
+    assert links[0].tolist() == [[-1, -1], [-1, 2], [1, -1]]
