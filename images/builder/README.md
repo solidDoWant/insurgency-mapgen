@@ -18,6 +18,6 @@ It also holds the 32-bit runtime for the Linux dedicated server (`srcds_linux`).
 
 Private registry only (Harbor), like every image in this repository.
 
-Ubuntu packages come from `snapshot.ubuntu.com` at the date in the `UBUNTU_SNAPSHOT` build argument of the Dockerfile (format `yyyymmddThhmmssZ`). To move to newer packages, change that value.
+Ubuntu packages come from the main Ubuntu archive (`archive.ubuntu.com`), so a base-stage rebuild picks up the current noble packages, including security fixes. The dated snapshot host was too slow to rebuild from.
 
 The image also holds MetaMod:Source, SourceMod and the `mapgen_telemetry` plugin in `/opt/sourcemod`, for the round server. The worker copies them into the server clone. Versions, checksums and the log line format are in `sourcemod/`.
