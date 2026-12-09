@@ -188,6 +188,8 @@
 #define MEASURE_CROUCH_GAP 21
 // The lean tries are in mapgen_lean.inc.
 #define MEASURE_LEAN 22
+// The hit-group tries are in mapgen_hitgroup.inc.
+#define MEASURE_HITGROUP 23
 #define MEASURE_VARIANT_HOLD 0
 #define MEASURE_VARIANT_DOUBLE 1
 #define MEASURE_VARIANT_CROUCH 2
@@ -329,7 +331,8 @@ char MEASURE_RELOAD_KINDS[][] = {"tactical", "empty", "interrupt"};
 #define MEASURE_STEP_CROUCH 22
 #define MEASURE_STEP_CROUCH_GAP 23
 #define MEASURE_STEP_LEAN 24
-char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable", "pickup", "pickup_load", "drop_life", "drop_limit", "damage", "ladder", "ladder_exit", "crouch", "crouch_gap", "lean"};
+#define MEASURE_STEP_HITGROUP 25
+char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable", "pickup", "pickup_load", "drop_life", "drop_limit", "damage", "ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup"};
 
 // The inputs of a rack try (MeasureRackAct) and how the puppet gets the weapon, as the rack line names them.
 #define MEASURE_RACK_WAIT 0
@@ -581,7 +584,7 @@ void MeasureCreateConVars()
     g_measureWallRounds = CreateConVar("mapgen_puppet_measure_wall_rounds", "30", "The rounds each wall try fires, at most MEASURE_WALL_ROUNDS", _, true, 1.0, true, float(MEASURE_WALL_ROUNDS));
     g_measureWallStances = CreateConVar("mapgen_puppet_measure_wall_stances", "stand,crouch,prone", "The stances the wall test takes, separated by commas");
     g_measureAimRange = CreateConVar("mapgen_puppet_measure_aim_range", "0", "1: the measurement runs only the aim-distance test: one try per measure_aim_range_<distance> wall, each shot turned by the next offset of data/mapgen_aim_range.txt", _, true, 0.0, true, 1.0);
-    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death, door, door_shot, breakable, pickup, pickup_load, drop_life, drop_limit, damage, ladder, ladder_exit, crouch, crouch_gap, lean); empty runs every step");
+    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death, door, door_shot, breakable, pickup, pickup_load, drop_life, drop_limit, damage, ladder, ladder_exit, crouch, crouch_gap, lean, hitgroup); empty runs every step");
     GrenadeCreateConVars();
     DamageCreateConVars();
     PickupCreateConVars();
@@ -797,6 +800,10 @@ int MeasureStepOf(int kind, int input)
     if (kind == MEASURE_LEAN)
     {
         return MEASURE_STEP_LEAN;
+    }
+    if (kind == MEASURE_HITGROUP)
+    {
+        return MEASURE_STEP_HITGROUP;
     }
     return MEASURE_STEP_WALL;
 }
@@ -1126,6 +1133,7 @@ void MeasureBegin(int client)
         DamageAddTries();
         LadderAddTries();
         LeanAddTries();
+        HitGroupAddTries();
     }
     MeasureClearStep();
     if (g_measureResume < g_measureTries)

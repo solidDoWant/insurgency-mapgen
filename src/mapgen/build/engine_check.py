@@ -20,7 +20,7 @@ play at the same time (a lane plays its runs one after the other):
   weapon=ammo pairs go, longest first, into the fewest runs of at most ``DAMAGE_PAIRS_PER_RUN`` pairs whose
   planned time stays within ``DAMAGE_RUN_SECONDS``, each run on the lane with the least planned time so far;
   ``theater_compare.json`` then holds the comparison with the theater.
-- ``ladder``, after ``grenade`` on its round server: the ladder, crouch and lean steps (``LADDER_STEPS``),
+- ``ladder``, after ``grenade`` on its round server: the ladder, crouch, lean and hit-group steps (``LADDER_STEPS``),
   with the kit of ``aim_range_weapon``.
 
 The aim-distance test (``mapgen_puppet_measure_aim_range``) checks the brain's aim rule in the engine.
@@ -121,8 +121,8 @@ PICKUP_LIFE = ("weapon_m4a1", "weapon_m67")
 PICKUP_CARRIED = ("weapon_m249", "weapon_m4a1", "weapon_ump45")
 # The pickup tries need a teammate puppet to die with the item.
 PICKUP_PUPPETS = 2
-# The climbs, the exits and the crouches at the ladder and the low gaps, and the leans in each stance; they
-# need no weapon of their own.
+# The climbs, the exits and the crouches at the ladder and the low gaps, and the leans and the hit-group
+# scans in each stance; they need no weapon of their own.
 LADDER_RUN = "ladder"
 # The damage lane: the plugin takes at most 8 weapon=ammo pairs and 8 armour items in a run.
 DAMAGE_RUN = "damage"
@@ -133,7 +133,7 @@ MAX_DAMAGE_RUNS = 8
 # The planned wall seconds a damage run may hold, its start included: half the worker's 600 s limit of a
 # run, because a weapon whose bullets stray from the aimed hit group fires every shot of each group.
 DAMAGE_RUN_SECONDS = 300
-LADDER_STEPS = ("ladder", "ladder_exit", "crouch", "crouch_gap", "lean")
+LADDER_STEPS = ("ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup")
 # Every run name a plan can hold; the build service serves only the files of these runs.
 RUN_NAMES = (
     "measure-1",
@@ -195,6 +195,9 @@ STEP_COST_SECONDS = {
     "crouch_gap": 25,
     # Not yet measured: 9 tries, each a settle of 2 game seconds in its stance and a lean held 1.5.
     "lean": 10,
+    # Not yet measured: 3 tries, each a settle of 2 game seconds in its stance, 1 more for the pose and
+    # two commands of rays.
+    "hitgroup": 3,
     # Measured: a damage step of the stock theater, 4 armour items and none at 2 distances, took at most
     # 236 game seconds at timescale 4 for a weapon that has a rounds_per_minute: 12 wall seconds for each
     # weapon and armour item. A weapon without one cycles by hand (a bolt action or a pump) and took up to

@@ -145,6 +145,8 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
 - ``lean``: for each stance and lean (``left``, ``none`` or ``right``) that the puppet held, whether the
   lean moved the player and the median changes of its eye, shot origin, hull and hitboxes; see
   ``mapgen.build.measure_lean``.
+- ``hitgroup``: for each stance and view (``front`` or ``side``) that the puppet scanned, the grid of hit
+  groups that rays cast at it met, and the area of each hit group; see ``mapgen.build.measure_hitgroup``.
 - ``light``: for each lit area (``dark``, ``medium`` or ``bright``) that the puppet stood in, whether a stock
   bot fired at it and the median seconds to its first shot; see ``mapgen.build.measure_light``.
 - ``flash``: for each sight, distance and view angle of a flashbang, whether it blinded the puppet and the
@@ -185,13 +187,15 @@ from pathlib import Path
 
 from mapgen.build.measure_damage import FIELDS as DAMAGE_FIELDS
 from mapgen.build.measure_damage import Damage, DamageError
+from mapgen.build.measure_hitgroup import FIELDS as HITGROUP_FIELDS
+from mapgen.build.measure_hitgroup import HitGroupError, HitGroups
 from mapgen.build.measure_lean import FIELDS as LEAN_FIELDS
 from mapgen.build.measure_lean import Lean, LeanError
 from mapgen.build.measure_light import FIELDS as LIGHT_FIELDS
 from mapgen.build.measure_light import KINDS as LIGHT_KINDS
 from mapgen.build.measure_light import Light, LightError
 
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
 STEP_NAMES = (
     "jump",
     "mantle",
@@ -219,6 +223,7 @@ STEP_NAMES = (
     "crouch",
     "crouch_gap",
     "lean",
+    "hitgroup",
     "light",
     "flash",
 )
@@ -359,6 +364,7 @@ _FIELDS = {
     "crouch_gap": {"map", "uid", "stance", "gap", "passed"},
     "damage": set(DAMAGE_FIELDS),
     "lean": set(LEAN_FIELDS),
+    "hitgroup": set(HITGROUP_FIELDS),
     **{kind: set(fields) for kind, fields in LIGHT_FIELDS.items()},
 }
 # Fields a line may leave out, with the value that the absence means. A plugin that writes no ``full``
@@ -1555,6 +1561,13 @@ def _add_lean(lean: Lean, fields: Mapping[str, str]) -> None:
         raise MeasureError(str(exc)) from exc
 
 
+def _add_hitgroup(groups: HitGroups, fields: Mapping[str, str]) -> None:
+    try:
+        groups.add(fields)
+    except HitGroupError as exc:
+        raise MeasureError(str(exc)) from exc
+
+
 def _add_light(light: Light, kind: str, fields: Mapping[str, str]) -> None:
     try:
         light.add(kind, fields)
@@ -1572,7 +1585,15 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     weapons = per_weapon.weapons
     kits = _Kits()
     grenades = _Grenades()
-    obstacles, pickups, damage, crouch, lean, light = _Obstacles(), _Pickups(), Damage(), _Crouch(), Lean(), Light()
+    obstacles, pickups, damage, crouch, lean, light, hitgroups = (
+        _Obstacles(),
+        _Pickups(),
+        Damage(),
+        _Crouch(),
+        Lean(),
+        Light(),
+        HitGroups(),
+    )
     # The kinds of line that name no firearm.
     by_kind: dict[str, Callable[[str, Mapping[str, str]], None]] = {
         "rack_kit": lambda _, fields: kits.add(fields),
@@ -1582,6 +1603,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         **dict.fromkeys(CROUCH_KINDS, crouch.add),
         "damage": lambda _, fields: _add_damage(damage, fields),
         "lean": lambda _, fields: _add_lean(lean, fields),
+        "hitgroup": lambda _, fields: _add_hitgroup(hitgroups, fields),
         **dict.fromkeys(LIGHT_KINDS, lambda kind, fields: _add_light(light, kind, fields)),
     }
     controls: list[tuple[int, int, int, int]] = []
@@ -1708,6 +1730,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         "crouch_eye": crouch.eye(),
         "crouch_gap": crouch.gap_rows(),
         "lean": lean.rows(),
+        "hitgroup": hitgroups.rows(),
         "light": light.light_rows(),
         "flash": light.flash_rows(),
         "steps": sorted(steps, key=lambda s: tuple("" if s[key] is None else str(s[key]) for key in _STEP_ORDER)),
