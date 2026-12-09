@@ -314,6 +314,9 @@ class Batch:
         # the area each launcher hit this tick (R, -1 for none), which the checkpoint rules read.
         self.smoke: tuple[Floats, Ints, float] | None = None
         self.cache_hit: Ints | None = None
+        # Set by the explosives hook when flashbangs are on: each agent's blind state (`blind_peak`, `blind_from`,
+        # `blind_ticks`, each R x A). A blinded agent detects an enemy with the chance `1 - strength`.
+        self.blind: tuple[Floats, Ints, Ints] | None = None
 
         if any(not spec.routes for spec in self.agents):
             raise SimCoreError("every agent needs at least one route")
@@ -531,6 +534,14 @@ class Batch:
             eyes = self.sight_positions + np.array([0.0, 0.0, EYE_HEIGHT])
             for r in range(len(candidates)):
                 candidates[r] &= ~smoke_blocks(np, eyes[r], centers[r], until[r], radius=radius, tick=self.tick)
+        if self.blind is not None:
+            from mapgen.sim.explosive_use import blind_strength  # noqa: PLC0415 (it imports this module)
+
+            strength = blind_strength(np, *self.blind, self.tick)
+            for r in range(len(candidates)):
+                # One draw for each agent and tick, from the round's own generator.
+                detects = self.generators[r].random(len(self.agents)) < 1.0 - strength[r]
+                candidates[r] &= detects[:, None]
         sight = self.refine_sight(self.sim_map, self.sight_positions, self.area_index, candidates)
         new = sight.any(axis=2) & np.isnan(self.first_seen_time)
         self.first_seen_time = np.where(new, now, self.first_seen_time)

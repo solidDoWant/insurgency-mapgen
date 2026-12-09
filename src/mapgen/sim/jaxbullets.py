@@ -27,6 +27,8 @@ from mapgen.sim.limits import AIM_ERROR_DEG
 
 # The random stream of the hit errors (`jax.random.fold_in` of the tick's key).
 STREAM: Final = 3
+# The random stream of the misses of a blinded shooter.
+BLIND_STREAM: Final = 4
 DEFAULT_AIM: Final = "chest"
 
 
@@ -77,11 +79,13 @@ class BulletHits:
         stance: Any,
         aim_group: Any,
         spread_tan: Any,
+        blind: Any = None,
     ) -> tuple[Any, Any]:
         """The health each agent loses this tick (A) and how many of each shooter's rounds hit (A).
 
         `shots` (A) is the rounds each shooter fired at `target` (A, agent index) `distance` (A) away;
-        `stance` (A) is each agent's stance index in `bullet_hits.STANCES`."""
+        `stance` (A) is each agent's stance index in `bullet_hits.STANCES`. `blind` (A) is each shooter's flash
+        strength, or None: a round of a blinded shooter misses with that chance, from a stream of its own."""
         count = shots.shape[0]
         shooter = jnp.arange(count)
         sigma = jnp.radians(aim_spread_at(self.aim_spread, distance))
@@ -90,6 +94,8 @@ class BulletHits:
         aim = self.middles[stance[target], aim_group]
         lost = jnp.zeros(count, jnp.float32)
         landed = jnp.zeros(count, jnp.int32)
+        if blind is not None:
+            misses = jax.random.uniform(jax.random.fold_in(key, BLIND_STREAM), (self.rounds, count)) < blind[None, :]
         for k in range(self.rounds):
             group, health = bullet_hits.jax_round_damage(
                 self.cells,
@@ -107,6 +113,8 @@ class BulletHits:
                 pitch_error=sigma * draws[k, 1] + spread * draws[k, 3],
             )
             fired = k < shots
+            if blind is not None:
+                fired = fired & ~misses[k]
             lost = lost.at[target].add(jnp.where(fired, health, 0.0))
             landed = landed + (fired & (group != bullet_hits.MISS)).astype(jnp.int32)
         return lost, landed

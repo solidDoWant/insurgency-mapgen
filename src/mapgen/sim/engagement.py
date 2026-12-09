@@ -32,6 +32,7 @@ import numpy.typing as npt
 
 from mapgen.sim import bullet_damage, bullet_hits, ladders
 from mapgen.sim.core import TICK, Batch, Bools, Floats
+from mapgen.sim.explosive_use import blind_strength
 from mapgen.sim.limits import AIM_ERROR_DEG, aim_spread_at
 from mapgen.sim.map import crouch_only
 from mapgen.sim.settings import EngagementParams
@@ -122,6 +123,9 @@ class Engagement:
         half = self._half[None, :]
         target_factor = np.take_along_axis(target, nearest, axis=1)
         rate = self._rate[None, :] * shooter[None, :] * target_factor * exposure / (1 + (d / half) ** 2)
+        if batch.blind is not None:
+            # A blinded shooter aims worse by its flash strength.
+            rate = rate * (1.0 - blind_strength(np, *batch.blind, batch.tick))
         chance = np.where(has, 1 - np.exp(-rate * TICK), 0.0)
 
         now = batch.time
@@ -181,6 +185,10 @@ class Engagement:
                 yaw_error=sigma * draws[0],
                 pitch_error=sigma * draws[1],
             )
+            if batch.blind is not None:
+                # A blinded shooter's round misses with the chance of its flash strength.
+                strength = blind_strength(np, *batch.blind, batch.tick)[r]
+                health = np.where(batch.generators[r].random(each.size) < strength[each], 0.0, health)
             np.add.at(lost[r], target, health)
             before = batch.alive[r].copy()
             after = np.maximum(batch.health[r] - lost[r], 0.0)
