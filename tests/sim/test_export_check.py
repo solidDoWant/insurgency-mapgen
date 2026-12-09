@@ -1,0 +1,121 @@
+"""Every region export checks that the collision mesh holds the ground under the nav areas, and fails loudly if not."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from mapgen.cli import main
+from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import export_check
+from mapgen.sim.export_check import check_export, failures
+from mapgen.sim.map import SimArea, SimMap, visibility_matrix
+from mapgen.sim.regions import CHECK_SUFFIX, export_sources
+
+FIXTURES = Path(__file__).parents[1] / "fixtures"
+NAME = "fixture_checkpoint"
+
+
+def _floor(
+    z: float, x0: float = 0.0, x1: float = 1000.0
+) -> tuple[list[tuple[float, float, float]], list[tuple[int, ...]]]:
+    return [(x0, -50.0, z), (x1, -50.0, z), (x1, 50.0, z), (x0, 50.0, z)], [(0, 1, 2), (0, 2, 3)]
+
+
+def _box(x0: float, x1: float, z0: float, z1: float) -> CollisionMesh:
+    """A closed box over y in [-50, 50], faces wound counter-clockwise seen from outside."""
+    v = [(x, y, z) for z in (z0, z1) for y in (-50.0, 50.0) for x in (x0, x1)]
+    faces = [
+        (0, 2, 3), (0, 3, 1), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4),
+        (2, 6, 7), (2, 7, 3), (0, 4, 6), (0, 6, 2), (1, 3, 7), (1, 7, 5),
+    ]  # fmt: skip
+    return CollisionMesh(v, faces)
+
+
+def _sim(*heights: tuple[float, float]) -> SimMap:
+    """One area per (x, z), 40 units square."""
+    areas = tuple(
+        SimArea(i, (x, 0.0, z), 0, ((x - 20, -20, z), (x + 20, -20, z), (x + 20, 20, z), (x - 20, 20, z)), None)
+        for i, (x, z) in enumerate(heights)
+    )
+    return SimMap("check_coop", None, areas, (), visibility_matrix([a.id for a in areas], {}), ())
+
+
+def test_areas_on_the_floor_pass() -> None:
+    report = check_export(_sim((100, 0), (200, 0), (300, 10)), CollisionMesh(*_floor(0.0)), {})
+    assert report["schema"] == "sim_export_check"
+    assert report["version"] == 1
+    assert report["areas"] == 3
+    assert {name: c["count"] for name, c in report["checks"].items()} == dict.fromkeys(export_check.CHECKS, 0)
+    assert failures(report) == []
+
+
+def test_an_area_with_no_floor_within_a_hull_height_is_counted_and_fails() -> None:
+    # The floor is 72 units under the third area (just within a hull), 73 under the fourth.
+    sim = _sim((100, 0), (200, 0), (300, 72), (400, 73))
+    report = check_export(sim, CollisionMesh(*_floor(0.0)), {})
+    assert report["checks"]["no_floor"]["count"] == 1
+    assert report["checks"]["off_by_reach"]["count"] == 2
+    assert report["checks"]["off_by_step"]["count"] == 2
+    reasons = failures(report)
+    assert any("no_floor in 1 of 4 nav areas" in r for r in reasons)
+
+
+def test_an_area_whose_crouching_hull_is_inside_geometry_is_counted() -> None:
+    # A box from z -10 to 17 holds no crouch middle (18 above the area); one to 19 does.
+    low = check_export(_sim((100, 0)), _box(0, 200, -10, 17), {})
+    high = check_export(_sim((100, 0)), _box(0, 200, -10, 19), {})
+    assert low["checks"]["in_solid"]["count"] == 0
+    assert high["checks"]["in_solid"]["count"] == 1
+
+
+def test_a_share_at_the_limit_passes_and_past_it_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(export_check.LIMITS, "no_floor", 0.25)
+    mesh = CollisionMesh(*_floor(0.0, 0.0, 350.0))
+    at_limit = check_export(_sim((100, 0), (200, 0), (300, 0), (400, 0)), mesh, {})
+    past = check_export(_sim((100, 0), (200, 0), (400, 0), (500, 0)), mesh, {})
+    assert at_limit["checks"]["no_floor"]["share"] == 0.25
+    assert failures(at_limit) == []
+    assert failures(past) != []
+
+
+def test_an_unknown_solid_class_fails_whatever_its_count() -> None:
+    report = check_export(_sim((100, 0)), CollisionMesh(*_floor(0.0)), {"func_mystery_wall": 1})
+    assert report["unknown_classes"] == {"func_mystery_wall": 1}
+    assert failures(report) == [
+        "check_coop: 1 brush entities of class 'func_mystery_wall', which the exporter does not know: add it to the "
+        "solid or the left-out classes in mapgen.geometry.collision"
+    ]
+
+
+@pytest.fixture
+def corpus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("MAPGEN_SIM_CACHE", str(tmp_path / "cache"))
+    folder = tmp_path / "corpus"
+    shutil.copytree(FIXTURES / NAME, folder / NAME)
+    return folder
+
+
+def test_every_export_writes_the_check_report(tmp_path: Path, corpus: Path) -> None:
+    written = export_sources(corpus, tmp_path / "out", [NAME])
+    path = tmp_path / "out" / f"{NAME}{CHECK_SUFFIX}"
+    assert path in written
+    report = json.loads(path.read_text(encoding="utf-8"))
+    assert report["map"] == NAME
+    assert report["areas"] > 0
+    assert failures(report) == []
+
+
+def test_a_failing_export_exits_non_zero_and_says_why(
+    tmp_path: Path, corpus: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setitem(export_check.LIMITS, "off_by_step", -1.0)
+    out = tmp_path / "out"
+    assert main(["sim", "export-regions", "--corpus", str(corpus), "--out", str(out), "--maps", NAME]) == 1
+    error = capsys.readouterr().err
+    assert "the export check failed" in error
+    assert f"{NAME}: off_by_step in" in error
+    assert (out / f"{NAME}{CHECK_SUFFIX}").is_file()
