@@ -33,7 +33,8 @@ from mapgen.report.site_charts import HLine, Series, bar_chart, line_chart, numb
 from mapgen.report.site_observations import observations_section
 from mapgen.sim.curriculum import CURRICULUM, NOISE_SHARE, TERRAIN_KINDS, curriculum_json, noise_band
 from mapgen.sim.curriculum_trainer import best_exam
-from mapgen.sim.metric_help import ARROW, help_for
+from mapgen.sim.metric_help import ARROW, RANGE_SPANS, help_for
+from mapgen.sim.ranges import RANGE_NAMES
 
 STATES: Final = ("not started", "training", "exam pending", "passed", "failed", "capped")
 STATE_MARK: Final = {
@@ -971,6 +972,11 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
         [
             _section("05", "Replays", _replay_links(run, exams, name)),
             _observations_section(run, decl),
+            *(
+                [_section("07", "How does it do at each range?", table)]
+                if exams and (table := _ranges(exams[-1]))
+                else []
+            ),
         ]
     )
     return _page(run, name, "index.html", "".join(body))
@@ -1014,6 +1020,41 @@ def _stopping(exams: list[dict[str, Any]]) -> str:
                 f'<p class="muted">{escape(info.description)}.</p><div class="charts">{"".join(charts)}</div></div>'
             )
     return "".join(groups)
+
+
+RANGE_COLUMNS: Final = (
+    ("hit_rate", "Hit rate", True),
+    ("time_to_first_hit", "Time to first hit (s)", False),
+    ("reach_rate", "Reach rate", True),
+)
+
+
+def _ranges(exam: dict[str, Any]) -> str:
+    """A table of the exam results of each range bucket, with the episode count, for the policy and the scripted
+    benchmark on the hold-out maps. A value that the exam did not measure reads "not measured", never 0."""
+    rows = []
+    for name in RANGE_NAMES:
+        for who, label in (("policy", "policy"), ("scripted", "scripted benchmark")):
+            count = _score(exam, "holdout", who, f"episodes_{name}")
+            if count is None:
+                continue
+            cells = []
+            for family, _, is_share in RANGE_COLUMNS:
+                value = _score(exam, "holdout", who, f"{family}_{name}") if count > 0 else None
+                text = "not measured" if value is None else (f"{value * 100:.1f}%" if is_share else number(value))
+                cells.append(f'<td class="num">{text}</td>')
+            rows.append(
+                f"<tr><td>{escape(name)} ({escape(RANGE_SPANS[name])} units)</td><td>{label}</td>"
+                f'<td class="num">{int(count)}</td>{"".join(cells)}</tr>'
+            )
+    if not rows:
+        return ""
+    head = "".join(f"<th>{escape(label)}</th>" for _, label, _ in RANGE_COLUMNS)
+    return (
+        '<p class="muted">The range is the distance from the bot to its target (or goal) when the episode began.</p>'
+        f"<table><thead><tr><th>Range</th><th>Bot</th><th>Episodes</th>{head}</tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody></table>"
+    )
 
 
 def _extra_sections(exams: list[dict[str, Any]], decl: dict[str, Any]) -> list[str]:

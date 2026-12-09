@@ -25,7 +25,7 @@ import jax.numpy as jnp
 import numpy as np
 from flax import serialization
 
-from mapgen.sim import aimexam
+from mapgen.sim import aimexam, ranges
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Observation, scripted_policy
 from mapgen.sim.level0exam import exam_config
@@ -82,13 +82,16 @@ class AimEnvironment:
         trainer._write_replay(at, played)
         trainer._write_light(at, played)
 
-    def _moving_scores(self, policy: Any, env: Any, seed: int, result: dict[str, float]) -> dict[str, float]:
+    def _moving_scores(
+        self, policy: Any, env: Any, seed: int, result: dict[str, float], pool: list[ranges.RangeEpisode]
+    ) -> dict[str, float]:
         """The scores of the moving kind, and into `result` its lead (`aimexam.lead_angle`) and its share of
         shots on target (`aimexam.fire_on_target`) when a step qualifies.
 
         One rollout gives all of them, so they cost no extra episodes."""
         kinds = jnp.full(env.batch, aimexam.KINDS.index("moving"), jnp.int32)
         played, trace = aimexam.rollout_with_views(jax.random.key(seed), env, policy, kinds)
+        pool.extend(ranges.from_rollout(played, env.dt))
         lead = aimexam.lead_angle(trace)
         result["lead_measured"] = 0.0 if lead is None else 1.0
         if lead is not None:
@@ -106,18 +109,20 @@ class AimEnvironment:
             env = aimexam.aim_config(exam_config(env, "mixed", c.exam_episodes))
         result: dict[str, float] = {}
         returns = []
+        pool: list[ranges.RangeEpisode] = []
         for kind in aimexam.KINDS:
             if kind == "moving":
-                scores = self._moving_scores(policy, env, seed, result)
+                scores = self._moving_scores(policy, env, seed, result, pool)
             else:
-                scores = aimexam.kind_scores(policy, env, seed, kind)
+                scores = aimexam.kind_scores(policy, env, seed, kind, pool)
             result[f"hit_rate_{kind}"] = round(scores["hit_rate"], 4)
             result[f"hit_rate_in_sight_{kind}"] = round(scores["hit_rate_in_sight"], 4)
             result[f"hits_per_visible_second_{kind}"] = round(scores["hits_per_visible_second"], 4)
             result[f"setups_rejected_{kind}"] = scores.get("setups_rejected", 0.0)
             returns.append(scores["return"])
         result["return"] = round(float(np.mean(returns)), 4)
-        return result
+        measured = ranges.summarise(pool, env.steps * env.dt)
+        return {**result, **{k: v for k, v in measured.items() if v is not None}}
 
     def examine(self, checkpoint: bytes) -> dict[str, Any]:
         """This stage's exam of the network in any stage's checkpoint, without training it."""

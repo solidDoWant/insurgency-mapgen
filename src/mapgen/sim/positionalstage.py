@@ -24,7 +24,7 @@ import jax.numpy as jnp
 import numpy as np
 from flax import serialization
 
-from mapgen.sim import positionalexam
+from mapgen.sim import positionalexam, ranges
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Observation
 from mapgen.sim.level0exam import exam_config
@@ -122,8 +122,9 @@ class PositionalEnvironment:
             env = positionalexam.positional_config(exam_config(env, "mixed", c.exam_episodes))
         result: dict[str, float] = {}
         returns = []
+        pool: list[ranges.RangeEpisode] = []
         for kind in positionalexam.KINDS:
-            scores = positionalexam.kind_scores(policy, env, seed, kind)
+            scores = positionalexam.kind_scores(policy, env, seed, kind, pool)
             result[f"hit_rate_{kind}"] = round(scores["hit_rate"], 4)
             result[f"hit_rate_in_sight_{kind}"] = round(scores["hit_rate_in_sight"], 4)
             result[f"hits_per_visible_second_{kind}"] = round(scores["hits_per_visible_second"], 4)
@@ -131,7 +132,8 @@ class PositionalEnvironment:
             result[f"exposed_seconds_{kind}"] = round(scores["exposed_seconds"], 4)
             returns.append(scores["return"])
         result["return"] = round(float(np.mean(returns)), 4)
-        return result
+        measured = ranges.summarise(pool, env.steps * env.dt)
+        return {**result, **{k: v for k, v in measured.items() if v is not None}}
 
     def examine(self, checkpoint: bytes) -> dict[str, Any]:
         """This stage's exam of the network in any stage's checkpoint, without training it."""

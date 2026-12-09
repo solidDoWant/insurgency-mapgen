@@ -27,7 +27,7 @@ from typing import Any, Final
 import jax
 import numpy as np
 
-from mapgen.sim import level0env
+from mapgen.sim import level0env, ranges
 from mapgen.sim.curriculum import (
     FALL_MARGIN,
     REACH_MARGIN,
@@ -76,6 +76,7 @@ def play(policy: Policy, config: Level0Config, seed: int) -> list[dict[str, Any]
     batch = route.shape[0]
     goal_index = np.array([min(int(np.searchsorted(arc[i], goal_distance)), route.shape[1] - 1) for i in range(batch)])
     goals = np.asarray(state.goal)
+    start_distance = np.linalg.norm(goals - np.asarray(state.motors.position)[:, LEARNER], axis=-1)
     maps = config.maps()
     map_ids = np.asarray(state.map_id)
     kinds = [
@@ -102,6 +103,7 @@ def play(policy: Policy, config: Level0Config, seed: int) -> list[dict[str, Any]
     return [
         {
             "kind": kinds[i],
+            "start_distance": float(start_distance[i]),
             "reached": bool(reached[i]),
             "time": float(time[i]),
             "fell": bool(fell[i]),
@@ -130,6 +132,13 @@ def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
         out[f"final_distance_p90{name}"] = round(float(np.percentile(final, 90)), 2)
         out[f"closest_distance{name}"] = round(float(np.median([e["closest_distance"] for e in chosen])), 2)
     out["reach_radius"] = REACH_RADIUS
+    ranged = ranges.summarise(
+        [ranges.RangeEpisode(e["start_distance"], reached=e["reached"]) for e in episodes if "start_distance" in e],
+        0.0,
+        hits=False,
+        reach=True,
+    )
+    out.update({k: v for k, v in ranged.items() if v is not None})
     return dict(sorted(out.items()))
 
 

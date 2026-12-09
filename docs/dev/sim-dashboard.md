@@ -70,6 +70,8 @@ Every exam metric has a plain label, a one-line description and a better directi
 | `closest_distance` | Closest distance to goal | ↓ | Median of the closest distance in units the bot came to its goal in an exam episode (per kind: `KIND regions only`) |
 | `hit_rate` | Hit rate | ↑ | Share of shots that hit the target (per kind: `KIND targets only`) |
 | `hit_rate_in_sight` | Hit rate in sight | ↑ | Share of the shots fired while the target was in sight that hit it (per kind: `KIND targets only`) |
+| `time_to_first_hit` | Time to first hit | ↓ | Mean seconds from the start of an exam episode to the first hit (the whole episode when none) (per kind: `KIND targets only`) |
+| `episodes` | Episodes | ↑ | Number of exam episodes behind the other values (per kind: `KIND only`) |
 | `setups_rejected` | Setups rejected | ↓ | Exam setups redrawn because the target was in sight for too little of the route (per kind: `KIND targets only`) |
 | `fire_on_target` | Shots on target at fire time | ↑ | Share of the shots on the moving target with the view inside its hit box at the moment of the shot |
 | `lead` | Lead on moving targets | ↑ | Degrees the view is ahead of the moving target, mean over the steps where it moved (observed only: bullets are hitscan) |
@@ -82,6 +84,8 @@ Every exam metric has a plain label, a one-line description and a better directi
 | `lives_ratio` | Lives ratio | ↑ | Enemy lives the bots took for each life they lost |
 | `objective_success` | Objectives taken | ↑ | Share of exam rounds where the bots took the objective |
 | `win_rate` | Round win rate | ↑ | Share of exam rounds the bots won |
+
+The exams of the aim, move-and-shoot, positional and movement stages also report their results for each range bucket (`mapgen.sim.ranges`): `close` under 300 units, `mid` 300 to 1000, `long` 1000 to 3000. The range of an episode is the distance from the bot to its target at the start (for movement, to its goal). The keys are `hit_rate_<bucket>`, `time_to_first_hit_<bucket>`, `reach_rate_<bucket>` and `episodes_<bucket>`, where they apply. A bucket with no episode has a count of 0 and no rates, and the stage page shows "not measured" for them, not 0. The stage page lists the buckets with their counts in a section after the replays.
 
 ### Light episode records and re-simulation
 
