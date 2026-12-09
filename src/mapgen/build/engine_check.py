@@ -141,6 +141,15 @@ LADDER_RUN = "ladder"
 LIGHT_RUN = "light"
 LIGHT_STEPS = ("light",)
 LIGHT_BOTS = 1
+# The rounds of light tries the plugin plays without ``mapgen_puppet_measure_light_rounds`` (what
+# ``LIGHT_SECONDS`` plans for, and what the gate runs), and the most it plays.
+LIGHT_DEFAULT_ROUNDS = 3
+MAX_LIGHT_ROUNDS = 30
+# The most rounds one light run plays: 10 rounds are 60 tries of at most 22 game seconds, 330 wall seconds
+# at TIMESCALE, inside the worker's 600 s limit of a run and the plugin's measurement round of 3600 game
+# seconds. More rounds are split into runs named ``light``, ``light-2``, ...
+LIGHT_ROUNDS_PER_RUN = 10
+MAX_LIGHT_RUNS = -(-MAX_LIGHT_ROUNDS // LIGHT_ROUNDS_PER_RUN)
 # The damage lane: the plugin takes at most 8 weapon=ammo pairs and 8 armour items in a run.
 DAMAGE_RUN = "damage"
 DAMAGE_PAIRS_PER_RUN = 8
@@ -176,6 +185,7 @@ RUN_NAMES = (
     *(f"{DAMAGE_RUN}-{number}" for number in range(1, MAX_DAMAGE_RUNS + 1)),
     MAGAZINE_RUN,
     LIGHT_RUN,
+    *(f"{LIGHT_RUN}-{number}" for number in range(2, MAX_LIGHT_RUNS + 1)),
 )
 # The plugin's last line of every run, the fire-control test's included, whether it passed or failed.
 MEASURE_END = "mapgen_puppet measure_done "
@@ -184,6 +194,8 @@ STEP_END = "mapgen_puppet measure step "
 PLUGIN_LINE = "mapgen_puppet "
 # The line of one damage measurement; a damage step of a bolt-action weapon runs longer than STEP_SECONDS.
 DAMAGE_LINE = "mapgen_puppet measure damage "
+# The line of one light try; a light step of many rounds runs longer than STEP_SECONDS.
+LIGHT_LINE = "mapgen_puppet measure light "
 # Wall seconds a run may go without a step ending; at ``TIMESCALE`` that is 480 game seconds.
 STEP_SECONDS = 120.0
 # The plugin writes its measurement lines only to the game log; ``sv_logecho`` copies them to the console.
@@ -257,9 +269,9 @@ GRENADE_SECONDS = 241
 # Not yet measured: the flash step of the pickup run, 24 tries of a settle of 2 game seconds and the
 # flashbang's fuse of 1.8 (the theater's FuseTime), about 94 game seconds at TIMESCALE.
 FLASH_SECONDS = 24
-# Not yet measured: the light run, 9 tries of a settle of 2 game seconds and a watch of up to 20 for the
-# bot's first shot (well above the stock bot_silhouette_readtime_dark of 7), at most 198 game seconds at
-# TIMESCALE.
+# Not yet measured: the light run of LIGHT_DEFAULT_ROUNDS rounds, 18 tries (3 rooms, 2 bot stations) of a
+# settle of 2 game seconds and a watch that ends at the bot's first shot, at most 20 (well above the stock
+# bot_silhouette_readtime_dark of 7). A watch that runs to its end makes the run longer than planned.
 LIGHT_SECONDS = 50
 # Measured: the play of the pickup steps alone on a build-service round server (15 pickups and 6 loads,
 # 2 drop_life tries of a 120 game-second watch, one drop_limit try).
@@ -325,14 +337,15 @@ class RunProgress:
 
     def read(self, line: str, now: float = 0.0) -> bool:
         """Note ``line``, read at clock reading ``now``; whether it shows progress: a step ended, or a
-        damage try wrote its measurement (a step of a slow weapon takes longer than the step limit)."""
+        damage or light try wrote its measurement (a step of a slow weapon, or of many light rounds, takes
+        longer than the step limit)."""
         if PLUGIN_LINE not in line:
             return False
         self.last_line = line
         if self.first_at is None:
             self.first_at = now
         if STEP_END not in line:
-            return DAMAGE_LINE in line
+            return DAMAGE_LINE in line or LIGHT_LINE in line
         self.last_step_at = now
         fields = dict(part.split("=", 1) for part in line.split(STEP_END, 1)[1].split() if "=" in part)
         self.step = f"{fields.get('name', '?')} weapon={fields.get('weapon', '?')} status={fields.get('status', '?')}"
@@ -566,15 +579,18 @@ def plan(
     slots: Mapping[str, tuple[int, int]] | None = None,
     damage: DamageWork | None = None,
     magazine: MagazineSequence | None = None,
+    light_rounds: int | None = None,
 ) -> list[list[EngineRun]]:
     """The lanes of one check; each lane is a list of runs played one after the other.
 
     ``slots`` gives the Security squad slot whose class can carry each weapon
     (:func:`mapgen.build.theater_classes.weapon_slots`), or ``None`` when the theater was not read.
     ``damage`` adds the damage runs and ``magazine`` the magazine run, each put on the lane with the least
-    planned time so far.
+    planned time so far. ``light_rounds`` sets the rounds of light tries; ``None`` keeps the plugin's
+    ``LIGHT_DEFAULT_ROUNDS``.
     """
     names = check_weapons(weapons)
+    light = _light_runs(light_rounds)
     lanes = [
         [_measure_run(f"measure-{number}", (*bodies, *WEAPON_STEPS), lane_weapons, names, slots)]
         for number, (bodies, lane_weapons) in enumerate(_split_measure_work(weapons), start=1)
@@ -638,15 +654,10 @@ def plan(
     ladder = _measure_run(LADDER_RUN, LADDER_STEPS, [aim_range_weapon(weapons)], names, slots)
     lanes.append([grenade, ladder])
     lanes.append([fire_control, pickup])
-    # The light run is fixed work too, so it goes on its lane before the optional runs.
-    light = EngineRun(
-        name=LIGHT_RUN,
-        puppets=MEASURE_PUPPETS,
-        convars=(("mapgen_puppet_measure", "1"), ("mapgen_puppet_measure_steps", ",".join(LIGHT_STEPS))),
-        bots=LIGHT_BOTS,
-    )
-    shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
-    lanes[shortest].append(light)
+    # The light runs are fixed work too, so they go on their lanes before the optional runs.
+    for run in light:
+        shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
+        lanes[shortest].append(run)
     for run in _damage_runs(damage) if damage is not None else []:
         shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
         lanes[shortest].append(run)
@@ -654,6 +665,26 @@ def plan(
         shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
         lanes[shortest].append(magazine.run())
     return lanes
+
+
+def _light_runs(rounds: int | None) -> list[EngineRun]:
+    """The light runs that play ``rounds`` rounds of light tries, at most ``LIGHT_ROUNDS_PER_RUN`` each and
+    as even as can be; ``None`` is one run of the plugin's ``LIGHT_DEFAULT_ROUNDS``."""
+    if rounds is not None and not 1 <= rounds <= MAX_LIGHT_ROUNDS:
+        raise EngineCheckError(f"light rounds must be 1 to {MAX_LIGHT_ROUNDS}, got {rounds}")
+    count = 1 if rounds is None else -(-rounds // LIGHT_ROUNDS_PER_RUN)
+    runs = []
+    for index in range(count):
+        convars: tuple[tuple[str, str], ...] = (
+            ("mapgen_puppet_measure", "1"),
+            ("mapgen_puppet_measure_steps", ",".join(LIGHT_STEPS)),
+        )
+        if rounds is not None:
+            share = rounds // count + (1 if index < rounds % count else 0)
+            convars = (*convars, ("mapgen_puppet_measure_light_rounds", str(share)))
+        name = LIGHT_RUN if index == 0 else f"{LIGHT_RUN}-{index + 1}"
+        runs.append(EngineRun(name=name, puppets=MEASURE_PUPPETS, convars=convars, bots=LIGHT_BOTS))
+    return runs
 
 
 # The planned play of the runs whose work does not depend on the weapons.
@@ -674,7 +705,10 @@ def planned_seconds(lane: Sequence[EngineRun], weapons: Mapping[str, str], damag
     for run in lane:
         total += RUN_START_SECONDS
         convars = dict(run.convars)
-        if run.name in FIXED_RUN_SECONDS:
+        if run.name == LIGHT_RUN or run.name.startswith(f"{LIGHT_RUN}-"):
+            rounds = int(convars.get("mapgen_puppet_measure_light_rounds", LIGHT_DEFAULT_ROUNDS))
+            total += LIGHT_SECONDS * rounds / LIGHT_DEFAULT_ROUNDS
+        elif run.name in FIXED_RUN_SECONDS:
             total += FIXED_RUN_SECONDS[run.name]
         elif run.name.startswith(f"{DAMAGE_RUN}-"):
             armour = len([name for name in convars["mapgen_puppet_measure_armour"].split(",") if name])

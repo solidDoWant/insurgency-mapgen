@@ -85,6 +85,8 @@ The file has the grid rows and the area of each hit group, for each stance (`sta
 
 To log the rounds of every carried magazine after each reload, add `"magazine_sequence": {"weapon": "weapon_m4a1", "upgrades": ["NAME", ...], "pattern": ["fire 5", "reload", "fire 10", "reload"]}` to `options.json`. `upgrades` (7 at most) and `pattern` (16 entries at most, `fire N` with N from 1 to 200, or `reload`, with at least one `reload`) are optional. The pattern above is the default. The rows go into `magazine_sequence` of `measure.json`.
 
+To set the rounds of light tries, add `"light_rounds": N` to `options.json`, with N from 1 to 30. Each round tries every light room from the near bot station and then from the far one. Without the option, the plugin plays 3 rounds; the gate uses this. The full light measurement uses 30 rounds. One run plays at most 10 rounds (`LIGHT_ROUNDS_PER_RUN`), so that it ends inside the worker's limit of 600 s for a run and inside the plugin's measurement round. More rounds are split as evenly as possible into the runs `light`, `light-2` and `light-3`, each on the lane with the least planned time. Each light try counts as progress, so a run is not stopped when its light step takes longer than `STEP_SECONDS`. All the light rows go into `measure.json`.
+
 ## Test the plugin of your branch
 
 The builder image holds a compiled puppet plugin. To test the plugin of your branch instead, add its source to the tar under `plugin/`:
