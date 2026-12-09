@@ -245,7 +245,10 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]
         for shift in _GRID_SHIFTS:
             if not failed:
                 break
-            moved = hullfield.build_field(mesh, box + np.array([shift[0], shift[1], shift[0], shift[1]]), span)
+            # Over the failed links only: a field over the whole tile for each shift would cost most of the build.
+            around = np.concatenate([starts[failed, :2], ends[failed, :2]])
+            near = np.concatenate([around.min(axis=0), around.max(axis=0)]) + np.array([-1.0, -1.0, 1.0, 1.0]) * reach
+            moved = hullfield.build_field(mesh, near + np.array([shift[0], shift[1], shift[0], shift[1]]), span)
             passes[failed] = _walked((moved.floors, moved.free, moved.origin), starts[failed], ends[failed], strides)
             failed = [k for k in failed if not passes[k]]
         # A link the straight walk fails may still be walked through the border of its two areas.
