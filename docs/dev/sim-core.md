@@ -36,6 +36,8 @@ A player in a crouch-only nav area (attribute `CROUCH`) is crouched. Its eye is 
 
 After the movement and the sight of each tick, the batch calls each of its `hooks` with the batch and the sight matrix (rounds by agents by agents). The engagement model and the checkpoint rules plug in here.
 
+With flashbangs on (`ExplosiveFeatures.flash`), the explosives hook keeps a blind state for each agent: `blind_peak` (the strength at the blast, 0 to 1), `blind_from` (the blast tick) and `blind_ticks` (the duration). The JAX core keeps it in the core state, and the NumPy core keeps it in the hook's `state`. `mapgen.sim.explosive_use.blind_strength` gives the strength at a tick. The hook also keeps the stand-in view of each agent (`view_yaw`, `view_from`). [The design](../design/phase-4.md#flashbangs-in-a-round) gives the rules.
+
 ## Ending a round
 
 A round ends when all its agents arrived (unless the batch has `ends_on_arrival=False`), when a hook ends it, or when the time limit is reached. With the checkpoint rules, the rules' round clock ends a round on time, and the batch time limit is only a cap (`docs/dev/sim-rules.md`). Agents have an `alive` flag: a dead agent does not move or see, and `Batch.place` stands agents in an area and makes them alive again. After a round ends, its agents do not move and the core records no more sightings for it.

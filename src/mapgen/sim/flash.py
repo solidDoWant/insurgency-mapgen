@@ -15,7 +15,7 @@ import bisect
 import json
 from functools import cache
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 GOLDEN_FILE: Final = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "engine_golden.json"
 
@@ -94,3 +94,41 @@ def flash_strength(distance: float, angle: float, sight: bool, t: float) -> floa
         return 0.0
     alpha = _bilinear(_grids()[0], distance, abs(angle))
     return alpha / MAX_ALPHA * (1.0 - t / duration)
+
+
+def flash_grids() -> tuple[
+    tuple[float, ...], tuple[float, ...], tuple[tuple[float, ...], ...], tuple[tuple[float, ...], ...]
+]:
+    """The measured distances, the angles, and the alpha / `MAX_ALPHA` and duration grids (distance x angle)."""
+    alpha, duration = _grids()
+    distances, angles = alpha[0], alpha[1]
+    strength = tuple(tuple(alpha[2][(d, a)] / MAX_ALPHA for a in angles) for d in distances)
+    seconds = tuple(tuple(duration[2][(d, a)] for a in angles) for d in distances)
+    return distances, angles, strength, seconds
+
+
+def _axis_weights(xp: Any, axis: Any, x: Any) -> tuple[Any, Any, Any]:
+    """For each value of ``x``: the indices of the axis points around it and the weight of the upper one."""
+    upper = xp.clip(xp.searchsorted(axis, x, side="right"), 1, axis.shape[0] - 1)
+    lower = upper - 1
+    span = xp.maximum(axis[upper] - axis[lower], 1e-9)
+    weight = xp.clip((x - axis[lower]) / span, 0.0, 1.0)
+    return lower, upper, weight
+
+
+def flash_peaks(xp: Any, distance: Any, angle: Any, sight: Any) -> tuple[Any, Any]:
+    """The strength at the blast and the duration in seconds, as `flash_strength` and `flash_duration` give them,
+    for arrays of distances, angles (degrees) and sight. `xp` is `numpy` or `jax.numpy`."""
+    distances, angles, strength, seconds = flash_grids()
+    d_axis = xp.asarray(distances, xp.float32)
+    a_axis = xp.asarray(angles, xp.float32)
+    d0, d1, wd = _axis_weights(xp, d_axis, distance)
+    a0, a1, wa = _axis_weights(xp, a_axis, xp.abs(angle))
+    on = sight & (distance <= FLASH_RADIUS)
+
+    def bilinear(grid: Any) -> Any:
+        near = grid[d0, a0] * (1 - wa) + grid[d0, a1] * wa
+        far = grid[d1, a0] * (1 - wa) + grid[d1, a1] * wa
+        return xp.where(on, near * (1 - wd) + far * wd, 0.0)
+
+    return bilinear(xp.asarray(strength, xp.float32)), bilinear(xp.asarray(seconds, xp.float32))

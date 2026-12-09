@@ -12,11 +12,12 @@ run has none of that feature:
   kind, in their order and numbered again from 0.
 - `stages`: keep only the first this many stages (after `objectives` has chosen them); None keeps all.
 - `teammates`: off, each team keeps only its first agent.
-- `explosives`: the kinds of explosive in play (`ExplosiveFeatures`: `frag`, `smoke`, `launcher`), all off by
-  default. They are not part of the scenario: the environment that plays it adds the explosives hook with
+- `explosives`: the kinds of explosive in play (`ExplosiveFeatures`: `frag`, `smoke`, `launcher`, `flash`), all
+  off by default. They are not part of the scenario: the environment that plays it adds the explosives hook with
   these kinds, and a commander can order a throw only of a kind that is on.
-- `flash`: the switch of flash grenades. The simulator has no flash yet, so it changes nothing today; a
-  stage records it.
+- `flash`: the switch of flashbangs. The level-1 and level-2 environments set `ExplosiveFeatures.flash` from it,
+  so an agent that carries a flashbang can throw one, and a flash blinds the agents that see it
+  (`mapgen.sim.explosive_use`).
 - `loadout_variety`: off, played rounds give every agent the fixed kit of the engine baselines. On, the
   rounds that `mapgen.sim.jaxplay.prepare` plays with it give each agent a class kit sampled from its team's
   classes (`mapgen.sim.jaxplay.sampled_loadouts`), and the engagement model takes that kit's weapon.

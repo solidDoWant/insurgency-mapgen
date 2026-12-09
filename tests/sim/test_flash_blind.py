@@ -1,0 +1,116 @@
+"""Flashbangs in the explosives hooks of both cores: who a flash blinds, how strongly and for how long."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+import pytest
+
+from mapgen.analyze.output import dumps
+from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import explosives
+from mapgen.sim.core import AgentSpec
+from mapgen.sim.explosive_use import KINDS, ExplosiveCommand, ExplosiveFeatures, Explosives, blind_strength
+from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.map import SimMap
+from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
+from tests.sim.support import BACKENDS, new_batch
+
+NO_WALL = CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int))
+FLASH_ON = ExplosiveFeatures(flash=True)
+# More ticks than the flashbang's fuse (grenade_m84, 1.8 s) after a throw at tick 1.
+AFTER_FUSE = 25
+# The measured flash 200 units from the blast (tests/fixtures/engine_golden.json): facing it, alpha 255 for
+# 8.0 s; facing away, alpha 180 for 4.8 s. The eye is 64 units above the floor the grenade lies on, which
+# shortens the durations by a few hundredths of a second.
+FACING_TICKS = 80
+AWAY_TICKS = 48
+AWAY_STRENGTH = 180 / 255
+
+pytestmark = pytest.mark.parametrize("backend", BACKENDS)
+
+
+def _blind_after(
+    backend: str,
+    sim: SimMap,
+    agents: list[AgentSpec],
+    commands: list[ExplosiveCommand],
+    *,
+    features: ExplosiveFeatures = FLASH_ON,
+    ticks: int = AFTER_FUSE,
+) -> tuple[dict[str, np.ndarray[Any, Any]], bytes]:
+    """Each agent's blind state and flashbang count in round 0 after `ticks` ticks, and the played round's
+    document."""
+    tables = explosives.build_tables(sim, NO_WALL)
+    counts = [{"flash": 1}] * len(agents)
+    hook: Any = (JaxExplosives if backend == "jax" else Explosives)(tables, counts, commands, features=features)
+    batch = new_batch(backend, sim, agents, seed=1, rounds=1, time_limit=30.0, hooks=(hook,), ends_on_arrival=False)
+    for _ in range(ticks):
+        batch.step()
+    state = batch.state if backend == "jax" else hook.state
+    blind = {k: np.asarray(state[k])[0] for k in ("blind_peak", "blind_ticks") if k in state}
+    own = batch.hook_state[0] if backend == "jax" else hook.state
+    blind["flashbangs"] = np.asarray(own["count"])[0, :, KINDS.index("flash")]
+    return blind, dumps(batch.document())
+
+
+def _line_up(backend: str) -> dict[str, np.ndarray[Any, Any]]:
+    """A flash in area 5 of the corridor, thrown by the attacker in area 1. The defender in area 3 looks at
+    the nearer attacker, west, so the flash 200 units east is behind it; the attacker in area 7 looks at the
+    defender, west, straight at the flash 200 units away."""
+    agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((3,),)), AgentSpec(ATTACK, ((7,),))]
+    blind, _ = _blind_after(backend, corridor_map(), agents, [ExplosiveCommand(0, 1, 0, "flash", 5)])
+    return blind
+
+
+def test_an_agent_facing_a_flash_is_blinded_longer_and_more_strongly_than_one_facing_away(backend: str) -> None:
+    blind = _line_up(backend)
+    away, facing = 1, 2
+    assert blind["blind_peak"][facing] == pytest.approx(1.0, abs=1e-3)
+    assert blind["blind_ticks"][facing] == FACING_TICKS
+    assert blind["blind_peak"][away] < blind["blind_peak"][facing]
+    assert blind["blind_ticks"][away] < blind["blind_ticks"][facing]
+
+
+def test_an_agent_facing_away_from_a_flash_is_still_blinded_as_measured(backend: str) -> None:
+    blind = _line_up(backend)
+    assert blind["blind_peak"][1] == pytest.approx(AWAY_STRENGTH, abs=1e-3)
+    assert blind["blind_ticks"][1] == AWAY_TICKS
+
+
+def test_an_agent_the_flash_does_not_see_is_not_blinded(backend: str) -> None:
+    # Areas see only the areas up to 3 away: the flash in area 4 sees the thrower in area 1, not the defender
+    # in area 8, 400 units away, well inside the radius.
+    agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((8,),))]
+    blind, _ = _blind_after(backend, corridor_map(sight=3), agents, [ExplosiveCommand(0, 1, 0, "flash", 4)])
+    assert blind["blind_peak"][0] > 0.0
+    assert blind["blind_peak"][1] == 0.0
+    assert blind["blind_ticks"][1] == 0
+
+
+def test_the_blind_state_ends_after_the_flash_duration(backend: str) -> None:
+    blind = _line_up(backend)
+    peak, length = blind["blind_peak"], blind["blind_ticks"]
+    start = np.zeros_like(length)
+    assert blind_strength(np, peak, start, length, 0)[2] == pytest.approx(1.0, abs=1e-3)
+    assert blind_strength(np, peak, start, length, FACING_TICKS // 2)[2] == pytest.approx(0.5, abs=1e-2)
+    assert blind_strength(np, peak, start, length, FACING_TICKS)[2] == 0.0
+
+
+def test_a_flash_switched_off_neither_is_thrown_nor_adds_a_blind_state(backend: str) -> None:
+    agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((3,),))]
+    features = ExplosiveFeatures(frag=True, smoke=True, launcher=True)
+    blind, _ = _blind_after(backend, corridor_map(), agents, [ExplosiveCommand(0, 1, 0, "flash", 5)], features=features)
+    assert sorted(blind) == ["flashbangs"], "no blind state"
+    assert list(blind["flashbangs"]) == [1, 1], "the flashbang stays in the thrower's hand"
+
+
+def test_a_flash_round_plays_the_same_bytes_twice(backend: str) -> None:
+    agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((3,),)), AgentSpec(ATTACK, ((7,),))]
+
+    def played() -> tuple[bytes, bytes]:
+        blind, document = _blind_after(backend, corridor_map(), agents, [ExplosiveCommand(0, 1, 0, "flash", 5)])
+        return document, b"".join(v.tobytes() for v in blind.values())
+
+    assert played() == played()

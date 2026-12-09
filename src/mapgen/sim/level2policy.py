@@ -40,7 +40,9 @@ ROUTES: Final = 8
 POSTURES: Final = 5
 DELAY_STEP: Final = 1.0  # seconds per start-delay class
 DELAYS: Final = 8
-UTILITIES: Final = 1 + len(KINDS)
+# None, or one of the kinds the commander can order: the first three of `KINDS` (frag, smoke, launcher). The
+# commander orders no flashbang, so the head keeps its size.
+UTILITIES: Final = 1 + KINDS.index("launcher") + 1
 SYNCS: Final = GROUPS + 1
 HEAD_SIZES: Final = (GROUPS, SLOTS + 1, ROUTES + 1, POSTURES, DELAYS, SYNCS, UTILITIES, SLOTS + 1)
 HEAD_NAMES: Final = ("group", "area", "route", "posture", "delay", "sync", "utility", "utility_area")
