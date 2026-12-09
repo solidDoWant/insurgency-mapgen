@@ -247,6 +247,20 @@ def passed_once(runs: list[dict]) -> bool:
     )
 
 
+def ran_green(runs: list[dict], stages: set[str]) -> bool:
+    """True when every stage in `stages` (check run names) finished green in some run of the commit.
+
+    Stage selection can leave a stage out of a master run altogether, with no check run and no selective
+    line. Such a green run proves nothing about that stage, so it must not end a row of red commits."""
+    return all(
+        any(
+            r.get("name") == name and (r.get("conclusion") or "").lower() == "success" and not is_superseded(r)
+            for r in runs
+        )
+        for name in stages
+    )
+
+
 def infra_runs(runs: list[dict]) -> list[str]:
     """The names of the push runs on one commit that failed for infrastructure reasons, oldest first."""
     found = []
@@ -440,17 +454,18 @@ class MasterGuard:
     def first_red(self, commits: list[str], newest_red: str, verdict: dict) -> tuple[str, list[str]]:
         """The merge that broke master, and the commits passed over because their run was cancelled.
 
-        The row of red commits ends at `newest_red`; a green full run ends it. A green selective run does not
-        end it: it ran only some tests. Pending commits and commits that failed for infrastructure reasons are
+        The row of red commits ends at `newest_red`; a green full run that ran the failing stages ends it. A green
+        selective run does not end it: it ran only some tests. Nor does a green run that left a failing stage out. Pending commits and commits that failed for infrastructure reasons are
         passed over. The culprit is the oldest commit of the row that failed a test, or whose cancelled or
         selective run hides a failure: such a commit counts only when its merge changed a file a failing test
         depends on."""
+        failed = {STAGE_PREFIX + stage["name"] for stage in verdict["stages"]}
         row: list[tuple[str, dict]] = [(newest_red, verdict)]
         for sha in commits[commits.index(newest_red) + 1 :]:
             older_runs = self.gh.commit_check_runs(sha)
             older = classify(older_runs)
             if older["kind"] == "success" or passed_once(older_runs):
-                if not is_selective(older_runs):
+                if not is_selective(older_runs) and ran_green(older_runs, failed):
                     break
                 older = {"kind": "selective"}
             row.append((sha, older))

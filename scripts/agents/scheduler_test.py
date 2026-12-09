@@ -1858,6 +1858,28 @@ class MasterGuardTest(unittest.TestCase):
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.C))
 
+    def lint_only_green(self, n, run):
+        # A run that skipped the sim stage under stage selection: no sim check run, and no selective marker.
+        return [push_run(n, "success", run), stage_run(n + 1, "lint", "success", "lint passed", run)]
+
+    def test_a_run_that_skipped_the_failing_stage_does_not_end_the_row_of_red_commits(self):
+        head, armour, later, middle, culprit, old = ("1" * 40, "2" * 40, "3" * 40, "4" * 40, "5" * 40, "6" * 40)
+        sim_red = red(90, "run-head", stage="sim", text=UNIT_FAILED)
+        gh = FakeGuardGitHub(
+            [head, armour, later, middle, culprit, old],
+            {head: sim_red, armour: self.lint_only_green(70, "run-armour"), later: self.lint_only_green(60, "run-later"),
+             middle: self.lint_only_green(50, "run-middle"), culprit: self.lint_only_green(40, "run-culprit"),
+             old: green(1, "run-old") + [stage_run(5, "sim", "success", "sim passed", "run-old")]},
+        )
+        # Only the culprit's merge, and the armour merge through the closure, change an input of the test.
+        gh.changes[culprit] = (old, ["tests/sim/test_walk.py"])
+        gh.changes[armour] = (later, ["tests/sim/test_walk.py"])
+        gh.changes[later] = (middle, ["docs/user/x.md"])
+        gh.changes[middle] = (culprit, ["docs/user/x.md"])
+        gh.changes[head] = (armour, ["docs/user/x.md"])
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", culprit))
+
     def test_a_green_full_run_on_top_means_master_is_green(self):
         n = "e" * 40
         gh = FakeGuardGitHub([n, self.C, self.B], {n: green(40, "run-n"), self.C: red(10, "run-c"),
