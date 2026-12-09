@@ -2,9 +2,10 @@
 
 `tests/conftest.py` feeds each backend compile (or cache load) in from JAX's monitoring events. The seconds
 are wall time, so they grow with the CPU load of the CI node and only feed the top list. The budget compares
-the number of programs a test compiles or loads, which does not depend on the load or on the cache state. The
-baseline is a JSON file in the JAX cache folder, so the golden cache of the last good master run carries it
-to pull request runs.
+the number of programs a test compiles for the first time (persistent cache misses). A cache load is not
+counted: it depends on which tests ran earlier in the same worker, and a fast-lane run runs only a subset. The
+count does not depend on the CPU load. The baseline is a JSON file in the JAX cache folder, so the golden
+cache of the last good master run carries it to pull request runs.
 """
 
 from __future__ import annotations
@@ -53,7 +54,7 @@ def over_budget(counts: dict[str, int], baseline: dict[str, float], budget: floa
 
 
 def baseline_path(cache_dir: str, stage: str) -> Path:
-    return Path(cache_dir) / "compile-counts" / f"{stage}.json"
+    return Path(cache_dir) / "compile-misses" / f"{stage}.json"
 
 
 def load_baseline(path: Path) -> dict[str, float]:
@@ -82,9 +83,14 @@ _failures: list[str] = []
 
 
 def record(duration_secs: float) -> None:
-    """Add a compile to the test that is running."""
+    """Add the seconds of a backend compile or cache load to the test that is running."""
     if _current_test:
         _seconds[_current_test] = _seconds.get(_current_test, 0.0) + duration_secs
+
+
+def record_miss() -> None:
+    """Count a program the persistent cache did not have, for the test that is running."""
+    if _current_test:
         _counts[_current_test] = _counts.get(_current_test, 0) + 1
 
 

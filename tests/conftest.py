@@ -171,6 +171,7 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
 # cache entries were evicted shows it here as misses and compile seconds, not only as a slower stage.
 _jax_compiles: dict[str, float] = {"hits": 0, "misses": 0, "compiles": 0, "compile_seconds": 0.0}
 _JAX_EVENTS = {"/jax/compilation_cache/cache_hits": "hits", "/jax/compilation_cache/cache_misses": "misses"}
+_JAX_MISS_EVENT = "/jax/compilation_cache/cache_misses"
 _JAX_COMPILE_DURATION = "/jax/core/compile/backend_compile_duration"
 _jax_listening = False
 
@@ -179,6 +180,8 @@ def _on_jax_event(event: str, **_: object) -> None:
     name = _JAX_EVENTS.get(event)
     if name:
         _jax_compiles[name] += 1
+    if event == _JAX_MISS_EVENT:
+        compile_budget.record_miss()
 
 
 def _on_jax_duration(event: str, duration_secs: float, **_: str | int) -> None:
