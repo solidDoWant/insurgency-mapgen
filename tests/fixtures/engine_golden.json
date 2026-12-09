@@ -754,109 +754,109 @@
       "expected": 1082.9,
       "name": "grenade.weapon_anm14.overhand.0.0.distance",
       "status": "measured",
-      "tolerance": 60
+      "tolerance": 30
     },
     {
       "expected": 566.0,
       "name": "grenade.weapon_anm14.overhand.2.5.distance",
       "status": "measured",
-      "tolerance": 60
+      "tolerance": 30
     },
     {
       "expected": 1201.1,
       "name": "grenade.weapon_anm14.underhand.0.0.distance",
       "status": "measured",
-      "tolerance": 60
+      "tolerance": 30
     },
     {
       "expected": 1203.6,
       "name": "grenade.weapon_f1.overhand.0.0.distance",
       "status": "measured",
-      "tolerance": 108
+      "tolerance": 117
     },
     {
-      "expected": 1258.2,
+      "expected": 1257.2,
       "name": "grenade.weapon_f1.overhand.2.5.distance",
       "status": "measured",
-      "tolerance": 60
+      "tolerance": 75
     },
     {
       "expected": 1262.5,
       "name": "grenade.weapon_f1.underhand.0.0.distance",
       "status": "measured",
-      "tolerance": 60
+      "tolerance": 70
     },
     {
-      "expected": 1521.7,
+      "expected": 1495.9,
       "name": "grenade.weapon_m18.overhand.0.0.distance",
       "status": "measured",
-      "tolerance": 60
+      "tolerance": 39
     },
     {
-      "expected": 1432.6,
+      "expected": 1415.5,
       "name": "grenade.weapon_m18.overhand.2.5.distance",
       "status": "measured",
-      "tolerance": 60
+      "tolerance": 30
     },
     {
-      "expected": 1383.2,
+      "expected": 1366.4,
       "name": "grenade.weapon_m18.underhand.0.0.distance",
       "status": "measured",
-      "tolerance": 60
+      "tolerance": 30
     },
     {
-      "expected": 1348.1,
+      "expected": 1343.1,
       "name": "grenade.weapon_m67.overhand.0.0.distance",
       "status": "measured",
-      "tolerance": 60
+      "tolerance": 88
     },
     {
-      "expected": 1326.5,
+      "expected": 1314.2,
       "name": "grenade.weapon_m67.overhand.2.5.distance",
       "status": "measured",
-      "tolerance": 60
+      "tolerance": 63
     },
     {
       "expected": 1260.6,
       "name": "grenade.weapon_m67.underhand.0.0.distance",
       "status": "measured",
-      "tolerance": 60
+      "tolerance": 50
     },
     {
-      "expected": 1055.9,
+      "expected": 1054.7,
       "name": "grenade.weapon_m84.overhand.0.0.distance",
       "status": "measured",
-      "tolerance": 60
+      "tolerance": 30
     },
     {
       "expected": 598.1,
       "name": "grenade.weapon_m84.overhand.2.5.distance",
       "status": "measured",
-      "tolerance": 60
+      "tolerance": 30
     },
     {
-      "expected": 1159.2,
+      "expected": 1160.1,
       "name": "grenade.weapon_m84.underhand.0.0.distance",
       "status": "measured",
-      "tolerance": 60
+      "tolerance": 30
     },
     {
       "expected": 461.8,
       "name": "grenade.weapon_molotov.overhand.0.0.distance",
       "status": "measured",
-      "tolerance": 60
+      "tolerance": 30
     },
     {
       "expected": 461.8,
       "name": "grenade.weapon_molotov.overhand.2.5.distance",
       "status": "measured",
-      "tolerance": 60
+      "tolerance": 30
     },
     {
       "expected": 461.8,
       "name": "grenade.weapon_molotov.underhand.0.0.distance",
       "status": "measured",
-      "tolerance": 60
+      "tolerance": 30
     },
     {
       "name": "grenade_cancel.weapon_anm14.switch.detonated",
@@ -1316,15 +1316,14 @@
       "status": "pending"
     },
     {
-      "expected": 7.55,
       "name": "light.bright.near.first_shot",
-      "status": "measured",
-      "tolerance": 7.51
+      "reason": "the light measurement of 30 rounds sets this value; 3 tries per room and station is too few to tell a stock-bot miss from a rule",
+      "status": "pending"
     },
     {
-      "expected": "yes",
       "name": "light.bright.near.shot",
-      "status": "measured"
+      "reason": "the light measurement of 30 rounds sets this value; 3 tries per room and station is too few to tell a stock-bot miss from a rule",
+      "status": "pending"
     },
     {
       "name": "light.dark.far.first_shot",
@@ -1335,15 +1334,14 @@
       "status": "pending"
     },
     {
-      "expected": 7.55,
       "name": "light.dark.near.first_shot",
-      "status": "measured",
-      "tolerance": 7.51
+      "reason": "the light measurement of 30 rounds sets this value; 3 tries per room and station is too few to tell a stock-bot miss from a rule",
+      "status": "pending"
     },
     {
-      "expected": "yes",
       "name": "light.dark.near.shot",
-      "status": "measured"
+      "reason": "the light measurement of 30 rounds sets this value; 3 tries per room and station is too few to tell a stock-bot miss from a rule",
+      "status": "pending"
     },
     {
       "name": "light.medium.far.first_shot",
@@ -1354,15 +1352,14 @@
       "status": "pending"
     },
     {
-      "expected": 7.55,
       "name": "light.medium.near.first_shot",
-      "status": "measured",
-      "tolerance": 7.51
+      "reason": "the light measurement of 30 rounds sets this value; 3 tries per room and station is too few to tell a stock-bot miss from a rule",
+      "status": "pending"
     },
     {
-      "expected": "yes",
       "name": "light.medium.near.shot",
-      "status": "measured"
+      "reason": "the light measurement of 30 rounds sets this value; 3 tries per room and station is too few to tell a stock-bot miss from a rule",
+      "status": "pending"
     },
     {
       "expected": 48.0,

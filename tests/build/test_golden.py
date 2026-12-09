@@ -329,19 +329,43 @@ def test_the_committed_golden_values_hold_the_frag_fuse_and_the_molotov_cancel(
     assert [report[name] for name in names] == results
 
 
-def _f1_throw_result(distance: float) -> str:
+def _throw_result(weapon: str, distance: float, mode: str = "overhand", cook: str = "0.0") -> str:
+    name = f"grenade.{weapon}.{mode}.{cook}.distance"
     golden = json.loads(GOLDEN_FILE.read_text(encoding="utf-8"))
-    measure = {"grenade": [{"weapon": "weapon_f1", "mode": "overhand", "cook": 0.0, "distance": distance}]}
-    entries = [v for v in golden["values"] if v["name"] == "grenade.weapon_f1.overhand.0.0.distance"]
+    measure = {"grenade": [{"weapon": weapon, "mode": mode, "cook": float(cook), "distance": distance}]}
+    entries = [v for v in golden["values"] if v["name"] == name]
     report = compare(_golden(*entries), measure, None)
-    return str(_results(report)["grenade.weapon_f1.overhand.0.0.distance"])
+    return str(_results(report)[name])
 
 
-@pytest.mark.parametrize("distance", [1275.1, 1203.6, 1095.6, 1311.6])
-def test_f1_overhand_throw_passes_inside_the_measured_spread(distance: float) -> None:
-    assert _f1_throw_result(distance) == "ok"
+# The values that the engine checks gave for the same throw, one tuple for each check.
+OBSERVED_THROWS = [
+    ("weapon_f1", "overhand", "0.0", [1275.1, 1203.6, 1281.3]),
+    ("weapon_m67", "overhand", "0.0", [1348.1, 1343.1, 1284.7]),
+    ("weapon_m67", "overhand", "2.5", [1326.5, 1314.2, 1272.4]),
+    ("weapon_f1", "overhand", "2.5", [1258.2, 1207.5, 1257.2]),
+]
 
 
-@pytest.mark.parametrize("distance", [1095.5, 1311.7])
-def test_f1_overhand_throw_fails_outside_the_measured_spread(distance: float) -> None:
-    assert _f1_throw_result(distance) == "mismatch"
+@pytest.mark.parametrize(("weapon", "mode", "cook", "distances"), OBSERVED_THROWS)
+def test_a_grenade_throw_passes_at_every_distance_that_a_check_gave(
+    weapon: str, mode: str, cook: str, distances: list[float]
+) -> None:
+    assert [_throw_result(weapon, d, mode, cook) for d in distances] == ["ok"] * len(distances)
+
+
+@pytest.mark.parametrize(
+    ("weapon", "distance", "result"),
+    [
+        ("weapon_f1", 1086.6, "ok"),
+        ("weapon_f1", 1086.5, "mismatch"),
+        ("weapon_f1", 1320.6, "ok"),
+        ("weapon_f1", 1320.7, "mismatch"),
+        ("weapon_m67", 1255.1, "ok"),
+        ("weapon_m67", 1255.0, "mismatch"),
+        ("weapon_m67", 1431.1, "ok"),
+        ("weapon_m67", 1431.2, "mismatch"),
+    ],
+)
+def test_a_grenade_throw_fails_just_outside_its_tolerance(weapon: str, distance: float, result: str) -> None:
+    assert _throw_result(weapon, distance) == result
