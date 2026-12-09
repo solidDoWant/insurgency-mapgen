@@ -247,18 +247,76 @@ def test_the_stage_exam_reports_the_lead_on_the_moving_target_for_both_players_a
 SPLITS = ("training", "holdout")
 
 
-def test_the_aim_stage_declares_a_lead_rule_that_does_not_gate_the_pass() -> None:
-    rule = next(r for r in LEVEL0_AIM.as_json()["rules"] if r["metric"] == "lead")  # type: ignore[attr-defined]
-    assert rule["gate"] is False
-    assert rule["count_key"] == "lead_measured"
+def test_the_lead_is_an_observation_and_the_shots_on_target_are_a_rule_within_noise_of_the_scripted_share() -> None:
+    document = LEVEL0_AIM.as_json()
+    assert "lead" in [m["key"] for m in document["metrics"]]  # type: ignore[attr-defined]
+    assert [r for r in document["rules"] if r["metric"] == "lead"] == []  # type: ignore[attr-defined]
+    rule = next(r for r in document["rules"] if r["metric"] == "fire_on_target")  # type: ignore[attr-defined]
+    assert rule["gate"] is True
+    assert rule["count_key"] == "fire_measured"
     rates = {f"hit_rate_in_sight_{kind}": 0.5 for kind in aimexam.KINDS}
-    base = {"policy": {**rates, "return": 1.0}, "scripted": rates, "spread": {}}
-    exam = {s: {**base, "policy": {**base["policy"], "lead": -5.0, "lead_measured": 1.0}} for s in SPLITS}
-    without = {s: {**base, "policy": {**base["policy"], "lead": 5.0, "lead_measured": 1.0}} for s in SPLITS}
+
+    def exam(share: float) -> dict[str, Any]:
+        policy = {**rates, "return": 1.0, "fire_on_target": share, "fire_measured": 1.0}
+        scripted = {**rates, "fire_on_target": 0.70, "fire_measured": 1.0}
+        return {s: {"policy": policy, "scripted": scripted, "spread": {}} for s in SPLITS}
+
     warm = {s: {"policy": {"return": 0.0}} for s in SPLITS}
-    assert LEVEL0_AIM.margin(exam, warm) is not None
-    assert LEVEL0_AIM.margin(exam, warm) == LEVEL0_AIM.margin(without, warm)
-    assert LEVEL0_AIM.rank(exam, warm) == LEVEL0_AIM.rank(without, warm)
+    # Exactly the noise below the scripted share passes, and a hair more fails.
+    assert LEVEL0_AIM.margin(exam(0.65), warm) is not None
+    assert LEVEL0_AIM.margin(exam(0.65), warm) >= -1e-9  # type: ignore[operator]
+    assert LEVEL0_AIM.margin(exam(0.64), warm) < -1e-9  # type: ignore[operator]
+
+
+def _shots_trace(
+    offset_degrees: float, distance: float = 1000.0, *, fire: bool = True, in_sight: bool = True
+) -> aimexam.ViewTrace:
+    """A bot at the origin facing a still target `distance` away; the view is `offset_degrees` off in yaw."""
+    steps = 6
+    target = np.zeros((steps, 1, 3))
+    target[:, 0, 0] = distance
+    return aimexam.ViewTrace(
+        np.full((steps, 1), offset_degrees),
+        np.zeros((steps, 1)),
+        np.zeros((steps, 1, 3)),
+        target,
+        np.full((steps, 1), in_sight),
+        np.ones((steps, 1), dtype=bool),
+        np.full((steps, 1), fire),
+    )
+
+
+def test_a_shot_offset_is_the_view_error_in_target_sizes_so_it_means_the_same_at_any_distance() -> None:
+    for distance in (250.0, 1000.0, 5000.0):
+        size = np.degrees(np.arctan2(aimexam.HIT_BOX_RADIUS, distance))
+        offsets = aimexam.fire_offsets(_shots_trace(0.5 * size, distance))
+        assert offsets.tolist() == pytest.approx([0.5] * 5)
+        assert aimexam.fire_on_target(_shots_trace(0.9 * size, distance)) == 1.0
+        assert aimexam.fire_on_target(_shots_trace(1.1 * size, distance)) == 0.0
+
+
+def test_the_same_view_error_is_on_target_near_and_off_target_far() -> None:
+    assert aimexam.fire_on_target(_shots_trace(2.0, 250.0)) == 1.0
+    assert aimexam.fire_on_target(_shots_trace(2.0, 3000.0)) == 0.0
+
+
+def test_only_steps_with_the_trigger_held_and_the_target_in_sight_count_as_shots() -> None:
+    assert aimexam.fire_on_target(_shots_trace(0.0, fire=False)) is None
+    assert aimexam.fire_on_target(_shots_trace(0.0, in_sight=False)) is None
+    unrecorded = _shots_trace(0.0)._replace(fire=None)
+    assert aimexam.fire_on_target(unrecorded) is None
+
+
+def test_the_stage_exam_reports_the_share_of_shots_on_target_for_both_players() -> None:
+    env = _environment()
+    exam = env.exam(env.start(None))
+    for split in ("training", "holdout"):
+        for who in ("policy", "scripted"):
+            entry = exam[split][who]
+            assert entry["fire_measured"] in (0.0, 1.0)
+            assert ("fire_on_target" in entry) == (entry["fire_measured"] == 1.0)
+            assert 0.0 <= entry.get("fire_on_target", 0.0) <= 1.0
+    assert any("fire_on_target" in exam[s]["scripted"] for s in ("training", "holdout"))
 
 
 def _scripted_lead(decision_noise: float) -> float:

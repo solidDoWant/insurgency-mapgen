@@ -87,9 +87,16 @@ FAMILIES: Final[tuple[Family, ...]] = (
         ", {kind} targets only",
     ),
     Family(
+        "fire_on_target",
+        "Shots on target at fire time",
+        "Share of the shots on the moving target with the view inside its hit box at the moment of the shot{scope}",
+        "higher",
+    ),
+    Family(
         "lead",
         "Lead on moving targets",
-        "Degrees the view is ahead of the moving target, mean over the steps where it moved{scope}",
+        "Degrees the view is ahead of the moving target, mean over the steps where it moved"
+        " (observed only: bullets are hitscan){scope}",
         "higher",
     ),
     Family(

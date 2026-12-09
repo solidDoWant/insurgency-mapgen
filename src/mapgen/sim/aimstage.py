@@ -83,15 +83,20 @@ class AimEnvironment:
         trainer._write_light(at, played)
 
     def _moving_scores(self, policy: Any, env: Any, seed: int, result: dict[str, float]) -> dict[str, float]:
-        """The scores of the moving kind, and into `result` its lead (`aimexam.lead_angle`) when a step qualifies.
+        """The scores of the moving kind, and into `result` its lead (`aimexam.lead_angle`) and its share of
+        shots on target (`aimexam.fire_on_target`) when a step qualifies.
 
-        One rollout gives both, so the lead costs no extra episodes."""
+        One rollout gives all of them, so they cost no extra episodes."""
         kinds = jnp.full(env.batch, aimexam.KINDS.index("moving"), jnp.int32)
         played, trace = aimexam.rollout_with_views(jax.random.key(seed), env, policy, kinds)
         lead = aimexam.lead_angle(trace)
         result["lead_measured"] = 0.0 if lead is None else 1.0
         if lead is not None:
             result["lead"] = round(lead, 4)
+        on_target = aimexam.fire_on_target(trace)
+        result["fire_measured"] = 0.0 if on_target is None else 1.0
+        if on_target is not None:
+            result["fire_on_target"] = round(on_target, 4)
         return aimexam.aim_scores(played, env)
 
     def _score(self, policy: Any, holdout: bool, seed: int) -> dict[str, float]:
