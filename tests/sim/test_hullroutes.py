@@ -188,3 +188,19 @@ def test_a_link_whose_walk_slides_around_a_pillar_is_passable() -> None:
     grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
     centers = np.array([[0.0, 0.0, 0.0], [140.0, 140.0, 0.0]], np.float32)
     assert hullroutes.passable_links(grid, centers, [(0, 1), (1, 0)]).tolist() == [True, True]
+
+
+def test_only_stages_the_hull_cuts_off_are_warned_about(caplog: pytest.LogCaptureFixture) -> None:
+    source = _yard("yard_coop")
+    assert source.mesh is not None
+    spawn = SimZone("spawn", 2, (), (0,))
+
+    def stage(index: int, objective: int) -> SimStage:
+        return SimStage(index, SimObjective("cache", (0.0, 0.0, 0.0), (objective,)), spawn, None)
+
+    # Area 5 stands inside the first crate; no nav link at all leads to area 999.
+    sim = replace(source.sim, stages=(stage(0, 5), stage(1, 999)))
+    with caplog.at_level("WARNING", logger="mapgen.sim.hullroutes"):
+        with_hull_links(sim, source.mesh)
+    warned = [r.getMessage() for r in caplog.records if "no walk" in r.getMessage()]
+    assert warned == ["yard_coop stage 0: no walk the hull passes leads from the attacker spawn to the objective"]

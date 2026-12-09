@@ -204,7 +204,8 @@ def with_hull_links(sim: SimMap, mesh: CollisionMesh, cache: Path | None = None)
     total = len({(e.source, e.target) for e in sim.edges})
     logger.info("route links of %s: %d of %d left out (the hull cannot pass them)", sim.map_name, len(blocked), total)
     checked = replace(sim, blocked_links=blocked)
-    for stage in cut_off_stages(checked):
+    # A stage the nav mesh alone already leaves without a walk is not the hull's doing.
+    for stage in sorted(set(cut_off_stages(checked)) - set(cut_off_stages(sim))):
         logger.warning(
             "%s stage %d: no walk the hull passes leads from the attacker spawn to the objective", sim.map_name, stage
         )
