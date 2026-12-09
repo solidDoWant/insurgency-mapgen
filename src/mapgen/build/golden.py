@@ -22,6 +22,11 @@ missing) tested nothing: a gate that never holds a shot gives the same counts. E
 value of the golden file then has the result ``teammate_never_in_line``, which fails the check whatever
 the value's status.
 
+A light row in which the bot fired in none of its tries (``shot`` is ``no``, with at least one try) has no
+``first_shot``. The golden value ``light.AREA.STATION.first_shot`` then has the result ``not_observed``:
+it is reported and does not fail the check, because a short check can have a room without a shot by
+chance. A room with no light row, or a light row with no tries, still has the result ``missing``.
+
 The aim test is one entry with the same statuses: it passes when the aim document passes. An aim
 document with no view or with a planned view in ``missing``, or no aim document, has no data. The
 aim-distance test is the entry ``aim_range``, the same way: it passes when ``mapgen.build.aim_range_check``
@@ -104,6 +109,17 @@ _SLIDE_THRESHOLDS = ("sprint", "gap")
 # Row keys that a measure document written before the key existed leaves out, with the value that the
 # absence means: a light row without a station is from the near station, as a light line without one is.
 _KEY_DEFAULTS = {("light", "station"): LIGHT_DEFAULT_STATION}
+
+
+def _unshot_lights(measure: Mapping[str, object]) -> set[str]:
+    """The names of the ``first_shot`` values of the light rows with tries and no shot in any of them."""
+    names: set[str] = set()
+    for row in _rows(measure, "light"):
+        tries = row.get("tries")
+        if row.get("shot") == "no" and isinstance(tries, int) and not isinstance(tries, bool) and tries > 0:
+            station = row.get("station", LIGHT_DEFAULT_STATION)
+            names.add(f"light.{row.get('area')}.{station}.first_shot")
+    return names
 
 
 class GoldenError(ValueError):
@@ -245,6 +261,7 @@ def compare(
     if len(set(names)) != len(names):
         raise GoldenError("golden: a value is listed twice")
     actuals = flatten(measure)
+    unshot = _unshot_lights(measure)
     range_verdict = None if aim_range is None else aim_range_check.check(aim_range)
     control = measure.get(FIRE_CONTROL)
     never_in_line = isinstance(control, Mapping) and not _positive(control.get("in_line_commands"))
@@ -268,11 +285,8 @@ def compare(
         elif status == "known_failure":
             result = "now_passes" if right else "known_failure"
         elif actual is None:
-            result = (
-                "no_data"
-                if (name == AIM and aim is not None) or (name == AIM_RANGE and aim_range is not None)
-                else "missing"
-            )
+            has_data = (name == AIM and aim is not None) or (name == AIM_RANGE and aim_range is not None)
+            result = "no_data" if has_data else "not_observed" if name in unshot else "missing"
         else:
             result = "ok" if right else "mismatch"
         results.append(
