@@ -17,7 +17,10 @@ the two must agree, so a wrong measurement or a wrong theater reading shows up:
   curve at that value scales the damage (``TraceBullet`` in server_srv.so, sha256
   5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483, at 0x2129fe and 0x212d4e); a bullet whose
   ``PenetrationPower`` at the distance does not exceed the loss stops in the plate, and its row is reported.
-  The measured loss must be within ``DAMAGE_TOLERANCE`` health point of it (rounding). The theater does not
+  The engine reports the loss as a whole number: ``CINSPlayer::OnTakeDamage`` adds 0.5 to the damage and
+  truncates (at 0x6a04ea of the same library), so the expected value is rounded the same way
+  (``engine_damage``), and the measured loss must be within ``DAMAGE_TOLERANCE`` health point of that whole
+  number. The theater does not
   settle how the hit group factors combine, which the measurement checks: a row whose curve or any needed
   factor the theater does not set, or that has no counted try, is reported with its measured value and the
   result ``reported``, which neither passes nor fails.
@@ -127,6 +130,11 @@ def curve_at(values: Mapping[str, float], distance: float, prefix: str = CURVE_P
     return points[-1][1]
 
 
+def engine_damage(damage: float) -> int:
+    """The whole health points the engine takes off for ``damage``: it adds 0.5 and truncates."""
+    return math.floor(damage + 0.5)
+
+
 def _damage_rows(theater: Mapping[str, object], measure: Mapping[str, object]) -> list[dict[str, object]]:
     damage = measure.get("damage") or []
     if not isinstance(damage, list):
@@ -172,7 +180,7 @@ def _damage_rows(theater: Mapping[str, object], measure: Mapping[str, object]) -
         if want is None or lost is None:
             result = "reported"
         else:
-            result = "ok" if abs(lost - want) <= DAMAGE_TOLERANCE else "mismatch"
+            result = "ok" if abs(lost - engine_damage(want)) <= DAMAGE_TOLERANCE else "mismatch"
         rows.append(
             {
                 "weapon": str(item["weapon"]),

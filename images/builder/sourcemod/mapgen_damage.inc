@@ -17,19 +17,19 @@
 //   target is a teammate, so the try sets mp_friendlyfire to 1 and mp_friendlyfire_damage (the factor the
 //   game puts on a teammate's damage: a measured run's arm and chest hits were a quarter of the theater's)
 //   to 1 for the step and puts both back after; the damage_setup line logs the values the step runs with.
-// - Armour: the plugin removes all of the target's gear (CINSPlayer::RemoveAllGear) and sets every entry of
-//   m_EquippedGear (the gear ids that tug2's LoadoutSaver.sp reads) to DAMAGE_NO_GEAR, the value that
-//   CINSPlayer::RemoveGear writes into an empty slot (server_srv.so, sha256
-//   5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483, at 0x69b43f). For an armour try it
+// - Armour: the plugin removes all of the target's gear (CINSPlayer::RemoveAllGear). For an armour try it
 //   then equips the item with the game's give_gear command, which takes a theater gear name. The game
 //   runs a command that a client sends only when the command has FCVAR_GAMEDLL_FOR_REMOTE_CLIENTS
 //   (the inventory_* commands the puppet buys with have it, give_gear does not), and give_gear only with
 //   sv_cheats on, so the try adds the flag and turns sv_cheats on for the command and puts both back at
-//   once. The target wears armour when an entry of m_EquippedGear is a gear id (not DAMAGE_NO_GEAR); a try
-//   whose equip or removal does not hold fails with no_armour. The entries are whole ints in memory (the
-//   game writes 4 bytes, stride 4), but SetEntProp and GetEntProp on the network prop use its sent width,
-//   unsigned, which holds no -1: every no-armour try of a measured run read its emptied slots back as gear
-//   ids. So the plugin reads and writes the entries as 4-byte data at the prop's offset.
+//   once. The target wears armour when CINSPlayer::GetGearInSlot gives a gear id (not DAMAGE_NO_GEAR, the
+//   value that CINSPlayer::RemoveGear writes into an empty slot) for one of the DAMAGE_GEAR_SLOTS slots;
+//   a try whose equip or removal does not hold fails with no_armour. The worn gear is not a network prop:
+//   the only sent m_EquippedGear is m_PlayerInventory's, the kit the player bought, which give_gear and
+//   RemoveAllGear leave alone (server_srv.so, sha256
+//   5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483: GetGearInSlot reads the player's own
+//   slots at 0x2868fa, and the sent array is at offset 0x10 of the inventory table). Reading or emptying
+//   the sent array made every armour try, or every no-armour try, fail.
 // - Hit group: the puppet aims at a fixed point for each hit group (MEASURE_DAMAGE_AIM), given in the
 //   target's frame: across (to the target's right) and up from its origin. The target stands, faces the
 //   shooter and does not move. The puppet holds the aim input (sights) and fires one bullet each
@@ -52,8 +52,10 @@
 #define MEASURE_DAMAGE_MAX_ARMOUR 8
 #define MEASURE_DAMAGE_GROUPS 7
 #define MEASURE_DAMAGE_DISTANCES 2
-// The m_EquippedGear value of an empty gear slot.
+// The gear id of an empty gear slot.
 #define DAMAGE_NO_GEAR -1
+// The gear slots of a player: CINSPlayer::RemoveAllGear empties slots 0 to 6.
+#define DAMAGE_GEAR_SLOTS 7
 // FCVAR_GAMEDLL_FOR_REMOTE_CLIENTS of the game's engine (1 << 10, the bit the inventory_* commands carry):
 // the server runs the command when a client sends it.
 #define DAMAGE_CLIENT_CAN_RUN (1 << 10)
@@ -71,6 +73,7 @@ float MEASURE_DAMAGE_AIM[MEASURE_DAMAGE_GROUPS][2] = {
 ConVar g_measureDamage;
 ConVar g_measureArmour;
 Handle g_removeAllGear = null;
+Handle g_gearInSlot = null;
 
 // The ammo and armour of each damage try; the armour is "none" without one.
 char g_tryAmmo[MEASURE_MAX_TRIES][64];
@@ -94,13 +97,20 @@ void DamageCreateConVars()
     g_measureArmour = CreateConVar("mapgen_puppet_measure_armour", "", "Comma-separated theater gear names of the armour items the damage target wears in turn, after a try with none");
 }
 
-// Prepares the RemoveAllGear call from the gamedata the puppet plugin already reads.
+// Prepares the RemoveAllGear and GetGearInSlot calls from the gamedata the puppet plugin already reads.
 void DamagePrepare(GameData conf)
 {
     StartPrepSDKCall(SDKCall_Player);
     if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CINSPlayer::RemoveAllGear"))
     {
         g_removeAllGear = EndPrepSDKCall();
+    }
+    StartPrepSDKCall(SDKCall_Player);
+    if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CINSPlayer::GetGearInSlot"))
+    {
+        PrepSDKCall_AddParameter(SDKType_PlainOldData, SDKPass_Plain);
+        PrepSDKCall_SetReturnInfo(SDKType_PlainOldData, SDKPass_Plain);
+        g_gearInSlot = EndPrepSDKCall();
     }
 }
 
@@ -169,20 +179,12 @@ void DamageAddTries()
     }
 }
 
-// The memory offset of entry `i` of the player's m_EquippedGear, or -1 when the game has no such prop.
-int DamageGearEntry(int i)
-{
-    int offset = FindSendPropInfo("CINSPlayer", "m_EquippedGear");
-    return offset <= 0 ? -1 : offset + 4 * i;
-}
-
-// Whether `client` wears gear: an entry of m_EquippedGear that holds a gear id.
+// Whether `client` wears gear: a gear slot that holds a gear id.
 bool DamageWearsGear(int client)
 {
-    int slots = GetEntPropArraySize(client, Prop_Send, "m_EquippedGear");
-    for (int i = 0; i < slots; i++)
+    for (int i = 0; i < DAMAGE_GEAR_SLOTS; i++)
     {
-        if (GetEntData(client, DamageGearEntry(i), 4) != DAMAGE_NO_GEAR)
+        if (SDKCall(g_gearInSlot, client, i) != DAMAGE_NO_GEAR)
         {
             return true;
         }
@@ -218,19 +220,12 @@ bool DamageSetTarget(int client, int t)
             GetClientUserId(client), friendly == null ? -1 : friendly.IntValue, scale == null ? -1.0 : scale.FloatValue);
     }
     DamagePlaceTarget();
-    if (g_removeAllGear == null || DamageGearEntry(0) == -1)
+    if (g_removeAllGear == null || g_gearInSlot == null)
     {
         MeasureFail(client, "no_gamedata");
         return false;
     }
     SDKCall(g_removeAllGear, g_damageVictim);
-    // The game leaves gear ids of the kit in m_EquippedGear after the removal (every no-armour try of a
-    // measured run failed with no_armour), so every slot is emptied as the game empties one.
-    int slots = GetEntPropArraySize(g_damageVictim, Prop_Send, "m_EquippedGear");
-    for (int i = 0; i < slots; i++)
-    {
-        SetEntData(g_damageVictim, DamageGearEntry(i), DAMAGE_NO_GEAR, 4, true);
-    }
     if (!StrEqual(g_tryArmour[t], "none"))
     {
         ConVar cheats = FindConVar("sv_cheats");
