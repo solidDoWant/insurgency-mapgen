@@ -244,3 +244,28 @@ def test_the_damage_step_costs_are_the_measured_seconds_of_a_weapon_and_armour_i
     # seconds for a weapon with a rate of fire, 668 for a bolt action.
     assert ec.STEP_COST_SECONDS["damage"] == math.ceil(236 / 4 / 5)
     assert ec.STEP_COST_SECONDS["damage_manual"] == math.ceil(668 / 4 / 5)
+
+
+def test_the_runs_after_a_run_with_bots_on_its_lane_play_without_its_nav(tmp_path: Path) -> None:
+    # The damage runs play after the light run, whose stock bot needs the fixture's nav mesh.
+    runs = dict(RUNS)
+    for number, index in ((1, 1), (2, 8)):
+        weapon = f"weapon_g{index:02d}"
+        runs[f"damage-{number}"] = [
+            _damage_line(weapon, f"ammo{index:02d}"),
+            _step("damage", weapon),
+            RUNS["ladder"][-1],
+        ]
+    acts, _ = _setup(tmp_path, runs)
+    archive = VPK(tmp_path / "server" / "insurgency" / "insurgency_misc_dir.vpk", mode="w")
+    archive.add_file(
+        "scripts/theaters/default_checkpoint.theater", theater_text(_guns(9), ["gear_a"]).encode("latin-1")
+    )
+    archive.write_dirfile()
+    result = _check(acts, damage=True)
+    assert result.status == "ok", result.errors
+    seen = [json.loads(line) for line in (tmp_path / "seen.jsonl").read_text().splitlines()]
+    lanes = [[e["run"] for e in seen if e["port"] == port] for port in sorted({e["port"] for e in seen})]
+    after = [run for lane in lanes if "light" in lane for run in lane[lane.index("light") + 1 :]]
+    assert after
+    assert not [e["run"] for e in seen if e["run"] in after and e["nav"]]
