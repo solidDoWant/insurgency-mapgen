@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import functools
+import gc
 import json
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
+import jax
 import pytest
 
 from mapgen.cli import main
@@ -58,6 +61,15 @@ def _grenade_regions(monkeypatch: pytest.MonkeyPatch) -> None:
         return env
 
     monkeypatch.setattr(curriculum_run, "GrenadeEnvironment", make)
+
+
+@pytest.fixture(autouse=True)
+def _release_compiled_programs() -> Iterator[None]:
+    """Each run compiles every stage's programs; dropping them after a test keeps the worker's memory from
+    growing with each run (the peak of this file alone fell by about a sixth)."""
+    yield
+    jax.clear_caches()  # type: ignore[no-untyped-call]
+    gc.collect()
 
 
 def _folder(path: Path) -> Path:
