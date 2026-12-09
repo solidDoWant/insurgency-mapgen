@@ -429,8 +429,36 @@ def on_ground(state: Level0State, point: jax.Array) -> jax.Array:
     best = jnp.argmin(cost + HEIGHT_TIE * jnp.abs(floor - point[2]))
     chosen = pulled.reshape(-1, 2)[best]
     moved = point.at[:2].set(jnp.where(cost.reshape(-1)[best] > 0.0, chosen, point[:2]))
+    moved = _onto_link_areas(state, moved, best)
     inside, grid_z = _area_floor(state, moved)
     return moved.at[2].set(jnp.where(inside, grid_z, floor.reshape(-1)[best]))
+
+
+def _onto_link_areas(state: Level0State, point: jax.Array, best: jax.Array) -> jax.Array:
+    """`point`, on the strip or disc `best` (a flat index of area and link slot), moved onto the nearer of the
+    rectangles of the link's two areas when it is over no area's rectangle and the two rectangles touch.
+
+    A strip is wider than the corridor where two areas meet and cuts their corners: the nav leaves out the
+    walls, props and blocks there, so a bot on that part of the strip stands inside them. A link whose
+    rectangles do not touch (a drop, a gap) keeps its strip, as nothing else joins the two areas."""
+    degree = state.links.shape[1]
+    here = best // degree
+    there = jnp.where(state.links.reshape(-1)[best] >= 0, state.links.reshape(-1)[best], here)
+    rects = state.bounds[jnp.stack([here, there])]
+    has_rects = jnp.all((rects[:, 2] > rects[:, 0]) & (rects[:, 3] > rects[:, 1]))
+    a, b = rects[0], rects[1]
+    apart = jnp.hypot(
+        jnp.maximum(jnp.maximum(a[0] - b[2], b[0] - a[2]), 0.0), jnp.maximum(jnp.maximum(a[1] - b[3], b[1] - a[3]), 0.0)
+    )
+    nearest = jnp.clip(point[:2], rects[:, :2], rects[:, 2:])
+    pick = jnp.argmin(jnp.linalg.norm(nearest - point[:2], axis=-1))
+    inside, _ = _area_floor(state, point)
+    pulled = has_rects & (apart <= _TOUCHING) & ~inside
+    return point.at[:2].set(jnp.where(pulled, nearest[pick], point[:2]))
+
+
+# Two area rectangles this near (units) touch: nav areas that meet share an edge, up to float rounding.
+_TOUCHING: Final = 0.5
 
 
 def _area_floor(state: Level0State, point: jax.Array) -> tuple[jax.Array, jax.Array]:

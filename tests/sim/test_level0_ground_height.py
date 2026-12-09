@@ -80,3 +80,42 @@ def test_a_point_off_every_area_rectangle_keeps_the_strip_height() -> None:
     )
     out = np.asarray(on_ground(ground, jnp.asarray([50.0, 0.0, 0.0])))
     assert out[2] == np.float32(20.0)
+
+
+def _corner() -> Any:
+    # An L: area 0 runs along x, area 1 runs up y from its far end; the rectangles touch. The strip between their
+    # centres cuts the inside corner, where the map has a wall.
+    return _ground(
+        [[50, 10, 0], [90, 70, 0]],
+        [[1], [0]],
+        half_width=20.0,
+        bounds=[[0, 0, 100, 20], [80, 20, 100, 120]],
+    )
+
+
+def test_a_corner_cut_between_touching_areas_is_pulled_onto_the_nearer_area() -> None:
+    out = np.asarray(on_ground(_corner(), jnp.asarray([65.0, 38.0, 0.0])))
+    assert np.allclose(out[:2], [80.0, 38.0])
+
+
+def test_a_point_on_an_area_rectangle_is_not_moved() -> None:
+    out = np.asarray(on_ground(_corner(), jnp.asarray([85.0, 38.0, 0.0])))
+    assert np.allclose(out[:2], [85.0, 38.0])
+
+
+def test_a_point_on_the_disc_of_a_narrow_area_is_pulled_onto_its_rectangle() -> None:
+    ground = _ground([[50, 5, 0]], [[-1]], half_width=20.0, bounds=[[0, 0, 100, 10]])
+    out = np.asarray(on_ground(ground, jnp.asarray([50.0, 15.0, 0.0])))
+    assert np.allclose(out[:2], [50.0, 10.0])
+
+
+def test_a_corner_cut_over_a_third_area_stays_on_it() -> None:
+    # A third area fills the inside corner: the strip there is ground.
+    ground = _ground(
+        [[50, 10, 0], [90, 70, 0], [40, 70, 0]],
+        [[1], [0], [-1]],
+        half_width=20.0,
+        bounds=[[0, 0, 100, 20], [80, 20, 100, 120], [0, 20, 80, 120]],
+    )
+    out = np.asarray(on_ground(ground, jnp.asarray([65.0, 38.0, 0.0])))
+    assert np.allclose(out[:2], [65.0, 38.0])
