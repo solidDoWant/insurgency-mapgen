@@ -285,11 +285,12 @@ def hull_move_substeps(
 
 
 # The share of a batch's bots whose tick move is split in one pass of `hull_moves`: the buffer holds
-# ceil(share x bots) of them, at least `SPLIT_BUFFER_MIN`. On the official maps about 1.1% of the ticks of a
-# level-0 rollout are blocked (tell, the most cluttered); 4% leaves room for a crowded tick, and a tick with
-# more blocked bots runs more passes, so the split never depends on what else is in the batch.
-SPLIT_SHARE: Final = 0.04
-SPLIT_BUFFER_MIN: Final = 4
+# ceil(share x bots) of them, at least `SPLIT_BUFFER_MIN`. In level-0 rollouts on the official maps 0.3% to 1.2%
+# of the bots' moves are blocked (1.2% on tell and revolt). Each slot costs a split move every step whether it
+# is used or not (on the VM CPU, 8 slots for 128 bots add about 9% to the step), so the buffer holds about
+# twice the measured share, and a step with more blocked bots runs more passes.
+SPLIT_SHARE: Final = 0.02
+SPLIT_BUFFER_MIN: Final = 2
 
 
 def split_buffer(bots: int) -> int:
