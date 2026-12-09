@@ -411,3 +411,11 @@ Part 10 (decision 72) adds these steps. **The game-mechanics inventory (step 15)
 20. The level-2 curriculum stages. The detailed design is `docs/design/level-2-curriculum.md`, approved by the owner.
 21. Engine checkpoint runs with SourceTV demos.
 22. Distributed workers, only if still needed after the spike. The container image is the worker (item C). The Temporal transport is only for workers in the cluster's reach.
+
+## Flash strength curve
+
+`mapgen.sim.flash.flash_strength(distance, angle, sight, t)` gives the strength of a flashbang, 0 to 1, `t` seconds after the blast. It is behind `Features.flash` and is not wired into a round yet.
+
+- The strength at the blast is `alpha / 255`, and the duration is in seconds. Both are read from the `flash.clear.*` rows of `tests/fixtures/engine_golden.json` and interpolated bilinearly in distance and angle. Between the last measured distance (1200) and the 1500-unit radius, the last row holds. Beyond 1500, and without line of sight, the flash is 0 (the `flash.blocked.*` rows are all 0).
+- Facing away (180°) keeps about 60% of the duration and 71% of the alpha. At 200 units: 4.80 s against 8.00 s, and alpha 180 against 255 (`flash.clear.200.0.180.0.*` and `flash.clear.200.0.0.0.*`).
+- **Assumption:** the fade is linear, from the blast strength to 0 over the duration. The static reading found no fade shape: `CINSPlayer::Blind` (`server_srv.so` 0x690fb0) sets the properties, and the client overlay has no symbols.
