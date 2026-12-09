@@ -260,7 +260,7 @@ def hull_move(grid: tuple[Any, Any, Any], start: Any, end: Any, height: Any, ris
 
 # A tick whose whole move is blocked or slides is moved again as this many equal parts, each from where the last
 # ended: a corner that one long move cannot get round, the engine's short moves can.
-SUBSTEPS: Final = 4
+SUBSTEPS: Final = 2
 # A whole move that ends this near (units) its target was not blocked.
 _FREE_SLACK: Final = 1e-2
 
