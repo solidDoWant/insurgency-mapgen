@@ -1718,8 +1718,59 @@ class MasterGuardTest(unittest.TestCase):
                               self.D: [push_run(30, None, "run-d", status="in_progress")],
                               e: [push_run(40, None, "run-e", status="in_progress"),
                                   stage_run(41, "lint", "success", "lint passed", "run-e")]})
+        gh.changes[self.D] = (self.C, ["docs/user/x.md"])
+        gh.changes[e] = (self.D, ["docs/user/y.md"])
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.A))
+
+    def pending_fix_case(self, newer_runs, changed):
+        """A red run on C, a green B below it, and a newer commit N that changed `changed`."""
+        n = "e" * 40
+        gh = FakeGuardGitHub([n, self.C, self.B], {self.C: red(10, "run-c"), self.B: green(1, "run-b"), n: newer_runs})
+        gh.changes[n] = (self.C, changed)
+        return gh, n
+
+    def test_a_pending_newer_commit_that_changes_the_failing_tests_inputs_is_waited_for(self):
+        pending = [push_run(40, None, "run-n", status="in_progress")]
+        gh, n = self.pending_fix_case(pending, ["tests/sim/test_walk.py"])
+        guard, state = self.guard(gh)
+        guard.step()
+        self.assertEqual(gh.writes, [])
+        self.assertEqual(state["handled"], {})
+        self.assertIn(f"waiting for {n[:10]}, which changes the failing test's inputs", self.lines[-1][1]["line"])
+        # An input reached only through the import closure counts too.
+        gh, n = self.pending_fix_case(pending, ["src/mapgen/sim/sweep_driver.py"])
+        gh.inputs[n] = {"tests/sim/test_walk.py": ["tests/sim/test_walk.py", "src/mapgen/sim/sweep_driver.py"]}
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes, [])
+
+    def test_the_wait_ends_with_no_revert_when_the_newer_run_passes(self):
+        gh, n = self.pending_fix_case([push_run(40, None, "run-n", status="in_progress")], ["tests/sim/test_walk.py"])
+        guard, _ = self.guard(gh)
+        guard.step()
+        gh.runs[n] = green(40, "run-n")
+        guard.step()
+        self.assertEqual(gh.writes, [])
+        self.assertEqual(self.lines[-1][1]["line"], "run-n: no action: success")
+
+    def test_the_wait_ends_with_a_revert_when_the_newer_run_fails_the_test_again(self):
+        gh, n = self.pending_fix_case([push_run(40, None, "run-n", status="in_progress")], ["tests/sim/test_walk.py"])
+        guard, _ = self.guard(gh)
+        guard.step()
+        self.assertEqual(gh.writes, [])
+        gh.runs[n] = red(40, "run-n")
+        guard.step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.C))
+
+    def test_a_cancelled_newer_run_does_not_hold_the_revert(self):
+        gh, _ = self.pending_fix_case([push_run(40, "cancelled", "run-n")], ["tests/sim/test_walk.py"])
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.C))
+
+    def test_a_pending_newer_commit_that_changes_none_of_the_inputs_does_not_hold_the_revert(self):
+        gh, _ = self.pending_fix_case([push_run(40, None, "run-n", status="in_progress")], ["docs/user/x.md"])
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.C))
 
     def test_the_first_red_merge_is_reverted_not_the_newest(self):
         gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: red(10, "run-c"),

@@ -335,6 +335,8 @@ class MasterGuard:
                 )
                 self.report_flaky(sha, verdict)
                 self.state["handled"][culprit] = "not-tied"
+            elif waiting := self.pending_fix(commits, sha, verdict):
+                self.decide(name, f"no action: waiting for {waiting[:10]}, which changes the failing test's inputs")
             else:
                 self.decide(name, f"test failure, revert {culprit[:10]}")
                 self.revert(culprit, verdict)
@@ -361,6 +363,15 @@ class MasterGuard:
                 and all((stages[n].get("conclusion") or "").lower() == "success" for n in failed)
                 and not any((r.get("conclusion") or "").lower() in FAILED for r in latest.values())
             ):
+                return newer
+        return None
+
+    def pending_fix(self, commits: list[str], sha: str, verdict: dict) -> str | None:
+        """The oldest commit above `sha` whose run is still pending and whose merge changed an input of a
+        failing test (see `tied_tests`), or None. Its run may show the failure fixed, so the guard decides again
+        when that run has finished. A cancelled or superseded run is finished and does not count."""
+        for newer in reversed(commits[: commits.index(sha)]):
+            if classify(self.gh.commit_check_runs(newer))["kind"] == "pending" and self.tied_tests(newer, verdict):
                 return newer
         return None
 
