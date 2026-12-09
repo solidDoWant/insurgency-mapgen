@@ -11,10 +11,16 @@
 //   cache's health is the cvar ins_cache_health, and its m_iHealth stays 0 (mapgen_cache.inc). The line
 //   gives the cvar's value as the health. For the try, the plugin sets the cvar to MEASURE_CACHE_HOLD
 //   before it creates the cache, and puts it back after: so no try destroys the cache, which would
-//   explode and could end the fixture's round. The try needs the new cache's m_flHealth at
-//   MEASURE_CACHE_HOLD (else it fails with health_field). The health lost is the drop of m_flHealth over
-//   the watch, capped at the cache's own health, so a loss of its whole health means that the try would
-//   have destroyed it.
+//   explode and could end the fixture's round. The cache's constructor copies the cvar (as an int) into
+//   m_iInitialHealth, and its Spawn sets the cache's health, a float, from m_iInitialHealth
+//   (CBaseObject::SetHealth). The try needs both at MEASURE_CACHE_HOLD (else it fails with health_field).
+//   The health lost is the drop of that float over the watch, capped at the cache's own health, so a
+//   loss of its whole health means that the try would have destroyed it.
+// - The health float has no prop name: no datamap or send table holds it. CBaseObject::SetHealth writes
+//   it and CBaseObject::OnTakeDamage takes the damage from it, CACHE_HEALTH_BEFORE_ON_DESTROYED bytes
+//   before the datamap field m_OnDestroyed. The plugin finds it from that field's offset, and reads it
+//   only while m_OnDestroyed and m_iInitialHealth are at the offsets of the library it was read from;
+//   otherwise the try fails with health_field.
 // - Probe: mapgen_cache.inc says that a cache ignores bullets, melee and fire and refuses an attacker
 //   whose team cannot take it. The measurement tests this. A cache_probe line after each try gives what
 //   an SDKHook_OnTakeDamage hook on the cache saw (the damage offered, the damage types and the team of
@@ -33,9 +39,20 @@
 //   mapgen_puppet_measure_cache_bullet, aims at the middle of the cache and fires one bullet.
 //
 // The probe's hook is the one tug2's gg2_cache_protect.sp puts on each obj_weapon_cache
-// (SDKHook_OnTakeDamage). The plugin uses no offset: it reads and writes the props and the cvar by name.
+// (SDKHook_OnTakeDamage). Apart from the health float, the plugin reads and writes the props and the cvar
+// by name.
+//
+// server_srv.so, sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483:
+// CObjWeaponCache::CObjWeaponCache 0x765c10, CObjWeaponCache::Spawn 0x7652a0, CBaseObject::SetHealth
+// 0x67b870 and CBaseObject::OnTakeDamage 0x67d1b0 use the health float at 0xc30; the datamaps put
+// m_OnDestroyed at 0xc38 and m_iInitialHealth at 0xcf0.
 
 #define MEASURE_CACHE_HOLD 100000
+// The place of the cache's health float, from m_OnDestroyed, and the two datamap offsets that show the
+// layout is the one it was read from.
+#define CACHE_HEALTH_BEFORE_ON_DESTROYED 8
+#define CACHE_ON_DESTROYED_OFFSET 0xc38
+#define CACHE_INITIAL_HEALTH_OFFSET 0xcf0
 #define MEASURE_CACHE_TRIES 2
 #define MEASURE_CACHE_MAX_SOURCES 8
 #define MEASURE_CACHE_BLAST_SECONDS 8.0
@@ -233,13 +250,25 @@ void CacheRestoreHealth()
     g_cacheHealthSaved = -1.0;
 }
 
+// The cache's health float; -1 when the cache's layout is not the one the offset was read from.
 float CacheField(int cache)
 {
-    if (HasEntProp(cache, Prop_Data, "m_flHealth"))
+    int destroyed = FindDataMapInfo(cache, "m_OnDestroyed");
+    if (destroyed != CACHE_ON_DESTROYED_OFFSET || FindDataMapInfo(cache, "m_iInitialHealth") != CACHE_INITIAL_HEALTH_OFFSET)
     {
-        return GetEntPropFloat(cache, Prop_Data, "m_flHealth");
+        return -1.0;
     }
-    return -1.0;
+    return GetEntDataFloat(cache, destroyed - CACHE_HEALTH_BEFORE_ON_DESTROYED);
+}
+
+// The health that the cache took from the cvar when it was created; -1 when it has no such field.
+int CacheInitialHealth(int cache)
+{
+    if (!HasEntProp(cache, Prop_Data, "m_iInitialHealth"))
+    {
+        return -1;
+    }
+    return GetEntProp(cache, Prop_Data, "m_iInitialHealth");
 }
 
 void CacheRemove()
@@ -297,7 +326,7 @@ bool CacheCreate(char[] reason, int size)
         SetEntProp(cache, Prop_Send, "m_iTeamNum", INSURGENT_TEAM);
     }
     SDKHook(cache, SDKHook_OnTakeDamage, CacheProbeDamage);
-    if (CacheField(cache) != float(MEASURE_CACHE_HOLD))
+    if (CacheInitialHealth(cache) != MEASURE_CACHE_HOLD || CacheField(cache) != float(MEASURE_CACHE_HOLD))
     {
         strcopy(reason, size, "health_field");
         return false;
@@ -383,7 +412,7 @@ void CacheAct(int client, int &buttons, float now, const char[] map, int uid)
         return;
     }
     float left = CacheField(cache);
-    LogToGame("mapgen_puppet cache_probe uid=%d weapon=%s cause=%s distance=%d hits=%d offered=%.1f types=%d attacker_team=%d m_flHealth=%.1f m_iHealth=%d",
+    LogToGame("mapgen_puppet cache_probe uid=%d weapon=%s cause=%s distance=%d hits=%d offered=%.1f types=%d attacker_team=%d health_left=%.1f m_iHealth=%d",
         uid, g_cacheWeapon[source], MEASURE_CACHE_CAUSES[cause], g_tryHeight[t], g_cacheHits, g_cacheOffered,
         g_cacheTypes, g_cacheAttackerTeam, left, GetEntProp(cache, Prop_Data, "m_iHealth"));
     if (cause != MEASURE_CACHE_BULLET && EntRefToEntIndex(g_cacheExplosive) != INVALID_ENT_REFERENCE && g_cacheHits == 0)

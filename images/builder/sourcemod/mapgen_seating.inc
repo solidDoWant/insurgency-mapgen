@@ -65,15 +65,21 @@ bool SlotConfirmed(int client)
 // The puppet that measures: the one in the lowest squad slot (squad first, then the slot in it), 0
 // while no puppet holds a slot. A run of one puppet measures with that slot's kit, so a run with a
 // teammate does too, whichever puppet's command the engine runs first. The kit decides the weapon a
-// grenade cancel switches to and the class whose armour a death try's blast hits.
+// grenade cancel switches to and the class whose armour a death try's blast hits. A run that asks for
+// Insurgent puppets measures with one of them (WantedOn gives it a Security puppet too).
 int MeasurePuppet()
 {
     int best = 0;
     int bestSquad = -1;
     int bestSlot = -1;
+    bool insurgent = WantedOn(INSURGENT_TEAM) > 0;
     for (int i = 0; i < g_puppetCount; i++)
     {
         int client = g_puppets[i];
+        if (insurgent && g_puppetTeam[i] != INSURGENT_TEAM)
+        {
+            continue;
+        }
         int squad;
         int slot;
         HeldSlot(client, squad, slot);
@@ -106,10 +112,16 @@ int PuppetsWanted()
     return WantedOn(SECURITY_TEAM) + WantedOn(INSURGENT_TEAM);
 }
 
-// The puppets asked for on `team`. Security's come first when the two counts pass MAX_PUPPETS.
+// The puppets asked for on `team`. Security's come first when the two counts pass MAX_PUPPETS. A
+// co-op round stays in pregame while Security has no player, so a measurement run that asks only for
+// Insurgent puppets also gets one Security puppet, which only holds the round open.
 int WantedOn(int team)
 {
     int security = g_count.IntValue;
+    if (security == 0 && g_insurgentCount.IntValue > 0 && Measuring())
+    {
+        security = 1;
+    }
     if (team == SECURITY_TEAM)
     {
         return security;
