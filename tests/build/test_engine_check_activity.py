@@ -56,6 +56,8 @@ SERVER = """
         run = "ladder"
     elif 'mapgen_puppet_measure_steps "light"' in cfg:
         run = "light"
+    elif 'mapgen_puppet_measure_steps "cache"' in cfg:
+        run = "cache-defender" if "mapgen_puppet_insurgent_count 1" in cfg else "cache-attacker"
     elif "mapgen_puppet_measure_wall " in cfg:
         run = "aim"
     elif 'mapgen_puppet_measure_weapons "weapon_m590' in cfg:
@@ -743,3 +745,17 @@ def test_a_request_with_an_option_key_the_worker_does_not_know_is_refused_and_na
 
 def test_every_option_key_the_gateway_accepts_is_one_the_worker_knows() -> None:
     assert set(EngineCheckOptions.model_fields) == ENGINE_CHECK_OPTION_KEYS
+
+
+def test_a_check_with_the_cache_option_plays_the_defender_run_with_an_insurgent_puppet_only(tmp_path: Path) -> None:
+    runs = {**RUNS, "cache-attacker": [_step("cache"), DONE], "cache-defender": [_step("cache"), DONE]}
+    acts, _ = _setup(tmp_path, runs)
+    request = EngineCheckInput(build_id=BUILD, map_name=MAP, weapons=WEAPONS, cache=True)
+    result: EngineCheckResult = asyncio.run(ActivityEnvironment().run(acts.engine_check, request))
+    assert result.status == "ok", result.errors
+    seen = {entry["run"]: entry["cfg"] for entry in _seen(tmp_path)}
+    assert "mapgen_puppet_count 0\n" in seen["cache-defender"]
+    assert "mapgen_puppet_insurgent_count 1\n" in seen["cache-defender"]
+    assert "mapgen_puppet_count 1\n" in seen["cache-attacker"]
+    assert "mapgen_puppet_insurgent_count 0\n" in seen["cache-attacker"]
+    assert 'mapgen_puppet_measure_steps "cache"' in seen["cache-defender"]

@@ -196,6 +196,8 @@
 #define MEASURE_FLASH 25
 // The light tries, which need a stock Insurgent bot, are in mapgen_light.inc.
 #define MEASURE_LIGHT 26
+// The cache tries are in mapgen_measure_cache.inc.
+#define MEASURE_CACHE 27
 // The most rounds of the light tries (mapgen_light.inc) that mapgen_puppet_measure_light_rounds can ask for.
 #define MEASURE_LIGHT_MAX_ROUNDS 30
 #define MEASURE_VARIANT_HOLD 0
@@ -343,7 +345,8 @@ char MEASURE_RELOAD_KINDS[][] = {"tactical", "empty", "interrupt"};
 #define MEASURE_STEP_MAGAZINE_SEQUENCE 26
 #define MEASURE_STEP_FLASH 27
 #define MEASURE_STEP_LIGHT 28
-char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable", "pickup", "pickup_load", "drop_life", "drop_limit", "damage", "ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup", "magazine_sequence", "flash", "light"};
+#define MEASURE_STEP_CACHE 29
+char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable", "pickup", "pickup_load", "drop_life", "drop_limit", "damage", "ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup", "magazine_sequence", "flash", "light", "cache"};
 
 // The inputs of a rack try (MeasureRackAct) and how the puppet gets the weapon, as the rack line names them.
 #define MEASURE_RACK_WAIT 0
@@ -598,9 +601,10 @@ void MeasureCreateConVars()
     g_measureLightRounds = CreateConVar("mapgen_puppet_measure_light_rounds", "3", "The rounds of the light tries: each round tries every room from each bot station; the full measurement asks for 30", _, true, 1.0, true, float(MEASURE_LIGHT_MAX_ROUNDS));
     g_measureWallStances = CreateConVar("mapgen_puppet_measure_wall_stances", "stand,crouch,prone", "The stances the wall test takes, separated by commas");
     g_measureAimRange = CreateConVar("mapgen_puppet_measure_aim_range", "0", "1: the measurement runs only the aim-distance test: one try per measure_aim_range_<distance> wall, each shot turned by the next offset of data/mapgen_aim_range.txt", _, true, 0.0, true, 1.0);
-    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death, door, door_shot, breakable, pickup, pickup_load, drop_life, drop_limit, damage, ladder, ladder_exit, crouch, crouch_gap, lean, hitgroup, magazine_sequence, flash, light); empty runs every step");
+    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death, door, door_shot, breakable, pickup, pickup_load, drop_life, drop_limit, damage, ladder, ladder_exit, crouch, crouch_gap, lean, hitgroup, magazine_sequence, flash, light, cache); empty runs every step");
     GrenadeCreateConVars();
     FlashCreateConVars();
+    CacheCreateConVars();
     DamageCreateConVars();
     PickupCreateConVars();
     MagazineCreateConVars();
@@ -842,6 +846,10 @@ int MeasureStepOf(int kind, int input)
     if (kind == MEASURE_LIGHT)
     {
         return MEASURE_STEP_LIGHT;
+    }
+    if (kind == MEASURE_CACHE)
+    {
+        return MEASURE_STEP_CACHE;
     }
     return MEASURE_STEP_WALL;
 }
@@ -1170,6 +1178,7 @@ void MeasureBegin(int client)
         PickupAddTries();
         FlashAddTries();
         LightAddTries();
+        CacheAddTries();
         DamageAddTries();
         LadderAddTries();
         LeanAddTries();
@@ -1286,7 +1295,7 @@ void MeasureNext(int client)
     bool gave = g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL || g_tryKind[t] == MEASURE_SLIDE
         || g_tryKind[t] == MEASURE_RACK || GrenadeKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_DOOR_SHOT
         || BreakGivesWeapon(t) || PickupKind(g_tryKind[t]) || DamageKind(g_tryKind[t])
-        || g_tryKind[t] == MEASURE_MAGAZINE_SEQUENCE;
+        || g_tryKind[t] == MEASURE_MAGAZINE_SEQUENCE || CacheGivesWeapon(t);
     MeasureDropWeapon(client);
     if (gave)
     {
@@ -1327,6 +1336,11 @@ void MeasureNext(int client)
 
 void MeasureFail(int client, const char[] reason)
 {
+    // A cache try that fails leaves no cache and puts ins_cache_health back.
+    if (CacheKind(g_tryKind[g_measureTry]))
+    {
+        CacheRemove();
+    }
     if (g_tryKind[g_measureTry] == MEASURE_RELOAD)
     {
         MeasureLogAmmo(client);
@@ -1887,6 +1901,10 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     {
         FlashView(client, angles);
     }
+    if (client == g_measureClient && g_measureState != MEASURE_DONE && CacheKind(g_tryKind[g_measureTry]))
+    {
+        CacheView(client, angles);
+    }
     if (client == g_measureClient && g_measureState != MEASURE_DONE && LadderKind(g_tryKind[g_measureTry]))
     {
         LadderView(angles);
@@ -1929,7 +1947,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         TeleportEntity(client, g_tryStation[t], angles, still);
         if (g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL || g_tryKind[t] == MEASURE_SLIDE
             || GrenadeKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_DOOR_SHOT || BreakGivesWeapon(t)
-            || DamageKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_MAGAZINE_SEQUENCE)
+            || DamageKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_MAGAZINE_SEQUENCE || CacheGivesWeapon(t))
         {
             g_measureClipBefore = -1;
             g_measureReserveBefore = -1;
@@ -2040,7 +2058,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         }
         if (g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL || g_tryKind[t] == MEASURE_SLIDE
             || GrenadeKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_DOOR_SHOT || BreakGivesWeapon(t)
-            || DamageKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_MAGAZINE_SEQUENCE)
+            || DamageKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_MAGAZINE_SEQUENCE || CacheGivesWeapon(t))
         {
             int weapon = EntRefToEntIndex(g_measureWeapon);
             bool active = weapon != INVALID_ENT_REFERENCE && GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") == weapon;
@@ -2232,6 +2250,12 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     if (g_tryKind[t] == MEASURE_LIGHT)
     {
         LightAct(client, now, map, uid);
+        return Plugin_Changed;
+    }
+
+    if (CacheKind(g_tryKind[t]))
+    {
+        CacheAct(client, buttons, now, map, uid);
         return Plugin_Changed;
     }
 

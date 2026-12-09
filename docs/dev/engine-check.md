@@ -87,6 +87,8 @@ To log the rounds of every carried magazine after each reload, add `"magazine_se
 
 To set the rounds of light tries, add `"light_rounds": N` to `options.json`, with N from 1 to 30. Each round tries every light room from the near bot station and then from the far one. Without the option, the plugin plays 3 rounds; the gate uses this. The full light measurement uses 30 rounds. One run plays at most 10 rounds (`LIGHT_ROUNDS_PER_RUN`), so that it ends inside the worker's limit of 600 s for a run and inside the plugin's measurement round. More rounds are split as evenly as possible into the runs `light`, `light-2` and `light-3`, each on the lane with the least planned time. Each light try counts as progress, so a run is not stopped when its light step takes longer than `STEP_SECONDS`. All the light rows go into `measure.json`.
 
+To measure the weapon caches, add `"cache": true` to `options.json`. The check then adds two runs, `cache-attacker` (one Security puppet) and `cache-defender` (one Insurgent puppet and no Security puppet). Each run goes on the lane with the least planned time, after the light runs. Each run does the `cache` step with the sources `CACHE_BLAST`, `CACHE_FIRE` and `CACHE_BULLET` of `engine_check.py`: a frag and an RPG-7 round as blasts, a molotov and an incendiary as fires, and M4A1 bullets (see `images/builder/sourcemod/README.md`, "Cache tries"). The planned time of each run is `CACHE_SECONDS`. No run measured it yet. Without the option, the check has no cache runs.
+
 ## Test the plugin of your branch
 
 The builder image holds a compiled puppet plugin. To test the plugin of your branch instead, add its source to the tar under `plugin/`:

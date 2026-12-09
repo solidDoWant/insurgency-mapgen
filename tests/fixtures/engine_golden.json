@@ -126,11 +126,11 @@
       "status": "pending"
     },
     {
-      "name": "cache.attacker.bullet.weapon_m4a1.1000.0.destroyed",
+      "name": "cache.attacker.bullet.weapon_m4a1.1200.0.destroyed",
       "status": "pending"
     },
     {
-      "name": "cache.attacker.bullet.weapon_m4a1.1000.0.lost",
+      "name": "cache.attacker.bullet.weapon_m4a1.1200.0.lost",
       "status": "pending"
     },
     {
@@ -222,11 +222,11 @@
       "status": "pending"
     },
     {
-      "name": "cache.defender.bullet.weapon_m4a1.1000.0.destroyed",
+      "name": "cache.defender.bullet.weapon_m4a1.1200.0.destroyed",
       "status": "pending"
     },
     {
-      "name": "cache.defender.bullet.weapon_m4a1.1000.0.lost",
+      "name": "cache.defender.bullet.weapon_m4a1.1200.0.lost",
       "status": "pending"
     },
     {

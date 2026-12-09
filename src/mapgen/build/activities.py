@@ -1737,7 +1737,7 @@ class BuildActivities:
             magazine.check_theater(
                 [record.name for record in sections["weapons"]], [record.name for record in sections["weapon_upgrades"]]
             )
-        lanes = ec.plan(request.weapons, slots, work, magazine, request.light_rounds)
+        lanes = ec.plan(request.weapons, slots, work, magazine, request.light_rounds, cache=request.cache)
         nav = self._engine_nav(request.map_name, folder) if any(run.bots for lane in lanes for run in lane) else None
         return lanes, found, nav
 
@@ -1855,7 +1855,9 @@ class BuildActivities:
         self, run: ec.EngineRun, map_name: str, number: int, root: Path, folder: Path, *, theater: str | None = None
     ) -> tuple[EngineRunResult, list[str]]:
         """One run on its own server: the plugin's lines, and how the run ended."""
-        pt.write_puppet_config(root, run.puppets, NO_BRAIN_URL, run.convar_lines())
+        pt.write_puppet_config(
+            root, run.puppets, NO_BRAIN_URL, run.convar_lines(), insurgent_count=run.insurgent_puppets
+        )
         write_run_files(root, run)
         command = pt.round_server_command(map_name, pt.MODE, None, pt.round_port(number), theater)
         LOG.info("engine run %s server command: %s", run.name, pt.command_line_text(command))
