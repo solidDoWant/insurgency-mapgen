@@ -10,7 +10,9 @@ What goes into the mesh:
 - Brushes of the world model (world brushes and ``func_detail``, which the
   compiler merges into the world), and of the brush entities in
   ``SOLID_BRUSH_ENTITIES`` (class names match in any case, as in the game). A
-  ``func_brush`` whose ``Solidity`` is "never solid" and a ``func_lod`` whose
+  brush entity that is not solid when the round starts is left out (``starts_solid``: a ``func_brush`` that is
+  "never solid" or a toggle with ``StartDisabled``, and a ``func_wall_toggle`` that starts invisible);
+  ``toggle_brushes`` lists the toggleable ones with their start state. A ``func_lod`` whose
   ``Solid`` is "not solid" are left out. Every other brush entity is left out:
   triggers, spawn and capture zones, doors, breakables and glass
   (``func_breakable_surf``); ``LEFT_OUT_BRUSH_ENTITIES`` names the classes
@@ -49,6 +51,7 @@ from pathlib import Path
 import numpy as np
 import trimesh
 from numpy.typing import ArrayLike, NDArray
+from srctools import Entity
 from srctools.bsp import BSP, Brush, StaticProp
 from srctools.const import BSPContents, SurfFlags
 from srctools.filesys import RawFileSystem
@@ -93,6 +96,9 @@ LEFT_OUT_BRUSH_ENTITIES = frozenset(
 )
 # func_brush's Solidity key: 0 toggles with the entity, 1 is never solid, 2 is always solid.
 _NEVER_SOLID = "1"
+_ALWAYS_SOLID = "2"
+# func_wall_toggle's "starts invisible" spawn flag; such a wall is not solid either until it is turned on.
+_STARTS_INVISIBLE = 1
 # func_lod's Solid key: 0 is solid, 1 is not.
 _LOD_NOT_SOLID = "1"
 # A static prop's solidity that collides as its model's bounding box (Source's SOLID_BBOX).
@@ -151,6 +157,63 @@ def brush_planes(
     return BrushPlanes(normals, dists, drawn)
 
 
+def _flag(entity: Entity, key: str) -> bool:
+    return entity[key, "0"].strip() == "1"
+
+
+def is_toggleable(entity: Entity) -> bool:
+    """Whether a trigger can turn the brush entity solid or not solid at run time: a ``func_wall_toggle``, or a
+    ``func_brush`` whose Solidity is "toggle" (0)."""
+    classname = entity["classname"].lower()
+    if classname == "func_wall_toggle":
+        return True
+    return classname == "func_brush" and entity["solidity", "0"].strip() not in {_NEVER_SOLID, _ALWAYS_SOLID}
+
+
+def starts_solid(entity: Entity) -> bool:
+    """Whether a solid-class brush entity is solid when the round starts: ``func_brush`` Solidity "never" is not,
+    "always" is, and "toggle" follows ``StartDisabled``; a ``func_wall_toggle`` is not solid when its "starts
+    invisible" flag is set."""
+    classname = entity["classname"].lower()
+    if classname == "func_brush":
+        solidity = entity["solidity", "0"].strip()
+        if solidity == _ALWAYS_SOLID:
+            return True
+        return solidity != _NEVER_SOLID and not _flag(entity, "startdisabled")
+    if classname == "func_wall_toggle":
+        return not int(entity["spawnflags", "0"] or 0) & _STARTS_INVISIBLE
+    return True
+
+
+@dataclass(frozen=True)
+class ToggleBrush:
+    """A brush of an entity that can change between solid and not solid: the entity's class and name, the brush's
+    index in the BSP's brush list, and whether it is solid at the start of the round."""
+
+    classname: str
+    targetname: str
+    brush: int
+    starts_solid: bool
+
+
+def toggle_brushes(bsp: BSP) -> list[ToggleBrush]:
+    """Every brush of a toggleable entity (see ``is_toggleable``), solid or not at the start, in the BSP's brush
+    order, so a later door or trigger model can flip them."""
+    index = {id(brush): i for i, brush in enumerate(bsp.brushes)}
+    found: dict[int, ToggleBrush] = {}
+    for entity, model in bsp.bmodels.items():
+        if not is_toggleable(entity):
+            continue
+        for leaf in model.node.iter_leafs():
+            for brush in leaf.brushes:
+                number = index[id(brush)]
+                found.setdefault(
+                    number,
+                    ToggleBrush(entity["classname"].lower(), entity["targetname", ""], number, starts_solid(entity)),
+                )
+    return [found[number] for number in sorted(found)]
+
+
 def collision_brushes(
     bsp: BSP, contents: BSPContents = BLOCKING_CONTENTS, exclude: BSPContents = BSPContents.EMPTY
 ) -> Iterator[BrushPlanes]:
@@ -164,7 +227,7 @@ def collision_brushes(
         if entity is world:
             placement: tuple[Matrix | None, Vec | None] = (None, None)
         elif classname in SOLID_BRUSH_ENTITIES:
-            if classname == "func_brush" and entity["solidity", "0"].strip() == _NEVER_SOLID:
+            if not starts_solid(entity):
                 continue
             if classname == "func_lod" and entity["solid", "0"].strip() == _LOD_NOT_SOLID:
                 continue

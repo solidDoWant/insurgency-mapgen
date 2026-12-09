@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from srctools.bsp import BSP
 
-from mapgen.geometry.collision import collision_brushes, mesh_from_brushes, unknown_brush_classes
+from mapgen.geometry.collision import collision_brushes, mesh_from_brushes, toggle_brushes, unknown_brush_classes
 
 BOX = Path(__file__).parent.parent / "fixtures" / "fixture_box" / "fixture_box.bsp"
 
@@ -67,3 +67,37 @@ def test_a_brush_class_the_exporter_does_not_know_is_named_with_its_count() -> N
 @pytest.mark.parametrize("classname", ["func_lod", "FUNC_BRUSH", "func_door", "trigger_hurt", "ins_spawnzone"])
 def test_known_brush_classes_are_not_reported(classname: str) -> None:
     assert unknown_brush_classes(_as_entity(classname)) == {}
+
+
+@pytest.mark.parametrize(
+    ("classname", "keys", "solid"),
+    [
+        ("func_brush", {"Solidity": "0", "StartDisabled": "1"}, False),
+        ("func_brush", {"Solidity": "0", "StartDisabled": "0"}, True),
+        ("func_brush", {"StartDisabled": "1"}, False),
+        ("func_brush", {"Solidity": "2", "StartDisabled": "1"}, True),
+        ("func_brush", {"Solidity": "1", "StartDisabled": "0"}, False),
+        ("func_wall_toggle", {"spawnflags": "1"}, False),
+        ("func_wall_toggle", {"spawnflags": "0"}, True),
+        ("func_wall", {"StartDisabled": "1"}, True),
+    ],
+)
+def test_a_brush_entity_follows_its_state_at_the_start_of_the_round(
+    classname: str, keys: dict[str, str], solid: bool
+) -> None:
+    assert (_faces(classname, **keys) > 0) is solid
+
+
+def test_toggleable_brushes_are_listed_with_their_start_state() -> None:
+    bsp = _as_entity("func_wall_toggle", targetname="gate", spawnflags="1")
+    found = toggle_brushes(bsp)
+    assert found
+    assert {(t.classname, t.targetname, t.starts_solid) for t in found} == {("func_wall_toggle", "gate", False)}
+    assert [t.brush for t in found] == sorted(t.brush for t in found)
+
+
+@pytest.mark.parametrize(
+    ("classname", "keys"), [("func_brush", {"Solidity": "2"}), ("func_brush", {"Solidity": "1"}), ("func_wall", {})]
+)
+def test_entities_that_never_toggle_are_not_listed(classname: str, keys: dict[str, str]) -> None:
+    assert toggle_brushes(_as_entity(classname, **keys)) == []
