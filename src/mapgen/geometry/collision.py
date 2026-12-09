@@ -28,6 +28,9 @@ What goes into the mesh:
   rotated and placed like the prop. A prop with no ``.phy`` does not collide
   in the game and is left out. Without a models directory, rays pass through
   every prop.
+- On request (``player_clip``), the player clip brushes that block no sight,
+  marked as clip faces: a player stands on them (clip ramps over stairs and
+  rubble), so the floor queries use them, but sight passes through them.
 """
 
 from __future__ import annotations
@@ -76,12 +79,19 @@ class BrushPlanes:
     drawn: NDArray[np.bool_]
 
 
-def brush_planes(brush: Brush, transform: Matrix | None = None, offset: Vec | None = None) -> BrushPlanes | None:
-    """The planes of a brush that blocks sight, or None when its contents don't.
+def brush_planes(
+    brush: Brush,
+    transform: Matrix | None = None,
+    offset: Vec | None = None,
+    contents: BSPContents = BLOCKING_CONTENTS,
+    exclude: BSPContents = BSPContents.EMPTY,
+) -> BrushPlanes | None:
+    """The planes of a brush whose contents include one of `contents` (by default: it blocks sight) and none of
+    `exclude`, or None.
 
     ``transform`` and ``offset`` place a brush entity's brushes in the world
     (rotation first, then translation)."""
-    if not brush.contents & BLOCKING_CONTENTS or not brush.sides:
+    if not brush.contents & contents or brush.contents & exclude or not brush.sides:
         return None
     normals = np.array([tuple(side.plane.normal) for side in brush.sides], dtype=np.float64)
     dists = np.array([side.plane.dist for side in brush.sides], dtype=np.float64)
@@ -100,8 +110,11 @@ def brush_planes(brush: Brush, transform: Matrix | None = None, offset: Vec | No
     return BrushPlanes(normals, dists, drawn)
 
 
-def collision_brushes(bsp: BSP) -> Iterator[BrushPlanes]:
-    """The brushes of a map that block sight, in the BSP's order (see the module docstring for the rules)."""
+def collision_brushes(
+    bsp: BSP, contents: BSPContents = BLOCKING_CONTENTS, exclude: BSPContents = BSPContents.EMPTY
+) -> Iterator[BrushPlanes]:
+    """The brushes of a map that block sight, in the BSP's order (see the module docstring for the rules); with
+    `contents` and `exclude`, those whose contents include one of `contents` and none of `exclude` instead."""
     worldspawn = bsp.ents.by_class["worldspawn"]
     world = next(iter(worldspawn), None)
     placements: dict[int, tuple[Matrix | None, Vec | None]] = {}
@@ -123,7 +136,7 @@ def collision_brushes(bsp: BSP) -> Iterator[BrushPlanes]:
         found = placements.get(id(brush))
         if found is None:
             continue
-        planes = brush_planes(brush, *found)
+        planes = brush_planes(brush, *found, contents=contents, exclude=exclude)
         if planes is not None:
             yield planes
 
@@ -248,41 +261,68 @@ def static_prop_pieces(bsp: BSP, models_root: Path) -> Iterator[tuple[NDArray[np
             yield place_prop(prop, piece.points), piece.triangles
 
 
-def load_collision_mesh(bsp_path: Path, models_root: Path | None = None) -> CollisionMesh:
+def load_collision_mesh(bsp_path: Path, models_root: Path | None = None, *, player_clip: bool = False) -> CollisionMesh:
     """The collision mesh of a compiled map (see the module docstring for what it holds).
 
-    ``models_root`` holds the ``models/`` tree that static props name; without
-    it props are left out."""
+    ``models_root`` is the folder that holds the ``models/`` tree that static
+    props name (their names start with ``models/``); without it props are left
+    out. With ``player_clip``, the player clip brushes that do not block sight
+    are added after everything else and marked in ``clip_faces``: players stand
+    on them (a clip ramp over stairs), but sight passes through them."""
     bsp = open_bsp(bsp_path)
     brushes = mesh_from_brushes(collision_brushes(bsp))
     parts = [(brushes.vertices, brushes.faces)]
     parts += [(disp.vertices, disp.triangles()) for disp in read_displacements(bsp)]
     world = _merge(parts)
-    if models_root is None:
-        return world
-    props = list(static_prop_pieces(bsp, models_root))
-    merged = _merge(parts + props)
-    prop_faces = np.zeros(len(merged.faces), dtype=np.bool_)
-    prop_faces[len(world.faces) :] = True
-    return CollisionMesh(merged.vertices, merged.faces, prop_faces)
+    props = [] if models_root is None else list(static_prop_pieces(bsp, models_root))
+    solid = _merge(parts + props)
+    clips = []
+    if player_clip:
+        clip = mesh_from_brushes(collision_brushes(bsp, BSPContents.PLAYER_CLIP, BLOCKING_CONTENTS))
+        clips = [(clip.vertices, clip.faces)]
+    merged = _merge(parts + props + clips)
+    count = len(merged.faces)
+    prop_faces = np.zeros(count, dtype=np.bool_)
+    prop_faces[len(world.faces) : len(solid.faces)] = True
+    clip_faces = np.zeros(count, dtype=np.bool_)
+    clip_faces[len(solid.faces) :] = True
+    return CollisionMesh(merged.vertices, merged.faces, prop_faces, clip_faces)
+
+
+def _marks(marks: ArrayLike | None, count: int, name: str) -> NDArray[np.bool_]:
+    """One flag per face, all false when `marks` is None."""
+    if marks is None:
+        return np.zeros(count, dtype=np.bool_)
+    flags = np.asarray(marks, dtype=np.bool_).reshape(-1)
+    if len(flags) != count:
+        raise ValueError(f"{name} needs one entry per face")
+    return flags
 
 
 class CollisionMesh:
     """A triangle mesh of the world's sight-blocking geometry, with segment visibility tests."""
 
-    def __init__(self, vertices: ArrayLike, faces: ArrayLike, prop_faces: ArrayLike | None = None) -> None:
-        """`prop_faces` marks, per face, the faces that come from static props (none when left out)."""
+    def __init__(
+        self,
+        vertices: ArrayLike,
+        faces: ArrayLike,
+        prop_faces: ArrayLike | None = None,
+        clip_faces: ArrayLike | None = None,
+    ) -> None:
+        """`prop_faces` marks, per face, the faces that come from static props (none when left out);
+        `clip_faces` the faces of player clip, which a player stands on but which do not block sight (none when
+        left out). Sight and `inside_solid` use every face but those; `floor_below` uses every face."""
         self.vertices = np.asarray(vertices, dtype=np.float64).reshape(-1, 3)
         self.faces = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
-        self.prop_faces = (
-            np.zeros(len(self.faces), dtype=np.bool_)
-            if prop_faces is None
-            else np.asarray(prop_faces, dtype=np.bool_).reshape(-1)
-        )
-        if len(self.prop_faces) != len(self.faces):
-            raise ValueError("prop_faces needs one entry per face")
-        self._mesh = trimesh.Trimesh(self.vertices, self.faces, process=False, validate=False)
-        self._intersector = trimesh.ray.ray_pyembree.RayMeshIntersector(self._mesh) if len(self.faces) else None
+        self.prop_faces = _marks(prop_faces, len(self.faces), "prop_faces")
+        self.clip_faces = _marks(clip_faces, len(self.faces), "clip_faces")
+        self._sight_faces = self.faces[~self.clip_faces]
+        self._mesh = trimesh.Trimesh(self.vertices, self._sight_faces, process=False, validate=False)
+        self._intersector = trimesh.ray.ray_pyembree.RayMeshIntersector(self._mesh) if len(self._sight_faces) else None
+        self._ground_intersector = self._intersector
+        if self.clip_faces.any():
+            ground = trimesh.Trimesh(self.vertices, self.faces, process=False, validate=False)
+            self._ground_intersector = trimesh.ray.ray_pyembree.RayMeshIntersector(ground)
 
     def visible(self, a: ArrayLike, b: ArrayLike) -> bool:
         """Whether the segment from a to b crosses no part of the mesh."""
@@ -299,7 +339,7 @@ class CollisionMesh:
         result = np.ones(len(pts), dtype=np.bool_)
         if self._intersector is None or len(pts) == 0:
             return np.zeros(len(pts), dtype=np.bool_)
-        v = self.vertices[self.faces]
+        v = self.vertices[self._sight_faces]
         normals = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
         for direction in _INSIDE_DIRECTIONS:
             dirs = np.broadcast_to(direction, pts.shape)
@@ -314,10 +354,12 @@ class CollisionMesh:
         when it is on one), NaN where there is none."""
         pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
         result = np.full(len(pts), np.nan)
-        if self._intersector is None or len(pts) == 0:
+        if self._ground_intersector is None or len(pts) == 0:
             return result
         down = np.broadcast_to(np.array([0.0, 0.0, -1.0]), pts.shape)
-        _, rays, locations = self._intersector.intersects_id(pts, down, multiple_hits=False, return_locations=True)
+        _, rays, locations = self._ground_intersector.intersects_id(
+            pts, down, multiple_hits=False, return_locations=True
+        )
         result[rays] = locations[:, 2]
         return result
 

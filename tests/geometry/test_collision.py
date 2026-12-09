@@ -10,6 +10,7 @@ from srctools.const import BSPContents, SurfFlags
 from srctools.math import Vec
 
 from mapgen.geometry import BrushPlanes, brush_planes, mesh_from_brushes
+from mapgen.geometry.collision import CollisionMesh
 
 
 def box_planes(mins: tuple[float, float, float], maxs: tuple[float, float, float]) -> BrushPlanes:
@@ -197,3 +198,29 @@ def test_the_mesh_is_the_same_on_every_build() -> None:
     second = mesh_from_brushes(DOORWAY_WALL)
     assert first.vertices.tobytes() == second.vertices.tobytes()
     assert first.faces.tobytes() == second.faces.tobytes()
+
+
+def test_player_clip_brushes_are_selected_when_asked_and_solid_ones_excluded() -> None:
+    clip = brush_planes(srctools_box(BSPContents.PLAYER_CLIP), contents=BSPContents.PLAYER_CLIP)
+    solid_clip = brush_planes(
+        srctools_box(BSPContents.SOLID | BSPContents.PLAYER_CLIP),
+        contents=BSPContents.PLAYER_CLIP,
+        exclude=BSPContents.SOLID,
+    )
+    assert clip is not None
+    assert solid_clip is None
+
+
+def test_player_clip_faces_hold_a_player_up_but_do_not_block_sight() -> None:
+    # A solid floor at z 0 (a 16 thick slab) and a player clip box from z 0 to 64 standing on it.
+    floor = mesh_from_brushes([box_planes((-256, -256, -16), (256, 256, 0))])
+    clip = mesh_from_brushes([box_planes((0, 0, 0), (64, 64, 64))])
+    vertices = np.concatenate([floor.vertices, clip.vertices])
+    faces = np.concatenate([floor.faces, clip.faces + len(floor.vertices)])
+    marks = np.arange(len(faces)) >= len(floor.faces)
+    mesh = CollisionMesh(vertices, faces, clip_faces=marks)
+    assert mesh.visible((-10, 32, 32), (100, 32, 32))
+    assert not mesh.inside_solid([(32, 32, 32)])[0]
+    assert mesh.floor_below([(32, 32, 100), (200, 32, 100)]).tolist() == [64.0, 0.0]
+    without = CollisionMesh(vertices, faces)
+    assert not without.visible((-10, 32, 32), (100, 32, 32))

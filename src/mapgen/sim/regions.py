@@ -462,7 +462,8 @@ def _map_file(folder: Path, name: str, suffix: str) -> Path:
 def _corpus_source(corpus: Path, name: str) -> tuple[SimMap, CollisionMesh]:
     bsp = _map_file(corpus / name, name, ".bsp")
     sim, _ = cached_sim_map(bsp, sim_cache_dir(), build_sim_map)
-    return sim, sim.collision_mesh(corpus / "models")
+    # The corpus folder holds `models/`, and the props' model names start with it. Player clip is ground too.
+    return sim, sim.collision_mesh(corpus, player_clip=True)
 
 
 def load_sources(corpus: Path, names: Collection[str] = STOCK_MAPS) -> dict[str, RegionSource]:
@@ -485,6 +486,7 @@ def write_mesh(path: Path, mesh: CollisionMesh) -> None:
             "vertices": mesh.vertices,
             "faces": mesh.faces,
             "prop_faces": mesh.prop_faces,
+            "clip_faces": mesh.clip_faces,
         },
     )
 
@@ -538,7 +540,10 @@ def _read_mesh(path: Path) -> CollisionMesh:
     marks = arrays.get("prop_faces")  # absent in older exports: no face is marked
     if marks is not None and (marks.dtype != np.bool_ or marks.shape != (len(faces),)):
         raise RegionError(f"{path}: the prop face marks have the wrong shape or type")
-    return CollisionMesh(vertices, faces, marks)
+    clips = arrays.get("clip_faces")  # absent in older exports: no player clip
+    if clips is not None and (clips.dtype != np.bool_ or clips.shape != (len(faces),)):
+        raise RegionError(f"{path}: the player clip face marks have the wrong shape or type")
+    return CollisionMesh(vertices, faces, marks, clips)
 
 
 def load_exported_sources(folder: Path, names: Collection[str] = STOCK_MAPS) -> dict[str, RegionSource]:

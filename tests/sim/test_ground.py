@@ -65,3 +65,16 @@ def test_snapping_twice_gives_the_same_map() -> None:
     twice, report = snap_to_ground(once, _floor())
     assert twice.areas == once.areas
     assert report.moved == ()
+
+
+def test_area_on_player_clip_stays_on_it() -> None:
+    # Player clip 30 above the floor: an area on it is not moved down to the floor.
+    floor = _floor()
+    clip_top = FLOOR + 30.0
+    clip = [(-500, -500, clip_top), (500, -500, clip_top), (500, 500, clip_top), (-500, 500, clip_top)]
+    vertices = [*floor.vertices.tolist(), *clip]
+    faces = [(0, 1, 2), (0, 2, 3), (4, 5, 6), (4, 6, 7)]
+    mesh = CollisionMesh(vertices, faces, clip_faces=[False, False, True, True])
+    sim, report = snap_to_ground(_map(clip_top), mesh)
+    assert sim.areas[0].center[2] == clip_top
+    assert report.moved == ()

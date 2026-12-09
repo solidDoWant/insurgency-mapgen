@@ -42,7 +42,7 @@ The trainer plays regions of the stock maps. A host with no game files can play 
 mapgen sim export-regions --out /workspace/sim-regions
 ```
 
-The command reads the corpus (`--corpus` names another one) and writes the simulator map files and the collision mesh of each stock map. It writes no BSP, NAV, model or other game file. Copy the whole folder to the GPU host. In the `config.yaml` of the training run, set `region_files` to the path of the folder on that host, and do not set `corpus`.
+The command reads the corpus (`--corpus` names another one) and writes the simulator map files and the collision mesh of each stock map. The mesh holds the static props and, with a mark, the player clip brushes. Players stand on player clip, but sight goes through it. If you made the folder with an older version, write it again. It writes no BSP, NAV, model or other game file. Copy the whole folder to the GPU host. In the `config.yaml` of the training run, set `region_files` to the path of the folder on that host, and do not set `corpus`.
 
 Do not commit or publish this folder. Its files come from game content.
 
