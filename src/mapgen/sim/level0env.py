@@ -60,12 +60,15 @@ from mapgen.sim.jaxmotor import (
 )
 from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.micromaps import JITTER, SPACING, MicroMap, micro_maps, split
+from mapgen.sim.ranges import RANGE_RANGE_NAMES, RANGE_NAMES
 from mapgen.sim.regions import SIGHT_GRID, Region, RegionSource, sample_regions
 from mapgen.sim.settings import DEFAULT_KNOBS
 from mapgen.sim.terrain import edge_terrain
 
 # Folded into a reset key to draw the target's movement styles without moving any other draw.
 STYLE_STREAM = 0x57
+# Folded into a reset key to draw each episode's range bucket, once for all the redraws of its setup.
+RANGE_STREAM = 0x58
 
 jaxcache.configure()
 
@@ -150,6 +153,10 @@ class Level0Config:
     # among the edges of that kind in the maps; a kind the maps lack leaves the episode as drawn without it.
     # Kinds not named have no share. Flat is the route as drawn (the walk), so its share is the remainder.
     terrain_shares: Mapping[str, float] = field(default_factory=lambda: {"slope": 0.15, "stairs": 0.15, "drop": 0.15})
+    # The share of episodes whose target starts in each range bucket (`mapgen.sim.ranges`), measured from the bot's
+    # start; the remainder is drawn without a range rule. A bucket no setup of the drawn map holds falls back to
+    # any area (counted in `Setups.range_fallbacks`).
+    range_shares: Mapping[str, float] = field(default_factory=lambda: {name: 1 / len(RANGE_NAMES) for name in RANGE_NAMES})
     # Place the target at least `VERTICAL_GAP` above or below the bot when the region has such an area.
     vertical_targets: bool = False
     # Play exactly these maps instead of the configured ones (an exam on given regions).
@@ -175,6 +182,11 @@ class Level0Config:
             raise Level0EnvError("terrain_shares must name non-flat terrain kinds with shares of 0 or more")
         if sum(shares.values()) > 1.0 + 1e-9:
             raise Level0EnvError("terrain_shares must add up to at most 1")
+        ranged = self.range_shares
+        if not set(ranged) <= set(RANGE_NAMES) or not all(v >= 0.0 for v in ranged.values()):
+            raise Level0EnvError(f"range_shares must name range buckets {list(RANGE_NAMES)} with shares of 0 or more")
+        if sum(ranged.values()) > 1.0 + 1e-9:
+            raise Level0EnvError("range_shares must add up to at most 1")
         if self.batch < 1 or not (self.dt > 0.0) or not (self.episode_seconds >= self.dt):
             raise Level0EnvError("batch must be at least 1 and episode_seconds at least one step of dt > 0")
 
@@ -534,6 +546,8 @@ def _reset_one(  # noqa: PLR0917
     shares: jax.Array,
     edge_table: jax.Array,
     edge_count: jax.Array,
+    bucket: jax.Array,
+    edges: jax.Array,
 ) -> tuple[Any, ...]:
     k_map, k_start, k_route, k_tstart, k_troute, k_knobs, k_yaw, k_next = jax.random.split(key, 8)
     map_id = jax.random.randint(k_map, (), 0, centers.shape[0])
@@ -553,8 +567,15 @@ def _reset_one(  # noqa: PLR0917
     count = counts[map_id]
     on_map = jnp.arange(centers.shape[1]) < count
     gap = jnp.abs(centers[map_id][:, 2] - centers[map_id][start, 2])
-    apart = on_map & (gap >= VERTICAL_GAP)
-    allowed = jnp.where(vertical & jnp.any(apart), apart, on_map)
+    # The bucket was drawn first (-1: none). A map with no area in it keeps every area.
+    away = jnp.linalg.norm(centers[map_id] - centers[map_id][start], axis=-1)
+    low, high = edges[jnp.maximum(bucket, 0), 0], edges[jnp.maximum(bucket, 0), 1]
+    in_range = on_map & (away >= low) & (away < high)
+    held = (bucket >= 0) & jnp.any(in_range)
+    fallback = (bucket >= 0) & ~held
+    pool = jnp.where(held, in_range, on_map)
+    gap_ok = pool & (gap >= VERTICAL_GAP)
+    allowed = jnp.where(vertical & jnp.any(gap_ok), gap_ok, pool)
     target_start = jax.random.categorical(k_tstart, jnp.where(allowed, 0.0, -jnp.inf))
     plain = _walk(k_route, start, neighbors[map_id], route_points)
     first = neighbors[map_id][start, f_slot]
@@ -571,7 +592,7 @@ def _reset_one(  # noqa: PLR0917
     # The history always holds a view change, so intents with one and intents without one step alike.
     idle = jax.tree.map(lambda a: a[0], idle_intents(1)._replace(view_change=jnp.zeros((1, 2), jnp.float32)))
     past = jax.tree.map(lambda a: jnp.stack([a] * history), idle)
-    return k_next, map_id, motors, route, _arc(route), target_route, knobs[3], past, centers[map_id], count
+    return k_next, map_id, motors, route, _arc(route), target_route, knobs[3], past, centers[map_id], count, fallback
 
 
 def placed(state: Level0State) -> Level0State:
@@ -820,9 +841,11 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
     return StepResult(new, obs, reward, done, info)
 
 
-@functools.partial(jax.jit, static_argnums=(6, 7))
+@functools.partial(jax.jit, static_argnums=(8, 9))
 def _reset_batch(  # noqa: PLR0917
     keys: jax.Array,
+    buckets: jax.Array,
+    edges: jax.Array,
     centers: jax.Array,
     neighbors: jax.Array,
     counts: jax.Array,
@@ -836,7 +859,7 @@ def _reset_batch(  # noqa: PLR0917
     edge_table: jax.Array,
     edge_count: jax.Array,
 ) -> tuple[Any, ...]:
-    def one(k: jax.Array) -> tuple[Any, ...]:
+    def one(k: jax.Array, bucket: jax.Array) -> tuple[Any, ...]:
         return _reset_one(
             k,
             centers,
@@ -851,9 +874,11 @@ def _reset_batch(  # noqa: PLR0917
             shares,
             edge_table,
             edge_count,
+            bucket,
+            edges,
         )
 
-    result: tuple[Any, ...] = jax.vmap(one)(keys)
+    result: tuple[Any, ...] = jax.vmap(one)(keys, buckets)
     return result
 
 
@@ -870,6 +895,7 @@ class Setups(NamedTuple):
     kept: Any
     rejected: Any
     unmet: Any  # episodes still invalid after the last draw (kept as drawn)
+    range_fallbacks: Any  # episodes whose range bucket the map did not hold (the target was drawn from any area)
 
 
 def setup_totals(setups: Setups) -> dict[str, float]:
@@ -878,6 +904,7 @@ def setup_totals(setups: Setups) -> dict[str, float]:
         "setups_kept": float(np.sum(setups.kept)),
         "setups_rejected": float(np.sum(setups.rejected)),
         "setups_unmet": float(np.sum(setups.unmet)),
+        "range_fallbacks": float(np.sum(setups.range_fallbacks)),
     }
 
 
@@ -929,11 +956,13 @@ def reset_counted(
 
     draws = SETUP_ATTEMPTS if (config.min_sight_share > 0.0 or judged is not None) else 1
     state: Level0State | None = None
+    fell = jnp.zeros(config.batch, jnp.bool_)
+    buckets = _buckets(key, config)
     ok = jnp.zeros(config.batch, jnp.bool_)
     kept = jnp.zeros(maps, jnp.int32)
     rejected = jnp.zeros(maps, jnp.int32)
     for attempt, k in enumerate(jax.random.split(key, draws)):
-        drawn = _draw(k if draws > 1 else key, config)
+        drawn, drawn_fell = _draw(k if draws > 1 else key, config, buckets)
         if setup is not None:
             drawn = setup(drawn, jax.random.fold_in(k, 1))
         good = valid(drawn)
@@ -941,6 +970,7 @@ def reset_counted(
         last = attempt == draws - 1
         take = pending if (state is None or last) else pending & good
         state = drawn if state is None else _choose(take, drawn, state)
+        fell = drawn_fell if attempt == 0 else jnp.where(take, drawn_fell, fell)
         kept = kept.at[drawn.map_id].add((pending & good).astype(jnp.int32))
         rejected = rejected.at[drawn.map_id].add((pending & ~good).astype(jnp.int32))
         ok = ok | good
@@ -949,11 +979,22 @@ def reset_counted(
             break
     assert state is not None
     unmet = jnp.zeros(maps, jnp.int32).at[state.map_id].add((~ok).astype(jnp.int32))
-    return state, map_episodes(_observe, state), Setups(kept, rejected, unmet)
+    fallbacks = jnp.zeros(maps, jnp.int32).at[state.map_id].add(fell.astype(jnp.int32))
+    return state, map_episodes(_observe, state), Setups(kept, rejected, unmet, fallbacks)
 
 
-def _draw(key: jax.Array, config: Level0Config) -> Level0State:
-    """`config.batch` new episodes from `key`, with no validity rule."""
+def _buckets(key: jax.Array, config: Level0Config) -> jax.Array:
+    """The range bucket index of each episode (-1: no range rule), drawn from `key` alone so that an episode
+    keeps its bucket when its setup is drawn again."""
+    shares = jnp.asarray([config.range_shares.get(name, 0.0) for name in RANGE_NAMES], jnp.float32)
+    u = jax.random.uniform(jax.random.fold_in(key, RANGE_STREAM), (config.batch,))
+    below = u[:, None] < jnp.cumsum(shares)[None, :]
+    return jnp.where(below.any(axis=1), jnp.argmax(below, axis=1), -1).astype(jnp.int32)
+
+
+def _draw(key: jax.Array, config: Level0Config, buckets: jax.Array) -> tuple[Level0State, jax.Array]:
+    """`config.batch` new episodes from `key` with the range bucket of each, and which of them found no area in
+    their bucket. No validity rule."""
     arrays = _map_arrays(config.maps())
     table, count_of = _edge_table(arrays[-2])
     centers, neighbors, counts, visible, bounds, sight, half_width, terrain, floors = (jnp.asarray(a) for a in arrays)
@@ -963,20 +1004,24 @@ def _draw(key: jax.Array, config: Level0Config) -> Level0State:
     seen = _seen_length(config)
 
     keys = jax.random.split(key, config.batch)
-    k_next, map_id, motors, route, arc, target_route, noise, past, episode_centers, episode_count = _reset_batch(
-        keys,
-        centers,
-        neighbors,
-        counts,
-        ranges,
-        jnp.float32(config.turn_rate),
-        route_points,
-        history,
-        jnp.bool_(config.vertical_targets),
-        terrain,
-        shares,
-        jnp.asarray(table),
-        jnp.asarray(count_of),
+    k_next, map_id, motors, route, arc, target_route, noise, past, episode_centers, episode_count, fell_back = (
+        _reset_batch(
+            keys,
+            buckets,
+            jnp.asarray([(low, high) for _, low, high in RANGE_RANGE_NAMES], jnp.float32),
+            centers,
+            neighbors,
+            counts,
+            ranges,
+            jnp.float32(config.turn_rate),
+            route_points,
+            history,
+            jnp.bool_(config.vertical_targets),
+            terrain,
+            shares,
+            jnp.asarray(table),
+            jnp.asarray(count_of),
+        )
     )
     batch = config.batch
     styles, timing = target_styles.draw(jax.random.fold_in(key, STYLE_STREAM), batch)
@@ -1019,7 +1064,7 @@ def _draw(key: jax.Array, config: Level0Config) -> Level0State:
         style_timing=timing,
     )
     result: Level0State = jax.vmap(_remember, in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES)(state)
-    return result
+    return result, fell_back
 
 
 def step(state: Level0State, action: IntentArrays) -> StepResult:
