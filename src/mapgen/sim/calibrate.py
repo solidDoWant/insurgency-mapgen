@@ -86,7 +86,7 @@ from mapgen_trace.record import SAMPLE_SECONDS, RoundRecord
 from mapgen_trace.record import objectives as _objectives
 
 SCHEMA_NAME: Final = "sim-calibration"
-SCHEMA_VERSION: Final = 6
+SCHEMA_VERSION: Final = 7
 CELL: Final = 64.0
 # The fit measures occupancy and kills on coarser cells: the exact transport cost grows with the cells squared.
 FIT_CELL: Final = 256.0

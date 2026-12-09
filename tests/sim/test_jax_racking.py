@@ -11,6 +11,7 @@ import jax
 import numpy as np
 import pytest
 
+from mapgen.sim import loadout
 from mapgen.sim.core import TICK, AgentSpec
 from mapgen.sim.features import Features
 from mapgen.sim.guns import GUNS, Gun
@@ -27,7 +28,14 @@ from mapgen.sim.jaxscripted import (
     scripted_attackers,
     scripted_defenders,
 )
-from mapgen.sim.kits import attacker_weapons, missing_racks
+from mapgen.sim.kits import (
+    attacker_weapons,
+    defender_weapons,
+    kit_guns,
+    missing_racks,
+    rack_stand_ins,
+    report_block,
+)
 from mapgen.sim.policy import team_observations
 from mapgen.sim.routes import RouteBook
 from mapgen.sim.scripted import ScriptedParams
@@ -128,14 +136,39 @@ def test_racked_rounds_give_the_same_bytes_for_the_same_seed() -> None:
     assert runs[0] == runs[1]
 
 
-def test_racking_with_an_insurgent_kit_refuses_the_run_and_names_the_weapons() -> None:
-    with pytest.raises(JaxPlayError, match="weapon_akm, weapon_rpk, weapon_sterling"):
-        prepare(corridor_map(), None, attackers=1, defenders=6, seed=0, rounds=1, racking=True)
+def test_racking_with_a_weapon_that_has_no_rack_time_and_no_stand_in_refuses_the_run_and_names_it() -> None:
+    kits = [loadout.kit("template_sniper_insurgent")]
+    assert GUNS[kits[0].primary].rack is None
+    with pytest.raises(JaxPlayError, match=kits[0].primary):
+        prepare(corridor_map(), None, attackers=0, defenders=1, seed=0, rounds=1, racking=True, loadouts=kits)
 
 
-def test_every_played_security_weapon_has_a_measured_rack_time() -> None:
-    assert missing_racks(attacker_weapons(6)) == []
-    assert missing_racks(["weapon_akm", "weapon_m4a1"]) == ["weapon_akm"]
+def test_every_played_weapon_has_a_rack_time_measured_or_from_its_class_stand_in() -> None:
+    assert missing_racks(attacker_weapons(6) + defender_weapons(6)) == []
+    assert missing_racks(["weapon_mosin", "weapon_akm", "weapon_m4a1"]) == ["weapon_mosin"]
+
+
+def test_an_insurgent_weapon_with_no_measured_rack_time_takes_its_class_stand_ins() -> None:
+    # The stand-ins of the operator's choice: the rifle, the machine gun and the smg of the same class.
+    expected = {"weapon_akm": "weapon_m4a1", "weapon_rpk": "weapon_m249", "weapon_sterling": "weapon_ump45"}
+    for weapon in expected:
+        assert GUNS[weapon].rack is None
+    assert rack_stand_ins([*expected, "weapon_m14", "weapon_mosin"]) == expected
+    guns = kit_guns([*expected, "weapon_m14"])
+    assert [g.rack for g in guns] == [GUNS[s].rack for s in expected.values()] + [GUNS["weapon_m14"].rack]
+
+
+def test_the_report_marks_each_stand_in_rack_time() -> None:
+    racks = report_block()["racks"]
+    assert isinstance(racks, dict)
+    for weapon, source in (
+        ("weapon_akm", "weapon_m4a1"),
+        ("weapon_rpk", "weapon_m249"),
+        ("weapon_sterling", "weapon_ump45"),
+    ):
+        assert racks[weapon] == {"from": source, "status": "stand-in"}
+    assert "weapon_m14" not in racks
+    assert "weapon_m4a1" not in racks
 
 
 def test_the_rack_times_of_the_golden_weapons_are_their_measured_ready_times_after_a_give_and_a_resupply() -> None:

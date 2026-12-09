@@ -1319,7 +1319,7 @@ With the `racking` switch on, a gun fires no sooner than its rack time (`Gun.rac
 | `weapon_mk18` | 2.25 | the same run |
 | `weapon_mp5` | 1.1718 | the same run |
 
-The other weapons have no measured rack time. The Insurgent kit weapons `weapon_akm`, `weapon_rpk` and `weapon_sterling` are among them. If the switch is on and a kit holds one of these weapons, the run stops with an error that names the weapons. No stand-in value is used.
+The other weapons have no measured rack time. The operator decided that they take the rack time of a measured weapon of the same class, the same stand-in that gives their missing reload times (`mapgen.sim.kits.STAND_INS`). For example, `weapon_akm` takes the time of `weapon_m4a1`, `weapon_rpk` the time of `weapon_m249`, and `weapon_sterling` the time of `weapon_ump45`. The calibration report marks each of these weapons as `stand-in` in `kits.racks`. If the switch is on and a weapon has no measured rack time and no stand-in (for example `weapon_mosin`), the run stops with an error that names the weapon.
 
 Movement (`mapgen.sim.movement`) reads its speeds from the values file. Simulated players move as the puppets of the engine baselines do. They never sprint and never walk:
 

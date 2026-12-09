@@ -211,7 +211,8 @@ def prepare(
 
     `racking` (the curriculum's racking switch) makes each gun wait its measured rack time after a spawn or
     a resupply, and the scripted agents wait for it before they move out. A weapon with no measured rack
-    time refuses the run (`JaxPlayError`, naming the weapons): racking takes no stand-in."""
+    time plays with its class stand-in's (`mapgen.sim.kits.rack_stand_ins`); a weapon with neither refuses
+    the run (`JaxPlayError`, naming the weapons)."""
     if loadouts is None and loadout_variety:
         loadouts = sampled_loadouts(attackers, defenders, seed)
     if loadouts is None:
