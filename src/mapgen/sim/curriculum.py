@@ -440,13 +440,12 @@ _AIM_METRICS: Final = tuple(
 )
 _AIM_LEAD: Final = StageMetric("lead", "Lead on moving targets", "higher", "°")
 # Bullets are hitscan, so the lead is an observation only. What the exam judges is where the view is at the
-# moment of each shot: the share of shots with the view inside the target's hit box, within noise of the scripted
-# controller's.
+# moment of each shot: the share of shots with the view inside the target's hit box, within the exam's measured
+# spread of the scripted controller's (the rule's tie, so the noise is counted once).
 _AIM_ON_TARGET: Final = StageMetric("fire_on_target", "Shots on target at fire time", "higher")
-_FIRE_NOISE: Final = 0.05
 _AIM_RULES: Final = (
     *(ExamRule(f"hit_rate_in_sight_{kind}", "scripted", 0.0) for kind in AIM_KINDS),
-    ExamRule("fire_on_target", "scripted", -_FIRE_NOISE, count_key="fire_measured"),
+    ExamRule("fire_on_target", "scripted", 0.0, count_key="fire_measured"),
 )
 LEVEL0_AIM: Final = _level0(
     "level0-2-aim",
