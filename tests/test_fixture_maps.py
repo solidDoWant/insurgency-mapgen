@@ -144,7 +144,11 @@ def test_measure_fixture_has_one_station_for_each_ledge_height_in_front_of_a_led
             "measure_ladder_foot",
             "measure_ladder_top",
             *(f"measure_gap_{h}{end}" for h in range(24, 77, 4) for end in ("", "_far")),
-            *(f"measure_light_{area}{end}" for area in ("dark", "medium", "bright") for end in ("", "_bot")),
+            *(
+                f"measure_light_{area}{end}"
+                for area in ("dark", "medium", "bright")
+                for end in ("", "_bot", "_bot_far")
+            ),
             "measure_flash_bang",
             *(f"measure_flash_{d}{end}" for d in (200, 600, 1200) for end in ("", "_blocked")),
         ]
@@ -452,6 +456,15 @@ def test_measure_fixture_has_a_dark_a_medium_and_a_bright_room_each_with_a_bot_i
         assert _yaw(vmf, f"measure_light_{area}") == pytest.approx((yaw + 180) % 360)
         eye, bot_eye = np.array([puppet.x, puppet.y, 72.0]), np.array([bot.x, bot.y, 72.0])
         assert _clear(mesh, bot_eye, eye)
+        # The far station is at least 2000 units from the puppet, beyond the bot's close silhouette range,
+        # on the same line, facing the puppet, with nothing between their eyes.
+        far = _station(vmf, f"measure_light_{area}_bot_far")
+        assert far.z == 8
+        assert (puppet - far).len() >= 2000
+        far_yaw = math.degrees(math.atan2(puppet.y - far.y, puppet.x - far.x)) % 360
+        assert far_yaw == pytest.approx(yaw)
+        assert _yaw(vmf, f"measure_light_{area}_bot_far") == pytest.approx(far_yaw)
+        assert _clear(mesh, np.array([far.x, far.y, 72.0]), eye)
         # The lights with a direct line to the puppet's eye light its area.
         reaching[area] = []
         for light in lights:
@@ -463,19 +476,20 @@ def test_measure_fixture_has_a_dark_a_medium_and_a_bright_room_each_with_a_bot_i
         # a baffle stops every straight line through it before the bot's station, so the light of the hall
         # does not shine in.
         east = np.array([1.0, 0.0, 0.0])
-        hall = bot.x - 300
+        hall = far.x - 300
         entries = []
-        for y in np.arange(bot.y - 96, bot.y + 1, 8.0):
+        for y in np.arange(far.y - 96, far.y + 1, 8.0):
             reach = _first_hit(mesh, np.array([hall, y, 56.0]), east)
-            if reach > bot.x - 248 - hall:
+            if reach > far.x - 248 - hall:
                 entries.append(reach)
         assert entries, area
-        assert all(reach < bot.x - 64 - hall for reach in entries), area
+        assert all(reach < far.x - 64 - hall for reach in entries), area
     # No light reaches the dark area, not even the light of the hall.
     assert reaching["dark"] == []
-    (medium,) = reaching["medium"]
+    # The medium room's lights are all of one brightness, so its light is the same along the line.
+    (medium,) = {_brightness(light) for light, _ in reaching["medium"]}
     bright, behind = max(reaching["bright"], key=lambda pair: _brightness(pair[0]))
-    assert _brightness(bright) >= 4 * _brightness(medium[0])
+    assert _brightness(bright) >= 4 * medium
     # The bright light stands just behind the puppet, so a bot that looks at the puppet faces it.
     puppet, bot = _station(vmf, "measure_light_bright"), _station(vmf, "measure_light_bright_bot")
     view = np.array([puppet.x - bot.x, puppet.y - bot.y, 0.0])

@@ -231,12 +231,12 @@ The `measure_failed` line of any other try that fails with `stance` has `want=S 
 
 ### Light tries
 
-The light tries measure how long a stock Insurgent bot takes to fire at a player in a dark, a medium-lit and a bright room. The run must have 1 stock bot (see [Stock bots in a measurement run](../../../docs/dev/puppet-protocol.md#stock-bots-in-a-measurement-run)). In `fixture_measure`, each room has a puppet station `measure_light_AREA` and a bot station `measure_light_AREA_bot`, 768 units apart. The `light` step does 3 rounds of the rooms: dark, medium, bright, then again. So two tries in a row are in different rooms. In each try, these things occur:
+The light tries measure how long a stock Insurgent bot takes to fire at a player in a dark, a medium-lit and a bright room. The run must have 1 stock bot (see [Stock bots in a measurement run](../../../docs/dev/puppet-protocol.md#stock-bots-in-a-measurement-run)). In `fixture_measure`, each room has a puppet station `measure_light_AREA` and two bot stations on one line south of it: `measure_light_AREA_bot`, 768 units away (the `near` station), and `measure_light_AREA_bot_far`, 2400 units away (the `far` station). The bots see a target as close when it is nearer than 1200 units (`bot_silhouette_range_close`), so the two stations are on the two sides of that range. Each round of the `light` step tries all three rooms from the near station, then all three from the far station: dark, medium, bright, then again. So two tries in a row are in different rooms. The cvar `mapgen_puppet_measure_light_rounds` sets the number of rounds: 3 by default (the engine check's gate run), and at most 30 (the full measurement). In each try, these things occur:
 
 1. The puppet stands at the station of the room. It holds no weapon, so it does not fire back. Its health goes up to 10000, so that the shots of the bot do not end the round.
 2. The plugin finds the live stock bot: a fake client on the Insurgent team that is not a puppet. The first try also writes `mapgen_puppet measure_bot uid=U bot=B team=T alive=A`, so the log shows the live bot.
-3. The plugin moves the bot to the bot station of the room. The bot faces the eye of the puppet. The clock starts.
-4. The first `weapon_fire` event of the bot in 20 game seconds ends the try. The `light` line gives the seconds from the move to that shot, or -1 when the bot did not fire. The distance is from the eye of the puppet to the eye of the bot at the move.
+3. The plugin moves the bot to the bot station of the try (near or far). The bot faces the eye of the puppet. The clock starts.
+4. The first `weapon_fire` event of the bot in 20 game seconds ends the try. The `light` line gives the station (`near` or `far`) and the seconds from the move to that shot, or -1 when the bot did not fire. The distance is from the eye of the puppet to the eye of the bot at the move.
 
 The plugin gives the bot no commands. The bot remembers what it saw in the try before, and each room has the same condition.
 
