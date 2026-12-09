@@ -3,9 +3,11 @@ files, and carried into a region cut from it."""
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from pathlib import Path
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -330,3 +332,17 @@ def test_walks_compile_for_few_shapes_however_many_fields_and_batches_there_are(
     assert calls == 36
     compiled = hullroutes._walk_links._cache_size()  # type: ignore[attr-defined]
     assert compiled <= 1
+
+
+def test_walk_inputs_reach_the_device_without_a_compile_per_shape(caplog: pytest.LogCaptureFixture) -> None:
+    # Odd sizes no other test uses, so a compile of a copy to the device would be new here.
+    shapes = [(43, 67), (59, 71), (97, 131), (103, 79)]
+    with jax.log_compiles(), caplog.at_level(logging.DEBUG):
+        for k, (nx, ny) in enumerate(shapes):
+            starts = np.full((k + 3, 3), 100.0, np.float32)
+            starts[:, 2] = 0.0
+            grid = _flat_grid(nx, ny, 3)
+            hullroutes._walked(grid, starts, starts + 8.0, 16)
+            hullroutes._standing(grid, starts)
+    staged = [r for r in caplog.records if "jit(stage)" in r.getMessage()]
+    assert staged == []

@@ -65,15 +65,32 @@ class HullField:
     free: npt.NDArray[np.float32]
 
 
+@dataclass(frozen=True)
+class MeshTriangles:
+    """A mesh's triangles (faces x 3 x 3), their bounds and which are displacement sheets: gathered once, so
+    the many fields over one mesh do not each gather and bound every face of it."""
+
+    tri: npt.NDArray[np.float64]
+    lo: npt.NDArray[np.float64]
+    hi: npt.NDArray[np.float64]
+    sheet: npt.NDArray[np.bool_]
+
+
+def mesh_triangles(mesh: CollisionMesh) -> MeshTriangles:
+    """The triangles of `mesh` and their bounds, for `build_field`."""
+    tri = np.asarray(mesh.vertices, np.float64)[np.asarray(mesh.faces)]
+    return MeshTriangles(tri, tri.min(axis=1), tri.max(axis=1), np.asarray(mesh.sheet_faces, np.bool_))
+
+
 def build_field(
-    mesh: CollisionMesh, box: npt.NDArray[np.float64], z_span: tuple[float, float], cell: float = CELL
+    mesh: CollisionMesh | MeshTriangles, box: npt.NDArray[np.float64], z_span: tuple[float, float], cell: float = CELL
 ) -> HullField:
     """The field over `box` (min x, min y, max x, max y) from the mesh's triangles between the heights of
     `z_span`. Every face counts (player clip blocks a player as a wall does). Faces other than displacements
     bound closed solids and face out of them, so a floor under a crate (the crate's underside on it) has no
-    room. Deterministic: the hits are sorted."""
-    tri = np.asarray(mesh.vertices, np.float64)[np.asarray(mesh.faces)]
-    lo, hi = tri.min(axis=1), tri.max(axis=1)
+    room. Deterministic: the hits are sorted. Many fields over one mesh take its `mesh_triangles`."""
+    triangles = mesh if isinstance(mesh, MeshTriangles) else mesh_triangles(mesh)
+    tri, lo, hi = triangles.tri, triangles.lo, triangles.hi
     keep = (
         (hi[:, 0] >= box[0])
         & (lo[:, 0] <= box[2])
@@ -83,7 +100,7 @@ def build_field(
         & (lo[:, 2] <= z_span[1])
     )
     tri = tri[keep]
-    sheet = np.asarray(mesh.sheet_faces)[keep]
+    sheet = triangles.sheet[keep]
     # Grid points at half units: brush edges lie on whole units, and a vertical line down the edge two brushes
     # share would cross both their faces at one height, which the inside count reads as one crossing.
     corner = np.floor(np.asarray(box[:2], np.float64)) - 0.5

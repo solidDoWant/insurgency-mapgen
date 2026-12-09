@@ -21,6 +21,7 @@ from mapgen.sim.hullfield import (
     hull_move_substeps,
     hull_moves,
     link_passable,
+    mesh_triangles,
 )
 
 STAND, CROUCH, PRONE = STANCE_HEIGHTS
@@ -325,3 +326,12 @@ def test_every_blocked_bot_of_a_batch_gets_the_split_move_and_a_free_bot_the_who
     assert np.array_equal(moved, np.stack(alone))
     assert all(m[2] > STEP_HEIGHT for m in moved[:blocked])
     assert np.array_equal(moved[-1], _move(field, list(starts[-1]), list(ends[-1])))
+
+
+def test_a_field_from_the_gathered_triangles_equals_one_from_the_mesh() -> None:
+    mesh = _boxes(GROUND, (20.0, -100.0, 0.0, 40.0, 100.0, 120.0), (-80.0, -40.0, 0.0, -40.0, 0.0, 16.0))
+    triangles = mesh_triangles(mesh)
+    for box, span in [(BOX, (-100.0, 300.0)), (np.array([-50.0, -150.0, 60.0, 30.0]), (-10.0, 40.0))]:
+        direct, gathered = build_field(mesh, box, span), build_field(triangles, box, span)
+        for a, b in [(direct.origin, gathered.origin), (direct.floors, gathered.floors), (direct.free, gathered.free)]:
+            assert a.tobytes() == b.tobytes()
