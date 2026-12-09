@@ -921,6 +921,20 @@ Overhand distances after a 2.5 s cook: anm14 566 units, F1 1237, m18 1445, m67 1
 | Time added per capture | None found. | No cvar adds time per capture in the stock checkpoint cfg or in tug2 (the trace's cvar list holds `mp_roundtime` and `mp_timer_` only). The owner's servers are not yet confirmed. | no | **Out** until a cvar is found. |
 | Bot count | 10 to 24 bots, scaled by player count (live range). | checkpoint cfg: `ins_bot_count_checkpoint_min`, `_max`. | no | **In** as the defender counts. |
 
+### Cache health and damage
+
+A weapon cache (`obj_weapon_cache`) has health. It is destroyed when damage takes all of its health. Damage from both teams counts. A defender's own frag, launcher round or fire can destroy the cache that the defenders protect.
+
+| Mechanic | What it does | Source | Map evaluation | Decision |
+|---|---|---|---|---|
+| Cache health | The health of a new cache. The server library has the cvar `ins_cache_health` ("Default health of a weapon cache entity"). Its default value is not readable from the files. **Pending engine measurement.** | Server library strings: `ins_cache_health`, `ins_cache_explosion_damage` and `ins_cache_explosion_radius` (the blast of the cache when it is destroyed). The theater has no cache health key. The measurement value: `cache_health` in `tests/fixtures/engine_golden.json`. | no | **In** for the simulator's cache model. |
+| Blast damage to a cache | A frag (`weapon_m67`) and a launcher round (`weapon_rpg7`) damage the cache. The theater gives the blast damage and radius of each item (see [Explosives](#explosives-decision-72)): frag 160 within 750 units, RPG-7 230 within 1000 units. The damage that reaches the cache is **pending engine measurement**. | Engine measurement by the measurement puppet on `fixture_measure` (the `cache` lines) at 100, 300 and 600 units. The values: `cache.TEAM.blast.WEAPON.DISTANCE.lost` and `.destroyed`. | yes (a cache in the open is easier to hit) | **In** for the cache model and the policies. |
+| Fire damage to a cache | The fire of a molotov (`weapon_molotov`) and an incendiary (`weapon_anm14`) damages the cache over time. The theater gives 100 damage, and the fire area radius (240 to 260 units for the molotov, 120 to 160 for the incendiary). The damage that reaches the cache, and over how many seconds, is **pending engine measurement**. | Engine measurement (the `cache` lines) at 50 and 200 units from the center of the fire. The loss is the sum over the time that the plugin watches the cache. The values: `cache.TEAM.fire.WEAPON.DISTANCE.lost` and `.destroyed`. | yes | **In** for the cache model and the policies. |
+| Bullet damage to a cache | Bullets (`weapon_m4a1`). Whether bullets damage a cache at all is **pending engine measurement**. | Engine measurement (the `cache` lines) at 200 and 1000 units. The values: `cache.TEAM.bullet.weapon_m4a1.DISTANCE.lost` and `.destroyed`. | yes | **In** for the cache model if the measurement shows a loss. |
+| Damage by team | The owner says that damage from both teams counts. The measurement does each try from an attacker (Security) puppet and from a defender (Insurgent) puppet. The value names hold the team: `attacker` or `defender`. | Owner. Engine measurement (the `cache` lines). | yes | **In** for the cache model and the policies. |
+| Cache freeze in a counterattack | During a counterattack, the owner's servers set all damage to a cache to 0. | `plugins/sourcemod/scripting/gg2_cache_protect.sp` (an `SDKHook_OnTakeDamage` hook on each `obj_weapon_cache`). | yes | **In** (see "Cache rules" above). |
+| Stock bots and their own cache | Whether the stock bots avoid hurting their own cache with frags, launchers or fire. The server library strings show no cvar for it. **Open point.** The cache measurement uses puppets, not stock bots, so it does not answer this. | Not readable from the files. | yes | **Later.** The simulator's defender policy decides it until a round shows the game's behavior. |
+
 ## Doors and breakable objects
 
 The `doors` analyzer lists them for each map (`mapgen analyze doors`). Flag meanings come from the Source SDK FGD for each class, not from the game files; the operator confirms them in game.
@@ -1221,6 +1235,7 @@ Pending engine measurement:
 - Drops and pickups: the exact time that a dropped item stays (more than 120 s), and the exact limit on dropped items (more than 20), if the game has one.
 - Light: the time to the first shot of a stock bot in dark, medium and bright light (see [Lighting in the simulator](#lighting-in-the-simulator-decision)).
 - Flashbang: the flash duration and alpha by distance, view angle and line of sight (see [Lighting in the simulator](#lighting-in-the-simulator-decision)).
+- Caches: the health of a new cache, and the health that a cache loses to a frag, a launcher round, fire and bullets from each team (see [Cache health and damage](#cache-health-and-damage)).
 - Smoke: whether bot sight is blocked by the smoke particles or by a separate volume in the code. Open point; it becomes work only if the simulator needs it.
 - Hearing distance of a footstep and of a gunshot. No cvar holds it; the engine turns the sound level into a radius. Open point; it becomes work only if the simulator needs it.
 - Suppression: the decay per second, whether a bullet that passes through a wall is tested again after the wall, how much the level changes bot aim, and how far a sway radius moves the point of aim (see [Suppression in the server library](#suppression-in-the-server-library)).
