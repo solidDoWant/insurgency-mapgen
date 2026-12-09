@@ -133,8 +133,8 @@ def test_a_sniper_or_shotgun_costs_more_to_plan_than_a_rifle() -> None:
 def test_one_weapon_needs_only_one_measurement_round_server() -> None:
     lanes = plan({"weapon_m4a1": "rifle"})
     assert [[run.name for run in lane] for lane in lanes] == [
-        ["measure-1"],
-        ["aim", "aim-range", "light"],
+        ["measure-1", "light"],
+        ["aim", "aim-range"],
         ["grenade", "ladder"],
         ["fire-control", "pickup"],
     ]
@@ -385,3 +385,33 @@ def test_the_cache_runs_damage_a_cache_from_a_security_puppet_and_from_an_insurg
             convars["mapgen_puppet_measure_cache_fire"] == "weapon_molotov=grenade_molotov,weapon_anm14=grenade_anm14"
         )
         assert convars["mapgen_puppet_measure_cache_bullet"] == "weapon_m4a1"
+
+
+def test_the_two_measure_lanes_differ_by_at_most_their_largest_step() -> None:
+    lanes = plan(WEAPONS)
+    costs = {lane[0].name: planned_seconds(lane, WEAPONS) for lane in lanes if lane[0].name.startswith("measure")}
+    runs = _runs(lanes)
+    steps = {
+        step
+        for name in ("measure-1", "measure-2")
+        for step in _convars(runs[name])["mapgen_puppet_measure_steps"].split(",")
+        if step in STEP_COST_SECONDS
+    }
+    largest = max(STEP_COST_SECONDS[step] for step in steps)
+    assert abs(costs["measure-1"] - costs["measure-2"]) <= largest
+
+
+@pytest.mark.parametrize(
+    ("step", "game_seconds"),
+    [
+        ("jump", 12),
+        ("mantle", 356),
+        ("door", 188),
+        ("door_shot", 24),
+        ("breakable", 20),
+        ("rack", 272 / 5),
+        ("rack_kit", 24),
+    ],
+)
+def test_step_costs_follow_the_game_seconds_the_engine_check_logged(step: str, game_seconds: float) -> None:
+    assert STEP_COST_SECONDS[step] == math.ceil(game_seconds / TIMESCALE)
