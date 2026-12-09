@@ -40,7 +40,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import level0env
+from mapgen.sim import level0env, ranges
 from mapgen.sim.curriculum import AIM_KINDS
 from mapgen.sim.jaxguns import BODY_RADIUS
 from mapgen.sim.level0env import (
@@ -326,15 +326,23 @@ def setup_counts(seed: int, config: Level0Config, kinds: jax.Array) -> dict[str,
     return level0env.setup_totals(setups)
 
 
-def kind_scores(policy: Policy, config: Level0Config, seed: int, kind: str | None = None) -> dict[str, float]:
+def kind_scores(
+    policy: Policy,
+    config: Level0Config,
+    seed: int,
+    kind: str | None = None,
+    episodes: list[ranges.RangeEpisode] | None = None,
+) -> dict[str, Any]:
     """`aim_scores` of one kind, or of every kind in turn when `kind` is None (the mean over kinds)."""
     names = KINDS if kind is None else (kind,)
-    each = []
+    each, pooled = [], episodes if episodes is not None else []
     for name in names:
         kinds = jnp.full(config.batch, KINDS.index(name), jnp.int32)
-        scored = aim_scores(rollout(jax.random.key(seed), config, policy, kinds), config)
-        each.append({**scored, **setup_counts(seed, config, kinds)})
-    return {key: float(np.mean([e[key] for e in each])) for key in each[0]}
+        played = rollout(jax.random.key(seed), config, policy, kinds)
+        pooled.extend(ranges.from_rollout(played, config.dt))
+        each.append({**aim_scores(played, config), **setup_counts(seed, config, kinds)})
+    mean = {key: float(np.mean([e[key] for e in each])) for key in each[0]}
+    return {**mean, **ranges.summarise(pooled, config.steps * config.dt)}
 
 
 def _scores(policy: Policy, training: Level0Config, batch: int, seed: int) -> dict[str, dict[str, dict[str, float]]]:

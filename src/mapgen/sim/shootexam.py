@@ -25,7 +25,7 @@ import jax
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import level0env
+from mapgen.sim import level0env, ranges
 from mapgen.sim.level0env import Level0Config, Policy, rollout, scores
 from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
 
@@ -39,13 +39,14 @@ HIT_MARGIN: Final = 0.05
 PATH_MARGIN: Final = 5.0
 
 
-def play_scores(policy: Policy, config: Level0Config, seed: int) -> dict[str, float]:
+def play_scores(policy: Policy, config: Level0Config, seed: int) -> dict[str, Any]:
     """The hit rate, the path error (units) and the mean return of `policy` on `config`."""
     played = rollout(jax.random.key(seed), config, policy)
     rejected = level0env.reset_counted(jax.random.split(jax.random.key(seed))[0], config)[2]
     return {
         **scores(played, config.dt),
         **level0env.setup_totals(rejected),
+        **ranges.summarise(ranges.from_rollout(played, config.dt), config.steps * config.dt, reach=True),
         "return": float(np.mean(np.asarray(played.rewards).sum(axis=0))),
     }
 

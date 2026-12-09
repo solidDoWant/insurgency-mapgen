@@ -10,6 +10,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final
 
+from mapgen.sim.ranges import RANGE_BUCKETS
+
+# How each range bucket reads in a description, for example "300 to 1000".
+RANGE_SPANS: Final = {
+    name: f"under {high:g}" if low == 0 else f"{low:g} to {high:g}" for name, low, high in RANGE_BUCKETS
+}
 ARROW: Final = {"higher": "↑", "lower": "↓"}
 
 
@@ -78,6 +84,20 @@ FAMILIES: Final[tuple[Family, ...]] = (
         "Share of the shots fired while the target was in sight that hit it{scope}",
         "higher",
         ", {kind} targets only",
+    ),
+    Family(
+        "time_to_first_hit",
+        "Time to first hit",
+        "Mean seconds from the start of an exam episode to the first hit (the whole episode when none){scope}",
+        "lower",
+        ", {kind} targets only",
+    ),
+    Family(
+        "episodes",
+        "Episodes",
+        "Number of exam episodes behind the other values{scope}",
+        "higher",
+        ", {kind} only",
     ),
     Family(
         "setups_rejected",
@@ -167,5 +187,7 @@ def help_for(key: str) -> MetricHelp | None:
         else:
             continue
         scope = family.scope.format(kind=kind.replace("_", " ")) if kind and family.scope else ""
+        if kind in RANGE_SPANS:
+            scope = f", episodes that start {RANGE_SPANS[kind]} units from the target"
         return MetricHelp(family.key, family.label, kind, family.description.format(scope=scope), family.better)
     return None

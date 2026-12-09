@@ -85,7 +85,7 @@ class MoveAndShootEnvironment:
         if holdout:
             env = exam_config(env, "mixed", c.exam_episodes)
         scores = shootexam.play_scores(policy, env, seed)
-        return {k: round(v, 4) for k, v in scores.items()}
+        return {k: round(v, 4) for k, v in scores.items() if v is not None}
 
     def examine(self, checkpoint: bytes) -> dict[str, Any]:
         """This stage's exam of the network in any stage's checkpoint, without training it."""
@@ -103,7 +103,7 @@ class MoveAndShootEnvironment:
             out[split] = {
                 "policy": first,
                 "scripted": self._score(scripted_policy, holdout, seed),
-                "spread": {k: round(abs(first[k] - second[k]), 4) for k in first},
+                "spread": {k: round(abs(first[k] - second[k]), 4) for k in first if k in second},
             }
         return out
 
