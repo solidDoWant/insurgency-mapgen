@@ -424,19 +424,26 @@ MEASURE_EAST_X0 = 256
 MEASURE_EAST_X1 = 768
 
 # The light rooms, along +y in the east strip: one closed room per light level, LIGHT_ROOM_LENGTH long, with
-# a wall of its own on the west and the hall's east wall on the east. A stock bot stands at
-# `measure_light_<area>_bot` near the south end, facing north, and the puppet at `measure_light_<area>`,
-# LIGHT_DISTANCE units north of it, facing the bot. A player comes in through a doorway in the west wall at
-# the south end; a baffle inside the doorway keeps the light of the hall from shining in. The dark room has
-# no light. The medium room has one light at LIGHT_MEDIUM over the middle of the room. The bright room has a
-# light of LIGHT_BRIGHT just behind the puppet at eye height, so a bot that looks at the puppet faces it.
+# a wall of its own on the west and the hall's east wall on the east. The puppet stands at
+# `measure_light_<area>` near the north end, facing south. A stock bot stands on the line south of it, facing
+# north: at `measure_light_<area>_bot`, LIGHT_DISTANCE units away (inside the bot's close silhouette range
+# of 1200 units), or at `measure_light_<area>_bot_far`, LIGHT_FAR_DISTANCE units away near the south end
+# (beyond that range and inside its far range of 3000 units). A player comes in through a doorway in the
+# west wall at the south end; a baffle inside the doorway keeps the light of the hall from shining in. The
+# dark room has no light. The medium room has LIGHT_LINE_LIGHTS lights of LIGHT_MEDIUM over the line, evenly
+# spaced from the far station to the puppet, so the light is the same along it. The bright room has the
+# same lights and one of LIGHT_BRIGHT just behind the puppet at eye height, so a bot that looks at the
+# puppet faces it. The bot reads the light of the nav mesh, not of the lightmap.
 LIGHT_AREAS = ("dark", "medium", "bright")
 LIGHT_ROOM_X0 = 336
 LIGHT_ROOM_Y0 = 1300
-LIGHT_ROOM_LENGTH = 960
 LIGHT_DISTANCE = 768
+LIGHT_FAR_DISTANCE = 2400
+LIGHT_LINE_LIGHTS = 4
 LIGHT_STATION_X = 584
 LIGHT_BOT_GAP = 96
+LIGHT_ROOM_LENGTH = LIGHT_BOT_GAP + LIGHT_FAR_DISTANCE + LIGHT_BOT_GAP
+LIGHT_ROOMS_END = LIGHT_ROOM_Y0 + (LIGHT_ROOM_LENGTH + THICK) * len(LIGHT_AREAS)
 LIGHT_DOOR_WIDTH = 64
 LIGHT_DOOR_HEIGHT = 112
 LIGHT_BAFFLE_X = 400
@@ -469,16 +476,19 @@ def light_rooms(vmf: VMF) -> None:
         box(vmf, (x0 - THICK, door_lo, LIGHT_DOOR_HEIGHT), (x0, door_hi, MEASURE_CEILING))
         box(vmf, (x0 - THICK, door_hi, 0), (x0, y1, MEASURE_CEILING))
         box(vmf, (LIGHT_BAFFLE_X, y0, 0), (LIGHT_BAFFLE_X + THICK, y0 + LIGHT_BAFFLE_LENGTH, MEASURE_CEILING))
-        bot_y = y0 + LIGHT_BOT_GAP
-        puppet_y = bot_y + LIGHT_DISTANCE
-        bot = f"{LIGHT_STATION_X} {bot_y} 8"
-        vmf.create_ent("info_target", origin=bot, angles="0 90 0", targetname=f"measure_light_{area}_bot")
+        far_y = y0 + LIGHT_BOT_GAP
+        puppet_y = far_y + LIGHT_FAR_DISTANCE
+        bot_y = puppet_y - LIGHT_DISTANCE
+        for name, y in ((f"measure_light_{area}_bot_far", far_y), (f"measure_light_{area}_bot", bot_y)):
+            vmf.create_ent("info_target", origin=f"{LIGHT_STATION_X} {y} 8", angles="0 90 0", targetname=name)
         puppet = f"{LIGHT_STATION_X} {puppet_y} 8"
         vmf.create_ent("info_target", origin=puppet, angles="0 270 0", targetname=f"measure_light_{area}")
-        if area == "medium":
-            middle = f"{LIGHT_STATION_X} {(bot_y + puppet_y) // 2} {LIGHT_MEDIUM_HEIGHT}"
-            vmf.create_ent("light", origin=middle, _light=f"255 255 255 {LIGHT_MEDIUM}")
-        elif area == "bright":
+        if area != "dark":
+            step = LIGHT_FAR_DISTANCE // LIGHT_LINE_LIGHTS
+            for k in range(LIGHT_LINE_LIGHTS):
+                over = f"{LIGHT_STATION_X} {far_y + step // 2 + step * k} {LIGHT_MEDIUM_HEIGHT}"
+                vmf.create_ent("light", origin=over, _light=f"255 255 255 {LIGHT_MEDIUM}")
+        if area == "bright":
             behind = f"{LIGHT_STATION_X} {puppet_y + LIGHT_BRIGHT_BEHIND} {EYE_HEIGHT}"
             vmf.create_ent("light", origin=behind, _light=f"255 255 255 {LIGHT_BRIGHT}")
     last = LIGHT_ROOM_Y0 + (LIGHT_ROOM_LENGTH + THICK) * len(LIGHT_AREAS) - THICK
@@ -627,7 +637,7 @@ def measure_room() -> tuple[VMF, str]:
     The ladder (`ladder`) and the low gaps (`low_gaps`) stand in the north-west corner of the hall.
     The light rooms (`light_rooms`) and the flashbang lane (`flash_lane`) stand in the east strip of the hall.
     """
-    vmf = new_map((-2048, -1248, 0), (MEASURE_EAST_X1, 4600, MEASURE_CEILING))
+    vmf = new_map((-2048, -1248, 0), (MEASURE_EAST_X1, LIGHT_ROOMS_END, MEASURE_CEILING))
     vmf.create_ent("info_target", origin="-448 0 8", angles="0 0 0", targetname="measure_jump")
     x, y, z = AIM_STATION
     vmf.create_ent("info_target", origin=f"{x} {y} {z}", angles="0 0 0", targetname="measure_reload")

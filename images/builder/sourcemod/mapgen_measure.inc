@@ -196,6 +196,8 @@
 #define MEASURE_FLASH 25
 // The light tries, which need a stock Insurgent bot, are in mapgen_light.inc.
 #define MEASURE_LIGHT 26
+// The most rounds of the light tries (mapgen_light.inc) that mapgen_puppet_measure_light_rounds can ask for.
+#define MEASURE_LIGHT_MAX_ROUNDS 30
 #define MEASURE_VARIANT_HOLD 0
 #define MEASURE_VARIANT_DOUBLE 1
 #define MEASURE_VARIANT_CROUCH 2
@@ -414,6 +416,7 @@ ConVar g_measureWallRounds;
 ConVar g_measureWallStances;
 ConVar g_measureAimRange;
 ConVar g_measureSteps;
+ConVar g_measureLightRounds;
 // The tries the running step ran and failed, the reason of its first failure ("" without one), and
 // whether a try ended the step early (MeasureSkipStep).
 int g_stepTries = 0;
@@ -592,6 +595,7 @@ void MeasureCreateConVars()
     g_measureWall = CreateConVar("mapgen_puppet_measure_wall", "0", "1: the measurement runs only the wall test, mapgen_puppet_measure_wall_rounds rounds per weapon and stance at fixed view angles", _, true, 0.0, true, 1.0);
     g_measureWallAngles = CreateConVar("mapgen_puppet_measure_wall_angles", "0 0", "The views the wall test holds, in turn: pitch and yaw in degrees, views separated by commas");
     g_measureWallRounds = CreateConVar("mapgen_puppet_measure_wall_rounds", "30", "The rounds each wall try fires, at most MEASURE_WALL_ROUNDS", _, true, 1.0, true, float(MEASURE_WALL_ROUNDS));
+    g_measureLightRounds = CreateConVar("mapgen_puppet_measure_light_rounds", "3", "The rounds of the light tries: each round tries every room from each bot station; the full measurement asks for 30", _, true, 1.0, true, float(MEASURE_LIGHT_MAX_ROUNDS));
     g_measureWallStances = CreateConVar("mapgen_puppet_measure_wall_stances", "stand,crouch,prone", "The stances the wall test takes, separated by commas");
     g_measureAimRange = CreateConVar("mapgen_puppet_measure_aim_range", "0", "1: the measurement runs only the aim-distance test: one try per measure_aim_range_<distance> wall, each shot turned by the next offset of data/mapgen_aim_range.txt", _, true, 0.0, true, 1.0);
     g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death, door, door_shot, breakable, pickup, pickup_load, drop_life, drop_limit, damage, ladder, ladder_exit, crouch, crouch_gap, lean, hitgroup, magazine_sequence, flash, light); empty runs every step");
