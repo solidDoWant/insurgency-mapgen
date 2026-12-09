@@ -243,10 +243,7 @@ def test_every_key_the_committed_file_leaves_unset_has_a_known_engine_default() 
     assert isinstance(rows, list)
     unset = [r for r in rows if "unset" in (r["stock"]["state"], r["tug"]["state"])]
     assert unset
-    # The reader of the armour penetration loss is not located in the server library; the engine damage runs
-    # confirm that an unset loss counts as 0.
-    unknown = [r for r in unset if not r.get("engine_default", {}).get("known")]
-    assert {(r["section"], r["key"]) for r in unknown} <= {("player_gear", "penetration_power_loss")}
+    assert [r for r in unset if not r.get("engine_default", {}).get("known")] == []
 
 
 def test_the_fire_cycle_is_sixty_over_the_stock_rounds_per_minute_and_none_when_the_theater_leaves_it_unset() -> None:
@@ -301,7 +298,7 @@ def test_a_wildcard_key_gives_one_row_for_each_key_either_theater_holds() -> Non
 
 def test_a_gear_item_gives_one_row_for_each_armour_hit_group_either_theater_holds() -> None:
     stock, tug = report(2), report(2)
-    stock["fields"]["player_gear"] = ["gear_weight", "penetration_power_loss", "damagehitgroups/*"]  # type: ignore[index]
+    stock["fields"]["player_gear"] = ["gear_weight", "damagehitgroups/*"]  # type: ignore[index]
     stock["records"]["player_gear"] = [  # type: ignore[index]
         {
             "name": "sec_heavy_armor",
@@ -313,8 +310,7 @@ def test_a_gear_item_gives_one_row_for_each_armour_hit_group_either_theater_hold
     rows = tv.document(stock, tug)["rows"]
     assert isinstance(rows, list)
     armour = [r for r in rows if r["section"] == "player_gear" and r["definition"] == "sec_heavy_armor"]
-    armour.sort(key=lambda r: r["key"])
-    assert [r["key"] for r in armour] == ["damagehitgroups/hitgroup_chest", "penetration_power_loss"]
+    assert [r["key"] for r in armour] == ["damagehitgroups/hitgroup_chest"]
     assert armour[0]["stock"] == {
         "state": "set",
         "value": 0.1,
