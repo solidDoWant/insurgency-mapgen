@@ -25,6 +25,7 @@ from mapgen.model.nav import (
     NavMesh,
     load_nav,
     read_nav,
+    with_light_intensity,
     write_nav,
 )
 
@@ -235,6 +236,46 @@ def test_any_written_mesh_reads_back_to_the_same_bytes(mesh: NavMesh) -> None:
 @pytest.mark.parametrize("path", sorted(FIXTURES.glob("**/*.nav")), ids=lambda p: p.name)
 def test_fixture_navs_round_trip_byte_for_byte(path: Path) -> None:
     assert write_nav(load_nav(path)) == path.read_bytes()
+
+
+def _same_fields(a: object, b: object, skip: frozenset[str] = frozenset()) -> bool:
+    for field in dataclasses.fields(a):  # type: ignore[arg-type]
+        if field.name in skip:
+            continue
+        x, y = getattr(a, field.name), getattr(b, field.name)
+        if not (np.array_equal(x, y) if isinstance(x, np.ndarray) else x == y):
+            return False
+    return True
+
+
+def test_setting_corner_light_changes_only_the_light_bytes_of_those_areas() -> None:
+    data = (FIXTURES / "fixture_measure" / "fixture_measure.nav").read_bytes()
+    mesh = read_nav(data)
+    target = mesh.areas[len(mesh.areas) // 2]
+    light = (0.125, 0.25, 0.375, 0.4375)
+    assert target.light_intensity != light
+    written = write_nav(with_light_intensity(mesh, {target.id: light}))
+    again = read_nav(written)
+
+    assert len(written) == len(data)
+    start = written.index(struct.pack("<4f", *light))
+    changed = [i for i, (x, y) in enumerate(zip(data, written, strict=True)) if x != y]
+    assert changed
+    assert all(start <= i < start + 16 for i in changed)
+    assert _same_fields(again, mesh, frozenset({"areas"}))
+    for before, after in zip(mesh.areas, again.areas, strict=True):
+        if before.id == target.id:
+            assert after.light_intensity == light
+            assert _same_fields(after, before, frozenset({"light_intensity"}))
+        else:
+            assert _same_fields(after, before)
+
+
+def test_setting_corner_light_of_a_missing_area_is_refused() -> None:
+    mesh = read_nav((FIXTURES / "fixture_checkpoint" / "fixture_checkpoint.nav").read_bytes())
+    missing = max(a.id for a in mesh.areas) + 1
+    with pytest.raises(ValueError, match=str(missing)):
+        with_light_intensity(mesh, {missing: (0.5, 0.5, 0.5, 0.5)})
 
 
 def _loaded_error(tmp_path: Path, mutate: Callable[[NavMesh], NavMesh]) -> str:
