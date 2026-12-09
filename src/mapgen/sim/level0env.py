@@ -241,6 +241,7 @@ class Level0State(NamedTuple):
     area_count: Any
     visible: Any  # M x A x A: which areas of each map see each other (shared by the batch, see EPISODE_AXES)
     bounds: Any  # A x 4: each area's rectangle (min x, min y, max x, max y)
+    floors: Any  # A x G x G: the floor height under each grid point of each area (the centre's height without a mesh)
     links: Any  # A x D: the areas next to each area, -1 where none
     half_width: Any  # the ground's half width along a link and around a centre, units
     # M x A x A x G x G: whether the eye in area i of each map sees an eye at each grid point of area j (shared)
@@ -369,8 +370,10 @@ def _map_arrays(maps: tuple[MicroMap | Region, ...]) -> tuple[np.ndarray, ...]:
     visible = np.ones((len(maps), areas, areas), np.bool_)
     bounds = np.zeros((len(maps), areas, 4), np.float32)
     sight = np.ones((len(maps), areas, areas, SIGHT_GRID, SIGHT_GRID), np.bool_)
+    floors = np.zeros((len(maps), areas, SIGHT_GRID, SIGHT_GRID), np.float32)
     for i, m in enumerate(maps):
         centers[i, : len(m.centers)] = m.centers
+        floors[i, : len(m.centers)] = np.asarray(m.centers, np.float32)[:, 2, None, None]
         counts[i] = len(m.centers)
         for a, near in enumerate(m.neighbors):
             neighbors[i, a, : len(near)] = near
@@ -382,13 +385,21 @@ def _map_arrays(maps: tuple[MicroMap | Region, ...]) -> tuple[np.ndarray, ...]:
             else:
                 sight[i, :n, :n] = m.sight
                 bounds[i, :n] = m.bounds
+                if m.floors is not None:
+                    floors[i, :n] = m.floors
     half_width = np.asarray([_half_width(m) for m in maps], np.float32)
-    return centers, neighbors, counts, visible, bounds, sight, half_width, _terrain_array(maps, degree, areas)
+    return centers, neighbors, counts, visible, bounds, sight, half_width, _terrain_array(maps, degree, areas), floors
+
+
+# Units of ground distance one unit of height difference is worth when two strips are equally near.
+HEIGHT_TIE: Final = 1e-3
 
 
 def on_ground(state: Level0State, point: jax.Array) -> jax.Array:
     """`point` moved to the nearest place of the walkable ground (the strips along the links and the discs at
-    the area centres); a point on the ground stays where it is. Only x and y change."""
+    the area centres); a point on the ground stays where it is in x and y. Its height is the ground's height
+    under it: the height of the centres, blended along a strip, so a bot never hangs above a floor or sinks
+    into a stair. Where strips overlap (a stair over a landing) the one nearest the bot's own height is used."""
     count = state.area_count
     here = jnp.arange(state.centers.shape[0]) < count
     start = state.centers[:, None, :2]
@@ -400,10 +411,43 @@ def on_ground(state: Level0State, point: jax.Array) -> jax.Array:
     offset = point[:2] - nearest
     distance = jnp.linalg.norm(offset, axis=-1)
     pulled = nearest + offset * (jnp.minimum(state.half_width, distance) / jnp.maximum(distance, 1e-6))[..., None]
+    start_z = state.centers[:, None, 2]
+    end_z = jnp.where(state.links >= 0, state.centers[jnp.maximum(state.links, 0)][..., 2], start_z)
+    floor = start_z + (end_z - start_z) * t
     cost = jnp.where(here[:, None], jnp.maximum(distance - state.half_width, 0.0), jnp.inf)
-    best = jnp.argmin(cost)
+    best = jnp.argmin(cost + HEIGHT_TIE * jnp.abs(floor - point[2]))
     chosen = pulled.reshape(-1, 2)[best]
-    return jnp.where(cost.reshape(-1)[best] > 0.0, point.at[:2].set(chosen), point)
+    moved = point.at[:2].set(jnp.where(cost.reshape(-1)[best] > 0.0, chosen, point[:2]))
+    inside, grid_z = _area_floor(state, moved)
+    return moved.at[2].set(jnp.where(inside, grid_z, floor.reshape(-1)[best]))
+
+
+def _area_floor(state: Level0State, point: jax.Array) -> tuple[jax.Array, jax.Array]:
+    """Whether `point` is over the rectangle of an area, and the floor height there from the area's grid (blended
+    between the four nearest grid points). Of several areas over the point, the one whose floor is nearest its
+    height."""
+    x0, y0, x1, y1 = state.bounds[:, 0], state.bounds[:, 1], state.bounds[:, 2], state.bounds[:, 3]
+    gap = jnp.hypot(
+        jnp.maximum(jnp.maximum(x0 - point[0], point[0] - x1), 0.0),
+        jnp.maximum(jnp.maximum(y0 - point[1], point[1] - y1), 0.0),
+    )
+    has_rect = (jnp.arange(state.centers.shape[0]) < state.area_count) & (x1 > x0) & (y1 > y0)
+    last = SIGHT_GRID - 1
+    u = jnp.clip((point[0] - x0) / jnp.maximum(x1 - x0, 1e-3), 0.0, 1.0) * last
+    v = jnp.clip((point[1] - y0) / jnp.maximum(y1 - y0, 1e-3), 0.0, 1.0) * last
+    i0 = jnp.minimum(jnp.floor(u).astype(jnp.int32), last - 1)
+    j0 = jnp.minimum(jnp.floor(v).astype(jnp.int32), last - 1)
+    fu, fv = u - i0, v - j0
+    rows = jnp.arange(state.floors.shape[0])
+    g = state.floors
+    z = (
+        g[rows, i0, j0] * (1 - fu) * (1 - fv)
+        + g[rows, i0 + 1, j0] * fu * (1 - fv)
+        + g[rows, i0, j0 + 1] * (1 - fu) * fv
+        + g[rows, i0 + 1, j0 + 1] * fu * fv
+    )
+    area = jnp.argmin(jnp.where(has_rect, gap + HEIGHT_TIE * jnp.abs(z - point[2]), jnp.inf))
+    return has_rect[area] & (gap[area] <= 0.0), z[area]
 
 
 def seen_from(state: Level0State, target_area: jax.Array, point: jax.Array) -> jax.Array:
@@ -707,6 +751,7 @@ def _play_step(state: Level0State, action: IntentArrays) -> tuple[Level0State, O
     target = motor_step(target, target_intent, now, state.dt, agents, present, nowhere, no_walk, k_target)
     # Nothing walks through a wall: the ground is all there is to stand on.
     learner = learner._replace(position=on_ground(state, learner.position))
+    target = target._replace(position=on_ground(state, target.position))
     velocity = (learner.position - before.position) / state.dt
     view_rate = jnp.stack([_wrap(learner.yaw - before.yaw), learner.pitch - before.pitch]) / state.dt
     last = state.route.shape[0] - 1
@@ -899,8 +944,8 @@ def reset_counted(
 def _draw(key: jax.Array, config: Level0Config) -> Level0State:
     """`config.batch` new episodes from `key`, with no validity rule."""
     arrays = _map_arrays(config.maps())
-    table, count_of = _edge_table(arrays[-1])
-    centers, neighbors, counts, visible, bounds, sight, half_width, terrain = (jnp.asarray(a) for a in arrays)
+    table, count_of = _edge_table(arrays[-2])
+    centers, neighbors, counts, visible, bounds, sight, half_width, terrain, floors = (jnp.asarray(a) for a in arrays)
     shares = jnp.asarray([config.terrain_shares.get(k, 0.0) for k in TERRAIN_KINDS], jnp.float32)
     ranges = jnp.asarray([config.knob_ranges[name] for name in KNOBS], jnp.float32)
     route_points, history = _route_points(config), _history_length(config)
@@ -951,6 +996,7 @@ def _draw(key: jax.Array, config: Level0Config) -> Level0State:
         area_count=episode_count,
         visible=visible,
         bounds=bounds[map_id],
+        floors=floors[map_id],
         links=neighbors[map_id],
         half_width=half_width[map_id],
         sight=sight,

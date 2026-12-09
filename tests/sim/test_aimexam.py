@@ -103,13 +103,19 @@ def _greedy(obs: Observation, key: jax.Array) -> IntentArrays:
     )
 
 
-def test_no_request_beats_the_speed_and_reaction_limits() -> None:
+# The highest step a walking player climbs without losing speed, in units.
+STEP_HEIGHT = 18.0
+
+
+def test_no_request_beats_the_horizontal_speed_and_reaction_limits() -> None:
     config = _training(batch=16)
     kinds = jnp.full(16, aimexam.KINDS.index("static"), jnp.int32)
     played = aimexam.rollout(jax.random.key(1), config, _greedy, kinds)
     position = np.asarray(played.observations.position)
-    moved = np.linalg.norm(np.diff(position, axis=0), axis=-1)
-    assert (moved <= MAX_SPEED * config.dt + 1e-3).all()
+    steps = np.diff(position, axis=0)
+    # The game limits the ground speed: a climb adds its height on top, and a fall adds gravity.
+    assert (np.linalg.norm(steps[..., :2], axis=-1) <= MAX_SPEED * config.dt + 1e-3).all()
+    assert (steps[..., 2] <= STEP_HEIGHT + 1e-3).all()
     knobs = np.asarray(played.observations.knobs)
     early = np.asarray(played.observations.time)[:, :] < knobs[:, :, 0]
     assert not (np.asarray(played.info.hit) & early).any()

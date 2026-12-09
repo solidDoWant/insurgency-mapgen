@@ -309,6 +309,18 @@ class CollisionMesh:
             result &= behind
         return result
 
+    def floor_below(self, points: ArrayLike) -> NDArray[np.float64]:
+        """For an array of N points, the height of the first surface straight below each (the point's own height
+        when it is on one), NaN where there is none."""
+        pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+        result = np.full(len(pts), np.nan)
+        if self._intersector is None or len(pts) == 0:
+            return result
+        down = np.broadcast_to(np.array([0.0, 0.0, -1.0]), pts.shape)
+        _, rays, locations = self._intersector.intersects_id(pts, down, multiple_hits=False, return_locations=True)
+        result[rays] = locations[:, 2]
+        return result
+
     def visible_many(self, segments: ArrayLike) -> NDArray[np.bool_]:
         """For an array of N segments (shape (N, 2, 3): start and end), whether each crosses no part of the mesh."""
         pairs = np.asarray(segments, dtype=np.float64).reshape(-1, 2, 3)
