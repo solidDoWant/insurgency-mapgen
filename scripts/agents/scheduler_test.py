@@ -2084,6 +2084,18 @@ class MasterGuardTest(unittest.TestCase):
         self.assertEqual(gh.writes, [])
         self.assertEqual(self.decisions(), ["cccccccccc (pending): no action: pending"] * 2)
 
+    def test_a_run_that_failed_to_start_is_infrastructure_and_retried_once(self):
+        run = "insurgency-mapgen-push-start"
+        push = push_run(1, "failure", run)
+        push["started_at"] = push["completed_at"] = "2026-12-09T20:57:39Z"
+        push["output"] = {"title": "pipelinerun start failure",
+                          "summary": "etcdserver: request timed out", "text": ""}
+        self.assertEqual(s.master_guard.classify([push])["kind"], "infra")
+        gh = FakeGuardGitHub([self.C], {self.C: [push]})
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes, [("retest", self.C)])
+        self.assertEqual(self.decisions(), [f"{run}: infrastructure, retry once"])
+
     def test_equal_start_and_end_times_without_stages_are_pending(self):
         push = push_run(1, "failure", "insurgency-mapgen-push-abcde")
         push["started_at"] = push["completed_at"] = "2026-12-08T08:22:17Z"
