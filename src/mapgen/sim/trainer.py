@@ -136,6 +136,12 @@ class TrainerError(Exception):
     """The run folder or its configuration is not usable."""
 
 
+# At full speed the movement goal (`level0env.GOAL_FRACTION` of the episode) is 170 x 9 x 0.8 = 1224 units along the
+# route, the length of a realistic movement; the other stages keep short episodes.
+MOVEMENT_EPISODE_SECONDS: Final = 9.0
+DEFAULT_EPISODE_SECONDS: Final = 5.0
+
+
 class TrainConfig(BaseModel):
     """`config.yaml`: every setting of a run. Unknown keys are an error."""
 
@@ -187,7 +193,9 @@ class TrainConfig(BaseModel):
     reward_path_error: float = Field(default=MOVEMENT_REWARD["path_error"], gt=0)
     reward_time: float = Field(default=MOVEMENT_REWARD["time"], gt=0)
     reward_hit: float = Field(default=1.0, gt=0)
-    episode_seconds: float = Field(default=5.0, gt=0)
+    # The episode length in seconds. Unset: the movement stage plays `MOVEMENT_EPISODE_SECONDS` (its goal is a
+    # point of the route, so the route must be long enough to be worth following), the other stages 5.
+    episode_seconds: float | None = Field(default=None, gt=0)
     checkpoint_every: int = Field(default=50, ge=1)
     log_every: int = Field(default=10, ge=1)
     exam_seed: int = 7
@@ -244,6 +252,13 @@ class TrainConfig(BaseModel):
     @property
     def steps(self) -> int:
         return self.bc_steps + self.ppo_iterations
+
+    @property
+    def seconds(self) -> float:
+        """The episode length in force: the setting, or the stage's own length when unset."""
+        if self.episode_seconds is not None:
+            return self.episode_seconds
+        return MOVEMENT_EPISODE_SECONDS if self.stage == "movement" else DEFAULT_EPISODE_SECONDS
 
 
 def read_yaml_mapping(path: Path) -> dict[str, Any]:
@@ -516,7 +531,7 @@ class Trainer:
         c = self.config
         return Level0Config(
             batch=batch,
-            episode_seconds=c.episode_seconds,
+            episode_seconds=c.seconds,
             region_sources=self.sources,
             region_count=c.region_count,
             region_seed=c.seed,
@@ -534,7 +549,7 @@ class Trainer:
         """Features, teacher actions and teacher returns of `bc_episodes` episodes played by the greedy
         policy `params`: the states it reaches, each labelled with the action the scripted controller takes there."""
         c = self.config
-        env = Level0Config(batch=c.bc_episodes, episode_seconds=c.episode_seconds)
+        env = Level0Config(batch=c.bc_episodes, episode_seconds=c.seconds)
         k_reset, k_play = jax.random.split(jax.random.fold_in(jax.random.key(c.seed + 3), round_))
         state, obs = level0env.reset(k_reset, env)
         observations, labels, rewards = [], [], []
@@ -585,7 +600,7 @@ class Trainer:
         """Features, scripted actions and scripted returns of `bc_episodes` scripted training episodes."""
         if self._dataset is None:
             c = self.config
-            env = Level0Config(batch=c.bc_episodes, episode_seconds=c.episode_seconds)
+            env = Level0Config(batch=c.bc_episodes, episode_seconds=c.seconds)
             obs, actions, rewards = teacher_rollout(jax.random.key(c.seed + 2), env)
             returns = _returns(rewards, c.gamma)
             flat = jax.vmap(features)(obs)
