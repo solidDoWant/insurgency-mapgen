@@ -3,9 +3,11 @@
 A ``light`` line is one try in which the puppet stands still in one lit area of the fixture map (``AREAS``:
 dark, medium, or facing a bright light) in view of a stock bot, for at most ``watch`` game seconds. It
 gives the seconds from the moment the puppet stood in view to the bot's first shot at it, or -1 when the
-bot did not fire in the watch. ``light_rows`` gives one row for each area with the tries, ``shot`` (``yes``
-when the bot fired in every try, ``no`` when in none, ``mixed`` otherwise), the median ``first_shot`` over
-the tries in which it fired (null without one), the median ``distance`` and the longest ``watch``.
+bot did not fire in the watch. Each area has a ``near`` bot station and a ``far`` one (``STATIONS``); the
+line's ``station`` names the one the bot stood at, and a line without it is from the near station.
+``light_rows`` gives one row for each area and station with the tries, ``shot`` (``yes`` when the bot fired
+in every try, ``no`` when in none, ``mixed`` otherwise), the median ``first_shot`` over the tries in which it
+fired (null without one), the median ``distance`` and the longest ``watch``.
 
 A ``flash`` line is one flashbang that went off ``distance`` units from the puppet's eye, ``angle`` degrees
 off the puppet's view (0 faces the flashbang, 180 faces away), with or without line of sight (``sight``).
@@ -28,6 +30,10 @@ from dataclasses import dataclass, field
 KINDS = ("light", "flash")
 # The lit areas of the fixture map, by name.
 AREAS = ("bright", "dark", "medium")
+# The bot stations of each lit area: one inside the bot's close silhouette range and one beyond it.
+STATIONS = ("far", "near")
+# The station of a light line that names none: the plugin had only the near station before the far one.
+DEFAULT_STATION = "near"
 # A flash line's ``sight`` is 1 when the flashbang saw the eye, 0 when a wall blocked it.
 SIGHTS = {"1": "clear", "0": "blocked"}
 MAX_DISTANCE = 32768.0
@@ -37,7 +43,7 @@ MAX_ALPHA = 255.0
 # A flash lasts seconds; a longer duration is not a flash the game set.
 MAX_DURATION = 60.0
 FIELDS = {
-    "light": frozenset({"map", "uid", "area", "distance", "watch", "seconds"}),
+    "light": frozenset({"map", "uid", "area", "station", "distance", "watch", "seconds"}),
     "flash": frozenset({"map", "uid", "distance", "angle", "sight", "duration", "alpha"}),
 }
 
@@ -89,7 +95,7 @@ class _FlashTry:
 class Light:
     """The light and flash lines read so far."""
 
-    lit: dict[str, list[_LightTry]] = field(default_factory=dict)
+    lit: dict[tuple[str, str], list[_LightTry]] = field(default_factory=dict)
     flashes: dict[tuple[str, float, float], list[_FlashTry]] = field(default_factory=dict)
 
     def add(self, kind: str, fields: Mapping[str, str]) -> None:
@@ -102,12 +108,15 @@ class Light:
         area = fields["area"]
         if area not in AREAS:
             raise LightError(f"area must be one of {list(AREAS)}: {area!r}")
+        station = fields["station"]
+        if station not in STATIONS:
+            raise LightError(f"station must be one of {list(STATIONS)}: {station!r}")
         watch = _positive(fields, "watch", MAX_WATCH)
         seconds = _number(fields, "seconds", -1.0, watch)
         if -1.0 < seconds < 0.0:
             raise LightError(f"seconds must be -1 or from 0 to the watch: {fields['seconds']!r}")
         tried = _LightTry(_positive(fields, "distance", MAX_DISTANCE), watch, None if seconds < 0 else seconds)
-        self.lit.setdefault(area, []).append(tried)
+        self.lit.setdefault((area, station), []).append(tried)
 
     def _add_flash(self, fields: Mapping[str, str]) -> None:
         sight = SIGHTS.get(fields["sight"])
@@ -125,13 +134,14 @@ class Light:
         return [
             {
                 "area": area,
+                "station": station,
                 "tries": len(tries),
                 "shot": _yes_no([t.seconds is not None for t in tries]),
                 "first_shot": _median([t.seconds for t in tries if t.seconds is not None]),
                 "distance": statistics.median(t.distance for t in tries),
                 "watch": max(t.watch for t in tries),
             }
-            for area, tries in sorted(self.lit.items())
+            for (area, station), tries in sorted(self.lit.items())
         ]
 
     def flash_rows(self) -> list[dict[str, object]]:

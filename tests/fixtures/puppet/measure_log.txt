@@ -48,7 +48,8 @@ L 12/03/2026 - 10:08:10: mapgen_puppet measure crouch_gap map=fixture_measure ui
 L 12/03/2026 - 10:08:20: mapgen_puppet measure step map=fixture_measure uid=2 name=crouch_gap weapon=none status=ok reason=none tries=2 failed=0
 L 12/03/2026 - 10:09:00: mapgen_puppet measure light map=fixture_measure uid=2 area=dark distance=768 watch=15 seconds=-1
 L 12/03/2026 - 10:09:20: mapgen_puppet measure light map=fixture_measure uid=2 area=bright distance=768 watch=15 seconds=0.75
-L 12/03/2026 - 10:09:30: mapgen_puppet measure step map=fixture_measure uid=2 name=light weapon=none status=ok reason=none tries=2 failed=0
+L 12/03/2026 - 10:09:25: mapgen_puppet measure light map=fixture_measure uid=2 area=dark station=far distance=2400 watch=15 seconds=6.5
+L 12/03/2026 - 10:09:30: mapgen_puppet measure step map=fixture_measure uid=2 name=light weapon=none status=ok reason=none tries=3 failed=0
 L 12/03/2026 - 10:09:40: mapgen_puppet measure flash map=fixture_measure uid=2 distance=200 angle=0 sight=1 duration=4.5 alpha=255
 L 12/03/2026 - 10:09:50: mapgen_puppet measure flash map=fixture_measure uid=2 distance=200 angle=0 sight=0 duration=0 alpha=0
 L 12/03/2026 - 10:10:00: mapgen_puppet measure step map=fixture_measure uid=2 name=flash weapon=none status=ok reason=none tries=2 failed=0

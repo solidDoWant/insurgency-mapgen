@@ -1308,36 +1308,60 @@
       "tolerance": 1.0
     },
     {
+      "name": "light.bright.far.first_shot",
+      "status": "pending"
+    },
+    {
+      "name": "light.bright.far.shot",
+      "status": "pending"
+    },
+    {
       "expected": 7.55,
-      "name": "light.bright.first_shot",
+      "name": "light.bright.near.first_shot",
       "status": "measured",
       "tolerance": 7.51
     },
     {
       "expected": "yes",
-      "name": "light.bright.shot",
+      "name": "light.bright.near.shot",
       "status": "measured"
     },
     {
+      "name": "light.dark.far.first_shot",
+      "status": "pending"
+    },
+    {
+      "name": "light.dark.far.shot",
+      "status": "pending"
+    },
+    {
       "expected": 7.55,
-      "name": "light.dark.first_shot",
+      "name": "light.dark.near.first_shot",
       "status": "measured",
       "tolerance": 7.51
     },
     {
       "expected": "yes",
-      "name": "light.dark.shot",
+      "name": "light.dark.near.shot",
       "status": "measured"
     },
     {
+      "name": "light.medium.far.first_shot",
+      "status": "pending"
+    },
+    {
+      "name": "light.medium.far.shot",
+      "status": "pending"
+    },
+    {
       "expected": 7.55,
-      "name": "light.medium.first_shot",
+      "name": "light.medium.near.first_shot",
       "status": "measured",
       "tolerance": 7.51
     },
     {
       "expected": "yes",
-      "name": "light.medium.shot",
+      "name": "light.medium.near.shot",
       "status": "measured"
     },
     {

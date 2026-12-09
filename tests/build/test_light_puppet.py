@@ -47,9 +47,33 @@ def test_the_plugin_s_light_line_reads_as_one_row_per_room_with_a_no_shot_marker
     ]
     document = read_measurements(lines, {})
     assert document["light"] == [
-        {"area": "bright", "tries": 1, "shot": "yes", "first_shot": 0.75, "distance": 768.0, "watch": 30.0},
-        {"area": "dark", "tries": 2, "shot": "mixed", "first_shot": 6.0, "distance": 768.0, "watch": 30.0},
-        {"area": "medium", "tries": 1, "shot": "yes", "first_shot": 2.5, "distance": 768.0, "watch": 30.0},
+        {
+            "area": "bright",
+            "station": "near",
+            "tries": 1,
+            "shot": "yes",
+            "first_shot": 0.75,
+            "distance": 768.0,
+            "watch": 30.0,
+        },
+        {
+            "area": "dark",
+            "station": "near",
+            "tries": 2,
+            "shot": "mixed",
+            "first_shot": 6.0,
+            "distance": 768.0,
+            "watch": 30.0,
+        },
+        {
+            "area": "medium",
+            "station": "near",
+            "tries": 1,
+            "shot": "yes",
+            "first_shot": 2.5,
+            "distance": 768.0,
+            "watch": 30.0,
+        },
     ]
 
 
