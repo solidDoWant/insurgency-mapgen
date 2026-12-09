@@ -1,0 +1,94 @@
+"""Level-0 targets start in the range bucket drawn for the episode."""
+
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.sim.level0env import LEARNER, TARGET, Level0Config, reset, reset_counted, rollout, scripted_policy
+from mapgen.sim.ranges import bucket_of
+from mapgen.sim.regions import Region
+
+TOLERANCE = 0.08
+
+
+def _line(count: int, spacing: float) -> Region:
+    centers = np.array([[spacing * i, 0.0, 0.0] for i in range(count)], np.float32)
+    neighbors = tuple(tuple(j for j in (i - 1, i + 1) if 0 <= j < count) for i in range(count))
+    return Region("line", 0, tuple(range(count)), centers, neighbors, np.ones((count, count), np.bool_), {})
+
+
+def _config(shares: dict[str, float], region: Region, batch: int = 600) -> Level0Config:
+    return Level0Config(batch=batch, episode_seconds=1.0, range_shares=shares, terrain_shares={}, fixed_maps=(region,))
+
+
+def _bytes(tree: object) -> bytes:
+    leaves = [
+        jax.random.key_data(x) if jnp.issubdtype(x.dtype, jax.dtypes.prng_key) else x for x in jax.tree.leaves(tree)
+    ]
+    return b"".join(np.asarray(x).tobytes() for x in leaves)
+
+
+def _buckets(state: object) -> list[str | None]:
+    position = np.asarray(state.motors.position)  # type: ignore[attr-defined]
+    return [bucket_of(float(d)) for d in np.linalg.norm(position[:, TARGET] - position[:, LEARNER], axis=-1)]
+
+
+def test_each_bucket_gets_its_share_of_the_targets() -> None:
+    shares = {"close": 0.5, "mid": 0.3, "long": 0.2}
+    state, _ = reset(jax.random.key(1), _config(shares, _line(40, 100.0)))
+    found = _buckets(state)
+    for name, share in shares.items():
+        assert abs(found.count(name) / len(found) - share) < TOLERANCE, (name, found.count(name))
+
+
+def test_a_share_of_zero_leaves_a_bucket_empty() -> None:
+    state, _ = reset(jax.random.key(2), _config({"close": 0.0, "mid": 0.0, "long": 1.0}, _line(40, 100.0), 200))
+    assert set(_buckets(state)) == {"long"}
+
+
+def test_a_map_without_the_bucket_falls_back_and_counts_it() -> None:
+    config = _config({"close": 0.0, "mid": 0.0, "long": 1.0}, _line(3, 100.0), 64)
+    state, _, setups = reset_counted(jax.random.key(3), config)
+    assert int(np.sum(setups.range_fallbacks)) == 64
+    assert set(_buckets(state)) == {"close"}
+
+
+def test_a_map_with_every_bucket_has_no_fallbacks() -> None:
+    config = _config({"close": 0.3, "mid": 0.3, "long": 0.4}, _line(40, 100.0), 64)
+    assert int(np.sum(reset_counted(jax.random.key(3), config)[2].range_fallbacks)) == 0
+
+
+def test_the_sight_rule_keeps_the_bucket_of_each_episode() -> None:
+    config = Level0Config(
+        batch=300,
+        episode_seconds=1.0,
+        range_shares={"close": 0.0, "mid": 0.0, "long": 1.0},
+        terrain_shares={},
+        min_sight_share=0.5,
+        fixed_maps=(_line(40, 100.0),),
+    )
+    state, _, _ = reset_counted(jax.random.key(4), config)
+    assert set(_buckets(state)) == {"long"}
+
+
+def test_the_scripted_policy_plays_the_same_buckets_as_the_reset() -> None:
+    config = _config({"close": 0.5, "mid": 0.3, "long": 0.2}, _line(40, 100.0), 100)
+    played = rollout(jax.random.key(5), config, scripted_policy)
+    _, obs = reset(jax.random.split(jax.random.key(5))[0], config)
+    first = played.observations
+    assert np.array_equal(np.asarray(first.position)[0], np.asarray(obs.position))
+    assert np.array_equal(np.asarray(first.target_position)[0], np.asarray(obs.target_position))
+    found = [
+        bucket_of(float(d))
+        for d in np.linalg.norm(np.asarray(first.target_position)[0] - np.asarray(first.position)[0], axis=-1)
+    ]
+    assert abs(found.count("long") / len(found) - 0.2) < 0.15
+
+
+def test_the_same_seed_gives_the_same_bytes() -> None:
+    config = _config({"close": 0.5, "mid": 0.3, "long": 0.2}, _line(40, 100.0), 64)
+    a = reset(jax.random.key(6), config)[0]
+    b = reset(jax.random.key(6), config)[0]
+    assert _bytes(a) == _bytes(b)

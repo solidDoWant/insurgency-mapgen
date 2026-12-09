@@ -327,7 +327,9 @@ def test_the_stage_exam_reports_the_share_of_shots_on_target_for_both_players() 
 
 def _scripted_lead(decision_noise: float) -> float:
     config = aimexam.aim_config(exam_config(Level0Config(batch=16), "high", 16))
-    config = replace(config, knob_ranges={**config.knob_ranges, "decision_noise": (decision_noise, decision_noise)})
+    # No range rule: the lag from the decision noise is measured on targets from any distance.
+    noise = {**config.knob_ranges, "decision_noise": (decision_noise, decision_noise)}
+    config = replace(config, knob_ranges=noise, range_shares={})
     kinds = jnp.full(config.batch, aimexam.KINDS.index("moving"), jnp.int32)
     lead = aimexam.lead_angle(aimexam.rollout_with_views(jax.random.key(4), config, scripted_policy, kinds)[1])
     assert lead is not None
