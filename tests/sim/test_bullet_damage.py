@@ -126,3 +126,70 @@ def test_health_lost_refuses_a_hit_group_factor_the_theater_does_not_set() -> No
     del rows[2]
     with pytest.raises(ValueError, match="hit-group factor"):
         bd.health_lost(values, "w", "leftleg", 100)
+
+
+# Health lost with armour, measured in the engine by the operator's damage runs (each row passed the theater
+# comparison) on the TUG theater: weapon, armour, hit group, distance, lost.
+MEASURED_ARMOURED_LOSS = [
+    ("weapon_m249", "ins_heavy_armor", "chest", 300, 32),
+    ("weapon_m249", "ins_heavy_armor", "chest", 3000, 24),
+    ("weapon_m249", "ins_heavy_armor", "leftleg", 300, 75),
+    ("weapon_m249", "ins_heavy_armor", "stomach", 3000, 20),
+    ("weapon_m249", "ins_light_armor", "chest", 3000, 95),
+    ("weapon_m249", "ins_light_armor", "stomach", 3000, 79),
+    ("weapon_m249", "sec_heavy_armor", "stomach", 300, 27),
+]
+
+
+@pytest.mark.parametrize(("weapon", "armour", "group", "distance", "lost"), MEASURED_ARMOURED_LOSS)
+def test_health_lost_in_armour_matches_the_engine_measurement(
+    weapon: str, armour: str, group: str, distance: float, lost: int
+) -> None:
+    assert bd.health_lost(tv.load(), weapon, group, distance, "tug", armour=armour) == lost
+
+
+def _armour_table(*, loss: float | None, with_curves: bool = True) -> dict[str, object]:
+    def row(section: str, definition: str, key: str, value: float) -> dict[str, object]:
+        return {"section": section, "definition": definition, "key": key, "stock": {"state": "set", "value": value}}
+
+    rows = [
+        row("weapon_ammo", "w", "damage/10", 80.0),
+        row("weapon_ammo", "w", "damagehitgroups/hitgroup_chest", 1.0),
+        row("player", "player_settings", "damage/damagehitgroups/hitgroup_chest", 1.0),
+        row("player_gear", "vest", "damagehitgroups/hitgroup_chest", 0.5),
+    ]
+    if with_curves:
+        rows += [
+            row("weapon_ammo", "w", "penetrationdamage/0", 1.0),
+            row("weapon_ammo", "w", "penetrationdamage/100", 0.5),
+            row("weapon_ammo", "w", "penetrationpower/10", 100.0),
+            row("weapon_ammo", "w", "penetrationpower/1010", 50.0),
+        ]
+    if loss is not None:
+        rows.append(row("player_gear", "vest", "penetration_power_loss", loss))
+    return {"rows": rows}
+
+
+@pytest.mark.parametrize(
+    ("loss", "lost"),
+    [(None, 40), (0.0, 40), (50.0, 30), (100.0, 0)],
+)
+def test_armour_scales_by_its_hit_group_factor_and_the_penetration_damage_at_its_loss(
+    loss: float | None, lost: int
+) -> None:
+    # 80 x 0.5 (gear), x 1 / 0.75 / stopped (the penetration damage at the loss; power 100 at distance 10).
+    assert bd.health_lost(_armour_table(loss=loss), "w", "chest", 10, armour="vest") == lost
+
+
+def test_a_bullet_whose_power_just_exceeds_the_loss_is_not_stopped() -> None:
+    table = _armour_table(loss=99.0)
+    assert bd.health_lost(table, "w", "chest", 10, armour="vest") == 20  # 40 x 0.505 (the curve at 99)
+    assert bd.health_lost(_armour_table(loss=100.0), "w", "chest", 10, armour="vest") == 0
+
+
+def test_armour_without_penetration_curves_only_applies_the_hit_group_factor() -> None:
+    assert bd.health_lost(_armour_table(loss=80.0, with_curves=False), "w", "chest", 10, armour="vest") == 40
+
+
+def test_armour_without_a_hit_group_entry_leaves_the_damage_unchanged() -> None:
+    assert bd.health_lost(_armour_table(loss=None), "w", "chest", 10, armour="unlisted") == 80

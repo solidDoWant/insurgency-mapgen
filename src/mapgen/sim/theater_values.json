@@ -1445,6 +1445,23 @@
       }
     },
     {
+      "definition": "ins_heavy_armor",
+      "engine_default": {
+        "known": false,
+        "reason": "not looked up in the server library"
+      },
+      "key": "penetration_power_loss",
+      "section": "player_gear",
+      "stock": {
+        "key": "player_gear/ins_heavy_armor/penetration_power_loss",
+        "state": "unset"
+      },
+      "tug": {
+        "key": "player_gear/ins_heavy_armor/penetration_power_loss",
+        "state": "unset"
+      }
+    },
+    {
       "definition": "ins_light_armor",
       "key": "damagehitgroups/hitgroup_chest",
       "section": "player_gear",
@@ -1561,6 +1578,23 @@
         "key": "player_gear/ins_light_armor/damagehitgroups/hitgroup_stomach",
         "state": "set",
         "value": 0.4
+      }
+    },
+    {
+      "definition": "ins_light_armor",
+      "engine_default": {
+        "known": false,
+        "reason": "not looked up in the server library"
+      },
+      "key": "penetration_power_loss",
+      "section": "player_gear",
+      "stock": {
+        "key": "player_gear/ins_light_armor/penetration_power_loss",
+        "state": "unset"
+      },
+      "tug": {
+        "key": "player_gear/ins_light_armor/penetration_power_loss",
+        "state": "unset"
       }
     },
     {
@@ -1683,6 +1717,23 @@
       }
     },
     {
+      "definition": "sec_heavy_armor",
+      "engine_default": {
+        "known": false,
+        "reason": "not looked up in the server library"
+      },
+      "key": "penetration_power_loss",
+      "section": "player_gear",
+      "stock": {
+        "key": "player_gear/sec_heavy_armor/penetration_power_loss",
+        "state": "unset"
+      },
+      "tug": {
+        "key": "player_gear/sec_heavy_armor/penetration_power_loss",
+        "state": "unset"
+      }
+    },
+    {
       "definition": "sec_light_armor",
       "key": "damagehitgroups/hitgroup_chest",
       "section": "player_gear",
@@ -1799,6 +1850,23 @@
         "key": "player_gear/sec_light_armor/damagehitgroups/hitgroup_stomach",
         "state": "set",
         "value": 0.4
+      }
+    },
+    {
+      "definition": "sec_light_armor",
+      "engine_default": {
+        "known": false,
+        "reason": "not looked up in the server library"
+      },
+      "key": "penetration_power_loss",
+      "section": "player_gear",
+      "stock": {
+        "key": "player_gear/sec_light_armor/penetration_power_loss",
+        "state": "unset"
+      },
+      "tug": {
+        "key": "player_gear/sec_light_armor/penetration_power_loss",
+        "state": "unset"
       }
     },
     {
@@ -1900,6 +1968,22 @@
       }
     },
     {
+      "definition": "sec_medic_heavy_armor",
+      "engine_default": {
+        "known": false,
+        "reason": "not looked up in the server library"
+      },
+      "key": "penetration_power_loss",
+      "section": "player_gear",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "key": "player_gear/sec_medic_heavy_armor/penetration_power_loss",
+        "state": "unset"
+      }
+    },
+    {
       "definition": "weapon_akm",
       "key": "carry",
       "section": "weapon_ammo",
@@ -2084,6 +2168,91 @@
         "key": "ammo/762x38_box/magsize",
         "state": "set",
         "value": 30
+      }
+    },
+    {
+      "definition": "weapon_akm",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x38_box/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x38_box/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_akm",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x38_box/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x38_box/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_akm",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x38_box/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x38_box/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_akm",
+      "key": "penetrationpower/10",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x38_box/penetrationpower/10",
+        "state": "set",
+        "value": 750
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x38_box/penetrationpower/10",
+        "state": "set",
+        "value": 750
+      }
+    },
+    {
+      "definition": "weapon_akm",
+      "key": "penetrationpower/12000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x38_box/penetrationpower/12000",
+        "state": "set",
+        "value": 350
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x38_box/penetrationpower/12000",
+        "state": "set",
+        "value": 350
       }
     },
     {
@@ -2292,6 +2461,91 @@
     },
     {
       "definition": "weapon_aks74u",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/545x39/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/545x39/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_aks74u",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/545x39/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/545x39/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_aks74u",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/545x39/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/545x39/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_aks74u",
+      "key": "penetrationpower/10",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/545x39/penetrationpower/10",
+        "state": "set",
+        "value": 150
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/545x39/penetrationpower/10",
+        "state": "set",
+        "value": 150
+      }
+    },
+    {
+      "definition": "weapon_aks74u",
+      "key": "penetrationpower/8000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/545x39/penetrationpower/8000",
+        "state": "set",
+        "value": 90
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/545x39/penetrationpower/8000",
+        "state": "set",
+        "value": 90
+      }
+    },
+    {
+      "definition": "weapon_aks74u",
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
@@ -2492,6 +2746,91 @@
         "key": "ammo/762x51_box_20rnd/magsize",
         "state": "set",
         "value": 20
+      }
+    },
+    {
+      "definition": "weapon_fal",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x51_box_20rnd/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x51_box_20rnd/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_fal",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x51_box_20rnd/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x51_box_20rnd/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_fal",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x51_box_20rnd/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x51_box_20rnd/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_fal",
+      "key": "penetrationpower/10",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x51_box_20rnd/penetrationpower/10",
+        "state": "set",
+        "value": 1100
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x51_box_20rnd/penetrationpower/10",
+        "state": "set",
+        "value": 1100
+      }
+    },
+    {
+      "definition": "weapon_fal",
+      "key": "penetrationpower/20000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x51_box_20rnd/penetrationpower/20000",
+        "state": "set",
+        "value": 600
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x51_box_20rnd/penetrationpower/20000",
+        "state": "set",
+        "value": 600
       }
     },
     {
@@ -2717,6 +3056,91 @@
     },
     {
       "definition": "weapon_galil_sar",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_35box/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_35box/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_galil_sar",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_35box/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_35box/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_galil_sar",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_35box/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_35box/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_galil_sar",
+      "key": "penetrationpower/10",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_35box/penetrationpower/10",
+        "state": "set",
+        "value": 600
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_35box/penetrationpower/10",
+        "state": "set",
+        "value": 600
+      }
+    },
+    {
+      "definition": "weapon_galil_sar",
+      "key": "penetrationpower/12000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_35box/penetrationpower/12000",
+        "state": "set",
+        "value": 175
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_35box/penetrationpower/12000",
+        "state": "set",
+        "value": 175
+      }
+    },
+    {
+      "definition": "weapon_galil_sar",
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
@@ -2921,6 +3345,91 @@
     },
     {
       "definition": "weapon_l1a1",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x51_box_20rnd/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x51_box_20rnd/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_l1a1",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x51_box_20rnd/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x51_box_20rnd/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_l1a1",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x51_box_20rnd/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x51_box_20rnd/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_l1a1",
+      "key": "penetrationpower/10",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x51_box_20rnd/penetrationpower/10",
+        "state": "set",
+        "value": 1100
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x51_box_20rnd/penetrationpower/10",
+        "state": "set",
+        "value": 1100
+      }
+    },
+    {
+      "definition": "weapon_l1a1",
+      "key": "penetrationpower/20000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x51_box_20rnd/penetrationpower/20000",
+        "state": "set",
+        "value": 600
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x51_box_20rnd/penetrationpower/20000",
+        "state": "set",
+        "value": 600
+      }
+    },
+    {
+      "definition": "weapon_l1a1",
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
@@ -3121,6 +3630,91 @@
         "key": "ammo/762x51_mag/magsize",
         "state": "set",
         "value": 20
+      }
+    },
+    {
+      "definition": "weapon_m14",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x51_mag/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x51_mag/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_m14",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x51_mag/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x51_mag/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_m14",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x51_mag/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x51_mag/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_m14",
+      "key": "penetrationpower/10",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x51_mag/penetrationpower/10",
+        "state": "set",
+        "value": 1100
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x51_mag/penetrationpower/10",
+        "state": "set",
+        "value": 1100
+      }
+    },
+    {
+      "definition": "weapon_m14",
+      "key": "penetrationpower/20000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x51_mag/penetrationpower/20000",
+        "state": "set",
+        "value": 600
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x51_mag/penetrationpower/20000",
+        "state": "set",
+        "value": 600
       }
     },
     {
@@ -3346,6 +3940,91 @@
     },
     {
       "definition": "weapon_m16a4",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_stanag/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_stanag/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_m16a4",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_stanag/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_stanag/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_m16a4",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_stanag/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_stanag/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_m16a4",
+      "key": "penetrationpower/10",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_stanag/penetrationpower/10",
+        "state": "set",
+        "value": 600
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_stanag/penetrationpower/10",
+        "state": "set",
+        "value": 600
+      }
+    },
+    {
+      "definition": "weapon_m16a4",
+      "key": "penetrationpower/12000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_stanag/penetrationpower/12000",
+        "state": "set",
+        "value": 175
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_stanag/penetrationpower/12000",
+        "state": "set",
+        "value": 175
+      }
+    },
+    {
+      "definition": "weapon_m16a4",
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
@@ -3546,6 +4225,91 @@
         "key": "ammo/30_carbine/magsize",
         "state": "set",
         "value": 15
+      }
+    },
+    {
+      "definition": "weapon_m1a1",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/30_carbine/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/30_carbine/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_m1a1",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/30_carbine/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/30_carbine/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_m1a1",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/30_carbine/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/30_carbine/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_m1a1",
+      "key": "penetrationpower/10",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/30_carbine/penetrationpower/10",
+        "state": "set",
+        "value": 600
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/30_carbine/penetrationpower/10",
+        "state": "set",
+        "value": 600
+      }
+    },
+    {
+      "definition": "weapon_m1a1",
+      "key": "penetrationpower/12000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/30_carbine/penetrationpower/12000",
+        "state": "set",
+        "value": 175
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/30_carbine/penetrationpower/12000",
+        "state": "set",
+        "value": 175
       }
     },
     {
@@ -3771,6 +4535,91 @@
     },
     {
       "definition": "weapon_m249",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_m27/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_m27/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_m249",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_m27/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_m27/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_m249",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_m27/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_m27/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_m249",
+      "key": "penetrationpower/10",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_m27/penetrationpower/10",
+        "state": "set",
+        "value": 600
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_m27/penetrationpower/10",
+        "state": "set",
+        "value": 600
+      }
+    },
+    {
+      "definition": "weapon_m249",
+      "key": "penetrationpower/12000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_m27/penetrationpower/12000",
+        "state": "set",
+        "value": 175
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_m27/penetrationpower/12000",
+        "state": "set",
+        "value": 175
+      }
+    },
+    {
+      "definition": "weapon_m249",
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
@@ -3971,6 +4820,91 @@
         "key": "ammo/762x51mm/magsize",
         "state": "set",
         "value": 30
+      }
+    },
+    {
+      "definition": "weapon_m40a1",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x51mm/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x51mm/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_m40a1",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x51mm/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x51mm/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_m40a1",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x51mm/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x51mm/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_m40a1",
+      "key": "penetrationpower/10",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x51mm/penetrationpower/10",
+        "state": "set",
+        "value": 1100
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x51mm/penetrationpower/10",
+        "state": "set",
+        "value": 1100
+      }
+    },
+    {
+      "definition": "weapon_m40a1",
+      "key": "penetrationpower/20000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x51mm/penetrationpower/20000",
+        "state": "set",
+        "value": 600
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x51mm/penetrationpower/20000",
+        "state": "set",
+        "value": 600
       }
     },
     {
@@ -4192,6 +5126,91 @@
         "key": "ammo/556_stanag_m4/magsize",
         "state": "set",
         "value": 30
+      }
+    },
+    {
+      "definition": "weapon_m4a1",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_stanag_m4/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_stanag_m4/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_m4a1",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_stanag_m4/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_stanag_m4/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_m4a1",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_stanag_m4/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_stanag_m4/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_m4a1",
+      "key": "penetrationpower/10",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_stanag_m4/penetrationpower/10",
+        "state": "set",
+        "value": 600
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_stanag_m4/penetrationpower/10",
+        "state": "set",
+        "value": 600
+      }
+    },
+    {
+      "definition": "weapon_m4a1",
+      "key": "penetrationpower/12000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_stanag_m4/penetrationpower/12000",
+        "state": "set",
+        "value": 175
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_stanag_m4/penetrationpower/12000",
+        "state": "set",
+        "value": 175
       }
     },
     {
@@ -4411,6 +5430,91 @@
       "tug": {
         "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/4buckshot/magsize",
+        "state": "set",
+        "value": 30
+      }
+    },
+    {
+      "definition": "weapon_m590",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/buckshot/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_m590",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/buckshot/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_m590",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/buckshot/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_m590",
+      "key": "penetrationpower/1000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/buckshot/penetrationpower/1000",
+        "state": "set",
+        "value": 100
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/penetrationpower/1000",
+        "state": "set",
+        "value": 85
+      }
+    },
+    {
+      "definition": "weapon_m590",
+      "key": "penetrationpower/8000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/buckshot/penetrationpower/8000",
+        "state": "set",
+        "value": 10
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/penetrationpower/8000",
         "state": "set",
         "value": 30
       }
@@ -4638,6 +5742,91 @@
     },
     {
       "definition": "weapon_mini14",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_box/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_box/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_mini14",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_box/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_box/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_mini14",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_box/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_box/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_mini14",
+      "key": "penetrationpower/10",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_box/penetrationpower/10",
+        "state": "set",
+        "value": 600
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_box/penetrationpower/10",
+        "state": "set",
+        "value": 600
+      }
+    },
+    {
+      "definition": "weapon_mini14",
+      "key": "penetrationpower/12000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_box/penetrationpower/12000",
+        "state": "set",
+        "value": 175
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_box/penetrationpower/12000",
+        "state": "set",
+        "value": 175
+      }
+    },
+    {
+      "definition": "weapon_mini14",
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
@@ -4859,6 +6048,91 @@
     },
     {
       "definition": "weapon_mk18",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_stanag_m4/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_stanag_m4/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_mk18",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_stanag_m4/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_stanag_m4/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_mk18",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_stanag_m4/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_stanag_m4/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_mk18",
+      "key": "penetrationpower/10",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_stanag_m4/penetrationpower/10",
+        "state": "set",
+        "value": 600
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_stanag_m4/penetrationpower/10",
+        "state": "set",
+        "value": 600
+      }
+    },
+    {
+      "definition": "weapon_mk18",
+      "key": "penetrationpower/12000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/556_stanag_m4/penetrationpower/12000",
+        "state": "set",
+        "value": 175
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/556_stanag_m4/penetrationpower/12000",
+        "state": "set",
+        "value": 175
+      }
+    },
+    {
+      "definition": "weapon_mk18",
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
@@ -5063,6 +6337,91 @@
     },
     {
       "definition": "weapon_mosin",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x54mm/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x54mm/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_mosin",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x54mm/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x54mm/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_mosin",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x54mm/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x54mm/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_mosin",
+      "key": "penetrationpower/10",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x54mm/penetrationpower/10",
+        "state": "set",
+        "value": 1100
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x54mm/penetrationpower/10",
+        "state": "set",
+        "value": 1100
+      }
+    },
+    {
+      "definition": "weapon_mosin",
+      "key": "penetrationpower/20000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x54mm/penetrationpower/20000",
+        "state": "set",
+        "value": 600
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x54mm/penetrationpower/20000",
+        "state": "set",
+        "value": 600
+      }
+    },
+    {
+      "definition": "weapon_mosin",
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
@@ -5267,6 +6626,91 @@
     },
     {
       "definition": "weapon_mp40",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_mp40",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_mp40",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_mp40",
+      "key": "penetrationpower/10",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationpower/10",
+        "state": "set",
+        "value": 200
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationpower/10",
+        "state": "set",
+        "value": 200
+      }
+    },
+    {
+      "definition": "weapon_mp40",
+      "key": "penetrationpower/8000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationpower/8000",
+        "state": "set",
+        "value": 135
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationpower/8000",
+        "state": "set",
+        "value": 135
+      }
+    },
+    {
+      "definition": "weapon_mp40",
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
@@ -5467,6 +6911,91 @@
         "key": "ammo/9x19mm_smg/magsize",
         "state": "set",
         "value": 30
+      }
+    },
+    {
+      "definition": "weapon_mp5",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_mp5",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_mp5",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_mp5",
+      "key": "penetrationpower/10",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationpower/10",
+        "state": "set",
+        "value": 200
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationpower/10",
+        "state": "set",
+        "value": 200
+      }
+    },
+    {
+      "definition": "weapon_mp5",
+      "key": "penetrationpower/8000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationpower/8000",
+        "state": "set",
+        "value": 135
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationpower/8000",
+        "state": "set",
+        "value": 135
       }
     },
     {
@@ -5675,6 +7204,91 @@
     },
     {
       "definition": "weapon_rpk",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x38_drum/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x38_drum/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_rpk",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x38_drum/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x38_drum/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_rpk",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x38_drum/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x38_drum/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_rpk",
+      "key": "penetrationpower/10",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x38_drum/penetrationpower/10",
+        "state": "set",
+        "value": 750
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x38_drum/penetrationpower/10",
+        "state": "set",
+        "value": 750
+      }
+    },
+    {
+      "definition": "weapon_rpk",
+      "key": "penetrationpower/12000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x38_drum/penetrationpower/12000",
+        "state": "set",
+        "value": 350
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x38_drum/penetrationpower/12000",
+        "state": "set",
+        "value": 350
+      }
+    },
+    {
+      "definition": "weapon_rpk",
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
@@ -5879,6 +7493,91 @@
     },
     {
       "definition": "weapon_sks",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x38mm_clip/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x38mm_clip/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_sks",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x38mm_clip/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x38mm_clip/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_sks",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x38mm_clip/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x38mm_clip/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_sks",
+      "key": "penetrationpower/10",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x38mm_clip/penetrationpower/10",
+        "state": "set",
+        "value": 750
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x38mm_clip/penetrationpower/10",
+        "state": "set",
+        "value": 750
+      }
+    },
+    {
+      "definition": "weapon_sks",
+      "key": "penetrationpower/12000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/762x38mm_clip/penetrationpower/12000",
+        "state": "set",
+        "value": 350
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/762x38mm_clip/penetrationpower/12000",
+        "state": "set",
+        "value": 350
+      }
+    },
+    {
+      "definition": "weapon_sks",
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
@@ -6079,6 +7778,91 @@
         "key": "ammo/9x19mm_smg/magsize",
         "state": "set",
         "value": 30
+      }
+    },
+    {
+      "definition": "weapon_sterling",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_sterling",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_sterling",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_sterling",
+      "key": "penetrationpower/10",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationpower/10",
+        "state": "set",
+        "value": 200
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationpower/10",
+        "state": "set",
+        "value": 200
+      }
+    },
+    {
+      "definition": "weapon_sterling",
+      "key": "penetrationpower/8000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationpower/8000",
+        "state": "set",
+        "value": 135
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/9x19mm_smg/penetrationpower/8000",
+        "state": "set",
+        "value": 135
       }
     },
     {
@@ -6304,6 +8088,91 @@
     },
     {
       "definition": "weapon_toz",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/buckshot/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_toz",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/buckshot/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_toz",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/buckshot/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_toz",
+      "key": "penetrationpower/1000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/buckshot/penetrationpower/1000",
+        "state": "set",
+        "value": 100
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/penetrationpower/1000",
+        "state": "set",
+        "value": 85
+      }
+    },
+    {
+      "definition": "weapon_toz",
+      "key": "penetrationpower/8000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/buckshot/penetrationpower/8000",
+        "state": "set",
+        "value": 10
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/penetrationpower/8000",
+        "state": "set",
+        "value": 30
+      }
+    },
+    {
+      "definition": "weapon_toz",
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
@@ -6504,6 +8373,91 @@
         "key": "ammo/45acp/magsize",
         "state": "set",
         "value": 25
+      }
+    },
+    {
+      "definition": "weapon_ump45",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/45acp/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/45acp/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_ump45",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/45acp/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/45acp/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_ump45",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/45acp/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/45acp/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_ump45",
+      "key": "penetrationpower/10",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/45acp/penetrationpower/10",
+        "state": "set",
+        "value": 200
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/45acp/penetrationpower/10",
+        "state": "set",
+        "value": 200
+      }
+    },
+    {
+      "definition": "weapon_ump45",
+      "key": "penetrationpower/8000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/45acp/penetrationpower/8000",
+        "state": "set",
+        "value": 135
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/45acp/penetrationpower/8000",
+        "state": "set",
+        "value": 135
       }
     },
     {
