@@ -155,7 +155,7 @@ class PositionalEnvironment:
             out[split] = {
                 "policy": first,
                 "scripted": self._score(scripted_positional, holdout, seed),
-                "spread": {k: round(abs(first[k] - second[k]), 4) for k in first},
+                "spread": {k: round(abs(first[k] - second[k]), 4) for k in first if k in second},
             }
         return out
 

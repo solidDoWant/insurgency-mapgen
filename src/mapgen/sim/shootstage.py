@@ -103,7 +103,7 @@ class MoveAndShootEnvironment:
             out[split] = {
                 "policy": first,
                 "scripted": self._score(scripted_policy, holdout, seed),
-                "spread": {k: round(abs(first[k] - second[k]), 4) for k in first},
+                "spread": {k: round(abs(first[k] - second[k]), 4) for k in first if k in second},
             }
         return out
 
