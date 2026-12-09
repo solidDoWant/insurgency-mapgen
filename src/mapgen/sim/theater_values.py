@@ -131,7 +131,15 @@ KEYS: Final = (
     KeySet(
         "weapon_ammo",
         GUN_WEAPONS,
-        ("carry", "magsize", "suppressionincrement", "damage/*", "damagehitgroups/*"),
+        (
+            "carry",
+            "magsize",
+            "suppressionincrement",
+            "damage/*",
+            "penetrationdamage/*",
+            "penetrationpower/*",
+            "damagehitgroups/*",
+        ),
     ),
     KeySet("ammo", CARRIED_EXPLOSIVES, ("carry",)),
     KeySet(
@@ -163,7 +171,7 @@ KEYS: Final = (
     ),
     KeySet("explosives", ("grenade_m84",), ("detonatedamage", "detonatedamageradius", "fusetime")),
     KeySet("explosives", ("grenade_m18",), ("fusetime", "rocketstartspeed")),
-    KeySet("player_gear", ARMOUR_ITEMS, ("damagehitgroups/*",)),
+    KeySet("player_gear", ARMOUR_ITEMS, ("penetration_power_loss", "damagehitgroups/*")),
     KeySet(
         "player",
         ("player_settings",),

@@ -9,8 +9,11 @@ Two tables scale a hit by hit group: the ammo's ``DamageHitgroups`` and the play
 `hit` returns them as separate factors; a theater that leaves a table unset gives ``None`` for that factor.
 `health_lost` combines them as the engine measurement confirmed (``mapgen.build.theater_compare``): the curve
 damage times both factors, capped at a spawn's full health, then rounded as ``CINSPlayer::OnTakeDamage`` does
-(add 0.5 and truncate). It covers a target with no armour: an armour plate also scales the damage by the ammo's
-``PenetrationDamage`` curve, which the values file does not hold.
+(add 0.5 and truncate). A target in armour also takes the armour's hit-group factor (1 when the gear lists no
+such group) and the ammo's ``PenetrationDamage`` curve read at the armour's ``penetration_power_loss`` (0 when
+unset; no curve is a factor of 1). A bullet whose ``PenetrationPower`` at the distance does not exceed that loss
+is stopped and takes nothing. The engine damage runs on both theaters confirm this rule
+(``mapgen.build.theater_compare``).
 """
 
 from __future__ import annotations
@@ -27,6 +30,10 @@ HIT_GROUPS: Final = ("head", "chest", "stomach", "leftarm", "rightarm", "leftleg
 _CURVE: Final = "damage/"
 _AMMO_GROUPS: Final = "damagehitgroups/hitgroup_"
 _PLAYER_GROUPS: Final = "damage/damagehitgroups/hitgroup_"
+_GEAR_GROUPS: Final = "damagehitgroups/hitgroup_"
+_PENETRATION_DAMAGE: Final = "penetrationdamage/"
+_PENETRATION_POWER: Final = "penetrationpower/"
+_PENETRATION_LOSS: Final = "penetration_power_loss"
 # The server sets each spawn's health and max health to 100.
 FULL_HEALTH: Final = 100.0
 
@@ -65,13 +72,17 @@ def _cells(values: Mapping[str, object], section: str, definition: str, theater:
     return out
 
 
-def ammo_curve(values: Mapping[str, object], weapon: str, theater: str = "stock") -> list[tuple[float, float]]:
-    """The (distance, damage) points of the ammo of ``weapon``, sorted by distance."""
-    cells = _cells(values, "weapon_ammo", weapon, theater)
-    points = [
-        (float(k[len(_CURVE) :]), v) for k, v in cells.items() if k.startswith(_CURVE) and k[len(_CURVE) :].isdigit()
-    ]
-    return sorted(points)
+def _points(cells: Mapping[str, float], prefix: str) -> list[tuple[float, float]]:
+    return sorted(
+        (float(k[len(prefix) :]), v) for k, v in cells.items() if k.startswith(prefix) and k[len(prefix) :].isdigit()
+    )
+
+
+def ammo_curve(
+    values: Mapping[str, object], weapon: str, theater: str = "stock", prefix: str = _CURVE
+) -> list[tuple[float, float]]:
+    """The (distance, value) points under ``prefix`` (the damage curve by default) of the ammo of ``weapon``."""
+    return _points(_cells(values, "weapon_ammo", weapon, theater), prefix)
 
 
 def hit(values: Mapping[str, object], weapon: str, group: str, distance: float, theater: str = "stock") -> Hit:
@@ -87,12 +98,33 @@ def hit(values: Mapping[str, object], weapon: str, group: str, distance: float, 
     )
 
 
-def health_lost(values: Mapping[str, object], weapon: str, group: str, distance: float, theater: str = "stock") -> int:
-    """The whole health points that one bullet of ``weapon`` takes from an unarmoured target hit in ``group``."""
+def health_lost(
+    values: Mapping[str, object],
+    weapon: str,
+    group: str,
+    distance: float,
+    theater: str = "stock",
+    *,
+    armour: str | None = None,
+) -> int:
+    """The whole health points that one bullet of ``weapon`` takes from a target hit in ``group``.
+
+    ``armour`` names the `player_gear` item the target wears (``None``: no armour).
+    """
     parts = hit(values, weapon, group, distance, theater)
     if parts.ammo_factor is None or parts.player_factor is None:
         raise ValueError(f"the {theater} theater sets no hit-group factor for {weapon} {group}")
-    damage = min(parts.curve_damage * parts.ammo_factor * parts.player_factor, FULL_HEALTH)
+    damage = parts.curve_damage * parts.ammo_factor * parts.player_factor
+    if armour is not None:
+        gear = _cells(values, "player_gear", armour, theater)
+        ammo = _cells(values, "weapon_ammo", weapon, theater)
+        loss = gear.get(_PENETRATION_LOSS, 0.0)
+        power = _points(ammo, _PENETRATION_POWER)
+        if power and curve_damage(power, distance) - loss <= 0:
+            return 0
+        scale = _points(ammo, _PENETRATION_DAMAGE)
+        damage *= gear.get(f"{_GEAR_GROUPS}{group}", 1.0) * (curve_damage(scale, loss) if scale else 1.0)
+    damage = min(damage, FULL_HEALTH)
     return math.floor(damage + 0.5)
 
 
