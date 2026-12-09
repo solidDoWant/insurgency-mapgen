@@ -10,6 +10,8 @@ from mapgen.generate.loop import GenerateError
 
 
 class _Claude:
+    name = "claude"
+
     def version(self) -> str:
         return "test"
 
@@ -26,6 +28,7 @@ def _capture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> list
     def stop(*_args: object, **_kwargs: object) -> object:
         raise GenerateError("stop")
 
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setattr(cli, "ClaudeCodeLLM", _Claude)
     monkeypatch.setattr(cli, "service_from_environment", lambda: ("http://x", "token"))
     monkeypatch.setattr(cli, "Gateway", lambda *_args: object())
