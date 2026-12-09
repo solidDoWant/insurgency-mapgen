@@ -36,3 +36,22 @@ def test_generated_files_match_the_generator() -> None:
     before = {p: p.read_text() for p in IMAGE_RUNS}
     subprocess.run([sys.executable, str(ROOT / ".tekton/images/generate.py")], check=True)
     assert {p: p.read_text() for p in IMAGE_RUNS} == before
+
+
+def test_builder_pull_request_run_ignores_src_only_changes() -> None:
+    text = (ROOT / ".tekton/images/builder-pull-request.yaml").read_text()
+    assert '"src/***"' not in text
+    for path in (
+        "images/builder/***",
+        "pyproject.toml",
+        "uv.lock",
+        "packages/***",
+        "images/compile/bin/***",
+        "images/image.mk",
+        ".tekton/images/***",
+    ):
+        assert f'"{path}".pathChanged()' in text
+
+
+def test_builder_push_run_still_triggers_on_src() -> None:
+    assert '"src/***".pathChanged()' in (ROOT / ".tekton/images/builder-push.yaml").read_text()
