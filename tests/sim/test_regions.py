@@ -14,7 +14,14 @@ from mapgen.sim import regions as regions_module
 from mapgen.sim.level0env import Level0Config, reset, rollout, scores, scripted_policy
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
-from mapgen.sim.regions import STOCK_MAPS, RegionError, RegionSource, held_out_maps, sample_regions
+from mapgen.sim.regions import (
+    STOCK_MAPS,
+    RegionError,
+    RegionSource,
+    held_out_maps,
+    sample_long_regions,
+    sample_regions,
+)
 
 STEP = 96.0
 
@@ -206,3 +213,31 @@ def test_a_share_of_the_regions_holds_a_ladder_wherever_the_maps_have_one() -> N
     regions = sample_regions(sources, 12, 5, holdout=False, held_out=HELD, radius=300.0, max_areas=8)
     with_ladder = sum("ladder" in r.edge_kinds.values() for r in regions)
     assert with_ladder >= 12 // regions_module.STRATUM_PERIOD
+
+
+def _long_sources(*names: str) -> dict[str, RegionSource]:
+    return {n: RegionSource(_line(n, count=400, rise=0.0), None) for n in names}
+
+
+def test_a_long_range_region_spans_more_than_the_long_range() -> None:
+    regions = sample_long_regions(_long_sources(*NAMES), 4, 2, holdout=False, held_out=HELD)
+    assert max(r.farthest_pair for r in regions) > 3000.0
+    default = sample_regions(_long_sources(*NAMES), 4, 2, holdout=False, held_out=HELD)
+    assert max(r.farthest_pair for r in default) < 1300.0
+
+
+def test_long_range_regions_are_byte_identical_across_samples() -> None:
+    first = sample_long_regions(_long_sources(*NAMES), 4, 2, holdout=False, held_out=HELD)
+    regions_module.clear_memory()
+    second = sample_long_regions(_long_sources(*NAMES), 4, 2, holdout=False, held_out=HELD)
+    assert _signature(first) == _signature(second)
+    assert regions_module._encode(first, "k") == regions_module._encode(second, "k")
+
+
+def test_a_saved_file_of_an_older_version_is_sampled_again(tmp_path: Path) -> None:
+    _fresh(tmp_path)
+    (path,) = tmp_path.glob("regions-*.json")
+    old = path.read_bytes().replace(b'"version": %d' % regions_module.CACHE_VERSION, b'"version": 4')
+    assert old != path.read_bytes()
+    path.write_bytes(old)
+    assert _fresh(tmp_path)[1] == 1

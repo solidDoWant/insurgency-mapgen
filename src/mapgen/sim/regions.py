@@ -73,6 +73,10 @@ STOCK_MAPS: Final = (
 RADIUS: Final = 600.0
 # The most areas of a region, nearest to the anchor first, and the fewest a region may have.
 MAX_AREAS: Final = 24
+# The long-range set: regions wide enough to hold a bot and a target more than the long range's 3000 units apart.
+# The area cap is `LONG_MAX_AREAS`; `sample_long_regions` draws this set and leaves the default set as it is.
+LONG_RADIUS: Final = 3000.0
+LONG_MAX_AREAS: Final = 256
 MIN_AREAS: Final = 4
 # Anchors tried for each region before the sampler gives up.
 TRIES: Final = 64
@@ -83,7 +87,7 @@ MESH_SUFFIX: Final = ".simmesh.npz"
 MAP_SUFFIX: Final = ".simmap.json"
 # The saved regions of one sample, beside the run; bump the version when the sampler's output changes.
 CACHE_SCHEMA: Final = "sim_region_sample"
-CACHE_VERSION: Final = 4
+CACHE_VERSION: Final = 5
 # Every STRATUM_PERIOD-th region is anchored at an edge of the kind in STRATA at that position of the cycle, so the
 # regions hold ladders and drops (a random anchor seldom lands near one). A kind no map of the side has is skipped.
 STRATUM_PERIOD: Final = 6
@@ -143,6 +147,12 @@ class Region:
     @property
     def name(self) -> str:
         return f"{self.map_name}@{self.anchor}"
+
+    @property
+    def farthest_pair(self) -> float:
+        """The largest straight distance between two area centres of the region, in units."""
+        flat = self.centers[:, :2].astype(np.float64)
+        return float(np.linalg.norm(flat[:, None] - flat[None, :], axis=-1).max())
 
     @property
     def height_span(self) -> float:
@@ -447,6 +457,30 @@ def sample_regions(
     return regions
 
 
+def sample_long_regions(
+    sources: Mapping[str, RegionSource],
+    count: int,
+    seed: int,
+    *,
+    holdout: bool,
+    held_out: Collection[str] | None = None,
+    min_height_span: float = 0.0,
+    cache: Path | None = None,
+) -> tuple[Region, ...]:
+    """`sample_regions` with the long-range set's radius and area cap."""
+    return sample_regions(
+        sources,
+        count,
+        seed,
+        holdout=holdout,
+        held_out=held_out,
+        radius=LONG_RADIUS,
+        max_areas=LONG_MAX_AREAS,
+        min_height_span=min_height_span,
+        cache=cache,
+    )
+
+
 def clear_memory() -> None:
     """Forget the regions drawn in this process (the saved files stay)."""
     _MEMO.clear()
@@ -569,6 +603,8 @@ def load_exported_sources(folder: Path, names: Collection[str] = STOCK_MAPS) -> 
 
 
 __all__ = [
+    "LONG_MAX_AREAS",
+    "LONG_RADIUS",
     "MAX_AREAS",
     "MIN_AREAS",
     "RADIUS",
@@ -581,6 +617,7 @@ __all__ = [
     "held_out_maps",
     "load_exported_sources",
     "load_sources",
+    "sample_long_regions",
     "sample_regions",
     "write_mesh",
 ]
