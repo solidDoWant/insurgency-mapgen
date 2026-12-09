@@ -12,4 +12,4 @@ It writes `mymap.bsp` and the tools' log `mymap.log`, and exits non-zero if the 
 
 Private registry only (Harbor), like every image in this repository.
 
-Ubuntu packages come from `snapshot.ubuntu.com` at the date in the `UBUNTU_SNAPSHOT` build argument of the Dockerfile (format `yyyymmddThhmmssZ`). To move to newer packages, change that value and bump `IMAGE_REVISION`.
+Ubuntu packages come from the main archive (`archive.ubuntu.com`), so a rebuild picks up the current security fixes. The build also upgrades the base image's own packages, because Harbor refuses images with High CVEs. To rebuild with newer packages, bump `IMAGE_REVISION`.
