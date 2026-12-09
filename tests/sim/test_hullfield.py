@@ -155,6 +155,14 @@ def test_the_clip_check_counts_a_surface_inside_the_hull_of_the_stance() -> None
     assert floating.tolist() == [False, False, True]
 
 
+def test_the_clip_check_counts_a_hull_resting_on_a_ledge_with_its_centre_over_a_drop_as_supported() -> None:
+    # A ledge up to x 0 at height 0, a pit floor 63 lower. The hull is 17 units either side of its centre.
+    mesh = _boxes((-400.0, -100.0, -100.0, -63.0, 100.0, -63.0), (-400.0, -100.0, -63.0, 0.0, 100.0, 0.0))
+    feet = [[16.0, 0.0, 0.0], [18.0, 0.0, 0.0], [-10.0, 0.0, 0.0]]
+    _, floating = clip_check(mesh, feet, [0, 0, 0])
+    assert floating.tolist() == [False, True, False]
+
+
 def test_a_walkway_under_a_stack_of_thin_beams_keeps_its_floor() -> None:
     # More slabs stacked overhead (from x 20) than the field keeps floors: the walkway under them stays walkable.
     slabs = [(20.0, -150.0, 150.0 + 2.0 * k, 150.0, 150.0, 152.0 + 2.0 * k) for k in range(6)]
