@@ -1703,7 +1703,18 @@ class BuildActivities:
             if found is None:
                 raise ec.EngineCheckError("the damage lane needs the server's theater, and the server has none")
             work = ed.damage_work(found, request.damage_armour)
-        return ec.plan(request.weapons, slots, work), found
+        magazine = None
+        if request.magazine_weapon is not None:
+            magazine = ec.MagazineSequence(
+                request.magazine_weapon, tuple(request.magazine_upgrades), tuple(request.magazine_pattern)
+            )
+            if found is None:
+                raise ec.EngineCheckError("the magazine run needs the server's theater, and the server has none")
+            sections = th.records(found)
+            magazine.check_theater(
+                [record.name for record in sections["weapons"]], [record.name for record in sections["weapon_upgrades"]]
+            )
+        return ec.plan(request.weapons, slots, work, magazine), found
 
     def _engine_servers(
         self, map_name: str, folder: Path, plugin: Path | None, count: int

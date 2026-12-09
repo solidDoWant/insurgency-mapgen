@@ -35,3 +35,18 @@ Add `"damage": true` to `options.json` to measure the health lost per bullet, wi
 ```
 
 For the stock theater, leave out `"theater"`. `weapons` is the table of `tests/fixtures/engine_golden.json`.
+
+## Measure the magazines after each reload
+
+Add `"magazine_sequence"` to `options.json` to log the rounds of each magazine that the puppet carries after each reload. The puppet gets one weapon and plays a pattern of shots and reloads. It plays the pattern once with no upgrade, then once with each upgrade that you name. For example:
+
+```json
+{"map_name": "fixture_measure", "weapons": {...}, "theater": "NAME",
+ "magazine_sequence": {"weapon": "weapon_m4a1", "upgrades": ["perk_quick_reload"], "pattern": ["fire 5", "reload", "fire 10", "reload"]}}
+```
+
+- `weapon` is a weapon name of the theater.
+- `upgrades` is a list of up to 7 upgrade names of the theater (the `weapon_upgrades` block). You can leave it out.
+- `pattern` is a list of up to 16 entries. `fire N` fires N rounds, from 1 to 200. `reload` presses reload and waits for the end of the reload. You can leave it out. The default is the pattern of the example.
+
+The worker reads the names from the theater that the server plays. If the weapon or an upgrade is not in that theater, the check stops at once with the error `unknown upgrade NAME`. Download `measure.json` from the build. Its `magazine_sequence` rows give, for each reload, the rounds of each carried magazine, the chambered round and the reload time.

@@ -20,6 +20,9 @@ play at the same time (a lane plays its runs one after the other):
   weapon=ammo pairs go, longest first, into the fewest runs of at most ``DAMAGE_PAIRS_PER_RUN`` pairs whose
   planned time stays within ``DAMAGE_RUN_SECONDS``, each run on the lane with the least planned time so far;
   ``theater_compare.json`` then holds the comparison with the theater.
+- ``magazine``: only when the check asks for it (``MagazineSequence``). One weapon plays a pattern of shots
+  and reloads, once with no upgrade and once with each named upgrade; the run goes on the lane with the least
+  planned time.
 - ``ladder``, after ``grenade`` on its round server: the ladder, crouch, lean and hit-group steps (``LADDER_STEPS``),
   with the kit of ``aim_range_weapon``.
 
@@ -134,6 +137,18 @@ MAX_DAMAGE_RUNS = 8
 # run, because a weapon whose bullets stray from the aimed hit group fires every shot of each group.
 DAMAGE_RUN_SECONDS = 300
 LADDER_STEPS = ("ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup")
+# The magazine run: one weapon fires and reloads by a fixed pattern, once with no upgrade and once with each
+# named upgrade, and the plugin logs every carried magazine after each reload (``MagazineSequence``).
+MAGAZINE_RUN = "magazine"
+MAGAZINE_STEP = "magazine_sequence"
+# The plugin's limits: upgrades in one run, entries of a pattern and rounds of one fire entry.
+MAX_SEQUENCE_UPGRADES = 7
+MAX_PATTERN = 16
+MAX_PATTERN_ROUNDS = 200
+# The pattern the engine check of partial magazines asks for: a tactical reload after 5 rounds, then
+# another after 10 more.
+DEFAULT_PATTERN = ("fire 5", "reload", "fire 10", "reload")
+_PATTERN_FIRE = re.compile(r"fire ([1-9][0-9]{0,2})")
 # Every run name a plan can hold; the build service serves only the files of these runs.
 RUN_NAMES = (
     "measure-1",
@@ -145,6 +160,7 @@ RUN_NAMES = (
     PICKUP_RUN,
     LADDER_RUN,
     *(f"{DAMAGE_RUN}-{number}" for number in range(1, MAX_DAMAGE_RUNS + 1)),
+    MAGAZINE_RUN,
 )
 # The plugin's last line of every run, the fire-control test's included, whether it passed or failed.
 MEASURE_END = "mapgen_puppet measure_done "
@@ -204,6 +220,8 @@ STEP_COST_SECONDS = {
     # 668 game seconds: 34 wall seconds for each weapon and armour item.
     "damage": 12,
     "damage_manual": 34,
+    # Not yet measured: one try is a give, a settle of 2 game seconds, the shots and two reloads.
+    "magazine_sequence": 8,
 }
 # The reloads and the slide of a sniper or a shotgun take longer: they reload one round at a time.
 CLASS_SCALE = {"sniper": 1.4, "shotgun": 1.4}
@@ -305,8 +323,7 @@ def check_weapons(weapons: Mapping[str, str]) -> list[str]:
         # The aim run gives every weapon to one round server.
         raise EngineCheckError(f"the weapon table has {len(weapons)} weapons; the limit is {MAX_WEAPONS}")
     for weapon, weapon_class in weapons.items():
-        if not weapon.startswith("weapon_") or not weapon[len("weapon_") :].replace("_", "").isalnum():
-            raise EngineCheckError(f"{weapon!r} is not a weapon classname")
+        check_weapon_name(weapon)
         if weapon_class not in WEAPON_CLASSES:
             raise EngineCheckError(f"weapon {weapon!r} has class {weapon_class!r}; the classes are {WEAPON_CLASSES}")
     return sorted(weapons)
@@ -369,6 +386,70 @@ def damage_groups(work: DamageWork) -> list[list[tuple[str, str]]]:
     raise EngineCheckError(
         f"the damage pairs do not fit in {MAX_DAMAGE_RUNS} runs of at most {DAMAGE_RUN_SECONDS} planned seconds"
     )
+
+
+def check_weapon_name(weapon: str) -> None:
+    """Raise ``EngineCheckError`` unless ``weapon`` reads as a weapon classname."""
+    if not weapon.startswith("weapon_") or not weapon[len("weapon_") :].replace("_", "").isalnum() or len(weapon) > 64:
+        raise EngineCheckError(f"{weapon!r} is not a weapon classname")
+
+
+@dataclass(frozen=True)
+class MagazineSequence:
+    """What the magazine run does: ``weapon`` plays ``pattern`` once with no upgrade, then once with each of
+    ``upgrades`` (theater upgrade names) installed alone. A pattern entry is ``fire N`` (N rounds, 1 to
+    ``MAX_PATTERN_ROUNDS``) or ``reload`` (press reload and wait for the end of the reload)."""
+
+    weapon: str
+    upgrades: tuple[str, ...] = ()
+    pattern: tuple[str, ...] = DEFAULT_PATTERN
+
+    def __post_init__(self) -> None:
+        check_weapon_name(self.weapon)
+        if len(self.upgrades) > MAX_SEQUENCE_UPGRADES:
+            raise EngineCheckError(
+                f"the magazine run takes at most {MAX_SEQUENCE_UPGRADES} upgrades: {len(self.upgrades)}"
+            )
+        if len(set(self.upgrades)) != len(self.upgrades):
+            raise EngineCheckError(f"the magazine run names an upgrade twice: {list(self.upgrades)}")
+        for name in self.upgrades:
+            if THEATER_NAME.fullmatch(name) is None:
+                raise EngineCheckError(f"upgrade {name!r} must be 1 to 64 letters, digits or underscores")
+        if not 1 <= len(self.pattern) <= MAX_PATTERN:
+            raise EngineCheckError(f"the pattern has {len(self.pattern)} entries; it takes 1 to {MAX_PATTERN}")
+        for entry in self.pattern:
+            fire = _PATTERN_FIRE.fullmatch(entry)
+            if entry != "reload" and (fire is None or int(fire[1]) > MAX_PATTERN_ROUNDS):
+                raise EngineCheckError(
+                    f"pattern entry {entry!r} is neither 'reload' nor 'fire N' with N from 1 to {MAX_PATTERN_ROUNDS}"
+                )
+        if "reload" not in self.pattern:
+            raise EngineCheckError("the pattern has no reload, so the run would log no magazines")
+
+    def check_theater(self, weapons: Sequence[str], upgrades: Sequence[str]) -> None:
+        """Raise ``EngineCheckError`` when the theater the server plays, with these weapon and upgrade names,
+        lacks the weapon or one of the upgrades: the run would otherwise install nothing and measure the
+        weapon without it."""
+        if self.weapon.lower() not in {name.lower() for name in weapons}:
+            raise EngineCheckError(f"weapon {self.weapon!r} is not in the theater the server plays")
+        known = {name.lower() for name in upgrades}
+        unknown = [name for name in self.upgrades if name.lower() not in known]
+        if unknown:
+            raise EngineCheckError(f"unknown upgrade {', '.join(unknown)}: not in the theater the server plays")
+
+    def run(self) -> EngineRun:
+        """The magazine run of the check."""
+        return EngineRun(
+            name=MAGAZINE_RUN,
+            puppets=MEASURE_PUPPETS,
+            convars=(
+                ("mapgen_puppet_measure", "1"),
+                ("mapgen_puppet_measure_steps", MAGAZINE_STEP),
+                ("mapgen_puppet_measure_weapons", self.weapon),
+                ("mapgen_puppet_measure_sequence_upgrades", ",".join(self.upgrades)),
+                ("mapgen_puppet_measure_sequence_pattern", ",".join(self.pattern)),
+            ),
+        )
 
 
 def _damage_runs(work: DamageWork) -> list[EngineRun]:
@@ -446,12 +527,14 @@ def plan(
     weapons: Mapping[str, str],
     slots: Mapping[str, tuple[int, int]] | None = None,
     damage: DamageWork | None = None,
+    magazine: MagazineSequence | None = None,
 ) -> list[list[EngineRun]]:
     """The lanes of one check; each lane is a list of runs played one after the other.
 
     ``slots`` gives the Security squad slot whose class can carry each weapon
     (:func:`mapgen.build.theater_classes.weapon_slots`), or ``None`` when the theater was not read.
-    ``damage`` adds the damage runs, each put on the lane with the least planned time so far.
+    ``damage`` adds the damage runs and ``magazine`` the magazine run, each put on the lane with the least
+    planned time so far.
     """
     names = check_weapons(weapons)
     lanes = [
@@ -519,6 +602,9 @@ def plan(
     for run in _damage_runs(damage) if damage is not None else []:
         shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
         lanes[shortest].append(run)
+    if magazine is not None:
+        shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
+        lanes[shortest].append(magazine.run())
     return lanes
 
 
@@ -545,6 +631,9 @@ def planned_seconds(lane: Sequence[EngineRun], weapons: Mapping[str, str], damag
             for pair in convars["mapgen_puppet_measure_damage"].split(","):
                 step = "damage_manual" if pair.split("=")[0] in manual else DAMAGE_RUN
                 total += (1 + armour) * STEP_COST_SECONDS[step]
+        elif run.name == MAGAZINE_RUN:
+            upgrades = [name for name in convars["mapgen_puppet_measure_sequence_upgrades"].split(",") if name]
+            total += (1 + len(upgrades)) * STEP_COST_SECONDS[MAGAZINE_STEP]
         elif run.name == LADDER_RUN:
             total += sum(STEP_COST_SECONDS[step] for step in LADDER_STEPS)
         else:

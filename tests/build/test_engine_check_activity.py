@@ -39,6 +39,8 @@ SERVER = """
     cfg = pathlib.Path("insurgency/cfg/sourcemod/mapgen_puppet.cfg").read_text()
     if "mapgen_puppet_measure_damage " in cfg:
         run = "damage-1" if "weapon_g00=" in cfg else "damage-2"
+    elif "mapgen_puppet_measure_sequence_pattern" in cfg:
+        run = "magazine"
     elif "mapgen_puppet_measure_fire_control" in cfg:
         run = "fire-control"
     elif "mapgen_puppet_measure_grenades" in cfg:

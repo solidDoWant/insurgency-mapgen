@@ -557,6 +557,11 @@ class EngineCheckInput:
     # of the theater's ``player_gear``.
     damage: bool = False
     damage_armour: list[str] = field(default_factory=list)
+    # Add the magazine run (``mapgen.build.engine_check.MagazineSequence``): the weapon, the theater upgrade
+    # names it plays the pattern with (once with none, then once with each) and the pattern; no weapon, no run.
+    magazine_weapon: str | None = None
+    magazine_upgrades: list[str] = field(default_factory=list)
+    magazine_pattern: list[str] = field(default_factory=list)
     schema_version: int = SCHEMA_VERSION
 
 
