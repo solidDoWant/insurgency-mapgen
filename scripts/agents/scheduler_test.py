@@ -2106,6 +2106,42 @@ class MasterGuardTest(unittest.TestCase):
         self.assertEqual(len(gh.writes), before)
         self.assertEqual([w for w in gh.writes if w[0] == "revert"], [gh.writes[0]])
 
+    OTHER_FAILED = "FAILED tests/sim/test_other.py::test_other - assert 1 == 2\n====== 1 failed in 1s ======\n"
+
+    def reverted_then(self, judging, newer=None):
+        gh = FakeGuardGitHub([self.C, self.B], {self.C: red(10, "run-c"), self.B: green(1, "run-b")})
+        guard, state = self.guard(gh)
+        guard.step()
+        gh.merged[77] = self.R
+        gh.runs[self.R] = judging
+        gh.master = [self.R, self.C, self.B]
+        if newer:
+            gh.master = [self.D, *gh.master]
+            gh.runs[self.D] = newer
+        guard.step()
+        return gh, state
+
+    def test_a_revert_whose_run_fails_only_other_tests_is_not_a_stop(self):
+        gh, state = self.reverted_then(red(20, "run-r", text=self.OTHER_FAILED))
+        self.assertNotIn("stopped", state)
+        self.assertEqual([w for w in gh.writes if w[0] == "issue"], [])
+        self.assertEqual([r["pr"] for r in state["history"]], [77])
+
+    def test_a_revert_whose_run_fails_other_tests_is_handled_as_a_new_red_run(self):
+        gh, state = self.reverted_then(red(20, "run-r", text=self.OTHER_FAILED))
+        self.assertIn("run-r:", self.decisions()[-1])
+        self.assertNotIn("stopped", state)
+
+    def test_a_revert_whose_run_fails_the_same_test_again_but_a_newer_run_passed_is_not_a_stop(self):
+        gh, state = self.reverted_then(red(20, "run-r"), green(30, "run-d"))
+        self.assertNotIn("stopped", state)
+        self.assertEqual([w for w in gh.writes if w[0] == "issue"], [])
+
+    def test_a_revert_whose_run_fails_the_same_test_again_and_a_newer_run_failed_still_stops(self):
+        gh, state = self.reverted_then(red(20, "run-r"), red(30, "run-d", text=self.OTHER_FAILED))
+        self.assertTrue(state["stopped"])
+        self.assertEqual(len([w for w in gh.writes if w[0] == "issue"]), 1)
+
     def superseded(self, n, run):
         return [push_run(n, "success", run),
                 stage_run(n + 1, "unit", "skipped", "superseded: a newer commit took over", run)]
