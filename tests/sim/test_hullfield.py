@@ -205,3 +205,27 @@ def test_a_link_down_a_drop_the_fall_would_kill_is_not_passable() -> None:
 
     assert drop(320.0)
     assert not drop(324.0)
+
+
+def test_a_link_down_steep_stairs_to_an_area_centre_on_a_low_step_is_passable() -> None:
+    # Steps 10 high and 8 deep from a landing at 70: at x 36 the area lies on the step at 20, but the hull's
+    # footprint still reaches the step at 40, which it stands on, as the engine's hull does.
+    steps = [(8.0 * (k - 1), -200.0, 0.0, 8.0 * k, 200.0, 70.0 - 10.0 * k) for k in range(1, 7)]
+    field = _field((-200.0, -200.0, 0.0, 0.0, 200.0, 70.0), *steps)
+    assert _link(field, [-50.0, 0.0, 70.0], [36.0, 0.0, 20.0])
+
+
+def test_a_wall_face_a_little_off_vertical_does_not_hide_the_floor_at_its_foot() -> None:
+    # The exported mesh is not closed everywhere, so a wall face can stand alone; tilted by a fraction of a
+    # degree, a vertical line through the grid point at the origin still crosses it.
+    ground = _boxes(GROUND)
+    wall = np.array([[-0.05, -50.0, 10.0], [-0.05, 50.0, 10.0], [0.05, 0.0, 60.0]])
+    normal = np.cross(wall[1] - wall[0], wall[2] - wall[0])
+    order = [0, 1, 2] if normal[2] > 0 else [0, 2, 1]
+    mesh = CollisionMesh(
+        np.concatenate([ground.vertices, wall]),
+        np.concatenate([ground.faces, [[len(ground.vertices) + k for k in order]]]),
+    )
+    field = build_field(mesh, BOX, (-100.0, 300.0))
+    i, j = (np.array([0.0, 0.0]) - BOX[:2]) / CELL
+    assert 0.0 in field.floors[int(i), int(j)].tolist()

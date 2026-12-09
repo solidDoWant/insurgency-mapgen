@@ -49,6 +49,8 @@ OPEN: Final = 1e4
 _PARTS: Final = (0.5, 0.25, 0.125)
 # Two hits closer than this (units) are one surface: the two faces of a thin brush.
 _SAME: Final = 1.0
+# A face whose normal is this near horizontal is a wall: a vertical line only grazes it.
+_WALL_NZ: Final = 1e-2
 
 
 @dataclass(frozen=True)
@@ -89,6 +91,12 @@ def build_field(
         return HullField(origin, floors, free)
     normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
     nz = normals[:, 2] / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
+    # A wall a fraction of a degree off vertical is still crossed by a line through its edge or its thin
+    # shadow, and that lone crossing would count as entering a solid and hide every floor below it.
+    upright = np.abs(nz) < _WALL_NZ
+    tri, sheet, nz = tri[~upright], sheet[~upright], nz[~upright]
+    if len(tri) == 0:
+        return HullField(origin, floors, free)
     walkable = (np.abs(nz) >= WALKABLE_NZ) & (sheet | (nz > 0))
     # Going down a ray: +1 into a solid (a face that looks up), -1 out of one, 0 across a displacement.
     crossing = np.where(sheet, 0, np.where(nz > 0, 1, np.where(nz < 0, -1, 0)))
@@ -261,7 +269,7 @@ def link_passable(
     """Whether a standing hull walked from `start` toward `end` (feet, 3) on the field `grid` gets there in
     `strides` moves of `STRIDE`: it fits at `start` and after every move (it is never let out of solid
     space), climbs at most a stair step, survives every drop (`FATAL_DROP`), and ends within `reach` of `end` along the
-    ground and at most a stair step from its height."""
+    ground and at most a stair step from the floor a hull placed at `end` stands on."""
 
     def one(here: jax.Array, _: Any) -> tuple[jax.Array, jax.Array]:
         offset = end[:2] - here[:2]
@@ -275,6 +283,10 @@ def link_passable(
 
     there, fitted = jax.lax.scan(one, start, None, length=strides)
     starts, _ = _fits(grid, start[2], start[:2], height, STEP_HEIGHT)
+    # On stairs the hull stands on the highest step under its footprint, above the area's own height: the
+    # walk ends at the height a hull placed at `end` stands on.
+    _, settled = _fits(grid, end[2], end[:2], height, STEP_HEIGHT)
+    level = jnp.where(jnp.isfinite(settled), settled, end[2])
     close = jnp.linalg.norm((there - end)[:2]) <= reach
-    result: jax.Array = close & (jnp.abs(there[2] - end[2]) <= STEP_HEIGHT) & jnp.all(fitted) & starts
+    result: jax.Array = close & (jnp.abs(there[2] - level) <= STEP_HEIGHT) & jnp.all(fitted) & starts
     return result
