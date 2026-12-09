@@ -46,6 +46,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import hullfield, hullroutes, jaxcache, target_styles
 from mapgen.sim.curriculum import LEVEL0_STAGE, TERRAIN_KINDS
 from mapgen.sim.features import CurriculumStage
@@ -444,6 +445,17 @@ def _map_arrays(maps: tuple[MicroMap | Region, ...]) -> tuple[np.ndarray, ...]:
 
 # The hull fields built in this process, by region name: a field depends only on the region and its mesh.
 _FIELDS: dict[str, hullfield.HullField] = {}
+# The gathered triangles of the last mesh of each stock map, with the mesh they were gathered from.
+_TRIANGLES: dict[str, tuple[object, hullfield.MeshTriangles]] = {}
+
+
+def _triangles(map_name: str, mesh: CollisionMesh) -> hullfield.MeshTriangles:
+    """The triangles of `mesh`, gathered once for all the regions cut from its map."""
+    kept = _TRIANGLES.get(map_name)
+    if kept is None or kept[0] is not mesh:
+        kept = (mesh, hullfield.mesh_triangles(mesh))
+        _TRIANGLES[map_name] = kept
+    return kept[1]
 
 
 def _hull_arrays(
@@ -461,7 +473,7 @@ def _hull_arrays(
             box = np.concatenate([m.bounds[:, :2].min(axis=0), m.bounds[:, 2:].max(axis=0)]).astype(np.float64)
             box += np.array([-1.0, -1.0, 1.0, 1.0]) * hullfield.PAD
             span = (float(m.centers[:, 2].min()) - hullfield.PAD * 4, float(m.centers[:, 2].max()) + hullfield.PAD * 4)
-            _FIELDS[m.name] = hullfield.build_field(mesh, box, span)
+            _FIELDS[m.name] = hullfield.build_field(_triangles(m.map_name, mesh), box, span)
         fields.append(_FIELDS[m.name])
     nx = max([f.floors.shape[0] for f in fields if f is not None], default=1)
     ny = max([f.floors.shape[1] for f in fields if f is not None], default=1)
