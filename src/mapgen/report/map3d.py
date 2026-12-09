@@ -173,16 +173,19 @@ def page_html(maps: Sequence[str], dashboard: bool = False) -> str:
         "<style>html,body{height:100%}body{display:flex;flex-direction:column;margin:0}"
         "#view{position:relative;flex:1 1 0;min-height:200px;width:100%;background:#14161a}"
         "#view canvas{width:100%;height:100%;display:block}"
-        ".bar{padding:.25rem .6rem;display:flex;gap:.6rem;flex-wrap:wrap;align-items:center;font-size:.8rem}"
+        ".bar{padding:.25rem .6rem;display:flex;gap:.5rem;flex-wrap:nowrap;align-items:center;font-size:.8rem;"
+        "white-space:nowrap}"
+        "#cut-height{width:70px}.embedded #back{display:none}"
         ".bar select,.bar button{font-size:.8rem}"
         "#layers{position:relative}#layers summary{cursor:pointer}"
         "#layers .menu{position:absolute;z-index:30;top:1.6rem;left:0;display:grid;gap:.25rem;padding:.5rem .7rem;"
         "background:var(--panel,#fff);border:1px solid var(--line,gray);border-radius:6px;white-space:nowrap}"
         "#info{padding:.15rem .6rem;font-size:.8rem;min-height:1.2rem}</style></head><body>"
+        '<script>if(window.parent!==window)document.documentElement.className="embedded"</script>'
         '<div class="bar" id="help" title="Drag: orbit. Right drag or Shift+drag: pan. Wheel: zoom. W A S D Q E: fly. '
         "Click an area: show what it sees, move the view to it and cut the geometry above it. "
         'Alt+click another area: draw the ray to it.">'
-        + ('<a href="index.html">Back to the dashboard</a> ' if dashboard else "")
+        + ('<a id="back" href="index.html">Back to the dashboard</a> ' if dashboard else "")
         + '<label>Map <select id="pick-map">'
         f"{options}</select></label>"
         '<details id="layers"><summary>Layers</summary><div class="menu">'

@@ -339,7 +339,9 @@
   function project(view, b) {
     var w = view.canvas.width, h = view.canvas.height;
     var scale = Math.min(w / (b.x1 - b.x0), h / (b.y1 - b.y0));
-    return function (p) { return [(p[0] - b.x0) * scale, h - (p[1] - b.y0) * scale]; };
+    // Centre the box of bounds in the canvas: it fills one direction and leaves equal margins in the other.
+    var ox = (w - (b.x1 - b.x0) * scale) / 2, oy = (h - (b.y1 - b.y0) * scale) / 2;
+    return function (p) { return [ox + (p[0] - b.x0) * scale, h - oy - (p[1] - b.y0) * scale]; };
   }
 
   function dot(g, point, color, radius, ring) {
@@ -417,7 +419,15 @@
     var w = Math.round(canvas.clientWidth), h = Math.round(canvas.clientHeight);
     if (w >= 200 && h >= 200 && (canvas.width !== w || canvas.height !== h)) { canvas.width = w; canvas.height = h; }
   }
-  window.addEventListener("resize", function () { draw(); });
+  // The views take the viewport height below the header and the control bar, so no scrolling is needed to see them.
+  function fitStage() {
+    var stage = document.getElementById("stage");
+    if (window.innerWidth <= 1000) { stage.style.height = ""; return; }
+    var top = stage.getBoundingClientRect().top + window.scrollY;
+    stage.style.height = Math.max(420, window.innerHeight - top - 10) + "px";
+  }
+  window.fitStage = fitStage;
+  window.addEventListener("resize", function () { fitStage(); draw(); });
   function draw() {
     var b = bounds();
     ["a", "b"].forEach(function (side) {
@@ -679,4 +689,6 @@
   fillPickers();
   select();
   setMode("both");
+  fitStage();
+  draw();
 })();

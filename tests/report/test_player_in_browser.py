@@ -395,3 +395,37 @@ def test_the_3d_toolbar_is_one_row_and_the_map_has_no_empty_band(
         assert abs(canvas["cw"] - canvas["w"]) <= 3  # the border is not in the pixels
         assert abs(canvas["ch"] - canvas["h"]) <= 3
         page.screenshot(1920, 1080, tmp_path / "player-compact.png")
+
+
+@pytest.mark.parametrize(("width", "height"), [(1920, 1080), (1440, 900)])
+def test_the_views_fit_the_screen_and_the_3d_toolbar_stays_on_one_row(
+    browser: Browser, player_with_3d: str, tmp_path: Path, width: int, height: int
+) -> None:
+    with browser.open(player_with_3d, width, height) as page:
+        page.settle(2500)
+        stage = _rect(page, "#stage")
+        bar = _rect(page, "#player-bar")
+        assert stage["y"] + stage["h"] <= height  # both views end inside the viewport
+        assert stage["h"] >= 0.55 * height
+        assert bar["y"] + bar["h"] <= stage["y"] + 1
+        toolbar = page.evaluate(
+            "document.getElementById('view3d').contentDocument.getElementById('help').getBoundingClientRect().height"
+        )
+        assert toolbar < 45
+        page.screenshot(width, height, tmp_path / f"player-{width}.png")
+
+
+def test_the_2d_map_is_centred_in_its_canvas(browser: Browser, player_with_3d: str) -> None:
+    with browser.open(player_with_3d, 1920, 1080) as page:
+        page.settle(2500)
+        centre = page.evaluate(
+            "(() => { const c = document.getElementById('canvas-a'); const g = c.getContext('2d');"
+            "const d = g.getImageData(0, 0, c.width, c.height).data; const bg = [d[0], d[1], d[2]];"
+            "let x0 = 1e9, x1 = -1, y0 = 1e9, y1 = -1;"
+            "for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) { const i = (y * c.width + x) * 4;"
+            "if (Math.abs(d[i] - bg[0]) + Math.abs(d[i + 1] - bg[1]) + Math.abs(d[i + 2] - bg[2]) > 40)"
+            "{ x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } }"
+            "return {x: (x0 + x1) / 2 / c.width, y: (y0 + y1) / 2 / c.height}; })()"
+        )
+        assert abs(centre["x"] - 0.5) < 0.1
+        assert abs(centre["y"] - 0.5) < 0.1
