@@ -9,7 +9,7 @@
       "key": "carry",
       "section": "ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/grenade_anm14/carry",
         "state": "set",
         "value": 3
@@ -26,7 +26,7 @@
       "key": "carry",
       "section": "ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/grenade_c4/carry",
         "state": "set",
         "value": 1
@@ -43,7 +43,7 @@
       "key": "carry",
       "section": "ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/grenade_f1/carry",
         "state": "set",
         "value": 3
@@ -60,7 +60,7 @@
       "key": "carry",
       "section": "ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/grenade_gp25_he/carry",
         "state": "set",
         "value": 3
@@ -77,7 +77,7 @@
       "key": "carry",
       "section": "ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/grenade_m18/carry",
         "state": "set",
         "value": 3
@@ -94,7 +94,7 @@
       "key": "carry",
       "section": "ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/grenade_m203_he/carry",
         "state": "set",
         "value": 3
@@ -111,7 +111,7 @@
       "key": "carry",
       "section": "ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/grenade_m67/carry",
         "state": "set",
         "value": 3
@@ -128,7 +128,7 @@
       "key": "carry",
       "section": "ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/grenade_m84/carry",
         "state": "set",
         "value": 3
@@ -145,7 +145,7 @@
       "key": "carry",
       "section": "ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/grenade_molotov/carry",
         "state": "set",
         "value": 3
@@ -162,7 +162,7 @@
       "key": "carry",
       "section": "ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/rocket_rpg7/carry",
         "state": "set",
         "value": 1
@@ -1330,10 +1330,10 @@
       "key": "damagehitgroups/hitgroup_chest",
       "section": "player_gear",
       "stock": {
-        "file": "default_gear_test.theater",
+        "file": "default_gear.theater",
         "key": "player_gear/ins_heavy_armor/damagehitgroups/hitgroup_chest",
         "state": "set",
-        "value": 1
+        "value": 0.1
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1344,19 +1344,13 @@
     },
     {
       "definition": "ins_heavy_armor",
-      "engine_default": {
-        "known": true,
-        "note": "A hit group that the gear does not list is not found in its map, so the damage is left as it is (factor 1).",
-        "offset": "0x2c7156",
-        "read": true,
-        "symbol": "gearDefinition_t::ComputeDamageModification(int, float&) const",
-        "value": 1
-      },
       "key": "damagehitgroups/hitgroup_head",
       "section": "player_gear",
       "stock": {
+        "file": "default_gear.theater",
         "key": "player_gear/ins_heavy_armor/damagehitgroups/hitgroup_head",
-        "state": "unset"
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1367,19 +1361,13 @@
     },
     {
       "definition": "ins_heavy_armor",
-      "engine_default": {
-        "known": true,
-        "note": "A hit group that the gear does not list is not found in its map, so the damage is left as it is (factor 1).",
-        "offset": "0x2c7156",
-        "read": true,
-        "symbol": "gearDefinition_t::ComputeDamageModification(int, float&) const",
-        "value": 1
-      },
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "player_gear",
       "stock": {
+        "file": "default_gear.theater",
         "key": "player_gear/ins_heavy_armor/damagehitgroups/hitgroup_leftarm",
-        "state": "unset"
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1390,19 +1378,13 @@
     },
     {
       "definition": "ins_heavy_armor",
-      "engine_default": {
-        "known": true,
-        "note": "A hit group that the gear does not list is not found in its map, so the damage is left as it is (factor 1).",
-        "offset": "0x2c7156",
-        "read": true,
-        "symbol": "gearDefinition_t::ComputeDamageModification(int, float&) const",
-        "value": 1
-      },
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "player_gear",
       "stock": {
+        "file": "default_gear.theater",
         "key": "player_gear/ins_heavy_armor/damagehitgroups/hitgroup_leftleg",
-        "state": "unset"
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1413,19 +1395,13 @@
     },
     {
       "definition": "ins_heavy_armor",
-      "engine_default": {
-        "known": true,
-        "note": "A hit group that the gear does not list is not found in its map, so the damage is left as it is (factor 1).",
-        "offset": "0x2c7156",
-        "read": true,
-        "symbol": "gearDefinition_t::ComputeDamageModification(int, float&) const",
-        "value": 1
-      },
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "player_gear",
       "stock": {
+        "file": "default_gear.theater",
         "key": "player_gear/ins_heavy_armor/damagehitgroups/hitgroup_rightarm",
-        "state": "unset"
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1436,19 +1412,13 @@
     },
     {
       "definition": "ins_heavy_armor",
-      "engine_default": {
-        "known": true,
-        "note": "A hit group that the gear does not list is not found in its map, so the damage is left as it is (factor 1).",
-        "offset": "0x2c7156",
-        "read": true,
-        "symbol": "gearDefinition_t::ComputeDamageModification(int, float&) const",
-        "value": 1
-      },
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "player_gear",
       "stock": {
+        "file": "default_gear.theater",
         "key": "player_gear/ins_heavy_armor/damagehitgroups/hitgroup_rightleg",
-        "state": "unset"
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1462,10 +1432,10 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "player_gear",
       "stock": {
-        "file": "default_gear_test.theater",
+        "file": "default_gear.theater",
         "key": "player_gear/ins_heavy_armor/damagehitgroups/hitgroup_stomach",
         "state": "set",
-        "value": 1
+        "value": 0.1
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1479,10 +1449,10 @@
       "key": "damagehitgroups/hitgroup_chest",
       "section": "player_gear",
       "stock": {
-        "file": "default_gear_test.theater",
+        "file": "default_gear.theater",
         "key": "player_gear/ins_light_armor/damagehitgroups/hitgroup_chest",
         "state": "set",
-        "value": 1
+        "value": 0.4
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1493,19 +1463,13 @@
     },
     {
       "definition": "ins_light_armor",
-      "engine_default": {
-        "known": true,
-        "note": "A hit group that the gear does not list is not found in its map, so the damage is left as it is (factor 1).",
-        "offset": "0x2c7156",
-        "read": true,
-        "symbol": "gearDefinition_t::ComputeDamageModification(int, float&) const",
-        "value": 1
-      },
       "key": "damagehitgroups/hitgroup_head",
       "section": "player_gear",
       "stock": {
+        "file": "default_gear.theater",
         "key": "player_gear/ins_light_armor/damagehitgroups/hitgroup_head",
-        "state": "unset"
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1516,19 +1480,13 @@
     },
     {
       "definition": "ins_light_armor",
-      "engine_default": {
-        "known": true,
-        "note": "A hit group that the gear does not list is not found in its map, so the damage is left as it is (factor 1).",
-        "offset": "0x2c7156",
-        "read": true,
-        "symbol": "gearDefinition_t::ComputeDamageModification(int, float&) const",
-        "value": 1
-      },
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "player_gear",
       "stock": {
+        "file": "default_gear.theater",
         "key": "player_gear/ins_light_armor/damagehitgroups/hitgroup_leftarm",
-        "state": "unset"
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1539,19 +1497,13 @@
     },
     {
       "definition": "ins_light_armor",
-      "engine_default": {
-        "known": true,
-        "note": "A hit group that the gear does not list is not found in its map, so the damage is left as it is (factor 1).",
-        "offset": "0x2c7156",
-        "read": true,
-        "symbol": "gearDefinition_t::ComputeDamageModification(int, float&) const",
-        "value": 1
-      },
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "player_gear",
       "stock": {
+        "file": "default_gear.theater",
         "key": "player_gear/ins_light_armor/damagehitgroups/hitgroup_leftleg",
-        "state": "unset"
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1562,19 +1514,13 @@
     },
     {
       "definition": "ins_light_armor",
-      "engine_default": {
-        "known": true,
-        "note": "A hit group that the gear does not list is not found in its map, so the damage is left as it is (factor 1).",
-        "offset": "0x2c7156",
-        "read": true,
-        "symbol": "gearDefinition_t::ComputeDamageModification(int, float&) const",
-        "value": 1
-      },
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "player_gear",
       "stock": {
+        "file": "default_gear.theater",
         "key": "player_gear/ins_light_armor/damagehitgroups/hitgroup_rightarm",
-        "state": "unset"
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1585,19 +1531,13 @@
     },
     {
       "definition": "ins_light_armor",
-      "engine_default": {
-        "known": true,
-        "note": "A hit group that the gear does not list is not found in its map, so the damage is left as it is (factor 1).",
-        "offset": "0x2c7156",
-        "read": true,
-        "symbol": "gearDefinition_t::ComputeDamageModification(int, float&) const",
-        "value": 1
-      },
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "player_gear",
       "stock": {
+        "file": "default_gear.theater",
         "key": "player_gear/ins_light_armor/damagehitgroups/hitgroup_rightleg",
-        "state": "unset"
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1611,10 +1551,10 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "player_gear",
       "stock": {
-        "file": "default_gear_test.theater",
+        "file": "default_gear.theater",
         "key": "player_gear/ins_light_armor/damagehitgroups/hitgroup_stomach",
         "state": "set",
-        "value": 1
+        "value": 0.4
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1628,10 +1568,10 @@
       "key": "damagehitgroups/hitgroup_chest",
       "section": "player_gear",
       "stock": {
-        "file": "default_gear_test.theater",
+        "file": "default_gear.theater",
         "key": "player_gear/sec_heavy_armor/damagehitgroups/hitgroup_chest",
         "state": "set",
-        "value": 1
+        "value": 0.1
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1642,19 +1582,13 @@
     },
     {
       "definition": "sec_heavy_armor",
-      "engine_default": {
-        "known": true,
-        "note": "A hit group that the gear does not list is not found in its map, so the damage is left as it is (factor 1).",
-        "offset": "0x2c7156",
-        "read": true,
-        "symbol": "gearDefinition_t::ComputeDamageModification(int, float&) const",
-        "value": 1
-      },
       "key": "damagehitgroups/hitgroup_head",
       "section": "player_gear",
       "stock": {
+        "file": "default_gear.theater",
         "key": "player_gear/sec_heavy_armor/damagehitgroups/hitgroup_head",
-        "state": "unset"
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1665,19 +1599,13 @@
     },
     {
       "definition": "sec_heavy_armor",
-      "engine_default": {
-        "known": true,
-        "note": "A hit group that the gear does not list is not found in its map, so the damage is left as it is (factor 1).",
-        "offset": "0x2c7156",
-        "read": true,
-        "symbol": "gearDefinition_t::ComputeDamageModification(int, float&) const",
-        "value": 1
-      },
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "player_gear",
       "stock": {
+        "file": "default_gear.theater",
         "key": "player_gear/sec_heavy_armor/damagehitgroups/hitgroup_leftarm",
-        "state": "unset"
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1688,19 +1616,13 @@
     },
     {
       "definition": "sec_heavy_armor",
-      "engine_default": {
-        "known": true,
-        "note": "A hit group that the gear does not list is not found in its map, so the damage is left as it is (factor 1).",
-        "offset": "0x2c7156",
-        "read": true,
-        "symbol": "gearDefinition_t::ComputeDamageModification(int, float&) const",
-        "value": 1
-      },
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "player_gear",
       "stock": {
+        "file": "default_gear.theater",
         "key": "player_gear/sec_heavy_armor/damagehitgroups/hitgroup_leftleg",
-        "state": "unset"
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1711,19 +1633,13 @@
     },
     {
       "definition": "sec_heavy_armor",
-      "engine_default": {
-        "known": true,
-        "note": "A hit group that the gear does not list is not found in its map, so the damage is left as it is (factor 1).",
-        "offset": "0x2c7156",
-        "read": true,
-        "symbol": "gearDefinition_t::ComputeDamageModification(int, float&) const",
-        "value": 1
-      },
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "player_gear",
       "stock": {
+        "file": "default_gear.theater",
         "key": "player_gear/sec_heavy_armor/damagehitgroups/hitgroup_rightarm",
-        "state": "unset"
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1734,19 +1650,13 @@
     },
     {
       "definition": "sec_heavy_armor",
-      "engine_default": {
-        "known": true,
-        "note": "A hit group that the gear does not list is not found in its map, so the damage is left as it is (factor 1).",
-        "offset": "0x2c7156",
-        "read": true,
-        "symbol": "gearDefinition_t::ComputeDamageModification(int, float&) const",
-        "value": 1
-      },
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "player_gear",
       "stock": {
+        "file": "default_gear.theater",
         "key": "player_gear/sec_heavy_armor/damagehitgroups/hitgroup_rightleg",
-        "state": "unset"
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1760,10 +1670,10 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "player_gear",
       "stock": {
-        "file": "default_gear_test.theater",
+        "file": "default_gear.theater",
         "key": "player_gear/sec_heavy_armor/damagehitgroups/hitgroup_stomach",
         "state": "set",
-        "value": 1
+        "value": 0.1
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1777,10 +1687,10 @@
       "key": "damagehitgroups/hitgroup_chest",
       "section": "player_gear",
       "stock": {
-        "file": "default_gear_test.theater",
+        "file": "default_gear.theater",
         "key": "player_gear/sec_light_armor/damagehitgroups/hitgroup_chest",
         "state": "set",
-        "value": 1
+        "value": 0.4
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1791,19 +1701,13 @@
     },
     {
       "definition": "sec_light_armor",
-      "engine_default": {
-        "known": true,
-        "note": "A hit group that the gear does not list is not found in its map, so the damage is left as it is (factor 1).",
-        "offset": "0x2c7156",
-        "read": true,
-        "symbol": "gearDefinition_t::ComputeDamageModification(int, float&) const",
-        "value": 1
-      },
       "key": "damagehitgroups/hitgroup_head",
       "section": "player_gear",
       "stock": {
+        "file": "default_gear.theater",
         "key": "player_gear/sec_light_armor/damagehitgroups/hitgroup_head",
-        "state": "unset"
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1814,19 +1718,13 @@
     },
     {
       "definition": "sec_light_armor",
-      "engine_default": {
-        "known": true,
-        "note": "A hit group that the gear does not list is not found in its map, so the damage is left as it is (factor 1).",
-        "offset": "0x2c7156",
-        "read": true,
-        "symbol": "gearDefinition_t::ComputeDamageModification(int, float&) const",
-        "value": 1
-      },
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "player_gear",
       "stock": {
+        "file": "default_gear.theater",
         "key": "player_gear/sec_light_armor/damagehitgroups/hitgroup_leftarm",
-        "state": "unset"
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1837,19 +1735,13 @@
     },
     {
       "definition": "sec_light_armor",
-      "engine_default": {
-        "known": true,
-        "note": "A hit group that the gear does not list is not found in its map, so the damage is left as it is (factor 1).",
-        "offset": "0x2c7156",
-        "read": true,
-        "symbol": "gearDefinition_t::ComputeDamageModification(int, float&) const",
-        "value": 1
-      },
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "player_gear",
       "stock": {
+        "file": "default_gear.theater",
         "key": "player_gear/sec_light_armor/damagehitgroups/hitgroup_leftleg",
-        "state": "unset"
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1860,19 +1752,13 @@
     },
     {
       "definition": "sec_light_armor",
-      "engine_default": {
-        "known": true,
-        "note": "A hit group that the gear does not list is not found in its map, so the damage is left as it is (factor 1).",
-        "offset": "0x2c7156",
-        "read": true,
-        "symbol": "gearDefinition_t::ComputeDamageModification(int, float&) const",
-        "value": 1
-      },
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "player_gear",
       "stock": {
+        "file": "default_gear.theater",
         "key": "player_gear/sec_light_armor/damagehitgroups/hitgroup_rightarm",
-        "state": "unset"
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1883,19 +1769,13 @@
     },
     {
       "definition": "sec_light_armor",
-      "engine_default": {
-        "known": true,
-        "note": "A hit group that the gear does not list is not found in its map, so the damage is left as it is (factor 1).",
-        "offset": "0x2c7156",
-        "read": true,
-        "symbol": "gearDefinition_t::ComputeDamageModification(int, float&) const",
-        "value": 1
-      },
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "player_gear",
       "stock": {
+        "file": "default_gear.theater",
         "key": "player_gear/sec_light_armor/damagehitgroups/hitgroup_rightleg",
-        "state": "unset"
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -1909,10 +1789,10 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "player_gear",
       "stock": {
-        "file": "default_gear_test.theater",
+        "file": "default_gear.theater",
         "key": "player_gear/sec_light_armor/damagehitgroups/hitgroup_stomach",
         "state": "set",
-        "value": 1
+        "value": 0.4
       },
       "tug": {
         "file": "theater_tug_39_default_gear.theater",
@@ -2024,7 +1904,7 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38_box/carry",
         "state": "set",
         "value": 12
@@ -2041,7 +1921,7 @@
       "key": "damage/10",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38_box/damage/10",
         "state": "set",
         "value": 100
@@ -2058,7 +1938,7 @@
       "key": "damage/12000",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38_box/damage/12000",
         "state": "set",
         "value": 80
@@ -2068,23 +1948,6 @@
         "key": "ammo/762x38_box/damage/12000",
         "state": "set",
         "value": 80
-      }
-    },
-    {
-      "definition": "weapon_akm",
-      "key": "damage/8000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/762x38_box/damage/8000",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/762x38_box/damage/8000",
-        "state": "set",
-        "value": 60
       }
     },
     {
@@ -2092,7 +1955,7 @@
       "key": "damagehitgroups/hitgroup_chest",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38_box/damagehitgroups/hitgroup_chest",
         "state": "set",
         "value": 1
@@ -2109,7 +1972,7 @@
       "key": "damagehitgroups/hitgroup_head",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38_box/damagehitgroups/hitgroup_head",
         "state": "set",
         "value": 1
@@ -2126,7 +1989,7 @@
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38_box/damagehitgroups/hitgroup_leftarm",
         "state": "set",
         "value": 1
@@ -2143,7 +2006,7 @@
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38_box/damagehitgroups/hitgroup_leftleg",
         "state": "set",
         "value": 1
@@ -2160,7 +2023,7 @@
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38_box/damagehitgroups/hitgroup_rightarm",
         "state": "set",
         "value": 1
@@ -2177,7 +2040,7 @@
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38_box/damagehitgroups/hitgroup_rightleg",
         "state": "set",
         "value": 1
@@ -2194,7 +2057,7 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38_box/damagehitgroups/hitgroup_stomach",
         "state": "set",
         "value": 1
@@ -2211,7 +2074,7 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38_box/magsize",
         "state": "set",
         "value": 30
@@ -2228,7 +2091,7 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38_box/suppressionincrement",
         "state": "set",
         "value": 60
@@ -2245,7 +2108,7 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/545x39/carry",
         "state": "set",
         "value": 12
@@ -2262,7 +2125,7 @@
       "key": "damage/10",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/545x39/damage/10",
         "state": "set",
         "value": 82
@@ -2279,7 +2142,7 @@
       "key": "damage/8000",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/545x39/damage/8000",
         "state": "set",
         "value": 50
@@ -2296,7 +2159,7 @@
       "key": "damagehitgroups/hitgroup_chest",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/545x39/damagehitgroups/hitgroup_chest",
         "state": "set",
         "value": 1
@@ -2313,7 +2176,7 @@
       "key": "damagehitgroups/hitgroup_head",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/545x39/damagehitgroups/hitgroup_head",
         "state": "set",
         "value": 1
@@ -2330,7 +2193,7 @@
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/545x39/damagehitgroups/hitgroup_leftarm",
         "state": "set",
         "value": 1
@@ -2347,7 +2210,7 @@
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/545x39/damagehitgroups/hitgroup_leftleg",
         "state": "set",
         "value": 1
@@ -2364,7 +2227,7 @@
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/545x39/damagehitgroups/hitgroup_rightarm",
         "state": "set",
         "value": 1
@@ -2381,7 +2244,7 @@
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/545x39/damagehitgroups/hitgroup_rightleg",
         "state": "set",
         "value": 1
@@ -2398,7 +2261,7 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/545x39/damagehitgroups/hitgroup_stomach",
         "state": "set",
         "value": 1
@@ -2415,7 +2278,7 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/545x39/magsize",
         "state": "set",
         "value": 30
@@ -2432,7 +2295,7 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/545x39/suppressionincrement",
         "state": "set",
         "value": 30
@@ -2449,7 +2312,7 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_box_20rnd/carry",
         "state": "set",
         "value": 12
@@ -2466,7 +2329,7 @@
       "key": "damage/10",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_box_20rnd/damage/10",
         "state": "set",
         "value": 160
@@ -2483,7 +2346,7 @@
       "key": "damage/20000",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_box_20rnd/damage/20000",
         "state": "set",
         "value": 100
@@ -2493,23 +2356,6 @@
         "key": "ammo/762x51_box_20rnd/damage/20000",
         "state": "set",
         "value": 100
-      }
-    },
-    {
-      "definition": "weapon_fal",
-      "key": "damage/8000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/762x51_box_20rnd/damage/8000",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/762x51_box_20rnd/damage/8000",
-        "state": "set",
-        "value": 60
       }
     },
     {
@@ -2517,7 +2363,7 @@
       "key": "damagehitgroups/hitgroup_chest",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_box_20rnd/damagehitgroups/hitgroup_chest",
         "state": "set",
         "value": 1
@@ -2534,7 +2380,7 @@
       "key": "damagehitgroups/hitgroup_head",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_box_20rnd/damagehitgroups/hitgroup_head",
         "state": "set",
         "value": 1
@@ -2551,7 +2397,7 @@
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_box_20rnd/damagehitgroups/hitgroup_leftarm",
         "state": "set",
         "value": 1
@@ -2568,7 +2414,7 @@
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_box_20rnd/damagehitgroups/hitgroup_leftleg",
         "state": "set",
         "value": 1
@@ -2585,7 +2431,7 @@
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_box_20rnd/damagehitgroups/hitgroup_rightarm",
         "state": "set",
         "value": 1
@@ -2602,7 +2448,7 @@
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_box_20rnd/damagehitgroups/hitgroup_rightleg",
         "state": "set",
         "value": 1
@@ -2619,7 +2465,7 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_box_20rnd/damagehitgroups/hitgroup_stomach",
         "state": "set",
         "value": 1
@@ -2636,7 +2482,7 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_box_20rnd/magsize",
         "state": "set",
         "value": 20
@@ -2653,7 +2499,7 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_box_20rnd/suppressionincrement",
         "state": "set",
         "value": 90
@@ -2670,7 +2516,7 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_35box/carry",
         "state": "set",
         "value": 12
@@ -2687,7 +2533,7 @@
       "key": "damage/10",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_35box/damage/10",
         "state": "set",
         "value": 110
@@ -2704,7 +2550,7 @@
       "key": "damage/10000",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_35box/damage/10000",
         "state": "set",
         "value": 46
@@ -2714,40 +2560,6 @@
         "key": "ammo/556_35box/damage/10000",
         "state": "set",
         "value": 46
-      }
-    },
-    {
-      "definition": "weapon_galil_sar",
-      "key": "damage/12000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/556_35box/damage/12000",
-        "state": "set",
-        "value": 46
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/556_35box/damage/12000",
-        "state": "set",
-        "value": 46
-      }
-    },
-    {
-      "definition": "weapon_galil_sar",
-      "key": "damage/2700",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/556_35box/damage/2700",
-        "state": "set",
-        "value": 80
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/556_35box/damage/2700",
-        "state": "set",
-        "value": 80
       }
     },
     {
@@ -2755,7 +2567,7 @@
       "key": "damage/450",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_35box/damage/450",
         "state": "set",
         "value": 80
@@ -2765,23 +2577,6 @@
         "key": "ammo/556_35box/damage/450",
         "state": "set",
         "value": 80
-      }
-    },
-    {
-      "definition": "weapon_galil_sar",
-      "key": "damage/8000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/556_35box/damage/8000",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/556_35box/damage/8000",
-        "state": "set",
-        "value": 60
       }
     },
     {
@@ -2789,7 +2584,7 @@
       "key": "damagehitgroups/hitgroup_chest",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_35box/damagehitgroups/hitgroup_chest",
         "state": "set",
         "value": 1
@@ -2806,7 +2601,7 @@
       "key": "damagehitgroups/hitgroup_head",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_35box/damagehitgroups/hitgroup_head",
         "state": "set",
         "value": 1
@@ -2823,7 +2618,7 @@
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_35box/damagehitgroups/hitgroup_leftarm",
         "state": "set",
         "value": 1
@@ -2840,7 +2635,7 @@
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_35box/damagehitgroups/hitgroup_leftleg",
         "state": "set",
         "value": 1
@@ -2857,7 +2652,7 @@
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_35box/damagehitgroups/hitgroup_rightarm",
         "state": "set",
         "value": 1
@@ -2874,7 +2669,7 @@
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_35box/damagehitgroups/hitgroup_rightleg",
         "state": "set",
         "value": 1
@@ -2891,7 +2686,7 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_35box/damagehitgroups/hitgroup_stomach",
         "state": "set",
         "value": 1
@@ -2908,7 +2703,7 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_35box/magsize",
         "state": "set",
         "value": 35
@@ -2925,7 +2720,7 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_35box/suppressionincrement",
         "state": "set",
         "value": 50
@@ -2942,7 +2737,7 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_box_20rnd/carry",
         "state": "set",
         "value": 12
@@ -2959,7 +2754,7 @@
       "key": "damage/10",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_box_20rnd/damage/10",
         "state": "set",
         "value": 160
@@ -2976,7 +2771,7 @@
       "key": "damage/20000",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_box_20rnd/damage/20000",
         "state": "set",
         "value": 100
@@ -2986,23 +2781,6 @@
         "key": "ammo/762x51_box_20rnd/damage/20000",
         "state": "set",
         "value": 100
-      }
-    },
-    {
-      "definition": "weapon_l1a1",
-      "key": "damage/8000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/762x51_box_20rnd/damage/8000",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/762x51_box_20rnd/damage/8000",
-        "state": "set",
-        "value": 60
       }
     },
     {
@@ -3010,7 +2788,7 @@
       "key": "damagehitgroups/hitgroup_chest",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_box_20rnd/damagehitgroups/hitgroup_chest",
         "state": "set",
         "value": 1
@@ -3027,7 +2805,7 @@
       "key": "damagehitgroups/hitgroup_head",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_box_20rnd/damagehitgroups/hitgroup_head",
         "state": "set",
         "value": 1
@@ -3044,7 +2822,7 @@
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_box_20rnd/damagehitgroups/hitgroup_leftarm",
         "state": "set",
         "value": 1
@@ -3061,7 +2839,7 @@
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_box_20rnd/damagehitgroups/hitgroup_leftleg",
         "state": "set",
         "value": 1
@@ -3078,7 +2856,7 @@
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_box_20rnd/damagehitgroups/hitgroup_rightarm",
         "state": "set",
         "value": 1
@@ -3095,7 +2873,7 @@
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_box_20rnd/damagehitgroups/hitgroup_rightleg",
         "state": "set",
         "value": 1
@@ -3112,7 +2890,7 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_box_20rnd/damagehitgroups/hitgroup_stomach",
         "state": "set",
         "value": 1
@@ -3129,7 +2907,7 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_box_20rnd/magsize",
         "state": "set",
         "value": 20
@@ -3146,7 +2924,7 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_box_20rnd/suppressionincrement",
         "state": "set",
         "value": 90
@@ -3163,7 +2941,7 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_mag/carry",
         "state": "set",
         "value": 12
@@ -3180,7 +2958,7 @@
       "key": "damage/10",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_mag/damage/10",
         "state": "set",
         "value": 160
@@ -3197,7 +2975,7 @@
       "key": "damage/20000",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_mag/damage/20000",
         "state": "set",
         "value": 100
@@ -3207,23 +2985,6 @@
         "key": "ammo/762x51_mag/damage/20000",
         "state": "set",
         "value": 100
-      }
-    },
-    {
-      "definition": "weapon_m14",
-      "key": "damage/8000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/762x51_mag/damage/8000",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/762x51_mag/damage/8000",
-        "state": "set",
-        "value": 60
       }
     },
     {
@@ -3231,7 +2992,7 @@
       "key": "damagehitgroups/hitgroup_chest",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_mag/damagehitgroups/hitgroup_chest",
         "state": "set",
         "value": 1
@@ -3248,7 +3009,7 @@
       "key": "damagehitgroups/hitgroup_head",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_mag/damagehitgroups/hitgroup_head",
         "state": "set",
         "value": 1
@@ -3265,7 +3026,7 @@
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_mag/damagehitgroups/hitgroup_leftarm",
         "state": "set",
         "value": 1
@@ -3282,7 +3043,7 @@
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_mag/damagehitgroups/hitgroup_leftleg",
         "state": "set",
         "value": 1
@@ -3299,7 +3060,7 @@
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_mag/damagehitgroups/hitgroup_rightarm",
         "state": "set",
         "value": 1
@@ -3316,7 +3077,7 @@
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_mag/damagehitgroups/hitgroup_rightleg",
         "state": "set",
         "value": 1
@@ -3333,7 +3094,7 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_mag/damagehitgroups/hitgroup_stomach",
         "state": "set",
         "value": 1
@@ -3350,7 +3111,7 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_mag/magsize",
         "state": "set",
         "value": 20
@@ -3367,7 +3128,7 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51_mag/suppressionincrement",
         "state": "set",
         "value": 90
@@ -3384,7 +3145,7 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag/carry",
         "state": "set",
         "value": 12
@@ -3401,7 +3162,7 @@
       "key": "damage/10",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag/damage/10",
         "state": "set",
         "value": 110
@@ -3418,7 +3179,7 @@
       "key": "damage/12000",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag/damage/12000",
         "state": "set",
         "value": 46
@@ -3435,7 +3196,7 @@
       "key": "damage/2700",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag/damage/2700",
         "state": "set",
         "value": 80
@@ -3445,23 +3206,6 @@
         "key": "ammo/556_stanag/damage/2700",
         "state": "set",
         "value": 80
-      }
-    },
-    {
-      "definition": "weapon_m16a4",
-      "key": "damage/8000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/556_stanag/damage/8000",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/556_stanag/damage/8000",
-        "state": "set",
-        "value": 60
       }
     },
     {
@@ -3469,7 +3213,7 @@
       "key": "damagehitgroups/hitgroup_chest",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag/damagehitgroups/hitgroup_chest",
         "state": "set",
         "value": 1
@@ -3486,7 +3230,7 @@
       "key": "damagehitgroups/hitgroup_head",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag/damagehitgroups/hitgroup_head",
         "state": "set",
         "value": 1
@@ -3503,7 +3247,7 @@
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag/damagehitgroups/hitgroup_leftarm",
         "state": "set",
         "value": 1
@@ -3520,7 +3264,7 @@
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag/damagehitgroups/hitgroup_leftleg",
         "state": "set",
         "value": 1
@@ -3537,7 +3281,7 @@
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag/damagehitgroups/hitgroup_rightarm",
         "state": "set",
         "value": 1
@@ -3554,7 +3298,7 @@
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag/damagehitgroups/hitgroup_rightleg",
         "state": "set",
         "value": 1
@@ -3571,7 +3315,7 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag/damagehitgroups/hitgroup_stomach",
         "state": "set",
         "value": 1
@@ -3588,7 +3332,7 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag/magsize",
         "state": "set",
         "value": 30
@@ -3605,7 +3349,7 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag/suppressionincrement",
         "state": "set",
         "value": 50
@@ -3622,7 +3366,7 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/30_carbine/carry",
         "state": "set",
         "value": 12
@@ -3639,7 +3383,7 @@
       "key": "damage/10",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/30_carbine/damage/10",
         "state": "set",
         "value": 100
@@ -3656,7 +3400,7 @@
       "key": "damage/12000",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/30_carbine/damage/12000",
         "state": "set",
         "value": 80
@@ -3666,23 +3410,6 @@
         "key": "ammo/30_carbine/damage/12000",
         "state": "set",
         "value": 80
-      }
-    },
-    {
-      "definition": "weapon_m1a1",
-      "key": "damage/8000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/30_carbine/damage/8000",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/30_carbine/damage/8000",
-        "state": "set",
-        "value": 60
       }
     },
     {
@@ -3690,7 +3417,7 @@
       "key": "damagehitgroups/hitgroup_chest",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/30_carbine/damagehitgroups/hitgroup_chest",
         "state": "set",
         "value": 1
@@ -3707,7 +3434,7 @@
       "key": "damagehitgroups/hitgroup_head",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/30_carbine/damagehitgroups/hitgroup_head",
         "state": "set",
         "value": 1
@@ -3724,7 +3451,7 @@
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/30_carbine/damagehitgroups/hitgroup_leftarm",
         "state": "set",
         "value": 1
@@ -3741,7 +3468,7 @@
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/30_carbine/damagehitgroups/hitgroup_leftleg",
         "state": "set",
         "value": 1
@@ -3758,7 +3485,7 @@
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/30_carbine/damagehitgroups/hitgroup_rightarm",
         "state": "set",
         "value": 1
@@ -3775,7 +3502,7 @@
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/30_carbine/damagehitgroups/hitgroup_rightleg",
         "state": "set",
         "value": 1
@@ -3792,7 +3519,7 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/30_carbine/damagehitgroups/hitgroup_stomach",
         "state": "set",
         "value": 1
@@ -3809,7 +3536,7 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/30_carbine/magsize",
         "state": "set",
         "value": 15
@@ -3826,7 +3553,7 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/30_carbine/suppressionincrement",
         "state": "set",
         "value": 60
@@ -3843,7 +3570,7 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_m27/carry",
         "state": "set",
         "value": 6
@@ -3860,7 +3587,7 @@
       "key": "damage/10",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_m27/damage/10",
         "state": "set",
         "value": 110
@@ -3877,7 +3604,7 @@
       "key": "damage/12000",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_m27/damage/12000",
         "state": "set",
         "value": 46
@@ -3894,7 +3621,7 @@
       "key": "damage/2700",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_m27/damage/2700",
         "state": "set",
         "value": 80
@@ -3904,23 +3631,6 @@
         "key": "ammo/556_m27/damage/2700",
         "state": "set",
         "value": 80
-      }
-    },
-    {
-      "definition": "weapon_m249",
-      "key": "damage/8000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/556_m27/damage/8000",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/556_m27/damage/8000",
-        "state": "set",
-        "value": 60
       }
     },
     {
@@ -3928,7 +3638,7 @@
       "key": "damagehitgroups/hitgroup_chest",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_m27/damagehitgroups/hitgroup_chest",
         "state": "set",
         "value": 1
@@ -3945,7 +3655,7 @@
       "key": "damagehitgroups/hitgroup_head",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_m27/damagehitgroups/hitgroup_head",
         "state": "set",
         "value": 1
@@ -3962,7 +3672,7 @@
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_m27/damagehitgroups/hitgroup_leftarm",
         "state": "set",
         "value": 1
@@ -3979,7 +3689,7 @@
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_m27/damagehitgroups/hitgroup_leftleg",
         "state": "set",
         "value": 1
@@ -3996,7 +3706,7 @@
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_m27/damagehitgroups/hitgroup_rightarm",
         "state": "set",
         "value": 1
@@ -4013,7 +3723,7 @@
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_m27/damagehitgroups/hitgroup_rightleg",
         "state": "set",
         "value": 1
@@ -4030,7 +3740,7 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_m27/damagehitgroups/hitgroup_stomach",
         "state": "set",
         "value": 1
@@ -4047,7 +3757,7 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_m27/magsize",
         "state": "set",
         "value": 200
@@ -4064,7 +3774,7 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_m27/suppressionincrement",
         "state": "set",
         "value": 50
@@ -4081,7 +3791,7 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51mm/carry",
         "state": "set",
         "value": 120
@@ -4098,7 +3808,7 @@
       "key": "damage/10",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51mm/damage/10",
         "state": "set",
         "value": 160
@@ -4115,7 +3825,7 @@
       "key": "damage/20000",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51mm/damage/20000",
         "state": "set",
         "value": 100
@@ -4125,23 +3835,6 @@
         "key": "ammo/762x51mm/damage/20000",
         "state": "set",
         "value": 100
-      }
-    },
-    {
-      "definition": "weapon_m40a1",
-      "key": "damage/8000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/762x51mm/damage/8000",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/762x51mm/damage/8000",
-        "state": "set",
-        "value": 60
       }
     },
     {
@@ -4149,7 +3842,7 @@
       "key": "damagehitgroups/hitgroup_chest",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51mm/damagehitgroups/hitgroup_chest",
         "state": "set",
         "value": 1
@@ -4166,7 +3859,7 @@
       "key": "damagehitgroups/hitgroup_head",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51mm/damagehitgroups/hitgroup_head",
         "state": "set",
         "value": 1
@@ -4183,7 +3876,7 @@
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51mm/damagehitgroups/hitgroup_leftarm",
         "state": "set",
         "value": 1
@@ -4200,7 +3893,7 @@
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51mm/damagehitgroups/hitgroup_leftleg",
         "state": "set",
         "value": 1
@@ -4217,7 +3910,7 @@
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51mm/damagehitgroups/hitgroup_rightarm",
         "state": "set",
         "value": 1
@@ -4234,7 +3927,7 @@
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51mm/damagehitgroups/hitgroup_rightleg",
         "state": "set",
         "value": 1
@@ -4251,7 +3944,7 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51mm/damagehitgroups/hitgroup_stomach",
         "state": "set",
         "value": 1
@@ -4268,7 +3961,7 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51mm/magsize",
         "state": "set",
         "value": 30
@@ -4285,7 +3978,7 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x51mm/suppressionincrement",
         "state": "set",
         "value": 90
@@ -4302,7 +3995,7 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/carry",
         "state": "set",
         "value": 12
@@ -4319,7 +4012,7 @@
       "key": "damage/10",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/damage/10",
         "state": "set",
         "value": 110
@@ -4336,7 +4029,7 @@
       "key": "damage/10000",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/damage/10000",
         "state": "set",
         "value": 46
@@ -4346,40 +4039,6 @@
         "key": "ammo/556_stanag_m4/damage/10000",
         "state": "set",
         "value": 46
-      }
-    },
-    {
-      "definition": "weapon_m4a1",
-      "key": "damage/12000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/556_stanag_m4/damage/12000",
-        "state": "set",
-        "value": 46
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/556_stanag_m4/damage/12000",
-        "state": "set",
-        "value": 46
-      }
-    },
-    {
-      "definition": "weapon_m4a1",
-      "key": "damage/2700",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/556_stanag_m4/damage/2700",
-        "state": "set",
-        "value": 80
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/556_stanag_m4/damage/2700",
-        "state": "set",
-        "value": 80
       }
     },
     {
@@ -4387,7 +4046,7 @@
       "key": "damage/450",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/damage/450",
         "state": "set",
         "value": 80
@@ -4397,23 +4056,6 @@
         "key": "ammo/556_stanag_m4/damage/450",
         "state": "set",
         "value": 80
-      }
-    },
-    {
-      "definition": "weapon_m4a1",
-      "key": "damage/8000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/556_stanag_m4/damage/8000",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/556_stanag_m4/damage/8000",
-        "state": "set",
-        "value": 60
       }
     },
     {
@@ -4421,7 +4063,7 @@
       "key": "damagehitgroups/hitgroup_chest",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/damagehitgroups/hitgroup_chest",
         "state": "set",
         "value": 1
@@ -4438,7 +4080,7 @@
       "key": "damagehitgroups/hitgroup_head",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/damagehitgroups/hitgroup_head",
         "state": "set",
         "value": 1
@@ -4455,7 +4097,7 @@
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/damagehitgroups/hitgroup_leftarm",
         "state": "set",
         "value": 1
@@ -4472,7 +4114,7 @@
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/damagehitgroups/hitgroup_leftleg",
         "state": "set",
         "value": 1
@@ -4489,7 +4131,7 @@
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/damagehitgroups/hitgroup_rightarm",
         "state": "set",
         "value": 1
@@ -4506,7 +4148,7 @@
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/damagehitgroups/hitgroup_rightleg",
         "state": "set",
         "value": 1
@@ -4523,7 +4165,7 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/damagehitgroups/hitgroup_stomach",
         "state": "set",
         "value": 1
@@ -4540,7 +4182,7 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/magsize",
         "state": "set",
         "value": 30
@@ -4557,7 +4199,7 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/suppressionincrement",
         "state": "set",
         "value": 50
@@ -4574,7 +4216,7 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/carry",
         "state": "set",
         "value": 72
@@ -4588,30 +4230,13 @@
     },
     {
       "definition": "weapon_m590",
-      "key": "damage/10",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/buckshot/damage/10",
-        "state": "set",
-        "value": 100
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/4buckshot/damage/10",
-        "state": "set",
-        "value": 100
-      }
-    },
-    {
-      "definition": "weapon_m590",
       "key": "damage/2000",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/damage/2000",
         "state": "set",
-        "value": 30
+        "value": 14
       },
       "tug": {
         "file": "theater_tug_39_base_common_ammo.theater",
@@ -4625,10 +4250,10 @@
       "key": "damage/7000",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/damage/7000",
         "state": "set",
-        "value": 5
+        "value": 4
       },
       "tug": {
         "file": "theater_tug_39_base_common_ammo.theater",
@@ -4642,10 +4267,10 @@
       "key": "damage/800",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/damage/800",
         "state": "set",
-        "value": 40
+        "value": 27
       },
       "tug": {
         "file": "theater_tug_39_base_common_ammo.theater",
@@ -4656,30 +4281,13 @@
     },
     {
       "definition": "weapon_m590",
-      "key": "damage/8000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/buckshot/damage/8000",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/4buckshot/damage/8000",
-        "state": "set",
-        "value": 60
-      }
-    },
-    {
-      "definition": "weapon_m590",
       "key": "damagehitgroups/hitgroup_chest",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/damagehitgroups/hitgroup_chest",
         "state": "set",
-        "value": 1
+        "value": 0.6
       },
       "tug": {
         "file": "theater_tug_39_base_common_ammo.theater",
@@ -4693,7 +4301,7 @@
       "key": "damagehitgroups/hitgroup_head",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/damagehitgroups/hitgroup_head",
         "state": "set",
         "value": 1
@@ -4710,7 +4318,7 @@
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/damagehitgroups/hitgroup_leftarm",
         "state": "set",
         "value": 1
@@ -4727,7 +4335,7 @@
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/damagehitgroups/hitgroup_leftleg",
         "state": "set",
         "value": 1
@@ -4744,7 +4352,7 @@
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/damagehitgroups/hitgroup_rightarm",
         "state": "set",
         "value": 1
@@ -4761,7 +4369,7 @@
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/damagehitgroups/hitgroup_rightleg",
         "state": "set",
         "value": 1
@@ -4778,10 +4386,10 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/damagehitgroups/hitgroup_stomach",
         "state": "set",
-        "value": 1
+        "value": 0.6
       },
       "tug": {
         "file": "theater_tug_39_base_common_ammo.theater",
@@ -4795,7 +4403,7 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/magsize",
         "state": "set",
         "value": 30
@@ -4812,7 +4420,7 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/suppressionincrement",
         "state": "set",
         "value": 60
@@ -4829,7 +4437,7 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_box/carry",
         "state": "set",
         "value": 12
@@ -4846,7 +4454,7 @@
       "key": "damage/10",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_box/damage/10",
         "state": "set",
         "value": 110
@@ -4863,7 +4471,7 @@
       "key": "damage/12000",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_box/damage/12000",
         "state": "set",
         "value": 46
@@ -4880,7 +4488,7 @@
       "key": "damage/2700",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_box/damage/2700",
         "state": "set",
         "value": 80
@@ -4890,23 +4498,6 @@
         "key": "ammo/556_box/damage/2700",
         "state": "set",
         "value": 80
-      }
-    },
-    {
-      "definition": "weapon_mini14",
-      "key": "damage/8000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/556_box/damage/8000",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/556_box/damage/8000",
-        "state": "set",
-        "value": 60
       }
     },
     {
@@ -4914,7 +4505,7 @@
       "key": "damagehitgroups/hitgroup_chest",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_box/damagehitgroups/hitgroup_chest",
         "state": "set",
         "value": 1
@@ -4931,7 +4522,7 @@
       "key": "damagehitgroups/hitgroup_head",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_box/damagehitgroups/hitgroup_head",
         "state": "set",
         "value": 1
@@ -4948,7 +4539,7 @@
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_box/damagehitgroups/hitgroup_leftarm",
         "state": "set",
         "value": 1
@@ -4965,7 +4556,7 @@
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_box/damagehitgroups/hitgroup_leftleg",
         "state": "set",
         "value": 1
@@ -4982,7 +4573,7 @@
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_box/damagehitgroups/hitgroup_rightarm",
         "state": "set",
         "value": 1
@@ -4999,7 +4590,7 @@
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_box/damagehitgroups/hitgroup_rightleg",
         "state": "set",
         "value": 1
@@ -5016,7 +4607,7 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_box/damagehitgroups/hitgroup_stomach",
         "state": "set",
         "value": 1
@@ -5033,7 +4624,7 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_box/magsize",
         "state": "set",
         "value": 20
@@ -5050,7 +4641,7 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_box/suppressionincrement",
         "state": "set",
         "value": 50
@@ -5067,7 +4658,7 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/carry",
         "state": "set",
         "value": 12
@@ -5084,7 +4675,7 @@
       "key": "damage/10",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/damage/10",
         "state": "set",
         "value": 110
@@ -5101,7 +4692,7 @@
       "key": "damage/10000",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/damage/10000",
         "state": "set",
         "value": 46
@@ -5111,40 +4702,6 @@
         "key": "ammo/556_stanag_m4/damage/10000",
         "state": "set",
         "value": 46
-      }
-    },
-    {
-      "definition": "weapon_mk18",
-      "key": "damage/12000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/556_stanag_m4/damage/12000",
-        "state": "set",
-        "value": 46
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/556_stanag_m4/damage/12000",
-        "state": "set",
-        "value": 46
-      }
-    },
-    {
-      "definition": "weapon_mk18",
-      "key": "damage/2700",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/556_stanag_m4/damage/2700",
-        "state": "set",
-        "value": 80
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/556_stanag_m4/damage/2700",
-        "state": "set",
-        "value": 80
       }
     },
     {
@@ -5152,7 +4709,7 @@
       "key": "damage/450",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/damage/450",
         "state": "set",
         "value": 80
@@ -5162,23 +4719,6 @@
         "key": "ammo/556_stanag_m4/damage/450",
         "state": "set",
         "value": 80
-      }
-    },
-    {
-      "definition": "weapon_mk18",
-      "key": "damage/8000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/556_stanag_m4/damage/8000",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/556_stanag_m4/damage/8000",
-        "state": "set",
-        "value": 60
       }
     },
     {
@@ -5186,7 +4726,7 @@
       "key": "damagehitgroups/hitgroup_chest",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/damagehitgroups/hitgroup_chest",
         "state": "set",
         "value": 1
@@ -5203,7 +4743,7 @@
       "key": "damagehitgroups/hitgroup_head",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/damagehitgroups/hitgroup_head",
         "state": "set",
         "value": 1
@@ -5220,7 +4760,7 @@
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/damagehitgroups/hitgroup_leftarm",
         "state": "set",
         "value": 1
@@ -5237,7 +4777,7 @@
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/damagehitgroups/hitgroup_leftleg",
         "state": "set",
         "value": 1
@@ -5254,7 +4794,7 @@
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/damagehitgroups/hitgroup_rightarm",
         "state": "set",
         "value": 1
@@ -5271,7 +4811,7 @@
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/damagehitgroups/hitgroup_rightleg",
         "state": "set",
         "value": 1
@@ -5288,7 +4828,7 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/damagehitgroups/hitgroup_stomach",
         "state": "set",
         "value": 1
@@ -5305,7 +4845,7 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/magsize",
         "state": "set",
         "value": 30
@@ -5322,7 +4862,7 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/556_stanag_m4/suppressionincrement",
         "state": "set",
         "value": 50
@@ -5339,7 +4879,7 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x54mm/carry",
         "state": "set",
         "value": 120
@@ -5356,7 +4896,7 @@
       "key": "damage/10",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x54mm/damage/10",
         "state": "set",
         "value": 160
@@ -5373,7 +4913,7 @@
       "key": "damage/20000",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x54mm/damage/20000",
         "state": "set",
         "value": 100
@@ -5383,23 +4923,6 @@
         "key": "ammo/762x54mm/damage/20000",
         "state": "set",
         "value": 100
-      }
-    },
-    {
-      "definition": "weapon_mosin",
-      "key": "damage/8000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/762x54mm/damage/8000",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/762x54mm/damage/8000",
-        "state": "set",
-        "value": 60
       }
     },
     {
@@ -5407,7 +4930,7 @@
       "key": "damagehitgroups/hitgroup_chest",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x54mm/damagehitgroups/hitgroup_chest",
         "state": "set",
         "value": 1
@@ -5424,7 +4947,7 @@
       "key": "damagehitgroups/hitgroup_head",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x54mm/damagehitgroups/hitgroup_head",
         "state": "set",
         "value": 1
@@ -5441,7 +4964,7 @@
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x54mm/damagehitgroups/hitgroup_leftarm",
         "state": "set",
         "value": 1
@@ -5458,7 +4981,7 @@
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x54mm/damagehitgroups/hitgroup_leftleg",
         "state": "set",
         "value": 1
@@ -5475,7 +4998,7 @@
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x54mm/damagehitgroups/hitgroup_rightarm",
         "state": "set",
         "value": 1
@@ -5492,7 +5015,7 @@
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x54mm/damagehitgroups/hitgroup_rightleg",
         "state": "set",
         "value": 1
@@ -5509,7 +5032,7 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x54mm/damagehitgroups/hitgroup_stomach",
         "state": "set",
         "value": 1
@@ -5526,7 +5049,7 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x54mm/magsize",
         "state": "set",
         "value": 30
@@ -5543,7 +5066,7 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x54mm/suppressionincrement",
         "state": "set",
         "value": 90
@@ -5560,7 +5083,7 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/carry",
         "state": "set",
         "value": 12
@@ -5570,23 +5093,6 @@
         "key": "ammo/9x19mm_smg/carry",
         "state": "set",
         "value": 12
-      }
-    },
-    {
-      "definition": "weapon_mp40",
-      "key": "damage/1",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/9x19mm_smg/damage/1",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/9x19mm_smg/damage/1",
-        "state": "set",
-        "value": 60
       }
     },
     {
@@ -5594,7 +5100,7 @@
       "key": "damage/10",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damage/10",
         "state": "set",
         "value": 60
@@ -5602,23 +5108,6 @@
       "tug": {
         "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damage/10",
-        "state": "set",
-        "value": 60
-      }
-    },
-    {
-      "definition": "weapon_mp40",
-      "key": "damage/100",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/9x19mm_smg/damage/100",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/9x19mm_smg/damage/100",
         "state": "set",
         "value": 60
       }
@@ -5628,7 +5117,7 @@
       "key": "damage/16000",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damage/16000",
         "state": "set",
         "value": 32
@@ -5638,40 +5127,6 @@
         "key": "ammo/9x19mm_smg/damage/16000",
         "state": "set",
         "value": 32
-      }
-    },
-    {
-      "definition": "weapon_mp40",
-      "key": "damage/5000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/9x19mm_smg/damage/5000",
-        "state": "set",
-        "value": 32
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/9x19mm_smg/damage/5000",
-        "state": "set",
-        "value": 32
-      }
-    },
-    {
-      "definition": "weapon_mp40",
-      "key": "damage/8000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/9x19mm_smg/damage/8000",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/9x19mm_smg/damage/8000",
-        "state": "set",
-        "value": 60
       }
     },
     {
@@ -5679,7 +5134,7 @@
       "key": "damagehitgroups/hitgroup_chest",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damagehitgroups/hitgroup_chest",
         "state": "set",
         "value": 0.6
@@ -5696,7 +5151,7 @@
       "key": "damagehitgroups/hitgroup_head",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damagehitgroups/hitgroup_head",
         "state": "set",
         "value": 1
@@ -5713,7 +5168,7 @@
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damagehitgroups/hitgroup_leftarm",
         "state": "set",
         "value": 1.3
@@ -5730,7 +5185,7 @@
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damagehitgroups/hitgroup_leftleg",
         "state": "set",
         "value": 1.3
@@ -5747,7 +5202,7 @@
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damagehitgroups/hitgroup_rightarm",
         "state": "set",
         "value": 1.3
@@ -5764,7 +5219,7 @@
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damagehitgroups/hitgroup_rightleg",
         "state": "set",
         "value": 1.3
@@ -5781,7 +5236,7 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damagehitgroups/hitgroup_stomach",
         "state": "set",
         "value": 0.6
@@ -5798,7 +5253,7 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/magsize",
         "state": "set",
         "value": 30
@@ -5815,7 +5270,7 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/suppressionincrement",
         "state": "set",
         "value": 20
@@ -5832,7 +5287,7 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/carry",
         "state": "set",
         "value": 12
@@ -5842,23 +5297,6 @@
         "key": "ammo/9x19mm_smg/carry",
         "state": "set",
         "value": 12
-      }
-    },
-    {
-      "definition": "weapon_mp5",
-      "key": "damage/1",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/9x19mm_smg/damage/1",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/9x19mm_smg/damage/1",
-        "state": "set",
-        "value": 60
       }
     },
     {
@@ -5866,7 +5304,7 @@
       "key": "damage/10",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damage/10",
         "state": "set",
         "value": 60
@@ -5874,23 +5312,6 @@
       "tug": {
         "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damage/10",
-        "state": "set",
-        "value": 60
-      }
-    },
-    {
-      "definition": "weapon_mp5",
-      "key": "damage/100",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/9x19mm_smg/damage/100",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/9x19mm_smg/damage/100",
         "state": "set",
         "value": 60
       }
@@ -5900,7 +5321,7 @@
       "key": "damage/16000",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damage/16000",
         "state": "set",
         "value": 32
@@ -5910,40 +5331,6 @@
         "key": "ammo/9x19mm_smg/damage/16000",
         "state": "set",
         "value": 32
-      }
-    },
-    {
-      "definition": "weapon_mp5",
-      "key": "damage/5000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/9x19mm_smg/damage/5000",
-        "state": "set",
-        "value": 32
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/9x19mm_smg/damage/5000",
-        "state": "set",
-        "value": 32
-      }
-    },
-    {
-      "definition": "weapon_mp5",
-      "key": "damage/8000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/9x19mm_smg/damage/8000",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/9x19mm_smg/damage/8000",
-        "state": "set",
-        "value": 60
       }
     },
     {
@@ -5951,7 +5338,7 @@
       "key": "damagehitgroups/hitgroup_chest",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damagehitgroups/hitgroup_chest",
         "state": "set",
         "value": 0.6
@@ -5968,7 +5355,7 @@
       "key": "damagehitgroups/hitgroup_head",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damagehitgroups/hitgroup_head",
         "state": "set",
         "value": 1
@@ -5985,7 +5372,7 @@
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damagehitgroups/hitgroup_leftarm",
         "state": "set",
         "value": 1.3
@@ -6002,7 +5389,7 @@
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damagehitgroups/hitgroup_leftleg",
         "state": "set",
         "value": 1.3
@@ -6019,7 +5406,7 @@
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damagehitgroups/hitgroup_rightarm",
         "state": "set",
         "value": 1.3
@@ -6036,7 +5423,7 @@
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damagehitgroups/hitgroup_rightleg",
         "state": "set",
         "value": 1.3
@@ -6053,7 +5440,7 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damagehitgroups/hitgroup_stomach",
         "state": "set",
         "value": 0.6
@@ -6070,7 +5457,7 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/magsize",
         "state": "set",
         "value": 30
@@ -6087,7 +5474,7 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/suppressionincrement",
         "state": "set",
         "value": 20
@@ -6104,7 +5491,7 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38_drum/carry",
         "state": "set",
         "value": 6
@@ -6121,7 +5508,7 @@
       "key": "damage/10",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38_drum/damage/10",
         "state": "set",
         "value": 100
@@ -6138,7 +5525,7 @@
       "key": "damage/12000",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38_drum/damage/12000",
         "state": "set",
         "value": 80
@@ -6148,23 +5535,6 @@
         "key": "ammo/762x38_drum/damage/12000",
         "state": "set",
         "value": 80
-      }
-    },
-    {
-      "definition": "weapon_rpk",
-      "key": "damage/8000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/762x38_drum/damage/8000",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/762x38_drum/damage/8000",
-        "state": "set",
-        "value": 60
       }
     },
     {
@@ -6172,7 +5542,7 @@
       "key": "damagehitgroups/hitgroup_chest",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38_drum/damagehitgroups/hitgroup_chest",
         "state": "set",
         "value": 1
@@ -6189,7 +5559,7 @@
       "key": "damagehitgroups/hitgroup_head",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38_drum/damagehitgroups/hitgroup_head",
         "state": "set",
         "value": 1
@@ -6206,7 +5576,7 @@
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38_drum/damagehitgroups/hitgroup_leftarm",
         "state": "set",
         "value": 1
@@ -6223,7 +5593,7 @@
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38_drum/damagehitgroups/hitgroup_leftleg",
         "state": "set",
         "value": 1
@@ -6240,7 +5610,7 @@
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38_drum/damagehitgroups/hitgroup_rightarm",
         "state": "set",
         "value": 1
@@ -6257,7 +5627,7 @@
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38_drum/damagehitgroups/hitgroup_rightleg",
         "state": "set",
         "value": 1
@@ -6274,7 +5644,7 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38_drum/damagehitgroups/hitgroup_stomach",
         "state": "set",
         "value": 1
@@ -6291,7 +5661,7 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38_drum/magsize",
         "state": "set",
         "value": 75
@@ -6308,7 +5678,7 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38_drum/suppressionincrement",
         "state": "set",
         "value": 60
@@ -6325,7 +5695,7 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38mm_clip/carry",
         "state": "set",
         "value": 12
@@ -6342,7 +5712,7 @@
       "key": "damage/10",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38mm_clip/damage/10",
         "state": "set",
         "value": 100
@@ -6359,7 +5729,7 @@
       "key": "damage/12000",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38mm_clip/damage/12000",
         "state": "set",
         "value": 80
@@ -6369,23 +5739,6 @@
         "key": "ammo/762x38mm_clip/damage/12000",
         "state": "set",
         "value": 80
-      }
-    },
-    {
-      "definition": "weapon_sks",
-      "key": "damage/8000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/762x38mm_clip/damage/8000",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/762x38mm_clip/damage/8000",
-        "state": "set",
-        "value": 60
       }
     },
     {
@@ -6393,7 +5746,7 @@
       "key": "damagehitgroups/hitgroup_chest",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38mm_clip/damagehitgroups/hitgroup_chest",
         "state": "set",
         "value": 1
@@ -6410,7 +5763,7 @@
       "key": "damagehitgroups/hitgroup_head",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38mm_clip/damagehitgroups/hitgroup_head",
         "state": "set",
         "value": 1
@@ -6427,7 +5780,7 @@
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38mm_clip/damagehitgroups/hitgroup_leftarm",
         "state": "set",
         "value": 1
@@ -6444,7 +5797,7 @@
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38mm_clip/damagehitgroups/hitgroup_leftleg",
         "state": "set",
         "value": 1
@@ -6461,7 +5814,7 @@
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38mm_clip/damagehitgroups/hitgroup_rightarm",
         "state": "set",
         "value": 1
@@ -6478,7 +5831,7 @@
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38mm_clip/damagehitgroups/hitgroup_rightleg",
         "state": "set",
         "value": 1
@@ -6495,7 +5848,7 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38mm_clip/damagehitgroups/hitgroup_stomach",
         "state": "set",
         "value": 1
@@ -6512,7 +5865,7 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38mm_clip/magsize",
         "state": "set",
         "value": 20
@@ -6529,7 +5882,7 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/762x38mm_clip/suppressionincrement",
         "state": "set",
         "value": 60
@@ -6546,7 +5899,7 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/carry",
         "state": "set",
         "value": 12
@@ -6556,23 +5909,6 @@
         "key": "ammo/9x19mm_smg/carry",
         "state": "set",
         "value": 12
-      }
-    },
-    {
-      "definition": "weapon_sterling",
-      "key": "damage/1",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/9x19mm_smg/damage/1",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/9x19mm_smg/damage/1",
-        "state": "set",
-        "value": 60
       }
     },
     {
@@ -6580,7 +5916,7 @@
       "key": "damage/10",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damage/10",
         "state": "set",
         "value": 60
@@ -6588,23 +5924,6 @@
       "tug": {
         "file": "theater_tug_39_base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damage/10",
-        "state": "set",
-        "value": 60
-      }
-    },
-    {
-      "definition": "weapon_sterling",
-      "key": "damage/100",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/9x19mm_smg/damage/100",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/9x19mm_smg/damage/100",
         "state": "set",
         "value": 60
       }
@@ -6614,7 +5933,7 @@
       "key": "damage/16000",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damage/16000",
         "state": "set",
         "value": 32
@@ -6624,40 +5943,6 @@
         "key": "ammo/9x19mm_smg/damage/16000",
         "state": "set",
         "value": 32
-      }
-    },
-    {
-      "definition": "weapon_sterling",
-      "key": "damage/5000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/9x19mm_smg/damage/5000",
-        "state": "set",
-        "value": 32
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/9x19mm_smg/damage/5000",
-        "state": "set",
-        "value": 32
-      }
-    },
-    {
-      "definition": "weapon_sterling",
-      "key": "damage/8000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/9x19mm_smg/damage/8000",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/9x19mm_smg/damage/8000",
-        "state": "set",
-        "value": 60
       }
     },
     {
@@ -6665,7 +5950,7 @@
       "key": "damagehitgroups/hitgroup_chest",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damagehitgroups/hitgroup_chest",
         "state": "set",
         "value": 0.6
@@ -6682,7 +5967,7 @@
       "key": "damagehitgroups/hitgroup_head",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damagehitgroups/hitgroup_head",
         "state": "set",
         "value": 1
@@ -6699,7 +5984,7 @@
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damagehitgroups/hitgroup_leftarm",
         "state": "set",
         "value": 1.3
@@ -6716,7 +6001,7 @@
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damagehitgroups/hitgroup_leftleg",
         "state": "set",
         "value": 1.3
@@ -6733,7 +6018,7 @@
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damagehitgroups/hitgroup_rightarm",
         "state": "set",
         "value": 1.3
@@ -6750,7 +6035,7 @@
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damagehitgroups/hitgroup_rightleg",
         "state": "set",
         "value": 1.3
@@ -6767,7 +6052,7 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/damagehitgroups/hitgroup_stomach",
         "state": "set",
         "value": 0.6
@@ -6784,7 +6069,7 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/magsize",
         "state": "set",
         "value": 30
@@ -6801,7 +6086,7 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/9x19mm_smg/suppressionincrement",
         "state": "set",
         "value": 20
@@ -6818,7 +6103,7 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/carry",
         "state": "set",
         "value": 72
@@ -6832,30 +6117,13 @@
     },
     {
       "definition": "weapon_toz",
-      "key": "damage/10",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/buckshot/damage/10",
-        "state": "set",
-        "value": 100
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/4buckshot/damage/10",
-        "state": "set",
-        "value": 100
-      }
-    },
-    {
-      "definition": "weapon_toz",
       "key": "damage/2000",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/damage/2000",
         "state": "set",
-        "value": 30
+        "value": 14
       },
       "tug": {
         "file": "theater_tug_39_base_common_ammo.theater",
@@ -6869,10 +6137,10 @@
       "key": "damage/7000",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/damage/7000",
         "state": "set",
-        "value": 5
+        "value": 4
       },
       "tug": {
         "file": "theater_tug_39_base_common_ammo.theater",
@@ -6886,10 +6154,10 @@
       "key": "damage/800",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/damage/800",
         "state": "set",
-        "value": 40
+        "value": 27
       },
       "tug": {
         "file": "theater_tug_39_base_common_ammo.theater",
@@ -6900,30 +6168,13 @@
     },
     {
       "definition": "weapon_toz",
-      "key": "damage/8000",
-      "section": "weapon_ammo",
-      "stock": {
-        "file": "base_common_ammo_test.theater",
-        "key": "ammo/buckshot/damage/8000",
-        "state": "set",
-        "value": 60
-      },
-      "tug": {
-        "file": "theater_tug_39_base_common_ammo.theater",
-        "key": "ammo/4buckshot/damage/8000",
-        "state": "set",
-        "value": 60
-      }
-    },
-    {
-      "definition": "weapon_toz",
       "key": "damagehitgroups/hitgroup_chest",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/damagehitgroups/hitgroup_chest",
         "state": "set",
-        "value": 1
+        "value": 0.6
       },
       "tug": {
         "file": "theater_tug_39_base_common_ammo.theater",
@@ -6937,7 +6188,7 @@
       "key": "damagehitgroups/hitgroup_head",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/damagehitgroups/hitgroup_head",
         "state": "set",
         "value": 1
@@ -6954,7 +6205,7 @@
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/damagehitgroups/hitgroup_leftarm",
         "state": "set",
         "value": 1
@@ -6971,7 +6222,7 @@
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/damagehitgroups/hitgroup_leftleg",
         "state": "set",
         "value": 1
@@ -6988,7 +6239,7 @@
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/damagehitgroups/hitgroup_rightarm",
         "state": "set",
         "value": 1
@@ -7005,7 +6256,7 @@
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/damagehitgroups/hitgroup_rightleg",
         "state": "set",
         "value": 1
@@ -7022,10 +6273,10 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/damagehitgroups/hitgroup_stomach",
         "state": "set",
-        "value": 1
+        "value": 0.6
       },
       "tug": {
         "file": "theater_tug_39_base_common_ammo.theater",
@@ -7039,7 +6290,7 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/magsize",
         "state": "set",
         "value": 30
@@ -7056,7 +6307,7 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/buckshot/suppressionincrement",
         "state": "set",
         "value": 60
@@ -7073,7 +6324,7 @@
       "key": "carry",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/45acp/carry",
         "state": "set",
         "value": 12
@@ -7090,7 +6341,7 @@
       "key": "damage/10",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/45acp/damage/10",
         "state": "set",
         "value": 76
@@ -7107,7 +6358,7 @@
       "key": "damage/8000",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/45acp/damage/8000",
         "state": "set",
         "value": 32
@@ -7124,7 +6375,7 @@
       "key": "damagehitgroups/hitgroup_chest",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/45acp/damagehitgroups/hitgroup_chest",
         "state": "set",
         "value": 0.6
@@ -7141,7 +6392,7 @@
       "key": "damagehitgroups/hitgroup_head",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/45acp/damagehitgroups/hitgroup_head",
         "state": "set",
         "value": 1
@@ -7158,7 +6409,7 @@
       "key": "damagehitgroups/hitgroup_leftarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/45acp/damagehitgroups/hitgroup_leftarm",
         "state": "set",
         "value": 1.5
@@ -7175,7 +6426,7 @@
       "key": "damagehitgroups/hitgroup_leftleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/45acp/damagehitgroups/hitgroup_leftleg",
         "state": "set",
         "value": 1.5
@@ -7192,7 +6443,7 @@
       "key": "damagehitgroups/hitgroup_rightarm",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/45acp/damagehitgroups/hitgroup_rightarm",
         "state": "set",
         "value": 1.5
@@ -7209,7 +6460,7 @@
       "key": "damagehitgroups/hitgroup_rightleg",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/45acp/damagehitgroups/hitgroup_rightleg",
         "state": "set",
         "value": 1.5
@@ -7226,7 +6477,7 @@
       "key": "damagehitgroups/hitgroup_stomach",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/45acp/damagehitgroups/hitgroup_stomach",
         "state": "set",
         "value": 0.6
@@ -7243,7 +6494,7 @@
       "key": "magsize",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/45acp/magsize",
         "state": "set",
         "value": 25
@@ -7260,7 +6511,7 @@
       "key": "suppressionincrement",
       "section": "weapon_ammo",
       "stock": {
-        "file": "base_common_ammo_test.theater",
+        "file": "base_common_ammo.theater",
         "key": "ammo/45acp/suppressionincrement",
         "state": "set",
         "value": 30
@@ -10486,13 +9737,13 @@
   "theaters": {
     "stock": {
       "full": true,
-      "merged_sha256": "08a6615b55dc6722da90804dbdb62deffdb3fe0c5625956aedf1371d0241ba58",
-      "sha256": "8e911b5d572ae39f2052594a1b621f7f138606d5d14faa547ddf56bcb20c7be3"
+      "merged_sha256": "3c191cbaf00f4821845bda84203169e9545d7e1784c0474825c1d82efcf7209d",
+      "sha256": "20a058fcc09f7033589525757a34b98bfab0c15985c7161df79ee6dda6db2749"
     },
     "tug": {
       "full": true,
-      "merged_sha256": "8efa98ed7b13f625fdaf24c269e76014daf57865d3cf7920fe8d49efbe53fb4b",
-      "sha256": "2dbee19538f114002639ecf6f4b7b6c9e5edc69a53ab7c748244d71d43f055d1"
+      "merged_sha256": "5833182cb7d03e3c2106a2ece2672134813f0e7f3e9b00f1b62488c7200ab6d8",
+      "sha256": "b6ce343915f2c5802e7a78da46a934b129e5fc907fbbe59e17dcf6a7e1438169"
     }
   }
 }
