@@ -1793,6 +1793,43 @@ class MasterGuardTest(unittest.TestCase):
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.C))
 
+    def selective_green(self, n, run):
+        return [push_run(n, "success", run),
+                stage_run(n + 1, "unit", "success", "unit passed\n::: fast-lane: selective since " + "a" * 12, run)]
+
+    def test_a_green_selective_run_does_not_end_the_row_so_the_merge_it_hides_is_reverted(self):
+        # C ran only some tests and passed; the failing test's file changed in C, so C is the first red merge.
+        gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: self.selective_green(10, "run-c"),
+                                                        self.B: green(1, "run-b")})
+        gh.changes[self.C] = (self.B, ["tests/sim/test_walk.py"])
+        gh.changes[self.D] = (self.C, ["docs/user/x.md"])
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.C))
+
+    def test_a_green_selective_run_that_changed_no_input_of_the_failing_test_is_not_reverted(self):
+        gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: self.selective_green(10, "run-c"),
+                                                        self.B: green(1, "run-b")})
+        gh.changes[self.C] = (self.B, ["docs/user/x.md"])
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.D))
+
+    def test_a_green_selective_run_does_not_show_a_failure_fixed(self):
+        n = "e" * 40
+        gh = FakeGuardGitHub([n, self.C, self.B], {n: self.selective_green(40, "run-n"), self.C: red(10, "run-c"),
+                                                   self.B: green(1, "run-b")})
+        gh.changes[n] = (self.C, ["docs/user/x.md"])
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.C))
+
+    def test_a_green_full_run_on_top_means_master_is_green(self):
+        n = "e" * 40
+        gh = FakeGuardGitHub([n, self.C, self.B], {n: green(40, "run-n"), self.C: red(10, "run-c"),
+                                                   self.B: green(1, "run-b")})
+        gh.changes[n] = (self.C, ["docs/user/x.md"])
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes, [])
+        self.assertIn("no action: success", self.lines[-1][1]["line"])
+
     def test_a_cancelled_older_run_does_not_hide_the_newest_failure_or_the_first_red_merge(self):
         gh = FakeGuardGitHub([self.D, self.C, self.B, self.A],
                              {self.D: red(30, "run-d"), self.C: [push_run(20, "cancelled", "run-c")],
@@ -2513,6 +2550,20 @@ class StageWatchTest(unittest.TestCase):
         w.step()
         self.assertEqual(len(self.filed), 1)
         self.assertIn("Stage `sim`: median 710 s", self.filed[0][1])
+
+    def test_a_selective_stage_is_not_compared_with_full_stage_times(self):
+        w, _ = self.watch([(100, 710)] * 5, text="")
+        for sha in w.gh.master:
+            for r in w.gh.runs[sha]:
+                if r["name"] == "stage: sim":
+                    r["output"]["text"] = "::: fast-lane: selective since abc"
+        w.step()
+        self.assertEqual(self.filed, [])
+
+    def test_a_full_stage_over_the_limit_is_still_reported_beside_a_selective_one(self):
+        w, _ = self.watch([(100, 710)] * 5)
+        w.step()
+        self.assertEqual(len(self.filed), 1)
 
     def test_a_median_of_exactly_300_seconds_is_not_slow(self):
         w, _ = self.watch([(300, 100)] * 5)

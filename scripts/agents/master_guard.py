@@ -150,6 +150,18 @@ def looks_unfinished(push: dict) -> bool:
     return bool(push.get("started_at")) and push.get("started_at") == push.get("completed_at")
 
 
+SELECTIVE_MARK = "::: fast-lane: selective"
+
+
+def is_selective(runs: list[dict]) -> bool:
+    """True when a stage of the run (or the run) ran only the tests that a change can reach.
+
+    A stage prints `::: fast-lane: selective since <sha>` at its end then. A report without the line is a full
+    run, so a master run from before selective runs counts as full. A green selective run proves only the
+    tests it selected, so it neither ends a row of red commits nor shows a failure fixed."""
+    return any(SELECTIVE_MARK in report_text(r) for r in latest_by_name(runs).values())
+
+
 def classify(runs: list[dict]) -> dict:
     """What master's push run on one commit says: {"kind", ...}.
 
@@ -305,6 +317,8 @@ class MasterGuard:
             runs = self.gh.commit_check_runs(sha)
             verdict = classify(runs)
             verdicts.append((sha, verdict, runs))
+            if verdict["kind"] == "success" and is_selective(runs):
+                continue  # it ran only some tests: a red run below it can still stand
             if verdict["kind"] not in ("pending", "cancelled"):
                 break
         if not verdicts:
@@ -352,6 +366,8 @@ class MasterGuard:
         failed = {STAGE_PREFIX + stage["name"] for stage in verdict["stages"]}
         for newer in commits[: commits.index(sha)]:
             runs = self.gh.commit_check_runs(newer)
+            if is_selective(runs):
+                continue
             if classify(runs)["kind"] == "success":
                 return newer
             latest = latest_by_name(runs)
@@ -424,21 +440,25 @@ class MasterGuard:
     def first_red(self, commits: list[str], newest_red: str, verdict: dict) -> tuple[str, list[str]]:
         """The merge that broke master, and the commits passed over because their run was cancelled.
 
-        The row of red commits ends at `newest_red`; a green commit ends it. Pending commits and commits that
-        failed for infrastructure reasons are passed over. The culprit is the oldest commit of the row that
-        failed a test, or whose cancelled run hides a failure: a cancelled commit counts only when its merge
-        changed a file a failing test depends on."""
+        The row of red commits ends at `newest_red`; a green full run ends it. A green selective run does not
+        end it: it ran only some tests. Pending commits and commits that failed for infrastructure reasons are
+        passed over. The culprit is the oldest commit of the row that failed a test, or whose cancelled or
+        selective run hides a failure: such a commit counts only when its merge changed a file a failing test
+        depends on."""
         row: list[tuple[str, dict]] = [(newest_red, verdict)]
         for sha in commits[commits.index(newest_red) + 1 :]:
             older_runs = self.gh.commit_check_runs(sha)
             older = classify(older_runs)
             if older["kind"] == "success" or passed_once(older_runs):
-                break
+                if not is_selective(older_runs):
+                    break
+                older = {"kind": "selective"}
             row.append((sha, older))
         cancelled = [sha for sha, v in row if v["kind"] == "cancelled"]
         culprit = newest_red
         for sha, v in reversed(row):  # oldest first
-            if v["kind"] == "test" or (v["kind"] == "cancelled" and self.tied_to(sha, verdict, strict=True)):
+            hidden = v["kind"] in ("cancelled", "selective")
+            if v["kind"] == "test" or (hidden and self.tied_to(sha, verdict, strict=True)):
                 culprit = sha
                 break
         return culprit, cancelled
