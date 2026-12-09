@@ -87,7 +87,7 @@ MESH_SUFFIX: Final = ".simmesh.npz"
 MAP_SUFFIX: Final = ".simmap.json"
 # The saved regions of one sample, beside the run; bump the version when the sampler's output changes.
 CACHE_SCHEMA: Final = "sim_region_sample"
-CACHE_VERSION: Final = 5
+CACHE_VERSION: Final = 6
 # Every STRATUM_PERIOD-th region is anchored at an edge of the kind in STRATA at that position of the cycle, so the
 # regions hold ladders and drops (a random anchor seldom lands near one). A kind no map of the side has is skipped.
 STRATUM_PERIOD: Final = 6
@@ -102,6 +102,8 @@ SIGHT_GRID: Final = 5
 # and how far below it a floor still counts as the area's.
 FLOOR_REACH_UP: Final = 24.0
 FLOOR_REACH_DOWN: Final = 64.0
+# Points along each link, ends included, where the floor of the strip between two areas is read from the mesh.
+LINK_SAMPLES: Final = 17
 
 
 def area_bounds(area: SimArea) -> npt.NDArray[np.float64]:
@@ -143,6 +145,9 @@ class Region:
     sight: npt.NDArray[np.bool_] | None = None
     # N x G x G: the height of the floor under each point of the area's grid (as `grid_points`), from the mesh.
     floors: npt.NDArray[np.float32] | None = None
+    # N x D x LINK_SAMPLES: the floor height along the link from each area to its j-th neighbour (as `neighbors`,
+    # NaN past the last neighbour), from the mesh. None without a mesh: the floor then runs straight between centres.
+    link_floors: npt.NDArray[np.float32] | None = None
 
     @property
     def name(self) -> str:
@@ -171,6 +176,7 @@ class RegionSource:
         self._sight: dict[tuple[int, int], bool] = {}
         self._grid_sight: dict[tuple[int, int], npt.NDArray[np.bool_]] = {}
         self._floor_grid: dict[int, npt.NDArray[np.float64]] = {}
+        self._link_floor: dict[tuple[int, int], npt.NDArray[np.float64]] = {}
         self._graph = sim.graph("human")
         self._digest: str | None = None
 
@@ -244,6 +250,34 @@ class RegionSource:
             self._floor_grid[area] = np.where(ok, found, base).reshape(SIGHT_GRID, SIGHT_GRID)
         return self._floor_grid[area]
 
+    def link_floor(self, start: int, end: int) -> npt.NDArray[np.float64]:
+        """LINK_SAMPLES: the height of the mesh floor at evenly spaced points from the centre of area `start` to the
+        centre of area `end` (ends included). A straight line between the two centre heights is a floor only on a
+        walk or a stair: over a drop or a jump it runs through the air. So each point reads the mesh twice, from
+        `FLOOR_REACH_UP` above the straight line and from `FLOOR_REACH_UP` above the higher end (the ledge), and
+        keeps the surface nearer the straight line that lies within the heights of the two ends, `FLOOR_REACH_DOWN`
+        below the lower and `FLOOR_REACH_UP` above the higher. The straight line where neither does. Needs a
+        collision mesh."""
+        assert self.mesh is not None
+        key = (start, end)
+        if key not in self._link_floor:
+            by_id = {a.id: a for a in self.sim.areas if a.id in key}
+            a, b = np.array(by_id[start].center, np.float64), np.array(by_id[end].center, np.float64)
+            t = np.linspace(0.0, 1.0, LINK_SAMPLES)[:, None]
+            line = a + (b - a) * t
+            low, high = min(a[2], b[2]), max(a[2], b[2])
+            from_line = line.copy()
+            from_line[:, 2] += FLOOR_REACH_UP
+            from_ledge = line.copy()
+            from_ledge[:, 2] = high + FLOOR_REACH_UP
+            found = np.stack([self.mesh.floor_below(from_line), self.mesh.floor_below(from_ledge)])
+            ok = np.isfinite(found) & (found >= low - FLOOR_REACH_DOWN) & (found <= high + FLOOR_REACH_UP)
+            miss = np.where(ok, np.abs(found - line[:, 2]), np.inf)
+            pick = np.argmin(miss, axis=0)
+            nearest = found[pick, np.arange(LINK_SAMPLES)]
+            self._link_floor[key] = np.where(np.isfinite(miss.min(axis=0)), nearest, line[:, 2])
+        return self._link_floor[key]
+
     def _cast(self, pairs: list[tuple[int, int]]) -> list[bool]:
         sim = self.sim
         if self.mesh is not None:
@@ -291,12 +325,16 @@ def _region(source: RegionSource, name: str, anchor: int, radius: float, max_are
             for pair in ((local[a], local[b]), (local[b], local[a])):
                 if kinds.get(pair, "walk") == "walk":
                     kinds[pair] = data.get("kind", "walk")
-    bounds = sight = floors = None
+    bounds = sight = floors = link_floors = None
     if source.mesh is not None:
         floors = np.array([source.floor_grid(a) for a in ids], np.float32)
+        link_floors = np.full((len(ids), max(1, *map(len, neighbors)), LINK_SAMPLES), np.nan, np.float32)
+        for i, beside in enumerate(neighbors):
+            for j, b in enumerate(beside):
+                link_floors[i, j] = source.link_floor(ids[i], ids[b])
         bounds = np.array([area_bounds(by_id[a]) for a in ids], np.float32)
         sight = np.array([[source.grid_sees(t, a) for a in ids] for t in ids], np.bool_)
-    return Region(name, anchor, ids, centers, neighbors, visible, kinds, bounds, sight, floors)
+    return Region(name, anchor, ids, centers, neighbors, visible, kinds, bounds, sight, floors, link_floors)
 
 
 def _edge_starts(source: RegionSource, kind: str) -> list[int]:
@@ -378,6 +416,9 @@ def _encode(regions: tuple[Region, ...], key: str) -> bytes:
             "bounds": None if r.bounds is None else [[float(x) for x in b] for b in r.bounds],
             "sight": None if r.sight is None else r.sight.astype(int).tolist(),
             "floors": None if r.floors is None else [[[float(x) for x in row] for row in g] for g in r.floors],
+            "link_floors": None
+            if r.link_floors is None
+            else [[[None if np.isnan(x) else float(x) for x in row] for row in g] for g in r.link_floors],
         }
         for r in regions
     ]
@@ -403,6 +444,7 @@ def _decode(raw: bytes, key: str) -> tuple[Region, ...] | None:
                 None if r["bounds"] is None else np.array(r["bounds"], np.float32),
                 None if r["sight"] is None else np.array(r["sight"], np.bool_),
                 None if r["floors"] is None else np.array(r["floors"], np.float32),
+                None if r["link_floors"] is None else np.array(r["link_floors"], np.float64).astype(np.float32),
             )
             for r in document["regions"]
         )

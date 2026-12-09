@@ -9,6 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.level0env import on_ground
+from mapgen.sim.regions import LINK_SAMPLES
 
 
 def _ground(
@@ -18,7 +19,13 @@ def _ground(
     bounds: list[list[float]] | None = None,
     floors: np.ndarray[Any, Any] | None = None,
 ) -> Any:
+    # Without a mesh the floor of each link runs straight from one centre height to the other.
+    heights = np.asarray(centers, np.float32)[:, 2]
+    ends = np.where(np.asarray(links) >= 0, heights[np.maximum(np.asarray(links), 0)], heights[:, None])
+    along = np.linspace(0.0, 1.0, LINK_SAMPLES, dtype=np.float32)
+    link_floors = heights[:, None, None] + (ends - heights[:, None])[..., None] * along
     return SimpleNamespace(
+        link_floors=jnp.asarray(link_floors, jnp.float32),
         bounds=jnp.asarray(bounds if bounds is not None else np.zeros((len(centers), 4)), jnp.float32),
         floors=jnp.asarray(floors if floors is not None else np.zeros((len(centers), 5, 5)), jnp.float32),
         centers=jnp.asarray(centers, jnp.float32),
