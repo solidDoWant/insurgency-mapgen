@@ -152,6 +152,10 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   see ``mapgen.build.measure_light``.
 - ``flash``: for each sight, distance and view angle of a flashbang, whether it blinded the puppet and the
   median flash duration and alpha that the game set on it; see ``mapgen.build.measure_light``.
+- ``cache``: for each team (``attacker`` or ``defender``), cause of damage (``blast``, ``fire`` or ``bullet``),
+  weapon and distance, the median health that a weapon cache lost and whether it was destroyed; see
+  ``mapgen.build.measure_cache``.
+- ``cache_health``: the median health of a fresh weapon cache, null without a cache line.
 - ``magazine_sequence``: for each pattern of shots and reloads that the magazine run played with one weapon
   and one upgrade (null for none), the reloads in order, each with the rounds of every carried magazine
   before and after it (null for a weapon whose ammo uses no magazines), the clip, the chambered round and
@@ -190,6 +194,9 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from mapgen.build.measure_cache import FIELDS as CACHE_FIELDS
+from mapgen.build.measure_cache import KIND as CACHE_KIND
+from mapgen.build.measure_cache import Cache, CacheError
 from mapgen.build.measure_damage import FIELDS as DAMAGE_FIELDS
 from mapgen.build.measure_damage import Damage, DamageError
 from mapgen.build.measure_hitgroup import FIELDS as HITGROUP_FIELDS
@@ -204,7 +211,7 @@ from mapgen.build.measure_sequence import FIELDS as SEQUENCE_FIELDS
 from mapgen.build.measure_sequence import KIND as SEQUENCE_KIND
 from mapgen.build.measure_sequence import SequenceError, Sequences
 
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 26
 STEP_NAMES = (
     "jump",
     "mantle",
@@ -236,6 +243,7 @@ STEP_NAMES = (
     "light",
     "flash",
     "magazine_sequence",
+    "cache",
 )
 STEP_STATUSES = ("failed", "ok", "skipped")
 # The order of the steps in the document: by name, then weapon; the other fields only break ties.
@@ -377,6 +385,7 @@ _FIELDS = {
     "hitgroup": set(HITGROUP_FIELDS),
     SEQUENCE_KIND: set(SEQUENCE_FIELDS),
     **{kind: set(fields) for kind, fields in LIGHT_FIELDS.items()},
+    CACHE_KIND: set(CACHE_FIELDS),
 }
 # Fields a line may leave out, with the value that the absence means. A plugin that writes no ``full``
 # field only logs reloads that loaded a full magazine.
@@ -1588,6 +1597,13 @@ def _add_sequence(sequences: Sequences, fields: Mapping[str, str]) -> None:
         raise MeasureError(str(exc)) from exc
 
 
+def _add_cache(cache: Cache, fields: Mapping[str, str]) -> None:
+    try:
+        cache.add(fields)
+    except CacheError as exc:
+        raise MeasureError(str(exc)) from exc
+
+
 def _add_light(light: Light, kind: str, fields: Mapping[str, str]) -> None:
     try:
         light.add(kind, fields)
@@ -1605,7 +1621,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     weapons = per_weapon.weapons
     kits = _Kits()
     grenades = _Grenades()
-    obstacles, pickups, damage, crouch, lean, light, hitgroups, sequences = (
+    obstacles, pickups, damage, crouch, lean, light, hitgroups, sequences, cache = (
         _Obstacles(),
         _Pickups(),
         Damage(),
@@ -1614,6 +1630,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         Light(),
         HitGroups(),
         Sequences(),
+        Cache(),
     )
     # The kinds of line that name no firearm.
     by_kind: dict[str, Callable[[str, Mapping[str, str]], None]] = {
@@ -1627,6 +1644,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         "hitgroup": lambda _, fields: _add_hitgroup(hitgroups, fields),
         SEQUENCE_KIND: lambda _, fields: _add_sequence(sequences, fields),
         **dict.fromkeys(LIGHT_KINDS, lambda kind, fields: _add_light(light, kind, fields)),
+        CACHE_KIND: lambda _, fields: _add_cache(cache, fields),
     }
     controls: list[tuple[int, int, int, int]] = []
     steps: list[dict[str, object]] = []
@@ -1756,6 +1774,8 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         "light": light.light_rows(),
         "flash": light.flash_rows(),
         "magazine_sequence": sequences.rows(),
+        "cache": cache.rows(),
+        "cache_health": cache.health(),
         "steps": sorted(steps, key=lambda s: tuple("" if s[key] is None else str(s[key]) for key in _STEP_ORDER)),
     }
 

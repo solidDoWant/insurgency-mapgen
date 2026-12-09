@@ -78,6 +78,202 @@
       "tolerance": 0
     },
     {
+      "name": "cache.attacker.blast.weapon_m67.100.0.destroyed",
+      "status": "pending"
+    },
+    {
+      "name": "cache.attacker.blast.weapon_m67.100.0.lost",
+      "status": "pending"
+    },
+    {
+      "name": "cache.attacker.blast.weapon_m67.300.0.destroyed",
+      "status": "pending"
+    },
+    {
+      "name": "cache.attacker.blast.weapon_m67.300.0.lost",
+      "status": "pending"
+    },
+    {
+      "name": "cache.attacker.blast.weapon_m67.600.0.destroyed",
+      "status": "pending"
+    },
+    {
+      "name": "cache.attacker.blast.weapon_m67.600.0.lost",
+      "status": "pending"
+    },
+    {
+      "name": "cache.attacker.blast.weapon_rpg7.100.0.destroyed",
+      "status": "pending"
+    },
+    {
+      "name": "cache.attacker.blast.weapon_rpg7.100.0.lost",
+      "status": "pending"
+    },
+    {
+      "name": "cache.attacker.blast.weapon_rpg7.300.0.destroyed",
+      "status": "pending"
+    },
+    {
+      "name": "cache.attacker.blast.weapon_rpg7.300.0.lost",
+      "status": "pending"
+    },
+    {
+      "name": "cache.attacker.blast.weapon_rpg7.600.0.destroyed",
+      "status": "pending"
+    },
+    {
+      "name": "cache.attacker.blast.weapon_rpg7.600.0.lost",
+      "status": "pending"
+    },
+    {
+      "name": "cache.attacker.bullet.weapon_m4a1.1000.0.destroyed",
+      "status": "pending"
+    },
+    {
+      "name": "cache.attacker.bullet.weapon_m4a1.1000.0.lost",
+      "status": "pending"
+    },
+    {
+      "name": "cache.attacker.bullet.weapon_m4a1.200.0.destroyed",
+      "status": "pending"
+    },
+    {
+      "name": "cache.attacker.bullet.weapon_m4a1.200.0.lost",
+      "status": "pending"
+    },
+    {
+      "name": "cache.attacker.fire.weapon_anm14.200.0.destroyed",
+      "status": "pending"
+    },
+    {
+      "name": "cache.attacker.fire.weapon_anm14.200.0.lost",
+      "status": "pending"
+    },
+    {
+      "name": "cache.attacker.fire.weapon_anm14.50.0.destroyed",
+      "status": "pending"
+    },
+    {
+      "name": "cache.attacker.fire.weapon_anm14.50.0.lost",
+      "status": "pending"
+    },
+    {
+      "name": "cache.attacker.fire.weapon_molotov.200.0.destroyed",
+      "status": "pending"
+    },
+    {
+      "name": "cache.attacker.fire.weapon_molotov.200.0.lost",
+      "status": "pending"
+    },
+    {
+      "name": "cache.attacker.fire.weapon_molotov.50.0.destroyed",
+      "status": "pending"
+    },
+    {
+      "name": "cache.attacker.fire.weapon_molotov.50.0.lost",
+      "status": "pending"
+    },
+    {
+      "name": "cache.defender.blast.weapon_m67.100.0.destroyed",
+      "status": "pending"
+    },
+    {
+      "name": "cache.defender.blast.weapon_m67.100.0.lost",
+      "status": "pending"
+    },
+    {
+      "name": "cache.defender.blast.weapon_m67.300.0.destroyed",
+      "status": "pending"
+    },
+    {
+      "name": "cache.defender.blast.weapon_m67.300.0.lost",
+      "status": "pending"
+    },
+    {
+      "name": "cache.defender.blast.weapon_m67.600.0.destroyed",
+      "status": "pending"
+    },
+    {
+      "name": "cache.defender.blast.weapon_m67.600.0.lost",
+      "status": "pending"
+    },
+    {
+      "name": "cache.defender.blast.weapon_rpg7.100.0.destroyed",
+      "status": "pending"
+    },
+    {
+      "name": "cache.defender.blast.weapon_rpg7.100.0.lost",
+      "status": "pending"
+    },
+    {
+      "name": "cache.defender.blast.weapon_rpg7.300.0.destroyed",
+      "status": "pending"
+    },
+    {
+      "name": "cache.defender.blast.weapon_rpg7.300.0.lost",
+      "status": "pending"
+    },
+    {
+      "name": "cache.defender.blast.weapon_rpg7.600.0.destroyed",
+      "status": "pending"
+    },
+    {
+      "name": "cache.defender.blast.weapon_rpg7.600.0.lost",
+      "status": "pending"
+    },
+    {
+      "name": "cache.defender.bullet.weapon_m4a1.1000.0.destroyed",
+      "status": "pending"
+    },
+    {
+      "name": "cache.defender.bullet.weapon_m4a1.1000.0.lost",
+      "status": "pending"
+    },
+    {
+      "name": "cache.defender.bullet.weapon_m4a1.200.0.destroyed",
+      "status": "pending"
+    },
+    {
+      "name": "cache.defender.bullet.weapon_m4a1.200.0.lost",
+      "status": "pending"
+    },
+    {
+      "name": "cache.defender.fire.weapon_anm14.200.0.destroyed",
+      "status": "pending"
+    },
+    {
+      "name": "cache.defender.fire.weapon_anm14.200.0.lost",
+      "status": "pending"
+    },
+    {
+      "name": "cache.defender.fire.weapon_anm14.50.0.destroyed",
+      "status": "pending"
+    },
+    {
+      "name": "cache.defender.fire.weapon_anm14.50.0.lost",
+      "status": "pending"
+    },
+    {
+      "name": "cache.defender.fire.weapon_molotov.200.0.destroyed",
+      "status": "pending"
+    },
+    {
+      "name": "cache.defender.fire.weapon_molotov.200.0.lost",
+      "status": "pending"
+    },
+    {
+      "name": "cache.defender.fire.weapon_molotov.50.0.destroyed",
+      "status": "pending"
+    },
+    {
+      "name": "cache.defender.fire.weapon_molotov.50.0.lost",
+      "status": "pending"
+    },
+    {
+      "name": "cache_health",
+      "status": "pending"
+    },
+    {
       "expected": 44.0,
       "name": "crouch_eye",
       "status": "measured",

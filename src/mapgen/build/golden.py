@@ -104,6 +104,7 @@ _LISTS = (
     ("crouch_gap", ("stance",), ("lowest_passed", "highest_blocked")),
     ("light", ("area", "station"), ("shot_share", "first_shot")),
     ("flash", ("sight", "distance", "angle"), ("duration", "alpha")),
+    ("cache", ("team", "cause", "weapon", "distance"), ("lost", "destroyed")),
 )
 _SLIDE_THRESHOLDS = ("sprint", "gap")
 # Row keys that a measure document written before the key existed leaves out, with the value that the
@@ -166,15 +167,17 @@ def flatten(document: Mapping[str, object]) -> dict[str, Value]:
     ``drop_limit.WEAPON.remaining|capped``;
     ``ladder.DIRECTION.speed|mount|dismount|eye_low|eye_high|fires|aims``; ``ladder_exit.INPUT.left|speed``;
     ``crouch_eye``; ``crouch_gap.STANCE.lowest_passed|highest_blocked``;
-    ``light.AREA.STATION.shot_share|first_shot``; ``flash.SIGHT.DISTANCE.ANGLE.duration|alpha``.
+    ``light.AREA.STATION.shot_share|first_shot``; ``flash.SIGHT.DISTANCE.ANGLE.duration|alpha``;
+    ``cache_health``; ``cache.TEAM.CAUSE.WEAPON.DISTANCE.lost|destroyed``.
     """
     out: dict[str, object] = {}
     apex = document.get("jump_apex")
     if isinstance(apex, Mapping):
         out["jump_apex"] = apex.get("value")
-    crouch_eye = document.get("crouch_eye")
-    if isinstance(crouch_eye, Mapping):
-        out["crouch_eye"] = crouch_eye.get("value")
+    for scalar in ("crouch_eye", "cache_health"):
+        measured = document.get(scalar)
+        if isinstance(measured, Mapping):
+            out[scalar] = measured.get("value")
     for section, keys, quantities in _LISTS:
         for row in _rows(document, section):
             prefix = ".".join([section, *(str(row.get(key, _KEY_DEFAULTS.get((section, key)))) for key in keys)])
