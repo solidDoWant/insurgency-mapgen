@@ -42,6 +42,12 @@ from mapgen.build.remote import (
 
 MAP_NAME = "fixture_measure"
 FIXTURE_DIR = Path("tests/fixtures/src")
+# The operator's nav mesh of the fixture and the hash of the VMF it was made from: the light run's stock
+# bot needs them, and the service refuses a nav made from another VMF.
+NAV_DIR = Path("tests/fixtures") / MAP_NAME
+# ``mapgen.build.engine_check.NAV_SOURCE_SUFFIX``; the gate runs on the standard library alone, so it does
+# not import that module.
+NAV_SOURCE_SUFFIX = ".vmf.sha256"
 GOLDEN_FILE = Path("tests/fixtures/engine_golden.json")
 PLUGIN_SOURCE_DIR = Path("images/builder/sourcemod")
 ENDPOINT = "/engine-checks"
@@ -83,7 +89,8 @@ def plugin_files(repo: Path) -> dict[str, bytes]:
 
 
 def pack_check(repo: Path, theater_name: str | None = None) -> bytes:
-    """The engine-check tar of the branch: the fixture, ``options.json`` and the plugin source."""
+    """The engine-check tar of the branch: the fixture, its nav mesh with the hash of its VMF,
+    ``options.json`` and the plugin source."""
     table = json.loads((repo / GOLDEN_FILE).read_text(encoding="utf-8"))
     fields: dict[str, object] = {"map_name": MAP_NAME, "weapons": table["weapons"]}
     if theater_name is not None:
@@ -92,6 +99,8 @@ def pack_check(repo: Path, theater_name: str | None = None) -> bytes:
     members = {
         f"{MAP_NAME}.vmf": (repo / FIXTURE_DIR / f"{MAP_NAME}.vmf").read_bytes(),
         f"{MAP_NAME}.txt": (repo / FIXTURE_DIR / f"{MAP_NAME}.txt").read_bytes(),
+        f"{MAP_NAME}.nav": (repo / NAV_DIR / f"{MAP_NAME}.nav").read_bytes(),
+        f"{MAP_NAME}{NAV_SOURCE_SUFFIX}": (repo / NAV_DIR / f"{MAP_NAME}{NAV_SOURCE_SUFFIX}").read_bytes(),
         "options.json": options,
         **{f"{ps.PLUGIN_DIR}/{name}": data for name, data in plugin_files(repo).items()},
     }

@@ -450,6 +450,7 @@ char COST_NAMES[][] = {"run_cmd", "game_frame"};
 #include "mapgen_bullet.inc"
 #include "mapgen_grenade.inc"
 #include "mapgen_flash.inc"
+#include "mapgen_light.inc"
 #include "mapgen_door.inc"
 #include "mapgen_breakable.inc"
 #include "mapgen_damage.inc"
@@ -975,10 +976,12 @@ public void Event_PlayerSpawn(Event event, const char[] name, bool dontBroadcast
     }
 }
 
-// A shot the game fired: the measurement times the shot of an interrupt try from it.
+// A shot the game fired: the measurement times the shot of an interrupt try and a stock bot's first
+// shot in a light try from it.
 public void Event_WeaponFire(Event event, const char[] name, bool dontBroadcast)
 {
     MeasureWeaponFire(GetClientOfUserId(event.GetInt("userid")));
+    LightWeaponFire(GetClientOfUserId(event.GetInt("userid")));
 }
 
 // A grenade the game threw or set off: the measurement times its release and its detonation from them.

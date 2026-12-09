@@ -54,7 +54,7 @@ def test_the_check_uses_five_round_servers_with_the_fixed_runs_balanced() -> Non
     assert [[run.name for run in lane] for lane in lanes] == [
         ["measure-1"],
         ["measure-2"],
-        ["aim", "aim-range"],
+        ["aim", "aim-range", "light"],
         ["grenade", "ladder"],
         ["fire-control", "pickup"],
     ]
@@ -134,7 +134,7 @@ def test_one_weapon_needs_only_one_measurement_round_server() -> None:
     lanes = plan({"weapon_m4a1": "rifle"})
     assert [[run.name for run in lane] for lane in lanes] == [
         ["measure-1"],
-        ["aim", "aim-range"],
+        ["aim", "aim-range", "light"],
         ["grenade", "ladder"],
         ["fire-control", "pickup"],
     ]
@@ -170,6 +170,7 @@ def test_the_fire_control_and_grenade_runs_start_two_puppets_and_the_others_one(
         "aim": 1,
         "aim-range": 1,
         "ladder": 1,
+        "light": 1,
     }
 
 

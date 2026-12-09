@@ -28,6 +28,10 @@ play at the same time (a lane plays its runs one after the other):
   planned time.
 - ``ladder``, after ``grenade`` on its round server: the ladder, crouch, lean and hit-group steps (``LADDER_STEPS``),
   with the kit of ``aim_range_weapon``.
+- ``light``: one stock Insurgent bot (``LIGHT_BOTS``) and one puppet. In each lit room of the fixture, the
+  plugin moves the bot to the room's bot station, facing the puppet, and logs the seconds to its first
+  shot. The run needs the fixture's nav mesh and goes on the lane with the least planned time, before the
+  damage and magazine runs.
 
 The aim-distance test (``mapgen_puppet_measure_aim_range``) checks the brain's aim rule in the engine.
 The check draws ``AIM_RANGE_SHOTS`` aim offsets for each wall distance of ``AIM_RANGE_DISTANCES`` with
@@ -132,6 +136,11 @@ PICKUP_PUPPETS = 2
 # The climbs, the exits and the crouches at the ladder and the low gaps, and the leans and the hit-group
 # scans in each stance; they need no weapon of their own.
 LADDER_RUN = "ladder"
+# The light run: a stock Insurgent bot's time to its first shot at the puppet in each lit room of the
+# fixture. It is the only run with a bot, so the bot's shots disturb no other measurement.
+LIGHT_RUN = "light"
+LIGHT_STEPS = ("light",)
+LIGHT_BOTS = 1
 # The damage lane: the plugin takes at most 8 weapon=ammo pairs and 8 armour items in a run.
 DAMAGE_RUN = "damage"
 DAMAGE_PAIRS_PER_RUN = 8
@@ -166,6 +175,7 @@ RUN_NAMES = (
     LADDER_RUN,
     *(f"{DAMAGE_RUN}-{number}" for number in range(1, MAX_DAMAGE_RUNS + 1)),
     MAGAZINE_RUN,
+    LIGHT_RUN,
 )
 # The plugin's last line of every run, the fire-control test's included, whether it passed or failed.
 MEASURE_END = "mapgen_puppet measure_done "
@@ -247,6 +257,10 @@ GRENADE_SECONDS = 241
 # Not yet measured: the flash step of the pickup run, 24 tries of a settle of 2 game seconds and the
 # flashbang's fuse of 1.8 (the theater's FuseTime), about 94 game seconds at TIMESCALE.
 FLASH_SECONDS = 24
+# Not yet measured: the light run, 9 tries of a settle of 2 game seconds and a watch of up to 20 for the
+# bot's first shot (well above the stock bot_silhouette_readtime_dark of 7), at most 198 game seconds at
+# TIMESCALE.
+LIGHT_SECONDS = 50
 # Measured: the play of the pickup steps alone on a build-service round server (15 pickups and 6 loads,
 # 2 drop_life tries of a 120 game-second watch, one drop_limit try).
 PICKUP_SECONDS = 188
@@ -624,6 +638,15 @@ def plan(
     ladder = _measure_run(LADDER_RUN, LADDER_STEPS, [aim_range_weapon(weapons)], names, slots)
     lanes.append([grenade, ladder])
     lanes.append([fire_control, pickup])
+    # The light run is fixed work too, so it goes on its lane before the optional runs.
+    light = EngineRun(
+        name=LIGHT_RUN,
+        puppets=MEASURE_PUPPETS,
+        convars=(("mapgen_puppet_measure", "1"), ("mapgen_puppet_measure_steps", ",".join(LIGHT_STEPS))),
+        bots=LIGHT_BOTS,
+    )
+    shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
+    lanes[shortest].append(light)
     for run in _damage_runs(damage) if damage is not None else []:
         shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
         lanes[shortest].append(run)
@@ -633,6 +656,17 @@ def plan(
     return lanes
 
 
+# The planned play of the runs whose work does not depend on the weapons.
+FIXED_RUN_SECONDS = {
+    AIM_RUN: AIM_SECONDS,
+    AIM_RANGE_RUN: AIM_RANGE_SECONDS,
+    FIRE_CONTROL_RUN: FIRE_CONTROL_SECONDS,
+    GRENADE_RUN: GRENADE_SECONDS,
+    PICKUP_RUN: PICKUP_SECONDS + FLASH_SECONDS,
+    LIGHT_RUN: LIGHT_SECONDS,
+}
+
+
 def planned_seconds(lane: Sequence[EngineRun], weapons: Mapping[str, str], damage: DamageWork | None = None) -> float:
     """The planned wall seconds of a lane, from ``STEP_COST_SECONDS`` and the run costs; ``damage`` names
     the weapons of the damage runs that cycle by hand."""
@@ -640,16 +674,8 @@ def planned_seconds(lane: Sequence[EngineRun], weapons: Mapping[str, str], damag
     for run in lane:
         total += RUN_START_SECONDS
         convars = dict(run.convars)
-        if run.name == AIM_RUN:
-            total += AIM_SECONDS
-        elif run.name == AIM_RANGE_RUN:
-            total += AIM_RANGE_SECONDS
-        elif run.name == FIRE_CONTROL_RUN:
-            total += FIRE_CONTROL_SECONDS
-        elif run.name == GRENADE_RUN:
-            total += GRENADE_SECONDS
-        elif run.name == PICKUP_RUN:
-            total += PICKUP_SECONDS + FLASH_SECONDS
+        if run.name in FIXED_RUN_SECONDS:
+            total += FIXED_RUN_SECONDS[run.name]
         elif run.name.startswith(f"{DAMAGE_RUN}-"):
             armour = len([name for name in convars["mapgen_puppet_measure_armour"].split(",") if name])
             manual = damage.manual if damage is not None else frozenset()

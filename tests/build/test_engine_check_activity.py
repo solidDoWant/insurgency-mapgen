@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import math
 import os
@@ -53,6 +54,8 @@ SERVER = """
         run = "aim-range"
     elif 'mapgen_puppet_measure_steps "ladder,' in cfg:
         run = "ladder"
+    elif 'mapgen_puppet_measure_steps "light"' in cfg:
+        run = "light"
     elif "mapgen_puppet_measure_wall " in cfg:
         run = "aim"
     elif 'mapgen_puppet_measure_weapons "weapon_m590' in cfg:
@@ -158,6 +161,10 @@ def _setup(
     folder.mkdir(parents=True)
     (folder / f"{MAP}.vmf").write_text("versioninfo {}\n")
     (folder / f"{MAP}.txt").write_text('"theaters" {}\n')
+    # The light run's stock bot needs the fixture's nav mesh, made from this VMF.
+    (folder / f"{MAP}.nav").write_bytes(b"\xce\xfa\xed\xfe nav stand-in")
+    vmf_hash = hashlib.sha256(b"versioninfo {}\n").hexdigest()
+    (folder / f"{MAP}.vmf.sha256").write_text(f"{vmf_hash}  {MAP}.vmf\n")
     os.environ["COMPILES"] = str(tmp_path / "compiles.txt")
     os.environ["SPCOMPS"] = str(tmp_path / "spcomps.txt")
     _sourcemod(tmp_path / "sourcemod")
@@ -235,6 +242,11 @@ RUNS: dict[str, Any] = {
         f"{STAMP} measure_done uid=2 tries=1",
     ],
     "ladder": [f"{STAMP} measure crouch map={MAP} uid=2 eye=44.00", _step("crouch"), DONE],
+    "light": [
+        f"{STAMP} measure light map={MAP} uid=2 area=dark distance=768 watch=20.0 seconds=-1.000",
+        _step("light"),
+        f"{STAMP} measure_done uid=2 tries=1",
+    ],
 }
 
 
@@ -265,6 +277,7 @@ def test_every_run_plays_with_its_settings_and_the_results_hold_every_run(tmp_pa
     assert [run.name for run in result.runs] == [
         "measure-1",
         "measure-2",
+        "light",
         "aim",
         "aim-range",
         "grenade",
@@ -274,6 +287,7 @@ def test_every_run_plays_with_its_settings_and_the_results_hold_every_run(tmp_pa
     ]
     assert all(run.status == "ok" for run in result.runs)
     seen = {entry["run"]: entry["cfg"] for entry in _seen(tmp_path)}
+    assert 'mapgen_puppet_measure_steps "light"' in seen["light"]
     assert (
         'mapgen_puppet_measure_steps "mantle,breakable,rack_kit,'
         'reload_tactical,reload_empty,reload_interrupt,slide,rack"' in seen["measure-1"]
@@ -297,6 +311,7 @@ def test_every_run_plays_with_its_settings_and_the_results_hold_every_run(tmp_pa
         "drop_limit",
         "fire_control",
         "flash",
+        "light",
         "grenade",
         "grenade_cancel",
         "grenade_death",
@@ -351,6 +366,7 @@ def test_each_lane_plays_on_its_own_round_server(tmp_path: Path) -> None:
     assert ports == {
         "measure-1": "27015",
         "measure-2": "27016",
+        "light": "27016",
         "aim": "27017",
         "aim-range": "27017",
         "grenade": "27018",
@@ -396,8 +412,8 @@ def test_a_second_check_of_the_same_vmf_takes_the_bsp_from_the_cache(tmp_path: P
     second_build = "build-01ENGINECHECK2"
     second = tmp_path / "artifacts" / second_build
     second.mkdir()
-    for suffix in (".vmf", ".txt"):
-        (second / f"{MAP}{suffix}").write_text((tmp_path / "artifacts" / BUILD / f"{MAP}{suffix}").read_text())
+    for suffix in (".vmf", ".txt", ".nav", ".vmf.sha256"):
+        (second / f"{MAP}{suffix}").write_bytes((tmp_path / "artifacts" / BUILD / f"{MAP}{suffix}").read_bytes())
     again = _check(acts, second_build)
     assert (first.bsp_cached, again.bsp_cached) == (False, True)
     assert (tmp_path / "compiles.txt").read_text().splitlines() == ["x"]
@@ -412,6 +428,9 @@ def test_a_changed_vmf_is_compiled_again(tmp_path: Path) -> None:
     second.mkdir()
     (second / f"{MAP}.vmf").write_text("versioninfo { }\n")
     (second / f"{MAP}.txt").write_text((folder / f"{MAP}.txt").read_text())
+    (second / f"{MAP}.nav").write_bytes((folder / f"{MAP}.nav").read_bytes())
+    vmf_hash = hashlib.sha256(b"versioninfo { }\n").hexdigest()
+    (second / f"{MAP}.vmf.sha256").write_text(f"{vmf_hash}  {MAP}.vmf\n")
     assert _check(acts, second_build).bsp_cached is False
     assert len((tmp_path / "compiles.txt").read_text().splitlines()) == 2
 
@@ -423,6 +442,7 @@ def test_a_run_that_crashes_fails_only_itself(tmp_path: Path) -> None:
     assert {run.name: run.status for run in result.runs} == {
         "measure-1": "ok",
         "measure-2": "crashed",
+        "light": "ok",
         "aim": "ok",
         "aim-range": "ok",
         "fire-control": "ok",
