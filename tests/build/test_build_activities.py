@@ -236,7 +236,7 @@ SERVER = """
     if plan.get("exit_before_ready") is not None:
         sys.exit(plan["exit_before_ready"])
     # A command written before the ready line is a fault the test sees in early.txt.
-    time.sleep(0.1)
+    time.sleep(plan.get("ready_pause", 0.1))
     if select.select([sys.stdin], [], [], 0)[0]:
         pathlib.Path("early.txt").write_text("x")
     print("Setting breakpad minidump AppID = 222880", flush=True)
@@ -317,6 +317,8 @@ SERVER = """
             break
 """
 
+# How long the fake server waits before its ready line, to see a command written too early.
+READY_PAUSE = 0.1
 
 TIMING = pt.RoundTiming(
     quiet_seconds=0.3,
@@ -348,7 +350,7 @@ def server_setup(
         root / "srcds_linux",
         SERVER.replace("__TICK_LINE__", TICK_LINE).replace("__TICKS__", str(TICKS_PER_ROUND_END)),
     )
-    (root / "plan.json").write_text(json.dumps({"before": [], **plan}))
+    (root / "plan.json").write_text(json.dumps({"before": [], "ready_pause": READY_PAUSE, **plan}))
     folder = tmp_path / "artifacts" / BUILD
     folder.mkdir(parents=True)
 

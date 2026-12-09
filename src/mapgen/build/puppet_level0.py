@@ -45,6 +45,7 @@ same constants. It follows the shared aim model of `mapgen.sim.kinematics`:
 
 from __future__ import annotations
 
+import functools
 import math
 import re
 from collections import deque
@@ -154,8 +155,14 @@ def theater_turn_limits() -> dict[str, float]:
     """The theater's turn limit of each of `TURN_STATES`, in degrees per second (`mapgen.sim.turning`).
 
     The theater limits yaw and pitch alike; the smaller of the two is taken, so the plugin needs one value."""
+    return dict(_theater_turn_limits())
+
+
+@functools.cache
+def _theater_turn_limits() -> tuple[tuple[str, float], ...]:
+    # The brain asks for the limits at every tick, and the committed theater values do not change while it runs.
     limits = {state: turning.turn_limit(state) for state in TURN_STATES}
-    return {state: min(limit.yaw, limit.pitch) for state, limit in limits.items()}
+    return tuple((state, min(limit.yaw, limit.pitch)) for state, limit in limits.items())
 
 
 def turn_limits(knobs: AimKnobs) -> dict[str, float]:
