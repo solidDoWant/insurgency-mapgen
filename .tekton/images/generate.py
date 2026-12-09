@@ -53,6 +53,9 @@ PIPELINE = '''\
           - name: output
             workspace: source
       - name: build
+        # A base-stage rebuild downloads every Ubuntu package from the snapshot host, which can take
+        # over an hour; the cluster default per task is 1h.
+        timeout: 2h50m
         runAfter:
           - clone
         taskRef:
