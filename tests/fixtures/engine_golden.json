@@ -559,196 +559,292 @@
       "tolerance": 0
     },
     {
+      "expected": 0.0,
       "name": "flash.blocked.1200.0.0.0.alpha",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
+      "expected": 0.0,
       "name": "flash.blocked.1200.0.0.0.duration",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.05
     },
     {
+      "expected": 0.0,
       "name": "flash.blocked.1200.0.180.0.alpha",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
+      "expected": 0.0,
       "name": "flash.blocked.1200.0.180.0.duration",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.05
     },
     {
+      "expected": 0.0,
       "name": "flash.blocked.1200.0.45.0.alpha",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
+      "expected": 0.0,
       "name": "flash.blocked.1200.0.45.0.duration",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.05
     },
     {
-      "name": "flash.blocked.1200.0.90.0.alpha",
-      "status": "pending"
+      "expected": 0.0,
+      "name": "flash.blocked.1200.0.89.0.alpha",
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
-      "name": "flash.blocked.1200.0.90.0.duration",
-      "status": "pending"
+      "expected": 0.0,
+      "name": "flash.blocked.1200.0.89.0.duration",
+      "status": "measured",
+      "tolerance": 0.05
     },
     {
+      "expected": 0.0,
       "name": "flash.blocked.200.0.0.0.alpha",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
+      "expected": 0.0,
       "name": "flash.blocked.200.0.0.0.duration",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.05
     },
     {
+      "expected": 0.0,
       "name": "flash.blocked.200.0.180.0.alpha",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
+      "expected": 0.0,
       "name": "flash.blocked.200.0.180.0.duration",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.05
     },
     {
+      "expected": 0.0,
       "name": "flash.blocked.200.0.45.0.alpha",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
+      "expected": 0.0,
       "name": "flash.blocked.200.0.45.0.duration",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.05
     },
     {
-      "name": "flash.blocked.200.0.90.0.alpha",
-      "status": "pending"
+      "expected": 0.0,
+      "name": "flash.blocked.200.0.89.0.alpha",
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
-      "name": "flash.blocked.200.0.90.0.duration",
-      "status": "pending"
+      "expected": 0.0,
+      "name": "flash.blocked.200.0.89.0.duration",
+      "status": "measured",
+      "tolerance": 0.05
     },
     {
+      "expected": 0.0,
       "name": "flash.blocked.600.0.0.0.alpha",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
+      "expected": 0.0,
       "name": "flash.blocked.600.0.0.0.duration",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.05
     },
     {
+      "expected": 0.0,
       "name": "flash.blocked.600.0.180.0.alpha",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
+      "expected": 0.0,
       "name": "flash.blocked.600.0.180.0.duration",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.05
     },
     {
+      "expected": 0.0,
       "name": "flash.blocked.600.0.45.0.alpha",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
+      "expected": 0.0,
       "name": "flash.blocked.600.0.45.0.duration",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.05
     },
     {
-      "name": "flash.blocked.600.0.90.0.alpha",
-      "status": "pending"
+      "expected": 0.0,
+      "name": "flash.blocked.600.0.89.0.alpha",
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
-      "name": "flash.blocked.600.0.90.0.duration",
-      "status": "pending"
+      "expected": 0.0,
+      "name": "flash.blocked.600.0.89.0.duration",
+      "status": "measured",
+      "tolerance": 0.05
     },
     {
+      "expected": 255.0,
       "name": "flash.clear.1200.0.0.0.alpha",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
+      "expected": 5.1428,
       "name": "flash.clear.1200.0.0.0.duration",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.05
     },
     {
+      "expected": 180.0,
       "name": "flash.clear.1200.0.180.0.alpha",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
+      "expected": 3.0857,
       "name": "flash.clear.1200.0.180.0.duration",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.05
     },
     {
-      "name": "flash.clear.1200.0.45.0.alpha",
-      "status": "pending"
+      "expected": 255.0,
+      "name": "flash.clear.1200.0.44.0.alpha",
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
-      "name": "flash.clear.1200.0.45.0.duration",
-      "status": "pending"
+      "expected": 5.1428,
+      "name": "flash.clear.1200.0.44.0.duration",
+      "status": "measured",
+      "tolerance": 0.05
     },
     {
+      "expected": 240.0,
       "name": "flash.clear.1200.0.90.0.alpha",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
+      "expected": 3.8571,
       "name": "flash.clear.1200.0.90.0.duration",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.05
     },
     {
+      "expected": 255.0,
       "name": "flash.clear.200.0.0.0.alpha",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
+      "expected": 7.9998,
       "name": "flash.clear.200.0.0.0.duration",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.05
     },
     {
+      "expected": 180.0,
       "name": "flash.clear.200.0.180.0.alpha",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
+      "expected": 4.7999,
       "name": "flash.clear.200.0.180.0.duration",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.05
     },
     {
-      "name": "flash.clear.200.0.45.0.alpha",
-      "status": "pending"
+      "expected": 255.0,
+      "name": "flash.clear.200.0.44.0.alpha",
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
-      "name": "flash.clear.200.0.45.0.duration",
-      "status": "pending"
+      "expected": 7.9998,
+      "name": "flash.clear.200.0.44.0.duration",
+      "status": "measured",
+      "tolerance": 0.05
     },
     {
+      "expected": 240.0,
       "name": "flash.clear.200.0.90.0.alpha",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
+      "expected": 5.9999,
       "name": "flash.clear.200.0.90.0.duration",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.05
     },
     {
+      "expected": 255.0,
       "name": "flash.clear.600.0.0.0.alpha",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
+      "expected": 6.8571,
       "name": "flash.clear.600.0.0.0.duration",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.05
     },
     {
+      "expected": 180.0,
       "name": "flash.clear.600.0.180.0.alpha",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
+      "expected": 4.1142,
       "name": "flash.clear.600.0.180.0.duration",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.05
     },
     {
-      "name": "flash.clear.600.0.45.0.alpha",
-      "status": "pending"
+      "expected": 255.0,
+      "name": "flash.clear.600.0.44.0.alpha",
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
-      "name": "flash.clear.600.0.45.0.duration",
-      "status": "pending"
+      "expected": 6.8571,
+      "name": "flash.clear.600.0.44.0.duration",
+      "status": "measured",
+      "tolerance": 0.05
     },
     {
+      "expected": 240.0,
       "name": "flash.clear.600.0.90.0.alpha",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 1.0
     },
     {
+      "expected": 5.1428,
       "name": "flash.clear.600.0.90.0.duration",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.05
     },
     {
       "expected": 1087.7,
