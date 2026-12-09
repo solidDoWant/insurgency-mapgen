@@ -43,6 +43,9 @@ INFRA_MARKERS = (
     ("errimagepull", "image pull error"),
     ("infra: build queued", "queue timeout"),
     ("queue timeout", "queue timeout"),
+    # Pipelines-as-Code could not create the PipelineRun: its start and end times are equal, so this
+    # must count before a report is read as a run that only started.
+    ("pipelinerun start failure", "the run failed to start"),
 )
 
 FAILED = {"failure", "timed_out", "startup_failure", "action_required"}
