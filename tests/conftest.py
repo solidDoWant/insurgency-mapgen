@@ -1,6 +1,7 @@
 """Shared fixtures. Corpus tests take `corpus_dir` (or `corpus_maps`), which
 skip them when the official corpus is absent: CI has no game files."""
 
+import ctypes
 import gc
 import os
 import sys
@@ -57,6 +58,15 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             item.add_marker(skip)
 
 
+def trim_heap() -> None:
+    """Hand freed memory back to the system.
+
+    Freed compiler memory stays in the process's malloc arenas until it is trimmed: a worker that ran a
+    heavy module kept about 1.5 GiB more than it used.
+    """
+    ctypes.CDLL("libc.so.6").malloc_trim(0)
+
+
 def _release_compiled_loops() -> None:
     # Read from sys.modules, not imported: an import here would make every test file depend on the
     # simulator sources in the result cache, which follows imports.
@@ -68,6 +78,7 @@ def _release_compiled_loops() -> None:
     jaxbatch.clear_loop_cache()
     jax.clear_caches()  # type: ignore[no-untyped-call]
     gc.collect()
+    trim_heap()
 
 
 @pytest.fixture(autouse=True, scope="module")
