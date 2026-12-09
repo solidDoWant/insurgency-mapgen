@@ -99,7 +99,7 @@ spec:
     - pipelineTaskName: build
       serviceAccountName: ci-release
   timeouts:
-    pipeline: 1h
+    pipeline: 3h
   workspaces:
     - name: source
       volumeClaimTemplate:

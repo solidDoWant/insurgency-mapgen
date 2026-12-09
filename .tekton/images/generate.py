@@ -159,7 +159,7 @@ spec:
     - name: target
       value: {target}
 {service_account}  timeouts:
-    pipeline: 1h
+    pipeline: 3h
   workspaces:
 {ca_workspace}    - name: source
       volumeClaimTemplate:

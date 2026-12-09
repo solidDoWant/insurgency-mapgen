@@ -147,7 +147,7 @@ spec:
     - pipelineTaskName: publish-chart
       serviceAccountName: ci-release
   timeouts:
-    pipeline: 1h
+    pipeline: 3h
   workspaces:
     - name: registrygate-ca
       configMap:
