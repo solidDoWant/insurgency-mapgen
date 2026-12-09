@@ -299,6 +299,7 @@ class Explosives(ExplosiveSettings):
             self.state["blind_peak"] = np.zeros((rounds, agents), dtype=np.float32)
             self.state["blind_from"] = np.zeros((rounds, agents), dtype=np.int32)
             self.state["blind_ticks"] = np.zeros((rounds, agents), dtype=np.int32)
+            batch.blind = (self.state["blind_peak"], self.state["blind_from"], self.state["blind_ticks"])
         self._batch = batch
 
     def __call__(self, batch: Batch, sight: Bools) -> None:

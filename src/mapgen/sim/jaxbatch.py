@@ -89,7 +89,7 @@ from mapgen.sim.core import (
     expand_route,
 )
 from mapgen.sim.engagement import DEFAULT_PARAMS
-from mapgen.sim.explosive_use import EYE_HEIGHT, smoke_blocks
+from mapgen.sim.explosive_use import EYE_HEIGHT, blind_strength, smoke_blocks
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxguns import (
@@ -736,6 +736,12 @@ class JaxBatch:
             eyes = jnp.concatenate([s["positions"][:, :2], s["eye_z"][:, None] + EYE_HEIGHT], axis=-1)
             smoked = smoke_blocks(jnp, eyes, s["smoke_center"], s["smoke_until"], radius=self.smoke_radius, tick=tick)
             candidates = candidates & ~smoked
+        if "blind_peak" in s:
+            # A blinded agent detects an enemy with the chance `1 - strength`. The draws depend on the tick and
+            # the agent, so they are the same in every round of a batch.
+            strength = blind_strength(jnp, s["blind_peak"], s["blind_from"], s["blind_ticks"], tick)
+            draws = jax.random.uniform(jax.random.fold_in(jax.random.PRNGKey(_DETECT_SEED), tick), strength.shape)
+            candidates = candidates & (draws < 1.0 - strength)[:, None]
         sight = self._refine_sight(s, candidates)
         new = sight.any(axis=1) & (s["seen_tick"] < 0)
         seen_tick = jnp.where(new, tick, s["seen_tick"])
@@ -1502,6 +1508,9 @@ _THROW_FIELDS: Final = ("throw_kind", "throw_area")
 # The prefix of the gun state's keys (`mapgen.sim.jaxguns`) in the engagement hook's state.
 _GUN: Final = "gun_"
 
+# The seed of the draws that decide whether a blinded agent detects an enemy.
+_DETECT_SEED: Final = 7
+
 
 class JaxEngagement:
     """The engagement model of `mapgen.sim.engagement` as a JAX hook, with every target fully exposed.
@@ -1626,6 +1635,14 @@ class JaxEngagement:
         d = jnp.sqrt(jnp.take_along_axis(squared, nearest[:, None], axis=1)[:, 0])
         target = jnp.where(self._crouch_only[core["area_index"]], self._crouch_target, self._target)
         rate = self._rate * self._shooter * target[nearest] / (1 + (d / self._half) ** 2)
+        # A blinded shooter aims worse by its flash strength.
+        blind = (
+            blind_strength(jnp, core["blind_peak"], core["blind_from"], core["blind_ticks"], tick)
+            if "blind_peak" in core
+            else None
+        )
+        if blind is not None:
+            rate = rate * (1.0 - blind)
         after: State = {"visible_for": visible_for}
         count = len(self.weapons)
         if self._guns is None:
@@ -1665,7 +1682,7 @@ class JaxEngagement:
         direct = shot[:, None] & (jnp.arange(count)[None, :] == nearest[:, None])
         if self._bullets is not None:
             core, hits, direct = self._bullet_hits(
-                core, own, key=key, guns=guns, tables=tables, has=has, target=nearest, distance=d
+                core, own, key=key, guns=guns, tables=tables, has=has, target=nearest, distance=d, blind=blind
             )
             after["aim_group"] = own["aim_group"]
         if self._guns is None:
@@ -1710,6 +1727,7 @@ class JaxEngagement:
         has: Any,
         target: Any,
         distance: Any,
+        blind: Any = None,
     ) -> tuple[State, Any, Any]:
         """The switch's direct hits: each round fired at the nearest target takes read health; a target at 0
         dies. Gives the core with the new health, who died (A) and which shooter reached which agent (A x A)."""
@@ -1726,6 +1744,7 @@ class JaxEngagement:
             stance=stance,
             aim_group=own["aim_group"],
             spread_tan=tables.spread_tan,
+            blind=blind,
         )
         health = jnp.maximum(core["health"] - lost, 0.0)
         died = core["alive"] & (health <= 0.0)
