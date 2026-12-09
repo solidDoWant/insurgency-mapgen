@@ -71,8 +71,6 @@ SOLVE_TESTS := tests/generate/test_solvers.py tests/generate/test_held_territory
 # The whole-pipeline tests, the heaviest level-2 and curriculum tests (they only need spare workers: the stage runs alone, last) and the calibration smoke test run in a master-only stage (`sim-pipeline`).
 # The smoke test runs alone in its process, so its peak memory is the peak of its own run.
 SMOKE_TESTS := tests/smoke
-# The push run has 2 workers, and `loadgroup` keeps the three heaviest files on one of them (each holds over 1 GiB). A pull request has more workers and keeps `worksteal`.
-SIM_PIPELINE_DIST ?= loadgroup
 SIM_PIPELINE_TESTS := tests/sim/test_calibrate_grouped.py tests/sim/test_calibrate_pipeline.py tests/sim/test_suspect_runs.py tests/sim/test_calibrate_progress.py tests/sim/test_evolve.py tests/sim/test_calibrate_loss_terms.py tests/sim/test_confirm.py tests/sim/test_fit_noise.py tests/sim/test_xlaflags.py tests/sim/test_jax_buckets.py tests/sim/test_level2exam.py tests/sim/test_level1exam.py tests/sim/test_level2stage.py tests/sim/test_curriculum_run.py tests/sim/test_extrapolating_lead.py
 # Light tests that sit in a split directory but run in `unit`, so a failure shows on the pull request (the fast lane never runs the `sim` stages).
 UNIT_TESTS_IN_SPLIT_DIRS := tests/sim/test_metric_help.py
@@ -119,7 +117,7 @@ test-sim-4-py: ## Run the fourth group of JAX simulator test files (the CI `sim-
 .PHONY: test-sim-pipeline-py
 test-sim-pipeline-py: ## Run the whole-pipeline JAX simulator tests and the calibration smoke test at the same time (the master-only CI `sim-pipeline` stage).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	@./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist $(SIM_PIPELINE_DIST) $(SIM_PIPELINE_TESTS) & p1=$$!; \
+	@./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SIM_PIPELINE_TESTS) & p1=$$!; \
 	./scripts/ci/timed.sh smoke $(UV_RUN) pytest -p no:xdist --timeout=900 -m "not corpus and not service and not real_run" $(SMOKE_TESTS) & p2=$$!; \
 	status=0; \
 	wait $$p1 || status=$$?; \
