@@ -190,9 +190,10 @@ STEP_COST_SECONDS = {
     "crouch_gap": 25,
     # Not yet measured: 9 tries, each a settle of 2 game seconds in its stance and a lean held 1.5.
     "lean": 10,
-    # Measured: a lane of 8 weapons with 4 armour items and none took 282 wall seconds, 7 s for each weapon
-    # and armour item (a bolt-action weapon takes about twice as long as a rifle).
-    "damage": 7,
+    # Measured: the 17 bullet weapons of the stock theater took 3936 game seconds at timescale 4 for 8 of
+    # their 10 tries (4 armour items and none, 2 distances), 14 wall seconds for each weapon and armour item
+    # once all 10 run (a bolt-action weapon takes about three times as long as a rifle).
+    "damage": 14,
 }
 # The reloads and the slide of a sniper or a shotgun take longer: they reload one round at a time.
 CLASS_SCALE = {"sniper": 1.4, "shotgun": 1.4}

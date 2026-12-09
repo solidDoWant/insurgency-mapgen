@@ -26,7 +26,10 @@
 //   (the inventory_* commands the puppet buys with have it, give_gear does not), and give_gear only with
 //   sv_cheats on, so the try adds the flag and turns sv_cheats on for the command and puts both back at
 //   once. The target wears armour when an entry of m_EquippedGear is a gear id (not DAMAGE_NO_GEAR); a try
-//   whose equip or removal does not hold fails with no_armour.
+//   whose equip or removal does not hold fails with no_armour. The entries are whole ints in memory (the
+//   game writes 4 bytes, stride 4), but SetEntProp and GetEntProp on the network prop use its sent width,
+//   unsigned, which holds no -1: every no-armour try of a measured run read its emptied slots back as gear
+//   ids. So the plugin reads and writes the entries as 4-byte data at the prop's offset.
 // - Hit group: the puppet aims at a fixed point for each hit group (MEASURE_DAMAGE_AIM), given in the
 //   target's frame: across (to the target's right) and up from its origin. The target stands, faces the
 //   shooter and does not move. The puppet holds the aim input (sights) and fires one bullet each
@@ -166,13 +169,20 @@ void DamageAddTries()
     }
 }
 
+// The memory offset of entry `i` of the player's m_EquippedGear, or -1 when the game has no such prop.
+int DamageGearEntry(int i)
+{
+    int offset = FindSendPropInfo("CINSPlayer", "m_EquippedGear");
+    return offset <= 0 ? -1 : offset + 4 * i;
+}
+
 // Whether `client` wears gear: an entry of m_EquippedGear that holds a gear id.
 bool DamageWearsGear(int client)
 {
     int slots = GetEntPropArraySize(client, Prop_Send, "m_EquippedGear");
     for (int i = 0; i < slots; i++)
     {
-        if (GetEntProp(client, Prop_Send, "m_EquippedGear", _, i) != DAMAGE_NO_GEAR)
+        if (GetEntData(client, DamageGearEntry(i), 4) != DAMAGE_NO_GEAR)
         {
             return true;
         }
@@ -208,7 +218,7 @@ bool DamageSetTarget(int client, int t)
             GetClientUserId(client), friendly == null ? -1 : friendly.IntValue, scale == null ? -1.0 : scale.FloatValue);
     }
     DamagePlaceTarget();
-    if (g_removeAllGear == null)
+    if (g_removeAllGear == null || DamageGearEntry(0) == -1)
     {
         MeasureFail(client, "no_gamedata");
         return false;
@@ -219,7 +229,7 @@ bool DamageSetTarget(int client, int t)
     int slots = GetEntPropArraySize(g_damageVictim, Prop_Send, "m_EquippedGear");
     for (int i = 0; i < slots; i++)
     {
-        SetEntProp(g_damageVictim, Prop_Send, "m_EquippedGear", DAMAGE_NO_GEAR, _, i);
+        SetEntData(g_damageVictim, DamageGearEntry(i), DAMAGE_NO_GEAR, 4, true);
     }
     if (!StrEqual(g_tryArmour[t], "none"))
     {

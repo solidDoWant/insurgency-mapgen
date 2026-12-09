@@ -116,7 +116,7 @@ def test_every_try_empties_the_gear_slots_as_the_game_does_before_it_equips_armo
     target = _target()
     # CINSPlayer::RemoveGear writes -1 into the slot it empties; 0 may be a gear id.
     assert "#define DAMAGE_NO_GEAR -1\n" in _source()
-    clear = 'SetEntProp(g_damageVictim, Prop_Send, "m_EquippedGear", DAMAGE_NO_GEAR, _, i);'
+    clear = "SetEntData(g_damageVictim, DamageGearEntry(i), DAMAGE_NO_GEAR, 4, true);"
     assert target.index("SDKCall(g_removeAllGear") < target.index(clear)
     # The slots are emptied for every try, not only the one with no armour.
     assert target.index(clear) < target.index('if (!StrEqual(g_tryArmour[t], "none"))')
@@ -126,7 +126,16 @@ def test_every_try_empties_the_gear_slots_as_the_game_does_before_it_equips_armo
 
 def test_the_target_wears_gear_when_a_slot_holds_any_gear_id() -> None:
     wears = _source()[_source().index("bool DamageWearsGear(") : _source().index("bool DamageSetTarget(")]
-    assert '"m_EquippedGear", _, i) != DAMAGE_NO_GEAR)' in wears
+    assert "GetEntData(client, DamageGearEntry(i), 4) != DAMAGE_NO_GEAR)" in wears
+
+
+def test_the_gear_slots_are_read_and_written_as_the_whole_ints_the_game_keeps() -> None:
+    # The sent prop is narrower than the int in memory and unsigned, so it reads an emptied slot as a gear id.
+    entry = _source()[_source().index("int DamageGearEntry(") : _source().index("bool DamageWearsGear(")]
+    assert 'FindSendPropInfo("CINSPlayer", "m_EquippedGear")' in entry
+    assert "offset + 4 * i" in entry
+    assert re.search(r'(?:Get|Set)EntProp\([^;]*"m_EquippedGear"', _source()) is None
+    assert "DamageGearEntry(0) == -1" in _target()
 
 
 def test_give_gear_runs_for_the_target_with_the_flag_a_client_command_needs() -> None:

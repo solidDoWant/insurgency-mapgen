@@ -296,8 +296,9 @@ UPGRADE_FIELDS: Final = (
     "allowed_weapons/*",
 )
 TEMPLATE_FIELDS: Final = ("team", "buy_order/*", "allowed_items/*")
-# Gear items (``theater/player_gear``): the armour's hit group factors scale the damage the wearer takes.
-GEAR_FIELDS: Final = ("gear_weight", "gear_cost", "damagehitgroups/*")
+# Gear items (``theater/player_gear``): the armour's hit group factors scale the damage the wearer takes, and
+# its penetration loss adds to a bullet's penetration value, which the ammo's penetration damage curve reads.
+GEAR_FIELDS: Final = ("gear_weight", "gear_cost", "penetration_power_loss", "damagehitgroups/*")
 # The player block (``theater/player_settings``) is one definition, not a section of them.
 PLAYER_SECTION: Final = "player_settings"
 PLAYER_FIELDS: Final = ("health", "speed/*", "turning/*", "suppression/*", "damage/damagehitgroups/*")

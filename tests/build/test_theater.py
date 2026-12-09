@@ -397,6 +397,7 @@ GEAR = """
             "gear_slot" "armor"
             "gear_weight" "0"
             "gear_cost" "3"
+            "penetration_power_loss" "185"
             "print_name" "#never_in_the_report"
             "DamageHitgroups" { "HITGROUP_HEAD" "1.00" "HITGROUP_CHEST" "0.10" }
         }
@@ -411,10 +412,16 @@ def test_a_gear_item_gives_its_hit_group_factors_and_a_gear_item_without_them_li
     assert {k: v.value for k, v in gear["sec_heavy_armor"].values.items()} == {
         "gear_weight": 0,
         "gear_cost": 3,
+        "penetration_power_loss": 185,
         "damagehitgroups/hitgroup_head": 1,
         "damagehitgroups/hitgroup_chest": 0.1,
     }
-    assert gear["secondary_sling"].missing == ["gear_weight", "gear_cost", "damagehitgroups/*"]
+    assert gear["secondary_sling"].missing == [
+        "gear_weight",
+        "gear_cost",
+        "penetration_power_loss",
+        "damagehitgroups/*",
+    ]
     document = th.report(th.load(reader({"t.theater": GEAR}), "t.theater"))
     assert document["fields"]["player_gear"] == list(th.GEAR_FIELDS)  # type: ignore[index]
     assert "never_in_the_report" not in th.report_json(th.load(reader({"t.theater": GEAR}), "t.theater"))
