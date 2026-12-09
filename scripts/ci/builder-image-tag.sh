@@ -9,7 +9,8 @@ cd "$(dirname "$0")/.."/..
 INPUTS=(
   images/builder
   images/image.mk
-  .tekton/images
+  .tekton/images/builder-*.yaml
+  .tekton/images/generate.py
   src
   packages
   pyproject.toml

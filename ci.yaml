@@ -91,7 +91,10 @@ stages:
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
-      - ".tekton/**"
+      - ".tekton/chart-push.yaml"
+      - ".tekton/engine-check.yaml"
+      - ".tekton/pull-request.yaml"
+      - ".tekton/push.yaml"
       - "Makefile"
       - "ci.yaml"
       - "flake.lock"
@@ -109,7 +112,10 @@ stages:
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
-      - ".tekton/**"
+      - ".tekton/chart-push.yaml"
+      - ".tekton/engine-check.yaml"
+      - ".tekton/pull-request.yaml"
+      - ".tekton/push.yaml"
       - "Makefile"
       - "ci.yaml"
       - "flake.lock"
@@ -127,7 +133,10 @@ stages:
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
-      - ".tekton/**"
+      - ".tekton/chart-push.yaml"
+      - ".tekton/engine-check.yaml"
+      - ".tekton/pull-request.yaml"
+      - ".tekton/push.yaml"
       - "Makefile"
       - "ci.yaml"
       - "flake.lock"
@@ -145,7 +154,10 @@ stages:
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
-      - ".tekton/**"
+      - ".tekton/chart-push.yaml"
+      - ".tekton/engine-check.yaml"
+      - ".tekton/pull-request.yaml"
+      - ".tekton/push.yaml"
       - "Makefile"
       - "ci.yaml"
       - "flake.lock"
@@ -178,7 +190,10 @@ stages:
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
-      - ".tekton/**"
+      - ".tekton/chart-push.yaml"
+      - ".tekton/engine-check.yaml"
+      - ".tekton/pull-request.yaml"
+      - ".tekton/push.yaml"
       - "Makefile"
       - "ci.yaml"
       - "flake.lock"
@@ -196,7 +211,10 @@ stages:
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
-      - ".tekton/**"
+      - ".tekton/chart-push.yaml"
+      - ".tekton/engine-check.yaml"
+      - ".tekton/pull-request.yaml"
+      - ".tekton/push.yaml"
       - "Makefile"
       - "ci.yaml"
       - "flake.lock"
@@ -217,7 +235,10 @@ stages:
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
-      - ".tekton/**"
+      - ".tekton/chart-push.yaml"
+      - ".tekton/engine-check.yaml"
+      - ".tekton/pull-request.yaml"
+      - ".tekton/push.yaml"
       - "Makefile"
       - "ci.yaml"
       - "flake.lock"

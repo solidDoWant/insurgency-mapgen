@@ -25,7 +25,7 @@ printf '%s\n' 'Types: deb' 'URIs: http://archive.ubuntu.com/ubuntu' \
 # Mirrors answer 5xx now and then: retry each download, and retry the download step as a whole. apt keeps finished downloads in /var/cache/apt/archives,
 # so each retry only fetches what is still missing.
 printf '%s\n' 'Acquire::Retries "10";' 'Acquire::Retries::Delay::Maximum "60";' > /etc/apt/apt.conf.d/80retries
-retry() { for i in $(seq 30); do "$@" && return 0; echo "retry $i/30: $*" >&2; sleep 60; done; return 1; }
+retry() { for i in $(seq 3); do "$@" && return 0; echo "retry $i/3: $*" >&2; sleep 60; done; return 1; }
 export DEBIAN_FRONTEND=noninteractive
 pkgs=(wine wine32:i386 wine64 xvfb xauth python3 ca-certificates curl tini
   lib32gcc-s1 lib32stdc++6 libc6-i386 lib32z1)
@@ -91,7 +91,7 @@ FROM base AS deps
 ARG UV_VERSION=0.8.22
 
 RUN <<EOT
-retry() { for i in $(seq 30); do "$@" && return 0; echo "retry $i/30: $*" >&2; sleep 60; done; return 1; }
+retry() { for i in $(seq 3); do "$@" && return 0; echo "retry $i/3: $*" >&2; sleep 60; done; return 1; }
 retry apt-get update
 retry env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --download-only python3-venv python3-pip
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-venv python3-pip

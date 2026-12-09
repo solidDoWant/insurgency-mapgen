@@ -57,3 +57,9 @@ def test_image_installs_xvfb_and_xauth_for_the_x64_server() -> None:
     packages = install.group(1).split()
     assert "xvfb" in packages
     assert "xauth" in packages
+
+
+def test_dockerfile_retries_each_download_step_three_times() -> None:
+    dockerfile = (ROOT / "images" / "builder" / "Dockerfile").read_text()
+    assert "seq 30" not in dockerfile
+    assert dockerfile.count("seq 3)") == 2

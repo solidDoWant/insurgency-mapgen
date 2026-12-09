@@ -55,9 +55,21 @@ def test_a_change_to_the_ci_config_selects_only_the_config_checks() -> None:
         "pyproject.toml",
         "ci.yaml",
         ".tekton/pull-request.yaml",
-        ".tekton/images/compile.yaml",
     ):
         assert st.affected([file]) == ["tests/ci"]
+
+
+def test_a_change_to_an_image_run_selects_the_build_tests_only() -> None:
+    selected = st.affected([".tekton/images/builder-pull-request.yaml"])
+    assert "tests/build/test_image_runs.py" in selected
+    assert "tests/build/test_builder_image.py" in selected
+    assert "tests/ci" in selected
+    assert all(f.startswith(("tests/build/", "tests/ci")) for f in selected)
+
+
+def test_a_change_to_an_image_run_does_not_force_a_full_master_run() -> None:
+    assert not st.forces_full_run(".tekton/images/generate.py")
+    assert st.forces_full_run(".tekton/push.yaml")
 
 
 def test_config_changes_add_nothing_to_the_tests_of_the_other_changed_files() -> None:

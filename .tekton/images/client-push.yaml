@@ -14,11 +14,8 @@ metadata:
     pipelinesascode.tekton.dev/on-cel-expression: >-
       event == "push" &&
       target_branch == "master" &&
-      ("images/client/***".pathChanged() || "images/image.mk".pathChanged() || ".tekton/images/***".pathChanged())
+      ("images/client/***".pathChanged() || "images/image.mk".pathChanged() || ".tekton/images/client-*.yaml".pathChanged() || ".tekton/images/generate.py".pathChanged())
     pipelinesascode.tekton.dev/max-keep-runs: "5"
-    # A newer run of the same PipelineRun makes an older pending or running one useless: only
-    # the newest commit's image and chart matter, and the old build holds a CI slot.
-    pipelinesascode.tekton.dev/cancel-in-progress: "true"
 spec:
   # Clones the repository and runs the image's Makefile. registrygate supplies the Harbor
   # credential; only the push runs' ServiceAccount (ci-release) may push.
@@ -56,9 +53,8 @@ spec:
           - name: output
             workspace: source
       - name: build
-        # A base-stage rebuild downloads every Ubuntu package from the snapshot host, which can take
-        # over an hour; the cluster default per task is 1h.
-        timeout: 2h50m
+        # A cold build takes about 7 to 11 minutes, a cached one 2 to 3.
+        timeout: 30m
         runAfter:
           - clone
         taskRef:
@@ -74,7 +70,7 @@ spec:
           - name: script
             value: |
               apk add --no-cache git >/dev/null
-              if sh ./scripts/ci/image-superseded.sh "$(params.revision)" images/client images/image.mk .tekton/images; then
+              if sh ./scripts/ci/image-superseded.sh "$(params.revision)" images/client images/image.mk .tekton/images/client-*.yaml .tekton/images/generate.py; then
                 touch .git/superseded
                 exit 0
               fi
@@ -102,7 +98,7 @@ spec:
     - pipelineTaskName: build
       serviceAccountName: ci-release
   timeouts:
-    pipeline: 3h
+    pipeline: 1h
   workspaces:
     - name: source
       volumeClaimTemplate:
