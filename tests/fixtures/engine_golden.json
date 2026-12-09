@@ -1317,8 +1317,8 @@
     {
       "expected": 0.6,
       "name": "light.bright.far.shot_share",
-      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Pending until the build service runs a builder whose reader gives shot_share; then set the status to measured. Tolerance: the share of a check of 3 tries per room and station can be 0 to 1, so it covers every value.",
-      "status": "pending",
+      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Tolerance: the share of a check of 3 tries per room and station can be 0 to 1, so it covers every value.",
+      "status": "measured",
       "tolerance": 0.6
     },
     {
@@ -1331,8 +1331,8 @@
     {
       "expected": 0.6333,
       "name": "light.bright.near.shot_share",
-      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Pending until the build service runs a builder whose reader gives shot_share; then set the status to measured. Tolerance: the share of a check of 3 tries per room and station can be 0 to 1, so it covers every value.",
-      "status": "pending",
+      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Tolerance: the share of a check of 3 tries per room and station can be 0 to 1, so it covers every value.",
+      "status": "measured",
       "tolerance": 0.65
     },
     {
@@ -1345,8 +1345,8 @@
     {
       "expected": 0.6667,
       "name": "light.dark.far.shot_share",
-      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Pending until the build service runs a builder whose reader gives shot_share; then set the status to measured. Tolerance: the share of a check of 3 tries per room and station can be 0 to 1, so it covers every value.",
-      "status": "pending",
+      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Tolerance: the share of a check of 3 tries per room and station can be 0 to 1, so it covers every value.",
+      "status": "measured",
       "tolerance": 0.7
     },
     {
@@ -1359,8 +1359,8 @@
     {
       "expected": 0.7333,
       "name": "light.dark.near.shot_share",
-      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Pending until the build service runs a builder whose reader gives shot_share; then set the status to measured. Tolerance: the share of a check of 3 tries per room and station can be 0 to 1, so it covers every value.",
-      "status": "pending",
+      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Tolerance: the share of a check of 3 tries per room and station can be 0 to 1, so it covers every value.",
+      "status": "measured",
       "tolerance": 0.75
     },
     {
@@ -1373,8 +1373,8 @@
     {
       "expected": 0.65,
       "name": "light.medium.far.shot_share",
-      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Pending until the build service runs a builder whose reader gives shot_share; then set the status to measured. Tolerance: the share of a check of 3 tries per room and station can be 0 to 1, so it covers every value.",
-      "status": "pending",
+      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Tolerance: the share of a check of 3 tries per room and station can be 0 to 1, so it covers every value.",
+      "status": "measured",
       "tolerance": 0.65
     },
     {
@@ -1387,8 +1387,8 @@
     {
       "expected": 0.7167,
       "name": "light.medium.near.shot_share",
-      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Pending until the build service runs a builder whose reader gives shot_share; then set the status to measured. Tolerance: the share of a check of 3 tries per room and station can be 0 to 1, so it covers every value.",
-      "status": "pending",
+      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Tolerance: the share of a check of 3 tries per room and station can be 0 to 1, so it covers every value.",
+      "status": "measured",
       "tolerance": 0.75
     },
     {
