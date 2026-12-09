@@ -156,6 +156,14 @@
 				"library"	"server"
 				"linux"		"@_ZN10CINSPlayer13RemoveAllGearEv"
 			}
+			// CINSPlayer::GetGearInSlot(int): the gear id that a player wears in a gear slot, -1 for an empty
+			// slot; the damage target's armour check. Args: (this CINSPlayer*, int slot). Called with SDKCall
+			// by mapgen_puppet. The non-const symbol of the same server_srv.so.
+			"CINSPlayer::GetGearInSlot"
+			{
+				"library"	"server"
+				"linux"		"@_ZN10CINSPlayer13GetGearInSlotEi"
+			}
 		}
 		"Functions"
 		{

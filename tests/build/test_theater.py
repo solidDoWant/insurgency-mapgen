@@ -515,3 +515,51 @@ def test_a_mode_that_is_not_a_plain_name_is_refused(tmp_path: Path, mode: str) -
 def test_a_missing_mode_theater_is_refused(tmp_path: Path) -> None:
     with pytest.raises(th.TheaterError):
         th.load_path(_mode_dir(tmp_path), "survival")
+
+
+AMMO_CHAIN = """
+"theater"
+{
+    "ammo"
+    {
+        "default"
+        {
+            "IsBase" "1"
+            "Damage" { "10" "100" "8000" "60" }
+            "PenetrationPower" { "10" "300" "8000" "100" }
+            "DamageHitgroups" { "HITGROUP_HEAD" "1" "HITGROUP_CHEST" "0.8" }
+        }
+        "9x19" { "import" "default" "Damage" { "1" "60" "5000" "32" } }
+        "9x19mm_smg"
+        {
+            "import" "9x19"
+            "Damage" { "10" "60" "16000" "32" }
+            "DamageHitgroups" { "HITGROUP_CHEST" "0.6" }
+        }
+        "762x38" { "import" "default" }
+    }
+}
+"""
+
+
+def _ammo(name: str) -> dict[str, object]:
+    ammo = th.records(th.load(reader({"a.theater": AMMO_CHAIN}), "a.theater"))["ammo"]
+    return {k: v.value for k, v in by_name(ammo, name).values.items()}
+
+
+def test_an_ammo_curve_a_definition_sets_replaces_the_imported_curve_whole() -> None:
+    values = _ammo("9x19mm_smg")
+    assert {k: v for k, v in values.items() if k.startswith("damage/")} == {"damage/10": 60, "damage/16000": 32}
+    # A curve the definition does not set comes whole from the nearest definition that sets one.
+    assert {k: v for k, v in values.items() if k.startswith("penetrationpower/")} == {
+        "penetrationpower/10": 300,
+        "penetrationpower/8000": 100,
+    }
+    curve = {k: v for k, v in _ammo("762x38").items() if k.startswith("damage/")}
+    assert curve == {"damage/10": 100, "damage/8000": 60}
+
+
+def test_ammo_hit_group_factors_still_merge_key_by_key_through_imports() -> None:
+    values = _ammo("9x19mm_smg")
+    assert values["damagehitgroups/hitgroup_chest"] == 0.6
+    assert values["damagehitgroups/hitgroup_head"] == 1

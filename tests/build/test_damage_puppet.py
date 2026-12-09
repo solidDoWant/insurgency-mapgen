@@ -112,30 +112,37 @@ def _target() -> str:
     return _source()[_source().index("bool DamageSetTarget(") : _source().index("void DamagePlaceTarget(")]
 
 
-def test_every_try_empties_the_gear_slots_as_the_game_does_before_it_equips_armour() -> None:
-    target = _target()
-    # CINSPlayer::RemoveGear writes -1 into the slot it empties; 0 may be a gear id.
-    assert "#define DAMAGE_NO_GEAR -1\n" in _source()
-    clear = "SetEntData(g_damageVictim, DamageGearEntry(i), DAMAGE_NO_GEAR, 4, true);"
-    assert target.index("SDKCall(g_removeAllGear") < target.index(clear)
-    # The slots are emptied for every try, not only the one with no armour.
-    assert target.index(clear) < target.index('if (!StrEqual(g_tryArmour[t], "none"))')
-    assert target.index(clear) < target.index('"give_gear %s"')
-    assert 'm_EquippedGear", 0,' not in _source()
+def _code() -> str:
+    """The plugin source without its comments."""
+    return re.sub(r"//[^\n]*", "", _source())
 
 
-def test_the_target_wears_gear_when_a_slot_holds_any_gear_id() -> None:
+def test_the_armour_check_reads_the_gear_the_target_wears_not_the_kit_it_bought() -> None:
+    # The only sent m_EquippedGear is the bought kit of m_PlayerInventory: give_gear and RemoveAllGear
+    # change the worn slots that CINSPlayer::GetGearInSlot reads, so a check of the sent array fails every
+    # armour try, and emptying it fails none of them.
+    assert "m_EquippedGear" not in _code()
     wears = _source()[_source().index("bool DamageWearsGear(") : _source().index("bool DamageSetTarget(")]
-    assert "GetEntData(client, DamageGearEntry(i), 4) != DAMAGE_NO_GEAR)" in wears
+    assert "for (int i = 0; i < DAMAGE_GEAR_SLOTS; i++)" in wears
+    assert "if (SDKCall(g_gearInSlot, client, i) != DAMAGE_NO_GEAR)" in wears
+    # CINSPlayer::RemoveGear writes -1 into the slot it empties; 0 may be a gear id. RemoveAllGear walks
+    # slots 0 to 6.
+    assert "#define DAMAGE_NO_GEAR -1\n" in _source()
+    assert "#define DAMAGE_GEAR_SLOTS 7\n" in _source()
+    assert "g_removeAllGear == null || g_gearInSlot == null" in _target()
 
 
-def test_the_gear_slots_are_read_and_written_as_the_whole_ints_the_game_keeps() -> None:
-    # The sent prop is narrower than the int in memory and unsigned, so it reads an emptied slot as a gear id.
-    entry = _source()[_source().index("int DamageGearEntry(") : _source().index("bool DamageWearsGear(")]
-    assert 'FindSendPropInfo("CINSPlayer", "m_EquippedGear")' in entry
-    assert "offset + 4 * i" in entry
-    assert re.search(r'(?:Get|Set)EntProp\([^;]*"m_EquippedGear"', _source()) is None
-    assert "DamageGearEntry(0) == -1" in _target()
+def test_the_worn_gear_call_takes_a_slot_and_gives_the_gear_id() -> None:
+    prepare = _source()[_source().index("void DamagePrepare(") : _source().index("bool DamageKind(")]
+    call = prepare[prepare.index('"CINSPlayer::GetGearInSlot"') :]
+    assert "StartPrepSDKCall(SDKCall_Player);" in prepare
+    assert "PrepSDKCall_AddParameter(SDKType_PlainOldData, SDKPass_Plain);" in call
+    assert "PrepSDKCall_SetReturnInfo(SDKType_PlainOldData, SDKPass_Plain);" in call
+    assert "g_gearInSlot = EndPrepSDKCall();" in call
+    gamedata = (SOURCEMOD / "mapgen_director.games.txt").read_text()
+    entry = gamedata[gamedata.index('"CINSPlayer::GetGearInSlot"\n') :]
+    # The non-const member: the const one mangles with K.
+    assert entry.index('"linux"\t\t"@_ZN10CINSPlayer13GetGearInSlotEi"') < entry.index("}")
 
 
 def test_give_gear_runs_for_the_target_with_the_flag_a_client_command_needs() -> None:

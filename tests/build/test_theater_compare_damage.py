@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from mapgen.build.theater_compare import compare, failure_lines
+from mapgen.build.theater_compare import compare, engine_damage, failure_lines
 
 
 def _values(items: dict[str, float]) -> dict[str, object]:
@@ -63,6 +63,19 @@ def test_a_loss_equal_to_curve_times_both_factors_passes() -> None:
 @pytest.mark.parametrize(("lost", "result"), [(61.0, "ok"), (59.0, "ok"), (61.5, "mismatch"), (58.5, "mismatch")])
 def test_a_loss_is_checked_within_one_health_point(lost: float, result: str) -> None:
     assert _result(_theater(), _row(lost))["result"] == result
+
+
+@pytest.mark.parametrize(("lost", "result"), [(60.0, "ok"), (58.0, "ok"), (61.0, "mismatch"), (57.9, "mismatch")])
+def test_a_loss_is_checked_against_the_whole_number_the_engine_reports(lost: float, result: str) -> None:
+    # Curve at 535.5 is 29.49, chest 2.0: 58.98, which the engine reports as 59.
+    out = _result(_theater(), _row(lost, distance=535.5))
+    assert out["theater"] == pytest.approx(58.98)
+    assert out["result"] == result
+
+
+@pytest.mark.parametrize(("damage", "whole"), [(68.98, 69), (68.5, 69), (68.49, 68), (0.4, 0), (100.0, 100)])
+def test_the_engine_rounds_damage_half_up(damage: float, whole: int) -> None:
+    assert engine_damage(damage) == whole
 
 
 def test_a_changed_loss_fails_and_names_both_values() -> None:

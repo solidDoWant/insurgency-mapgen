@@ -22,6 +22,12 @@ against the live server's item tables:
   is appended after the derived side's own children. A value is never overwritten: the derived side wins.
 - Within a section, a definition with ``"import" "<name>"`` has the definition it names (resolved the same
   way, recursively) merged into it by the same rule, its own keys winning.
+- Ammo is the exception for its curves (``AMMO_CURVES``: distance or penetration value to damage or power).
+  ``CAmmoDef::LoadBaseKeyValues`` in server_srv.so (sha256
+  5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483) merges nothing: it loads the imported
+  definition first (the call at 0x1b6d2a) and then reads the definition's own keys over it
+  (``Ammo_t::InitFromKV``, at 0x1b6d51). A curve that a definition sets replaces the imported curve whole,
+  so its points never mix with the imported ones; the stock damage run measured the definition's own curve.
 - A definition with ``IsBase`` set (not ``"0"`` or empty) is a template: the game gives it no id, so it gets
   no record here.
 """
@@ -312,6 +318,8 @@ LIGHT_ITEM_KINDS: Final = (
     ("nightvision", "night_vision"),
     ("nvg", "night_vision"),
 )
+# The ammo blocks that a definition takes whole, not merged with the ones it imports (module docstring).
+AMMO_CURVES: Final = frozenset({"damage", "penetrationpower", "penetrationdamage"})
 # Keys that steer the merge and say nothing about the item.
 STRUCTURAL_KEYS: Final = frozenset({"isbase", "import"})
 SECTIONS: Final = (
@@ -333,8 +341,11 @@ def _is_base(node: Node) -> bool:
     return flag is not None and flag not in ("0", "")
 
 
-def resolve_imports(section: Node) -> list[Node]:
-    """The section's definitions, in order, each with its ``import`` chain merged in; ``IsBase`` ones left out."""
+def resolve_imports(section: Node, whole: frozenset[str] = frozenset()) -> list[Node]:
+    """The section's definitions, in order, each with its ``import`` chain merged in; ``IsBase`` ones left out.
+
+    A block named in ``whole`` (lower case) that a definition sets is not merged: the imported one is left out.
+    """
     definitions: dict[str, Node] = {}
     for d in section.children:
         if d.value is None:
@@ -349,7 +360,12 @@ def resolve_imports(section: Node) -> list[Node]:
         node = definitions[key].copy()
         target = (node.leaf("import") or "").lower()
         if target and target in definitions and target not in seen and target != key:
-            merge(node, get(target, seen | {key}))
+            base = get(target, seen | {key})
+            own = {c.name.lower() for c in node.children if c.value is None and c.name.lower() in whole}
+            if own:
+                kept = [c for c in base.children if c.name.lower() not in own]
+                base = Node(base.name, base.value, kept, base.file, base.path)
+            merge(node, base)
         done[key] = node
         return node
 
@@ -464,7 +480,8 @@ def records(theater: Theater) -> dict[str, list[Record]]:
     out: dict[str, list[Record]] = {}
     for section_name, fields in SECTIONS:
         section = theater.root.child(section_name)
-        definitions = resolve_imports(section) if section is not None and section.value is None else []
+        whole = AMMO_CURVES if section_name == "ammo" else frozenset()
+        definitions = resolve_imports(section, whole) if section is not None and section.value is None else []
         out[section_name] = [_record(d, fields) for d in definitions]
     return out
 
