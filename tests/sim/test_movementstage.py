@@ -19,19 +19,41 @@ SMOKE = TrainConfig(
 )
 STAGE = replace(LEVEL0_MOVEMENT, step_cap=6)
 
+# The tests share one module fixture: keep them on one worker under `--dist loadgroup`.
+pytestmark = pytest.mark.xdist_group("movementstage")
 
-def _run(folder: Path, config: TrainConfig) -> dict[str, bytes]:
+
+def _train(folder: Path, config: TrainConfig) -> tuple[MovementEnvironment, dict[str, bytes]]:
     env = MovementEnvironment(config, folder)
     run = CurriculumTrainer(folder, {STAGE.name: env}, stages=(STAGE,), checkpoint_every=3).run()
     assert run.step == 6
-    return {p.name: p.read_bytes() for p in sorted(folder.iterdir()) if p.is_file()} | {
+    return env, {p.name: p.read_bytes() for p in sorted(folder.iterdir()) if p.is_file()} | {
         f"checkpoints/{p.name}": p.read_bytes() for p in sorted((folder / "checkpoints").iterdir())
     }
 
 
-def test_the_smoke_run_on_flat_micro_maps_gives_the_same_bytes_for_a_seed(tmp_path: Path) -> None:
-    first = _run(tmp_path / "a", SMOKE)
-    assert _run(tmp_path / "b", SMOKE) == first
+def _run(folder: Path, config: TrainConfig) -> dict[str, bytes]:
+    return _train(folder, config)[1]
+
+
+class SmokeRuns:
+    """Three smoke runs the tests below compare: two with the default seed and one with another."""
+
+    def __init__(self, base: Path) -> None:
+        self.folder = base / "a"
+        self.env, self.first = _train(self.folder, SMOKE)
+        self.again = _run(base / "b", SMOKE)
+        self.other_seed = _run(base / "c", SMOKE.model_copy(update={"seed": 2}))
+
+
+@pytest.fixture(scope="module")
+def smoke_runs(tmp_path_factory: pytest.TempPathFactory) -> SmokeRuns:
+    return SmokeRuns(tmp_path_factory.mktemp("smoke"))
+
+
+def test_the_smoke_run_on_flat_micro_maps_gives_the_same_bytes_for_a_seed(smoke_runs: SmokeRuns) -> None:
+    first = smoke_runs.first
+    assert smoke_runs.again == first
     assert "step-00000006.msgpack" in "".join(first)
     assert "reach_rate_flat" in first["exams.json"].decode()
     holdout = json.loads(first["exams.json"])["exams"][-1]["holdout"]["policy"]
@@ -40,8 +62,8 @@ def test_the_smoke_run_on_flat_micro_maps_gives_the_same_bytes_for_a_seed(tmp_pa
     assert holdout["final_distance_flat"] <= holdout["final_distance_p90_flat"]
 
 
-def test_a_different_seed_gives_other_bytes(tmp_path: Path) -> None:
-    assert _run(tmp_path / "a", SMOKE) != _run(tmp_path / "b", SMOKE.model_copy(update={"seed": 2}))
+def test_a_different_seed_gives_other_bytes(smoke_runs: SmokeRuns) -> None:
+    assert smoke_runs.first != smoke_runs.other_seed
 
 
 @pytest.mark.corpus
@@ -56,9 +78,8 @@ def test_the_smoke_run_on_stock_regions_runs_and_gives_every_terrain_exam(corpus
     assert (tmp_path / "a" / "stages.json").exists()
 
 
-def test_examining_a_saved_checkpoint_gives_the_exam_the_trainer_recorded(tmp_path: Path) -> None:
-    env = MovementEnvironment(SMOKE, tmp_path)
-    CurriculumTrainer(tmp_path, {STAGE.name: env}, stages=(STAGE,), checkpoint_every=3).run()
-    recorded = json.loads((tmp_path / "exams.json").read_text())["exams"][-1]
-    again = env.examine((tmp_path / "checkpoints" / "step-00000006.msgpack").read_bytes())
+def test_examining_a_saved_checkpoint_gives_the_exam_the_trainer_recorded(smoke_runs: SmokeRuns) -> None:
+    folder = smoke_runs.folder
+    recorded = json.loads((folder / "exams.json").read_text())["exams"][-1]
+    again = smoke_runs.env.examine((folder / "checkpoints" / "step-00000006.msgpack").read_bytes())
     assert again["holdout"] == recorded["holdout"]
