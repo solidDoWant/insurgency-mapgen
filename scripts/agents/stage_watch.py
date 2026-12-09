@@ -43,6 +43,7 @@ GROWTH = 1.2
 SLOWEST_TESTS = 5
 OOM_ISSUE_TITLE = "ci: master push run killed by SidecarOOM"
 PEAK_RE = re.compile(r"^::: peak memory of (\S+): (\d+) MiB\s*$", re.MULTILINE)
+SELECTIVE_RE = re.compile(r"^::: fast-lane: selective", re.MULTILINE)
 STAGE_TIME_RE = re.compile(r"^(\S+) passed in (\d+)s$")
 DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)s (?:call|setup|teardown)\s+(\S+::\S+)", re.MULTILINE)
 
@@ -76,6 +77,7 @@ def stage_times(runs: list[dict]) -> dict | None:
     stages: dict[str, int] = {}
     slowest: dict[str, list] = {}
     peaks: dict[str, int] = {}
+    selective: list[str] = []
     for r in sorted(runs, key=lambda r: r.get("id") or 0):
         name = r.get("name") or ""
         if not name.startswith(STAGE_PREFIX):
@@ -85,6 +87,8 @@ def stage_times(runs: list[dict]) -> dict | None:
         if not m or m.group(1) != name.removeprefix(STAGE_PREFIX):
             continue
         stages[m.group(1)] = int(m.group(2))
+        if SELECTIVE_RE.search(str(out.get("text") or "")):
+            selective.append(m.group(1))
         found = [[float(sec), test] for sec, test in DURATION_RE.findall(str(out.get("text") or ""))]
         slowest[m.group(1)] = sorted(found, key=lambda t: (-t[0], t[1]))[:SLOWEST_TESTS]
         peak = PEAK_RE.findall(str(out.get("text") or ""))
@@ -93,7 +97,7 @@ def stage_times(runs: list[dict]) -> dict | None:
     at = push.get("completed_at") or ""
     if not at or not stages:
         return None
-    return {"at": at, "stages": stages, "slowest": slowest, "peaks": peaks}
+    return {"at": at, "stages": stages, "slowest": slowest, "peaks": peaks, "selective": sorted(selective)}
 
 
 def sidecar_oom_runs(runs: list[dict]) -> list[str]:
@@ -138,12 +142,21 @@ def queue_body(waiting: list[dict], running: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def full_stages(h: dict, key: str = "stages") -> dict:
+    """The per-stage values of one run, without the stages that ran only some of their tests (a selective
+    run: its time says nothing about the full stage)."""
+    skip = set(h.get("selective", []))
+    return {n: v for n, v in h.get(key, {}).items() if n not in skip}
+
+
 def median(values: list[float]) -> float:
     return float(statistics.median(values))
 
 
 def slow_stages(history: list[dict], now: datetime) -> list[dict]:
-    """The slow stages. `history` is `stage_times` results, newest first."""
+    """The slow stages. `history` is `stage_times` results, newest first. A stage of a selective run is left out:
+    the times of a stage are compared full run with full run."""
+    history = [{**h, "stages": full_stages(h)} for h in history]
     out = []
     since = now - timedelta(days=BASELINE_DAYS)
     names = sorted({n for h in history[:RECENT_RUNS] for n in h["stages"]})
@@ -175,7 +188,8 @@ def slow_stages(history: list[dict], now: datetime) -> list[dict]:
 
 def peak_growth(history: list[dict], now: datetime) -> list[dict]:
     """The stages whose median peak memory of the last runs is GROWTH or more over its baseline.
-    `history` is `stage_times` results, newest first."""
+    `history` is `stage_times` results, newest first. Stages of selective runs are left out."""
+    history = [{**h, "peaks": full_stages(h, "peaks")} for h in history]
     out = []
     since = now - timedelta(days=BASELINE_DAYS)
     names = sorted({n for h in history[:RECENT_RUNS] for n in h.get("peaks", {})})
