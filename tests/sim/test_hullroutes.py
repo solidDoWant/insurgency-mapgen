@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -25,6 +26,7 @@ from mapgen.sim.map import (
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, load_exported_sources, write_mesh
 from tests.sim.test_hull_clip import _box_mesh, _yard
+from tests.sim.test_hullfield import _field
 
 # Area ids of the yard are x * 5 + y. The first crate stands on the link between areas 0 and 5 (and over
 # area 5's centre); areas 20 and 21 are far from every crate.
@@ -178,3 +180,11 @@ def test_a_link_under_a_brush_open_at_the_bottom_high_above_stays_passable() -> 
     every = {i: [0, 1, 2, 3] for i in range(4)}
     sim = SimMap("sky_coop", 2, areas, edges, visibility_matrix([0, 1, 2, 3], every), ())
     assert with_hull_links(sim, mesh).blocked_links == frozenset()
+
+
+def test_a_link_whose_walk_slides_around_a_pillar_is_passable() -> None:
+    # The pillar stands across the diagonal: the hull slides along it, in moves shorter than a stride.
+    field = _field((55.0, 30.0, 0.0, 85.0, 50.0, 120.0))
+    grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+    centers = np.array([[0.0, 0.0, 0.0], [140.0, 140.0, 0.0]], np.float32)
+    assert hullroutes.passable_links(grid, centers, [(0, 1), (1, 0)]).tolist() == [True, True]

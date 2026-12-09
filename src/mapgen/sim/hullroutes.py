@@ -41,6 +41,8 @@ logger = logging.getLogger(__name__)
 SCHEMA_NAME: Final = "mapgen.sim.hull-links"
 SCHEMA_VERSION: Final = 1
 _SUFFIX: Final = ".simhull.json"
+# Strides a link walk gets per stride of its straight length.
+_SLACK: Final = 4
 # Links walked in one jitted call: bounds the memory of the batch.
 _CHUNK: Final = 4096
 # The whole map's links are walked on fields over tiles of this side (units) and height bands of this
@@ -86,7 +88,9 @@ def _walked(
 
 def _strides(starts: npt.NDArray[np.float32], ends: npt.NDArray[np.float32]) -> int:
     longest = float(np.linalg.norm((ends - starts)[:, :2], axis=1).max()) if len(starts) else 0.0
-    return math.ceil(longest / hullfield.STRIDE) + 2
+    # A walk that slides along a wall or takes part of a stride covers less than a stride per move, so the
+    # straight-line count is not enough; a walk that has arrived stays put, so spare strides change nothing.
+    return _SLACK * math.ceil(longest / hullfield.STRIDE) + 2
 
 
 def passable_links(
