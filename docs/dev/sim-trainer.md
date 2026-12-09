@@ -128,7 +128,7 @@ The exam and training are not part of it yet.
 
 ## Regions of the stock maps
 
-A micro-map has no height, no stairs, no ladders and no cover. `mapgen.sim.regions` samples regions of the stock maps instead. A region is the nav areas within 600 units of walking from one anchor area (at most 24 areas, nearest first), taken from the simulator map as played. It keeps:
+A micro-map has no height, no stairs, no ladders and no cover. `mapgen.sim.regions` samples regions of the stock maps instead. A region is the nav areas within 600 units of walking from one anchor area (at most 24 areas, nearest first), taken from the simulator map as played. `sample_long_regions` draws a second set for the long range: 3000 units of walking and at most 256 areas, so the farthest two areas of a region can be over 3000 units apart. It keeps:
 
 The simulator map takes heights from the collision mesh, not the nav: `mapgen.sim.ground.snap_to_ground` moves each area's centre and corners to the first mesh surface below, when that surface is more than 4 units away and within 128 units. The nav file can come from another compile of the map and sit tens of units off the floor the game uses, so the nav only supplies the links. An area with no surface within 128 units below it keeps its place but loses every edge, so nobody walks there. Changing this changes eye heights and so the sight tables: rebuild them after a change.
 
