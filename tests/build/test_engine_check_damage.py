@@ -20,14 +20,19 @@ def _block(name: str, body: str) -> str:
     return f'    "{name}"\n    {{\n{body}\n    }}\n'
 
 
-def theater_text(weapons: dict[str, str], armour: list[str]) -> str:
-    """A theater: each weapon with its ammo type, one rifleman class that can carry them all, the armour."""
+def theater_text(weapons: dict[str, str], armour: list[str], thrown: frozenset[str] = frozenset()) -> str:
+    """A theater: each weapon with its ammo type, one rifleman class that can carry them all, the armour.
+
+    An ammo type in ``thrown`` has no damage curve, as a grenade's has none.
+    """
     guns = "".join(
         _block(name, f'        "ammo_clip"\n        {{\n            "ammo_type" "{ammo}"\n        }}')
         for name, ammo in weapons.items()
     )
     ammo = "".join(
-        _block(a, '        "damage"\n        {\n            "10" "40"\n        }')
+        _block(
+            a, '        "carry" "2"' if a in thrown else '        "damage"\n        {\n            "10" "40"\n        }'
+        )
         for a in sorted(set(weapons.values()))
     )
     gear = "".join(
@@ -96,6 +101,13 @@ def test_one_weapon_is_taken_for_each_ammo_type() -> None:
     assert work.pairs == (("weapon_a", "ammo_x"), ("weapon_c", "ammo_y"))
 
 
+def test_a_weapon_whose_ammo_has_no_damage_curve_is_left_out() -> None:
+    weapons = {"weapon_rifle": "ball", "weapon_smoke": "grenade_smoke"}
+    text = theater_text(weapons, [], thrown=frozenset({"grenade_smoke"}))
+    work = damage_work(load(lambda _name: text.encode("latin-1"), "t.theater"))
+    assert work.pairs == (("weapon_rifle", "ball"),)
+
+
 @pytest.mark.parametrize("armour", [9])
 def test_more_armour_items_than_the_plugin_takes_is_an_error(armour: int) -> None:
     with pytest.raises(ec.EngineCheckError):
@@ -159,5 +171,5 @@ def test_a_damage_measurement_line_counts_as_progress_but_other_lines_do_not() -
 
 
 def test_the_damage_step_cost_is_the_measured_seconds_of_a_weapon_and_armour_item() -> None:
-    # A lane of 8 weapons, 4 armour items and none took 282 s.
-    assert 8 * 5 * ec.STEP_COST_SECONDS["damage"] == 280
+    # 17 weapons took 3936 game seconds at timescale 4 for 8 of their 10 tries: 14.5 s a weapon and item.
+    assert ec.STEP_COST_SECONDS["damage"] == round(3936 / 4 / 17 * 10 / 8 / 5)

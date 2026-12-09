@@ -12,10 +12,15 @@ the two must agree, so a wrong measurement or a wrong theater reading shows up:
 - the **health lost per bullet** (each row of ``damage``): the ammo's ``damage`` curve at the distance (flat
   outside its first and last point, linear between points) times the ammo's hit group factor times the
   player's hit group factor, times the armour item's hit group factor when the target wore armour, capped at
-  ``TARGET_HEALTH`` (the server sets each spawn's health to 100). The measured loss must be within
-  ``DAMAGE_TOLERANCE`` health point of it (rounding). How the factors combine and what armour does are not
-  settled by the theater: a row whose curve or any needed factor the theater does not set, or that has no
-  counted try, is reported with its measured value and the result ``reported``, which neither passes nor fails.
+  ``TARGET_HEALTH`` (the server sets each spawn's health to 100) after every factor. Armour also adds its
+  ``penetration_power_loss`` (0 unset) to the bullet's penetration value, and the ammo's ``PenetrationDamage``
+  curve at that value scales the damage (``TraceBullet`` in server_srv.so, sha256
+  5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483, at 0x2129fe and 0x212d4e); a bullet whose
+  ``PenetrationPower`` at the distance does not exceed the loss stops in the plate, and its row is reported.
+  The measured loss must be within ``DAMAGE_TOLERANCE`` health point of it (rounding). The theater does not
+  settle how the hit group factors combine, which the measurement checks: a row whose curve or any needed
+  factor the theater does not set, or that has no counted try, is reported with its measured value and the
+  result ``reported``, which neither passes nor fails.
 
 A weapon with only one of the two values for a quantity is not compared for it (the stock theater sets no
 rate of fire for 21 weapons). The module uses only the standard library, because the engine gate runs
@@ -43,6 +48,9 @@ TARGET_HEALTH = 100.0
 DAMAGE_TOLERANCE = 1.0
 NO_ARMOUR = "none"
 CURVE_PREFIX = "damage/"
+PENETRATION_DAMAGE_PREFIX = "penetrationdamage/"
+PENETRATION_POWER_PREFIX = "penetrationpower/"
+PENETRATION_LOSS_KEY = "penetration_power_loss"
 AMMO_GROUP_PREFIX = "damagehitgroups/hitgroup_"
 PLAYER_GROUP_PREFIX = "damage/damagehitgroups/hitgroup_"
 
@@ -101,12 +109,13 @@ def _numbers(values: object) -> dict[str, float]:
     return found
 
 
-def curve_at(values: Mapping[str, float], distance: float) -> float | None:
-    """The ``damage`` curve at ``distance``: flat before the first point and after the last, else linear."""
+def curve_at(values: Mapping[str, float], distance: float, prefix: str = CURVE_PREFIX) -> float | None:
+    """The curve under ``prefix`` (``damage`` by default) at ``distance``: flat before the first point and
+    after the last, else linear; ``None`` when the theater sets no point of it."""
     points = sorted(
-        (float(key[len(CURVE_PREFIX) :]), value)
+        (float(key[len(prefix) :]), value)
         for key, value in values.items()
-        if key.startswith(CURVE_PREFIX) and key[len(CURVE_PREFIX) :].isdigit()
+        if key.startswith(prefix) and key[len(prefix) :].isdigit()
     )
     if not points:
         return None
@@ -141,10 +150,20 @@ def _damage_rows(theater: Mapping[str, object], measure: Mapping[str, object]) -
             values.get(AMMO_GROUP_PREFIX + group),
             player.get(PLAYER_GROUP_PREFIX + group),
         ]
+        stopped = False
         if armour != NO_ARMOUR:
-            factors.append(gear.get(armour, {}).get(f"damagehitgroups/hitgroup_{group}"))
+            worn = gear.get(armour, {})
+            factors.append(worn.get(f"damagehitgroups/hitgroup_{group}"))
+            # The plate adds its penetration loss (0 unset) to the bullet's penetration value; the
+            # ammo's penetration damage curve at that value scales the damage (an empty curve is 1),
+            # and a bullet whose penetration power at the distance does not exceed the loss stops.
+            loss = worn.get(PENETRATION_LOSS_KEY, 0.0)
+            scale = curve_at(values, loss, PENETRATION_DAMAGE_PREFIX)
+            factors.append(1.0 if scale is None else scale)
+            power = curve_at(values, distance, PENETRATION_POWER_PREFIX)
+            stopped = power is not None and power - loss <= 0
         want: float | None = None
-        if all(f is not None for f in factors):
+        if not stopped and all(f is not None for f in factors):
             want = 1.0
             for f in factors:
                 assert f is not None

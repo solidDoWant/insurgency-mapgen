@@ -94,3 +94,56 @@ def test_a_row_the_theater_does_not_settle_is_reported_and_never_fails(theater: 
 
 def test_a_row_without_a_counted_try_is_reported() -> None:
     assert _result(_theater(), _row(None))["result"] == "reported"
+
+
+def _plated(loss: float | None, power: dict[str, float] | None = None) -> dict[str, object]:
+    """A theater whose vest leaves the chest factor at 1 and protects through its penetration loss."""
+    theater = _theater(armour_chest=1.0)
+    records = theater["records"]
+    assert isinstance(records, dict)
+    ammo = {
+        "damage/10": 40,
+        "damage/1010": 20,
+        "damagehitgroups/hitgroup_chest": 1.0,
+        "penetrationdamage/0": 1.0,
+        "penetrationdamage/100": 0.5,
+        "penetrationdamage/200": 0.1,
+        **(power or {}),
+    }
+    gear: dict[str, float] = {"damagehitgroups/hitgroup_chest": 1.0}
+    if loss is not None:
+        gear["penetration_power_loss"] = loss
+    records["ammo"] = [{"name": "ball", "values": _values(ammo)}]
+    records["player_gear"] = [{"name": "vest", "values": _values(gear)}]
+    return theater
+
+
+@pytest.mark.parametrize(
+    ("loss", "want"),
+    [
+        # Curve at 510 is 30, chest 1.0 x 2.0 = 60, times the penetration damage curve at the loss.
+        (120.0, 25.2),
+        (185.0, 9.6),
+        (0.0, 60.0),
+        (None, 60.0),
+    ],
+)
+def test_armour_scales_the_loss_by_the_penetration_damage_at_its_penetration_loss(
+    loss: float | None, want: float
+) -> None:
+    out = _result(_plated(loss), _row(want, armour="vest"))
+    assert (out["result"], out["theater"]) == ("ok", want)
+
+
+def test_armour_protection_applies_before_the_cap_at_the_target_health() -> None:
+    # 200 x chest 1.0 x 2.0 = 400, times 0.16 at a loss of 185 is 64: capping 400 at 100 first would give 16.
+    theater = _plated(185.0, {"damage/10": 200, "damage/1010": 200})
+    out = _result(theater, _row(64.0, armour="vest"))
+    assert (out["result"], out["theater"]) == ("ok", 64.0)
+
+
+@pytest.mark.parametrize(("power", "result"), [(185.0, "reported"), (186.0, "ok")])
+def test_a_bullet_the_plate_stops_is_reported(power: float, result: str) -> None:
+    # The bullet's penetration power at the distance must exceed the plate's loss, or the plate stops it.
+    theater = _plated(185.0, {"penetrationpower/10": power})
+    assert _result(theater, _row(9.6, armour="vest"))["result"] == result
