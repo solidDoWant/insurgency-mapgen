@@ -21,7 +21,8 @@ from __future__ import annotations
 
 import math
 import struct
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from enum import IntEnum
 from pathlib import Path
 from typing import Any, Final
@@ -426,6 +427,19 @@ def write_nav(mesh: NavMesh) -> bytes:
             )
         )
     return b"".join(out)
+
+
+def with_light_intensity(mesh: NavMesh, lights: Mapping[int, tuple[float, float, float, float]]) -> NavMesh:
+    """A copy of the mesh with new corner light for the given area ids; every other value is kept.
+
+    The corner light is the only light a bot reads, so this is how a fixture nav gets a chosen light
+    level without regenerating the mesh. Raises ValueError naming any id that is not an area.
+    """
+    missing = sorted(set(lights) - {area.id for area in mesh.areas})
+    if missing:
+        raise ValueError(f"no nav area with id {', '.join(map(str, missing))}")
+    areas = tuple(replace(area, light_intensity=lights[area.id]) if area.id in lights else area for area in mesh.areas)
+    return replace(mesh, areas=areas)
 
 
 def _u32_list(values: tuple[int, ...]) -> bytes:
