@@ -238,3 +238,12 @@ def test_an_open_roof_far_above_the_links_does_not_hide_the_floor_under_it() -> 
     )
     sim = with_hull_links(source.sim, roof)
     assert sim.blocked_links == frozenset()
+
+
+def test_a_link_from_an_area_whose_centre_has_no_room_is_walked_from_its_border() -> None:
+    source = _yard("yard_coop")
+    # A post beside the centre of area 20 leaves no room for the hull there, but the border to area 21 is clear.
+    post = (395.0, -10.0, 0.0, 420.0, 10.0, 100.0)
+    mesh = _box_mesh([(-200.0, -200.0, -20.0, 580.0, 580.0, 0.0), post])
+    sim = with_hull_links(source.sim, mesh)
+    assert (20, 21) not in sim.blocked_links

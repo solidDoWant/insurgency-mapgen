@@ -88,6 +88,24 @@ def _walked(
     return passes
 
 
+@jax.jit
+def _fit_at(floors: jax.Array, free: jax.Array, origin: jax.Array, feet: jax.Array) -> jax.Array:
+    def one(foot: jax.Array) -> jax.Array:
+        fits, _ = hullfield._fits(
+            (floors, free, origin), foot[2], foot[:2], hullfield.STANCE_HEIGHTS[0], hullfield.STEP_HEIGHT
+        )
+        return fits
+
+    out: jax.Array = jax.vmap(one)(feet)
+    return out
+
+
+def _standing(grid: tuple[Any, ...], feet: npt.NDArray[np.float32]) -> npt.NDArray[np.bool_]:
+    """Whether a standing hull fits with its feet at each of `feet` on the field `grid`."""
+    floors, free, origin = (jnp.asarray(g) for g in grid)
+    return np.asarray(_fit_at(floors, free, origin, jnp.asarray(feet)))
+
+
 def _strides(starts: npt.NDArray[np.float32], ends: npt.NDArray[np.float32]) -> int:
     longest = float(np.linalg.norm((ends - starts)[:, :2], axis=1).max()) if len(starts) else 0.0
     # A walk that slides along a wall or takes part of a stride covers less than a stride per move, so the
@@ -227,7 +245,10 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]
             ids = [k for k, _ in tries]
             first = np.array([p[fraction][0] for _, p in tries], np.float32)
             second = np.array([p[fraction][1] for _, p in tries], np.float32)
-            there = _walked(grid, starts[ids], first, strides) & _walked(grid, second, ends[ids], strides)
+            # An area whose centre a hull does not fit at (at the foot of a stair, under a low edge) has no walk
+            # from the centre to its border; it is walked from the border.
+            out = _walked(grid, starts[ids], first, strides) | ~_standing(grid, starts[ids])
+            there = out & _walked(grid, second, ends[ids], strides)
             passes[ids] |= there
             failed = [k for k in failed if not passes[k]]
     # Routes on a whole map are shortest walks to a target, so a walk enters a part it cannot leave only when
