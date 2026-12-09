@@ -60,6 +60,7 @@ def test_the_movement_scores_count_episodes_by_goal_distance() -> None:
         "reached": True,
         "time": 1.0,
         "fell": False,
+        "goal_distance": 600.0,
         "final_distance": 1.0,
         "closest_distance": 1.0,
     }
