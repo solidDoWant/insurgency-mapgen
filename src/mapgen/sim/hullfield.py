@@ -21,6 +21,7 @@ Hull sizes come from the Insurgency server's view vectors (`g_InsViewVectors`, s
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -280,6 +281,71 @@ def hull_move_substeps(
     stepped, _ = jax.lax.scan(one, start, None, length=substeps)
     free = jnp.linalg.norm(whole[:2] - end[:2]) <= _FREE_SLACK
     result: jax.Array = jnp.where(free, whole, stepped)
+    return result
+
+
+# The share of a batch's bots whose tick move is split in one pass of `hull_moves`: the buffer holds
+# ceil(share x bots) of them, at least `SPLIT_BUFFER_MIN`. In level-0 rollouts on the official maps 0.3% to 1.2%
+# of the bots' moves are blocked (1.2% on tell and revolt). Each slot costs a split move every step whether it
+# is used or not (on the VM CPU, 8 slots for 128 bots add about 9% to the step), so the buffer holds about
+# twice the measured share, and a step with more blocked bots runs more passes.
+SPLIT_SHARE: Final = 0.02
+SPLIT_BUFFER_MIN: Final = 2
+
+
+def split_buffer(bots: int) -> int:
+    """The number of bots `hull_moves` splits in one pass, for a batch of `bots`."""
+    return max(1, min(bots, max(SPLIT_BUFFER_MIN, math.ceil(bots * SPLIT_SHARE))))
+
+
+def hull_moves(  # noqa: PLR0917
+    floors: Any,
+    free: Any,
+    map_ids: Any,
+    origins: Any,
+    starts: Any,
+    ends: Any,
+    heights: Any,
+    active: Any,
+    buffer: int | None = None,
+) -> jax.Array:
+    """`hull_move_substeps` for a batch of bots (leading axis): bot i moves from `starts[i]` toward `ends[i]` on
+    map `map_ids[i]`'s field (`floors`, `free`, origin `origins[i]`). Every bot gets one `hull_move`; only the
+    `active` bots whose move did not reach its end are moved again as `SUBSTEPS` parts, `buffer` of them at a
+    time, lowest index first, in as many passes as they need. Each bot ends where `hull_move_substeps` alone puts
+    it, whatever the other bots do."""
+    count = starts.shape[0]
+    size = split_buffer(count) if buffer is None else max(1, min(buffer, count))
+
+    def whole(m: Any, origin: Any, start: Any, end: Any, height: Any) -> jax.Array:
+        return hull_move((floors[m], free[m], origin), start, end, height)
+
+    def split(i: Any) -> jax.Array:
+        grid = (floors[map_ids[i]], free[map_ids[i]], origins[i])
+        part = (ends[i, :2] - starts[i, :2]) / SUBSTEPS
+
+        def one(here: jax.Array, _: Any) -> tuple[jax.Array, None]:
+            return hull_move(grid, here, here.at[:2].add(part), heights[i]), None
+
+        stepped, _ = jax.lax.scan(one, starts[i], None, length=SUBSTEPS)
+        result: jax.Array = stepped
+        return result
+
+    moved = jax.vmap(whole)(map_ids, origins, starts, ends, heights)
+    blocked = active & (jnp.linalg.norm(moved[:, :2] - ends[:, :2], axis=-1) > _FREE_SLACK)
+
+    def more(carry: tuple[jax.Array, jax.Array]) -> jax.Array:
+        going: jax.Array = jnp.any(carry[1])
+        return going
+
+    def one_pass(carry: tuple[jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
+        out, left = carry
+        (picked,) = jnp.nonzero(left, size=size, fill_value=count)
+        stepped = jax.vmap(split)(jnp.minimum(picked, count - 1))
+        # Unused slots point past the end and are dropped.
+        return out.at[picked].set(stepped, mode="drop"), left.at[picked].set(False, mode="drop")
+
+    result, _ = jax.lax.while_loop(more, one_pass, (moved, blocked))
     return result
 
 

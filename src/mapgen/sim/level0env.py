@@ -854,11 +854,20 @@ def teacher_view(state: Level0State, action: IntentArrays) -> jax.Array:
     return result
 
 
-def _step_one(state: Level0State, action: IntentArrays) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
-    """One step of an episode. An episode with a goal reward ends the step the bot first reaches the goal: it
-    is `done` from then on, the bot stays where it stopped and nothing more is paid."""
-    over = state.reached & (state.weights[2] > 0.0)
-    new, obs, reward, done, info = _play_step(state, action)
+def _over(state: Level0State) -> jax.Array:
+    """Whether the episode (or each episode of a batch) has ended on its goal reward."""
+    result: jax.Array = state.reached & (state.weights[..., 2] > 0.0)
+    return result
+
+
+def _step_one(
+    state: Level0State, motion: _Motion, positions: jax.Array
+) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
+    """One step of an episode, whose bots the motor moved as `motion` and the mover put at `positions` (learner,
+    target). An episode with a goal reward ends the step the bot first reaches the goal: it is `done` from then
+    on, the bot stays where it stopped and nothing more is paid."""
+    over = _over(state)
+    new, obs, reward, done, info = _play_step(state, motion, positions)
     held = state._replace(step=new.step, time=new.time)
     kept = {
         name: jax.tree.map(
@@ -883,7 +892,22 @@ def waypoint_reached(state: Level0State, position: jax.Array, wanted: jax.Array,
     return result
 
 
-def _play_step(state: Level0State, action: IntentArrays) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
+class _Motion(NamedTuple):
+    """An episode's step up to the mover: the motor's moves of both bots, before the hull or the nav ground
+    stops them."""
+
+    key: Any
+    history: Any
+    applied: IntentArrays
+    lag: Any
+    before: Any  # the learner's motor state before the step
+    learner: Any  # the learner's motor state after the motor, at the position it wants
+    target: Any  # the same for the target
+    crouch: Any  # whether the target crouches
+    style: Any  # the target's movement style
+
+
+def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
     key, k_lag, k_learner, k_target = jax.random.split(state.key, 4)
     history, applied, lag = _applied(state, action, k_lag)
     now = state.time
@@ -920,12 +944,43 @@ def _play_step(state: Level0State, action: IntentArrays) -> tuple[Level0State, O
         k_learner,
     )._replace(tracking_lag=before.tracking_lag)
     target = motor_step(target, target_intent, now, state.dt, agents, present, nowhere, no_walk, k_target)
+    return _Motion(key, history, applied, lag, before, learner, target, crouch, style)
+
+
+def _ground_batch(state: Level0State, motion: _Motion) -> jax.Array:
+    """Where the bots of every episode (batch x 2 x 3: learner, target) end the step: `grounded` for each, with
+    the hull's split move run only for the bots a wall blocked (`hullfield.hull_moves`)."""
+    batch = motion.learner.position.shape[0]
+    starts = jnp.stack([motion.before.position, state.motors.position[:, TARGET]], axis=1).reshape(-1, 3)
+    ends = jnp.stack([motion.learner.position, motion.target.position], axis=1).reshape(-1, 3)
+    crouched = jnp.stack([motion.applied.crouch, motion.crouch], axis=1).reshape(-1)
+    heights = jnp.where(crouched, hullfield.STANCE_HEIGHTS[1], hullfield.STANCE_HEIGHTS[0])
+    hull = hullfield.hull_moves(
+        state.hull_floors,
+        state.hull_free,
+        jnp.repeat(state.map_id, 2),
+        jnp.repeat(state.hull_origin, 2, axis=0),
+        starts,
+        ends,
+        heights,
+        jnp.repeat(state.has_hull & ~_over(state), 2),
+    ).reshape(batch, 2, 3)
+    nav = jax.vmap(lambda s, e: jax.vmap(lambda p: on_ground(s, p))(e), in_axes=(EPISODE_AXES, 0))(
+        state, ends.reshape(batch, 2, 3)
+    )
+    result: jax.Array = jnp.where(state.has_hull[:, None, None], hull, nav)
+    return result
+
+
+def _play_step(
+    state: Level0State, motion: _Motion, positions: jax.Array
+) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
+    key, history, _, lag, before, learner, target, _, style = motion
+    now = state.time
     # Nothing walks through a wall: the hull moves against the mesh, or onto the nav ground without one.
     learner_wanted, target_wanted = learner.position, target.position
-    learner = learner._replace(position=grounded(state, before.position, learner.position, applied.crouch))
-    target = target._replace(
-        position=grounded(state, jax.tree.map(lambda a: a[TARGET], state.motors).position, target.position, crouch)
-    )
+    learner = learner._replace(position=positions[0])
+    target = target._replace(position=positions[1])
     velocity = (learner.position - before.position) / state.dt
     view_rate = jnp.stack([_wrap(learner.yaw - before.yaw), learner.pitch - before.pitch]) / state.dt
     last = state.route.shape[0] - 1
@@ -977,9 +1032,11 @@ def _play_step(state: Level0State, action: IntentArrays) -> tuple[Level0State, O
 
 @jax.jit
 def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
-    new, obs, reward, done, info = jax.vmap(_step_one, in_axes=(EPISODE_AXES, 0), out_axes=(EPISODE_AXES, 0, 0, 0, 0))(
-        state, action
-    )
+    motion = jax.vmap(_motor_phase, in_axes=(EPISODE_AXES, 0))(state, action)
+    positions = _ground_batch(state, motion)
+    new, obs, reward, done, info = jax.vmap(
+        _step_one, in_axes=(EPISODE_AXES, 0, 0), out_axes=(EPISODE_AXES, 0, 0, 0, 0)
+    )(state, motion, positions)
     return StepResult(new, obs, reward, done, info)
 
 
