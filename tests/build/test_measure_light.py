@@ -252,7 +252,9 @@ def test_the_golden_file_sets_every_light_room_from_the_pooled_measurement() -> 
         for station in ("near", "far"):
             share = entries[f"light.{area}.{station}.shot_share"]
             first = entries[f"light.{area}.{station}.first_shot"]
-            assert share["status"] == first["status"] == "measured"
+            assert first["status"] == "measured"
+            # The share stays pending until the deployed builder's reader gives it.
+            assert share["status"] == "pending"
             assert "sha-5a05a30b2528" in share["reason"]
             assert "sha-5a05a30b2528" in first["reason"]
             # A check of 3 tries can show a share of 0 or 1, so the tolerance must reach both.
