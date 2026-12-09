@@ -1154,10 +1154,10 @@ void MeasureBegin(int client)
     if (!wall)
     {
         GrenadeAddTries();
-        FlashAddTries();
         DoorAddTries(firstWeapon);
         BreakAddTries(firstWeapon);
         PickupAddTries();
+        FlashAddTries();
         DamageAddTries();
         LadderAddTries();
         LeanAddTries();

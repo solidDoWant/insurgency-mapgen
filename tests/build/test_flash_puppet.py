@@ -74,7 +74,7 @@ def test_the_flash_step_is_planned_at_every_flash_station_and_angle_and_runs_in_
     assert step is not None
     assert listed[int(step.group(1))] == "flash"
     assert "return MEASURE_STEP_FLASH;" in _function(measure, "MeasureStepOf")
-    assert "GrenadeAddTries();\n        FlashAddTries();" in measure
+    assert "PickupAddTries();\n        FlashAddTries();" in measure
     assert "FlashAct(client, now, map, uid);" in measure
     assert "FlashView(client, angles);" in measure
     source = _flash_source()
