@@ -66,9 +66,20 @@ class BuilderImageTag(unittest.TestCase):
         self.assertEqual(self.tag(), f"sha-{sha[:12]}")
 
     def test_every_input_path_counts(self) -> None:
-        for path in ["images/builder/Dockerfile", "images/image.mk", ".tekton/images/x.yaml", "pyproject.toml"]:
+        for path in [
+            "images/builder/Dockerfile",
+            "images/image.mk",
+            ".tekton/images/builder-push.yaml",
+            ".tekton/images/generate.py",
+            "pyproject.toml",
+        ]:
             sha = self.commit(path, path)
             self.assertEqual(self.tag(), f"sha-{sha[:12]}", path)
+
+    def test_other_images_run_files_are_not_inputs(self) -> None:
+        sha = self.commit("src/a.py", "1")
+        self.commit(".tekton/images/client-push.yaml", "x")
+        self.assertEqual(self.tag(), f"sha-{sha[:12]}")
 
     def test_inputs_match_the_builder_image_run_filter(self) -> None:
         listed = re.search(r"INPUTS=\(\n(.*?)\n\)", SCRIPT_SRC.read_text(), re.S)

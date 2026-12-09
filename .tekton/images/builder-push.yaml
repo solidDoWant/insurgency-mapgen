@@ -14,11 +14,8 @@ metadata:
     pipelinesascode.tekton.dev/on-cel-expression: >-
       event == "push" &&
       target_branch == "master" &&
-      ("images/builder/***".pathChanged() || "images/image.mk".pathChanged() || ".tekton/images/***".pathChanged() || "src/***".pathChanged() || "pyproject.toml".pathChanged() || "uv.lock".pathChanged() || "packages/***".pathChanged() || "images/compile/bin/***".pathChanged())
+      ("images/builder/***".pathChanged() || "images/image.mk".pathChanged() || ".tekton/images/builder-*.yaml".pathChanged() || ".tekton/images/generate.py".pathChanged() || "src/***".pathChanged() || "pyproject.toml".pathChanged() || "uv.lock".pathChanged() || "packages/***".pathChanged() || "images/compile/bin/***".pathChanged())
     pipelinesascode.tekton.dev/max-keep-runs: "5"
-    # A newer run of the same PipelineRun makes an older pending or running one useless: only
-    # the newest commit's image and chart matter, and the old build holds a CI slot.
-    pipelinesascode.tekton.dev/cancel-in-progress: "true"
 spec:
   # Clones the repository and runs the image's Makefile. registrygate supplies the Harbor
   # credential; only the push runs' ServiceAccount (ci-release) may push.
@@ -57,9 +54,8 @@ spec:
           - name: output
             workspace: source
       - name: build
-        # A base-stage rebuild downloads every Ubuntu package from the snapshot host, which can take
-        # over an hour; the cluster default per task is 1h.
-        timeout: 2h50m
+        # A cold build takes about 7 to 11 minutes, a cached one 2 to 3.
+        timeout: 30m
         runAfter:
           - clone
         taskRef:
@@ -75,7 +71,7 @@ spec:
           - name: script
             value: |
               apk add --no-cache git >/dev/null
-              if sh ./scripts/ci/image-superseded.sh "$(params.revision)" images/builder images/image.mk .tekton/images src pyproject.toml uv.lock packages images/compile/bin; then
+              if sh ./scripts/ci/image-superseded.sh "$(params.revision)" images/builder images/image.mk .tekton/images/builder-*.yaml .tekton/images/generate.py src pyproject.toml uv.lock packages images/compile/bin; then
                 touch .git/superseded
                 exit 0
               fi
@@ -125,7 +121,7 @@ spec:
             value: |
               if [ -e .git/superseded ]; then exit 0; fi
               apk add --no-cache bash git helm >/dev/null
-              if sh ./scripts/ci/image-superseded.sh "$(params.revision)" images/builder images/image.mk .tekton/images src pyproject.toml uv.lock packages images/compile/bin; then
+              if sh ./scripts/ci/image-superseded.sh "$(params.revision)" images/builder images/image.mk .tekton/images/builder-*.yaml .tekton/images/generate.py src pyproject.toml uv.lock packages images/compile/bin; then
                 exit 0
               fi
               ./scripts/ci/publish-chart-run.sh "$(params.registry)" .git/registrygate-ca.crt
@@ -150,7 +146,7 @@ spec:
     - pipelineTaskName: publish-chart
       serviceAccountName: ci-release
   timeouts:
-    pipeline: 3h
+    pipeline: 1h
   workspaces:
     - name: registrygate-ca
       configMap:

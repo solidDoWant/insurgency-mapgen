@@ -15,9 +15,33 @@ def test_every_image_run_is_found() -> None:
     assert len(IMAGE_RUNS) == 6
 
 
-@pytest.mark.parametrize("path", IMAGE_RUNS, ids=lambda p: p.name)
-def test_image_runs_cancel_superseded_runs(path: Path) -> None:
+@pytest.mark.parametrize("path", [p for p in IMAGE_RUNS if "pull-request" in p.name], ids=lambda p: p.name)
+def test_image_pull_request_runs_cancel_superseded_runs(path: Path) -> None:
     assert f'{CANCEL}: "true"' in path.read_text()
+
+
+@pytest.mark.parametrize("path", [p for p in IMAGE_RUNS if "push" in p.name], ids=lambda p: p.name)
+def test_image_push_runs_are_never_cancelled(path: Path) -> None:
+    assert CANCEL not in path.read_text()
+
+
+@pytest.mark.parametrize("path", IMAGE_RUNS, ids=lambda p: p.name)
+def test_image_run_timeouts_fit_a_cold_build(path: Path) -> None:
+    text = path.read_text()
+    assert "timeout: 30m" in text
+    assert "pipeline: 1h" in text
+
+
+@pytest.mark.parametrize("image", ["client", "compile", "builder"])
+def test_image_runs_watch_only_their_own_run_files(image: str) -> None:
+    others = [i for i in ("client", "compile", "builder") if i != image]
+    for kind in ("pull-request", "push"):
+        text = (ROOT / f".tekton/images/{image}-{kind}.yaml").read_text()
+        assert ".tekton/images/***" not in text
+        assert f'".tekton/images/{image}-*.yaml".pathChanged()' in text
+        assert '".tekton/images/generate.py".pathChanged()' in text
+        for other in others:
+            assert f"{other}-*.yaml" not in text
 
 
 def test_pull_request_run_cancels_its_older_run() -> None:
@@ -48,7 +72,7 @@ def test_builder_pull_request_run_ignores_src_only_changes() -> None:
         "packages/***",
         "images/compile/bin/***",
         "images/image.mk",
-        ".tekton/images/***",
+        ".tekton/images/builder-*.yaml",
     ):
         assert f'"{path}".pathChanged()' in text
 

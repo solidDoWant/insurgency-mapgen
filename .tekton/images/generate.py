@@ -53,9 +53,8 @@ PIPELINE = '''\
           - name: output
             workspace: source
       - name: build
-        # A base-stage rebuild downloads every Ubuntu package from the snapshot host, which can take
-        # over an hour; the cluster default per task is 1h.
-        timeout: 2h50m
+        # A cold build takes about 7 to 11 minutes, a cached one 2 to 3.
+        timeout: 30m
         runAfter:
           - clone
         taskRef:
@@ -145,10 +144,7 @@ metadata:
       target_branch == "master" &&
 {action_check}      ({paths})
     pipelinesascode.tekton.dev/max-keep-runs: "5"
-    # A newer run of the same PipelineRun makes an older pending or running one useless: only
-    # the newest commit's image and chart matter, and the old build holds a CI slot.
-    pipelinesascode.tekton.dev/cancel-in-progress: "true"
-spec:
+{cancel}spec:
 {pipeline}  params:
     - name: repo_url
       value: "{{{{ repo_url }}}}"
@@ -162,7 +158,7 @@ spec:
     - name: target
       value: {target}
 {service_account}  timeouts:
-    pipeline: 3h
+    pipeline: 1h
   workspaces:
 {ca_workspace}    - name: source
       volumeClaimTemplate:
@@ -179,6 +175,15 @@ CA_WORKSPACE = '''\
     - name: registrygate-ca
       configMap:
         name: registrygate-ca
+'''
+
+# A newer pull request run makes an older pending or running one useless. A push run is never
+# cancelled: a build that finishes writes the shared layer cache, which every later build reads, and
+# a run whose commit master has already passed stops itself (SUPERSEDED).
+CANCEL = '''\
+    # A newer run of the same PipelineRun makes an older pending or running one useless: only
+    # the newest commit's image matters, and the old build holds a CI slot.
+    pipelinesascode.tekton.dev/cancel-in-progress: "true"
 '''
 
 # Marking a draft ready sends a pull_request event with the same commit: skip it, as the main
@@ -219,7 +224,9 @@ def pipeline_for(tag: str, with_chart: bool, inputs: list[str] | None = None) ->
 here = Path(__file__).parent
 for image in IMAGES:
     tag = ' IMAGE_TAG="sha-$(echo $(params.revision) | cut -c1-12)"' if image in ROOT_BUILT else ""
-    input_globs = [f"images/{image}/***", "images/image.mk", ".tekton/images/***", *ROOT_BUILT.get(image, [])]
+    # Only this image's own files: a change to another image's run or Dockerfile cannot affect it.
+    input_globs = [f"images/{image}/***", "images/image.mk", f".tekton/images/{image}-*.yaml",
+                   ".tekton/images/generate.py", *ROOT_BUILT.get(image, [])]
     # A change only to src/ cannot break the image build (the Dockerfile copies src/ wholesale and
     # the project install is a pure-Python sync), so pull requests skip it and the push run, which
     # still triggers on src/, checks the image after the merge.
@@ -255,4 +262,4 @@ for image in IMAGES:
         (here / name).write_text(RUN.format(
             image=image, pipeline=pipeline_for(tag, chart and push, inputs if push else None),
             paths=paths if push else pr_paths,
-            action_check=action_check, ca_workspace=ca_workspace, **values))
+            action_check=action_check, cancel="" if push else CANCEL, ca_workspace=ca_workspace, **values))

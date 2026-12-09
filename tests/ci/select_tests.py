@@ -2,7 +2,8 @@
 
 Usage: python3 -m tests.ci.select_tests [BASE]
 
-Prints one test file per line. A change to the CI config (`ci.yaml`, `Makefile`, `.tekton/`, the
+Prints one test file per line. A change under `.tekton/images/` selects the tests in `tests/build`.
+A change to the CI config (`ci.yaml`, `Makefile`, the rest of `.tekton/`, the
 dependency files) selects no test by itself: `tests/ci` checks its consistency and `master` runs the
 rest. A data file selects the tests whose source names it, and the tests that import the Python files
 that sit beside it. The tests of the split stages (`sim`, `solve`, ...) are never listed: those stages
@@ -53,6 +54,10 @@ def _is_test(file: str) -> bool:
     return bool(re.search(r"(^|/)(test_[^/]*|[^/]*_test)\.py$", file)) and file.startswith("tests/")
 
 
+def _test_files() -> list[str]:
+    return sorted(str(p.relative_to(sc.ROOT)) for p in _graph_files() if _is_test(str(p.relative_to(sc.ROOT))))
+
+
 def _sources() -> dict[str, str]:
     return {str(p.relative_to(sc.ROOT)): p.read_text() for p in _graph_files()}
 
@@ -97,6 +102,9 @@ def reached_tests(changed: list[str]) -> set[str]:
     sources: dict[str, str] | None = None
     relevant: set[str] = set()
     for file in changed:
+        if file.startswith(BUILD_RUN_DIR):
+            relevant |= {f for f in _test_files() if f.startswith(f"{BUILD_RUN_TESTS}/")}
+            continue
         if file in CONFIG_FILES or file.startswith(f"{sc.CONFIG_DIR}/") or _not_code(file):
             continue
         if file.endswith(".py") and (sc.ROOT / file).exists():
@@ -124,11 +132,16 @@ def affected(changed: list[str]) -> list[str]:
 # Files that change how every test runs without being imported by one, so a master run that sees them runs in full.
 FULL_RUN_FILES = {"ci.yaml", "Makefile", "uv.lock", "pyproject.toml", "flake.nix", "flake.lock", "tests/conftest.py"}
 FULL_RUN_PREFIXES = (".tekton/", "scripts/ci/", "tests/ci/")
+# The image runs and their generator affect only the image builds, which tests/build checks.
+BUILD_RUN_DIR = ".tekton/images/"
+BUILD_RUN_TESTS = "tests/build"
 
 
 def forces_full_run(file: str) -> bool:
     """Whether a changed file makes a master run cover every test: the CI config, the dependency files, the
     pytest configuration (any conftest.py) and the files this selector reads."""
+    if file.startswith(BUILD_RUN_DIR):
+        return False
     return file in FULL_RUN_FILES or file.startswith(FULL_RUN_PREFIXES) or Path(file).name == "conftest.py"
 
 
