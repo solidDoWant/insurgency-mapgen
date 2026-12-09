@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Final, Literal
 
 from mapgen.build.rules import ServerRules
 
@@ -543,6 +543,13 @@ class BuildSummary:
     schema_version: int = SCHEMA_VERSION
 
 
+# The ``options.json`` keys of an engine-check upload. The gateway's options model must have exactly these
+# fields, and a worker refuses a request that names any other key.
+ENGINE_CHECK_OPTION_KEYS: Final = frozenset(
+    {"map_name", "weapons", "theater", "damage", "damage_armour", "magazine_sequence"}
+)
+
+
 @dataclass
 class EngineCheckInput:
     """What the gateway hands to EngineCheck. The fixture's VMF and map script are already in the build folder."""
@@ -562,6 +569,10 @@ class EngineCheckInput:
     magazine_weapon: str | None = None
     magazine_upgrades: list[str] = field(default_factory=list)
     magazine_pattern: list[str] = field(default_factory=list)
+    # The ``options.json`` keys the upload set, and the builder image tag of the gateway that took it. A worker
+    # refuses a key it does not know; the workflow fails the build when the worker's tag differs.
+    option_keys: list[str] = field(default_factory=list)
+    gateway_builder_tag: str | None = None
     schema_version: int = SCHEMA_VERSION
 
 

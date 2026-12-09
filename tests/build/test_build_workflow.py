@@ -29,6 +29,8 @@ from mapgen.build.models import (
     BuildSummary,
     CompileInput,
     CompileResult,
+    EngineCheckInput,
+    EngineCheckResult,
     ObjectiveCheck,
     ObjectiveStage,
     PlaytestInput,
@@ -39,7 +41,7 @@ from mapgen.build.models import (
     TheaterRecord,
 )
 from mapgen.build.summary import summary_json, write_summary
-from mapgen.build.workflow import Baseline, BuildMap, playtest_timeout
+from mapgen.build.workflow import Baseline, BuildMap, EngineCheck, playtest_timeout
 from tests.build.temporal_server import start_test_server
 
 OK_ROUND = RoundResult(minutes=15.0, end_reason="round_win", kills=40, stuck_events=3, bots=12)
@@ -524,3 +526,43 @@ def test_a_map_result_error_still_gives_the_queue_seconds() -> None:
 def test_a_build_whose_activities_report_no_start_has_no_queue_seconds() -> None:
     summary, _ = run(Fakes())
     assert summary.queue_seconds is None
+
+
+async def run_engine_check(result: EngineCheckResult, gateway_tag: str | None) -> BuildSummary:
+    @activity.defn(name="engine_check")
+    async def engine_check(_: EngineCheckInput) -> EngineCheckResult:
+        return result
+
+    @activity.defn(name="write_summary")
+    async def write(_: SummaryInput) -> None:
+        return None
+
+    env = await start_test_server()
+    worker = Worker(env.client, task_queue=TASK_QUEUE, workflows=[EngineCheck], activities=[engine_check, write])
+    async with env, worker:
+        build_id = f"build-{uuid.uuid4().hex[:26].upper()}"
+        check = EngineCheckInput(
+            build_id=build_id, map_name="fixture_measure", weapons={}, gateway_builder_tag=gateway_tag
+        )
+        summary: BuildSummary = await env.client.execute_workflow(
+            "EngineCheck", check, id=build_id, task_queue=TASK_QUEUE, result_type=BuildSummary
+        )
+        return summary
+
+
+@pytest.mark.parametrize("worker_tag", ["sha-oldoldoldold", None])
+def test_an_engine_check_from_another_builder_image_fails_the_build_and_names_both_tags(
+    worker_tag: str | None,
+) -> None:
+    summary = asyncio.run(run_engine_check(EngineCheckResult(status="ok", builder_tag=worker_tag), "sha-newnewnewnew"))
+    assert summary.state == "failed"
+    assert summary.failure == "engine_check_failed"
+    assert "sha-newnewnewnew" in summary.errors[0]
+    assert (worker_tag or "unknown") in summary.errors[0]
+
+
+def test_an_engine_check_from_the_gateways_builder_image_succeeds() -> None:
+    summary = asyncio.run(
+        run_engine_check(EngineCheckResult(status="ok", builder_tag="sha-newnewnewnew"), "sha-newnewnewnew")
+    )
+    assert summary.state == "succeeded"

@@ -183,6 +183,17 @@ async def _engine_check(check: EngineCheckInput, summary: BuildSummary) -> None:
     summary.engine_runs = result.runs
     summary.builder_tag = result.builder_tag
     summary.files += result.files
+    if check.gateway_builder_tag is not None and result.builder_tag != check.gateway_builder_tag:
+        # A worker from another image may have skipped runs it does not know, so its result is not the check's.
+        _fail(
+            summary,
+            "engine_check_failed",
+            [
+                f"the engine check ran on builder {result.builder_tag or 'unknown'}, but the gateway runs "
+                f"{check.gateway_builder_tag}; wait for the deploy to finish and build again"
+            ],
+        )
+        return
     if result.status == "ok":
         summary.state = "succeeded"
     elif result.status == "compile_failed":

@@ -67,6 +67,7 @@ from mapgen.build.models import (
     DIRECTOR_WAVE_SECONDS,
     DIRECTOR_WAVE_SECONDS_MAX,
     DIRECTOR_WAVE_SECONDS_MIN,
+    ENGINE_CHECK_OPTION_KEYS,
     PUPPETS_MAX,
     BuildInput,
     BuildKind,
@@ -358,6 +359,11 @@ class EngineCheckOptions(pydantic.BaseModel):
         except ec.EngineCheckError as error:
             raise ValueError(f"weapons: {error}") from error
         return value
+
+
+# The worker refuses keys outside this list, so the model and the list must not drift apart.
+if frozenset(EngineCheckOptions.model_fields) != ENGINE_CHECK_OPTION_KEYS:
+    raise RuntimeError("EngineCheckOptions fields differ from ENGINE_CHECK_OPTION_KEYS")
 
 
 class UploadError(ValueError):
@@ -732,6 +738,8 @@ async def _post_engine_check(request: web.Request) -> web.Response:
         magazine_weapon=None if options.magazine_sequence is None else options.magazine_sequence.weapon,
         magazine_upgrades=[] if options.magazine_sequence is None else options.magazine_sequence.upgrades,
         magazine_pattern=[] if options.magazine_sequence is None else options.magazine_sequence.pattern,
+        option_keys=sorted(options.model_fields_set),
+        gateway_builder_tag=builder_tag(os.environ),
     )
     await request.app[_CLIENT].start_workflow(
         "EngineCheck", check, id=build_id, task_queue=task_queue_for("engine_check", os.environ)
