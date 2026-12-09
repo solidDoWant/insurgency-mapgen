@@ -200,10 +200,18 @@ def test_the_light_and_flash_lines_of_the_fixture_log_read_into_their_sections()
     assert [(row["sight"], row["blinded"]) for row in flash] == [("blocked", "no"), ("clear", "yes")]
 
 
-def test_the_golden_file_lists_the_light_and_flash_values_as_pending() -> None:
+def test_the_golden_file_records_the_light_values_and_leaves_the_flash_values_pending() -> None:
     golden = Path(__file__).parent.parent / "fixtures" / "engine_golden.json"
     entries = {entry["name"]: entry for entry in json.loads(golden.read_text(encoding="utf-8"))["values"]}
-    names = [f"light.{area}.{q}" for area in ("dark", "medium", "bright") for q in ("shot", "first_shot")]
+    for area in ("dark", "medium", "bright"):
+        shot = entries[f"light.{area}.shot"]
+        assert (shot["status"], shot["expected"]) == ("measured", "yes")
+        first = entries[f"light.{area}.first_shot"]
+        assert first["status"] == "measured"
+        # Single tries measured from 0.046 s to 15.031 s; any median of them must pass.
+        for seconds in (0.046, 15.031):
+            assert abs(seconds - first["expected"]) <= first["tolerance"]
+    names = []
     for sight in ("clear", "blocked"):
         for distance in ("200.0", "600.0", "1200.0"):
             for angle in ("0.0", "45.0", "90.0", "180.0"):
