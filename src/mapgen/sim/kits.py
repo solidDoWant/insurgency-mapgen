@@ -12,7 +12,8 @@ Calibration plays with the same weapons as the engine baselines, so the fit comp
 `kit_guns` turns the weapon names into `mapgen.sim.guns.Gun` rows. A weapon whose reload times are not
 measured yet takes them from a measured weapon of the same class (`STAND_INS`); `stand_ins` lists the
 weapons that did, and `report_block` marks them ``stand-in`` in the calibration report. It also lists the
-stock class kit primaries too (`loadout.kit_primaries`).
+stock class kit primaries too (`loadout.kit_primaries`). A weapon with no measured rack time takes the rack time of
+the same stand-in (`rack_stand_ins`), also marked ``stand-in`` in the report.
 """
 
 from __future__ import annotations
@@ -44,7 +45,7 @@ DEFENDER_SPLIT: Final = (
     "defenders are spread over the weapons in proportion to their gun kills in the baselines; a kill share is"
     " not a carry share, because a better gun kills more often"
 )
-# A weapon with no measured reload times takes them from this measured weapon of the same class.
+# A weapon with no measured reload times or rack time takes them from this measured weapon of the same class.
 STAND_INS: Final[Mapping[str, str]] = {
     "weapon_m16a4": "weapon_m4a1",
     "weapon_mk18": "weapon_m4a1",
@@ -102,9 +103,20 @@ def stand_ins(weapons: Sequence[str], table: Mapping[str, Gun] = GUNS) -> dict[s
     return out
 
 
+def rack_stand_ins(weapons: Sequence[str], table: Mapping[str, Gun] = GUNS) -> dict[str, str]:
+    """The weapons among `weapons` that take their rack time from a stand-in, with that stand-in."""
+    return {
+        weapon: STAND_INS[weapon]
+        for weapon in sorted(set(weapons))
+        if table[weapon].rack is None and weapon in STAND_INS and table[STAND_INS[weapon]].rack is not None
+    }
+
+
 def kit_guns(weapons: Sequence[str], table: Mapping[str, Gun] = GUNS) -> list[Gun]:
-    """One `Gun` per weapon name: the table's row, with a stand-in's reload times where its own are missing."""
+    """One `Gun` per weapon name: the table's row, with a stand-in's reload times and rack time where its own
+    are missing."""
     swaps = stand_ins(weapons, table)
+    racks = rack_stand_ins(weapons, table)
     guns = []
     for weapon in weapons:
         gun = table[weapon]
@@ -114,18 +126,22 @@ def kit_guns(weapons: Sequence[str], table: Mapping[str, Gun] = GUNS) -> list[Gu
                 gun,
                 **{name: getattr(source, name) for name in _RELOAD_FIELDS if getattr(gun, name) is None},
             )
+        if weapon in racks:
+            gun = replace(gun, rack=table[racks[weapon]].rack)
         guns.append(gun)
     return guns
 
 
 def missing_racks(weapons: Sequence[str], table: Mapping[str, Gun] = GUNS) -> list[str]:
-    """The weapons among `weapons` with no measured rack time, sorted. Racking takes no stand-in for it."""
-    return sorted({weapon for weapon in weapons if table[weapon].rack is None})
+    """The weapons among `weapons` with no rack time, measured or from a stand-in, sorted."""
+    racks = rack_stand_ins(weapons, table)
+    return sorted({weapon for weapon in weapons if table[weapon].rack is None and weapon not in racks})
 
 
 def report_block(table: Mapping[str, Gun] = GUNS) -> dict[str, object]:
     """The kits for a calibration report: the attackers' weapons by slot, the defenders' kill counts, and each
-    weapon that plays with a stand-in's reload times, marked ``stand-in``, with the fields taken from it."""
+    weapon that plays with a stand-in's reload times, marked ``stand-in``, with the fields taken from it, and
+    each weapon that plays with a stand-in's rack time, marked ``stand-in`` with the weapon it comes from."""
     weapons = [*ATTACKER_KITS, *(name for name, _ in DEFENDER_KILLS), *(w for w in kit_primaries() if w in table)]
     return {
         "attackers": list(ATTACKER_KITS),
@@ -138,6 +154,9 @@ def report_block(table: Mapping[str, Gun] = GUNS) -> dict[str, object]:
                 "status": "stand-in",
             }
             for weapon, source in stand_ins(weapons, table).items()
+        },
+        "racks": {
+            weapon: {"from": source, "status": "stand-in"} for weapon, source in rack_stand_ins(weapons, table).items()
         },
     }
 
@@ -152,6 +171,7 @@ __all__ = [
     "kit_guns",
     "kit_primaries",
     "missing_racks",
+    "rack_stand_ins",
     "report_block",
     "stand_ins",
 ]

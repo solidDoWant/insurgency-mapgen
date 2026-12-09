@@ -22,7 +22,8 @@ Sources of the filled values:
   take it from ``tests/fixtures/engine_golden.json`` (``rack.<weapon>.give.wait.ready``);
   ``weapon_m14``, ``weapon_m16a4``, ``weapon_mk18`` and ``weapon_mp5`` from the operator's measurement run
   ``/workspace/ops-logs/1452/run1/measure.json`` (builder ``sha-b031433df843``), which the regular engine
-  check does not repeat. A weapon with no measured rack keeps ``None``; with racking on it refuses the run
+  check does not repeat. A weapon with no measured rack keeps ``None`` and plays with a stand-in's
+  (`mapgen.sim.kits.rack_stand_ins`); with racking on, a weapon with neither refuses the run
   (`mapgen.sim.kits.missing_racks`).
 
 Spread, pellets, the range cutoff and the friendly-fire factor (`Gun.spread`, `Gun.pellets`, `Gun.cutoff`,
