@@ -289,3 +289,44 @@ def test_a_passage_as_wide_as_the_hull_is_passed_wherever_the_grid_falls_on_its_
 def test_a_passage_narrower_than_the_hull_stays_left_out() -> None:
     sim = with_hull_links(_yard("yard_coop").sim, _corridor(20.0, 0.0))
     assert (20, 21) in sim.blocked_links
+
+
+def _flat_grid(nx: int, ny: int, wall_column: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    floors = np.full((nx, ny, 4), -np.inf, np.float32)
+    free = np.zeros((nx, ny, 4), np.float32)
+    floors[:, :, 0] = 0.0
+    free[:, :, 0] = 500.0
+    # A column of cells without floor is solid: no hull fits there.
+    floors[wall_column, :, 0] = -np.inf
+    free[wall_column, :, 0] = 0.0
+    return floors, free, np.zeros(2, np.float32)
+
+
+def test_walks_compile_for_few_shapes_however_many_fields_and_batches_there_are() -> None:
+    hullroutes._walk_links.clear_cache()  # type: ignore[attr-defined]
+    rng = np.random.default_rng(3)
+    calls = 0
+    for nx, ny in [(40, 60), (55, 61), (90, 130), (101, 77), (150, 200), (33, 250)]:
+        grid = _flat_grid(nx, ny, wall_column=nx // 2)
+        for count in (1, 2, 3, 5, 9, 17):
+            starts = np.zeros((count, 3), np.float32)
+            starts[:, :2] = rng.uniform(40, 8 * min(nx, ny) - 40, (count, 2))
+            ends = starts + np.array([16.0, 0.0, 0.0], np.float32)
+            walked = hullroutes._walked(grid, starts, ends, 16)
+            expected = np.asarray(
+                hullroutes._walk_links(
+                    *(jnp.asarray(g) for g in grid), jnp.asarray(starts), jnp.asarray(ends), strides=16
+                )
+            )
+            assert (walked == expected).all()
+            calls += 1
+    # The unpadded reference calls above compile per shape; count only the padded ones.
+    hullroutes._walk_links.clear_cache()  # type: ignore[attr-defined]
+    for nx, ny in [(40, 60), (55, 61), (90, 130), (101, 77), (150, 200), (33, 250)]:
+        for count in (1, 2, 3, 5, 9, 17):
+            starts = np.zeros((count, 3), np.float32)
+            starts[:, :2] = 100.0
+            hullroutes._walked(_flat_grid(nx, ny, 3), starts, starts + 8.0, 16)
+    assert calls == 36
+    compiled = hullroutes._walk_links._cache_size()  # type: ignore[attr-defined]
+    assert compiled <= 1
