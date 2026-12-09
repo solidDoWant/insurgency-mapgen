@@ -523,7 +523,7 @@ def grounded(state: Level0State, start: jax.Array, end: jax.Array, crouched: jax
     nav ground (`on_ground`)."""
     height = jnp.where(crouched, hullfield.STANCE_HEIGHTS[1], hullfield.STANCE_HEIGHTS[0])
     hull = hullfield.hull_move_substeps(
-        (state.hull_floors[state.map_id], state.hull_free[state.map_id], state.hull_origin), start, end, height
+        (state.hull_floors, state.hull_free, state.hull_origin, state.map_id), start, end, height
     )
     result: jax.Array = jnp.where(state.has_hull, hull, on_ground(state, end))
     return result

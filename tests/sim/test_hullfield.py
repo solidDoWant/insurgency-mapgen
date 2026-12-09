@@ -21,7 +21,6 @@ from mapgen.sim.hullfield import (
     hull_move_substeps,
     hull_moves,
     link_passable,
-    split_buffer,
 )
 
 STAND, CROUCH, PRONE = STANCE_HEIGHTS
@@ -275,7 +274,7 @@ def test_a_free_tick_ends_where_one_move_puts_it() -> None:
 _STAIRS = tuple((20.0 + 8.0 * (k - 1), -200.0, 0.0, 200.0, 200.0, 8.0 * k) for k in range(1, 9))
 
 
-def _batch_moves(field: HullField, starts: np.ndarray, ends: np.ndarray, buffer: int | None = None) -> np.ndarray:
+def _batch_moves(field: HullField, starts: np.ndarray, ends: np.ndarray) -> np.ndarray:
     count = len(starts)
     out = hull_moves(
         jnp.asarray(field.floors)[None],
@@ -286,7 +285,6 @@ def _batch_moves(field: HullField, starts: np.ndarray, ends: np.ndarray, buffer:
         jnp.asarray(ends, jnp.float32),
         jnp.full(count, STAND, jnp.float32),
         jnp.ones(count, jnp.bool_),
-        buffer,
     )
     return np.asarray(out)
 
@@ -301,27 +299,29 @@ def _walk_up_the_stairs(field: HullField, ys: list[float], ticks: int) -> np.nda
     return np.stack(path, axis=1)
 
 
-def test_a_bots_path_is_the_same_alone_and_among_more_blocked_bots_than_one_split_pass_holds() -> None:
+def test_a_bots_path_is_the_same_alone_and_among_many_blocked_bots() -> None:
     field = _field(*_STAIRS)
     others = [float(y) for y in np.linspace(-150.0, 150.0, 39)]
-    assert split_buffer(len(others) + 1) < len(others) + 1
     alone = _walk_up_the_stairs(field, [0.0], 4)[0]
-    # The bot comes last in the batch, so the split passes reach it only after every other blocked bot.
+    # The bot comes last in a batch where every other bot is blocked on the stairs in the same tick.
     crowded = _walk_up_the_stairs(field, [*others, 0.0], 4)[-1]
     assert alone.tobytes() == crowded.tobytes()
     assert alone[-1][2] > 3 * STEP_HEIGHT
 
 
-@pytest.mark.parametrize("blocked", [3, 4])
-def test_every_blocked_bot_gets_the_split_move_when_the_blocked_bots_fill_or_overflow_the_buffer(
-    blocked: int,
-) -> None:
+@pytest.mark.parametrize("blocked", [1, 4])
+def test_every_blocked_bot_of_a_batch_gets_the_split_move_and_a_free_bot_the_whole_move(blocked: int) -> None:
     field = _field(*_STAIRS)
     grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
-    starts = np.array([[0.0, -100.0 + 50.0 * k, 0.0] for k in range(blocked)], np.float32)
-    ends = starts + np.array([24.0, 0.0, 0.0], np.float32)
+    on_stairs = [[0.0, -100.0 + 50.0 * k, 0.0] for k in range(blocked)]
+    # A bot on open ground, walking away from the stairs, is not blocked.
+    starts = np.array([*on_stairs, [-100.0, 0.0, 0.0]], np.float32)
+    ends = starts + np.array([[24.0, 0.0, 0.0]] * blocked + [[-24.0, 0.0, 0.0]], np.float32)
     alone = [
         np.asarray(hull_move_substeps(grid, jnp.asarray(s), jnp.asarray(e), jnp.float32(STAND)))
         for s, e in zip(starts, ends, strict=True)
     ]
-    assert np.array_equal(_batch_moves(field, starts, ends, buffer=3), np.stack(alone))
+    moved = _batch_moves(field, starts, ends)
+    assert np.array_equal(moved, np.stack(alone))
+    assert all(m[2] > STEP_HEIGHT for m in moved[:blocked])
+    assert np.array_equal(moved[-1], _move(field, list(starts[-1]), list(ends[-1])))

@@ -21,7 +21,6 @@ Hull sizes come from the Insurgency server's view vectors (`g_InsViewVectors`, s
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -200,21 +199,27 @@ def _layers(
     return found
 
 
-def _fits(grid: tuple[Any, Any, Any], z: Any, xy: Any, height: Any, rise: Any) -> tuple[Any, Any]:
+def _fits(grid: tuple[Any, ...], z: Any, xy: Any, height: Any, rise: Any) -> tuple[Any, Any]:
     """Whether a hull of `height` with its feet near `z` fits with its centre at `xy`, and the floor it then
-    stands on: the highest floor under the footprint at most `rise` above `z`."""
-    floors, free, origin = grid
+    stands on: the highest floor under the footprint at most `rise` above `z`. `grid` is a field's floors, free
+    heights and origin, or the floors and free heights of several maps (map first), the origin and the map."""
+    floors, free, origin = grid[:3]
+    nx, ny = floors.shape[-3], floors.shape[-2]
     span = round(2 * HULL_HALF_WIDTH / CELL) + 1
     base = jnp.floor((xy - HULL_HALF_WIDTH - origin) / CELL).astype(jnp.int32) + 1
     ii = base[0] + jnp.arange(span)
     jj = base[1] + jnp.arange(span)
-    inside = ((ii >= 0) & (ii < floors.shape[0]))[:, None] & ((jj >= 0) & (jj < floors.shape[1]))[None, :]
+    inside = ((ii >= 0) & (ii < nx))[:, None] & ((jj >= 0) & (jj < ny))[None, :]
     # The grid points under the footprint: the window of `span` points may reach past its far side.
     near = (origin[0] + ii * CELL <= xy[0] + HULL_HALF_WIDTH)[:, None] & (
         origin[1] + jj * CELL <= xy[1] + HULL_HALF_WIDTH
     )[None, :]
-    f = floors[jnp.clip(ii, 0, floors.shape[0] - 1)[:, None], jnp.clip(jj, 0, floors.shape[1] - 1)[None, :]]
-    room = free[jnp.clip(ii, 0, free.shape[0] - 1)[:, None], jnp.clip(jj, 0, free.shape[1] - 1)[None, :]]
+    cells = (jnp.clip(ii, 0, nx - 1)[:, None], jnp.clip(jj, 0, ny - 1)[None, :])
+    # A grid of several maps (a fourth entry, the map's index) is read in place: slicing out the map's field
+    # first lets XLA copy the whole field for every bot.
+    at = cells if len(grid) == 3 else (grid[3], *cells)
+    f = floors[at]
+    room = free[at]
     f = jnp.where(inside[..., None], f, -jnp.inf)
     reach = (f <= z + rise) & near[..., None]
     support = jnp.max(jnp.where(reach, f, -jnp.inf))
@@ -231,7 +236,7 @@ def _fits(grid: tuple[Any, Any, Any], z: Any, xy: Any, height: Any, rise: Any) -
     return ~solid & ~wall & ~low & jnp.all(inside | ~near), support
 
 
-def hull_move(grid: tuple[Any, Any, Any], start: Any, end: Any, height: Any, rise: Any = STEP_HEIGHT) -> jax.Array:
+def hull_move(grid: tuple[Any, ...], start: Any, end: Any, height: Any, rise: Any = STEP_HEIGHT) -> jax.Array:
     """Where a hull of `height` that stands at `start` (feet, 3) and moves toward `end` (x and y used) ends
     the tick, on the field `grid` (its floors, free heights and origin): the whole move, else the move along x
     only, else along y only, else a part of the move (`_PARTS`, so a hull comes up close to a wall), else
@@ -266,36 +271,26 @@ SUBSTEPS: Final = 2
 _FREE_SLACK: Final = 1e-2
 
 
-def hull_move_substeps(
-    grid: tuple[Any, Any, Any], start: Any, end: Any, height: Any, substeps: int = SUBSTEPS
-) -> jax.Array:
+def _split_move(grid: tuple[Any, ...], start: Any, end: Any, height: Any, substeps: int) -> jax.Array:
+    """The `substeps` moves of an equal part of the move from `start` toward `end`, each from where the last
+    ended. Unrolled, not a loop: a loop on the device would read the field again on every pass."""
+    part = (end[:2] - start[:2]) / substeps
+    here = start
+    for _ in range(substeps):
+        here = hull_move(grid, here, here.at[:2].add(part), height)
+    result: jax.Array = here
+    return result
+
+
+def hull_move_substeps(grid: tuple[Any, ...], start: Any, end: Any, height: Any, substeps: int = SUBSTEPS) -> jax.Array:
     """`hull_move` from `start` toward `end`, and when that move does not reach `end` (a wall blocked it or it
     slid), the `substeps` moves of an equal part of it instead, each from where the last ended. A free move ends
     where `hull_move` puts it."""
     whole = hull_move(grid, start, end, height)
-    part = (end[:2] - start[:2]) / substeps
-
-    def one(here: jax.Array, _: Any) -> tuple[jax.Array, None]:
-        return hull_move(grid, here, here.at[:2].add(part), height), None
-
-    stepped, _ = jax.lax.scan(one, start, None, length=substeps)
+    stepped = _split_move(grid, start, end, height, substeps)
     free = jnp.linalg.norm(whole[:2] - end[:2]) <= _FREE_SLACK
     result: jax.Array = jnp.where(free, whole, stepped)
     return result
-
-
-# The share of a batch's bots whose tick move is split in one pass of `hull_moves`: the buffer holds
-# ceil(share x bots) of them, at least `SPLIT_BUFFER_MIN`. In level-0 rollouts on the official maps 0.3% to 1.2%
-# of the bots' moves are blocked (1.2% on tell and revolt). Each slot costs a split move every step whether it
-# is used or not (on the VM CPU, 8 slots for 128 bots add about 9% to the step), so the buffer holds about
-# twice the measured share, and a step with more blocked bots runs more passes.
-SPLIT_SHARE: Final = 0.02
-SPLIT_BUFFER_MIN: Final = 2
-
-
-def split_buffer(bots: int) -> int:
-    """The number of bots `hull_moves` splits in one pass, for a batch of `bots`."""
-    return max(1, min(bots, max(SPLIT_BUFFER_MIN, math.ceil(bots * SPLIT_SHARE))))
 
 
 def hull_moves(  # noqa: PLR0917
@@ -307,45 +302,23 @@ def hull_moves(  # noqa: PLR0917
     ends: Any,
     heights: Any,
     active: Any,
-    buffer: int | None = None,
 ) -> jax.Array:
     """`hull_move_substeps` for a batch of bots (leading axis): bot i moves from `starts[i]` toward `ends[i]` on
-    map `map_ids[i]`'s field (`floors`, `free`, origin `origins[i]`). Every bot gets one `hull_move`; only the
-    `active` bots whose move did not reach its end are moved again as `SUBSTEPS` parts, `buffer` of them at a
-    time, lowest index first, in as many passes as they need. Each bot ends where `hull_move_substeps` alone puts
-    it, whatever the other bots do."""
-    count = starts.shape[0]
-    size = split_buffer(count) if buffer is None else max(1, min(buffer, count))
+    map `map_ids[i]`'s field (`floors`, `free`, origin `origins[i]`). The `active` bots whose whole move did not
+    reach its end take the `SUBSTEPS` split move; the others keep the whole move.
 
-    def whole(m: Any, origin: Any, start: Any, end: Any, height: Any) -> jax.Array:
-        return hull_move((floors[m], free[m], origin), start, end, height)
+    Every bot computes both moves and keeps one. On the GPU this is one pass of fused kernels a tick: splitting
+    only the blocked bots needs a loop whose condition goes to the host on every pass, and in a GPU profile of
+    level-0 training about a fifth of the bots were blocked in each step, so the loop ran about ten passes. Each
+    bot ends where `hull_move_substeps` alone puts it, whatever the other bots do."""
 
-    def split(i: Any) -> jax.Array:
-        grid = (floors[map_ids[i]], free[map_ids[i]], origins[i])
-        part = (ends[i, :2] - starts[i, :2]) / SUBSTEPS
+    def both(m: Any, origin: Any, start: Any, end: Any, height: Any) -> tuple[jax.Array, jax.Array]:
+        grid = (floors, free, origin, m)
+        return hull_move(grid, start, end, height), _split_move(grid, start, end, height, SUBSTEPS)
 
-        def one(here: jax.Array, _: Any) -> tuple[jax.Array, None]:
-            return hull_move(grid, here, here.at[:2].add(part), heights[i]), None
-
-        stepped, _ = jax.lax.scan(one, starts[i], None, length=SUBSTEPS)
-        result: jax.Array = stepped
-        return result
-
-    moved = jax.vmap(whole)(map_ids, origins, starts, ends, heights)
+    moved, stepped = jax.vmap(both)(map_ids, origins, starts, ends, heights)
     blocked = active & (jnp.linalg.norm(moved[:, :2] - ends[:, :2], axis=-1) > _FREE_SLACK)
-
-    def more(carry: tuple[jax.Array, jax.Array]) -> jax.Array:
-        going: jax.Array = jnp.any(carry[1])
-        return going
-
-    def one_pass(carry: tuple[jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
-        out, left = carry
-        (picked,) = jnp.nonzero(left, size=size, fill_value=count)
-        stepped = jax.vmap(split)(jnp.minimum(picked, count - 1))
-        # Unused slots point past the end and are dropped.
-        return out.at[picked].set(stepped, mode="drop"), left.at[picked].set(False, mode="drop")
-
-    result, _ = jax.lax.while_loop(more, one_pass, (moved, blocked))
+    result: jax.Array = jnp.where(blocked[:, None], stepped, moved)
     return result
 
 
