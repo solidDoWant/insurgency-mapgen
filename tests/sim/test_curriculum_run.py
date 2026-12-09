@@ -27,6 +27,7 @@ from mapgen.sim.curriculum_trainer import CurriculumRun
 from mapgen.sim.grenadestage import GrenadeEnvironment
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.trainer import TrainConfig, read_config
+from tests.conftest import trim_heap
 from tests.sim.test_grenadeexam import FLOOR, WALL, _config
 
 REPO = Path(__file__).resolve().parents[2]
@@ -70,6 +71,7 @@ def _release_compiled_programs() -> Iterator[None]:
     yield
     jax.clear_caches()  # type: ignore[no-untyped-call]
     gc.collect()
+    trim_heap()
 
 
 def _folder(path: Path) -> Path:
