@@ -17,9 +17,6 @@ from mapgen.sim.level2stage import LEVEL2, Level2Environment
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.trainer import TrainConfig, TrainerError
 
-# The three heaviest files share a worker, so two of them never hold their memory at once.
-pytestmark = pytest.mark.xdist_group("sim_pipeline_heavy")
-
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint"
 
 
