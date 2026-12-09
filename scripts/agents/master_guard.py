@@ -255,6 +255,11 @@ def closed_issues(body: str) -> list[int]:
     return sorted({int(n) for n in CLOSING_RE.findall(body or "")})
 
 
+def verdict_tests(verdict: dict) -> list[str]:
+    """The sorted failing test ids a "test" verdict names, over all its stages."""
+    return sorted({t for stage in verdict.get("stages", []) for t in stage["tests"]})
+
+
 def failure_text(verdict: dict) -> str:
     lines = []
     for stage in verdict.get("stages", []):
@@ -508,6 +513,7 @@ class MasterGuard:
                 "issues": issues,
                 "run": verdict["run"],
                 "url": verdict["url"],
+                "tests": verdict_tests(verdict),
             }
 
     def revert_failed(self, sha: str, merged: dict, verdict: dict, err: Exception) -> None:
@@ -537,6 +543,29 @@ class MasterGuard:
             if verdict["kind"] in ("success", "test"):
                 return verdict
         return None
+
+    def revert_worked(self, commits: list[str], revert: dict, verdict: dict) -> bool:
+        """True when a failed judging run does not show the revert failed, and logs why.
+
+        Either none of the tests the revert was for failed (a different, new failure: the normal path handles it),
+        or the newest finished master run passed every stage."""
+        original, now = set(revert.get("tests") or []), set(verdict_tests(verdict))
+        named = original and all(s["tests"] for s in verdict.get("stages", []))
+        if named and not original & now:
+            self.log("master_guard", action=f"revert PR #{revert['pr']} worked: its run failed other tests only")
+            return True
+        for sha in commits:
+            newest = classify(self.gh.commit_check_runs(sha))
+            if newest["kind"] in ("success", "test"):
+                if newest["kind"] == "success":
+                    self.log(
+                        "master_guard",
+                        action=f"revert PR #{revert['pr']} worked: a newer run passed",
+                        run=newest["run"],
+                    )
+                    return True
+                break
+        return False
 
     def follow_revert(self, commits: list[str]) -> None:
         """Waits for the revert PR to merge and for master's run on it; stops on a failed one."""
@@ -570,6 +599,8 @@ class MasterGuard:
         self.state["revert"] = None
         if verdict["kind"] == "success":
             self.log("master_guard", action=f"revert PR #{revert['pr']} turned master green")
+            return
+        if self.revert_worked(commits, revert, verdict):
             return
         body = (
             f"The scheduler reverted {revert['reverted_sha'][:10]} after master's push run failed a test, and "
