@@ -983,6 +983,8 @@ class Trainer:
                 "bots": 2,
                 "actions": codes,
                 "keyframes": keyframes,
+                # The height of each bot at every tick, so a player never draws a line between keyframes.
+                "heights": np.round(np.stack([position[:, episode, 2], target[:, episode, 2]], axis=1), 2).tolist(),
                 **{k: v for k, v in source.items() if k != "area_ids"},
             }
             name = f"step-{state.step:08d}.episode-{episode}{LIGHT_SUFFIX}"

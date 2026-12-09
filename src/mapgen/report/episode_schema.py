@@ -3,7 +3,8 @@
 **Light record** (`replays/step-N.episode-K.light.json`, schema `episode-light/1`): just enough to re-run the
 episode exactly. `seed`, `episode` (its index in the exam batch), `checkpoint_step`, `commit`, `dt` (seconds
 per tick), `bots` (how many), `actions` (one list per tick, one integer per bot: the action the policy chose)
-and `keyframes` (about one per second: `tick` and one `[x, y, z]` per bot, to check a re-run against). A
+and `keyframes` (about one per second: `tick` and one `[x, y, z]` per bot, to check a re-run against)
+and, when present, `heights` (one `[z, ...]` per bot for every tick). A
 record of 60 ticks of 4 bots is about 0.5 KB of actions and 1 KB of keyframes before compression, so a
 checkpoint with 8 exam episodes holds about 12 KB, and writing it adds no measurable time to an exam.
 
@@ -59,6 +60,14 @@ def validate_light(record: Any) -> None:
         _need(
             isinstance(tick, list) and len(tick) == bots and all(_is_int(a) for a in tick),
             "one action per bot per tick",
+        )
+    heights = record.get("heights")
+    if heights is not None:
+        _need(
+            isinstance(heights, list)
+            and len(heights) == len(actions)
+            and all(isinstance(h, list) and len(h) == bots and all(_is_num(c) for c in h) for h in heights),
+            "heights hold one number per bot for every tick",
         )
     keyframes = record.get("keyframes")
     _need(isinstance(keyframes, list), "keyframes must be a list")

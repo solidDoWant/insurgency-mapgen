@@ -83,7 +83,7 @@ MESH_SUFFIX: Final = ".simmesh.npz"
 MAP_SUFFIX: Final = ".simmap.json"
 # The saved regions of one sample, beside the run; bump the version when the sampler's output changes.
 CACHE_SCHEMA: Final = "sim_region_sample"
-CACHE_VERSION: Final = 3
+CACHE_VERSION: Final = 4
 # Every STRATUM_PERIOD-th region is anchored at an edge of the kind in STRATA at that position of the cycle, so the
 # regions hold ladders and drops (a random anchor seldom lands near one). A kind no map of the side has is skipped.
 STRATUM_PERIOD: Final = 6
@@ -94,6 +94,10 @@ _MAP_NAME: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
 # Points along each side of the grid that stands for the places in an area.
 SIGHT_GRID: Final = 5
+# How far above an area's height the downward probe for its floor starts (above a stair's rise, below a ceiling),
+# and how far below it a floor still counts as the area's.
+FLOOR_REACH_UP: Final = 24.0
+FLOOR_REACH_DOWN: Final = 64.0
 
 
 def area_bounds(area: SimArea) -> npt.NDArray[np.float64]:
@@ -133,6 +137,8 @@ class Region:
     # region without a collision mesh: its areas then see each other as a whole, as `visible` says.
     bounds: npt.NDArray[np.float32] | None = None
     sight: npt.NDArray[np.bool_] | None = None
+    # N x G x G: the height of the floor under each point of the area's grid (as `grid_points`), from the mesh.
+    floors: npt.NDArray[np.float32] | None = None
 
     @property
     def name(self) -> str:
@@ -154,6 +160,7 @@ class RegionSource:
         self.mesh = mesh
         self._sight: dict[tuple[int, int], bool] = {}
         self._grid_sight: dict[tuple[int, int], npt.NDArray[np.bool_]] = {}
+        self._floor_grid: dict[int, npt.NDArray[np.float64]] = {}
         self._graph = sim.graph("human")
         self._digest: str | None = None
 
@@ -195,6 +202,37 @@ class RegionSource:
             segments[:, 1] = points + np.array([0.0, 0.0, eye_height(by_id[area])])
             self._grid_sight[key] = self.mesh.visible_many(segments).reshape(SIGHT_GRID, SIGHT_GRID)
         return self._grid_sight[key]
+
+    def floor_grid(self, area: int) -> npt.NDArray[np.float64]:
+        """G x G: the height of the mesh floor under each point of the grid over area `area`. Each point starts
+        from the height of the area's own surface there (bilinear between its corners) and takes the first mesh
+        surface below a point `FLOOR_REACH_UP` above that, within `FLOOR_REACH_DOWN` of it; the area's own height
+        where there is none. Needs a collision mesh."""
+        assert self.mesh is not None
+        if area not in self._floor_grid:
+            area_ = next(a for a in self.sim.areas if a.id == area)
+            points = grid_points(area_)
+            x0, y0, x1, y1 = area_bounds(area_)
+            corners = np.array(area_.corners, np.float64)
+            # Which corner stands at each corner of the rectangle, by place, so the order of `corners` is moot.
+            heights = [
+                float(corners[np.argmin(np.hypot(corners[:, 0] - x, corners[:, 1] - y)), 2])
+                for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+            ]
+            u = (points[:, 0] - x0) / max(x1 - x0, 1e-6)
+            v = (points[:, 1] - y0) / max(y1 - y0, 1e-6)
+            base = (
+                heights[0] * (1 - u) * (1 - v)
+                + heights[1] * u * (1 - v)
+                + heights[2] * u * v
+                + heights[3] * (1 - u) * v
+            )
+            probes = points.copy()
+            probes[:, 2] = base + FLOOR_REACH_UP
+            found = self.mesh.floor_below(probes)
+            ok = np.isfinite(found) & (found >= base - FLOOR_REACH_DOWN)
+            self._floor_grid[area] = np.where(ok, found, base).reshape(SIGHT_GRID, SIGHT_GRID)
+        return self._floor_grid[area]
 
     def _cast(self, pairs: list[tuple[int, int]]) -> list[bool]:
         sim = self.sim
@@ -243,11 +281,12 @@ def _region(source: RegionSource, name: str, anchor: int, radius: float, max_are
             for pair in ((local[a], local[b]), (local[b], local[a])):
                 if kinds.get(pair, "walk") == "walk":
                     kinds[pair] = data.get("kind", "walk")
-    bounds = sight = None
+    bounds = sight = floors = None
     if source.mesh is not None:
+        floors = np.array([source.floor_grid(a) for a in ids], np.float32)
         bounds = np.array([area_bounds(by_id[a]) for a in ids], np.float32)
         sight = np.array([[source.grid_sees(t, a) for a in ids] for t in ids], np.bool_)
-    return Region(name, anchor, ids, centers, neighbors, visible, kinds, bounds, sight)
+    return Region(name, anchor, ids, centers, neighbors, visible, kinds, bounds, sight, floors)
 
 
 def _edge_starts(source: RegionSource, kind: str) -> list[int]:
@@ -326,6 +365,9 @@ def _encode(regions: tuple[Region, ...], key: str) -> bytes:
             "neighbors": [list(n) for n in r.neighbors],
             "visible": [[bool(x) for x in v] for v in r.visible],
             "edge_kinds": [[a, b, k] for (a, b), k in sorted(r.edge_kinds.items())],
+            "bounds": None if r.bounds is None else [[float(x) for x in b] for b in r.bounds],
+            "sight": None if r.sight is None else r.sight.astype(int).tolist(),
+            "floors": None if r.floors is None else [[[float(x) for x in row] for row in g] for g in r.floors],
         }
         for r in regions
     ]
@@ -348,6 +390,9 @@ def _decode(raw: bytes, key: str) -> tuple[Region, ...] | None:
                 tuple(tuple(int(i) for i in n) for n in r["neighbors"]),
                 np.array(r["visible"], np.bool_),
                 {(int(a), int(b)): str(k) for a, b, k in r["edge_kinds"]},
+                None if r["bounds"] is None else np.array(r["bounds"], np.float32),
+                None if r["sight"] is None else np.array(r["sight"], np.bool_),
+                None if r["floors"] is None else np.array(r["floors"], np.float32),
             )
             for r in document["regions"]
         )

@@ -290,3 +290,13 @@ def test_the_recorded_trajectories_carry_one_return_per_episode(tmp_path: Path) 
         returns = document["returns"]
         assert len(returns) == len(document["bot"])
         assert abs(float(np.mean(returns)) - exam["training"]["policy"]["return"]) < 1e-3
+
+
+def test_a_light_record_holds_every_ticks_height_as_the_replay_track_has_it(tmp_path: Path) -> None:
+    folder = _run_dir(tmp_path, "run")
+    trainer.train(folder)
+    replay = json.loads((folder / "replays/step-00000020.json").read_text())
+    light = json.loads((folder / "replays/step-00000020.episode-1.light.json").read_text())
+    assert len(light["heights"]) == len(light["actions"]) == len(replay["bot"][1])
+    assert [h[0] for h in light["heights"]] == [p[2] for p in replay["bot"][1]]
+    assert [h[1] for h in light["heights"]] == [p[2] for p in replay["target_track"][1]]
