@@ -61,7 +61,7 @@ from mapgen.sim.jaxmotor import (
 from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.micromaps import JITTER, SPACING, MicroMap, micro_maps, split
 from mapgen.sim.ranges import RANGE_BUCKETS, RANGE_NAMES
-from mapgen.sim.regions import SIGHT_GRID, Region, RegionSource, sample_regions
+from mapgen.sim.regions import LINK_SAMPLES, SIGHT_GRID, Region, RegionSource, sample_regions
 from mapgen.sim.settings import DEFAULT_KNOBS
 from mapgen.sim.terrain import edge_terrain
 
@@ -268,6 +268,8 @@ class Level0State(NamedTuple):
     bounds: Any  # A x 4: each area's rectangle (min x, min y, max x, max y)
     floors: Any  # A x G x G: the floor height under each grid point of each area (the centre's height without a mesh)
     links: Any  # A x D: the areas next to each area, -1 where none
+    # A x D x LINK_SAMPLES: the floor height at evenly spaced points along each link, from the area to its neighbour
+    link_floors: Any
     half_width: Any  # the ground's half width along a link and around a centre, units
     # M x A x A x G x G: whether the eye in area i of each map sees an eye at each grid point of area j (shared)
     sight: Any
@@ -396,8 +398,15 @@ def _map_arrays(maps: tuple[MicroMap | Region, ...]) -> tuple[np.ndarray, ...]:
     bounds = np.zeros((len(maps), areas, 4), np.float32)
     sight = np.ones((len(maps), areas, areas, SIGHT_GRID, SIGHT_GRID), np.bool_)
     floors = np.zeros((len(maps), areas, SIGHT_GRID, SIGHT_GRID), np.float32)
+    link_floors = np.zeros((len(maps), areas, degree, LINK_SAMPLES), np.float32)
+    along = np.linspace(0.0, 1.0, LINK_SAMPLES, dtype=np.float32)
     for i, m in enumerate(maps):
         centers[i, : len(m.centers)] = m.centers
+        # Without a mesh the floor of a link runs straight from one centre height to the other.
+        heights = np.asarray(m.centers, np.float32)[:, 2]
+        for a, near in enumerate(m.neighbors):
+            for j, b in enumerate(near):
+                link_floors[i, a, j] = heights[a] + (heights[b] - heights[a]) * along
         floors[i, : len(m.centers)] = np.asarray(m.centers, np.float32)[:, 2, None, None]
         counts[i] = len(m.centers)
         for a, near in enumerate(m.neighbors):
@@ -412,8 +421,12 @@ def _map_arrays(maps: tuple[MicroMap | Region, ...]) -> tuple[np.ndarray, ...]:
                 bounds[i, :n] = m.bounds
                 if m.floors is not None:
                     floors[i, :n] = m.floors
+            if m.link_floors is not None:
+                for a, near in enumerate(m.neighbors):
+                    link_floors[i, a, : len(near)] = m.link_floors[a, : len(near)]
     half_width = np.asarray([_half_width(m) for m in maps], np.float32)
-    return centers, neighbors, counts, visible, bounds, sight, half_width, _terrain_array(maps, degree, areas), floors
+    terrain = _terrain_array(maps, degree, areas)
+    return centers, neighbors, counts, visible, bounds, sight, half_width, terrain, floors, link_floors
 
 
 # Units of ground distance one unit of height difference is worth when two strips are equally near.
@@ -423,8 +436,9 @@ HEIGHT_TIE: Final = 1e-3
 def on_ground(state: Level0State, point: jax.Array) -> jax.Array:
     """`point` moved to the nearest place of the walkable ground (the strips along the links and the discs at
     the area centres); a point on the ground stays where it is in x and y. Its height is the ground's height
-    under it: the height of the centres, blended along a strip, so a bot never hangs above a floor or sinks
-    into a stair. Where strips overlap (a stair over a landing) the one nearest the bot's own height is used."""
+    under it: over an area, its floor grid; on a strip, the floor read along the link (`link_floor_at`), so a
+    bot never hangs in the air over a drop or sinks into a stair. Where strips overlap (a stair over a landing)
+    the one nearest the bot's own height is used."""
     count = state.area_count
     here = jnp.arange(state.centers.shape[0]) < count
     start = state.centers[:, None, :2]
@@ -436,15 +450,31 @@ def on_ground(state: Level0State, point: jax.Array) -> jax.Array:
     offset = point[:2] - nearest
     distance = jnp.linalg.norm(offset, axis=-1)
     pulled = nearest + offset * (jnp.minimum(state.half_width, distance) / jnp.maximum(distance, 1e-6))[..., None]
-    start_z = state.centers[:, None, 2]
-    end_z = jnp.where(state.links >= 0, state.centers[jnp.maximum(state.links, 0)][..., 2], start_z)
-    floor = start_z + (end_z - start_z) * t
+    floor = jnp.where(state.links >= 0, link_floor_at(state.link_floors, t), state.centers[:, None, 2])
     cost = jnp.where(here[:, None], jnp.maximum(distance - state.half_width, 0.0), jnp.inf)
     best = jnp.argmin(cost + HEIGHT_TIE * jnp.abs(floor - point[2]))
     chosen = pulled.reshape(-1, 2)[best]
     moved = point.at[:2].set(jnp.where(cost.reshape(-1)[best] > 0.0, chosen, point[:2]))
     inside, grid_z = _area_floor(state, moved)
     return moved.at[2].set(jnp.where(inside, grid_z, floor.reshape(-1)[best]))
+
+
+# A rise between two floor samples of a link up to this many units is a slope or a stair, and the floor is blended
+# between them; a bigger one is a ledge, and a point between them stands on the nearer sample's floor.
+STEP_HEIGHT: Final = 18.0
+
+
+def link_floor_at(samples: Any, t: Any) -> Any:
+    """The floor height at fraction `t` (0 at the area, 1 at its neighbour) of each link, from its samples
+    (`... x LINK_SAMPLES`, evenly spaced, ends included)."""
+    last = samples.shape[-1] - 1
+    u = t * last
+    k = jnp.minimum(jnp.floor(u).astype(jnp.int32), last - 1)
+    f = u - k
+    z0 = jnp.take_along_axis(samples, k[..., None], axis=-1)[..., 0]
+    z1 = jnp.take_along_axis(samples, k[..., None] + 1, axis=-1)[..., 0]
+    blended = z0 + (z1 - z0) * f
+    return jnp.where(jnp.abs(z1 - z0) <= STEP_HEIGHT, blended, jnp.where(f < 0.5, z0, z1))
 
 
 def _area_floor(state: Level0State, point: jax.Array) -> tuple[jax.Array, jax.Array]:
@@ -998,8 +1028,10 @@ def _draw(key: jax.Array, config: Level0Config, buckets: jax.Array) -> tuple[Lev
     """`config.batch` new episodes from `key` with the range bucket of each, and which of them found no area in
     their bucket. No validity rule."""
     arrays = _map_arrays(config.maps())
-    table, count_of = _edge_table(arrays[-2])
-    centers, neighbors, counts, visible, bounds, sight, half_width, terrain, floors = (jnp.asarray(a) for a in arrays)
+    table, count_of = _edge_table(arrays[7])
+    centers, neighbors, counts, visible, bounds, sight, half_width, terrain, floors, link_floors = (
+        jnp.asarray(a) for a in arrays
+    )
     shares = jnp.asarray([config.terrain_shares.get(k, 0.0) for k in TERRAIN_KINDS], jnp.float32)
     ranges = jnp.asarray([config.knob_ranges[name] for name in KNOBS], jnp.float32)
     route_points, history = _route_points(config), _history_length(config)
@@ -1056,6 +1088,7 @@ def _draw(key: jax.Array, config: Level0Config, buckets: jax.Array) -> tuple[Lev
         bounds=bounds[map_id],
         floors=floors[map_id],
         links=neighbors[map_id],
+        link_floors=link_floors[map_id],
         half_width=half_width[map_id],
         sight=sight,
         seen_times=jnp.full((batch, seen), jnp.nan, jnp.float32),
