@@ -59,6 +59,9 @@ class Gun:
     Each round fires `pellets` pellets in a cone of half-angle `spread` (radians). A round reaches no
     target beyond `cutoff` units (`None`: no cutoff). `friendly` scales the chance that a round hits a
     teammate near the line of fire.
+
+    `drop_partial`: a magazine reload throws the old magazine away with its rounds instead of keeping it
+    (the ``weapon_mod_speed_reload`` upgrade, `with_upgrade`).
     """
 
     cycle: float | None
@@ -78,6 +81,7 @@ class Gun:
     cutoff: float | None = None
     friendly: float = 0.0
     rack: float | None = None
+    drop_partial: bool = False
 
     def missing(self) -> tuple[str, ...]:
         """The fields the engagement model needs that are not measured yet."""
@@ -87,6 +91,27 @@ class Gun:
         else:
             needed = ("cycle", "magazine", "spares", "chamber", "tactical", "empty")
         return tuple(f.name for f in fields(self) if f.name in needed and getattr(self, f.name) is None)
+
+
+# The weapon upgrades that change a magazine reload: the theater ``reload_speed`` (the reload time is divided
+# by it) and whether the reload drops the old magazine. The engine check of the TUG 3.9 theater measured
+# both: quick reload keeps the partial magazine, speed reload drops it. Nothing in either theater refills one.
+RELOAD_UPGRADES: Final[Mapping[str, tuple[float, bool]]] = {
+    "perk_quick_reload": (1.5, False),
+    "weapon_mod_speed_reload": (2.0, True),
+}
+
+
+def with_upgrade(gun: Gun, upgrade: str) -> Gun:
+    """`gun` with a reload upgrade: its magazine reloads are `reload_speed` times faster, and speed reload
+    drops the partial magazine. Raises KeyError for an upgrade that does not change reloads."""
+    speed, drop = RELOAD_UPGRADES[upgrade]
+    return replace(
+        gun,
+        tactical=None if gun.tactical is None else gun.tactical / speed,
+        empty=None if gun.empty is None else gun.empty / speed,
+        drop_partial=gun.drop_partial or drop,
+    )
 
 
 _VALUES: Final = theater_values.load()

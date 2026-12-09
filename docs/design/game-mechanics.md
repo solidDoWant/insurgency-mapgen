@@ -1158,6 +1158,8 @@ The seventh rack run of the operator (builder `sha-b09c88812625`) measured racki
 
 For a weapon with magazines, the game keeps one list of round counts, one number for each magazine that the player carries. A tactical reload takes the **fullest** magazine from this list and puts the old clip back in the list as a magazine. The evidence is `measure.json` of `measure14`: `next_magazine` has `rule` `fullest`. For the m4a1 the plugin wrote magazines of 29, 30 and 28 rounds. After the tactical reload the clip held 30 rounds, and the list held 29, 28 and the old clip of 17. The ump45 and the m249 show the same result. An empty reload takes one magazine and keeps none: the number of magazines goes down by one.
 
+Upgrades change this (engine check on the TUG 3.9 theater, fire 5, reload, fire 10, reload; logs in `/workspace/ops-logs/2073/`). With no upgrade and with `perk_quick_reload` (`reload_speed` 1.5) the partial magazine goes back to the list with its rounds: 30, 30, 30 become 30, 30, 24 and then 30, 24, 20, and nothing is refilled. With `weapon_mod_speed_reload` (`reload_speed` 2.0) the reload drops the partial magazine: 30, 30, 30 become 30, 30 and then 30. The key `ammo_clip/lose_rounds_reload` changes nothing: the M9 keeps its partial magazines. The simulator models both upgrades in `mapgen.sim.guns.with_upgrade` (`Gun.drop_partial` and the faster reload).
+
 ### Drops and pickups
 
 The engine check of the operator (builder `sha-8d21b765e8f9`) measured drops and pickups on `fixture_measure`. A killed player dropped the item. The puppet held a `weapon_m4a1` and pressed use at the item from 5 distances. The values are `pickup`, `pickup_load`, `drop_life` and `drop_limit` in `measure.json`.
