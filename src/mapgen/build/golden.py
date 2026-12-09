@@ -39,6 +39,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from mapgen.build import aim_range_check
+from mapgen.build.measure_light import DEFAULT_STATION as LIGHT_DEFAULT_STATION
 
 SCHEMA_VERSION = 1
 STATUSES = ("known_failure", "measured", "pending")
@@ -96,10 +97,13 @@ _LISTS = (
     ("ladder", ("direction",), ("speed", "mount", "dismount", "eye_low", "eye_high", "fires", "aims")),
     ("ladder_exit", ("input",), ("left", "speed")),
     ("crouch_gap", ("stance",), ("lowest_passed", "highest_blocked")),
-    ("light", ("area",), ("shot", "first_shot")),
+    ("light", ("area", "station"), ("shot", "first_shot")),
     ("flash", ("sight", "distance", "angle"), ("duration", "alpha")),
 )
 _SLIDE_THRESHOLDS = ("sprint", "gap")
+# Row keys that a measure document written before the key existed leaves out, with the value that the
+# absence means: a light row without a station is from the near station, as a light line without one is.
+_KEY_DEFAULTS = {("light", "station"): LIGHT_DEFAULT_STATION}
 
 
 class GoldenError(ValueError):
@@ -146,7 +150,7 @@ def flatten(document: Mapping[str, object]) -> dict[str, Value]:
     ``drop_limit.WEAPON.remaining|capped``;
     ``ladder.DIRECTION.speed|mount|dismount|eye_low|eye_high|fires|aims``; ``ladder_exit.INPUT.left|speed``;
     ``crouch_eye``; ``crouch_gap.STANCE.lowest_passed|highest_blocked``;
-    ``light.AREA.shot|first_shot``; ``flash.SIGHT.DISTANCE.ANGLE.duration|alpha``.
+    ``light.AREA.STATION.shot|first_shot``; ``flash.SIGHT.DISTANCE.ANGLE.duration|alpha``.
     """
     out: dict[str, object] = {}
     apex = document.get("jump_apex")
@@ -157,7 +161,7 @@ def flatten(document: Mapping[str, object]) -> dict[str, Value]:
         out["crouch_eye"] = crouch_eye.get("value")
     for section, keys, quantities in _LISTS:
         for row in _rows(document, section):
-            prefix = ".".join([section, *(str(row.get(key)) for key in keys)])
+            prefix = ".".join([section, *(str(row.get(key, _KEY_DEFAULTS.get((section, key)))) for key in keys)])
             for quantity in quantities:
                 out[f"{prefix}.{quantity}"] = row.get(quantity)
     control = document.get("fire_control")

@@ -41,9 +41,43 @@ def test_a_light_row_gives_the_median_time_to_the_first_shot_in_each_area() -> N
         light_line(area="bright", seconds="0.5"),
     ]
     assert section(lines, "light") == [
-        {"area": "bright", "tries": 1, "shot": "yes", "first_shot": 0.5, "distance": 800.0, "watch": 10.0},
-        {"area": "dark", "tries": 3, "shot": "yes", "first_shot": 4.5, "distance": 800.0, "watch": 12.0},
+        {
+            "area": "bright",
+            "station": "near",
+            "tries": 1,
+            "shot": "yes",
+            "first_shot": 0.5,
+            "distance": 800.0,
+            "watch": 10.0,
+        },
+        {
+            "area": "dark",
+            "station": "near",
+            "tries": 3,
+            "shot": "yes",
+            "first_shot": 4.5,
+            "distance": 800.0,
+            "watch": 12.0,
+        },
     ]
+
+
+def test_the_near_and_far_stations_of_an_area_give_their_own_rows() -> None:
+    lines = [
+        light_line(area="dark", station="far", distance="2400", seconds="-1"),
+        light_line(area="dark", station="near", distance="768", seconds="2.0"),
+        light_line(area="dark", station="far", distance="2400", seconds="6.0"),
+    ]
+    rows = section(lines, "light")
+    assert [(r["area"], r["station"], r["tries"], r["shot"], r["first_shot"], r["distance"]) for r in rows] == [
+        ("dark", "far", 2, "mixed", 6.0, 2400.0),
+        ("dark", "near", 1, "yes", 2.0, 768.0),
+    ]
+
+
+def test_a_light_line_without_a_station_is_from_the_near_station() -> None:
+    (row,) = section([light_line(area="medium")], "light")
+    assert row["station"] == "near"
 
 
 def test_the_first_shot_counts_only_the_tries_in_which_the_bot_fired() -> None:
@@ -68,6 +102,8 @@ def test_a_first_shot_at_the_end_of_the_watch_reads() -> None:
     "changes",
     [
         {"area": "dusk"},
+        {"station": "middle"},
+        {"station": ""},
         {"seconds": "10.01"},
         {"seconds": "-2"},
         {"seconds": "-0.5"},
@@ -167,8 +203,8 @@ def test_the_light_and_flash_values_are_golden_values() -> None:
         flash_line(distance="600", angle="45", sight="0", duration="1.5", alpha="128"),
     ]
     values = flatten(read_measurements(lines, CLASSES))
-    assert values["light.dark.shot"] == "yes"
-    assert values["light.dark.first_shot"] == 4.0
+    assert values["light.dark.near.shot"] == "yes"
+    assert values["light.dark.near.first_shot"] == 4.0
     assert values["flash.blocked.600.0.45.0.duration"] == 1.5
     assert values["flash.blocked.600.0.45.0.alpha"] == 128.0
 
@@ -193,9 +229,10 @@ def test_the_light_and_flash_lines_of_the_fixture_log_read_into_their_sections()
     light, flash = doc["light"], doc["flash"]
     assert isinstance(light, list)
     assert isinstance(flash, list)
-    assert [(row["area"], row["shot"], row["first_shot"]) for row in light] == [
-        ("bright", "yes", 0.75),
-        ("dark", "no", None),
+    assert [(row["area"], row["station"], row["shot"], row["first_shot"]) for row in light] == [
+        ("bright", "near", "yes", 0.75),
+        ("dark", "far", "yes", 6.5),
+        ("dark", "near", "no", None),
     ]
     assert [(row["sight"], row["blinded"]) for row in flash] == [("blocked", "no"), ("clear", "yes")]
 
@@ -204,16 +241,25 @@ def test_the_golden_file_records_the_light_values_and_leaves_the_flash_values_pe
     golden = Path(__file__).parent.parent / "fixtures" / "engine_golden.json"
     entries = {entry["name"]: entry for entry in json.loads(golden.read_text(encoding="utf-8"))["values"]}
     for area in ("dark", "medium", "bright"):
-        shot = entries[f"light.{area}.shot"]
+        shot = entries[f"light.{area}.near.shot"]
         assert (shot["status"], shot["expected"]) == ("measured", "yes")
-        first = entries[f"light.{area}.first_shot"]
+        first = entries[f"light.{area}.near.first_shot"]
         assert first["status"] == "measured"
         # Single tries measured from 0.046 s to 15.031 s; any median of them must pass.
         for seconds in (0.046, 15.031):
             assert abs(seconds - first["expected"]) <= first["tolerance"]
-    names = []
+    # The far station has not been measured yet.
+    names = [f"light.{area}.far.{q}" for area in ("dark", "medium", "bright") for q in ("shot", "first_shot")]
     for sight in ("clear", "blocked"):
         for distance in ("200.0", "600.0", "1200.0"):
             for angle in ("0.0", "45.0", "90.0", "180.0"):
                 names += [f"flash.{sight}.{distance}.{angle}.{q}" for q in ("duration", "alpha")]
     assert all(entries[name]["status"] == "pending" for name in names)
+
+
+def test_a_light_row_without_a_station_counts_as_the_near_station_in_the_golden_values() -> None:
+    # A measure document from a build worker that predates the station field.
+    document = {"light": [{"area": "dark", "tries": 2, "shot": "yes", "first_shot": 4.0, "distance": 768.0}]}
+    values = flatten(document)
+    assert values["light.dark.near.shot"] == "yes"
+    assert values["light.dark.near.first_shot"] == 4.0

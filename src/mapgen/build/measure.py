@@ -147,8 +147,9 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   ``mapgen.build.measure_lean``.
 - ``hitgroup``: for each stance and view (``front`` or ``side``) that the puppet scanned, the grid of hit
   groups that rays cast at it met, and the area of each hit group; see ``mapgen.build.measure_hitgroup``.
-- ``light``: for each lit area (``dark``, ``medium`` or ``bright``) that the puppet stood in, whether a stock
-  bot fired at it and the median seconds to its first shot; see ``mapgen.build.measure_light``.
+- ``light``: for each lit area (``dark``, ``medium`` or ``bright``) that the puppet stood in and each bot
+  station (``near`` or ``far``), whether a stock bot fired at it and the median seconds to its first shot;
+  see ``mapgen.build.measure_light``.
 - ``flash``: for each sight, distance and view angle of a flashbang, whether it blinded the puppet and the
   median flash duration and alpha that the game set on it; see ``mapgen.build.measure_light``.
 - ``magazine_sequence``: for each pattern of shots and reloads that the magazine run played with one weapon
@@ -195,6 +196,7 @@ from mapgen.build.measure_hitgroup import FIELDS as HITGROUP_FIELDS
 from mapgen.build.measure_hitgroup import HitGroupError, HitGroups
 from mapgen.build.measure_lean import FIELDS as LEAN_FIELDS
 from mapgen.build.measure_lean import Lean, LeanError
+from mapgen.build.measure_light import DEFAULT_STATION as LIGHT_DEFAULT_STATION
 from mapgen.build.measure_light import FIELDS as LIGHT_FIELDS
 from mapgen.build.measure_light import KINDS as LIGHT_KINDS
 from mapgen.build.measure_light import Light, LightError
@@ -378,7 +380,7 @@ _FIELDS = {
 }
 # Fields a line may leave out, with the value that the absence means. A plugin that writes no ``full``
 # field only logs reloads that loaded a full magazine.
-_DEFAULTS = {"reload": {"full": "1"}}
+_DEFAULTS = {"reload": {"full": "1"}, "light": {"station": LIGHT_DEFAULT_STATION}}
 
 
 class MeasureError(ValueError):
