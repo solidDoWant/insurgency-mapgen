@@ -85,6 +85,8 @@ MESH_SCHEMA: Final = "sim_region_mesh"
 MESH_VERSION: Final = 1
 MESH_SUFFIX: Final = ".simmesh.npz"
 MAP_SUFFIX: Final = ".simmap.json"
+# The export check's report of a map (`mapgen.sim.export_check`), beside its simulator map files.
+CHECK_SUFFIX: Final = ".simcheck.json"
 # The saved regions of one sample, beside the run; bump the version when the sampler's output changes.
 CACHE_SCHEMA: Final = "sim_region_sample"
 CACHE_VERSION: Final = 6
@@ -570,20 +572,34 @@ def write_mesh(path: Path, mesh: CollisionMesh) -> None:
 def export_sources(corpus: Path, out: Path, names: Collection[str] = STOCK_MAPS) -> list[Path]:
     """Write, for each corpus map in `names`, what `load_exported_sources` reads into `out`: the simulator map
     files (`<map>.simmap.json`, `<map>.simvis.npy`, `<map>.simray.npy`) and the collision mesh with the static
-    props applied (`<map>.simmesh.npz`, with a mark on each face that comes from a prop). Copies no file of the
-    corpus. Returns the files written, sorted."""
+    props applied (`<map>.simmesh.npz`, with a mark on each face that comes from a prop), and the export check's
+    report (`<map>.simcheck.json`, `mapgen.sim.export_check`). Copies no file of the corpus. Returns the files
+    written, sorted.
+
+    Raises `RegionError`, after writing every map, when the check fails on any map, naming each reason."""
+    from mapgen.geometry.collision import unknown_brush_classes  # noqa: PLC0415 - only the export reads the BSP
+    from mapgen.model.bsp_file import open_bsp  # noqa: PLC0415
+    from mapgen.sim.export_check import check_export, failures  # noqa: PLC0415 - it imports this module
+
     written: list[Path] = []
+    reasons: list[str] = []
     for name in sorted(names):
         mesh_path = _map_file(out, name, MESH_SUFFIX)
+        check_path = _map_file(out, name, CHECK_SUFFIX)
         sim, mesh = _corpus_source(corpus, name)
         if sim.map_name != name:
             raise RegionError(f"the simulator map of {name!r} is named {sim.map_name!r}")
+        report = check_export(sim, mesh, unknown_brush_classes(open_bsp(_map_file(corpus / name, name, ".bsp"))))
         out.mkdir(parents=True, exist_ok=True)
         map_path = write_sim_map(sim, out)
         write_mesh(mesh_path, mesh)
-        written += [map_path, visibility_path(map_path), mesh_path]
+        check_path.write_text(json.dumps(report, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+        written += [map_path, visibility_path(map_path), mesh_path, check_path]
         if sim.ray_visibility is not None:
             written.append(ray_visibility_path(map_path))
+        reasons += failures(report)
+    if reasons:
+        raise RegionError("the export check failed; do not train on these files:\n" + "\n".join(reasons))
     return sorted(written)
 
 
@@ -645,6 +661,7 @@ def load_exported_sources(folder: Path, names: Collection[str] = STOCK_MAPS) -> 
 
 
 __all__ = [
+    "CHECK_SUFFIX",
     "LONG_MAX_AREAS",
     "LONG_RADIUS",
     "MAX_AREAS",

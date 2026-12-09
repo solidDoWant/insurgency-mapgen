@@ -9,9 +9,12 @@ What goes into the mesh:
 
 - Brushes of the world model (world brushes and ``func_detail``, which the
   compiler merges into the world), and of the brush entities in
-  ``SOLID_BRUSH_ENTITIES``. A ``func_brush`` whose ``Solidity`` is "never
-  solid" is left out. Every other brush entity is left out: triggers, spawn and
-  capture zones, doors, breakables and glass (``func_breakable_surf``).
+  ``SOLID_BRUSH_ENTITIES`` (class names match in any case, as in the game). A
+  ``func_brush`` whose ``Solidity`` is "never solid" and a ``func_lod`` whose
+  ``Solid`` is "not solid" are left out. Every other brush entity is left out:
+  triggers, spawn and capture zones, doors, breakables and glass
+  (``func_breakable_surf``); ``LEFT_OUT_BRUSH_ENTITIES`` names the classes
+  known to be left out.
 - Only brushes whose contents include one of ``BLOCKING_CONTENTS``: solid,
   window, grate and opaque. Player and NPC clip, area portals and empty brushes
   do not block sight and are left out.
@@ -26,8 +29,10 @@ What goes into the mesh:
   directory that holds the game's ``models/`` tree. Each convex piece of the
   physics model (``mapgen.geometry.phy``) goes in as its triangles, scaled,
   rotated and placed like the prop. A prop with no ``.phy`` does not collide
-  in the game and is left out. Without a models directory, rays pass through
-  every prop.
+  in the game and is left out. A bounding-box prop (solidity ``SOLID_BBOX``)
+  collides, with or without a ``.phy``, as the box of its model's hull
+  (``hull_min``, ``hull_max`` of the ``.mdl``, read by srctools), placed like
+  the prop. Without a models directory, rays pass through every prop.
 - On request (``player_clip``), the player clip brushes that block no sight,
   marked as clip faces: a player stands on them (clip ramps over stairs and
   rubble), so the floor queries use them, but sight passes through them.
@@ -36,6 +41,7 @@ What goes into the mesh:
 from __future__ import annotations
 
 import itertools
+import struct
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,7 +51,9 @@ import trimesh
 from numpy.typing import ArrayLike, NDArray
 from srctools.bsp import BSP, Brush, StaticProp
 from srctools.const import BSPContents, SurfFlags
+from srctools.filesys import RawFileSystem
 from srctools.math import Matrix, Vec
+from srctools.mdl import Model
 
 from mapgen.geometry.displacement import read_displacements
 from mapgen.geometry.phy import ConvexPiece, read_phy_file
@@ -53,9 +61,42 @@ from mapgen.model.bsp_file import open_bsp
 
 BLOCKING_CONTENTS = BSPContents.SOLID | BSPContents.WINDOW | BSPContents.GRATE | BSPContents.OPAQUE
 SKIPPED_SIDE_FLAGS = SurfFlags.SKYBOX_2D | SurfFlags.SKYBOX_3D
-SOLID_BRUSH_ENTITIES = frozenset({"func_brush", "func_wall", "func_wall_toggle"})
+SOLID_BRUSH_ENTITIES = frozenset({"func_brush", "func_lod", "func_wall", "func_wall_toggle"})
+# Brush entity classes the mesh leaves out on purpose: a player passes through them (zones, effects, ladders), or
+# they move or break, which the mesh does not model. Any class starting with "trigger_" is a zone too. A brush entity
+# of a class in neither set is a solid class the exporter does not know (`unknown_brush_classes`).
+LEFT_OUT_BRUSH_ENTITIES = frozenset(
+    {
+        "func_areaportal",
+        "func_areaportalwindow",
+        "func_breakable",
+        "func_breakable_surf",
+        "func_button",
+        "func_clip_vphysics",
+        "func_door",
+        "func_door_rotating",
+        "func_dustcloud",
+        "func_dustmotes",
+        "func_illusionary",
+        "func_ladder",
+        "func_movelinear",
+        "func_occluder",
+        "func_physbox",
+        "func_precipitation",
+        "func_rotating",
+        "func_simpleladder",
+        "func_smokevolume",
+        "func_tracktrain",
+        "ins_blockzone",
+        "ins_spawnzone",
+    }
+)
 # func_brush's Solidity key: 0 toggles with the entity, 1 is never solid, 2 is always solid.
 _NEVER_SOLID = "1"
+# func_lod's Solid key: 0 is solid, 1 is not.
+_LOD_NOT_SOLID = "1"
+# A static prop's solidity that collides as its model's bounding box (Source's SOLID_BBOX).
+SOLID_BBOX = 2
 
 # Distance (map units) within which a point counts as lying on a plane.
 _PLANE_EPSILON = 0.01
@@ -119,11 +160,13 @@ def collision_brushes(
     world = next(iter(worldspawn), None)
     placements: dict[int, tuple[Matrix | None, Vec | None]] = {}
     for entity, model in bsp.bmodels.items():
-        classname = entity["classname"]
+        classname = entity["classname"].lower()
         if entity is world:
             placement: tuple[Matrix | None, Vec | None] = (None, None)
         elif classname in SOLID_BRUSH_ENTITIES:
             if classname == "func_brush" and entity["solidity", "0"].strip() == _NEVER_SOLID:
+                continue
+            if classname == "func_lod" and entity["solid", "0"].strip() == _LOD_NOT_SOLID:
                 continue
             angles = Matrix.from_angstr(entity["angles", "0 0 0"])
             placement = (angles, Vec.from_str(entity["origin", "0 0 0"]))
@@ -173,6 +216,19 @@ def _brush_polygons(brush: BrushPlanes) -> list[NDArray[np.float64]]:
         order = np.lexsort((np.linalg.norm(offsets, axis=1), np.arctan2(offsets @ axis_v, offsets @ axis_u)))
         polygons.append(on_plane[order])
     return polygons
+
+
+def unknown_brush_classes(bsp: BSP) -> dict[str, int]:
+    """The brush entity classes of a map (lower case) that are neither kept as solid nor known to be left out,
+    with how many entities each has: solid geometry the exporter would drop without knowing it."""
+    found: dict[str, int] = {}
+    for entity in bsp.bmodels:
+        classname = entity["classname"].lower()
+        if classname == "worldspawn" or classname.startswith("trigger_"):
+            continue
+        if classname not in SOLID_BRUSH_ENTITIES and classname not in LEFT_OUT_BRUSH_ENTITIES:
+            found[classname] = found.get(classname, 0) + 1
+    return dict(sorted(found.items()))
 
 
 def mesh_from_brushes(brushes: Iterable[BrushPlanes]) -> CollisionMesh:
@@ -227,11 +283,38 @@ def place_prop(prop: StaticProp, points: NDArray[np.float64]) -> NDArray[np.floa
 def _physics_model(models_root: Path, model: str) -> Path | None:
     """The ``.phy`` file next to a prop's model under ``models_root``, or None
     when there is none or the name would leave ``models_root``."""
-    name = Path(model.replace("\\", "/").lower()).with_suffix(".phy")
+    return _model_file(models_root, model, ".phy")
+
+
+def _model_file(models_root: Path, model: str, suffix: str) -> Path | None:
+    """The file of a prop's model with ``suffix`` under ``models_root``, or None
+    when there is none or the name would leave ``models_root``."""
+    name = Path(model.replace("\\", "/").lower()).with_suffix(suffix)
     if name.is_absolute() or ".." in name.parts:
         return None
     path = models_root / name
     return path if path.is_file() else None
+
+
+def _hull_box(models_root: Path, model: str) -> list[ConvexPiece]:
+    """The box of a model's hull (``hull_min`` to ``hull_max`` of its ``.mdl``) as one convex piece; none when the
+    model has no ``.mdl`` under ``models_root``, srctools cannot read it, or the box is empty."""
+    path = _model_file(models_root, model, ".mdl")
+    if path is None:
+        return []
+    try:
+        system = RawFileSystem(str(path.parent))
+        with system:
+            mdl = Model(system, system[path.name])
+    except (OSError, ValueError, KeyError, struct.error):
+        return []
+    low = np.array(tuple(mdl.hull_min), dtype=np.float64)
+    high = np.array(tuple(mdl.hull_max), dtype=np.float64)
+    if not (np.isfinite(low).all() and np.isfinite(high).all() and (high > low).all()):
+        return []
+    corners = np.array(list(itertools.product(*zip(low, high, strict=True))), dtype=np.float64)
+    hull = trimesh.convex.convex_hull(corners)
+    return [ConvexPiece(np.asarray(hull.vertices, np.float64), np.asarray(hull.faces, np.int64))]
 
 
 def static_prop_models(bsp: BSP, models_root: Path) -> list[Path]:
@@ -240,7 +323,8 @@ def static_prop_models(bsp: BSP, models_root: Path) -> list[Path]:
     found: set[Path] = set()
     for prop in bsp.props:
         if prop.solidity:
-            path = _physics_model(models_root, prop.model)
+            suffix = ".mdl" if prop.solidity == SOLID_BBOX else ".phy"
+            path = _model_file(models_root, prop.model, suffix)
             if path is not None:
                 found.add(path)
     return sorted(found)
@@ -249,15 +333,20 @@ def static_prop_models(bsp: BSP, models_root: Path) -> list[Path]:
 def static_prop_pieces(bsp: BSP, models_root: Path) -> Iterator[tuple[NDArray[np.float64], NDArray[np.int64]]]:
     """The convex pieces of a map's solid static props, placed in the world, in
     the lump's order; models are read under ``models_root`` (the directory
-    holding ``models/``). Props without a ``.phy`` are left out."""
-    shapes: dict[str, list[ConvexPiece]] = {}
+    holding ``models/``). Bounding-box props collide as the box of their
+    model's hull; other props without a ``.phy`` are left out."""
+    shapes: dict[tuple[str, bool], list[ConvexPiece]] = {}
     for prop in bsp.props:
         if not prop.solidity:
             continue
-        if prop.model not in shapes:
+        key = (prop.model, prop.solidity == SOLID_BBOX)
+        if key not in shapes:
             path = _physics_model(models_root, prop.model)
-            shapes[prop.model] = [] if path is None else read_phy_file(path)
-        for piece in shapes[prop.model]:
+            if key[1]:
+                shapes[key] = _hull_box(models_root, prop.model)
+            else:
+                shapes[key] = [] if path is None else read_phy_file(path)
+        for piece in shapes[key]:
             yield place_prop(prop, piece.points), piece.triangles
 
 

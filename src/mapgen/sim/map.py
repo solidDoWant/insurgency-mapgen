@@ -1027,7 +1027,7 @@ def cached_sim_map(bsp_path: Path, cache: Path, build: Callable[[Path], SimMap])
     sources = {
         "bsp_sha256": _file_sha256(bsp_path),
         "nav_sha256": _file_sha256(bsp_path.with_suffix(".nav")),
-        "heights": "mesh-ground-props-clip",
+        "heights": "mesh-ground-props-clip-lod-bbox",
     }
     try:
         if json.loads(stamp.read_text(encoding="utf-8")) == sources:

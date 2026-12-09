@@ -142,6 +142,40 @@ The environment plays regions when `Level0Config.region_sources` is set. A hit n
 
 In the trainer, set `corpus` in `config.yaml` to the corpus folder (and `region_count`, default 64; `region_maps` limits the stock maps, at least one held-out and one training map). The behaviour-cloning warm-up (steps 1 to `bc_steps`) plays micro-maps. The PPO steps play training regions. The exams play training regions and held-out regions. On a host with no game files, set `region_files` to a folder that `mapgen sim export-regions` wrote instead. Set one of the two keys, not both. Without either key, every step plays micro-maps. The run steps do not change, except that the config names the corpus.
 
+### Region export check
+
+`export_sources` (and `mapgen sim export-regions`) checks each map that it writes, with `mapgen.sim.export_check`. It writes the report beside the map's files as `<map>.simcheck.json`, with a schema name and version. The report counts nav areas in four checks:
+
+- `no_floor`: the mesh has no surface from 24 units above the area centre down to 72 units below it. 72 units is the height of a standing player.
+- `in_solid`: the point 18 units above the centre is inside closed geometry. This point is the middle of a crouching player, who is 36 units tall.
+- `off_by_step`: the first floor under the centre is more than 18 units (one step) from the height of the area. The report shows this count, but no limit applies to it.
+- `off_by_reach`: the first floor is more than 64 units from the height of the area. 64 units is the distance at which the region sampler stops using the floor of the mesh.
+
+The report also lists `unknown_classes`. These are the brush entity classes that the exporter does not keep as solid and does not know to leave out (`SOLID_BRUSH_ENTITIES` and `LEFT_OUT_BRUSH_ENTITIES` in `mapgen.geometry.collision`).
+
+The export fails if a check counts a larger share of the map's nav areas than its limit, or if the map has an unknown class. The command writes every map first. Then it exits with status 1 and prints one line for each reason. Do not train on a folder from an export that failed.
+
+Each limit is twice the worst share among the thirteen stock maps, and at least 1 %. The table shows the shares of the stock maps after the exporter keeps `func_lod`, class names in any case and bounding-box props:
+
+| Map | Nav areas | `no_floor` | `in_solid` | `off_by_step` | `off_by_reach` |
+|---|---|---|---|---|---|
+| buhriz_coop | 10501 | 0.02 % | 0.56 % | 0.03 % | 0.02 % |
+| contact_coop | 3856 | 0 % | 2.57 % | 0.03 % | 0 % |
+| district_coop | 4596 | 0 % | 0.39 % | 0 % | 0 % |
+| drycanal_coop | 7972 | 0 % | 4.55 % | 0 % | 0 % |
+| embassy_coop | 2965 | 0 % | 0.13 % | 0 % | 0 % |
+| heights_coop | 7616 | 0.16 % | 5.30 % | 0.16 % | 0.16 % |
+| market_coop | 4859 | 0.08 % | 4.12 % | 0.08 % | 0.08 % |
+| ministry_coop | 3128 | 0 % | 0.19 % | 0.10 % | 0 % |
+| revolt_coop | 5576 | 0 % | 3.73 % | 0.05 % | 0 % |
+| siege_coop | 3205 | 0.03 % | 1.78 % | 0.03 % | 0.03 % |
+| sinjar_coop | 9016 | 0.01 % | 1.77 % | 0.01 % | 0.01 % |
+| tell_coop | 4458 | 0.02 % | 3.12 % | 0.04 % | 0.02 % |
+| verticality_coop | 4467 | 0.07 % | 9.04 % | 0.07 % | 0.07 % |
+| Limit | | 1 % | 18 % | none | 1 % |
+
+The `in_solid` count is too high. In a sample of verticality_coop, each area that the check counted stands in the open, with no surface over it. `CollisionMesh.inside_solid` needs a closed mesh, but the region mesh is not closed (for example, the exporter leaves out the sky sides of brushes). Because of this, the limit catches only large faults.
+
 ## The level-0 exam
 
 `mapgen.sim.level0exam.run(policy, benchmark=..., warm_start=..., inference_p99_ms=...)` runs the exam of the level-0 stage. Any policy with the environment's signature can sit it. The exam plays the hold-out micro-maps only (or, when the training configuration has `region_sources`, regions of the held-out stock maps that span at least 64 units of height, with the target above or below the bot), with the feature switches of the stage's training configuration. It plays four skill settings. Low, mid and high set every knob to the worst end, the middle and the best end of its training range. Mixed samples the whole range for each agent. Each setting gives the hit rate and the mean path error.
