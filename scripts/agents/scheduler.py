@@ -190,13 +190,24 @@ DEFAULT_CONFIG = {
     "light_review_globs": ["*.md", "docs/*", "tests/*", "*_test.py", "*_test.sh"],
     "housekeeping": {
         "env_refresh_s": 1800,
+        # Stale scratch in `scratch_root` (job folders, nix shells, venvs and
+        # worktrees that agents made under /tmp) older than this is removed.
         "nix_shell_max_age_h": 6,
+        "tmp_sweep_s": 1800,
         # uv's download and build cache, shared by every worktree's .venv.
         "uv_cache_prune_s": 21600,
         "git_sync_s": 120,
     },
     "log_retention_files": 600,
+    # Each job gets its own TMPDIR under scratch_root, removed when it exits.
+    "scratch_root": "/tmp",
+    # No job starts while any of these paths has less free space than this.
+    "min_free_gb": 3,
+    "disk_check_paths": ["/", "/workspace"],
 }
+
+# Top-level names agents leave in the scratch root; the sweep touches nothing else.
+SCRATCH_PATTERNS = ("job-*", "venv-*", "w[0-9]*", "tmp.*", "nix-shell.*")
 
 LIMIT_RE = re.compile(r"hit your (?:\w+ )?limit", re.I)
 HANDOFF_RE = re.compile(r"^\s*HANDOFF:\s*([a-z-]+)(?:\s+#?(\d+))?", re.M | re.I)
@@ -1796,6 +1807,7 @@ class Scheduler:
     def finish(self, job_id: str, rc: int | None) -> None:
         run = self.state["running"].pop(job_id)
         key = run["key"]
+        shutil.rmtree(self.scratch_dir(job_id), ignore_errors=True)
         info = parse_stream(Path(run["log"]))
         stderr_text = ""
         try:
@@ -2010,13 +2022,56 @@ class Scheduler:
             write_json_atomic(path, agents)
         return path
 
-    def child_env(self) -> dict:
+    def child_env(self, job_id: str | None = None) -> dict:
         env = dict(os.environ)
         local_bin = str(Path.home() / ".local" / "bin")
         env["PATH"] = local_bin + os.pathsep + env.get("PATH", "")
         env["CLAUDE_ENV_FILE"] = str(self.pm / "devenv.sh")
         env.pop("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS", None)
+        if job_id:
+            scratch = self.scratch_dir(job_id)
+            scratch.mkdir(parents=True, exist_ok=True)
+            env["TMPDIR"] = str(scratch)
         return env
+
+    def scratch_dir(self, job_id: str) -> Path:
+        """The one folder a job's temporary files go in, so cleanup is one rmtree."""
+        return Path(self.cfg["scratch_root"]) / f"job-{job_id}"
+
+    def low_disk(self) -> str | None:
+        """Names the first checked path with too little free space, else None."""
+        need = self.cfg["min_free_gb"] * 1024 ** 3
+        for path in self.cfg["disk_check_paths"]:
+            try:
+                free = shutil.disk_usage(path).free
+            except OSError:
+                continue
+            if free < need:
+                return f"low disk: {path} has {free / 1024 ** 3:.1f} GB free, need {self.cfg['min_free_gb']} GB"
+        return None
+
+    def sweep_scratch(self) -> None:
+        """Removes stale scratch entries that no running job owns and logs them."""
+        root = Path(self.cfg["scratch_root"])
+        cutoff = time.time() - self.cfg["housekeeping"]["nix_shell_max_age_h"] * 3600
+        live = {self.scratch_dir(j).name for j in self.state["running"]}
+        removed = []
+        for pattern in SCRATCH_PATTERNS:
+            for d in sorted(root.glob(pattern)):
+                if d.name in live or d.name in removed:
+                    continue
+                try:
+                    if d.lstat().st_mtime >= cutoff:
+                        continue
+                    if d.is_dir() and not d.is_symlink():
+                        shutil.rmtree(d, ignore_errors=True)
+                    else:
+                        d.unlink()
+                    removed.append(d.name)
+                except OSError:
+                    pass
+        if removed:
+            self.event("cleanup", what="stale scratch removed", count=len(removed), names=removed[:50])
 
     def new_comments_for(self, job: Job, sess: dict) -> list:
         """Comments on the job's issue and PR since the session last ran. A
@@ -2085,7 +2140,7 @@ class Scheduler:
         self.save_state()
         with open(log, "w") as out, open(log.with_suffix(".stderr"), "w") as err:
             proc = subprocess.Popen(cmd, cwd=wt, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                    env=self.child_env(), start_new_session=True)
+                                    env=self.child_env(job_id), start_new_session=True)
         run["pid"] = proc.pid
         self.procs[job_id] = proc
         self.event("launch", job=job_id, key=job.key, role=job.role, issue=job.issue, pr=job.pr, mode=mode,
@@ -2490,14 +2545,8 @@ class Scheduler:
             self.sync_main_checkout()
         if self.due("env_refresh", hk["env_refresh_s"]) or not env_file.exists():
             self.refresh_env_file()
-        if self.due("nix_shell", 1800):
-            cutoff = time.time() - hk["nix_shell_max_age_h"] * 3600
-            for d in Path("/tmp").glob("nix-shell.*"):
-                try:
-                    if d.stat().st_mtime < cutoff:
-                        shutil.rmtree(d, ignore_errors=True)
-                except OSError:
-                    pass
+        if self.due("scratch_sweep", hk["tmp_sweep_s"]):
+            self.sweep_scratch()
         if self.due("uv_cache", hk["uv_cache_prune_s"]):
             # `uv cache prune` removes unreachable entries (old versions,
             # interrupted downloads). Environments keep working: uv hard-links
@@ -2615,7 +2664,7 @@ class Scheduler:
             self.event("limit_over")
         maintenance = self.state.get("maintenance")
         blocked_by = ("STOP" if stop else "PAUSE" if pause else f"usage limit until {iso(limit_until)}" if limited
-                      else f"maintenance: {maintenance}" if maintenance else None)
+                      else f"maintenance: {maintenance}" if maintenance else self.low_disk())
 
         if not (stop or pause):
             self.guard_master()

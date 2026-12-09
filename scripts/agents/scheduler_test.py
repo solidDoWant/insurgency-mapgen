@@ -797,7 +797,9 @@ FAKE_CLAUDE = textwrap.dedent("""\
     import json, os, sys, time
     args = sys.argv[1:]
     with open(os.environ["FAKE_CLAUDE_CALLS"], "a") as f:
-        f.write(json.dumps({"argv": args, "cwd": os.getcwd()}) + "\\n")
+        f.write(json.dumps({"argv": args, "cwd": os.getcwd(), "tmpdir": os.environ.get("TMPDIR")}) + "\\n")
+    if os.environ.get("TMPDIR"):
+        open(os.path.join(os.environ["TMPDIR"], "scratch.txt"), "w").write("x")
     mode = os.environ.get("FAKE_CLAUDE_MODE", "ok")
     sid = args[args.index("--resume") + 1] if "--resume" in args else args[args.index("--session-id") + 1]
     def emit(ev):
@@ -1028,6 +1030,41 @@ class SchedulerTest(unittest.TestCase):
         self.sched = s.Scheduler(self.repo, github=self.gh, claude_bin=str(fake), log_dir=root / "logs",
                                  out=io.StringIO())
         self.sched.housekeeping = lambda: None
+        self.scratch = root / "scratch"
+        self.scratch.mkdir()
+        self.sched.cfg["scratch_root"] = str(self.scratch)
+        self.sched.cfg["disk_check_paths"] = []
+        (self.repo / ".pm").mkdir(exist_ok=True)
+        (self.repo / ".pm" / "scheduler.json").write_text(
+            json.dumps({"scratch_root": str(self.scratch), "disk_check_paths": []}))
+
+    def test_job_scratch_folder_is_used_then_removed_on_exit(self):
+        self.sched.poll()
+        self.wait_idle()
+        call = self.calls_made()[0]
+        self.assertEqual(Path(call["tmpdir"]).parent, self.scratch)
+        self.assertTrue(Path(call["tmpdir"]).name.startswith("job-"))
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_sweep_removes_only_old_unowned_scratch(self):
+        old = time.time() - 7 * 3600
+        for name in ("venv-i1", "w12", "tmp.abc", "nix-shell.1", "job-dead", "job-live", "keep-me"):
+            (self.scratch / name).mkdir()
+            (self.scratch / name / "f").write_text("x")
+            os.utime(self.scratch / name, (old, old))
+        (self.scratch / "venv-new").mkdir()
+        self.sched.state["running"]["live"] = {"key": "worker:9"}
+        self.sched.sweep_scratch()
+        self.assertEqual(sorted(p.name for p in self.scratch.iterdir()), ["job-live", "keep-me", "venv-new"])
+        self.assertEqual(len(self.events("cleanup")), 1)
+
+    def test_low_disk_blocks_launches_and_is_reported(self):
+        self.write_config(json.dumps({"scratch_root": str(self.scratch), "disk_check_paths": ["/"],
+                                      "min_free_gb": 10 ** 9}))
+        self.sched.poll()
+        self.assertEqual(self.calls_made(), [])
+        self.assertIn("low disk: /", self.sched.state["blocked_by"])
+        self.assertIn("launching blocked: low disk", self.sched.status_text())
 
     def test_assertion_failure_skips_the_rerun(self):
         failed = [{"name": "stage: e2e", "url": "https://x/1", "run": "run-99", "check_id": 7, "conclusion": "FAILURE"}]
