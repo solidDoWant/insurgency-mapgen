@@ -1,5 +1,7 @@
 """The unit tests a pull request runs: those that import a changed file."""
 
+import pytest
+
 from tests.ci import select_tests as st
 
 
@@ -18,7 +20,7 @@ def test_a_change_selects_a_test_that_reaches_the_module_only_through_another() 
 
 def test_a_module_no_unit_test_reaches_selects_only_the_guard_tests() -> None:
     assert st.affected(["src/mapgen/sim/motor.py"]) is not None
-    assert "tests/sim/test_motor.py" not in (st.affected(["src/mapgen/sim/motor.py"]) or [])
+    assert "tests/sim/test_aim_range.py" not in (st.affected(["src/mapgen/sim/motor.py"]) or [])
 
 
 def test_the_stage_paths_guard_always_runs() -> None:
@@ -105,3 +107,43 @@ def test_count_tests_counts_test_functions_of_files_and_folders() -> None:
 def test_a_deleted_module_selects_the_test_that_names_it() -> None:
     # tests/analyze/test_doors.py names the doors module; the file is gone from the tree.
     assert "tests/analyze/test_doors.py" in st.affected(["src/mapgen/doors.py"])
+
+
+def test_a_docs_change_runs_no_simulator_or_solver_stage_on_master() -> None:
+    for stage in ("sim", "sim-2", "sim-3", "sim-4", "sim-slow", "sim-slow-2", "sim-pipeline", "solve"):
+        assert st.master_selection(stage, ["docs/dev/README.md", "SPEC.md"]) == []
+
+
+def test_a_change_to_a_module_selects_the_stages_whose_tests_reach_it() -> None:
+    # tests/sim/test_play.py is a `sim-2` file and imports the simulator core.
+    assert "tests/sim/test_play.py" in (st.master_selection("sim-2", ["src/mapgen/sim/core.py"]) or [])
+    assert st.master_selection("solve", ["src/mapgen/sim/core.py"]) == []
+
+
+def test_a_sim_file_no_other_stage_takes_belongs_to_the_sim_stage_only() -> None:
+    changed = ["tests/sim/test_aim_range.py"]
+    assert st.master_selection("sim", changed) == ["tests/sim/test_aim_range.py"]
+    assert st.master_selection("sim-2", changed) == []
+
+
+@pytest.mark.parametrize(
+    "file",
+    [
+        "ci.yaml",
+        "Makefile",
+        "uv.lock",
+        "pyproject.toml",
+        "tests/conftest.py",
+        "tests/sim/conftest.py",
+        "tests/ci/select_tests.py",
+        "scripts/ci/master-lane.sh",
+        ".tekton/push.yaml",
+    ],
+)
+def test_a_change_to_the_ci_setup_forces_a_full_master_run(file: str) -> None:
+    assert st.master_selection("sim-3", [file, "docs/a.md"]) is None
+    assert st.master_selection("unit", [file]) is None
+
+
+def test_the_unit_stage_of_a_selective_master_run_gets_the_pull_request_selection() -> None:
+    assert st.master_selection("unit", ["src/mapgen/analyze/doors.py"]) == st.affected(["src/mapgen/analyze/doors.py"])

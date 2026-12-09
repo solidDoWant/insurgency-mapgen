@@ -33,3 +33,17 @@ A test that the fast lane skipped can still fail after the merge. The red-master
 ## JAX compile budget
 
 Each stage that runs JAX tests prints the 10 tests with the most JAX compile seconds, after its `jax compiles:` line. Those seconds are wall time, so they grow when the CI node is busy; they are for reading only. Each run also saves the number of programs each test compiled (or loaded from the cache) in `compile-counts/<stage>.json` inside the JAX cache folder, so the golden cache of the last good `master` run carries it. A pull request run sets `MAPGEN_COMPILE_BUDGET_PROGRAMS=10`. It fails the stage when one test compiles more than 10 programs more than in the saved file, and the message names the test. The count does not change with the CPU load or with a cache hit. A test that is not in the saved file passes. The check does nothing when there is no saved file. The code is in `tests/compile_budget.py`.
+
+## Selective master runs
+
+A push to `master` does not run every stage every time. `scripts/ci/master-lane.sh` wraps the test command of `unit`, `solve` and each `sim` stage and decides from the commit count:
+
+- Every 4th commit on master's first-parent line (`MASTER_FULL_EVERY`) runs every stage in full. This is the check that catches a failure a selective run skipped, at most 3 merges later.
+- Any other commit has a base: the last full commit, `HEAD~k` with `k` the commit count modulo 4. The stage runs only the test files that reach the files changed since the base (`python3 -m tests.ci.select_tests --master STAGE BASE`). A green selective run still covers every merge since the base.
+  - `unit` runs the selected files, as a pull request does.
+  - A split stage with no reached test prints that it was skipped and exits 0. A split stage with a reached test runs in full.
+  - A stage that ran only some tests, or none, prints `::: fast-lane: selective since <sha>` last. The red-master guard and the stage-time watcher read it ([`ci-guard.md`](ci-guard.md)).
+- The stage runs in full when it cannot tell: no full git history, no answer from the GitHub API (no token is needed), or a base commit whose push run is not green (cancelled, failed, or superseded). Then selective runs after it would not prove the merges before it.
+- A change to `ci.yaml`, `Makefile`, `uv.lock`, `pyproject.toml`, `flake.nix`, `flake.lock`, any `conftest.py`, `.tekton/`, `scripts/ci/` or `tests/ci/` runs in full.
+
+A docs or dashboard merge therefore runs no JAX stage. `lint`, `docs`, `scripts` and the other stages keep their `paths` rules.

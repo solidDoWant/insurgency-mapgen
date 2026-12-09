@@ -92,8 +92,8 @@ def _dependents() -> dict[str, set[str]]:
     return dependents
 
 
-def affected(changed: list[str]) -> list[str]:
-    """The unit test files to run for the changed files."""
+def reached_tests(changed: list[str]) -> set[str]:
+    """Every test file (of any stage) that imports or names a changed file, directly or not."""
     sources: dict[str, str] | None = None
     relevant: set[str] = set()
     for file in changed:
@@ -112,8 +112,64 @@ def affected(changed: list[str]) -> list[str]:
             if dependent not in reached:
                 reached.add(dependent)
                 todo.append(dependent)
-    tests = {f for f in reached if _is_test(f) and not has_own_stage(f)}
+    return {f for f in reached if _is_test(f)}
+
+
+def affected(changed: list[str]) -> list[str]:
+    """The unit test files to run for the changed files."""
+    tests = {f for f in reached_tests(changed) if not has_own_stage(f)}
     return sorted({*tests, *ALWAYS})
+
+
+# Files that change how every test runs without being imported by one, so a master run that sees them runs in full.
+FULL_RUN_FILES = {"ci.yaml", "Makefile", "uv.lock", "pyproject.toml", "flake.nix", "flake.lock", "tests/conftest.py"}
+FULL_RUN_PREFIXES = (".tekton/", "scripts/ci/", "tests/ci/")
+
+
+def forces_full_run(file: str) -> bool:
+    """Whether a changed file makes a master run cover every test: the CI config, the dependency files, the
+    pytest configuration (any conftest.py) and the files this selector reads."""
+    return file in FULL_RUN_FILES or file.startswith(FULL_RUN_PREFIXES) or Path(file).name == "conftest.py"
+
+
+def stage_tests(stage: str) -> set[str]:
+    """The test files (or folders) a split stage runs; `sim` is the simulator tests no other stage takes."""
+    groups = {
+        "sim-2": ["SIM_2_TESTS"],
+        "sim-3": ["SIM_3_TESTS"],
+        "sim-4": ["SIM_4_TESTS"],
+        "sim-slow": ["SIM_SLOW_1_TESTS"],
+        "sim-slow-2": ["SIM_SLOW_2_TESTS"],
+        "sim-pipeline": ["SIM_PIPELINE_TESTS", "SMOKE_TESTS"],
+        "solve": ["SOLVE_TESTS"],
+    }
+    return {t for variable in groups[stage] for t in sc.makefile_tests(variable)}
+
+
+def _in_stage(file: str, stage: str) -> bool:
+    def listed(entries: set[str]) -> bool:
+        return any(file == e or file.startswith(f"{e}/") for e in entries)
+
+    if stage != "sim":
+        return listed(stage_tests(stage))
+    others = set().union(
+        *(stage_tests(s) for s in ("sim-2", "sim-3", "sim-4", "sim-slow", "sim-slow-2", "sim-pipeline"))
+    )
+    others |= set(sc.makefile_tests("UNIT_TESTS_IN_SPLIT_DIRS"))
+    return listed(set(sc.makefile_tests("SIM_TESTS"))) and not listed(others)
+
+
+def master_selection(stage: str, changed: list[str]) -> list[str] | None:
+    """What a selective master run of `stage` runs for the files changed since the last full run.
+
+    None means run the whole stage (a changed file forces a full run). An empty list means no test of
+    the stage reaches a change. `unit` gets its test files; a split stage gets the test files it would run.
+    """
+    if any(forces_full_run(f) for f in changed):
+        return None
+    if stage == "unit":
+        return affected(changed)
+    return sorted(f for f in reached_tests(changed) if _in_stage(f, stage))
 
 
 def count_tests(files: list[str]) -> int:
@@ -142,8 +198,21 @@ def changed_files(base: str) -> list[str]:
     return sorted(out.split())
 
 
+def changed_files_since(commit: str) -> list[str]:
+    """The files that differ between `commit` and HEAD (a master run's base is a commit, not a merge base)."""
+    out = subprocess.run(
+        ["git", "diff", "--name-only", commit, "HEAD"], cwd=sc.ROOT, check=True, capture_output=True, text=True
+    ).stdout
+    return sorted(out.split())
+
+
 if __name__ == "__main__":
     args = sys.argv[1:]
+    if args[:1] == ["--master"]:
+        # --master STAGE BASE: `full`, or `selective` and then one test file per line.
+        picked = master_selection(args[1], changed_files_since(args[2]))
+        print("full" if picked is None else "\n".join(["selective", *picked]))
+        raise SystemExit(0)
     selected = affected(changed_files(next((a for a in args if not a.startswith("--")), "origin/master")))
     if "--workers" in args:
         print(workers(count_tests(selected)))
