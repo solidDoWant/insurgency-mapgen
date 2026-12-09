@@ -82,11 +82,15 @@ def build_field(
     )
     tri = tri[keep]
     sheet = np.asarray(mesh.sheet_faces)[keep]
-    nx = int(np.ceil((box[2] - box[0]) / cell)) + 1
-    ny = int(np.ceil((box[3] - box[1]) / cell)) + 1
+    # Grid points at half units: brush edges lie on whole units, and a vertical line down the edge two brushes
+    # share would cross both their faces at one height, which the inside count reads as one crossing.
+    corner = np.floor(np.asarray(box[:2], np.float64)) - 0.5
+    nx = int(np.ceil((box[2] - corner[0]) / cell)) + 1
+    ny = int(np.ceil((box[3] - corner[1]) / cell)) + 1
     floors = np.full((nx, ny, LAYERS), -np.inf, np.float32)
     free = np.zeros((nx, ny, LAYERS), np.float32)
-    origin = np.asarray(box[:2], np.float32)
+    origin = corner.astype(np.float32)
+    box = np.array([corner[0], corner[1], box[2], box[3]], np.float64)
     if len(tri) == 0:
         return HullField(origin, floors, free)
     normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])

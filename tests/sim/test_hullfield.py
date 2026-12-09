@@ -229,3 +229,10 @@ def test_a_wall_face_a_little_off_vertical_does_not_hide_the_floor_at_its_foot()
     field = build_field(mesh, BOX, (-100.0, 300.0))
     i, j = (np.array([0.0, 0.0]) - BOX[:2]) / CELL
     assert 0.0 in field.floors[int(i), int(j)].tolist()
+
+
+def test_a_hull_walks_under_two_slabs_that_meet_above_a_grid_line() -> None:
+    # The slabs meet at x 40, on a line of the field's grid if it started at the box corner, and their
+    # bottoms are at one height: the two faces leaving them there must both count.
+    field = _field((0.0, -200.0, 100.0, 40.0, 200.0, 150.0), (40.0, -200.0, 100.0, 80.0, 200.0, 170.0))
+    assert _link(field, [40.0, -60.0, 0.0], [40.0, 60.0, 0.0])
