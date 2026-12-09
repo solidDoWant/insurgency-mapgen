@@ -257,11 +257,8 @@ def _sim_choice(arguments: argparse.Namespace) -> tuple[SimMode, SimScreen | Non
 
 
 def _backend(arguments: argparse.Namespace) -> "ClaudeCodeLLM | AnthropicLLM":
-    """The LLM backend of --llm; auto picks the API only when ANTHROPIC_API_KEY is set."""
-    choice = arguments.llm
-    if choice == "auto":
-        choice = "api" if os.environ.get("ANTHROPIC_API_KEY") else "claude"
-    backend = AnthropicLLM() if choice == "api" else ClaudeCodeLLM()
+    """The LLM backend of --llm; the API is used only when --llm api is given."""
+    backend = AnthropicLLM() if arguments.llm == "api" else ClaudeCodeLLM()
     print(f"mapgen: LLM backend: {backend.name}", file=sys.stderr)
     return backend
 
@@ -269,10 +266,9 @@ def _backend(arguments: argparse.Namespace) -> "ClaudeCodeLLM | AnthropicLLM":
 def _add_llm_option(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--llm",
-        choices=("auto", "claude", "api"),
-        default="auto",
-        help="LLM backend: claude (`claude -p`), api (Anthropic API, needs ANTHROPIC_API_KEY); "
-        "auto uses api only when ANTHROPIC_API_KEY is set (default)",
+        choices=("claude", "api"),
+        default="claude",
+        help="LLM backend: claude (`claude -p`, default), api (Anthropic API, needs ANTHROPIC_API_KEY)",
     )
 
 

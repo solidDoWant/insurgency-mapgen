@@ -5,7 +5,7 @@
 ## Before you start
 
 - Run the command on the agents' VM. By default it runs `claude -p` with the login of the VM.
-- To call the Anthropic API directly instead, set `ANTHROPIC_API_KEY` or pass `--llm api`. Use `--llm claude` to force `claude -p`. With the default `--llm auto`, the API is used only when the key is set. The command prints which backend ran. The API backend reports its cost from a price table in the code.
+- To call the Anthropic API directly instead, pass `--llm api` and set `ANTHROPIC_API_KEY`. The default is `--llm claude`, which runs `claude -p`. A key in the environment alone never changes the backend. The command prints which backend ran. The API backend reports its cost from a price table in the code.
 - Set `MAPGEN_BUILD_URL` and `MAPGEN_BUILD_TOKEN`. [Build a map on the build service](remote-build.md) says how.
 
 ## Run

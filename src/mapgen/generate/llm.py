@@ -37,6 +37,8 @@ API_MAX_TOKENS = 32000
 API_MAX_RETRIES = 5
 API_KEY_VARIABLE = "ANTHROPIC_API_KEY"
 # US dollars per million tokens: input, output, cache write (5 minute), cache read.
+# Source: the Anthropic API price list for claude-sonnet-5-5: $2.00 input, $10.00 output,
+# $0.10 cache read; a 5 minute cache write costs 1.25 times the input price.
 API_PRICES: dict[str, tuple[float, float, float, float]] = {MODEL: (2.0, 10.0, 2.5, 0.1)}
 
 

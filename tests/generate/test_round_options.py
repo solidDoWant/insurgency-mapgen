@@ -52,3 +52,27 @@ def test_rounds_are_requested_with_the_default_director(
     assert seen[0]["director_security_bots"] == 6
     assert seen[0]["rounds"] == 3
     assert seen[0]["objective_check"] is True
+
+
+class _Api:
+    name = "api"
+
+
+def _choose(monkeypatch: pytest.MonkeyPatch, flags: list[str], key: str | None) -> str:
+    monkeypatch.setattr(cli, "ClaudeCodeLLM", _Claude)
+    monkeypatch.setattr(cli, "AnthropicLLM", _Api)
+    if key is None:
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", key)
+    arguments = cli.build_parser().parse_args(["generate", "brief.yaml", *flags])
+    return str(cli._backend(arguments).name)
+
+
+def test_an_api_key_in_the_environment_does_not_change_the_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _choose(monkeypatch, [], "sk-test") == "claude"
+
+
+def test_the_api_backend_is_used_only_when_asked_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _choose(monkeypatch, ["--llm", "api"], None) == "api"
+    assert _choose(monkeypatch, ["--llm", "claude"], "sk-test") == "claude"
