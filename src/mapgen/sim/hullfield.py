@@ -111,7 +111,9 @@ def build_field(
     # Highest hit first; at one height, the faces that leave a solid before those that enter one.
     order = np.lexsort((faces, crossing[faces], -np.round(heights, 3), rays))
     heights, rays, faces = heights[order], rays[order], faces[order]
-    _fill_layers(floors, free, rays, heights, faces, crossing, walkable, ny)
+    _fill_layers(
+        floors=floors, free=free, rays=rays, heights=heights, faces=faces, crossing=crossing, walkable=walkable, ny=ny
+    )
     return HullField(origin, floors, free)
 
 
@@ -160,6 +162,7 @@ def _vertical_hits(
 
 
 def _fill_layers(
+    *,
     floors: npt.NDArray[np.float32],
     free: npt.NDArray[np.float32],
     rays: npt.NDArray[np.int64],
