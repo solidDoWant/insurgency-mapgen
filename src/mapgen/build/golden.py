@@ -39,6 +39,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from mapgen.build import aim_range_check
+from mapgen.build.measure_light import DEFAULT_STATION as LIGHT_DEFAULT_STATION
 
 SCHEMA_VERSION = 1
 STATUSES = ("known_failure", "measured", "pending")
@@ -100,6 +101,9 @@ _LISTS = (
     ("flash", ("sight", "distance", "angle"), ("duration", "alpha")),
 )
 _SLIDE_THRESHOLDS = ("sprint", "gap")
+# Row keys that a measure document written before the key existed leaves out, with the value that the
+# absence means: a light row without a station is from the near station, as a light line without one is.
+_KEY_DEFAULTS = {("light", "station"): LIGHT_DEFAULT_STATION}
 
 
 class GoldenError(ValueError):
@@ -157,7 +161,7 @@ def flatten(document: Mapping[str, object]) -> dict[str, Value]:
         out["crouch_eye"] = crouch_eye.get("value")
     for section, keys, quantities in _LISTS:
         for row in _rows(document, section):
-            prefix = ".".join([section, *(str(row.get(key)) for key in keys)])
+            prefix = ".".join([section, *(str(row.get(key, _KEY_DEFAULTS.get((section, key)))) for key in keys)])
             for quantity in quantities:
                 out[f"{prefix}.{quantity}"] = row.get(quantity)
     control = document.get("fire_control")

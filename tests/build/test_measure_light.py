@@ -255,3 +255,11 @@ def test_the_golden_file_records_the_light_values_and_leaves_the_flash_values_pe
             for angle in ("0.0", "45.0", "90.0", "180.0"):
                 names += [f"flash.{sight}.{distance}.{angle}.{q}" for q in ("duration", "alpha")]
     assert all(entries[name]["status"] == "pending" for name in names)
+
+
+def test_a_light_row_without_a_station_counts_as_the_near_station_in_the_golden_values() -> None:
+    # A measure document from a build worker that predates the station field.
+    document = {"light": [{"area": "dark", "tries": 2, "shot": "yes", "first_shot": 4.0, "distance": 768.0}]}
+    values = flatten(document)
+    assert values["light.dark.near.shot"] == "yes"
+    assert values["light.dark.near.first_shot"] == 4.0
