@@ -208,3 +208,20 @@ def test_the_running_cache_try_s_puppet_takes_no_damage() -> None:
     assert act.index("g_cacheCredit = client;") < act.index("SDKHook(client, SDKHook_OnTakeDamage, CacheShelter);")
     assert "g_cacheSheltered = 0;" in _function(source, "CacheForget")
     assert "CacheForget(client);" in _function((SOURCEMOD / "mapgen_puppet.sp").read_text(), "OnClientDisconnect")
+
+
+def test_an_explosive_that_went_off_out_of_the_cache_s_reach_is_a_loss_and_not_a_failed_try() -> None:
+    # An incendiary's entity stays while it burns, so "the entity is still there" does not mean that it
+    # never went off; the game's grenade_detonate event of the try's explosive says it did.
+    source = _source()
+    detonated = _function(source, "CacheDetonated")
+    assert "entity != EntRefToEntIndex(g_cacheExplosive)" in detonated
+    assert "g_cacheDetonated = true;" in detonated
+    assert "g_cacheDetonated = false;" in _function(source, "CacheSetOff")
+    act = _function(source, "CacheAct")
+    assert "detonated=%d" in act
+    check = act[act.index('"no_detonation"') - 200 : act.index('"no_detonation"')]
+    assert "!g_cacheDetonated" in check
+    assert "EntRefToEntIndex(g_cacheExplosive) != INVALID_ENT_REFERENCE" not in check
+    event = _function((SOURCEMOD / "mapgen_puppet.sp").read_text(), "Event_GrenadeDetonate")
+    assert 'CacheDetonated(event.GetInt("entityid"));' in event
