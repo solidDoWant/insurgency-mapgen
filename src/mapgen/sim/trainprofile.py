@@ -77,3 +77,38 @@ def profile(config: TrainConfig, steps: int) -> dict[str, Any]:
         "device": f"{jax.devices()[0].platform}: {jax.devices()[0].device_kind}",
         **device_usage(),
     }
+
+
+# The most rollout episodes a traced run may have: a device trace of a full batch filled the host's memory and
+# took the machine down, so a trace looks at a small batch.
+TRACE_MAX_EPISODES = 256
+
+
+def trace_fused(config: TrainConfig, steps: int, folder: Path) -> dict[str, Any]:
+    """Write a device trace of `steps` PPO iterations run in one call (`Trainer.train_steps`, the way the
+    trainer runs them) to `folder`, and nothing else: the warm-up that compiles the call runs before the trace
+    starts, and no other part of `profile` runs. The Python tracer is off (it fills the host's memory)."""
+    if config.rollout_episodes > TRACE_MAX_EPISODES:
+        msg = f"a traced run takes at most {TRACE_MAX_EPISODES} rollout episodes, not {config.rollout_episodes}"
+        raise ValueError(msg)
+    with tempfile.TemporaryDirectory() as run_folder:
+        trainer = Trainer(Path(run_folder), config.model_copy(update={"bc_steps": 1}))
+    base = jax.random.key(config.seed + 1)
+    state, _, _ = trainer.train_steps(trainer._initial(), base, 2)  # the warm-start step and one iteration
+    state, _, _ = trainer.train_steps(state, base, steps)  # compiles the call the trace times
+    jax.block_until_ready(state.params)  # type: ignore[no-untyped-call]
+    options = jax.profiler.ProfileOptions()
+    options.python_tracer_level = 0
+    options.host_tracer_level = 1
+    began = time.perf_counter()
+    with jax.profiler.trace(str(folder), create_perfetto_trace=True, profiler_options=options):
+        state, _, _ = trainer.train_steps(state, base, steps)
+        jax.block_until_ready(state.params)  # type: ignore[no-untyped-call]
+    seconds = time.perf_counter() - began
+    return {
+        "rollout_episodes": config.rollout_episodes,
+        "traced_steps": steps,
+        "traced_seconds": round(seconds, 6),
+        "trace_folder": str(folder),
+        "device": f"{jax.devices()[0].platform}: {jax.devices()[0].device_kind}",
+    }

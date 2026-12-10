@@ -1748,10 +1748,25 @@ def _sim_train_profile(arguments: argparse.Namespace) -> int:
     if arguments.steps < 1 or any(n < 1 for n in arguments.rollout_episodes or []):
         print("mapgen: --steps and --rollout-episodes must be at least 1", file=sys.stderr)
         return 2
+    if (arguments.trace_fused is None) != (arguments.trace_dir is None) or (arguments.trace_fused or 1) < 1:
+        print("mapgen: --trace-fused N (at least 1) and --trace-dir go together", file=sys.stderr)
+        return 2
     try:
         config = trainer.read_config(arguments.config)
-        for episodes in sorted(set(arguments.rollout_episodes or [config.rollout_episodes])):
-            row = trainprofile.profile(config.model_copy(update={"rollout_episodes": episodes}), arguments.steps)
+        sizes = sorted(set(arguments.rollout_episodes or [config.rollout_episodes]))
+        if arguments.trace_fused is not None and sizes[-1] > trainprofile.TRACE_MAX_EPISODES:
+            print(
+                f"mapgen: a traced run takes at most {trainprofile.TRACE_MAX_EPISODES} rollout episodes",
+                file=sys.stderr,
+            )
+            return 2
+        for episodes in sizes:
+            sized = config.model_copy(update={"rollout_episodes": episodes})
+            if arguments.trace_fused is not None:
+                folder = arguments.trace_dir / str(episodes)
+                row = trainprofile.trace_fused(sized, arguments.trace_fused, folder)
+            else:
+                row = trainprofile.profile(sized, arguments.steps)
             print(json.dumps(row, sort_keys=True), flush=True)
     except (trainer.TrainerError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
@@ -1767,13 +1782,27 @@ def _add_train_profile_parser(sim_commands: "argparse._SubParsersAction[argparse
             "For each --rollout-episodes value (smallest first; default: the config's), print one JSON line: "
             "the seconds per PPO iteration of each part (reset, rollout, advantages and updates, copying the "
             "logged numbers to the host, checkpoint bytes), steps and samples per second of --steps iterations "
-            "in one call and in one call each, and the device's peak memory and use. Writes no file."
+            "in one call and in one call each, and the device's peak memory and use. Writes no file, except "
+            "the traces of --trace-fused."
         ),
     )
     parser.add_argument("--config", type=Path, required=True, help="the run settings (config.yaml)")
     parser.add_argument("--steps", type=int, default=20, help="PPO iterations per timing (default: 20)")
     parser.add_argument(
         "--rollout-episodes", type=int, nargs="+", default=None, help="the episodes per PPO iteration to try"
+    )
+    parser.add_argument(
+        "--trace-fused",
+        type=int,
+        default=None,
+        metavar="N",
+        help=(
+            "instead of the timings, write a device trace of N iterations in one call and nothing else "
+            "(at most 256 rollout episodes; needs --trace-dir)"
+        ),
+    )
+    parser.add_argument(
+        "--trace-dir", type=Path, default=None, help="the folder of the traces (one subfolder per batch size)"
     )
     parser.set_defaults(handler=_sim_train_profile)
 
