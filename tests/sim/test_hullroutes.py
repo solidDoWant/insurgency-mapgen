@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import logging
 import os
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -14,7 +16,7 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import hullroutes
+from mapgen.sim import hullfield, hullroutes
 from mapgen.sim.hullroutes import cut_off_stages, hull_links_path, with_hull_links
 from mapgen.sim.map import (
     SimArea,
@@ -556,3 +558,30 @@ def test_the_worker_count_is_bounded_by_the_physical_cores(tmp_path: Path, monke
     monkeypatch.setattr(hullroutes, "physical_cores", lambda: 16)
     folder = _limits(tmp_path, "max", "max", available=64 << 30)
     assert hullroutes.worker_count(100, 1 << 30, folder, folder / "meminfo") == 16
+
+
+def test_a_one_process_build_keeps_no_compiled_field_programs_after_each_map(tmp_path: Path) -> None:
+    yard, court = _yard("yard_coop"), _yard("court_coop")
+    assert yard.mesh is not None
+    assert court.mesh is not None
+    sources = {"yard_coop": (yard.sim, yard.mesh), "court_coop": (court.sim, court.mesh)}
+    hullroutes.with_hull_links_many(sources, tmp_path, processes=1)
+    for program in (hullfield._sort_hits, hullfield._scan_layers):
+        assert program._cache_size() == 0  # type: ignore[attr-defined]
+
+
+def test_each_map_in_the_pool_gets_a_fresh_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    yard, court = _yard("yard_coop"), _yard("court_coop")
+    assert yard.mesh is not None
+    assert court.mesh is not None
+    sources = {"yard_coop": (yard.sim, yard.mesh), "court_coop": (court.sim, court.mesh)}
+    pools: list[dict[str, object]] = []
+    real = ProcessPoolExecutor
+
+    def recording(*args: Any, **kwargs: Any) -> Any:
+        pools.append(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(hullroutes, "ProcessPoolExecutor", recording)
+    hullroutes.with_hull_links_many(sources, tmp_path, processes=2)
+    assert [pool.get("max_tasks_per_child") for pool in pools] == [1]

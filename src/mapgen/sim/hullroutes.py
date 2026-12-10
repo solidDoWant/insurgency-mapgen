@@ -410,7 +410,16 @@ def _build_links(
         load, map_path, mesh_path = sim
         sim, mesh = load(map_path, mesh_path)
     assert mesh is not None
-    return blocked_links(sim, mesh), time.monotonic() - began
+    return _blocked_links_and_clear(sim, mesh), time.monotonic() - began
+
+
+def _blocked_links_and_clear(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]]:
+    """`blocked_links`, then JAX's compiled functions dropped: each map's tiles give new block shapes, and the
+    programs compiled for one map would otherwise stay in memory while the next map is built."""
+    try:
+        return blocked_links(sim, mesh)
+    finally:
+        jax.clear_caches()  # type: ignore[no-untyped-call]
 
 
 def _cgroup_number(path: Path) -> int | None:
@@ -555,7 +564,8 @@ def with_hull_links_many(
         spawn = multiprocessing.get_context("spawn")
         with (
             _worker_environment(),
-            ProcessPoolExecutor(workers, mp_context=spawn) as pool,
+            # A fresh worker for each map, so what one map leaves in a worker's memory never adds to the next.
+            ProcessPoolExecutor(workers, mp_context=spawn, max_tasks_per_child=1) as pool,
         ):
             # The biggest meshes first, so one big map does not start last and set the total.
             order = sorted(missing, key=lambda n: (-len(sources[n][1].faces), n))
@@ -576,7 +586,7 @@ def with_hull_links_many(
     else:
         for name in missing:
             with setuptiming.timed("hull_links_build", name):
-                blocked[name] = blocked_links(*sources[name])
+                blocked[name] = _blocked_links_and_clear(*sources[name])
             _store_links(sources[name][0], paths[name], stamps[name], blocked[name])
     return {name: _apply_links(sources[name][0], blocked[name]) for name in sorted(sources)}
 
