@@ -24,7 +24,7 @@ import math
 import multiprocessing
 import os
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import replace
 from pathlib import Path
@@ -49,7 +49,7 @@ _SUFFIX: Final = ".simhull.json"
 # Environment variable that caps the pool's process count.
 WORKERS_CAP_ENV: Final = "MAPGEN_HULL_LINK_WORKERS"
 # Memory (bytes) one process that builds a map's links is allowed, to size the pool by free memory.
-_WORKER_BYTES: Final = 7 * 1024**3 // 2
+_WORKER_BYTES: Final = 9 * 1024**3 // 4
 # Strides a link walk gets per stride of its straight length.
 _SLACK: Final = 4
 # Links walked in one jitted call: bounds the memory of the batch.
@@ -400,9 +400,16 @@ def with_hull_links(sim: SimMap, mesh: CollisionMesh, cache: Path | None = None)
     return _apply_links(sim, blocked)
 
 
-def _build_links(sim: SimMap, mesh: CollisionMesh) -> tuple[frozenset[tuple[int, int]], float]:
-    """`blocked_links` in a worker process, and the seconds it took there."""
+def _build_links(
+    sim: SimMap | tuple[Callable[..., tuple[SimMap, CollisionMesh]], Path, Path], mesh: CollisionMesh | None = None
+) -> tuple[frozenset[tuple[int, int]], float]:
+    """`blocked_links` in a worker process, and the seconds it took there. A worker given a loader and two file
+    paths reads its own map and mesh, so no parsed map is pickled across."""
     began = time.monotonic()
+    if isinstance(sim, tuple):
+        load, map_path, mesh_path = sim
+        sim, mesh = load(map_path, mesh_path)
+    assert mesh is not None
     return blocked_links(sim, mesh), time.monotonic() - began
 
 
@@ -497,7 +504,11 @@ def _worker_environment(workers: int) -> Iterator[None]:
 
 
 def with_hull_links_many(
-    sources: Mapping[str, tuple[SimMap, CollisionMesh]], cache: Path | None = None, processes: int | None = None
+    sources: Mapping[str, tuple[SimMap, CollisionMesh]],
+    cache: Path | None = None,
+    processes: int | None = None,
+    files: Mapping[str, tuple[Path, Path]] | None = None,
+    load: Callable[[Path, Path], tuple[SimMap, CollisionMesh]] | None = None,
 ) -> dict[str, SimMap]:
     """`with_hull_links` of every map in `sources` (name -> (map, mesh)): the maps whose stored links are stale
     or missing are built in separate processes (`processes`, default `worker_count`), the rest are read."""
@@ -514,7 +525,13 @@ def with_hull_links_many(
     workers = min(len(missing), processes or worker_count(len(missing)))
     if workers > 1:
         logger.info("building the hull links of %d maps in %d processes", len(missing), workers)
+
         # Workers start fresh: a forked process would carry the parent's device state.
+        def _job(name: str) -> tuple[Any, ...]:
+            if files is not None and load is not None and name in files:
+                return ((load, *files[name]),)
+            return sources[name]
+
         spawn = multiprocessing.get_context("spawn")
         with (
             _worker_environment(workers),
@@ -522,7 +539,7 @@ def with_hull_links_many(
         ):
             # The biggest meshes first, so one big map does not start last and set the total.
             order = sorted(missing, key=lambda n: (-len(sources[n][1].faces), n))
-            futures = {pool.submit(_build_links, *sources[name]): name for name in order}
+            futures = {pool.submit(_build_links, *_job(name)): name for name in order}
             failure: BaseException | None = None
             # Each map is kept as soon as it is built, so a run that fails or is stopped keeps the finished ones.
             for future in as_completed(futures):

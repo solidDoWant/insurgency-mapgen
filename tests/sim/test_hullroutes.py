@@ -471,8 +471,8 @@ def test_the_pool_size_does_not_depend_on_the_backend(monkeypatch: pytest.Monkey
     sizes = set()
     for backend in ("cpu", "gpu"):
         monkeypatch.setattr(jax, "default_backend", lambda b=backend: b)
-        sizes.add(hullroutes.worker_count(13, cgroup=tmp_path, meminfo=meminfo))
-    assert sizes == {9}  # 32 GiB holds nine workers of 3.5 GiB
+        sizes.add(hullroutes.worker_count(40, cgroup=tmp_path, meminfo=meminfo))
+    assert sizes == {14}  # 32 GiB holds fourteen workers of 2.25 GiB
 
 
 def test_a_failed_map_leaves_the_files_of_the_maps_that_finished_and_a_second_call_reads_them(
@@ -495,3 +495,37 @@ def test_a_failed_map_leaves_the_files_of_the_maps_that_finished_and_a_second_ca
     monkeypatch.setattr(hullroutes, "blocked_links", refuse)
     again = hullroutes.with_hull_links_many({"yard_coop": sources["yard_coop"]}, tmp_path)
     assert again["yard_coop"].blocked_links == with_hull_links(good.sim, good.mesh, tmp_path).blocked_links
+
+
+def _read_yard(map_path: Path, mesh_path: Path) -> tuple[SimMap, CollisionMesh]:
+    from mapgen.sim.map import read_sim_map  # noqa: PLC0415
+    from mapgen.sim.regions import _read_mesh  # noqa: PLC0415
+
+    (map_path.parent / f"{map_path.name}.read").write_text("read", encoding="utf-8")
+    return read_sim_map(map_path), _read_mesh(mesh_path)
+
+
+def test_workers_that_read_their_own_map_give_the_links_of_maps_passed_to_them(tmp_path: Path) -> None:
+    from mapgen.sim.map import write_sim_map  # noqa: PLC0415
+
+    folder = tmp_path / "export"
+    folder.mkdir()
+    sources, files = {}, {}
+    for name in ("yard_coop", "court_coop"):
+        source = _yard(name)
+        assert source.mesh is not None
+        map_path = write_sim_map(source.sim, folder)
+        write_mesh(folder / f"{name}.simmesh.npz", source.mesh)
+        sources[name] = _read_yard(map_path, folder / f"{name}.simmesh.npz")
+        files[name] = (map_path, folder / f"{name}.simmesh.npz")
+    for marker in folder.glob("*.read"):
+        marker.unlink()  # the parent read the maps above; only the workers' reads remain
+    from_files = hullroutes.with_hull_links_many(sources, tmp_path / "a", processes=2, files=files, load=_read_yard)
+    assert sorted(p.name for p in folder.glob("*.read")) == [
+        "court_coop.simmap.json.read",
+        "yard_coop.simmap.json.read",
+    ]
+    passed = hullroutes.with_hull_links_many(sources, tmp_path / "b", processes=2)
+    for name in sources:
+        assert from_files[name].blocked_links == passed[name].blocked_links
+        assert hull_links_path(tmp_path / "a", name).read_bytes() == hull_links_path(tmp_path / "b", name).read_bytes()
