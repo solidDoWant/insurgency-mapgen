@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -13,18 +11,17 @@ from mapgen.sim import fireperception as fp
 from mapgen.sim.policy import TeamObservations
 
 # Agents: 0 is the hidden shooter, 1 faces the doorway, 2 is out of range, 3 stands near 1.
-POSITIONS = np.array([[0, 0, 0], [600, 100, 0], [6000, 0, 0], [700, -100, 0]], np.float32)
+POSITIONS = np.array([[0, 0, 0], [600, 100, 0], [7000, 0, 0], [700, -100, 0]], np.float32)
 DOORWAY = np.array([1000.0, 0.0, 0.0], np.float32)
 
 
-def _shots(*, db: float = 94.0, silenced: bool = False, kind: int = fp.IMPACT, tracer: bool = False) -> fp.Shots:
+def _shots(*, db: float = fp.UNSILENCED_DB, kind: int = fp.IMPACT, tracer: bool = False) -> fp.Shots:
     return fp.Shots(
         live=jnp.array([True, False]),
         shooter=jnp.array([0, 0]),
         origin=jnp.array([POSITIONS[0], POSITIONS[0]]),
         impact=jnp.array([DOORWAY, DOORWAY]),
         level_db=jnp.array([db, db]),
-        silenced=jnp.array([silenced, False]),
         kind=jnp.array([kind, 0]),
         tracer=jnp.array([tracer, False]),
     )
@@ -56,9 +53,13 @@ def _observe(
 
 
 def test_hearing_range_follows_the_sound_level() -> None:
-    assert float(fp.hearing_range(75.0)) == pytest.approx(1250.0)
-    assert float(fp.hearing_range(94.0)) == pytest.approx(2200.0)
-    assert float(fp.hearing_range(94.0, True)) == pytest.approx(2200.0 * fp.SILENCED_REDUCTION)
+    # 2000 / attenuation, with attenuation 20 / (dB - 50) above 50 dB and 4 at or below it.
+    assert float(fp.hearing_range(75.0)) == pytest.approx(2500.0)
+    assert float(fp.hearing_range(94.0)) == pytest.approx(4400.0)
+    assert float(fp.hearing_range(110.0)) == pytest.approx(6000.0)
+    assert float(fp.hearing_range(50.0)) == pytest.approx(500.0)
+    assert float(fp.hearing_range(40.0)) == pytest.approx(500.0)
+    assert np.isinf(float(fp.hearing_range(0.0)))
 
 
 def test_a_bot_facing_the_doorway_hears_and_sees_the_hidden_shooter_fire_there() -> None:
@@ -91,31 +92,28 @@ def test_an_impact_behind_cover_is_not_seen() -> None:
 
 
 def test_a_silenced_shot_is_heard_over_a_shorter_range() -> None:
-    # The shooter is 1500 away from agent 1 once moved; 1300 < 1500 < 2000.
+    # 5000 units away: inside the unsilenced range (6000), outside the silenced one (4400).
     moved = POSITIONS.copy()
-    moved[0] = [-900, 100, 0]
-    kwargs: dict[str, Any] = {}
+    moved[0] = [-4400, 100, 0]
 
-    def heard(silenced: bool) -> bool:
-        shots = _shots(db=90.0, silenced=silenced)._replace(origin=jnp.array([moved[0], moved[0]]))
-        players = jnp.array([1, 2, 3])
+    def heard(db: float) -> bool:
+        shots = _shots(db=db)._replace(origin=jnp.array([moved[0], moved[0]]))
         out = fp.observe_fire(
             fp.empty_buffers(3),
             shots,
             now=1.0,
-            players=players,
+            players=jnp.array([1, 2, 3]),
             positions=jnp.asarray(moved),
             yaw=jnp.zeros(3),
             alive=jnp.ones(3, bool),
             impact_visible=jnp.zeros((3, 2), bool),
             origin_visible=jnp.zeros((3, 2), bool),
             key=jax.random.PRNGKey(0),
-            **kwargs,
         )
         return not np.isnan(float(out.heard_time[0, 0]))
 
-    assert heard(False)
-    assert not heard(True)
+    assert heard(fp.UNSILENCED_DB)
+    assert not heard(fp.SILENCED_DB)
 
 
 def test_a_tracer_is_seen_from_its_origin_when_the_impact_is_out_of_view() -> None:

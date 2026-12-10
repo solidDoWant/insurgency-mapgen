@@ -34,3 +34,7 @@ What one agent does next:
 Both types have `to_dict` and `from_dict`, and each dict has `schema_version` (now 3). In JSON, `move` is a direction string or `{"area": id}`, and `aim` is `{"agent": id}`, `{"point": [x, y, z]}` or null. `write_observations` and `write_commands` write a stream as one document with a list of agents per step, through the shared deterministic writer: sorted keys, floats rounded to six places. `read_observations` and `read_commands` read it back. A wrong version, a move outside the set or an aim or stance of the wrong kind raises `PolicyFormatError`.
 
 `replay(factory, sim_map, stage, round_seed=..., team=..., steps=...)` builds the policy and gives the command list for each recorded step. The same inputs give the same bytes. A policy with a different (round seed, team) that uses its seed gives different commands.
+
+## Fire perception
+
+`JaxPolicies(..., fire_perception=True)` fills the fire fields of `TeamObservations` (`heard_*` and `seen_fire_*`) every tick. The engagement model publishes the agent that each agent fired at (`fired_at` in the core state). `mapgen.sim.fireperception` turns those shots into what each player hears and sees. The level-1 and level-2 environments turn it on. Other uses leave it off, and the fields stay `None`.

@@ -354,7 +354,7 @@ class Level1Env:
         if self.config.opponents == "goals":
             # The opponents are given goals like the learners, by `set_opponent_action`.
             teams[OPPONENT_TEAM] = JaxTeam(functools.partial(_learners, (ids, centers, level0)), learner_init, params)
-        return JaxPolicies(sim, teams, [int(a.id) for a in ordered])
+        return JaxPolicies(sim, teams, [int(a.id) for a in ordered], fire_perception=True)
 
     @property
     def time(self) -> float:

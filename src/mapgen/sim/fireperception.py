@@ -5,12 +5,11 @@ inputs, as fixed-size buffers of the latest few perceived events per player, so 
 the number of shots. Nothing here is a rule or a reward about avoiding fire: a policy learns what to do with
 it. The fields are optional on `mapgen.sim.policy.TeamObservations`, so the level-0 inputs do not change.
 
-* **Heard fire.** A shot is heard inside the hearing range of its sound level. The engine turns a sound
-  level into an attenuation, `20 / (level - 50)`, and a sound is inaudible past
-  `SOUND_NORMAL_CLIP_DIST / attenuation` (so 75 dB, the normal level, carries 1250 units). The sound levels
-  are those of the weapon sound scripts (`docs/design/game-mechanics.md`, sound table). A silenced weapon
-  keeps the bots cfg reduction (`SILENCED_REDUCTION`, 0.65) of that range. The bot gets a noisy bearing
-  and a noisy distance; the nearer the shot, the smaller the noise. It never gets the shooter's id.
+* **Heard fire.** A shot is heard inside the hearing range of its sound level, the engine's rule for which
+  players a networked sound reaches (`hearing_range`; `docs/design/game-mechanics.md`, sound table). A
+  shot's level is the loudest of its weapon sounds: `UNSILENCED_DB` or, for a silenced weapon,
+  `SILENCED_DB`; a silenced shot is quieter only through its lower level. The bot gets a noisy bearing and
+  a noisy distance; the nearer the shot, the smaller the noise. It never gets the shooter's id.
 * **Seen fire.** An impact, near miss or hit is seen when it is inside the view cone and the caller's line of
   sight reaches the impact point; a tracer is also seen when the line of sight reaches its origin. The
   position is the true impact point: perception noise for seen fire is added by the noise work.
@@ -26,10 +25,13 @@ from typing import Any, Final, NamedTuple
 import jax
 import jax.numpy as jnp
 
-# The engine's clip distance of a sound with the normal attenuation of 1.
+# The engine's clip distance of a sound with attenuation 1; a networked sound reaches twice this over the
+# attenuation (`CPASAttenuationFilter::Filter` in the server library).
 SOUND_NORMAL_CLIP_DIST: Final = 1000.0
-# The bots cfg value of `bot_hearing_silenced_weapon_sound_reduction` (the engine default is 0.35; the cfg wins).
-SILENCED_REDUCTION: Final = 0.65
+# The loudest gunshot sound of a weapon in the sound scripts (`.SingleDistant`, and `.SingleSilencedDistant`
+# for a silenced one), dB.
+UNSILENCED_DB: Final = 110.0
+SILENCED_DB: Final = 94.0
 # The latest events a player keeps, per kind of input.
 SLOTS: Final = 4
 # An event older than this many game seconds is forgotten.
@@ -45,12 +47,13 @@ BEARING_NOISE: Final = (4.0, 30.0)
 DISTANCE_NOISE: Final = (0.05, 0.4)
 
 
-def hearing_range(level_db: Any, silenced: Any = False) -> Any:
-    """The distance (Hammer units) past which a sound of `level_db` is inaudible."""
+def hearing_range(level_db: Any) -> Any:
+    """The distance (Hammer units) past which a sound of `level_db` reaches no player: `2000 / attenuation`,
+    where the attenuation is `20 / (dB - 50)` above 50 dB, 4 from 0 to 50 dB, and 0 (heard everywhere) at
+    0 dB, as the engine's sound-level conversion gives it. So 100 x (dB - 50) above 50 dB."""
     level = jnp.asarray(level_db, jnp.float32)
-    attenuation = 20.0 / jnp.maximum(level - 50.0, 1e-3)
-    reach = SOUND_NORMAL_CLIP_DIST / attenuation
-    return jnp.where(jnp.asarray(silenced), reach * SILENCED_REDUCTION, reach)
+    attenuation = jnp.where(level > 50.0, 20.0 / jnp.maximum(level - 50.0, 1e-6), jnp.where(level > 0.0, 4.0, 0.0))
+    return jnp.where(attenuation > 0.0, 2.0 * SOUND_NORMAL_CLIP_DIST / jnp.maximum(attenuation, 1e-6), jnp.inf)
 
 
 class Shots(NamedTuple):
@@ -60,8 +63,7 @@ class Shots(NamedTuple):
     shooter: Any  # S: the shooter's agent id
     origin: Any  # S x 3
     impact: Any  # S x 3: where the round ended
-    level_db: Any  # S: the sound level of the weapon's sound script
-    silenced: Any  # S bool
+    level_db: Any  # S: the shot's sound level, dB
     kind: Any  # S: a `SEEN_KINDS` index
     tracer: Any  # S bool: the round draws a tracer
 
@@ -138,12 +140,12 @@ def observe_fire(
     # Heard: inside the hearing range of the shot's sound level, measured to the shooter.
     to_shooter = shots.origin[None, :, :] - eyes[:, None, :]
     distance = jnp.linalg.norm(to_shooter, axis=-1)
-    reach = hearing_range(shots.level_db, shots.silenced)
+    reach = hearing_range(shots.level_db)
     heard = live & (distance <= reach[None, :])
     nearest = jnp.argmin(jnp.where(heard, distance, jnp.inf), axis=1)
     rows = jnp.arange(players.shape[0])
     take_heard = heard[rows, nearest]
-    far = jnp.clip(distance[rows, nearest] / reach[nearest], 0.0, 1.0)
+    far = jnp.clip(distance[rows, nearest] / jnp.minimum(reach[nearest], 1e9), 0.0, 1.0)
     k_bearing, k_distance = jax.random.split(key)
     bearing_sd = BEARING_NOISE[0] + (BEARING_NOISE[1] - BEARING_NOISE[0]) * far
     distance_sd = DISTANCE_NOISE[0] + (DISTANCE_NOISE[1] - DISTANCE_NOISE[0]) * far
@@ -185,3 +187,20 @@ def observe_fire(
 def observation_fields(buffers: FireBuffers) -> dict[str, Any]:
     """The `TeamObservations` fields for `buffers`."""
     return buffers._asdict()
+
+
+def shots_of(fired_at: Any, positions: Any, level_db: Any) -> Shots:
+    """The shots of one tick from the engagement model: agent `s` fired at agent `fired_at[s]` (-1 for no
+    shot), so one slot per agent. The round ends at its target; the model draws no tracers."""
+    count = fired_at.shape[0]
+    live = fired_at >= 0
+    target = jnp.clip(fired_at, 0, count - 1)
+    return Shots(
+        live=live,
+        shooter=jnp.arange(count, dtype=jnp.int32),
+        origin=positions,
+        impact=positions[target],
+        level_db=jnp.broadcast_to(jnp.asarray(level_db, jnp.float32), (count,)),
+        kind=jnp.full(count, IMPACT, jnp.int32),
+        tracer=jnp.zeros(count, jnp.bool_),
+    )
