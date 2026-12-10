@@ -227,3 +227,34 @@ def test_a_damaged_byte_reads_or_raises_phy_error(position: int, value: int) -> 
     data[position] = value
     with contextlib.suppress(PhyError):
         read_phy(bytes(data))
+
+
+def packed_map(tmp_path: Path, prop: StaticProp, files: dict[str, bytes]) -> Path:
+    """The props map with `files` packed into its pakfile."""
+    bsp = BSP(BOX)
+    bsp.props = [prop]
+    bsp.static_prop_version = StaticPropVersion.V10
+    for name, data in files.items():
+        bsp.pakfile.writestr(name, data)
+    path = tmp_path / "packed.bsp"
+    bsp.save(str(path))
+    return path
+
+
+def test_a_physics_model_packed_in_the_map_blocks_sight_without_a_models_directory(tmp_path: Path) -> None:
+    prop = StaticProp("models/props/crate.mdl", Vec(0, 0, 0), Angle(0, 0, 0), solidity=6)
+    mesh = load_collision_mesh(packed_map(tmp_path, prop, {"models/props/crate.phy": CUBE}))
+    assert not mesh.visible(*ACROSS)
+    assert mesh.visible([-200, 30, 25], [200, 30, 25])
+
+
+def test_a_loose_physics_model_wins_over_the_packed_one(tmp_path: Path) -> None:
+    prop = StaticProp("models/props/crate.mdl", Vec(0, 0, 0), Angle(0, 0, 0), solidity=6)
+    path = packed_map(tmp_path, prop, {"models/props/crate.phy": b"not a phy file"})
+    assert not load_collision_mesh(path, models_dir(tmp_path)).visible(*ACROSS)
+
+
+def test_a_packed_physics_model_is_found_whatever_the_case_of_its_name(tmp_path: Path) -> None:
+    prop = StaticProp("models\\Props\\Crate.mdl", Vec(0, 0, 0), Angle(0, 0, 0), solidity=6)
+    mesh = load_collision_mesh(packed_map(tmp_path, prop, {"Models/PROPS/crate.PHY": CUBE}))
+    assert not mesh.visible(*ACROSS)
