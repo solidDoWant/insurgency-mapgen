@@ -28,7 +28,7 @@ shift
 # the dind limit; the sidecar then stalls and every stage runs into its hang guard.
 expected_mib() {
 	case $1 in
-	sim-pipeline) echo 10240 ;;
+	sim-pipeline) echo 5120 ;;
 	sim-4) echo 4864 ;;
 	sim | sim-3) echo 3840 ;;
 	sim-2 | sim-slow-2) echo 2560 ;;
