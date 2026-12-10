@@ -384,18 +384,54 @@ def test_the_worker_count_is_bounded_by_the_builds_and_never_below_one() -> None
     assert hullroutes.worker_count(1000, memory_per_worker=1 << 62) == 1
 
 
+def _limits(folder: Path, memory_max: str, cpu_max: str, *, current: int = 0, available: int = 64 << 30) -> Path:
+    """A fake cgroup folder and `/proc/meminfo` of a node with `available` bytes free."""
+    folder.mkdir(exist_ok=True)
+    (folder / "memory.max").write_text(f"{memory_max}\n")
+    (folder / "memory.current").write_text(f"{current}\n")
+    (folder / "cpu.max").write_text(f"{cpu_max}\n")
+    (folder / "meminfo").write_text(f"MemTotal: {available // 512} kB\nMemAvailable: {available // 1024} kB\n")
+    return folder
+
+
+@pytest.fixture
+def thirty_two_cpus(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The process may run on 32 CPUs, whatever the machine running the test has."""
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(32)), raising=False)
+
+
+@pytest.mark.usefixtures("thirty_two_cpus")
 def test_the_worker_count_follows_the_cgroup_memory_limit_and_cpu_quota(tmp_path: Path) -> None:
     gib = 1 << 30
-    (tmp_path / "memory.max").write_text(f"{7 * gib}\n")
-    (tmp_path / "memory.current").write_text(f"{gib}\n")
-    (tmp_path / "cpu.max").write_text("800000 100000\n")
-    # 6 GiB left holds two 3 GiB workers, however many CPUs and however much memory the node has.
-    assert hullroutes.worker_count(100, 3 * gib, tmp_path) == 2
-    (tmp_path / "memory.max").write_text(f"{10 * gib}\n")
-    assert hullroutes.worker_count(100, 3 * gib, tmp_path) == 3
-    (tmp_path / "memory.max").write_text("max\n")
-    (tmp_path / "cpu.max").write_text("200000 100000\n")
-    assert hullroutes.worker_count(100, 1, tmp_path) <= 2
+    # 6 GiB left under the limit holds two 3 GiB workers, though the node has 64 GiB free and 32 CPUs.
+    folder = _limits(tmp_path, str(7 * gib), "800000 100000", current=gib)
+    assert hullroutes.worker_count(100, 3 * gib, folder, folder / "meminfo") == 2
+    folder = _limits(tmp_path, str(10 * gib), "800000 100000", current=gib)
+    assert hullroutes.worker_count(100, 3 * gib, folder, folder / "meminfo") == 3
+    # Without a memory limit the CPU quota of two CPUs bounds the count.
+    folder = _limits(tmp_path, "max", "200000 100000")
+    assert hullroutes.worker_count(100, 1, folder, folder / "meminfo") == 2
+    # The node's free memory still bounds it when it is below the cgroup's limit.
+    folder = _limits(tmp_path, str(10 * gib), "max", available=4 * gib)
+    assert hullroutes.worker_count(100, 3 * gib, folder, folder / "meminfo") == 1
+
+
+@pytest.mark.usefixtures("thirty_two_cpus")
+@pytest.mark.parametrize(
+    ("memory_max", "cpu_max", "current"),
+    [
+        ("1048576", "max 100000", 0),
+        ("1048576", "1000 100000", 0),
+        (str(1 << 30), "max", 2 << 30),
+        ("max", "0 100000", 0),
+        ("0", "garbage", 0),
+    ],
+)
+def test_the_pool_has_at_least_one_worker_under_a_tight_cgroup(
+    tmp_path: Path, memory_max: str, cpu_max: str, current: int
+) -> None:
+    folder = _limits(tmp_path, memory_max, cpu_max, current=current)
+    assert hullroutes.worker_count(4, 3 << 30, folder, folder / "meminfo") == 1
 
 
 def test_pool_workers_share_the_cpus_between_their_threads_and_the_environment_is_restored(

@@ -23,15 +23,17 @@ set -u
 label=$1
 shift
 
-# Expected peak of each stage in MiB, from the peaks the runs print.
+# Expected peak of each stage in MiB: the highest peak of the last two master runs that ran
+# every stage, rounded up. Lower values let stages start together whose real peaks add up past
+# the dind limit; the sidecar then stalls and every stage runs into its hang guard.
 expected_mib() {
 	case $1 in
-	sim-pipeline) echo 6144 ;;
-	sim-4) echo 2048 ;;
-	sim-3) echo 1792 ;;
-	sim) echo 1536 ;;
-	sim-2 | sim-slow | sim-slow-2) echo 1280 ;;
-	unit | solve) echo 1024 ;;
+	sim-pipeline) echo 10240 ;;
+	sim-4) echo 4864 ;;
+	sim | sim-3) echo 3840 ;;
+	sim-2 | sim-slow-2) echo 2560 ;;
+	sim-slow | unit) echo 2304 ;;
+	solve) echo 768 ;;
 	*) echo 0 ;;
 	esac
 }
