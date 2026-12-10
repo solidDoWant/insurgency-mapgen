@@ -24,8 +24,8 @@ import math
 import multiprocessing
 import os
 import time
-from collections.abc import Iterator, Mapping, Sequence
-from concurrent.futures import ProcessPoolExecutor
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Final
@@ -49,7 +49,7 @@ _SUFFIX: Final = ".simhull.json"
 # Environment variable that caps the pool's process count.
 WORKERS_CAP_ENV: Final = "MAPGEN_HULL_LINK_WORKERS"
 # Memory (bytes) one process that builds a map's links is allowed, to size the pool by free memory.
-_WORKER_BYTES: Final = 7 * 1024**3 // 2
+_WORKER_BYTES: Final = 9 * 1024**3 // 4
 # Strides a link walk gets per stride of its straight length.
 _SLACK: Final = 4
 # Links walked in one jitted call: bounds the memory of the batch.
@@ -231,6 +231,19 @@ def _portals(source: SimArea, target: SimArea) -> list[tuple[npt.NDArray[np.floa
     return out
 
 
+def _field_over_box(
+    triangles: hullfield.MeshTriangles,
+    shared: hullfield.TileHits | None,
+    box: npt.NDArray[np.float64],
+    span: tuple[float, float],
+) -> tuple[hullfield.HullField, hullfield.TileHits]:
+    """The field over `box` between the heights of `span`, and the hits it was cut from (`shared` when it was
+    made over the same box)."""
+    if shared is None or shared.box != tuple(float(v) for v in box):
+        shared = hullfield.tile_hits(triangles, box)
+    return hullfield.field_over(triangles, shared, span), shared
+
+
 def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]]:
     """The links (source, target area ids) of `sim` a standing hull does not pass (`hullfield.link_passable`),
     on fields over tiles of the map."""
@@ -253,6 +266,7 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]
         tiles.setdefault(key, []).append(k)
     passes = np.zeros(len(pairs), np.bool_)
     triangles = hullfield.mesh_triangles(mesh)
+    shared: hullfield.TileHits | None = None
     for (tx, ty, _, _), members in sorted(tiles.items()):
         # Strides for the tile's longest link, rounded up to a power of two so the walk compiles for few
         # shapes; the field reaches past the tile by that length, so every link from the tile lies on it.
@@ -265,7 +279,8 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]
         # above is one and a half times the padding: more than a standing hull and a step, and a roof or a
         # high floor over the links stays out of the field.
         span = (float(heights.min()) - hullfield.PAD * 4, float(heights.max()) + hullfield.PAD * 1.5)
-        field = hullfield.build_field(triangles, box, span)
+        # Tiles of one xy cell with several height bands share the box, so the mesh is rasterised once per box.
+        field, shared = _field_over_box(triangles, shared, box, span)
         grid = (field.floors, field.free, field.origin)
         passes[members] = _walked(grid, starts[members], ends[members], strides)
         failed = [k for k in members if not passes[k]]
@@ -385,9 +400,16 @@ def with_hull_links(sim: SimMap, mesh: CollisionMesh, cache: Path | None = None)
     return _apply_links(sim, blocked)
 
 
-def _build_links(sim: SimMap, mesh: CollisionMesh) -> tuple[frozenset[tuple[int, int]], float]:
-    """`blocked_links` in a worker process, and the seconds it took there."""
+def _build_links(
+    sim: SimMap | tuple[Callable[..., tuple[SimMap, CollisionMesh]], Path, Path], mesh: CollisionMesh | None = None
+) -> tuple[frozenset[tuple[int, int]], float]:
+    """`blocked_links` in a worker process, and the seconds it took there. A worker given a loader and two file
+    paths reads its own map and mesh, so no parsed map is pickled across."""
     began = time.monotonic()
+    if isinstance(sim, tuple):
+        load, map_path, mesh_path = sim
+        sim, mesh = load(map_path, mesh_path)
+    assert mesh is not None
     return blocked_links(sim, mesh), time.monotonic() - began
 
 
@@ -482,7 +504,11 @@ def _worker_environment(workers: int) -> Iterator[None]:
 
 
 def with_hull_links_many(
-    sources: Mapping[str, tuple[SimMap, CollisionMesh]], cache: Path | None = None, processes: int | None = None
+    sources: Mapping[str, tuple[SimMap, CollisionMesh]],
+    cache: Path | None = None,
+    processes: int | None = None,
+    files: Mapping[str, tuple[Path, Path]] | None = None,
+    load: Callable[[Path, Path], tuple[SimMap, CollisionMesh]] | None = None,
 ) -> dict[str, SimMap]:
     """`with_hull_links` of every map in `sources` (name -> (map, mesh)): the maps whose stored links are stale
     or missing are built in separate processes (`processes`, default `worker_count`), the rest are read."""
@@ -499,7 +525,13 @@ def with_hull_links_many(
     workers = min(len(missing), processes or worker_count(len(missing)))
     if workers > 1:
         logger.info("building the hull links of %d maps in %d processes", len(missing), workers)
+
         # Workers start fresh: a forked process would carry the parent's device state.
+        def _job(name: str) -> tuple[Any, ...]:
+            if files is not None and load is not None and name in files:
+                return ((load, *files[name]),)
+            return sources[name]
+
         spawn = multiprocessing.get_context("spawn")
         with (
             _worker_environment(workers),
@@ -507,16 +539,25 @@ def with_hull_links_many(
         ):
             # The biggest meshes first, so one big map does not start last and set the total.
             order = sorted(missing, key=lambda n: (-len(sources[n][1].faces), n))
-            futures = {name: pool.submit(_build_links, *sources[name]) for name in order}
-            for name in missing:
-                blocked[name], seconds = futures[name].result()
+            futures = {pool.submit(_build_links, *_job(name)): name for name in order}
+            failure: BaseException | None = None
+            # Each map is kept as soon as it is built, so a run that fails or is stopped keeps the finished ones.
+            for future in as_completed(futures):
+                name = futures[future]
+                try:
+                    blocked[name], seconds = future.result()
+                except Exception as error:
+                    failure = failure or error
+                    continue
                 setuptiming.record("hull_links_build", seconds, name, process=True)
+                _store_links(sources[name][0], paths[name], stamps[name], blocked[name])
+            if failure is not None:
+                raise failure
     else:
         for name in missing:
             with setuptiming.timed("hull_links_build", name):
                 blocked[name] = blocked_links(*sources[name])
-    for name in missing:
-        _store_links(sources[name][0], paths[name], stamps[name], blocked[name])
+            _store_links(sources[name][0], paths[name], stamps[name], blocked[name])
     return {name: _apply_links(sources[name][0], blocked[name]) for name in sorted(sources)}
 
 

@@ -654,27 +654,34 @@ def _read_mesh(path: Path) -> CollisionMesh:
     return CollisionMesh(vertices, faces, marks, clips, sheets, no_floor_faces=no_floor)
 
 
+def _read_exported(map_path: Path, mesh_path: Path) -> tuple[SimMap, CollisionMesh]:
+    """The map and mesh of an export, the map with its climbs: what a hull-link worker reads for itself."""
+    try:
+        sim = read_sim_map(map_path)
+    except SimMapError as error:
+        raise RegionError(str(error)) from error
+    mesh = _read_mesh(mesh_path)
+    return apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh
+
+
 def load_exported_sources(folder: Path, names: Collection[str] = STOCK_MAPS) -> dict[str, RegionSource]:
     """The region sources of the maps in `names` from a folder `export_sources` wrote, with no BSP, nav or
     models: the same sources `load_sources` gives from the corpus."""
     loaded = {}
+    files = {}
     for name in sorted(names):
         map_path = _map_file(folder, name, MAP_SUFFIX)
         mesh_path = _map_file(folder, name, MESH_SUFFIX)
         for path in (map_path, mesh_path):
             if not path.is_file():
                 raise RegionError(f"{path}: missing from the exported region files")
-        try:
-            sim = read_sim_map(map_path)
-        except SimMapError as error:
-            raise RegionError(str(error)) from error
-        if sim.map_name != name:
-            raise RegionError(f"{map_path}: holds map {sim.map_name!r}")
         with setuptiming.timed("map_read", name):
-            mesh = _read_mesh(mesh_path)
-        loaded[name] = (apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh)
+            loaded[name] = _read_exported(map_path, mesh_path)
+        if loaded[name][0].map_name != name:
+            raise RegionError(f"{map_path}: holds map {loaded[name][0].map_name!r}")
+        files[name] = (map_path, mesh_path)
     with setuptiming.timed("hull_links"):
-        swept = with_hull_links_many(loaded, folder)
+        swept = with_hull_links_many(loaded, folder, files=files, load=_read_exported)
     return {name: RegionSource(swept[name], loaded[name][1]) for name in sorted(loaded)}
 
 
