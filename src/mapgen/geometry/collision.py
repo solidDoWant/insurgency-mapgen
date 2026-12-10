@@ -39,7 +39,8 @@ What goes into the mesh:
   in the game and is left out. A bounding-box prop (solidity ``SOLID_BBOX``)
   collides, with or without a ``.phy``, as the box of its model's hull
   (``hull_min``, ``hull_max`` of the ``.mdl``, read by srctools), placed like
-  the prop. Without a models directory, rays pass through every prop.
+  the prop. A model file is read from the models directory when it has one, else from the map's own
+  pakfile (custom models a community map packs). Without either, rays pass through the prop.
 - On request (``player_clip``), the player clip brushes that block no sight,
   marked as clip faces: a player stands on them (clip ramps over stairs and
   rubble), so the floor queries use them, but sight passes through them.
@@ -50,6 +51,7 @@ from __future__ import annotations
 import itertools
 import struct
 import weakref
+import zipfile
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -60,12 +62,12 @@ from numpy.typing import ArrayLike, NDArray
 from srctools import Entity
 from srctools.bsp import BSP, BSP_LUMPS, Brush, StaticProp
 from srctools.const import BSPContents, SurfFlags
-from srctools.filesys import RawFileSystem
+from srctools.filesys import FileSystem, RawFileSystem, ZipFileSystem
 from srctools.math import Matrix, Vec
 from srctools.mdl import Model
 
 from mapgen.geometry.displacement import NO_HULL_COLLISION, NO_RAY_COLLISION, read_displacements
-from mapgen.geometry.phy import ConvexPiece, read_phy_file
+from mapgen.geometry.phy import ConvexPiece, PhyError, read_phy
 from mapgen.model.bsp_file import open_bsp
 
 BLOCKING_CONTENTS = BSPContents.SOLID | BSPContents.WINDOW | BSPContents.GRATE | BSPContents.OPAQUE
@@ -487,16 +489,66 @@ def _model_file(models_root: Path, model: str, suffix: str) -> Path | None:
     return path if path.is_file() else None
 
 
-def _hull_box(models_root: Path, model: str) -> list[ConvexPiece]:
-    """The box of a model's hull (``hull_min`` to ``hull_max`` of its ``.mdl``) as one convex piece; none when the
-    model has no ``.mdl`` under ``models_root``, srctools cannot read it, or the box is empty."""
-    path = _model_file(models_root, model, ".mdl")
-    if path is None:
+# A model file packed into a map is untrusted: refuse one that claims to be larger than this.
+_MAX_PACKED_MODEL_BYTES = 64 * 1024 * 1024
+
+
+def _packs_models(bsp: BSP) -> bool:
+    """Whether the map's pakfile holds any file under ``models/``."""
+    try:
+        return any(name.replace("\\", "/").lower().startswith("models/") for name in bsp.pakfile.namelist())
+    except (OSError, ValueError, NotImplementedError, zipfile.BadZipFile):
+        return False
+
+
+def _packed_model(bsp: BSP, model: str, suffix: str) -> bytes | None:
+    """The bytes of a model file packed in the map's pakfile, or None when it holds none, the name would not stay
+    inside ``models/`` or the file is too large."""
+    name = Path(model.replace("\\", "/").lower()).with_suffix(suffix)
+    if name.is_absolute() or ".." in name.parts:
+        return None
+    wanted = name.as_posix()
+    try:
+        archive = bsp.pakfile
+        for info in archive.infolist():
+            if info.filename.replace("\\", "/").lower() == wanted:
+                if info.file_size > _MAX_PACKED_MODEL_BYTES:
+                    return None
+                return archive.read(info)
+    except (OSError, ValueError, KeyError, NotImplementedError, zipfile.BadZipFile):
+        return None
+    return None
+
+
+def _physics_pieces(bsp: BSP, models_root: Path | None, model: str) -> list[ConvexPiece]:
+    """The convex pieces of a model's ``.phy``: the loose file under ``models_root`` when there is one, else the
+    one packed in the map; none when neither exists."""
+    path = None if models_root is None else _physics_model(models_root, model)
+    data = path.read_bytes() if path is not None else _packed_model(bsp, model, ".phy")
+    if data is None:
         return []
     try:
-        system = RawFileSystem(str(path.parent))
+        return read_phy(data)
+    except PhyError as error:
+        raise PhyError(f"{path or model}: {error}") from error
+
+
+def _hull_box(bsp: BSP, models_root: Path | None, model: str) -> list[ConvexPiece]:
+    """The box of a model's hull (``hull_min`` to ``hull_max`` of its ``.mdl``) as one convex piece; none when the
+    model has no ``.mdl`` under ``models_root`` or in the map, srctools cannot read it, or the box is empty."""
+    path = None if models_root is None else _model_file(models_root, model, ".mdl")
+    try:
+        if path is not None:
+            system: FileSystem = RawFileSystem(str(path.parent))
+            name = path.name
+        else:
+            packed = _packed_model(bsp, model, ".mdl")
+            if packed is None:
+                return []
+            system = ZipFileSystem("", bsp.pakfile)
+            name = Path(model.replace("\\", "/").lower()).with_suffix(".mdl").as_posix()
         with system:
-            mdl = Model(system, system[path.name])
+            mdl = Model(system, system[name])
     except (OSError, ValueError, KeyError, struct.error):
         return []
     low = np.array(tuple(mdl.hull_min), dtype=np.float64)
@@ -521,7 +573,7 @@ def static_prop_models(bsp: BSP, models_root: Path) -> list[Path]:
     return sorted(found)
 
 
-def static_prop_pieces(bsp: BSP, models_root: Path) -> Iterator[tuple[NDArray[np.float64], NDArray[np.int64]]]:
+def static_prop_pieces(bsp: BSP, models_root: Path | None) -> Iterator[tuple[NDArray[np.float64], NDArray[np.int64]]]:
     """The convex pieces of a map's solid static props, placed in the world, in
     the lump's order; models are read under ``models_root`` (the directory
     holding ``models/``). Bounding-box props collide as the box of their
@@ -533,11 +585,9 @@ def static_prop_pieces(bsp: BSP, models_root: Path) -> Iterator[tuple[NDArray[np
             continue
         key = (prop.model, prop.solidity == SOLID_BBOX)
         if key not in shapes:
-            path = _physics_model(models_root, prop.model)
-            if key[1]:
-                shapes[key] = _hull_box(models_root, prop.model)
-            else:
-                shapes[key] = [] if path is None else read_phy_file(path)
+            shapes[key] = (
+                _hull_box(bsp, models_root, prop.model) if key[1] else _physics_pieces(bsp, models_root, prop.model)
+            )
         for piece in shapes[key]:
             yield place_prop(prop, piece.points), piece.triangles
 
@@ -567,7 +617,7 @@ def load_collision_mesh(bsp_path: Path, models_root: Path | None = None, *, play
     parts += [(disp.vertices, disp.triangles()) for disp in sight_disps]
     sheets = len(brushes.faces), len(_merge(parts).faces)
     world = _merge(parts)
-    props = [] if models_root is None else list(static_prop_pieces(bsp, models_root))
+    props = list(static_prop_pieces(bsp, models_root)) if models_root is not None or _packs_models(bsp) else []
     solid = _merge(parts + props)
     clips = list(ground_disps)
     if player_clip:
