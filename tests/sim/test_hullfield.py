@@ -357,3 +357,11 @@ def test_eye_line_over_a_low_wall_and_in_the_open_is_clear() -> None:
 def test_a_one_cell_wall_across_the_longest_line_of_the_field_is_blocked() -> None:
     field = _field((-4.0, -200.0, 0.0, 4.0, 200.0, 200.0))
     assert not _sight(field, [-199, 199, 64], [199, -199, 64])
+
+
+def test_a_hull_beside_a_low_ledge_stands_on_the_highest_floor_under_its_footprint() -> None:
+    # The ledge starts 10 units from the hull's centre, inside its 17-unit half width: the feet are on the ledge,
+    # so the bot's height is above the floor under its centre.
+    field = _field((10.0, -100.0, 0.0, 100.0, 100.0, 10.0))
+    end = _move(field, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0])
+    assert end[2] == pytest.approx(10.0)
