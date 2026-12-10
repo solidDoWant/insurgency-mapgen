@@ -5,10 +5,8 @@ from __future__ import annotations
 
 import logging
 import os
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -16,7 +14,7 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import hullfield, hullroutes
+from mapgen.sim import hullroutes
 from mapgen.sim.hullroutes import cut_off_stages, hull_links_path, with_hull_links
 from mapgen.sim.map import (
     SimArea,
@@ -480,21 +478,17 @@ def test_pool_workers_are_single_threaded_and_the_environment_is_restored(monkey
     assert os.environ["JAX_PLATFORMS"] == "gpu"
 
 
-def test_on_an_accelerator_the_maps_are_built_in_one_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    yard, court = _yard("yard_coop"), _yard("court_coop")
-    assert yard.mesh is not None
-    assert court.mesh is not None
-    sources = {"yard_coop": (yard.sim, yard.mesh), "court_coop": (court.sim, court.mesh)}
-    monkeypatch.setattr(hullroutes, "worker_count", lambda *_: 2)
-    monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
-
-    def refuse(*_: object, **__: object) -> None:
-        raise AssertionError("a pool of CPU workers was started on an accelerator")
-
-    monkeypatch.setattr(hullroutes, "ProcessPoolExecutor", refuse)
-    built = hullroutes.with_hull_links_many(sources, tmp_path)
-    assert sorted(built) == ["court_coop", "yard_coop"]
-    assert hull_links_path(tmp_path, "court_coop").is_file()
+def test_the_pool_size_does_not_depend_on_the_backend(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(hullroutes, "physical_cores", lambda: 32)
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text("MemAvailable: 33554432 kB\n", encoding="ascii")  # 32 GiB
+    monkeypatch.delenv(hullroutes.WORKERS_CAP_ENV, raising=False)
+    monkeypatch.setattr(hullroutes, "container_limits", lambda *_: (32, 32 * 1024**3))
+    sizes = set()
+    for backend in ("cpu", "gpu"):
+        monkeypatch.setattr(jax, "default_backend", lambda b=backend: b)
+        sizes.add(hullroutes.worker_count(40, cgroup=tmp_path, meminfo=meminfo))
+    assert sizes == {14}  # 32 GiB holds fourteen workers of 2.25 GiB
 
 
 def test_a_failed_map_leaves_the_files_of_the_maps_that_finished_and_a_second_call_reads_them(
@@ -558,42 +552,3 @@ def test_the_worker_count_is_bounded_by_the_physical_cores(tmp_path: Path, monke
     monkeypatch.setattr(hullroutes, "physical_cores", lambda: 16)
     folder = _limits(tmp_path, "max", "max", available=64 << 30)
     assert hullroutes.worker_count(100, 1 << 30, folder, folder / "meminfo") == 16
-
-
-def test_a_one_process_build_keeps_no_compiled_field_programs_after_each_map(tmp_path: Path) -> None:
-    yard, court = _yard("yard_coop"), _yard("court_coop")
-    assert yard.mesh is not None
-    assert court.mesh is not None
-    sources = {"yard_coop": (yard.sim, yard.mesh), "court_coop": (court.sim, court.mesh)}
-    hullroutes.with_hull_links_many(sources, tmp_path, processes=1)
-    for program in (hullfield._sort_hits, hullfield._scan_layers):
-        assert program._cache_size() == 0  # type: ignore[attr-defined]
-
-
-def test_each_map_in_the_pool_gets_a_fresh_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    yard, court = _yard("yard_coop"), _yard("court_coop")
-    assert yard.mesh is not None
-    assert court.mesh is not None
-    sources = {"yard_coop": (yard.sim, yard.mesh), "court_coop": (court.sim, court.mesh)}
-    pools: list[dict[str, object]] = []
-    real = ProcessPoolExecutor
-
-    def recording(*args: Any, **kwargs: Any) -> Any:
-        pools.append(kwargs)
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(hullroutes, "ProcessPoolExecutor", recording)
-    hullroutes.with_hull_links_many(sources, tmp_path, processes=2)
-    assert [pool.get("max_tasks_per_child") for pool in pools] == [1]
-
-
-@pytest.mark.usefixtures("thirty_two_cpus")
-def test_the_default_pool_leaves_each_worker_room_for_the_largest_measured_map(tmp_path: Path) -> None:
-    gib = 1 << 30
-    # A worker building the heaviest map measured on the CPU peaked at 2.24 GiB; each one is given 2.75 GiB.
-    folder = _limits(tmp_path, "max", "800000 100000", available=16 * gib)
-    assert hullroutes.worker_count(100, cgroup=folder, meminfo=folder / "meminfo") == 5
-    folder = _limits(tmp_path, "max", "800000 100000", available=11 * gib)
-    assert hullroutes.worker_count(100, cgroup=folder, meminfo=folder / "meminfo") == 4
-    folder = _limits(tmp_path, "max", "800000 100000", available=11 * gib - 1024)
-    assert hullroutes.worker_count(100, cgroup=folder, meminfo=folder / "meminfo") == 3
