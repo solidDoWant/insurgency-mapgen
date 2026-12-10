@@ -29,7 +29,43 @@ NOT_CODE = ("*.md", "docs/**", ".claude/**", "LICENSE", ".github/renovate.json5"
 CONFIG_FILES = set(sc.ENVIRONMENT_FILES)
 
 
+@functools.cache
+def _markdown_in(root: Path) -> list[str]:
+    out = subprocess.run(["git", "ls-files", "*.md"], cwd=root, check=True, capture_output=True, text=True).stdout
+    return out.splitlines()
+
+
+def _tracked_markdown() -> list[str]:
+    return _markdown_in(sc.ROOT)
+
+
+def names_data_file(text: str, file: str) -> bool:
+    """Whether a source text names a data file by its file name.
+
+    Several Markdown pages share a name (every folder has a README.md), so for those the folder name
+    must appear quoted too: `SOURCEMOD / "README.md"` names the page in `sourcemod/`, not every README.md.
+    """
+    path = Path(file)
+    if path.name not in text:
+        return False
+    if path.suffix != ".md" or ("/" in file and file in text):
+        return True
+    if not any(o != file and Path(o).name == path.name for o in _tracked_markdown()):
+        return True
+    folder = path.parent.name
+    return bool(folder) and bool(re.search(rf"[\"']{re.escape(folder)}[\"']", text, re.IGNORECASE))
+
+
+def named_pages() -> set[str]:
+    """The tracked Markdown pages that some test file names, so a change to one can break that test."""
+    # The tests of the CI setup always run, so their example file names do not count.
+    tests = [(sc.ROOT / f).read_text() for f in _test_files() if not f.startswith("tests/ci/")]
+    return {page for page in _tracked_markdown() if any(names_data_file(text, page) for text in tests)}
+
+
 def _not_code(file: str) -> bool:
+    if file.endswith(".md") and file in named_pages():
+        return False
     return any(fnmatch.fnmatch(file, pattern) for pattern in NOT_CODE)
 
 
@@ -77,7 +113,8 @@ def _referencing(file: str, sources: dict[str, str]) -> set[str]:
         return {
             f
             for f, text in candidates.items()
-            if name in text or (holder and re.search(rf"[\"']{re.escape(holder)}[\"']", text))
+            if (names_data_file(text, file) if path.suffix == ".md" else name in text)
+            or (holder and re.search(rf"[\"']{re.escape(holder)}[\"']", text))
         }
 
     # A test that names the file reads it; failing that, a module that names it, and the tests behind that.

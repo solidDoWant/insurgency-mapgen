@@ -23,7 +23,8 @@ image:
     - path: pyproject.toml
       lines: '^requires-python '
 # Files that cannot change what the build or the tests produce: a change only
-# to these runs only the stages whose `paths` match (docs, scoreboard).
+# to these runs only the stages whose `paths` match (docs, scoreboard). A Markdown page that a test
+# reads is also listed in the `paths` of the stage that runs that test (tests/ci checks it).
 not-code:
   - "*.md"
   - "docs/**"
@@ -97,6 +98,8 @@ stages:
       - ".tekton/push.yaml"
       - "Makefile"
       - "ci.yaml"
+      - "docs/design/game-mechanics.md"
+      - "docs/dev/human-trace.md"
       - "flake.lock"
       - "flake.nix"
       - "packages/**"
