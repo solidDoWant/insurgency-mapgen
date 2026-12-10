@@ -623,3 +623,35 @@ def test_checkpoint_lines_keep_the_training_value_and_carry_the_exam_value_under
     assert {r["score"] for r in rows} == {0.125}
     assert [r["step"] for r in rows if "exam_score" in r] == [4, 8]
     assert {r["exam_score"] for r in rows if "exam_score" in r} == {0.75}
+
+
+@dataclass
+class _SlowSetup(Batched):
+    """A stage whose start builds two maps' hull links and sees the timing log after the first."""
+
+    seen: list[list[dict[str, Any]]] = field(default_factory=list)
+    run_dir: Path | None = None
+
+    def start(self, checkpoint: bytes | None) -> Any:
+        from mapgen.sim import setuptiming  # noqa: PLC0415
+
+        setuptiming.record("hull_links_build", 4.0, "yard_coop")
+        assert self.run_dir is not None
+        timing = self.run_dir / "timing.jsonl"
+        self.seen.append([json.loads(x) for x in timing.read_text().splitlines()] if timing.exists() else [])
+        setuptiming.record("hull_links_build", 5.0, "court_coop")
+        return super().start(checkpoint)
+
+
+def test_each_part_of_a_setup_is_in_the_timing_log_as_soon_as_it_ends(tmp_path: Path) -> None:
+    from mapgen.sim import setuptiming  # noqa: PLC0415
+
+    setuptiming.drain()
+    env = _SlowSetup([0.5], run_dir=tmp_path)
+    CurriculumTrainer(tmp_path, {"one": env}, stages=(_stage("one", cap=1),), checkpoint_every=4).run()
+    assert [(x["phase"], x["stage"], x["part"], x["map"]) for x in env.seen[0]] == [
+        ("setup", "one", "hull_links_build", "yard_coop")
+    ]
+    lines = [json.loads(line) for line in (tmp_path / "timing.jsonl").read_text().splitlines()]
+    assert [(x["map"], x["seconds"]) for x in lines if "part" in x] == [("yard_coop", 4.0), ("court_coop", 5.0)]
+    assert setuptiming.drain() == []

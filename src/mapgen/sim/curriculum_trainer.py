@@ -460,8 +460,10 @@ class CurriculumTrainer:
     ) -> tuple[StageResult, int]:
         """Train a stage from `start`; `begun` is the step the stage began at when this call resumes it."""
         began = time.monotonic()
-        state, exams, entry, local = self._begin(decl, env, start, step, origin=origin, begun=begun)
-        self._rehearse(decl, env, entry)
+        # Each part of the setup (a map's hull links) is written when it ends, so a stopped setup still shows it.
+        with setuptiming.written_to(self.run_dir / TIMING_NAME, phase="setup", stage=decl.name, step=step):
+            state, exams, entry, local = self._begin(decl, env, start, step, origin=origin, begun=begun)
+            self._rehearse(decl, env, entry)
         self._log_setup(decl, step, time.monotonic() - began)
         while True:
             state, count = self._advance(decl, env, state, step, local)
