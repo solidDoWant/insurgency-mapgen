@@ -583,7 +583,7 @@ def test_the_parts_of_a_setup_are_written_to_the_timing_log_when_a_stage_starts(
     parts = [(x["stage"], x["part"], x.get("map"), x["seconds"]) for x in lines if "part" in x]
     assert parts == [("one", "hull_links_build", "yard_coop", 12.5), ("one", "regions_sample", None, 3.25)]
     assert setuptiming.drain() == []
-||||||| parent of 4d985c10 (fix(sim): log cloning steps as bc and mark the cloning-to-PPO switch on stage charts)
+
 
 def test_cloning_steps_of_a_stage_log_the_cloning_phase(tmp_path: Path) -> None:
     env = Batched([0.5, 0.75, 0.9375, 0.875, 0.90625])
