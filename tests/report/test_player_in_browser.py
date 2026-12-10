@@ -439,3 +439,74 @@ def test_the_path_layers_shade_light_to_dark_and_the_toggles_hide_them(browser: 
         last = page.evaluate(f"window.playerShadeAt({layer}, 49, 50)")
         assert first != last
         assert page.evaluate("document.getElementById('layer-target').checked") is True
+
+
+def _press(page: Page, key: str) -> None:
+    page.evaluate(f"window.dispatchEvent(new KeyboardEvent('keydown', {{key: {json.dumps(key)}, bubbles: true}}))")
+    page.settle(150)
+
+
+def _frame(page: Page) -> int:
+    return int(page.evaluate("document.getElementById('scrub').value"))
+
+
+def test_keyboard_shortcuts_seek_step_pause_and_change_the_speed(browser: Browser, player_page: Path) -> None:
+    # 50 frames of 0.1 s: one second is 10 frames, five seconds 50.
+    with browser.open(player_page.as_uri(), 1440, 900) as page:
+        page.settle()
+        _press(page, "End")
+        assert _frame(page) == TICKS - 1
+        _press(page, "Home")
+        assert _frame(page) == 0
+        _press(page, "ArrowRight")
+        assert _frame(page) == 10
+        _press(page, "ArrowLeft")
+        assert _frame(page) == 0
+        _press(page, "l")
+        assert _frame(page) == TICKS - 1  # five seconds is clamped to the last frame
+        _press(page, "j")
+        assert _frame(page) == 0
+        _press(page, "5")
+        assert _frame(page) == 25  # half of 49 frames, rounded up
+        _press(page, "0")
+        assert _frame(page) == 0
+        _press(page, ".")
+        _press(page, ".")
+        _press(page, ",")
+        assert _frame(page) == 1
+        _press(page, ">")
+        assert page.evaluate("document.getElementById('speed').value") == "2"
+        _press(page, "<")
+        _press(page, "<")
+        assert page.evaluate("document.getElementById('speed').value") == "0.5"
+        assert "0.5x" in page.text("#frame-text")
+        _press(page, "k")
+        assert page.evaluate("document.getElementById('play').textContent") == "Pause"
+        _press(page, ".")  # a frame step pauses first
+        assert page.evaluate("document.getElementById('play').textContent") == "Play"
+        _press(page, "?")
+        assert page.evaluate("document.getElementById('keys-help').hidden") is False
+
+
+def test_shortcuts_are_ignored_while_typing_in_a_field(browser: Browser, player_page: Path) -> None:
+    with browser.open(player_page.as_uri(), 1440, 900) as page:
+        page.settle()
+        page.evaluate(
+            "document.getElementById('pick-episode')"
+            ".dispatchEvent(new KeyboardEvent('keydown', {key: 'End', bubbles: true}))"
+        )
+        page.settle(150)
+        assert _frame(page) == 0
+
+
+def test_a_key_pressed_in_the_3d_frame_moves_both_views(browser: Browser, player_with_3d: str) -> None:
+    with browser.open(player_with_3d, 1440, 900) as page:
+        page.settle()
+        page.settle(1500)
+        page.evaluate(
+            "document.getElementById('view3d').contentWindow.dispatchEvent("
+            "new KeyboardEvent('keydown', {key: '.', bubbles: true}))"
+        )
+        page.settle(400)
+        assert _frame(page) == 1
+        assert page.evaluate("window.view3dState")["frame"] == 1

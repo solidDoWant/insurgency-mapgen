@@ -682,3 +682,6 @@ figure.chart, #metric-charts > div { cursor: zoom-in; }
 .chart-close { position: absolute; top: .6rem; right: .8rem; z-index: 1; font: inherit; cursor: pointer; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: .2rem .55rem; }
 
 .replays li.best, .ckpt.best { border-color: var(--signal); box-shadow: 0 0 0 2px var(--signal); }
+#keys-help[hidden] { display: none; }
+#keys-help ul { list-style: none; margin: 0; padding: 0; display: grid; gap: .2rem; }
+#keys-help kbd { display: inline-block; min-width: 7rem; font-weight: 600; }
