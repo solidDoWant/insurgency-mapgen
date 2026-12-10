@@ -25,7 +25,7 @@ import multiprocessing
 import os
 import time
 from collections.abc import Iterator, Mapping, Sequence
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Final
@@ -231,6 +231,19 @@ def _portals(source: SimArea, target: SimArea) -> list[tuple[npt.NDArray[np.floa
     return out
 
 
+def _field_over_box(
+    triangles: hullfield.MeshTriangles,
+    shared: hullfield.TileHits | None,
+    box: npt.NDArray[np.float64],
+    span: tuple[float, float],
+) -> tuple[hullfield.HullField, hullfield.TileHits]:
+    """The field over `box` between the heights of `span`, and the hits it was cut from (`shared` when it was
+    made over the same box)."""
+    if shared is None or shared.box != tuple(float(v) for v in box):
+        shared = hullfield.tile_hits(triangles, box)
+    return hullfield.field_over(triangles, shared, span), shared
+
+
 def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]]:
     """The links (source, target area ids) of `sim` a standing hull does not pass (`hullfield.link_passable`),
     on fields over tiles of the map."""
@@ -253,6 +266,7 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]
         tiles.setdefault(key, []).append(k)
     passes = np.zeros(len(pairs), np.bool_)
     triangles = hullfield.mesh_triangles(mesh)
+    shared: hullfield.TileHits | None = None
     for (tx, ty, _, _), members in sorted(tiles.items()):
         # Strides for the tile's longest link, rounded up to a power of two so the walk compiles for few
         # shapes; the field reaches past the tile by that length, so every link from the tile lies on it.
@@ -265,7 +279,8 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]
         # above is one and a half times the padding: more than a standing hull and a step, and a roof or a
         # high floor over the links stays out of the field.
         span = (float(heights.min()) - hullfield.PAD * 4, float(heights.max()) + hullfield.PAD * 1.5)
-        field = hullfield.build_field(triangles, box, span)
+        # Tiles of one xy cell with several height bands share the box, so the mesh is rasterised once per box.
+        field, shared = _field_over_box(triangles, shared, box, span)
         grid = (field.floors, field.free, field.origin)
         passes[members] = _walked(grid, starts[members], ends[members], strides)
         failed = [k for k in members if not passes[k]]
@@ -507,16 +522,25 @@ def with_hull_links_many(
         ):
             # The biggest meshes first, so one big map does not start last and set the total.
             order = sorted(missing, key=lambda n: (-len(sources[n][1].faces), n))
-            futures = {name: pool.submit(_build_links, *sources[name]) for name in order}
-            for name in missing:
-                blocked[name], seconds = futures[name].result()
+            futures = {pool.submit(_build_links, *sources[name]): name for name in order}
+            failure: BaseException | None = None
+            # Each map is kept as soon as it is built, so a run that fails or is stopped keeps the finished ones.
+            for future in as_completed(futures):
+                name = futures[future]
+                try:
+                    blocked[name], seconds = future.result()
+                except Exception as error:
+                    failure = failure or error
+                    continue
                 setuptiming.record("hull_links_build", seconds, name, process=True)
+                _store_links(sources[name][0], paths[name], stamps[name], blocked[name])
+            if failure is not None:
+                raise failure
     else:
         for name in missing:
             with setuptiming.timed("hull_links_build", name):
                 blocked[name] = blocked_links(*sources[name])
-    for name in missing:
-        _store_links(sources[name][0], paths[name], stamps[name], blocked[name])
+            _store_links(sources[name][0], paths[name], stamps[name], blocked[name])
     return {name: _apply_links(sources[name][0], blocked[name]) for name in sorted(sources)}
 
 

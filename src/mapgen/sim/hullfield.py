@@ -85,6 +85,79 @@ def mesh_triangles(mesh: CollisionMesh) -> MeshTriangles:
     return MeshTriangles(tri, tri.min(axis=1), tri.max(axis=1), np.asarray(mesh.sheet_faces, np.bool_))
 
 
+@dataclass(frozen=True)
+class TileHits:
+    """What `build_field` finds over a box whatever the height span: the vertical hits of every triangle that
+    overlaps the box and is not a wall. `field_over` cuts the field of a height span from them, equal to
+    `build_field` over that span, so the fields of one box at several spans rasterise the mesh once."""
+
+    box: tuple[float, float, float, float]
+    cell: float
+    origin: npt.NDArray[np.float32]
+    nx: int
+    ny: int
+    ids: npt.NDArray[np.int64]  # the triangles (rows of the mesh's triangles) that are not walls
+    nz: npt.NDArray[np.float64]
+    rays: npt.NDArray[np.int64]
+    faces: npt.NDArray[np.int64]  # indices into `ids`
+    heights: npt.NDArray[np.float64]
+
+
+def _grid(box: npt.NDArray[np.float64], cell: float) -> tuple[npt.NDArray[np.float64], int, int]:
+    corner = np.floor(np.asarray(box[:2], np.float64)) - 0.5
+    return corner, int(np.ceil((box[2] - corner[0]) / cell)) + 1, int(np.ceil((box[3] - corner[1]) / cell)) + 1
+
+
+def tile_hits(mesh: CollisionMesh | MeshTriangles, box: npt.NDArray[np.float64], cell: float = CELL) -> TileHits:
+    """The hits over `box` at every height, for `field_over`."""
+    triangles = mesh if isinstance(mesh, MeshTriangles) else mesh_triangles(mesh)
+    lo, hi = triangles.lo, triangles.hi
+    keep = (hi[:, 0] >= box[0]) & (lo[:, 0] <= box[2]) & (hi[:, 1] >= box[1]) & (lo[:, 1] <= box[3])
+    ids = np.flatnonzero(keep)
+    tri = triangles.tri[ids]
+    corner, nx, ny = _grid(box, cell)
+    grid_box = np.array([corner[0], corner[1], box[2], box[3]], np.float64)
+    normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    nz = normals[:, 2] / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
+    upright = np.abs(nz) < _WALL_NZ
+    ids, tri, nz = ids[~upright], tri[~upright], nz[~upright]
+    if len(tri):
+        rays, faces, heights = _vertical_hits(tri, grid_box, cell, nx, ny, flat=np.abs(nz) > _FLAT_NZ)
+    else:
+        rays, faces, heights = np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float64)
+    key = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
+    return TileHits(key, cell, corner.astype(np.float32), nx, ny, ids, nz, rays, faces, heights)
+
+
+def field_over(triangles: MeshTriangles, tile: TileHits, z_span: tuple[float, float]) -> HullField:
+    """`build_field(triangles, tile.box, z_span, tile.cell)`, from the hits of `tile`."""
+    floors = np.full((tile.nx, tile.ny, LAYERS), -np.inf, np.float32)
+    free = np.zeros((tile.nx, tile.ny, LAYERS), np.float32)
+    take = (triangles.hi[tile.ids, 2] >= z_span[0]) & (triangles.lo[tile.ids, 2] <= z_span[1])
+    if not take.any():
+        return HullField(tile.origin, floors, free)
+    sheet, nz = triangles.sheet[tile.ids][take], tile.nz[take]
+    walkable = (np.abs(nz) >= WALKABLE_NZ) & (sheet | (nz > 0))
+    crossing = np.where(sheet, 0, np.where(nz > 0, 1, np.where(nz < 0, -1, 0)))
+    renumber = np.cumsum(take) - 1
+    chosen = take[tile.faces]
+    rays, heights = tile.rays[chosen], tile.heights[chosen]
+    faces = renumber[tile.faces[chosen]]
+    order = np.lexsort((faces, crossing[faces], -np.round(heights, 3), rays))
+    heights, rays, faces = heights[order], rays[order], faces[order]
+    _fill_layers(
+        floors=floors,
+        free=free,
+        rays=rays,
+        heights=heights,
+        faces=faces,
+        crossing=crossing,
+        walkable=walkable,
+        ny=tile.ny,
+    )
+    return HullField(tile.origin, floors, free)
+
+
 def build_field(
     mesh: CollisionMesh | MeshTriangles, box: npt.NDArray[np.float64], z_span: tuple[float, float], cell: float = CELL
 ) -> HullField:
@@ -150,10 +223,13 @@ def _vertical_hits(
     (a brush's top under another brush's bottom), which the inside count needs."""
     # A flat face thinner than a cell (the top of a fence) can fall between the grid points: it counts as a
     # cell wide, about its middle. The faces of one thin solid then still agree on their heights.
-    spans = tri[:, :, :2].max(axis=1) - tri[:, :, :2].min(axis=1)
-    margin = np.where(flat[:, None], np.maximum(cell - spans, 0.0) / 2, 0.0)
-    lo = np.floor((tri[:, :, :2].min(axis=1) - margin - box[:2]) / cell).astype(np.int64) + 1
-    hi = np.floor((tri[:, :, :2].max(axis=1) + margin - box[:2]) / cell).astype(np.int64)
+    low, high = tri[:, :, :2].min(axis=1), tri[:, :, :2].max(axis=1)
+    spans = high - low
+    thin_margin = np.maximum(cell - spans, 0.0) / 2
+    margin = np.where(flat[:, None], thin_margin, 0.0)
+    thin_face = flat & (spans.min(axis=1) < cell)
+    lo = np.floor((low - margin - box[:2]) / cell).astype(np.int64) + 1
+    hi = np.floor((high + margin - box[:2]) / cell).astype(np.int64)
     lo, hi = np.maximum(lo - 1, 0), np.minimum(hi, [nx - 1, ny - 1])
     counts = np.maximum(hi[:, 0] - lo[:, 0] + 1, 0) * np.maximum(hi[:, 1] - lo[:, 1] + 1, 0)
     cells: list[npt.NDArray[np.int64]] = []
@@ -182,12 +258,10 @@ def _vertical_hits(
         hit = ok & (u >= -1e-9) & (v >= -1e-9) & (u + v <= 1 + 1e-9)
         # A flat face thinner than a cell (the top of a fence) can fall between the grid points: it counts as
         # a cell wide, about its middle. The faces of one thin solid then still agree on their heights.
-        lows, highs = tri[owner, :, :2].min(axis=1), tri[owner, :, :2].max(axis=1)
-        margin = np.maximum(cell - (highs - lows), 0.0) / 2
-        inside = (px >= lows[:, 0] - margin[:, 0]) & (px <= highs[:, 0] + margin[:, 0])
-        inside &= (py >= lows[:, 1] - margin[:, 1]) & (py <= highs[:, 1] + margin[:, 1])
-        thin = flat[owner] & ((highs - lows).min(axis=1) < cell)
-        hit |= ok & thin & inside
+        lows, highs, around = low[owner], high[owner], thin_margin[owner]
+        inside = (px >= lows[:, 0] - around[:, 0]) & (px <= highs[:, 0] + around[:, 0])
+        inside &= (py >= lows[:, 1] - around[:, 1]) & (py <= highs[:, 1] + around[:, 1])
+        hit |= ok & thin_face[owner] & inside
         z = a[:, 2] + u * (c[:, 2] - a[:, 2]) + v * (b[:, 2] - a[:, 2])
         cells.append((i * ny + j)[hit])
         owners.append(owner[hit])

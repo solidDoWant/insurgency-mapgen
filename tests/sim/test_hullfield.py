@@ -7,6 +7,8 @@ import itertools
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.clipcheck import clip_check
@@ -17,12 +19,14 @@ from mapgen.sim.hullfield import (
     STEP_HEIGHT,
     HullField,
     build_field,
+    field_over,
     hull_move,
     hull_move_substeps,
     hull_moves,
     hull_sight,
     link_passable,
     mesh_triangles,
+    tile_hits,
 )
 
 STAND, CROUCH, PRONE = STANCE_HEIGHTS
@@ -373,3 +377,38 @@ def test_a_hull_beside_a_low_ledge_stands_on_the_highest_floor_under_its_footpri
     field = _field((10.0, -100.0, 0.0, 100.0, 100.0, 10.0))
     end = _move(field, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0])
     assert end[2] == pytest.approx(10.0)
+
+
+@settings(max_examples=40, deadline=None)
+@given(
+    boxes=st.lists(
+        st.tuples(
+            st.floats(-150, 100),
+            st.floats(-150, 100),
+            st.floats(-60, 150),
+            st.floats(5, 90),
+            st.floats(5, 90),
+            st.floats(1, 90),
+        ),
+        min_size=1,
+        max_size=8,
+    ),
+    spans=st.lists(st.tuples(st.floats(-100, 150), st.floats(0, 200)), min_size=1, max_size=4),
+    corner=st.tuples(st.floats(-250, -100), st.floats(-250, -100)),
+)
+def test_a_field_cut_from_the_hits_of_a_box_equals_a_field_built_over_its_span(
+    boxes: list[tuple[float, float, float, float, float, float]],
+    spans: list[tuple[float, float]],
+    corner: tuple[float, float],
+) -> None:
+    solids = [(x, y, z, x + w, y + d, z + h) for x, y, z, w, d, h in boxes]
+    triangles = mesh_triangles(_boxes(GROUND, *solids))
+    box = np.array([corner[0], corner[1], corner[0] + 400.3, corner[1] + 380.7])
+    tile = tile_hits(triangles, box)
+    for low, extra in spans:
+        span = (low, low + extra)
+        built = build_field(triangles, box, span)
+        cut = field_over(triangles, tile, span)
+        assert np.array_equal(built.origin, cut.origin)
+        assert np.array_equal(built.floors, cut.floors)
+        assert np.array_equal(built.free, cut.free)

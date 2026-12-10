@@ -20,6 +20,7 @@ from mapgen.sim.map import (
     SimArea,
     SimEdge,
     SimMap,
+    SimMapError,
     SimObjective,
     SimStage,
     SimZone,
@@ -472,3 +473,25 @@ def test_the_pool_size_does_not_depend_on_the_backend(monkeypatch: pytest.Monkey
         monkeypatch.setattr(jax, "default_backend", lambda b=backend: b)
         sizes.add(hullroutes.worker_count(13, cgroup=tmp_path, meminfo=meminfo))
     assert sizes == {9}  # 32 GiB holds nine workers of 3.5 GiB
+
+
+def test_a_failed_map_leaves_the_files_of_the_maps_that_finished_and_a_second_call_reads_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    good, broken = _yard("yard_coop"), _yard("court_coop")
+    assert good.mesh is not None
+    assert broken.mesh is not None
+    # A link to an area the map does not have fails the build of that map in its worker.
+    edges = [*broken.sim.edges, replace(broken.sim.edges[0], target=999_999)]
+    sources = {"yard_coop": (good.sim, good.mesh), "court_coop": (replace(broken.sim, edges=tuple(edges)), broken.mesh)}
+    with pytest.raises(SimMapError):
+        hullroutes.with_hull_links_many(sources, tmp_path, processes=2)
+    assert hull_links_path(tmp_path, "yard_coop").is_file()
+    assert not hull_links_path(tmp_path, "court_coop").exists()
+
+    def refuse(*_: object) -> frozenset[tuple[int, int]]:
+        raise AssertionError("a finished map was built again")
+
+    monkeypatch.setattr(hullroutes, "blocked_links", refuse)
+    again = hullroutes.with_hull_links_many({"yard_coop": sources["yard_coop"]}, tmp_path)
+    assert again["yard_coop"].blocked_links == with_hull_links(good.sim, good.mesh, tmp_path).blocked_links
