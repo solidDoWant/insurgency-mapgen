@@ -332,6 +332,7 @@ class StepInfo(NamedTuple):
     map_id: Any  # index into `Level0Config.maps()` of the map the episode is played on
     style: Any  # the target's movement style this step (index of `target_styles.STYLES`)
     in_sight: Any  # the agent's eye sees the target at the end of the step (what its hit needs)
+    goal_done: Any = False  # the episode has ended on its goal reward: the bots are frozen from the next step on
 
 
 class StepResult(NamedTuple):
@@ -904,7 +905,7 @@ def _step_one(
     new = new._replace(**kept)
     obs = jax.tree.map(lambda frozen, moved: jnp.where(over, frozen, moved), _observe(new), obs)
     ended = new.reached & (new.weights[2] > 0.0)
-    info = info._replace(reached=new.reached)
+    info = info._replace(reached=new.reached, goal_done=ended)
     return new, obs, jnp.where(over, 0.0, reward), done | ended, info
 
 
@@ -1051,7 +1052,9 @@ def _play_step(
         _observe(new),
         reward,
         new.step >= new.steps,
-        StepInfo(path_error, hit, counted, new.reached, fell, exposed, state.map_id, style, _in_sight(new)),
+        StepInfo(
+            path_error, hit, counted, new.reached, fell, exposed, state.map_id, style, _in_sight(new), jnp.bool_(False)
+        ),
     )
 
 

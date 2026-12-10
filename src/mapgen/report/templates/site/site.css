@@ -685,3 +685,7 @@ figure.chart, #metric-charts > div { cursor: zoom-in; }
 #keys-help[hidden] { display: none; }
 #keys-help ul { list-style: none; margin: 0; padding: 0; display: grid; gap: .2rem; }
 #keys-help kbd { display: inline-block; min-width: 7rem; font-weight: 600; }
+
+#end-strip { display: flex; height: .6rem; margin: .4rem 0 0; border-radius: 3px; overflow: hidden; }
+#end-strip .live { background: var(--signal); }
+#end-strip .frozen { background: repeating-linear-gradient(45deg, var(--line), var(--line) 4px, transparent 4px, transparent 8px); }

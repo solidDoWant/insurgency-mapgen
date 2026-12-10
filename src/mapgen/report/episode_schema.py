@@ -5,7 +5,9 @@ episode exactly. `seed`, `episode` (its index in the exam batch), `checkpoint_st
 per tick), `bots` (how many), `actions` (one list per tick, one integer per bot: the action the policy chose)
 and `keyframes` (about one per second: `tick` and one `[x, y, z]` per bot, to check a re-run against)
 and, when present, `heights` (one `[z, ...]` per bot for every tick), `views` (the learner's `[yaw, pitch]` in
-degrees for every tick) and `seen` (1 for every tick the target is in the learner's sight). A
+degrees for every tick), `seen` (1 for every tick the target is in the learner's sight) and `end` (`tick`,
+the frame the episode ended at, and `kind`, `goal` when the bot reached its goal reward and `time` when the
+time limit ended it; the bots are frozen after a `goal` end). A
 record of 60 ticks of 4 bots is about 0.5 KB of actions and 1 KB of keyframes before compression, so a
 checkpoint with 8 exam episodes holds about 12 KB, and writing it adds no measurable time to an exam.
 
@@ -25,6 +27,7 @@ from typing import Any, Final
 
 LIGHT_SCHEMA: Final = "episode-light/1"
 FULL_SCHEMA: Final = "episode-full/1"
+END_KINDS: Final = ("goal", "time")
 EVENT_TYPES: Final = ("shot", "hit", "kill", "death", "reload", "capture")
 RESIM_STATUS: Final = ("ok", "drifted")
 
@@ -84,6 +87,13 @@ def validate_light(record: Any) -> None:
             isinstance(seen, list) and len(seen) == len(actions) and all(s in (0, 1) for s in seen),
             "seen holds 0 or 1 for every tick",
         )
+    end = record.get("end")
+    if end is not None:
+        _need(
+            isinstance(end, dict) and _is_int(end.get("tick")) and 0 <= end["tick"] < len(actions),
+            "end holds a tick inside the episode",
+        )
+        _need(end.get("kind") in END_KINDS, "end holds a known kind")
     keyframes = record.get("keyframes")
     _need(isinstance(keyframes, list), "keyframes must be a list")
     for frame in keyframes:
