@@ -439,13 +439,21 @@ def test_pool_workers_share_the_cpus_between_their_threads_and_the_environment_i
 ) -> None:
     monkeypatch.setattr(hullroutes, "container_limits", lambda: (24, None))
     monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
-    monkeypatch.setenv("JAX_PLATFORMS", "gpu")
-    with hullroutes._worker_environment(8, accelerated=False):
+    monkeypatch.setenv("JAX_PLATFORMS", "gpu")  # the parent is accelerated
+    with hullroutes._worker_environment(8):
         assert os.environ["OMP_NUM_THREADS"] == "3"
         assert "intra_op_parallelism_threads=3" in os.environ["XLA_FLAGS"]
         assert os.environ["JAX_PLATFORMS"] == "cpu"
     assert "OMP_NUM_THREADS" not in os.environ
     assert os.environ["JAX_PLATFORMS"] == "gpu"
-    with hullroutes._worker_environment(4, accelerated=True):
-        assert os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] == "false"
-        assert os.environ["JAX_PLATFORMS"] == "gpu"
+
+
+def test_the_pool_size_does_not_depend_on_the_backend(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text("MemAvailable: 33554432 kB\n", encoding="ascii")  # 32 GiB
+    monkeypatch.setattr(hullroutes, "container_limits", lambda *_: (32, 32 * 1024**3))
+    sizes = set()
+    for backend in ("cpu", "gpu"):
+        monkeypatch.setattr(jax, "default_backend", lambda b=backend: b)
+        sizes.add(hullroutes.worker_count(13, cgroup=tmp_path, meminfo=meminfo))
+    assert sizes == {9}  # 32 GiB holds nine workers of 3.5 GiB
