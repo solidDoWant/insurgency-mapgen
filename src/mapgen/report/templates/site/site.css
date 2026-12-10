@@ -147,6 +147,7 @@ main { max-width: 2200px; margin: 0 auto; padding: clamp(1rem, 3vw, 2rem) clamp(
 .badge.training { color: var(--on-signal); background: var(--signal); }
 .badge.pending { color: var(--warn); background: var(--warn-bg); }
 .badge.not-started { color: var(--muted); border-color: var(--line); }
+.badge.best { color: var(--on-signal); background: var(--signal); }
 .badge.regression { color: var(--bad); background: var(--bad-bg); }
 .ok { color: var(--ok); } .no { color: var(--bad); }
 
@@ -678,3 +679,5 @@ figure.chart, #metric-charts > div { cursor: zoom-in; }
 .chart-overlay-panel figure.chart .plot { flex: 1; min-height: 0; }
 .chart-overlay-panel figure.chart > svg, .chart-overlay-panel > div > svg { width: 100%; height: auto; max-height: 80vh; }
 .chart-close { position: absolute; top: .6rem; right: .8rem; z-index: 1; font: inherit; cursor: pointer; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: .2rem .55rem; }
+
+.replays li.best, .ckpt.best { border-color: var(--signal); box-shadow: 0 0 0 2px var(--signal); }
