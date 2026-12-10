@@ -114,6 +114,8 @@ _LISTS = (
     ("light", ("area", "station"), ("shot_share", "first_shot")),
     ("flash", ("sight", "distance", "angle"), ("duration", "alpha")),
     ("cache", ("team", "cause", "weapon", "distance"), ("lost", "destroyed")),
+    ("suppression", ("weapon", "path", "distance"), ("rise",)),
+    ("suppression_spread", ("weapon", "level"), ("median", "max")),
 )
 _SLIDE_THRESHOLDS = ("sprint", "gap")
 # Row keys that a measure document written before the key existed leaves out, with the value that the
@@ -156,6 +158,13 @@ def _slide_thresholds(document: Mapping[str, object]) -> dict[str, object]:
     return out
 
 
+def _suppression_decay(document: Mapping[str, object]) -> dict[str, object]:
+    decay = document.get("suppression_decay")
+    if not isinstance(decay, Mapping):
+        return {}
+    return {f"suppression_decay.{key}": decay.get(key) for key in ("hold", "rate")}
+
+
 def flatten(document: Mapping[str, object]) -> dict[str, Value]:
     """The quantities of a measurement document by dotted name, nulls left out.
 
@@ -177,7 +186,9 @@ def flatten(document: Mapping[str, object]) -> dict[str, Value]:
     ``ladder.DIRECTION.speed|mount|dismount|eye_low|eye_high|fires|aims``; ``ladder_exit.INPUT.left|speed``;
     ``crouch_eye``; ``crouch_gap.STANCE.lowest_passed|highest_blocked``;
     ``light.AREA.STATION.shot_share|first_shot``; ``flash.SIGHT.DISTANCE.ANGLE.duration|alpha``;
-    ``cache_health``; ``cache.TEAM.CAUSE.WEAPON.DISTANCE.lost|destroyed``.
+    ``cache_health``; ``cache.TEAM.CAUSE.WEAPON.DISTANCE.lost|destroyed``;
+    ``suppression.WEAPON.PATH.DISTANCE.rise``; ``suppression_decay.hold|rate``;
+    ``suppression_spread.WEAPON.LEVEL.median|max``.
     """
     out: dict[str, object] = {}
     apex = document.get("jump_apex")
@@ -197,6 +208,7 @@ def flatten(document: Mapping[str, object]) -> dict[str, Value]:
         for key in ("shots_in_line", "teammate_hits", "fired_when_clear"):
             out[f"fire_control.{key}"] = control.get(key)
     out.update(_slide_thresholds(document))
+    out.update(_suppression_decay(document))
     values: dict[str, Value] = {}
     for name, value in out.items():
         if value is None:

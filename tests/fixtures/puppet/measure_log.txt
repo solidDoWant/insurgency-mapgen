@@ -56,3 +56,12 @@ L 12/03/2026 - 10:10:00: mapgen_puppet measure step map=fixture_measure uid=2 na
 L 12/03/2026 - 10:11:00: mapgen_puppet measure cache map=fixture_measure uid=2 team=attacker weapon=weapon_m67 cause=blast distance=100 seconds=2 health=200 lost=200
 L 12/03/2026 - 10:11:10: mapgen_puppet measure cache map=fixture_measure uid=2 team=attacker weapon=weapon_molotov cause=fire distance=50 seconds=15 health=200 lost=80
 L 12/03/2026 - 10:11:20: mapgen_puppet measure step map=fixture_measure uid=2 name=cache weapon=none status=ok reason=none tries=2 failed=0
+L 12/03/2026 - 10:12:00: mapgen_puppet measure suppress map=fixture_measure uid=3 weapon=weapon_m4a1 path=open distance=16 before=0 after=47.8
+L 12/03/2026 - 10:12:05: mapgen_puppet measure suppress map=fixture_measure uid=3 weapon=weapon_m4a1 path=wall distance=16 before=0 after=0
+L 12/03/2026 - 10:12:10: mapgen_puppet measure suppress_level map=fixture_measure uid=3 try=1 seconds=0 level=50
+L 12/03/2026 - 10:12:10: mapgen_puppet measure suppress_level map=fixture_measure uid=3 try=1 seconds=0.5 level=50
+L 12/03/2026 - 10:12:11: mapgen_puppet measure suppress_level map=fixture_measure uid=3 try=1 seconds=1.5 level=25
+L 12/03/2026 - 10:12:12: mapgen_puppet measure suppress_level map=fixture_measure uid=3 try=1 seconds=2.5 level=0
+L 12/03/2026 - 10:12:13: mapgen_puppet measure suppress_level map=fixture_measure uid=3 try=1 seconds=3 level=0
+L 12/03/2026 - 10:12:20: mapgen_puppet measure suppress_spread map=fixture_measure uid=3 weapon=weapon_m4a1 level=100 angle=1.5
+L 12/03/2026 - 10:12:30: mapgen_puppet measure step map=fixture_measure uid=3 name=suppression weapon=weapon_m4a1 status=ok reason=none tries=4 failed=0
