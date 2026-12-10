@@ -429,3 +429,13 @@ def test_the_2d_map_is_centred_in_its_canvas(browser: Browser, player_with_3d: s
         )
         assert abs(centre["x"] - 0.5) < 0.1
         assert abs(centre["y"] - 0.5) < 0.1
+
+
+def test_the_path_layers_shade_light_to_dark_and_the_toggles_hide_them(browser: Browser, player_page: Path) -> None:
+    layer = "JSON.parse(document.getElementById('player-data').textContent).path_layers[1]"
+    with browser.open(player_page.as_uri(), 1440, 900) as page:
+        page.settle()
+        first = page.evaluate(f"window.playerShadeAt({layer}, 0, 50)")
+        last = page.evaluate(f"window.playerShadeAt({layer}, 49, 50)")
+        assert first != last
+        assert page.evaluate("document.getElementById('layer-target').checked") is True

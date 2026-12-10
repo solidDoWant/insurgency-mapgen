@@ -15,6 +15,7 @@ the JSON is embedded and written with `textContent` by the script. The server (`
 
 from __future__ import annotations
 
+import colorsys
 import hashlib
 import json
 import math
@@ -54,10 +55,42 @@ STAGE_TASKS: Final = (
 )
 
 
+# The three path layers: (key, name, hue in degrees). Each layer shades from light at the first frame to dark at the
+# last, with the same lightness at the same moment on all three, so one shade means one moment.
+PATH_LAYERS: Final = (("route", "Planned route", 130), ("bot", "Learner path", 215), ("target", "Target path", 0))
+RAMP_STEPS: Final = 32
+RAMP_LIGHT: Final = 0.80
+RAMP_DARK: Final = 0.28
+
+
+def path_ramp(hue: float) -> list[str]:
+    """`RAMP_STEPS` colours (`#rrggbb`) of one hue, from light (first) to dark (last)."""
+    out = []
+    for step in range(RAMP_STEPS):
+        lightness = RAMP_LIGHT + (RAMP_DARK - RAMP_LIGHT) * step / (RAMP_STEPS - 1)
+        r, g, b = colorsys.hls_to_rgb(hue / 360.0, lightness, 0.75)
+        out.append(f"#{round(r * 255):02x}{round(g * 255):02x}{round(b * 255):02x}")
+    return out
+
+
 # Every mark the map draws: (css class of its swatch, name, what it means).
 LEGEND: Final = (
-    ("path", "Path taken", "the blue line is where the bot has been so far"),
-    ("route", "Scripted path", "the grey line is the route the scripted benchmark follows"),
+    (
+        "path",
+        "Path taken",
+        "the blue line is where the bot went; it is light at the first frame and dark at the last, "
+        "and the small arrowheads point the way it went",
+    ),
+    (
+        "route",
+        "Scripted path",
+        "the green line is the route the bot is supposed to take; it shades and points like the path",
+    ),
+    (
+        "tpath",
+        "Target path",
+        "the red line is where the target went, with the same shading: the same shade is the same moment on every line",
+    ),
     (
         "aim",
         "Aim line",
@@ -457,6 +490,7 @@ def player_data(folder: Path) -> dict[str, Any]:
         "fields": {name: list(info) for name, info in INSPECTOR_FIELDS.items()},
         "groups": list(GROUPS),
         "eye_heights": EYE_HEIGHTS,
+        "path_layers": [{"key": k, "name": n, "ramp": path_ramp(h)} for k, n, h in PATH_LAYERS],
     }
 
 
@@ -513,7 +547,15 @@ def page_body(folder: Path, live: bool) -> str:
         '<button type="button" class="btn" id="focus-bot">Focus bot</button>'
         '<button type="button" class="btn" id="focus-target">Focus target</button></span>'
     )
-    bar = f'<div id="player-bar" class="panel">{controls}{pickers}{modes}</div>'
+    layers = (
+        '<span id="layer-tools" class="seg" role="group" aria-label="Path layers">'
+        + "".join(
+            f'<label><input type="checkbox" id="layer-{key}" checked> {escape(name)}</label>'
+            for key, name, _ in PATH_LAYERS
+        )
+        + "</span>"
+    )
+    bar = f'<div id="player-bar" class="panel">{controls}{pickers}{modes}{layers}</div>'
     views = (
         '<div id="views" class="charts">'
         '<figure class="view"><figcaption id="title-a"></figcaption><canvas id="canvas-a" width="960" height="640" '

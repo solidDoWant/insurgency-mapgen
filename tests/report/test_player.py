@@ -1,3 +1,4 @@
+import itertools
 import json
 import re
 import shutil
@@ -474,3 +475,38 @@ def test_the_player_draws_the_aim_line_along_the_view_and_dashes_it_when_hidden(
     script = (Path(site.__file__).parent / "templates" / "site" / "player.js").read_text(encoding="utf-8")
     assert "v.ep.view" in script
     assert "setLineDash" in script
+
+
+def _lightness(colour: str) -> float:
+    import colorsys  # noqa: PLC0415
+
+    r, g, b = (int(colour[i : i + 2], 16) / 255 for i in (1, 3, 5))
+    return colorsys.rgb_to_hls(r, g, b)[1]
+
+
+def test_every_path_layer_shades_from_light_to_dark_with_the_same_lightness_at_the_same_moment(run: Path) -> None:
+    layers = player.player_data(run)["path_layers"]
+    assert [layer["key"] for layer in layers] == ["route", "bot", "target"]
+    lightness = [[_lightness(c) for c in layer["ramp"]] for layer in layers]
+    for ramp in lightness:
+        assert all(a > b for a, b in itertools.pairwise(ramp))
+    for step in range(player.RAMP_STEPS):
+        assert max(r[step] for r in lightness) - min(r[step] for r in lightness) < 0.02
+    assert len({layer["ramp"][0] for layer in layers}) == 3  # each layer has its own hue
+
+
+def test_the_player_bar_toggles_each_path_layer_and_the_3d_list_does_too(run: Path, tmp_path: Path) -> None:
+    page = _page(run, tmp_path)
+    for key in ("route", "bot", "target"):
+        assert f'id="layer-{key}"' in page
+    from mapgen.report import map3d  # noqa: PLC0415
+
+    root = Path(map3d.__file__).read_text(encoding="utf-8")
+    for key in ("route", "bot", "target"):
+        assert f'id="show-path-{key}"' in root
+
+
+def test_the_movement_view_draws_the_target() -> None:
+    script = (Path(site.__file__).parent / "templates" / "site" / "player.js").read_text(encoding="utf-8")
+    assert "g.fillRect(target[0] - 6" in script
+    assert 'v.ck.kind !== "movement") { g.fillStyle = "#c33"' not in script
