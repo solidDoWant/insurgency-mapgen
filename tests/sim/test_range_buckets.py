@@ -6,7 +6,17 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim.level0env import LEARNER, TARGET, Level0Config, reset, reset_counted, rollout, scripted_policy
+from mapgen.sim.level0env import (
+    LEARNER,
+    MIN_START_SEPARATION,
+    SETUP_ATTEMPTS,
+    TARGET,
+    Level0Config,
+    reset,
+    reset_counted,
+    rollout,
+    scripted_policy,
+)
 from mapgen.sim.ranges import bucket_of
 from mapgen.sim.regions import Region
 
@@ -92,3 +102,26 @@ def test_the_same_seed_gives_the_same_bytes() -> None:
     a = reset(jax.random.key(6), config)[0]
     b = reset(jax.random.key(6), config)[0]
     assert _bytes(a) == _bytes(b)
+
+
+def _start_gaps(state: object) -> np.ndarray:
+    position = np.asarray(state.motors.position)  # type: ignore[attr-defined]
+    gaps: np.ndarray = np.linalg.norm(position[:, TARGET] - position[:, LEARNER], axis=-1)
+    return gaps
+
+
+def test_no_target_starts_within_the_minimum_separation_in_any_branch() -> None:
+    # Areas 20 units apart: the close bucket (from 0) and the no-bucket draw both reach the bot's own area.
+    for shares in ({"close": 1.0, "mid": 0.0, "long": 0.0}, {"close": 0.0, "mid": 0.0, "long": 0.0}):
+        state, _ = reset(jax.random.key(4), _config(shares, _line(60, 20.0), 512))
+        assert _start_gaps(state).min() >= MIN_START_SEPARATION, shares
+    # The vertical rule and a bucket the map lacks (the fallback) hold the same rule.
+    state, _ = reset(jax.random.key(5), _config({"close": 0.0, "mid": 0.0, "long": 1.0}, _line(60, 20.0), 512))
+    assert _start_gaps(state).min() >= MIN_START_SEPARATION
+
+
+def test_a_map_with_no_area_far_enough_redraws_and_counts_it() -> None:
+    config = _config({"close": 1.0, "mid": 0.0, "long": 0.0}, _line(3, 20.0), 32)
+    _, _, setups = reset_counted(jax.random.key(6), config)
+    assert int(np.sum(setups.separation_redraws)) == 32 * SETUP_ATTEMPTS
+    assert int(np.sum(setups.unmet)) == 32
