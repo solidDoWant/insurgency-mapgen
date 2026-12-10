@@ -4,6 +4,7 @@ files, and carried into a region cut from it."""
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -346,3 +347,35 @@ def test_walk_inputs_reach_the_device_without_a_compile_per_shape(caplog: pytest
             hullroutes._standing(grid, starts)
     staged = [r for r in caplog.records if "jit(stage)" in r.getMessage()]
     assert staged == []
+
+
+def test_a_stale_stamp_is_logged_once_with_what_differs(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    source = _yard("yard_coop")
+    assert source.mesh is not None
+    with_hull_links(source.sim, source.mesh, tmp_path)
+    path = hull_links_path(tmp_path, "yard_coop")
+    path.write_text(path.read_text(encoding="utf-8").replace('"version": 5', '"version": 4'), encoding="utf-8")
+    with caplog.at_level(logging.WARNING, logger="mapgen.sim.hullroutes"):
+        with_hull_links(source.sim, source.mesh, tmp_path)
+    stale = [r.getMessage() for r in caplog.records if " is stale " in r.getMessage()]
+    assert len(stale) == 1
+    assert "yard_coop" in stale[0]
+    assert "version" in stale[0]
+
+
+def test_maps_built_in_several_processes_match_a_serial_build_and_are_kept(tmp_path: Path) -> None:
+    first, second = _yard("yard_coop"), _yard("court_coop")
+    assert first.mesh is not None
+    assert second.mesh is not None
+    sources = {"yard_coop": (first.sim, first.mesh), "court_coop": (second.sim, second.mesh)}
+    many = hullroutes.with_hull_links_many(sources, tmp_path, processes=2)
+    for name, (sim, mesh) in sources.items():
+        assert many[name].blocked_links == with_hull_links(sim, mesh).blocked_links
+        assert hull_links_path(tmp_path, name).is_file()
+
+
+def test_the_worker_count_is_bounded_by_the_builds_and_never_below_one() -> None:
+    assert hullroutes.worker_count(1) == 1
+    assert hullroutes.worker_count(0) == 1
+    assert 1 <= hullroutes.worker_count(1000) <= (os.cpu_count() or 1)
+    assert hullroutes.worker_count(1000, memory_per_worker=1 << 62) == 1
