@@ -599,10 +599,10 @@ def test_the_default_pool_leaves_each_worker_room_for_the_largest_measured_map(t
     assert hullroutes.worker_count(100, cgroup=folder, meminfo=folder / "meminfo") == 3
 
 
-def _walk_cases() -> list[tuple[tuple[np.ndarray, ...], np.ndarray, np.ndarray, int]]:
+def _walk_cases() -> list[tuple[tuple[Any, ...], Any, Any, int]]:
     """Walks on fields of several shapes, origins, walls and strides, some through a wall and some clear."""
     rng = np.random.default_rng(11)
-    jobs = []
+    jobs: list[tuple[tuple[Any, ...], Any, Any, int]] = []
     for k, (nx, ny, strides) in enumerate([(40, 60, 16), (55, 61, 16), (40, 60, 16), (90, 130, 32), (33, 70, 16)]):
         floors, free, _ = _flat_grid(nx, ny, wall_column=nx // 2)
         origin = np.array([100.0 * k - 50.0, -30.0 * k], np.float32)
