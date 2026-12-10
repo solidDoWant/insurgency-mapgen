@@ -26,6 +26,11 @@
   var headerResult = document.getElementById("header-result");
   var timeline = document.getElementById("timeline");
   var marksBox = document.getElementById("marks");
+  var pastEnd = document.getElementById("past-end");
+  var endStrip = document.getElementById("end-strip");
+  var endLive = document.getElementById("end-live");
+  var endFrozen = document.getElementById("end-frozen");
+  var endNote = document.getElementById("end-note");
   var BOT_NAMES = ["Bot 0 (learner)", "Bot 1 (target)"];
   var state = { frame: 0, playing: false, last: 0, bot: 0, picked: false, hover: null, side: "a", stepA: null, stepB: null, episode: 0 };
   var views = {
@@ -68,7 +73,15 @@
     var ground = groundOf(views.a);
     var region = ep.map_name && ground && ground.area_ids ?
       { map_name: ep.map_name, anchor: ep.anchor, area_ids: ground.area_ids } : null;
-    return { kind: "episode", region: region, route: ep.route.map(function (p, t) { return [p[0], p[1], zs[1][t]]; }), dt: views.a.ck ? views.a.ck.dt : 0.1, eyeHeights: DATA.eye_heights,
+    var drawn = { route: ep.route.map(function (p, t) { return [p[0], p[1], zs[1][t]]; }),
+      bot: bots[0].map(function (p, t) { return [p[0], p[1], zs[0][t]]; }),
+      target: bots[1].map(function (p, t) { return [p[0], p[1], zs[1][t]]; }) };
+    var paths = DATA.path_layers.map(function (layer) {
+      var points = drawn[layer.key];
+      return { key: layer.key, name: layer.name, points: points,
+        colours: points.map(function (_, t) { return shadeAt(layer, t, ep.bot.length); }) };
+    });
+    return { kind: "episode", paths: paths, region: region, dt: views.a.ck ? views.a.ck.dt : 0.1, eyeHeights: DATA.eye_heights,
       bots: [0, 1].map(function (b) {
         return { points: bots[b].map(function (p, t) { return [p[0], p[1], zs[b][t]]; }), look: look[b] };
       }), hits: ep.hits, fire: ep.aim };
@@ -83,7 +96,9 @@
       selected: state.picked ? state.bot : null, playing: !!state.playing }, "*");
   }
   window.addEventListener("message", function (e) {
-    if (e.source === view3d.frame.contentWindow && e.data && e.data.kind === "state") { window.view3dState = e.data; }
+    if (e.source !== view3d.frame.contentWindow || !e.data) { return; }
+    if (e.data.kind === "state") { window.view3dState = e.data; }
+    else if (e.data.kind === "jump" && typeof e.data.frame === "number") { stop(); jump(e.data.frame); }
   });
   view3d.frame.addEventListener("load", function () { view3d.ready = true; view3d.sent = null; sync3d(); });
   var camFollow = document.getElementById("cam-follow"), camEye = document.getElementById("cam-eye");
@@ -125,16 +140,6 @@
   ["2d", "3d", "both"].forEach(function (m) {
     document.getElementById("mode-" + m).addEventListener("click", function () { setMode(m); });
   });
-  // Space plays and pauses; the arrow keys step a frame. A key typed in a field or on a button is left alone.
-  window.addEventListener("keydown", function (e) {
-    var tag = e.target && e.target.tagName;
-    if (e.ctrlKey || e.metaKey || e.altKey || tag === "SELECT" || tag === "TEXTAREA" || tag === "BUTTON" ||
-        (tag === "INPUT" && e.target.type !== "range")) { return; }
-    if (e.key === " ") { e.preventDefault(); playButton.click(); }
-    else if (e.key === "ArrowLeft") { e.preventDefault(); document.getElementById("back").click(); }
-    else if (e.key === "ArrowRight") { e.preventDefault(); document.getElementById("forward").click(); }
-  });
-
   function option(select, value, text) {
     var o = document.createElement("option");
     o.value = String(value);
@@ -152,6 +157,33 @@
   }
   function length(view) { return view.ep ? view.ep.bot.length : 0; }
   function frames() { return Math.max(length(views.a), length(views.b), 1); }
+  // The frame the shown episode ended at (the first checkpoint's, else the second's), or null when it is not recorded.
+  function endOf() {
+    var ep = views.a.ep || views.b.ep;
+    return ep && ep.end ? ep.end : null;
+  }
+  // The last frame playback reaches: the end frame, unless "Play past the end" is ticked.
+  function stopFrame() {
+    var end = endOf();
+    return end && !pastEnd.checked ? Math.min(end.tick, frames() - 1) : frames() - 1;
+  }
+  function endText(end) {
+    var more = frames() - 1 - end.tick;
+    var what = end.kind === "goal" ? "goal reached, episode over at frame " + end.tick :
+      "time limit reached at frame " + end.tick;
+    return what + (more > 0 ? "; the " + more + " frames after it are frozen and are not played unless you tick " +
+      "\"Play past the end\"" : "");
+  }
+  function drawEnd() {
+    var end = endOf(), last = frames() - 1;
+    endStrip.hidden = !end;
+    endNote.textContent = end ? endText(end) : "";
+    if (!end) { return; }
+    var share = last > 0 ? Math.min(end.tick, last) / last * 100 : 100;
+    endLive.style.width = share + "%";
+    endFrozen.style.width = (100 - share) + "%";
+    endFrozen.setAttribute("title", "frozen frames: the episode is over");
+  }
   function at(view, list) { return list[Math.min(Math.floor(state.frame), list.length - 1)]; }
 
   function mapsOf(ck) {
@@ -413,6 +445,60 @@
   }
   window.playerHeightText = heightText;
 
+  // The three path layers. Each point of a path is shaded by its frame over the whole episode, from light to dark,
+  // so the order of overlapping segments shows and one shade is one moment on every path.
+  var LAYERS = DATA.path_layers;
+  function layerOn(key) { return document.getElementById("layer-" + key).checked; }
+  function shadeAt(layer, frame, count) {
+    var ramp = layer.ramp, t = count > 1 ? frame / (count - 1) : 0;
+    return ramp[Math.max(0, Math.min(ramp.length - 1, Math.round(t * (ramp.length - 1))))];
+  }
+  window.playerShadeAt = shadeAt;
+  function pathsOf(ep) { return { route: ep.route, bot: ep.bot, target: ep.target }; }
+  // Draw one path as short segments, each in the shade of its frame, with an arrowhead every few segments, a filled
+  // circle at the start and a square at the last frame. Returns the screen points that can be hovered.
+  function drawPath(g, layer, points, count, to) {
+    var screen = points.map(to), hot = [];
+    if (screen.length < 1) { return hot; }
+    var every = Math.max(3, Math.round(screen.length / 12));
+    for (var k = 1; k < screen.length; k++) {
+      line(g, [screen[k - 1], screen[k]], shadeAt(layer, k - 1, count), 3);
+    }
+    for (var k2 = 1; k2 < screen.length; k2++) {
+      if (k2 % every !== 0) { continue; }
+      var p = screen[k2 - 1], q = screen[k2], a = Math.atan2(q[1] - p[1], q[0] - p[0]);
+      if (Math.hypot(q[0] - p[0], q[1] - p[1]) < 1) { continue; }
+      var m = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+      g.fillStyle = shadeAt(layer, k2, count); g.strokeStyle = "rgba(0,0,0,.55)"; g.lineWidth = 1;
+      g.beginPath(); g.moveTo(m[0] + 6 * Math.cos(a), m[1] + 6 * Math.sin(a));
+      g.lineTo(m[0] + 5 * Math.cos(a + 2.5), m[1] + 5 * Math.sin(a + 2.5));
+      g.lineTo(m[0] + 5 * Math.cos(a - 2.5), m[1] + 5 * Math.sin(a - 2.5)); g.closePath(); g.fill(); g.stroke();
+    }
+    g.fillStyle = shadeAt(layer, 0, count); g.strokeStyle = "#000"; g.lineWidth = 1;
+    g.beginPath(); g.arc(screen[0][0], screen[0][1], 5, 0, 2 * Math.PI); g.fill(); g.stroke();
+    var end = screen[screen.length - 1];
+    g.fillStyle = shadeAt(layer, count - 1, count);
+    g.fillRect(end[0] - 5, end[1] - 5, 10, 10); g.strokeRect(end[0] - 5, end[1] - 5, 10, 10);
+    screen.forEach(function (p, i) { hot.push({ p: p, frame: i, name: layer.name }); });
+    return hot;
+  }
+  // The path point nearest to a spot on the canvas, within 8 pixels.
+  function pathPointAt(canvas, px, py) {
+    var best = null;
+    (canvas._pathPoints || []).forEach(function (h) {
+      var d = Math.hypot(h.p[0] - px, h.p[1] - py);
+      if (d <= 8 && (best === null || d < best.d)) { best = { d: d, frame: h.frame, name: h.name }; }
+    });
+    return best;
+  }
+  function pathText(side, hit) {
+    var dt = views[side].ck ? views[side].ck.dt : 0.1;
+    return hit.name + ": frame " + hit.frame + ", " + (hit.frame * dt).toFixed(1) + " s (click to jump here)";
+  }
+  LAYERS.forEach(function (layer) {
+    document.getElementById("layer-" + layer.key).addEventListener("change", function () { draw(); });
+  });
+
   // On a wide screen the map canvas takes the pixels of its box, so the map fills it with no empty band.
   function fitCanvas(canvas) {
     if (window.innerWidth <= 1000) { canvas.width = 960; canvas.height = 640; return; }
@@ -450,8 +536,11 @@
         drawWalls(g, ground, to, v.ep.bot_z[i] + (DATA.eye_heights.stand || 0));
         drawDrops(g, ground, to);
       }
-      line(g, v.ep.route.map(to), ground ? "#e8ebe4" : "#bbb", 2);
-      line(g, v.ep.bot.slice(0, i + 1).map(to), "#2a5db0", 2);
+      var count = v.ep.bot.length, drawn = pathsOf(v.ep), hot = [];
+      LAYERS.forEach(function (layer) {
+        if (layerOn(layer.key)) { hot = hot.concat(drawPath(g, layer, drawn[layer.key], count, to)); }
+      });
+      v.canvas._pathPoints = hot;
       var bot = to(v.ep.bot[i]), target = to(v.ep.target[i]);
       var start = to(v.ep.bot[0]);
       dot(g, start, "#1a8a3a", 11, true);
@@ -462,7 +551,15 @@
         g.lineTo(goal[0], goal[1] + 11); g.lineTo(goal[0] - 11, goal[1]); g.closePath(); g.fill();
       }
       if (v.ep.aim[i]) {
-        line(g, [bot, target], "#e08a00", 2);
+        // The line follows the learner's view, as far as the target; a record without a view draws it to the target.
+        var view = v.ep.view && v.ep.view[i], hidden = v.ep.seen && !v.ep.seen[i], end = target;
+        if (view) {
+          var reach = Math.max(Math.hypot(target[0] - bot[0], target[1] - bot[1]), 30), rad = view[0] * Math.PI / 180;
+          end = [bot[0] + Math.cos(rad) * reach, bot[1] - Math.sin(rad) * reach];
+        }
+        if (hidden) { g.setLineDash([6, 4]); }
+        line(g, [bot, end], hidden ? "#888" : "#e08a00", 2);
+        g.setLineDash([]);
         if (v.ck.kind !== "movement") {
           var label = heightText(v.ep.bot_z[i], v.ep.target_z[i]);
           g.font = "600 12px sans-serif"; g.textBaseline = "middle";
@@ -471,7 +568,7 @@
           g.fillStyle = "#222"; g.fillText(label, lx, ly);
         }
       }
-      if (v.ck.kind !== "movement") { g.fillStyle = "#c33"; g.fillRect(target[0] - 6, target[1] - 6, 12, 12); }
+      g.fillStyle = "#c33"; g.fillRect(target[0] - 6, target[1] - 6, 12, 12);
       dot(g, bot, "#2a5db0", 6, false);
       if (v.ep.hits[i]) { dot(g, target, "#1a8a3a", 12, true); }
       var chosen = state.picked && state.side === side ? [bot, target][state.bot] : null;
@@ -487,7 +584,13 @@
       ].concat(goal ? [{ p: goal, text: "Goal: the end of the scripted path" }] : []);
     });
     scrub.value = String(Math.floor(state.frame));
-    frameText.textContent = "frame " + Math.floor(state.frame) + " of " + (frames() - 1);
+    var dtNow = (views.a.ck || views.b.ck || { dt: 0.1 }).dt;
+    var endNow = endOf();
+    frameText.textContent = "frame " + Math.floor(state.frame) + " of " + (frames() - 1) + " · " +
+      (Math.floor(state.frame) * dtNow).toFixed(1) + " s · " + speed.options[speed.selectedIndex].text +
+      (endNow && Math.floor(state.frame) === endNow.tick ? " (" + (endNow.kind === "goal" ? "goal reached, episode over" :
+        "time limit") + ")" : endNow && endNow.kind === "goal" && state.frame > endNow.tick ? " (frozen: episode over)" : "");
+    drawEnd();
     drawTimeline();
     sync3d();
   }
@@ -586,6 +689,11 @@
     g.fillStyle = "#000"; g.fillRect(x(Math.min(Math.floor(state.frame), n - 1)), 0, 1, h);
   }
 
+  timeline.addEventListener("mousemove", function (e) {
+    if (!(e.buttons & 1)) { return; }
+    var n = frames(), rect = timeline.getBoundingClientRect();
+    jump(Math.round((e.clientX - rect.left) / rect.width * (n - 1)));
+  });
   timeline.addEventListener("click", function (e) {
     var ep = current();
     if (!ep) { return; }
@@ -613,7 +721,9 @@
         var d = Math.hypot(p[0] - px, p[1] - py);
         if (d <= 20 && (best === null || d < best.d)) { best = { d: d, bot: i }; }
       });
-      if (best) { state.bot = best.bot; state.side = side; state.picked = true; fillBots(); draw(); inspect(); }
+      if (best) { state.bot = best.bot; state.side = side; state.picked = true; fillBots(); draw(); inspect(); return; }
+      var onPath = pathPointAt(views[side].canvas, px, py);
+      if (onPath) { stop(); jump(onPath.frame); }
     });
     views[side].canvas.addEventListener("mousemove", function (e) {
       var canvas = views[side].canvas;
@@ -625,8 +735,9 @@
         var d = Math.hypot(m.p[0] - px, m.p[1] - py);
         if (d <= 20 && (near === null || d < near.d)) { near = { d: d, text: m.text }; bot = i < 2 ? i : null; }
       });
-      canvas.style.cursor = bot !== null ? "pointer" : "default";
-      canvas.title = near ? near.text : "Map seen from above: see the legend for every mark";
+      var onPath = near ? null : pathPointAt(canvas, px, py);
+      canvas.style.cursor = bot !== null || onPath ? "pointer" : "default";
+      canvas.title = near ? near.text : onPath ? pathText(side, onPath) : "Map seen from above: see the legend for every mark";
       var same = (state.hover === null && bot === null) ||
         (state.hover !== null && state.hover.side === side && state.hover.bot === bot);
       if (!same) { state.hover = bot === null ? null : { side: side, bot: bot }; draw(); }
@@ -652,22 +763,68 @@
   document.getElementById("back").addEventListener("click", function () { stop(); jump(Math.floor(state.frame) - 1); });
   document.getElementById("forward").addEventListener("click", function () { stop(); jump(Math.floor(state.frame) + 1); });
 
+
+  // Keyboard controls, as in a video player; the 3D viewer forwards the same keys from its frame, so both views
+  // follow. Shortcuts are ignored while typing in a field.
+  function seconds(n) { return Math.round(n / (views.a.ck || views.b.ck || { dt: 0.1 }).dt); }
+  function faster(direction) {
+    var next = Math.max(0, Math.min(speed.options.length - 1, speed.selectedIndex + direction));
+    speed.selectedIndex = next; draw();
+  }
+  function handleKey(key) {
+    var last = frames() - 1;
+    if (key === " " || key === "k" || key === "K") { playButton.click(); }
+    else if (key === "," || key === ".") { stop(); jump(Math.floor(state.frame) + (key === "." ? 1 : -1)); }
+    else if (key === "ArrowLeft") { jump(Math.floor(state.frame) - seconds(1)); }
+    else if (key === "ArrowRight") { jump(Math.floor(state.frame) + seconds(1)); }
+    else if (key === "j" || key === "J") { jump(Math.floor(state.frame) - seconds(5)); }
+    else if (key === "l" || key === "L") { jump(Math.floor(state.frame) + seconds(5)); }
+    else if (key === "Home" || key === "0") { jump(0); }
+    else if (key === "End") { jump(last); }
+    else if (/^[1-9]$/.test(key)) { jump(Math.round(last * parseInt(key, 10) / 10)); }
+    else if (key === "<") { faster(-1); }
+    else if (key === ">") { faster(1); }
+    else if (key === "?") { keysHelp.hidden = !keysHelp.hidden; }
+    else { return false; }
+    return true;
+  }
+  window.playerKey = handleKey;
+  var keysHelp = document.getElementById("keys-help");
+  document.getElementById("keys-button").addEventListener("click", function () { keysHelp.hidden = !keysHelp.hidden; });
+  window.addEventListener("keydown", function (e) {
+    var tag = e.target && e.target.tagName;
+    if (e.ctrlKey || e.metaKey || e.altKey || tag === "SELECT" || tag === "TEXTAREA" ||
+        (tag === "INPUT" && e.target.type !== "range" && e.target.type !== "checkbox")) { return; }
+    // A focused button keeps its own Space and Enter.
+    if (tag === "BUTTON" && (e.key === " " || e.key === "Enter")) { return; }
+    if (handleKey(e.key)) { e.preventDefault(); }
+  });
+  window.addEventListener("message", function (e) {
+    if (e.source === view3d.frame.contentWindow && e.data && e.data.kind === "key" && typeof e.data.key === "string") {
+      handleKey(e.data.key);
+    }
+  });
+
   function stop() { state.playing = false; playButton.textContent = "Play"; }
   function tickLoop(now) {
     if (!state.playing) { return; }
     var dt = (views.a.ck || views.b.ck).dt;
     // The first animation timestamp can be earlier than the click's `performance.now()`; a negative step would
     // put the frame before 0 and stop the loop in `draw`.
+    var before = state.frame;
     state.frame = Math.max(0, state.frame + Math.max(0, now - state.last) / 1000 / dt * parseFloat(speed.value));
     state.last = now;
+    // Playback stops on the end frame unless it started past it.
+    var limit = stopFrame();
     if (state.frame >= frames() - 1) { state.frame = frames() - 1; stop(); }
+    else if (before < limit && state.frame >= limit) { state.frame = limit; stop(); }
     draw();
     inspect();
     if (state.playing) { requestAnimationFrame(tickLoop); }
   }
   playButton.addEventListener("click", function () {
     if (state.playing) { stop(); return; }
-    if (state.frame >= frames() - 1) { state.frame = 0; }
+    if (state.frame >= stopFrame()) { state.frame = 0; }
     state.playing = true; playButton.textContent = "Pause"; state.last = performance.now();
     requestAnimationFrame(tickLoop);
   });

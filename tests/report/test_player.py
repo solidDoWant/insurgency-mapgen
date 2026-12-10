@@ -1,3 +1,4 @@
+import itertools
 import json
 import re
 import shutil
@@ -10,6 +11,7 @@ from typing import Any
 import pytest
 
 from mapgen.report import live, player, site
+from mapgen.report.episode_schema import EpisodeSchemaError, validate_light
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "synthetic_run"
 TICKS = 50
@@ -445,3 +447,120 @@ def test_a_replay_without_heights_takes_the_height_from_the_floor_under_the_xy(r
     episode = player.player_data(run)["checkpoints"][0]["episodes"][0]
     assert episode["bot_z"][1] == 10.0
     assert episode["bot_z"][TICKS - 1] == 80.0
+
+
+def test_the_view_and_sight_of_the_learner_reach_the_player_data(run: Path) -> None:
+    path = run / "replays" / "step-00004000.episode-0.light.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["views"] = [[float(t), -1.5] for t in range(TICKS)]
+    record["seen"] = [t % 2 for t in range(TICKS)]
+    path.write_text(json.dumps(record), encoding="utf-8")
+    episode = player.player_data(run)["checkpoints"][0]["episodes"][0]
+    assert episode["view"][7] == [7.0, -1.5]
+    assert episode["seen"][:4] == [0, 1, 0, 1]
+
+
+def test_a_light_record_with_a_malformed_view_is_refused(run: Path) -> None:
+    record = json.loads((run / "replays" / "step-00004000.episode-0.light.json").read_text(encoding="utf-8"))
+    record["views"] = [[1.0] for _ in range(TICKS)]
+    with pytest.raises(EpisodeSchemaError):
+        validate_light(record)
+    record["views"] = [[1.0, 2.0] for _ in range(TICKS)]
+    record["seen"] = [2] * TICKS
+    with pytest.raises(EpisodeSchemaError):
+        validate_light(record)
+
+
+def test_the_player_draws_the_aim_line_along_the_view_and_dashes_it_when_hidden() -> None:
+    script = (Path(site.__file__).parent / "templates" / "site" / "player.js").read_text(encoding="utf-8")
+    assert "v.ep.view" in script
+    assert "setLineDash" in script
+
+
+def _lightness(colour: str) -> float:
+    import colorsys  # noqa: PLC0415
+
+    r, g, b = (int(colour[i : i + 2], 16) / 255 for i in (1, 3, 5))
+    return colorsys.rgb_to_hls(r, g, b)[1]
+
+
+def test_every_path_layer_shades_from_light_to_dark_with_the_same_lightness_at_the_same_moment(run: Path) -> None:
+    layers = player.player_data(run)["path_layers"]
+    assert [layer["key"] for layer in layers] == ["route", "bot", "target"]
+    lightness = [[_lightness(c) for c in layer["ramp"]] for layer in layers]
+    for ramp in lightness:
+        assert all(a > b for a, b in itertools.pairwise(ramp))
+    for step in range(player.RAMP_STEPS):
+        assert max(r[step] for r in lightness) - min(r[step] for r in lightness) < 0.02
+    assert len({layer["ramp"][0] for layer in layers}) == 3  # each layer has its own hue
+
+
+def test_the_player_bar_toggles_each_path_layer_and_the_3d_list_does_too(run: Path, tmp_path: Path) -> None:
+    page = _page(run, tmp_path)
+    for key in ("route", "bot", "target"):
+        assert f'id="layer-{key}"' in page
+    from mapgen.report import map3d  # noqa: PLC0415
+
+    root = Path(map3d.__file__).read_text(encoding="utf-8")
+    for key in ("route", "bot", "target"):
+        assert f'id="show-path-{key}"' in root
+
+
+def test_the_movement_view_draws_the_target() -> None:
+    script = (Path(site.__file__).parent / "templates" / "site" / "player.js").read_text(encoding="utf-8")
+    assert "g.fillRect(target[0] - 6" in script
+    assert 'v.ck.kind !== "movement") { g.fillStyle = "#c33"' not in script
+
+
+def _set_end(run: Path, step: int, end: dict[str, Any] | None) -> None:
+    path = run / "replays" / f"step-{step:08d}.episode-0.light.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if end is None:
+        record.pop("end", None)
+    else:
+        record["end"] = end
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+
+def test_the_player_data_carries_the_frame_each_episode_ended_at(run: Path, tmp_path: Path) -> None:
+    _set_end(run, 4000, {"tick": 16, "kind": "goal"})
+    _set_end(run, 4500, None)
+    episodes = [c["episodes"][0] for c in _data(_page(run, tmp_path))["checkpoints"]]
+    assert episodes[0]["end"] == {"tick": 16, "kind": "goal"}
+    assert episodes[1]["end"] is None
+
+
+def test_the_player_page_has_the_end_mark_and_the_play_past_the_end_switch(run: Path, tmp_path: Path) -> None:
+    page = _page(run, tmp_path)
+    assert 'id="past-end"' in page
+    assert 'id="end-strip"' in page
+    script = (Path(site.__file__).parent / "templates" / "site" / "player.js").read_text(encoding="utf-8")
+    assert "goal reached, episode over at frame" in script
+    assert "stopFrame()" in script
+
+
+@pytest.mark.parametrize(
+    ("end", "valid"),
+    [
+        ({"tick": 0, "kind": "goal"}, True),
+        ({"tick": TICKS - 1, "kind": "time"}, True),
+        ({"tick": TICKS, "kind": "goal"}, False),
+        ({"tick": -1, "kind": "goal"}, False),
+        ({"tick": 3, "kind": "crashed"}, False),
+        ({"kind": "goal"}, False),
+    ],
+)
+def test_a_light_record_accepts_only_an_end_inside_the_episode(run: Path, end: dict[str, Any], valid: bool) -> None:
+    path = run / "replays" / "step-00004000.episode-0.light.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["end"] = end
+    record["actions"] = record["actions"][:1] * TICKS
+    record.pop("heights", None)
+    record.pop("views", None)
+    record.pop("seen", None)
+    record["keyframes"] = []
+    if valid:
+        validate_light(record)
+    else:
+        with pytest.raises(EpisodeSchemaError):
+            validate_light(record)

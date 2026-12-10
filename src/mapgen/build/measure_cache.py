@@ -1,10 +1,11 @@
 """The ``cache`` lines of an engine measurement run: a weapon cache's health and the damage it takes.
 
-A ``cache`` line is one try in which the puppet, on the ``team`` that the line names (``attacker`` is
-Security, ``defender`` is Insurgents), damaged a fresh weapon cache (``obj_weapon_cache``) of the fixture
-map with one ``weapon`` and one ``cause`` of damage (``blast`` for a frag or a launcher round, ``fire`` for a
-molotov's or an incendiary's fire, ``bullet`` for gunfire). ``distance`` is the distance in units from the
-cache to the point of the blast, the centre of the fire or the muzzle. ``health`` is the cache's health at
+A ``cache`` line is one try in which the puppet, on the ``team`` that the line names (``attacker``,
+Security), damaged a fresh weapon cache (``obj_weapon_cache``) of the fixture map with one ``weapon`` and
+one ``cause`` of damage (``blast`` for a frag or a launcher round, ``fire`` for a molotov's or an
+incendiary's fire). Only the defending side has caches and only the attackers' explosives and fire damage
+them; bullets do none, so a line of another team or cause stops the read. ``distance`` is the distance in
+units from the cache to the point of the blast or the centre of the fire. ``health`` is the cache's health at
 the start of the try, ``lost`` the health it lost in the ``seconds`` that the plugin watched it (a fire
 burns over time, so its loss is the sum over the watch).
 
@@ -24,9 +25,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 KIND = "cache"
-# The puppet's side: Security attacks the caches, the Insurgents defend them.
-TEAMS = ("attacker", "defender")
-CAUSES = ("blast", "bullet", "fire")
+# The puppet's side: Security attacks the caches, which belong to the defending side.
+TEAMS = ("attacker",)
+CAUSES = ("blast", "fire")
 MAX_DISTANCE = 32768.0
 MAX_SECONDS = 600.0
 MAX_HEALTH = 100000.0

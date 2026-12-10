@@ -32,11 +32,11 @@ play at the same time (a lane plays its runs one after the other):
   plugin moves the bot to the room's bot station, facing the puppet, and logs the seconds to its first
   shot. The run needs the fixture's nav mesh and goes on the lane with the least planned time, before the
   damage and magazine runs.
-- ``cache-attacker`` and ``cache-defender``: only when the check asks for them (``cache``). The cache
-  step: each try makes a new weapon cache in the fixture's flashbang lane and damages it once with one
-  source of ``CACHE_BLAST``, ``CACHE_FIRE`` or ``CACHE_BULLET``, from the team of the run's one puppet:
-  Security in ``cache-attacker``, Insurgents in ``cache-defender``. Each run goes on the lane with the
-  least planned time, after the light runs.
+- ``cache-attacker``: only when the check asks for it (``cache``). The cache step: each try makes a new
+  weapon cache in the fixture's flashbang lane and damages it once with one source of ``CACHE_BLAST`` or
+  ``CACHE_FIRE``, from the run's one puppet, on Security. Only the defending side has caches, and only
+  the attackers' explosives and fire damage them (bullets do none), so the check has no defender's and no
+  bullet tries. The run goes on the lane with the least planned time, after the light runs.
 
 The aim-distance test (``mapgen_puppet_measure_aim_range``) checks the brain's aim rule in the engine.
 The check draws ``AIM_RANGE_SHOTS`` aim offsets for each wall distance of ``AIM_RANGE_DISTANCES`` with
@@ -146,15 +146,13 @@ LADDER_RUN = "ladder"
 LIGHT_RUN = "light"
 LIGHT_STEPS = ("light",)
 LIGHT_BOTS = 1
-# The cache runs: the damage a weapon cache takes from each source, once from a Security puppet and once
-# from an Insurgent one. The blast and fire sources pair the weapon a player uses with the explosive
-# entity that the theater's explosives block names for it.
+# The cache run: the damage a weapon cache takes from each source of a Security puppet. The blast and fire
+# sources pair the weapon a player uses with the explosive entity that the theater's explosives block names
+# for it.
 CACHE_STEPS = ("cache",)
 CACHE_ATTACKER_RUN = "cache-attacker"
-CACHE_DEFENDER_RUN = "cache-defender"
 CACHE_BLAST = ("weapon_m67=grenade_m67", "weapon_rpg7=rocket_rpg7")
 CACHE_FIRE = ("weapon_molotov=grenade_molotov", "weapon_anm14=grenade_anm14")
-CACHE_BULLET = ("weapon_m4a1",)
 # The rounds of light tries the plugin plays without ``mapgen_puppet_measure_light_rounds`` (what
 # ``LIGHT_SECONDS`` plans for, and what the gate runs), and the most it plays.
 LIGHT_DEFAULT_ROUNDS = 3
@@ -201,7 +199,6 @@ RUN_NAMES = (
     LIGHT_RUN,
     *(f"{LIGHT_RUN}-{number}" for number in range(2, MAX_LIGHT_RUNS + 1)),
     CACHE_ATTACKER_RUN,
-    CACHE_DEFENDER_RUN,
 )
 # The plugin's last line of every run, the fire-control test's included, whether it passed or failed.
 MEASURE_END = "mapgen_puppet measure_done "
@@ -297,9 +294,8 @@ FLASH_SECONDS = 24
 # settle of 2 game seconds and a watch that ends at the bot's first shot, at most 20 (well above the stock
 # bot_silhouette_readtime_dark of 7). A watch that runs to its end makes the run longer than planned.
 LIGHT_SECONDS = 50
-# Not yet measured: one cache run, 12 blast tries of a settle of 2 game seconds and a watch of 8, 8 fire
-# tries of a settle of 2 and a watch of 20, and 4 bullet tries of about 5, about 316 game seconds at
-# TIMESCALE.
+# Not yet measured: one cache run, 12 blast tries of a settle of 2 game seconds and a watch of 8 and 8 fire
+# tries of a settle of 2 and a watch of 20, about 296 game seconds at TIMESCALE.
 CACHE_SECONDS = 80
 # Measured: the play of the pickup steps alone on a build-service round server (15 pickups and 6 loads,
 # 2 drop_life tries of a 120 game-second watch, one drop_limit try).
@@ -331,8 +327,6 @@ class EngineRun:
     files: tuple[tuple[str, str], ...] = ()
     # Stock Insurgent bots the run adds once the server takes commands; they need the fixture's nav mesh.
     bots: int = 0
-    # Insurgent puppets, besides the ``puppets`` on Security.
-    insurgent_puppets: int = 0
 
     def __post_init__(self) -> None:
         if not 0 <= self.bots <= MAX_BOTS:
@@ -720,18 +714,14 @@ def _light_runs(rounds: int | None) -> list[EngineRun]:
 
 
 def _cache_runs() -> list[EngineRun]:
-    """The two cache runs: one puppet on Security, then one on the Insurgents and none on Security."""
+    """The cache run: one puppet on Security."""
     convars = (
         ("mapgen_puppet_measure", "1"),
         ("mapgen_puppet_measure_steps", ",".join(CACHE_STEPS)),
         ("mapgen_puppet_measure_cache_blast", ",".join(CACHE_BLAST)),
         ("mapgen_puppet_measure_cache_fire", ",".join(CACHE_FIRE)),
-        ("mapgen_puppet_measure_cache_bullet", ",".join(CACHE_BULLET)),
     )
-    return [
-        EngineRun(name=CACHE_ATTACKER_RUN, puppets=MEASURE_PUPPETS, convars=convars),
-        EngineRun(name=CACHE_DEFENDER_RUN, puppets=0, convars=convars, insurgent_puppets=MEASURE_PUPPETS),
-    ]
+    return [EngineRun(name=CACHE_ATTACKER_RUN, puppets=MEASURE_PUPPETS, convars=convars)]
 
 
 # The planned play of the runs whose work does not depend on the weapons.
@@ -743,7 +733,6 @@ FIXED_RUN_SECONDS = {
     PICKUP_RUN: PICKUP_SECONDS + FLASH_SECONDS,
     LIGHT_RUN: LIGHT_SECONDS,
     CACHE_ATTACKER_RUN: CACHE_SECONDS,
-    CACHE_DEFENDER_RUN: CACHE_SECONDS,
 }
 
 

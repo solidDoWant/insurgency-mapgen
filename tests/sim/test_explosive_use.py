@@ -177,14 +177,17 @@ def test_a_longer_smoke_blocks_sight_longer(backend: str) -> None:
     assert seen[off + 30]
 
 
-def _cache_taken(backend: str, sight: int, launcher_range: float, target: int = 6) -> bool:
-    # The grenade launcher's blast (600 units, 170 damage) kills neither agent, 500 and 400 units away.
+def _cache_taken(
+    backend: str, sight: int, launcher_range: float, target: int = 6, shooters: tuple[int, ...] = (0,)
+) -> bool:
+    # The grenade launcher's blast (600 units, 170 damage) kills neither agent, 500 and 400 units away. Agent 0
+    # attacks and agent 1 defends; each shooter fires once, in the same tick, in the order given.
     batch, _ = _batch(
         backend,
         _cache_map(sight),
         (1, 10),
-        [{"launcher": 1}, {}],
-        [ExplosiveCommand(0, 2, 0, "launcher", target)],
+        [{"launcher": 1}, {"launcher": 1}],
+        [ExplosiveCommand(0, 2, agent, "launcher", target) for agent in shooters],
         rules=True,
         features=ALL_ON,
         definitions={"frag": "grenade_m67", "smoke": "grenade_m18", "launcher": "grenade_m203_he"},
@@ -211,6 +214,17 @@ def test_a_launcher_does_not_destroy_a_cache_out_of_sight(backend: str) -> None:
 
 def test_a_launcher_hit_beside_the_cache_does_not_destroy_it(backend: str) -> None:
     assert not _cache_taken(backend, 10, 1000.0, target=5)
+
+
+def test_a_defender_s_launcher_hit_on_the_cache_does_not_destroy_it(backend: str) -> None:
+    # The cache belongs to the defending side: only the attackers' explosives damage it.
+    assert not _cache_taken(backend, 10, 1000.0, shooters=(1,))
+
+
+def test_an_attacker_s_launcher_hit_destroys_the_cache_when_a_defender_also_hits_it_in_the_same_tick(
+    backend: str,
+) -> None:
+    assert _cache_taken(backend, 10, 1000.0, shooters=(0, 1))
 
 
 def test_explosives_switched_off_play_the_same_bytes_as_a_batch_without_them(backend: str) -> None:

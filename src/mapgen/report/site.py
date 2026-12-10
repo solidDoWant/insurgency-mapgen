@@ -1092,16 +1092,56 @@ def _skills(exam: dict[str, Any], decl: dict[str, Any]) -> str:
 NO_REPLAY_STAGES: Final = frozenset({"level0-5-grenades"})  # an episode is one throw: no track for the player
 
 
+def _best_step(run: Run, stage: str) -> int | None:
+    """The checkpoint `stages.json` names as the stage's best now, or None when it names none."""
+    value = _state(run, stage).get("best_checkpoint")
+    return int(value) if isinstance(value, int | float) and base._is_number(value) else None
+
+
+def _best_mark(run: Run, stage: str, step: int) -> str:
+    """A badge on the stage's best checkpoint: "best so far" while it trains, the verdict once it has finished."""
+    if _best_step(run, stage) != step:
+        return ""
+    state = str(_state(run, stage).get("state", ""))
+    text = {"passed": "handed on", "failed": "failed at best", "capped": "handed on at the cap"}.get(
+        state, "best so far"
+    )
+    why = "The stage's best checkpoint."
+    decl = next((d for d in run.stages if d.get("name") == stage), None)
+    exams = _exams_of(run, stage)
+    key = (decl.get("main_metric") if decl else None) or "return"
+    if exams:
+        now = next((e for e in exams if int(e["step"]) == step), None)
+        got = None if now is None else _score(now, "holdout", "policy", str(key))
+        first = _score(exams[0], "holdout", "policy", str(key))
+        if got is not None:
+            why = f"Best on {key}: {number(got)}" + (
+                "." if first is None else f", {got - first:+.3f} from the first exam ({number(first)})."
+            )
+    return f'<span class="badge best" title="{escape(why, quote=True)}">{escape(text)}</span>'
+
+
 def _replay_links(run: Run, exams: list[dict[str, Any]], stage: str = "") -> str:
     if stage in NO_REPLAY_STAGES:
         return '<p class="empty">Grenade episodes are single throws, so this stage has no replay.</p>'
     items = []
+    best = _best_step(run, stage)
     for exam in exams:
         step = int(exam["step"])
         stem = f"step-{step:08d}"
         links = "".join(_replay_files(run, stem))
-        items.append(f'<li><a class="ck" href="checkpoints.html#ckpt-{step}">checkpoint {step}</a>{links}</li>')
-    return f'<ul class="replays">{"".join(items)}</ul>' if items else '<p class="empty">No replays yet.</p>'
+        mark = _best_mark(run, stage, step)
+        cls = ' class="best"' if mark else ""
+        ident = ' id="best-replays"' if mark else ""
+        items.append(
+            f'<li{cls}{ident}><a class="ck" href="checkpoints.html#ckpt-{step}">checkpoint {step}</a>{mark}{links}</li>'
+        )
+    if not items:
+        return '<p class="empty">No replays yet.</p>'
+    jump = ""
+    if best is not None and any(int(e["step"]) == best for e in exams):
+        jump = '<p><a href="#best-replays">best checkpoint\'s replays</a></p>'
+    return f'{jump}<ul class="replays">{"".join(items)}</ul>'
 
 
 def _watch(run: Run, step: int) -> str:
@@ -1202,9 +1242,11 @@ def _checkpoints(run: Run) -> str:
             )
             rows.append(f'<tr><td class="metric">{escape(metric["label"])}</td>{cells}</tr>')
         flag = '<span class="badge regression">✘ regression</span>' if step in bad else ""
+        flag += _best_mark(run, str(exam.get("stage", "")), step)
         links = "".join(_replay_files(run, f"step-{step:08d}"))
         cards.append(
-            f'<section class="ckpt{" regression" if step in bad else ""}" id="ckpt-{step}" data-step="{step}">'
+            f'<section class="ckpt{" regression" if step in bad else ""}{" best" if "badge best" in flag else ""}" '
+            f'id="ckpt-{step}" data-step="{step}">'
             f'<div class="ckpt-head"><div><div class="ckpt-step"><small>Step</small>{step}</div>'
             f'<div class="stage-name" title="{escape(str(exam.get("stage", "")), quote=True)}">'
             f"{escape(stage_title(str(exam.get('stage', ''))))}</div></div>"

@@ -39,7 +39,7 @@ import numpy.typing as npt
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs
-from mapgen.sim.hullroutes import hull_links_path, with_hull_links
+from mapgen.sim.hullroutes import hull_links_path, with_hull_links, with_hull_links_many
 from mapgen.sim.map import (
     SimArea,
     SimMap,
@@ -549,12 +549,12 @@ def _corpus_source(corpus: Path, name: str) -> tuple[SimMap, CollisionMesh]:
 def load_sources(corpus: Path, names: Collection[str] = STOCK_MAPS) -> dict[str, RegionSource]:
     """The region sources of the corpus maps in `names`: the simulator map and the collision mesh with the
     collision models of the static props from the corpus's `models/` folder."""
-    sources: dict[str, RegionSource] = {}
+    loaded = {}
     for name in sorted(names):
         sim, mesh = _corpus_source(corpus, name)
-        sim = with_hull_links(apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh, sim_cache_dir())
-        sources[name] = RegionSource(sim, mesh)
-    return sources
+        loaded[name] = (apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh)
+    swept = with_hull_links_many(loaded, sim_cache_dir())
+    return {name: RegionSource(swept[name], loaded[name][1]) for name in sorted(loaded)}
 
 
 def write_mesh(path: Path, mesh: CollisionMesh) -> None:
@@ -653,7 +653,7 @@ def _read_mesh(path: Path) -> CollisionMesh:
 def load_exported_sources(folder: Path, names: Collection[str] = STOCK_MAPS) -> dict[str, RegionSource]:
     """The region sources of the maps in `names` from a folder `export_sources` wrote, with no BSP, nav or
     models: the same sources `load_sources` gives from the corpus."""
-    sources: dict[str, RegionSource] = {}
+    loaded = {}
     for name in sorted(names):
         map_path = _map_file(folder, name, MAP_SUFFIX)
         mesh_path = _map_file(folder, name, MESH_SUFFIX)
@@ -667,9 +667,9 @@ def load_exported_sources(folder: Path, names: Collection[str] = STOCK_MAPS) -> 
         if sim.map_name != name:
             raise RegionError(f"{map_path}: holds map {sim.map_name!r}")
         mesh = _read_mesh(mesh_path)
-        sim = with_hull_links(apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh, folder)
-        sources[name] = RegionSource(sim, mesh)
-    return sources
+        loaded[name] = (apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh)
+    swept = with_hull_links_many(loaded, folder)
+    return {name: RegionSource(swept[name], loaded[name][1]) for name in sorted(loaded)}
 
 
 __all__ = [

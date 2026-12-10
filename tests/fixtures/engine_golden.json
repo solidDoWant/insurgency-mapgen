@@ -157,32 +157,6 @@
     },
     {
       "expected": "no",
-      "name": "cache.attacker.bullet.weapon_m4a1.1200.0.destroyed",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured"
-    },
-    {
-      "expected": 0.0,
-      "name": "cache.attacker.bullet.weapon_m4a1.1200.0.lost",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured",
-      "tolerance": 0.1
-    },
-    {
-      "expected": "no",
-      "name": "cache.attacker.bullet.weapon_m4a1.200.0.destroyed",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured"
-    },
-    {
-      "expected": 0.0,
-      "name": "cache.attacker.bullet.weapon_m4a1.200.0.lost",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured",
-      "tolerance": 0.1
-    },
-    {
-      "expected": "no",
       "name": "cache.attacker.fire.weapon_anm14.200.0.destroyed",
       "reason": "the cache tries of build-01M9ES84W6D9H6WTAA16FDAM3W (builder sha-728b0b17b3dc), 2 tries each; the incendiary goes off (its grenade_detonate event came) but its fire does not reach the cache 200 units away",
       "status": "measured"
@@ -229,162 +203,6 @@
     {
       "expected": 200.0,
       "name": "cache.attacker.fire.weapon_molotov.50.0.lost",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured",
-      "tolerance": 0.1
-    },
-    {
-      "expected": "no",
-      "name": "cache.defender.blast.weapon_m67.100.0.destroyed",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured"
-    },
-    {
-      "expected": 0.0,
-      "name": "cache.defender.blast.weapon_m67.100.0.lost",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured",
-      "tolerance": 0.1
-    },
-    {
-      "expected": "no",
-      "name": "cache.defender.blast.weapon_m67.300.0.destroyed",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured"
-    },
-    {
-      "expected": 0.0,
-      "name": "cache.defender.blast.weapon_m67.300.0.lost",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured",
-      "tolerance": 0.1
-    },
-    {
-      "expected": "no",
-      "name": "cache.defender.blast.weapon_m67.600.0.destroyed",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured"
-    },
-    {
-      "expected": 0.0,
-      "name": "cache.defender.blast.weapon_m67.600.0.lost",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured",
-      "tolerance": 0.1
-    },
-    {
-      "expected": "no",
-      "name": "cache.defender.blast.weapon_rpg7.100.0.destroyed",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured"
-    },
-    {
-      "expected": 0.0,
-      "name": "cache.defender.blast.weapon_rpg7.100.0.lost",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured",
-      "tolerance": 0.1
-    },
-    {
-      "expected": "no",
-      "name": "cache.defender.blast.weapon_rpg7.300.0.destroyed",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured"
-    },
-    {
-      "expected": 0.0,
-      "name": "cache.defender.blast.weapon_rpg7.300.0.lost",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured",
-      "tolerance": 0.1
-    },
-    {
-      "expected": "no",
-      "name": "cache.defender.blast.weapon_rpg7.600.0.destroyed",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured"
-    },
-    {
-      "expected": 0.0,
-      "name": "cache.defender.blast.weapon_rpg7.600.0.lost",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured",
-      "tolerance": 0.1
-    },
-    {
-      "expected": "no",
-      "name": "cache.defender.bullet.weapon_m4a1.1200.0.destroyed",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured"
-    },
-    {
-      "expected": 0.0,
-      "name": "cache.defender.bullet.weapon_m4a1.1200.0.lost",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured",
-      "tolerance": 0.1
-    },
-    {
-      "expected": "no",
-      "name": "cache.defender.bullet.weapon_m4a1.200.0.destroyed",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured"
-    },
-    {
-      "expected": 0.0,
-      "name": "cache.defender.bullet.weapon_m4a1.200.0.lost",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured",
-      "tolerance": 0.1
-    },
-    {
-      "expected": "no",
-      "name": "cache.defender.fire.weapon_anm14.200.0.destroyed",
-      "reason": "the cache tries of build-01M9ES84W6D9H6WTAA16FDAM3W (builder sha-728b0b17b3dc), 2 tries each; the incendiary goes off (its grenade_detonate event came) but its fire does not reach the cache 200 units away",
-      "status": "measured"
-    },
-    {
-      "expected": 0.0,
-      "name": "cache.defender.fire.weapon_anm14.200.0.lost",
-      "reason": "the cache tries of build-01M9ES84W6D9H6WTAA16FDAM3W (builder sha-728b0b17b3dc), 2 tries each; the incendiary goes off (its grenade_detonate event came) but its fire does not reach the cache 200 units away",
-      "status": "measured",
-      "tolerance": 0.1
-    },
-    {
-      "expected": "no",
-      "name": "cache.defender.fire.weapon_anm14.50.0.destroyed",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured"
-    },
-    {
-      "expected": 0.0,
-      "name": "cache.defender.fire.weapon_anm14.50.0.lost",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured",
-      "tolerance": 0.1
-    },
-    {
-      "expected": "no",
-      "name": "cache.defender.fire.weapon_molotov.200.0.destroyed",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured"
-    },
-    {
-      "expected": 0.0,
-      "name": "cache.defender.fire.weapon_molotov.200.0.lost",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured",
-      "tolerance": 0.1
-    },
-    {
-      "expected": "no",
-      "name": "cache.defender.fire.weapon_molotov.50.0.destroyed",
-      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
-      "status": "measured"
-    },
-    {
-      "expected": 0.0,
-      "name": "cache.defender.fire.weapon_molotov.50.0.lost",
       "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured",
       "tolerance": 0.1
@@ -2749,6 +2567,81 @@
       "name": "slide_thresholds.sprint.shortest_slid",
       "status": "measured",
       "tolerance": 0.0
+    },
+    {
+      "name": "suppression.weapon_m4a1.open.128.0.rise",
+      "reason": "no measurement run yet: the rise of the target's suppression level from one bullet that passes its eye at this miss distance",
+      "status": "pending"
+    },
+    {
+      "name": "suppression.weapon_m4a1.open.16.0.rise",
+      "reason": "no measurement run yet: the rise of the target's suppression level from one bullet that passes its eye at this miss distance",
+      "status": "pending"
+    },
+    {
+      "name": "suppression.weapon_m4a1.open.256.0.rise",
+      "reason": "no measurement run yet: the rise of the target's suppression level from one bullet that passes its eye at this miss distance",
+      "status": "pending"
+    },
+    {
+      "name": "suppression.weapon_m4a1.open.32.0.rise",
+      "reason": "no measurement run yet: the rise of the target's suppression level from one bullet that passes its eye at this miss distance",
+      "status": "pending"
+    },
+    {
+      "name": "suppression.weapon_m4a1.open.48.0.rise",
+      "reason": "no measurement run yet: the rise of the target's suppression level from one bullet that passes its eye at this miss distance",
+      "status": "pending"
+    },
+    {
+      "name": "suppression.weapon_m4a1.open.64.0.rise",
+      "reason": "no measurement run yet: the rise of the target's suppression level from one bullet that passes its eye at this miss distance",
+      "status": "pending"
+    },
+    {
+      "name": "suppression.weapon_m4a1.wall.16.0.rise",
+      "reason": "no measurement run yet: the rise from one bullet that went through a wall and then passed the target's eye at 16 units",
+      "status": "pending"
+    },
+    {
+      "name": "suppression_decay.hold",
+      "reason": "no measurement run yet: the seconds after a bullet before the suppression level starts to fall",
+      "status": "pending"
+    },
+    {
+      "name": "suppression_decay.rate",
+      "reason": "no measurement run yet: the fall of the suppression level per second",
+      "status": "pending"
+    },
+    {
+      "name": "suppression_spread.weapon_m4a1.0.0.max",
+      "reason": "no measurement run yet: the angle in degrees between the aim and the impact of a shot at this suppression level",
+      "status": "pending"
+    },
+    {
+      "name": "suppression_spread.weapon_m4a1.0.0.median",
+      "reason": "no measurement run yet: the angle in degrees between the aim and the impact of a shot at this suppression level",
+      "status": "pending"
+    },
+    {
+      "name": "suppression_spread.weapon_m4a1.100.0.max",
+      "reason": "no measurement run yet: the angle in degrees between the aim and the impact of a shot at this suppression level",
+      "status": "pending"
+    },
+    {
+      "name": "suppression_spread.weapon_m4a1.100.0.median",
+      "reason": "no measurement run yet: the angle in degrees between the aim and the impact of a shot at this suppression level",
+      "status": "pending"
+    },
+    {
+      "name": "suppression_spread.weapon_m4a1.50.0.max",
+      "reason": "no measurement run yet: the angle in degrees between the aim and the impact of a shot at this suppression level",
+      "status": "pending"
+    },
+    {
+      "name": "suppression_spread.weapon_m4a1.50.0.median",
+      "reason": "no measurement run yet: the angle in degrees between the aim and the impact of a shot at this suppression level",
+      "status": "pending"
     }
   ],
   "weapons": {

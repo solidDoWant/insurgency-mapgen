@@ -61,6 +61,7 @@ from mapgen.sim.jaxmotor import (
     teacher_view_change,
 )
 from mapgen.sim.limits import MAX_SPEED
+from mapgen.sim.map import EYE_HEIGHT
 from mapgen.sim.micromaps import JITTER, SPACING, MicroMap, micro_maps, split
 from mapgen.sim.ranges import RANGE_BUCKETS, RANGE_NAMES
 from mapgen.sim.regions import LINK_SAMPLES, SIGHT_GRID, Region, RegionSource, sample_regions
@@ -331,6 +332,7 @@ class StepInfo(NamedTuple):
     map_id: Any  # index into `Level0Config.maps()` of the map the episode is played on
     style: Any  # the target's movement style this step (index of `target_styles.STYLES`)
     in_sight: Any  # the agent's eye sees the target at the end of the step (what its hit needs)
+    goal_done: Any = False  # the episode has ended on its goal reward: the bots are frozen from the next step on
 
 
 class StepResult(NamedTuple):
@@ -758,7 +760,14 @@ def _in_sight(state: Level0State) -> jax.Array:
     """Whether the learner's eye sees the target now."""
     learner = state.motors.position[LEARNER]
     target = state.motors.position[TARGET]
-    return seen_from(state, _area_of(state.centers, state.area_count, learner), target)
+    by_area = seen_from(state, _area_of(state.centers, state.area_count, learner), target)
+    # The area table is coarser than the walls: the eye line must also stay in open space of the hull field.
+    eye = jnp.array([0.0, 0.0, EYE_HEIGHT])
+    clear = hullfield.hull_sight(
+        (state.hull_floors, state.hull_free, state.hull_origin, state.map_id), learner + eye, target + eye
+    )
+    result: jax.Array = by_area & (clear | ~state.has_hull)
+    return result
 
 
 def _remember(state: Level0State) -> Level0State:
@@ -896,7 +905,7 @@ def _step_one(
     new = new._replace(**kept)
     obs = jax.tree.map(lambda frozen, moved: jnp.where(over, frozen, moved), _observe(new), obs)
     ended = new.reached & (new.weights[2] > 0.0)
-    info = info._replace(reached=new.reached)
+    info = info._replace(reached=new.reached, goal_done=ended)
     return new, obs, jnp.where(over, 0.0, reward), done | ended, info
 
 
@@ -1043,7 +1052,9 @@ def _play_step(
         _observe(new),
         reward,
         new.step >= new.steps,
-        StepInfo(path_error, hit, counted, new.reached, fell, exposed, state.map_id, style, _in_sight(new)),
+        StepInfo(
+            path_error, hit, counted, new.reached, fell, exposed, state.map_id, style, _in_sight(new), jnp.bool_(False)
+        ),
     )
 
 

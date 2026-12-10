@@ -193,6 +193,9 @@ def page_html(maps: Sequence[str], dashboard: bool = False) -> str:
         '<label><input type="checkbox" id="show-props" checked> props</label>'
         '<label><input type="checkbox" id="show-areas" checked> areas</label>'
         '<label><input type="checkbox" id="show-regions" checked> regions</label>'
+        '<label><input type="checkbox" id="show-path-route" checked> planned route</label>'
+        '<label><input type="checkbox" id="show-path-bot" checked> learner path</label>'
+        '<label><input type="checkbox" id="show-path-target" checked> target path</label>'
         '<label><input type="checkbox" id="areas-on-top"> areas on top</label>'
         '<label><input type="checkbox" id="hide-outside"> hide outside the region</label>'
         f"<span>Connections: {kinds}</span></div></details>"

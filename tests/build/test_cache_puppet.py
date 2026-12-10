@@ -7,7 +7,7 @@ from pathlib import Path
 
 from srctools import VMF, Keyvalues
 
-from mapgen.build.engine_check import CACHE_BLAST, CACHE_BULLET, CACHE_FIRE
+from mapgen.build.engine_check import CACHE_BLAST, CACHE_FIRE
 from mapgen.build.measure import read_measurements
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -38,9 +38,9 @@ def test_the_plugin_s_cache_line_reads_as_the_reader_s_rows() -> None:
     assert len(formats) == 1
     cache = str(formats[0])
     lines = [
-        cache % ("fixture_measure", 7, "defender", "weapon_rpg7", "blast", 300, 8.0, 50.0, 50.0),
-        cache % ("fixture_measure", 7, "defender", "weapon_rpg7", "blast", 300, 8.0, 50.0, 30.0),
-        cache % ("fixture_measure", 7, "attacker", "weapon_m4a1", "bullet", 200, 2.0, 50.0, 0.0),
+        cache % ("fixture_measure", 7, "weapon_rpg7", "blast", 300, 8.0, 50.0, 50.0),
+        cache % ("fixture_measure", 7, "weapon_rpg7", "blast", 300, 8.0, 50.0, 30.0),
+        cache % ("fixture_measure", 7, "weapon_anm14", "fire", 200, 20.0, 50.0, 0.0),
         "mapgen_puppet measure step map=fixture_measure uid=7 name=cache weapon=weapon_rpg7 status=ok reason=none"
         " tries=2 failed=0",
     ]
@@ -49,8 +49,8 @@ def test_the_plugin_s_cache_line_reads_as_the_reader_s_rows() -> None:
     rows = document["cache"]
     assert isinstance(rows, list)
     assert [(row["team"], row["weapon"], row["tries"], row["lost"], row["destroyed"]) for row in rows] == [
-        ("attacker", "weapon_m4a1", 1, 0.0, "no"),
-        ("defender", "weapon_rpg7", 2, 40.0, "mixed"),
+        ("attacker", "weapon_rpg7", 2, 40.0, "mixed"),
+        ("attacker", "weapon_anm14", 1, 0.0, "no"),
     ]
 
 
@@ -58,16 +58,13 @@ def test_the_cache_tries_cover_every_pending_cache_value_of_the_golden_file() ->
     planned = {
         "blast": [pair.split("=")[0] for pair in CACHE_BLAST],
         "fire": [pair.split("=")[0] for pair in CACHE_FIRE],
-        "bullet": list(CACHE_BULLET),
     }
     distances = {
         "blast": _numbers("MEASURE_CACHE_BLAST_DISTANCES"),
         "fire": _numbers("MEASURE_CACHE_FIRE_DISTANCES"),
-        "bullet": _numbers("MEASURE_CACHE_BULLET_DISTANCES"),
     }
     names = {
-        f"cache.{team}.{cause}.{weapon}.{float(distance)}.{quantity}"
-        for team in ("attacker", "defender")
+        f"cache.attacker.{cause}.{weapon}.{float(distance)}.{quantity}"
         for cause, weapons in planned.items()
         for weapon in weapons
         for distance in distances[cause]
@@ -82,9 +79,8 @@ def test_the_fixture_has_the_points_and_the_wall_that_the_cache_tries_use() -> N
         vmf = VMF.parse(Keyvalues.parse(file))
     targets = {ent["targetname"]: ent.get_origin() for ent in vmf.by_class["info_target"]}
     bang = targets["measure_flash_bang"]
-    for distance in _numbers("MEASURE_CACHE_BULLET_DISTANCES"):
-        station = targets[f"measure_flash_{distance}"]
-        assert (station.x, station.y - bang.y) == (bang.x, distance)
+    # The cache stands under the flashbang point, at the floor height that the station measure_flash_200 gives.
+    assert "measure_flash_200" in targets
     shelter = targets["measure_flash_1200_blocked"]
     # The puppet of a blast or fire try stands south of the cache, behind the wall across the lane, and
     # every blast and fire goes off north of the cache.
@@ -122,10 +118,6 @@ def test_the_image_builds_the_cache_tries_into_the_plugin() -> None:
     assert "!images/builder/sourcemod/mapgen_measure_cache.inc" in (ROOT / ".dockerignore").read_text().splitlines()
 
 
-def _seating() -> str:
-    return (SOURCEMOD / "mapgen_seating.inc").read_text()
-
-
 def test_the_cache_health_is_the_float_that_the_cache_s_damage_takes_from() -> None:
     # obj_weapon_cache has no m_flHealth prop. Its health is an unnamed float that CBaseObject::SetHealth
     # writes 8 bytes before the datamap field m_OnDestroyed (0xc38); m_iInitialHealth is at 0xcf0
@@ -146,15 +138,15 @@ def test_the_cache_health_is_the_float_that_the_cache_s_damage_takes_from() -> N
     assert create.index(check) < create.index('"health_field"')
 
 
-def test_a_measurement_run_with_only_insurgent_puppets_gets_a_security_puppet_and_measures_with_an_insurgent() -> None:
-    # A co-op round stays in pregame while Security has no player, so the round of a run with only
-    # Insurgent puppets would never start.
-    wanted = _function(_seating(), "WantedOn")
-    assert "if (security == 0 && g_insurgentCount.IntValue > 0 && Measuring())" in wanted
-    assert wanted.index("security = 1;") < wanted.index("if (team == SECURITY_TEAM)")
-    measurer = _function(_seating(), "MeasurePuppet")
-    assert "bool insurgent = WantedOn(INSURGENT_TEAM) > 0;" in measurer
-    assert "if (insurgent && g_puppetTeam[i] != INSURGENT_TEAM)" in measurer
+def test_the_cache_tries_damage_the_cache_only_with_a_security_puppet_s_explosives_and_fire() -> None:
+    # Only the defending side has caches, only the attackers damage them, and bullets do no damage to one.
+    source = _source()
+    assert "mapgen_puppet_measure_cache_bullet" not in source
+    assert re.search(r'char MEASURE_CACHE_CAUSES\[\]\[\] = \{"blast", "fire"\};', source)
+    act = _function(source, "CacheAct")
+    attacker = act.index("if (GetClientTeam(client) != SECURITY_TEAM)")
+    assert attacker < act.index('"not_attacker"') < act.index("CacheCreate(reason, sizeof(reason))")
+    assert '"mapgen_puppet measure cache map=%s uid=%d team=attacker weapon=%s' in act
 
 
 def test_damage_that_reaches_the_cache_with_no_player_attacker_gets_the_measuring_puppet_as_attacker() -> None:

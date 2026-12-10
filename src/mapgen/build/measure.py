@@ -156,6 +156,11 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   weapon and distance, the median health that a weapon cache lost and whether it was destroyed; see
   ``mapgen.build.measure_cache``.
 - ``cache_health``: the median health of a fresh weapon cache, null without a cache line.
+- ``suppression``: for each weapon, path (``open``, or ``wall`` when the bullet went through a wall first) and
+  miss distance of a bullet that passed a target puppet, the median rise of the target's suppression level;
+  ``suppression_decay``: the median seconds before the level starts to fall and its fall per second, null
+  without a line; ``suppression_spread``: for each weapon and held level, the median and largest angle between
+  the aim and the impact of a shot; see ``mapgen.build.measure_suppression``.
 - ``magazine_sequence``: for each pattern of shots and reloads that the magazine run played with one weapon
   and one upgrade (null for none), the reloads in order, each with the rounds of every carried magazine
   before and after it (null for a weapon whose ammo uses no magazines), the clip, the chambered round and
@@ -210,8 +215,11 @@ from mapgen.build.measure_light import Light, LightError
 from mapgen.build.measure_sequence import FIELDS as SEQUENCE_FIELDS
 from mapgen.build.measure_sequence import KIND as SEQUENCE_KIND
 from mapgen.build.measure_sequence import SequenceError, Sequences
+from mapgen.build.measure_suppression import FIELDS as SUPPRESSION_FIELDS
+from mapgen.build.measure_suppression import KINDS as SUPPRESSION_KINDS
+from mapgen.build.measure_suppression import Suppression, SuppressionError
 
-SCHEMA_VERSION = 26
+SCHEMA_VERSION = 27
 STEP_NAMES = (
     "jump",
     "mantle",
@@ -244,6 +252,7 @@ STEP_NAMES = (
     "flash",
     "magazine_sequence",
     "cache",
+    "suppression",
 )
 STEP_STATUSES = ("failed", "ok", "skipped")
 # The order of the steps in the document: by name, then weapon; the other fields only break ties.
@@ -386,6 +395,7 @@ _FIELDS = {
     SEQUENCE_KIND: set(SEQUENCE_FIELDS),
     **{kind: set(fields) for kind, fields in LIGHT_FIELDS.items()},
     CACHE_KIND: set(CACHE_FIELDS),
+    **{kind: set(fields) for kind, fields in SUPPRESSION_FIELDS.items()},
 }
 # Fields a line may leave out, with the value that the absence means. A plugin that writes no ``full``
 # field only logs reloads that loaded a full magazine.
@@ -961,7 +971,7 @@ OBSTACLE_KINDS = ("door", "door_shot", "breakable")
 PICKUP_KINDS = ("pickup", "pickup_load", "drop_life", "drop_limit")
 # A breakable step can break its target with blast damage, which the weapon class table does not list.
 # A damage step fires a weapon for its ammo type, which can be any firearm of a kit.
-_UNCLASSED_STEPS = (*GRENADE_STEPS, "breakable", *PICKUP_KINDS, "damage", SEQUENCE_KIND, CACHE_KIND)
+_UNCLASSED_STEPS = (*GRENADE_STEPS, "breakable", *PICKUP_KINDS, "damage", SEQUENCE_KIND, CACHE_KIND, "suppression")
 # The weapon slots of a player's inventory, numbered from 0.
 MAX_SLOT = 5
 # The most items one drop_limit try drops.
@@ -1604,6 +1614,13 @@ def _add_cache(cache: Cache, fields: Mapping[str, str]) -> None:
         raise MeasureError(str(exc)) from exc
 
 
+def _add_suppression(suppression: Suppression, kind: str, fields: Mapping[str, str]) -> None:
+    try:
+        suppression.add(kind, fields)
+    except SuppressionError as exc:
+        raise MeasureError(str(exc)) from exc
+
+
 def _add_light(light: Light, kind: str, fields: Mapping[str, str]) -> None:
     try:
         light.add(kind, fields)
@@ -1621,7 +1638,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     weapons = per_weapon.weapons
     kits = _Kits()
     grenades = _Grenades()
-    obstacles, pickups, damage, crouch, lean, light, hitgroups, sequences, cache = (
+    obstacles, pickups, damage, crouch, lean, light, hitgroups, sequences, cache, suppression = (
         _Obstacles(),
         _Pickups(),
         Damage(),
@@ -1631,6 +1648,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         HitGroups(),
         Sequences(),
         Cache(),
+        Suppression(),
     )
     # The kinds of line that name no firearm.
     by_kind: dict[str, Callable[[str, Mapping[str, str]], None]] = {
@@ -1645,6 +1663,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         SEQUENCE_KIND: lambda _, fields: _add_sequence(sequences, fields),
         **dict.fromkeys(LIGHT_KINDS, lambda kind, fields: _add_light(light, kind, fields)),
         CACHE_KIND: lambda _, fields: _add_cache(cache, fields),
+        **dict.fromkeys(SUPPRESSION_KINDS, lambda kind, fields: _add_suppression(suppression, kind, fields)),
     }
     controls: list[tuple[int, int, int, int]] = []
     steps: list[dict[str, object]] = []
@@ -1776,6 +1795,9 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         "magazine_sequence": sequences.rows(),
         "cache": cache.rows(),
         "cache_health": cache.health(),
+        "suppression": suppression.rows(),
+        "suppression_decay": suppression.decay(),
+        "suppression_spread": suppression.spread_rows(),
         "steps": sorted(steps, key=lambda s: tuple("" if s[key] is None else str(s[key]) for key in _STEP_ORDER)),
     }
 

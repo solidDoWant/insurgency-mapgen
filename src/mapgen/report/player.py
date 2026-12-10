@@ -15,6 +15,7 @@ the JSON is embedded and written with `textContent` by the script. The server (`
 
 from __future__ import annotations
 
+import colorsys
 import hashlib
 import json
 import math
@@ -54,11 +55,60 @@ STAGE_TASKS: Final = (
 )
 
 
+# The three path layers: (key, name, hue in degrees). Each layer shades from light at the first frame to dark at the
+# last, with the same lightness at the same moment on all three, so one shade means one moment.
+PATH_LAYERS: Final = (("route", "Planned route", 130), ("bot", "Learner path", 215), ("target", "Target path", 0))
+RAMP_STEPS: Final = 32
+RAMP_LIGHT: Final = 0.80
+RAMP_DARK: Final = 0.28
+
+
+def path_ramp(hue: float) -> list[str]:
+    """`RAMP_STEPS` colours (`#rrggbb`) of one hue, from light (first) to dark (last)."""
+    out = []
+    for step in range(RAMP_STEPS):
+        lightness = RAMP_LIGHT + (RAMP_DARK - RAMP_LIGHT) * step / (RAMP_STEPS - 1)
+        r, g, b = colorsys.hls_to_rgb(hue / 360.0, lightness, 0.75)
+        out.append(f"#{round(r * 255):02x}{round(g * 255):02x}{round(b * 255):02x}")
+    return out
+
+
+# The keyboard shortcuts of the player: (keys, what they do). `player.js` implements them.
+SHORTCUTS: Final = (
+    ("Space, K", "play or pause"),
+    (", and .", "one frame back or forward (pauses first)"),
+    ("Left and Right", "about 1 second back or forward"),
+    ("J and L", "about 5 seconds back or forward"),
+    ("Home or 0, End", "first frame, last frame"),
+    ("1 to 9", "jump to 10% to 90% of the episode"),
+    ("< and >", "slower or faster playback, 0.25x to 4x"),
+    ("?", "show or hide this list"),
+)
+
+
 # Every mark the map draws: (css class of its swatch, name, what it means).
 LEGEND: Final = (
-    ("path", "Path taken", "the blue line is where the bot has been so far"),
-    ("route", "Scripted path", "the grey line is the route the scripted benchmark follows"),
-    ("aim", "Aim line", "the orange line joins the bot to the target while it aims"),
+    (
+        "path",
+        "Path taken",
+        "the blue line is where the bot went; it is light at the first frame and dark at the last, "
+        "and the small arrowheads point the way it went",
+    ),
+    (
+        "route",
+        "Scripted path",
+        "the green line is the route the bot is supposed to take; it shades and points like the path",
+    ),
+    (
+        "tpath",
+        "Target path",
+        "the red line is where the target went, with the same shading: the same shade is the same moment on every line",
+    ),
+    (
+        "aim",
+        "Aim line",
+        "the orange line shows where the bot's view points while it fires; grey and dashed: the target is out of sight",
+    ),
     ("target", "Target", "the red square is the target"),
     ("start", "Start", "the green ring is where the bot began"),
     ("goal", "Goal", "the purple diamond is the end of the scripted path"),
@@ -394,7 +444,7 @@ def player_data(folder: Path) -> dict[str, Any]:
             k = episode["index"]
             light_path = folder / REPLAY_DIR / f"step-{step:08d}.episode-{k}.light.json"
             light = _read(light_path, folder)
-            entry: dict[str, Any] = {**episode, "seed": None, "aim": []}
+            entry: dict[str, Any] = {**episode, "seed": None, "aim": [], "end": None}
             entry["goal_reached"] = _goal_reached(episode)
             ret = returns[k] if isinstance(returns, list) and k < len(returns) else None
             entry["return"] = round(float(ret), 3) if isinstance(ret, int | float) and _is_num(ret) else None
@@ -405,6 +455,7 @@ def player_data(folder: Path) -> dict[str, Any]:
                 light = None
             if light is not None:
                 entry["seed"] = light["seed"]
+                entry["end"] = light.get("end")
                 # The recorded height of every tick, not a line between the keyframes.
                 recorded = _recorded_heights(light, len(episode["bot"]))
                 if recorded is not None:
@@ -412,6 +463,9 @@ def player_data(folder: Path) -> dict[str, Any]:
                 # The policy always aims at the target by turning its view; the line marks the ticks it fires,
                 # bit 0 of an action code (`mapgen.sim.episode_record`).
                 entry["aim"] = [tick[0] & 1 for tick in light["actions"]][: len(episode["bot"])]
+                # Where the learner's view points (yaw, pitch) and whether the target is in its sight, per tick.
+                entry["view"] = light["views"][: len(episode["bot"])] if "views" in light else None
+                entry["seen"] = light["seen"][: len(episode["bot"])] if "seen" in light else None
                 entry.update(_full(folder, step, k, raw, declared, checkpoints=kept))
             else:
                 entry.update({"state": "no-record", "full": None})
@@ -450,6 +504,7 @@ def player_data(folder: Path) -> dict[str, Any]:
         "fields": {name: list(info) for name, info in INSPECTOR_FIELDS.items()},
         "groups": list(GROUPS),
         "eye_heights": EYE_HEIGHTS,
+        "path_layers": [{"key": k, "name": n, "ramp": path_ramp(h)} for k, n, h in PATH_LAYERS],
     }
 
 
@@ -472,9 +527,21 @@ def page_body(folder: Path, live: bool) -> str:
         '<button type="button" class="btn" id="forward" aria-label="Next frame">|▶</button> '
         '<label>Frame <input type="range" id="scrub" min="0" max="0" value="0"></label> '
         '<span id="frame-text"></span> '
+        '<label><input type="checkbox" id="past-end"> Play past the end</label> '
         '<label>Speed <select id="speed"><option value="0.25">0.25x</option><option value="0.5">0.5x</option>'
         '<option value="1" selected>1x</option><option value="2">2x</option><option value="4">4x</option>'
-        "</select></label>"
+        "</select></label> "
+        '<button type="button" class="btn" id="keys-button" aria-label="Keyboard shortcuts">?</button>'
+    )
+    keys_help = (
+        '<div class="panel" id="keys-help" hidden><h2>Keyboard shortcuts</h2><ul>'
+        + "".join(f"<li><kbd>{escape(k)}</kbd> {escape(t)}</li>" for k, t in SHORTCUTS)
+        + "</ul></div>"
+    )
+    end_strip = (
+        '<div id="end-strip" hidden><div class="live" id="end-live"></div>'
+        '<div class="frozen" id="end-frozen"></div></div>'
+        '<p id="end-note" class="muted"></p>'
     )
     header = (
         '<div class="panel" id="player-header"><p id="header-line"></p><p id="header-task"></p>'
@@ -506,7 +573,15 @@ def page_body(folder: Path, live: bool) -> str:
         '<button type="button" class="btn" id="focus-bot">Focus bot</button>'
         '<button type="button" class="btn" id="focus-target">Focus target</button></span>'
     )
-    bar = f'<div id="player-bar" class="panel">{controls}{pickers}{modes}</div>'
+    layers = (
+        '<span id="layer-tools" class="seg" role="group" aria-label="Path layers">'
+        + "".join(
+            f'<label><input type="checkbox" id="layer-{key}" checked> {escape(name)}</label>'
+            for key, name, _ in PATH_LAYERS
+        )
+        + "</span>"
+    )
+    bar = f'<div id="player-bar" class="panel">{controls}{pickers}{modes}{layers}</div>'
     views = (
         '<div id="views" class="charts">'
         '<figure class="view"><figcaption id="title-a"></figcaption><canvas id="canvas-a" width="960" height="640" '
@@ -537,7 +612,8 @@ def page_body(folder: Path, live: bool) -> str:
     )
     return (
         f'<div id="player" data-live="self" data-rebuild="{"yes" if live else "no"}">'
-        f'{header}{bar}<div id="stage" data-mode="both">{views}{view3d}</div>{legend}{inspector}</div>'
+        f"{header}{bar}{keys_help}{end_strip}"
+        f'<div id="stage" data-mode="both">{views}{view3d}</div>{legend}{inspector}</div>'
         f'<script type="application/json" id="player-data">{embed(data)}</script>'
         f"<noscript><p>{escape('The player needs JavaScript.')}</p></noscript>"
     )

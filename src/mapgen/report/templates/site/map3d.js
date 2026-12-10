@@ -415,6 +415,71 @@
     if (replay.region && state.regions.length && focusRegion(0)) { replay.focus = true; }
   }
   function wrap(angle) { return ((angle + 540) % 360) - 180; }
+  // The path layers: each is a line shaded vertex by vertex (light at the first frame, dark at the last), with a
+  // chevron every few segments pointing the way it went, a ball at the start and a cube at the last frame.
+  function buildPaths(parent) {
+    var out = [];
+    (replay.ep.paths || []).forEach(function (path) {
+      var pts = path.points, cols = path.colours.map(function (c) { return new T.Color(c); }), holder = new T.Group();
+      if (!pts.length) { return; }
+      var pos = [], col = [];
+      pts.forEach(function (p, i) {
+        pos.push(p[0], p[1], p[2] + 4); col.push(cols[i].r, cols[i].g, cols[i].b);
+      });
+      var geometry = new T.BufferGeometry();
+      geometry.setAttribute("position", new T.Float32BufferAttribute(pos, 3));
+      geometry.setAttribute("color", new T.Float32BufferAttribute(col, 3));
+      var lineObject = new T.Line(geometry, new T.LineBasicMaterial({ vertexColors: true, depthTest: false }));
+      lineObject.renderOrder = 18; holder.add(lineObject);
+      var arrowPos = [], arrowCol = [], every = Math.max(3, Math.round(pts.length / 12));
+      for (var k = every; k < pts.length; k += every) {
+        var p = pts[k - 1], q = pts[k], dx = q[0] - p[0], dy = q[1] - p[1], len = Math.hypot(dx, dy);
+        if (len < 1) { continue; }
+        var mx = (p[0] + q[0]) / 2, my = (p[1] + q[1]) / 2, mz = (p[2] + q[2]) / 2 + 4, a = Math.atan2(dy, dx);
+        [2.6, -2.6].forEach(function (turn) {
+          arrowPos.push(mx + 12 * Math.cos(a), my + 12 * Math.sin(a), mz,
+            mx + 12 * Math.cos(a) + 14 * Math.cos(a + turn), my + 12 * Math.sin(a) + 14 * Math.sin(a + turn), mz);
+          arrowCol.push(cols[k].r, cols[k].g, cols[k].b, cols[k].r, cols[k].g, cols[k].b);
+        });
+      }
+      if (arrowPos.length) {
+        var ag = new T.BufferGeometry();
+        ag.setAttribute("position", new T.Float32BufferAttribute(arrowPos, 3));
+        ag.setAttribute("color", new T.Float32BufferAttribute(arrowCol, 3));
+        var arrows = new T.LineSegments(ag, new T.LineBasicMaterial({ vertexColors: true, depthTest: false }));
+        arrows.renderOrder = 18; holder.add(arrows);
+      }
+      var first = pts[0], last = pts[pts.length - 1];
+      var startMark = new T.Mesh(new T.SphereGeometry(9, 12, 8), new T.MeshBasicMaterial({ color: cols[0] }));
+      startMark.position.set(first[0], first[1], first[2] + 4);
+      var endMark = new T.Mesh(new T.BoxGeometry(14, 14, 14), new T.MeshBasicMaterial({ color: cols[cols.length - 1] }));
+      endMark.position.set(last[0], last[1], last[2] + 4);
+      holder.add(startMark); holder.add(endMark);
+      holder.visible = document.getElementById("show-path-" + path.key).checked;
+      parent.add(holder);
+      out.push({ key: path.key, name: path.name, holder: holder, line: lineObject });
+    });
+    return out;
+  }
+  // The path vertex under the mouse: its layer name and frame, or null.
+  function pathPointAt(event) {
+    if (!replay.parts || !replay.parts.paths) { return null; }
+    var rect = canvas.getBoundingClientRect();
+    var ndc = new T.Vector2(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
+    var ray = new T.Raycaster();
+    ray.params.Line.threshold = 8;
+    ray.setFromCamera(ndc, camera);
+    var best = null;
+    replay.parts.paths.forEach(function (path) {
+      if (!path.holder.visible) { return; }
+      var hit = ray.intersectObject(path.line, false)[0];
+      if (!hit) { return; }
+      var n = path.line.geometry.getAttribute("position").count;
+      var frame = Math.max(0, Math.min(n - 1, hit.index));
+      if (best === null || hit.distanceToRay < best.d) { best = { d: hit.distanceToRay, frame: frame, name: path.name }; }
+    });
+    return best;
+  }
   function buildReplayParts() {
     var g = new T.Group(), parts = { bodies: [], eyes: [], views: [], ring: null, sight: null, shot: null, hit: null };
     BOT_COLOURS.forEach(function (colour) {
@@ -436,10 +501,7 @@
     parts.sight = new T.Line(new T.BufferGeometry().setFromPoints([new T.Vector3(), new T.Vector3(1, 0, 0)]),
       new T.LineBasicMaterial({ color: 0x39ff7a, depthTest: false }));
     parts.sight.renderOrder = 19;
-    var route = replay.ep.route || [];
-    parts.route = new T.Line(new T.BufferGeometry().setFromPoints(route.map(function (p) { return new T.Vector3(p[0], p[1], p[2] + 4); })),
-      new T.LineBasicMaterial({ color: 0xcccccc }));
-    g.add(parts.route);
+    parts.paths = buildPaths(g);
     g.add(parts.sight);
     parts.shot = new T.Line(new T.BufferGeometry().setFromPoints([new T.Vector3(), new T.Vector3(1, 0, 0)]),
       new T.LineBasicMaterial({ color: 0xffa500 }));
@@ -564,7 +626,12 @@
     canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener("pointermove", function (e) {
-    if (!drag) { return; }
+    if (!drag) {
+      var onPath = pathPointAt(e);
+      canvas.title = onPath ? onPath.name + ": frame " + onPath.frame + ", " + (onPath.frame * (replay.ep.dt || 0.1)).toFixed(1) + " s (click to jump here)" : "";
+      canvas.style.cursor = onPath ? "pointer" : "";
+      return;
+    }
     var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     if (Math.abs(dx) + Math.abs(dy) > 3) { drag.moved = true; }
     drag.x = e.clientX; drag.y = e.clientY;
@@ -582,6 +649,8 @@
   canvas.addEventListener("contextmenu", function (e) { e.preventDefault(); });
   canvas.addEventListener("click", function (e) {
     if (drag && drag.moved) { return; }
+    var onPath = pathPointAt(e);
+    if (onPath && window.parent !== window) { window.parent.postMessage({ kind: "jump", frame: onPath.frame }, "*"); return; }
     var i = areaAt(e);
     if (i === null) { return; }
     if (e.altKey) { pickTarget(i); } else { pickArea(i); }
@@ -592,7 +661,16 @@
     placeCamera();
   }, { passive: false });
   var held = {};
-  window.addEventListener("keydown", function (e) { held[e.key.toLowerCase()] = true; });
+  // The player page that holds this viewer in a frame handles the playback keys.
+  var PLAYBACK_KEYS = /^( |,|\.|<|>|\?|[0-9]|k|j|l|Home|End|ArrowLeft|ArrowRight)$/i;
+  window.addEventListener("keydown", function (e) {
+    var tag = e.target && e.target.tagName;
+    if (window.parent !== window && !e.ctrlKey && !e.metaKey && !e.altKey && tag !== "INPUT" && tag !== "SELECT" &&
+        tag !== "TEXTAREA" && PLAYBACK_KEYS.test(e.key)) {
+      e.preventDefault(); window.parent.postMessage({ kind: "key", key: e.key }, "*");
+    }
+    held[e.key.toLowerCase()] = true;
+  });
   window.addEventListener("keyup", function (e) { held[e.key.toLowerCase()] = false; });
   function fly() {
     var speed = view.dist * 0.01, forward = new T.Vector3();
@@ -619,6 +697,13 @@
   document.getElementById("show-mesh").addEventListener("change", function (e) { if (groups.mesh) { groups.mesh.visible = e.target.checked; } });
   document.getElementById("show-props").addEventListener("change", function (e) { if (groups.props) { groups.props.visible = e.target.checked; } });
   document.getElementById("show-areas").addEventListener("change", function (e) { if (groups.areas) { groups.areas.visible = e.target.checked; } });
+  ["route", "bot", "target"].forEach(function (key) {
+    document.getElementById("show-path-" + key).addEventListener("change", function (e) {
+      ((replay.parts && replay.parts.paths) || []).forEach(function (path) {
+        if (path.key === key) { path.holder.visible = e.target.checked; }
+      });
+    });
+  });
   document.getElementById("show-regions").addEventListener("change", function (e) { if (groups.regions) { groups.regions.visible = e.target.checked; } });
   document.getElementById("cut-on").addEventListener("change", function (e) {
     var c = state.area === null ? null : state.doc.areas[state.area].center;
