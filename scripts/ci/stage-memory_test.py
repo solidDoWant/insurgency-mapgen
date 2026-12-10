@@ -15,6 +15,7 @@ def run(cgroup: pathlib.Path, *command: str) -> subprocess.CompletedProcess[str]
         **os.environ,
         "MEMORY_CGROUP_DIR": str(cgroup),
         "MEMORY_SAMPLE_AFTER": "0",
+        "MEMORY_SAMPLE_EVERY": "0",
         "MEMORY_GATE_SETTLE": "0",
         "MEMORY_GATE_DIR": str(cgroup / "gate"),
     }
