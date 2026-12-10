@@ -343,29 +343,45 @@ def _fill_layers(
         return 0
     ray_ids, first, sizes = np.unique(rays, return_index=True, return_counts=True)
     count, deepest = len(ray_ids), int(sizes.max())
-    # Every ray's hits in one row, padded to a power of two either way, so the scan compiles for few shapes.
-    width = 1 << max(deepest - 1, 0).bit_length()
-    height = max(_MIN_ROWS, 1 << max(count - 1, 0).bit_length())
-    row = np.repeat(np.arange(count), sizes)
-    rank = np.arange(len(rays)) - np.repeat(first, sizes)
-    step = np.zeros((width, height), np.int64)
-    z = np.zeros((width, height), np.float64)
-    rounded = np.full((width, height), np.nan, np.float64)
-    walk = np.zeros((width, height), np.bool_)
-    valid = np.zeros((width, height), np.bool_)
-    step[rank, row] = crossing[faces]
-    z[rank, row] = heights
+    found = np.zeros(count, np.int64)
+    kept_z = np.zeros((count, LAYERS))
+    kept_room = np.zeros((count, LAYERS))
+    steps = crossing[faces]
     # Hits of one surface are adjacent (the sort puts equal rounded heights and equal steps together).
-    rounded[rank, row] = np.round(heights, 3)
-    walk[rank, row] = walkable[faces]
-    valid[rank, row] = True
+    rounded = np.round(heights, 3)
+    walk = walkable[faces]
+    # Rays go to the device in buckets by their number of hits (a power of two), each as a block of hit rank x
+    # ray padded to powers of two, so the scan compiles for few shapes and a deep ray does not pad every other.
+    bucket = np.ceil(np.log2(sizes)).astype(np.int64)
     with jax.enable_x64(True):
-        found, kept_z, kept_room = (
-            np.asarray(out)[:count]
-            for out in _scan_layers(
-                jnp.asarray(step), jnp.asarray(z), jnp.asarray(rounded), jnp.asarray(walk), jnp.asarray(valid)
-            )
-        )
+        for level in np.unique(bucket):
+            width = 1 << int(level)
+            members = np.flatnonzero(bucket == level)
+            rows = max(1, _HITS_BLOCK // width)
+            for start in range(0, len(members), rows):
+                part = members[start : start + rows]
+                height = min(rows, max(_MIN_ROWS, 1 << max(len(part) - 1, 0).bit_length()))
+                row = np.repeat(np.arange(len(part)), sizes[part])
+                rank = np.arange(len(row)) - np.repeat(np.cumsum(sizes[part]) - sizes[part], sizes[part])
+                at = first[part][row] + rank
+                block_step = np.zeros((width, height), np.int64)
+                block_z = np.zeros((width, height), np.float64)
+                block_rounded = np.full((width, height), np.nan, np.float64)
+                block_walk = np.zeros((width, height), np.bool_)
+                block_valid = np.zeros((width, height), np.bool_)
+                block_step[rank, row] = steps[at]
+                block_z[rank, row] = heights[at]
+                block_rounded[rank, row] = rounded[at]
+                block_walk[rank, row] = walk[at]
+                block_valid[rank, row] = True
+                out = _scan_layers(
+                    jnp.asarray(block_step),
+                    jnp.asarray(block_z),
+                    jnp.asarray(block_rounded),
+                    jnp.asarray(block_walk),
+                    jnp.asarray(block_valid),
+                )
+                found[part], kept_z[part], kept_room[part] = (np.asarray(o)[: len(part)] for o in out)
     kept = np.minimum(found, LAYERS)
     for slot in range(LAYERS):
         # Slot k holds the k-th lowest of the kept floors: the kept ones were found highest first.
