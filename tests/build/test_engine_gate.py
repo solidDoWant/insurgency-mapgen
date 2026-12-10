@@ -34,6 +34,7 @@ GOLDEN = {
         {"name": "reload.weapon_m4a1.tactical.seconds", "status": "pending"},
     ],
 }
+GOLDEN_VALUES: list[dict[str, Any]] = GOLDEN["values"]  # type: ignore[assignment]
 WRONG_AIM = {
     "schema_version": 3,
     "missing": [],
@@ -481,3 +482,27 @@ def test_the_theater_name_goes_into_the_upload_options_and_is_off_by_default(tmp
 def test_a_theater_name_that_is_not_a_file_stem_is_refused_by_the_service(tmp_path: Path) -> None:
     with pytest.raises(UploadError):
         read_engine_check_upload(pack_check(_repo(tmp_path), "../x; quit"))
+
+
+def _cache_gate(tmp_path: Path, runs: list[str]) -> tuple[bool, list[str]]:
+    repo = _repo(tmp_path)
+    cache_health = {"name": "cache_health", "status": "measured", "expected": 200.0, "tolerance": 0.0}
+    golden = {**GOLDEN, "values": [*GOLDEN_VALUES, cache_health]}
+    (repo / "tests" / "fixtures" / "engine_golden.json").write_text(json.dumps(golden))
+    summary = _summary(engine_runs=[{"name": name} for name in runs])
+    said: list[str] = []
+    service = Service(**_files(summary=summary))
+    passed = run_gate(service, repo, tmp_path / "out", sleep=lambda _s: None, say=said.append)
+    return passed, said
+
+
+def test_a_check_without_the_cache_runs_passes_with_its_cache_values_not_run(tmp_path: Path) -> None:
+    passed, said = _cache_gate(tmp_path, ["measure-1", "light"])
+    assert passed, said
+    assert "     cache_health: not_run (expected 200.0, got None)" in said
+
+
+def test_a_check_with_a_cache_run_fails_on_a_missing_cache_value(tmp_path: Path) -> None:
+    passed, said = _cache_gate(tmp_path, ["measure-1", "cache-attacker"])
+    assert not passed
+    assert "FAIL cache_health: missing (expected 200.0, got None)" in said

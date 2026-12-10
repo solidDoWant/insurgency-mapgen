@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from mapgen.build.golden import GoldenError, compare, main
+from mapgen.build.engine_check import CACHE_ATTACKER_RUN, CACHE_DEFENDER_RUN
+from mapgen.build.golden import CACHE_RUNS, GoldenError, compare, main
 
 GOLDEN_FILE = Path(__file__).resolve().parents[1] / "fixtures" / "engine_golden.json"
 
@@ -408,3 +409,48 @@ def test_a_light_value_that_is_absent_for_another_reason_still_fails(rows: list[
     report = compare(_LIGHT_GOLDEN, _light_measure(rows), None)
     assert _results(report) == {"light.dark.near.first_shot": "missing"}
     assert report["pass"] is False
+
+
+CACHE_GOLDEN = _golden(
+    _measured("jump_apex", 50.0, 0.5),
+    _measured("cache_health", 200.0, 0.0),
+    _measured("cache.attacker.blast.weapon_m67.100.0.lost", 150.3, 0.1),
+    {"name": "cache.attacker.blast.weapon_rpg7.100.0.lost", "status": "pending"},
+)
+
+
+def test_cache_values_of_a_check_without_the_cache_runs_are_not_run_and_do_not_fail() -> None:
+    report = compare(CACHE_GOLDEN, _measure(), None, cache_ran=False)
+    assert report["pass"] is True
+    assert _results(report) == {
+        "cache.attacker.blast.weapon_m67.100.0.lost": "not_run",
+        "cache.attacker.blast.weapon_rpg7.100.0.lost": "pending",
+        "cache_health": "not_run",
+        "jump_apex": "ok",
+    }
+
+
+def test_cache_values_missing_from_a_check_with_the_cache_runs_fail() -> None:
+    report = compare(CACHE_GOLDEN, _measure(), None, cache_ran=True)
+    assert report["pass"] is False
+    assert _results(report)["cache_health"] == "missing"
+    assert _results(report)["cache.attacker.blast.weapon_m67.100.0.lost"] == "missing"
+
+
+def test_a_check_without_the_cache_runs_still_fails_a_missing_value_that_is_not_a_cache_value() -> None:
+    report = compare(CACHE_GOLDEN, _measure(apex=None), None, cache_ran=False)
+    assert report["pass"] is False
+    assert _results(report)["jump_apex"] == "missing"
+
+
+def test_the_cache_run_names_are_the_runs_of_the_engine_check() -> None:
+    assert set(CACHE_RUNS) == {CACHE_ATTACKER_RUN, CACHE_DEFENDER_RUN}
+
+
+def test_the_command_line_check_leaves_out_the_cache_values_only_when_told(tmp_path: Path) -> None:
+    golden, measure = tmp_path / "golden.json", tmp_path / "measure.json"
+    golden.write_text(json.dumps(CACHE_GOLDEN), encoding="utf-8")
+    measure.write_text(json.dumps(_measure()), encoding="utf-8")
+    out = tmp_path / "report.json"
+    assert main([str(measure), "--golden", str(golden), "--out", str(out)]) == 1
+    assert main([str(measure), "--golden", str(golden), "--out", str(out), "--without-cache"]) == 0

@@ -30,8 +30,12 @@ chance. A room with no light row, or a light row with no tries, still has the re
 The aim test is one entry with the same statuses: it passes when the aim document passes. An aim
 document with no view or with a planned view in ``missing``, or no aim document, has no data. The
 aim-distance test is the entry ``aim_range``, the same way: it passes when ``mapgen.build.aim_range_check``
-passes the aim-range document, and has no data without one or with a planned distance short of shots. The output is
-sorted, so the same inputs give the same bytes.
+passes the aim-range document, and has no data without one or with a planned distance short of shots.
+
+The cache values (``cache_health`` and ``cache.*``) come only from the cache runs, which a check plays only when it
+asks for them. A check without them reports each cache value that is not ``pending`` as ``not_run``, which does not
+fail the check; a check with them treats the cache values like any other. The output is sorted, so the same inputs
+give the same bytes.
 """
 
 from __future__ import annotations
@@ -53,6 +57,11 @@ FAILING = ("mismatch", "missing", "no_data", "now_passes", "teammate_never_in_li
 AIM = "aim"
 AIM_RANGE = "aim_range"
 FIRE_CONTROL = "fire_control"
+# The engine check's cache runs (``mapgen.build.engine_check``) and the values that only they measure. The gate runs
+# on the standard library alone, so the names are kept here rather than imported from that module.
+CACHE_RUNS = ("cache-attacker", "cache-defender")
+CACHE_HEALTH = "cache_health"
+CACHE_PREFIX = "cache."
 
 Value = float | int | str
 
@@ -252,10 +261,13 @@ def compare(
     measure: Mapping[str, object],
     aim: Mapping[str, object] | None,
     aim_range: Mapping[str, object] | None = None,
+    *,
+    cache_ran: bool = True,
 ) -> dict[str, object]:
     """The check report: one result per golden value, and whether the check passes.
 
-    With an aim-range document the report also holds its verdict (``aim_range``)."""
+    With an aim-range document the report also holds its verdict (``aim_range``). ``cache_ran`` says whether the
+    check played the cache runs; without them the cache values are ``not_run``."""
     entries = golden.get("values")
     if not isinstance(entries, list):
         raise GoldenError("golden: values is not a list")
@@ -281,8 +293,8 @@ def compare(
             right = actual is not None and status != "pending" and _matches(entry, actual)
         if never_in_line and name.startswith(f"{FIRE_CONTROL}."):
             result = "teammate_never_in_line"
-        elif status == "pending":
-            result = "pending"
+        elif status == "pending" or (not cache_ran and _is_cache_value(name)):
+            result = "pending" if status == "pending" else "not_run"
         elif status == "known_failure" and actual is None:
             result = "no_data"
         elif status == "known_failure":
@@ -312,6 +324,16 @@ def compare(
     return report
 
 
+def _is_cache_value(name: str) -> bool:
+    return name == CACHE_HEALTH or name.startswith(CACHE_PREFIX)
+
+
+def cache_ran(summary: Mapping[str, object]) -> bool:
+    """Whether the check of this ``summary.json`` played a cache run."""
+    runs = summary.get("engine_runs")
+    return isinstance(runs, list) and any(isinstance(run, Mapping) and run.get("name") in CACHE_RUNS for run in runs)
+
+
 def to_json(document: Mapping[str, object]) -> str:
     return json.dumps(document, indent=2, sort_keys=True) + "\n"
 
@@ -329,6 +351,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--aim", type=Path, help="aim.json from mapgen.build.aim")
     parser.add_argument("--aim-range", type=Path, help="aim_range.json from mapgen.build.engine_check")
     parser.add_argument("--golden", type=Path, required=True, help="the golden values")
+    parser.add_argument(
+        "--without-cache", action="store_true", help="the check had no cache runs: report the cache values not_run"
+    )
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
@@ -337,6 +362,7 @@ def main(argv: list[str] | None = None) -> int:
             _load(args.measure),
             None if args.aim is None else _load(args.aim),
             None if args.aim_range is None else _load(args.aim_range),
+            cache_ran=not args.without_cache,
         )
     except (OSError, ValueError) as exc:
         print(f"golden: {exc}", file=sys.stderr)

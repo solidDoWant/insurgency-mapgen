@@ -179,7 +179,7 @@ You need the game log of a measurement run on `fixture_measure` and the weapon c
    python -m mapgen.build.golden measure.json --aim aim.json --golden tests/fixtures/engine_golden.json --out report.json
    ```
 
-To compare the aim-distance test too, add `--aim-range aim_range.json`. Use the `aim_range.json` of the build service: it holds the spread of the rule, which the log does not.
+To compare the aim-distance test too, add `--aim-range aim_range.json`. If the check had no cache runs (`options.json` did not have `"cache": true`), add `--without-cache`. Use the `aim_range.json` of the build service: it holds the spread of the rule, which the log does not.
 
 The comparator exits with 0 when the check passes, 1 when it fails, and 2 when it cannot read an input. For each failing value, it writes one line with the name, the result, the expected value and the value it got.
 
@@ -212,6 +212,7 @@ The result is one of these:
 - `mismatch`: the value is outside the tolerance. The check fails.
 - `missing`: the results do not have the value. The check fails.
 - `pending`: the value is not measured yet. The check does not fail.
+- `not_run`: a `cache_health` or `cache.*` value of a check that had no cache runs. The check does not fail. The gate gives this result when the `engine_runs` of `summary.json` have no cache run.
 - `not_observed`: a `light.AREA.STATION.first_shot` value has no number because the bot fired in none of the tries of that room and station. The check reports it and does not fail, because a check of 3 tries can have no shot by chance. A room with no light row, or a row with no tries, is `missing`.
 - `known_failure`: the value is wrong for a known reason, and it is still wrong. The check does not fail.
 - `no_data`: the results have no data for a `known_failure` value, or the aim test has no view. The check fails. A known failure must show its wrong value. Without data, the check cannot see the value become right.
@@ -249,6 +250,8 @@ The exit code is 1 when a value does not match, and each line names the weapon, 
 The `grenade_death.WEAPON.offset` values are noisy: a dropped grenade rolls to a different place on each run. The `expected` value is the median of the offsets seen over several runs, and the `tolerance` is 1.5 times the largest distance from that median, rounded up, but never less than 30.
 
 The `grenade.*.distance` values are not noisy on one builder. The same throw gave the same distance in all 10 checks that ran on builder `sha-5a05a30b2528` with the same fixture, so each `tolerance` is 0.1, the rounding of the logged value. A throw can land elsewhere on a different builder or fixture, so refresh these rows from repeated checks on the new builder, not from one check. An older value of the `f1` throw (1203.6) and of the `m67` throw (1348.1) came from a different builder or fixture, and they do not match this one.
+
+The `cache.*.lost` values are not noisy on one builder either. Each try gave the same loss in both of its tries, and in two checks on different builders (`sha-acab902eb68c` and `sha-37ec932365e4`), so each `tolerance` is 0.1, the rounding of the logged value. `cache.*.destroyed` and `cache_health` must be equal. The rows of a try whose damage never reached the cache (the probe line has `hits=0`, or the explosive never went off) stay `pending`, because a loss of 0 there is not a measurement. The gate does not ask for the cache runs, so its report gives these rows the result `not_run`. Only a manual check with `"cache": true` compares them.
 
 The molotov lands at 461.8 units in all three modes. The throw lane is clear: the throws start at `measure_slide` and go along +x, and the floor, the ceiling (400 units up) and the walls (the nearest is 2784 units ahead) leave nothing in the way at 461.8. So the lane does not cap the distance. The molotov goes off on its first impact, so the distance is the distance of that impact.
 
