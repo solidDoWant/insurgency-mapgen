@@ -670,7 +670,9 @@ def _arc(points: jax.Array) -> jax.Array:
 def _route_point(route: jax.Array, arc: jax.Array, distance: jax.Array) -> jax.Array:
     """The point `distance` along the route, or its end."""
     d = jnp.clip(distance, 0.0, arc[-1])
-    i = jnp.clip(jnp.searchsorted(arc, d, side="right") - 1, 0, route.shape[0] - 2)
+    # Compared with every arc point at once: the default search is a loop on the device, and on a GPU each
+    # pass of a loop sends its condition to the host, several times in every step.
+    i = jnp.clip(jnp.searchsorted(arc, d, side="right", method="compare_all") - 1, 0, route.shape[0] - 2)
     span = arc[i + 1] - arc[i]
     w = jnp.where(span > 0.0, (d - arc[i]) / jnp.where(span > 0.0, span, 1.0), 0.0)
     result: jax.Array = route[i] + (route[i + 1] - route[i]) * w
