@@ -18,6 +18,7 @@ from mapgen.sim.level0env import (
     scripted_policy,
     step,
 )
+from mapgen.sim.trainer import features
 
 CONFIG = Level0Config(batch=4, episode_seconds=2.0, map_seeds=2)
 
@@ -100,3 +101,30 @@ def _to_segment(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
     along = b - a
     t = float(np.clip(np.dot(p - a, along) / max(float(np.dot(along, along)), 1e-9), 0.0, 1.0))
     return float(np.linalg.norm(p - (a + along * t)))
+
+
+def _moved_target(state: Level0State, offset: float) -> Level0State:
+    position = state.motors.position.at[:, 1].add(jnp.asarray([offset, -offset, 0.0]))
+    return state._replace(motors=state.motors._replace(position=position))
+
+
+def test_the_policy_input_ignores_where_a_hidden_target_is_now() -> None:
+    state, obs = reset(jax.random.key(3), CONFIG)
+    state, _ = _play(placed(_walled(state)), obs, 2)
+    result = step(_open(state), scripted_policy(obs, jax.random.key(0)))
+    seen_state, obs = result.state, result.observation
+    elsewhere = _moved_target(seen_state, 300.0)
+    assert not np.allclose(np.asarray(elsewhere.motors.position), np.asarray(seen_state.motors.position))
+    left, right = _walled(seen_state), _walled(elsewhere)
+    obs_left, obs_right = obs, obs
+    for _ in range(5):
+        action = scripted_policy(obs_left, jax.random.key(0))
+        res_left, res_right = step(left, action), step(right, action)
+        left, right = res_left.state, res_right.state
+        obs_left, obs_right = res_left.observation, res_right.observation
+        np.testing.assert_array_equal(np.asarray(features(obs_left)), np.asarray(features(obs_right)))
+        assert not np.allclose(np.asarray(obs_left.target_position), np.asarray(obs_right.target_position))
+        for name in ("position", "yaw", "pitch"):
+            np.testing.assert_array_equal(
+                np.asarray(getattr(left.motors, name)[:, 0]), np.asarray(getattr(right.motors, name)[:, 0])
+            )
