@@ -3,7 +3,15 @@ from pathlib import Path
 import pytest
 
 from tests import compile_budget
-from tests.compile_budget import load_baseline, merge_counts, merge_seconds, over_budget, save_baseline, top_lines
+from tests.compile_budget import (
+    baseline_is_current,
+    load_baseline,
+    merge_counts,
+    merge_seconds,
+    over_budget,
+    save_baseline,
+    top_lines,
+)
 
 
 def test_top_lines_list_the_slowest_tests_first_and_stop_at_the_count() -> None:
@@ -61,3 +69,22 @@ def test_cache_loads_do_not_count_toward_the_budget_but_misses_do(monkeypatch: p
     compile_budget.record_miss()
     compile_budget.record_miss()
     assert compile_budget._counts == {"t": 2}
+
+
+def test_counts_from_the_same_commit_are_current() -> None:
+    assert baseline_is_current("abc", "abc", None)
+
+
+def test_counts_are_stale_when_code_changed_since_they_were_saved() -> None:
+    assert not baseline_is_current("abc", "def", ["src/mapgen/x.py"])
+    assert not baseline_is_current("abc", "def", ["tests/report/test_map3d.py"])
+    assert not baseline_is_current("abc", "def", ["uv.lock"])
+
+
+def test_counts_stay_current_when_only_docs_changed() -> None:
+    assert baseline_is_current("abc", "def", ["docs/dev/ci-fast-lane.md"])
+
+
+def test_counts_with_no_saved_commit_or_unknown_diff_are_stale() -> None:
+    assert not baseline_is_current("", "def", [])
+    assert not baseline_is_current("abc", "def", None)
