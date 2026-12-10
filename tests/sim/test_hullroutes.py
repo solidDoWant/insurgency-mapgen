@@ -400,7 +400,22 @@ def _limits(folder: Path, memory_max: str, cpu_max: str, *, current: int = 0, av
 def thirty_two_cpus(monkeypatch: pytest.MonkeyPatch) -> None:
     """The process may run on 32 CPUs, whatever the machine running the test has."""
     monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(32)), raising=False)
+    monkeypatch.setattr(hullroutes, "SYSFS_CPU", Path("/nonexistent"))
     monkeypatch.delenv(hullroutes.WORKERS_CAP_ENV, raising=False)
+
+
+def test_hardware_threads_of_one_core_count_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: {0, 1, 2, 3}, raising=False)
+    for cpu, siblings in enumerate(["0,2", "1,3", "0,2", "1,3"]):
+        topology = tmp_path / f"cpu{cpu}" / "topology"
+        topology.mkdir(parents=True)
+        (topology / "thread_siblings_list").write_text(siblings + "\n", encoding="ascii")
+    assert hullroutes.physical_cores(tmp_path) == 2
+    # An affinity of one thread per core counts every CPU.
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: {0, 1}, raising=False)
+    assert hullroutes.physical_cores(tmp_path) == 2
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: {0, 2}, raising=False)
+    assert hullroutes.physical_cores(tmp_path) == 1
 
 
 @pytest.mark.usefixtures("thirty_two_cpus")
@@ -450,21 +465,21 @@ def test_the_pool_has_at_least_one_worker_under_a_tight_cgroup(
     assert hullroutes.worker_count(4, 3 << 30, folder, folder / "meminfo") == 1
 
 
-def test_pool_workers_share_the_cpus_between_their_threads_and_the_environment_is_restored(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(hullroutes, "container_limits", lambda: (24, None))
+def test_pool_workers_are_single_threaded_and_the_environment_is_restored(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
     monkeypatch.setenv("JAX_PLATFORMS", "gpu")  # the parent is accelerated
-    with hullroutes._worker_environment(8):
-        assert os.environ["OMP_NUM_THREADS"] == "3"
-        assert "intra_op_parallelism_threads=3" in os.environ["XLA_FLAGS"]
+    with hullroutes._worker_environment():
+        for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+            assert os.environ[name] == "1"
+        assert "intra_op_parallelism_threads=1" in os.environ["XLA_FLAGS"]
+        assert "--xla_cpu_multi_thread_eigen=false" in os.environ["XLA_FLAGS"]
         assert os.environ["JAX_PLATFORMS"] == "cpu"
     assert "OMP_NUM_THREADS" not in os.environ
     assert os.environ["JAX_PLATFORMS"] == "gpu"
 
 
 def test_the_pool_size_does_not_depend_on_the_backend(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(hullroutes, "physical_cores", lambda: 32)
     meminfo = tmp_path / "meminfo"
     meminfo.write_text("MemAvailable: 33554432 kB\n", encoding="ascii")  # 32 GiB
     monkeypatch.delenv(hullroutes.WORKERS_CAP_ENV, raising=False)
@@ -530,3 +545,10 @@ def test_workers_that_read_their_own_map_give_the_links_of_maps_passed_to_them(t
     for name in sources:
         assert from_files[name].blocked_links == passed[name].blocked_links
         assert hull_links_path(tmp_path / "a", name).read_bytes() == hull_links_path(tmp_path / "b", name).read_bytes()
+
+
+@pytest.mark.usefixtures("thirty_two_cpus")
+def test_the_worker_count_is_bounded_by_the_physical_cores(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hullroutes, "physical_cores", lambda: 16)
+    folder = _limits(tmp_path, "max", "max", available=64 << 30)
+    assert hullroutes.worker_count(100, 1 << 30, folder, folder / "meminfo") == 16
