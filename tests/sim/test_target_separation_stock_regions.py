@@ -18,7 +18,7 @@ from mapgen.sim.level0env import (
     Level0Config,
     reset_counted,
 )
-from mapgen.sim.regions import load_exported_sources, region_around
+from mapgen.sim.regions import Region, load_exported_sources, region_around
 
 pytestmark = pytest.mark.corpus
 
@@ -43,7 +43,7 @@ def _gaps(state: object) -> np.ndarray:
 
 def test_no_stock_region_episode_starts_the_bots_closer_than_the_minimum(sources: dict) -> None:  # type: ignore[type-arg]
     config = Level0Config(batch=GAP_BATCH, episode_seconds=1.0, region_sources=sources, region_count=64)
-    regions = config.maps()
+    regions = [r for r in config.maps() if isinstance(r, Region)]
     state, _, setups = reset_counted(jax.random.key(11), config)
     unmet = np.asarray(setups.unmet)
     gaps = _gaps(state)
