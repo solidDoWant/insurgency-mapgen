@@ -353,7 +353,7 @@ class MasterGuard:
         elif verdict["kind"] == "test" and (fixed := self.fixed_on_newer(commits, sha, verdict)):
             self.decide(name, f"no action: fixed on a newer commit {fixed[:10]}")
         elif verdict["kind"] == "test":
-            culprit, passed_over = self.first_red(commits, sha, verdict)
+            culprit, passed_over, infra_over = self.first_red(commits, sha, verdict)
             if verdict["run"] in self.state["decided"]:
                 self.decide(name, f"already decided for this run ({self.state['decided'][verdict['run']][:10]})")
             elif culprit in self.state["handled"] or any(
@@ -362,7 +362,10 @@ class MasterGuard:
                 self.decide(name, f"already handled, reverted {culprit[:10]}")
             elif not self.tied_to(culprit, verdict):
                 self.decide(
-                    name, f"test failure not tied to {culprit[:10]}, no revert" + self.cancelled_note(passed_over)
+                    name,
+                    f"test failure not tied to {culprit[:10]}, no revert"
+                    + self.cancelled_note(passed_over)
+                    + self.infra_note(infra_over),
                 )
                 self.report_flaky(sha, verdict)
                 self.state["handled"][culprit] = "not-tied"
@@ -454,14 +457,17 @@ class MasterGuard:
     def cancelled_note(cancelled: list[str]) -> str:
         return f" (cancelled commits: {', '.join(c[:10] for c in cancelled)})" if cancelled else ""
 
-    def first_red(self, commits: list[str], newest_red: str, verdict: dict) -> tuple[str, list[str]]:
+    @staticmethod
+    def infra_note(infra: list[str]) -> str:
+        return f" (infrastructure-failed commits: {', '.join(c[:10] for c in infra)})" if infra else ""
+
+    def first_red(self, commits: list[str], newest_red: str, verdict: dict) -> tuple[str, list[str], list[str]]:
         """The merge that broke master, and the commits passed over because their run was cancelled.
 
         The row of red commits ends at `newest_red`; a green full run that ran the failing stages ends it. A green
-        selective run does not end it: it ran only some tests. Nor does a green run that left a failing stage out. Pending commits and commits that failed for infrastructure reasons are
-        passed over. The culprit is the oldest commit of the row that failed a test, or whose cancelled or
-        selective run hides a failure: such a commit counts only when its merge changed a file a failing test
-        depends on."""
+        selective run does not end it: it ran only some tests. Nor does a green run that left a failing stage out. Pending commits are passed over. The culprit is the oldest commit of the row that failed a test, or whose cancelled or
+        selective run hides a failure, or whose run died of infrastructure before any test ran: such a commit
+        counts only when its merge changed a file a failing test depends on."""
         failed = {STAGE_PREFIX + stage["name"] for stage in verdict["stages"]}
         row: list[tuple[str, dict]] = [(newest_red, verdict)]
         for sha in commits[commits.index(newest_red) + 1 :]:
@@ -473,6 +479,7 @@ class MasterGuard:
                 older = {"kind": "selective"}
             row.append((sha, older))
         cancelled = [sha for sha, v in row if v["kind"] == "cancelled"]
+        infra = [sha for sha, v in row if v["kind"] == "infra"]
         culprit = newest_red
         # The failing run's own commit comes first: a superseded commit before it is a candidate only when the
         # merge of the run's own commit changed no input of a failing test.
@@ -480,11 +487,11 @@ class MasterGuard:
         for sha, v in reversed(row):  # oldest first
             if v.get("superseded") and head_tied:
                 continue
-            hidden = v["kind"] in ("cancelled", "selective")
+            hidden = v["kind"] in ("cancelled", "infra", "selective")
             if v["kind"] == "test" or (hidden and self.tied_to(sha, verdict, strict=True)):
                 culprit = sha
                 break
-        return culprit, cancelled
+        return culprit, cancelled, infra
 
     def retry(self, sha: str, verdict: dict, runs: list[dict], head: str | None = None) -> None:
         failed = infra_runs(runs)

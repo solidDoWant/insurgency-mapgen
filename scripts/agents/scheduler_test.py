@@ -2404,6 +2404,28 @@ class MasterGuardTest(unittest.TestCase):
     def flaky_issues(self, gh):
         return [w for w in gh.writes if w[0] == "issue" and w[1].startswith("flaky test: ")]
 
+    def infra_row(self, b_changed):
+        """Master [C, B, A]: C fails a sim test, B died of infrastructure, A is green."""
+        gh = FakeGuardGitHub([self.C, self.B, self.A], {self.C: red(10, "run-c"), self.B: [push_run(5, "failure", "run-b")],
+                                                       self.A: green(1, "run-a")})
+        gh.changes[self.C] = (self.B, ["docs/user/x.md"])
+        gh.changes[self.B] = (self.A, [b_changed])
+        gh.inputs[self.B] = {"tests/sim/test_walk.py": ["tests/sim/test_walk.py", "src/mapgen/sim/walk.py"]}
+        return gh
+
+    def test_an_infrastructure_failed_commit_that_changed_a_test_input_is_the_culprit(self):
+        gh = self.infra_row("src/mapgen/sim/walk.py")
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.B))
+        self.assertEqual(self.flaky_issues(gh), [])
+
+    def test_an_infrastructure_failed_commit_that_changed_no_test_input_is_passed_over_and_listed(self):
+        gh = self.infra_row("docs/user/z.md")
+        self.guard(gh)[0].step()
+        self.assertEqual(self.kinds(gh), ["issue"])
+        self.assertEqual(self.decisions(), [f"run-c: test failure not tied to {self.C[:10]}, no revert "
+                                            f"(infrastructure-failed commits: {self.B[:10]})"])
+
     def test_a_failing_test_outside_the_merge_with_no_passing_parent_run_is_not_reverted(self):
         gh = self.not_tied([push_run(1, "cancelled", "run-b")])
         guard, state = self.guard(gh)
