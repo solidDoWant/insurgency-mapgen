@@ -5,13 +5,16 @@ are wall time, so they grow with the CPU load of the CI node and only feed the t
 the number of programs a test compiles for the first time (persistent cache misses). A cache load is not
 counted: it depends on which tests ran earlier in the same worker, and a fast-lane run runs only a subset. The
 count does not depend on the CPU load. The baseline is a JSON file in the JAX cache folder, so the golden
-cache of the last good master run carries it to pull request runs.
+cache of the last good master run carries it to pull request runs. Next to it is the commit the counts came
+from. A pull request compares only with counts from its own base: when master has moved on and the changes
+since then can compile other programs, the counts are stale and the check is skipped with a note.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -57,6 +60,56 @@ def baseline_path(cache_dir: str, stage: str) -> Path:
     return Path(cache_dir) / "compile-misses" / f"{stage}.json"
 
 
+def commit_path(cache_dir: str, stage: str) -> Path:
+    return Path(cache_dir) / "compile-misses" / f"{stage}.commit"
+
+
+# A change to one of these can change which programs a test compiles.
+_COMPILE_RELEVANT_PREFIXES = ("src/", "tests/", "packages/")
+_COMPILE_RELEVANT_FILES = ("pyproject.toml", "uv.lock")
+
+
+def baseline_is_current(saved: str, base: str, changed: list[str] | None) -> bool:
+    """True when counts saved at commit `saved` still describe the pull request's base `base`: the same
+    commit, or no file that can change compiled programs differs between them. `changed` is the files that
+    differ (None when git could not tell, which is stale)."""
+    if saved and saved == base:
+        return True
+    if not saved or changed is None:
+        return False
+    return not any(f.startswith(_COMPILE_RELEVANT_PREFIXES) or f in _COMPILE_RELEVANT_FILES for f in changed)
+
+
+def _git(*args: str) -> str | None:
+    try:
+        done = subprocess.run(["git", *args], capture_output=True, text=True, check=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip()
+
+
+def head_commit() -> str:
+    return _git("rev-parse", "HEAD") or ""
+
+
+def stale_reason(cache_dir: str, stage: str) -> str | None:
+    """None when the saved counts are from the base of this checkout; else why they cannot be compared."""
+    try:
+        saved = commit_path(cache_dir, stage).read_text().strip()
+    except OSError:
+        saved = ""
+    base = _git("merge-base", "origin/master", "HEAD") or ""
+    changed: list[str] | None = None
+    if saved and base and saved != base:
+        out = _git("diff", "--name-only", saved, base)
+        changed = None if out is None else out.splitlines()
+    if base and baseline_is_current(saved, base, changed):
+        return None
+    return (
+        f"saved counts are from commit {saved[:12] or 'unknown'}, the base of this branch is {base[:12] or 'unknown'}"
+    )
+
+
 def load_baseline(path: Path) -> dict[str, float]:
     """The saved seconds, or an empty dict when the file is missing or unreadable."""
     try:
@@ -80,6 +133,7 @@ _seconds: dict[str, float] = {}
 _counts: dict[str, int] = {}
 _current_test = ""
 _failures: list[str] = []
+_notes: list[str] = []
 
 
 def record(duration_secs: float) -> None:
@@ -122,8 +176,13 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     if budget:
         baseline = load_baseline(path)
         if baseline:
-            _failures.extend(over_budget(_counts, baseline, float(budget)))
+            reason = stale_reason(cache_dir, stage)
+            if reason is None:
+                _failures.extend(over_budget(_counts, baseline, float(budget)))
+            else:
+                _notes.append(f"JAX compile budget skipped: {reason}")
     save_baseline(path, {test: float(count) for test, count in _counts.items()})
+    commit_path(cache_dir, stage).write_text(head_commit() + "\n")
     if _failures and exitstatus == 0:
         session.exitstatus = 1
 
@@ -133,5 +192,7 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
         terminalreporter.write_line(f"jax compile seconds of the {TOP_COUNT} slowest tests:")
         for line in top_lines(_seconds):
             terminalreporter.write_line(line)
+    for note in _notes:
+        terminalreporter.write_line(note)
     for message in _failures:
         terminalreporter.write_line(f"JAX COMPILE BUDGET EXCEEDED: {message}", red=True)

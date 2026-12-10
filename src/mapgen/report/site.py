@@ -21,6 +21,7 @@ import json
 import os
 import re
 import statistics
+import time
 from dataclasses import dataclass, replace
 from html import escape
 from pathlib import Path
@@ -32,17 +33,19 @@ from mapgen.report import map3d, player
 from mapgen.report.icons import ICON_LINKS, write_icons
 from mapgen.report.site_charts import HLine, Series, bar_chart, line_chart, number
 from mapgen.report.site_observations import observations_section
+from mapgen.sim import heartbeat
 from mapgen.sim.curriculum import CURRICULUM, NOISE_SHARE, TERRAIN_KINDS, curriculum_json, noise_band
 from mapgen.sim.curriculum_trainer import best_exam
 from mapgen.sim.metric_help import ARROW, RANGE_SPANS, help_for
 from mapgen.sim.ranges import RANGE_NAMES
 
-STATES: Final = ("not started", "training", "exam pending", "passed", "failed", "capped")
+STATES: Final = ("not started", "training", "paused", "exam pending", "passed", "failed", "capped")
 STATE_MARK: Final = {
     "passed": "✔ passed",
     "failed": "✘ failed",
     "capped": "◼ capped",
     "training": "▶ training",
+    "paused": "⏸ paused",
     "exam pending": "… exam pending",
     "not started": "○ not started",
 }
@@ -135,6 +138,21 @@ def _light_records(folder: Path) -> dict[int, list[str]]:
     return found
 
 
+def paused_status(folder: Path, status: dict[str, Any]) -> dict[str, Any]:
+    """`status` (stages.json) with a stage that says `training` shown as `paused` while the trainer is not running."""
+    state = heartbeat.run_state(folder, time.time())
+    stages = status.get("stages")
+    if state is None or state["state"] != "paused" or not isinstance(stages, dict):
+        return status
+    return {
+        **status,
+        "stages": {
+            k: {**v, "state": "paused"} if isinstance(v, dict) and v.get("state") == "training" else v
+            for k, v in stages.items()
+        },
+    }
+
+
 def _load(folder: Path, out: Path, live: bool = False, crumb: tuple[str, str] | None = None) -> Run:
     if not folder.is_dir():
         raise base.DashboardError(f"{folder} is not a folder")
@@ -143,6 +161,8 @@ def _load(folder: Path, out: Path, live: bool = False, crumb: tuple[str, str] | 
     if not isinstance(stages, list) or not all(isinstance(s, dict) and isinstance(s.get("name"), str) for s in stages):
         raise base.DashboardError(f"{folder / 'curriculum.json'} must hold a `stages` list of named objects")
     status = _json(folder / "stages.json", {})
+    if live and isinstance(status, dict):
+        status = paused_status(folder, status)
     exams_doc = _json(folder / "exams.json", {})
     exams = exams_doc.get("exams", []) if isinstance(exams_doc, dict) else []
     if not isinstance(exams, list) or not all(isinstance(e, dict) and base._is_number(e.get("step")) for e in exams):
@@ -435,12 +455,21 @@ def _stat(label: str, value: str, detail: str = "", cls: str = "") -> str:
     return f'<div class="stat {cls}"><div class="k">{escape(label)}</div><div class="v">{value}</div>{more}</div>'
 
 
-NODE: Final = {"passed": "✔", "failed": "✘", "capped": "-", "training": "▶", "exam pending": "◷", "not started": ""}
+NODE: Final = {
+    "passed": "✔",
+    "failed": "✘",
+    "capped": "-",
+    "training": "▶",
+    "paused": "⏸",
+    "exam pending": "◷",
+    "not started": "",
+}
 TRACK_CLASS: Final = {
     "passed": "is-passed",
     "failed": "is-failed",
     "capped": "is-capped",
     "training": "is-current",
+    "paused": "is-current",
     "exam pending": "is-pending",
     "not started": "is-upcoming",
 }

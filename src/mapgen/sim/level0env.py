@@ -92,6 +92,9 @@ BLOCKED_SLACK: Final = 0.5
 MIN_ROUTE_SPACING: Final = 32.0
 # A target on another floor is at least this many units above or below the bot.
 VERTICAL_GAP: Final = 48.0
+# The target starts at least this far (units, centre to centre) from the bot's start: three hull widths (a hull is
+# 34 wide), about the closest two players stand when neither is pushing the other, and clear of an overlap.
+MIN_START_SEPARATION: Final = 100.0
 # The goal of an episode is the route's point that the scripted mover reaches after this share of the episode.
 GOAL_FRACTION: Final = 0.8
 # The bot has reached the goal within this distance of it.
@@ -488,7 +491,10 @@ def _hull_arrays(
             box = np.concatenate([m.bounds[:, :2].min(axis=0), m.bounds[:, 2:].max(axis=0)]).astype(np.float64)
             box += np.array([-1.0, -1.0, 1.0, 1.0]) * hullfield.PAD
             span = (float(m.centers[:, 2].min()) - hullfield.PAD * 4, float(m.centers[:, 2].max()) + hullfield.PAD * 4)
-            _FIELDS[m.name] = hullfield.build_field(_triangles(m.map_name, mesh), box, span)
+            # The field depends only on the region and its mesh, so it is built on the host even when the
+            # caller is being traced.
+            with jax.ensure_compile_time_eval():
+                _FIELDS[m.name] = hullfield.build_field(_triangles(m.map_name, mesh), box, span)
         fields.append(_FIELDS[m.name])
     nx = max([f.floors.shape[0] for f in fields if f is not None], default=1)
     ny = max([f.floors.shape[1] for f in fields if f is not None], default=1)
@@ -737,10 +743,14 @@ def _reset_one(  # noqa: PLR0917
     # The bucket was drawn first (-1: none). A map with no area in it keeps every area.
     away = jnp.linalg.norm(centers[map_id] - centers[map_id][start], axis=-1)
     low, high = edges[jnp.maximum(bucket, 0), 0], edges[jnp.maximum(bucket, 0), 1]
-    in_range = on_map & (away >= low) & (away < high)
+    # Areas too near the bot's start never hold the target, in any branch. When none is far enough, the
+    # setup keeps the near areas and is drawn again (`reset_counted` judges the separation).
+    apart = away >= MIN_START_SEPARATION
+    spread = jnp.where(jnp.any(on_map & apart), on_map & apart, on_map)
+    in_range = spread & (away >= low) & (away < high)
     held = (bucket >= 0) & jnp.any(in_range)
     fallback = (bucket >= 0) & ~held
-    pool = jnp.where(held, in_range, on_map)
+    pool = jnp.where(held, in_range, spread)
     gap_ok = pool & (gap >= VERTICAL_GAP)
     allowed = jnp.where(vertical & jnp.any(gap_ok), gap_ok, pool)
     target_start = jax.random.categorical(k_tstart, jnp.where(allowed, 0.0, -jnp.inf))
@@ -1183,6 +1193,7 @@ class Setups(NamedTuple):
     rejected: Any
     unmet: Any  # episodes still invalid after the last draw (kept as drawn)
     range_fallbacks: Any  # episodes whose range bucket the map did not hold (the target was drawn from any area)
+    separation_redraws: Any  # setups drawn again because the target started within `MIN_START_SEPARATION`
 
 
 def setup_totals(setups: Setups) -> dict[str, float]:
@@ -1192,6 +1203,7 @@ def setup_totals(setups: Setups) -> dict[str, float]:
         "setups_rejected": float(np.sum(setups.rejected)),
         "setups_unmet": float(np.sum(setups.unmet)),
         "range_fallbacks": float(np.sum(setups.range_fallbacks)),
+        "separation_redraws": float(np.sum(setups.separation_redraws)),
     }
 
 
@@ -1242,7 +1254,8 @@ def reset_counted(
 
     `setup` changes each drawn state (an exam's scenario) before it is judged. `valid` says which episodes are
     playable (default: the target is in sight for `config.min_sight_share` of the steps, or all when that is 0).
-    A drawn walk that stops short (`route_whole`) or whose goal is within reach of its start is never valid; both
+    A drawn walk that stops short (`route_whole`), whose goal is within reach of its start or whose target starts
+    within `MIN_START_SEPARATION` of the bot is never valid; all
     are judged before `setup`.
     An episode whose setup is not valid is drawn again, up to `SETUP_ATTEMPTS` draws; the last draw stays if
     none was valid."""
@@ -1261,12 +1274,15 @@ def reset_counted(
     ok = jnp.zeros(config.batch, jnp.bool_)
     kept = jnp.zeros(maps, jnp.int32)
     rejected = jnp.zeros(maps, jnp.int32)
+    near = jnp.zeros(maps, jnp.int32)
     for attempt, split_key in enumerate(jax.random.split(key, draws)):
         # The first draw uses `key` itself, so an episode that is valid at once is the one a single draw gives.
         k = key if attempt == 0 else split_key
         drawn, drawn_fell = _draw(k, config, buckets)
         # The route check judges the drawn walk: a setup may hold a bot or target still on purpose.
         walks = route_whole(drawn) & ~within_reach(drawn.route[:, 0], drawn.goal)
+        apart = _apart(drawn)
+        walks = walks & apart
         if setup is not None:
             drawn = setup(drawn, jax.random.fold_in(k, 1))
         good = valid(drawn) & walks
@@ -1277,6 +1293,7 @@ def reset_counted(
         fell = drawn_fell if attempt == 0 else jnp.where(take, drawn_fell, fell)
         kept = kept.at[drawn.map_id].add((pending & good).astype(jnp.int32))
         rejected = rejected.at[drawn.map_id].add((pending & ~good).astype(jnp.int32))
+        near = near.at[drawn.map_id].add((pending & ~apart).astype(jnp.int32))
         ok = ok | good
         # Under `jit` the draws are all taken; eagerly, stop at the first draw that made every episode valid.
         if not isinstance(ok, jax.core.Tracer) and bool(ok.all()):
@@ -1284,7 +1301,15 @@ def reset_counted(
     assert state is not None
     unmet = jnp.zeros(maps, jnp.int32).at[state.map_id].add((~ok).astype(jnp.int32))
     fallbacks = jnp.zeros(maps, jnp.int32).at[state.map_id].add(fell.astype(jnp.int32))
-    return state, map_episodes(_observe, state), Setups(kept, rejected, unmet, fallbacks)
+    return state, map_episodes(_observe, state), Setups(kept, rejected, unmet, fallbacks, near)
+
+
+def _apart(state: Level0State) -> jax.Array:
+    """For each episode, whether the target starts at least `MIN_START_SEPARATION` from the bot (always true
+    without a target)."""
+    gap = jnp.linalg.norm(state.target_route[:, 0, :2] - state.route[:, 0, :2], axis=-1)
+    apart: jax.Array = (gap >= MIN_START_SEPARATION) | ~state.has_target
+    return apart
 
 
 def _buckets(key: jax.Array, config: Level0Config) -> jax.Array:

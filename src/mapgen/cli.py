@@ -1659,6 +1659,34 @@ def _add_train_parser(sim_commands: "argparse._SubParsersAction[argparse.Argumen
     parser.set_defaults(handler=_sim_train)
 
 
+def _sim_pause(arguments: argparse.Namespace) -> int:
+    from mapgen.sim import heartbeat  # noqa: PLC0415
+
+    if not arguments.run_dir.is_dir():
+        print(f"mapgen: {arguments.run_dir} is not a folder", file=sys.stderr)
+        return 1
+    if arguments.clear:
+        heartbeat.clear_pause_note(arguments.run_dir)
+    else:
+        heartbeat.write_pause_note(arguments.run_dir, arguments.reason)
+    return 0
+
+
+def _add_pause_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = sim_commands.add_parser(
+        "pause",
+        help="leave a note on a run folder that the run is paused on purpose",
+        description=(
+            "Write paused.json with a reason; the live dashboard shows it while the run is paused. The trainer "
+            "removes the note when it starts again. This does not stop the trainer: stop it with SIGTERM first."
+        ),
+    )
+    parser.add_argument("run_dir", type=Path, help="the run folder")
+    parser.add_argument("--reason", default="paused by the operator", help="why the run is paused")
+    parser.add_argument("--clear", action="store_true", help="remove the note")
+    parser.set_defaults(handler=_sim_pause)
+
+
 def _sim_sweep(arguments: argparse.Namespace) -> int:
     from mapgen.sim import sweep, sweep_driver, trainer  # noqa: PLC0415
 
@@ -2158,6 +2186,7 @@ def _add_measure_parsers(sim_commands: "argparse._SubParsersAction[argparse.Argu
     _add_bench_parser(sim_commands)
     _add_infer_bench_parser(sim_commands)
     _add_train_parser(sim_commands)
+    _add_pause_parser(sim_commands)
     _add_train_profile_parser(sim_commands)
     _add_net_latency_parser(sim_commands)
     _add_sweep_parser(sim_commands)
