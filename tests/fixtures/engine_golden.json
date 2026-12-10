@@ -2569,79 +2569,94 @@
       "tolerance": 0.0
     },
     {
+      "expected": 0.0,
       "name": "suppression.weapon_m4a1.open.128.0.rise",
-      "reason": "no measurement run yet: the rise of the target's suppression level from one bullet that passes its eye at this miss distance",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.1
     },
     {
+      "expected": 39.887,
       "name": "suppression.weapon_m4a1.open.16.0.rise",
-      "reason": "no measurement run yet: the rise of the target's suppression level from one bullet that passes its eye at this miss distance",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.1
     },
     {
+      "expected": 0.0,
       "name": "suppression.weapon_m4a1.open.256.0.rise",
-      "reason": "no measurement run yet: the rise of the target's suppression level from one bullet that passes its eye at this miss distance",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.1
     },
     {
+      "expected": 31.972,
       "name": "suppression.weapon_m4a1.open.32.0.rise",
-      "reason": "no measurement run yet: the rise of the target's suppression level from one bullet that passes its eye at this miss distance",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.1
     },
     {
+      "expected": 18.744,
       "name": "suppression.weapon_m4a1.open.48.0.rise",
-      "reason": "no measurement run yet: the rise of the target's suppression level from one bullet that passes its eye at this miss distance",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.1
     },
     {
+      "expected": 0.204,
       "name": "suppression.weapon_m4a1.open.64.0.rise",
-      "reason": "no measurement run yet: the rise of the target's suppression level from one bullet that passes its eye at this miss distance",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.1
     },
     {
+      "expected": 0.0,
       "name": "suppression.weapon_m4a1.wall.16.0.rise",
-      "reason": "no measurement run yet: the rise from one bullet that went through a wall and then passed the target's eye at 16 units",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.1
     },
     {
+      "expected": 1.1093,
       "name": "suppression_decay.hold",
-      "reason": "no measurement run yet: the seconds after a bullet before the suppression level starts to fall",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.016
     },
     {
+      "expected": 3.6091,
       "name": "suppression_decay.rate",
-      "reason": "no measurement run yet: the fall of the suppression level per second",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.1
     },
     {
+      "expected": 0.0342,
       "name": "suppression_spread.weapon_m4a1.0.0.max",
-      "reason": "no measurement run yet: the angle in degrees between the aim and the impact of a shot at this suppression level",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.001
     },
     {
+      "expected": 0.0342,
       "name": "suppression_spread.weapon_m4a1.0.0.median",
-      "reason": "no measurement run yet: the angle in degrees between the aim and the impact of a shot at this suppression level",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.001
     },
     {
+      "expected": 0.0342,
       "name": "suppression_spread.weapon_m4a1.100.0.max",
-      "reason": "no measurement run yet: the angle in degrees between the aim and the impact of a shot at this suppression level",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.001
     },
     {
+      "expected": 0.0342,
       "name": "suppression_spread.weapon_m4a1.100.0.median",
-      "reason": "no measurement run yet: the angle in degrees between the aim and the impact of a shot at this suppression level",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.001
     },
     {
+      "expected": 0.0342,
       "name": "suppression_spread.weapon_m4a1.50.0.max",
-      "reason": "no measurement run yet: the angle in degrees between the aim and the impact of a shot at this suppression level",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.001
     },
     {
+      "expected": 0.0342,
       "name": "suppression_spread.weapon_m4a1.50.0.median",
-      "reason": "no measurement run yet: the angle in degrees between the aim and the impact of a shot at this suppression level",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.001
     }
   ],
   "weapons": {

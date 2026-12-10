@@ -93,8 +93,12 @@ def test_no_lane_plans_more_than_the_mean_plus_its_largest_step() -> None:
     # The largest single step: one weapon's steps, for the slowest class.
     largest = max(weapon_seconds(weapon_class) for weapon_class in WEAPONS.values())
     assert max(costs) <= mean + largest
-    # Three weapons and every body step on one lane, as the first split did, is far above that.
-    assert max(costs) < RUN_START_SECONDS + 3 * weapon_seconds("rifle") + sum(
+    # Three weapons and every body step in one measure run, as the first split did, is far above that. The
+    # fixed runs that share a lane with a measure run are not part of that split, so only the measure runs count.
+    measure_costs = [
+        planned_seconds([run], WEAPONS) for lane in lanes for run in lane if run.name.startswith("measure")
+    ]
+    assert max(measure_costs) < RUN_START_SECONDS + 3 * weapon_seconds("rifle") + sum(
         STEP_COST_SECONDS[step] for step in ("jump", "mantle", "rack_kit")
     )
 
