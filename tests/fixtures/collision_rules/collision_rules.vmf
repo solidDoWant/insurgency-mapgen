@@ -22,7 +22,7 @@ world
 	"id" "1"
 	"classname" "worldspawn"
 	"mapversion" "0"
-	"skyname" "sky_day01_01"
+	"skyname" "sky_insurgency04"
 	solid
 	{
 		"id" "1"
@@ -2791,7 +2791,7 @@ entity
 	"id" "13"
 	"angles" "0 0 0"
 	"classname" "prop_physics"
-	"model" "models/static_junk/crate_02_50x50.mdl"
+	"model" "models/physics_props/boxes/box_appliancelg01.mdl"
 	"origin" "0 64 25"
 	"solid" "6"
 	"targetname" "prop_physics_solid"

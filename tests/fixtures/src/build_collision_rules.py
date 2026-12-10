@@ -35,6 +35,8 @@ SKY = "tools/toolsskybox"
 # The game's water material; the exporter reads only the water contents that vbsp derives from it.
 WATER = "nature/water_dx70"
 CRATE = "models/static_junk/crate_02_50x50.mdl"
+# A model with a physics (.phy) file that the stock maps place as a prop_physics, so the game keeps it.
+PHYSICS_BOX = "models/physics_props/boxes/box_appliancelg01.mdl"
 LO = (-1024.0, -512.0, -128.0)
 HI = (1024.0, 512.0, 256.0)
 # The 3D skybox room is a sealed box far from the hall; its camera stands at its centre.
@@ -151,8 +153,8 @@ CASES: tuple[Case, ...] = (
 )
 
 
-def _prop(vmf: VMF, classname: str, x: float, y: float, *, solid: int, name: str) -> None:
-    vmf.create_ent(classname, targetname=name, origin=f"{x:g} {y:g} 25", model=CRATE, solid=str(solid), angles="0 0 0")
+def _prop(vmf: VMF, classname: str, x: float, y: float, *, solid: int, name: str, model: str = CRATE) -> None:
+    vmf.create_ent(classname, targetname=name, origin=f"{x:g} {y:g} 25", model=model, solid=str(solid), angles="0 0 0")
 
 
 def _brush_block(vmf: VMF, classname: str, x: float, name: str, **kv: str) -> None:
@@ -188,7 +190,7 @@ def _ground(vmf: VMF) -> None:
 
 def collision_rules() -> tuple[VMF, str]:
     vmf = VMF()
-    vmf.spawn["skyname"] = "sky_day01_01"
+    vmf.spawn["skyname"] = "sky_insurgency04"
     _fixtures.hull(vmf, LO, HI)
     _fixtures.hull(vmf, SKY_LO, SKY_HI)
     _ground(vmf)
@@ -211,7 +213,7 @@ def collision_rules() -> tuple[VMF, str]:
     _prop(vmf, "prop_static", _lane_x(0), 64, solid=SOLID_VPHYSICS, name="prop_static_solid")
     _prop(vmf, "prop_dynamic", _lane_x(1), 64, solid=SOLID_VPHYSICS, name="prop_dynamic_solid")
     _prop(vmf, "prop_dynamic", _lane_x(2), 64, solid=SOLID_BBOX, name="prop_dynamic_bbox")
-    _prop(vmf, "prop_physics", _lane_x(3), 64, solid=SOLID_VPHYSICS, name="prop_physics_solid")
+    _prop(vmf, "prop_physics", _lane_x(3), 64, solid=SOLID_VPHYSICS, name="prop_physics_solid", model=PHYSICS_BOX)
     _prop(vmf, "prop_dynamic", _lane_x(4), 64, solid=0, name="prop_dynamic_not_solid")
     # A pool on the ground: water on top, nodraw on the other sides.
     pool = vmf.make_prism(Vec(-128, 384, 0), Vec(128, 480, 48), mat=NODRAW)
