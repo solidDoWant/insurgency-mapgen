@@ -528,7 +528,8 @@ def with_hull_links_many(
     load: Callable[[Path, Path], tuple[SimMap, CollisionMesh]] | None = None,
 ) -> dict[str, SimMap]:
     """`with_hull_links` of every map in `sources` (name -> (map, mesh)): the maps whose stored links are stale
-    or missing are built in separate processes (`processes`, default `worker_count`), the rest are read."""
+    or missing are built in separate processes (`processes`, default `worker_count`, or one on an accelerator),
+    the rest are read."""
     stamps = {name: _stamp(sim, mesh) for name, (sim, mesh) in sources.items()}
     paths = {
         name: None if cache is None else hull_links_path(cache, sim.map_name) for name, (sim, _) in sources.items()
@@ -539,7 +540,9 @@ def with_hull_links_many(
         if stored is not None:
             blocked[name] = stored
     missing = sorted(set(sources) - set(blocked))
-    workers = min(len(missing), processes or worker_count(len(missing)))
+    # On an accelerator one process builds every map on the device; a pool of CPU workers is for the CPU only.
+    on_device = jax.default_backend() != "cpu"
+    workers = min(len(missing), processes or (1 if on_device else worker_count(len(missing))))
     if workers > 1:
         logger.info("building the hull links of %d maps in %d processes", len(missing), workers)
 

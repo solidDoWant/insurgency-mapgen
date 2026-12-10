@@ -478,17 +478,21 @@ def test_pool_workers_are_single_threaded_and_the_environment_is_restored(monkey
     assert os.environ["JAX_PLATFORMS"] == "gpu"
 
 
-def test_the_pool_size_does_not_depend_on_the_backend(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(hullroutes, "physical_cores", lambda: 32)
-    meminfo = tmp_path / "meminfo"
-    meminfo.write_text("MemAvailable: 33554432 kB\n", encoding="ascii")  # 32 GiB
-    monkeypatch.delenv(hullroutes.WORKERS_CAP_ENV, raising=False)
-    monkeypatch.setattr(hullroutes, "container_limits", lambda *_: (32, 32 * 1024**3))
-    sizes = set()
-    for backend in ("cpu", "gpu"):
-        monkeypatch.setattr(jax, "default_backend", lambda b=backend: b)
-        sizes.add(hullroutes.worker_count(40, cgroup=tmp_path, meminfo=meminfo))
-    assert sizes == {14}  # 32 GiB holds fourteen workers of 2.25 GiB
+def test_on_an_accelerator_the_maps_are_built_in_one_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    yard, court = _yard("yard_coop"), _yard("court_coop")
+    assert yard.mesh is not None
+    assert court.mesh is not None
+    sources = {"yard_coop": (yard.sim, yard.mesh), "court_coop": (court.sim, court.mesh)}
+    monkeypatch.setattr(hullroutes, "worker_count", lambda *_: 2)
+    monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
+
+    def refuse(*_: object, **__: object) -> None:
+        raise AssertionError("a pool of CPU workers was started on an accelerator")
+
+    monkeypatch.setattr(hullroutes, "ProcessPoolExecutor", refuse)
+    built = hullroutes.with_hull_links_many(sources, tmp_path)
+    assert sorted(built) == ["court_coop", "yard_coop"]
+    assert hull_links_path(tmp_path, "court_coop").is_file()
 
 
 def test_a_failed_map_leaves_the_files_of_the_maps_that_finished_and_a_second_call_reads_them(
