@@ -283,3 +283,8 @@ def test_a_dynamic_prop_that_is_not_solid_is_left_out(tmp_path: Path, keys: dict
 def test_a_physics_prop_is_left_out_whatever_its_solid_type(tmp_path: Path) -> None:
     path = map_with_dynamic_prop(tmp_path, "prop_physics", solid="6")
     assert load_collision_mesh(path, models_dir(tmp_path)).visible(*ACROSS)
+
+
+def test_a_closed_rotating_prop_door_blocks_sight_without_a_solid_key(tmp_path: Path) -> None:
+    path = map_with_dynamic_prop(tmp_path, "prop_door_rotating")
+    assert not load_collision_mesh(path, models_dir(tmp_path)).visible(*ACROSS)

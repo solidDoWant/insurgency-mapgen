@@ -13,8 +13,10 @@ What goes into the mesh:
   brush entity that is not solid when the round starts is left out (``starts_solid``: a ``func_brush`` that is
   "never solid" or a toggle with ``StartDisabled``, and a ``func_wall_toggle`` that starts invisible);
   ``toggle_brushes`` lists the toggleable ones with their start state. A ``func_lod`` whose
-  ``Solid`` is "not solid" are left out. Every other brush entity is left out:
-  triggers, spawn and capture zones, doors, breakables and glass
+  ``Solid`` is "not solid" are left out. Doors (``DOOR_BRUSH_ENTITIES``, and the ``prop_door_rotating`` model) go in
+  closed, where they stand; a ``func_door`` with "Starts Open" is moved along its ``movedir`` (read as angles) by
+  its size in that direction minus ``lip`` (not confirmed in game). Every other brush entity is left out:
+  triggers, spawn and capture zones, breakables and glass
   (``func_breakable_surf``); ``LEFT_OUT_BRUSH_ENTITIES`` names the classes
   known to be left out.
 - Only brushes whose contents include one of ``BLOCKING_CONTENTS``: solid,
@@ -59,6 +61,7 @@ import zipfile
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import trimesh
@@ -77,6 +80,9 @@ from mapgen.model.bsp_file import open_bsp
 BLOCKING_CONTENTS = BSPContents.SOLID | BSPContents.WINDOW | BSPContents.GRATE | BSPContents.OPAQUE
 SKIPPED_SIDE_FLAGS = SurfFlags.SKYBOX_2D | SurfFlags.SKYBOX_3D
 SOLID_BRUSH_ENTITIES = frozenset({"func_brush", "func_lod", "func_wall", "func_wall_toggle"})
+# Doors are solid where they stand when the round starts (closed). Only a ``func_door`` can start open.
+DOOR_BRUSH_ENTITIES = frozenset({"func_door", "func_door_rotating"})
+_DOOR_STARTS_OPEN = 1
 # Brush entity classes the mesh leaves out on purpose: a player passes through them (zones, effects, ladders), or
 # they move or break, which the mesh does not model. Any class starting with "trigger_" is a zone too. A brush entity
 # of a class in neither set is a solid class the exporter does not know (`unknown_brush_classes`).
@@ -88,8 +94,6 @@ LEFT_OUT_BRUSH_ENTITIES = frozenset(
         "func_breakable_surf",
         "func_button",
         "func_clip_vphysics",
-        "func_door",
-        "func_door_rotating",
         "func_dustcloud",
         "func_dustmotes",
         "func_illusionary",
@@ -194,7 +198,7 @@ def starts_solid(entity: Entity) -> bool:
         return solidity != _NEVER_SOLID and not _flag(entity, "startdisabled")
     if classname == "func_wall_toggle":
         return not int(entity["spawnflags", "0"] or 0) & _STARTS_INVISIBLE
-    return True
+    return not (classname == "func_lod" and entity["solid", "0"].strip() == _LOD_NOT_SOLID)
 
 
 @dataclass(frozen=True)
@@ -206,6 +210,47 @@ class ToggleBrush:
     targetname: str
     brush: int
     starts_solid: bool
+
+
+def _move_direction(entity: Entity) -> NDArray[np.float64]:
+    """A door's ``movedir`` as a unit vector. The key holds angles (pitch yaw roll); Hammer's "up" and "down"
+    are written as yaw -1 and -2."""
+    try:
+        angle = Angle.from_str(entity["movedir", "0 0 0"])
+    except ValueError:
+        return np.zeros(3, dtype=np.float64)
+    if (angle.pitch, angle.roll) == (0, 0) and round(angle.yaw) % 360 in (359, 358):
+        return np.array([0.0, 0.0, 1.0 if round(angle.yaw) % 360 == 359 else -1.0])
+    return np.array(tuple(Vec(1, 0, 0) @ Matrix.from_angle(angle)), dtype=np.float64)
+
+
+def _open_door_shift(entity: Entity, extent: NDArray[np.float64]) -> Vec:
+    """How far a ``func_door`` that starts open stands from where it was compiled: along ``movedir`` by its own size
+    in that direction minus ``lip`` (Source's door rule). Not confirmed in game."""
+    direction = _move_direction(entity)
+    try:
+        lip = float(entity["lip", "0"] or 0)
+    except ValueError:
+        lip = 0.0
+    distance = float(np.abs(direction) @ extent) - lip
+    return Vec(*(direction * distance))
+
+
+def _door_offset(entity: Entity, model: Any) -> Vec | None:
+    """Where a door's brushes are moved to: nothing for a closed door, and the open shift for a ``func_door`` with
+    the "Starts Open" spawn flag."""
+    if entity["classname"].lower() != "func_door" or not int(entity["spawnflags", "0"] or 0) & _DOOR_STARTS_OPEN:
+        return None
+    boxes = [
+        box
+        for leaf in model.node.iter_leafs()
+        for brush in leaf.brushes
+        if (planes := brush_planes(brush)) is not None and (box := _brush_box(planes)) is not None
+    ]
+    if not boxes:
+        return None
+    extent: NDArray[np.float64] = np.max([box[1] for box in boxes], axis=0) - np.min([box[0] for box in boxes], axis=0)
+    return _open_door_shift(entity, extent)
 
 
 def toggle_brushes(bsp: BSP) -> list[ToggleBrush]:
@@ -361,10 +406,10 @@ def collision_brushes(
         elif classname in SOLID_BRUSH_ENTITIES:
             if not starts_solid(entity):
                 continue
-            if classname == "func_lod" and entity["solid", "0"].strip() == _LOD_NOT_SOLID:
-                continue
             angles = Matrix.from_angstr(entity["angles", "0 0 0"])
             placement = (angles, Vec.from_str(entity["origin", "0 0 0"]))
+        elif classname in DOOR_BRUSH_ENTITIES:
+            placement = (None, _door_offset(entity, model))
         else:
             continue
         for leaf in model.node.iter_leafs():
@@ -466,7 +511,7 @@ def unknown_brush_classes(bsp: BSP) -> dict[str, int]:
         classname = entity["classname"].lower()
         if classname == "worldspawn" or classname.startswith("trigger_"):
             continue
-        if classname not in SOLID_BRUSH_ENTITIES and classname not in LEFT_OUT_BRUSH_ENTITIES:
+        if classname not in SOLID_BRUSH_ENTITIES | DOOR_BRUSH_ENTITIES and classname not in LEFT_OUT_BRUSH_ENTITIES:
             found[classname] = found.get(classname, 0) + 1
     return dict(sorted(found.items()))
 
@@ -609,6 +654,9 @@ def _hull_box(bsp: BSP, models_root: Path | None, model: str) -> list[ConvexPiec
 
 # Entities that place a model with a ``solid`` key: solid at the start of the round when the key is not 0.
 _DYNAMIC_PROP_CLASSES = frozenset({"prop_dynamic", "prop_dynamic_override"})
+# A closed rotating prop door blocks players where it stands: it collides as its model's physics shape.
+_PROP_DOOR_CLASS = "prop_door_rotating"
+_VPHYSICS_SOLIDITY = 6
 
 
 def dynamic_props(bsp: BSP) -> list[StaticProp]:
@@ -616,10 +664,11 @@ def dynamic_props(bsp: BSP) -> list[StaticProp]:
     of the round, with their ``solid`` key as the solidity. A missing or malformed key means not solid."""
     props = []
     for entity in bsp.ents.entities:
-        if entity["classname", ""].lower() not in _DYNAMIC_PROP_CLASSES or not entity["model", ""]:
+        classname = entity["classname", ""].lower()
+        if (classname not in _DYNAMIC_PROP_CLASSES and classname != _PROP_DOOR_CLASS) or not entity["model", ""]:
             continue
         try:
-            solidity = int(entity["solid", "0"].strip() or 0)
+            solidity = _VPHYSICS_SOLIDITY if classname == _PROP_DOOR_CLASS else int(entity["solid", "0"].strip() or 0)
         except ValueError:
             continue
         if solidity:
