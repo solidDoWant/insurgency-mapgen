@@ -24,6 +24,7 @@ from typing import Final, NamedTuple
 import numpy as np
 import numpy.typing as npt
 
+from mapgen.report.icons import ICON_LINKS, write_icons
 from mapgen.sim.map import MAX_RANGE, SimMap
 from mapgen.sim.regions import MAP_SUFFIX, RegionError, RegionSource, load_exported_sources, region_around
 
@@ -169,6 +170,7 @@ def page_html(maps: Sequence[str], dashboard: bool = False) -> str:
     kinds = "".join(f'<label><input type="checkbox" data-kind="{k}" checked> {k}</label> ' for k in KINDS)
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>3D map</title>'
+        f"{ICON_LINKS}"
         '<link rel="stylesheet" href="site.css">'
         "<style>html,body{height:100%}body{display:flex;flex-direction:column;margin:0}"
         "#view{position:relative;flex:1 1 0;min-height:200px;width:100%;background:#14161a}"
@@ -247,6 +249,7 @@ def write_viewer(
     for asset in (THREE, SCRIPT, "site.css"):
         (out / asset).write_text((_TEMPLATES / asset).read_text(encoding="utf-8"), encoding="utf-8")
         written.append(out / asset)
+    written.extend(write_icons(out))
     (out / PAGE).write_text(page_html(names, dashboard), encoding="utf-8")
     written.append(out / PAGE)
     return sorted(written)

@@ -34,9 +34,17 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from mapgen.report import dashboard as base
 from mapgen.report import map3d, player, site
+from mapgen.report.icons import icon_bytes
 from mapgen.sim import heartbeat
 from mapgen.sim.curriculum import CURRICULUM, curriculum_json
 
+# Browsers ask for `/favicon.ico` on their own; the PNG answers it.
+_ICON_PATHS: Final = {
+    "/favicon.svg": "favicon.svg",
+    "/favicon.png": "favicon.png",
+    "/apple-touch-icon.png": "apple-touch-icon.png",
+    "/favicon.ico": "favicon.png",
+}
 HOST: Final = "127.0.0.1"
 SCHEMA: Final = 1
 FILE_FOLDERS: Final = ("replays", "checkpoints")
@@ -377,6 +385,18 @@ class PageCache:
             self.refresh()
 
 
+def _asset(path: str) -> tuple[bytes, str] | None:
+    """The body and content type of a script, style sheet or icon the pages use, or None."""
+    if path in _ICON_PATHS:
+        name = _ICON_PATHS[path]
+        return icon_bytes(name), "image/svg+xml" if name.endswith(".svg") else "image/png"
+    if path not in ("/site.css", "/site.js", "/live.js", "/player.js"):
+        return None
+    source = _JS if path == "/live.js" else Path(site.__file__).parent / "templates" / "site" / path[1:]
+    kind = "text/css" if path.endswith(".css") else "text/javascript"
+    return source.read_bytes(), f"{kind}; charset=utf-8"
+
+
 def _json_bytes(document: Any) -> bytes:
     return json.dumps(document, sort_keys=True).encode("utf-8")
 
@@ -430,10 +450,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(HTTPStatus.OK, _json_bytes(stages_document(folder)), "application/json")
         elif path == "/api/resim":
             self._resim(folder, urlsplit(self.path).query)
-        elif path in ("/site.css", "/site.js", "/live.js", "/player.js"):
-            source = _JS if path == "/live.js" else Path(site.__file__).parent / "templates" / "site" / path[1:]
-            kind = "text/css" if path.endswith(".css") else "text/javascript"
-            self._send(HTTPStatus.OK, source.read_bytes(), f"{kind}; charset=utf-8")
+        elif (asset := _asset(path)) is not None:
+            self._send(HTTPStatus.OK, *asset)
         elif self.server.viewer_folder is not None and self._viewer(path):
             return
         elif re.fullmatch(r"/[A-Za-z0-9_.-]+\.html", path):

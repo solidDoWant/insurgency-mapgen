@@ -341,3 +341,36 @@ def test_a_metrics_line_does_not_change_a_pages_revision_but_an_exam_does(folder
     assert revision("checkpoints.html") == before
     (folder / "exams.json").write_text(json.dumps({"exams": [_tie_exam()]}), encoding="utf-8")
     assert revision("checkpoints.html") != before
+
+
+@pytest.mark.parametrize(
+    ("path", "kind", "magic"),
+    [
+        ("/favicon.svg", "image/svg+xml", b"<svg"),
+        ("/favicon.png", "image/png", b"\x89PNG"),
+        ("/apple-touch-icon.png", "image/png", b"\x89PNG"),
+        ("/favicon.ico", "image/png", b"\x89PNG"),
+    ],
+)
+def test_the_server_serves_the_icon_files(base_url: str, path: str, kind: str, magic: bytes) -> None:
+    status, body, content_type = _get(base_url + path)
+    assert status == 200
+    assert content_type == kind
+    assert body.startswith(magic)
+
+
+def test_every_live_page_links_the_icons(base_url: str) -> None:
+    status, body, _ = _get(base_url + "/index.html")
+    assert status == 200
+    html = body.decode()
+    assert 'rel="icon" href="favicon.svg"' in html
+    assert 'rel="apple-touch-icon" href="apple-touch-icon.png"' in html
+
+
+def test_the_written_site_has_the_icon_files_and_links(folder: Path, tmp_path: Path) -> None:
+    out = tmp_path / "site"
+    site.write_site(folder, out)
+    for name in ("favicon.svg", "favicon.png", "apple-touch-icon.png"):
+        assert (out / name).is_file()
+    for page in sorted(out.glob("*.html")):
+        assert 'href="favicon.svg"' in page.read_text(encoding="utf-8"), page.name
