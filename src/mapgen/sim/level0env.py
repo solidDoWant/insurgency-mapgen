@@ -295,10 +295,11 @@ class Level0State(NamedTuple):
     view_rate: Any  # 2: the agent's yaw and pitch change over the last step, degrees per second
     target_styles: Any  # SEGMENTS: the target's movement style (index of `target_styles.STYLES`) in each segment
     style_timing: Any  # SEGMENTS: the number in [0, 1) that sets the timing of the style of each segment
-    # M x X x Y x L: the hull field of each map (`mapgen.sim.hullfield`), floors and free heights (shared)
+    # M x X x Y x L: the hull field of each map (`mapgen.sim.hullfield`), floors and free heights (shared),
+    # packed (`hullfield.pack_fields`: floor and roof codes) or as they are
     hull_floors: Any
     hull_free: Any
-    hull_origin: Any  # 2: the corner of the episode's map's field
+    hull_origin: Any  # 2 or 3: the corner of the episode's map's field, and the base height of a packed one
     has_hull: Any  # the episode's map has a field: the hull moves against the mesh, else on the nav ground
     has_target: Any  # the episode has a target (else it is parked, unseen and unhittable)
 
@@ -1300,7 +1301,8 @@ def _draw(key: jax.Array, config: Level0Config, buckets: jax.Array) -> tuple[Lev
     their bucket. No validity rule."""
     arrays = _map_arrays(config.maps())
     hulls = _hull_arrays(config.maps(), config.region_sources)
-    hull_floors, hull_free, hull_origin, has_hull = (jnp.asarray(a) for a in hulls)
+    hull_floors, hull_free, hull_origin = (jnp.asarray(a) for a in hullfield.pack_fields(*hulls[:3]))
+    has_hull = jnp.asarray(hulls[3])
     routes = route_links(config.maps(), arrays[1], hulls)
     # A route starts on a drawn terrain kind only along a link it may take.
     arrays = (*arrays[:7], np.where(routes >= 0, arrays[7], -1).astype(arrays[7].dtype), *arrays[8:])
