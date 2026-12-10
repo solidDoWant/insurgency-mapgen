@@ -11,6 +11,12 @@
 #
 # The command starts only when its expected peak fits the memory budget (memory-gate.sh).
 #
+# Every stage shares the pod's cores, so each gets a thread budget: one thread per BLAS/OpenMP
+# pool and a single-threaded XLA CPU backend (MAPGEN_STAGE_THREADS overrides the number).
+# Values already set in the environment win. The end of the log also shows the CPU seconds the
+# stage used (cgroup cpu.stat) beside its wall time; CPU seconds far under wall time times the
+# cores granted mean the stage waited for cores.
+#
 # When the command fails, the `FAILED`/`ERROR` test lines pytest recorded are repeated last.
 #
 # Usage: scripts/ci/stage-memory.sh LABEL COMMAND [ARGS...]
@@ -19,6 +25,21 @@ set -u
 label=$1
 shift
 cgroup=${MEMORY_CGROUP_DIR:-/sys/fs/cgroup}
+
+threads=${MAPGEN_STAGE_THREADS:-1}
+export OMP_NUM_THREADS=${OMP_NUM_THREADS:-$threads}
+export OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-$threads}
+export MKL_NUM_THREADS=${MKL_NUM_THREADS:-$threads}
+case ${XLA_FLAGS:-} in
+*xla_cpu_multi_thread_eigen*) ;;
+*) export XLA_FLAGS="${XLA_FLAGS:+$XLA_FLAGS }--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=$threads" ;;
+esac
+
+cpu_usec() {
+	awk '$1 == "usage_usec" { print $2 }' "$cgroup/cpu.stat" 2>/dev/null
+}
+cpu_start=$(cpu_usec)
+wall_start=$SECONDS
 
 # Every MEMORY_SAMPLE_EVERY seconds (default 10) one line is printed with the
 # memory of each stage container and their sum, and the highest sum seen so
@@ -55,6 +76,10 @@ status=$?
 if [ -n "$sampler" ]; then
 	kill "$sampler" 2>/dev/null
 	wait "$sampler" 2>/dev/null
+fi
+cpu_end=$(cpu_usec)
+if [ -n "$cpu_start" ] && [ -n "$cpu_end" ]; then
+	printf '::: cpu of %s: %s s of %s s wall\n' "$label" "$(((cpu_end - cpu_start) / 1000000))" "$((SECONDS - wall_start))"
 fi
 if [ -r "$cgroup/memory.peak" ]; then
 	printf '::: peak memory of %s: %s MiB\n' "$label" "$(($(cat "$cgroup/memory.peak") / 1048576))"

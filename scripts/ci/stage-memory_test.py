@@ -34,6 +34,16 @@ class StageMemory(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn("::: peak memory of unit: 3072 MiB", result.stdout)
 
+    def test_prints_cpu_seconds_used_by_the_command(self) -> None:
+        (self.cgroup / "cpu.stat").write_text("usage_usec 5000000\n")
+        script = f"echo 'usage_usec 12000000' > {self.cgroup}/cpu.stat"
+        result = run(self.cgroup, "sh", "-c", script)
+        self.assertIn("::: cpu of unit: 7 s of ", result.stdout)
+
+    def test_gives_the_command_a_thread_budget(self) -> None:
+        result = run(self.cgroup, "sh", "-c", 'echo "$OMP_NUM_THREADS $OPENBLAS_NUM_THREADS $XLA_FLAGS"')
+        self.assertIn("1 1 --xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1", result.stdout)
+
     def test_keeps_the_exit_status_of_the_command(self) -> None:
         (self.cgroup / "memory.peak").write_text("1048576\n")
         result = run(self.cgroup, "sh", "-c", "exit 7")
