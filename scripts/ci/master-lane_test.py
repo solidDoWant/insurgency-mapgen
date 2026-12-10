@@ -51,6 +51,7 @@ def run(
     conclusion: str | None = "success",
     curl_fails: bool = False,
     shallow: bool = False,
+    stages: list[dict] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Runs the script for stage `unit` or `sim` on a repo with `commits` commits; `selection` is the selector's output."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -65,6 +66,7 @@ def run(
         bin_dir = base / "bin"
         bin_dir.mkdir()
         runs = [] if conclusion is None else [{"name": CHECK, "conclusion": conclusion}]
+        runs += stages or []
         fakes = {
             "curl": 'echo "curl: command not found" >&2; exit 127',
             "flock": 'echo "flock: command not found" >&2; exit 127',
@@ -145,6 +147,19 @@ class MasterLane(unittest.TestCase):
                 result = self.check("sim", 7, selection="selective", conclusion=conclusion)
                 self.assertIn("FULL-RAN test-x", result.stdout)
                 self.assertIn("is not green", result.stdout)
+
+    def test_a_base_whose_run_was_superseded_runs_in_full(self) -> None:
+        skipped = {"conclusion": "skipped", "output": {"summary": "superseded: newer commit is master's head"}}
+        stages = [{"name": f"stage: {n}", **skipped} for n in ("unit", "sim")]
+        result = self.check("sim", 7, selection="selective", stages=stages)
+        self.assertIn("FULL-RAN test-x", result.stdout)
+        self.assertRegex(result.stdout, r"the run of [0-9a-f]{12} was superseded")
+
+    def test_a_base_with_one_stage_that_ran_keeps_the_selection(self) -> None:
+        skipped = {"conclusion": "skipped", "output": {"summary": "superseded: newer"}}
+        stages = [{"name": "stage: unit", **skipped}, {"name": "stage: sim", "conclusion": "success"}]
+        result = self.check("sim", 7, selection="selective", stages=stages)
+        self.assertNotIn("FULL-RAN", result.stdout)
 
     def test_an_unanswered_api_runs_in_full(self) -> None:
         result = self.check("sim", 7, selection="selective", curl_fails=True)
