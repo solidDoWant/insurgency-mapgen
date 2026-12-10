@@ -411,3 +411,29 @@ def link_passable(
     close = jnp.linalg.norm((there - end)[:2]) <= reach
     result: jax.Array = close & (jnp.abs(there[2] - level) <= STEP_HEIGHT) & jnp.all(fitted) & starts
     return result
+
+
+# Points along an eye line tested against the field. Cells are CELL apart, so a line is resolved up to
+# SIGHT_SAMPLES * CELL units; past that a thin wall between two samples can be missed.
+SIGHT_SAMPLES: Final = 64
+
+
+def hull_sight(grid: tuple[Any, ...], eye: Any, other: Any) -> jax.Array:
+    """Whether the straight line from `eye` to `other` (points, 3) stays in open space of the field `grid`
+    (floors, free heights and origin, as `hull_move` takes them): at each sample point, in the nearest cell,
+    the height is between a floor and the roof over it. A cell with no floor at all is not read as a wall:
+    nothing is known there. Without a wall in the field every line is clear."""
+    floors, free, origin = grid[:3]
+    nx, ny = floors.shape[-3], floors.shape[-2]
+    t = (jnp.arange(SIGHT_SAMPLES, dtype=jnp.float32) + 1.0) / (SIGHT_SAMPLES + 1.0)
+    points = eye + (other - eye) * t[:, None]
+    cell = jnp.round((points[:, :2] - origin) / CELL).astype(jnp.int32)
+    inside = (cell[:, 0] >= 0) & (cell[:, 0] < nx) & (cell[:, 1] >= 0) & (cell[:, 1] < ny)
+    i, j = jnp.clip(cell[:, 0], 0, nx - 1), jnp.clip(cell[:, 1], 0, ny - 1)
+    at = (i, j) if len(grid) == 3 else (grid[3], i, j)
+    f, room = floors[at], free[at]
+    z = points[:, 2:3]
+    open_here = jnp.any((f <= z) & (z <= f + room), axis=-1)
+    known = jnp.any(jnp.isfinite(f), axis=-1)
+    clear: jax.Array = jnp.all(open_here | ~known | ~inside)
+    return clear
