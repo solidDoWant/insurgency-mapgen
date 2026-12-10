@@ -1,8 +1,9 @@
 // The cache blast shared by mapgen_telemetry (the mapgen_damage_cache command) and
 // mapgen_director (a Security bot's planted charge).
 //
-// An obj_weapon_cache ignores bullets, melee and fire, and env_explosion and inputs do not destroy
-// it; blast damage through SDKHooks is the one type its OnTakeDamage always accepts. Its health is
+// An obj_weapon_cache ignores bullets and melee, and env_explosion and inputs do not destroy it. Fire
+// does take its health (the cache tries of the measurement puppet burn it down with a molotov), but
+// blast damage through SDKHooks is the one type its OnTakeDamage always accepts. Its health is
 // the float cvar ins_cache_health, not m_iHealth (which stays 0), so the damage is twice that, at
 // least 10000. The attacker must be a player whose team may take the cache (Security), or the world.
 

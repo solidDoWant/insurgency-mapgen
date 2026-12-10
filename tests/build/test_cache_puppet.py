@@ -155,3 +155,44 @@ def test_a_measurement_run_with_only_insurgent_puppets_gets_a_security_puppet_an
     measurer = _function(_seating(), "MeasurePuppet")
     assert "bool insurgent = WantedOn(INSURGENT_TEAM) > 0;" in measurer
     assert "if (insurgent && g_puppetTeam[i] != INSURGENT_TEAM)" in measurer
+
+
+def test_damage_that_reaches_the_cache_with_no_player_attacker_gets_the_measuring_puppet_as_attacker() -> None:
+    # A created grenade or fire reaches the cache with no player attacker, so the cache would never judge
+    # the puppet's team; a thrown one has its thrower as attacker.
+    source = _source()
+    probe = _function(source, "CacheProbeDamage")
+    assert "if (!player && g_cacheCredit > 0" in probe
+    assert probe.index("attacker = g_cacheCredit;") < probe.index("result = Plugin_Changed;")
+    assert probe.rstrip().endswith("return result;")
+    assert probe.index("attacker = g_cacheCredit;") < probe.index("g_cacheAttackerTeam = GetClientTeam(attacker);")
+    act = _function(source, "CacheAct")
+    assert act.index("g_cacheCredit = client;") < act.index("g_measureStep = 1;")
+    assert "g_cacheCredit = 0;" in _function(source, "CacheRemove")
+    assert "credited=%d traces=%d" in act
+
+
+def test_a_launcher_round_is_fired_by_the_puppet_at_the_floor_north_of_the_cache() -> None:
+    # A rocket that the plugin creates never arms and goes away as a dud.
+    source = _source()
+    rockets = [pair for pair in CACHE_BLAST if pair.split("=")[1].startswith("rocket_")]
+    assert rockets
+    fired = _function(source, "CacheFired")
+    assert 'StrContains(g_cacheEntity[source], "rocket_") == 0' in fired
+    assert "return g_tryKind[t] == MEASURE_CACHE && CacheFired(g_tryVariant[t]);" in source
+    assert re.search(r'#define MEASURE_CACHE_ROCKET_STATION "measure_flash_1200"\n', source)
+    add = _function(source, "CacheAddAt")
+    assert add.index("CacheFired(source)") < add.index("MEASURE_CACHE_ROCKET_STATION")
+    view = _function(source, "CacheView")
+    assert "aim[1] += float(g_tryHeight[t]);" in view
+    act = _function(source, "CacheAct")
+    assert "if (!CacheFired(source) && !CacheSetOff(client, source, g_tryHeight[t]))" in act
+
+
+def test_a_fired_try_presses_the_trigger_only_when_the_weapon_can_fire_until_its_clip_drops() -> None:
+    act = _function(_source(), "CacheAct")
+    fire = act[act.index("if (CacheFired(source) && g_measureStep == 1)") :]
+    assert fire.index("clip < g_measureLastClip") < fire.index("g_measureStep = 2;")
+    assert fire.index("MEASURE_CACHE_SHOT_WAIT") < fire.index('"not_fired"')
+    assert "if (!triggerDown && WeaponReady(weapon) && !InReload(weapon))" in fire
+    assert fire.index("WeaponReady(weapon)") < fire.index("buttons |= INS_ATTACK1;")
