@@ -149,8 +149,8 @@ class TrainConfig(BaseModel):
 
     seed: int = 1
     hidden: int = Field(default=64, ge=1)
-    # Behaviour cloning: steps, scripted episodes it learns from, samples per step.
-    bc_steps: int = Field(default=200, ge=1)
+    # Behaviour cloning: steps (0 starts PPO from the random policy), scripted episodes, samples per step.
+    bc_steps: int = Field(default=200, ge=0)
     bc_episodes: int = Field(default=64, ge=1)
     bc_batch: int = Field(default=512, ge=1)
     # Rounds of behaviour cloning on the states the policy itself reaches (labelled by the teacher), each after an
@@ -828,6 +828,8 @@ class Trainer:
                 opt_state = state.opt_state
                 if state.step == c.bc_steps:
                     opt_state = self.ppo_optimizer.init(state.params)
+                # The cloning data is on the device and the host: drop it, PPO never reads it.
+                self._dataset, self._policy_rounds = None, 0
                 first, many = jax.device_put(np.int32(state.step)), jax.device_put(np.int32(n))
                 params, opt_state, logged = self._ppo_steps(state.params, opt_state, base, first, many)
                 played += n * self.env.batch
