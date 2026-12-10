@@ -510,3 +510,57 @@ def test_the_movement_view_draws_the_target() -> None:
     script = (Path(site.__file__).parent / "templates" / "site" / "player.js").read_text(encoding="utf-8")
     assert "g.fillRect(target[0] - 6" in script
     assert 'v.ck.kind !== "movement") { g.fillStyle = "#c33"' not in script
+
+
+def _set_end(run: Path, step: int, end: dict[str, Any] | None) -> None:
+    path = run / "replays" / f"step-{step:08d}.episode-0.light.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if end is None:
+        record.pop("end", None)
+    else:
+        record["end"] = end
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+
+def test_the_player_data_carries_the_frame_each_episode_ended_at(run: Path, tmp_path: Path) -> None:
+    _set_end(run, 4000, {"tick": 16, "kind": "goal"})
+    _set_end(run, 4500, None)
+    episodes = [c["episodes"][0] for c in _data(_page(run, tmp_path))["checkpoints"]]
+    assert episodes[0]["end"] == {"tick": 16, "kind": "goal"}
+    assert episodes[1]["end"] is None
+
+
+def test_the_player_page_has_the_end_mark_and_the_play_past_the_end_switch(run: Path, tmp_path: Path) -> None:
+    page = _page(run, tmp_path)
+    assert 'id="past-end"' in page
+    assert 'id="end-strip"' in page
+    script = (Path(site.__file__).parent / "templates" / "site" / "player.js").read_text(encoding="utf-8")
+    assert "goal reached, episode over at frame" in script
+    assert "stopFrame()" in script
+
+
+@pytest.mark.parametrize(
+    ("end", "valid"),
+    [
+        ({"tick": 0, "kind": "goal"}, True),
+        ({"tick": TICKS - 1, "kind": "time"}, True),
+        ({"tick": TICKS, "kind": "goal"}, False),
+        ({"tick": -1, "kind": "goal"}, False),
+        ({"tick": 3, "kind": "crashed"}, False),
+        ({"kind": "goal"}, False),
+    ],
+)
+def test_a_light_record_accepts_only_an_end_inside_the_episode(run: Path, end: dict[str, Any], valid: bool) -> None:
+    path = run / "replays" / "step-00004000.episode-0.light.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["end"] = end
+    record["actions"] = record["actions"][:1] * TICKS
+    record.pop("heights", None)
+    record.pop("views", None)
+    record.pop("seen", None)
+    record["keyframes"] = []
+    if valid:
+        validate_light(record)
+    else:
+        with pytest.raises(EpisodeSchemaError):
+            validate_light(record)

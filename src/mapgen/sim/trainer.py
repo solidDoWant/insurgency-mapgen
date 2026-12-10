@@ -476,6 +476,18 @@ def lr_schedule(config: TrainConfig, decay_iterations: int) -> Any:
     )
 
 
+def _episode_end(goal_done: Any) -> dict[str, Any]:
+    """Where an episode ended, as the frame a player shows it at: the frame after the first step that ended it on
+    its goal reward (the bots are frozen from there), or the last frame when only the time limit ended it."""
+    ticks = len(goal_done)
+    if not ticks:
+        return {"tick": 0, "kind": "time"}
+    done = np.flatnonzero(goal_done)
+    if done.size:
+        return {"tick": min(int(done[0]) + 1, ticks - 1), "kind": "goal"}
+    return {"tick": ticks - 1, "kind": "time"}
+
+
 @dataclass
 class _State:
     params: Any
@@ -976,6 +988,7 @@ class Trainer:
         # Where the learner's view points at the start of each tick, and whether it saw the target at its end.
         yaw, pitch = np.asarray(obs.yaw, np.float64), np.asarray(obs.pitch, np.float64)
         seen = np.asarray(played.info.in_sight)
+        goal_done = np.asarray(played.info.goal_done)  # steps x episodes
         every = max(round(KEYFRAME_SECONDS / self.env.dt), 1)
         commit = _commit()
         maps = replace(self._env(self.config.exam_episodes), holdout=False).maps()
@@ -1006,6 +1019,7 @@ class Trainer:
                 # The learner's view (yaw, pitch in degrees) at every tick, and 1 where the target is in its sight.
                 "views": np.round(np.stack([yaw[:, episode], pitch[:, episode]], axis=1), 2).tolist(),
                 "seen": seen[:, episode].astype(int).tolist(),
+                "end": _episode_end(goal_done[:, episode]),
                 **{k: v for k, v in source.items() if k != "area_ids"},
             }
             name = f"step-{state.step:08d}.episode-{episode}{LIGHT_SUFFIX}"

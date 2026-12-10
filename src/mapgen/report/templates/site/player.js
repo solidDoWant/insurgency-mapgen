@@ -26,6 +26,11 @@
   var headerResult = document.getElementById("header-result");
   var timeline = document.getElementById("timeline");
   var marksBox = document.getElementById("marks");
+  var pastEnd = document.getElementById("past-end");
+  var endStrip = document.getElementById("end-strip");
+  var endLive = document.getElementById("end-live");
+  var endFrozen = document.getElementById("end-frozen");
+  var endNote = document.getElementById("end-note");
   var BOT_NAMES = ["Bot 0 (learner)", "Bot 1 (target)"];
   var state = { frame: 0, playing: false, last: 0, bot: 0, picked: false, hover: null, side: "a", stepA: null, stepB: null, episode: 0 };
   var views = {
@@ -152,6 +157,33 @@
   }
   function length(view) { return view.ep ? view.ep.bot.length : 0; }
   function frames() { return Math.max(length(views.a), length(views.b), 1); }
+  // The frame the shown episode ended at (the first checkpoint's, else the second's), or null when it is not recorded.
+  function endOf() {
+    var ep = views.a.ep || views.b.ep;
+    return ep && ep.end ? ep.end : null;
+  }
+  // The last frame playback reaches: the end frame, unless "Play past the end" is ticked.
+  function stopFrame() {
+    var end = endOf();
+    return end && !pastEnd.checked ? Math.min(end.tick, frames() - 1) : frames() - 1;
+  }
+  function endText(end) {
+    var more = frames() - 1 - end.tick;
+    var what = end.kind === "goal" ? "goal reached, episode over at frame " + end.tick :
+      "time limit reached at frame " + end.tick;
+    return what + (more > 0 ? "; the " + more + " frames after it are frozen and are not played unless you tick " +
+      "\"Play past the end\"" : "");
+  }
+  function drawEnd() {
+    var end = endOf(), last = frames() - 1;
+    endStrip.hidden = !end;
+    endNote.textContent = end ? endText(end) : "";
+    if (!end) { return; }
+    var share = last > 0 ? Math.min(end.tick, last) / last * 100 : 100;
+    endLive.style.width = share + "%";
+    endFrozen.style.width = (100 - share) + "%";
+    endFrozen.setAttribute("title", "frozen frames: the episode is over");
+  }
   function at(view, list) { return list[Math.min(Math.floor(state.frame), list.length - 1)]; }
 
   function mapsOf(ck) {
@@ -553,8 +585,12 @@
     });
     scrub.value = String(Math.floor(state.frame));
     var dtNow = (views.a.ck || views.b.ck || { dt: 0.1 }).dt;
+    var endNow = endOf();
     frameText.textContent = "frame " + Math.floor(state.frame) + " of " + (frames() - 1) + " · " +
-      (Math.floor(state.frame) * dtNow).toFixed(1) + " s · " + speed.options[speed.selectedIndex].text;
+      (Math.floor(state.frame) * dtNow).toFixed(1) + " s · " + speed.options[speed.selectedIndex].text +
+      (endNow && Math.floor(state.frame) === endNow.tick ? " (" + (endNow.kind === "goal" ? "goal reached, episode over" :
+        "time limit") + ")" : endNow && endNow.kind === "goal" && state.frame > endNow.tick ? " (frozen: episode over)" : "");
+    drawEnd();
     drawTimeline();
     sync3d();
   }
@@ -775,16 +811,20 @@
     var dt = (views.a.ck || views.b.ck).dt;
     // The first animation timestamp can be earlier than the click's `performance.now()`; a negative step would
     // put the frame before 0 and stop the loop in `draw`.
+    var before = state.frame;
     state.frame = Math.max(0, state.frame + Math.max(0, now - state.last) / 1000 / dt * parseFloat(speed.value));
     state.last = now;
+    // Playback stops on the end frame unless it started past it.
+    var limit = stopFrame();
     if (state.frame >= frames() - 1) { state.frame = frames() - 1; stop(); }
+    else if (before < limit && state.frame >= limit) { state.frame = limit; stop(); }
     draw();
     inspect();
     if (state.playing) { requestAnimationFrame(tickLoop); }
   }
   playButton.addEventListener("click", function () {
     if (state.playing) { stop(); return; }
-    if (state.frame >= frames() - 1) { state.frame = 0; }
+    if (state.frame >= stopFrame()) { state.frame = 0; }
     state.playing = true; playButton.textContent = "Pause"; state.last = performance.now();
     requestAnimationFrame(tickLoop);
   });

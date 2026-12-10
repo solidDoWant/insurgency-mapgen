@@ -300,3 +300,21 @@ def test_a_light_record_holds_every_ticks_height_as_the_replay_track_has_it(tmp_
     assert len(light["heights"]) == len(light["actions"]) == len(replay["bot"][1])
     assert [h[0] for h in light["heights"]] == [p[2] for p in replay["bot"][1]]
     assert [h[1] for h in light["heights"]] == [p[2] for p in replay["target_track"][1]]
+
+
+def test_a_light_record_says_where_each_episode_ended_and_the_bots_are_frozen_after_a_goal_end(
+    tmp_path: Path,
+) -> None:
+    folder = _run_dir(tmp_path, "run")
+    trainer.train(folder)
+    for k in range(4):
+        replay = json.loads((folder / "replays/step-00000020.json").read_text())
+        light = json.loads((folder / f"replays/step-00000020.episode-{k}.light.json").read_text())
+        end, track = light["end"], replay["bot"][k]
+        assert end["kind"] in ("goal", "time")
+        assert 0 <= end["tick"] < len(track)
+        if end["kind"] == "goal":
+            assert all(p == track[end["tick"]] for p in track[end["tick"] :])
+            assert end["tick"] == 0 or track[end["tick"] - 1] != track[end["tick"]]
+        else:
+            assert end["tick"] == len(track) - 1

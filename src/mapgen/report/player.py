@@ -444,7 +444,7 @@ def player_data(folder: Path) -> dict[str, Any]:
             k = episode["index"]
             light_path = folder / REPLAY_DIR / f"step-{step:08d}.episode-{k}.light.json"
             light = _read(light_path, folder)
-            entry: dict[str, Any] = {**episode, "seed": None, "aim": []}
+            entry: dict[str, Any] = {**episode, "seed": None, "aim": [], "end": None}
             entry["goal_reached"] = _goal_reached(episode)
             ret = returns[k] if isinstance(returns, list) and k < len(returns) else None
             entry["return"] = round(float(ret), 3) if isinstance(ret, int | float) and _is_num(ret) else None
@@ -455,6 +455,7 @@ def player_data(folder: Path) -> dict[str, Any]:
                 light = None
             if light is not None:
                 entry["seed"] = light["seed"]
+                entry["end"] = light.get("end")
                 # The recorded height of every tick, not a line between the keyframes.
                 recorded = _recorded_heights(light, len(episode["bot"]))
                 if recorded is not None:
@@ -526,6 +527,7 @@ def page_body(folder: Path, live: bool) -> str:
         '<button type="button" class="btn" id="forward" aria-label="Next frame">|▶</button> '
         '<label>Frame <input type="range" id="scrub" min="0" max="0" value="0"></label> '
         '<span id="frame-text"></span> '
+        '<label><input type="checkbox" id="past-end"> Play past the end</label> '
         '<label>Speed <select id="speed"><option value="0.25">0.25x</option><option value="0.5">0.5x</option>'
         '<option value="1" selected>1x</option><option value="2">2x</option><option value="4">4x</option>'
         "</select></label> "
@@ -535,6 +537,11 @@ def page_body(folder: Path, live: bool) -> str:
         '<div class="panel" id="keys-help" hidden><h2>Keyboard shortcuts</h2><ul>'
         + "".join(f"<li><kbd>{escape(k)}</kbd> {escape(t)}</li>" for k, t in SHORTCUTS)
         + "</ul></div>"
+    )
+    end_strip = (
+        '<div id="end-strip" hidden><div class="live" id="end-live"></div>'
+        '<div class="frozen" id="end-frozen"></div></div>'
+        '<p id="end-note" class="muted"></p>'
     )
     header = (
         '<div class="panel" id="player-header"><p id="header-line"></p><p id="header-task"></p>'
@@ -605,7 +612,7 @@ def page_body(folder: Path, live: bool) -> str:
     )
     return (
         f'<div id="player" data-live="self" data-rebuild="{"yes" if live else "no"}">'
-        f'{header}{bar}{keys_help}<div id="stage" data-mode="both">{views}{view3d}</div>{legend}{inspector}</div>'
+        f'{header}{bar}{keys_help}{end_strip}<div id="stage" data-mode="both">{views}{view3d}</div>{legend}{inspector}</div>'
         f'<script type="application/json" id="player-data">{embed(data)}</script>'
         f"<noscript><p>{escape('The player needs JavaScript.')}</p></noscript>"
     )
