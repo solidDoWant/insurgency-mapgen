@@ -557,8 +557,9 @@ figure.view { margin: 0; }
 #player-header #header-line { font-weight: 600; }
 #legend ul { list-style: none; margin: 0; padding: 0; display: grid; gap: .25rem; }
 #legend .swatch { display: inline-block; width: 1.1rem; height: .7rem; vertical-align: middle; border-radius: 2px; }
-#legend .path { background: #2a5db0; }
-#legend .route { background: #bbb; }
+#legend .path { background: linear-gradient(90deg, #a7c4f0, #14285a); }
+#legend .route { background: linear-gradient(90deg, #a7f0b9, #14502a); }
+#legend .tpath { background: linear-gradient(90deg, #f0a7a7, rgb(80,20,20)); }
 #legend .aim { background: #e08a00; }
 #legend .target { background: #c33; }
 #legend .start { background: none; border: 2px solid #1a8a3a; border-radius: 50%; width: .7rem; }
