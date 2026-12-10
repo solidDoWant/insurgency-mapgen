@@ -136,3 +136,20 @@ def test_displacements_in_the_area_of_the_sky_camera_are_left_out(tmp_path: Path
     bsp.save(str(tmp_path / "sky.bsp"))
     assert len(load_collision_mesh(tmp_path / "sky.bsp").faces) == 0
     assert len(load_collision_mesh(slope).faces) > 0
+
+
+RULES_BSP = BOX.parent.parent / "collision_rules" / "collision_rules.bsp"
+# Pad centres of the control, no-physics, no-hull and no-ray displacements.
+PAD_X = {"control": -768.0, "no_physics": -512.0, "no_hull": -256.0, "no_ray": 0.0}
+
+
+@pytest.mark.parametrize(
+    ("pad", "stands", "stops_bullet"),
+    [("control", True, True), ("no_physics", True, True), ("no_hull", False, True), ("no_ray", True, False)],
+)
+def test_displacement_collision_flags_decide_standing_and_sight(pad: str, stands: bool, stops_bullet: bool) -> None:
+    mesh = load_collision_mesh(RULES_BSP)
+    x = PAD_X[pad]
+    floor = float(mesh.floor_below([(x, -384.0, 40.0)])[0])
+    assert (abs(floor) < 1.0) is stands
+    assert mesh.visible((x, -384.0, 40.0), (x, -384.0, -8.0)) is (not stops_bullet)
