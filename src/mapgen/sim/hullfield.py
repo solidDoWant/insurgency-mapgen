@@ -54,6 +54,8 @@ _PARTS: Final = (0.5, 0.25, 0.125)
 _SAME: Final = 1.0
 # A face whose normal is this near horizontal is a wall: a vertical line only grazes it.
 _WALL_NZ: Final = 1e-2
+# A face this near horizontal is flat: a thin one is widened to a cell (`_vertical_hits`).
+_FLAT_NZ: Final = 0.999
 
 
 @dataclass(frozen=True)
@@ -124,7 +126,7 @@ def build_field(
     walkable = (np.abs(nz) >= WALKABLE_NZ) & (sheet | (nz > 0))
     # Going down a ray: +1 into a solid (a face that looks up), -1 out of one, 0 across a displacement.
     crossing = np.where(sheet, 0, np.where(nz > 0, 1, np.where(nz < 0, -1, 0)))
-    rays, faces, heights = _vertical_hits(tri, box, cell, nx, ny)
+    rays, faces, heights = _vertical_hits(tri, box, cell, nx, ny, flat=np.abs(nz) > _FLAT_NZ)
     # Highest hit first; at one height, the faces that leave a solid before those that enter one.
     order = np.lexsort((faces, crossing[faces], -np.round(heights, 3), rays))
     heights, rays, faces = heights[order], rays[order], faces[order]
@@ -135,13 +137,23 @@ def build_field(
 
 
 def _vertical_hits(
-    tri: npt.NDArray[np.float64], box: npt.NDArray[np.float64], cell: float, nx: int, ny: int
+    tri: npt.NDArray[np.float64],
+    box: npt.NDArray[np.float64],
+    cell: float,
+    nx: int,
+    ny: int,
+    *,
+    flat: npt.NDArray[np.bool_],
 ) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64], npt.NDArray[np.float64]]:
     """Every crossing of the vertical line through each grid point with a triangle: the point's flat index,
     the triangle and the height. Unlike a ray cast that steps past each hit, it keeps two faces at one height
     (a brush's top under another brush's bottom), which the inside count needs."""
-    lo = np.floor((tri[:, :, :2].min(axis=1) - box[:2]) / cell).astype(np.int64) + 1
-    hi = np.floor((tri[:, :, :2].max(axis=1) - box[:2]) / cell).astype(np.int64)
+    # A flat face thinner than a cell (the top of a fence) can fall between the grid points: it counts as a
+    # cell wide, about its middle. The faces of one thin solid then still agree on their heights.
+    spans = tri[:, :, :2].max(axis=1) - tri[:, :, :2].min(axis=1)
+    margin = np.where(flat[:, None], np.maximum(cell - spans, 0.0) / 2, 0.0)
+    lo = np.floor((tri[:, :, :2].min(axis=1) - margin - box[:2]) / cell).astype(np.int64) + 1
+    hi = np.floor((tri[:, :, :2].max(axis=1) + margin - box[:2]) / cell).astype(np.int64)
     lo, hi = np.maximum(lo - 1, 0), np.minimum(hi, [nx - 1, ny - 1])
     counts = np.maximum(hi[:, 0] - lo[:, 0] + 1, 0) * np.maximum(hi[:, 1] - lo[:, 1] + 1, 0)
     cells: list[npt.NDArray[np.int64]] = []
@@ -168,6 +180,14 @@ def _vertical_hits(
         u = (v2x * v1y - v1x * v2y) / den
         v = (v0x * v2y - v2x * v0y) / den
         hit = ok & (u >= -1e-9) & (v >= -1e-9) & (u + v <= 1 + 1e-9)
+        # A flat face thinner than a cell (the top of a fence) can fall between the grid points: it counts as
+        # a cell wide, about its middle. The faces of one thin solid then still agree on their heights.
+        lows, highs = tri[owner, :, :2].min(axis=1), tri[owner, :, :2].max(axis=1)
+        margin = np.maximum(cell - (highs - lows), 0.0) / 2
+        inside = (px >= lows[:, 0] - margin[:, 0]) & (px <= highs[:, 0] + margin[:, 0])
+        inside &= (py >= lows[:, 1] - margin[:, 1]) & (py <= highs[:, 1] + margin[:, 1])
+        thin = flat[owner] & ((highs - lows).min(axis=1) < cell)
+        hit |= ok & thin & inside
         z = a[:, 2] + u * (c[:, 2] - a[:, 2]) + v * (b[:, 2] - a[:, 2])
         cells.append((i * ny + j)[hit])
         owners.append(owner[hit])

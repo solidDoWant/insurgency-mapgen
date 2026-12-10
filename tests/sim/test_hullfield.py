@@ -338,6 +338,14 @@ def test_a_field_from_the_gathered_triangles_equals_one_from_the_mesh() -> None:
             assert a.tobytes() == b.tobytes()
 
 
+@pytest.mark.parametrize("offset", [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
+def test_a_fence_thinner_than_a_cell_blocks_a_link_wherever_it_stands(offset: float) -> None:
+    # Two units thick, so on some offsets no grid line of the field falls inside it.
+    field = _field((40.0 + offset, -100.0, 0.0, 42.0 + offset, 100.0, 80.0))
+    assert not _link(field, [0.0, 0.0, 0.0], [100.0, 0.0, 0.0])
+    assert _link(field, [0.0, 120.0, 0.0], [100.0, 120.0, 0.0])
+
+
 def _sight(field: HullField, eye: list[float], other: list[float]) -> bool:
     grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
     return bool(hull_sight(grid, jnp.asarray(eye, jnp.float32), jnp.asarray(other, jnp.float32)))

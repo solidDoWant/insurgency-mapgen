@@ -42,7 +42,7 @@ from mapgen.sim.map import SimArea, SimMap, SimMapError
 logger = logging.getLogger(__name__)
 
 SCHEMA_NAME: Final = "mapgen.sim.hull-links"
-SCHEMA_VERSION: Final = 5
+SCHEMA_VERSION: Final = 6
 _SUFFIX: Final = ".simhull.json"
 # Memory (bytes) one process that builds a map's links is allowed, to size the pool by free memory.
 _WORKER_BYTES: Final = 3 * 1024**3
