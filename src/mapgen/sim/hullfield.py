@@ -510,8 +510,13 @@ def hull_move(grid: tuple[Any, ...], start: Any, end: Any, height: Any, rise: An
     the tick, on the field `grid` (its floors, free heights and origin): the whole move, else the move along x
     only, else along y only, else a part of the move (`_PARTS`, so a hull comes up close to a wall), else
     `start`, with its feet on the floor there. A `start` that does not fit itself lets the whole move through."""
-    delta = end[:2] - start[:2]
-    tries = jnp.stack(
+    return _move_by(grid, start, end[:2] - start[:2], height, rise)
+
+
+def _tries(start: Any, delta: Any) -> jax.Array:
+    """The points (x and y) a hull at `start` moving by `delta` tries, best first: the whole move, along x, along
+    y, the parts of the move (`_PARTS`), and `start`."""
+    return jnp.stack(
         [
             start[:2] + delta,
             start[:2] + delta * jnp.array([1.0, 0.0]),
@@ -520,7 +525,17 @@ def hull_move(grid: tuple[Any, ...], start: Any, end: Any, height: Any, rise: An
             start[:2],
         ]
     )
+
+
+def _move_by(grid: tuple[Any, ...], start: Any, delta: Any, height: Any, rise: Any = STEP_HEIGHT) -> jax.Array:
+    """`hull_move` from `start` by `delta` (x and y)."""
+    tries = _tries(start, delta)
     ok, floor = jax.vmap(lambda xy: _fits(grid, start[2], xy, height, rise))(tries)
+    return _picked(start, tries, ok, floor)
+
+
+def _picked(start: Any, tries: Any, ok: Any, floor: Any) -> jax.Array:
+    """Where a hull at `start` ends among its `tries`, given whether each fits (`ok`) and its floor."""
     # A slide with nothing along its axis goes nowhere: it must not win over a part of the move.
     moves = jnp.any(tries != start[:2], axis=-1).at[-1].set(True)
     stuck = ~ok[-1]
@@ -546,9 +561,38 @@ def _split_move(grid: tuple[Any, ...], start: Any, end: Any, height: Any, subste
     part = (end[:2] - start[:2]) / substeps
     here = start
     for _ in range(substeps):
-        here = hull_move(grid, here, here.at[:2].add(part), height)
+        here = _move_by(grid, here, part, height)
     result: jax.Array = here
     return result
+
+
+# The tries of the split move's first part that are tries of the whole move too: a half (`SUBSTEPS` 2) of the
+# move scaled by a part is the whole move scaled by half that part, exactly, since both are powers of two.
+# Index pairs (first part's try, whole move's try) in `_tries` order.
+_SHARED: Final = ((0, 3), (3, 4), (4, 5), (6, 6))
+_OWN: Final = (1, 2, 5)
+
+
+def _both_moves(grid: tuple[Any, ...], start: Any, end: Any, height: Any) -> tuple[jax.Array, jax.Array]:
+    """`hull_move` and `_split_move` (`SUBSTEPS` parts) from `start` toward `end`, with each footprint the two
+    share tested once: 17 footprints, not 21."""
+    delta = end[:2] - start[:2]
+    part = delta / SUBSTEPS
+    whole_tries = _tries(start, delta)
+    first_tries = _tries(start, part)
+    tested = jnp.concatenate([whole_tries, first_tries[jnp.array(_OWN)]])
+    ok, floor = jax.vmap(lambda xy: _fits(grid, start[2], xy, height, STEP_HEIGHT))(tested)
+    order = [0] * len(first_tries)
+    for mine, theirs in _SHARED:
+        order[mine] = theirs
+    for k, mine in enumerate(_OWN):
+        order[mine] = len(whole_tries) + k
+    pick = jnp.array(order)
+    whole = _picked(start, whole_tries, ok[: len(whole_tries)], floor[: len(whole_tries)])
+    here = _picked(start, first_tries, ok[pick], floor[pick])
+    for _ in range(SUBSTEPS - 1):
+        here = _move_by(grid, here, part, height)
+    return whole, here
 
 
 def hull_move_substeps(grid: tuple[Any, ...], start: Any, end: Any, height: Any, substeps: int = SUBSTEPS) -> jax.Array:
@@ -583,7 +627,7 @@ def hull_moves(  # noqa: PLR0917
 
     def both(m: Any, origin: Any, start: Any, end: Any, height: Any) -> tuple[jax.Array, jax.Array]:
         grid = (floors, free, origin, m)
-        return hull_move(grid, start, end, height), _split_move(grid, start, end, height, SUBSTEPS)
+        return _both_moves(grid, start, end, height)
 
     moved, stepped = jax.vmap(both)(map_ids, origins, starts, ends, heights)
     blocked = active & (jnp.linalg.norm(moved[:, :2] - ends[:, :2], axis=-1) > _FREE_SLACK)
