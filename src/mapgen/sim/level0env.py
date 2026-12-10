@@ -784,11 +784,8 @@ def placed(state: Level0State) -> Level0State:
     return result
 
 
-def _in_sight(state: Level0State, targets: bool = True) -> jax.Array:
-    """Whether the learner's eye sees the target now. Without `targets` (no episode of the batch has one) the
-    answer is no, and the eye line through the hull field is not traced."""
-    if not targets:
-        return jnp.bool_(False)
+def _in_sight(state: Level0State) -> jax.Array:
+    """Whether the learner's eye sees the target now."""
     learner = state.motors.position[LEARNER]
     target = state.motors.position[TARGET]
     by_area = seen_from(state, _area_of(state.centers, state.area_count, learner), target)
@@ -801,10 +798,11 @@ def _in_sight(state: Level0State, targets: bool = True) -> jax.Array:
     return result
 
 
-def _remember(state: Level0State, targets: bool = True) -> Level0State:
-    """`state` with the target's position added to the agent's memory when it is in sight, and unchanged
-    when it is not: the agent knows only what it sees."""
-    seen = _in_sight(state, targets)
+def _remember(state: Level0State, seen: jax.Array | None = None) -> Level0State:
+    """`state` with the target's position added to the agent's memory when it is in sight (`seen`, else
+    `_in_sight`), and unchanged when it is not: the agent knows only what it sees."""
+    if seen is None:
+        seen = _in_sight(state)
     times = jnp.roll(state.seen_times, 1).at[0].set(state.time)
     points = jnp.roll(state.seen_points, 1, axis=0).at[0].set(state.motors.position[TARGET])
     return state._replace(
@@ -928,13 +926,13 @@ def _over(state: Level0State) -> jax.Array:
 
 
 def _step_one(
-    state: Level0State, motion: _Motion, positions: jax.Array, targets: bool = True
+    state: Level0State, motion: _Motion, positions: jax.Array, seen: jax.Array
 ) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
     """One step of an episode, whose bots the motor moved as `motion` and the mover put at `positions` (learner,
-    target). An episode with a goal reward ends the step the bot first reaches the goal: it is `done` from then
-    on, the bot stays where it stopped and nothing more is paid."""
+    target), where the learner sees the target when `seen`. An episode with a goal reward ends the step the bot
+    first reaches the goal: it is `done` from then on, the bot stays where it stopped and nothing more is paid."""
     over = _over(state)
-    new, obs, reward, done, info = _play_step(state, motion, positions, targets)
+    new, obs, reward, done, info = _play_step(state, motion, positions, seen)
     held = state._replace(step=new.step, time=new.time)
     kept = {
         name: jax.tree.map(
@@ -1050,7 +1048,7 @@ def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> 
 
 
 def _play_step(
-    state: Level0State, motion: _Motion, positions: jax.Array, targets: bool = True
+    state: Level0State, motion: _Motion, positions: jax.Array, seen: jax.Array
 ) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
     key, history, _, lag, before, learner, target, _, style = motion
     now = state.time
@@ -1099,7 +1097,7 @@ def _play_step(
         velocity=velocity,
         view_rate=view_rate.astype(jnp.float32),
     )
-    new = _remember(new, targets)
+    new = _remember(new, seen)
     return (
         new,
         _observe(new),
@@ -1114,7 +1112,7 @@ def _play_step(
             exposed,
             state.map_id,
             style,
-            _in_sight(new, targets),
+            seen,
             jnp.bool_(False),
         ),
     )
@@ -1124,17 +1122,26 @@ def _play_step(
 def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
     motion = jax.vmap(_motor_phase, in_axes=(EPISODE_AXES, 0))(state, action)
 
-    def played(targets: bool) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
-        positions = _ground_batch(state, motion, targets)
-        one = functools.partial(_step_one, targets=targets)
-        result: tuple[Level0State, Observation, Any, Any, StepInfo] = jax.vmap(
-            one, in_axes=(EPISODE_AXES, 0, 0), out_axes=(EPISODE_AXES, 0, 0, 0, 0)
-        )(state, motion, positions)
-        return result
-
     # A parked target (no target in the episode) never moves and is never seen. When no episode of the batch
     # has a target, its hull moves and the eye lines to it, a third of the step's memory traffic, are skipped.
-    new, obs, reward, done, info = jax.lax.cond(jnp.any(state.has_target), lambda: played(True), lambda: played(False))
+    # Only these two small results go through the branch: on a GPU, a branch that returns the whole state
+    # copies every array of it on every step.
+    targets = jnp.any(state.has_target)
+    positions = jax.lax.cond(
+        targets, lambda: _ground_batch(state, motion, True), lambda: _ground_batch(state, motion, False)
+    )
+
+    def sight() -> jax.Array:
+        def one(s: Level0State, at: jax.Array) -> jax.Array:
+            return _in_sight(s._replace(motors=s.motors._replace(position=at)))
+
+        result: jax.Array = jax.vmap(one, in_axes=(EPISODE_AXES, 0))(state, positions)
+        return result
+
+    seen = jax.lax.cond(targets, sight, lambda: jnp.zeros(positions.shape[0], jnp.bool_))
+    new, obs, reward, done, info = jax.vmap(
+        _step_one, in_axes=(EPISODE_AXES, 0, 0, 0), out_axes=(EPISODE_AXES, 0, 0, 0, 0)
+    )(state, motion, positions, seen)
     return StepResult(new, obs, reward, done, info)
 
 
