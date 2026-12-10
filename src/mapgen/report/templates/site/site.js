@@ -207,6 +207,12 @@
     if (ds.better === "higher" || ds.better === "lower") {
       svgEl("text", { "class": "better-label", x: m.l + 4, y: m.t - 6 }, svg, "better " + (ds.better === "higher" ? "↑" : "↓"));
     }
+    var sw = num(ds.switch);
+    if (sw !== null && sw >= xmin && sw <= xmax) {
+      svgEl("line", { "class": "switch-line", x1: X(sw), x2: X(sw), y1: m.t - 4, y2: m.t + ph }, svg);
+      svgEl("text", { "class": "switch-label", x: X(sw) - 4, y: m.t + 10, "text-anchor": "end" }, svg, "warm start: cloning the scripted controller");
+      svgEl("text", { "class": "switch-label", x: X(sw) + 4, y: m.t + 10 }, svg, "PPO");
+    }
     var cur = num(ds.cursor);
     if (cur !== null) {
       svgEl("line", { "class": "cursor-line", x1: X(cur), x2: X(cur), y1: m.t - 4, y2: m.t + ph }, svg);

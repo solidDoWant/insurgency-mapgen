@@ -806,6 +806,15 @@ def _learning(run: Run, state: str, metrics: dict[str, Any], rows: list[dict[str
     """The key figures and the training curves of a stage, the per-kind variants grouped under their family;
     the empty curves are folded into one list that says why."""
     learn = [_kpis(metrics, rows)]
+    # The last cloning row is where PPO takes over; a stage that does not clone has none.
+    cloned = [float(r["step"]) for r in rows if r.get("phase") == "bc" and base._is_number(r.get("step"))]
+    switch = max(cloned) if cloned else None
+    if switch is not None:
+        learn.append(
+            '<p class="muted">Up to the dashed line the policy copies the scripted controller (behaviour cloning). '
+            "The return there is measured, not optimised: it is the cloned policy's score, and PPO starts to "
+            "raise it after the line.</p>"
+        )
     groups: dict[str, list[str]] = {}
     unfilled: list[tuple[str, str]] = []
     for key, metric in metrics.items():
@@ -817,7 +826,11 @@ def _learning(run: Run, state: str, metrics: dict[str, Any], rows: list[dict[str
             continue
         title = f"{name_} {_trend([p[1] for p in points], metric['better'])}"
         chart = line_chart(
-            title, [Series("train", points, bad=_bad(_marks(run, stage, key)))], [], better=metric["better"]
+            title,
+            [Series("train", points, bad=_bad(_marks(run, stage, key)))],
+            [],
+            better=metric["better"],
+            switch=switch,
         )
         groups.setdefault(info.family if info else key, []).append(chart)
     for family, charts_ in groups.items():

@@ -334,9 +334,16 @@ class CurriculumTrainer:
         (self.run_dir / EXAMS_NAME).write_bytes(dumps(exams))
 
     def _log(
-        self, decl: StageDeclaration, env: StageEnvironment, step: int, exam: dict[str, Any] | None = None
+        self,
+        decl: StageDeclaration,
+        env: StageEnvironment,
+        step: int,
+        local: int,
+        exam: dict[str, Any] | None = None,
     ) -> None:
-        line: dict[str, Any] = {"step": step, "stage": decl.name, "phase": "ppo"}
+        # The first `collapse_after` steps of a stage that clones the scripted controller are cloning.
+        phase = "bc" if local <= decl.collapse_after else "ppo"
+        line: dict[str, Any] = {"step": step, "stage": decl.name, "phase": phase}
         logged = getattr(env, "logged", None) or {}
         if self._episodes:
             line["episodes"] = self._episodes
@@ -455,13 +462,13 @@ class CurriculumTrainer:
             capped = local >= decl.step_cap
             checkpoint = local % self.checkpoint_every == 0 or capped
             if self.log_every is not None and not checkpoint and local % self.log_every == 0:
-                self._log(decl, env, step)
+                self._log(decl, env, step, local)
             if not checkpoint:
                 continue
             self._save(env, state, step)
             exam = {**env.exam(state), "stage": decl.name, "step": step}
             if self.log_every is not None:
-                self._log(decl, env, step, exam)
+                self._log(decl, env, step, local, exam)
             if hasattr(env, "record"):
                 env.record(state, step, self.run_dir)
             exams.append(exam)

@@ -55,6 +55,7 @@ def line_chart(
     cursor: int | None = None,
     sub: str | None = None,
     floor_zero: bool = False,
+    switch: float | None = None,
 ) -> str:
     """One figure: a caption, an empty plot that `site.js` draws, and the table of values it reads."""
     if not any(s.points for s in series):
@@ -77,6 +78,8 @@ def line_chart(
         attrs.append('data-floor-zero="1"')
     if unit:
         attrs.append(f'data-unit="{escape(unit, quote=True)}"')
+    if switch is not None:
+        attrs.append(f'data-switch="{number(switch)}"')
     if cursor is not None:
         attrs.append(f'data-cursor="{cursor}"')
     rows = sorted({p[0] for s in series for p in s.points})

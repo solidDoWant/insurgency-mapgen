@@ -553,3 +553,20 @@ def test_headline_counts_unmeasured_rules_and_is_not_green() -> None:
     assert "1 not measured" in html
     assert 'class="score warn"' in html
     assert "not measured: time_ladder" in _movement_rows(html)["ladder rule"]
+
+
+def test_stage_charts_mark_where_cloning_hands_over_to_ppo(tmp_path: Path) -> None:
+    rows = [
+        {"stage": "level0-1-movement", "step": s, "phase": "bc" if s <= 4 else "ppo", "return": float(s)}
+        for s in (2, 4, 6, 8)
+    ]
+    page = _movement_run(tmp_path, exams=[_exam(4, 0.4)], state="training", metrics=rows)
+    assert 'data-switch="4"' in page
+    assert "measured, not optimised" in page
+
+
+def test_stage_charts_have_no_switch_mark_without_cloning(tmp_path: Path) -> None:
+    rows = [{"stage": "level0-1-movement", "step": s, "phase": "ppo", "return": float(s)} for s in (2, 4)]
+    page = _movement_run(tmp_path, exams=[_exam(4, 0.4)], state="training", metrics=rows)
+    assert "data-switch" not in page
+    assert "measured, not optimised" not in page
