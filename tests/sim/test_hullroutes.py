@@ -384,10 +384,24 @@ def test_the_worker_count_is_bounded_by_the_builds_and_never_below_one() -> None
     assert hullroutes.worker_count(1000, memory_per_worker=1 << 62) == 1
 
 
+def test_the_worker_count_follows_the_cgroup_memory_limit_and_cpu_quota(tmp_path: Path) -> None:
+    gib = 1 << 30
+    (tmp_path / "memory.max").write_text(f"{7 * gib}\n")
+    (tmp_path / "memory.current").write_text(f"{gib}\n")
+    (tmp_path / "cpu.max").write_text("800000 100000\n")
+    # 6 GiB left holds two 3 GiB workers, however many CPUs and however much memory the node has.
+    assert hullroutes.worker_count(100, 3 * gib, tmp_path) == 2
+    (tmp_path / "memory.max").write_text(f"{10 * gib}\n")
+    assert hullroutes.worker_count(100, 3 * gib, tmp_path) == 3
+    (tmp_path / "memory.max").write_text("max\n")
+    (tmp_path / "cpu.max").write_text("200000 100000\n")
+    assert hullroutes.worker_count(100, 1, tmp_path) <= 2
+
+
 def test_pool_workers_share_the_cpus_between_their_threads_and_the_environment_is_restored(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(os, "cpu_count", lambda: 24)
+    monkeypatch.setattr(hullroutes, "container_limits", lambda: (24, None))
     monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
     monkeypatch.setenv("JAX_PLATFORMS", "gpu")
     with hullroutes._worker_environment(8, accelerated=False):

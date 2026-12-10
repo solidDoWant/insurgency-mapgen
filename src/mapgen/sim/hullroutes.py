@@ -389,21 +389,52 @@ def _build_links(sim: SimMap, mesh: CollisionMesh) -> tuple[frozenset[tuple[int,
     return blocked_links(sim, mesh), time.monotonic() - began
 
 
-def worker_count(builds: int, memory_per_worker: int = _WORKER_BYTES) -> int:
-    """How many processes build `builds` maps: no more than the CPUs, and no more than the free memory holds."""
-    cpus = os.cpu_count() or 1
-    free = memory_per_worker
+def _cgroup_number(path: Path) -> int | None:
+    """The integer in a cgroup file, or None when the file is missing or holds `max`."""
+    try:
+        return int(path.read_text(encoding="ascii").split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def container_limits(cgroup: Path = Path("/sys/fs/cgroup")) -> tuple[int, int | None]:
+    """The CPUs and the free memory in bytes this process may use. A container sees the node's CPU count and
+    `MemAvailable`, so the cgroup's CPU quota and memory limit (version 2) bound them. The memory is None when
+    nothing limits it."""
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cpus = os.cpu_count() or 1
+    try:
+        quota, period = cgroup.joinpath("cpu.max").read_text(encoding="ascii").split()[:2]
+        cpus = max(1, min(cpus, math.ceil(int(quota) / int(period))))
+    except (OSError, ValueError):
+        pass
+    free: int | None = None
     try:
         for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
             if line.startswith("MemAvailable:"):
                 free = int(line.split()[1]) * 1024
     except (OSError, ValueError, IndexError):
         pass
+    limit = _cgroup_number(cgroup / "memory.max")
+    if limit is not None:
+        left = max(0, limit - (_cgroup_number(cgroup / "memory.current") or 0))
+        free = left if free is None else min(free, left)
+    return cpus, free
+
+
+def worker_count(builds: int, memory_per_worker: int = _WORKER_BYTES, cgroup: Path = Path("/sys/fs/cgroup")) -> int:
+    """How many processes build `builds` maps: no more than the CPUs, and no more than the free memory holds,
+    both as the container's limits allow."""
+    cpus, free = container_limits(cgroup)
+    if free is None:
+        free = memory_per_worker
     return max(1, min(builds, cpus, free // memory_per_worker))
 
 
 def _pool_size(builds: int) -> int:
-    cap = _ACCELERATED_WORKERS if jax.default_backend() != "cpu" else os.cpu_count() or 1
+    cap = _ACCELERATED_WORKERS if jax.default_backend() != "cpu" else container_limits()[0]
     return min(worker_count(builds), cap)
 
 
@@ -417,7 +448,7 @@ def _worker_environment(workers: int, *, accelerated: bool) -> Iterator[None]:
     without that, every worker's compute and BLAS threads claim all the cores and the workers fight over them.
     With an accelerator the workers use it as the parent does, taking device memory as they need it; without
     one they run on the CPU."""
-    threads = str(max(1, (os.cpu_count() or 1) // workers))
+    threads = str(max(1, container_limits()[0] // workers))
     settings = {
         "OMP_NUM_THREADS": threads,
         "OPENBLAS_NUM_THREADS": threads,
