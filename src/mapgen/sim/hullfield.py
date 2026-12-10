@@ -21,6 +21,7 @@ Hull sizes come from the Insurgency server's view vectors (`g_InsViewVectors`, s
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -413,11 +414,6 @@ def link_passable(
     return result
 
 
-# Points along an eye line tested against the field. Cells are CELL apart, so a line is resolved up to
-# SIGHT_SAMPLES * CELL units; past that a thin wall between two samples can be missed.
-SIGHT_SAMPLES: Final = 64
-
-
 def hull_sight(grid: tuple[Any, ...], eye: Any, other: Any) -> jax.Array:
     """Whether the straight line from `eye` to `other` (points, 3) stays in open space of the field `grid`
     (floors, free heights and origin, as `hull_move` takes them): at each sample point, in the nearest cell,
@@ -425,7 +421,10 @@ def hull_sight(grid: tuple[Any, ...], eye: Any, other: Any) -> jax.Array:
     nothing is known there. Without a wall in the field every line is clear."""
     floors, free, origin = grid[:3]
     nx, ny = floors.shape[-3], floors.shape[-2]
-    t = (jnp.arange(SIGHT_SAMPLES, dtype=jnp.float32) + 1.0) / (SIGHT_SAMPLES + 1.0)
+    # No line inside the field is longer than its diagonal, so that many samples put one in every cell it
+    # crosses, as the field has no finer detail: a thin wall of the field is never stepped over.
+    samples = math.ceil(math.hypot(nx, ny)) + 1
+    t = (jnp.arange(samples, dtype=jnp.float32) + 1.0) / (samples + 1.0)
     points = eye + (other - eye) * t[:, None]
     cell = jnp.round((points[:, :2] - origin) / CELL).astype(jnp.int32)
     inside = (cell[:, 0] >= 0) & (cell[:, 0] < nx) & (cell[:, 1] >= 0) & (cell[:, 1] < ny)

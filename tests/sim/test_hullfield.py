@@ -352,3 +352,8 @@ def test_eye_line_over_a_low_wall_and_in_the_open_is_clear() -> None:
     low = _field((-10.0, -200.0, 0.0, 10.0, 200.0, 30.0))
     assert _sight(low, [-100, 0, 64], [100, 0, 64])
     assert _sight(_field(), [-100, 0, 64], [100, 0, 64])
+
+
+def test_a_one_cell_wall_across_the_longest_line_of_the_field_is_blocked() -> None:
+    field = _field((-4.0, -200.0, 0.0, 4.0, 200.0, 200.0))
+    assert not _sight(field, [-199, 199, 64], [199, -199, 64])
