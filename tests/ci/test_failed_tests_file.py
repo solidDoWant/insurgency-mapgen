@@ -49,3 +49,24 @@ def test_failing_and_erroring_tests_are_written_with_their_node_ids(
 def test_nothing_is_written_when_every_test_passes(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
     path = run_session(pytester, monkeypatch, "-k", "test_passes")
     assert not path.exists()
+
+
+def test_failure_is_written_before_the_session_finishes(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = pytester.path / "failed.txt"
+    monkeypatch.setenv("MAPGEN_FAILED_TESTS_FILE", str(path))
+    pytester.makeconftest("import os\nfrom pathlib import Path\nimport pytest\nFAILED_TESTS_FILE_ENV =" + PLUGIN)
+    pytester.makepyfile(
+        test_sample=f"""
+        from pathlib import Path
+
+        def test_fails():
+            assert 1 == 2
+
+        def test_sees_the_line_while_running():
+            assert Path({str(path)!r}).read_text() == "FAILED test_sample.py::test_fails\\n"
+        """
+    )
+    result = pytester.runpytest_subprocess("-p", "no:randomly")
+    result.assert_outcomes(passed=1, failed=1)

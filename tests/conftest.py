@@ -238,9 +238,17 @@ _failed_tests: dict[str, None] = {}
 
 
 def _note_failure(report: pytest.TestReport | pytest.CollectReport) -> None:
+    """Record a failure and append its line to MAPGEN_FAILED_TESTS_FILE at once (the CI stage wrapper prints
+    the file as the last lines of the log, which the check-run text keeps). Writing now, not at session
+    finish, keeps the names when a hang guard interrupts xdist's own teardown."""
     if report.failed:
         word = "FAILED" if getattr(report, "when", "call") == "call" else "ERROR"
-        _failed_tests.setdefault(f"{word} {report.nodeid}")
+        line = f"{word} {report.nodeid}"
+        path = os.environ.get(FAILED_TESTS_FILE_ENV)
+        if line not in _failed_tests and path and "PYTEST_XDIST_WORKER" not in os.environ:
+            with Path(path).open("a") as handle:
+                handle.write(f"{line}\n")
+        _failed_tests.setdefault(line)
 
 
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
@@ -254,15 +262,9 @@ def pytest_collectreport(report: pytest.CollectReport) -> None:
 
 
 def pytest_sessionfinish(session: pytest.Session) -> None:
-    """Hand an xdist worker's JAX compile counts to the controller. Write the `FAILED`/`ERROR` node IDs to the
-    file in MAPGEN_FAILED_TESTS_FILE (the CI stage wrapper prints it as the last lines of the log, which the
-    check-run text keeps). With xdist only the controller writes."""
+    """Hand an xdist worker's JAX compile counts to the controller."""
     if hasattr(session.config, "workeroutput"):
         session.config.workeroutput["jax_compiles"] = dict(_jax_compiles)
-    path = os.environ.get(FAILED_TESTS_FILE_ENV)
-    if not path or hasattr(session.config, "workerinput") or not _failed_tests:
-        return
-    Path(path).write_text("".join(f"{line}\n" for line in _failed_tests))
 
 
 @pytest.fixture(autouse=True)
