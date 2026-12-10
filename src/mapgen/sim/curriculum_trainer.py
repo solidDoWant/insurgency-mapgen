@@ -67,6 +67,7 @@ from mapgen.sim.curriculum import (
     exam_score,
     noise_band,
 )
+from mapgen.sim.heartbeat import Heartbeat
 from mapgen.sim.trainer import TIMING_NAME, device_usage, write_log_line
 
 CURRICULUM_NAME: Final = "curriculum.json"
@@ -308,6 +309,7 @@ class CurriculumTrainer:
         self.run_to_cap = run_to_cap
         # Stop at a checkpoint when `stop` is set (SIGTERM) or after this many checkpoints of this call.
         self.stop = threading.Event()
+        self.heartbeat: Heartbeat | None = None  # told the phase and step at each log line
         self.stop_after_checkpoints = stop_after_checkpoints
         # Write a `metrics.jsonl` and `timing.jsonl` line every this many steps (None: the environments log
         # themselves). The line holds what the environment kept of its last step in `logged`, if anything.
@@ -357,6 +359,8 @@ class CurriculumTrainer:
         if self._samples:
             timing["samples_per_second"] = round(self._samples / max(time.monotonic() - self._since, 1e-9), 1)
         write_log_line(self.run_dir, line, timing)
+        if self.heartbeat is not None:
+            self.heartbeat.update(phase, step)
         self._samples, self._since = 0, time.monotonic()
 
     def _log_setup(self, decl: StageDeclaration, step: int, seconds: float) -> None:

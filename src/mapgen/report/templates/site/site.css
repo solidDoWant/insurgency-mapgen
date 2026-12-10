@@ -688,3 +688,5 @@ figure.chart, #metric-charts > div { cursor: zoom-in; }
 #end-strip { display: flex; height: .6rem; margin: .4rem 0 0; border-radius: 3px; overflow: hidden; }
 #end-strip .live { background: var(--signal); }
 #end-strip .frozen { background: repeating-linear-gradient(45deg, var(--line), var(--line) 4px, transparent 4px, transparent 8px); }
+.badge.paused { color: var(--warn); background: var(--warn-bg); }
+.strip .paused .dot { background: var(--warn-bg); border-color: var(--warn); }

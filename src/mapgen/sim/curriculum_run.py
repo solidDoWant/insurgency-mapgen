@@ -29,6 +29,7 @@ from mapgen.sim.curriculum import (
 )
 from mapgen.sim.curriculum_trainer import CurriculumRun, CurriculumTrainer, StageEnvironment
 from mapgen.sim.grenadestage import GrenadeEnvironment
+from mapgen.sim.heartbeat import FINISHED, Heartbeat
 from mapgen.sim.level2stage import LEVEL2, Level2Environment
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.positionalstage import PositionalEnvironment
@@ -97,6 +98,10 @@ def train_curriculum(
     print(f"mapgen: curriculum run, process {os.getpid()} (stop it with kill {os.getpid()})", file=sys.stderr)
     previous = signal.signal(signal.SIGTERM, lambda *_: trainer.stop.set())
     try:
-        return trainer.run()
+        with Heartbeat(run_dir) as beat:
+            trainer.heartbeat = beat
+            result = trainer.run()
+            beat.stop_reason(FINISHED if result.stopped is None else result.stopped)
+            return result
     finally:
         signal.signal(signal.SIGTERM, previous)
