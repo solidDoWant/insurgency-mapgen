@@ -880,6 +880,16 @@ def teacher_view(state: Level0State, action: IntentArrays) -> jax.Array:
     return result
 
 
+def _followed_to_goal(state: Level0State, progress: jax.Array) -> jax.Array:
+    """Whether the learner, whose next waypoint is `progress`, has walked the route up to the goal: being near the
+    goal point is not enough when the route comes back to its start."""
+    distance = MAX_SPEED * state.steps * state.dt * GOAL_FRACTION
+    last = state.route.shape[0] - 1
+    needed = jnp.minimum(jnp.searchsorted(state.route_arc, distance - 1e-3, side="left", method="compare_all"), last)
+    result: jax.Array = progress >= needed
+    return result
+
+
 def _over(state: Level0State) -> jax.Array:
     """Whether the episode (or each episode of a batch) has ended on its goal reward."""
     result: jax.Array = state.reached & (state.weights[..., 2] > 0.0)
@@ -1020,7 +1030,7 @@ def _play_step(
     visible = state.visible[state.map_id, area, _area_of(state.centers, state.area_count, target.position)]
     hit = learner.fired & visible
     counted = now >= learner.reaction_time
-    near = within_reach(learner.position, state.goal)
+    near = within_reach(learner.position, state.goal) & _followed_to_goal(state, progress)
     reached_now = near & ~state.reached
     route_now = _route_point(state.route, state.route_arc, MAX_SPEED * time)
     fell = learner.position[2] < route_now[2] - FALL_DEPTH
@@ -1182,11 +1192,11 @@ def reset_counted(
 
     `setup` changes each drawn state (an exam's scenario) before it is judged. `valid` says which episodes are
     playable (default: the target is in sight for `config.min_sight_share` of the steps, or all when that is 0).
-    A drawn walk that stops short (`route_whole`, judged before `setup`) is never valid.
+    A drawn walk that stops short (`route_whole`) or whose goal is within reach of its start is never valid; both
+    are judged before `setup`.
     An episode whose setup is not valid is drawn again, up to `SETUP_ATTEMPTS` draws; the last draw stays if
     none was valid."""
     maps = len(config.maps())
-    judged = valid
     if valid is None:
 
         def valid(s: Level0State) -> jax.Array:
@@ -1194,8 +1204,7 @@ def reset_counted(
                 return jnp.ones(s.step.shape, jnp.bool_)
             return sight_share(s, config.steps) >= config.min_sight_share
 
-    hull = config.region_sources is not None
-    draws = SETUP_ATTEMPTS if (config.min_sight_share > 0.0 or judged is not None or hull) else 1
+    draws = SETUP_ATTEMPTS
     state: Level0State | None = None
     fell = jnp.zeros(config.batch, jnp.bool_)
     buckets = _buckets(key, config)
@@ -1205,7 +1214,7 @@ def reset_counted(
     for attempt, k in enumerate(jax.random.split(key, draws)):
         drawn, drawn_fell = _draw(k if draws > 1 else key, config, buckets)
         # The route check judges the drawn walk: a setup may hold a bot or target still on purpose.
-        walks = route_whole(drawn)
+        walks = route_whole(drawn) & ~within_reach(drawn.route[:, 0], drawn.goal)
         if setup is not None:
             drawn = setup(drawn, jax.random.fold_in(k, 1))
         good = valid(drawn) & walks
