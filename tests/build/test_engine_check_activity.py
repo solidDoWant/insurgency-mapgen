@@ -58,6 +58,8 @@ SERVER = """
         run = "light"
     elif 'mapgen_puppet_measure_steps "cache"' in cfg:
         run = "cache-attacker"
+    elif 'mapgen_puppet_measure_steps "suppression"' in cfg:
+        run = "suppression"
     elif "mapgen_puppet_measure_wall " in cfg:
         run = "aim"
     elif 'mapgen_puppet_measure_weapons "weapon_m590' in cfg:
@@ -250,6 +252,7 @@ RUNS: dict[str, Any] = {
         _step("light"),
         f"{STAMP} measure_done uid=2 tries=1",
     ],
+    "suppression": [_step("suppression", "weapon_m4a1"), DONE],
 }
 
 
@@ -279,6 +282,7 @@ def test_every_run_plays_with_its_settings_and_the_results_hold_every_run(tmp_pa
     assert result.status == "ok", result.errors
     assert [run.name for run in result.runs] == [
         "measure-1",
+        "suppression",
         "measure-2",
         "light",
         "aim",
@@ -291,6 +295,8 @@ def test_every_run_plays_with_its_settings_and_the_results_hold_every_run(tmp_pa
     assert all(run.status == "ok" for run in result.runs)
     seen = {entry["run"]: entry["cfg"] for entry in _seen(tmp_path)}
     assert 'mapgen_puppet_measure_steps "light"' in seen["light"]
+    assert "mapgen_puppet_count 2" in seen["suppression"]
+    assert 'mapgen_puppet_measure_suppression "weapon_m4a1"' in seen["suppression"]
     assert (
         'mapgen_puppet_measure_steps "door,door_shot,rack_kit,breakable,jump,'
         'reload_tactical,reload_empty,reload_interrupt,slide,rack"' in seen["measure-1"]
@@ -332,6 +338,7 @@ def test_every_run_plays_with_its_settings_and_the_results_hold_every_run(tmp_pa
         "reload_interrupt",
         "reload_tactical",
         "slide",
+        "suppression",
     }
     assert measure["crouch_eye"] == {"value": 44.0, "tries": 1}
     assert [(p["weapon"], p["picked"]) for p in measure["pickup"]] == [("weapon_ump45", "yes")]
@@ -368,6 +375,7 @@ def test_each_lane_plays_on_its_own_round_server(tmp_path: Path) -> None:
     ports = {entry["run"]: entry["port"] for entry in _seen(tmp_path)}
     assert ports == {
         "measure-1": "27015",
+        "suppression": "27015",
         "measure-2": "27016",
         "light": "27016",
         "aim": "27017",
@@ -444,6 +452,7 @@ def test_a_run_that_crashes_fails_only_itself(tmp_path: Path) -> None:
     assert result.status == "runs_failed"
     assert {run.name: run.status for run in result.runs} == {
         "measure-1": "ok",
+        "suppression": "ok",
         "measure-2": "crashed",
         "light": "ok",
         "aim": "ok",
