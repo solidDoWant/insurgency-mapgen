@@ -335,3 +335,11 @@ def test_a_field_from_the_gathered_triangles_equals_one_from_the_mesh() -> None:
         direct, gathered = build_field(mesh, box, span), build_field(triangles, box, span)
         for a, b in [(direct.origin, gathered.origin), (direct.floors, gathered.floors), (direct.free, gathered.free)]:
             assert a.tobytes() == b.tobytes()
+
+
+@pytest.mark.parametrize("offset", [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
+def test_a_fence_thinner_than_a_cell_blocks_a_link_wherever_it_stands(offset: float) -> None:
+    # Two units thick, so on some offsets no grid line of the field falls inside it.
+    field = _field((40.0 + offset, -100.0, 0.0, 42.0 + offset, 100.0, 80.0))
+    assert not _link(field, [0.0, 0.0, 0.0], [100.0, 0.0, 0.0])
+    assert _link(field, [0.0, 120.0, 0.0], [100.0, 120.0, 0.0])

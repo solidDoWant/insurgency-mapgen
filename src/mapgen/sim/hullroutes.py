@@ -39,7 +39,7 @@ from mapgen.sim.map import SimArea, SimMap, SimMapError
 logger = logging.getLogger(__name__)
 
 SCHEMA_NAME: Final = "mapgen.sim.hull-links"
-SCHEMA_VERSION: Final = 5
+SCHEMA_VERSION: Final = 6
 _SUFFIX: Final = ".simhull.json"
 # Strides a link walk gets per stride of its straight length.
 _SLACK: Final = 4
