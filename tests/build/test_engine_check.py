@@ -53,7 +53,7 @@ def test_the_check_uses_five_round_servers_with_the_fixed_runs_balanced() -> Non
     assert len(lanes) == 5
     assert [[run.name for run in lane] for lane in lanes] == [
         ["measure-1"],
-        ["measure-2"],
+        ["measure-2", "suppression"],
         ["aim", "aim-range", "light"],
         ["grenade", "ladder"],
         ["fire-control", "pickup"],
@@ -134,7 +134,7 @@ def test_one_weapon_needs_only_one_measurement_round_server() -> None:
     lanes = plan({"weapon_m4a1": "rifle"})
     assert [[run.name for run in lane] for lane in lanes] == [
         ["measure-1", "light"],
-        ["aim", "aim-range"],
+        ["aim", "aim-range", "suppression"],
         ["grenade", "ladder"],
         ["fire-control", "pickup"],
     ]
@@ -164,7 +164,11 @@ def test_the_fire_control_and_grenade_runs_start_two_puppets_and_the_others_one(
     assert runs["grenade"].puppets == 2
     # A pickup try needs a teammate to die with the item.
     assert runs["pickup"].puppets == 2
-    assert {name: run.puppets for name, run in runs.items() if name not in ("fire-control", "grenade", "pickup")} == {
+    # A suppression try fires past a second puppet.
+    assert runs["suppression"].puppets == 2
+    assert _convars(runs["suppression"])["mapgen_puppet_measure_suppression"] == "weapon_m4a1"
+    skipped = ("fire-control", "grenade", "pickup", "suppression")
+    assert {name: run.puppets for name, run in runs.items() if name not in skipped} == {
         "measure-1": 1,
         "measure-2": 1,
         "aim": 1,

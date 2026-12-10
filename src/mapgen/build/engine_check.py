@@ -32,6 +32,11 @@ play at the same time (a lane plays its runs one after the other):
   plugin moves the bot to the room's bot station, facing the puppet, and logs the seconds to its first
   shot. The run needs the fixture's nav mesh and goes on the lane with the least planned time, before the
   damage and magazine runs.
+- ``suppression``: two puppets. The measuring puppet fires one weapon (``SUPPRESSION_WEAPON``) past the
+  other, which the plugin makes an enemy for the try, at each miss distance and through a wall, and logs the
+  rise of the target's suppression level and its fall; then it fires at the aim wall with its own level
+  held at 0, 50 and 100 and logs the spread. The run goes on the lane with the least planned time, after the
+  light runs.
 - ``cache-attacker``: only when the check asks for it (``cache``). The cache step: each try makes a new
   weapon cache in the fixture's flashbang lane and damages it once with one source of ``CACHE_BLAST`` or
   ``CACHE_FIRE``, from the run's one puppet, on Security. Only the defending side has caches, and only
@@ -153,6 +158,11 @@ CACHE_STEPS = ("cache",)
 CACHE_ATTACKER_RUN = "cache-attacker"
 CACHE_BLAST = ("weapon_m67=grenade_m67", "weapon_rpg7=rocket_rpg7")
 CACHE_FIRE = ("weapon_molotov=grenade_molotov", "weapon_anm14=grenade_anm14")
+# The suppression run: one puppet fires past a second one, which the plugin makes its enemy for each try.
+SUPPRESSION_RUN = "suppression"
+SUPPRESSION_STEPS = ("suppression",)
+SUPPRESSION_WEAPON = "weapon_m4a1"
+SUPPRESSION_PUPPETS = 2
 # The rounds of light tries the plugin plays without ``mapgen_puppet_measure_light_rounds`` (what
 # ``LIGHT_SECONDS`` plans for, and what the gate runs), and the most it plays.
 LIGHT_DEFAULT_ROUNDS = 3
@@ -199,6 +209,7 @@ RUN_NAMES = (
     LIGHT_RUN,
     *(f"{LIGHT_RUN}-{number}" for number in range(2, MAX_LIGHT_RUNS + 1)),
     CACHE_ATTACKER_RUN,
+    SUPPRESSION_RUN,
 )
 # The plugin's last line of every run, the fire-control test's included, whether it passed or failed.
 MEASURE_END = "mapgen_puppet measure_done "
@@ -297,6 +308,9 @@ LIGHT_SECONDS = 50
 # Not yet measured: one cache run, 12 blast tries of a settle of 2 game seconds and a watch of 8 and 8 fire
 # tries of a settle of 2 and a watch of 20, about 296 game seconds at TIMESCALE.
 CACHE_SECONDS = 80
+# Not yet measured: 21 rise tries of a settle of 2 game seconds, 1 for the sights and the bullet, plus up to
+# 4 of decay in 3 of them, and 3 spread tries of 10 bullets 0.5 s apart, about 110 game seconds at TIMESCALE.
+SUPPRESSION_SECONDS = 30
 # Measured: the play of the pickup steps alone on a build-service round server (15 pickups and 6 loads,
 # 2 drop_life tries of a 120 game-second watch, one drop_limit try).
 PICKUP_SECONDS = 188
@@ -681,7 +695,7 @@ def plan(
     lanes.append([grenade, ladder])
     lanes.append([fire_control, pickup])
     # The light runs are fixed work too, so they go on their lanes before the optional runs.
-    for run in [*light, *(_cache_runs() if cache else [])]:
+    for run in [*light, _suppression_run(), *(_cache_runs() if cache else [])]:
         shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
         lanes[shortest].append(run)
     for run in _damage_runs(damage) if damage is not None else []:
@@ -713,6 +727,16 @@ def _light_runs(rounds: int | None) -> list[EngineRun]:
     return runs
 
 
+def _suppression_run() -> EngineRun:
+    """The suppression run: the measuring puppet and the puppet it fires past."""
+    convars = (
+        ("mapgen_puppet_measure", "1"),
+        ("mapgen_puppet_measure_steps", ",".join(SUPPRESSION_STEPS)),
+        ("mapgen_puppet_measure_suppression", SUPPRESSION_WEAPON),
+    )
+    return EngineRun(name=SUPPRESSION_RUN, puppets=SUPPRESSION_PUPPETS, convars=convars)
+
+
 def _cache_runs() -> list[EngineRun]:
     """The cache run: one puppet on Security."""
     convars = (
@@ -733,6 +757,7 @@ FIXED_RUN_SECONDS = {
     PICKUP_RUN: PICKUP_SECONDS + FLASH_SECONDS,
     LIGHT_RUN: LIGHT_SECONDS,
     CACHE_ATTACKER_RUN: CACHE_SECONDS,
+    SUPPRESSION_RUN: SUPPRESSION_SECONDS,
 }
 
 
