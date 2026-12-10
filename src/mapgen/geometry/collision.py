@@ -50,7 +50,8 @@ What goes into the mesh:
 - Water and slime brushes are not in the mesh: a player wades through them. ``water_volumes`` lists them as boxes.
 - On request (``player_clip``), the player clip brushes that block no sight,
   marked as clip faces: a player stands on them (clip ramps over stairs and
-  rubble), so the floor queries use them, but sight passes through them.
+  rubble), so the floor queries use them, and ``walkable`` treats them as walls a player can't cross, but sight
+  passes through them.
 """
 
 from __future__ import annotations
@@ -862,18 +863,30 @@ class CollisionMesh:
 
     def visible_many(self, segments: ArrayLike) -> NDArray[np.bool_]:
         """For an array of N segments (shape (N, 2, 3): start and end), whether each crosses no part of the mesh."""
+        return self._clear_many(segments, self._intersector)
+
+    def walkable(self, a: ArrayLike, b: ArrayLike) -> bool:
+        """Whether a player can move along the segment from a to b without meeting a wall: like `visible`, but
+        player clip blocks it too, and a surface a player falls through (a no-hull displacement) does not."""
+        return bool(self.walkable_many(np.stack([np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)]))[0])
+
+    def walkable_many(self, segments: ArrayLike) -> NDArray[np.bool_]:
+        """For an array of N segments (shape (N, 2, 3)), whether each is `walkable`."""
+        return self._clear_many(segments, self._ground_intersector)
+
+    def _clear_many(self, segments: ArrayLike, intersector: Any) -> NDArray[np.bool_]:
         pairs = np.asarray(segments, dtype=np.float64).reshape(-1, 2, 3)
         starts, ends = pairs[:, 0], pairs[:, 1]
         deltas = ends - starts
         lengths = np.linalg.norm(deltas, axis=1)
         result = np.ones(len(pairs), dtype=np.bool_)
         cast = lengths > 2 * _RAY_EPSILON
-        if self._intersector is None or not cast.any():
+        if intersector is None or not cast.any():
             return result
         rays = np.flatnonzero(cast)
         directions = deltas[rays] / lengths[rays, None]
         origins = starts[rays] + directions * _RAY_EPSILON
-        _, hit_rays, locations = self._intersector.intersects_id(
+        _, hit_rays, locations = intersector.intersects_id(
             origins, directions, multiple_hits=False, return_locations=True
         )
         if len(hit_rays):
