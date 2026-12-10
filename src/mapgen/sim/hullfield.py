@@ -144,7 +144,7 @@ def field_over(triangles: MeshTriangles, tile: TileHits, z_span: tuple[float, fl
     chosen = take[tile.faces]
     rays, heights = tile.rays[chosen], tile.heights[chosen]
     faces = renumber[tile.faces[chosen]]
-    order = np.lexsort((faces, crossing[faces], -np.round(heights, 3), rays))
+    order = _hit_order(rays, faces, crossing[faces], heights)
     heights, rays, faces = heights[order], rays[order], faces[order]
     _fill_layers(
         floors=floors,
@@ -202,7 +202,7 @@ def build_field(
     crossing = np.where(sheet, 0, np.where(nz > 0, 1, np.where(nz < 0, -1, 0)))
     rays, faces, heights = _vertical_hits(tri, box, cell, nx, ny, flat=np.abs(nz) > _FLAT_NZ)
     # Highest hit first; at one height, the faces that leave a solid before those that enter one.
-    order = np.lexsort((faces, crossing[faces], -np.round(heights, 3), rays))
+    order = _hit_order(rays, faces, crossing[faces], heights)
     heights, rays, faces = heights[order], rays[order], faces[order]
     _fill_layers(
         floors=floors, free=free, rays=rays, heights=heights, faces=faces, crossing=crossing, walkable=walkable, ny=ny
@@ -321,6 +321,36 @@ def _hits_block(
     hit |= ok & thin_face[:, None] & inside
     z = col(a, 2) + u * (col(c, 2) - col(a, 2)) + v * (col(b, 2) - col(a, 2))
     return hit & valid, i * ny + j, z
+
+
+def _hit_order(
+    rays: npt.NDArray[np.int64],
+    faces: npt.NDArray[np.int64],
+    steps: npt.NDArray[np.int64],
+    heights: npt.NDArray[np.float64],
+) -> npt.NDArray[np.int64]:
+    """The order of the hits by ray, highest first; at one height (to a thousandth of a unit), the faces that
+    leave a solid before those that enter one, then by face. A ray crosses a face once, so the order is total
+    and the same on every device. Sorted on the device, padded to a power of two so it compiles for few sizes."""
+    count = len(rays)
+    if count == 0:
+        return np.zeros(0, np.int64)
+    size = max(_MIN_ROWS, 1 << (count - 1).bit_length())
+    pad = size - count
+    with jax.enable_x64(True):
+        order = _sort_hits(
+            jnp.asarray(np.pad(rays, (0, pad), constant_values=np.iinfo(np.int64).max)),
+            jnp.asarray(np.pad(-np.round(heights, 3), (0, pad))),
+            jnp.asarray(np.pad(steps, (0, pad))),
+            jnp.asarray(np.pad(faces, (0, pad))),
+        )
+        return np.asarray(order)[:count].astype(np.int64)
+
+
+@jax.jit
+def _sort_hits(rays: jax.Array, depth: jax.Array, steps: jax.Array, faces: jax.Array) -> jax.Array:
+    order: jax.Array = jnp.lexsort((faces, steps, depth, rays))
+    return order
 
 
 def _fill_layers(

@@ -235,3 +235,24 @@ def test_the_device_layers_equal_the_reference_layers(
         )
         fields.append((deepest, floors.tobytes(), free.tobytes()))
     assert fields[0] == fields[1]
+
+
+@settings(max_examples=60, deadline=None)
+@given(
+    hits=st.lists(
+        # Few heights, some a rounding apart, so hits of one ray often share a height.
+        st.tuples(st.integers(0, 6), st.integers(0, 9), st.sampled_from([-3.0, 0.0, 0.0004, 0.0006, 10.0, 25.0])),
+        max_size=200,
+        unique_by=lambda hit: (hit[0], hit[1]),
+    ),
+    crossing=st.lists(st.sampled_from([-1, 0, 1]), min_size=10, max_size=10),
+)
+def test_the_device_sorts_the_hits_as_the_reference_sort(
+    hits: list[tuple[int, int, float]], crossing: list[int]
+) -> None:
+    rays = np.array([h[0] for h in hits], np.int64)
+    faces = np.array([h[1] for h in hits], np.int64)
+    heights = np.array([h[2] for h in hits], np.float64)
+    steps = np.asarray(crossing, np.int64)[faces]
+    expected = np.lexsort((faces, steps, -np.round(heights, 3), rays))
+    assert hullfield._hit_order(rays, faces, steps, heights).tolist() == expected.tolist()
