@@ -20,6 +20,7 @@ from mapgen.sim.hullfield import (
     hull_move,
     hull_move_substeps,
     hull_moves,
+    hull_sight,
     link_passable,
     mesh_triangles,
 )
@@ -335,3 +336,24 @@ def test_a_field_from_the_gathered_triangles_equals_one_from_the_mesh() -> None:
         direct, gathered = build_field(mesh, box, span), build_field(triangles, box, span)
         for a, b in [(direct.origin, gathered.origin), (direct.floors, gathered.floors), (direct.free, gathered.free)]:
             assert a.tobytes() == b.tobytes()
+
+
+def _sight(field: HullField, eye: list[float], other: list[float]) -> bool:
+    grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+    return bool(hull_sight(grid, jnp.asarray(eye, jnp.float32), jnp.asarray(other, jnp.float32)))
+
+
+def test_eye_line_through_a_wall_is_blocked() -> None:
+    field = _field((-10.0, -200.0, 0.0, 10.0, 200.0, 200.0))
+    assert not _sight(field, [-100, 0, 64], [100, 0, 64])
+
+
+def test_eye_line_over_a_low_wall_and_in_the_open_is_clear() -> None:
+    low = _field((-10.0, -200.0, 0.0, 10.0, 200.0, 30.0))
+    assert _sight(low, [-100, 0, 64], [100, 0, 64])
+    assert _sight(_field(), [-100, 0, 64], [100, 0, 64])
+
+
+def test_a_one_cell_wall_across_the_longest_line_of_the_field_is_blocked() -> None:
+    field = _field((-4.0, -200.0, 0.0, 4.0, 200.0, 200.0))
+    assert not _sight(field, [-199, 199, 64], [199, -199, 64])
