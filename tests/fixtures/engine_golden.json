@@ -1602,9 +1602,9 @@
     {
       "expected": 4.0465,
       "name": "light.bright.far.first_shot",
-      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Median over the 36 tries with a shot. Tolerance: covers the p10 to p90 of those tries (1.36 to 12.74 s) around the median.",
+      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Median over the 36 tries with a shot. Tolerance: the check compares the median of its 3 tries, over the tries with a shot, so it covers that median and not one try. It is the smallest step of 0.5 s for which, by enumeration of all draws of 3 from the 60 pooled tries (a try with no shot counts as no shot), at most 0.2 % of the checks fail.",
       "status": "measured",
-      "tolerance": 9.0
+      "tolerance": 13.0
     },
     {
       "expected": 0.6,
@@ -1616,9 +1616,9 @@
     {
       "expected": 2.312,
       "name": "light.bright.near.first_shot",
-      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Median over the 38 tries with a shot. Tolerance: covers the p10 to p90 of those tries (0.09 to 14.23 s) around the median.",
+      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Median over the 38 tries with a shot. Tolerance: the check compares the median of its 3 tries, over the tries with a shot, so it covers that median and not one try. It is the smallest step of 0.5 s for which, by enumeration of all draws of 3 from the 60 pooled tries (a try with no shot counts as no shot), at most 0.2 % of the checks fail.",
       "status": "measured",
-      "tolerance": 12.0
+      "tolerance": 14.5
     },
     {
       "expected": 0.6333,
@@ -1630,9 +1630,9 @@
     {
       "expected": 1.2265000000000001,
       "name": "light.dark.far.first_shot",
-      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Median over the 40 tries with a shot. Tolerance: covers the p10 to p90 of those tries (0.09 to 4.52 s) around the median.",
+      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Median over the 40 tries with a shot. Tolerance: the check compares the median of its 3 tries, over the tries with a shot, so it covers that median and not one try. It is the smallest step of 0.5 s for which, by enumeration of all draws of 3 from the 60 pooled tries (a try with no shot counts as no shot), at most 0.2 % of the checks fail.",
       "status": "measured",
-      "tolerance": 3.5
+      "tolerance": 13.5
     },
     {
       "expected": 0.6667,
@@ -1644,9 +1644,9 @@
     {
       "expected": 1.406,
       "name": "light.dark.near.first_shot",
-      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Median over the 44 tries with a shot. Tolerance: covers the p10 to p90 of those tries (0.55 to 9.57 s) around the median.",
+      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Median over the 44 tries with a shot. Tolerance: the check compares the median of its 3 tries, over the tries with a shot, so it covers that median and not one try. It is the smallest step of 0.5 s for which, by enumeration of all draws of 3 from the 60 pooled tries (a try with no shot counts as no shot), at most 0.2 % of the checks fail.",
       "status": "measured",
-      "tolerance": 8.5
+      "tolerance": 14.0
     },
     {
       "expected": 0.7333,
@@ -1658,9 +1658,9 @@
     {
       "expected": 1.671,
       "name": "light.medium.far.first_shot",
-      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Median over the 39 tries with a shot. Tolerance: covers the p10 to p90 of those tries (0.11 to 8.61 s) around the median.",
+      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Median over the 39 tries with a shot. Tolerance: the check compares the median of its 3 tries, over the tries with a shot, so it covers that median and not one try. It is the smallest step of 0.5 s for which, by enumeration of all draws of 3 from the 60 pooled tries (a try with no shot counts as no shot), at most 0.2 % of the checks fail.",
       "status": "measured",
-      "tolerance": 7.0
+      "tolerance": 16.0
     },
     {
       "expected": 0.65,
@@ -1672,9 +1672,9 @@
     {
       "expected": 2.062,
       "name": "light.medium.near.first_shot",
-      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Median over the 43 tries with a shot. Tolerance: covers the p10 to p90 of those tries (0.14 to 13.42 s) around the median.",
+      "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Median over the 43 tries with a shot. Tolerance: the check compares the median of its 3 tries, over the tries with a shot, so it covers that median and not one try. It is the smallest step of 0.5 s for which, by enumeration of all draws of 3 from the 60 pooled tries (a try with no shot counts as no shot), at most 0.2 % of the checks fail.",
       "status": "measured",
-      "tolerance": 11.5
+      "tolerance": 16.0
     },
     {
       "expected": 0.7167,
