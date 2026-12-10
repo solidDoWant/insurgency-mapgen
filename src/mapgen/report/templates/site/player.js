@@ -462,7 +462,15 @@
         g.lineTo(goal[0], goal[1] + 11); g.lineTo(goal[0] - 11, goal[1]); g.closePath(); g.fill();
       }
       if (v.ep.aim[i]) {
-        line(g, [bot, target], "#e08a00", 2);
+        // The line follows the learner's view, as far as the target; a record without a view draws it to the target.
+        var view = v.ep.view && v.ep.view[i], hidden = v.ep.seen && !v.ep.seen[i], end = target;
+        if (view) {
+          var reach = Math.max(Math.hypot(target[0] - bot[0], target[1] - bot[1]), 30), rad = view[0] * Math.PI / 180;
+          end = [bot[0] + Math.cos(rad) * reach, bot[1] - Math.sin(rad) * reach];
+        }
+        if (hidden) { g.setLineDash([6, 4]); }
+        line(g, [bot, end], hidden ? "#888" : "#e08a00", 2);
+        g.setLineDash([]);
         if (v.ck.kind !== "movement") {
           var label = heightText(v.ep.bot_z[i], v.ep.target_z[i]);
           g.font = "600 12px sans-serif"; g.textBaseline = "middle";
