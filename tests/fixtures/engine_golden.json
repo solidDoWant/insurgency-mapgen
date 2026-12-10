@@ -80,289 +80,313 @@
     {
       "expected": "no",
       "name": "cache.attacker.blast.weapon_m67.100.0.destroyed",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured"
     },
     {
       "expected": 150.3,
       "name": "cache.attacker.blast.weapon_m67.100.0.lost",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured",
       "tolerance": 0.1
     },
     {
       "expected": "no",
       "name": "cache.attacker.blast.weapon_m67.300.0.destroyed",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured"
     },
     {
       "expected": 108.3,
       "name": "cache.attacker.blast.weapon_m67.300.0.lost",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured",
       "tolerance": 0.1
     },
     {
       "expected": "no",
       "name": "cache.attacker.blast.weapon_m67.600.0.destroyed",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured"
     },
     {
       "expected": 44.7,
       "name": "cache.attacker.blast.weapon_m67.600.0.lost",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured",
       "tolerance": 0.1
     },
     {
+      "expected": "yes",
       "name": "cache.attacker.blast.weapon_rpg7.100.0.destroyed",
-      "reason": "the rocket never reached the cache: the probe saw hits=0 at every distance for both teams, so lost=0.0 is not a measurement",
-      "status": "pending"
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
+      "status": "measured"
     },
     {
+      "expected": 200.0,
       "name": "cache.attacker.blast.weapon_rpg7.100.0.lost",
-      "reason": "the rocket never reached the cache: the probe saw hits=0 at every distance for both teams, so lost=0.0 is not a measurement",
-      "status": "pending"
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
+      "status": "measured",
+      "tolerance": 0.1
     },
     {
+      "expected": "no",
       "name": "cache.attacker.blast.weapon_rpg7.300.0.destroyed",
-      "reason": "the rocket never reached the cache: the probe saw hits=0 at every distance for both teams, so lost=0.0 is not a measurement",
-      "status": "pending"
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
+      "status": "measured"
     },
     {
+      "expected": 166.8,
       "name": "cache.attacker.blast.weapon_rpg7.300.0.lost",
-      "reason": "the rocket never reached the cache: the probe saw hits=0 at every distance for both teams, so lost=0.0 is not a measurement",
-      "status": "pending"
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
+      "status": "measured",
+      "tolerance": 0.1
     },
     {
+      "expected": "no",
       "name": "cache.attacker.blast.weapon_rpg7.600.0.destroyed",
-      "reason": "the rocket never reached the cache: the probe saw hits=0 at every distance for both teams, so lost=0.0 is not a measurement",
-      "status": "pending"
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
+      "status": "measured"
     },
     {
+      "expected": 101.2,
       "name": "cache.attacker.blast.weapon_rpg7.600.0.lost",
-      "reason": "the rocket never reached the cache: the probe saw hits=0 at every distance for both teams, so lost=0.0 is not a measurement",
-      "status": "pending"
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
+      "status": "measured",
+      "tolerance": 0.1
     },
     {
+      "expected": "no",
       "name": "cache.attacker.bullet.weapon_m4a1.1200.0.destroyed",
-      "reason": "the attacker's bullet never reached the cache: the probe saw hits=0 at 200 and 1200 units (the attacker held weapon_mp5), so lost=0.0 is not a measurement",
-      "status": "pending"
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
+      "status": "measured"
     },
     {
+      "expected": 0.0,
       "name": "cache.attacker.bullet.weapon_m4a1.1200.0.lost",
-      "reason": "the attacker's bullet never reached the cache: the probe saw hits=0 at 200 and 1200 units (the attacker held weapon_mp5), so lost=0.0 is not a measurement",
-      "status": "pending"
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
+      "status": "measured",
+      "tolerance": 0.1
     },
     {
+      "expected": "no",
       "name": "cache.attacker.bullet.weapon_m4a1.200.0.destroyed",
-      "reason": "the attacker's bullet never reached the cache: the probe saw hits=0 at 200 and 1200 units (the attacker held weapon_mp5), so lost=0.0 is not a measurement",
-      "status": "pending"
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
+      "status": "measured"
     },
     {
+      "expected": 0.0,
       "name": "cache.attacker.bullet.weapon_m4a1.200.0.lost",
-      "reason": "the attacker's bullet never reached the cache: the probe saw hits=0 at 200 and 1200 units (the attacker held weapon_mp5), so lost=0.0 is not a measurement",
-      "status": "pending"
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
+      "status": "measured",
+      "tolerance": 0.1
     },
     {
       "name": "cache.attacker.fire.weapon_anm14.200.0.destroyed",
-      "reason": "the incendiary at 200 units never went off (no_detonation for both teams), so the try has no line",
+      "reason": "the incendiary created at 200 units never went off for either team (no_detonation, the probe saw hits=0 and traces=0), while at 50 units it burns; the cause is not found, so the try has no line",
       "status": "pending"
     },
     {
       "name": "cache.attacker.fire.weapon_anm14.200.0.lost",
-      "reason": "the incendiary at 200 units never went off (no_detonation for both teams), so the try has no line",
+      "reason": "the incendiary created at 200 units never went off for either team (no_detonation, the probe saw hits=0 and traces=0), while at 50 units it burns; the cause is not found, so the try has no line",
       "status": "pending"
     },
     {
       "expected": "yes",
       "name": "cache.attacker.fire.weapon_anm14.50.0.destroyed",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured"
     },
     {
       "expected": 200.0,
       "name": "cache.attacker.fire.weapon_anm14.50.0.lost",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured",
       "tolerance": 0.1
     },
     {
       "expected": "no",
       "name": "cache.attacker.fire.weapon_molotov.200.0.destroyed",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured"
     },
     {
       "expected": 185.4,
       "name": "cache.attacker.fire.weapon_molotov.200.0.lost",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured",
       "tolerance": 0.1
     },
     {
       "expected": "yes",
       "name": "cache.attacker.fire.weapon_molotov.50.0.destroyed",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured"
     },
     {
       "expected": 200.0,
       "name": "cache.attacker.fire.weapon_molotov.50.0.lost",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured",
       "tolerance": 0.1
     },
     {
       "expected": "no",
       "name": "cache.defender.blast.weapon_m67.100.0.destroyed",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured"
     },
     {
-      "expected": 150.3,
+      "expected": 0.0,
       "name": "cache.defender.blast.weapon_m67.100.0.lost",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured",
       "tolerance": 0.1
     },
     {
       "expected": "no",
       "name": "cache.defender.blast.weapon_m67.300.0.destroyed",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured"
     },
     {
-      "expected": 108.3,
+      "expected": 0.0,
       "name": "cache.defender.blast.weapon_m67.300.0.lost",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured",
       "tolerance": 0.1
     },
     {
       "expected": "no",
       "name": "cache.defender.blast.weapon_m67.600.0.destroyed",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured"
     },
     {
-      "expected": 44.7,
+      "expected": 0.0,
       "name": "cache.defender.blast.weapon_m67.600.0.lost",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured",
       "tolerance": 0.1
     },
     {
+      "expected": "no",
       "name": "cache.defender.blast.weapon_rpg7.100.0.destroyed",
-      "reason": "the rocket never reached the cache: the probe saw hits=0 at every distance for both teams, so lost=0.0 is not a measurement",
-      "status": "pending"
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
+      "status": "measured"
     },
     {
+      "expected": 0.0,
       "name": "cache.defender.blast.weapon_rpg7.100.0.lost",
-      "reason": "the rocket never reached the cache: the probe saw hits=0 at every distance for both teams, so lost=0.0 is not a measurement",
-      "status": "pending"
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
+      "status": "measured",
+      "tolerance": 0.1
     },
     {
+      "expected": "no",
       "name": "cache.defender.blast.weapon_rpg7.300.0.destroyed",
-      "reason": "the rocket never reached the cache: the probe saw hits=0 at every distance for both teams, so lost=0.0 is not a measurement",
-      "status": "pending"
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
+      "status": "measured"
     },
     {
+      "expected": 0.0,
       "name": "cache.defender.blast.weapon_rpg7.300.0.lost",
-      "reason": "the rocket never reached the cache: the probe saw hits=0 at every distance for both teams, so lost=0.0 is not a measurement",
-      "status": "pending"
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
+      "status": "measured",
+      "tolerance": 0.1
     },
     {
+      "expected": "no",
       "name": "cache.defender.blast.weapon_rpg7.600.0.destroyed",
-      "reason": "the rocket never reached the cache: the probe saw hits=0 at every distance for both teams, so lost=0.0 is not a measurement",
-      "status": "pending"
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
+      "status": "measured"
     },
     {
+      "expected": 0.0,
       "name": "cache.defender.blast.weapon_rpg7.600.0.lost",
-      "reason": "the rocket never reached the cache: the probe saw hits=0 at every distance for both teams, so lost=0.0 is not a measurement",
-      "status": "pending"
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
+      "status": "measured",
+      "tolerance": 0.1
     },
     {
       "expected": "no",
       "name": "cache.defender.bullet.weapon_m4a1.1200.0.destroyed",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured"
     },
     {
       "expected": 0.0,
       "name": "cache.defender.bullet.weapon_m4a1.1200.0.lost",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured",
       "tolerance": 0.1
     },
     {
       "expected": "no",
       "name": "cache.defender.bullet.weapon_m4a1.200.0.destroyed",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured"
     },
     {
       "expected": 0.0,
       "name": "cache.defender.bullet.weapon_m4a1.200.0.lost",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured",
       "tolerance": 0.1
     },
     {
       "name": "cache.defender.fire.weapon_anm14.200.0.destroyed",
-      "reason": "the incendiary at 200 units never went off (no_detonation for both teams), so the try has no line",
+      "reason": "the incendiary created at 200 units never went off for either team (no_detonation, the probe saw hits=0 and traces=0), while at 50 units it burns; the cause is not found, so the try has no line",
       "status": "pending"
     },
     {
       "name": "cache.defender.fire.weapon_anm14.200.0.lost",
-      "reason": "the incendiary at 200 units never went off (no_detonation for both teams), so the try has no line",
+      "reason": "the incendiary created at 200 units never went off for either team (no_detonation, the probe saw hits=0 and traces=0), while at 50 units it burns; the cause is not found, so the try has no line",
       "status": "pending"
     },
     {
-      "expected": "yes",
+      "expected": "no",
       "name": "cache.defender.fire.weapon_anm14.50.0.destroyed",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured"
     },
     {
-      "expected": 200.0,
+      "expected": 0.0,
       "name": "cache.defender.fire.weapon_anm14.50.0.lost",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured",
       "tolerance": 0.1
     },
     {
       "expected": "no",
       "name": "cache.defender.fire.weapon_molotov.200.0.destroyed",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured"
     },
     {
-      "expected": 185.4,
+      "expected": 0.0,
       "name": "cache.defender.fire.weapon_molotov.200.0.lost",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured",
       "tolerance": 0.1
     },
     {
-      "expected": "yes",
+      "expected": "no",
       "name": "cache.defender.fire.weapon_molotov.50.0.destroyed",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured"
     },
     {
-      "expected": 200.0,
+      "expected": 0.0,
       "name": "cache.defender.fire.weapon_molotov.50.0.lost",
-      "reason": "the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured",
       "tolerance": 0.1
     },
     {
       "expected": 200.0,
       "name": "cache_health",
-      "reason": "the starting health of every try in the cache tries of build-01M9EN65MP1QF1SYHTV7X0H49E (builder sha-37ec932365e4), 2 tries each",
+      "reason": "the starting health of every try in the cache tries of build-01M9EPP66FDVP9PY22YS13NNVV (builder sha-37ec932365e4), 2 tries each",
       "status": "measured",
       "tolerance": 0
     },
