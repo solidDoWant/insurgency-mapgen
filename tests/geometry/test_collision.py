@@ -224,3 +224,34 @@ def test_player_clip_faces_hold_a_player_up_but_do_not_block_sight() -> None:
     assert mesh.floor_below([(32, 32, 100), (200, 32, 100)]).tolist() == [64.0, 0.0]
     without = CollisionMesh(vertices, faces)
     assert not without.visible((-10, 32, 32), (100, 32, 32))
+
+
+def _clip_box_mesh(no_floor: bool = False) -> CollisionMesh:
+    clip = mesh_from_brushes([box_planes((0, 0, 0), (64, 64, 64))])
+    count = len(clip.faces)
+    return CollisionMesh(
+        clip.vertices,
+        clip.faces,
+        clip_faces=np.ones(count, dtype=np.bool_),
+        no_floor_faces=np.full(count, no_floor, dtype=np.bool_),
+    )
+
+
+def test_a_player_cannot_walk_through_player_clip_though_sight_passes() -> None:
+    mesh = _clip_box_mesh()
+    assert mesh.visible((-10, 32, 32), (100, 32, 32))
+    assert not mesh.walkable((-10, 32, 32), (100, 32, 32))
+    assert mesh.walkable((-10, 100, 32), (100, 100, 32))
+
+
+def test_a_player_cannot_walk_through_a_solid_wall() -> None:
+    wall = mesh_from_brushes([box_planes((0, 0, 0), (64, 64, 64))])
+    assert not wall.walkable((-10, 32, 32), (100, 32, 32))
+    assert wall.walkable_many([[(-10, 100, 32), (100, 100, 32)], [(-10, 32, 32), (100, 32, 32)]]).tolist() == [
+        True,
+        False,
+    ]
+
+
+def test_a_surface_a_player_falls_through_does_not_stop_walking() -> None:
+    assert _clip_box_mesh(no_floor=True).walkable((-10, 32, 32), (100, 32, 32))
