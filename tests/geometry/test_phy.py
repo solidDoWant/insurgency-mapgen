@@ -258,3 +258,28 @@ def test_a_packed_physics_model_is_found_whatever_the_case_of_its_name(tmp_path:
     prop = StaticProp("models\\Props\\Crate.mdl", Vec(0, 0, 0), Angle(0, 0, 0), solidity=6)
     mesh = load_collision_mesh(packed_map(tmp_path, prop, {"Models/PROPS/crate.PHY": CUBE}))
     assert not mesh.visible(*ACROSS)
+
+
+def map_with_dynamic_prop(tmp_path: Path, classname: str, **keys: str) -> Path:
+    bsp = BSP(BOX)
+    bsp.ents.create_ent(classname=classname, model="models/props/crate.mdl", origin="0 0 0", **keys)
+    path = tmp_path / "dynamic.bsp"
+    bsp.save(str(path))
+    return path
+
+
+@pytest.mark.parametrize("classname", ["prop_dynamic", "prop_dynamic_override", "Prop_Dynamic"])
+def test_a_dynamic_prop_with_a_solid_type_blocks_sight(tmp_path: Path, classname: str) -> None:
+    path = map_with_dynamic_prop(tmp_path, classname, solid="6")
+    assert not load_collision_mesh(path, models_dir(tmp_path)).visible(*ACROSS)
+
+
+@pytest.mark.parametrize("keys", [{"solid": "0"}, {}, {"solid": "x"}])
+def test_a_dynamic_prop_that_is_not_solid_is_left_out(tmp_path: Path, keys: dict[str, str]) -> None:
+    path = map_with_dynamic_prop(tmp_path, "prop_dynamic", **keys)
+    assert load_collision_mesh(path, models_dir(tmp_path)).visible(*ACROSS)
+
+
+def test_a_physics_prop_is_left_out_whatever_its_solid_type(tmp_path: Path) -> None:
+    path = map_with_dynamic_prop(tmp_path, "prop_physics", solid="6")
+    assert load_collision_mesh(path, models_dir(tmp_path)).visible(*ACROSS)
