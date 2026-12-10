@@ -117,6 +117,7 @@ Run `make help` for the full list of commands. The ones you need most:
 - `make fmt`: format the code and sort the imports.
 - `make lint`: run ruff, mypy in strict mode, shellcheck and the repository checks. It reports every failure before it stops.
 - `make test`: run the unit and property tests, and the tests of the scripts. Its steps print their times, and pytest lists the 10 slowest tests. A plain `pytest` selects the same tests. It leaves out the `corpus` and `service` tests; the `service` tests send real builds to the build service. Pass `-m corpus` or `-m service` to run them, and set `MAPGEN_LIVE_TESTS=1` (see "Live tests").
+- `MAPGEN_HULL_LINK_WORKERS=N` caps the processes that build hull links to `N`. Unset, the pool is sized from the CPUs and memory the container allows. CI sets it to 1 on every test stage, because the stages share one 12 GiB Docker VM. An explicit `processes` argument still wins.
 - `make corpus-check`: run the corpus tests on the official maps. It needs `MAPGEN_LIVE_TESTS=1`. Set `MAPS` to run only some maps, for example `make corpus-check MAPS="ministry_coop"`.
 - `make corpus-ranges`: write `src/mapgen/generate/corpus_ranges.json` again from the corpus. The Director and Builder prompts quote these ranges. The file holds only numbers, metric keys and corpus map names, and the sha256 of the corpus `MANIFEST.json`. A corpus test fails when that sha256 differs from the corpus. Run the target on the VM and commit the file.
 
