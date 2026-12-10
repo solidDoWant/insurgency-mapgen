@@ -15,6 +15,7 @@ from mapgen.geometry.collision import (
     mesh_from_brushes,
     toggle_brushes,
     unknown_brush_classes,
+    water_volumes,
 )
 
 BOX = Path(__file__).parent.parent / "fixtures" / "fixture_box" / "fixture_box.bsp"
@@ -153,3 +154,14 @@ def test_displacement_collision_flags_decide_standing_and_sight(pad: str, stands
     floor = float(mesh.floor_below([(x, -384.0, 40.0)])[0])
     assert (abs(floor) < 1.0) is stands
     assert mesh.visible((x, -384.0, 40.0), (x, -384.0, -8.0)) is (not stops_bullet)
+
+
+def test_water_is_listed_as_a_volume_and_a_floor_query_reaches_its_bottom() -> None:
+    # The pool of the rules fixture: a 256 by 96 box from the ground up to 48 units.
+    volumes = water_volumes(BSP(RULES_BSP))
+    assert [(v.kind, v.low, v.high) for v in volumes] == [("water", (-128.0, 384.0, 0.0), (128.0, 480.0, 48.0))]
+    assert abs(float(load_collision_mesh(RULES_BSP).floor_below([(0.0, 432.0, 60.0)])[0])) < 1.0
+
+
+def test_a_map_without_water_has_no_water_volumes() -> None:
+    assert water_volumes(BSP(BOX)) == []

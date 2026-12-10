@@ -44,6 +44,7 @@ What goes into the mesh:
 - ``prop_dynamic`` and ``prop_dynamic_override`` entities with a non-zero ``solid`` key, placed like static
   props where they stand at the start of the round. ``prop_physics*`` stay out: the game removes some of them at
   load by a rule not known here.
+- Water and slime brushes are not in the mesh: a player wades through them. ``water_volumes`` lists them as boxes.
 - On request (``player_clip``), the player clip brushes that block no sight,
   marked as clip faces: a player stands on them (clip ramps over stairs and
   rubble), so the floor queries use them, but sight passes through them.
@@ -412,6 +413,49 @@ def _brush_polygons(brush: BrushPlanes) -> list[NDArray[np.float64]]:
         order = np.lexsort((np.linalg.norm(offsets, axis=1), np.arctan2(offsets @ axis_v, offsets @ axis_u)))
         polygons.append(on_plane[order])
     return polygons
+
+
+@dataclass(frozen=True)
+class WaterVolume:
+    """The bounding box of one water or slime brush. Players wade through it, so it is open for collision (the mesh
+    leaves it out and a floor query reaches the bottom); a model that slows movement reads the boxes."""
+
+    kind: str
+    low: tuple[float, float, float]
+    high: tuple[float, float, float]
+
+
+def _brush_box(brush: BrushPlanes) -> tuple[NDArray[np.float64], NDArray[np.float64]] | None:
+    """The bounding box of a convex brush, or None when its planes do not close a volume."""
+    count = len(brush.dists)
+    if count < 4:
+        return None
+    triples = np.array(list(itertools.combinations(range(count), 3)), dtype=np.intp)
+    matrices = brush.normals[triples]
+    solvable = np.abs(np.linalg.det(matrices)) > 1e-9
+    if not solvable.any():
+        return None
+    points = np.linalg.solve(matrices[solvable], brush.dists[triples[solvable]][..., None])[..., 0]
+    points = points[np.all(points @ brush.normals.T <= brush.dists + _PLANE_EPSILON, axis=1)]
+    if len(points) == 0:
+        return None
+    return points.min(axis=0), points.max(axis=0)
+
+
+def _round3(point: NDArray[np.float64]) -> tuple[float, float, float]:
+    return (round(float(point[0]), 3), round(float(point[1]), 3), round(float(point[2]), 3))
+
+
+def water_volumes(bsp: BSP) -> list[WaterVolume]:
+    """The water and slime brushes of the world (outside the 3D skybox) as boxes, sorted."""
+    found = []
+    for kind, contents in (("water", BSPContents.WATER), ("slime", BSPContents.SLIME)):
+        for brush in collision_brushes(bsp, contents, BLOCKING_CONTENTS):
+            box = _brush_box(brush)
+            if box is not None:
+                low, high = box
+                found.append(WaterVolume(kind, _round3(low), _round3(high)))
+    return sorted(set(found), key=lambda v: (v.kind, v.low, v.high))
 
 
 def unknown_brush_classes(bsp: BSP) -> dict[str, int]:
