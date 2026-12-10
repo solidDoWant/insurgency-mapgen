@@ -9,15 +9,16 @@ What goes into the mesh:
 
 - Brushes of the world model (world brushes and ``func_detail``, which the
   compiler merges into the world), and of the brush entities in
-  ``SOLID_BRUSH_ENTITIES`` (class names match in any case, as in the game). A
+  ``SOLID_BRUSH_ENTITIES`` (class names match in any case, as in the game). Breakables and glass
+  (``func_breakable``, ``func_breakable_surf``) are in as they stand at the start of the round; breaking them later
+  is not modelled. A
   brush entity that is not solid when the round starts is left out (``starts_solid``: a ``func_brush`` that is
   "never solid" or a toggle with ``StartDisabled``, and a ``func_wall_toggle`` that starts invisible);
   ``toggle_brushes`` lists the toggleable ones with their start state. A ``func_lod`` whose
   ``Solid`` is "not solid" are left out. Doors (``DOOR_BRUSH_ENTITIES``, and the ``prop_door_rotating`` model) go in
   closed, where they stand; a ``func_door`` with "Starts Open" is moved along its ``movedir`` (read as angles) by
   its size in that direction minus ``lip`` (not confirmed in game). Every other brush entity is left out:
-  triggers, spawn and capture zones, breakables and glass
-  (``func_breakable_surf``); ``LEFT_OUT_BRUSH_ENTITIES`` names the classes
+  triggers and spawn and capture zones; ``LEFT_OUT_BRUSH_ENTITIES`` names the classes
   known to be left out.
 - Only brushes whose contents include one of ``BLOCKING_CONTENTS``: solid,
   window, grate and opaque. Player and NPC clip, area portals and empty brushes
@@ -79,7 +80,10 @@ from mapgen.model.bsp_file import open_bsp
 
 BLOCKING_CONTENTS = BSPContents.SOLID | BSPContents.WINDOW | BSPContents.GRATE | BSPContents.OPAQUE
 SKIPPED_SIDE_FLAGS = SurfFlags.SKYBOX_2D | SurfFlags.SKYBOX_3D
-SOLID_BRUSH_ENTITIES = frozenset({"func_brush", "func_lod", "func_wall", "func_wall_toggle"})
+# func_breakable and func_breakable_surf (glass) are solid until shots break them; breaking them later is not modelled.
+SOLID_BRUSH_ENTITIES = frozenset(
+    {"func_breakable", "func_breakable_surf", "func_brush", "func_lod", "func_wall", "func_wall_toggle"}
+)
 # Doors are solid where they stand when the round starts (closed). Only a ``func_door`` can start open.
 DOOR_BRUSH_ENTITIES = frozenset({"func_door", "func_door_rotating"})
 _DOOR_STARTS_OPEN = 1
@@ -90,8 +94,6 @@ LEFT_OUT_BRUSH_ENTITIES = frozenset(
     {
         "func_areaportal",
         "func_areaportalwindow",
-        "func_breakable",
-        "func_breakable_surf",
         "func_button",
         "func_clip_vphysics",
         "func_dustcloud",
