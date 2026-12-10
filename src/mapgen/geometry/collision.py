@@ -41,6 +41,9 @@ What goes into the mesh:
   (``hull_min``, ``hull_max`` of the ``.mdl``, read by srctools), placed like
   the prop. A model file is read from the models directory when it has one, else from the map's own
   pakfile (custom models a community map packs). Without either, rays pass through the prop.
+- ``prop_dynamic`` and ``prop_dynamic_override`` entities with a non-zero ``solid`` key, placed like static
+  props where they stand at the start of the round. ``prop_physics*`` stay out: the game removes some of them at
+  load by a rule not known here.
 - On request (``player_clip``), the player clip brushes that block no sight,
   marked as clip faces: a player stands on them (clip ramps over stairs and
   rubble), so the floor queries use them, but sight passes through them.
@@ -63,7 +66,7 @@ from srctools import Entity
 from srctools.bsp import BSP, BSP_LUMPS, Brush, StaticProp
 from srctools.const import BSPContents, SurfFlags
 from srctools.filesys import FileSystem, RawFileSystem, ZipFileSystem
-from srctools.math import Matrix, Vec
+from srctools.math import Angle, Matrix, Vec
 from srctools.mdl import Model
 
 from mapgen.geometry.displacement import NO_HULL_COLLISION, NO_RAY_COLLISION, read_displacements
@@ -560,11 +563,44 @@ def _hull_box(bsp: BSP, models_root: Path | None, model: str) -> list[ConvexPiec
     return [ConvexPiece(np.asarray(hull.vertices, np.float64), np.asarray(hull.faces, np.int64))]
 
 
+# Entities that place a model with a ``solid`` key: solid at the start of the round when the key is not 0.
+_DYNAMIC_PROP_CLASSES = frozenset({"prop_dynamic", "prop_dynamic_override"})
+
+
+def dynamic_props(bsp: BSP) -> list[StaticProp]:
+    """The ``prop_dynamic`` and ``prop_dynamic_override`` entities as props placed where they stand at the start
+    of the round, with their ``solid`` key as the solidity. A missing or malformed key means not solid."""
+    props = []
+    for entity in bsp.ents.entities:
+        if entity["classname", ""].lower() not in _DYNAMIC_PROP_CLASSES or not entity["model", ""]:
+            continue
+        try:
+            solidity = int(entity["solid", "0"].strip() or 0)
+        except ValueError:
+            continue
+        if solidity:
+            scale = entity["modelscale", "1"].strip()
+            try:
+                factor = float(scale)
+            except ValueError:
+                factor = 1.0
+            props.append(
+                StaticProp(
+                    entity["model"],
+                    Vec.from_str(entity["origin", "0 0 0"]),
+                    Angle.from_str(entity["angles", "0 0 0"]),
+                    solidity=solidity,
+                    scaling=factor if np.isfinite(factor) and factor > 0 else 1.0,
+                )
+            )
+    return props
+
+
 def static_prop_models(bsp: BSP, models_root: Path) -> list[Path]:
     """The ``.phy`` files that the map's solid static props read under
     ``models_root``, each once, sorted."""
     found: set[Path] = set()
-    for prop in bsp.props:
+    for prop in [*bsp.props, *dynamic_props(bsp)]:
         if prop.solidity:
             suffix = ".mdl" if prop.solidity == SOLID_BBOX else ".phy"
             path = _model_file(models_root, prop.model, suffix)
@@ -580,7 +616,7 @@ def static_prop_pieces(bsp: BSP, models_root: Path | None) -> Iterator[tuple[NDA
     model's hull; other props without a ``.phy`` are left out."""
     shapes: dict[tuple[str, bool], list[ConvexPiece]] = {}
     sky = sky_areas(bsp)
-    for prop in bsp.props:
+    for prop in [*bsp.props, *dynamic_props(bsp)]:
         if not prop.solidity or sky.holds_point(prop.origin):
             continue
         key = (prop.model, prop.solidity == SOLID_BBOX)
