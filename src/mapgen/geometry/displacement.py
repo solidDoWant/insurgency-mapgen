@@ -25,8 +25,12 @@ from numpy.typing import NDArray
 from srctools.bsp import BSP, BSP_LUMPS
 
 # ddispinfo_t is 176 bytes; only its leading fields are read:
-# startPosition (3 floats), DispVertStart, DispTriStart, power, minTess,
+# startPosition (3 floats), DispVertStart, DispTriStart, power, minTess (the collision flags),
 # smoothingAngle, contents, MapFace.
+# vbsp stores the Hammer collision flags in the ``minTess`` field; the engine's other bits are not flags.
+NO_PHYSICS_COLLISION = 2
+NO_HULL_COLLISION = 4
+NO_RAY_COLLISION = 8
 _DISPINFO_SIZE = 176
 _DISPINFO_HEAD = struct.Struct("<3fiiiifiH")
 # CDispVert: offset direction (3 floats), offset distance, alpha.
@@ -44,13 +48,14 @@ class DisplacementError(ValueError):
 class Displacement:
     """One displacement: its face's index, the face's corners from the start
     corner on, the displaced grid (row-major, ``size`` by ``size``) and the
-    largest distance any grid point moved."""
+    largest distance any grid point moved. ``flags`` holds the ``NO_*_COLLISION`` bits Hammer set."""
 
     face: int
     corners: NDArray[np.float64]
     vertices: NDArray[np.float64]
     size: int
     max_offset: float
+    flags: int = 0
 
     def triangles(self) -> NDArray[np.int64]:
         """Vertex indices of the grid's triangles, two per cell."""
@@ -73,7 +78,7 @@ def read_displacements(bsp: BSP) -> list[Displacement]:
     offsets = np.frombuffer(verts, dtype="<f4").reshape(vert_count, 5).astype(np.float64)
     result = []
     for index in range(len(info) // _DISPINFO_SIZE):
-        sx, sy, sz, vert_start, _tri_start, power, _min_tess, _smoothing, _contents, face_index = (
+        sx, sy, sz, vert_start, _tri_start, power, min_tess, _smoothing, _contents, face_index = (
             _DISPINFO_HEAD.unpack_from(info, index * _DISPINFO_SIZE)
         )
         if not _MIN_POWER <= power <= _MAX_POWER:
@@ -93,7 +98,16 @@ def read_displacements(bsp: BSP) -> list[Displacement]:
         grid = offsets[vert_start : vert_start + size * size]
         vertices = displaced_grid(corners, grid, size)
         max_offset = float(np.max(np.abs(grid[:, 3]) * np.linalg.norm(grid[:, :3], axis=1)))
-        result.append(Displacement(face_index, corners, vertices, size, max_offset))
+        result.append(
+            Displacement(
+                face_index,
+                corners,
+                vertices,
+                size,
+                max_offset,
+                min_tess & (NO_PHYSICS_COLLISION | NO_HULL_COLLISION | NO_RAY_COLLISION),
+            )
+        )
     return result
 
 

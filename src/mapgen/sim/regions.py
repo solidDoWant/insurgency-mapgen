@@ -569,6 +569,7 @@ def write_mesh(path: Path, mesh: CollisionMesh) -> None:
             "prop_faces": mesh.prop_faces,
             "clip_faces": mesh.clip_faces,
             "sheet_faces": mesh.sheet_faces,
+            "no_floor_faces": mesh.no_floor_faces,
         },
     )
 
@@ -643,7 +644,10 @@ def _read_mesh(path: Path) -> CollisionMesh:
     sheets = arrays.get("sheet_faces")  # absent: no displacement
     if sheets is not None and (sheets.dtype != np.bool_ or sheets.shape != (len(faces),)):
         raise RegionError(f"{path}: the displacement face marks have the wrong shape or type")
-    return CollisionMesh(vertices, faces, marks, clips, sheets)
+    no_floor = arrays.get("no_floor_faces")  # absent in older exports: every face is floor
+    if no_floor is not None and (no_floor.dtype != np.bool_ or no_floor.shape != (len(faces),)):
+        raise RegionError(f"{path}: the no-floor face marks have the wrong shape or type")
+    return CollisionMesh(vertices, faces, marks, clips, sheets, no_floor_faces=no_floor)
 
 
 def load_exported_sources(folder: Path, names: Collection[str] = STOCK_MAPS) -> dict[str, RegionSource]:

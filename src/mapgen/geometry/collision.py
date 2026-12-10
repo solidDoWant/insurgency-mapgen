@@ -26,7 +26,10 @@ What goes into the mesh:
 - Nothing inside the 3D skybox: the area that holds a ``sky_camera`` is not playable space, so its brushes,
   displacements and props are dropped (``SkyAreas``).
 - Displacements (terrain), every one outside the skybox, as the triangles of their displaced
-  grid (``mapgen.geometry.displacement``).
+  grid (``mapgen.geometry.displacement``). A displacement flagged "no hull collision" is a surface the
+  player falls through but a bullet still stops at: it stays in the mesh and is marked in ``no_floor_faces``,
+  which the floor queries skip. One flagged "no ray collision" is ground a player stands on but sight passes
+  through, so it is a clip face. One with both flags is left out. "No physics collision" changes neither.
 
 - Static props whose solidity is not 0 (not solid) and whose model has a
   ``.phy`` physics file next to its ``.mdl``, when the caller gives the
@@ -61,7 +64,7 @@ from srctools.filesys import RawFileSystem
 from srctools.math import Matrix, Vec
 from srctools.mdl import Model
 
-from mapgen.geometry.displacement import read_displacements
+from mapgen.geometry.displacement import NO_HULL_COLLISION, NO_RAY_COLLISION, read_displacements
 from mapgen.geometry.phy import ConvexPiece, read_phy_file
 from mapgen.model.bsp_file import open_bsp
 
@@ -551,19 +554,25 @@ def load_collision_mesh(bsp_path: Path, models_root: Path | None = None, *, play
     brushes = mesh_from_brushes(collision_brushes(bsp))
     parts = [(brushes.vertices, brushes.faces)]
     sky = sky_areas(bsp)
-    parts += [
-        (disp.vertices, disp.triangles())
-        for disp in read_displacements(bsp)
-        if not sky.holds_box(disp.vertices.min(axis=0), disp.vertices.max(axis=0))
-    ]
+    sight_disps = []
+    ground_disps = []
+    for disp in read_displacements(bsp):
+        if sky.holds_box(disp.vertices.min(axis=0), disp.vertices.max(axis=0)):
+            continue
+        if disp.flags & NO_RAY_COLLISION:
+            if not disp.flags & NO_HULL_COLLISION:
+                ground_disps.append((disp.vertices, disp.triangles()))
+        else:
+            sight_disps.append(disp)
+    parts += [(disp.vertices, disp.triangles()) for disp in sight_disps]
     sheets = len(brushes.faces), len(_merge(parts).faces)
     world = _merge(parts)
     props = [] if models_root is None else list(static_prop_pieces(bsp, models_root))
     solid = _merge(parts + props)
-    clips = []
+    clips = list(ground_disps)
     if player_clip:
         clip = mesh_from_brushes(collision_brushes(bsp, BSPContents.PLAYER_CLIP, BLOCKING_CONTENTS))
-        clips = [(clip.vertices, clip.faces)]
+        clips.append((clip.vertices, clip.faces))
     merged = _merge(parts + props + clips)
     count = len(merged.faces)
     prop_faces = np.zeros(count, dtype=np.bool_)
@@ -572,7 +581,17 @@ def load_collision_mesh(bsp_path: Path, models_root: Path | None = None, *, play
     clip_faces[len(solid.faces) :] = True
     sheet_faces = np.zeros(count, dtype=np.bool_)
     sheet_faces[sheets[0] : sheets[1]] = True
-    return CollisionMesh(merged.vertices, merged.faces, prop_faces, clip_faces, sheet_faces)
+    ground_faces = sum(len(tris) for _, tris in ground_disps)
+    sheet_faces[len(solid.faces) : len(solid.faces) + ground_faces] = True
+    no_floor_faces = np.zeros(count, dtype=np.bool_)
+    start = sheets[0]
+    for disp in sight_disps:
+        end = start + len(disp.triangles())
+        no_floor_faces[start:end] = bool(disp.flags & NO_HULL_COLLISION)
+        start = end
+    return CollisionMesh(
+        merged.vertices, merged.faces, prop_faces, clip_faces, sheet_faces, no_floor_faces=no_floor_faces
+    )
 
 
 def _marks(marks: ArrayLike | None, count: int, name: str) -> NDArray[np.bool_]:
@@ -595,24 +614,31 @@ class CollisionMesh:
         prop_faces: ArrayLike | None = None,
         clip_faces: ArrayLike | None = None,
         sheet_faces: ArrayLike | None = None,
+        *,
+        no_floor_faces: ArrayLike | None = None,
     ) -> None:
         """`prop_faces` marks, per face, the faces that come from static props (none when left out);
         `clip_faces` the faces of player clip, which a player stands on but which do not block sight (none when
         left out). Sight and `inside_solid` use every face but those; `floor_below` uses every face.
         `sheet_faces` marks the faces of displacements: open surfaces, wound either way, where every other face
-        bounds a closed solid and faces out of it."""
+        bounds a closed solid and faces out of it.
+        `no_floor_faces` marks faces that stop sight but that a player falls through: `floor_below` skips them."""
         self.vertices = np.asarray(vertices, dtype=np.float64).reshape(-1, 3)
         self.faces = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
         self.prop_faces = _marks(prop_faces, len(self.faces), "prop_faces")
         self.clip_faces = _marks(clip_faces, len(self.faces), "clip_faces")
         self.sheet_faces = _marks(sheet_faces, len(self.faces), "sheet_faces")
+        self.no_floor_faces = _marks(no_floor_faces, len(self.faces), "no_floor_faces")
         self._sight_faces = self.faces[~self.clip_faces]
         self._mesh = trimesh.Trimesh(self.vertices, self._sight_faces, process=False, validate=False)
         self._intersector = trimesh.ray.ray_pyembree.RayMeshIntersector(self._mesh) if len(self._sight_faces) else None
         self._ground_intersector = self._intersector
-        if self.clip_faces.any():
-            ground = trimesh.Trimesh(self.vertices, self.faces, process=False, validate=False)
+        ground_faces = self.faces[~self.no_floor_faces]
+        if (self.clip_faces.any() or self.no_floor_faces.any()) and len(ground_faces):
+            ground = trimesh.Trimesh(self.vertices, ground_faces, process=False, validate=False)
             self._ground_intersector = trimesh.ray.ray_pyembree.RayMeshIntersector(ground)
+        elif self.no_floor_faces.any():
+            self._ground_intersector = None
 
     def visible(self, a: ArrayLike, b: ArrayLike) -> bool:
         """Whether the segment from a to b crosses no part of the mesh."""
