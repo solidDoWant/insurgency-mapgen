@@ -1364,7 +1364,7 @@ class JaxCheckpointRules:
         zone_step = jnp.where(attackers == 0, -progress, jnp.where(defenders == 0, TICK / capture, 0.0))
         progress = jnp.where(taking, progress + jnp.where(self._is_cache[stage], cache_step, zone_step), progress)
         if "cache_hit" in core:
-            # A launcher hit on an area of the active cache destroys it (`mapgen.sim.jaxexplosives`).
+            # An attacker's launcher hit on an area of the active cache destroys it (`mapgen.sim.jaxexplosives`).
             blown = (
                 self._is_cache[stage] & (core["cache_hit"] >= 0) & self._zone[stage][jnp.maximum(core["cache_hit"], 0)]
             )

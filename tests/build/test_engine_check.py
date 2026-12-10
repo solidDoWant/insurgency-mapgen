@@ -372,19 +372,17 @@ def test_a_check_without_the_cache_option_plans_no_cache_run() -> None:
     assert not [name for name in _runs(plan(WEAPONS)) if name.startswith("cache")]
 
 
-def test_the_cache_runs_damage_a_cache_from_a_security_puppet_and_from_an_insurgent_one() -> None:
+def test_the_only_cache_run_damages_a_cache_with_a_security_puppet_s_explosives_and_fire() -> None:
+    # Only the defending side has caches, only the attackers damage them, and bullets do no damage to one.
     runs = _runs(plan(WEAPONS, cache=True))
-    attacker, defender = runs["cache-attacker"], runs["cache-defender"]
-    assert (attacker.puppets, attacker.insurgent_puppets) == (1, 0)
-    assert (defender.puppets, defender.insurgent_puppets) == (0, 1)
-    for run in (attacker, defender):
-        convars = _convars(run)
-        assert convars["mapgen_puppet_measure_steps"] == "cache"
-        assert convars["mapgen_puppet_measure_cache_blast"] == "weapon_m67=grenade_m67,weapon_rpg7=rocket_rpg7"
-        assert (
-            convars["mapgen_puppet_measure_cache_fire"] == "weapon_molotov=grenade_molotov,weapon_anm14=grenade_anm14"
-        )
-        assert convars["mapgen_puppet_measure_cache_bullet"] == "weapon_m4a1"
+    assert sorted(name for name in runs if name.startswith("cache")) == ["cache-attacker"]
+    attacker = runs["cache-attacker"]
+    assert attacker.puppets == 1
+    convars = _convars(attacker)
+    assert convars["mapgen_puppet_measure_steps"] == "cache"
+    assert convars["mapgen_puppet_measure_cache_blast"] == "weapon_m67=grenade_m67,weapon_rpg7=rocket_rpg7"
+    assert convars["mapgen_puppet_measure_cache_fire"] == "weapon_molotov=grenade_molotov,weapon_anm14=grenade_anm14"
+    assert "mapgen_puppet_measure_cache_bullet" not in convars
 
 
 def test_the_two_measure_lanes_differ_by_at_most_their_largest_step() -> None:

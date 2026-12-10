@@ -57,9 +57,9 @@ FAILING = ("mismatch", "missing", "no_data", "now_passes", "teammate_never_in_li
 AIM = "aim"
 AIM_RANGE = "aim_range"
 FIRE_CONTROL = "fire_control"
-# The engine check's cache runs (``mapgen.build.engine_check``) and the values that only they measure. The gate runs
+# The engine check's cache run (``mapgen.build.engine_check``) and the values that only it measures. The gate runs
 # on the standard library alone, so the names are kept here rather than imported from that module.
-CACHE_RUNS = ("cache-attacker", "cache-defender")
+CACHE_RUNS = ("cache-attacker",)
 CACHE_HEALTH = "cache_health"
 CACHE_PREFIX = "cache."
 

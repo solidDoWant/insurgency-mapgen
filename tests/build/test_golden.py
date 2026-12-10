@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from mapgen.build.engine_check import CACHE_ATTACKER_RUN, CACHE_DEFENDER_RUN
+from mapgen.build.engine_check import CACHE_ATTACKER_RUN
 from mapgen.build.golden import CACHE_RUNS, GoldenError, compare, main
 
 GOLDEN_FILE = Path(__file__).resolve().parents[1] / "fixtures" / "engine_golden.json"
@@ -444,7 +444,7 @@ def test_a_check_without_the_cache_runs_still_fails_a_missing_value_that_is_not_
 
 
 def test_the_cache_run_names_are_the_runs_of_the_engine_check() -> None:
-    assert set(CACHE_RUNS) == {CACHE_ATTACKER_RUN, CACHE_DEFENDER_RUN}
+    assert set(CACHE_RUNS) == {CACHE_ATTACKER_RUN}
 
 
 def test_the_command_line_check_leaves_out_the_cache_values_only_when_told(tmp_path: Path) -> None:

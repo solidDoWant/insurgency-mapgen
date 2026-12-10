@@ -17,7 +17,6 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 PLAN: dict[str, dict[str, tuple[int, ...]]] = {
     "blast": {"weapon_m67": (100, 300, 600), "weapon_rpg7": (100, 300, 600)},
     "fire": {"weapon_molotov": (50, 200), "weapon_anm14": (50, 200)},
-    "bullet": {"weapon_m4a1": (200, 1200)},
 }
 
 
@@ -25,7 +24,7 @@ def cache_line(**changes: str) -> str:
     fields = {
         "map": "m",
         "uid": "2",
-        "team": "defender",
+        "team": "attacker",
         "weapon": "weapon_m67",
         "cause": "blast",
         "distance": "100",
@@ -41,27 +40,17 @@ def read(lines: list[str]) -> dict[str, object]:
     return read_measurements(lines, CLASSES)
 
 
-def test_a_cache_row_gives_the_median_loss_of_each_team_cause_weapon_and_distance() -> None:
+def test_a_cache_row_gives_the_median_loss_of_each_cause_weapon_and_distance() -> None:
     lines = [
         cache_line(lost="100"),
         cache_line(lost="140", seconds="3"),
         cache_line(lost="200"),
-        cache_line(team="attacker", lost="90"),
+        cache_line(distance="300", lost="90"),
         cache_line(cause="fire", weapon="weapon_molotov", distance="50", seconds="15", lost="60"),
     ]
     assert read(lines)["cache"] == [
         {
             "team": "attacker",
-            "cause": "blast",
-            "weapon": "weapon_m67",
-            "distance": 100.0,
-            "tries": 1,
-            "lost": 90.0,
-            "destroyed": "no",
-            "seconds": 2.0,
-        },
-        {
-            "team": "defender",
             "cause": "blast",
             "weapon": "weapon_m67",
             "distance": 100.0,
@@ -71,7 +60,17 @@ def test_a_cache_row_gives_the_median_loss_of_each_team_cause_weapon_and_distanc
             "seconds": 3.0,
         },
         {
-            "team": "defender",
+            "team": "attacker",
+            "cause": "blast",
+            "weapon": "weapon_m67",
+            "distance": 300.0,
+            "tries": 1,
+            "lost": 90.0,
+            "destroyed": "no",
+            "seconds": 2.0,
+        },
+        {
+            "team": "attacker",
             "cause": "fire",
             "weapon": "weapon_molotov",
             "distance": 50.0,
@@ -91,7 +90,7 @@ def test_a_cache_is_destroyed_only_when_it_lost_all_its_health(losses: tuple[str
 
 
 def test_the_cache_health_is_the_median_starting_health_over_every_try() -> None:
-    lines = [cache_line(health="200"), cache_line(health="200", team="attacker"), cache_line(health="250", lost="0")]
+    lines = [cache_line(health="200"), cache_line(health="200", distance="300"), cache_line(health="250", lost="0")]
     assert read(lines)["cache_health"] == {"value": 200.0, "tries": 3}
 
 
@@ -106,6 +105,9 @@ def test_a_run_without_cache_lines_has_no_cache_health() -> None:
     [
         {"team": "security"},
         {"cause": "melee"},
+        # Only the defending side has caches, and bullets do no damage to one.
+        {"team": "defender"},
+        {"cause": "bullet"},
         {"weapon": ""},
         {"distance": "-1"},
         {"distance": "32769"},
@@ -140,7 +142,7 @@ def test_a_cache_line_without_a_field_stops_the_read() -> None:
 
 def test_cache_lines_give_the_same_bytes_in_any_order() -> None:
     lines = [
-        cache_line(team="attacker", cause="bullet", weapon="weapon_m4a1", distance="200", lost="10"),
+        cache_line(weapon="weapon_rpg7", distance="600", lost="10"),
         cache_line(distance="300", lost="50"),
         cache_line(cause="fire", weapon="weapon_anm14", distance="50", lost="70"),
     ]
@@ -153,7 +155,7 @@ def test_cache_is_a_step_of_the_measurement_run() -> None:
 
 
 def test_the_cache_values_flatten_to_golden_names() -> None:
-    lines = [cache_line(team="attacker", weapon="weapon_rpg7", distance="300", lost="200")]
+    lines = [cache_line(weapon="weapon_rpg7", distance="300", lost="200")]
     values = flatten(read(lines))
     assert values["cache_health"] == 200.0
     assert values["cache.attacker.blast.weapon_rpg7.300.0.lost"] == 200.0
@@ -167,19 +169,21 @@ def test_the_fixture_log_gives_the_cache_rows() -> None:
     cache = document["cache"]
     assert isinstance(cache, list)
     assert [(row["team"], row["cause"], row["weapon"], row["destroyed"]) for row in cache] == [
+        ("attacker", "blast", "weapon_m67", "yes"),
         ("attacker", "fire", "weapon_molotov", "no"),
-        ("defender", "blast", "weapon_m67", "yes"),
     ]
     assert document["cache_health"] == {"value": 200.0, "tries": 2}
 
 
-def test_the_golden_file_lists_every_planned_cache_value_from_both_teams() -> None:
+def test_the_golden_file_lists_every_planned_cache_value_of_the_attackers_only() -> None:
     golden = json.loads((FIXTURES / "engine_golden.json").read_text(encoding="utf-8"))
     entries = {entry["name"]: entry for entry in golden["values"]}
     assert "cache_health" in entries
-    for team in ("attacker", "defender"):
-        for cause, weapons in PLAN.items():
-            for weapon, distances in weapons.items():
-                for distance in distances:
-                    for quantity in ("lost", "destroyed"):
-                        assert f"cache.{team}.{cause}.{weapon}.{float(distance)}.{quantity}" in entries
+    planned = {
+        f"cache.attacker.{cause}.{weapon}.{float(distance)}.{quantity}"
+        for cause, weapons in PLAN.items()
+        for weapon, distances in weapons.items()
+        for distance in distances
+        for quantity in ("lost", "destroyed")
+    }
+    assert {name for name in entries if name.startswith("cache.")} == planned

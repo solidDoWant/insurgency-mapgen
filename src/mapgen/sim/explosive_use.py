@@ -25,8 +25,10 @@ Rules, for each command at its tick (ticks count from 1, as `Batch.tick` does):
   at the centre of the target area after its fuse (the theater's ``fusetime``, in whole ticks).
 * A launcher always fires and costs one round. It hits the target area at once when the agent's area sees
   that area (the map's ray matrix) and the target centre is within `launcher_range` of the agent; otherwise
-  it hits nothing. A hit on an area of the active cache destroys the cache: the checkpoint rules of each
-  core read the hit area (``cache_hit``) in the same tick, so the hook goes before them in the hook list.
+  it hits nothing. An attacker's hit on an area of the active cache destroys the cache: the checkpoint rules
+  of each core read the hit area (``cache_hit``) in the same tick, so the hook goes before them in the hook
+  list. The cache belongs to the defending side (the teams other than `SimMap.attacking_team`), so a
+  defender's hit leaves it standing, and so does every hit on a map with no attacking team.
 * A blast (a frag, or a launcher hit) damages each living agent in an area that the blast table of its radius
   reaches from the blast's area. The damage at the agent falls off linearly from the full ``detonatedamage``
   at the centre to 0 at ``detonatedamageradius`` (the Source engine's radius damage). It is taken from the
@@ -285,6 +287,7 @@ class Explosives(ExplosiveSettings):
         assert packed is not None
         self._vis = np.unpackbits(packed, axis=1, count=n).astype(bool)
         self._centers = g.centers
+        self._attacks = batch.team == batch.sim_map.attacking_team
         width = self.state["command_tick"].shape[1]
         if self.features.smoke:
             batch.smoke = (
@@ -356,7 +359,7 @@ class Explosives(ExplosiveSettings):
                 blind=blind,
             )
             s["blind_peak"][r], s["blind_from"][r], s["blind_ticks"][r] = peak, start, length
-        if kind == LAUNCHER and batch.cache_hit is not None:
+        if kind == LAUNCHER and batch.cache_hit is not None and self._attacks[agent]:
             batch.cache_hit[r] = target
         if self.radius[kind] <= 0:
             return

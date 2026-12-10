@@ -1,5 +1,6 @@
 // The cache tries of the measurement mode (mapgen_measure.inc): the health of a weapon cache and the
-// health that one blast, one fire or one bullet takes from it, from the measuring puppet's team. The line
+// health that one blast or one fire of the attacking side (Security) takes from it. Only the defending
+// side has caches, and bullets do no damage to one, so the step has no defender's and no bullet tries. The line
 // format is the contract with mapgen.build.measure_cache (docs/dev/puppet-protocol.md, "Measurement
 // lines").
 //
@@ -21,19 +22,18 @@
 //   before the datamap field m_OnDestroyed. The plugin finds it from that field's offset, and reads it
 //   only while m_OnDestroyed and m_iInitialHealth are at the offsets of the library it was read from;
 //   otherwise the try fails with health_field.
-// - Probe: mapgen_cache.inc says that a cache ignores bullets, melee and fire and refuses an attacker
-//   whose team cannot take it. The measurement tests this. A cache_probe line after each try gives what
-//   an SDKHook_OnTakeDamage hook on the cache saw (the damage offered, the damage types, the team of
+// - Probe: a cache refuses an attacker whose team cannot take it (mapgen_cache.inc). A cache_probe line
+//   after each try gives what an SDKHook_OnTakeDamage hook on the cache saw (the damage offered, the damage types, the team of
 //   the attacker and how many hits the plugin credited to the puppet) and how many traces an
 //   SDKHook_TraceAttack hook saw, so a loss of 0 can be told apart from damage that never reached the
-//   cache, and a shot that missed from one the cache refused.
+//   cache.
 // - Attacker: the damage of a thrown grenade has its thrower as attacker. A grenade or fire that the
 //   plugin creates reaches the cache with no player attacker, even with the puppet as its owner and
 //   thrower, so the hook gives such damage the puppet as attacker before the cache's own OnTakeDamage
 //   runs (as tug2's gg2_bomber.sp credits its IEDs to their bomber). The cache then judges the puppet's
 //   team as it would judge a thrower's.
-// - Team: the puppet's team is the team of the damage. The engine check runs the step once with a
-//   Security puppet (attacker) and once with an Insurgent one (defender).
+// - Team: the puppet's team is the team of the damage. A puppet that is not on Security fails each try
+//   with not_attacker.
 // - Rocket: a rocket that is not fired from its launcher never arms and goes away as a dud, so a blast
 //   whose entity is a rocket_ is fired by the puppet itself: it stands at measure_flash_1200, holds the
 //   launcher and aims at the floor at the try's distance north of the cache. A rocket's blast reaches
@@ -51,10 +51,9 @@
 //   try's explosive (its entityid), not the entity going away, says that it went off. An explosive that
 //   did not go off and whose damage did not reach the cache fails the try with no_detonation; one that
 //   went off out of the cache's reach is a loss of 0.
-// - Bullets: the puppet stands at measure_flash_<distance>, north of the cache, with the firearm of
-//   mapgen_puppet_measure_cache_bullet, aims at the middle of the cache and fires one bullet. A press
-//   during the weapon's draw fires nothing, so the puppet presses only when the weapon can fire, until
-//   its clip drops, and the try fails with not_fired after MEASURE_CACHE_SHOT_WAIT seconds.
+// - Fired: a press during the launcher's draw fires nothing, so the puppet presses only when the weapon
+//   can fire, until its clip drops, and the try fails with not_fired after MEASURE_CACHE_SHOT_WAIT
+//   seconds.
 //
 // The probe's hook is the one tug2's gg2_cache_protect.sp puts on each obj_weapon_cache
 // (SDKHook_OnTakeDamage). Apart from the health float, the plugin reads and writes the props and the cvar
@@ -75,7 +74,6 @@
 #define MEASURE_CACHE_MAX_SOURCES 8
 #define MEASURE_CACHE_BLAST_SECONDS 8.0
 #define MEASURE_CACHE_FIRE_SECONDS 20.0
-#define MEASURE_CACHE_BULLET_SECONDS 2.0
 // The longest wait for a fired try's shot to leave the weapon.
 #define MEASURE_CACHE_SHOT_WAIT 5.0
 // The station of a fired rocket.
@@ -83,22 +81,16 @@
 // The height above the floor at which an explosive starts, and the speed at which it moves down.
 #define MEASURE_CACHE_DROP_HEIGHT 16.0
 #define MEASURE_CACHE_DROP_SPEED 300.0
-// The height above the cache's origin that a bullet try aims at.
-#define MEASURE_CACHE_AIM_HEIGHT 24.0
 
 #define MEASURE_CACHE_BLAST 0
 #define MEASURE_CACHE_FIRE 1
-#define MEASURE_CACHE_BULLET 2
-char MEASURE_CACHE_CAUSES[][] = {"blast", "fire", "bullet"};
+char MEASURE_CACHE_CAUSES[][] = {"blast", "fire"};
 
 int MEASURE_CACHE_BLAST_DISTANCES[] = {100, 300, 600};
 int MEASURE_CACHE_FIRE_DISTANCES[] = {50, 200};
-// The bullet tries stand at the flash stations north of the cache.
-int MEASURE_CACHE_BULLET_DISTANCES[] = {200, 1200};
 
 ConVar g_measureCacheBlast;
 ConVar g_measureCacheFire;
-ConVar g_measureCacheBullet;
 // The sources of the tries: the weapon each try names, the entity it creates (empty for a firearm) and
 // its cause. A try's input is the index of its source.
 char g_cacheWeapon[MEASURE_CACHE_MAX_SOURCES * 3][64];
@@ -133,7 +125,6 @@ void CacheCreateConVars()
 {
     g_measureCacheBlast = CreateConVar("mapgen_puppet_measure_cache_blast", "", "weapon=entity pairs of the explosives that the cache tries set off as blasts, separated by commas; empty plans none");
     g_measureCacheFire = CreateConVar("mapgen_puppet_measure_cache_fire", "", "weapon=entity pairs of the explosives that the cache tries set off as fires, separated by commas; empty plans none");
-    g_measureCacheBullet = CreateConVar("mapgen_puppet_measure_cache_bullet", "", "The firearms that the cache tries shoot at the cache, separated by commas; empty plans none");
 }
 
 bool CacheKind(int kind)
@@ -141,11 +132,10 @@ bool CacheKind(int kind)
     return kind == MEASURE_CACHE;
 }
 
-// A source that the puppet fires from its own weapon: a firearm, or a rocket's launcher.
+// A source that the puppet fires from its own weapon: a rocket's launcher.
 bool CacheFired(int source)
 {
-    return g_cacheCause[source] == MEASURE_CACHE_BULLET
-        || (g_cacheCause[source] == MEASURE_CACHE_BLAST && StrContains(g_cacheEntity[source], "rocket_") == 0);
+    return g_cacheCause[source] == MEASURE_CACHE_BLAST && StrContains(g_cacheEntity[source], "rocket_") == 0;
 }
 
 // A fired try gets its weapon the way a weapon try does.
@@ -154,8 +144,8 @@ bool CacheGivesWeapon(int t)
     return g_tryKind[t] == MEASURE_CACHE && CacheFired(g_tryVariant[t]);
 }
 
-// Reads one convar of sources into the table: weapon=entity pairs, or firearm names when `paired` is false.
-void CacheReadSources(ConVar convar, int cause, bool paired)
+// Reads one convar of weapon=entity pairs into the table of sources.
+void CacheReadSources(ConVar convar, int cause)
 {
     char text[512];
     char parts[MEASURE_CACHE_MAX_SOURCES][128];
@@ -169,20 +159,12 @@ void CacheReadSources(ConVar convar, int cause, bool paired)
             continue;
         }
         char pair[2][64];
-        if (paired)
+        if (ExplodeString(parts[i], "=", pair, sizeof(pair), sizeof(pair[])) != 2)
         {
-            if (ExplodeString(parts[i], "=", pair, sizeof(pair), sizeof(pair[])) != 2)
-            {
-                continue;
-            }
-            TrimString(pair[0]);
-            TrimString(pair[1]);
+            continue;
         }
-        else
-        {
-            strcopy(pair[0], sizeof(pair[]), parts[i]);
-            pair[1][0] = '\0';
-        }
+        TrimString(pair[0]);
+        TrimString(pair[1]);
         strcopy(g_cacheWeapon[g_cacheSources], sizeof(g_cacheWeapon[]), pair[0]);
         strcopy(g_cacheEntity[g_cacheSources], sizeof(g_cacheEntity[]), pair[1]);
         g_cacheCause[g_cacheSources] = cause;
@@ -196,11 +178,7 @@ void CacheAddAt(int source, const int[] distances, int count)
     float station[3];
     for (int d = 0; d < count; d++)
     {
-        if (g_cacheCause[source] == MEASURE_CACHE_BULLET)
-        {
-            Format(name, sizeof(name), "measure_flash_%d", distances[d]);
-        }
-        else if (CacheFired(source))
+        if (CacheFired(source))
         {
             strcopy(name, sizeof(name), MEASURE_CACHE_ROCKET_STATION);
         }
@@ -232,28 +210,22 @@ void CacheAddTries()
     // The floor under the flashbang point: the stations stand at the same height above the floor.
     g_cachePoint[0] = bang[0];
     g_cachePoint[1] = bang[1];
-    CacheReadSources(g_measureCacheBlast, MEASURE_CACHE_BLAST, true);
-    CacheReadSources(g_measureCacheFire, MEASURE_CACHE_FIRE, true);
-    CacheReadSources(g_measureCacheBullet, MEASURE_CACHE_BULLET, false);
+    CacheReadSources(g_measureCacheBlast, MEASURE_CACHE_BLAST);
+    CacheReadSources(g_measureCacheFire, MEASURE_CACHE_FIRE);
     for (int s = 0; s < g_cacheSources; s++)
     {
         if (g_cacheCause[s] == MEASURE_CACHE_BLAST)
         {
             CacheAddAt(s, MEASURE_CACHE_BLAST_DISTANCES, sizeof(MEASURE_CACHE_BLAST_DISTANCES));
         }
-        else if (g_cacheCause[s] == MEASURE_CACHE_FIRE)
-        {
-            CacheAddAt(s, MEASURE_CACHE_FIRE_DISTANCES, sizeof(MEASURE_CACHE_FIRE_DISTANCES));
-        }
         else
         {
-            CacheAddAt(s, MEASURE_CACHE_BULLET_DISTANCES, sizeof(MEASURE_CACHE_BULLET_DISTANCES));
+            CacheAddAt(s, MEASURE_CACHE_FIRE_DISTANCES, sizeof(MEASURE_CACHE_FIRE_DISTANCES));
         }
     }
 }
 
-// The view of a fired try: a bullet at the middle of the cache, a rocket at the floor at the try's
-// distance north of the cache.
+// The view of a fired try: the rocket at the floor at the try's distance north of the cache.
 void CacheView(int client, float angles[3])
 {
     int t = g_measureTry;
@@ -264,14 +236,7 @@ void CacheView(int client, float angles[3])
     float eye[3], aim[3], dir[3];
     GetClientEyePosition(client, eye);
     aim = g_cachePoint;
-    if (g_cacheCause[g_tryVariant[t]] == MEASURE_CACHE_BULLET)
-    {
-        aim[2] += MEASURE_CACHE_AIM_HEIGHT;
-    }
-    else
-    {
-        aim[1] += float(g_tryHeight[t]);
-    }
+    aim[1] += float(g_tryHeight[t]);
     SubtractVectors(aim, eye, dir);
     GetVectorAngles(dir, angles);
     angles[2] = 0.0;
@@ -319,7 +284,7 @@ void CacheForget(int client)
     }
 }
 
-// The probe of a trace: a bullet that met the cache, whether or not damage followed.
+// The probe of a trace: a trace attack (a bullet, or a fire's damage) that met the cache, whether or not damage followed.
 Action CacheProbeTrace(int victim, int &attacker, int &inflictor, float &damage, int &damagetype, int &ammotype,
     int hitbox, int hitgroup)
 {
@@ -465,7 +430,7 @@ void CacheDetonated(int entity)
     g_cacheDetonated = true;
 }
 
-// One command of a cache try that acts: make the cache, set off the explosive or fire the bullet, watch,
+// One command of a cache try that acts: make the cache, set off the explosive or fire the rocket, watch,
 // then log the health the cache lost.
 void CacheAct(int client, int &buttons, float now, const char[] map, int uid)
 {
@@ -475,6 +440,11 @@ void CacheAct(int client, int &buttons, float now, const char[] map, int uid)
     if (g_measureStep == 0)
     {
         CacheRemove();
+        if (GetClientTeam(client) != SECURITY_TEAM)
+        {
+            MeasureFail(client, "not_attacker");
+            return;
+        }
         char reason[32];
         if (!CacheCreate(reason, sizeof(reason)))
         {
@@ -536,8 +506,7 @@ void CacheAct(int client, int &buttons, float now, const char[] map, int uid)
         }
         return;
     }
-    float watch = cause == MEASURE_CACHE_BLAST ? MEASURE_CACHE_BLAST_SECONDS
-        : (cause == MEASURE_CACHE_FIRE ? MEASURE_CACHE_FIRE_SECONDS : MEASURE_CACHE_BULLET_SECONDS);
+    float watch = cause == MEASURE_CACHE_BLAST ? MEASURE_CACHE_BLAST_SECONDS : MEASURE_CACHE_FIRE_SECONDS;
     if (now - g_cacheSince < watch)
     {
         return;
@@ -553,7 +522,7 @@ void CacheAct(int client, int &buttons, float now, const char[] map, int uid)
     LogToGame("mapgen_puppet cache_probe uid=%d weapon=%s cause=%s distance=%d hits=%d offered=%.1f types=%d attacker_team=%d credited=%d traces=%d detonated=%d health_left=%.1f m_iHealth=%d",
         uid, g_cacheWeapon[source], MEASURE_CACHE_CAUSES[cause], g_tryHeight[t], g_cacheHits, g_cacheOffered,
         g_cacheTypes, g_cacheAttackerTeam, g_cacheCredited, g_cacheTraces, g_cacheDetonated, left, GetEntProp(cache, Prop_Data, "m_iHealth"));
-    if (cause != MEASURE_CACHE_BULLET && !CacheFired(source) && !g_cacheDetonated && g_cacheHits == 0)
+    if (!CacheFired(source) && !g_cacheDetonated && g_cacheHits == 0)
     {
         CacheRemove();
         MeasureFail(client, "no_detonation");
@@ -561,8 +530,8 @@ void CacheAct(int client, int &buttons, float now, const char[] map, int uid)
     }
     float lost = float(MEASURE_CACHE_HOLD) - left;
     lost = lost < 0.0 ? 0.0 : (lost > g_cacheHealth ? g_cacheHealth : lost);
-    LogToGame("mapgen_puppet measure cache map=%s uid=%d team=%s weapon=%s cause=%s distance=%d seconds=%.1f health=%.1f lost=%.1f",
-        map, uid, GetClientTeam(client) == INSURGENT_TEAM ? "defender" : "attacker", g_cacheWeapon[source],
+    LogToGame("mapgen_puppet measure cache map=%s uid=%d team=attacker weapon=%s cause=%s distance=%d seconds=%.1f health=%.1f lost=%.1f",
+        map, uid, g_cacheWeapon[source],
         MEASURE_CACHE_CAUSES[cause], g_tryHeight[t], watch, g_cacheHealth, lost);
     CacheRemove();
     MeasureNext(client);
