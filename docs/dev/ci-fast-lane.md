@@ -8,6 +8,7 @@ A pull request gets a short CI run, the fast lane. A push to `master` runs every
 - `unit` runs only the test files that a changed file reaches. `python3 -m tests.ci.select_tests` makes the list. It uses the import graph in `tests/ci/stage_closure.py`: a test file is selected when it imports the changed file, directly or through other modules.
   - A change to `ci.yaml`, `Makefile`, `.tekton/`, `pyproject.toml`, `uv.lock`, `flake.nix` or `flake.lock` selects no test by itself. `lint` and `tests/ci` check it, and `master` runs the rest.
   - A data file selects the test files whose source names it (a fixture folder counts by its folder name). If no test names it, any source file that names it is used. If none does, the Python files in the same directory stand for it.
+  - A Markdown page that a test names (for example `docs/design/game-mechanics.md`) counts as a data file of that test, so a change to the page selects it. A page name shared by several folders (`README.md`) counts only when the test also names the folder in quotes. A page that no test names selects nothing.
   - A deleted Python file selects the test files that name its module.
   - Tests that have their own stage (`SIM_TESTS`, `SOLVE_TESTS` and `SMOKE_TESTS` in the `Makefile`) are never selected, except the files in `UNIT_TESTS_IN_SPLIT_DIRS`: they run in `unit` (and not in their split stage), so a failure shows on the pull request.
 - Then the result cache removes the test files that already passed with the same inputs (below).
@@ -24,7 +25,7 @@ The pull request pod has 4 GiB of memory and 4 CPUs (`.tekton/pull-request.yaml`
 - The saved keys are files in `$(uv cache dir)/test-results`. The golden cache of the last good `master` run carries that folder.
 - A `master` run (`MAPGEN_SAVE_TEST_RESULTS=1`) runs the unit test files with no saved key. If every one passes, it saves their keys. A pull request run reads the keys and never saves.
 - The log prints `result cache: N of M test files already passed with the same inputs`. That is the hit rate.
-- A test that reads a file without naming it in the source (a path built at run time) is not tracked. Put the file name in the test as a literal.
+- A page the test names counts as an input too. A test that reads a file without naming it in the source (a path built at run time) is not tracked. Put the file name in the test as a literal.
 
 ## Why `master` runs everything
 
@@ -46,4 +47,4 @@ A push to `master` does not run every stage every time. `scripts/ci/master-lane.
 - The stage runs in full when it cannot tell: no full git history, no answer from the GitHub API (no token is needed), or a base commit whose push run is not green (cancelled, failed, or superseded). Then selective runs after it would not prove the merges before it.
 - A change to `ci.yaml`, `Makefile`, `uv.lock`, `pyproject.toml`, `flake.nix`, `flake.lock`, any `conftest.py`, `.tekton/`, `scripts/ci/` or `tests/ci/` runs in full.
 
-A docs or dashboard merge therefore runs no JAX stage. `lint`, `docs`, `scripts` and the other stages keep their `paths` rules.
+A docs or dashboard merge therefore runs no JAX stage, unless it changes a page a test names: the push trigger in `.tekton/push.yaml` and the `paths` of the stage that runs the test list those pages, and `tests/ci` checks both lists. `lint`, `docs`, `scripts` and the other stages keep their `paths` rules.

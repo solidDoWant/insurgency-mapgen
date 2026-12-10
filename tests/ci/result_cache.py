@@ -45,9 +45,7 @@ def _forward() -> dict[str, frozenset[str]]:
 def _data_files() -> tuple[str, ...]:
     out = subprocess.run(["git", "ls-files"], cwd=sc.ROOT, check=True, capture_output=True, text=True).stdout
     return tuple(
-        f
-        for f in sorted(out.splitlines())
-        if not f.endswith((".py", ".md")) and f != LOCK_FILE and (sc.ROOT / f).is_file()
+        f for f in sorted(out.splitlines()) if not f.endswith(".py") and f != LOCK_FILE and (sc.ROOT / f).is_file()
     )
 
 
@@ -59,7 +57,7 @@ def _named_data(file: str) -> frozenset[str]:
     for data in _data_files():
         path = Path(data)
         folder = path.parts[2] if path.parts[:2] == ("tests", "fixtures") and len(path.parts) > 3 else ""
-        if path.name in text or (folder and re.search(rf"[\"']{re.escape(folder)}[\"']", text)):
+        if st.names_data_file(text, data) or (folder and re.search(rf"[\"']{re.escape(folder)}[\"']", text)):
             found.add(data)
     return frozenset(found)
 

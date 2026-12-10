@@ -28,7 +28,7 @@ def test_the_stage_paths_guard_always_runs() -> None:
 
 
 def test_a_documentation_change_selects_nothing_else() -> None:
-    assert st.affected(["docs/dev/README.md", "SPEC.md"]) == ["tests/ci"]
+    assert st.affected(["docs/user/loop.md", "SPEC.md"]) == ["tests/ci"]
 
 
 def test_tests_with_their_own_stage_are_never_selected() -> None:
@@ -123,7 +123,7 @@ def test_a_deleted_module_selects_the_test_that_names_it() -> None:
 
 def test_a_docs_change_runs_no_simulator_or_solver_stage_on_master() -> None:
     for stage in ("sim", "sim-2", "sim-3", "sim-4", "sim-slow", "sim-slow-2", "sim-pipeline", "solve"):
-        assert st.master_selection(stage, ["docs/dev/README.md", "SPEC.md"]) == []
+        assert st.master_selection(stage, ["docs/user/loop.md", "SPEC.md"]) == []
 
 
 def test_a_change_to_a_module_selects_the_stages_whose_tests_reach_it() -> None:
@@ -159,3 +159,24 @@ def test_a_change_to_the_ci_setup_forces_a_full_master_run(file: str) -> None:
 
 def test_the_unit_stage_of_a_selective_master_run_gets_the_pull_request_selection() -> None:
     assert st.master_selection("unit", ["src/mapgen/analyze/doors.py"]) == st.affected(["src/mapgen/analyze/doors.py"])
+
+
+def test_a_page_a_test_reads_selects_the_tests_that_name_it() -> None:
+    changed = ["docs/design/game-mechanics.md"]
+    assert st.master_selection("sim", changed) == [
+        "tests/sim/test_mechanics_inventory.py",
+        "tests/sim/test_theater_values.py",
+    ]
+    assert "tests/build/test_puppet_protocol.py" in st.affected(["docs/dev/puppet-protocol.md"])
+
+
+def test_a_page_in_a_folder_with_a_shared_page_name_selects_only_the_tests_that_read_that_folder() -> None:
+    selected = st.affected(["images/builder/sourcemod/README.md"])
+    assert "tests/build/test_lean_puppet.py" in selected
+    assert "tests/build/test_door_puppet.py" not in selected
+    assert st.affected(["docs/user/README.md"]) == ["tests/ci"]
+
+
+def test_a_page_no_test_reads_stays_not_code() -> None:
+    assert st.affected(["docs/user/loop.md"]) == ["tests/ci"]
+    assert st.master_selection("unit", ["docs/user/loop.md"]) == ["tests/ci"]

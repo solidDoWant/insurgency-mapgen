@@ -139,3 +139,16 @@ def test_the_workers_command_honours_the_worker_limit_of_the_environment(
         monkeypatch.setenv("MAPGEN_MAX_PYTEST_WORKERS", limit)
     rc.main(["workers", "tests/ci"])
     assert capsys.readouterr().out.strip() == expected
+
+
+def test_the_key_changes_when_a_page_the_test_names_changes(repo: Path) -> None:
+    (repo / "docs").mkdir()
+    (repo / "docs/page.md").write_text("one\n")
+    (repo / "docs/unread.md").write_text("one\n")
+    (repo / "tests/test_a.py").write_text("def test_a():\n    open('docs/page.md')\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    before = _key(repo, "tests/test_a.py")
+    (repo / "docs/unread.md").write_text("two\n")
+    assert _key(repo, "tests/test_a.py") == before
+    (repo / "docs/page.md").write_text("two\n")
+    assert _key(repo, "tests/test_a.py") != before

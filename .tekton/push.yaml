@@ -6,12 +6,15 @@ metadata:
   # A fixed name collides with the previous run, which Pipelines-as-Code keeps.
   generateName: insurgency-mapgen-push-
   # The run starts unless every changed file is one that ci.yaml lists under
-  # not-code (keep the two lists the same). A push with no file list also runs.
+  # not-code (keep the two lists the same), except the Markdown pages a test names: a change to one runs the tests that read it
+  # (tests/ci checks the list). A push with no file list also runs.
   annotations:
     pipelinesascode.tekton.dev/on-cel-expression: >-
       event == "push" && target_branch == "master" &&
       (files.all.size() == 0 ||
-       files.all.exists(f, !(f.endsWith(".md") || f.startsWith("docs/") || f.startsWith(".claude/") ||
+       files.all.exists(f, f in [
+         "docs/README.md", "docs/design/game-mechanics.md", "docs/dev/README.md", "docs/dev/engine-check.md", "docs/dev/human-trace.md", "docs/dev/puppet-protocol.md", "docs/dev/sim-dashboard.md", "images/builder/README.md", "images/builder/sourcemod/README.md", "tests/fixtures/puppet/README.md"] ||
+         !(f.endsWith(".md") || f.startsWith("docs/") || f.startsWith(".claude/") ||
          f == "LICENSE" || f == ".github/renovate.json5" || f.startsWith(".github/renovate/") ||
          f.startsWith("spikes/"))))
     pipelinesascode.tekton.dev/max-keep-runs: "10"
