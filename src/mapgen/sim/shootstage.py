@@ -24,12 +24,13 @@ from flax import serialization
 
 from mapgen.sim import level0env, shootexam
 from mapgen.sim.jaxmotor import IntentArrays
-from mapgen.sim.level0env import Observation, scripted_policy
+from mapgen.sim.level0env import Level0Config, Level0State, Observation, scripted_policy
 from mapgen.sim.level0exam import exam_config
+from mapgen.sim.rehearsal import Rehearsing, mix_episodes
 from mapgen.sim.trainer import REPLAY_DIR, TrainConfig, Trainer, _State, level0_checkpoint, to_intent
 
 
-class MoveAndShootEnvironment:
+class MoveAndShootEnvironment(Rehearsing):
     """A `StageEnvironment` for the move-and-shoot sub-stage."""
 
     def __init__(self, config: TrainConfig) -> None:
@@ -39,8 +40,18 @@ class MoveAndShootEnvironment:
             self.trainer = Trainer(Path(folder), lr_decay=config.shoot_lr_decay_iterations)
         self.train_config = replace(self.trainer.env, min_sight_share=level0env.MIN_SIGHT_SHARE)
         # One compiled reset per iteration: run eagerly, the setup's draws dispatch op by op on the host.
-        self._reset = jax.jit(lambda key: level0env.reset(key, self.train_config))
+        self._reset = jax.jit(self._draw, static_argnums=(1, 2))
         self.base = jax.random.key(config.seed + 2)
+
+    def _draw(self, key: jax.Array, count: int, points: int | None) -> tuple[Level0State, Observation]:
+        return level0env.reset(key, replace(self.train_config, batch=count, min_route_points=points))
+
+    def episode_config(self) -> Level0Config:
+        return self.train_config
+
+    def draw_episodes(self, key: jax.Array, config: Level0Config) -> tuple[Level0State, Observation]:
+        drawn: tuple[Level0State, Observation] = self._reset(key, config.batch, config.min_route_points)
+        return drawn
 
     def start(self, checkpoint: bytes | None) -> _State:
         params = self.trainer._initial().params
@@ -51,9 +62,9 @@ class MoveAndShootEnvironment:
     def step(self, state: _State, step: int) -> _State:
         key = jax.random.fold_in(self.base, step)
         k_reset, k_play = jax.random.split(key)
-        env_state, obs = self._reset(k_reset)
+        env_state, obs, steps = mix_episodes(self, self.rehearsed, self.rehearsal_share, k_reset)
         params, opt_state, self.logged = self.trainer._ppo_step(
-            state.params, state.opt_state, env_state, obs, k_play, iteration=state.step
+            state.params, state.opt_state, env_state, obs, k_play, iteration=state.step, steps=steps
         )
         self.episodes = self.train_config.batch
         return _State(params, opt_state, state.step + 1)

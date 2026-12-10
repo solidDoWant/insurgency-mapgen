@@ -1,0 +1,185 @@
+"""Rehearsal: a later stage's batches hold episodes of the earlier stages that passed."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+import jax
+import numpy as np
+import pytest
+
+from mapgen.report import site
+from mapgen.sim import level0env
+from mapgen.sim.curriculum_trainer import CurriculumError, CurriculumTrainer
+from mapgen.sim.level0env import Level0Config, Level0State, Observation
+from mapgen.sim.rehearsal import Rehearsing, mix_episodes, rehearsal_counts
+from mapgen.sim.trainer import TrainConfig, Trainer
+from tests.sim.test_curriculum_trainer import EVERY, Synthetic, _stage, _status
+
+MOVEMENT_WEIGHTS = {"path_error": 0.05, "hit": 0.0, "goal": 2.0, "time": 0.5, "fall": 1.0}
+AIM_WEIGHTS = {"path_error": 0.0, "hit": 1.0}
+POSITIONAL_WEIGHTS = {"path_error": 0.0, "hit": 1.0, "exposed": 0.5}
+
+
+@dataclass
+class Source:
+    """A stage that draws real level-0 episodes of its own configuration."""
+
+    config: Level0Config
+
+    def episode_config(self) -> Level0Config:
+        return self.config
+
+    def draw_episodes(self, key: jax.Array, config: Level0Config) -> tuple[Level0State, Observation]:
+        return level0env.reset(key, config)
+
+
+def _config(weights: dict[str, float], *, seconds: float = 2.0, batch: int = 8, **extra: Any) -> Level0Config:
+    return Level0Config(batch=batch, episode_seconds=seconds, reward_weights=weights, **extra)
+
+
+def _weights(state: Level0State, term: str) -> list[float]:
+    column = np.asarray(state.weights)[:, level0env.REWARD_TERMS.index(term)]
+    return [float(v) for v in column.round(6)]
+
+
+def test_rehearsal_counts_are_a_fixed_share_of_the_batch_split_evenly() -> None:
+    assert rehearsal_counts(16, 0.25, 1) == [4]
+    assert rehearsal_counts(16, 0.25, 2) == [2, 2]
+    assert rehearsal_counts(16, 0.0, 2) == []
+    assert rehearsal_counts(16, 0.25, 0) == []
+    assert rehearsal_counts(2, 0.9, 3) == []  # at least one own episode stays
+
+
+def test_a_mixed_batch_holds_each_earlier_stage_episodes_with_its_own_reward_and_flags() -> None:
+    own = Source(_config(POSITIONAL_WEIGHTS, primitives=True, batch=8))
+    movement = Source(_config(MOVEMENT_WEIGHTS, batch=8))
+    aim = Source(_config(AIM_WEIGHTS, batch=8))
+    state, obs, steps = mix_episodes(own, [movement, aim], 0.5, jax.random.key(3))
+    assert steps is None
+    assert obs.time.shape[0] == 8
+    assert state.step.shape[0] == 8
+    # 4 own episodes, then 2 of the first earlier stage, then 2 of the second.
+    assert _weights(state, "exposed") == [0.5] * 4 + [0.0] * 4
+    assert _weights(state, "goal") == [0.0] * 4 + [2.0] * 2 + [0.0] * 2
+    assert np.asarray(state.primitives).tolist() == [True] * 4 + [False] * 4
+    assert _weights(state, "hit") == [1.0] * 4 + [0.0] * 2 + [1.0] * 2
+
+
+def test_stages_of_different_lengths_stack_and_the_rollout_runs_the_longest() -> None:
+    own = Source(_config(AIM_WEIGHTS, seconds=2.0))
+    movement = Source(_config(MOVEMENT_WEIGHTS, seconds=3.0))
+    state, obs, steps = mix_episodes(own, [movement], 0.25, jax.random.key(3))
+    assert steps == 30
+    assert np.asarray(state.steps).tolist() == [20] * 6 + [30] * 2
+    assert state.route.shape[0] == obs.time.shape[0] == 8
+
+
+def test_zero_share_draws_exactly_the_stage_own_batch() -> None:
+    own = Source(_config(AIM_WEIGHTS))
+    movement = Source(_config(MOVEMENT_WEIGHTS, seconds=3.0))
+    key = jax.random.key(5)
+    plain, plain_obs = own.draw_episodes(key, own.config)
+    mixed, mixed_obs, steps = mix_episodes(own, [movement], 0.0, key)
+    assert steps is None
+    for left, right in zip(jax.tree.leaves(plain), jax.tree.leaves(mixed), strict=True):
+        if left.dtype == jax.random.key(0).dtype:
+            left, right = jax.random.key_data(left), jax.random.key_data(right)  # noqa: PLW2901
+        np.testing.assert_array_equal(np.asarray(left), np.asarray(right))
+    np.testing.assert_array_equal(np.asarray(plain_obs.position), np.asarray(mixed_obs.position))
+
+
+def test_a_ppo_step_on_a_mixed_length_batch_updates_the_policy_with_finite_numbers(tmp_path: Path) -> None:
+    config = TrainConfig(hidden=8, rollout_episodes=8, episode_seconds=2.0, ppo_epochs=2)
+    trainer = Trainer(tmp_path, config)
+    state = trainer._initial()
+    own = Source(trainer.env)
+    longer = Source(replace(trainer.env, episode_seconds=3.0, reward_weights=MOVEMENT_WEIGHTS))
+    env_state, obs, steps = mix_episodes(own, [longer], 0.25, jax.random.key(1))
+    assert steps == 30
+    params, _, logged = trainer._ppo_step(
+        state.params, trainer.ppo_optimizer.init(state.params), env_state, obs, jax.random.key(2), steps=steps
+    )
+    assert all(np.isfinite(float(v)) for v in logged.values())
+    assert any(
+        not np.array_equal(a, b) for a, b in zip(jax.tree.leaves(params), jax.tree.leaves(state.params), strict=True)
+    )
+
+
+@dataclass
+class Rehearsed(Synthetic, Rehearsing):
+    """A synthetic stage that also draws episodes, recording what the trainer set up."""
+
+    sets: list[tuple[float, int]] = field(default_factory=list)
+
+    def episode_config(self) -> Level0Config:
+        return _config(AIM_WEIGHTS, batch=16)
+
+    def draw_episodes(self, key: jax.Array, config: Level0Config) -> tuple[Level0State, Observation]:
+        return level0env.reset(key, config)
+
+    def rehearse_with(self, share: float, earlier: Any) -> None:
+        super().rehearse_with(share, earlier)
+        self.sets.append((share, len(earlier)))
+
+
+def _run(folder: Path, share: float | None, first_scores: list[float]) -> tuple[Rehearsed, Rehearsed, Path]:
+    one, two = Rehearsed(first_scores), Rehearsed([0.9, 0.9, 0.9])
+    stages = (_stage("one"), _stage("two", "one"))
+    CurriculumTrainer(
+        folder,
+        {"one": one, "two": two},
+        stages=stages,
+        checkpoint_every=EVERY,
+        rehearsal_share=0.0 if share is None else share,
+    ).run()
+    return one, two, folder
+
+
+def test_the_second_stage_rehearses_the_first_stage_that_passed_and_the_status_says_so(tmp_path: Path) -> None:
+    one, two, folder = _run(tmp_path, 0.25, [0.5, 0.75, 0.9375, 0.875, 0.90625])
+    assert one.sets == [(0.25, 0)]
+    assert two.sets == [(0.25, 1)]
+    status = _status(folder)
+    assert "rehearsal" not in status["one"]
+    assert status["two"]["rehearsal"] == {"share": 0.25, "stages": ["one"], "episodes": {"one": 4}}
+
+
+def test_a_stage_that_did_not_pass_is_never_rehearsed(tmp_path: Path) -> None:
+    one, two = Rehearsed([0.5, 0.5, 0.5]), Rehearsed([0.9, 0.9, 0.9])
+    stages = (_stage("one"), _stage("two", "one"))
+    CurriculumTrainer(
+        tmp_path, {"one": one, "two": two}, stages=stages, checkpoint_every=EVERY, continue_after_cap=True
+    ).run()
+    assert not _status(tmp_path)["one"]["passed"]
+    assert two.sets == [(0.0, 0)]
+    assert "rehearsal" not in _status(tmp_path)["two"]
+
+
+def test_zero_share_writes_the_same_bytes_as_a_run_without_the_key(tmp_path: Path) -> None:
+    scores = [0.5, 0.75, 0.9375, 0.875, 0.90625]
+    for folder in ("a", "b"):
+        (tmp_path / folder).mkdir()
+    _run(tmp_path / "a", 0.0, scores)
+    _run(tmp_path / "b", None, scores)
+    names = sorted(p.relative_to(tmp_path / "a") for p in (tmp_path / "a").rglob("*") if p.is_file())
+    assert names
+    for name in names:
+        assert (tmp_path / "a" / name).read_bytes() == (tmp_path / "b" / name).read_bytes(), name
+    assert "rehearsal" not in _status(tmp_path / "a")["two"]
+
+
+def test_a_share_of_one_or_more_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(CurriculumError):
+        CurriculumTrainer(tmp_path, {}, rehearsal_share=1.0)
+
+
+def test_the_stage_page_names_the_rehearsed_stages() -> None:
+    html = site._retention_section(
+        {"rehearsal": {"share": 0.25, "stages": ["level0-1-movement"], "episodes": {"level0-1-movement": 4}}}
+    )
+    assert "4 per batch" in html
+    assert "earlier stages" in html
+    assert site._retention_section({}) == ""

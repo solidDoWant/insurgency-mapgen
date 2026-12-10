@@ -225,6 +225,10 @@ class TrainConfig(BaseModel):
     shoot_iterations: int = Field(default=100, ge=1)
     positional_iterations: int = Field(default=100, ge=1)
     continue_after_cap: bool = False
+    # The level-0 curriculum: from the second stage on, this share of each training batch is episodes of the
+    # earlier stages that passed, split evenly (a fixed count per stage), each with its own stage's scenarios,
+    # switches and reward. 0 trains on the stage's own episodes only.
+    rehearsal_share: float = Field(default=0.25, ge=0, lt=1)
     # `run_to_cap` trains each curriculum stage to its step cap: the plateau and the collapse do not end it (a
     # comparison run that shows the whole curve). The best checkpoint still hands over to the next stage.
     run_to_cap: bool = False
@@ -410,6 +414,41 @@ def _log_prob(mean: Any, logits: Any, log_std: Any, action: Any) -> Any:
     return jnp.sum(gaussian, axis=-1) + jnp.sum(bernoulli, axis=-1)
 
 
+def _episode_ends(lengths: Any, rewards: Any, gamma: float, steps: int | None) -> tuple[Any, Any, Any]:
+    """Which steps count, the rewards and the discounts of a rollout of `rewards.shape[0]` steps.
+
+    Episodes have a fixed length and end at the last step, so nothing is bootstrapped past it. With `steps` set,
+    each episode (its length in `lengths`) ends at its own step: later steps earn nothing and are not counted."""
+    if steps is None:
+        return jnp.ones_like(rewards, dtype=jnp.bool_), rewards, jnp.full_like(rewards, gamma).at[-1].set(0.0)
+    at = jnp.arange(steps)[:, None]
+    valid = at < lengths[None, :]
+    return valid, jnp.where(valid, rewards, 0.0), jnp.where(at == lengths[None, :] - 1, 0.0, gamma)
+
+
+def _standardise(values: Any, weight: Any | None) -> Any:
+    """`values` with mean 0 and deviation 1 (over the samples whose `weight` is 1 when given)."""
+    if weight is None:
+        return (values - values.mean()) / (values.std() + 1e-8)
+    average = _weighted_mean(weight)
+    centred = values - average(values)
+    return centred / (jnp.sqrt(average(centred**2)) + 1e-8)
+
+
+def _policy_loss(ratio: Any, advantage: Any, epsilon: float, weight: Any | None) -> Any:
+    """The clipped surrogate policy loss, over the samples whose `weight` is 1 when given."""
+    if weight is None:
+        return rlax.clipped_surrogate_pg_loss(ratio, advantage, epsilon)
+    clipped = jnp.clip(ratio, 1.0 - epsilon, 1.0 + epsilon)
+    return -_weighted_mean(weight)(jnp.minimum(ratio * advantage, clipped * advantage))
+
+
+def _weighted_mean(weight: Any) -> Any:
+    """The mean over the samples whose `weight` is 1 (a mask), of a vector of one value per sample."""
+    total = jnp.sum(weight)
+    return lambda values: jnp.sum(weight * values) / total
+
+
 def _entropy(logits: Any, log_std: Any) -> Any:
     p = jax.nn.sigmoid(logits)
     bernoulli = -(p * jax.nn.log_sigmoid(logits) + (1 - p) * jax.nn.log_sigmoid(-logits))
@@ -518,7 +557,7 @@ class Trainer:
         )
         self.env = self._env(c.rollout_episodes)
         self.stop = threading.Event()
-        self._ppo_step = jax.jit(self._ppo)
+        self._ppo_step = jax.jit(self._ppo, static_argnames=("steps",))
         self._bc_steps = jax.jit(self._bc_loop)
         self._ppo_steps = jax.jit(self._ppo_loop)
         self._act = jax.jit(lambda params, obs: _greedy(*self._apply(params, features(obs))[:2]))
@@ -638,7 +677,9 @@ class Trainer:
 
     # PPO.
 
-    def _collect(self, params: Any, env_state: Any, obs: Observation, key: Any) -> tuple[Any, ...]:
+    def _collect(
+        self, params: Any, env_state: Any, obs: Observation, key: Any, steps: int | None = None
+    ) -> tuple[Any, ...]:
         def body(carry: Any, k: Any) -> tuple[Any, Any]:
             state, observation = carry
             x = features(observation)
@@ -651,46 +692,59 @@ class Trainer:
             out = (x, action, _log_prob(mean, logits, log_std, action), value, result.reward)
             return (result.state, result.observation), out
 
-        keys = jax.random.split(key, self.env.steps)
+        keys = jax.random.split(key, self.env.steps if steps is None else steps)
         _, trajectory = jax.lax.scan(body, (env_state, obs), keys)
         return tuple(trajectory)
 
     def _ppo(
-        self, params: Any, opt_state: Any, env_state: Any, obs: Observation, key: Any, *, iteration: Any = 0
+        self,
+        params: Any,
+        opt_state: Any,
+        env_state: Any,
+        obs: Observation,
+        key: Any,
+        *,
+        iteration: Any = 0,
+        steps: int | None = None,
     ) -> tuple[Any, Any, Any]:
-        """One PPO iteration; `iteration` counts the stage's PPO iterations from 0 and sets the learning rate."""
+        """One PPO iteration; `iteration` counts the stage's PPO iterations from 0 and sets the learning rate.
+
+        `steps` is set for a batch that mixes episodes of different lengths: the rollout runs that many steps, and
+        each episode counts only its own `env_state.steps` first ones (nothing after its end is rewarded,
+        bootstrapped or trained on)."""
         c = self.config
-        x, actions, old_logp, values, rewards = self._collect(params, env_state, obs, key)
+        x, actions, old_logp, values, rewards = self._collect(params, env_state, obs, key, steps)
         old_values = values.reshape(-1)
-        # Episodes have a fixed length and end at the last step, so nothing is bootstrapped past it.
-        discounts = jnp.full_like(rewards, c.gamma).at[-1].set(0.0)
+        valid, rewards, discounts = _episode_ends(env_state.steps, rewards, c.gamma, steps)
         values = values / c.return_scale
         bootstrap = jnp.concatenate([values, jnp.zeros_like(values[:1])])
         gae = jax.vmap(rlax.truncated_generalized_advantage_estimation, in_axes=(1, 1, None, 1), out_axes=1)
         advantages = gae(rewards, discounts, c.gae_lambda, bootstrap)
         targets = advantages + values
+        weight = valid.reshape(-1).astype(jnp.float32)
         flat_adv = advantages.reshape(-1)
-        flat_adv = (flat_adv - flat_adv.mean()) / (flat_adv.std() + 1e-8)
+        flat_adv = _standardise(flat_adv, None if steps is None else weight)
         x, actions = x.reshape(-1, FEATURES), actions.reshape(-1, ACTION)
         old_logp, targets = old_logp.reshape(-1), targets.reshape(-1) * c.return_scale
+        mean_of = jnp.mean if steps is None else _weighted_mean(weight)
 
         def loss_fn(p: Any) -> tuple[Any, Any]:
             mean, logits, log_std, value = self._apply(p, x)
             log_ratio = _log_prob(mean, logits, log_std, actions) - old_logp
             ratio = jnp.exp(log_ratio)
-            policy = rlax.clipped_surrogate_pg_loss(ratio, flat_adv, c.clip_epsilon)
-            value_loss = jnp.mean((value - targets) ** 2)
+            policy = _policy_loss(ratio, flat_adv, c.clip_epsilon, None if steps is None else weight)
+            value_loss = mean_of((value - targets) ** 2)
             if c.value_clip is not None:
                 clipped = old_values + jnp.clip(value - old_values, -c.value_clip, c.value_clip)
-                value_loss = jnp.mean(jnp.maximum((value - targets) ** 2, (clipped - targets) ** 2))
+                value_loss = mean_of(jnp.maximum((value - targets) ** 2, (clipped - targets) ** 2))
             entropy = _entropy(logits, log_std)
             total = policy + c.value_coef * value_loss - c.entropy_coef * entropy
             terms = {
                 "policy_loss": policy,
                 "value_loss": value_loss,
                 "entropy": entropy,
-                "kl": jnp.mean(ratio - 1.0 - log_ratio),
-                "clip_fraction": jnp.mean(jnp.abs(ratio - 1.0) > c.clip_epsilon),
+                "kl": mean_of(ratio - 1.0 - log_ratio),
+                "clip_fraction": mean_of(jnp.abs(ratio - 1.0) > c.clip_epsilon),
                 "explained_variance": 1.0 - jnp.var(targets - value) / (jnp.var(targets) + 1e-8),
             }
             return total, terms

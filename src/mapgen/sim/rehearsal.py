@@ -1,0 +1,94 @@
+"""Rehearsal: a later curriculum stage trains on a mix of its own episodes and episodes of the earlier stages.
+
+Each rehearsed episode is drawn by the stage it comes from: that stage's scenarios, switches (`Features`) and
+reward, which the episode carries in its state. So one rollout plays the whole mix and every episode is scored with
+its own stage's reward. The number of episodes per earlier stage is fixed for a batch (`rehearsal_counts`), the
+batch size does not change, and no second rollout pass is added.
+
+Episodes of stages with different lengths stack because every part gets the longest part's route length, and the
+rollout runs the longest part's steps (`mix_episodes` returns that count; `Trainer._ppo` counts only the first
+steps of each episode). When every part has the same length, the batch is the same as an ordinary one.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import replace
+from typing import Any, Protocol
+
+import jax
+import jax.numpy as jnp
+
+from mapgen.sim import level0env
+from mapgen.sim.level0env import Level0Config, Level0State, Observation
+
+
+class EpisodeSource(Protocol):
+    """A stage environment that can draw episodes of its own training scenarios."""
+
+    def episode_config(self) -> Level0Config:
+        """The configuration of this stage's training episodes (its `batch` is the stage's batch)."""
+
+    def draw_episodes(self, key: jax.Array, config: Level0Config) -> tuple[Level0State, Observation]:
+        """`config.batch` new episodes of this stage, drawn from `key` with `config` (this stage's own
+        configuration, with another batch size and route length)."""
+
+
+class Rehearsing:
+    """What a stage environment keeps to train on a mix: the share and the earlier stages' environments."""
+
+    rehearsal_share: float = 0.0
+    rehearsed: tuple[EpisodeSource, ...] = ()
+
+    def rehearse_with(self, share: float, earlier: Sequence[EpisodeSource]) -> None:
+        """Train on `share` of the batch from `earlier` stages, split evenly (none: no rehearsal)."""
+        self.rehearsal_share, self.rehearsed = share, tuple(earlier)
+
+    def episode_counts(self, batch: int) -> list[int]:
+        """The episodes of each rehearsed stage in a batch of `batch`."""
+        return rehearsal_counts(batch, self.rehearsal_share, len(self.rehearsed))
+
+
+def rehearsal_counts(batch: int, share: float, stages: int) -> list[int]:
+    """The episodes of each earlier stage in a batch of `batch`: `share` of the batch in total, split evenly
+    (a fixed count per stage, rounded down), at most all but one episode of the batch."""
+    if stages == 0 or share <= 0.0:
+        return []
+    each = min(int(share * batch / stages), (batch - 1) // stages)
+    return [each] * stages if each > 0 else []
+
+
+def _stack(parts: Sequence[Any]) -> Any:
+    return jax.tree.map(lambda *leaves: jnp.concatenate(leaves), *parts)
+
+
+def mix_episodes(
+    own: EpisodeSource, earlier: Sequence[EpisodeSource], share: float, key: jax.Array
+) -> tuple[Level0State, Observation, int | None]:
+    """A batch of `own`'s batch size: `own`'s episodes and each earlier stage's `rehearsal_counts`.
+
+    Returns the states, the observations and the steps the rollout must run (None: every episode has the
+    batch's usual length, so the rollout runs as it always did)."""
+    config = own.episode_config()
+    counts = rehearsal_counts(config.batch, share, len(earlier))
+    if not counts:
+        state, obs = own.draw_episodes(key, config)
+        return state, obs, None
+    sources = [own, *earlier]
+    configs = [config, *(s.episode_config() for s in earlier)]
+    sizes = [config.batch - sum(counts), *counts]
+    points = max(level0env.route_points(c) for c in configs)
+    steps = max(c.steps for c in configs)
+    keys = jax.random.split(key, len(sources))
+    parts = [
+        source.draw_episodes(k, replace(c, batch=n, min_route_points=points))
+        for source, c, n, k in zip(sources, configs, sizes, keys, strict=True)
+    ]
+    states = [p[0] for p in parts]
+    for name in level0env.SHARED_FIELDS:  # the stages must play the same maps: their tables are shared
+        shapes = {getattr(s, name).shape for s in states}
+        if len(shapes) != 1:
+            raise ValueError(f"the stages do not play the same maps (the shapes of {name} differ)")
+    state = level0env.episode_leaves(lambda *leaves: jnp.concatenate(leaves), *states)
+    obs = _stack([p[1] for p in parts])
+    return state, obs, None if all(c.steps == steps for c in configs) else steps

@@ -852,8 +852,13 @@ def _regression_list(run: Run, name: str) -> str:
 def _retention_section(st: dict[str, Any]) -> str:
     """The exams of the earlier stages on this stage's best checkpoint: one row each, with the verdict."""
     kept = st.get("retention") or []
+    rehearsal = st.get("rehearsal")
+    note = ""
+    if rehearsal:
+        stages = ", ".join(f"{stage_title(n)} ({count} per batch)" for n, count in rehearsal["episodes"].items())
+        note = f"<p>Each training batch holds episodes of the earlier stages: {escape(stages)}.</p>"
     if not kept:
-        return ""
+        return _section("01b", "Did it forget the earlier stages?", note) if note else ""
     rows: list[str] = []
     for r in kept:
         verdict = "still passes" if r["passes"] else "within its noise band" if r["within_noise_band"] else "forgotten"
@@ -868,7 +873,7 @@ def _retention_section(st: dict[str, Any]) -> str:
         "<table><thead><tr><th>Earlier stage</th><th>Main metric now</th><th>Its own best</th><th>Verdict</th>"
         f"</tr></thead><tbody>{''.join(rows)}</tbody></table>"
     )
-    return _section("01b", "Did it forget the earlier stages?", table)
+    return _section("01b", "Did it forget the earlier stages?", note + table)
 
 
 def _state_line(entry: dict[str, Any], state: str) -> str:
