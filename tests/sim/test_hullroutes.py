@@ -467,6 +467,7 @@ def test_pool_workers_share_the_cpus_between_their_threads_and_the_environment_i
 def test_the_pool_size_does_not_depend_on_the_backend(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     meminfo = tmp_path / "meminfo"
     meminfo.write_text("MemAvailable: 33554432 kB\n", encoding="ascii")  # 32 GiB
+    monkeypatch.delenv(hullroutes.WORKERS_CAP_ENV, raising=False)
     monkeypatch.setattr(hullroutes, "container_limits", lambda *_: (32, 32 * 1024**3))
     sizes = set()
     for backend in ("cpu", "gpu"):
