@@ -4,7 +4,8 @@
 episode exactly. `seed`, `episode` (its index in the exam batch), `checkpoint_step`, `commit`, `dt` (seconds
 per tick), `bots` (how many), `actions` (one list per tick, one integer per bot: the action the policy chose)
 and `keyframes` (about one per second: `tick` and one `[x, y, z]` per bot, to check a re-run against)
-and, when present, `heights` (one `[z, ...]` per bot for every tick). A
+and, when present, `heights` (one `[z, ...]` per bot for every tick), `views` (the learner's `[yaw, pitch]` in
+degrees for every tick) and `seen` (1 for every tick the target is in the learner's sight). A
 record of 60 ticks of 4 bots is about 0.5 KB of actions and 1 KB of keyframes before compression, so a
 checkpoint with 8 exam episodes holds about 12 KB, and writing it adds no measurable time to an exam.
 
@@ -68,6 +69,20 @@ def validate_light(record: Any) -> None:
             and len(heights) == len(actions)
             and all(isinstance(h, list) and len(h) == bots and all(_is_num(c) for c in h) for h in heights),
             "heights hold one number per bot for every tick",
+        )
+    views = record.get("views")
+    if views is not None:
+        _need(
+            isinstance(views, list)
+            and len(views) == len(actions)
+            and all(isinstance(v, list) and len(v) == 2 and all(_is_num(c) for c in v) for v in views),
+            "views hold a yaw and a pitch for every tick",
+        )
+    seen = record.get("seen")
+    if seen is not None:
+        _need(
+            isinstance(seen, list) and len(seen) == len(actions) and all(s in (0, 1) for s in seen),
+            "seen holds 0 or 1 for every tick",
         )
     keyframes = record.get("keyframes")
     _need(isinstance(keyframes, list), "keyframes must be a list")

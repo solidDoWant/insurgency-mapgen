@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from mapgen.report import live, player, site
+from mapgen.report.episode_schema import EpisodeSchemaError, validate_light
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "synthetic_run"
 TICKS = 50
@@ -445,3 +446,31 @@ def test_a_replay_without_heights_takes_the_height_from_the_floor_under_the_xy(r
     episode = player.player_data(run)["checkpoints"][0]["episodes"][0]
     assert episode["bot_z"][1] == 10.0
     assert episode["bot_z"][TICKS - 1] == 80.0
+
+
+def test_the_view_and_sight_of_the_learner_reach_the_player_data(run: Path) -> None:
+    path = run / "replays" / "step-00004000.episode-0.light.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["views"] = [[float(t), -1.5] for t in range(TICKS)]
+    record["seen"] = [t % 2 for t in range(TICKS)]
+    path.write_text(json.dumps(record), encoding="utf-8")
+    episode = player.player_data(run)["checkpoints"][0]["episodes"][0]
+    assert episode["view"][7] == [7.0, -1.5]
+    assert episode["seen"][:4] == [0, 1, 0, 1]
+
+
+def test_a_light_record_with_a_malformed_view_is_refused(run: Path) -> None:
+    record = json.loads((run / "replays" / "step-00004000.episode-0.light.json").read_text(encoding="utf-8"))
+    record["views"] = [[1.0] for _ in range(TICKS)]
+    with pytest.raises(EpisodeSchemaError):
+        validate_light(record)
+    record["views"] = [[1.0, 2.0] for _ in range(TICKS)]
+    record["seen"] = [2] * TICKS
+    with pytest.raises(EpisodeSchemaError):
+        validate_light(record)
+
+
+def test_the_player_draws_the_aim_line_along_the_view_and_dashes_it_when_hidden() -> None:
+    script = (Path(site.__file__).parent / "templates" / "site" / "player.js").read_text(encoding="utf-8")
+    assert "v.ep.view" in script
+    assert "setLineDash" in script

@@ -58,7 +58,11 @@ STAGE_TASKS: Final = (
 LEGEND: Final = (
     ("path", "Path taken", "the blue line is where the bot has been so far"),
     ("route", "Scripted path", "the grey line is the route the scripted benchmark follows"),
-    ("aim", "Aim line", "the orange line joins the bot to the target while it aims"),
+    (
+        "aim",
+        "Aim line",
+        "the orange line shows where the bot's view points while it fires; grey and dashed: the target is out of sight",
+    ),
     ("target", "Target", "the red square is the target"),
     ("start", "Start", "the green ring is where the bot began"),
     ("goal", "Goal", "the purple diamond is the end of the scripted path"),
@@ -412,6 +416,9 @@ def player_data(folder: Path) -> dict[str, Any]:
                 # The policy always aims at the target by turning its view; the line marks the ticks it fires,
                 # bit 0 of an action code (`mapgen.sim.episode_record`).
                 entry["aim"] = [tick[0] & 1 for tick in light["actions"]][: len(episode["bot"])]
+                # Where the learner's view points (yaw, pitch) and whether the target is in its sight, per tick.
+                entry["view"] = light["views"][: len(episode["bot"])] if "views" in light else None
+                entry["seen"] = light["seen"][: len(episode["bot"])] if "seen" in light else None
                 entry.update(_full(folder, step, k, raw, declared, checkpoints=kept))
             else:
                 entry.update({"state": "no-record", "full": None})

@@ -973,6 +973,9 @@ class Trainer:
         offsets = (np.asarray(actions.move_point, np.float64) - position) / SCALE
         views = np.asarray(actions.view_change, np.float64) / episode_record.VIEW_SCALE
         fire = np.asarray(actions.fire)
+        # Where the learner's view points at the start of each tick, and whether it saw the target at its end.
+        yaw, pitch = np.asarray(obs.yaw, np.float64), np.asarray(obs.pitch, np.float64)
+        seen = np.asarray(played.info.in_sight)
         every = max(round(KEYFRAME_SECONDS / self.env.dt), 1)
         commit = _commit()
         maps = replace(self._env(self.config.exam_episodes), holdout=False).maps()
@@ -1000,6 +1003,9 @@ class Trainer:
                 "keyframes": keyframes,
                 # The height of each bot at every tick, so a player never draws a line between keyframes.
                 "heights": np.round(np.stack([position[:, episode, 2], target[:, episode, 2]], axis=1), 2).tolist(),
+                # The learner's view (yaw, pitch in degrees) at every tick, and 1 where the target is in its sight.
+                "views": np.round(np.stack([yaw[:, episode], pitch[:, episode]], axis=1), 2).tolist(),
+                "seen": seen[:, episode].astype(int).tolist(),
                 **{k: v for k, v in source.items() if k != "area_ids"},
             }
             name = f"step-{state.step:08d}.episode-{episode}{LIGHT_SUFFIX}"
