@@ -570,3 +570,28 @@ def test_stage_charts_have_no_switch_mark_without_cloning(tmp_path: Path) -> Non
     page = _movement_run(tmp_path, exams=[_exam(4, 0.4)], state="training", metrics=rows)
     assert "data-switch" not in page
     assert "measured, not optimised" not in page
+
+
+def _with_scripted_return(step: int, scripted: float | None) -> dict[str, Any]:
+    exam = _exam(step, 0.4)
+    if scripted is None:
+        del exam["holdout"]["scripted"]["return"]
+    else:
+        exam["holdout"]["scripted"]["return"] = scripted
+    return exam
+
+
+def test_return_chart_draws_the_latest_scripted_exam_return(tmp_path: Path) -> None:
+    rows = [{"stage": "level0-1-movement", "step": s, "return": -50.0} for s in (2, 4)]
+    exams = [_with_scripted_return(2, -3.0), _with_scripted_return(4, -7.5)]
+    page = _movement_run(tmp_path, exams=exams, state="training", metrics=rows)
+    assert 'data-ref-bench="-7.5"' in page
+    assert 'data-ref-bench-label="scripted controller (exam episodes)"' in page
+    assert "comparison is approximate" in page
+
+
+def test_return_chart_has_no_scripted_line_without_a_scripted_return(tmp_path: Path) -> None:
+    rows = [{"stage": "level0-1-movement", "step": s, "return": -50.0} for s in (2, 4)]
+    page = _movement_run(tmp_path, exams=[_with_scripted_return(4, None)], state="training", metrics=rows)
+    assert "scripted controller (exam episodes)" not in page
+    assert "comparison is approximate" not in page

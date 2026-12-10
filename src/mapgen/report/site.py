@@ -806,6 +806,18 @@ def _learning(run: Run, state: str, metrics: dict[str, Any], rows: list[dict[str
     """The key figures and the training curves of a stage, the per-kind variants grouped under their family;
     the empty curves are folded into one list that says why."""
     learn = [_kpis(metrics, rows)]
+    # The scripted controller's return on the held-out exam episodes, from the latest exam that has one.
+    scripted = next(
+        (v for e in reversed(_exams_of(run, stage)) if (v := _score(e, "holdout", "scripted", "return")) is not None),
+        None,
+    )
+    if scripted is not None and "return" in metrics:
+        learn.append(
+            '<p class="muted">The line "scripted controller (exam episodes)" on the return chart is the scripted '
+            "controller's return on the held-out exam episodes, from the newest exam that has one. The "
+            "training return is "
+            "measured on training episodes, so the comparison is approximate.</p>"
+        )
     # The last cloning row is where PPO takes over; a stage that does not clone has none.
     cloned = [float(r["step"]) for r in rows if r.get("phase") == "bc" and base._is_number(r.get("step"))]
     switch = max(cloned) if cloned else None
@@ -828,7 +840,9 @@ def _learning(run: Run, state: str, metrics: dict[str, Any], rows: list[dict[str
         chart = line_chart(
             title,
             [Series("train", points, bad=_bad(_marks(run, stage, key)))],
-            [],
+            [HLine("bench", scripted, "scripted controller (exam episodes)")]
+            if key == "return" and scripted is not None
+            else [],
             better=metric["better"],
             switch=switch,
         )
