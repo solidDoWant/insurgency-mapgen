@@ -47,7 +47,7 @@ SCHEMA_NAME: Final = "mapgen.sim.hull-links"
 SCHEMA_VERSION: Final = 6
 _SUFFIX: Final = ".simhull.json"
 # Memory (bytes) one process that builds a map's links is allowed, to size the pool by free memory.
-_WORKER_BYTES: Final = 3 * 1024**3
+_WORKER_BYTES: Final = 7 * 1024**3 // 2
 # Strides a link walk gets per stride of its straight length.
 _SLACK: Final = 4
 # Links walked in one jitted call: bounds the memory of the batch.
@@ -440,21 +440,12 @@ def worker_count(
     return max(1, min(builds, cpus, free // memory_per_worker))
 
 
-def _pool_size(builds: int) -> int:
-    cap = _ACCELERATED_WORKERS if jax.default_backend() != "cpu" else container_limits()[0]
-    return min(worker_count(builds), cap)
-
-
-# Most processes that share one accelerator: each holds a device context of its own.
-_ACCELERATED_WORKERS: Final = 4
-
-
 @contextlib.contextmanager
-def _worker_environment(workers: int, *, accelerated: bool) -> Iterator[None]:
+def _worker_environment(workers: int) -> Iterator[None]:
     """The environment the pool's workers start with. Each takes a share of the CPUs for its own threads:
     without that, every worker's compute and BLAS threads claim all the cores and the workers fight over them.
-    With an accelerator the workers use it as the parent does, taking device memory as they need it; without
-    one they run on the CPU."""
+    The workers always run on the CPU, whatever the parent uses: a hull walk is geometry, and a pool bounded by
+    device contexts would leave most cores idle."""
     threads = str(max(1, container_limits()[0] // workers))
     settings = {
         "OMP_NUM_THREADS": threads,
@@ -471,10 +462,7 @@ def _worker_environment(workers: int, *, accelerated: bool) -> Iterator[None]:
             )
         ),
     }
-    if accelerated:
-        settings["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
-    else:
-        settings["JAX_PLATFORMS"] = "cpu"
+    settings["JAX_PLATFORMS"] = "cpu"
     saved = {key: os.environ.get(key) for key in settings}
     os.environ.update(settings)
     try:
@@ -502,13 +490,13 @@ def with_hull_links_many(
         if stored is not None:
             blocked[name] = stored
     missing = sorted(set(sources) - set(blocked))
-    workers = min(len(missing), processes or _pool_size(len(missing)))
+    workers = min(len(missing), processes or worker_count(len(missing)))
     if workers > 1:
         logger.info("building the hull links of %d maps in %d processes", len(missing), workers)
         # Workers start fresh: a forked process would carry the parent's device state.
         spawn = multiprocessing.get_context("spawn")
         with (
-            _worker_environment(workers, accelerated=jax.default_backend() != "cpu"),
+            _worker_environment(workers),
             ProcessPoolExecutor(workers, mp_context=spawn) as pool,
         ):
             # The biggest meshes first, so one big map does not start last and set the total.
