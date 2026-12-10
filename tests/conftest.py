@@ -237,14 +237,13 @@ def file_time_lines(seconds: dict[str, float]) -> list[str]:
 _failed_tests: dict[str, None] = {}
 
 
-_is_controller = True
+_state = {"controller": True}
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
     """Only the controller writes the failed-tests file; an xdist worker has `workerinput`.
     The worker environment variable is no use: a test that starts its own pytest inherits it."""
-    global _is_controller
-    _is_controller = not hasattr(session.config, "workerinput")
+    _state["controller"] = not hasattr(session.config, "workerinput")
 
 
 def _note_failure(report: pytest.TestReport | pytest.CollectReport) -> None:
@@ -255,7 +254,7 @@ def _note_failure(report: pytest.TestReport | pytest.CollectReport) -> None:
         word = "FAILED" if getattr(report, "when", "call") == "call" else "ERROR"
         line = f"{word} {report.nodeid}"
         path = os.environ.get(FAILED_TESTS_FILE_ENV)
-        if line not in _failed_tests and path and _is_controller:
+        if line not in _failed_tests and path and _state["controller"]:
             with Path(path).open("a") as handle:
                 handle.write(f"{line}\n")
         _failed_tests.setdefault(line)
