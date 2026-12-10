@@ -324,3 +324,23 @@ def test_an_aim_run_names_its_stage_as_the_curriculum_does(tmp_path: Path) -> No
     run = trainer.Trainer(_run_dir(tmp_path, "run"))
     assert run.config.stage == "aim"
     assert run._stage_name() == "level0-2-aim"
+
+
+def test_a_run_with_no_cloning_steps_trains_with_ppo_from_the_start(tmp_path: Path) -> None:
+    folder = _run_dir(tmp_path, "run")
+    (folder / "config.yaml").write_text(CONFIG.replace("bc_steps: 10", "bc_steps: 0"), encoding="utf-8")
+    trainer.train(folder)
+    exams = json.loads((folder / "exams.json").read_text())["exams"]
+    assert [e["step"] for e in exams] == [0, 10]
+    assert all(e["phase"] == ("bc" if e["step"] == 0 else "ppo") for e in exams)
+
+
+def test_the_cloning_data_is_freed_at_the_switch_to_ppo(tmp_path: Path) -> None:
+    folder = _run_dir(tmp_path, "run")
+    run = trainer.Trainer(folder)
+    state = run._initial()
+    base = jax.random.key(0)
+    state, _, _ = run.train_steps(state, base, 10)
+    assert run._dataset is not None
+    state, _, _ = run.train_steps(state, base, 1)
+    assert run._dataset is None

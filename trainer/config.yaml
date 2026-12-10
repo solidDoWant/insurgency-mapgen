@@ -11,7 +11,9 @@
 seed: 1
 curriculum: level0
 hidden: 64
-bc_steps: 5000
+# A short warm start: in the gate runs the return stayed flat through all 5,000 cloning steps and PPO did the
+# learning. 0 is allowed (PPO from a random policy).
+bc_steps: 1000
 bc_episodes: 1024
 bc_batch: 4096
 ppo_iterations: 5000
