@@ -223,7 +223,13 @@ def run_gate(
         say(f"FAIL: the check returned no {MEASURE_FILE}")
         return False
     golden_values = golden._load(repo / GOLDEN_FILE)
-    report = golden.compare(golden_values, measure, _load(out / AIM_FILE), _load(out / AIM_RANGE_FILE))
+    report = golden.compare(
+        golden_values,
+        measure,
+        _load(out / AIM_FILE),
+        _load(out / AIM_RANGE_FILE),
+        cache_ran=golden.cache_ran(summary),
+    )
     (out / REPORT_FILE).write_text(golden.to_json(report), encoding="utf-8")
     for row in report["values"]:  # type: ignore[attr-defined]
         mark = "FAIL" if row["result"] in golden.FAILING else "    "
