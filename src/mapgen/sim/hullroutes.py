@@ -389,10 +389,13 @@ def _build_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]]
 def worker_count(builds: int, memory_per_worker: int = _WORKER_BYTES) -> int:
     """How many processes build `builds` maps: no more than the CPUs, and no more than the free memory holds."""
     cpus = os.cpu_count() or 1
+    free = memory_per_worker
     try:
-        free = os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
-    except (ValueError, OSError):
-        free = memory_per_worker
+        for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
+            if line.startswith("MemAvailable:"):
+                free = int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
     return max(1, min(builds, cpus, free // memory_per_worker))
 
 
