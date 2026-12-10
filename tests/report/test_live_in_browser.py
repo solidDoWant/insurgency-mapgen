@@ -1,0 +1,86 @@
+"""The live dashboard in a headless browser: pages other than the index update without a reload."""
+
+import json
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from mapgen.report import live
+from mapgen.report.headless_browser import Browser, Page, find_browser, launch
+from tests.report.test_live import CONFIG, _row, _timing
+from tests.report.test_stage_verdicts import NAME, _tie_exam
+
+pytestmark = pytest.mark.browser
+
+
+@pytest.fixture(scope="module")
+def browser() -> Iterator[Browser]:
+    binary = find_browser()
+    if binary is None:
+        pytest.skip("no headless browser: set MAPGEN_BROWSER to a Chromium binary (scripts/dashboard-browser.sh)")
+    with launch(binary) as started:
+        yield started
+
+
+@pytest.fixture
+def served(tmp_path: Path) -> Iterator[tuple[Path, str]]:
+    run = tmp_path / "run"
+    (run / "replays").mkdir(parents=True)
+    (run / "config.yaml").write_text(CONFIG, encoding="utf-8")
+    (run / "metrics.jsonl").write_text(_row(10, bc_loss=2.0) + _row(20, entropy=1.5), encoding="utf-8")
+    (run / "timing.jsonl").write_text(_timing(10, 1000.0) + _timing(20, 1100.0), encoding="utf-8")
+    server = live.make_server(run, 0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield run, f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+    server.server_close()
+    thread.join()
+
+
+def _wait(page: Page, expression: str) -> bool:
+    for _ in range(12):
+        page.settle(1000)
+        if page.evaluate(expression):
+            return True
+    return False
+
+
+@pytest.mark.parametrize("name", ["checkpoints.html", f"stage-{NAME}.html"])
+def test_a_page_other_than_the_index_shows_a_new_exam_without_a_reload(
+    browser: Browser, served: tuple[Path, str], name: str
+) -> None:
+    run, url = served
+    with browser.open(f"{url}/{name}", 1280, 800) as page:
+        page.evaluate("window.__same = 1")
+        first = page.evaluate("document.querySelector('main').getAttribute('data-revision')")
+        assert first
+        (run / "exams.json").write_text(json.dumps({"exams": [_tie_exam()]}), encoding="utf-8")
+        assert _wait(page, f"document.querySelector('main').getAttribute('data-revision') !== '{first}'")
+        assert page.evaluate("window.__same") == 1
+
+
+def test_a_new_metrics_line_does_not_redraw_or_scroll_a_page(browser: Browser, served: tuple[Path, str]) -> None:
+    run, url = served
+    with browser.open(f"{url}/checkpoints.html", 1280, 800) as page:
+        first = page.evaluate("document.querySelector('main').getAttribute('data-revision')")
+        page.evaluate("document.body.style.minHeight = '6000px'; window.scrollTo(0, 400); window.scrollY")
+        page.evaluate("document.querySelector('main').dataset.mark = 'kept'")
+        with (run / "metrics.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(_row(30, entropy=1.4))
+        page.settle(7000)
+        assert page.evaluate("window.scrollY") == 400
+        assert page.evaluate("document.querySelector('main').dataset.mark") == "kept"
+        assert page.evaluate("document.querySelector('main').getAttribute('data-revision')") == first
+
+
+def test_scroll_position_survives_a_redraw(browser: Browser, served: tuple[Path, str]) -> None:
+    run, url = served
+    with browser.open(f"{url}/checkpoints.html", 1280, 800) as page:
+        first = page.evaluate("document.querySelector('main').getAttribute('data-revision')")
+        page.evaluate("document.body.style.minHeight = '6000px'; window.scrollTo(0, 400)")
+        (run / "exams.json").write_text(json.dumps({"exams": [_tie_exam()]}), encoding="utf-8")
+        assert _wait(page, f"document.querySelector('main').getAttribute('data-revision') !== '{first}'")
+        assert page.evaluate("window.scrollY") == 400

@@ -1,4 +1,5 @@
 import json
+import re
 import threading
 import time
 import urllib.error
@@ -12,6 +13,7 @@ import pytest
 from mapgen.cli import main
 from mapgen.report import live, site
 from mapgen.sim.curriculum import CURRICULUM
+from tests.report.test_stage_verdicts import _tie_exam
 
 FIRST = CURRICULUM[0].name
 
@@ -317,3 +319,25 @@ def test_the_host_option_binds_and_accepts_that_address(folder: Path) -> None:
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def test_every_live_page_carries_a_revision(folder: Path) -> None:
+    pages = live.render_pages(folder)
+    assert pages
+    for name, text in pages.items():
+        if name.endswith(".html"):
+            assert re.search(r'<main data-revision="[0-9a-f]{16}">', text), name
+
+
+def test_a_metrics_line_does_not_change_a_pages_revision_but_an_exam_does(folder: Path) -> None:
+    def revision(name: str) -> str:
+        text = live.render_page(folder, name)
+        assert text is not None
+        return text.split('<main data-revision="')[1][:16]
+
+    before = revision("checkpoints.html")
+    with (folder / "metrics.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(_row(30, entropy=1.4))
+    assert revision("checkpoints.html") == before
+    (folder / "exams.json").write_text(json.dumps({"exams": [_tie_exam()]}), encoding="utf-8")
+    assert revision("checkpoints.html") != before
