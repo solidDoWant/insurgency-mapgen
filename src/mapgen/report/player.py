@@ -612,7 +612,8 @@ def page_body(folder: Path, live: bool) -> str:
     )
     return (
         f'<div id="player" data-live="self" data-rebuild="{"yes" if live else "no"}">'
-        f'{header}{bar}{keys_help}{end_strip}<div id="stage" data-mode="both">{views}{view3d}</div>{legend}{inspector}</div>'
+        f"{header}{bar}{keys_help}{end_strip}"
+        f'<div id="stage" data-mode="both">{views}{view3d}</div>{legend}{inspector}</div>'
         f'<script type="application/json" id="player-data">{embed(data)}</script>'
         f"<noscript><p>{escape('The player needs JavaScript.')}</p></noscript>"
     )
