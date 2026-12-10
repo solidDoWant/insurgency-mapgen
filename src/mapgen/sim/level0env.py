@@ -295,10 +295,11 @@ class Level0State(NamedTuple):
     view_rate: Any  # 2: the agent's yaw and pitch change over the last step, degrees per second
     target_styles: Any  # SEGMENTS: the target's movement style (index of `target_styles.STYLES`) in each segment
     style_timing: Any  # SEGMENTS: the number in [0, 1) that sets the timing of the style of each segment
-    # M x X x Y x L: the hull field of each map (`mapgen.sim.hullfield`), floors and free heights (shared)
+    # M x X x Y x L: the hull field of each map (`mapgen.sim.hullfield`), floors and free heights (shared),
+    # packed (`hullfield.pack_fields`: floor and roof codes) or as they are
     hull_floors: Any
     hull_free: Any
-    hull_origin: Any  # 2: the corner of the episode's map's field
+    hull_origin: Any  # 2 or 3: the corner of the episode's map's field, and the base height of a packed one
     has_hull: Any  # the episode's map has a field: the hull moves against the mesh, else on the nav ground
     has_target: Any  # the episode has a target (else it is parked, unseen and unhittable)
 
@@ -773,8 +774,11 @@ def placed(state: Level0State) -> Level0State:
     return result
 
 
-def _in_sight(state: Level0State) -> jax.Array:
-    """Whether the learner's eye sees the target now."""
+def _in_sight(state: Level0State, targets: bool = True) -> jax.Array:
+    """Whether the learner's eye sees the target now. Without `targets` (no episode of the batch has one) the
+    answer is no, and the eye line through the hull field is not traced."""
+    if not targets:
+        return jnp.bool_(False)
     learner = state.motors.position[LEARNER]
     target = state.motors.position[TARGET]
     by_area = seen_from(state, _area_of(state.centers, state.area_count, learner), target)
@@ -787,10 +791,10 @@ def _in_sight(state: Level0State) -> jax.Array:
     return result
 
 
-def _remember(state: Level0State) -> Level0State:
+def _remember(state: Level0State, targets: bool = True) -> Level0State:
     """`state` with the target's position added to the agent's memory when it is in sight, and unchanged
     when it is not: the agent knows only what it sees."""
-    seen = _in_sight(state)
+    seen = _in_sight(state, targets)
     times = jnp.roll(state.seen_times, 1).at[0].set(state.time)
     points = jnp.roll(state.seen_points, 1, axis=0).at[0].set(state.motors.position[TARGET])
     return state._replace(
@@ -914,13 +918,13 @@ def _over(state: Level0State) -> jax.Array:
 
 
 def _step_one(
-    state: Level0State, motion: _Motion, positions: jax.Array
+    state: Level0State, motion: _Motion, positions: jax.Array, targets: bool = True
 ) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
     """One step of an episode, whose bots the motor moved as `motion` and the mover put at `positions` (learner,
     target). An episode with a goal reward ends the step the bot first reaches the goal: it is `done` from then
     on, the bot stays where it stopped and nothing more is paid."""
     over = _over(state)
-    new, obs, reward, done, info = _play_step(state, motion, positions)
+    new, obs, reward, done, info = _play_step(state, motion, positions, targets)
     held = state._replace(step=new.step, time=new.time)
     kept = {
         name: jax.tree.map(
@@ -1000,39 +1004,43 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
     return _Motion(key, history, applied, lag, before, learner, target, crouch, style)
 
 
-def _ground_batch(state: Level0State, motion: _Motion) -> jax.Array:
+def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> jax.Array:
     """Where the bots of every episode (batch x 2 x 3: learner, target) end the step: `grounded` for each, with
-    the hull's split move run only for the bots a wall blocked (`hullfield.hull_moves`)."""
+    the hull's split move run only for the bots a wall blocked (`hullfield.hull_moves`). Without `targets` (no
+    episode of the batch has one), only the learners move and every parked target stays where it is."""
     batch = motion.learner.position.shape[0]
-    starts = jnp.stack([motion.before.position, state.motors.position[:, TARGET]], axis=1).reshape(-1, 3)
-    ends = jnp.stack([motion.learner.position, motion.target.position], axis=1).reshape(-1, 3)
-    crouched = jnp.stack([motion.applied.crouch, motion.crouch], axis=1).reshape(-1)
+    bots = 2 if targets else 1
+    starts = jnp.stack([motion.before.position, state.motors.position[:, TARGET]][:bots], axis=1).reshape(-1, 3)
+    ends = jnp.stack([motion.learner.position, motion.target.position][:bots], axis=1).reshape(-1, 3)
+    crouched = jnp.stack([motion.applied.crouch, motion.crouch][:bots], axis=1).reshape(-1)
     heights = jnp.where(crouched, hullfield.STANCE_HEIGHTS[1], hullfield.STANCE_HEIGHTS[0])
     hull = hullfield.hull_moves(
         state.hull_floors,
         state.hull_free,
-        jnp.repeat(state.map_id, 2),
-        jnp.repeat(state.hull_origin, 2, axis=0),
+        jnp.repeat(state.map_id, bots),
+        jnp.repeat(state.hull_origin, bots, axis=0),
         starts,
         ends,
         heights,
-        jnp.repeat(state.has_hull & ~_over(state), 2),
-    ).reshape(batch, 2, 3)
+        jnp.repeat(state.has_hull & ~_over(state), bots),
+    ).reshape(batch, bots, 3)
 
     def with_nav() -> jax.Array:
         nav = jax.vmap(lambda s, e: jax.vmap(lambda p: on_ground(s, p))(e), in_axes=(EPISODE_AXES, 0))(
-            state, ends.reshape(batch, 2, 3)
+            state, ends.reshape(batch, bots, 3)
         )
         return jnp.where(state.has_hull[:, None, None], hull, nav)
 
     # The nav ground reads every link of the episode's map for each bot, the largest part of a step's memory
     # traffic, and a batch on regions with a mesh throws all of it away: run it only when an episode needs it.
     result: jax.Array = jax.lax.cond(jnp.all(state.has_hull), lambda: hull, with_nav)
+    if not targets:
+        result = jnp.concatenate([result, state.motors.position[:, TARGET][:, None]], axis=1)
     return result
 
 
 def _play_step(
-    state: Level0State, motion: _Motion, positions: jax.Array
+    state: Level0State, motion: _Motion, positions: jax.Array, targets: bool = True
 ) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
     key, history, _, lag, before, learner, target, _, style = motion
     now = state.time
@@ -1081,14 +1089,23 @@ def _play_step(
         velocity=velocity,
         view_rate=view_rate.astype(jnp.float32),
     )
-    new = _remember(new)
+    new = _remember(new, targets)
     return (
         new,
         _observe(new),
         reward,
         new.step >= new.steps,
         StepInfo(
-            path_error, hit, counted, new.reached, fell, exposed, state.map_id, style, _in_sight(new), jnp.bool_(False)
+            path_error,
+            hit,
+            counted,
+            new.reached,
+            fell,
+            exposed,
+            state.map_id,
+            style,
+            _in_sight(new, targets),
+            jnp.bool_(False),
         ),
     )
 
@@ -1096,10 +1113,18 @@ def _play_step(
 @jax.jit
 def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
     motion = jax.vmap(_motor_phase, in_axes=(EPISODE_AXES, 0))(state, action)
-    positions = _ground_batch(state, motion)
-    new, obs, reward, done, info = jax.vmap(
-        _step_one, in_axes=(EPISODE_AXES, 0, 0), out_axes=(EPISODE_AXES, 0, 0, 0, 0)
-    )(state, motion, positions)
+
+    def played(targets: bool) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
+        positions = _ground_batch(state, motion, targets)
+        one = functools.partial(_step_one, targets=targets)
+        result: tuple[Level0State, Observation, Any, Any, StepInfo] = jax.vmap(
+            one, in_axes=(EPISODE_AXES, 0, 0), out_axes=(EPISODE_AXES, 0, 0, 0, 0)
+        )(state, motion, positions)
+        return result
+
+    # A parked target (no target in the episode) never moves and is never seen. When no episode of the batch
+    # has a target, its hull moves and the eye lines to it, a third of the step's memory traffic, are skipped.
+    new, obs, reward, done, info = jax.lax.cond(jnp.any(state.has_target), lambda: played(True), lambda: played(False))
     return StepResult(new, obs, reward, done, info)
 
 
@@ -1276,7 +1301,8 @@ def _draw(key: jax.Array, config: Level0Config, buckets: jax.Array) -> tuple[Lev
     their bucket. No validity rule."""
     arrays = _map_arrays(config.maps())
     hulls = _hull_arrays(config.maps(), config.region_sources)
-    hull_floors, hull_free, hull_origin, has_hull = (jnp.asarray(a) for a in hulls)
+    hull_floors, hull_free, hull_origin = (jnp.asarray(a) for a in hullfield.pack_fields(*hulls[:3]))
+    has_hull = jnp.asarray(hulls[3])
     routes = route_links(config.maps(), arrays[1], hulls)
     # A route starts on a drawn terrain kind only along a link it may take.
     arrays = (*arrays[:7], np.where(routes >= 0, arrays[7], -1).astype(arrays[7].dtype), *arrays[8:])
