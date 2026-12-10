@@ -20,6 +20,7 @@ from mapgen.sim.hullfield import (
     hull_move,
     hull_move_substeps,
     hull_moves,
+    hull_sight,
     link_passable,
     mesh_triangles,
 )
@@ -338,8 +339,6 @@ def test_a_field_from_the_gathered_triangles_equals_one_from_the_mesh() -> None:
 
 
 def _sight(field: HullField, eye: list[float], other: list[float]) -> bool:
-    from mapgen.sim.hullfield import hull_sight
-
     grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
     return bool(hull_sight(grid, jnp.asarray(eye, jnp.float32), jnp.asarray(other, jnp.float32)))
 

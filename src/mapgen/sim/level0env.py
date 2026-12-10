@@ -765,7 +765,8 @@ def _in_sight(state: Level0State) -> jax.Array:
     clear = hullfield.hull_sight(
         (state.hull_floors, state.hull_free, state.hull_origin, state.map_id), learner + eye, target + eye
     )
-    return by_area & (clear | ~state.has_hull)
+    result: jax.Array = by_area & (clear | ~state.has_hull)
+    return result
 
 
 def _remember(state: Level0State) -> Level0State:
