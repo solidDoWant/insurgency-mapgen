@@ -79,6 +79,9 @@ EXAMS_VERSION: Final = 2
 CHECKPOINT_DIR: Final = "checkpoints"
 
 
+EXAM_KEY_PREFIX: Final = "exam_"
+
+
 class _Stopped(Exception):
     """The run was asked to stop at a checkpoint."""
 
@@ -350,11 +353,12 @@ class CurriculumTrainer:
         if self._episodes:
             line["episodes"] = self._episodes
         line.update({name: round(float(value), 6) for name, value in logged.items()})
-        # The exam's training-split scores of the declared metrics, so the stage page can draw them.
+        # The exam's training-split scores of the declared metrics, so the stage page can draw them. They get their
+        # own keys: the exam plays the greedy policy, so its numbers must never replace the training rollout's.
         for metric in decl.metrics:
             score = exam_score(exam, "training", "policy", metric.key)
             if score is not None:
-                line[metric.key] = round(score, 6)
+                line[EXAM_KEY_PREFIX + metric.key] = round(score, 6)
         timing = device_usage()
         if self._samples:
             timing["samples_per_second"] = round(self._samples / max(time.monotonic() - self._since, 1e-9), 1)

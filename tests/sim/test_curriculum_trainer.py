@@ -607,3 +607,19 @@ def test_a_stage_that_does_not_clone_logs_only_ppo(tmp_path: Path) -> None:
     ).run()
     rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
     assert {r["phase"] for r in rows} == {"ppo"}
+
+
+def test_checkpoint_lines_keep_the_training_value_and_carry_the_exam_value_under_its_own_key(tmp_path: Path) -> None:
+    class Logging(Synthetic):
+        @property
+        def logged(self) -> dict[str, float]:
+            return {"score": 0.125}
+
+    env = Logging([0.75])
+    CurriculumTrainer(
+        tmp_path, {"one": env}, stages=(_stage("one", cap=8),), checkpoint_every=4, log_every=2, run_to_cap=True
+    ).run()
+    rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
+    assert {r["score"] for r in rows} == {0.125}
+    assert [r["step"] for r in rows if "exam_score" in r] == [4, 8]
+    assert {r["exam_score"] for r in rows if "exam_score" in r} == {0.75}

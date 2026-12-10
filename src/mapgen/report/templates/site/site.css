@@ -38,6 +38,7 @@
   /* series: same entity, same colour, on every page */
   --s-train: #2563d9;
   --s-hold: #d9661f;
+  --s-exam: #7a4fd0;
   --s-warm: #b8418f;
   --s-bench: #6b7268;
   --s-thr: #151a14;
@@ -58,7 +59,7 @@
     --signal: #c6ee3a; --signal-ink: #c6ee3a; --on-signal: #151a14;
     --ok: #4fc88b; --ok-bg: #15291d; --bad: #ff6e66; --bad-bg: rgb(51 24 23); --warn: #f2b544; --warn-bg: #2f2512;
     --s-train: #5b9bff; --s-hold: #e7782a; --s-warm: #e06bb4; --s-bench: #9aa096; --s-thr: #e8ebe4;
-    --s-health: #1fb597; --s-ammo: #9a85f0; --bar: #6c7468;
+    --s-exam: #b79cf2; --s-health: #1fb597; --s-ammo: #9a85f0; --bar: #6c7468;
     --shadow: none;
   }
 }
@@ -70,7 +71,7 @@
   --signal: #c6ee3a; --signal-ink: #c6ee3a; --on-signal: #151a14;
   --ok: #4fc88b; --ok-bg: #15291d; --bad: #ff6e66; --bad-bg: rgb(51 24 23); --warn: #f2b544; --warn-bg: #2f2512;
   --s-train: #5b9bff; --s-hold: #e7782a; --s-warm: #e06bb4; --s-bench: #9aa096; --s-thr: #e8ebe4;
-  --s-health: #1fb597; --s-ammo: #9a85f0; --bar: #6c7468;
+  --s-exam: #b79cf2; --s-health: #1fb597; --s-ammo: #9a85f0; --bar: #6c7468;
   --shadow: none;
 }
 
@@ -277,6 +278,7 @@ svg .ln { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: r
 svg .ln.s-hold { stroke-dasharray: 7 4; stroke-linecap: butt; }
 svg .s-train { stroke: var(--s-train); } svg .f-train { fill: var(--s-train); }
 svg .s-hold { stroke: var(--s-hold); } svg .f-hold { fill: var(--s-hold); }
+svg .s-exam { stroke: var(--s-exam); } svg .f-exam { fill: var(--s-exam); }
 svg .s-warm { stroke: var(--s-warm); } svg .f-warm { fill: var(--s-warm); }
 svg .s-health { stroke: var(--s-health); } svg .f-health { fill: var(--s-health); }
 svg .s-ammo { stroke: var(--s-ammo); } svg .f-ammo { fill: var(--s-ammo); }
