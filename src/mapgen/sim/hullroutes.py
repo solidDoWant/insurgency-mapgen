@@ -397,7 +397,9 @@ def _cgroup_number(path: Path) -> int | None:
         return None
 
 
-def container_limits(cgroup: Path = Path("/sys/fs/cgroup")) -> tuple[int, int | None]:
+def container_limits(
+    cgroup: Path = Path("/sys/fs/cgroup"), meminfo: Path = Path("/proc/meminfo")
+) -> tuple[int, int | None]:
     """The CPUs and the free memory in bytes this process may use. A container sees the node's CPU count and
     `MemAvailable`, so the cgroup's CPU quota and memory limit (version 2) bound them. The memory is None when
     nothing limits it."""
@@ -412,7 +414,7 @@ def container_limits(cgroup: Path = Path("/sys/fs/cgroup")) -> tuple[int, int | 
         pass
     free: int | None = None
     try:
-        for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
+        for line in meminfo.read_text(encoding="ascii").splitlines():
             if line.startswith("MemAvailable:"):
                 free = int(line.split()[1]) * 1024
     except (OSError, ValueError, IndexError):
@@ -424,10 +426,15 @@ def container_limits(cgroup: Path = Path("/sys/fs/cgroup")) -> tuple[int, int | 
     return cpus, free
 
 
-def worker_count(builds: int, memory_per_worker: int = _WORKER_BYTES, cgroup: Path = Path("/sys/fs/cgroup")) -> int:
+def worker_count(
+    builds: int,
+    memory_per_worker: int = _WORKER_BYTES,
+    cgroup: Path = Path("/sys/fs/cgroup"),
+    meminfo: Path = Path("/proc/meminfo"),
+) -> int:
     """How many processes build `builds` maps: no more than the CPUs, and no more than the free memory holds,
     both as the container's limits allow."""
-    cpus, free = container_limits(cgroup)
+    cpus, free = container_limits(cgroup, meminfo)
     if free is None:
         free = memory_per_worker
     return max(1, min(builds, cpus, free // memory_per_worker))
