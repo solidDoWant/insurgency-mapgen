@@ -295,3 +295,12 @@ def test_only_the_served_site_polls_for_a_revision(sweep: Path, tmp_path: Path) 
     finally:
         server.server_close()
         shutil.rmtree(server.temporary, ignore_errors=True)
+
+
+def test_sweep_pages_link_the_icons_and_ship_them(sweep: Path, tmp_path: Path) -> None:
+    out = tmp_path / "site"
+    sweep_site.write(sweep, out)
+    assert (out / "favicon.svg").is_file()
+    assert (out / "favicon.png").is_file()
+    for page in sorted(out.glob("*.html")):
+        assert 'href="favicon.svg"' in page.read_text(encoding="utf-8"), page.name

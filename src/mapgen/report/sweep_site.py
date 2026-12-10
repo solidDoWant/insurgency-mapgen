@@ -29,6 +29,7 @@ from urllib.parse import quote
 
 from mapgen.report import dashboard as base
 from mapgen.report import site, sweep_charts
+from mapgen.report.icons import ICON_LINKS, write_icons
 
 SCHEMA: Final = "sweep_status"
 STATUS_NAME: Final = "status.json"
@@ -112,7 +113,8 @@ def _shell(title: str, active: str, body: str, stage: str, up: str | None) -> st
     return (
         '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        f'<title>{escape(title)}</title>{site.THEME_SCRIPT}<link rel="stylesheet" href="site.css"></head><body>'
+        f"<title>{escape(title)}</title>{ICON_LINKS}{site.THEME_SCRIPT}"
+        '<link rel="stylesheet" href="site.css"></head><body>'
         f'<header class="top"><span class="brand">Sweep {escape(stage)}</span><nav>{nav}</nav>'
         '<button class="theme-toggle" type="button">Theme: auto</button></header>'
         f"<main>{body}</main>"
@@ -510,6 +512,7 @@ def write_sweep_site(
     for asset in ASSETS:
         (out / asset).write_text((_TEMPLATES / asset).read_text(encoding="utf-8"), encoding="utf-8")
         written.append(out / asset)
+    written.extend(write_icons(out))
     return sorted(written)
 
 
@@ -539,7 +542,8 @@ def _root_page(rows: list[tuple[str, str, str]]) -> str:
     return (
         '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1"><title>All runs</title>'
-        f'{site.THEME_SCRIPT}<link rel="stylesheet" href="site.css"></head><body>'
+        f"{ICON_LINKS}{site.THEME_SCRIPT}"
+        '<link rel="stylesheet" href="site.css"></head><body>'
         '<header class="top"><span class="brand">Training</span><nav><a href="index.html" aria-current="page">'
         'Sweeps and runs</a></nav><button class="theme-toggle" type="button">Theme: auto</button></header>'
         '<main><div class="page-head"><span class="eyebrow">Top level</span><h1>Sweeps and runs</h1></div>'
@@ -568,7 +572,7 @@ def write_root_site(folder: Path, out: Path, cache: dict[Path, str] | None = Non
     written.append(out / "index.html")
     (out / "site.css").write_text((_TEMPLATES / "site.css").read_text(encoding="utf-8"), encoding="utf-8")
     (out / "site.js").write_text((_TEMPLATES / "site.js").read_text(encoding="utf-8"), encoding="utf-8")
-    return sorted([*written, out / "site.css", out / "site.js"])
+    return sorted([*written, out / "site.css", out / "site.js", *write_icons(out)])
 
 
 def write(folder: Path, out: Path, cache: dict[Path, str] | None = None) -> list[Path]:

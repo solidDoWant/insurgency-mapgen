@@ -29,6 +29,7 @@ from urllib.parse import quote
 
 from mapgen.report import dashboard as base
 from mapgen.report import map3d, player
+from mapgen.report.icons import ICON_LINKS, write_icons
 from mapgen.report.site_charts import HLine, Series, bar_chart, line_chart, number
 from mapgen.report.site_observations import observations_section
 from mapgen.sim.curriculum import CURRICULUM, NOISE_SHARE, TERRAIN_KINDS, curriculum_json, noise_band
@@ -408,7 +409,8 @@ def _page(run: Run, title: str, active: str, body: str, head: str = "") -> str:
     return (
         '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        f'<title>{escape(title)}</title>{head}{THEME_SCRIPT}<link rel="stylesheet" href="site.css"></head><body>'
+        f"<title>{escape(title)}</title>{head}{ICON_LINKS}{THEME_SCRIPT}"
+        '<link rel="stylesheet" href="site.css"></head><body>'
         f'<header class="top"><span class="brand">{escape(str(run.config.get("name", run.folder.resolve().name)))}'
         f'</span><nav>{nav}</nav><button class="theme-toggle" type="button">Theme: auto</button></header>'
         f"<main>{_crumb(run)}{body}</main>"
@@ -1447,6 +1449,7 @@ def write_site(
             (Path(__file__).parent / "templates" / "site" / asset).read_text(encoding="utf-8"), encoding="utf-8"
         )
         written.append(out / asset)
+    written.extend(write_icons(out))
     if maps_dir is not None:
         written += map3d.write_viewer(maps_dir, out, dashboard=True)
     return sorted(set(written))
