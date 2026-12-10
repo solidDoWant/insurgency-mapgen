@@ -57,7 +57,6 @@ def test_solid_brush_entities_are_kept_whatever_the_case_of_their_class(classnam
     [
         ("func_lod", {"Solid": "1"}),
         ("func_brush", {"Solidity": "1"}),
-        ("func_door", {}),
         ("func_illusionary", {}),
     ],
 )
@@ -71,7 +70,9 @@ def test_a_brush_class_the_exporter_does_not_know_is_named_with_its_count() -> N
     assert unknown_brush_classes(bsp) == {"func_mystery_wall": 1}
 
 
-@pytest.mark.parametrize("classname", ["func_lod", "FUNC_BRUSH", "func_door", "trigger_hurt", "ins_spawnzone"])
+@pytest.mark.parametrize(
+    "classname", ["func_lod", "FUNC_BRUSH", "func_door", "func_door_rotating", "trigger_hurt", "ins_spawnzone"]
+)
 def test_known_brush_classes_are_not_reported(classname: str) -> None:
     assert unknown_brush_classes(_as_entity(classname)) == {}
 
@@ -165,3 +166,39 @@ def test_water_is_listed_as_a_volume_and_a_floor_query_reaches_its_bottom() -> N
 
 def test_a_map_without_water_has_no_water_volumes() -> None:
     assert water_volumes(BSP(BOX)) == []
+
+
+def _bounds(classname: str, **keys: str) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    mesh = mesh_from_brushes(collision_brushes(_as_entity(classname, **keys)))
+    return tuple(mesh.vertices.min(axis=0).tolist()), tuple(mesh.vertices.max(axis=0).tolist())
+
+
+@pytest.mark.parametrize("classname", ["func_door", "func_door_rotating", "FUNC_DOOR"])
+def test_a_closed_door_is_solid_where_it_stands(classname: str) -> None:
+    assert _bounds(classname) == _bounds("func_wall")
+
+
+def test_a_door_that_starts_open_stands_one_size_along_movedir_away() -> None:
+    (low, high) = _bounds("func_wall")
+    (open_low, open_high) = _bounds("func_door", spawnflags="1", movedir="0 0 1")
+    size_x = high[0] - low[0]
+    assert open_low == pytest.approx((low[0] + size_x, low[1], low[2]))
+    assert open_high == pytest.approx((high[0] + size_x, high[1], high[2]))
+
+
+def test_the_lip_of_a_door_that_starts_open_shortens_its_move() -> None:
+    (low, _) = _bounds("func_wall")
+    (open_low, _) = _bounds("func_door", spawnflags="1", movedir="0 90 0", lip="10")
+    (_, high) = _bounds("func_wall")
+    assert open_low == pytest.approx((low[0], low[1] + (high[1] - low[1]) - 10, low[2]))
+
+
+@pytest.mark.parametrize(("movedir", "sign"), [("0 -1 0", 1), ("0 -2 0", -1)])
+def test_a_door_that_opens_up_or_down_moves_along_z(movedir: str, sign: int) -> None:
+    (low, high) = _bounds("func_wall")
+    (open_low, _) = _bounds("func_door", spawnflags="1", movedir=movedir)
+    assert open_low[2] == pytest.approx(low[2] + sign * (high[2] - low[2]))
+
+
+def test_a_door_without_the_starts_open_flag_does_not_move_whatever_its_movedir() -> None:
+    assert _bounds("func_door", spawnflags="0", movedir="0 0 1") == _bounds("func_wall")
