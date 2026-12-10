@@ -588,6 +588,8 @@ class Trainer:
             region_seed=c.seed,
             region_cache=None if c.region_cache is None else Path(c.region_cache),
             reward_weights=self._reward_weights(),
+            # Walking the route is the whole movement task: no target to look at, hit or be blocked by.
+            with_target=c.stage != "movement",
         )
 
     def _apply(self, params: Any, x: Any) -> tuple[Any, Any, Any, Any]:
@@ -600,7 +602,7 @@ class Trainer:
         """Features, teacher actions and teacher returns of `bc_episodes` episodes played by the greedy
         policy `params`: the states it reaches, each labelled with the action the scripted controller takes there."""
         c = self.config
-        env = Level0Config(batch=c.bc_episodes, episode_seconds=c.seconds)
+        env = Level0Config(batch=c.bc_episodes, episode_seconds=c.seconds, with_target=c.stage != "movement")
         k_reset, k_play = jax.random.split(jax.random.fold_in(jax.random.key(c.seed + 3), round_))
         state, obs = level0env.reset(k_reset, env)
         observations, labels, rewards = [], [], []
@@ -651,7 +653,7 @@ class Trainer:
         """Features, scripted actions and scripted returns of `bc_episodes` scripted training episodes."""
         if self._dataset is None:
             c = self.config
-            env = Level0Config(batch=c.bc_episodes, episode_seconds=c.seconds)
+            env = Level0Config(batch=c.bc_episodes, episode_seconds=c.seconds, with_target=c.stage != "movement")
             obs, actions, rewards = teacher_rollout(jax.random.key(c.seed + 2), env)
             returns = _returns(rewards, c.gamma)
             flat = jax.vmap(features)(obs)

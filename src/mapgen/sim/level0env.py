@@ -176,6 +176,9 @@ class Level0Config:
     # The least share of an episode's steps the target must be in sight from the scripted route (0 turns the rule
     # off). A setup below it is drawn again.
     min_sight_share: float = 0.0
+    # Leave the target out: it stands parked at the bot's start, never moves, is never in sight and is never hit,
+    # so the agent's target inputs read "never seen" as they do before the target first appears.
+    with_target: bool = True
     # Draw routes with at least this many points (None: as many as the episode length needs). A batch that mixes
     # episodes of different lengths gives every part the longest one's route length, so the parts stack.
     min_route_points: int | None = None
@@ -297,6 +300,7 @@ class Level0State(NamedTuple):
     hull_free: Any
     hull_origin: Any  # 2: the corner of the episode's map's field
     has_hull: Any  # the episode's map has a field: the hull moves against the mesh, else on the nav ground
+    has_target: Any  # the episode has a target (else it is parked, unseen and unhittable)
 
 
 # The fields of `Level0State` that hold one table per map, shared by every episode of the batch: an episode reads
@@ -779,7 +783,7 @@ def _in_sight(state: Level0State) -> jax.Array:
     clear = hullfield.hull_sight(
         (state.hull_floors, state.hull_free, state.hull_origin, state.map_id), learner + eye, target + eye
     )
-    result: jax.Array = by_area & (clear | ~state.has_hull)
+    result: jax.Array = state.has_target & by_area & (clear | ~state.has_hull)
     return result
 
 
@@ -823,9 +827,9 @@ def _observe(state: Level0State) -> Observation:
         waypoint=state.route[state.progress],
         route_point=_route_point(state.route, state.route_arc, MAX_SPEED * state.time),
         target_position=target.position,
-        target_visible=state.visible[state.map_id, learner_area, target_area],
+        target_visible=state.has_target & state.visible[state.map_id, learner_area, target_area],
         target_seen=seen,
-        target_velocity=(seen - before) / state.dt - state.velocity,
+        target_velocity=jnp.where(state.has_target, (seen - before) / state.dt - state.velocity, 0.0),
         target_age=jnp.where(never, 0.0, state.time - state.seen_times[0]).astype(jnp.float32),
         target_never_seen=never,
         view_rate=state.view_rate,
@@ -1047,13 +1051,15 @@ def _play_step(
     path_error = jnp.linalg.norm(learner.position - _route_point(state.route, state.route_arc, MAX_SPEED * time))
     area = _area_of(state.centers, state.area_count, learner.position)
     visible = state.visible[state.map_id, area, _area_of(state.centers, state.area_count, target.position)]
-    hit = learner.fired & visible
+    hit = learner.fired & visible & state.has_target
     counted = now >= learner.reaction_time
     near = within_reach(learner.position, state.goal) & _followed_to_goal(state, progress)
     reached_now = near & ~state.reached
     route_now = _route_point(state.route, state.route_arc, MAX_SPEED * time)
     fell = learner.position[2] < route_now[2] - FALL_DEPTH
-    exposed = seen_from(state, _area_of(state.centers, state.area_count, target.position), learner.position)
+    exposed = state.has_target & seen_from(
+        state, _area_of(state.centers, state.area_count, target.position), learner.position
+    )
     reward = (
         -state.weights[0] * path_error
         + state.weights[1] * hit.astype(jnp.float32)
@@ -1192,7 +1198,7 @@ def route_whole(state: Level0State) -> jax.Array:
     def moves(route: jax.Array) -> jax.Array:
         return jnp.all(jnp.any(route[:, 1:] != route[:, :-1], axis=-1), axis=-1)
 
-    result: jax.Array = moves(state.route) & moves(state.target_route)
+    result: jax.Array = moves(state.route) & (moves(state.target_route) | ~state.has_target)
     return result
 
 
@@ -1305,6 +1311,11 @@ def _draw(key: jax.Array, config: Level0Config, buckets: jax.Array) -> tuple[Lev
     )
     batch = config.batch
     styles, timing = target_styles.draw(jax.random.fold_in(key, STYLE_STREAM), batch)
+    if not config.with_target:
+        # The draws above stay as they are, so the learner's episode is the same with or without a target.
+        parked = motors.position[:, LEARNER]
+        motors = motors._replace(position=motors.position.at[:, TARGET].set(parked))
+        target_route = jnp.broadcast_to(parked[:, None], target_route.shape)
     state = Level0State(
         key=k_next,
         step=jnp.zeros(batch, jnp.int32),
@@ -1347,6 +1358,7 @@ def _draw(key: jax.Array, config: Level0Config, buckets: jax.Array) -> tuple[Lev
         hull_free=hull_free,
         hull_origin=hull_origin[map_id],
         has_hull=has_hull[map_id],
+        has_target=jnp.full(batch, config.with_target, jnp.bool_),
     )
     result: Level0State = jax.vmap(_remember, in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES)(state)
     return result, fell_back

@@ -279,3 +279,11 @@ def test_a_space_that_tunes_how_a_trial_is_measured_is_refused(tmp_path: Path, n
 
 def test_the_shipped_space_leaves_measurement_to_the_base_config() -> None:
     assert not {"exam_episodes", "checkpoint_every", "plateau_window"} & set(load_space())
+
+
+def test_only_the_movement_stage_leaves_the_target_out(tmp_path: Path) -> None:
+    movement = _movement_trainer(tmp_path / "m")
+    (tmp_path / "a").mkdir()
+    aim = Trainer(tmp_path / "a", TrainConfig(hidden=8, rollout_episodes=4, episode_seconds=1.0))
+    assert movement.env.with_target is False
+    assert aim.env.with_target is True
