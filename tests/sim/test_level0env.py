@@ -22,6 +22,7 @@ from mapgen.sim.level0env import (
     scores,
     scripted_policy,
     step,
+    within_reach,
 )
 from mapgen.sim.micromaps import is_holdout, micro_map, micro_maps, split
 
@@ -163,3 +164,22 @@ def test_a_reset_with_the_sight_rule_grows_with_map_size_no_faster_than_the_maps
     )
     large = replace(small, map_sizes={"corridor": (320,)})
     assert _seconds(lambda k: reset(k, large)) < 20 * _seconds(lambda k: reset(k, small))
+
+
+GOAL_CONFIG = replace(SMALL, episode_seconds=4.0, reward_weights={"path_error": 0.01, "hit": 1.0, "goal": 1.0})
+
+
+def test_standing_at_a_goal_near_the_route_start_does_not_end_the_episode() -> None:
+    state, obs = reset(jax.random.key(5), GOAL_CONFIG)
+    # A route that comes back to its start: the goal lies on the learner's start point.
+    looped = state._replace(goal=state.route[:, 0])
+    idle = scripted_policy(obs, jax.random.key(0))._replace(has_move_point=jnp.zeros(8, jnp.bool_))
+    assert not np.asarray(step(looped, idle).state.reached).any()
+    # Once the learner has walked to the last waypoint, the same position counts.
+    walked = looped._replace(progress=jnp.full(8, looped.route.shape[1] - 1, jnp.int32))
+    assert np.asarray(step(walked, idle).state.reached).all()
+
+
+def test_no_drawn_episode_has_its_goal_within_reach_of_its_start() -> None:
+    state, _ = reset(jax.random.key(6), replace(GOAL_CONFIG, batch=64))
+    assert not np.asarray(within_reach(state.route[:, 0], state.goal)).any()
