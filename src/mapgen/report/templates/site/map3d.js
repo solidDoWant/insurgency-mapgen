@@ -661,7 +661,16 @@
     placeCamera();
   }, { passive: false });
   var held = {};
-  window.addEventListener("keydown", function (e) { held[e.key.toLowerCase()] = true; });
+  // The player page that holds this viewer in a frame handles the playback keys.
+  var PLAYBACK_KEYS = /^( |,|\.|<|>|\?|[0-9]|k|j|l|Home|End|ArrowLeft|ArrowRight)$/i;
+  window.addEventListener("keydown", function (e) {
+    var tag = e.target && e.target.tagName;
+    if (window.parent !== window && !e.ctrlKey && !e.metaKey && !e.altKey && tag !== "INPUT" && tag !== "SELECT" &&
+        tag !== "TEXTAREA" && PLAYBACK_KEYS.test(e.key)) {
+      e.preventDefault(); window.parent.postMessage({ kind: "key", key: e.key }, "*");
+    }
+    held[e.key.toLowerCase()] = true;
+  });
   window.addEventListener("keyup", function (e) { held[e.key.toLowerCase()] = false; });
   function fly() {
     var speed = view.dist * 0.01, forward = new T.Vector3();

@@ -73,6 +73,19 @@ def path_ramp(hue: float) -> list[str]:
     return out
 
 
+# The keyboard shortcuts of the player: (keys, what they do). `player.js` implements them.
+SHORTCUTS: Final = (
+    ("Space, K", "play or pause"),
+    (", and .", "one frame back or forward (pauses first)"),
+    ("Left and Right", "about 1 second back or forward"),
+    ("J and L", "about 5 seconds back or forward"),
+    ("Home or 0, End", "first frame, last frame"),
+    ("1 to 9", "jump to 10% to 90% of the episode"),
+    ("< and >", "slower or faster playback, 0.25x to 4x"),
+    ("?", "show or hide this list"),
+)
+
+
 # Every mark the map draws: (css class of its swatch, name, what it means).
 LEGEND: Final = (
     (
@@ -515,7 +528,13 @@ def page_body(folder: Path, live: bool) -> str:
         '<span id="frame-text"></span> '
         '<label>Speed <select id="speed"><option value="0.25">0.25x</option><option value="0.5">0.5x</option>'
         '<option value="1" selected>1x</option><option value="2">2x</option><option value="4">4x</option>'
-        "</select></label>"
+        "</select></label> "
+        '<button type="button" class="btn" id="keys-button" aria-label="Keyboard shortcuts">?</button>'
+    )
+    keys_help = (
+        '<div class="panel" id="keys-help" hidden><h2>Keyboard shortcuts</h2><ul>'
+        + "".join(f"<li><kbd>{escape(k)}</kbd> {escape(t)}</li>" for k, t in SHORTCUTS)
+        + "</ul></div>"
     )
     header = (
         '<div class="panel" id="player-header"><p id="header-line"></p><p id="header-task"></p>'
@@ -586,7 +605,7 @@ def page_body(folder: Path, live: bool) -> str:
     )
     return (
         f'<div id="player" data-live="self" data-rebuild="{"yes" if live else "no"}">'
-        f'{header}{bar}<div id="stage" data-mode="both">{views}{view3d}</div>{legend}{inspector}</div>'
+        f'{header}{bar}{keys_help}<div id="stage" data-mode="both">{views}{view3d}</div>{legend}{inspector}</div>'
         f'<script type="application/json" id="player-data">{embed(data)}</script>'
         f"<noscript><p>{escape('The player needs JavaScript.')}</p></noscript>"
     )

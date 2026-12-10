@@ -135,16 +135,6 @@
   ["2d", "3d", "both"].forEach(function (m) {
     document.getElementById("mode-" + m).addEventListener("click", function () { setMode(m); });
   });
-  // Space plays and pauses; the arrow keys step a frame. A key typed in a field or on a button is left alone.
-  window.addEventListener("keydown", function (e) {
-    var tag = e.target && e.target.tagName;
-    if (e.ctrlKey || e.metaKey || e.altKey || tag === "SELECT" || tag === "TEXTAREA" || tag === "BUTTON" ||
-        (tag === "INPUT" && e.target.type !== "range")) { return; }
-    if (e.key === " ") { e.preventDefault(); playButton.click(); }
-    else if (e.key === "ArrowLeft") { e.preventDefault(); document.getElementById("back").click(); }
-    else if (e.key === "ArrowRight") { e.preventDefault(); document.getElementById("forward").click(); }
-  });
-
   function option(select, value, text) {
     var o = document.createElement("option");
     o.value = String(value);
@@ -562,7 +552,9 @@
       ].concat(goal ? [{ p: goal, text: "Goal: the end of the scripted path" }] : []);
     });
     scrub.value = String(Math.floor(state.frame));
-    frameText.textContent = "frame " + Math.floor(state.frame) + " of " + (frames() - 1);
+    var dtNow = (views.a.ck || views.b.ck || { dt: 0.1 }).dt;
+    frameText.textContent = "frame " + Math.floor(state.frame) + " of " + (frames() - 1) + " · " +
+      (Math.floor(state.frame) * dtNow).toFixed(1) + " s · " + speed.options[speed.selectedIndex].text;
     drawTimeline();
     sync3d();
   }
@@ -661,6 +653,11 @@
     g.fillStyle = "#000"; g.fillRect(x(Math.min(Math.floor(state.frame), n - 1)), 0, 1, h);
   }
 
+  timeline.addEventListener("mousemove", function (e) {
+    if (!(e.buttons & 1)) { return; }
+    var n = frames(), rect = timeline.getBoundingClientRect();
+    jump(Math.round((e.clientX - rect.left) / rect.width * (n - 1)));
+  });
   timeline.addEventListener("click", function (e) {
     var ep = current();
     if (!ep) { return; }
@@ -729,6 +726,48 @@
   scrub.addEventListener("input", function () { jump(parseInt(scrub.value, 10)); });
   document.getElementById("back").addEventListener("click", function () { stop(); jump(Math.floor(state.frame) - 1); });
   document.getElementById("forward").addEventListener("click", function () { stop(); jump(Math.floor(state.frame) + 1); });
+
+
+  // Keyboard controls, as in a video player; the 3D viewer forwards the same keys from its frame, so both views
+  // follow. Shortcuts are ignored while typing in a field.
+  function seconds(n) { return Math.round(n / (views.a.ck || views.b.ck || { dt: 0.1 }).dt); }
+  function faster(direction) {
+    var next = Math.max(0, Math.min(speed.options.length - 1, speed.selectedIndex + direction));
+    speed.selectedIndex = next; draw();
+  }
+  function handleKey(key) {
+    var last = frames() - 1;
+    if (key === " " || key === "k" || key === "K") { playButton.click(); }
+    else if (key === "," || key === ".") { stop(); jump(Math.floor(state.frame) + (key === "." ? 1 : -1)); }
+    else if (key === "ArrowLeft") { jump(Math.floor(state.frame) - seconds(1)); }
+    else if (key === "ArrowRight") { jump(Math.floor(state.frame) + seconds(1)); }
+    else if (key === "j" || key === "J") { jump(Math.floor(state.frame) - seconds(5)); }
+    else if (key === "l" || key === "L") { jump(Math.floor(state.frame) + seconds(5)); }
+    else if (key === "Home" || key === "0") { jump(0); }
+    else if (key === "End") { jump(last); }
+    else if (/^[1-9]$/.test(key)) { jump(Math.round(last * parseInt(key, 10) / 10)); }
+    else if (key === "<") { faster(-1); }
+    else if (key === ">") { faster(1); }
+    else if (key === "?") { keysHelp.hidden = !keysHelp.hidden; }
+    else { return false; }
+    return true;
+  }
+  window.playerKey = handleKey;
+  var keysHelp = document.getElementById("keys-help");
+  document.getElementById("keys-button").addEventListener("click", function () { keysHelp.hidden = !keysHelp.hidden; });
+  window.addEventListener("keydown", function (e) {
+    var tag = e.target && e.target.tagName;
+    if (e.ctrlKey || e.metaKey || e.altKey || tag === "SELECT" || tag === "TEXTAREA" ||
+        (tag === "INPUT" && e.target.type !== "range" && e.target.type !== "checkbox")) { return; }
+    // A focused button keeps its own Space and Enter.
+    if (tag === "BUTTON" && (e.key === " " || e.key === "Enter")) { return; }
+    if (handleKey(e.key)) { e.preventDefault(); }
+  });
+  window.addEventListener("message", function (e) {
+    if (e.source === view3d.frame.contentWindow && e.data && e.data.kind === "key" && typeof e.data.key === "string") {
+      handleKey(e.data.key);
+    }
+  });
 
   function stop() { state.playing = false; playButton.textContent = "Play"; }
   function tickLoop(now) {
