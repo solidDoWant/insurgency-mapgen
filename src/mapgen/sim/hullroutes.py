@@ -48,8 +48,9 @@ SCHEMA_VERSION: Final = 6
 _SUFFIX: Final = ".simhull.json"
 # Environment variable that caps the pool's process count.
 WORKERS_CAP_ENV: Final = "MAPGEN_HULL_LINK_WORKERS"
-# Memory (bytes) one process that builds a map's links is allowed, to size the pool by free memory.
-_WORKER_BYTES: Final = 9 * 1024**3 // 4
+# Memory (bytes) one process that builds a map's links is allowed, to size the pool by free memory: the
+# heaviest map measured on one CPU worker peaked at 2.24 GiB, and this leaves a margin over it.
+_WORKER_BYTES: Final = 11 * 1024**3 // 4
 # Strides a link walk gets per stride of its straight length.
 _SLACK: Final = 4
 # Links walked in one jitted call: bounds the memory of the batch.
@@ -410,7 +411,16 @@ def _build_links(
         load, map_path, mesh_path = sim
         sim, mesh = load(map_path, mesh_path)
     assert mesh is not None
-    return blocked_links(sim, mesh), time.monotonic() - began
+    return _blocked_links_and_clear(sim, mesh), time.monotonic() - began
+
+
+def _blocked_links_and_clear(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]]:
+    """`blocked_links`, then JAX's compiled functions dropped: each map's tiles give new block shapes, and the
+    programs compiled for one map would otherwise stay in memory while the next map is built."""
+    try:
+        return blocked_links(sim, mesh)
+    finally:
+        jax.clear_caches()  # type: ignore[no-untyped-call]
 
 
 def _cgroup_number(path: Path) -> int | None:
@@ -528,7 +538,8 @@ def with_hull_links_many(
     load: Callable[[Path, Path], tuple[SimMap, CollisionMesh]] | None = None,
 ) -> dict[str, SimMap]:
     """`with_hull_links` of every map in `sources` (name -> (map, mesh)): the maps whose stored links are stale
-    or missing are built in separate processes (`processes`, default `worker_count`), the rest are read."""
+    or missing are built in separate processes (`processes`, default `worker_count`, or one on an accelerator),
+    the rest are read."""
     stamps = {name: _stamp(sim, mesh) for name, (sim, mesh) in sources.items()}
     paths = {
         name: None if cache is None else hull_links_path(cache, sim.map_name) for name, (sim, _) in sources.items()
@@ -539,7 +550,9 @@ def with_hull_links_many(
         if stored is not None:
             blocked[name] = stored
     missing = sorted(set(sources) - set(blocked))
-    workers = min(len(missing), processes or worker_count(len(missing)))
+    # On an accelerator one process builds every map on the device; a pool of CPU workers is for the CPU only.
+    on_device = jax.default_backend() != "cpu"
+    workers = min(len(missing), processes or (1 if on_device else worker_count(len(missing))))
     if workers > 1:
         logger.info("building the hull links of %d maps in %d processes", len(missing), workers)
 
@@ -552,7 +565,8 @@ def with_hull_links_many(
         spawn = multiprocessing.get_context("spawn")
         with (
             _worker_environment(),
-            ProcessPoolExecutor(workers, mp_context=spawn) as pool,
+            # A fresh worker for each map, so what one map leaves in a worker's memory never adds to the next.
+            ProcessPoolExecutor(workers, mp_context=spawn, max_tasks_per_child=1) as pool,
         ):
             # The biggest meshes first, so one big map does not start last and set the total.
             order = sorted(missing, key=lambda n: (-len(sources[n][1].faces), n))
@@ -573,7 +587,7 @@ def with_hull_links_many(
     else:
         for name in missing:
             with setuptiming.timed("hull_links_build", name):
-                blocked[name] = blocked_links(*sources[name])
+                blocked[name] = _blocked_links_and_clear(*sources[name])
             _store_links(sources[name][0], paths[name], stamps[name], blocked[name])
     return {name: _apply_links(sources[name][0], blocked[name]) for name in sorted(sources)}
 
