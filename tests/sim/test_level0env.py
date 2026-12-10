@@ -183,3 +183,33 @@ def test_standing_at_a_goal_near_the_route_start_does_not_end_the_episode() -> N
 def test_no_drawn_episode_has_its_goal_within_reach_of_its_start() -> None:
     state, _ = reset(jax.random.key(6), replace(GOAL_CONFIG, batch=64))
     assert not np.asarray(within_reach(state.route[:, 0], state.goal)).any()
+
+
+def test_without_a_target_it_stays_parked_unseen_and_unhittable() -> None:
+    config = replace(SMALL, episode_seconds=3.0, with_target=False)
+    played = rollout(jax.random.key(3), config, scripted_policy)
+    obs, info = played.observations, played.info
+    target = np.asarray(obs.target_position)
+    assert np.all(target == target[0])  # never moves
+    assert np.all(np.asarray(obs.target_never_seen))
+    assert not np.asarray(obs.target_visible).any()
+    assert not np.asarray(info.in_sight).any()
+    assert not np.asarray(info.hit).any()
+    assert not np.asarray(info.exposed).any()
+    assert np.all(np.asarray(obs.target_velocity) == 0.0)
+    assert np.all(np.asarray(obs.target_age) == 0.0)
+
+
+def test_with_a_target_the_default_episode_is_unchanged_and_the_target_is_seen() -> None:
+    played = rollout(jax.random.key(3), replace(SMALL, episode_seconds=3.0), scripted_policy)
+    assert np.asarray(played.info.in_sight).any()
+    assert not np.all(
+        np.asarray(played.observations.target_position) == np.asarray(played.observations.target_position)[0]
+    )
+
+
+def test_the_learners_route_is_the_same_with_or_without_a_target() -> None:
+    with_target = reset(jax.random.key(5), SMALL)[0]
+    without = reset(jax.random.key(5), replace(SMALL, with_target=False))[0]
+    assert _bytes(with_target.route) == _bytes(without.route)
+    assert _bytes(with_target.goal) == _bytes(without.goal)
