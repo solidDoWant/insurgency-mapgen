@@ -223,7 +223,7 @@ def _panel(doc: dict[str, Any]) -> str:
     ]
     cells = "".join(f'<dt>{label}</dt><dd data-field="{key}">{escape(doc["text"][key])}</dd>' for label, key in rows)
     return (
-        f'<section class="panel" id="live-progress" data-revision="{doc["revision"]}"><h2>Training progress</h2>'
+        f'<section class="panel" id="live-progress"><h2>Training progress</h2>'
         f'<dl>{cells}</dl><p><a href="metrics.html">Every metric as a curve</a></p></section>'
     )
 
@@ -278,12 +278,17 @@ def render_pages(folder: Path, viewer: bool = False) -> dict[str, str]:
     out = {}
     for name, page in pages.items():
         extra = ""
-        if name in ("index.html", "run.html"):
+        live_panel = name in ("index.html", "run.html")
+        if live_panel:
             extra = panel
         elif name.startswith("stage-"):
             entry = entries.get(name.removeprefix("stage-").removesuffix(".html"))
             extra = _stage_facts(entry) if entry else ""
-        html = page.replace("<main>", f"<main>{extra}", 1)
+        # The page revision covers what the page shows, not the progress panel (the script updates that one
+        # in place), so a page is redrawn only when its own content changes.
+        shown = page if live_panel else page.replace("<main>", f"<main>{extra}", 1)
+        revision = hashlib.sha256(shown.encode()).hexdigest()[:16]
+        html = page.replace("<main>", f'<main data-revision="{revision}">{extra}', 1)
         out[name] = html.replace(
             '<script src="site.js"></script>', '<script src="site.js"></script><script src="live.js"></script>', 1
         )

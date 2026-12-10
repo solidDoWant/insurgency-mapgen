@@ -4,8 +4,8 @@
 (function () {
   var EVERY_MS = 3000;
   var SVG = "http://www.w3.org/2000/svg";
-  var panel = document.getElementById("live-progress");
-  var revision = panel ? panel.getAttribute("data-revision") : null;
+  var page = document.querySelector("main");
+  var revision = page ? page.getAttribute("data-revision") : null;
 
   function get(url) {
     return fetch(url, { cache: "no-store" }).then(function (r) {
@@ -14,22 +14,33 @@
     });
   }
 
-  function swapPage() {
-    var main = document.querySelector("main");
-    if (!main || main.querySelector("[data-live=self]")) { return Promise.resolve(); }
-    if (document.querySelector("input.pick:checked")) { return Promise.resolve(); }
+  function stale() {
+    if (document.getElementById("live-stale")) { return; }
+    var note = document.createElement("p");
+    note.id = "live-stale";
+    note.className = "panel";
+    note.textContent = "New data is available. Reload the page to see it (this clears your selection).";
+    page.insertBefore(note, page.firstChild);
+  }
+
+  // Redraw the page only when its own revision changed, and keep the scroll position.
+  function pollPage() {
+    if (!page || page.querySelector("[data-live=self]")) { return Promise.resolve(); }
     return fetch(location.href, { cache: "no-store" }).then(function (r) { return r.text(); }).then(function (text) {
       var fresh = new DOMParser().parseFromString(text, "text/html").querySelector("main");
-      if (fresh) { main.replaceChildren.apply(main, Array.prototype.slice.call(fresh.childNodes)); }
+      var next = fresh ? fresh.getAttribute("data-revision") : null;
+      if (!fresh || next === null || next === revision) { return; }
+      if (document.querySelector("input.pick:checked")) { stale(); return; }
+      var x = window.scrollX, y = window.scrollY;
+      revision = next;
+      page.setAttribute("data-revision", next);
+      page.replaceChildren.apply(page, Array.prototype.slice.call(fresh.childNodes));
+      window.scrollTo(x, y);
     });
   }
 
   function pollProgress() {
     return get("/api/progress").then(function (doc) {
-      if (revision !== null && doc.revision !== revision) {
-        revision = doc.revision;
-        return swapPage();
-      }
       Object.keys(doc.text).forEach(function (key) {
         var cell = document.querySelector('[data-field="' + key + '"]');
         if (cell) { cell.textContent = doc.text[key]; }
@@ -134,7 +145,7 @@
   }
 
   function tick() {
-    Promise.all([pollProgress(), pollMetrics()]).catch(function () {}).then(function () {
+    Promise.all([pollProgress(), pollMetrics(), pollPage()]).catch(function () {}).then(function () {
       setTimeout(tick, EVERY_MS);
     });
   }
