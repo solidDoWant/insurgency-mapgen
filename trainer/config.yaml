@@ -37,6 +37,10 @@ ppo_epochs: 4
 ppo_lr_decay_iterations: 5000
 ppo_lr_final_fraction: 0.1
 target_kl: 0.02
+# From the second stage on, a quarter of each training batch is episodes of the earlier stages that passed (split
+# evenly, each with its own stage's scenarios and reward), so later training does not erase earlier skills.
+# 0 trains each stage on its own episodes only.
+rehearsal_share: 0.25
 checkpoint_every: 250
 log_every: 10
 exam_episodes: 256

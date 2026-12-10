@@ -292,6 +292,7 @@ class CurriculumTrainer:
         run_to_cap: bool = False,
         stop_after_checkpoints: int | None = None,
         log_every: int | None = None,
+        rehearsal_share: float = 0.0,
     ) -> None:
         if checkpoint_every < 1:
             raise CurriculumError("checkpoint_every must be at least 1")
@@ -310,6 +311,10 @@ class CurriculumTrainer:
         # Write a `metrics.jsonl` and `timing.jsonl` line every this many steps (None: the environments log
         # themselves). The line holds what the environment kept of its last step in `logged`, if anything.
         self.log_every = log_every
+        # The share of each training batch that comes from the earlier stages that passed (see `_rehearse`).
+        if not 0.0 <= rehearsal_share < 1.0:
+            raise CurriculumError("rehearsal_share must be at least 0 and below 1")
+        self.rehearsal_share = rehearsal_share
         self._saved = 0
         self._episodes = 0
         # Environment steps since the last logged line and its time, for the line's samples per second.
@@ -399,6 +404,31 @@ class CurriculumTrainer:
         state = env.start(checkpoint_path(self.run_dir, step).read_bytes())
         return state, exams, self.status[decl.name], step - begun
 
+    def _rehearse(self, decl: StageDeclaration, env: StageEnvironment, entry: dict[str, Any]) -> None:
+        """Make the stage's batches a mix: `rehearsal_share` of each batch comes from the earlier stages that
+        passed, split evenly. Only stages whose environment draws episodes (`draw_episodes`) can be rehearsed.
+        The stage's status entry names the share, the stages and their episodes per batch (nothing when none)."""
+        setter = getattr(env, "rehearse_with", None)
+        if setter is None:
+            return
+        names = [s.name for s in self.stages]
+        earlier = [
+            (s.name, self.environments[s.name])
+            for s in self.stages[: names.index(decl.name)]
+            if s.name in self.environments
+            and self.status.get(s.name, {}).get("passed")
+            and hasattr(self.environments[s.name], "draw_episodes")
+        ]
+        setter(self.rehearsal_share, [e for _, e in earlier])
+        counts = env.episode_counts(env.episode_config().batch) if earlier else []  # type: ignore[attr-defined]
+        entry.pop("rehearsal", None)
+        if counts:
+            entry["rehearsal"] = {
+                "share": self.rehearsal_share,
+                "stages": [n for n, _ in earlier],
+                "episodes": dict(zip((n for n, _ in earlier), counts, strict=True)),
+            }
+
     def _train(
         self,
         decl: StageDeclaration,
@@ -412,6 +442,7 @@ class CurriculumTrainer:
         """Train a stage from `start`; `begun` is the step the stage began at when this call resumes it."""
         began = time.monotonic()
         state, exams, entry, local = self._begin(decl, env, start, step, origin=origin, begun=begun)
+        self._rehearse(decl, env, entry)
         self._log_setup(decl, step, time.monotonic() - began)
         while True:
             state, count = self._advance(decl, env, state, step, local)

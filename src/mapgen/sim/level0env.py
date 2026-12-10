@@ -176,6 +176,9 @@ class Level0Config:
     # The least share of an episode's steps the target must be in sight from the scripted route (0 turns the rule
     # off). A setup below it is drawn again.
     min_sight_share: float = 0.0
+    # Draw routes with at least this many points (None: as many as the episode length needs). A batch that mixes
+    # episodes of different lengths gives every part the longest one's route length, so the parts stack.
+    min_route_points: int | None = None
     # A folder that keeps the sampled regions between runs (see `sample_regions`).
     region_cache: Path | None = field(default=None, compare=False, repr=False)
     _regions: dict[bool, tuple[Region, ...]] = field(default_factory=dict, init=False, compare=False, repr=False)
@@ -346,7 +349,12 @@ class StepResult(NamedTuple):
 def _route_points(config: Level0Config) -> int:
     """Route points enough for an episode at `MAX_SPEED` on the shortest possible area spacing."""
     spacing = SPACING - 2 * JITTER if config.region_sources is None and config.fixed_maps is None else MIN_ROUTE_SPACING
-    return math.ceil(MAX_SPEED * config.episode_seconds / spacing) + 2
+    return max(math.ceil(MAX_SPEED * config.episode_seconds / spacing) + 2, config.min_route_points or 0)
+
+
+def route_points(config: Level0Config) -> int:
+    """How many points each route of the configuration has."""
+    return _route_points(config)
 
 
 def _goal_distance(config: Level0Config) -> float:

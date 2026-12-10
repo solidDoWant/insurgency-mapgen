@@ -20,7 +20,7 @@ import jax
 from mapgen.sim import level0env, movementexam
 from mapgen.sim.curriculum import LEVEL0_MOVEMENT
 from mapgen.sim.jaxmotor import IntentArrays
-from mapgen.sim.level0env import Observation
+from mapgen.sim.level0env import Level0Config, Level0State, Observation
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.trainer import REPLAY_DIR, TrainConfig, Trainer, _State, level0_checkpoint, to_intent
 
@@ -34,6 +34,18 @@ class MovementEnvironment:
         self.trainer = Trainer(run_dir, config.model_copy(update={"stage": "movement"}))
         self.base = jax.random.key(self.trainer.config.seed + 1)
         self._played: level0env.Rollout | None = None
+        self._reset = jax.jit(self._draw, static_argnums=(1, 2))
+
+    def _draw(self, key: jax.Array, count: int, points: int | None) -> tuple[Level0State, Observation]:
+        return level0env.reset(key, replace(self.trainer.env, batch=count, min_route_points=points))
+
+    def episode_config(self) -> Level0Config:
+        """The configuration of the stage's PPO episodes, which a later stage rehearses."""
+        return self.trainer.env
+
+    def draw_episodes(self, key: jax.Array, config: Level0Config) -> tuple[Level0State, Observation]:
+        drawn: tuple[Level0State, Observation] = self._reset(key, config.batch, config.min_route_points)
+        return drawn
 
     def start(self, checkpoint: bytes | None) -> Any:
         if checkpoint is None:

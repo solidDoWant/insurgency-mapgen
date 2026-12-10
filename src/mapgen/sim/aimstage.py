@@ -27,12 +27,13 @@ from flax import serialization
 
 from mapgen.sim import aimexam, ranges
 from mapgen.sim.jaxmotor import IntentArrays
-from mapgen.sim.level0env import Observation, scripted_policy
+from mapgen.sim.level0env import Level0Config, Level0State, Observation, scripted_policy
 from mapgen.sim.level0exam import exam_config
+from mapgen.sim.rehearsal import Rehearsing, mix_episodes
 from mapgen.sim.trainer import REPLAY_DIR, TrainConfig, Trainer, _State, level0_checkpoint, to_intent
 
 
-class AimEnvironment:
+class AimEnvironment(Rehearsing):
     """A `StageEnvironment` for the aim sub-stage."""
 
     def __init__(self, config: TrainConfig) -> None:
@@ -42,8 +43,19 @@ class AimEnvironment:
             self.trainer = Trainer(Path(folder), lr_decay=config.aim_lr_decay_iterations)
         self.train_config = aimexam.aim_config(self.trainer.env)
         # One compiled reset per iteration: run eagerly, the setup's draws dispatch op by op on the host.
-        self._reset = jax.jit(lambda key, kinds: aimexam.reset_kinds(key, self.train_config, kinds))
+        self._reset = jax.jit(self._draw, static_argnums=(1, 2))
         self.base = jax.random.key(config.seed + 1)
+
+    def _draw(self, key: jax.Array, count: int, points: int | None) -> tuple[Level0State, Observation]:
+        config = replace(self.train_config, batch=count, min_route_points=points)
+        return aimexam.reset_kinds(key, config, jnp.arange(count) % len(aimexam.KINDS))
+
+    def episode_config(self) -> Level0Config:
+        return self.train_config
+
+    def draw_episodes(self, key: jax.Array, config: Level0Config) -> tuple[Level0State, Observation]:
+        drawn: tuple[Level0State, Observation] = self._reset(key, config.batch, config.min_route_points)
+        return drawn
 
     def start(self, checkpoint: bytes | None) -> _State:
         template = self.trainer._initial()
@@ -55,10 +67,9 @@ class AimEnvironment:
     def step(self, state: _State, step: int) -> _State:
         key = jax.random.fold_in(self.base, step)
         k_reset, k_play = jax.random.split(key)
-        kinds = jnp.arange(self.train_config.batch) % len(aimexam.KINDS)
-        env_state, obs = self._reset(k_reset, kinds)
+        env_state, obs, steps = mix_episodes(self, self.rehearsed, self.rehearsal_share, k_reset)
         params, opt_state, self.logged = self.trainer._ppo_step(
-            state.params, state.opt_state, env_state, obs, k_play, iteration=state.step
+            state.params, state.opt_state, env_state, obs, k_play, iteration=state.step, steps=steps
         )
         self.episodes = self.train_config.batch
         return _State(params, opt_state, state.step + 1)
