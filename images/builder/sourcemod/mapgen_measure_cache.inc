@@ -36,7 +36,10 @@
 //   Security puppet (attacker) and once with an Insurgent one (defender).
 // - Rocket: a rocket that is not fired from its launcher never arms and goes away as a dud, so a blast
 //   whose entity is a rocket_ is fired by the puppet itself: it stands at measure_flash_1200, holds the
-//   launcher and aims at the floor at the try's distance north of the cache.
+//   launcher and aims at the floor at the try's distance north of the cache. A rocket's blast reaches
+//   further than the 600 units between the puppet and the farthest try, so while a try runs the puppet
+//   takes no damage (CacheShelter); otherwise it dies, and with the only Security player dead the
+//   round ends.
 // - Blast and fire: the other explosive entities of the try (mapgen_puppet_measure_cache_blast and _fire name
 //   weapon=entity pairs; the operator takes the entities from the theater) is created with the puppet as
 //   its owner, as tug2's FireSupport.sp creates a smoke grenade and as the flash tries do, at the try's
@@ -118,6 +121,8 @@ int g_cacheCredited = 0;
 int g_cacheTraces = 0;
 // The puppet of the running try, the attacker that the hook gives damage with no player attacker.
 int g_cacheCredit = 0;
+// The client whose damage CacheShelter hooks, 0 for none.
+int g_cacheSheltered = 0;
 
 void CacheCreateConVars()
 {
@@ -289,6 +294,26 @@ Action CacheProbeDamage(int victim, int &attacker, int &inflictor, float &damage
     return result;
 }
 
+// The running try's puppet takes no damage, from its own try's blast or from anything else.
+Action CacheShelter(int victim, int &attacker, int &inflictor, float &damage, int &damagetype)
+{
+    if (victim != g_cacheCredit)
+    {
+        return Plugin_Continue;
+    }
+    damage = 0.0;
+    return Plugin_Handled;
+}
+
+// A client that leaves loses its hooks, so a new client in its slot gets the shelter hook again.
+void CacheForget(int client)
+{
+    if (g_cacheSheltered == client)
+    {
+        g_cacheSheltered = 0;
+    }
+}
+
 // The probe of a trace: a bullet that met the cache, whether or not damage followed.
 Action CacheProbeTrace(int victim, int &attacker, int &inflictor, float &damage, int &damagetype, int &ammotype,
     int hitbox, int hitgroup)
@@ -448,6 +473,15 @@ void CacheAct(int client, int &buttons, float now, const char[] map, int uid)
             return;
         }
         g_cacheCredit = client;
+        if (g_cacheSheltered != client)
+        {
+            if (g_cacheSheltered > 0 && IsClientInGame(g_cacheSheltered))
+            {
+                SDKUnhook(g_cacheSheltered, SDKHook_OnTakeDamage, CacheShelter);
+            }
+            SDKHook(client, SDKHook_OnTakeDamage, CacheShelter);
+            g_cacheSheltered = client;
+        }
         g_cacheSince = now;
         g_measureStep = 1;
         g_measureTriggerDown = false;

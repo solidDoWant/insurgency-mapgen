@@ -196,3 +196,15 @@ def test_a_fired_try_presses_the_trigger_only_when_the_weapon_can_fire_until_its
     assert fire.index("MEASURE_CACHE_SHOT_WAIT") < fire.index('"not_fired"')
     assert "if (!triggerDown && WeaponReady(weapon) && !InReload(weapon))" in fire
     assert fire.index("WeaponReady(weapon)") < fire.index("buttons |= INS_ATTACK1;")
+
+
+def test_the_running_cache_try_s_puppet_takes_no_damage() -> None:
+    # A launcher round's blast reaches the puppet 600 units away; a dead Security puppet ends the round.
+    source = _source()
+    shelter = _function(source, "CacheShelter")
+    assert shelter.index("if (victim != g_cacheCredit)") < shelter.index("return Plugin_Handled;")
+    assert "damage = 0.0;" in shelter
+    act = _function(source, "CacheAct")
+    assert act.index("g_cacheCredit = client;") < act.index("SDKHook(client, SDKHook_OnTakeDamage, CacheShelter);")
+    assert "g_cacheSheltered = 0;" in _function(source, "CacheForget")
+    assert "CacheForget(client);" in _function((SOURCEMOD / "mapgen_puppet.sp").read_text(), "OnClientDisconnect")
