@@ -1855,9 +1855,7 @@ class BuildActivities:
         self, run: ec.EngineRun, map_name: str, number: int, root: Path, folder: Path, *, theater: str | None = None
     ) -> tuple[EngineRunResult, list[str]]:
         """One run on its own server: the plugin's lines, and how the run ended."""
-        pt.write_puppet_config(
-            root, run.puppets, NO_BRAIN_URL, run.convar_lines(), insurgent_count=run.insurgent_puppets
-        )
+        pt.write_puppet_config(root, run.puppets, NO_BRAIN_URL, run.convar_lines())
         write_run_files(root, run)
         command = pt.round_server_command(map_name, pt.MODE, None, pt.round_port(number), theater)
         LOG.info("engine run %s server command: %s", run.name, pt.command_line_text(command))

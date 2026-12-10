@@ -1,9 +1,9 @@
 """Thrown grenades, launchers, blasts and smoke on the JAX core: the rules of `mapgen.sim.explosive_use`.
 
 `JaxExplosives` is a JAX hook (`mapgen.sim.jaxbatch.JaxHook`). Put it before `JaxCheckpointRules` in the hook
-list, so a launcher hit on a cache counts in the same tick. With smoke on, its setup adds the clouds to the
+list, so an attacker's launcher hit on a cache counts in the same tick. With smoke on, its setup adds the clouds to the
 core state (``smoke_center``, ``smoke_until``) and sets the batch's `smoke_radius`, and the batch's sight then
-lets no line through a cloud. With launchers on, it publishes the area each launcher hit this tick
+lets no line through a cloud. With launchers on, it publishes the area each attacker's launcher hit this tick
 (``cache_hit``, -1 for none) for the checkpoint rules.
 """
 
@@ -80,6 +80,8 @@ class JaxExplosives(ExplosiveSettings):
         self._sight = jnp.asarray(batch.padded(sight, False, (0, 1)))
         self._smoke_ticks = jnp.asarray(ticks(self.smoke_seconds), jnp.int32)
         self._range = jnp.asarray(self.launcher_range, f)
+        # Only an attacker's launcher hit counts on the cache, which belongs to the defending side.
+        self._attacks = jnp.asarray(batch.team == batch.sim_map.attacking_team)
         self._release = jnp.asarray([ticks(s) for s in RELEASE], jnp.int32)
         self._fuse_start = jnp.asarray([ticks(s) for s in FUSE_START], jnp.int32)
         self._from_pin = jnp.asarray(self.fuse_from_pin)
@@ -218,7 +220,7 @@ class JaxExplosives(ExplosiveSettings):
             kills = kills + killed.sum().astype(jnp.int32)
             alive = alive & ~killed
             if hit is not None:
-                hit = jnp.where(off & (kind == LAUNCHER), target, hit)
+                hit = jnp.where(off & (kind == LAUNCHER) & self._attacks[agent], target, hit)
             if flash:
                 flashes = off & (kind == FLASH)
                 source = jnp.where(at_holder, area[agent], target)

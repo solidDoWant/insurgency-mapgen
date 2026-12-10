@@ -159,7 +159,7 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
     1. **Explosives in the simulator.** The owner said explosives are "too core to gameplay to skip". The simulator models frags, RPGs and grenade launchers, C4 and IEDs, smoke, flash, and molotovs and incendiaries.
        - **Per-map tables.** They are precomputed per map: the blast exposure of each area (a radius plus line of sight), and throw reachability between areas.
        - **Smoke.** A smoke grenade is a timed area mask that blocks sight.
-       - **Ranged cache destroy.** A launcher destroys a cache from a sight line within the launcher's range.
+       - **Ranged cache destroy.** An attacker's launcher destroys a cache from a sight line within the launcher's range. A defender's launcher does nothing to it.
        - **Throws.** Throws follow real trajectories, with a few dozen rays per throw.
        - **Fixed facts.** The radius, damage, fuse and smoke duration come from the game files. They are recorded as numbers with their file and key. No theater text goes into git. Calibration fits only the usage parameters (when and where the policies use explosives).
        - **Speed.** The speed cost of explosives is measured and reported.
