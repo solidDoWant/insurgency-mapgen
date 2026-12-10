@@ -46,6 +46,8 @@ def _faces(classname: str, **keys: str) -> int:
         ("FUNC_WALL", {}),
         ("func_lod", {}),
         ("func_lod", {"Solid": "0"}),
+        ("func_breakable", {}),
+        ("FUNC_BREAKABLE_SURF", {}),
     ],
 )
 def test_solid_brush_entities_are_kept_whatever_the_case_of_their_class(classname: str, keys: dict[str, str]) -> None:
@@ -71,7 +73,17 @@ def test_a_brush_class_the_exporter_does_not_know_is_named_with_its_count() -> N
 
 
 @pytest.mark.parametrize(
-    "classname", ["func_lod", "FUNC_BRUSH", "func_door", "func_door_rotating", "trigger_hurt", "ins_spawnzone"]
+    "classname",
+    [
+        "func_lod",
+        "FUNC_BRUSH",
+        "func_breakable",
+        "func_breakable_surf",
+        "func_door",
+        "func_door_rotating",
+        "trigger_hurt",
+        "ins_spawnzone",
+    ],
 )
 def test_known_brush_classes_are_not_reported(classname: str) -> None:
     assert unknown_brush_classes(_as_entity(classname)) == {}
