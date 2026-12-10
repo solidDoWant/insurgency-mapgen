@@ -26,7 +26,7 @@ import os
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -59,6 +59,9 @@ _CHUNK: Final = 4096
 # compiles for few shapes, however many fields and groups of links a map has.
 _MIN_BATCH: Final = 64
 _GRID_BUCKET: Final = 256
+# Field data (bytes) stacked into one walk call (`_stack_bytes`), on the CPU and on an accelerator.
+_STACK_BYTES_CPU: Final = 64 * 1024**2
+_STACK_BYTES_DEVICE: Final = 1024**3
 # Areas further apart than this (units) share no border to walk through.
 TILE_LINK_GAP: Final = 64.0
 # The whole map's links are walked on fields over tiles of this side (units) and height bands of this
@@ -113,6 +116,83 @@ def _walked(
         )
         passes[first : first + count] = np.asarray(out)[:count]
     return passes
+
+
+@functools.partial(jax.jit, static_argnames="strides")
+def _walk_stacked(  # noqa: PLR0917
+    floors: jax.Array,
+    free: jax.Array,
+    origins: jax.Array,
+    fields: jax.Array,
+    starts: jax.Array,
+    ends: jax.Array,
+    *,
+    strides: int,
+) -> jax.Array:
+    """`_walk_links` of links on several fields of one shape stacked field first: link k is walked on field
+    `fields[k]`, whose origin is `origins[k]`. The fields are read in place (`hullfield._fits`)."""
+
+    def one(origin: jax.Array, field: jax.Array, start: jax.Array, end: jax.Array) -> jax.Array:
+        grid = (floors, free, origin, field)
+        return hullfield.link_passable(grid, start, end, hullfield.STANCE_HEIGHTS[0], strides)  # type: ignore[arg-type]
+
+    result: jax.Array = jax.vmap(one)(origins, fields, starts, ends)
+    return result
+
+
+def _stack_bytes() -> int:
+    """The field data (bytes) one stacked walk call may hold: little on the CPU, where a call per field costs
+    nothing more and a worker's memory is budgeted, and more on an accelerator, where each call has a fixed cost
+    and the batch must still fit beside a training run."""
+    return _STACK_BYTES_CPU if jax.default_backend() == "cpu" else _STACK_BYTES_DEVICE
+
+
+def _walk_jobs(
+    jobs: Sequence[tuple[tuple[Any, ...], npt.NDArray[np.float32], npt.NDArray[np.float32], int]],
+) -> list[npt.NDArray[np.bool_]]:
+    """`_walked` of each job (field, starts, ends, strides), with the fields of one padded shape and the same
+    strides stacked into few device calls (`_stack_bytes` of fields each)."""
+    out = [np.zeros(len(job[1]), np.bool_) for job in jobs]
+    padded: list[tuple[npt.NDArray[np.float32], npt.NDArray[np.float32], npt.NDArray[np.float32]]] = []
+    groups: dict[tuple[int, tuple[int, ...]], list[int]] = {}
+    for j, (grid, starts, _, strides) in enumerate(jobs):
+        floors, free, origin = (np.asarray(g) for g in grid)
+        nx, ny = floors.shape[:2]
+        pad = ((0, -nx % _GRID_BUCKET), (0, -ny % _GRID_BUCKET), (0, 0))
+        padded.append((np.pad(floors, pad, constant_values=-np.inf), np.pad(free, pad), origin))
+        if len(starts):
+            groups.setdefault((strides, padded[-1][0].shape), []).append(j)
+    for (strides, shape), members in sorted(groups.items()):
+        size = 2 * int(np.prod(shape)) * 4
+        # Whole stacks of a power of two fields, so the call compiles for few shapes.
+        most = 1 << max(0, (max(1, _stack_bytes() // size)).bit_length() - 1)
+        for first in range(0, len(members), most):
+            stack = members[first : first + most]
+            count = 1 << (len(stack) - 1).bit_length()
+            empty = (np.full(shape, -np.inf, np.float32), np.zeros(shape, np.float32))
+            floors = jax.device_put(np.stack([padded[j][0] for j in stack] + [empty[0]] * (count - len(stack))))
+            free = jax.device_put(np.stack([padded[j][1] for j in stack] + [empty[1]] * (count - len(stack))))
+            which = np.concatenate([np.full(len(jobs[j][1]), k, np.int32) for k, j in enumerate(stack)])
+            origins = np.concatenate([np.repeat(padded[j][2][None], len(jobs[j][1]), axis=0) for j in stack])
+            starts = np.concatenate([jobs[j][1] for j in stack]).astype(np.float32)
+            ends = np.concatenate([jobs[j][2] for j in stack]).astype(np.float32)
+            passes = np.zeros(len(starts), np.bool_)
+            for begin in range(0, len(starts), _CHUNK):
+                n = min(_CHUNK, len(starts) - begin)
+                links = max(_MIN_BATCH, 1 << max(n - 1, 0).bit_length())
+                part = slice(begin, begin + n)
+
+                def put(a: npt.NDArray[Any], n: int = n, links: int = links, part: slice = part) -> jax.Array:
+                    moved: jax.Array = jax.device_put(np.pad(a[part], ((0, links - n),) + ((0, 0),) * (a.ndim - 1)))
+                    return moved
+
+                result = _walk_stacked(floors, free, put(origins), put(which), put(starts), put(ends), strides=strides)
+                passes[part] = np.asarray(result)[:n]
+            at = 0
+            for j in stack:
+                out[j] = passes[at : at + len(jobs[j][1])]
+                at += len(jobs[j][1])
+    return out
 
 
 @jax.jit
@@ -245,6 +325,96 @@ def _field_over_box(
     return hullfield.field_over(triangles, shared, span), shared
 
 
+@dataclass(frozen=True)
+class _Tile:
+    """The links (indices) walked from one tile, their strides, how far the field reaches past the tile, and
+    the field."""
+
+    members: list[int]
+    strides: int
+    reach: float
+    grid: tuple[Any, ...]
+
+
+def _walk_tiles(
+    tiles: Sequence[_Tile],
+    triangles: hullfield.MeshTriangles,
+    *,
+    starts: npt.NDArray[np.float32],
+    ends: npt.NDArray[np.float32],
+    sources: Sequence[SimArea],
+    targets: Sequence[SimArea],
+    passes: npt.NDArray[np.bool_],
+) -> None:
+    """Set `passes` of the links of `tiles`: walked on each tile's field, then the failed ones on shifted grids
+    and through the borders of their areas, each round over all the tiles at once."""
+    for tile, result in zip(
+        tiles, _walk_jobs([(t.grid, starts[t.members], ends[t.members], t.strides) for t in tiles]), strict=True
+    ):
+        passes[tile.members] = result
+    failed = [[k for k in t.members if not passes[k]] for t in tiles]
+    # A stair about as wide as the hull passes or fails by where the grid falls on its edges, so a failed
+    # link is walked again on grids shifted by half a cell.
+    for shift in _GRID_SHIFTS:
+        jobs: list[tuple[tuple[Any, ...], npt.NDArray[np.float32], npt.NDArray[np.float32], int]] = []
+        owners: list[list[int]] = []
+        for tile, missed in zip(tiles, failed, strict=True):
+            # Over small groups of the failed links only: a field over the whole tile for each shift would cost
+            # most of the build. A group shares a quarter-tile cell and the bands of both its ends.
+            groups: dict[tuple[int, int, int, int], list[int]] = {}
+            for k in missed:
+                x, y, z = starts[k]
+                key = (
+                    math.floor(x / (TILE / 4)),
+                    math.floor(y / (TILE / 4)),
+                    math.floor(z / BAND),
+                    math.floor(ends[k][2] / BAND),
+                )
+                groups.setdefault(key, []).append(k)
+            for _, ids in sorted(groups.items()):
+                around = np.concatenate([starts[ids, :2], ends[ids, :2]])
+                near = (
+                    np.concatenate([around.min(axis=0), around.max(axis=0)])
+                    + np.array([-1.0, -1.0, 1.0, 1.0]) * tile.reach
+                )
+                level = np.concatenate([starts[ids, 2], ends[ids, 2]])
+                local = (float(level.min()) - hullfield.PAD * 4, float(level.max()) + hullfield.PAD * 1.5)
+                moved = hullfield.build_field(
+                    triangles, near + np.array([shift[0], shift[1], shift[0], shift[1]]), local
+                )
+                jobs.append(((moved.floors, moved.free, moved.origin), starts[ids], ends[ids], tile.strides))
+                owners.append(ids)
+        if not jobs:
+            break
+        for ids, result in zip(owners, _walk_jobs(jobs), strict=True):
+            passes[ids] = result
+        failed = [[k for k in missed if not passes[k]] for missed in failed]
+    # A link the straight walk fails may still be walked through the border of its two areas.
+    for fraction in range(len(_PORTAL_FRACTIONS)):
+        jobs = []
+        portal: list[tuple[_Tile, list[int]]] = []
+        for tile, missed in zip(tiles, failed, strict=True):
+            tries = [(k, _portals(sources[k], targets[k])) for k in missed]
+            tries = [(k, p) for k, p in tries if p]
+            if not tries:
+                continue
+            ids = [k for k, _ in tries]
+            first = np.array([p[fraction][0] for _, p in tries], np.float32)
+            second = np.array([p[fraction][1] for _, p in tries], np.float32)
+            jobs.append((tile.grid, starts[ids], first, tile.strides))
+            jobs.append((tile.grid, second, ends[ids], tile.strides))
+            portal.append((tile, ids))
+        if not jobs:
+            break
+        walked = _walk_jobs(jobs)
+        for n, (tile, ids) in enumerate(portal):
+            # An area whose centre a hull does not fit at (at the foot of a stair, under a low edge) has no walk
+            # from the centre to its border; it is walked from the border.
+            out = walked[2 * n] | ~_standing(tile.grid, starts[ids])
+            passes[ids] |= out & walked[2 * n + 1]
+        failed = [[k for k in missed if not passes[k]] for missed in failed]
+
+
 def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]]:
     """The links (source, target area ids) of `sim` a standing hull does not pass (`hullfield.link_passable`),
     on fields over tiles of the map."""
@@ -266,8 +436,11 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]
         key = (math.floor(x / TILE), math.floor(y / TILE), math.floor(z / BAND), math.floor(ends[k][2] / BAND))
         tiles.setdefault(key, []).append(k)
     passes = np.zeros(len(pairs), np.bool_)
+    sources, targets = [areas[a] for a, _ in pairs], [areas[b] for _, b in pairs]
     triangles = hullfield.mesh_triangles(mesh)
     shared: hullfield.TileHits | None = None
+    pending: list[_Tile] = []
+    held = 0
     for (tx, ty, _, _), members in sorted(tiles.items()):
         # Strides for the tile's longest link, rounded up to a power of two so the walk compiles for few
         # shapes; the field reaches past the tile by that length, so every link from the tile lies on it.
@@ -282,53 +455,14 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]
         span = (float(heights.min()) - hullfield.PAD * 4, float(heights.max()) + hullfield.PAD * 1.5)
         # Tiles of one xy cell with several height bands share the box, so the mesh is rasterised once per box.
         field, shared = _field_over_box(triangles, shared, box, span)
-        grid = (field.floors, field.free, field.origin)
-        passes[members] = _walked(grid, starts[members], ends[members], strides)
-        failed = [k for k in members if not passes[k]]
-        # A stair about as wide as the hull passes or fails by where the grid falls on its edges, so a failed
-        # link is walked again on grids shifted by half a cell.
-        for shift in _GRID_SHIFTS:
-            if not failed:
-                break
-            # Over small groups of the failed links only: a field over the whole tile for each shift would cost
-            # most of the build. A group shares a quarter-tile cell and the bands of both its ends.
-            groups: dict[tuple[int, int, int, int], list[int]] = {}
-            for k in failed:
-                x, y, z = starts[k]
-                key = (
-                    math.floor(x / (TILE / 4)),
-                    math.floor(y / (TILE / 4)),
-                    math.floor(z / BAND),
-                    math.floor(ends[k][2] / BAND),
-                )
-                groups.setdefault(key, []).append(k)
-            for _, ids in sorted(groups.items()):
-                around = np.concatenate([starts[ids, :2], ends[ids, :2]])
-                near = (
-                    np.concatenate([around.min(axis=0), around.max(axis=0)]) + np.array([-1.0, -1.0, 1.0, 1.0]) * reach
-                )
-                level = np.concatenate([starts[ids, 2], ends[ids, 2]])
-                local = (float(level.min()) - hullfield.PAD * 4, float(level.max()) + hullfield.PAD * 1.5)
-                moved = hullfield.build_field(
-                    triangles, near + np.array([shift[0], shift[1], shift[0], shift[1]]), local
-                )
-                passes[ids] = _walked((moved.floors, moved.free, moved.origin), starts[ids], ends[ids], strides)
-            failed = [k for k in failed if not passes[k]]
-        # A link the straight walk fails may still be walked through the border of its two areas.
-        for fraction in range(len(_PORTAL_FRACTIONS)):
-            tries = [(k, _portals(areas[pairs[k][0]], areas[pairs[k][1]])) for k in failed]
-            tries = [(k, p) for k, p in tries if p]
-            if not tries:
-                break
-            ids = [k for k, _ in tries]
-            first = np.array([p[fraction][0] for _, p in tries], np.float32)
-            second = np.array([p[fraction][1] for _, p in tries], np.float32)
-            # An area whose centre a hull does not fit at (at the foot of a stair, under a low edge) has no walk
-            # from the centre to its border; it is walked from the border.
-            out = _walked(grid, starts[ids], first, strides) | ~_standing(grid, starts[ids])
-            there = out & _walked(grid, second, ends[ids], strides)
-            passes[ids] |= there
-            failed = [k for k in failed if not passes[k]]
+        pending.append(_Tile(members, strides, reach, (field.floors, field.free, field.origin)))
+        held += field.floors.nbytes + field.free.nbytes
+        # The links of several tiles are walked together, so the device gets few large calls.
+        if held >= _stack_bytes():
+            _walk_tiles(pending, triangles, starts=starts, ends=ends, sources=sources, targets=targets, passes=passes)
+            pending, held = [], 0
+    if pending:
+        _walk_tiles(pending, triangles, starts=starts, ends=ends, sources=sources, targets=targets, passes=passes)
     # Routes on a whole map are shortest walks to a target, so a walk enters a part it cannot leave only when
     # its target is there: an objective down a drop the hull cannot climb back up stays reachable. So no
     # strongly connected rule here.

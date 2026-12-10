@@ -597,3 +597,47 @@ def test_the_default_pool_leaves_each_worker_room_for_the_largest_measured_map(t
     assert hullroutes.worker_count(100, cgroup=folder, meminfo=folder / "meminfo") == 4
     folder = _limits(tmp_path, "max", "800000 100000", available=11 * gib - 1024)
     assert hullroutes.worker_count(100, cgroup=folder, meminfo=folder / "meminfo") == 3
+
+
+def _walk_cases() -> list[tuple[tuple[np.ndarray, ...], np.ndarray, np.ndarray, int]]:
+    """Walks on fields of several shapes, origins, walls and strides, some through a wall and some clear."""
+    rng = np.random.default_rng(11)
+    jobs = []
+    for k, (nx, ny, strides) in enumerate([(40, 60, 16), (55, 61, 16), (40, 60, 16), (90, 130, 32), (33, 70, 16)]):
+        floors, free, _ = _flat_grid(nx, ny, wall_column=nx // 2)
+        origin = np.array([100.0 * k - 50.0, -30.0 * k], np.float32)
+        count = 3 + 2 * k
+        starts = np.zeros((count, 3), np.float32)
+        starts[:, 0] = origin[0] + rng.uniform(20, 8 * nx - 20, count)
+        starts[:, 1] = origin[1] + rng.uniform(20, 8 * ny - 20, count)
+        ends = starts + np.array([40.0, 8.0, 0.0], np.float32) * rng.choice([-1.0, 1.0], (count, 1)).astype(np.float32)
+        jobs.append(((floors, free, origin), starts, ends, strides))
+    return jobs
+
+
+@pytest.mark.parametrize("cap", [1, 1 << 30])
+def test_walks_of_many_fields_in_one_call_match_walks_one_field_at_a_time(
+    cap: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hullroutes, "_stack_bytes", lambda: cap)
+    jobs = _walk_cases()
+    expected = [hullroutes._walked(*job) for job in jobs]
+    assert any(e.any() for e in expected)
+    assert any((~e).any() for e in expected)
+    got = hullroutes._walk_jobs(jobs)
+    assert [g.tolist() for g in got] == [e.tolist() for e in expected]
+
+
+def test_fields_of_one_shape_and_strides_are_walked_in_one_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hullroutes, "_stack_bytes", lambda: 1 << 30)
+    calls = []
+    real = hullroutes._walk_stacked
+
+    def counting(*args: Any, **kwargs: Any) -> Any:
+        calls.append(kwargs["strides"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(hullroutes, "_walk_stacked", counting)
+    hullroutes._walk_jobs(_walk_cases())
+    # Four of the fields pad to one shape and take 16 strides; the fifth takes 32.
+    assert sorted(calls) == [16, 32]
