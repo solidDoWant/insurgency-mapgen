@@ -564,3 +564,7 @@ def test_a_light_record_accepts_only_an_end_inside_the_episode(run: Path, end: d
     else:
         with pytest.raises(EpisodeSchemaError):
             validate_light(record)
+
+
+def test_an_aim_stage_name_reads_as_the_aim_task() -> None:
+    assert player.task_text("level0-2-aim") == "Aim at the target and hit it."

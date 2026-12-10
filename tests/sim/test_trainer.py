@@ -318,3 +318,9 @@ def test_a_light_record_says_where_each_episode_ended_and_the_bots_are_frozen_af
             assert end["tick"] == 0 or track[end["tick"] - 1] != track[end["tick"]]
         else:
             assert end["tick"] == len(track) - 1
+
+
+def test_an_aim_run_names_its_stage_as_the_curriculum_does(tmp_path: Path) -> None:
+    run = trainer.Trainer(_run_dir(tmp_path, "run"))
+    assert run.config.stage == "aim"
+    assert run._stage_name() == "level0-2-aim"

@@ -76,7 +76,7 @@ from ruamel.yaml.error import YAMLError
 from mapgen.analyze.output import dumps
 from mapgen.report.episode_schema import LIGHT_SCHEMA
 from mapgen.sim import episode_record, level0env, movementexam
-from mapgen.sim.curriculum import LEVEL0_MOVEMENT, MOVEMENT_REWARD
+from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVEMENT, MOVEMENT_REWARD
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, PIE_CORNER, IntentArrays, idle_intents
 from mapgen.sim.level0env import TARGET, Level0Config, Observation, Policy
 from mapgen.sim.level0exam import exam_config
@@ -958,8 +958,8 @@ class Trainer:
         return entry, replay
 
     def _stage_name(self) -> str:
-        """The curriculum stage this run trains: the movement sub-stage when the config says so."""
-        return LEVEL0_MOVEMENT.name if self.config.stage == "movement" else level0env.LEVEL0_STAGE.name
+        """The curriculum sub-stage this run trains, by the name `stages.json` gives it."""
+        return LEVEL0_MOVEMENT.name if self.config.stage == "movement" else LEVEL0_AIM.name
 
     def _ground_extras(self, region: Any) -> dict[str, Any]:
         """What the player draws besides the areas: the wall slices of a region's collision mesh and the drops."""
