@@ -51,13 +51,13 @@ def box(
         ent.solids.append(prism.solid)
 
 
-def hull(vmf: VMF, lo: tuple[float, float, float], hi: tuple[float, float, float]) -> None:
+def hull(vmf: VMF, lo: tuple[float, float, float], hi: tuple[float, float, float], ceiling: str = NODRAW) -> None:
     """Six slabs around the interior `lo`..`hi`. They overlap, so no gaps."""
     t = THICK
     x0, y0, z0 = lo
     x1, y1, z1 = hi
     box(vmf, (x0 - t, y0 - t, z0 - t), (x1 + t, y1 + t, z0), FLOOR)
-    box(vmf, (x0 - t, y0 - t, z1), (x1 + t, y1 + t, z1 + t), NODRAW)
+    box(vmf, (x0 - t, y0 - t, z1), (x1 + t, y1 + t, z1 + t), ceiling)
     box(vmf, (x0 - t, y0 - t, z0 - t), (x0, y1 + t, z1 + t))
     box(vmf, (x1, y0 - t, z0 - t), (x1 + t, y1 + t, z1 + t))
     box(vmf, (x0 - t, y0 - t, z0 - t), (x1 + t, y0, z1 + t))

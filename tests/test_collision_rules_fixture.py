@@ -61,3 +61,23 @@ def test_the_map_has_the_entities_each_rule_needs() -> None:
     solidity = sorted(e["solidity"] for e in entities if e["classname"] == "func_brush")
     assert solidity == ["0", "0", "1", "2"]
     assert [e["StartDisabled"] for e in entities if e["targetname"] == "brush_toggle_disabled"] == ["1"]
+
+
+def test_the_map_has_a_wall_for_each_door_breakable_and_clip_rule() -> None:
+    classes = [e["classname"] for e in _vmf().entities]
+    for needed in (
+        "func_door",
+        "prop_door_rotating",
+        "func_breakable",
+        "func_breakable_surf",
+        "func_clip_vphysics",
+        "func_ladder",
+    ):
+        assert needed in classes
+    assert [e["spawnflags"] for e in _vmf().entities if e["targetname"] == "door_start_open"] == ["1"]
+    assert [e["angles"] for e in _vmf().entities if e["targetname"] == "brush_angles"] == ["0 90 0"]
+
+
+def test_the_hall_ceiling_is_sky_so_the_sky_name_shows() -> None:
+    materials = {side.mat for solid in _vmf().brushes for side in solid.sides}
+    assert "tools/toolsskybox" in materials

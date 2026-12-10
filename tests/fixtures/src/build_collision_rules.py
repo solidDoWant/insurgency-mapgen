@@ -34,6 +34,10 @@ NODRAW = _fixtures.NODRAW
 SKY = "tools/toolsskybox"
 # The game's water material; the exporter reads only the water contents that vbsp derives from it.
 WATER = "nature/water_dx70"
+CLIP = "tools/toolsclip"
+PLAYER_CLIP = "tools/toolsplayerclip"
+NPC_CLIP = "tools/toolsnpcclip"
+LADDER = "tools/toolsinvisibleladder"
 CRATE = "models/static_junk/crate_02_50x50.mdl"
 # A model with a physics (.phy) file that the stock maps place as a prop_physics, so the game keeps it.
 PHYSICS_BOX = "models/physics_props/boxes/box_appliancelg01.mdl"
@@ -84,6 +88,36 @@ def _pad_cases() -> list[Case]:
         ),
     )
     return [Case(n, (_lane_x(i), -384.0, 8.0), a, c) for i, (n, a, c) in enumerate(rows)]
+
+
+ROW_DOORS = 224.0
+ROW_CLIPS = 336.0
+DOOR = "models/doorswindows/door02a_peri.mdl"
+
+
+def _wall_cases() -> list[Case]:
+    """One wall per rule that still needs an in-game check; two rows, one wall per lane, each walked into from
+    `STAND_GAP` units to its left."""
+    doors = (
+        ("door_closed", "solid (closed at the start)", "func_door, closed: blocked?"),
+        ("door_start_open", "open (open at the start)", "func_door, spawnflag Starts Open: walk through the block?"),
+        ("door_rotating", "solid (closed at the start)", "prop_door_rotating, closed: blocked?"),
+        ("breakable", "solid until broken", "func_breakable: blocked? does a shot or melee break it?"),
+        ("breakable_surf", "solid until broken", "func_breakable_surf (glass): blocked? does a shot break it?"),
+    )
+    clips = (
+        (
+            "brush_angles",
+            "solid where it was compiled",
+            "func_wall_toggle (visible at the start) with angles 0 90 0: is the bar across x, as compiled, or turned?",
+        ),
+        ("clip_vphysics", "open for players", "func_clip_vphysics: walk through the block? does a shot pass?"),
+        ("player_clip", "solid for players, open for bullets", "player clip: blocked? does a shot pass?"),
+        ("npc_clip", "open for players", "NPC clip: walk through the block?"),
+        ("ladder", "climbable (not in the mesh)", "func_ladder: can you climb it? is it blocked from the side?"),
+    )
+    rows = ((ROW_DOORS, doors), (ROW_CLIPS, clips))
+    return [Case(n, (_lane_x(i) - STAND_GAP, y, 8.0), a, c) for y, row in rows for i, (n, a, c) in enumerate(row)]
 
 
 CASES: tuple[Case, ...] = (
@@ -138,6 +172,7 @@ CASES: tuple[Case, ...] = (
         "open",
         "prop_dynamic, solid type 0: walk through?",
     ),
+    *_wall_cases(),
     Case(
         "water",
         (0.0, 320.0, 8.0),
@@ -160,6 +195,13 @@ def _prop(vmf: VMF, classname: str, x: float, y: float, *, solid: int, name: str
 def _brush_block(vmf: VMF, classname: str, x: float, name: str, **kv: str) -> None:
     ent = vmf.create_ent(classname, targetname=name, **kv)
     _fixtures.box(vmf, (x - 32, -256, 0), (x + 32, -128, 128), ent=ent)
+
+
+def _wall(vmf: VMF, classname: str | None, x: float, y: float, name: str, *, mat: str = WALL, **kv: str) -> None:
+    """A wall 64 wide, 64 deep and 128 high centred on (x, y): a brush entity of `classname`, or world geometry
+    when it is None."""
+    ent = vmf.create_ent(classname, targetname=name, **kv) if classname else None
+    _fixtures.box(vmf, (x - 32, y - 32, 0), (x + 32, y + 32, 128), mat=mat, ent=ent)
 
 
 def _displacement_pad(vmf: VMF, x: float, flags: DispFlag) -> None:
@@ -191,7 +233,7 @@ def _ground(vmf: VMF) -> None:
 def collision_rules() -> tuple[VMF, str]:
     vmf = VMF()
     vmf.spawn["skyname"] = "sky_insurgency04"
-    _fixtures.hull(vmf, LO, HI)
+    _fixtures.hull(vmf, LO, HI, ceiling=SKY)
     _fixtures.hull(vmf, SKY_LO, SKY_HI)
     _ground(vmf)
     vmf.create_ent("light", origin="0 0 224", _light="255 255 255 300")
@@ -215,6 +257,35 @@ def collision_rules() -> tuple[VMF, str]:
     _prop(vmf, "prop_dynamic", _lane_x(2), 64, solid=SOLID_BBOX, name="prop_dynamic_bbox")
     _prop(vmf, "prop_physics", _lane_x(3), 64, solid=SOLID_VPHYSICS, name="prop_physics_solid", model=PHYSICS_BOX)
     _prop(vmf, "prop_dynamic", _lane_x(4), 64, solid=0, name="prop_dynamic_not_solid")
+    _wall(vmf, "func_door", _lane_x(0), ROW_DOORS, "door_closed", movedir="0 0 1", speed="100", lip="0")
+    _wall(
+        vmf,
+        "func_door",
+        _lane_x(1),
+        ROW_DOORS,
+        "door_start_open",
+        movedir="0 0 1",
+        speed="100",
+        lip="0",
+        spawnflags="1",
+    )
+    vmf.create_ent(
+        "prop_door_rotating",
+        targetname="door_rotating",
+        origin=f"{_lane_x(2):g} {ROW_DOORS:g} 0",
+        model=DOOR,
+        angles="0 0 0",
+        distance="90",
+        speed="100",
+    )
+    _wall(vmf, "func_breakable", _lane_x(3), ROW_DOORS, "breakable", material="0", health="50")
+    _wall(vmf, "func_breakable_surf", _lane_x(4), ROW_DOORS, "breakable_surf", health="1")
+    ent = vmf.create_ent("func_wall_toggle", targetname="brush_angles", angles="0 90 0")
+    _fixtures.box(vmf, (_lane_x(0) - 96, ROW_CLIPS - 16, 0), (_lane_x(0) + 96, ROW_CLIPS + 16, 128), ent=ent)
+    _wall(vmf, "func_clip_vphysics", _lane_x(1), ROW_CLIPS, "clip_vphysics", mat=CLIP)
+    _wall(vmf, None, _lane_x(2), ROW_CLIPS, "player_clip", mat=PLAYER_CLIP)
+    _wall(vmf, None, _lane_x(3), ROW_CLIPS, "npc_clip", mat=NPC_CLIP)
+    _wall(vmf, "func_ladder", _lane_x(4), ROW_CLIPS, "ladder", mat=LADDER)
     # A pool on the ground: water on top, nodraw on the other sides.
     pool = vmf.make_prism(Vec(-128, 384, 0), Vec(128, 480, 48), mat=NODRAW)
     pool.top.mat = WATER
