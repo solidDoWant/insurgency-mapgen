@@ -1219,8 +1219,10 @@ def reset_counted(
     ok = jnp.zeros(config.batch, jnp.bool_)
     kept = jnp.zeros(maps, jnp.int32)
     rejected = jnp.zeros(maps, jnp.int32)
-    for attempt, k in enumerate(jax.random.split(key, draws)):
-        drawn, drawn_fell = _draw(k if draws > 1 else key, config, buckets)
+    for attempt, split_key in enumerate(jax.random.split(key, draws)):
+        # The first draw uses `key` itself, so an episode that is valid at once is the one a single draw gives.
+        k = key if attempt == 0 else split_key
+        drawn, drawn_fell = _draw(k, config, buckets)
         # The route check judges the drawn walk: a setup may hold a bot or target still on purpose.
         walks = route_whole(drawn) & ~within_reach(drawn.route[:, 0], drawn.goal)
         if setup is not None:
