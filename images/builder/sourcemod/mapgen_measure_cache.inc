@@ -47,7 +47,10 @@
 //   round or a molotov that goes off on impact hits the floor there, and a timed grenade falls in place.
 //   The puppet stands south of the wall (measure_flash_1200_blocked), out of the blast. The watch is
 //   MEASURE_CACHE_BLAST_SECONDS for a blast and MEASURE_CACHE_FIRE_SECONDS for a fire, which burns for
-//   some time; an explosive still there at the end of the watch fails the try with no_detonation.
+//   some time. An incendiary's entity stays while it burns, so the game's grenade_detonate event of the
+//   try's explosive (its entityid), not the entity going away, says that it went off. An explosive that
+//   did not go off and whose damage did not reach the cache fails the try with no_detonation; one that
+//   went off out of the cache's reach is a loss of 0.
 // - Bullets: the puppet stands at measure_flash_<distance>, north of the cache, with the firearm of
 //   mapgen_puppet_measure_cache_bullet, aims at the middle of the cache and fires one bullet. A press
 //   during the weapon's draw fires nothing, so the puppet presses only when the weapon can fire, until
@@ -107,6 +110,8 @@ float g_cachePoint[3];
 // The running try: its cache, its explosive, the cache's own health and when the watch began.
 int g_cacheRef = INVALID_ENT_REFERENCE;
 int g_cacheExplosive = INVALID_ENT_REFERENCE;
+// Whether the game sent the grenade_detonate event of the running try's explosive.
+bool g_cacheDetonated = false;
 float g_cacheHealth = 0.0;
 float g_cacheSince = -1.0;
 // The cvar ins_cache_health and its own value while a try holds it up; -1 when no try holds it.
@@ -439,6 +444,7 @@ bool CacheSetOff(int client, int source, int distance)
         return false;
     }
     ActivateEntity(explosive);
+    g_cacheDetonated = false;
     float point[3], down[3] = {90.0, 0.0, 0.0}, fall[3] = {0.0, 0.0, 0.0};
     point = g_cachePoint;
     point[1] += float(distance);
@@ -447,6 +453,16 @@ bool CacheSetOff(int client, int source, int distance)
     TeleportEntity(explosive, point, down, fall);
     g_cacheExplosive = EntIndexToEntRef(explosive);
     return true;
+}
+
+// The grenade_detonate event of the explosive `entity`: notes that the running try's explosive went off.
+void CacheDetonated(int entity)
+{
+    if (entity <= 0 || entity != EntRefToEntIndex(g_cacheExplosive))
+    {
+        return;
+    }
+    g_cacheDetonated = true;
 }
 
 // One command of a cache try that acts: make the cache, set off the explosive or fire the bullet, watch,
@@ -534,10 +550,10 @@ void CacheAct(int client, int &buttons, float now, const char[] map, int uid)
         return;
     }
     float left = CacheField(cache);
-    LogToGame("mapgen_puppet cache_probe uid=%d weapon=%s cause=%s distance=%d hits=%d offered=%.1f types=%d attacker_team=%d credited=%d traces=%d health_left=%.1f m_iHealth=%d",
+    LogToGame("mapgen_puppet cache_probe uid=%d weapon=%s cause=%s distance=%d hits=%d offered=%.1f types=%d attacker_team=%d credited=%d traces=%d detonated=%d health_left=%.1f m_iHealth=%d",
         uid, g_cacheWeapon[source], MEASURE_CACHE_CAUSES[cause], g_tryHeight[t], g_cacheHits, g_cacheOffered,
-        g_cacheTypes, g_cacheAttackerTeam, g_cacheCredited, g_cacheTraces, left, GetEntProp(cache, Prop_Data, "m_iHealth"));
-    if (cause != MEASURE_CACHE_BULLET && EntRefToEntIndex(g_cacheExplosive) != INVALID_ENT_REFERENCE && g_cacheHits == 0)
+        g_cacheTypes, g_cacheAttackerTeam, g_cacheCredited, g_cacheTraces, g_cacheDetonated, left, GetEntProp(cache, Prop_Data, "m_iHealth"));
+    if (cause != MEASURE_CACHE_BULLET && !CacheFired(source) && !g_cacheDetonated && g_cacheHits == 0)
     {
         CacheRemove();
         MeasureFail(client, "no_detonation");

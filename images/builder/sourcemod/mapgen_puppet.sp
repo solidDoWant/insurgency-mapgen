@@ -997,6 +997,7 @@ public void Event_GrenadeDetonate(Event event, const char[] name, bool dontBroad
 {
     GrenadeDetonated(GetClientOfUserId(event.GetInt("userid")), event.GetFloat("x"), event.GetFloat("y"), event.GetFloat("z"));
     FlashDetonated();
+    CacheDetonated(event.GetInt("entityid"));
 }
 
 public void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast)
