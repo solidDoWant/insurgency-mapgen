@@ -415,42 +415,76 @@
     if (replay.region && state.regions.length && focusRegion(0)) { replay.focus = true; }
   }
   function wrap(angle) { return ((angle + 540) % 360) - 180; }
-  // The path layers: each is a line shaded vertex by vertex (light at the first frame, dark at the last), with a
-  // chevron every few segments pointing the way it went, a ball at the start and a cube at the last frame.
+  // A tube round a polyline, shaded vertex by vertex, so a path has thickness and reads from any angle.
+  function tubeGeometry(pts, cols, radius, sides) {
+    var pos = [], col = [], index = [], n = pts.length;
+    for (var i = 0; i < n; i++) {
+      var a = pts[Math.max(0, i - 1)], c = pts[Math.min(n - 1, i + 1)];
+      var d = new T.Vector3(c[0] - a[0], c[1] - a[1], c[2] - a[2]);
+      if (d.lengthSq() < 1e-6) { d.set(1, 0, 0); }
+      d.normalize();
+      var u = new T.Vector3(0, 0, 1);
+      if (Math.abs(d.z) > 0.95) { u.set(1, 0, 0); }
+      var side = new T.Vector3().crossVectors(d, u).normalize(), up = new T.Vector3().crossVectors(side, d).normalize();
+      for (var k = 0; k < sides; k++) {
+        var ang = 2 * Math.PI * k / sides, cs = Math.cos(ang) * radius, sn = Math.sin(ang) * radius;
+        pos.push(pts[i][0] + side.x * cs + up.x * sn, pts[i][1] + side.y * cs + up.y * sn, pts[i][2] + side.z * cs + up.z * sn);
+        col.push(cols[i].r, cols[i].g, cols[i].b);
+      }
+    }
+    for (var j = 0; j + 1 < n; j++) {
+      for (var m = 0; m < sides; m++) {
+        var p0 = j * sides + m, p1 = j * sides + (m + 1) % sides, p2 = p0 + sides, p3 = p1 + sides;
+        index.push(p0, p2, p1, p1, p2, p3);
+      }
+    }
+    var g = new T.BufferGeometry();
+    g.setAttribute("position", new T.Float32BufferAttribute(pos, 3));
+    g.setAttribute("color", new T.Float32BufferAttribute(col, 3));
+    g.setIndex(index);
+    return g;
+  }
+  // The path layers: each is a tube shaded vertex by vertex (dark at the first frame, bright at the last) inside a
+  // dark outline, with a chevron at a fixed distance along it pointing the way it went, a ball at the start and a
+  // cube at the last frame.
+  var CHEVRON_GAP = 700;
   function buildPaths(parent) {
     var out = [];
     (replay.ep.paths || []).forEach(function (path) {
       var pts = path.points, cols = path.colours.map(function (c) { return new T.Color(c); }), holder = new T.Group();
       if (!pts.length) { return; }
+      var lifted = pts.map(function (p) { return [p[0], p[1], p[2] + 4]; });
       var pos = [], col = [];
-      pts.forEach(function (p, i) {
-        pos.push(p[0], p[1], p[2] + 4); col.push(cols[i].r, cols[i].g, cols[i].b);
-      });
+      lifted.forEach(function (p, i) { pos.push(p[0], p[1], p[2]); col.push(cols[i].r, cols[i].g, cols[i].b); });
+      // The picking line is not drawn; the tube is what shows.
       var geometry = new T.BufferGeometry();
       geometry.setAttribute("position", new T.Float32BufferAttribute(pos, 3));
-      geometry.setAttribute("color", new T.Float32BufferAttribute(col, 3));
-      var lineObject = new T.Line(geometry, new T.LineBasicMaterial({ vertexColors: true, depthTest: false }));
-      lineObject.renderOrder = 18; holder.add(lineObject);
-      var arrowPos = [], arrowCol = [], every = Math.max(3, Math.round(pts.length / 12));
-      for (var k = every; k < pts.length; k += every) {
-        var p = pts[k - 1], q = pts[k], dx = q[0] - p[0], dy = q[1] - p[1], len = Math.hypot(dx, dy);
-        if (len < 1) { continue; }
-        var mx = (p[0] + q[0]) / 2, my = (p[1] + q[1]) / 2, mz = (p[2] + q[2]) / 2 + 4, a = Math.atan2(dy, dx);
-        [2.6, -2.6].forEach(function (turn) {
-          arrowPos.push(mx + 12 * Math.cos(a), my + 12 * Math.sin(a), mz,
-            mx + 12 * Math.cos(a) + 14 * Math.cos(a + turn), my + 12 * Math.sin(a) + 14 * Math.sin(a + turn), mz);
-          arrowCol.push(cols[k].r, cols[k].g, cols[k].b, cols[k].r, cols[k].g, cols[k].b);
-        });
+      var lineObject = new T.Line(geometry, new T.LineBasicMaterial({ color: 0xffffff }));
+      lineObject.visible = false; holder.add(lineObject);
+      if (pts.length > 1) {
+        var dark = cols.map(function () { return new T.Color(0x0b0b10); });
+        var outline = new T.Mesh(tubeGeometry(lifted, dark, 6.5, 6), new T.MeshBasicMaterial({ vertexColors: true, depthTest: false }));
+        outline.renderOrder = 17; holder.add(outline);
+        var tube = new T.Mesh(tubeGeometry(lifted, cols, 3.5, 6), new T.MeshBasicMaterial({ vertexColors: true, depthTest: false }));
+        tube.renderOrder = 18; holder.add(tube);
       }
-      if (arrowPos.length) {
-        var ag = new T.BufferGeometry();
-        ag.setAttribute("position", new T.Float32BufferAttribute(arrowPos, 3));
-        ag.setAttribute("color", new T.Float32BufferAttribute(arrowCol, 3));
-        var arrows = new T.LineSegments(ag, new T.LineBasicMaterial({ vertexColors: true, depthTest: false }));
-        arrows.renderOrder = 18; holder.add(arrows);
+      var travelled = 0, nextAt = CHEVRON_GAP / 2;
+      for (var k = 1; k < lifted.length; k++) {
+        var p = lifted[k - 1], q = lifted[k], seg = Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]);
+        if (seg < 1e-6) { continue; }
+        while (travelled + seg >= nextAt) {
+          var f = (nextAt - travelled) / seg;
+          var chev = new T.Mesh(new T.ConeGeometry(8, 20, 8), new T.MeshBasicMaterial({ color: cols[k], depthTest: false }));
+          chev.position.set(p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f, p[2] + (q[2] - p[2]) * f);
+          chev.quaternion.setFromUnitVectors(new T.Vector3(0, 1, 0), new T.Vector3(q[0] - p[0], q[1] - p[1], q[2] - p[2]).normalize());
+          chev.renderOrder = 19; holder.add(chev);
+          nextAt += CHEVRON_GAP;
+        }
+        travelled += seg;
       }
       var first = pts[0], last = pts[pts.length - 1];
-      var startMark = new T.Mesh(new T.SphereGeometry(9, 12, 8), new T.MeshBasicMaterial({ color: cols[0] }));
+      var startMark = new T.Mesh(new T.SphereGeometry(9, 12, 8), new T.MeshBasicMaterial({ color: cols[0], depthTest: false }));
+      startMark.renderOrder = 20;
       startMark.position.set(first[0], first[1], first[2] + 4);
       var endMark = new T.Mesh(new T.BoxGeometry(14, 14, 14), new T.MeshBasicMaterial({ color: cols[cols.length - 1] }));
       endMark.position.set(last[0], last[1], last[2] + 4);

@@ -15,7 +15,6 @@ the JSON is embedded and written with `textContent` by the script. The server (`
 
 from __future__ import annotations
 
-import colorsys
 import hashlib
 import json
 import math
@@ -55,21 +54,26 @@ STAGE_TASKS: Final = (
 )
 
 
-# The three path layers: (key, name, hue in degrees). Each layer shades from light at the first frame to dark at the
-# last, with the same lightness at the same moment on all three, so one shade means one moment.
-PATH_LAYERS: Final = (("route", "Planned route", 130), ("bot", "Learner path", 215), ("target", "Target path", 0))
+# The three path layers: (key, name, colour stops). Each layer runs dark at the first frame to bright at the last,
+# through two hues, and the three hue pairs differ, so the layers stay apart from each other and from the map.
+PATH_LAYERS: Final = (
+    ("route", "Planned route", ("#2a0a6e", "#c2189a", "#ffd60a")),
+    ("bot", "Learner path", ("#5a0a0a", "#ff7a00", "#fff2a8")),
+    ("target", "Target path", ("#06384a", "#18b57a", "#d4ff3a")),
+)
 RAMP_STEPS: Final = 32
-RAMP_LIGHT: Final = 0.80
-RAMP_DARK: Final = 0.28
 
 
-def path_ramp(hue: float) -> list[str]:
-    """`RAMP_STEPS` colours (`#rrggbb`) of one hue, from light (first) to dark (last)."""
+def path_ramp(stops: tuple[str, ...]) -> list[str]:
+    """`RAMP_STEPS` colours (`#rrggbb`) running evenly through the colour `stops`, first to last."""
+    rgb = [tuple(int(stop[i : i + 2], 16) for i in (1, 3, 5)) for stop in stops]
     out = []
     for step in range(RAMP_STEPS):
-        lightness = RAMP_LIGHT + (RAMP_DARK - RAMP_LIGHT) * step / (RAMP_STEPS - 1)
-        r, g, b = colorsys.hls_to_rgb(hue / 360.0, lightness, 0.75)
-        out.append(f"#{round(r * 255):02x}{round(g * 255):02x}{round(b * 255):02x}")
+        pos = (len(rgb) - 1) * step / (RAMP_STEPS - 1)
+        lo = min(int(pos), len(rgb) - 2)
+        frac = pos - lo
+        mixed = [round(rgb[lo][c] + (rgb[lo + 1][c] - rgb[lo][c]) * frac) for c in range(3)]
+        out.append("#{:02x}{:02x}{:02x}".format(*mixed))
     return out
 
 
@@ -86,23 +90,36 @@ SHORTCUTS: Final = (
 )
 
 
+# The legend swatch class of each path layer, so its swatch shows the layer's ramp.
+SWATCH_LAYER: Final = {"path": "bot", "route": "route", "tpath": "target"}
+
+
+def _ramp_style(css: str) -> str:
+    """The `style` attribute that paints a path swatch with its layer's colour stops, or nothing for other marks."""
+    key = SWATCH_LAYER.get(css)
+    if key is None:
+        return ""
+    stops = next(stops for k, _name, stops in PATH_LAYERS if k == key)
+    return f' style="background: linear-gradient(90deg, {", ".join(stops)})"'
+
+
 # Every mark the map draws: (css class of its swatch, name, what it means).
 LEGEND: Final = (
     (
         "path",
         "Path taken",
-        "the blue line is where the bot went; it is light at the first frame and dark at the last, "
-        "and the small arrowheads point the way it went",
+        "the line is where the bot went; its colour runs from the first colour of the ramp at the first frame "
+        "to the last colour at the last frame, and the small chevrons point the way it went",
     ),
     (
         "route",
         "Scripted path",
-        "the green line is the route the bot is supposed to take; it shades and points like the path",
+        "the line is the route the bot is supposed to take; it has its own ramp and points like the path",
     ),
     (
         "tpath",
         "Target path",
-        "the red line is where the target went, with the same shading: the same shade is the same moment on every line",
+        "the line is where the target went, with its own ramp: dark is early and bright is late on every line",
     ),
     (
         "aim",
@@ -504,7 +521,7 @@ def player_data(folder: Path) -> dict[str, Any]:
         "fields": {name: list(info) for name, info in INSPECTOR_FIELDS.items()},
         "groups": list(GROUPS),
         "eye_heights": EYE_HEIGHTS,
-        "path_layers": [{"key": k, "name": n, "ramp": path_ramp(h)} for k, n, h in PATH_LAYERS],
+        "path_layers": [{"key": k, "name": n, "ramp": path_ramp(stops)} for k, n, stops in PATH_LAYERS],
     }
 
 
@@ -550,7 +567,8 @@ def page_body(folder: Path, live: bool) -> str:
     legend = (
         '<div class="panel" id="legend"><h2>Legend</h2><ul>'
         + "".join(
-            f'<li title="{escape(text)}"><span class="swatch {css}"></span> {escape(name)}: {escape(text)}</li>'
+            f'<li title="{escape(text)}"><span class="swatch {css}"{_ramp_style(css)}></span> '
+            f"{escape(name)}: {escape(text)}</li>"
             for css, name, text in LEGEND
         )
         + "</ul></div>"
@@ -577,7 +595,7 @@ def page_body(folder: Path, live: bool) -> str:
         '<span id="layer-tools" class="seg" role="group" aria-label="Path layers">'
         + "".join(
             f'<label><input type="checkbox" id="layer-{key}" checked> {escape(name)}</label>'
-            for key, name, _ in PATH_LAYERS
+            for key, name, _stops in PATH_LAYERS
         )
         + "</span>"
     )

@@ -478,21 +478,39 @@ def test_the_player_draws_the_aim_line_along_the_view_and_dashes_it_when_hidden(
 
 
 def _lightness(colour: str) -> float:
-    import colorsys  # noqa: PLC0415
-
+    """Relative luminance (Rec. 709 weights), the brightness a viewer sees."""
     r, g, b = (int(colour[i : i + 2], 16) / 255 for i in (1, 3, 5))
-    return colorsys.rgb_to_hls(r, g, b)[1]
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
 
-def test_every_path_layer_shades_from_light_to_dark_with_the_same_lightness_at_the_same_moment(run: Path) -> None:
+def test_every_path_layer_runs_dark_to_bright_with_a_large_change_and_its_own_colours(run: Path) -> None:
     layers = player.player_data(run)["path_layers"]
     assert [layer["key"] for layer in layers] == ["route", "bot", "target"]
-    lightness = [[_lightness(c) for c in layer["ramp"]] for layer in layers]
-    for ramp in lightness:
-        assert all(a > b for a, b in itertools.pairwise(ramp))
-    for step in range(player.RAMP_STEPS):
-        assert max(r[step] for r in lightness) - min(r[step] for r in lightness) < 0.02
-    assert len({layer["ramp"][0] for layer in layers}) == 3  # each layer has its own hue
+    for layer in layers:
+        lightness = [_lightness(c) for c in layer["ramp"]]
+        assert all(a < b for a, b in itertools.pairwise(lightness))
+        assert lightness[-1] - lightness[0] > 0.5
+    for step in (0, player.RAMP_STEPS // 2, player.RAMP_STEPS - 1):
+        assert len({layer["ramp"][step] for layer in layers}) == 3
+    for first, second in itertools.combinations(layers, 2):
+        assert first["ramp"][0] != second["ramp"][0]
+        assert first["ramp"][-1] != second["ramp"][-1]
+
+
+def test_the_legend_shows_each_path_ramp_from_its_first_to_its_last_colour(run: Path, tmp_path: Path) -> None:
+    page = _page(run, tmp_path)
+    for _key, _name, stops in player.PATH_LAYERS:
+        assert f"linear-gradient(90deg, {', '.join(stops)})" in page
+
+
+def test_the_players_mark_direction_with_chevrons_spaced_by_distance_along_an_outlined_line() -> None:
+    root = Path(site.__file__).parent / "templates" / "site"
+    flat = (root / "player.js").read_text(encoding="utf-8")
+    solid = (root / "map3d.js").read_text(encoding="utf-8")
+    assert "CHEVRON_GAP" in flat
+    assert "CHEVRON_GAP" in solid
+    assert "tubeGeometry" in solid
+    assert "LineSegments(ag" not in solid
 
 
 def test_the_player_bar_toggles_each_path_layer_and_the_3d_list_does_too(run: Path, tmp_path: Path) -> None:
