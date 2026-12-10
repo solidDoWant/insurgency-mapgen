@@ -38,6 +38,7 @@ import numpy as np
 import numpy.typing as npt
 
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import setuptiming
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs
 from mapgen.sim.hullroutes import hull_links_path, with_hull_links, with_hull_links_many
 from mapgen.sim.map import (
@@ -484,16 +485,17 @@ def sample_regions(
         regions = _decode(path.read_bytes(), key)
     if regions is None:
         builds += 1
-        regions = _sample(
-            sources,
-            count,
-            seed,
-            holdout=holdout,
-            held_out=held,
-            radius=radius,
-            max_areas=max_areas,
-            min_height_span=min_height_span,
-        )
+        with setuptiming.timed("regions_sample"):
+            regions = _sample(
+                sources,
+                count,
+                seed,
+                holdout=holdout,
+                held_out=held,
+                radius=radius,
+                max_areas=max_areas,
+                min_height_span=min_height_span,
+            )
         if path is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
             temporary = path.with_suffix(".tmp")
@@ -551,9 +553,11 @@ def load_sources(corpus: Path, names: Collection[str] = STOCK_MAPS) -> dict[str,
     collision models of the static props from the corpus's `models/` folder."""
     loaded = {}
     for name in sorted(names):
-        sim, mesh = _corpus_source(corpus, name)
+        with setuptiming.timed("map_read", name):
+            sim, mesh = _corpus_source(corpus, name)
         loaded[name] = (apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh)
-    swept = with_hull_links_many(loaded, sim_cache_dir())
+    with setuptiming.timed("hull_links"):
+        swept = with_hull_links_many(loaded, sim_cache_dir())
     return {name: RegionSource(swept[name], loaded[name][1]) for name in sorted(loaded)}
 
 
@@ -666,9 +670,11 @@ def load_exported_sources(folder: Path, names: Collection[str] = STOCK_MAPS) -> 
             raise RegionError(str(error)) from error
         if sim.map_name != name:
             raise RegionError(f"{map_path}: holds map {sim.map_name!r}")
-        mesh = _read_mesh(mesh_path)
+        with setuptiming.timed("map_read", name):
+            mesh = _read_mesh(mesh_path)
         loaded[name] = (apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh)
-    swept = with_hull_links_many(loaded, folder)
+    with setuptiming.timed("hull_links"):
+        swept = with_hull_links_many(loaded, folder)
     return {name: RegionSource(swept[name], loaded[name][1]) for name in sorted(loaded)}
 
 

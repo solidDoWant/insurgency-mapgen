@@ -58,6 +58,7 @@ from pathlib import Path
 from typing import Any, Final, Protocol
 
 from mapgen.analyze.output import dumps
+from mapgen.sim import setuptiming
 from mapgen.sim.curriculum import (
     CURRICULUM,
     PLATEAU_RELATIVE,
@@ -352,13 +353,16 @@ class CurriculumTrainer:
         self._samples, self._since = 0, time.monotonic()
 
     def _log_setup(self, decl: StageDeclaration, step: int, seconds: float) -> None:
-        """Append the time the stage spent in `start` to `timing.jsonl` (the readers of the log steps skip it).
-        Written only when the run logs steps, as `timing.jsonl` is."""
-        if self.log_every is None:
+        """Append the parts of the setup (`mapgen.sim.setuptiming`) as `setup` lines with a `part` key to
+        `timing.jsonl`, and, when the run logs steps, the stage's own total (the readers of the log steps skip them)."""
+        parts = [{"phase": "setup", "stage": decl.name, "step": step, **p} for p in setuptiming.drain()]
+        if self.log_every is not None:
+            parts.append({"phase": "setup", "stage": decl.name, "step": step, "setup_seconds": round(seconds, 3)})
+        if not parts:
             return
-        line = {"phase": "setup", "stage": decl.name, "step": step, "setup_seconds": round(seconds, 3)}
         with (self.run_dir / TIMING_NAME).open("a", encoding="utf-8") as out:
-            out.write(json.dumps({**line, "time": round(time.time(), 3)}, sort_keys=True) + "\n")
+            for line in parts:
+                out.write(json.dumps({**line, "time": round(time.time(), 3)}, sort_keys=True) + "\n")
 
     def _save(self, env: StageEnvironment, state: Any, step: int) -> None:
         path = checkpoint_path(self.run_dir, step)

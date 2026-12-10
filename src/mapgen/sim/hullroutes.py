@@ -15,6 +15,7 @@ target, so the strongly connected rule is not applied there. The result is kept 
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import json
@@ -22,7 +23,8 @@ import logging
 import math
 import multiprocessing
 import os
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -36,7 +38,7 @@ import numpy.typing as npt
 
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import hullfield
+from mapgen.sim import hullfield, setuptiming
 from mapgen.sim.map import SimArea, SimMap, SimMapError
 
 logger = logging.getLogger(__name__)
@@ -381,9 +383,10 @@ def with_hull_links(sim: SimMap, mesh: CollisionMesh, cache: Path | None = None)
     return _apply_links(sim, blocked)
 
 
-def _build_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]]:
-    """`blocked_links` in a worker process."""
-    return blocked_links(sim, mesh)
+def _build_links(sim: SimMap, mesh: CollisionMesh) -> tuple[frozenset[tuple[int, int]], float]:
+    """`blocked_links` in a worker process, and the seconds it took there."""
+    began = time.monotonic()
+    return blocked_links(sim, mesh), time.monotonic() - began
 
 
 def worker_count(builds: int, memory_per_worker: int = _WORKER_BYTES) -> int:
@@ -397,6 +400,53 @@ def worker_count(builds: int, memory_per_worker: int = _WORKER_BYTES) -> int:
     except (OSError, ValueError, IndexError):
         pass
     return max(1, min(builds, cpus, free // memory_per_worker))
+
+
+def _pool_size(builds: int) -> int:
+    cap = _ACCELERATED_WORKERS if jax.default_backend() != "cpu" else os.cpu_count() or 1
+    return min(worker_count(builds), cap)
+
+
+# Most processes that share one accelerator: each holds a device context of its own.
+_ACCELERATED_WORKERS: Final = 4
+
+
+@contextlib.contextmanager
+def _worker_environment(workers: int, *, accelerated: bool) -> Iterator[None]:
+    """The environment the pool's workers start with. Each takes a share of the CPUs for its own threads:
+    without that, every worker's compute and BLAS threads claim all the cores and the workers fight over them.
+    With an accelerator the workers use it as the parent does, taking device memory as they need it; without
+    one they run on the CPU."""
+    threads = str(max(1, (os.cpu_count() or 1) // workers))
+    settings = {
+        "OMP_NUM_THREADS": threads,
+        "OPENBLAS_NUM_THREADS": threads,
+        "MKL_NUM_THREADS": threads,
+        "XLA_FLAGS": " ".join(
+            filter(
+                None,
+                [
+                    os.environ.get("XLA_FLAGS"),
+                    f"--xla_cpu_multi_thread_eigen={'true' if threads != '1' else 'false'}",
+                    f"intra_op_parallelism_threads={threads}",
+                ],
+            )
+        ),
+    }
+    if accelerated:
+        settings["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
+    else:
+        settings["JAX_PLATFORMS"] = "cpu"
+    saved = {key: os.environ.get(key) for key in settings}
+    os.environ.update(settings)
+    try:
+        yield
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 def with_hull_links_many(
@@ -414,26 +464,25 @@ def with_hull_links_many(
         if stored is not None:
             blocked[name] = stored
     missing = sorted(set(sources) - set(blocked))
-    workers = min(len(missing), processes or worker_count(len(missing)))
+    workers = min(len(missing), processes or _pool_size(len(missing)))
     if workers > 1:
         logger.info("building the hull links of %d maps in %d processes", len(missing), workers)
-        # Workers start fresh (a forked process would carry the parent's device state) and use the CPU: a
-        # walk is small, and several processes must not each claim the GPU.
-        saved = os.environ.get("JAX_PLATFORMS")
-        os.environ["JAX_PLATFORMS"] = "cpu"
-        try:
-            with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
-                futures = {name: pool.submit(_build_links, *sources[name]) for name in missing}
-                for name in missing:
-                    blocked[name] = futures[name].result()
-        finally:
-            if saved is None:
-                os.environ.pop("JAX_PLATFORMS", None)
-            else:
-                os.environ["JAX_PLATFORMS"] = saved
+        # Workers start fresh: a forked process would carry the parent's device state.
+        spawn = multiprocessing.get_context("spawn")
+        with (
+            _worker_environment(workers, accelerated=jax.default_backend() != "cpu"),
+            ProcessPoolExecutor(workers, mp_context=spawn) as pool,
+        ):
+            # The biggest meshes first, so one big map does not start last and set the total.
+            order = sorted(missing, key=lambda n: (-len(sources[n][1].faces), n))
+            futures = {name: pool.submit(_build_links, *sources[name]) for name in order}
+            for name in missing:
+                blocked[name], seconds = futures[name].result()
+                setuptiming.record("hull_links_build", seconds, name, process=True)
     else:
         for name in missing:
-            blocked[name] = blocked_links(*sources[name])
+            with setuptiming.timed("hull_links_build", name):
+                blocked[name] = blocked_links(*sources[name])
     for name in missing:
         _store_links(sources[name][0], paths[name], stamps[name], blocked[name])
     return {name: _apply_links(sources[name][0], blocked[name]) for name in sorted(sources)}

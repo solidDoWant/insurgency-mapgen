@@ -263,3 +263,11 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
     if not path or hasattr(session.config, "workerinput") or not _failed_tests:
         return
     Path(path).write_text("".join(f"{line}\n" for line in _failed_tests))
+
+
+@pytest.fixture(autouse=True)
+def _no_setup_timings_between_tests() -> None:
+    """The setup records are process-wide; a test starts without those of earlier tests."""
+    from mapgen.sim import setuptiming  # noqa: PLC0415 - heavy import tree only when a test runs
+
+    setuptiming.drain()

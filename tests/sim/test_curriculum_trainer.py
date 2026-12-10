@@ -569,3 +569,17 @@ def test_a_fall_rate_one_episode_above_the_benchmark_is_a_tie_but_two_episodes_a
     assert not tie
     assert gap is not None
     assert gap < 0
+
+
+def test_the_parts_of_a_setup_are_written_to_the_timing_log_when_a_stage_starts(tmp_path: Path) -> None:
+    from mapgen.sim import setuptiming  # noqa: PLC0415
+
+    setuptiming.drain()
+    setuptiming.record("hull_links_build", 12.5, "yard_coop", process=True)
+    setuptiming.record("regions_sample", 3.25)
+    env = Batched([0.5])
+    CurriculumTrainer(tmp_path, {"one": env}, stages=(_stage("one", cap=1),), checkpoint_every=4).run()
+    lines = [json.loads(line) for line in (tmp_path / "timing.jsonl").read_text().splitlines()]
+    parts = [(x["stage"], x["part"], x.get("map"), x["seconds"]) for x in lines if "part" in x]
+    assert parts == [("one", "hull_links_build", "yard_coop", 12.5), ("one", "regions_sample", None, 3.25)]
+    assert setuptiming.drain() == []

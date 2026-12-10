@@ -354,7 +354,10 @@ def test_a_stale_stamp_is_logged_once_with_what_differs(tmp_path: Path, caplog: 
     assert source.mesh is not None
     with_hull_links(source.sim, source.mesh, tmp_path)
     path = hull_links_path(tmp_path, "yard_coop")
-    path.write_text(path.read_text(encoding="utf-8").replace('"version": 5', '"version": 4'), encoding="utf-8")
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(f'"version": {hullroutes.SCHEMA_VERSION}', '"version": 0'),
+        encoding="utf-8",
+    )
     with caplog.at_level(logging.WARNING, logger="mapgen.sim.hullroutes"):
         with_hull_links(source.sim, source.mesh, tmp_path)
     stale = [r.getMessage() for r in caplog.records if " is stale " in r.getMessage()]
@@ -379,3 +382,20 @@ def test_the_worker_count_is_bounded_by_the_builds_and_never_below_one() -> None
     assert hullroutes.worker_count(0) == 1
     assert 1 <= hullroutes.worker_count(1000) <= (os.cpu_count() or 1)
     assert hullroutes.worker_count(1000, memory_per_worker=1 << 62) == 1
+
+
+def test_pool_workers_share_the_cpus_between_their_threads_and_the_environment_is_restored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(os, "cpu_count", lambda: 24)
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    monkeypatch.setenv("JAX_PLATFORMS", "gpu")
+    with hullroutes._worker_environment(8, accelerated=False):
+        assert os.environ["OMP_NUM_THREADS"] == "3"
+        assert "intra_op_parallelism_threads=3" in os.environ["XLA_FLAGS"]
+        assert os.environ["JAX_PLATFORMS"] == "cpu"
+    assert "OMP_NUM_THREADS" not in os.environ
+    assert os.environ["JAX_PLATFORMS"] == "gpu"
+    with hullroutes._worker_environment(4, accelerated=True):
+        assert os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] == "false"
+        assert os.environ["JAX_PLATFORMS"] == "gpu"
