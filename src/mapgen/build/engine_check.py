@@ -308,9 +308,9 @@ LIGHT_SECONDS = 50
 # Not yet measured: one cache run, 12 blast tries of a settle of 2 game seconds and a watch of 8 and 8 fire
 # tries of a settle of 2 and a watch of 20, about 296 game seconds at TIMESCALE.
 CACHE_SECONDS = 80
-# Not yet measured: 21 rise tries of a settle of 2 game seconds, 1 for the sights and the bullet, plus up to
-# 4 of decay in 3 of them, and 3 spread tries of 10 bullets 0.5 s apart, about 110 game seconds at TIMESCALE.
-SUPPRESSION_SECONDS = 30
+# Measured: the play of the suppression run on a build-service round server (21 rise tries, 3 of them with
+# the decay watch, and 3 spread tries of 10 bullets).
+SUPPRESSION_SECONDS = 50
 # Measured: the play of the pickup steps alone on a build-service round server (15 pickups and 6 loads,
 # 2 drop_life tries of a 120 game-second watch, one drop_limit try).
 PICKUP_SECONDS = 188
