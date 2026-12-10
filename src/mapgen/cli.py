@@ -1748,7 +1748,8 @@ def _sim_train_profile(arguments: argparse.Namespace) -> int:
     if arguments.steps < 1 or any(n < 1 for n in arguments.rollout_episodes or []):
         print("mapgen: --steps and --rollout-episodes must be at least 1", file=sys.stderr)
         return 2
-    if (arguments.trace_fused is None) != (arguments.trace_dir is None) or (arguments.trace_fused or 1) < 1:
+    tracing = arguments.trace_fused is not None
+    if tracing != (arguments.trace_dir is not None) or (tracing and arguments.trace_fused < 1):
         print("mapgen: --trace-fused N (at least 1) and --trace-dir go together", file=sys.stderr)
         return 2
     try:

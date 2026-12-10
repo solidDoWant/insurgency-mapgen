@@ -132,3 +132,4 @@ def test_a_fused_trace_needs_its_folder(tmp_path: Path) -> None:
     config = tmp_path / "config.yaml"
     config.write_text(CONFIG, encoding="utf-8")
     assert main(["sim", "train-profile", "--config", str(config), "--trace-fused", "1"]) == 2
+    assert main(["sim", "train-profile", "--config", str(config), "--trace-fused", "0", "--trace-dir", "t"]) == 2
