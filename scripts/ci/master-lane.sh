@@ -6,7 +6,7 @@
 #   k != 0   base = HEAD~k, the last full run's commit. The stage runs only the tests that reach the files
 #            changed since the base. A green selective run then still covers every merge since the base.
 # A run is full when it cannot tell: no full history, no answer from the GitHub API, or a base commit whose
-# push run did not finish green (then the selective runs after it would not prove the merges before it).
+# push run did not finish green or was superseded, so tested nothing (then the selective runs after it would not prove the merges before it).
 # A change to the CI config, the dependency files or the pytest setup also runs in full (tests/ci/select_tests.py).
 #
 # A stage that ran only some of its tests, or none, prints `::: fast-lane: selective since <sha>` last; the red-master guard and the stage-time
@@ -58,12 +58,28 @@ try:
 except Exception as e:
     sys.exit(f"{type(e).__name__}: {e}")
 ' "$api/repos/$repo/commits/$base/check-runs?per_page=100" 2>&1) || { reason="GitHub API did not answer: ${checks//$'\n'/ }"; return 1; }
-  printf '%s' "$checks" | python3 -c '
+  local verdict
+  verdict=$(printf '%s' "$checks" | python3 -c '
 import json, sys
 name = sys.argv[1]
 runs = json.load(sys.stdin).get("check_runs", [])
-sys.exit(0 if any(r.get("name") == name and r.get("conclusion") == "success" for r in runs) else 1)
-' "$push_check" || { reason="the run of ${base:0:12} is not green"; return 1; }
+if not any(r.get("name") == name and r.get("conclusion") == "success" for r in runs):
+    print("red")
+    sys.exit(0)
+# A run the superseded check skipped also ends as success, with every stage skipped; it tested nothing.
+# Same rule as all_stages_superseded in scripts/agents/master_guard.py.
+def superseded(r):
+    out = r.get("output") or {}
+    text = "\n".join(str(out.get(k) or "") for k in ("title", "summary", "text")).lower()
+    return (r.get("conclusion") or "").lower() == "skipped" and "superseded:" in text
+stages = [r for r in runs if (r.get("name") or "").startswith("stage: ")]
+print("superseded" if stages and all(superseded(r) for r in stages) else "green")
+' "$push_check") || { reason="the run of ${base:0:12} cannot be read"; return 1; }
+  case "$verdict" in
+    green) ;;
+    superseded) reason="the run of ${base:0:12} was superseded"; return 1 ;;
+    *) reason="the run of ${base:0:12} is not green"; return 1 ;;
+  esac
   return 0
 }
 
