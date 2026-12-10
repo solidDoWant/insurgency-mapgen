@@ -641,3 +641,37 @@ def test_fields_of_one_shape_and_strides_are_walked_in_one_call(monkeypatch: pyt
     hullroutes._walk_jobs(_walk_cases())
     # Four of the fields pad to one shape and take 16 strides; the fifth takes 32.
     assert sorted(calls) == [16, 32]
+
+
+def _hits(count: int) -> hullfield.FieldHits:
+    """Field hits with `count` hits on one grid point, each on its own flat face."""
+    return hullfield.FieldHits(
+        np.zeros(2, np.float32),
+        2,
+        2,
+        np.zeros(count, np.int64),
+        np.arange(count, dtype=np.int64),
+        -np.arange(count, dtype=np.float64) * 100.0,
+        np.ones(count, np.int64),
+        np.ones(count, np.bool_),
+    )
+
+
+@pytest.mark.parametrize(("limit", "sizes"), [(0, [1, 1, 1, 1]), (5, [2, 2]), (8, [3, 1]), (1 << 30, [4])])
+def test_a_batch_of_fields_to_fill_ends_once_it_reaches_the_hit_limit(
+    monkeypatch: pytest.MonkeyPatch, limit: int, sizes: list[int]
+) -> None:
+    monkeypatch.setattr(hullroutes, "_fill_hits", lambda: limit)
+    batches: list[int] = []
+    real = hullfield.fields_from_hits
+
+    def counting(parts: Any) -> Any:
+        batches.append(len(parts))
+        return real(parts)
+
+    monkeypatch.setattr(hullfield, "fields_from_hits", counting)
+    parts = [_hits(3) for _ in range(4)]
+    fields = hullroutes._fields(parts)
+    assert batches == sizes
+    for field, part in zip(fields, parts, strict=True):
+        assert np.array_equal(field.floors, real([part])[0].floors)

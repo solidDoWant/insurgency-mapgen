@@ -63,6 +63,9 @@ _GRID_BUCKET: Final = 256
 # accelerator cap leaves room for a training run on the same device.
 _STACK_BYTES_CPU: Final = 64 * 1024**2
 _STACK_BYTES_DEVICE: Final = 256 * 1024**2
+# Hits whose fields an accelerator fills in one batch (`_fill_hits`): the sort and the layer scan of these
+# fit in about a GiB of device memory.
+_FILL_HITS_DEVICE: Final = 1 << 23
 # Areas further apart than this (units) share no border to walk through.
 TILE_LINK_GAP: Final = 64.0
 # The whole map's links are walked on fields over tiles of this side (units) and height bands of this
@@ -146,6 +149,24 @@ def _stack_bytes() -> int:
     nothing more and a worker's memory is budgeted, and more on an accelerator, where each call has a fixed cost
     and the batch must still fit beside a training run."""
     return _STACK_BYTES_CPU if jax.default_backend() == "cpu" else _STACK_BYTES_DEVICE
+
+
+def _fill_hits() -> int:
+    """The most hits whose fields are filled in one batch (`_fields`): one field at a time on the CPU, where a
+    call per field costs nothing more and a worker's memory is budgeted, and many on an accelerator."""
+    return 0 if jax.default_backend() == "cpu" else _FILL_HITS_DEVICE
+
+
+def _fields(parts: Sequence[hullfield.FieldHits]) -> list[hullfield.HullField]:
+    """The field of each of `parts`, filled in batches of up to `_fill_hits` hits."""
+    out: list[hullfield.HullField] = []
+    first, count = 0, 0
+    for k, part in enumerate(parts):
+        count += len(part.rays)
+        if count >= _fill_hits() or k == len(parts) - 1:
+            out += hullfield.fields_from_hits(parts[first : k + 1])
+            first, count = k + 1, 0
+    return out
 
 
 def _walk_jobs(
@@ -389,7 +410,7 @@ def _walk_tiles(
         # The fields of a round are filled together, so the device gets few large calls.
         shifted = [
             ((moved.floors, moved.free, moved.origin), starts[ids], ends[ids], strides)
-            for moved, (ids, strides) in zip(hullfield.fields_from_hits(parts), owners, strict=True)
+            for moved, (ids, strides) in zip(_fields(parts), owners, strict=True)
         ]
         for (ids, _), result in zip(owners, _walk_jobs(shifted), strict=True):
             passes[ids] = result
@@ -444,18 +465,17 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]
     sources, targets = [areas[a] for a, _ in pairs], [areas[b] for _, b in pairs]
     triangles = hullfield.mesh_triangles(mesh)
     shared: hullfield.TileHits | None = None
-    pending: list[tuple[list[int], int, float, hullfield.FieldHits]] = []
+    filling: list[tuple[list[int], int, float, hullfield.FieldHits]] = []
+    pending: list[_Tile] = []
     held = 0
 
-    def walk_pending() -> None:
-        # The fields of several tiles are filled and their links walked together, so the device gets few large
-        # calls.
-        fields = hullfield.fields_from_hits([hits for *_, hits in pending])
-        batch = [
+    def fill() -> None:
+        fields = _fields([hits for *_, hits in filling])
+        pending.extend(
             _Tile(members, strides, reach, (field.floors, field.free, field.origin))
-            for (members, strides, reach, _), field in zip(pending, fields, strict=True)
-        ]
-        _walk_tiles(batch, triangles, starts=starts, ends=ends, sources=sources, targets=targets, passes=passes)
+            for (members, strides, reach, _), field in zip(filling, fields, strict=True)
+        )
+        filling.clear()
 
     for (tx, ty, _, _), members in sorted(tiles.items()):
         # Strides for the tile's longest link, rounded up to a power of two so the walk compiles for few
@@ -471,13 +491,19 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]
         span = (float(heights.min()) - hullfield.PAD * 4, float(heights.max()) + hullfield.PAD * 1.5)
         # Tiles of one xy cell with several height bands share the box, so the mesh is rasterised once per box.
         hits, shared = _hits_over_box(triangles, shared, box, span)
-        pending.append((members, strides, reach, hits))
+        filling.append((members, strides, reach, hits))
+        if sum(len(h.rays) for *_, h in filling) >= _fill_hits():
+            fill()
         held += 2 * hits.nx * hits.ny * hullfield.LAYERS * np.dtype(np.float32).itemsize
+        # The links of several tiles are walked together, so the device gets few large calls.
         if held >= _stack_bytes():
-            walk_pending()
-            pending, held = [], 0
+            fill()
+            _walk_tiles(pending, triangles, starts=starts, ends=ends, sources=sources, targets=targets, passes=passes)
+            pending.clear()
+            held = 0
+    fill()
     if pending:
-        walk_pending()
+        _walk_tiles(pending, triangles, starts=starts, ends=ends, sources=sources, targets=targets, passes=passes)
     # Routes on a whole map are shortest walks to a target, so a walk enters a part it cannot leave only when
     # its target is there: an objective down a drop the hull cannot climb back up stays reachable. So no
     # strongly connected rule here.
