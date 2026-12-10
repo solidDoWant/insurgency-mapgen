@@ -1014,10 +1014,16 @@ def _ground_batch(state: Level0State, motion: _Motion) -> jax.Array:
         heights,
         jnp.repeat(state.has_hull & ~_over(state), 2),
     ).reshape(batch, 2, 3)
-    nav = jax.vmap(lambda s, e: jax.vmap(lambda p: on_ground(s, p))(e), in_axes=(EPISODE_AXES, 0))(
-        state, ends.reshape(batch, 2, 3)
-    )
-    result: jax.Array = jnp.where(state.has_hull[:, None, None], hull, nav)
+
+    def with_nav() -> jax.Array:
+        nav = jax.vmap(lambda s, e: jax.vmap(lambda p: on_ground(s, p))(e), in_axes=(EPISODE_AXES, 0))(
+            state, ends.reshape(batch, 2, 3)
+        )
+        return jnp.where(state.has_hull[:, None, None], hull, nav)
+
+    # The nav ground reads every link of the episode's map for each bot, the largest part of a step's memory
+    # traffic, and a batch on regions with a mesh throws all of it away: run it only when an episode needs it.
+    result: jax.Array = jax.lax.cond(jnp.all(state.has_hull), lambda: hull, with_nav)
     return result
 
 
