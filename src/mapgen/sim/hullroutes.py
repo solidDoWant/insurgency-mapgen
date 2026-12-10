@@ -450,18 +450,40 @@ def container_limits(
     return cpus, free
 
 
+SYSFS_CPU: Final = Path("/sys/devices/system/cpu")
+
+
+def physical_cores(sysfs: Path | None = None) -> int:
+    """The physical cores among the CPUs this process may use: hardware threads that share a core count once.
+    A CPU whose topology is unreadable counts as its own core."""
+    sysfs = SYSFS_CPU if sysfs is None else sysfs
+    try:
+        cpus = sorted(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        return os.cpu_count() or 1
+    cores: set[str] = set()
+    for cpu in cpus:
+        try:
+            cores.add(
+                sysfs.joinpath(f"cpu{cpu}", "topology", "thread_siblings_list").read_text(encoding="ascii").strip()
+            )
+        except OSError:
+            cores.add(f"cpu{cpu}")
+    return max(1, len(cores))
+
+
 def worker_count(
     builds: int,
     memory_per_worker: int = _WORKER_BYTES,
     cgroup: Path = Path("/sys/fs/cgroup"),
     meminfo: Path = Path("/proc/meminfo"),
 ) -> int:
-    """How many processes build `builds` maps: no more than the CPUs, and no more than the free memory holds,
+    """How many processes build `builds` maps: no more than the physical cores, and no more than the free memory holds,
     both as the container's limits allow. `MAPGEN_HULL_LINK_WORKERS`, when set to a number, caps the count."""
     cpus, free = container_limits(cgroup, meminfo)
     if free is None:
         free = memory_per_worker
-    count = min(builds, cpus, free // memory_per_worker)
+    count = min(builds, cpus, physical_cores(), free // memory_per_worker)
     cap = os.environ.get(WORKERS_CAP_ENV, "")
     if cap.isdigit():
         count = min(count, int(cap))
@@ -469,24 +491,19 @@ def worker_count(
 
 
 @contextlib.contextmanager
-def _worker_environment(workers: int) -> Iterator[None]:
-    """The environment the pool's workers start with. Each takes a share of the CPUs for its own threads:
-    without that, every worker's compute and BLAS threads claim all the cores and the workers fight over them.
-    The workers always run on the CPU, whatever the parent uses: a hull walk is geometry, and a pool bounded by
-    device contexts would leave most cores idle."""
-    threads = str(max(1, container_limits()[0] // workers))
+def _worker_environment() -> Iterator[None]:
+    """The environment the pool's workers start with. Each worker is single-threaded and the pool is sized to the
+    physical cores: workers that each run several compute or BLAS threads fight over the cores and run several
+    times slower than one alone. The workers always run on the CPU, whatever the parent uses: a hull walk is
+    geometry, and a pool bounded by device contexts would leave most cores idle."""
     settings = {
-        "OMP_NUM_THREADS": threads,
-        "OPENBLAS_NUM_THREADS": threads,
-        "MKL_NUM_THREADS": threads,
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
         "XLA_FLAGS": " ".join(
             filter(
                 None,
-                [
-                    os.environ.get("XLA_FLAGS"),
-                    f"--xla_cpu_multi_thread_eigen={'true' if threads != '1' else 'false'}",
-                    f"intra_op_parallelism_threads={threads}",
-                ],
+                [os.environ.get("XLA_FLAGS"), "--xla_cpu_multi_thread_eigen=false", "intra_op_parallelism_threads=1"],
             )
         ),
     }
@@ -534,7 +551,7 @@ def with_hull_links_many(
 
         spawn = multiprocessing.get_context("spawn")
         with (
-            _worker_environment(workers),
+            _worker_environment(),
             ProcessPoolExecutor(workers, mp_context=spawn) as pool,
         ):
             # The biggest meshes first, so one big map does not start last and set the total.
