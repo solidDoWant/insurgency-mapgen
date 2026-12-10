@@ -34,6 +34,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from mapgen.report import dashboard as base
 from mapgen.report import map3d, player, site
+from mapgen.sim import heartbeat
 from mapgen.sim.curriculum import CURRICULUM, curriculum_json
 
 HOST: Final = "127.0.0.1"
@@ -97,6 +98,9 @@ def progress(folder: Path, now: float) -> dict[str, Any]:
         median = statistics.median(s[2] for s in spans) if spans else 0.0
         stamp = times[-1] if times else None
         state = "live" if stamp is not None and now - stamp <= max(LIVE_SECONDS, 3 * median) else "stopped"
+    beat = heartbeat.run_state(folder, now)
+    if beat is not None:
+        state = beat["state"]
     phase = PHASES.get(str(last.get("phase")), str(last["phase"]) if "phase" in last else None)
     device = info.get("device")
     memory = info.get("device_memory_bytes")
@@ -114,9 +118,38 @@ def progress(folder: Path, now: float) -> dict[str, Any]:
         "wall_seconds": None if wall is None else round(wall),
         "device": device if isinstance(device, str) else None,
         "device_memory_bytes": memory if isinstance(memory, int) else None,
+        "trainer": beat,
     }
     document["text"] = _texts(document)
     return document
+
+
+def _when(stamp: float) -> str:
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(stamp))
+
+
+def _state_text(doc: dict[str, Any]) -> str:
+    """The state in words; a paused run says when it stopped, why, and the checkpoint it resumes from."""
+    beat = doc["trainer"]
+    if beat is None or beat["state"] != "paused":
+        return str(doc["state"])
+    parts = ["paused"]
+    if beat["stopped_at"] is not None:
+        parts.append(f"stopped {_when(beat['stopped_at'])}")
+    if beat["note"]:
+        parts.append(str(beat["note"]))
+    elif beat["reason"]:
+        parts.append(str(beat["reason"]))
+    if beat["last_checkpoint"] is not None:
+        parts.append(f"resumes from step {beat['last_checkpoint']}")
+    return ", ".join(parts)
+
+
+def _resumes_text(doc: dict[str, Any]) -> str:
+    beat = doc["trainer"]
+    if beat is None or not beat["resumes"]:
+        return "none"
+    return ", ".join(_when(t) for t in beat["resumes"])
 
 
 def _texts(doc: dict[str, Any]) -> dict[str, str]:
@@ -127,7 +160,8 @@ def _texts(doc: dict[str, Any]) -> dict[str, str]:
         device = f"{device} ({memory / 2**30:.1f} GiB)"
     total = doc["total_steps"]
     return {
-        "state": doc["state"],
+        "state": _state_text(doc),
+        "resumes": _resumes_text(doc),
         "phase": doc["phase"] or none,
         "step": f"{doc['step']} of {total}" if total is not None else str(doc["step"]),
         "eta": "none" if doc["eta_seconds"] is None else f"about {_text(doc['eta_seconds'])}",
@@ -179,7 +213,7 @@ def stages_document(folder: Path) -> dict[str, Any]:
     stages = curriculum.get("stages") if isinstance(curriculum, dict) else None
     names = [s["name"] for s in stages if isinstance(s, dict) and isinstance(s.get("name"), str)] if stages else []
     status = site._json(folder / "stages.json", {})
-    status = status if isinstance(status, dict) else {}
+    status = site.paused_status(folder, status if isinstance(status, dict) else {})
     records = status.get("stages")
     records = records if isinstance(records, dict) else {}
     out = []
@@ -197,7 +231,7 @@ def stages_document(folder: Path) -> dict[str, Any]:
             {
                 "stage": name,
                 "state": state,
-                "passed": None if state in ("not started", "training", "exam pending") else state == "passed",
+                "passed": None if state in ("not started", "training", "paused", "exam pending") else state == "passed",
                 "plateaued": plateaued if isinstance(plateaued, bool) else None,
                 "plateau": window,
                 "learning": learning if isinstance(learning, dict) else None,
@@ -214,6 +248,7 @@ def _yes_no(value: bool | None) -> str:
 def _panel(doc: dict[str, Any]) -> str:
     rows = [
         ("Status", "state"),
+        ("Resumed", "resumes"),
         ("Phase", "phase"),
         ("Step", "step"),
         ("Time left", "eta"),
