@@ -2033,7 +2033,15 @@ class JaxPolicies:
         }
 
     def observations(
-        self, core: State, sight: Any, tick: Any, team: int, squared: Any, *, events: State | None = None
+        self,
+        core: State,
+        sight: Any,
+        tick: Any,
+        team: int,
+        squared: Any,
+        *,
+        events: State | None = None,
+        fire: State | None = None,
     ) -> TeamObservations:
         """What one team's players observe in one round; `squared` is `agent_squared_distances` of the positions."""
         players = jnp.asarray(self._players[team])
@@ -2060,6 +2068,7 @@ class JaxPolicies:
             event_source=events.get("event_source"),
             loadout=None if self._loadout is None else LoadoutArrays(*(f[players] for f in self._loadout)),
             explosives=core["explosive_count"][players] if "explosive_count" in core else None,
+            **(fire or {}),
         )
 
     def _walk(self, core: State, move: Any) -> State:

@@ -689,6 +689,15 @@ class TeamObservations(NamedTuple):
     # P x len(`mapgen.sim.explosive_use.KINDS`): the explosives each player holds now, by kind; None where the
     # simulator has no explosives hook.
     explosives: Any = None
+    # What each player perceives of gunfire (`mapgen.sim.fireperception`); None where the simulator gives none.
+    # P x `SLOTS`, newest first: shots heard (game seconds, a noisy bearing in degrees and a noisy distance),
+    # and fire seen (time, a `SEEN_KINDS` index or -1, the impact position, P x SLOTS x 3). NaN marks an empty slot.
+    heard_time: Any = None
+    heard_yaw: Any = None
+    heard_distance: Any = None
+    seen_fire_time: Any = None
+    seen_fire_kind: Any = None
+    seen_fire_position: Any = None
 
 
 class TeamOrders(NamedTuple):

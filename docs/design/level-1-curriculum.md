@@ -144,6 +144,8 @@ The observation of one bot at one decision step has fixed-size parts. Positions 
 | Enemies | up to 4: relative position, seen now, time since last seen | 4 x 5 |
 | Allies | up to 5: relative position, alive, health, goal kind | 5 x 6 |
 | Event history | the last 16 events (below) | 16 x 8 |
+| Heard fire | the last 4 gunshots heard (`heard_time`, `heard_yaw`, `heard_distance` in `TeamObservations`): time, noisy bearing and distance, from the sound level of the weapon with the silenced reduction. Never the shooter. | 4 x 3 |
+| Seen fire | the last 4 impacts, near misses and tracers in view with a line of sight (`seen_fire_time`, `seen_fire_kind`, `seen_fire_position`), without noise until the perception-noise work | 4 x 5 |
 
 The event history is a list of the bot's last 16 events, newest first, padded with empty rows. Each row has the kind (one-hot over 6 kinds), the time since the event and its relative position. The kinds are:
 
