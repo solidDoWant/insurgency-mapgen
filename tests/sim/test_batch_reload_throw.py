@@ -143,7 +143,8 @@ def test_a_policys_throw_of_a_kind_it_does_not_hold_does_nothing() -> None:
     batch = _batch(_team(kind=FRAG, area=6), counts=[{"smoke": 1}, {}])
     alive = _alive_after(batch, FRAG_FUSE + 20)
     assert all(row == [True, True] for row in alive)
-    assert np.asarray(batch.hook_state[1]["count"])[0, 0].tolist() == [0, 1, 0]
+    expected = [1 if kind == SMOKE else 0 for kind in range(len(KINDS))]
+    assert np.asarray(batch.hook_state[1]["count"])[0, 0].tolist() == expected
 
 
 def test_a_policys_throw_at_an_area_that_is_not_on_the_map_does_nothing() -> None:
