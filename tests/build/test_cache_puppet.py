@@ -120,3 +120,38 @@ def test_the_image_builds_the_cache_tries_into_the_plugin() -> None:
         "images/builder/sourcemod/mapgen_measure_cache.inc" in (ROOT / "images" / "builder" / "Dockerfile").read_text()
     )
     assert "!images/builder/sourcemod/mapgen_measure_cache.inc" in (ROOT / ".dockerignore").read_text().splitlines()
+
+
+def _seating() -> str:
+    return (SOURCEMOD / "mapgen_seating.inc").read_text()
+
+
+def test_the_cache_health_is_the_float_that_the_cache_s_damage_takes_from() -> None:
+    # obj_weapon_cache has no m_flHealth prop. Its health is an unnamed float that CBaseObject::SetHealth
+    # writes 8 bytes before the datamap field m_OnDestroyed (0xc38); m_iInitialHealth is at 0xcf0
+    # (server_srv.so, sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483).
+    source = _source()
+    assert "m_flHealth" not in source
+    assert re.search(r"#define CACHE_HEALTH_BEFORE_ON_DESTROYED 8\n", source)
+    assert re.search(r"#define CACHE_ON_DESTROYED_OFFSET 0xc38\n", source)
+    assert re.search(r"#define CACHE_INITIAL_HEALTH_OFFSET 0xcf0\n", source)
+    field = _function(source, "CacheField")
+    assert 'FindDataMapInfo(cache, "m_OnDestroyed")' in field
+    assert "destroyed != CACHE_ON_DESTROYED_OFFSET" in field
+    assert 'FindDataMapInfo(cache, "m_iInitialHealth") != CACHE_INITIAL_HEALTH_OFFSET' in field
+    assert "GetEntDataFloat(cache, destroyed - CACHE_HEALTH_BEFORE_ON_DESTROYED)" in field
+    create = _function(source, "CacheCreate")
+    check = "CacheInitialHealth(cache) != MEASURE_CACHE_HOLD || CacheField(cache) != float(MEASURE_CACHE_HOLD)"
+    assert check in create
+    assert create.index(check) < create.index('"health_field"')
+
+
+def test_a_measurement_run_with_only_insurgent_puppets_gets_a_security_puppet_and_measures_with_an_insurgent() -> None:
+    # A co-op round stays in pregame while Security has no player, so the round of a run with only
+    # Insurgent puppets would never start.
+    wanted = _function(_seating(), "WantedOn")
+    assert "if (security == 0 && g_insurgentCount.IntValue > 0 && Measuring())" in wanted
+    assert wanted.index("security = 1;") < wanted.index("if (team == SECURITY_TEAM)")
+    measurer = _function(_seating(), "MeasurePuppet")
+    assert "bool insurgent = WantedOn(INSURGENT_TEAM) > 0;" in measurer
+    assert "if (insurgent && g_puppetTeam[i] != INSURGENT_TEAM)" in measurer

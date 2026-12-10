@@ -59,9 +59,12 @@ A run ends at the plugin's last line, `measure_done`. The fire-control test also
    ```text
    mkdir check
    cp tests/fixtures/src/fixture_measure.vmf tests/fixtures/src/fixture_measure.txt check/
+   cp tests/fixtures/fixture_measure/fixture_measure.nav tests/fixtures/fixture_measure/fixture_measure.vmf.sha256 check/
    jq '{map_name: "fixture_measure", weapons: .weapons}' tests/fixtures/engine_golden.json > check/options.json
-   tar -C check -czf check.tar.gz fixture_measure.vmf fixture_measure.txt options.json
+   tar -C check -czf check.tar.gz fixture_measure.vmf fixture_measure.txt fixture_measure.nav fixture_measure.vmf.sha256 options.json
    ```
+
+   The check has a run with a stock bot (`light`). The service refuses the upload of such a check when the upload has no nav mesh (`fixture_measure.nav`) or no hash of its VMF (`fixture_measure.vmf.sha256`).
 
 2. Send it to the build service. `MAPGEN_BUILD_URL` and `MAPGEN_BUILD_TOKEN` are the variables that `mapgen remote-build` reads:
 
@@ -87,7 +90,7 @@ To log the rounds of every carried magazine after each reload, add `"magazine_se
 
 To set the rounds of light tries, add `"light_rounds": N` to `options.json`, with N from 1 to 30. Each round tries every light room from the near bot station and then from the far one. Without the option, the plugin plays 3 rounds; the gate uses this. The full light measurement uses 30 rounds. One run plays at most 10 rounds (`LIGHT_ROUNDS_PER_RUN`), so that it ends inside the worker's limit of 600 s for a run and inside the plugin's measurement round. More rounds are split as evenly as possible into the runs `light`, `light-2` and `light-3`, each on the lane with the least planned time. Each light try counts as progress, so a run is not stopped when its light step takes longer than `STEP_SECONDS`. All the light rows go into `measure.json`.
 
-To measure the weapon caches, add `"cache": true` to `options.json`. The check then adds two runs, `cache-attacker` (one Security puppet) and `cache-defender` (one Insurgent puppet and no Security puppet). Each run goes on the lane with the least planned time, after the light runs. Each run does the `cache` step with the sources `CACHE_BLAST`, `CACHE_FIRE` and `CACHE_BULLET` of `engine_check.py`: a frag and an RPG-7 round as blasts, a molotov and an incendiary as fires, and M4A1 bullets (see `images/builder/sourcemod/README.md`, "Cache tries"). The planned time of each run is `CACHE_SECONDS`. No run measured it yet. Without the option, the check has no cache runs.
+To measure the weapon caches, add `"cache": true` to `options.json`. The check then adds two runs, `cache-attacker` (one Security puppet) and `cache-defender` (one Insurgent puppet, which measures). A co-op round does not start without a Security player, so in `cache-defender` the plugin also adds one Security puppet that does not measure. Each run goes on the lane with the least planned time, after the light runs. Each run does the `cache` step with the sources `CACHE_BLAST`, `CACHE_FIRE` and `CACHE_BULLET` of `engine_check.py`: a frag and an RPG-7 round as blasts, a molotov and an incendiary as fires, and M4A1 bullets (see `images/builder/sourcemod/README.md`, "Cache tries"). The planned time of each run is `CACHE_SECONDS`. No run measured it yet. Without the option, the check has no cache runs.
 
 ## Test the plugin of your branch
 
@@ -96,7 +99,7 @@ The builder image holds a compiled puppet plugin. To test the plugin of your bra
 ```text
 mkdir check/plugin
 cp images/builder/sourcemod/*.sp images/builder/sourcemod/*.inc images/builder/sourcemod/*.games.txt check/plugin/
-cd check && tar -czf ../check.tar.gz fixture_measure.vmf fixture_measure.txt options.json plugin/*.* && cd ..
+cd check && tar -czf ../check.tar.gz fixture_measure.vmf fixture_measure.txt fixture_measure.nav fixture_measure.vmf.sha256 options.json plugin/*.* && cd ..
 ```
 
 The tar must hold only files, not the `plugin/` folder entry, so name the files with `plugin/*.*`. The service compiles `plugin/mapgen_puppet.sp` with the `spcomp` of the builder image. Then every run of the check loads that plugin. The gamedata files go into the gamedata folder of SourceMod for this check only. The service does not take a compiled plugin (`.smx`) or an extension (`.so`).
