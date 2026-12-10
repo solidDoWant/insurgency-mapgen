@@ -70,7 +70,7 @@ import networkx as nx
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import jaxcache, ladders
+from mapgen.sim import fireperception, jaxcache, ladders
 from mapgen.sim.checkpoint import OUTCOMES, CheckpointRules, counterattack_clock, round_limit
 from mapgen.sim.checkpoint import SCHEMA_NAME as RULES_SCHEMA_NAME
 from mapgen.sim.checkpoint import SCHEMA_VERSION as RULES_SCHEMA_VERSION
@@ -89,7 +89,7 @@ from mapgen.sim.core import (
     expand_route,
 )
 from mapgen.sim.engagement import DEFAULT_PARAMS
-from mapgen.sim.explosive_use import EYE_HEIGHT, blind_strength, smoke_blocks
+from mapgen.sim.explosive_use import EYE_HEIGHT, blind_strength, smoke_blocks, stand_in_yaw
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxguns import (
@@ -452,6 +452,9 @@ class JaxBatch:
             "magazines": np.zeros((rounds, count), dtype=np.int32),
             # Published by the engagement model with racking on: who waits for its gun's rack.
             "racking": np.zeros((rounds, count), dtype=bool),
+            # Published by the engagement model for the policies' fire perception: the agent each agent fired
+            # at this tick, or -1.
+            "fired_at": np.full((rounds, count), -1, dtype=np.int32),
         }
         self.hook_state: list[State] = [h.setup(self) if isinstance(h, JaxHook) else {} for h in self.hooks]
         self._jit_place = self._tick_fn("place", lambda: self._place, 0)
@@ -1680,6 +1683,7 @@ class JaxEngagement:
         shot = has & (jax.random.uniform(key, (len(self.weapons),)) < chance) & ~core["round_over"]
         hits = jnp.zeros(len(self.weapons), bool).at[nearest].max(shot)
         direct = shot[:, None] & (jnp.arange(count)[None, :] == nearest[:, None])
+        core = {**core, "fired_at": jnp.where(has & ~core["round_over"], nearest, -1).astype(jnp.int32)}
         if self._bullets is not None:
             core, hits, direct = self._bullet_hits(
                 core, own, key=key, guns=guns, tables=tables, has=has, target=nearest, distance=d, blind=blind
@@ -1831,6 +1835,11 @@ class JaxTeam:
     params: Any
 
 
+# The prefix of the fire-perception state in `JaxPolicies`'s own state, and its random stream.
+_FIRE = "perceived."
+_FIRE_STREAM = 1000
+
+
 class JaxPolicies:
     """The policies of every team as a JAX hook: `mapgen.sim.drive.PolicyDriver` on the device.
 
@@ -1847,9 +1856,18 @@ class JaxPolicies:
 
     A team function that is a `functools.partial` of device arrays (a policy bound to its map's tables)
     gets those arrays as loop inputs, with its params, so another table or param value reuses the loop.
+
+    With `fire_perception` on, each player also perceives the gunfire the engagement model publishes
+    (``fired_at`` in the core state), every tick, in the fields of `mapgen.sim.fireperception`: heard within
+    the hearing range of an unsilenced shot (the batch kits carry no suppressors), and seen when the round's
+    end, at its target, is in the player's view and its area sees the target's area. The view is the flash's
+    stand-in (`mapgen.sim.explosive_use.stand_in_yaw`), as the batch has no view direction of its own.
     """
 
-    def __init__(self, sim_map: SimMap, teams: Mapping[int, JaxTeam], targets: Sequence[int]) -> None:
+    def __init__(
+        self, sim_map: SimMap, teams: Mapping[int, JaxTeam], targets: Sequence[int], *, fire_perception: bool = False
+    ) -> None:
+        self.fire_perception = fire_perception
         self.sim_map = sim_map
         self.teams = dict(sorted(teams.items()))
         self.targets = tuple(sorted({int(t) for t in targets}))
@@ -1867,6 +1885,7 @@ class JaxPolicies:
             self._loadout is not None,
             tuple((team, tuple(int(p) for p in players)) for team, players in self._players.items()),
             tuple((team, fn) for team, (fn, _) in self._fns.items()),
+            self.fire_perception,
         )
 
     def _movement_classes(self) -> list[Movement]:
@@ -1990,7 +2009,7 @@ class JaxPolicies:
             own[f"event_position.{team}"] = np.full((rounds, p, EVENT_HISTORY, 3), np.nan, dtype=np.float32)
             own[f"event_source.{team}"] = np.full((rounds, p, EVENT_HISTORY), -1, dtype=np.int32)
         self._publish_requests(batch, rounds)
-        return own
+        return {**own, **self._fire_state(rounds, batch.alive.shape[1])}
 
     @staticmethod
     def _observed_loadout(batch: JaxBatch) -> LoadoutArrays | None:
@@ -2033,7 +2052,15 @@ class JaxPolicies:
         }
 
     def observations(
-        self, core: State, sight: Any, tick: Any, team: int, squared: Any, *, events: State | None = None
+        self,
+        core: State,
+        sight: Any,
+        tick: Any,
+        team: int,
+        squared: Any,
+        *,
+        events: State | None = None,
+        fire: State | None = None,
     ) -> TeamObservations:
         """What one team's players observe in one round; `squared` is `agent_squared_distances` of the positions."""
         players = jnp.asarray(self._players[team])
@@ -2060,6 +2087,7 @@ class JaxPolicies:
             event_source=events.get("event_source"),
             loadout=None if self._loadout is None else LoadoutArrays(*(f[players] for f in self._loadout)),
             explosives=core["explosive_count"][players] if "explosive_count" in core else None,
+            **(fire or {}),
         )
 
     def _walk(self, core: State, move: Any) -> State:
@@ -2110,8 +2138,54 @@ class JaxPolicies:
             "progress": put("progress", jnp.zeros(count, jnp.float32)),
         }
 
+    def _fire_state(self, rounds: int, agents: int) -> State:
+        """The empty fire buffers of each team and the stand-in views of every agent; none with fire perception
+        off."""
+        if not self.fire_perception:
+            return {}
+        own: State = {
+            f"{_FIRE}view_yaw": np.zeros((rounds, agents), dtype=np.float32),
+            f"{_FIRE}view_from": np.full((rounds, agents, 3), np.nan, dtype=np.float32),
+        }
+        for team, players in self._players.items():
+            for name, value in fireperception.empty_buffers(len(players))._asdict().items():
+                own[f"{_FIRE}{name}.{team}"] = np.broadcast_to(np.asarray(value), (rounds, *value.shape)).copy()
+        return own
+
+    def _perceive_fire(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> State:
+        """Each team's fire buffers after this tick's shots, and the stand-in views, under their `own` names."""
+        positions = core["positions"]
+        yaw = stand_in_yaw(jnp, own[f"{_FIRE}view_yaw"], own[f"{_FIRE}view_from"], positions, sight)
+        shots = fireperception.shots_of(core["fired_at"], positions, fireperception.UNSILENCED_DB)
+        area = core["area_index"]
+        end = area[jnp.clip(core["fired_at"], 0, area.shape[0] - 1)]
+        now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
+        out: State = {f"{_FIRE}view_yaw": yaw, f"{_FIRE}view_from": positions}
+        for team, players in self._players.items():
+            p = jnp.asarray(players)
+            names = fireperception.FireBuffers._fields
+            buffers = fireperception.FireBuffers(*(own[f"{_FIRE}{name}.{team}"] for name in names))
+            visible = batch._vis[area[p][:, None], end[None, :]]
+            updated = fireperception.observe_fire(
+                buffers,
+                shots,
+                now=now,
+                players=p,
+                positions=positions,
+                yaw=jnp.degrees(yaw[p]),
+                alive=core["alive"][p] & ~core["round_over"],
+                impact_visible=visible,
+                origin_visible=jnp.zeros_like(visible),
+                key=jax.random.fold_in(key, _FIRE_STREAM + team),
+            )
+            out.update({f"{_FIRE}{name}.{team}": value for name, value in updated._asdict().items()})
+        return out
+
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
         decide = tick % self._every == 0
+        # Fire is perceived every tick, not only at a decision step, so a burst between two decisions counts.
+        fire = self._perceive_fire(batch, core, own, sight=sight, key=key, tick=tick) if self.fire_perception else {}
+        own = {**own, **fire}
         new_own = dict(own)
         moves: list[Any] = []
         stays: list[Any] = []
@@ -2126,7 +2200,17 @@ class JaxPolicies:
             names = [f"state.{team}.{k}" for k in range(self._tree[team].num_leaves)]
             state = jax.tree_util.tree_unflatten(self._tree[team], [own[n] for n in names])
             events = self._events(core, own, tick, team)
-            observed = self.observations(core, sight, tick, team, squared, events=events)
+            observed = self.observations(
+                core,
+                sight,
+                tick,
+                team,
+                squared,
+                events=events,
+                fire={name: fire[f"{_FIRE}{name}.{team}"] for name in fireperception.FireBuffers._fields}
+                if fire
+                else None,
+            )
             for name, value in events.items():
                 new_own[f"{name}.{team}"] = value
             bound, params = self._team_inputs[team]
@@ -2163,7 +2247,7 @@ class JaxPolicies:
             "throw_request_area": jnp.where(decide, throw_areas, -1),
         }
         new_own = jax.tree_util.tree_map(lambda new, old: jnp.where(decide, new, old), new_own, own)
-        return new_core, new_own
+        return new_core, {**new_own, **fire}
 
 
 __all__ = [

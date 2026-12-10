@@ -1,0 +1,93 @@
+"""In the batch, the policies perceive the engagement model's gunfire: a hidden shooter's fire at a teammate
+is heard and its impact seen by a player facing it."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.sim.core import AgentSpec
+from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement, JaxPolicies, JaxTeam
+from mapgen.sim.policy import TeamObservations, TeamOrders
+from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
+
+# Each area sees the areas up to 4 away: the shooter in area 10 sees the target in area 6, not the observer
+# in area 3; the observer sees area 6 and faces east, towards it.
+SHOOTER, TARGET, OBSERVER = 10, 6, 3
+
+
+def _record(obs: TeamObservations, state: Any, params: Any, key: Any) -> tuple[TeamOrders, Any]:
+    count = obs.alive.shape[0]
+    orders = TeamOrders(
+        jnp.full(count, -1, jnp.int32),
+        jnp.zeros(count, jnp.int32),
+        jnp.full(count, -1, jnp.int32),
+        jnp.zeros(count, bool),
+    )
+    if obs.heard_time is None:
+        return orders, state
+    return orders, jnp.stack([obs.heard_time, obs.seen_fire_time])
+
+
+def _batch(*, perceive: bool) -> JaxBatch:
+    agents = [
+        AgentSpec(ATTACK, ((TARGET,),)),
+        AgentSpec(ATTACK, ((OBSERVER,),)),
+        AgentSpec(DEFEND, ((SHOOTER,),)),
+    ]
+    sim_map = corridor_map(sight=4)
+    init = lambda players: jnp.full((2, players, 4), jnp.nan, jnp.float32)  # noqa: E731
+    teams = {
+        ATTACK: JaxTeam(_record, init, jnp.float32(0)),
+        DEFEND: JaxTeam(_record, init, jnp.float32(0)),
+    }
+    return JaxBatch(
+        sim_map,
+        agents,
+        seed=5,
+        rounds=2,
+        time_limit=30.0,
+        hooks=(
+            JaxEngagement(["rifle"] * 3, rate_scales=[0.0] * 3),
+            JaxPolicies(sim_map, teams, [OBSERVER], fire_perception=perceive),
+        ),
+        ends_on_arrival=False,
+    )
+
+
+def _seen_by_attackers(batch: JaxBatch) -> np.ndarray[Any, Any]:
+    return np.asarray(batch.hook_state[1][f"state.{ATTACK}.0"])  # R x 2 x P x SLOTS
+
+
+def test_a_player_facing_the_target_hears_the_hidden_shooter_and_sees_the_impact() -> None:
+    batch = _batch(perceive=True)
+    for _ in range(40):
+        batch.step()
+    record = _seen_by_attackers(batch)
+    observer = 1  # the attackers in id order: the target, then the observer
+    assert np.all(~np.isnan(record[:, 0, observer, 0]))  # heard
+    assert np.all(~np.isnan(record[:, 1, observer, 0]))  # seen: the impact at the target
+    assert np.all(np.isnan(record[:, 1, 0, 0]))  # the target is hit from behind its view: it sees no impact
+    fired = np.asarray(batch.state["fired_at"])
+    assert np.all(fired[:, 2] == 0)  # the shooter fires at the target
+
+
+def test_without_fire_perception_the_observation_has_no_fire_fields() -> None:
+    batch = _batch(perceive=False)
+    for _ in range(40):
+        batch.step()
+    assert np.all(np.isnan(_seen_by_attackers(batch)))
+    assert not any(k.startswith("perceived.") for k in batch.hook_state[1])
+
+
+def test_the_same_seed_gives_the_same_perception_bytes() -> None:
+    def play() -> bytes:
+        batch = _batch(perceive=True)
+        for _ in range(40):
+            batch.step()
+        own = batch.hook_state[1]
+        return b"".join(np.asarray(own[k]).tobytes() for k in sorted(own) if k.startswith("perceived."))
+
+    assert play() == play()

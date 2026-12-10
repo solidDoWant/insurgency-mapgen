@@ -1,0 +1,206 @@
+"""What a bot perceives of gunfire, before it walks into the fire (observations only).
+
+A player hears shots and sees impacts, near misses and tracers. A bot gets the same
+inputs, as fixed-size buffers of the latest few perceived events per player, so the cost does not grow with
+the number of shots. Nothing here is a rule or a reward about avoiding fire: a policy learns what to do with
+it. The fields are optional on `mapgen.sim.policy.TeamObservations`, so the level-0 inputs do not change.
+
+* **Heard fire.** A shot is heard inside the hearing range of its sound level, the engine's rule for which
+  players a networked sound reaches (`hearing_range`; `docs/design/game-mechanics.md`, sound table). A
+  shot's level is the loudest of its weapon sounds: `UNSILENCED_DB` or, for a silenced weapon,
+  `SILENCED_DB`; a silenced shot is quieter only through its lower level. The bot gets a noisy bearing and
+  a noisy distance; the nearer the shot, the smaller the noise. It never gets the shooter's id.
+* **Seen fire.** An impact, near miss or hit is seen when it is inside the view cone and the caller's line of
+  sight reaches the impact point; a tracer is also seen when the line of sight reaches its origin. The
+  position is the true impact point: perception noise for seen fire is added by the noise work.
+
+Each tick a player takes in at most the nearest heard shot and the nearest seen one. An entry older than
+`RECENT_SECONDS` is dropped. Times are game seconds; an empty slot holds NaN (and kind -1).
+"""
+
+from __future__ import annotations
+
+from typing import Any, Final, NamedTuple
+
+import jax
+import jax.numpy as jnp
+
+# The engine's clip distance of a sound with attenuation 1; a networked sound reaches twice this over the
+# attenuation (`CPASAttenuationFilter::Filter` in the server library).
+SOUND_NORMAL_CLIP_DIST: Final = 1000.0
+# The loudest gunshot sound of a weapon in the sound scripts (`.SingleDistant`, and `.SingleSilencedDistant`
+# for a silenced one), dB.
+UNSILENCED_DB: Final = 110.0
+SILENCED_DB: Final = 94.0
+# The latest events a player keeps, per kind of input.
+SLOTS: Final = 4
+# An event older than this many game seconds is forgotten.
+RECENT_SECONDS: Final = 5.0
+# The horizontal field of view of a player, degrees.
+FIELD_OF_VIEW: Final = 90.0
+# The kinds of seen fire, by index.
+IMPACT, NEAR_MISS, HIT = 0, 1, 2
+SEEN_KINDS: Final = ("impact", "near_miss", "hit")
+# Noise of heard fire: the bearing error (degrees, standard deviation) from precise to the edge of the hearing
+# range, and the relative distance error likewise.
+BEARING_NOISE: Final = (4.0, 30.0)
+DISTANCE_NOISE: Final = (0.05, 0.4)
+
+
+def hearing_range(level_db: Any) -> Any:
+    """The distance (Hammer units) past which a sound of `level_db` reaches no player: `2000 / attenuation`,
+    where the attenuation is `20 / (dB - 50)` above 50 dB, 4 from 0 to 50 dB, and 0 (heard everywhere) at
+    0 dB, as the engine's sound-level conversion gives it. So 100 x (dB - 50) above 50 dB."""
+    level = jnp.asarray(level_db, jnp.float32)
+    attenuation = jnp.where(level > 50.0, 20.0 / jnp.maximum(level - 50.0, 1e-6), jnp.where(level > 0.0, 4.0, 0.0))
+    return jnp.where(attenuation > 0.0, 2.0 * SOUND_NORMAL_CLIP_DIST / jnp.maximum(attenuation, 1e-6), jnp.inf)
+
+
+class Shots(NamedTuple):
+    """The shots of one tick, S slots (a slot with `live` false is empty)."""
+
+    live: Any  # S bool
+    shooter: Any  # S: the shooter's agent id
+    origin: Any  # S x 3
+    impact: Any  # S x 3: where the round ended
+    level_db: Any  # S: the shot's sound level, dB
+    kind: Any  # S: a `SEEN_KINDS` index
+    tracer: Any  # S bool: the round draws a tracer
+
+
+class FireBuffers(NamedTuple):
+    """What one team's P players keep; the names are those of the `TeamObservations` fields."""
+
+    heard_time: Any  # P x SLOTS, newest first
+    heard_yaw: Any  # P x SLOTS: the noisy bearing, degrees (+x is 0, +y is 90)
+    heard_distance: Any  # P x SLOTS: the noisy distance
+    seen_fire_time: Any  # P x SLOTS
+    seen_fire_kind: Any  # P x SLOTS: a `SEEN_KINDS` index, or -1
+    seen_fire_position: Any  # P x SLOTS x 3: the noisy position
+
+
+def empty_buffers(players: int) -> FireBuffers:
+    nan = jnp.full((players, SLOTS), jnp.nan, jnp.float32)
+    return FireBuffers(
+        heard_time=nan,
+        heard_yaw=nan,
+        heard_distance=nan,
+        seen_fire_time=nan,
+        seen_fire_kind=jnp.full((players, SLOTS), -1, jnp.int32),
+        seen_fire_position=jnp.full((players, SLOTS, 3), jnp.nan, jnp.float32),
+    )
+
+
+def _push(old: Any, new: Any, take: Any) -> Any:
+    """`new` (P x ...) at the front of `old` (P x SLOTS x ...) for the players in `take` (P)."""
+    pushed = jnp.concatenate([new[:, None], old[:, :-1]], axis=1)
+    return jnp.where(take.reshape(-1, *([1] * (old.ndim - 1))), pushed, old)
+
+
+def _forget(time: Any, now: Any, *arrays: Any) -> tuple[Any, ...]:
+    stale = ~((now - time) <= RECENT_SECONDS)
+    cleared = [jnp.where(stale.reshape(stale.shape + (1,) * (a.ndim - 2)), _empty(a), a) for a in arrays]
+    return (jnp.where(stale, jnp.nan, time), *cleared)
+
+
+def _empty(array: Any) -> Any:
+    return jnp.full_like(array, -1 if jnp.issubdtype(array.dtype, jnp.integer) else jnp.nan)
+
+
+def _in_view(yaw: Any, origin: Any, point: Any) -> Any:
+    """P x S: the point is inside the player's horizontal field of view."""
+    delta = point[None, :, :2] - origin[:, None, :2]
+    bearing = jnp.degrees(jnp.arctan2(delta[..., 1], delta[..., 0]))
+    off = jnp.abs((bearing - yaw[:, None] + 180.0) % 360.0 - 180.0)
+    return off <= FIELD_OF_VIEW / 2
+
+
+def observe_fire(
+    buffers: FireBuffers,
+    shots: Shots,
+    *,
+    now: Any,
+    players: Any,
+    positions: Any,
+    yaw: Any,
+    alive: Any,
+    impact_visible: Any,
+    origin_visible: Any,
+    key: Any,
+) -> FireBuffers:
+    """The buffers after one tick of `shots`.
+
+    `players` is the P agent ids; `positions` is A x 3 (every agent); `yaw` and `alive` are P. The line of
+    sight from each player to each shot's impact point and origin is `impact_visible` and `origin_visible`
+    (P x S)."""
+    now = jnp.asarray(now, jnp.float32)
+    eyes = positions[players]
+    live = shots.live[None, :] & alive[:, None] & (shots.shooter[None, :] != players[:, None])
+
+    # Heard: inside the hearing range of the shot's sound level, measured to the shooter.
+    to_shooter = shots.origin[None, :, :] - eyes[:, None, :]
+    distance = jnp.linalg.norm(to_shooter, axis=-1)
+    reach = hearing_range(shots.level_db)
+    heard = live & (distance <= reach[None, :])
+    nearest = jnp.argmin(jnp.where(heard, distance, jnp.inf), axis=1)
+    rows = jnp.arange(players.shape[0])
+    take_heard = heard[rows, nearest]
+    far = jnp.clip(distance[rows, nearest] / jnp.minimum(reach[nearest], 1e9), 0.0, 1.0)
+    k_bearing, k_distance = jax.random.split(key)
+    bearing_sd = BEARING_NOISE[0] + (BEARING_NOISE[1] - BEARING_NOISE[0]) * far
+    distance_sd = DISTANCE_NOISE[0] + (DISTANCE_NOISE[1] - DISTANCE_NOISE[0]) * far
+    delta = to_shooter[rows, nearest]
+    true_yaw = jnp.degrees(jnp.arctan2(delta[:, 1], delta[:, 0]))
+    noisy_yaw = true_yaw + bearing_sd * jax.random.normal(k_bearing, true_yaw.shape)
+    noisy_yaw = (noisy_yaw + 180.0) % 360.0 - 180.0
+    noisy_distance = jnp.maximum(
+        distance[rows, nearest] * (1.0 + distance_sd * jax.random.normal(k_distance, true_yaw.shape)), 0.0
+    )
+
+    # Seen: the impact is inside the view cone and in sight; a tracer is also seen from its origin.
+    cone = _in_view(yaw, eyes, shots.impact)
+    from_origin = _in_view(yaw, eyes, shots.origin) & origin_visible & shots.tracer[None, :]
+    seen = live & ((cone & impact_visible) | from_origin)
+    gap = jnp.linalg.norm(shots.impact[None, :, :] - eyes[:, None, :], axis=-1)
+    near = jnp.argmin(jnp.where(seen, gap, jnp.inf), axis=1)
+    take_seen = seen[rows, near]
+    spot = shots.impact[near]
+
+    (heard_time, heard_yaw, heard_distance) = _forget(
+        buffers.heard_time, now, buffers.heard_yaw, buffers.heard_distance
+    )
+    seen_time, seen_kind, seen_position = _forget(
+        buffers.seen_fire_time, now, buffers.seen_fire_kind, buffers.seen_fire_position
+    )
+    stamp = jnp.full(rows.shape, now, jnp.float32)
+
+    return FireBuffers(
+        heard_time=_push(heard_time, stamp, take_heard),
+        heard_yaw=_push(heard_yaw, noisy_yaw, take_heard),
+        heard_distance=_push(heard_distance, noisy_distance, take_heard),
+        seen_fire_time=_push(seen_time, stamp, take_seen),
+        seen_fire_kind=_push(seen_kind, shots.kind[near].astype(jnp.int32), take_seen),
+        seen_fire_position=_push(seen_position, spot, take_seen),
+    )
+
+
+def observation_fields(buffers: FireBuffers) -> dict[str, Any]:
+    """The `TeamObservations` fields for `buffers`."""
+    return buffers._asdict()
+
+
+def shots_of(fired_at: Any, positions: Any, level_db: Any) -> Shots:
+    """The shots of one tick from the engagement model: agent `s` fired at agent `fired_at[s]` (-1 for no
+    shot), so one slot per agent. The round ends at its target; the model draws no tracers."""
+    count = fired_at.shape[0]
+    live = fired_at >= 0
+    target = jnp.clip(fired_at, 0, count - 1)
+    return Shots(
+        live=live,
+        shooter=jnp.arange(count, dtype=jnp.int32),
+        origin=positions,
+        impact=positions[target],
+        level_db=jnp.broadcast_to(jnp.asarray(level_db, jnp.float32), (count,)),
+        kind=jnp.full(count, IMPACT, jnp.int32),
+        tracer=jnp.zeros(count, jnp.bool_),
+    )

@@ -790,7 +790,7 @@ class Level2Env:
         if self.config.stock_defenders:
             scripted = JaxTeam(stock_defenders(stock_tables(sim)), stock_state, stock_params())
         teams = {self.attack_team: commanded, self.defend_team: commanded if self._defenders_commanded else scripted}
-        return JaxPolicies(sim, teams, sorted({int(a) for a in named if a >= 0}))
+        return JaxPolicies(sim, teams, sorted({int(a) for a in named if a >= 0}), fire_perception=True)
 
     # -- the commander's side
 
