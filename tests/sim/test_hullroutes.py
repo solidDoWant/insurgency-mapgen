@@ -377,7 +377,8 @@ def test_maps_built_in_several_processes_match_a_serial_build_and_are_kept(tmp_p
         assert hull_links_path(tmp_path, name).is_file()
 
 
-def test_the_worker_count_is_bounded_by_the_builds_and_never_below_one() -> None:
+def test_the_worker_count_is_bounded_by_the_builds_and_never_below_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(hullroutes.WORKERS_CAP_ENV, raising=False)
     assert hullroutes.worker_count(1) == 1
     assert hullroutes.worker_count(0) == 1
     assert 1 <= hullroutes.worker_count(1000) <= (os.cpu_count() or 1)
@@ -398,6 +399,20 @@ def _limits(folder: Path, memory_max: str, cpu_max: str, *, current: int = 0, av
 def thirty_two_cpus(monkeypatch: pytest.MonkeyPatch) -> None:
     """The process may run on 32 CPUs, whatever the machine running the test has."""
     monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(32)), raising=False)
+    monkeypatch.delenv(hullroutes.WORKERS_CAP_ENV, raising=False)
+
+
+@pytest.mark.usefixtures("thirty_two_cpus")
+def test_the_worker_count_never_goes_above_the_environment_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gib = 1 << 30
+    folder = _limits(tmp_path, "max", "max", available=64 * gib)
+    assert hullroutes.worker_count(100, gib, folder, folder / "meminfo") == 32
+    monkeypatch.setenv(hullroutes.WORKERS_CAP_ENV, "3")
+    assert hullroutes.worker_count(100, gib, folder, folder / "meminfo") == 3
+    monkeypatch.setenv(hullroutes.WORKERS_CAP_ENV, "40")
+    assert hullroutes.worker_count(100, gib, folder, folder / "meminfo") == 32
+    monkeypatch.setenv(hullroutes.WORKERS_CAP_ENV, "1")
+    assert hullroutes.worker_count(100, gib, folder, folder / "meminfo") == 1
 
 
 @pytest.mark.usefixtures("thirty_two_cpus")

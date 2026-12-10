@@ -46,6 +46,8 @@ logger = logging.getLogger(__name__)
 SCHEMA_NAME: Final = "mapgen.sim.hull-links"
 SCHEMA_VERSION: Final = 6
 _SUFFIX: Final = ".simhull.json"
+# Environment variable that caps the pool's process count.
+WORKERS_CAP_ENV: Final = "MAPGEN_HULL_LINK_WORKERS"
 # Memory (bytes) one process that builds a map's links is allowed, to size the pool by free memory.
 _WORKER_BYTES: Final = 7 * 1024**3 // 2
 # Strides a link walk gets per stride of its straight length.
@@ -433,11 +435,15 @@ def worker_count(
     meminfo: Path = Path("/proc/meminfo"),
 ) -> int:
     """How many processes build `builds` maps: no more than the CPUs, and no more than the free memory holds,
-    both as the container's limits allow."""
+    both as the container's limits allow. `MAPGEN_HULL_LINK_WORKERS`, when set to a number, caps the count."""
     cpus, free = container_limits(cgroup, meminfo)
     if free is None:
         free = memory_per_worker
-    return max(1, min(builds, cpus, free // memory_per_worker))
+    count = min(builds, cpus, free // memory_per_worker)
+    cap = os.environ.get(WORKERS_CAP_ENV, "")
+    if cap.isdigit():
+        count = min(count, int(cap))
+    return max(1, count)
 
 
 @contextlib.contextmanager
