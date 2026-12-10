@@ -585,3 +585,15 @@ def test_each_map_in_the_pool_gets_a_fresh_worker(tmp_path: Path, monkeypatch: p
     monkeypatch.setattr(hullroutes, "ProcessPoolExecutor", recording)
     hullroutes.with_hull_links_many(sources, tmp_path, processes=2)
     assert [pool.get("max_tasks_per_child") for pool in pools] == [1]
+
+
+@pytest.mark.usefixtures("thirty_two_cpus")
+def test_the_default_pool_leaves_each_worker_room_for_the_largest_measured_map(tmp_path: Path) -> None:
+    gib = 1 << 30
+    # A worker building the heaviest map measured on the CPU peaked at 2.24 GiB; each one is given 2.75 GiB.
+    folder = _limits(tmp_path, "max", "800000 100000", available=16 * gib)
+    assert hullroutes.worker_count(100, cgroup=folder, meminfo=folder / "meminfo") == 5
+    folder = _limits(tmp_path, "max", "800000 100000", available=11 * gib)
+    assert hullroutes.worker_count(100, cgroup=folder, meminfo=folder / "meminfo") == 4
+    folder = _limits(tmp_path, "max", "800000 100000", available=11 * gib - 1024)
+    assert hullroutes.worker_count(100, cgroup=folder, meminfo=folder / "meminfo") == 3

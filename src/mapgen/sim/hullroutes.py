@@ -48,8 +48,9 @@ SCHEMA_VERSION: Final = 6
 _SUFFIX: Final = ".simhull.json"
 # Environment variable that caps the pool's process count.
 WORKERS_CAP_ENV: Final = "MAPGEN_HULL_LINK_WORKERS"
-# Memory (bytes) one process that builds a map's links is allowed, to size the pool by free memory.
-_WORKER_BYTES: Final = 9 * 1024**3 // 4
+# Memory (bytes) one process that builds a map's links is allowed, to size the pool by free memory: the
+# heaviest map measured on one CPU worker peaked at 2.24 GiB, and this leaves a margin over it.
+_WORKER_BYTES: Final = 11 * 1024**3 // 4
 # Strides a link walk gets per stride of its straight length.
 _SLACK: Final = 4
 # Links walked in one jitted call: bounds the memory of the batch.
