@@ -657,18 +657,23 @@ def _walk(
     """A seeded walk of `length` areas from `start` that turns back only at a dead end (`previous` is the area
     it came from, -1 for none), and stays where no link leads out."""
 
-    def one(carry: tuple[jax.Array, jax.Array, jax.Array], k: jax.Array) -> tuple[Any, jax.Array]:
+    # The walk is unrolled: on a GPU each pass of a device loop is a launch of its own, and a reset walks three
+    # routes for each of its setup draws. The draws of `jax.random.categorical` (Gumbel noise and an argmax)
+    # are made before the walk, so the unrolled steps hold no random generator and compile quickly.
+    noise = jax.vmap(lambda k: jax.random.gumbel(k, neighbors.shape[-1:]))(jax.random.split(key, length - 1))
+
+    def one(carry: tuple[jax.Array, jax.Array, jax.Array], g: jax.Array) -> tuple[Any, jax.Array]:
         here, previous, _ = carry
         near = neighbors[here]
         valid = near >= 0
         onward = valid & (near != previous)
         allowed = jnp.where(jnp.any(onward), onward, valid)
-        choice = jax.random.categorical(k, jnp.where(allowed, 0.0, -jnp.inf))
+        choice = jnp.argmax(g + jnp.where(allowed, 0.0, -jnp.inf))
         # An area with no link out (every one removed for the hull) holds the walk: the route is not whole.
         nxt = jnp.where(jnp.any(valid), near[choice], here)
         return (nxt, here, nxt), nxt
 
-    _, rest = jax.lax.scan(one, (start, jnp.int32(previous), start), jax.random.split(key, length - 1))
+    _, rest = jax.lax.scan(one, (start, jnp.int32(previous), start), noise, unroll=True)
     return jnp.concatenate([start[None], rest])
 
 

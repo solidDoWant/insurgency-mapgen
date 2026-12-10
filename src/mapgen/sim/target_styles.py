@@ -40,13 +40,11 @@ def draw(key: jax.Array, episodes: int) -> tuple[jax.Array, jax.Array]:
         fresh = jax.random.randint(k_style, (SEGMENTS,), 0, len(STYLES))
         keep = jax.random.uniform(k_keep, (SEGMENTS,)) < KEEP_STYLE
 
-        def carry(previous: jax.Array, item: tuple[jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
-            new, kept = item
-            now = jnp.where(kept, previous, new)
-            return now, now
-
-        _, rest = jax.lax.scan(carry, fresh[0], (fresh[1:], keep[1:]))
-        return jnp.concatenate([fresh[:1], rest]), jax.random.uniform(k_time, (SEGMENTS,))
+        # Each segment plays the style of the last segment, up to it, that did not keep its style (the first
+        # never keeps). An index scan, not a device loop: a GPU launches each pass of a loop on its own.
+        index = jnp.arange(SEGMENTS)
+        last_fresh = jax.lax.cummax(jnp.where(keep & (index > 0), 0, index))
+        return fresh[last_fresh], jax.random.uniform(k_time, (SEGMENTS,))
 
     styles, timing = jax.vmap(one)(jax.random.split(key, episodes))
     return styles.astype(jnp.int32), timing.astype(jnp.float32)
