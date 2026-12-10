@@ -455,30 +455,39 @@
   }
   window.playerShadeAt = shadeAt;
   function pathsOf(ep) { return { route: ep.route, bot: ep.bot, target: ep.target }; }
-  // Draw one path as short segments, each in the shade of its frame, with an arrowhead every few segments, a filled
-  // circle at the start and a square at the last frame. Returns the screen points that can be hovered.
+  // Draw one path as short segments, each in the shade of its frame, over a dark outline so it reads on any ground,
+  // with a chevron every CHEVRON_GAP pixels along it, a filled circle at the start and a square at the last frame.
+  // Returns the screen points that can be hovered.
+  var CHEVRON_GAP = 90;
   function drawPath(g, layer, points, count, to) {
     var screen = points.map(to), hot = [];
     if (screen.length < 1) { return hot; }
-    var every = Math.max(3, Math.round(screen.length / 12));
+    g.lineCap = "round"; g.lineJoin = "round";
+    line(g, screen, "rgba(8,8,12,.9)", 6.5);
     for (var k = 1; k < screen.length; k++) {
-      line(g, [screen[k - 1], screen[k]], shadeAt(layer, k - 1, count), 3);
+      line(g, [screen[k - 1], screen[k]], shadeAt(layer, k - 1, count), 3.5);
     }
+    var travelled = 0, nextAt = CHEVRON_GAP / 2;
     for (var k2 = 1; k2 < screen.length; k2++) {
-      if (k2 % every !== 0) { continue; }
-      var p = screen[k2 - 1], q = screen[k2], a = Math.atan2(q[1] - p[1], q[0] - p[0]);
-      if (Math.hypot(q[0] - p[0], q[1] - p[1]) < 1) { continue; }
-      var m = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
-      g.fillStyle = shadeAt(layer, k2, count); g.strokeStyle = "rgba(0,0,0,.55)"; g.lineWidth = 1;
-      g.beginPath(); g.moveTo(m[0] + 6 * Math.cos(a), m[1] + 6 * Math.sin(a));
-      g.lineTo(m[0] + 5 * Math.cos(a + 2.5), m[1] + 5 * Math.sin(a + 2.5));
-      g.lineTo(m[0] + 5 * Math.cos(a - 2.5), m[1] + 5 * Math.sin(a - 2.5)); g.closePath(); g.fill(); g.stroke();
+      var p = screen[k2 - 1], q = screen[k2], seg = Math.hypot(q[0] - p[0], q[1] - p[1]);
+      if (seg < 1e-6) { continue; }
+      var a = Math.atan2(q[1] - p[1], q[0] - p[0]);
+      while (travelled + seg >= nextAt) {
+        var f = (nextAt - travelled) / seg, m = [p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f];
+        g.fillStyle = shadeAt(layer, k2, count); g.strokeStyle = "rgba(8,8,12,.95)"; g.lineWidth = 1.5;
+        g.beginPath(); g.moveTo(m[0] + 6 * Math.cos(a), m[1] + 6 * Math.sin(a));
+        g.lineTo(m[0] + 5 * Math.cos(a + 2.5), m[1] + 5 * Math.sin(a + 2.5));
+        g.lineTo(m[0] + 5 * Math.cos(a - 2.5), m[1] + 5 * Math.sin(a - 2.5)); g.closePath(); g.stroke(); g.fill();
+        nextAt += CHEVRON_GAP;
+      }
+      travelled += seg;
     }
     g.fillStyle = shadeAt(layer, 0, count); g.strokeStyle = "#000"; g.lineWidth = 1;
     g.beginPath(); g.arc(screen[0][0], screen[0][1], 5, 0, 2 * Math.PI); g.fill(); g.stroke();
     var end = screen[screen.length - 1];
     g.fillStyle = shadeAt(layer, count - 1, count);
     g.fillRect(end[0] - 5, end[1] - 5, 10, 10); g.strokeRect(end[0] - 5, end[1] - 5, 10, 10);
+    g.lineCap = "butt"; g.lineJoin = "miter";
     screen.forEach(function (p, i) { hot.push({ p: p, frame: i, name: layer.name }); });
     return hot;
   }
