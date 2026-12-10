@@ -20,7 +20,10 @@ import hashlib
 import json
 import logging
 import math
-from collections.abc import Sequence
+import multiprocessing
+import os
+from collections.abc import Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Final
@@ -41,6 +44,8 @@ logger = logging.getLogger(__name__)
 SCHEMA_NAME: Final = "mapgen.sim.hull-links"
 SCHEMA_VERSION: Final = 5
 _SUFFIX: Final = ".simhull.json"
+# Memory (bytes) one process that builds a map's links is allowed, to size the pool by free memory.
+_WORKER_BYTES: Final = 3 * 1024**3
 # Strides a link walk gets per stride of its straight length.
 _SLACK: Final = 4
 # Links walked in one jitted call: bounds the memory of the batch.
@@ -310,29 +315,46 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]
     return frozenset(pair for pair, good in zip(pairs, passes, strict=True) if not good)
 
 
-def with_hull_links(sim: SimMap, mesh: CollisionMesh, cache: Path | None = None) -> SimMap:
-    """`sim` with the links its hull cannot pass left out of every route (`SimMap.blocked_links`).
+def _stored_links(
+    sim: SimMap, mesh: CollisionMesh, path: Path | None, stamp: dict[str, object]
+) -> frozenset[tuple[int, int]] | None:
+    """The links kept in `path` when its stamp matches `stamp`; None, with one log line saying why, otherwise."""
+    if path is None:
+        return None
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        logger.warning("hull links of %s: no %s; building them", sim.map_name, path)
+        return None
+    except (OSError, ValueError) as error:
+        logger.warning("hull links of %s: cannot read %s (%s); building them", sim.map_name, path, error)
+        return None
+    try:
+        if not isinstance(document, dict):
+            raise TypeError("not an object")
+        stale = sorted(k for k in stamp if document.get(k) != stamp[k])
+        if stale:
+            logger.warning(
+                "hull links of %s: %s is stale (%s differ); building them", sim.map_name, path, ", ".join(stale)
+            )
+            return None
+        return frozenset((int(a), int(b)) for a, b in document["blocked"])
+    except (KeyError, ValueError, TypeError) as error:
+        logger.warning("hull links of %s: %s is malformed (%s); building them", sim.map_name, path, error)
+        return None
 
-    With `cache`, the links are read from `hull_links_path` when its stamp matches the map and the mesh, and
-    otherwise built and written there (a folder that cannot be written is only logged)."""
-    stamp = _stamp(sim, mesh)
-    path = None if cache is None else hull_links_path(cache, sim.map_name)
-    blocked: frozenset[tuple[int, int]] | None = None
-    if path is not None:
-        try:
-            document = json.loads(path.read_text(encoding="utf-8"))
-            if {k: document.get(k) for k in stamp} == stamp:
-                blocked = frozenset((int(a), int(b)) for a, b in document["blocked"])
-        except (OSError, ValueError, KeyError, TypeError):
-            blocked = None
-    if blocked is None:
-        blocked = blocked_links(sim, mesh)
-        if path is not None:
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(dumps({**stamp, "blocked": [list(pair) for pair in sorted(blocked)]}))
-            except OSError as error:
-                logger.warning("cannot keep the hull links of %s in %s: %s", sim.map_name, path, error)
+
+def _store_links(sim: SimMap, path: Path | None, stamp: dict[str, object], blocked: frozenset[tuple[int, int]]) -> None:
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(dumps({**stamp, "blocked": [list(pair) for pair in sorted(blocked)]}))
+    except OSError as error:
+        logger.warning("cannot keep the hull links of %s in %s: %s", sim.map_name, path, error)
+
+
+def _apply_links(sim: SimMap, blocked: frozenset[tuple[int, int]]) -> SimMap:
     total = len({(e.source, e.target) for e in sim.edges})
     logger.info("route links of %s: %d of %d left out (the hull cannot pass them)", sim.map_name, len(blocked), total)
     checked = replace(sim, blocked_links=blocked)
@@ -342,6 +364,76 @@ def with_hull_links(sim: SimMap, mesh: CollisionMesh, cache: Path | None = None)
             "%s stage %d: no walk the hull passes leads from the attacker spawn to the objective", sim.map_name, stage
         )
     return checked
+
+
+def with_hull_links(sim: SimMap, mesh: CollisionMesh, cache: Path | None = None) -> SimMap:
+    """`sim` with the links its hull cannot pass left out of every route (`SimMap.blocked_links`).
+
+    With `cache`, the links are read from `hull_links_path` when its stamp matches the map and the mesh, and
+    otherwise built and written there (a folder that cannot be written is only logged). A stamp that does not
+    match is logged as one line naming what differs."""
+    stamp = _stamp(sim, mesh)
+    path = None if cache is None else hull_links_path(cache, sim.map_name)
+    blocked = _stored_links(sim, mesh, path, stamp)
+    if blocked is None:
+        blocked = blocked_links(sim, mesh)
+        _store_links(sim, path, stamp, blocked)
+    return _apply_links(sim, blocked)
+
+
+def _build_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]]:
+    """`blocked_links` in a worker process."""
+    return blocked_links(sim, mesh)
+
+
+def worker_count(builds: int, memory_per_worker: int = _WORKER_BYTES) -> int:
+    """How many processes build `builds` maps: no more than the CPUs, and no more than the free memory holds."""
+    cpus = os.cpu_count() or 1
+    try:
+        free = os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    except (ValueError, OSError):
+        free = memory_per_worker
+    return max(1, min(builds, cpus, free // memory_per_worker))
+
+
+def with_hull_links_many(
+    sources: Mapping[str, tuple[SimMap, CollisionMesh]], cache: Path | None = None, processes: int | None = None
+) -> dict[str, SimMap]:
+    """`with_hull_links` of every map in `sources` (name -> (map, mesh)): the maps whose stored links are stale
+    or missing are built in separate processes (`processes`, default `worker_count`), the rest are read."""
+    stamps = {name: _stamp(sim, mesh) for name, (sim, mesh) in sources.items()}
+    paths = {
+        name: None if cache is None else hull_links_path(cache, sim.map_name) for name, (sim, _) in sources.items()
+    }
+    blocked: dict[str, frozenset[tuple[int, int]]] = {}
+    for name, (sim, mesh) in sources.items():
+        stored = _stored_links(sim, mesh, paths[name], stamps[name])
+        if stored is not None:
+            blocked[name] = stored
+    missing = sorted(set(sources) - set(blocked))
+    workers = min(len(missing), processes or worker_count(len(missing)))
+    if workers > 1:
+        logger.info("building the hull links of %d maps in %d processes", len(missing), workers)
+        # Workers start fresh (a forked process would carry the parent's device state) and use the CPU: a
+        # walk is small, and several processes must not each claim the GPU.
+        saved = os.environ.get("JAX_PLATFORMS")
+        os.environ["JAX_PLATFORMS"] = "cpu"
+        try:
+            with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+                futures = {name: pool.submit(_build_links, *sources[name]) for name in missing}
+                for name in missing:
+                    blocked[name] = futures[name].result()
+        finally:
+            if saved is None:
+                os.environ.pop("JAX_PLATFORMS", None)
+            else:
+                os.environ["JAX_PLATFORMS"] = saved
+    else:
+        for name in missing:
+            blocked[name] = blocked_links(*sources[name])
+    for name in missing:
+        _store_links(sources[name][0], paths[name], stamps[name], blocked[name])
+    return {name: _apply_links(sources[name][0], blocked[name]) for name in sorted(sources)}
 
 
 def cut_off_stages(sim: SimMap) -> list[int]:
@@ -370,4 +462,6 @@ __all__ = [
     "hull_links_path",
     "passable_links",
     "with_hull_links",
+    "with_hull_links_many",
+    "worker_count",
 ]
