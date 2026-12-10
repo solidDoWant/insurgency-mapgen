@@ -180,8 +180,9 @@ def test_a_route_that_stops_at_an_area_is_not_whole() -> None:
         ]
     )
     whole = route[:1].repeat(2, axis=0)
-    learner_stops: Any = SimpleNamespace(route=route, target_route=whole)
-    target_stops: Any = SimpleNamespace(route=whole, target_route=route)
+    has_target = jnp.ones(2, jnp.bool_)
+    learner_stops: Any = SimpleNamespace(route=route, target_route=whole, has_target=has_target)
+    target_stops: Any = SimpleNamespace(route=whole, target_route=route, has_target=has_target)
     assert np.asarray(route_whole(learner_stops)).tolist() == [True, False]
     assert np.asarray(route_whole(target_stops)).tolist() == [True, False]
 
