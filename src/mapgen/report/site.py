@@ -862,13 +862,18 @@ def _learning(run: Run, state: str, metrics: dict[str, Any], rows: list[dict[str
         info = help_for(key)
         name_ = info.variant_label if info else str(metric["label"])
         points = tuple((float(r["step"]), float(r[key])) for r in rows if base._is_number(r.get(key)))
-        if not points:
+        exam_points = tuple(
+            (float(e["step"]), v)
+            for e in _exams_of(run, stage)
+            if (v := _score(e, "training", "policy", key)) is not None
+        )
+        if not points and not (rows and exam_points):
             unfilled.append((name_, _no_training_reason(run, state, rows)))
             continue
-        title = f"{name_} {_trend([p[1] for p in points], metric['better'])}"
+        title = f"{name_} {_trend([p[1] for p in (points or exam_points)], metric['better'])}"
         chart = line_chart(
             title,
-            [Series("train", points, bad=_bad(_marks(run, stage, key)))],
+            [Series("train", points, bad=_bad(_marks(run, stage, key))), Series("exam", exam_points)],
             [HLine("bench", scripted, "scripted controller (exam episodes)")]
             if key == "return" and scripted is not None
             else [],

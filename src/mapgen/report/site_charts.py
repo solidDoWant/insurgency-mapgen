@@ -16,6 +16,7 @@ from typing import Final
 LEGEND: Final = {
     "train": "Training maps",
     "hold": "Hold-out maps",
+    "exam": "Exam, greedy policy",
     "bench": "Scripted benchmark",
     "warm": "Warm start",
     "thr": "Pass threshold",
