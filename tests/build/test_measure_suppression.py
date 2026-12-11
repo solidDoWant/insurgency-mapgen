@@ -37,6 +37,11 @@ def spread_line(**changes: str) -> str:
     return line("suppress_spread", **{"weapon": "weapon_m4a1", "level": "50", "angle": "1.0", **changes})
 
 
+def sway_line(seconds: float, pitch: float, yaw: float, attempt: int = 1, **changes: str) -> str:
+    fields = {"weapon": "weapon_m4a1", "level": "50", "try": str(attempt), "seconds": str(seconds)}
+    return line("suppress_sway", **{**fields, "pitch": str(pitch), "yaw": str(yaw), **changes})
+
+
 def read(lines: list[str]) -> dict[str, object]:
     return read_measurements(lines, CLASSES)
 
@@ -85,8 +90,35 @@ def test_a_spread_row_gives_the_median_and_largest_angle_at_each_level() -> None
     ]
 
 
+def test_a_sway_row_gives_the_median_and_largest_offset_and_the_median_speed_at_each_level() -> None:
+    # Offsets 0, 5 (3-4-5) and 10 degrees at 0.5 s steps: 10 and 10 degrees per second.
+    lines = [sway_line(0, 0, 0), sway_line(0.5, 3, 4), sway_line(1, 6, 8), sway_line(0, 1, 0, level="0")]
+    doc = read(list(reversed(lines)))
+    assert doc["suppression_sway"] == [
+        {"weapon": "weapon_m4a1", "level": 0.0, "ticks": 1, "median": 1.0, "max": 1.0, "speed": None},
+        {"weapon": "weapon_m4a1", "level": 50.0, "ticks": 3, "median": 5.0, "max": 10.0, "speed": 10.0},
+    ]
+
+
+def test_the_sway_speed_is_measured_within_a_try_and_not_across_tries() -> None:
+    # Two tries that each stand still: the jump from one try's offset to the other's is not a movement.
+    lines = [sway_line(0, 0, 0, 1), sway_line(1, 0, 0, 1), sway_line(0, 20, 0, 2), sway_line(1, 20, 0, 2)]
+    rows = read(lines)["suppression_sway"]
+    assert isinstance(rows, list)
+    assert rows[0]["speed"] == 0.0
+
+
+def test_the_sway_speed_is_the_median_over_the_steps() -> None:
+    # Steps of 1, 2 and 6 degrees in 1 s each: the median is 2 degrees per second.
+    lines = [sway_line(0, 0, 0), sway_line(1, 1, 0), sway_line(2, 3, 0), sway_line(3, 9, 0)]
+    rows = read(lines)["suppression_sway"]
+    assert isinstance(rows, list)
+    assert rows[0]["speed"] == 2.0
+
+
 def test_a_run_without_suppression_lines_has_no_suppression_values() -> None:
     doc = read([])
+    assert doc["suppression_sway"] == []
     assert doc["suppression"] == []
     assert doc["suppression_decay"] is None
     assert doc["suppression_spread"] == []
@@ -109,6 +141,13 @@ def test_a_run_without_suppression_lines_has_no_suppression_values() -> None:
         spread_line(angle="-1"),
         spread_line(angle="180.5"),
         spread_line(angle="x"),
+        sway_line(0, 0, 0, level="100.5"),
+        sway_line(-1, 0, 0),
+        sway_line(600.5, 0, 0),
+        sway_line(0, 180.5, 0),
+        sway_line(0, 0, -180.5),
+        sway_line(0, float("inf"), 0),
+        sway_line(0, 0, 0, weapon=""),
     ],
 )
 def test_a_suppression_line_out_of_its_bounds_stops_the_read(bad: str) -> None:
@@ -125,6 +164,8 @@ def test_a_suppression_line_out_of_its_bounds_stops_the_read(bad: str) -> None:
         level_line(0, 0),
         spread_line(level="100", angle="180"),
         spread_line(level="0", angle="0"),
+        sway_line(600, 180, -180, level="100"),
+        sway_line(0, -180, 180, level="0"),
     ],
 )
 def test_a_suppression_line_at_the_edge_of_its_bounds_is_read(edge: str) -> None:
@@ -134,6 +175,11 @@ def test_a_suppression_line_at_the_edge_of_its_bounds_is_read(edge: str) -> None
 def test_two_levels_of_one_try_at_the_same_time_stop_the_read() -> None:
     with pytest.raises(MeasureError):
         read([level_line(1, 10), level_line(1, 20)])
+
+
+def test_two_sway_ticks_of_one_try_at_the_same_time_stop_the_read() -> None:
+    with pytest.raises(MeasureError):
+        read([sway_line(1, 0, 0), sway_line(1, 2, 0)])
 
 
 def test_a_suppression_line_without_a_field_stops_the_read() -> None:
@@ -152,6 +198,10 @@ def test_suppression_lines_give_the_same_bytes_in_any_order() -> None:
         level_line(1, 0, 2),
         spread_line(level="0"),
         spread_line(level="100", angle="4"),
+        sway_line(0, 1, 1),
+        sway_line(0.1, 2, 1),
+        sway_line(0, 3, 0, 2),
+        sway_line(0.1, 0, 3, 2, level="100"),
     ]
     assert to_json(read(lines)) == to_json(read(list(reversed(lines))))
 
@@ -161,13 +211,18 @@ def test_suppression_is_a_step_of_the_measurement_run() -> None:
 
 
 def test_the_suppression_values_flatten_to_golden_names() -> None:
-    doc = read([rise_line(), level_line(0, 50), level_line(2, 0), spread_line()])
+    doc = read(
+        [rise_line(), level_line(0, 50), level_line(2, 0), spread_line(), sway_line(0, 0, 3), sway_line(1, 0, 5)]
+    )
     values = flatten(doc)
     assert values["suppression.weapon_m4a1.open.16.0.rise"] == 47.8
     assert values["suppression_decay.hold"] == 0.0
     assert values["suppression_decay.rate"] == 25.0
     assert values["suppression_spread.weapon_m4a1.50.0.median"] == 1.0
     assert values["suppression_spread.weapon_m4a1.50.0.max"] == 1.0
+    assert values["suppression_sway.weapon_m4a1.50.0.median"] == 4.0
+    assert values["suppression_sway.weapon_m4a1.50.0.max"] == 5.0
+    assert values["suppression_sway.weapon_m4a1.50.0.speed"] == 2.0
 
 
 def test_the_fixture_log_gives_the_suppression_rows() -> None:
@@ -180,6 +235,9 @@ def test_the_fixture_log_gives_the_suppression_rows() -> None:
     assert doc["suppression_decay"] == {"tries": 1, "hold": 0.5, "rate": 25.0}
     assert doc["suppression_spread"] == [
         {"weapon": "weapon_m4a1", "level": 100.0, "shots": 1, "median": 1.5, "max": 1.5}
+    ]
+    assert doc["suppression_sway"] == [
+        {"weapon": "weapon_m4a1", "level": 100.0, "ticks": 2, "median": 1.5, "max": 2.0, "speed": 20.0}
     ]
 
 
