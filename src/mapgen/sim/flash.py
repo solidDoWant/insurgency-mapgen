@@ -17,7 +17,13 @@ from functools import cache
 from pathlib import Path
 from typing import Any, Final
 
-GOLDEN_FILE: Final = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "engine_golden.json"
+# An installed package carries the file next to this module; a source checkout reads the fixture itself.
+_PACKAGED_GOLDEN: Final = Path(__file__).resolve().with_name("engine_golden.json")
+GOLDEN_FILE: Final = (
+    _PACKAGED_GOLDEN
+    if _PACKAGED_GOLDEN.is_file()
+    else Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "engine_golden.json"
+)
 
 # Units from the blast beyond which a flashbang does nothing.
 FLASH_RADIUS: Final = 1500.0

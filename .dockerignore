@@ -36,3 +36,4 @@
 **/*.nav
 **/*.vpk
 **/__pycache__
+!tests/fixtures/engine_golden.json

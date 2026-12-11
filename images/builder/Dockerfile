@@ -127,6 +127,7 @@ FROM deps AS install
 
 COPY src/ src/
 COPY packages/ packages/
+COPY tests/fixtures/engine_golden.json tests/fixtures/engine_golden.json
 RUN /opt/uv/bin/uv sync --frozen --no-dev --no-editable --python /usr/bin/python3
 # Only what the project install added goes to the final image, as a small layer on top of the
 # cached dependency layer.
