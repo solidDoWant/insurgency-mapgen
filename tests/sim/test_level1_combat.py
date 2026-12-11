@@ -381,3 +381,19 @@ def test_a_learner_hears_the_gunfire_of_a_fight() -> None:
     assert known.any()
     ago = np.stack([np.asarray(o.heard_ago) for o in heard])
     assert (ago[known] <= 5.0 + 1e-3).all()
+
+
+def test_the_time_left_counts_down_to_the_round_limit_and_stops_at_zero() -> None:
+    env = _env(MANY)
+    assert np.allclose(np.asarray(env.observation().time_left), 20.0)
+    env.play(None, seconds=5.0)
+    obs = env.observation()
+    assert np.allclose(np.asarray(obs.time_left), 20.0 - np.asarray(obs.time))
+    env.play(None, seconds=30.0)
+    assert (np.asarray(env.observation().time_left) >= 0.0).all()
+
+
+def test_a_stage_without_objectives_gives_an_empty_objective() -> None:
+    obs = _env(MANY).observation()
+    assert not np.asarray(obs.objective_status).any()
+    assert not np.asarray(obs.capture_progress).any()

@@ -175,6 +175,11 @@ class Observation(NamedTuple):
     """What the learner sees, with a leading axis of rounds (R) and L learners."""
 
     time: Any  # R: game seconds
+    time_left: Any  # R: game seconds until the round's time limit, never below 0
+    # R: the objective of the stage. A level-1 goal is an area, so no stage has a cache or a point yet: both stay
+    # 0, so a checkpoint keeps its shape when the level-2 objectives fill them (0 is "no objective").
+    objective_status: Any
+    capture_progress: Any
     alive: Any  # R x L
     area: Any  # R x L: the nav area id of each learner
     position: Any  # R x L x 3
@@ -420,6 +425,9 @@ class Level1Env:
         sees = np.asarray(remembered["enemy_in_sight"]).any(axis=-1) & alive
         return Observation(
             time=jnp.full(rounds, self.time, jnp.float32),
+            time_left=jnp.full(rounds, max(self.config.episode_seconds - self.time, 0.0), jnp.float32),
+            objective_status=jnp.zeros(rounds, jnp.int32),
+            capture_progress=jnp.zeros(rounds, jnp.float32),
             alive=jnp.asarray(alive),
             area=jnp.asarray(batch.area_ids[:, players].astype(np.int32)),
             position=jnp.asarray(np.asarray(state["positions"])[:, players]),
