@@ -17,9 +17,11 @@ from tests.sim.test_level0_device_loops import CONFIG as REGION_CONFIG
 BOTS = 64
 
 
-def _unpacked(floor_codes: np.ndarray, roof_codes: np.ndarray, corners: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Floors and roofs (world units) of packed fields, read as the format says: codes above each map's base."""
+def _unpacked(heights: np.ndarray, corners: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Floors and roofs (world units) of packed fields, read as the format says: each layer's floor and roof codes
+    side by side, above each map's base."""
     base = corners[:, 2].astype(np.float64)[:, None, None, None]
+    floor_codes, roof_codes = heights[..., 0], heights[..., 1]
     floors = np.where(floor_codes == np.iinfo(np.int16).min, -np.inf, base + floor_codes * HEIGHT_STEP)
     return floors, base + roof_codes * HEIGHT_STEP
 
@@ -32,11 +34,11 @@ def test_packed_heights_are_at_most_half_a_step_off_and_exact_on_the_steps_grid(
     free = rng.uniform(0.0, 300.0, floors.shape).astype(np.float32)
     free[1, 0, 0, 0] = 1e4
     origins = rng.uniform(-500.0, 500.0, (2, 2)).astype(np.float32)
-    floor_codes, roof_codes, corners = pack_fields(floors, free, origins)
-    assert floor_codes.dtype == np.int16
-    assert roof_codes.dtype == np.int16
+    heights, corners = pack_fields(floors, free, origins)
+    assert heights.dtype == np.int16
+    assert heights.shape == (*floors.shape, 2)
     assert np.array_equal(corners[:, :2], origins)
-    got_floors, got_roofs = _unpacked(floor_codes, roof_codes, corners)
+    got_floors, got_roofs = _unpacked(heights, corners)
     has = np.isfinite(floors)
     assert np.array_equal(np.isfinite(got_floors), has)
     assert np.max(np.abs(got_floors[has] - floors[has])) <= HEIGHT_STEP / 2
@@ -80,7 +82,7 @@ def test_bots_walking_stairs_on_a_packed_field_end_where_the_float_field_puts_th
     maps = jnp.zeros(BOTS, jnp.int32)
     rest = (jnp.full(BOTS, STANCE_HEIGHTS[0], jnp.float32), jnp.ones(BOTS, jnp.bool_))
     as_floats = (jnp.asarray(floors), jnp.asarray(free), maps, jnp.zeros((BOTS, 2), jnp.float32))
-    as_packed = (jnp.asarray(packed[0]), jnp.asarray(packed[1]), maps, jnp.repeat(jnp.asarray(packed[2]), BOTS, 0))
+    as_packed = (jnp.asarray(packed[0]), None, maps, jnp.repeat(jnp.asarray(packed[1]), BOTS, 0))
     new, old = jnp.asarray(here), jnp.asarray(here)
     blocked = 0
     for _ in range(20):
@@ -100,6 +102,6 @@ def test_bots_walking_stairs_on_a_packed_field_end_where_the_float_field_puts_th
 def test_the_level0_state_carries_its_hull_fields_packed() -> None:
     state, _ = reset(jax.random.key(0), REGION_CONFIG)
     assert bool(jnp.any(state.has_hull))
-    assert state.hull_floors.dtype == jnp.int16
-    assert state.hull_free.dtype == jnp.int16
+    assert state.hull_heights.dtype == jnp.int16
+    assert state.hull_heights.shape[-1] == 2
     assert state.hull_origin.shape[-1] == 3

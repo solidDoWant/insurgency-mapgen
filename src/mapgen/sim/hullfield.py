@@ -531,12 +531,14 @@ def _scan_layers(
 
 def pack_fields(
     floors: npt.NDArray[np.float32], free: npt.NDArray[np.float32], origins: npt.NDArray[np.float32]
-) -> tuple[npt.NDArray[np.int16], npt.NDArray[np.int16], npt.NDArray[np.float32]]:
-    """The fields of several maps (map first: floors, free heights and corners) packed for the device: the floors
-    and the roofs over them (floor plus free height) as counts of `HEIGHT_STEP` above each map's base height,
-    `_NO_FLOOR` where there is no floor, and each corner with the base height as a third entry. The base is a
-    whole unit near the middle of the map's floors, so a floor on the step's grid is kept exactly; any other
-    height is at most half a step off. Raises `ValueError` when a map's floors span more than the codes hold."""
+) -> tuple[npt.NDArray[np.int16], npt.NDArray[np.float32]]:
+    """The fields of several maps (map first: floors, free heights and corners) packed for the device: one table
+    (map, x, y, layer, 2) holding each floor and the roof over it (floor plus free height) side by side, as counts
+    of `HEIGHT_STEP` above each map's base height, `_NO_FLOOR` where there is no floor; and each corner with the
+    base height as a third entry. A cell's floors and roofs are next to each other, so a read of a cell touches
+    one stretch of memory, not one in each of two tables. The base is a whole unit near the middle of the map's
+    floors, so a floor on the step's grid is kept exactly; any other height is at most half a step off. Raises
+    `ValueError` when a map's floors span more than the codes hold."""
     has = np.isfinite(floors)
     bases = np.zeros(len(floors), np.float64)
     for m in range(len(floors)):
@@ -550,16 +552,25 @@ def pack_fields(
     roofs = np.where(has, floors.astype(np.float64) + free, 0.0)
     roof_codes = np.where(has, np.clip(np.round((roofs - base) / HEIGHT_STEP), _NO_FLOOR + 1, _TOP), _NO_FLOOR)
     corners = np.concatenate([origins.astype(np.float32), bases.astype(np.float32)[:, None]], axis=1)
-    return floor_codes.astype(np.int16), roof_codes.astype(np.int16), corners
+    return np.stack([floor_codes, roof_codes], axis=-1).astype(np.int16), corners
 
 
-def _heights(floors: Any, top: Any, origin: Any) -> tuple[Any, Any]:
-    """The floors and free heights of cells read from a field: as they are, or unpacked from a packed field's
-    floor and roof codes (`pack_fields`) with the base height `origin[2]`."""
-    if floors.dtype != jnp.int16:
-        return floors, top
-    floor = jnp.where(floors == _NO_FLOOR, -jnp.inf, origin[2] + floors.astype(jnp.float32) * HEIGHT_STEP)
-    room = (top.astype(jnp.int32) - floors.astype(jnp.int32)).astype(jnp.float32) * HEIGHT_STEP
+def _extent(floors: Any) -> tuple[int, int]:
+    """The number of cells along x and y of a field's floors, or of a packed field's table (`pack_fields`)."""
+    shape = floors.shape[:-1] if floors.dtype == jnp.int16 else floors.shape
+    return shape[-3], shape[-2]
+
+
+def _heights(floors: Any, free: Any, at: Any, origin: Any) -> tuple[Any, Any]:
+    """The floors and free heights of the cells `at` of a field: read as they are, or, when `free` is `None`,
+    unpacked from the floor and roof codes of a packed field's table `floors` (`pack_fields`) with the base
+    height `origin[2]`."""
+    if free is not None:
+        return floors[at], free[at]
+    codes = floors[at]
+    floor_codes, top = codes[..., 0], codes[..., 1]
+    floor = jnp.where(floor_codes == _NO_FLOOR, -jnp.inf, origin[2] + floor_codes.astype(jnp.float32) * HEIGHT_STEP)
+    room = (top.astype(jnp.int32) - floor_codes.astype(jnp.int32)).astype(jnp.float32) * HEIGHT_STEP
     return floor, room
 
 
@@ -567,9 +578,10 @@ def _fits(grid: tuple[Any, ...], z: Any, xy: Any, height: Any, rise: Any) -> tup
     """Whether a hull of `height` with its feet near `z` fits with its centre at `xy`, and the floor it then
     stands on: the highest floor under the footprint at most `rise` above `z`. `grid` is a field's floors, free
     heights and origin, or the floors and free heights of several maps (map first), the origin and the map; the
-    fields may be packed (`pack_fields`)."""
+    fields may be packed (`pack_fields`: the table in place of the floors, and `None` in place of the free
+    heights)."""
     floors, free, origin = grid[:3]
-    nx, ny = floors.shape[-3], floors.shape[-2]
+    nx, ny = _extent(floors)
     span = round(2 * HULL_HALF_WIDTH / CELL) + 1
     base = jnp.floor((xy - HULL_HALF_WIDTH - origin[:2]) / CELL).astype(jnp.int32) + 1
     ii = base[0] + jnp.arange(span)
@@ -583,7 +595,7 @@ def _fits(grid: tuple[Any, ...], z: Any, xy: Any, height: Any, rise: Any) -> tup
     # A grid of several maps (a fourth entry, the map's index) is read in place: slicing out the map's field
     # first lets XLA copy the whole field for every bot.
     at = cells if len(grid) == 3 else (grid[3], *cells)
-    f, room = _heights(floors[at], free[at], origin)
+    f, room = _heights(floors, free, at, origin)
     f = jnp.where(inside[..., None], f, -jnp.inf)
     reach = (f <= z + rise) & near[..., None]
     support = jnp.max(jnp.where(reach, f, -jnp.inf))
@@ -725,8 +737,9 @@ def hull_moves(  # noqa: PLR0917
     active: Any,
 ) -> jax.Array:
     """`hull_move_substeps` for a batch of bots (leading axis): bot i moves from `starts[i]` toward `ends[i]` on
-    map `map_ids[i]`'s field (`floors`, `free`, origin `origins[i]`). The `active` bots whose whole move did not
-    reach its end take the `SUBSTEPS` split move; the others keep the whole move.
+    map `map_ids[i]`'s field (`floors`, `free`, origin `origins[i]`; a packed table and `None`, as `_fits`
+    takes them). The `active` bots whose whole move did not reach its end take the `SUBSTEPS` split move; the
+    others keep the whole move.
 
     Every bot makes the whole move. The split move runs for a fixed number of rows (`_SPLIT_SHARE` of the
     bots), filled with the blocked bots, so its footprints are not tested for the bots that throw it away; a step
@@ -808,7 +821,7 @@ def hull_sight(grid: tuple[Any, ...], eye: Any, other: Any) -> jax.Array:
     the height is between a floor and the roof over it. A cell with no floor at all is not read as a wall:
     nothing is known there. Without a wall in the field every line is clear."""
     floors, free, origin = grid[:3]
-    nx, ny = floors.shape[-3], floors.shape[-2]
+    nx, ny = _extent(floors)
     # No line inside the field is longer than its diagonal, so that many samples put one in every cell it
     # crosses, as the field has no finer detail: a thin wall of the field is never stepped over.
     samples = math.ceil(math.hypot(nx, ny)) + 1
@@ -818,7 +831,7 @@ def hull_sight(grid: tuple[Any, ...], eye: Any, other: Any) -> jax.Array:
     inside = (cell[:, 0] >= 0) & (cell[:, 0] < nx) & (cell[:, 1] >= 0) & (cell[:, 1] < ny)
     i, j = jnp.clip(cell[:, 0], 0, nx - 1), jnp.clip(cell[:, 1], 0, ny - 1)
     at = (i, j) if len(grid) == 3 else (grid[3], i, j)
-    f, room = _heights(floors[at], free[at], origin)
+    f, room = _heights(floors, free, at, origin)
     z = points[:, 2:3]
     open_here = jnp.any((f <= z) & (z <= f + room), axis=-1)
     known = jnp.any(jnp.isfinite(f), axis=-1)

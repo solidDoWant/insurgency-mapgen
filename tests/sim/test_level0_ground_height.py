@@ -10,7 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim.hullfield import HullField, build_field
+from mapgen.sim.hullfield import HullField, build_field, pack_fields
 from mapgen.sim.level0env import grounded, on_ground, route_links, route_whole, waypoint_reached
 from mapgen.sim.regions import LINK_SAMPLES
 
@@ -93,9 +93,9 @@ def test_a_point_off_every_area_rectangle_keeps_the_strip_height() -> None:
 
 
 def _with_hull(ground: Any, field: HullField, on: bool = True) -> Any:
-    ground.hull_floors = jnp.asarray(field.floors)[None]
-    ground.hull_free = jnp.asarray(field.free)[None]
-    ground.hull_origin = jnp.asarray(field.origin)
+    heights, corners = pack_fields(field.floors[None], field.free[None], np.asarray(field.origin, np.float32)[None])
+    ground.hull_heights = jnp.asarray(heights)
+    ground.hull_origin = jnp.asarray(corners[0])
     ground.has_hull = jnp.bool_(on)
     ground.map_id = jnp.int32(0)
     return ground
