@@ -1,0 +1,57 @@
+"""The scripted commanders are compiled once, whatever map's tables they are built from."""
+
+from __future__ import annotations
+
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.sim.jaxcache import drain_compiles
+from mapgen.sim.jaxscripted import AttackTables
+from mapgen.sim.level2env import KNOB_NAMES, SETTING_NAMES, CommanderObs, scripted_commander
+from mapgen.sim.level2stage import scripted_defend_commander
+from mapgen.sim.screen import load_sim_map
+from tests.sim.test_level2stage import FIXTURE
+
+
+def _tables(routes: int) -> AttackTables:
+    return AttackTables(
+        jnp.full((2, routes, 3), 5, jnp.int32),
+        jnp.full((2, routes), 3, jnp.int32),
+        jnp.zeros((2, 2), jnp.int32),
+        jnp.full((2,), 2, jnp.int32),
+    )
+
+
+def _obs() -> CommanderObs:
+    rounds, players = 2, 3
+    zeros = jnp.zeros
+    return CommanderObs(
+        zeros(rounds),
+        zeros(rounds, jnp.int32),
+        zeros(rounds),
+        jnp.ones((rounds, players), bool),
+        zeros((rounds, players), jnp.int32),
+        zeros((rounds, players, 3)),
+        zeros((rounds, players), bool),
+        zeros(rounds),
+        zeros(rounds, bool),
+        zeros((rounds, players)),
+        zeros((rounds, players)),
+        zeros(rounds, jnp.int32),
+        jnp.ones((rounds, len(KNOB_NAMES))),
+        zeros((rounds, len(SETTING_NAMES))),
+        jnp.zeros((rounds,), jnp.uint32),
+    )
+
+
+def test_each_scripted_commander_compiles_once_for_tables_of_one_shape() -> None:
+    sim = load_sim_map(FIXTURE / "fixture_checkpoint.bsp")
+    obs = _obs()
+    obs = obs._replace(key=jnp.asarray(np.zeros((2, 2), np.uint32)))
+    commanders = [lambda t: scripted_commander(sim, tables=t), scripted_defend_commander]
+    for make in commanders:
+        make(_tables(2))(obs)
+        drain_compiles()
+        make(_tables(2))(obs)
+        make(_tables(2)._replace(zone=jnp.ones((2, 2), jnp.int32)))(obs)
+        assert drain_compiles() == {}, make

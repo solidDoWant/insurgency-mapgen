@@ -139,30 +139,32 @@ class _Rollout:
     outcomes: dict[str, float]
 
 
+@jax.jit
+def _defend_orders(tables: AttackTables, obs: CommanderObs) -> Orders:
+    """The orders of `scripted_defend_commander`: one compiled program for every map."""
+    rounds, players = obs.alive.shape
+
+    def full(value: float, dtype: Any) -> Any:
+        return jnp.full((rounds, players), value, dtype)
+
+    objective = jnp.where(tables.zone_counts[obs.stage] > 0, tables.zone[obs.stage, 0], -1)
+    posture = jnp.where(obs.counterattack, POSTURE_AGGRESSIVE, POSTURE_HOLD)
+    return Orders(
+        full(0, jnp.int32),
+        jnp.broadcast_to(objective[:, None], (rounds, players)).astype(jnp.int32),
+        full(-1, jnp.int32),
+        jnp.broadcast_to(posture[:, None], (rounds, players)).astype(jnp.int32),
+        full(0.0, jnp.float32),
+        full(-1, jnp.int32),
+        full(UTILITY_NONE, jnp.int32),
+        full(-1, jnp.int32),
+    )
+
+
 def scripted_defend_commander(tables: AttackTables) -> Any:
     """The scripted defenders' commander: every defender in one group holds the objective's first area, and
     goes aggressive in a counterattack."""
-
-    def policy(obs: CommanderObs) -> Orders:
-        rounds, players = obs.alive.shape
-
-        def full(value: float, dtype: Any) -> Any:
-            return jnp.full((rounds, players), value, dtype)
-
-        objective = jnp.where(tables.zone_counts[obs.stage] > 0, tables.zone[obs.stage, 0], -1)
-        posture = jnp.where(obs.counterattack, POSTURE_AGGRESSIVE, POSTURE_HOLD)
-        return Orders(
-            full(0, jnp.int32),
-            jnp.broadcast_to(objective[:, None], (rounds, players)).astype(jnp.int32),
-            full(-1, jnp.int32),
-            jnp.broadcast_to(posture[:, None], (rounds, players)).astype(jnp.int32),
-            full(0.0, jnp.float32),
-            full(-1, jnp.int32),
-            full(UTILITY_NONE, jnp.int32),
-            full(-1, jnp.int32),
-        )
-
-    return jax.jit(policy)
+    return lambda obs: _defend_orders(tables, obs)
 
 
 def scripted_of(side: Side, sim: SimMap, tables: AttackTables) -> Any:
