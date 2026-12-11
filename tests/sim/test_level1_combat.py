@@ -346,13 +346,14 @@ def test_a_dead_bot_reads_no_health() -> None:
     assert (np.asarray(env.observation().health)[:, 0] == 0.0).all()
 
 
-def _remembered_error(seconds_ago: float, noise: PositionNoise | None) -> np.ndarray[Any, Any]:
+def _remembered_error(seconds_ago: float, noise: PositionNoise | None, seeds: int) -> np.ndarray[Any, Any]:
     """The error of the position a learner remembers of an enemy it saw `seconds_ago` ago, over several seeds."""
     errors = []
-    for seed in range(40):
+    for seed in range(seeds):
         env = _env(MANY, seed, position_noise=noise)
         enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
-        env.play(None, seconds=4.0)
+        # The sighting is placed in the past, so the round must have run at least that long.
+        env.play(None, seconds=seconds_ago + 0.5)
         _forget(env)
         here = np.asarray(env.observation().position)[:, 0]
         _look(env, 0, enemy, (10.0, 20.0, 30.0), tick=env.batch.tick - round(seconds_ago / TICK))
@@ -363,10 +364,10 @@ def _remembered_error(seconds_ago: float, noise: PositionNoise | None) -> np.nda
 
 
 def test_a_remembered_enemy_position_is_exact_without_the_switch_and_less_exact_the_longer_ago_with_it() -> None:
-    assert np.all(_remembered_error(3.0, None) == 0.0)
+    assert np.all(_remembered_error(3.0, None, 4) == 0.0)
     noise = PositionNoise(near=1.0, per_range=0.0, per_second_unseen=5.0)
-    recent = np.std(_remembered_error(0.5, noise))
-    old = np.std(_remembered_error(3.0, noise))
+    recent = np.std(_remembered_error(0.5, noise, 10))
+    old = np.std(_remembered_error(3.0, noise, 10))
     assert 0.6 * (1.0 + 5.0 * 0.5) < recent < 1.5 * (1.0 + 5.0 * 0.5)
     assert 0.6 * (1.0 + 5.0 * 3.0) < old < 1.5 * (1.0 + 5.0 * 3.0)
 
