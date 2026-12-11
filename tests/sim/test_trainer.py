@@ -421,3 +421,21 @@ def test_a_run_with_senses_trains_and_a_config_without_them_still_loads(tmp_path
     assert not trainer.read_config(_run_dir(tmp_path, "plain") / "config.yaml").senses
     trainer.Trainer(folder).run()
     assert (folder / "metrics.jsonl").exists()
+
+
+@pytest.mark.parametrize("chunks", [2, 7])
+def test_a_chunked_ppo_update_gives_the_full_batch_update(tmp_path: Path, chunks: int) -> None:
+    folder = _run_dir(tmp_path, "run")
+    base = trainer.read_config(folder / "config.yaml").model_copy(update={"bc_steps": 0, "value_clip": 0.5})
+    results = []
+    for count in (1, chunks):
+        run = trainer.Trainer(folder, base.model_copy(update={"ppo_chunks": count}))
+        state = run._initial()
+        k_reset, k_play = jax.random.split(jax.random.key(3))
+        env_state, obs = level0env.reset(k_reset, run.env)
+        results.append(run._ppo_step(state.params, state.opt_state, env_state, obs, k_play))
+    (params, _, logged), (chunk_params, _, chunk_logged) = results
+    for got, want in zip(jax.tree.leaves(chunk_params), jax.tree.leaves(params), strict=True):
+        np.testing.assert_allclose(np.asarray(got), np.asarray(want), rtol=1e-3, atol=1e-6)
+    for name, want in logged.items():
+        np.testing.assert_allclose(float(chunk_logged[name]), float(want), rtol=1e-3, atol=1e-5, err_msg=name)

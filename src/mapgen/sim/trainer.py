@@ -243,6 +243,9 @@ class TrainConfig(BaseModel):
     ppo_iterations: int = Field(default=100, ge=0)
     rollout_episodes: int = Field(default=64, ge=1)
     ppo_epochs: int = Field(default=4, ge=1)
+    # Each full-batch update sums the gradient of this many equal slices of the rollout, one slice at a time: the
+    # update's memory falls with the slice size and the result is the full-batch gradient (up to float rounding).
+    ppo_chunks: int = Field(default=1, ge=1)
     learning_rate: float = Field(default=1e-3, gt=0)
     ppo_learning_rate: float = Field(default=3e-4, gt=0)
     max_grad_norm: float = Field(default=0.5, gt=0)
@@ -681,6 +684,16 @@ def _policy_loss(ratio: Any, advantage: Any, epsilon: float, weight: Any | None)
     return -_weighted_mean(weight)(jnp.minimum(ratio * advantage, clipped * advantage))
 
 
+def _full_batch_grad(loss_fn: Callable[[Any], tuple[Any, Any]]) -> Callable[[Any], tuple[Any, Any]]:
+    """`loss_fn`'s terms and gradient, from the whole batch at once."""
+
+    def grad_terms(params: Any) -> tuple[Any, Any]:
+        (_, terms), grads = jax.value_and_grad(loss_fn, has_aux=True)(params)
+        return terms, grads
+
+    return grad_terms
+
+
 def _weighted_mean(weight: Any) -> Any:
     """The mean over the samples whose `weight` is 1 (a mask), of a vector of one value per sample."""
     total = jnp.sum(weight)
@@ -1099,11 +1112,17 @@ class Trainer:
             }
             return total, terms
 
+        if c.ppo_chunks > 1:
+            batch = (x, actions, old_logp, targets, flat_adv, old_values)
+            grad_terms = self._chunked_grad(batch, weight, steps)
+        else:
+            grad_terms = _full_batch_grad(loss_fn)
+
         learning_rate = self.ppo_schedule(iteration)
 
         def epoch(carry: Any, _: Any) -> tuple[Any, Any]:
             p, s, stopped = carry
-            (_, terms), grads = jax.value_and_grad(loss_fn, has_aux=True)(p)
+            terms, grads = grad_terms(p)
             updates, new_s = self.ppo_optimizer.update(grads, s, p)
             new_p = optax.apply_updates(p, jax.tree.map(lambda u: u * learning_rate, updates))
             if c.target_kl is not None:
@@ -1119,10 +1138,98 @@ class Trainer:
         updated = terms.pop("updated")
         logged = {name: value[-1] for name, value in terms.items()}
         logged["epochs"] = jnp.sum(updated)
-        logged["return"] = jnp.mean(jnp.sum(rewards, axis=0))
-        logged["learning_rate"] = jnp.asarray(learning_rate)
-        logged["episode_length"] = jnp.asarray(float(self.env.steps))
+        logged |= {
+            "return": jnp.mean(jnp.sum(rewards, axis=0)),
+            "learning_rate": jnp.asarray(learning_rate),
+            "episode_length": jnp.asarray(float(self.env.steps)),
+        }
         return params, opt_state, logged
+
+    def _chunked_grad(
+        self,
+        batch: tuple[Any, ...],
+        weight: Any,
+        steps: int | None,
+    ) -> Callable[[Any], tuple[Any, Any]]:
+        """A function of the parameters giving the loss terms and gradient of the whole batch, summed over
+        `ppo_chunks` slices that go through the network one after the other (the slice's activations are freed
+        before the next). Every term is a sum over samples divided by the whole batch's count, so the slices add up
+        to the full-batch loss; the batch is padded with samples that count for nothing."""
+        c = self.config
+        x, actions, old_logp, targets, advantage, old_values = batch
+        n = x.shape[0]
+        size = -(-n // c.ppo_chunks)
+        pad = size * c.ppo_chunks - n
+
+        def split(a: Any) -> Any:
+            a = jnp.concatenate([a, jnp.zeros((pad, *a.shape[1:]), a.dtype)]) if pad else a
+            return a.reshape(c.ppo_chunks, size, *a.shape[1:])
+
+        real = split(jnp.ones(n, jnp.float32))
+        counted = split(jnp.ones(n, jnp.float32) if steps is None else weight)
+        total = jnp.sum(counted)
+        pieces = (split(x), split(actions), split(old_logp), split(targets), split(advantage), split(old_values))
+        target_variance = jnp.var(targets)
+
+        def grad_terms(params: Any) -> tuple[Any, Any]:
+            def slice_loss(p: Any, piece: Any, real_: Any, w: Any) -> tuple[Any, Any]:
+                xs, acts, old, tgt, adv, old_v = piece
+                mean, logits, log_std, value = self._apply(p, xs)
+                log_ratio = _log_prob(mean, logits, log_std, acts) - old
+                ratio = jnp.exp(log_ratio)
+                clipped_ratio = jnp.clip(ratio, 1.0 - c.clip_epsilon, 1.0 + c.clip_epsilon)
+                policy = -jnp.sum(w * jnp.minimum(ratio * adv, clipped_ratio * adv)) / total
+                error = (value - tgt) ** 2
+                if c.value_clip is not None:
+                    clipped = old_v + jnp.clip(value - old_v, -c.value_clip, c.value_clip)
+                    error = jnp.maximum(error, (clipped - tgt) ** 2)
+                value_loss = jnp.sum(w * error) / total
+                p_bit = jax.nn.sigmoid(logits)
+                bernoulli = -(p_bit * jax.nn.log_sigmoid(logits) + (1 - p_bit) * jax.nn.log_sigmoid(-logits))
+                entropy = jnp.sum(log_std + 0.5 * LOG_2PI_E) / c.ppo_chunks + jnp.sum(
+                    real_ * jnp.sum(bernoulli, axis=-1)
+                ) / jnp.sum(real)
+                loss = policy + c.value_coef * value_loss - c.entropy_coef * entropy
+                difference = (tgt - value) * real_
+                terms = {
+                    "policy_loss": policy,
+                    "value_loss": value_loss,
+                    "entropy": entropy,
+                    "kl": jnp.sum(w * (ratio - 1.0 - log_ratio)) / total,
+                    "clip_fraction": jnp.sum(w * (jnp.abs(ratio - 1.0) > c.clip_epsilon)) / total,
+                    "difference_sum": jnp.sum(difference),
+                    "difference_squares": jnp.sum(difference**2),
+                }
+                return loss, terms
+
+            def one(carry: Any, index: Any) -> tuple[Any, Any]:
+                grads, terms = carry
+                piece = jax.tree.map(lambda a: a[index], pieces)
+                (_, new_terms), g = jax.value_and_grad(slice_loss, has_aux=True)(
+                    params, piece, real[index], counted[index]
+                )
+                return (jax.tree.map(jnp.add, grads, g), jax.tree.map(jnp.add, terms, new_terms)), None
+
+            zero_terms = {
+                name: jnp.zeros(())
+                for name in (
+                    "policy_loss",
+                    "value_loss",
+                    "entropy",
+                    "kl",
+                    "clip_fraction",
+                    "difference_sum",
+                    "difference_squares",
+                )
+            }
+            start = (jax.tree.map(jnp.zeros_like, params), zero_terms)
+            (grads, terms), _ = jax.lax.scan(one, start, jnp.arange(c.ppo_chunks))
+            mean_difference = terms.pop("difference_sum") / n
+            variance = terms.pop("difference_squares") / n - mean_difference**2
+            terms["explained_variance"] = 1.0 - variance / (target_variance + 1e-8)
+            return terms, grads
+
+        return grad_terms
 
     def _bc_loop(self, params: Any, opt_state: Any, base: Any, first: Any, count: Any, *, data: Any) -> tuple[Any, ...]:
         """`count` behaviour-cloning steps from step `first`, in one device call."""
