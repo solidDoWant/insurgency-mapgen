@@ -700,6 +700,12 @@ class TeamObservations(NamedTuple):
     seen_fire_time: Any = None
     seen_fire_kind: Any = None
     seen_fire_position: Any = None
+    # What each player sees of its teammates under fire, P x P (player, teammate); None where suppression is
+    # off. The teammate's suppression level now, 0 to 100, NaN when the player does not see it (and for
+    # itself); and P x P x `mapgen.sim.fireperception.SLOTS`, newest first, the times of the teammate's hits
+    # the player saw in the last `RECENT_SECONDS`, NaN in an empty slot. "Sees" is the enemy sight test.
+    teammate_suppression: Any = None
+    teammate_hit_time: Any = None
 
 
 class TeamOrders(NamedTuple):
