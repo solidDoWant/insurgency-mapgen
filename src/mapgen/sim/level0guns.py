@@ -95,4 +95,11 @@ def observe(tables: GunTables, g: dict[str, Any]) -> tuple[Any, Any, Any]:
     return g["estimate"][0], g["kind"][0] != 0, magazines_carried(tables, g)[0]
 
 
-__all__ = ["DEFAULT_WEAPON", "GUN_MODES", "initial", "learner_gun", "observe", "tick", "view_kick"]
+def shot_wait(g: dict[str, Any]) -> Any:
+    """Seconds until the gun can fire its next round: the fire cycle's wait, or the rest of a reload when that is
+    longer. 0 when it is ready. A player sees both on the weapon."""
+    reloading = g["kind"][0] != 0
+    return jnp.maximum(g["wait"][0], jnp.where(reloading, g["reload"][0], 0.0))
+
+
+__all__ = ["DEFAULT_WEAPON", "GUN_MODES", "initial", "learner_gun", "observe", "shot_wait", "tick", "view_kick"]

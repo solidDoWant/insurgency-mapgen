@@ -124,8 +124,13 @@ SCALE: Final = SPACING
 VELOCITY_SCALE: Final = MAX_SPEED
 VIEW_RATE_SCALE: Final = 360.0
 FEATURES: Final = 3 * 3 + 5 + len(level0env.KNOBS) + 3 + 2 + 3 + 2
-# The extra inputs of `TrainConfig.senses`: speed, on-ground flag, target exposure and the last choice bits.
-SENSE_FEATURES: Final = 1 + 1 + 1 + 4
+# The extra inputs of `TrainConfig.senses`: speed, on-ground flag, target exposure, the last choice bits and the
+# gun (rounds, reloading, magazines, time to the next shot).
+SENSE_FEATURES: Final = 1 + 1 + 1 + 4 + 4
+# The gun inputs' scales: rounds, spare magazines and seconds of wait (a longer wait reads the same).
+AMMO_SCALE: Final = 30.0
+MAGAZINE_SCALE: Final = 8.0
+SHOT_WAIT_CAP: Final = 4.0
 
 
 def feature_count(senses: bool = False) -> int:
@@ -360,6 +365,19 @@ def _view_error(obs: Observation) -> Any:
 AGE_CAP: Final = 5.0
 
 
+def _gun_features(obs: Observation) -> list[Any]:
+    """The bot's own gun as inputs: its estimate of the rounds, whether it reloads, the magazines it carries and the
+    time to the next shot. All zero where the stage plays no gun."""
+    if obs.ammo_estimate is None:
+        return [jnp.zeros((*obs.time.shape, 4), jnp.float32)]
+    return [
+        (obs.ammo_estimate / AMMO_SCALE)[..., None],
+        obs.reloading.astype(jnp.float32)[..., None],
+        (obs.magazines / MAGAZINE_SCALE)[..., None],
+        (jnp.minimum(obs.shot_wait, SHOT_WAIT_CAP) / SHOT_WAIT_CAP)[..., None],
+    ]
+
+
 def features(obs: Observation, senses: bool = False) -> Any:
     """The network input of each observation in a batch: `feature_count(senses)` numbers. The target is where the
     bot saw it `tracking_lag` seconds ago, never where it is now. With `senses` the input ends with the bot's own
@@ -391,6 +409,7 @@ def features(obs: Observation, senses: bool = False) -> Any:
             obs.on_ground.astype(jnp.float32)[..., None],
             obs.exposure[..., None],
             obs.last_choices,
+            *_gun_features(obs),
         ]
     return jnp.concatenate(parts, axis=-1).astype(jnp.float32)
 
