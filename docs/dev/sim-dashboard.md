@@ -73,7 +73,8 @@ Every exam metric has a plain label, a one-line description and a better directi
 | `time_to_first_hit` | Time to first hit | ↓ | Mean seconds from the start of an exam episode to the first hit (the whole episode when none) (per kind: `KIND targets only`) |
 | `episodes` | Episodes | ↑ | Number of exam episodes behind the other values (per kind: `KIND only`) |
 | `setups_rejected` | Setups rejected | ↓ | Exam setups redrawn because the target was in sight for too little of the route (per kind: `KIND targets only`) |
-| `fire_on_target` | Shots on target at fire time | ↑ | Share of the shots on the moving target with the view inside its hit box at the moment of the shot |
+| `fire_on_target` | Shots on target at fire time | ↑ | Share of the shots on the moving target with the view inside its hit box at the moment of the shot; only rounds actually fired count |
+| `reload_at_a_good_time` | Badly timed gun seconds in sight | ↓ | Mean seconds per episode with the enemy in sight and the gun badly timed: a reload begun with rounds still in the clip, or a step begun with the clip empty. Move-and-shoot only, on the full gun model |
 | `lead` | Lead on moving targets | ↑ | Degrees the view is ahead of the moving target, mean over the steps where it moved (observed only: bullets are hitscan) |
 | `exposed_seconds` | Seconds in sight | ↓ | Mean seconds the bot stood in the target's line of sight (per kind: `KIND scenario only`) |
 | `success` | Throws on target | ↑ | Share of grenade throws that went off close to the target (per kind: `KIND throws only`) |

@@ -14,7 +14,10 @@ these hold:
 - at every setting, the reach rate in each range bucket with episodes is at least the benchmark's: a path error
   averaged over the episode cannot show a bot that never arrives;
 - the mixed-setting return beats the warm start's;
-- the hit rate never falls from low to mid to high skill.
+- the hit rate never falls from low to mid to high skill;
+- with the gun model, the time the bot spends badly timed with its gun is no more than the benchmark's: a reload
+  begun with an enemy in sight while the clip still held rounds, or a step spent dry with an enemy in sight
+  (`reload_at_a_good_time`).
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ from mapgen.sim.level0env import Level0Config, Policy, rollout, scores
 from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
 
 SCHEMA_NAME: Final = "move_and_shoot_exam"
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
 RESULTS_NAME: Final = "move_and_shoot_exam.json"
 EXAM_SEED: Final = 20263
 DEFAULT_BATCH: Final = 64
@@ -41,12 +44,23 @@ HIT_MARGIN: Final = 0.05
 PATH_MARGIN: Final = 5.0
 
 
+def reload_scores(played: Any, dt: float) -> dict[str, float]:
+    """`reload_at_a_good_time`: the seconds per episode of steps with the enemy in sight and the gun badly timed
+    (a reload begun with rounds in the clip, or a clip empty at the start of the step). Lower is better. Empty
+    without a gun model."""
+    bad = played.info.bad_reload
+    if bad is None:
+        return {}
+    return {"reload_at_a_good_time": float(np.asarray(bad).sum(axis=0).mean() * dt)}
+
+
 def play_scores(policy: Policy, config: Level0Config, seed: int) -> dict[str, Any]:
     """The hit rate, the path error (units) and the mean return of `policy` on `config`."""
     played = rollout(jax.random.key(seed), config, policy)
     rejected = level0env.reset_counted(jax.random.split(jax.random.key(seed))[0], config)[2]
     return {
         **scores(played, config.dt),
+        **reload_scores(played, config.dt),
         **level0env.setup_totals(rejected),
         **ranges.summarise(ranges.from_rollout(played, config.dt), config.steps * config.dt, reach=True),
         "return": float(np.mean(np.asarray(played.rewards).sum(axis=0))),
@@ -73,7 +87,14 @@ def _rules(results: dict[str, Any]) -> dict[str, Any]:
         )
         for s in SETTINGS
     }
+    # Only an exam on the gun model measures it: the rule is left out (and not failed) without one.
+    reload_rule = {
+        s: policy[s]["reload_at_a_good_time"] <= bench[s]["reload_at_a_good_time"]
+        for s in SETTINGS
+        if "reload_at_a_good_time" in policy[s] and "reload_at_a_good_time" in bench[s]
+    }
     return {
+        **({"reload_at_a_good_time": reload_rule} if reload_rule else {}),
         "reaches_goal": reaches_goal,
         "near_benchmark": near_benchmark,
         "beats_warm_start": policy["mixed"]["return"] > warm["mixed"]["return"],
@@ -113,7 +134,8 @@ def run(
         "passed": all(rules["near_benchmark"].values())
         and all(rules["reaches_goal"].values())
         and rules["beats_warm_start"]
-        and rules["monotone"],
+        and rules["monotone"]
+        and all(rules.get("reload_at_a_good_time", {}).values()),
     }
 
 

@@ -410,6 +410,11 @@ class StepInfo(NamedTuple):
     style: Any  # the target's movement style this step (index of `target_styles.STYLES`)
     in_sight: Any  # the agent's eye sees the target at the end of the step (what its hit needs)
     goal_done: Any = False  # the episode has ended on its goal reward: the bots are frozen from the next step on
+    # With a gun (else None): the rounds the gun fired this step, and whether the step is a badly timed one for the
+    # gun: the enemy is in sight and the bot began a reload with rounds still in the clip, or the clip began the
+    # step empty.
+    shots: Any = None
+    bad_reload: Any = None
 
 
 class StepResult(NamedTuple):
@@ -1234,7 +1239,11 @@ def _play_step(
     area = _area_of(state.centers, state.area_count, learner.position)
     visible = state.visible[state.map_id, area, _area_of(state.centers, state.area_count, target.position)]
     gun = state.gun
+    shots: Any = None
+    bad_reload_start: Any = None
+    clip_empty: Any = None
     if gun is not None:
+        before_clip, before_kind = gun["clip"][0], gun["kind"][0]
         key, k_gun = jax.random.split(key)
         gun, shots = level0guns.tick(
             state.gun_table,
@@ -1251,6 +1260,10 @@ def _play_step(
         learner = learner._replace(
             yaw=learner.yaw + kick[0], pitch=learner.pitch + kick[1], fired=learner.fired & (shots > 0)
         )
+        bad_reload_start = (
+            applied.reload & (before_kind == 0) & (before_clip > 0) & (gun["kind"][0] != 0) & (gun["clip"][0] > 0)
+        )
+        clip_empty = before_clip == 0
     hit = learner.fired & visible & state.has_target
     counted = now >= learner.reaction_time
     near = within_reach(learner.position, state.goal) & _followed_to_goal(state, progress)
@@ -1300,6 +1313,8 @@ def _play_step(
             style,
             seen,
             jnp.bool_(False),
+            shots,
+            None if shots is None else seen & (bad_reload_start | clip_empty),
         ),
     )
 
