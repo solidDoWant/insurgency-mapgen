@@ -655,3 +655,33 @@ def test_each_part_of_a_setup_is_in_the_timing_log_as_soon_as_it_ends(tmp_path: 
     lines = [json.loads(line) for line in (tmp_path / "timing.jsonl").read_text().splitlines()]
     assert [(x["map"], x["seconds"]) for x in lines if "part" in x] == [("yard_coop", 4.0), ("court_coop", 5.0)]
     assert setuptiming.drain() == []
+
+
+@dataclass
+class Compiling(Synthetic):
+    """A stage that compiles a program in its first step and notes, at its start, how many programs are cached."""
+
+    program: Any = None  # a jitted function
+    cached_at_start: list[int] = field(default_factory=list)
+
+    def start(self, checkpoint: bytes | None) -> Any:
+        self.cached_at_start.append(self.program._cache_size())
+        return super().start(checkpoint)
+
+    def step(self, state: Any, step: int) -> Any:
+        self.program(1.0)
+        return super().step(state, step)
+
+
+def test_a_stage_hands_over_without_the_programs_it_compiled(tmp_path: Path) -> None:
+    import jax  # noqa: PLC0415
+
+    program = jax.jit(lambda x: x * 3.0)
+    one = Compiling([0.9, 0.9, 0.9], program=program)
+    two = Compiling([0.9, 0.9, 0.9], program=program)
+    CurriculumTrainer(
+        tmp_path, {"one": one, "two": two}, stages=(_stage("one"), _stage("two", "one")), checkpoint_every=EVERY
+    ).run()
+    assert one.cached_at_start == [0]
+    assert program._cache_size() == 0  # type: ignore[attr-defined]
+    assert two.cached_at_start == [0]

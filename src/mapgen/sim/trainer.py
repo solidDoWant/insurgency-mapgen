@@ -136,6 +136,16 @@ def _commit() -> str:
     return done.stdout.strip() or "unknown"
 
 
+def release_compiled_memory() -> None:
+    """Drops every compiled program and returns the allocator's free pages to the system. What is needed again is
+    compiled again (same results); call it where a stage of work ends and the next compiles other programs."""
+    gc.collect()
+    jax.clear_caches()  # type: ignore[no-untyped-call]
+    gc.collect()
+    with contextlib.suppress(OSError, AttributeError):  # not glibc: nothing to return
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+
+
 class TrainerError(Exception):
     """The run folder or its configuration is not usable."""
 
@@ -699,11 +709,7 @@ class Trainer:
         if self._dataset is None:
             return
         self._dataset, self._policy_rounds = None, 0
-        gc.collect()
-        jax.clear_caches()  # type: ignore[no-untyped-call]
-        gc.collect()
-        with contextlib.suppress(OSError, AttributeError):  # not glibc: nothing to return
-            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        release_compiled_memory()
 
     def _append(self, new: tuple[Any, Any, Any], round_: int) -> None:
         self._dataset = tuple(jnp.concatenate([a, b]) for a, b in zip(self._bc_data(), new, strict=True))  # type: ignore[assignment]
