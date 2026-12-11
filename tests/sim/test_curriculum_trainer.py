@@ -827,3 +827,16 @@ def test_the_stage_page_charts_each_earlier_stage_over_the_checkpoints_with_a_fo
     assert "its own best" in text
     assert "forgot" in text
     assert "forgotten at 1 checkpoint(s)" in text
+
+
+def test_a_forced_pass_counts_a_failing_stage_as_passed(tmp_path: Path) -> None:
+    stages = (_stage("one"), _stage("two", "one"))
+    result = CurriculumTrainer(
+        tmp_path,
+        {"one": Synthetic([0.1]), "two": Synthetic([0.1])},
+        stages=stages,
+        checkpoint_every=EVERY,
+        force_pass=True,
+    ).run()
+    assert result.results[0].passed
+    assert _status(tmp_path)["one"]["passed"] is True

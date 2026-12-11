@@ -1,11 +1,12 @@
 # GPU smoke run of the level-0 curriculum on the RTX 4090: movement, aim, move-and-shoot, positional and grenades, a few minutes in all.
 # It checks the plumbing (checkpoints, exams, replay records, the dashboard files), not whether the stages pass:
-# `continue_after_cap` lets aim start from the movement checkpoint even if movement did not pass its exam.
+# `force_pass` counts every stage as passed, so each hand-over (with rehearsal of the earlier stages) runs as in the full run.
 # The run folder is the folder that holds this file; copy it into an empty folder first.
 # Set `corpus` to the corpus folder (or `region_files` to exported region files) to play stock-map regions.
 seed: 1
 curriculum: level0
 continue_after_cap: true
+force_pass: true
 hidden: 64
 bc_steps: 200
 bc_episodes: 256

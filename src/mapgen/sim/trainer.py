@@ -330,6 +330,9 @@ class TrainConfig(BaseModel):
     # earlier stages that passed, split evenly (a fixed count per stage), each with its own stage's scenarios,
     # switches and reward. 0 trains on the stage's own episodes only.
     rehearsal_share: float = Field(default=0.25, ge=0, lt=1)
+    # A smoke run: every curriculum stage counts as passed, so the hand-over of each stage to the next, with its
+    # rehearsal, runs as in a full run. The run's verdict is then not a result.
+    force_pass: bool = False
     # `run_to_cap` trains each curriculum stage to its step cap: the plateau and the collapse do not end it (a
     # comparison run that shows the whole curve). The best checkpoint still hands over to the next stage.
     run_to_cap: bool = False

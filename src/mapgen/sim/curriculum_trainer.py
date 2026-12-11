@@ -368,6 +368,7 @@ class CurriculumTrainer:
         stop_after_checkpoints: int | None = None,
         log_every: int | None = None,
         rehearsal_share: float = 0.0,
+        force_pass: bool = False,
         retest_every: int = 4,
     ) -> None:
         if checkpoint_every < 1:
@@ -399,6 +400,8 @@ class CurriculumTrainer:
         if not 0.0 <= rehearsal_share < 1.0:
             raise CurriculumError("rehearsal_share must be at least 0 and below 1")
         self.rehearsal_share = rehearsal_share
+        # A smoke run: every stage counts as passed, so the hand-over (and the rehearsal that follows a pass) runs.
+        self.force_pass = force_pass
         self._saved = 0
         self._after_checkpoint = False  # the next steps are the first after a checkpoint
         self._episodes = 0
@@ -648,7 +651,7 @@ class CurriculumTrainer:
         local: int,
     ) -> tuple[StageResult, bool]:
         """The stage's result with `best` as its best exam, and whether the stage is done."""
-        passed = best is not None and decl.passes(best, exams[0])
+        passed = best is not None and (self.force_pass or decl.passes(best, exams[0]))
         window = _plateau(decl, exams)
         collapsed = _collapsed(decl, exams, best, local)
         result = StageResult(

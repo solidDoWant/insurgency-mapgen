@@ -56,13 +56,15 @@ class AimEnvironment(Rehearsing):
             self.trainer = Trainer(Path(folder), lr_decay=config.aim_lr_decay_iterations)
         self.train_config = aimexam.aim_config(self.trainer.env)
         # One compiled reset per iteration: run eagerly, the setup's draws dispatch op by op on the host.
-        self._reset = jax.jit(self._draw, static_argnums=(1, 2, 3, 4))
+        self._reset = jax.jit(self._draw, static_argnums=(1, 2, 3, 4), static_argnames=("guns",))
         self.base = jax.random.key(config.seed + 1)
 
     def _draw(
-        self, key: jax.Array, count: int, points: int | None, areas: int | None, degree: int | None
+        self, key: jax.Array, count: int, points: int | None, areas: int | None, degree: int | None, *, guns: str
     ) -> tuple[Level0State, Observation]:
-        config = replace(self.train_config, batch=count, min_route_points=points, min_areas=areas, min_degree=degree)
+        config = replace(
+            self.train_config, batch=count, min_route_points=points, min_areas=areas, min_degree=degree, guns=guns
+        )
         return aimexam.reset_kinds(key, config, jnp.arange(count) % len(aimexam.KINDS))
 
     def episode_config(self) -> Level0Config:
@@ -70,7 +72,7 @@ class AimEnvironment(Rehearsing):
 
     def draw_episodes(self, key: jax.Array, config: Level0Config) -> tuple[Level0State, Observation]:
         drawn: tuple[Level0State, Observation] = self._reset(
-            key, config.batch, config.min_route_points, config.min_areas, config.min_degree
+            key, config.batch, config.min_route_points, config.min_areas, config.min_degree, guns=config.guns
         )
         return drawn
 

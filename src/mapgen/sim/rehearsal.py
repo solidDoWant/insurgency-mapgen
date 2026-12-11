@@ -62,6 +62,11 @@ def _stack(parts: Sequence[Any]) -> Any:
     return jax.tree.map(lambda *leaves: jnp.concatenate(leaves), *parts)
 
 
+def _layout(table: Any) -> tuple[Any, tuple[tuple[int, ...], ...]]:
+    leaves, structure = jax.tree.flatten(table)
+    return structure, tuple(tuple(jnp.shape(leaf)) for leaf in leaves)
+
+
 def mix_episodes(
     own: EpisodeSource, earlier: Sequence[EpisodeSource], share: float, key: jax.Array
 ) -> tuple[Level0State, Observation, int | None]:
@@ -82,14 +87,18 @@ def mix_episodes(
     tables = [level0env.table_shape(c) for c in configs]
     areas, degree = max(a for a, _ in tables), max(d for _, d in tables)
     keys = jax.random.split(key, len(sources))
+    # Every part is drawn with the mixing stage's gun mode, so the parts have the same gun fields and stack.
     parts = [
-        source.draw_episodes(k, replace(c, batch=n, min_route_points=points, min_areas=areas, min_degree=degree))
+        source.draw_episodes(
+            k, replace(c, batch=n, min_route_points=points, min_areas=areas, min_degree=degree, guns=config.guns)
+        )
         for source, c, n, k in zip(sources, configs, sizes, keys, strict=True)
     ]
     states = [p[0] for p in parts]
     for name in level0env.SHARED_FIELDS:  # the stages must play the same maps: their tables are shared
         # A table a setting leaves off is None in every stage that leaves it off.
-        shapes = {None if getattr(s, name) is None else getattr(s, name).shape for s in states}
+        # A table can be a pytree (the gun tables), so compare its structure and the shape of every leaf.
+        shapes = {_layout(getattr(s, name)) for s in states}
         if len(shapes) != 1:
             raise ValueError(f"the stages do not play the same maps (the shapes of {name} differ)")
     state = level0env.episode_leaves(lambda *leaves: jnp.concatenate(leaves), *states)
