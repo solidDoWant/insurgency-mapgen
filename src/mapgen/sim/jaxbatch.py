@@ -123,6 +123,7 @@ from mapgen.sim.settings import (
     EngagementParams,
     GameSettings,
     HealthNoise,
+    PositionNoise,
 )
 
 jaxcache.configure()
@@ -1991,6 +1992,7 @@ class JaxTeam:
 # The prefix of the fire-perception state in `JaxPolicies`'s own state, and its random stream.
 _FIRE = "perceived."
 _FIRE_STREAM = 1000
+_POSITION_STREAM = 2000
 # The prefix of the teammate hits each player has seen, in `JaxPolicies`'s own state.
 _MATES = "teammates."
 # The prefix of each team's recent fire per area (A), in `JaxPolicies`'s own state.
@@ -2032,10 +2034,13 @@ class JaxPolicies:
         *,
         fire_perception: bool = False,
         recent_fire: bool = False,
+        position_noise: PositionNoise | None = None,
     ) -> None:
         if recent_fire and not fire_perception:
             raise ValueError("the recent-fire summary needs fire perception")
         self.fire_perception = fire_perception
+        # The position-reading switch: seen enemies and seen fire are observed with an error.
+        self.position_noise = position_noise
         self.recent_fire = recent_fire
         self.sim_map = sim_map
         self.teams = dict(sorted(teams.items()))
@@ -2057,6 +2062,7 @@ class JaxPolicies:
             self.fire_perception,
             self._mates_under_fire,
             self.recent_fire,
+            *(() if self.position_noise is None else (self.position_noise,)),
         )
 
     def _movement_classes(self) -> list[Movement]:
@@ -2245,6 +2251,23 @@ class JaxPolicies:
             for name in history
         }
 
+    def _noisy_enemies(self, core: State, sight: Any, players: Any, squared: Any, key: Any) -> tuple[Any, Any]:
+        """The team's positions of the agents it sees, with the error of `position_noise`, and the squared
+        distance from each player to each agent as those positions give it. The error of an agent grows with
+        its distance from the nearest player of the team that sees it; an agent no player sees, and the
+        team's own players, keep their true positions (nothing reads an unseen position)."""
+        noise = self.position_noise
+        assert noise is not None
+        positions = core["positions"]
+        seen_by = sight[players]
+        away = jnp.where(seen_by, jnp.sqrt(squared[players]), jnp.inf).min(axis=0)
+        sd = jnp.where(jnp.isfinite(away), noise.near + noise.per_range * away, 0.0)
+        noisy = positions + sd[:, None] * jax.random.normal(key, positions.shape, jnp.float32)
+        mine = jnp.zeros(positions.shape[0], jnp.bool_).at[players].set(True)
+        shown = jnp.where(mine[:, None], positions, noisy)
+        delta = shown[None, :, :] - positions[players][:, None, :]
+        return shown, jnp.where(seen_by, (delta * delta).sum(axis=-1), squared[players])
+
     def observations(
         self,
         core: State,
@@ -2256,10 +2279,14 @@ class JaxPolicies:
         events: State | None = None,
         fire: State | None = None,
         mates: State | None = None,
+        key: Any = None,
     ) -> TeamObservations:
         """What one team's players observe in one round; `squared` is `agent_squared_distances` of the
         positions. `mates` holds the teammate sight (A x A) and the team's seen hits, when observed."""
         players = jnp.asarray(self._players[team])
+        positions, squared_seen = core["positions"], squared[players]
+        if self.position_noise is not None and key is not None:
+            positions, squared_seen = self._noisy_enemies(core, sight, players, squared, key)
         stage = core["stage"]
         events = events or {}
         under_fire: dict[str, Any] = {}
@@ -2276,10 +2303,10 @@ class JaxPolicies:
             active=~core["round_over"],
             alive=core["alive"][players],
             health=(core["health_estimate"] if "health_estimate" in core else core["health"])[players],
-            positions=core["positions"],
+            positions=positions,
             nav_area=self._ids[core["area_index"][players]],
             enemies=sight[players],
-            squared_distance=squared[players],
+            squared_distance=squared_seen,
             objective_index=jnp.where(self._has_objective[stage], stage, -1).astype(jnp.int32),
             counterattack=core["counterattack"],
             ammo_estimate=core["ammo_estimate"][players],
@@ -2383,6 +2410,7 @@ class JaxPolicies:
                 impact_visible=visible,
                 origin_visible=jnp.zeros_like(visible),
                 key=jax.random.fold_in(key, _FIRE_STREAM + team),
+                noise=self.position_noise,
             )
             out.update({f"{_FIRE}{name}.{team}": value for name, value in updated._asdict().items()})
         return out
@@ -2419,6 +2447,7 @@ class JaxPolicies:
                 if fire
                 else None,
                 mates=mates or None,
+                key=jax.random.fold_in(key, _POSITION_STREAM + team),
             )
             for name, value in events.items():
                 new_own[f"{name}.{team}"] = value

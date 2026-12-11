@@ -154,6 +154,29 @@ DEFAULT_AMMO_NOISE: Final = AmmoNoise()
 
 
 @dataclass(frozen=True)
+class PositionNoise:
+    """How wrong a player's idea of where a seen enemy or a seen shot is, when the observation is switched on.
+
+    The error of a position is tight when close and grows with the range: its standard deviation, in
+    units, is `near + per_range * distance`. A seen shot's time is also off by `fire_time` seconds. All values
+    are interim until measured against the game.
+    """
+
+    # Standard deviation, in units, of a position at point-blank range.
+    near: float = 4.0
+    # Extra standard deviation, in units, for each unit of distance.
+    per_range: float = 0.02
+    # Standard deviation, in seconds, of the time at which a seen shot is believed to have happened.
+    fire_time: float = 0.1
+
+    def __post_init__(self) -> None:
+        for name in ("near", "per_range", "fire_time"):
+            value = getattr(self, name)
+            if not (math.isfinite(value) and value >= 0.0):
+                raise SettingsError(f"{name} must be a finite number of at least 0, not {value!r}")
+
+
+@dataclass(frozen=True)
 class HealthNoise:
     """How a player's knowledge of its own health works when the observation is switched on.
 
