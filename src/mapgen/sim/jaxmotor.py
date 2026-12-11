@@ -117,11 +117,29 @@ LEAN_TICKS: Final = _measured_lean_ticks()
 LEAN_SPEED: Final = ENGINE_TICKS_PER_SECOND / LEAN_TICKS
 LEAN_LEFT, LEAN_NONE, LEAN_RIGHT = -1, 0, 1
 # The eye above the origin standing and crouched (`mapgen.sim.map.EYE_HEIGHT` and `mapgen.model.exposure.
-# CROUCH_EYE_HEIGHT`), and the seconds a change between them takes. The theater has no time for it, so this is a
-# placeholder until the engine measures one.
+# CROUCH_EYE_HEIGHT`).
 STAND_EYE_HEIGHT: Final = 64.0
 CROUCH_EYE_HEIGHT: Final = 44.0
-STANCE_SECONDS: Final = 0.3
+
+
+def _measured_stance_ticks(change: str) -> int:
+    """The engine's ticks from the press (``stand.crouch``) or the release (``crouch.stand``) of crouch until the eye
+    stops moving: ``stance_ticks.<weapon>.<change>.ticks`` of the golden file, which must agree for every weapon."""
+    values = json.loads(GOLDEN_FILE.read_text(encoding="utf-8"))["values"]
+    ticks = {
+        int(v["expected"])
+        for v in values
+        if str(v["name"]).startswith("stance_ticks.") and str(v["name"]).endswith(f".{change}.ticks")
+    }
+    if len(ticks) != 1 or min(ticks) <= 0:
+        raise ValueError(f"the golden stance rows give no single tick count for {change}: {sorted(ticks)}")
+    return ticks.pop()
+
+
+# The seconds a stance change takes in the engine: crouching (the eye going down) and standing up (going up). The
+# simulator moves the eye at an even speed between its two heights over that time.
+CROUCH_SECONDS: Final = _measured_stance_ticks("stand.crouch") / ENGINE_TICKS_PER_SECOND
+STAND_UP_SECONDS: Final = _measured_stance_ticks("crouch.stand") / ENGINE_TICKS_PER_SECOND
 
 
 class IntentArrays(NamedTuple):
@@ -240,15 +258,16 @@ class MotorState(NamedTuple):
     # in units; None with `lean`.
     lean_offsets: Any = None
     # The height of the bot's eye above its origin, which a stance change moves between the standing and the
-    # crouched height over `STANCE_SECONDS`; None for a bot whose eye is always the standing one (the crouch switch
-    # is off).
+    # crouched height over `CROUCH_SECONDS` (down) or `STAND_UP_SECONDS` (up); None for a bot whose eye is always
+    # the standing one (the crouch switch is off).
     eye: Any = None
 
 
 def next_eye(eye: Any, crouched: Any, dt: Any) -> jax.Array:
     """The eye height after a step of `dt` seconds toward the crouched or standing height."""
     goal = jnp.where(crouched, CROUCH_EYE_HEIGHT, STAND_EYE_HEIGHT)
-    step = (STAND_EYE_HEIGHT - CROUCH_EYE_HEIGHT) / STANCE_SECONDS * dt
+    seconds = jnp.where(goal < eye, CROUCH_SECONDS, STAND_UP_SECONDS)
+    step = (STAND_EYE_HEIGHT - CROUCH_EYE_HEIGHT) / seconds * dt
     result: jax.Array = (eye + jnp.clip(goal - eye, -step, step)).astype(jnp.float32)
     return result
 
@@ -610,6 +629,7 @@ __all__ = [
     "AIM_NONE",
     "AIM_POINT",
     "CROUCH_EYE_HEIGHT",
+    "CROUCH_SECONDS",
     "LEAN_LEFT",
     "LEAN_NONE",
     "LEAN_RIGHT",
@@ -624,8 +644,8 @@ __all__ = [
     "SLIDE_MIN_PAUSE",
     "SLIDE_MIN_SPRINT",
     "SLIDE_SECONDS",
-    "STANCE_SECONDS",
     "STAND_EYE_HEIGHT",
+    "STAND_UP_SECONDS",
     "STRAFE_SHOOT",
     "TURN_LIMITS",
     "IntentArrays",
