@@ -974,6 +974,18 @@ If the theater sets the keys, the factor for each case is max(A, B):
 
 Here n is the shot count of the burst so far (0 for the first shot). If `recoil_punch_additive_max` is above 0, B also has the `SprayFracByRecoilPercent` factor.
 
+### The aimed field of view in the game libraries
+
+Read from `server_srv.so` (sha256 `5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483`) by static analysis. Offsets are in that file.
+
+- A weapon definition holds the field of view (FOV, in degrees, whole numbers) in its `fov` block: `fov_wpn_default`, `fov_wpn_ironsight`, `fov_wpn_focus`, `fov_wpn_scope`, `fov_plr_ironsight` and `fov_plr_focus`. `weaponDefinition_t::InitFromKV` reads them at `0x2d3ed4` to `0x2d3fac`, into the definition fields `0xfa4` to `0xfb8`. A key the theater leaves out keeps the value the definition had, and the constructor sets `fov_wpn_default` to 0 (`0x55914a`). The engine has no non-zero FOV default.
+- An optic upgrade overrides them with its `optics_fov_override` block (`weaponUpgradeDefinition_t::InitFromKV`, `0x2d7e2a`): scope at `0x2d0`, default at `0x2d4`, ironsight at `0x2d8`, focus at `0x2dc` in the upgrade definition.
+- The FOV of a weapon in the sights, with no magnification: `CINSWeapon::GetFOVWeaponIronsight` (`0x2fc3c0`) takes the upgrade's ironsight value from slot 0 when it is above 0, else the weapon's `fov_wpn_ironsight` (`0xfb4`) when above 0, else `GetFOVWeaponDefault` (`0x2fc300`: the upgrade's default value, else the weapon's `fov_wpn_default`, `0xfb0`).
+- The FOV of a magnified optic: `CINSWeapon::GetFOVWeaponScope` (`0x2fc4d0`), the upgrade's scope value when above 0, else the weapon's `fov_wpn_scope` (`0xfac`), else 0. `CINSWeapon::HasScope` (`0x2fc590`) is true when it is above 0.
+- `opticSettings_t::opticSettings_t()` (`0x2d5e50`) holds the reticle numbers of an optic (its defaults are 24.0 and 0.6 at the offsets `0x8` and `0xc`). They are not FOV values.
+
+What this settles: the base FOV of a weapon with no optic is the weapon's own `fov_wpn_ironsight`, or its `fov_wpn_default`, and both come from the weapon's theater `fov` block. No stock report read that block before, so the base values are in none of the committed files.
+
 ## Health and damage
 
 | Mechanic | What it does | Source | Map evaluation | Decision |

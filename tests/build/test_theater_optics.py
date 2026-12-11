@@ -16,7 +16,11 @@ THEATER = """
     }
     "weapons"
     {
-        "weapon_rifle" { "optics" { "optic_reticle_size" "3" } }
+        "weapon_rifle"
+        {
+            "optics" { "optic_reticle_size" "3" }
+            "fov" { "fov_wpn_ironsight" "60" "fov_wpn_default" "70" }
+        }
     }
 }
 """
@@ -29,3 +33,5 @@ def test_the_report_reads_an_optics_fov_override_of_an_upgrade() -> None:
     assert upgrade.values["optics_fov_override/fov_wpn_ironsight"].value == 39
     rifle = by_name(th.records(loaded)["weapons"], "weapon_rifle")
     assert rifle.values["optics/optic_reticle_size"].value == 3
+    assert rifle.values["fov/fov_wpn_ironsight"].value == 60
+    assert rifle.values["fov/fov_wpn_default"].value == 70
