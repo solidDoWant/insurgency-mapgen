@@ -12,7 +12,8 @@ it. The fields are optional on `mapgen.sim.policy.TeamObservations`, so the leve
   a noisy distance; the nearer the shot, the smaller the noise. It never gets the shooter's id.
 * **Seen fire.** An impact, near miss or hit is seen when it is inside the view cone and the caller's line of
   sight reaches the impact point; a tracer is also seen when the line of sight reaches its origin. The
-  position is the true impact point: perception noise for seen fire is added by the noise work.
+  position is the true impact point and its time is the true time, unless a `PositionNoise` is given: then
+  the position is off by `near + per_range * distance` and the time by `fire_time` seconds.
 
 Each tick a player takes in at most the nearest heard shot and the nearest seen one. An entry older than
 `RECENT_SECONDS` is dropped. Times are game seconds; an empty slot holds NaN (and kind -1).
@@ -24,6 +25,8 @@ from typing import Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
+
+from mapgen.sim.settings import PositionNoise
 
 # The engine's clip distance of a sound with attenuation 1; a networked sound reaches twice this over the
 # attenuation (`CPASAttenuationFilter::Filter` in the server library).
@@ -127,6 +130,7 @@ def observe_fire(
     impact_visible: Any,
     origin_visible: Any,
     key: Any,
+    noise: PositionNoise | None = None,
 ) -> FireBuffers:
     """The buffers after one tick of `shots`.
 
@@ -165,6 +169,15 @@ def observe_fire(
     near = jnp.argmin(jnp.where(seen, gap, jnp.inf), axis=1)
     take_seen = seen[rows, near]
     spot = shots.impact[near]
+    stamp = jnp.full(rows.shape, now, jnp.float32)
+    if noise is not None:
+        # The errors come from streams of their own, so the heard fire keeps its bytes.
+        k_spot, k_time = jax.random.split(jax.random.fold_in(key, 7))
+        sd = noise.near + noise.per_range * gap[rows, near]
+        spot = spot + sd[:, None] * jax.random.normal(k_spot, spot.shape)
+        seen_stamp = jnp.minimum(stamp + noise.fire_time * jax.random.normal(k_time, rows.shape), now)
+    else:
+        seen_stamp = stamp
 
     (heard_time, heard_yaw, heard_distance) = _forget(
         buffers.heard_time, now, buffers.heard_yaw, buffers.heard_distance
@@ -172,13 +185,12 @@ def observe_fire(
     seen_time, seen_kind, seen_position = _forget(
         buffers.seen_fire_time, now, buffers.seen_fire_kind, buffers.seen_fire_position
     )
-    stamp = jnp.full(rows.shape, now, jnp.float32)
 
     return FireBuffers(
         heard_time=_push(heard_time, stamp, take_heard),
         heard_yaw=_push(heard_yaw, noisy_yaw, take_heard),
         heard_distance=_push(heard_distance, noisy_distance, take_heard),
-        seen_fire_time=_push(seen_time, stamp, take_seen),
+        seen_fire_time=_push(seen_time, seen_stamp, take_seen),
         seen_fire_kind=_push(seen_kind, shots.kind[near].astype(jnp.int32), take_seen),
         seen_fire_position=_push(seen_position, spot, take_seen),
     )
