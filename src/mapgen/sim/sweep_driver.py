@@ -45,6 +45,7 @@ from mapgen.sim.sweep import (
     settings_for,
     trial_declaration,
 )
+from mapgen.sim.sweep_stats import trial_stats
 
 STATUS_SCHEMA: Final = 1
 CONFIG_NAME: Final = "sweep.json"
@@ -502,6 +503,9 @@ class SweepDriver:
             "score": score,
             "seed_scores": scores,
             "seed_spread": None if not numbers else [min(numbers), max(numbers)],
+            "ppo_stats": trial_stats(
+                [self.trial_dir(t.number) / f"seed-{seed}" for seed in self.config.seeds], self.config.stage
+            ),
             "seconds": round(float(t.user_attrs.get("seconds", 0.0)), 3),
             "run": f"trials/trial-{t.number:04d}",
         }

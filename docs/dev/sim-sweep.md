@@ -22,6 +22,8 @@ Rules for the file:
 
 Reward weights are not yet config keys of the stage environments. A trial that sets one stops with an error until they are.
 
+`min_log_std` is a `choice` of `null` (off) and -3 to -2 in steps of 0.25. It applies to the five level-0 stages, which have continuous move actions. The trial's `config.yaml` carries it to the trainer (`sim-trainer.md`).
+
 ## The trial runner
 
 `run_trial(trial_dir, stage=..., base=..., values=..., seed=..., checkpoint=...)` runs one trial:
@@ -48,6 +50,7 @@ What it does:
 - Stop: SIGTERM, the file `SWEEP_DIR/pause` (`mapgen sim sweep pause SWEEP_DIR` writes it; a start or resume removes it) or the time window `--window FROM TO` (local time) makes each running trial stop at its next checkpoint. No new trial starts.
 - Runs at once: `--parallel` is the most trials at once (threads, one process). The driver measures the seconds of a checkpoint for each number running at once, and uses the largest number whose slowdown stays under 1.5 times a single run (`choose_parallel`). With `--trial-memory-mb` (from `mapgen sim train-profile`) it starts no trial when `nvidia-smi` shows less free device memory than that.
 - `status.json` (schema `sweep_status`, version 1) is rewritten atomically after every change. It has the stage, every trial (`number`, `settings`, `seeds`, `status` of `done`, `running`, `pruned` or `failed`, `reason`, `score`, `seed_scores`, `seed_spread`, `seconds`, `run` relative to the sweep folder), the best trial, `elapsed_seconds`, `remaining_seconds` and the `gpu` state (`unknown` when neither `nvidia-smi` nor JAX gives a figure). A failed trial (a seed raised) has `score` `null` and `null` for the failed seed in `seed_scores`; Optuna records it as failed, so it is never the best trial and never counts in `importance`.
+- `ppo_stats` of each trial (`mapgen.sim.sweep_stats`): `entropy`, `kl`, `clip_fraction` and `grad_norm`, each with `last` and `worst`, read from the seed runs' `metrics.jsonl` rows of the stage. For one seed, `last` is the last logged value and `worst` is the lowest entropy or the highest of the others. Across seeds, `last` is the mean of the seeds' last values and `worst` the worst of their worst values. A stat with no logged value is missing. The trials table of the sweep dashboard shows each as `last / worst`, and the result file keeps them. Nothing picks the winner from them: the score is still the exam rank.
 - GPU state: `nvidia-smi` from `PATH`, else `/usr/lib/wsl/lib/nvidia-smi` (WSL), else the memory figures of the JAX device (`utilisation` is `null` then).
 - `--smoke` checks the tools in minutes: it leaves `bc_steps` and `rollout_episodes` out of the search, so every trial keeps the values of the base config (which also holds the stage iteration caps). Use it with a small base config such as `trainer/gpu-smoke.yaml`. A sweep without `--smoke` is unchanged.
 
