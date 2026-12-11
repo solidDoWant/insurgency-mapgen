@@ -1724,6 +1724,7 @@ def _sim_sweep(arguments: argparse.Namespace) -> int:
                 checkpoint=None if arguments.checkpoint is None else str(arguments.checkpoint.resolve()),
                 window=None if arguments.window is None else (arguments.window[0], arguments.window[1]),
                 smoke=arguments.smoke,
+                settings=None if not arguments.setting else tuple(arguments.setting),
             )
         finished = sweep_driver.SweepDriver(directory, config).run()
     except (sweep.SweepError, trainer.TrainerError, *INPUT_ERRORS, OSError) as error:
@@ -1762,6 +1763,13 @@ def _add_sweep_parser(sim_commands: "argparse._SubParsersAction[argparse.Argumen
     parser.add_argument("--trial-memory-mb", type=int, default=None, help="device memory of one trial")
     parser.add_argument("--checkpoint", type=Path, default=None, help="the checkpoint the stage starts from")
     parser.add_argument("--window", nargs=2, metavar=("FROM", "TO"), default=None, help="no trials in HH:MM-HH:MM")
+    parser.add_argument(
+        "--setting",
+        action="append",
+        metavar="NAME",
+        default=None,
+        help="tune only this setting of trainer/sweep_space.yaml (repeat for more); the others keep the base config",
+    )
     parser.add_argument(
         "--smoke",
         action="store_true",

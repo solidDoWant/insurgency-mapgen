@@ -40,6 +40,8 @@ from mapgen.sim.sweep import (
     EnvironmentFactory,
     Setting,
     SweepError,
+    check_hidden_matches,
+    chosen_settings,
     load_space,
     run_trial,
     settings_for,
@@ -76,6 +78,7 @@ class SweepConfig:
     space: str | None = None
     window: tuple[str, str] | None = None  # no trials between these local times ("18:00", "23:00")
     smoke: bool = False  # keep the base config's run sizes (`SIZE_SETTINGS`) instead of sampling them
+    settings: tuple[str, ...] | None = None  # the only settings tuned; None: every setting of the stage
 
     def to_json(self) -> str:
         data = {k: (list(v) if isinstance(v, tuple) else v) for k, v in self.__dict__.items()}
@@ -86,6 +89,7 @@ class SweepConfig:
         data = json.loads(text)
         data["seeds"] = tuple(data["seeds"])
         data["window"] = None if data.get("window") is None else tuple(data["window"])
+        data["settings"] = None if data.get("settings") is None else tuple(data["settings"])
         return SweepConfig(**data)
 
 
@@ -200,6 +204,10 @@ class SweepDriver:
         self.space: dict[str, Setting] = (
             {n: s for n, s in space.items() if n not in SIZE_SETTINGS} if self.config.smoke else space
         )
+        if self.config.settings is not None:
+            self.space = chosen_settings(self.space, self.config.stage, self.config.settings)
+        if self.config.checkpoint is not None:
+            check_hidden_matches(self.space, self.config.stage, self.config.base, Path(self.config.checkpoint))
         self.lock = threading.Lock()
         self.study = optuna.create_study(
             study_name=STUDY,

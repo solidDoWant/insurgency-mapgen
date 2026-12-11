@@ -32,6 +32,8 @@ settings:
   gae_lambda: {target: config, kind: float, low: 0.8, high: 0.99, stages: all}
   hidden: {target: config, kind: choice, values: [32, 64, 128, 256], stages: all}
   bc_steps: {target: config, kind: int, low: 0, high: 10000, step: 500, stages: [level0-1-movement, level0-4-positional-primitives, level0-5-grenades]}
+  # The cloning steps of the aim stage's own warm start (the aim stage's counterpart of bc_steps).
+  aim_bc_steps: {target: config, kind: int, low: 0, high: 10000, step: 500, stages: [level0-2-aim]}
   bc_batch: {target: config, kind: choice, values: [1024, 2048, 4096, 8192], stages: [level0-1-movement, level0-4-positional-primitives, level0-5-grenades]}
   reward_goal: {target: reward, key: goal, kind: float, low: 2.0, high: 10.0, stages: [level0-1-movement]}
   reward_fall: {target: reward, key: fall, kind: float, low: 0.5, high: 5.0, stages: [level0-1-movement]}
