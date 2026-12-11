@@ -704,7 +704,7 @@ def test_run_files_are_written_without_a_visible_partial_state(tmp_path: Path, m
     assert target.read_bytes() == b'{"new": 2}'
     assert not direct
     assert not (tmp_path / "exams.json.tmp").exists()
-||||||| parent of f55c856f (feat(sim): time each part of a checkpoint in timing.jsonl)
+
 
 def test_each_checkpoint_writes_the_seconds_of_its_parts_and_of_the_steps_after_it(tmp_path: Path) -> None:
     env = Batched([0.5, 0.75, 0.9375, 0.875, 0.90625])
