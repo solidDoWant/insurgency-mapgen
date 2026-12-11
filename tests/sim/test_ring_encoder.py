@@ -86,7 +86,7 @@ def test_config_defaults_to_concat_and_rejects_unknown_encoders() -> None:
 
 
 def test_trainer_builds_its_conv_network_over_the_configured_rays(tmp_path: Any) -> None:
-    config = TrainConfig(hidden=8, rays=4, ring_encoder="conv", rollout_episodes=2, bc_episodes=2)
+    config = TrainConfig(hidden=8, rays=4, ray_refresh=2, ring_encoder="conv", rollout_episodes=2, bc_episodes=2)
     run = trainer.Trainer(tmp_path, config)
     params = run._initial().params
     assert "RingEncoder_0" in params["params"]

@@ -130,6 +130,7 @@ class Level0EnvError(ValueError):
 
 
 RAY_STEP: Final = rays.STEP
+DEFAULT_RAY_STEP: Final = 32.0
 
 
 @dataclass(frozen=True)
@@ -187,14 +188,14 @@ class Level0Config:
     )
     # The ring of local perception rays (`mapgen.sim.rays`): how many (0 gives the policy none) and how many decisions
     # a full sweep of the ring takes (each decision refreshes 1/`ray_refresh` of it; the rest keep their values).
-    # The default meets the in-game trace budget for 16 rays.
+    # The defaults (with rays on) are the in-game setting: 2,560 traces a second for 32 rays.
     rays: int = 0
-    ray_refresh: int = 2
+    ray_refresh: int = 8
     # Cheaper rays, which change what the policy sees (the defaults are the full ring): the distance between the
     # samples along a ray (`RANGE` must be a multiple of it), and whether the crouched hull is walked too (off: the
     # `low` run reads 0).
-    ray_step: float = RAY_STEP
-    ray_crouch: bool = True
+    ray_step: float = DEFAULT_RAY_STEP
+    ray_crouch: bool = False
     # Place the target at least `VERTICAL_GAP` above or below the bot when the region has such an area.
     vertical_targets: bool = False
     # Refuse the aim exam when a range bucket with a share has no setup on the maps (see `unmet_range_shares`).
