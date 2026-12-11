@@ -112,6 +112,13 @@ def free_compiled_loops_each_test(request: pytest.FixtureRequest) -> Iterator[No
 _RELEASE_AFTER_REPORT: set[str] = set()
 
 
+def release_after_report(nodeid: str) -> None:
+    """The second release of `free_compiled_loops_each_test`, run when the test's teardown is reported."""
+    if nodeid in _RELEASE_AFTER_REPORT:
+        _RELEASE_AFTER_REPORT.discard(nodeid)
+        _release_compiled_loops()
+
+
 @pytest.fixture(scope="session")
 def corpus_dir() -> Path:
     """The official corpus (read-only). Skips the test when it is missing."""
@@ -278,9 +285,10 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
     path = report.nodeid.split("::", 1)[0]
     _file_seconds[path] = _file_seconds.get(path, 0.0) + report.duration
     _note_failure(report)
-    if report.when == "teardown" and report.nodeid in _RELEASE_AFTER_REPORT:
-        _RELEASE_AFTER_REPORT.discard(report.nodeid)
-        _release_compiled_loops()
+    # Looked up by name: the session-file tests run this hook from a copy of the file without it.
+    after = globals().get("release_after_report")
+    if report.when == "teardown" and after is not None:
+        after(report.nodeid)
 
 
 def pytest_collectreport(report: pytest.CollectReport) -> None:
