@@ -113,6 +113,12 @@ With `rays: N` in the run config (default 0: no rays, and the input is unchanged
 
 In the game each ray is an engine trace, and `srcds` runs game logic on one thread. The budget is traces per second = rays x traces per ray (stand hull, crouch hull, floor sample: 3) x ray refreshes per second x 32 bots, under about 10,000. Level 0 decides 10 times a second. `ray_refresh: k` (default 2) refreshes 1/k of the ring on each decision (slots `j` with `j % k == step % k`) and keeps the other values; training uses the same pattern. 16 rays with `ray_refresh: 2` is 16 x 3 x 5 x 32 = 7,680 traces per second. 16 rays refreshed on every decision is 15,360, over the budget. `rays` must divide by `ray_refresh`.
 
+### The lean switch
+
+The `lean` switch (`Level0Config.lean` and `TrainConfig.lean`, off by default) gives a level-0 bot the lean (the Q and E keys). If the switch is off, the motor states and the intent history have no lean field. A lean intent then changes nothing, and the network and its actions keep their layout. A run gives the same bytes as before, and existing checkpoints load.
+
+If the switch is on, the network gets three more choices after the `ACTION` columns: slide, lean left and lean right (`trainer.LEAN_CHOICES`). If both lean bits or neither are set, the bot stands upright. The environment drops the slide bit unless the `slide` switch is on. The lean moves toward the asked side at the theater lean speed. The bot's shot start and its line of sight start from the leaned shot start. The exposure of the bot to the target uses the leaned head. The offsets are the engine measurements in `mapgen.sim.jaxmotor`. The scripted teacher does not lean, so its cloning data has the lean bits clear. Nothing in the reward is for a lean.
+
 ### The slide switch
 
 The `slide` feature switch (`mapgen.sim.features.Features`, off by default) gives a level-0 bot the slide. With it off, the stage drops every slide intent, and the action and observation layout does not change, so existing checkpoints load and a run gives the same bytes as before. The level-0 stages and the GPU run keep it off.

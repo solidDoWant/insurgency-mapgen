@@ -84,7 +84,16 @@ from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVEMENT, MOVEMENT_REWARD
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.heartbeat import write_bytes_atomic
 from mapgen.sim.jaxcache import drain_compiles
-from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, PIE_CORNER, IntentArrays, idle_intents
+from mapgen.sim.jaxmotor import (
+    LEAN_LEFT,
+    LEAN_NONE,
+    LEAN_RIGHT,
+    NO_PRIMITIVE,
+    PEEK,
+    PIE_CORNER,
+    IntentArrays,
+    idle_intents,
+)
 from mapgen.sim.level0env import TARGET, Level0Config, Observation, Policy
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.limits import MAX_SPEED
@@ -143,6 +152,10 @@ VIEW: Final = 2  # the yaw and pitch change of the tick, in units of `episode_re
 GAUSSIAN: Final = MOVE + VIEW
 CHOICES: Final = 5  # fire, peek, pie corner, side (set: right, clear: left), reload
 ACTION: Final = GAUSSIAN + CHOICES
+# The choices after `ACTION` that a policy with `lean` on also makes: slide, lean left, lean right. The slide bit
+# comes first so the columns keep the place `to_intent` reads them from; the environment drops a slide unless the
+# stage's `slide` switch is on.
+LEAN_CHOICES: Final = 3
 LOG_2PI_E: Final = math.log(2 * math.pi * math.e)
 
 
@@ -266,6 +279,8 @@ class TrainConfig(BaseModel):
     # The learner's gun in the stage this config trains (`mapgen.sim.level0guns`): the aim stage plays `aim`, the
     # move-and-shoot stage `full`; `start_rounds` is `Level0Config.start_rounds` (only with `full`).
     guns: Literal["off", "aim", "full"] = "off"
+    # Let the bot lean (`Level0Config.lean`): the network gets the `LEAN_CHOICES` more choices. Off by default.
+    lean: bool = False
     start_rounds: float = Field(default=0.0, ge=0.0, le=1.0)
     checkpoint_every: int = Field(default=50, ge=1)
     log_every: int = Field(default=10, ge=1)
@@ -472,8 +487,14 @@ def to_intent(obs: Observation, action: Any) -> IntentArrays:
     carry a primitive.
 
     An action with one more column than `ACTION` (the slide bit, after the choices) also asks for a slide, which
-    the environment drops unless the stage's `slide` switch is on. The usual `ACTION` columns decode as before.
+    the environment drops unless the stage's `slide` switch is on. Two more after it (`LEAN_CHOICES` in all) ask
+    for a lean left and a lean right (both or neither: upright); the environment drops a lean unless its `lean`
+    switch is on. The usual `ACTION` columns decode as before.
     """
+    lean = None
+    if action.shape[1] >= ACTION + LEAN_CHOICES:
+        left, right = action[:, ACTION + 1] > 0.5, action[:, ACTION + 2] > 0.5
+        lean = jnp.where(left & ~right, LEAN_LEFT, jnp.where(right & ~left, LEAN_RIGHT, LEAN_NONE)).astype(jnp.int32)
     batch = action.shape[0]
     point = obs.position + action[:, :MOVE] * SCALE
     peek, pie = action[:, GAUSSIAN + 1] > 0.5, action[:, GAUSSIAN + 2] > 0.5
@@ -488,6 +509,7 @@ def to_intent(obs: Observation, action: Any) -> IntentArrays:
         primitive_side=jnp.where(action[:, GAUSSIAN + 3] > 0.5, 1, -1).astype(jnp.int32),
         reload=action[:, GAUSSIAN + 4] > 0.5,
         slide=action[:, ACTION] > 0.5 if action.shape[1] > ACTION else jnp.zeros(batch, jnp.bool_),
+        lean=lean,
     )
 
 
@@ -535,6 +557,8 @@ class Level0Net(linen.Module):
     # How many features follow the rays in the input (the senses, when on).
     after_rays: int = 0
     ring_encoder: str = "concat"
+    # Choices after the `CHOICES` (`LEAN_CHOICES` with lean on).
+    extra_choices: int = 0
 
     def _head(self, x: Any) -> Any:
         for _ in range(self.depth):
@@ -552,17 +576,27 @@ class Level0Net(linen.Module):
             x = jnp.concatenate([flat, encoded.reshape(*ring.shape[:-2], -1)], axis=-1)
         actor = self._head(x)
         mean = linen.Dense(GAUSSIAN)(actor)
-        logits = linen.Dense(CHOICES)(actor)
+        logits = linen.Dense(CHOICES + self.extra_choices)(actor)
         critic = self._head(x)
         value = linen.Dense(1)(critic)[..., 0]
         log_std = self.param("log_std", linen.initializers.constant(self.initial_log_std), (GAUSSIAN,))
         return mean, logits, log_std, value
 
 
+def choice_bits(action: Any, width: int) -> Any:
+    """The `width` choice bits of actions, with the choices the actions leave out (a teacher that never leans)
+    taken as not chosen."""
+    bits = action[..., GAUSSIAN : GAUSSIAN + width]
+    missing = width - bits.shape[-1]
+    if missing <= 0:
+        return bits
+    return jnp.concatenate([bits, jnp.zeros((*bits.shape[:-1], missing), bits.dtype)], axis=-1)
+
+
 def _log_prob(mean: Any, logits: Any, log_std: Any, action: Any) -> Any:
     move = action[..., :GAUSSIAN]
     gaussian = -0.5 * (((move - mean) / jnp.exp(log_std)) ** 2 + 2 * log_std + math.log(2 * math.pi))
-    bits = action[..., GAUSSIAN:ACTION]
+    bits = choice_bits(action, logits.shape[-1])
     bernoulli = bits * jax.nn.log_sigmoid(logits) + (1 - bits) * jax.nn.log_sigmoid(-logits)
     return jnp.sum(gaussian, axis=-1) + jnp.sum(bernoulli, axis=-1)
 
@@ -736,6 +770,7 @@ class Trainer:
             rays=c.rays,
             after_rays=SENSE_FEATURES if c.senses else 0,
             ring_encoder=c.ring_encoder,
+            extra_choices=LEAN_CHOICES if c.lean else 0,
         )
         self.bc_optimizer = optax.chain(optax.clip_by_global_norm(c.max_grad_norm), optax.adam(c.learning_rate))
         # Adam with a unit step: the step size of each iteration comes from `ppo_schedule`, so the optimiser
@@ -802,6 +837,7 @@ class Trainer:
             rays=c.rays,
             ray_refresh=c.ray_refresh,
             guns=c.guns,
+            lean=c.lean,
             start_rounds=c.start_rounds,
         )
 
@@ -828,6 +864,7 @@ class Trainer:
             rays=c.rays,
             ray_refresh=c.ray_refresh,
             guns=c.guns,
+            lean=c.lean,
             start_rounds=c.start_rounds,
         )
         k_reset, k_play = jax.random.split(jax.random.fold_in(jax.random.key(c.seed + 3), round_))
@@ -845,7 +882,7 @@ class Trainer:
         flat = jax.vmap(lambda o: features(o, self.config.senses))(stacked)
         return (
             flat.reshape(-1, flat.shape[-1]),
-            jnp.stack(labels).reshape(-1, ACTION),
+            jnp.stack(labels).reshape(-1, labels[0].shape[-1]),
             returns.reshape(-1),
         )
 
@@ -896,12 +933,17 @@ class Trainer:
                 rays=c.rays,
                 ray_refresh=c.ray_refresh,
                 guns=c.guns,
+                lean=c.lean,
                 start_rounds=c.start_rounds,
             )
             obs, actions, rewards = teacher_rollout(jax.random.key(c.seed + 2), env)
             returns = _returns(rewards, c.gamma)
             flat = jax.vmap(lambda o: features(o, self.config.senses))(obs)
-            self._dataset = (flat.reshape(-1, flat.shape[-1]), actions.reshape(-1, ACTION), returns.reshape(-1))
+            self._dataset = (
+                flat.reshape(-1, flat.shape[-1]),
+                actions.reshape(-1, actions.shape[-1]),
+                returns.reshape(-1),
+            )
         return self._dataset
 
     def _bc(self, params: Any, opt_state: Any, key: Any, data: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
@@ -912,7 +954,9 @@ class Trainer:
         def loss_fn(p: Any) -> Any:
             mean, logits, _, value = self._apply(p, x)
             move = jnp.mean(jnp.sum((mean - a[:, :GAUSSIAN]) ** 2, axis=-1))
-            choice = jnp.mean(jnp.sum(optax.sigmoid_binary_cross_entropy(logits, a[:, GAUSSIAN:ACTION]), axis=-1))
+            choice = jnp.mean(
+                jnp.sum(optax.sigmoid_binary_cross_entropy(logits, choice_bits(a, logits.shape[-1])), axis=-1)
+            )
             value_loss = jnp.mean((value - r * self.config.return_scale) ** 2)
             return move + choice + self.config.value_coef * value_loss
 
@@ -970,7 +1014,7 @@ class Trainer:
         weight = valid.reshape(-1).astype(jnp.float32)
         flat_adv = advantages.reshape(-1)
         flat_adv = _standardise(flat_adv, None if steps is None else weight)
-        x, actions = x.reshape(-1, x.shape[-1]), actions.reshape(-1, ACTION)
+        x, actions = x.reshape(-1, x.shape[-1]), actions.reshape(-1, actions.shape[-1])
         old_logp, targets = old_logp.reshape(-1), targets.reshape(-1) * c.return_scale
         mean_of = jnp.mean if steps is None else _weighted_mean(weight)
 
