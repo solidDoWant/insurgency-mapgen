@@ -93,7 +93,8 @@ def _rule_exam(stage: curriculum.StageDeclaration, rule: curriculum.ExamRule, sh
     metric = next(m for m in stage.metrics if m.key == rule.metric)
     sign = 1.0 if metric.better == "higher" else -1.0
     scripted = 0.5
-    policy = scripted - sign * shortfall
+    # A rule with a margin (a time allowed beyond the benchmark's) puts its line that far from the benchmark.
+    policy = scripted + sign * (rule.margin - shortfall)
     return {
         "holdout": {"policy": {rule.metric: policy}, "scripted": {rule.metric: scripted}, "spread": {rule.metric: band}}
     }

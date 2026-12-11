@@ -289,7 +289,8 @@ def test_the_lead_is_an_observation_and_the_shots_on_target_are_a_rule_within_no
     rule = next(r for r in document["rules"] if r["metric"] == "fire_on_target")  # type: ignore[attr-defined]
     assert rule["gate"] is True
     assert rule["count_key"] == "fire_measured"
-    rates = {f"hit_rate_in_sight_{kind}": 0.5 for kind in aimexam.KINDS}
+    # The stage also judges the path error against the scripted controller's: it ties here.
+    rates = {**{f"hit_rate_in_sight_{kind}": 0.5 for kind in aimexam.KINDS}, "path_error": 10.0}
 
     def exam(share: float) -> dict[str, Any]:
         policy = {**rates, "return": 1.0, "fire_on_target": share, "fire_measured": 1.0}

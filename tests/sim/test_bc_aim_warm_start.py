@@ -14,6 +14,8 @@ from mapgen.sim.trainer import TrainConfig, features, to_intent
 BC_STEPS = 3000
 # The share of the teacher's static hit rate the warm start must reach. Without the view-error features the
 # same run reaches 0.35 of it; with them 0.49.
+# The teacher's static hit rate must be well above zero for the share to mean anything: it is 0.09 with the gun.
+MIN_TEACHER_HIT_RATE = 0.05
 MIN_SHARE = 0.42
 # With rounds on the policy's own states the same run reaches 0.83 of it; without them 0.49.
 MIN_SHARE_WITH_POLICY_STATES = 0.7
@@ -85,7 +87,8 @@ def _share_of_teacher(policy_rounds: int) -> float:
     exam = replace(env.train_config, batch=config.exam_episodes, holdout=False)
     policy = aimexam.kind_scores(learned, exam, config.exam_seed, "static")["hit_rate"]  # type: ignore[arg-type]
     teacher = aimexam.kind_scores(scripted_policy, exam, config.exam_seed, "static")["hit_rate"]
-    assert teacher > 0.5
+    # With the gun model the teacher hits only on the steps its gun can fire (rate of fire, spread, recoil).
+    assert teacher > MIN_TEACHER_HIT_RATE
     return float(policy / teacher)
 
 
