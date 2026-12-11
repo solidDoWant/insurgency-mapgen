@@ -327,3 +327,21 @@ def test_the_result_file_carries_the_training_stats_of_each_trial(sweep: Path, t
     document = sweep_result.result_document(sweep)
     assert document["trials"][2]["ppo_stats"]["entropy"] == {"last": 1.48, "worst": 1.23}
     assert document["trials"][4]["ppo_stats"] == {}
+
+
+def test_the_overview_shows_the_chosen_trial_and_the_size_comparison(tmp_path: Path) -> None:
+    folder = make_sweep(tmp_path / "s", states=("done", "done", "done"), scores=[0.80, 0.81, 0.30])
+    status = json.loads((folder / STATUS_NAME).read_text())
+    status["trials"][0]["settings"]["hidden"] = 64
+    status["trials"][1]["settings"]["hidden"] = 128
+    status["trials"][2]["settings"]["hidden"] = 256
+    (folder / STATUS_NAME).write_text(json.dumps(status))
+    sweep_site.write(folder, tmp_path / "a")
+    first = _read(tmp_path / "a" / "index.html")
+    assert "Chosen:" in first
+    assert 'trials.html#trial-0"' in first
+    assert 'id="size-comparison"' in first
+    assert "a tie, so the smaller is kept" in first
+    sweep_site.write(folder, tmp_path / "b")
+    second = _read(tmp_path / "b" / "index.html")
+    assert first == second

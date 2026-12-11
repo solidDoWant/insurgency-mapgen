@@ -30,6 +30,7 @@ from urllib.parse import quote
 from mapgen.report import dashboard as base
 from mapgen.report import site, sweep_charts
 from mapgen.report.icons import ICON_LINKS, write_icons
+from mapgen.sim import sweep_choice
 
 SCHEMA: Final = "sweep_status"
 STATUS_NAME: Final = "status.json"
@@ -158,7 +159,40 @@ def _finished(status: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _best(status: dict[str, Any]) -> dict[str, Any] | None:
-    return next((t for t in status["trials"] if t["number"] == status.get("best")), None)
+    """The chosen trial: the smallest model within the noise band of the top score."""
+    chosen = sweep_choice.choose(status["trials"])["chosen"]
+    return next((t for t in status["trials"] if t["number"] == chosen), None)
+
+
+def _choice_html(status: dict[str, Any]) -> str:
+    """Which trial was chosen and why, and each size setting's larger value against its smaller one."""
+    choice = sweep_choice.choose(status["trials"])
+    parts = [f'<p class="note"><strong>Chosen:</strong> {escape(str(choice["reason"]))}.</p>']
+    found = sweep_choice.comparisons(status["trials"])
+    if not found:
+        return parts[0]
+    rows = []
+    for c in found:
+        small, large = c["smaller"], c["larger"]
+        verdict = {
+            "larger won": "the larger won by more than the band",
+            "smaller won": "the smaller won by more than the band",
+            "tie": "a tie, so the smaller is kept",
+        }[c["outcome"]]
+        rows.append(
+            f"<tr><td>{escape(c['setting'])}</td>"
+            f"<td>{escape(str(small['value']))}</td>"
+            f"<td>{sweep_charts.number(small['score'])} ± {sweep_charts.number(small['noise'])}</td>"
+            f"<td>{escape(str(large['value']))}</td>"
+            f"<td>{sweep_charts.number(large['score'])} ± {sweep_charts.number(large['noise'])}</td>"
+            f"<td>{escape(verdict)}</td></tr>"
+        )
+    parts.append(
+        '<table class="data" id="size-comparison"><thead><tr><th>Setting</th><th>Smaller</th><th>Score</th>'
+        "<th>Larger</th><th>Score</th><th>Result</th></tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody></table>"
+    )
+    return "".join(parts)
 
 
 def alert(status: dict[str, Any]) -> str | None:
@@ -214,7 +248,7 @@ def _overview(status: dict[str, Any], up: str | None, ended: str = "") -> str:
         f"{counts['done']} done · {counts['running']} running · {counts['pruned']} pruned · {counts['failed']} failed",
     )
     if best is None:
-        tiles += site._stat("Best trial", "none yet")
+        tiles += site._stat("Chosen trial", "none yet")
     else:
         spread = best.get("seed_spread")
         detail = (
@@ -223,7 +257,7 @@ def _overview(status: dict[str, Any], up: str | None, ended: str = "") -> str:
             else ""
         )
         tiles += site._stat(
-            "Best trial",
+            "Chosen trial",
             f'trial <a href="trials.html#trial-{best["number"]}">{best["number"]}</a>, '
             f"score {_score_text(best.get('score'))}",
             escape(detail),
@@ -260,7 +294,13 @@ def _overview(status: dict[str, Any], up: str | None, ended: str = "") -> str:
     )
     points = [(t["number"], float(t["score"])) for t in _finished(status)]
     chart = sweep_charts.best_over_trials(_best_title(points), points)
-    return head + f'<div class="stats">{tiles}</div>' + alerts + f'<div class="charts wide">{chart}</div>'
+    return (
+        head
+        + f'<div class="stats">{tiles}</div>'
+        + alerts
+        + _choice_html(status)
+        + f'<div class="charts wide">{chart}</div>'
+    )
 
 
 def _seeds_text(count: int) -> str:
@@ -355,7 +395,8 @@ def _trials(folder: Path, status: dict[str, Any], seen: set[str]) -> str:
 
 def _charts(status: dict[str, Any]) -> str:
     done = _finished(status)
-    best = status.get("best")
+    chosen = _best(status)
+    best = None if chosen is None else chosen["number"]
     parts = []
     names = _setting_names(status)
     for name in names:

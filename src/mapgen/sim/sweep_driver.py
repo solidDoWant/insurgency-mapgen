@@ -49,6 +49,7 @@ from mapgen.sim.sweep import (
     settings_for,
     trial_declaration,
 )
+from mapgen.sim.sweep_choice import choose
 from mapgen.sim.sweep_stats import trial_stats
 from mapgen.sim.trainer import TrainConfig
 
@@ -467,7 +468,7 @@ class SweepDriver:
             frozen = self.study.get_trials(deepcopy=True)
         rows = [self._row(t) for t in frozen]
         done = [t for t in frozen if t.state == TrialState.COMPLETE]
-        best = max(done, key=lambda t: (t.value or 0.0, -t.number), default=None)
+        choice = choose(rows)
         elapsed = self.elapsed_before + time.monotonic() - self.began
         spent = [
             float(t.user_attrs.get("seconds", 0.0))
@@ -484,7 +485,9 @@ class SweepDriver:
             "seeds": list(self.config.seeds),
             "stopped_because": self.stopped_because,
             "trials": rows,
-            "best": None if best is None else best.number,
+            "best": choice["chosen"],
+            "top": choice["top"],
+            "choice_reason": choice["reason"],
             "elapsed_seconds": round(elapsed, 3),
             "remaining_seconds": None if remaining is None else round(remaining, 3),
             "gpu": self.gpu(),

@@ -135,7 +135,7 @@ Pages, all drawn from `status.json` and the seed run folders:
 
 | Page | Content |
 | --- | --- |
-| `index.html` | Trials done, running, pruned and failed; the best trial with its seed spread; elapsed time and an estimate of the time left; the GPU state; the best score over trials. |
+| `index.html` | Trials done, running, pruned and failed; the chosen trial with its seed spread, why it was chosen, and for each size setting the larger value against the smaller one (score, noise band, and whether the larger won or tied); elapsed time and an estimate of the time left; the GPU state; the best score over trials. |
 | `trials.html` | Every trial: its settings, score, mean ± spread over its seeds, status, why it was pruned, and links to the run pages of each seed. Click a column name to sort. Tick trials to compare. |
 | `charts.html` | Parameter importance (Optuna PED-ANOVA, stored in `status.json`) and the score against each setting. |
 | `compare.html` | Pick two or more trials (`?t=1,3,6` or the ticks of the trials page): the exam numbers on the hold-out maps (mean over seeds) and the learning curves side by side. |
