@@ -1972,6 +1972,15 @@ def test_a_round_that_ends_mid_run_resumes_at_the_step_it_cut_short() -> None:
     assert begin.index("MeasureClearStep();") < begin.index("g_measureTry = g_measureResume;")
 
 
+def test_an_aim_range_try_cut_by_a_round_end_resumes_at_that_try() -> None:
+    # The aim-distance step outlasts a round: starting it over each round never reaches its late modes.
+    reset = _function(_measure_source(), "MeasureReset")
+    assert "int first = g_measureTry;" in reset
+    loop = reset[reset.index("while (") : reset.index("{", reset.index("while ("))]
+    assert loop.startswith("while (!g_tryRange[g_measureTry] && ")
+    assert reset.index("int first = g_measureTry;") < reset.index("g_measureResume = first;")
+
+
 def test_the_slide_state_is_bit_0x40_of_the_player_flags() -> None:
     # The Insurgency player has no slide-state netprop of its own: the slide is a bit of m_iPlayerFlags.
     measure = _measure_source()

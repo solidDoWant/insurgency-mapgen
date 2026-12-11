@@ -743,13 +743,15 @@ bool Measuring()
 
 // Forgets the running measurement. A round that ends mid-run restarts the plugin here; the next round
 // resumes at the first try of the step that was cut short, so the steps that ended are not run again.
+// An aim-distance try resumes at the try itself: its step (one try per wall and mode) outlasts a
+// round, and each of its tries logs its own shots, so the tries that ended need no second run.
 void MeasureReset()
 {
     g_measureResume = 0;
     if (g_measureClient != 0 && g_measureState != MEASURE_DONE && g_measureTry < g_measureTries)
     {
         int first = g_measureTry;
-        while (first > 0 && MeasureSameStep(first - 1, g_measureTry))
+        while (!g_tryRange[g_measureTry] && first > 0 && MeasureSameStep(first - 1, g_measureTry))
         {
             first--;
         }
@@ -4079,8 +4081,9 @@ public void MeasureAimRangeDamage(int victim, int attacker, int inflictor, float
         GetClientUserId(attacker), g_tryWeapon[t], g_rangeDistance[wall], g_rangeOffset[shot][0], g_rangeOffset[shot][1],
         damagePosition[0], damagePosition[1], damagePosition[2], eye[0], eye[1], eye[2], g_rangeView[0], g_rangeView[1],
         RoundTime());
-    // The eye the bullet left from, read at the press before the command moved the puppet. It has a
-    // line of its own, after the shot's line: a reader that does not know it skips it.
+    // The eye at the press, before the command moved the puppet: with the eye at the strike it gives
+    // the step a moving puppet took. It has a line of its own, after the shot's line: a reader that
+    // does not know it skips it.
     LogToGame("mapgen_puppet aim_range_fire eye=%.2f,%.2f,%.2f", g_rangeFireEye[0], g_rangeFireEye[1], g_rangeFireEye[2]);
     LogToGame("mapgen_puppet aim_range_tick weapon=%s distance=%d fire_tick=%d tick=%d",
         g_tryWeapon[t], g_rangeDistance[wall], g_rangeFireTick, GetGameTickCount());
