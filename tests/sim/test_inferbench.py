@@ -45,3 +45,13 @@ def test_the_scripted_team_is_timed_per_level_and_per_tick_on_two_threads(
 
 def test_a_tick_over_the_budget_exits_non_zero(sim_map_file: Path) -> None:
     assert main(["sim", "infer-bench", str(sim_map_file), "--repetitions", "3", "--budget-ms", "0.000001"]) == 1
+
+
+def test_the_team_size_option_times_a_larger_team_and_stops_at_the_servers_maximum(
+    sim_map_file: Path, tmp_path: Path
+) -> None:
+    out = tmp_path / "bench25.json"
+    args = ["sim", "infer-bench", str(sim_map_file), "--repetitions", "2", "--budget-ms", "100000"]
+    assert main([*args, "--team-size", "25", "--out", str(out)]) == 0
+    assert json.loads(out.read_bytes())["team_size"] == 25
+    assert main([*args, "--team-size", "26"]) == 1

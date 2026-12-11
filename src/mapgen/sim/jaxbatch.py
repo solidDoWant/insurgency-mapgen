@@ -70,7 +70,7 @@ import networkx as nx
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import fireperception, jaxcache, ladders
+from mapgen.sim import fireperception, jaxcache, jaxsuppression, ladders
 from mapgen.sim.checkpoint import OUTCOMES, CheckpointRules, counterattack_clock, round_limit
 from mapgen.sim.checkpoint import SCHEMA_NAME as RULES_SCHEMA_NAME
 from mapgen.sim.checkpoint import SCHEMA_VERSION as RULES_SCHEMA_VERSION
@@ -1590,6 +1590,7 @@ class JaxEngagement:
         armour: Sequence[float] | None = None,
         bullet_weapons: Sequence[str] | None = None,
         theater: str = "stock",
+        suppression: bool = False,
     ) -> None:
         known = {name for name, _ in params.base_rate}
         for weapon in weapons:
@@ -1627,7 +1628,12 @@ class JaxEngagement:
                 raise ValueError("bullet damage needs guns and no kits to change to")
             if any(g.cycle is None for g in guns):
                 raise ValueError("bullet damage needs every gun's cycle")
-            self._bullets = BulletHits(bullet_weapons, [float(g.cycle or 0.0) for g in guns], theater=theater)
+            self._bullets = BulletHits(
+                bullet_weapons, [float(g.cycle or 0.0) for g in guns], theater=theater, suppression=suppression
+            )
+        elif suppression:
+            raise ValueError("suppression needs bullet damage")
+        self.suppression = suppression
 
     def setup(self, batch: JaxBatch) -> State:
         count = len(batch.agents)
@@ -1659,6 +1665,10 @@ class JaxEngagement:
         if self._bullets is not None:
             # The hit group each shooter aims at (`mapgen.sim.bullet_damage.HIT_GROUPS`); a policy may write it.
             own["aim_group"] = self._bullets.initial_aim(rounds, count)
+            if self.suppression:
+                # Published for the policies: each agent's level, 0 to 100.
+                batch.state["suppression"] = np.zeros((rounds, count), dtype=np.float32)
+                own["suppression_hold"] = np.zeros((rounds, count), dtype=np.float32)
             self._stance = jnp.asarray(
                 [2 if spec.gait == "prone" else int(spec.gait == "crouch") for spec in batch.agents]
             )
@@ -1724,10 +1734,20 @@ class JaxEngagement:
         direct = shot[:, None] & (jnp.arange(count)[None, :] == nearest[:, None])
         core = {**core, "fired_at": jnp.where(has & ~core["round_over"], nearest, -1).astype(jnp.int32)}
         if self._bullets is not None:
-            core, hits, direct = self._bullet_hits(
+            core, hits, direct, gained = self._bullet_hits(
                 core, own, key=key, guns=guns, tables=tables, has=has, target=nearest, distance=d, blind=blind
             )
             after["aim_group"] = own["aim_group"]
+            if gained is not None:
+                # A dead agent starts again at 0 when it respawns.
+                alive = core["alive"]
+                level, after["suppression_hold"] = jaxsuppression.step(
+                    jnp.where(alive, core["suppression"], 0.0),
+                    jnp.where(alive, own["suppression_hold"], 0.0),
+                    jnp.where(alive, gained, 0.0),
+                    TICK,
+                )
+                core = {**core, "suppression": level}
         if self._guns is None:
             alive = core["alive"] & ~hits
             after["kills"] = own["kills"] + self._kills_of(direct, core["alive"], alive)
@@ -1771,7 +1791,7 @@ class JaxEngagement:
         target: Any,
         distance: Any,
         blind: Any = None,
-    ) -> tuple[State, Any, Any]:
+    ) -> tuple[State, Any, Any, Any]:
         """The switch's direct hits: each round fired at the nearest target takes read health; a target at 0
         dies. Gives the core with the new health, who died (A) and which shooter reached which agent (A x A)."""
         assert self._bullets is not None
@@ -1779,7 +1799,7 @@ class JaxEngagement:
         fired = has & ~core["round_over"]
         crouched = self._crouch_only[core["area_index"]]
         stance = jnp.where(crouched & (self._stance == 0), 1, self._stance)
-        lost, landed = self._bullets.tick(
+        lost, landed, gained = self._bullets.tick(
             key=key,
             shots=jnp.where(fired, guns["shots"], 0),
             target=target,
@@ -1792,7 +1812,7 @@ class JaxEngagement:
         health = jnp.maximum(core["health"] - lost, 0.0)
         died = core["alive"] & (health <= 0.0)
         direct = (fired & (landed > 0))[:, None] & (jnp.arange(count)[None, :] == target[:, None])
-        return {**core, "health": health}, died, direct
+        return {**core, "health": health}, died, direct, gained
 
     def _kills_of(self, reached: Any, before: Any, after: Any) -> Any:
         """The enemies each shooter killed this tick (A): `reached` (S x J) is who each shooter's rounds hit. An
@@ -1840,7 +1860,14 @@ class JaxEngagement:
         return alive & (draws < hit_enemy), alive & (draws < hit_mate)
 
     def trace_key(self) -> Hashable:
-        return (len(self.weapons), self._guns is not None, self.ammo_noise, self.racking, self.armour)
+        return (
+            len(self.weapons),
+            self._guns is not None,
+            self.ammo_noise,
+            self.racking,
+            self.armour,
+            self.suppression,
+        )
 
 
 def agent_squared_distances(positions: Any) -> Any:
@@ -2120,6 +2147,7 @@ class JaxPolicies:
             ammo_estimate=core["ammo_estimate"][players],
             magazines=core["magazines"][players],
             racking=core["racking"][players],
+            suppression=core["suppression"][players] if "suppression" in core else None,
             event_kind=events.get("event_kind"),
             event_time=events.get("event_time"),
             event_position=events.get("event_position"),

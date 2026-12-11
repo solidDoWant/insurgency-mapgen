@@ -127,7 +127,8 @@ class AmmoNoise:
     Players see no exact count in the game; they count their shots. Each round fired moves the estimate
     by one round plus a random error with a standard deviation of `shot + under_fire * (shot at) +
     per_burst_round * (rounds already fired in this burst)`; the errors of the rounds of one tick add as
-    independent errors. A reload gives the player the new count. The values are interim until calibration
+    independent errors; with `per_second` above 0 the error also grows with the time since the count was last
+    known. A reload gives the player the new count. The values are interim until calibration
     fits them.
     """
 
@@ -137,9 +138,13 @@ class AmmoNoise:
     under_fire: float = 0.2
     # Extra standard deviation for each round already fired in the current burst.
     per_burst_round: float = 0.01
+    # Standard deviation, in rounds, that the error grows by over one second (the errors of the seconds
+    # add as independent errors, so it grows with the square root of the time) since the last reload or
+    # respawn gave the player the true count. 0 (the default) keeps the error a function of the shots only.
+    per_second: float = 0.0
 
     def __post_init__(self) -> None:
-        for name in ("shot", "under_fire", "per_burst_round"):
+        for name in ("shot", "under_fire", "per_burst_round", "per_second"):
             value = getattr(self, name)
             if not (math.isfinite(value) and value >= 0.0):
                 raise SettingsError(f"{name} must be a finite number of at least 0, not {value!r}")

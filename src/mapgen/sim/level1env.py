@@ -61,7 +61,6 @@ from mapgen.sim.jaxskills import (
 )
 from mapgen.sim.kits import attacker_weapons, kit_guns
 from mapgen.sim.level0env import MIN_START_SEPARATION
-from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.map import SimMap, SimStage, SimZone
 from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
 from mapgen.sim.regionmap import region_sim_map
@@ -434,22 +433,23 @@ class Level1Env:
     def _remembered(self, players: np.ndarray[Any, Any], opponents: np.ndarray[Any, Any]) -> dict[str, Any]:
         """The enemy slots of each of `players`, newest sighting first (ties by agent number).
 
-        A sighting is the player's own, or a teammate's once `SHARE_DELAY` has passed since the teammate saw it.
+        A sighting is the player's own, or a teammate's newest one that is at least `SHARE_DELAY` old.
         `enemy_in_sight` is true for an enemy the player itself sees now."""
         memory = self.batch.hook_state[self.batch.hooks.index(self._memory)]
         enemies = np.flatnonzero(opponents)
         tick = np.asarray(memory["last_tick"])[:, players][:, :, enemies]  # R x P x E: the mates' own sightings
         where = np.asarray(memory["last_position"])[:, players][:, :, enemies]
         now = int(self.batch.tick)
-        delay = max(1, round(SHARE_DELAY / TICK))
         count = len(players)
-        told = np.where((tick != NEVER) & (now - tick >= delay), tick, NEVER)  # what a teammate may pass on
+        told = np.asarray(memory["arrived_tick"])[:, players][:, :, enemies]  # what a teammate may pass on
+        told_where = np.asarray(memory["arrived_position"])[:, players][:, :, enemies]
         own = np.eye(count, dtype=bool)[None, :, :, None]
         # R x P (hearer) x P (teller) x E: the hearer's own sighting, or a teammate's that has had time to arrive.
         heard = np.where(own, tick[:, None, :, :], told[:, None, :, :])
         teller = np.argmax(heard, axis=2)  # the first teller on a tie
         last = np.take_along_axis(heard, teller[:, :, None, :], axis=2)[:, :, 0]
-        where = np.take_along_axis(where[:, None], teller[:, :, None, :, None], axis=2)[:, :, 0]
+        heard_where = np.where(own[..., None], where[:, None], told_where[:, None])
+        where = np.take_along_axis(heard_where, teller[:, :, None, :, None], axis=2)[:, :, 0]
         in_sight = (tick == now) & (last == tick)
         order = np.argsort(-last, axis=-1, kind="stable")
         last = np.take_along_axis(last, order, axis=-1)

@@ -313,6 +313,9 @@ class TrainConfig(BaseModel):
     level2_holdout_maps: tuple[str, ...] = ()
     level2_attackers: int = Field(default=6, ge=1)
     level2_defenders: int = Field(default=6, ge=1)
+    # The most bots a level-2 team may have. 16 is the team of the inference budget; the owner's servers run up
+    # to 25, which needs the budget to hold for 25 bots (`mapgen sim infer-bench --team-size 25`).
+    max_team_bots: int = Field(default=16, ge=1, le=25)
     level2_rounds: int = Field(default=4, ge=1)
     level2_seconds: float = Field(default=60.0, gt=0)
     level2_exam_rounds: int = Field(default=4, ge=1)
@@ -325,6 +328,8 @@ class TrainConfig(BaseModel):
     def _one_region_folder(self) -> TrainConfig:
         if self.corpus is not None and self.region_files is not None:
             raise ValueError("set corpus or region_files, not both")
+        if max(self.level2_attackers, self.level2_defenders) > self.max_team_bots:
+            raise ValueError(f"level2_attackers and level2_defenders are at most max_team_bots ({self.max_team_bots})")
         return self
 
     @property
