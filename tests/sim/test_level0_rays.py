@@ -10,7 +10,7 @@ import pytest
 from mapgen.sim import level0env, rays
 from mapgen.sim.hullfield import STEP_HEIGHT, HullField, build_field
 from mapgen.sim.jaxmotor import idle_intents
-from mapgen.sim.trainer import FEATURES, features
+from mapgen.sim.trainer import FEATURES, TrainConfig, features
 from tests.sim.test_hullfield import BOX, GROUND, _boxes
 
 N = 8
@@ -74,6 +74,14 @@ def test_the_default_ring_meets_the_trace_budget() -> None:
     assert rays.traces_per_second(16, 2) == 7680
     assert rays.traces_per_second(16, 2) < rays.TRACE_BUDGET
     assert rays.traces_per_second(16, 1) > rays.TRACE_BUDGET
+
+
+def test_the_default_ray_setting_is_32_rays_refresh_8_step_32_without_crouch() -> None:
+    for config in (level0env.Level0Config(), TrainConfig()):
+        assert (config.ray_refresh, config.ray_step, config.ray_crouch) == (8, 32.0, False)
+        assert config.rays == 0
+    assert rays.traces_per_second(32, 8, crouch=False) == 2560
+    assert rays.traces_per_second(32, 8, crouch=False) < rays.TRACE_BUDGET
 
 
 def test_a_ring_adds_its_runs_to_the_features_and_none_leaves_them_as_before() -> None:
@@ -147,8 +155,10 @@ def test_a_ring_without_the_crouched_hull_reads_the_same_distance_and_no_low_run
     assert not np.asarray(stand[2]).any()
 
 
-def test_the_cheaper_ray_settings_reach_the_state_and_default_to_the_full_ring() -> None:
-    full, _ = level0env.reset(jax.random.key(0), level0env.Level0Config(batch=2, rays=N))
+def test_the_ray_cost_settings_reach_the_state() -> None:
+    full, _ = level0env.reset(
+        jax.random.key(0), level0env.Level0Config(batch=2, rays=N, ray_step=rays.STEP, ray_crouch=True)
+    )
     cheap, _ = level0env.reset(
         jax.random.key(0), level0env.Level0Config(batch=2, rays=N, ray_step=48.0, ray_crouch=False)
     )

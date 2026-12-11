@@ -16,7 +16,9 @@ Budget in the game. Each ray is an engine trace there, and the game logic runs o
 second are `rays x TRACES_PER_RAY x refreshes per second x bots`, where a ray costs one trace per hull height
 plus one for its floor sample. The target is under `TRACE_BUDGET` for `BOTS` bots. Level 0 decides at 10 Hz;
 `ray_refresh` = k refreshes 1/k of the ring on each decision (slots `j` with `j % k == step % k`), and the other
-slots keep their last values. Training uses the same pattern. 16 rays at k = 2 is 16 x 3 x 5 x 32 = 7,680.
+slots keep their last values. Training uses the same pattern.
+The default setting (32 rays, k = 8, no crouch hull, so 2 traces a ray) is 32 x 2 x 1.25 x 32 = 2,560. With the
+crouch hull, 16 rays at k = 2 is 16 x 3 x 5 x 32 = 7,680.
 """
 
 from __future__ import annotations
@@ -41,9 +43,11 @@ TRACE_BUDGET: Final = 10_000
 DECISIONS_PER_SECOND: Final = 10
 
 
-def traces_per_second(rays: int, refresh: int, bots: int = BOTS) -> float:
-    """Engine traces per second for `bots` bots with a ring of `rays` refreshed in `refresh` parts."""
-    return rays * TRACES_PER_RAY * DECISIONS_PER_SECOND / refresh * bots
+def traces_per_second(rays: int, refresh: int, bots: int = BOTS, crouch: bool = True) -> float:
+    """Engine traces per second for `bots` bots with a ring of `rays` refreshed in `refresh` parts. Without
+    `crouch` a ray costs one trace less (no crouched hull)."""
+    per_ray = TRACES_PER_RAY if crouch else TRACES_PER_RAY - 1
+    return rays * per_ray * DECISIONS_PER_SECOND / refresh * bots
 
 
 def ray_features(rays: int) -> int:
