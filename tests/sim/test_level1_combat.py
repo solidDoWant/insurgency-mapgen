@@ -130,3 +130,41 @@ def test_nobody_respawns_with_the_switch_off() -> None:
 def test_a_run_without_combat_has_no_ammunition() -> None:
     env = _env(MANY, combat=False)
     assert (np.asarray(env.observation().ammo) == 0).all()
+
+
+def test_the_ammo_a_learner_sees_is_its_own_estimate_not_the_true_count() -> None:
+    env = _env(MANY, opponents="shooting")
+    index = env.batch.hooks.index(env._engagement)
+    state = dict(env.batch.hook_state[index])
+    estimate = np.asarray(state["gun_estimate"]).copy()
+    estimate[:] = 17.5
+    state["gun_estimate"] = estimate
+    env.batch.hook_state[index] = state
+    seen = np.asarray(env.observation().ammo)
+    assert (seen == 17.5).all()
+    assert (seen != np.asarray(state["gun_clip"])[:, : seen.shape[1]]).any()
+
+
+def test_a_learner_sees_where_its_teammates_are_and_what_they_are_doing() -> None:
+    env = _env(MANY)
+    env.step(None)
+    obs = env.observation()
+    rounds, learners = np.asarray(obs.alive).shape
+    assert np.asarray(obs.ally_position).shape == (rounds, learners, learners, 3)
+    mask = np.asarray(obs.ally_mask)
+    assert not mask[:, np.arange(learners), np.arange(learners)].any()  # never itself
+    assert mask.sum() == rounds * learners * (learners - 1)
+    position = np.asarray(obs.position)
+    expected = position[:, 1, :] - position[:, 0, :]
+    assert np.allclose(np.asarray(obs.ally_position)[:, 0, 1], expected)  # relative to the viewer
+    assert np.array_equal(np.asarray(obs.ally_goal_kind)[:, 0, 1], np.asarray(obs.goal_kind)[:, 1])
+    assert np.array_equal(np.asarray(obs.ally_sees_enemy)[:, 0, 1], np.asarray(obs.sees_enemy)[:, 1])
+
+
+def test_a_dead_teammate_is_marked_dead_and_does_not_report_a_sighting() -> None:
+    env = _env(MANY)
+    _kill_first_learner(env)
+    obs = env.observation()
+    assert not np.asarray(obs.ally_alive)[:, 1, 0].any()
+    assert not np.asarray(obs.ally_sees_enemy)[:, 1, 0].any()
+    assert np.asarray(obs.ally_alive)[:, 0, 1].all()
