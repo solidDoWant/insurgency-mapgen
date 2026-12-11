@@ -90,10 +90,17 @@ class MeshTriangles:
     sheet: npt.NDArray[np.bool_]
 
 
-def mesh_triangles(mesh: CollisionMesh) -> MeshTriangles:
-    """The triangles of `mesh` and their bounds, for `build_field`."""
-    tri = np.asarray(mesh.vertices, np.float64)[np.asarray(mesh.faces)]
-    return MeshTriangles(tri, tri.min(axis=1), tri.max(axis=1), np.asarray(mesh.sheet_faces, np.bool_))
+def mesh_triangles(mesh: CollisionMesh, *, honour_no_hull: bool = False) -> MeshTriangles:
+    """The triangles of `mesh` and their bounds, for `build_field`. With `honour_no_hull`, the faces a player falls
+    through (`CollisionMesh.no_floor_faces`, the displacements flagged "no hull collision") are left out, so
+    the hull walks through them; by default they count as solid ground."""
+    faces = np.asarray(mesh.faces)
+    sheets = np.asarray(mesh.sheet_faces, np.bool_)
+    if honour_no_hull:
+        keep = ~np.asarray(mesh.no_floor_faces, np.bool_)
+        faces, sheets = faces[keep], sheets[keep]
+    tri = np.asarray(mesh.vertices, np.float64)[faces]
+    return MeshTriangles(tri, tri.min(axis=1), tri.max(axis=1), sheets)
 
 
 @dataclass(frozen=True)

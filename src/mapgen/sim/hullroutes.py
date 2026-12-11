@@ -451,9 +451,10 @@ def _walk_tiles(
         failed = [[k for k in missed if not passes[k]] for missed in failed]
 
 
-def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]]:
+def blocked_links(sim: SimMap, mesh: CollisionMesh, *, honour_no_hull: bool = False) -> frozenset[tuple[int, int]]:
     """The links (source, target area ids) of `sim` a standing hull does not pass (`hullfield.link_passable`),
-    on fields over tiles of the map."""
+    on fields over tiles of the map. With `honour_no_hull`, a displacement a player falls through is not ground
+    (see `hullfield.mesh_triangles`)."""
     pairs = sorted({(e.source, e.target) for e in sim.edges})
     if not pairs:
         return frozenset()
@@ -473,7 +474,7 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]
         tiles.setdefault(key, []).append(k)
     passes = np.zeros(len(pairs), np.bool_)
     sources, targets = [areas[a] for a, _ in pairs], [areas[b] for _, b in pairs]
-    triangles = hullfield.mesh_triangles(mesh)
+    triangles = hullfield.mesh_triangles(mesh, honour_no_hull=honour_no_hull)
     shared: hullfield.TileHits | None = None
     filling: list[tuple[list[int], int, float, hullfield.FieldHits]] = []
     pending: list[_Tile] = []
