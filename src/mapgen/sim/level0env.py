@@ -304,6 +304,7 @@ class Observation(NamedTuple):
     # With a gun (`Level0Config.guns` is not `off`; else None, so the observation is as without a gun):
     ammo_estimate: Any = None  # the bot's own count of the rounds in its gun, never the true one
     reloading: Any = None  # a reload is under way
+    shot_wait: Any = None  # seconds until the gun can fire its next round (0: ready)
     magazines: Any = None  # the carried magazines that hold rounds (the loose rounds of a round-by-round weapon)
 
 
@@ -967,7 +968,12 @@ def _gun_observation(state: Level0State) -> dict[str, Any]:
     if state.gun is None:
         return {}
     estimate, reloading, magazines = level0guns.observe(state.gun_table, state.gun)
-    return {"ammo_estimate": estimate, "reloading": reloading, "magazines": magazines}
+    return {
+        "ammo_estimate": estimate,
+        "reloading": reloading,
+        "magazines": magazines,
+        "shot_wait": level0guns.shot_wait(state.gun),
+    }
 
 
 def _gun_fields(config: Level0Config) -> dict[str, Any]:

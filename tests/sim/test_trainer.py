@@ -405,7 +405,7 @@ def test_the_senses_switch_widens_the_network_input_and_the_default_keeps_it() -
     obs = jax.tree.map(lambda a: a[0], played.observations)
     assert trainer.features(obs).shape[-1] == trainer.feature_count() == trainer.FEATURES
     wide = trainer.features(obs, True)
-    assert wide.shape[-1] == trainer.feature_count(True) == trainer.FEATURES + 7
+    assert wide.shape[-1] == trainer.feature_count(True) == trainer.FEATURES + 11
     assert np.array_equal(np.asarray(wide[..., : trainer.FEATURES]), np.asarray(trainer.features(obs)))
 
 
