@@ -200,6 +200,9 @@ class TrainConfig(BaseModel):
     grenade_lr_decay_iterations: int | None = Field(default=None, ge=0)
     target_kl: float | None = Field(default=None, gt=0)
     value_clip: float | None = Field(default=None, gt=0)
+    # Cloning steps of the aim stage's own warm start (None: four times `bc_steps`; 0: none). Aim starts from a
+    # policy that learned to walk and never saw a target, so it needs more steps than movement's own cloning.
+    aim_bc_steps: int | None = Field(default=None, ge=0)
     initial_log_std: float = -1.5
     # A floor on the move noise's log standard deviation, so the policy keeps exploring (None: no floor).
     # It never applies to the view-angle head.
