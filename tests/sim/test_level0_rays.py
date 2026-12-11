@@ -158,3 +158,29 @@ def test_the_cheaper_ray_settings_reach_the_state_and_default_to_the_full_ring()
     assert cheap.ray_heights.shape == (1,)
     with pytest.raises(level0env.Level0EnvError):
         level0env.Level0Config(rays=N, ray_step=20.0)
+
+
+def test_a_reset_casts_the_ring_once_not_once_per_setup_draw(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = level0env.Level0Config(batch=2, rays=N, ray_refresh=2)
+    calls: list[int] = []
+    real = rays.cast
+
+    def counting(*args: Any, **kwargs: Any) -> Any:
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(rays, "cast", counting)
+    jax.jit(lambda k: level0env.reset_counted(k, config)[0]).lower(jax.random.key(1))
+    assert len(calls) == 1
+    calls.clear()
+    jax.jit(lambda k: level0env.reset_counted(k, config, lambda s, _: s)[0]).lower(jax.random.key(1))
+    assert len(calls) == level0env.SETUP_ATTEMPTS
+
+
+def test_a_reset_ring_is_the_same_as_one_cast_on_every_draw() -> None:
+    config = level0env.Level0Config(batch=4, rays=N, ray_refresh=2)
+    key = jax.random.key(5)
+    deferred = level0env.reset_counted(key, config)[0]
+    every = level0env.reset_counted(key, config, lambda s, _: s)[0]
+    for name in ("ray_dist", "ray_floor", "ray_low"):
+        assert np.asarray(getattr(deferred, name)).tobytes() == np.asarray(getattr(every, name)).tobytes()

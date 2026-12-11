@@ -923,20 +923,19 @@ def _in_sight(state: Level0State) -> jax.Array:
     return result
 
 
-def _remember(state: Level0State, seen: jax.Array | None = None, whole_ring: bool = False) -> Level0State:
+def _remember(state: Level0State, seen: jax.Array | None = None, ring: bool | None = False) -> Level0State:
     """`state` with the target's position added to the agent's memory when it is in sight (`seen`, else
-    `_in_sight`), and unchanged when it is not: the agent knows only what it sees."""
+    `_in_sight`), and unchanged when it is not: the agent knows only what it sees. `ring`: False casts this
+    decision's share of the ring, True the whole ring (a reset), None none (the caller casts it later)."""
     if seen is None:
         seen = _in_sight(state)
     times = jnp.roll(state.seen_times, 1).at[0].set(state.time)
     points = jnp.roll(state.seen_points, 1, axis=0).at[0].set(state.motors.position[TARGET])
-    return _sweep(
-        state._replace(
-            seen_times=jnp.where(seen, times, state.seen_times),
-            seen_points=jnp.where(seen, points, state.seen_points),
-        ),
-        whole_ring,
+    state = state._replace(
+        seen_times=jnp.where(seen, times, state.seen_times),
+        seen_points=jnp.where(seen, points, state.seen_points),
     )
+    return state if ring is None else _sweep(state, ring)
 
 
 def _sweep(state: Level0State, whole_ring: bool = False) -> Level0State:
@@ -1625,6 +1624,7 @@ def reset_counted(
     An episode whose setup is not valid is drawn again, up to `SETUP_ATTEMPTS` draws; the last draw stays if
     none was valid."""
     maps = len(config.maps())
+    custom_valid = valid
     if valid is None:
 
         def valid(s: Level0State) -> jax.Array:
@@ -1632,6 +1632,9 @@ def reset_counted(
                 return jnp.ones(s.step.shape, jnp.bool_)
             return sight_share(s, config.steps) >= config.min_sight_share
 
+    # With no setup to move the bots and the default judge (which reads no ray), the ring is cast once, on the
+    # episodes kept, not on every draw.
+    defer_ring = setup is None and custom_valid is None and config.rays > 0
     draws = SETUP_ATTEMPTS
     state: Level0State | None = None
     fell = jnp.zeros(config.batch, jnp.bool_)
@@ -1643,7 +1646,7 @@ def reset_counted(
     for attempt, split_key in enumerate(jax.random.split(key, draws)):
         # The first draw uses `key` itself, so an episode that is valid at once is the one a single draw gives.
         k = key if attempt == 0 else split_key
-        drawn, drawn_fell = _draw(k, config, buckets)
+        drawn, drawn_fell = _draw(k, config, buckets, whole_ring=not defer_ring)
         # The route check judges the drawn walk: a setup may hold a bot or target still on purpose.
         walks = route_whole(drawn) & ~within_reach(drawn.route[:, 0], drawn.goal)
         apart = _apart(drawn)
@@ -1664,6 +1667,8 @@ def reset_counted(
         if not isinstance(ok, jax.core.Tracer) and bool(ok.all()):
             break
     assert state is not None
+    if defer_ring:
+        state = jax.vmap(lambda e: _sweep(e, True), in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES)(state)
     unmet = jnp.zeros(maps, jnp.int32).at[state.map_id].add((~ok).astype(jnp.int32))
     fallbacks = jnp.zeros(maps, jnp.int32).at[state.map_id].add(fell.astype(jnp.int32))
     drawn_for = jnp.stack([(buckets == i).sum() for i in range(len(RANGE_NAMES))])
@@ -1701,9 +1706,11 @@ def _buckets(key: jax.Array, config: Level0Config) -> jax.Array:
     return jnp.where(below.any(axis=1), jnp.argmax(below, axis=1), -1).astype(jnp.int32)
 
 
-def _draw(key: jax.Array, config: Level0Config, buckets: jax.Array) -> tuple[Level0State, jax.Array]:
+def _draw(
+    key: jax.Array, config: Level0Config, buckets: jax.Array, whole_ring: bool = True
+) -> tuple[Level0State, jax.Array]:
     """`config.batch` new episodes from `key` with the range bucket of each, and which of them found no area in
-    their bucket. No validity rule."""
+    their bucket. No validity rule. Without `whole_ring` the ring is left empty for the caller to cast."""
     arrays = _map_arrays(config.maps())
     hulls = _hull_arrays(config.maps(), config.region_sources, config.honour_no_hull)
     hull_heights, hull_origin = (jnp.asarray(a) for a in hullfield.pack_fields(*hulls[:3]))
@@ -1804,9 +1811,9 @@ def _draw(key: jax.Array, config: Level0Config, buckets: jax.Array) -> tuple[Lev
         ray_heights=rays.stance_heights(config.ray_crouch),
         **_gun_fields(config, jax.random.fold_in(key, 9)),
     )
-    result: Level0State = jax.vmap(lambda s: _remember(s, None, True), in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES)(
-        state
-    )
+    result: Level0State = jax.vmap(
+        lambda s: _remember(s, None, True if whole_ring else None), in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES
+    )(state)
     return result, fell_back
 
 
