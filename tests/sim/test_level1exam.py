@@ -23,6 +23,8 @@ from mapgen.sim.screen import load_sim_map
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 CONFIG = Level1Config(stage=LEVEL1_1V1.stage, rounds=6, episode_seconds=3.0)
 
+pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
+
 
 @functools.cache
 def _tables() -> ExplosiveTables:

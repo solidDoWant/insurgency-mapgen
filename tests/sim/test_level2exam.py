@@ -30,6 +30,8 @@ BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_c
 CONFIG = Level2Config(stage=LEVEL2_STAGES[1], attackers=3, defenders=3)
 BUDGET_OK = 0.5
 
+pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
+
 
 @functools.cache
 def _sim() -> SimMap:
