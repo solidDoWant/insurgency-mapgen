@@ -9,6 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 import pytest
+from flax import linen
 
 from mapgen.sim import level0env, rays, trainer
 from mapgen.sim.jaxmotor import idle_intents
@@ -37,6 +38,62 @@ def test_turning_the_ring_one_slot_turns_the_encoding_one_slot() -> None:
             encoder.apply(params, jnp.roll(ring, shift, axis=1)), jnp.roll(base, shift, axis=1), atol=1e-6
         )
     assert not np.allclose(encoder.apply(params, jnp.roll(ring, 1, axis=1)), base, atol=1e-3)
+
+
+class _ConvRing(linen.Module):
+    """The ring encoder as two `linen.Conv` layers with circular padding: the reference the encoder must match."""
+
+    @linen.compact
+    def __call__(self, ring: Any) -> Any:
+        for _ in range(2):
+            ring = linen.tanh(linen.Conv(trainer.RING_CHANNELS, (trainer.RING_KERNEL,), padding="CIRCULAR")(ring))
+        return ring
+
+
+@pytest.mark.parametrize("rays_in_ring", [4, RAYS, 32])
+def test_the_encoder_matches_a_circular_convolution_with_the_same_weights(rays_in_ring: int) -> None:
+    ring = jnp.asarray(np.random.default_rng(rays_in_ring).normal(size=(2, 5, rays_in_ring, 3)).astype(np.float32))
+    reference: Any = _ConvRing()
+    params = reference.init(jax.random.key(7), ring)
+    encoder: Any = RingEncoder()
+    # The convolution's parameters load into the encoder as they are, and the encoder makes the same ones.
+    assert jax.tree_util.tree_map(np.shape, encoder.init(jax.random.key(7), ring)) == jax.tree_util.tree_map(
+        np.shape, params
+    )
+    expected = np.asarray(reference.apply(params, ring))
+    got = np.asarray(encoder.apply(params, ring))
+    assert got.shape == expected.shape
+    assert np.allclose(got, expected, atol=1e-5)
+
+    def loss(module: Any) -> Any:
+        return lambda p, r: jnp.sum(jnp.sin(module.apply(p, r)))
+
+    want_p, want_r = jax.grad(loss(reference), argnums=(0, 1))(params, ring)
+    got_p, got_r = jax.grad(loss(encoder), argnums=(0, 1))(params, ring)
+    assert np.allclose(np.asarray(got_r), np.asarray(want_r), atol=1e-5)
+    for got_leaf, want_leaf in zip(jax.tree_util.tree_leaves(got_p), jax.tree_util.tree_leaves(want_p), strict=True):
+        assert np.allclose(np.asarray(got_leaf), np.asarray(want_leaf), atol=1e-4)
+
+
+def test_the_encoder_starts_from_the_same_weights_as_the_convolution() -> None:
+    ring = jnp.asarray(_ring())
+    a = RingEncoder().init(jax.random.key(3), ring)
+    b = _ConvRing().init(jax.random.key(3), ring)
+    for x, y in zip(jax.tree_util.tree_leaves(a), jax.tree_util.tree_leaves(b), strict=True):
+        assert np.asarray(x).tobytes() == np.asarray(y).tobytes()
+
+
+def test_the_encoders_update_compiles_without_a_convolution() -> None:
+    net: Any = Level0Net(hidden=8, rays=RAYS, ring_encoder="conv")
+    x = jnp.asarray(_input())
+    params = net.init(jax.random.key(0), x)
+
+    def loss(p: Any) -> jax.Array:
+        mean, logits, _, value = net.apply(p, x)
+        return jnp.sum(mean**2) + jnp.sum(logits**2) + jnp.sum(value**2)
+
+    hlo = jax.jit(jax.grad(loss)).lower(params).compile().as_text() or ""
+    assert "convolution(" not in hlo
 
 
 def test_conv_net_trains_one_step() -> None:
