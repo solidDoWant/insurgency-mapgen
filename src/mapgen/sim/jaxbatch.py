@@ -352,7 +352,11 @@ class JaxBatch:
         ends_on_arrival: bool = True,
         first_round: int = 0,
         bucket: Callable[[int], int] | None = None,
+        start_separation: float = 0.0,
     ) -> None:
+        """`start_separation`: when above 0, agents that choose among several routes start at least this far
+        (units, centre to centre) from each earlier agent's start where some route allows it, so no two bots
+        spawn on top of each other. 0 keeps the independent draws."""
         _check_settings(seed, rounds, first_round, time_limit, agents)
         if sim_map.ray_visibility is None:
             raise SimCoreError(f"simulator map {sim_map.map_name!r} has no ray visibility matrix")
@@ -387,13 +391,7 @@ class JaxBatch:
         self._graphs: dict[Movement, nx.DiGraph[int]] = {"human": self._graph}
         self._routes: dict[tuple[int, int, Movement], list[int] | None] = {}
         options = [[expand_route(self._graph, g.index, spec, route) for route in spec.routes] for spec in self.agents]
-        sizes = np.array([len(o) for o in options], dtype=np.int32)
-
-        def choose_one(key: Any) -> Any:
-            return jax.random.randint(jax.random.fold_in(key, 0), (count,), 0, sizes)
-
-        choose = jax.vmap(choose_one)
-        chosen = np.asarray(choose(jnp.asarray(self.keys)))
+        chosen = self._chosen(options, start_separation)
         self.paths = [[options[a][int(c)] for a, c in enumerate(row)] for row in chosen]
 
         self._tables(sim_map)
@@ -466,6 +464,38 @@ class JaxBatch:
         }
         self._jit_finish = self._tick_fn("finish", lambda: self._finish, (0, None))
         self.state = self._host(self._jit_place(self.state))
+
+    def _chosen(self, options: Sequence[Sequence[Sequence[int]]], separation: float) -> Any:
+        """Each round's route index per agent: independent draws from the round's key, then `_apart`."""
+        sizes = np.array([len(o) for o in options], dtype=np.int32)
+        count = len(options)
+
+        def choose_one(key: Any) -> Any:
+            return jax.random.randint(jax.random.fold_in(key, 0), (count,), 0, sizes)
+
+        chosen = np.asarray(jax.vmap(choose_one)(jnp.asarray(self.keys)))
+        return self._apart(options, chosen, separation) if separation > 0.0 else chosen
+
+    def _apart(self, options: Sequence[Sequence[Sequence[int]]], chosen: Any, separation: float) -> Any:
+        """`chosen` (one route index per round and agent) with each agent whose start is within `separation` of an
+        earlier-placed agent's start in its round given another route. The placing order and the new route are drawn
+        from the round's seed; an agent with no route far enough keeps its own."""
+        centers = {a.id: np.asarray(a.center, np.float64) for a in self.sim_map.areas}
+        starts = [np.stack([centers[route[0]] for route in routes]) for routes in options]
+        result = chosen.copy()
+        for r, key in enumerate(self.keys):
+            rng = np.random.default_rng(np.random.SeedSequence([int(key[0]), int(key[1]), 5]))
+            placed: list[Any] = []
+            # A random order, so no team is the one that gives way.
+            for a in rng.permutation(len(starts)):
+                options_at = starts[a]
+                if placed:
+                    near = np.linalg.norm(options_at[:, None] - np.stack(placed)[None], axis=-1).min(axis=1)
+                    free = np.flatnonzero(near >= separation)
+                    if near[result[r, a]] < separation and len(free):
+                        result[r, a] = free[rng.integers(len(free))]
+                placed.append(options_at[result[r, a]])
+        return result
 
     def _tick_fn(self, name: Hashable, build: Callable[[], Callable[..., Any]], in_axes: Any) -> Callable[..., Any]:
         """One step of `step`, `build()` mapped over the rounds and jitted.

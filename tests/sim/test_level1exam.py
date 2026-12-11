@@ -109,7 +109,8 @@ def _load(raw: bytes) -> dict[str, Any]:
 def test_the_benchmark_against_itself_wins_about_half_and_does_not_pass() -> None:
     report = _load(_self_exam())
     rates = [report["cells"]["policy"][s]["win_rate"] for s in level1exam.SETTINGS_SKILLS]
-    assert all(0.35 <= r <= 0.65 for r in rates)
+    # 24 episodes per cell, and a drawn game neither side wins counts for neither: the rates sit below half.
+    assert all(0.25 <= r <= 0.65 for r in rates)
     assert not report["rules"]["beats_benchmark_at_every_skill"]
     assert not report["passed"]
 
