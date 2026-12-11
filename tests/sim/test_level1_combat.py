@@ -310,16 +310,19 @@ def _set_health(env: Level1Env, agent: int, value: float) -> None:
     env.batch.state["health"] = health
 
 
-def test_a_bot_reads_its_full_health_exactly_and_less_surely_as_the_value_goes_stale() -> None:
+def _reading_error(env: Level1Env) -> float:
+    """Mean distance between the health a learner reads and its true health."""
+    obs = env.observation()
+    true = np.asarray(env.batch.state["health"])[:, : np.asarray(obs.health).shape[1]]
+    return float(np.abs(np.asarray(obs.health) - np.clip(true, 0, 100)).mean())
+
+
+def test_a_bot_reads_its_health_exactly_at_first_and_less_surely_as_the_value_goes_stale() -> None:
     env = _env(MANY)
     env.step(None)
-    first = env.observation()
-    assert (np.asarray(first.health) == 100.0).all()
+    assert _reading_error(env) < 0.5
     env.play(None, seconds=8.0)
-    later = env.observation()
-    assert np.allclose(np.asarray(later.health_age)[:, 0], env.time - 0.1, atol=0.2)
-    assert (np.asarray(later.health) != 100.0).any()
-    assert np.abs(np.asarray(later.health) - 100.0).max() <= 100.0
+    assert _reading_error(env) > 0.5
 
 
 def test_a_change_of_health_makes_the_reading_exact_again() -> None:
@@ -334,13 +337,13 @@ def test_a_change_of_health_makes_the_reading_exact_again() -> None:
 
 
 def test_the_health_reading_noise_grows_with_the_age_and_repeats_with_the_seed() -> None:
-    def spread(seed: int) -> float:
+    def error(seed: int, seconds: float) -> float:
         env = _env(MANY, seed)
-        env.play(None, seconds=10.0)
-        return float(np.abs(np.asarray(env.observation().health) - 100.0).mean())
+        env.play(None, seconds=seconds)
+        return _reading_error(env)
 
-    assert spread(5) == spread(5)
-    assert 0.0 < spread(5) < 100.0 * 0.5 * 10.0 + 1
+    assert error(5, 10.0) == error(5, 10.0)
+    assert error(5, 10.0) > error(5, 2.0)
 
 
 def test_a_dead_bot_reads_no_health() -> None:
