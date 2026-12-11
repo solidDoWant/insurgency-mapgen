@@ -28,14 +28,21 @@ Sources of the filled values:
 
 Spread, pellets, the range cutoff and the friendly-fire factor (`Gun.spread`, `Gun.pellets`, `Gun.cutoff`,
 `Gun.friendly`) shape where a round goes besides the target (`mapgen.sim.jaxguns.stray_chances`). The table
-keeps them at their defaults: the engine multiplies the theater ``ballistics/spread`` by a spread factor that
-is not measured yet, the pellet count is the ammunition's ``bulletcount``, which the values file does not
-hold, whether ``ballistics/maxrange`` stops a bullet is not measured, and the friendly-fire factor has no
-theater key.
+keeps them at their defaults; `measured_spreads` gives the table with the spread and pellet count of the
+weapons the operator measured (a run's ``weapon_spread`` setting, off by default, selects it). For those
+weapons the spread is the theater ``ballistics/spread`` in degrees, as radians, with a spread factor of 1:
+the wall test showed the same cone in every stance, speed and sights state, and a per-axis standard deviation
+of about 0.41 times the theater value, which is two uniform draws on a range of one, times the value. The
+theater value is the cone's edge. Weapons with no measurement (every weapon not in `MEASURED_SPREAD_WEAPONS`)
+keep 0. The pellet count is the ammunition's ``bulletcount``, which the values file does not hold: the
+``weapon_m590`` fires 12 pellets for each round, counted from its wall-test log (12 ``aim_range_fire`` lines
+for each ``fire_tick`` in 1,490 of 1,640 rounds; the other rounds lost pellets).
+Whether ``ballistics/maxrange`` stops a bullet is not measured, and the friendly-fire factor has no theater key.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, fields, replace
 from typing import Any, Final, Literal
@@ -197,4 +204,40 @@ GUNS: Final[dict[str, Gun]] = {
 }
 
 
-__all__ = ["GUNS", "Choice", "Gun", "theater_cycle"]
+# The weapons whose spread cone the wall test measured, and the pellets for each round of those that fire
+# several (counted from the weapon's wall-test log).
+MEASURED_SPREAD_WEAPONS: Final = frozenset(
+    {"weapon_m4a1", "weapon_akm", "weapon_m249", "weapon_ump45", "weapon_m40a1", "weapon_m590"}
+)
+MEASURED_PELLETS: Final[Mapping[str, int]] = {"weapon_m590": 12}
+
+
+def theater_spread(weapon: str, values: Mapping[str, object] = _VALUES) -> float:
+    """The cone edge of a weapon in radians: the stock theater ``ballistics/spread`` (degrees, the larger of its
+    two angles), with a spread factor of 1."""
+    value = theater_values.stock_value(values, "weapons", weapon, "ballistics/spread")
+    if not isinstance(value, list) or len(value) < 2:
+        raise ValueError(f"{weapon!r} has no theater ballistics/spread")
+    return math.radians(max(float(value[0]), float(value[1])))
+
+
+def measured_spreads(table: Mapping[str, Gun] = GUNS) -> dict[str, Gun]:
+    """`table` with the measured spread (and pellet count) on each weapon of `MEASURED_SPREAD_WEAPONS`."""
+    return {
+        weapon: replace(gun, spread=theater_spread(weapon), pellets=MEASURED_PELLETS.get(weapon, gun.pellets))
+        if weapon in MEASURED_SPREAD_WEAPONS
+        else gun
+        for weapon, gun in table.items()
+    }
+
+
+__all__ = [
+    "GUNS",
+    "MEASURED_PELLETS",
+    "MEASURED_SPREAD_WEAPONS",
+    "Choice",
+    "Gun",
+    "measured_spreads",
+    "theater_cycle",
+    "theater_spread",
+]

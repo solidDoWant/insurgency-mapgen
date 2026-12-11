@@ -149,6 +149,7 @@ def play(
     loadout_variety: bool = False,
     loadouts: Sequence[Loadout] | None = None,
     racking: bool = False,
+    weapon_spread: bool = False,
     armour: bool = False,
     aimed_zoom: bool = False,
     view_fov: float = DEFAULT_FOV,
@@ -157,8 +158,8 @@ def play(
 
     `reactions` (seconds) and `rate_scales` (kill-rate multipliers), by team, give a side its own values in
     the engagement model; a team they leave out keeps the shared reaction time and a multiplier of 1.
-    `loadout_variety` and `loadouts` choose each agent's kit; `racking`, `armour` and `aimed_zoom` turn on their
-    features."""
+    `loadout_variety` and `loadouts` choose each agent's kit; `racking`, `weapon_spread`, `armour` and
+    `aimed_zoom` turn on their features."""
     played = prepare(
         sim,
         policies,
@@ -176,6 +177,7 @@ def play(
         loadout_variety=loadout_variety,
         loadouts=loadouts,
         racking=racking,
+        weapon_spread=weapon_spread,
         armour=armour,
         aimed_zoom=aimed_zoom,
         view_fov=view_fov,
@@ -210,6 +212,7 @@ def prepare(
     loadout_variety: bool = False,
     loadouts: Sequence[Loadout] | None = None,
     racking: bool = False,
+    weapon_spread: bool = False,
     armour: bool = False,
     aimed_zoom: bool = False,
     view_fov: float = DEFAULT_FOV,
@@ -225,6 +228,9 @@ def prepare(
     a resupply, and the scripted agents wait for it before they move out. A weapon with no measured rack
     time plays with its class stand-in's (`mapgen.sim.kits.rack_stand_ins`); a weapon with neither refuses
     the run (`JaxPlayError`, naming the weapons).
+
+    `weapon_spread` (off by default) gives the measured weapons their spread cone and pellets
+    (`mapgen.sim.guns.measured_spreads`).
 
     `armour` (off by default) scales the kill rate of the shots at each agent by the damage factor of the armour
     in its kit (`mapgen.sim.armour`).
@@ -254,7 +260,7 @@ def prepare(
         engagement,
         reactions=None if reactions is None else [reactions.get(t, engagement.reaction_time) for t in teams],
         rate_scales=None if rate_scales is None else [rate_scales.get(t, 1.0) for t in teams],
-        guns=kit_guns(weapons),
+        guns=kit_guns(weapons, weapon_spread=weapon_spread),
         optics=[view.optic for view in views],
         racking=racking,
         armour=[armour_factor(view.armour) for view in views] if armour else None,

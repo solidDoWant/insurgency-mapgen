@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import math
+from dataclasses import replace
+
 import pytest
 
-from mapgen.sim.guns import GUNS, Gun
+from mapgen.sim.guns import GUNS, Gun, measured_spreads
 from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns, report_block, stand_ins
 
 RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=False, tactical=2.8, empty=3.1)
@@ -119,3 +122,36 @@ def test_the_measured_empty_reloads_of_the_puppet_kits_are_in_the_gun_table() ->
         "weapon_mk18": 2.843,
         "weapon_mp5": 2.343,
     }
+
+
+# The theater's ballistics/spread of the measured weapons, in degrees, as the game's values file holds them.
+MEASURED_THEATER_DEGREES = {
+    "weapon_m4a1": 0.22,
+    "weapon_akm": 0.22,
+    "weapon_m249": 0.24,
+    "weapon_ump45": 0.4,
+    "weapon_m40a1": 0.08,
+    "weapon_m590": 2.0,
+}
+
+
+def test_measured_spreads_are_the_theater_values_in_radians() -> None:
+    table = measured_spreads(GUNS)
+    for weapon, degrees in MEASURED_THEATER_DEGREES.items():
+        assert table[weapon].spread == pytest.approx(degrees * math.pi / 180, rel=1e-12)
+    assert table["weapon_m590"].pellets == 12
+    assert all(table[w].pellets == 1 for w in MEASURED_THEATER_DEGREES if w != "weapon_m590")
+
+
+def test_unmeasured_weapons_keep_no_spread() -> None:
+    table = measured_spreads(GUNS)
+    for weapon, gun in GUNS.items():
+        if weapon not in MEASURED_THEATER_DEGREES:
+            assert table[weapon] == gun == replace(gun, spread=0.0, pellets=1)
+
+
+def test_kit_guns_spread_is_off_by_default() -> None:
+    weapons = list(MEASURED_THEATER_DEGREES)
+    assert kit_guns(weapons) == kit_guns(weapons, GUNS)
+    assert all(g.spread == 0.0 and g.pellets == 1 for g in kit_guns(weapons))
+    assert all(g.spread > 0.0 for g in kit_guns(weapons, weapon_spread=True))
