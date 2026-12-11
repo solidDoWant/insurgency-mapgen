@@ -10,7 +10,7 @@ import unittest
 SCRIPT = pathlib.Path(__file__).resolve().parent / "memory-gate.sh"
 
 # Each fake stage logs its start and end with a timestamp-free counter, so the order is exact.
-BODY = 'echo "start $0" >>"$LOG"; sleep 1; echo "end $0" >>"$LOG"'
+BODY = 'echo "start $0" >>"$LOG"; sleep "${NAP:-1}"; echo "end $0" >>"$LOG"'
 
 
 class MemoryGate(unittest.TestCase):
@@ -52,6 +52,32 @@ class MemoryGate(unittest.TestCase):
         for p in (a, b):
             p.communicate(timeout=60)
         self.assertEqual(sorted(self.events()[:2]), ["start a", "start b"])
+
+    def test_a_small_stage_starts_beside_a_running_one_while_a_bigger_stage_waits(self) -> None:
+        # Budget 800: "running" (500) runs, "big" (400) does not fit beside it, "small" (200) does.
+        os.environ["NAP"] = "4"
+        running = self.launch("running", 500, settle="0")
+        big = self.launch("big", 400, settle="1")
+        small = self.launch("small", 200, settle="1")
+        del os.environ["NAP"]
+        for p in (running, big, small):
+            p.communicate(timeout=60)
+        events = self.events()
+        self.assertLess(events.index("start small"), events.index("end running"))
+        self.assertLess(events.index("end running"), events.index("start big"))
+
+    def test_a_waiting_stage_logs_why_it_waits(self) -> None:
+        running = self.launch("running", 500, settle="0")
+        env_log = {"MEMORY_GATE_LOG_EVERY": "0"}
+        os.environ.update(env_log)
+        try:
+            big = self.launch("big", 400, settle="1")
+        finally:
+            del os.environ["MEMORY_GATE_LOG_EVERY"]
+        _, err = big.communicate(timeout=60)
+        running.communicate(timeout=60)
+        self.assertIn("::: memory gate: big waits", err)
+        self.assertIn("running=500", err)
 
     def test_keeps_the_exit_status_of_the_command(self) -> None:
         env = {
