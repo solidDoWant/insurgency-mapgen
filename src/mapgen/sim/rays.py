@@ -99,37 +99,26 @@ def cast(
     angles = jnp.deg2rad(yaw) + slots * (2 * jnp.pi / rays)
     directions = jnp.stack([jnp.cos(angles), jnp.sin(angles)], axis=-1)
 
-    # Where a sample stands does not depend on the feet before it. With both stances, read every sample's
-    # window of the field in one batched gather, samples first, before the march, so the stances share it.
-    # With one stance, that would only add a copy of the windows: the march reads the field in place.
-    points = position[:2] + reach[:, None, None] * directions[None, :, :]
+    def one(direction: Any, height: Any) -> tuple[Any, Any]:
+        def body(carry: tuple[Any, Any, Any, Any], distance: Any) -> tuple[tuple[Any, Any, Any, Any], None]:
+            z, alive, low, far = carry
+            xy = position[:2] + direction * distance
+            ok, support = hullfield._fits(grid, z, xy, height, hullfield.STEP_HEIGHT)
+            moved = alive & ok
+            z = jnp.where(moved, support, z)
+            low = jnp.where(moved, jnp.minimum(low, support), low)
+            far = jnp.where(moved, distance, far)
+            return (z, moved, low, far), None
 
-    def window_at(xy: Any) -> Any:
-        return hullfield._window(grid, xy)
+        start = position[2]
+        init = (start, jnp.bool_(True), start, jnp.float32(0.0))
+        (_, _, low, far), _ = jax.lax.scan(body, init, reach)
+        return far, low - start
 
-    def fits_one(window: Any, z: Any, height: Any) -> Any:
-        return hullfield._fits_window(grid, window, z, height, hullfield.STEP_HEIGHT)
-
-    read: Any = jax.vmap(window_at)
-    shared = heights.shape[0] > 1
-    windows = jax.vmap(read)(points) if shared else points
-    fits: Any = jax.vmap(jax.vmap(fits_one), in_axes=(None, 0, 0))  # stances outside, rays inside
-
-    def body(carry: tuple[Any, Any, Any, Any], sample: tuple[Any, Any]) -> tuple[tuple[Any, Any, Any, Any], None]:
-        z, alive, low, far = carry
-        distance, window = sample
-        window = window if shared else read(window)
-        ok, support = fits(window, z, jnp.broadcast_to(heights[:, None], z.shape))
-        moved = alive & ok
-        z = jnp.where(moved, support, z)
-        low = jnp.where(moved, jnp.minimum(low, support), low)
-        far = jnp.where(moved, distance, far)
-        return (z, moved, low, far), None
-
-    lanes = (heights.shape[0], directions.shape[0])
-    start = jnp.broadcast_to(position[2], lanes)
-    init = (start, jnp.ones(lanes, jnp.bool_), start, jnp.zeros(lanes, jnp.float32))
-    (_, _, low, far), _ = jax.lax.scan(body, init, (reach, windows))
-    stand, floor = far[0], low[0] - position[2]
-    low_run = jnp.maximum(far[1] - stand, 0.0) / RANGE if shared else jnp.zeros_like(stand)
+    stand, floor = jax.vmap(lambda d: one(d, heights[0]))(directions)
+    if heights.shape[0] > 1:
+        crouch, _ = jax.vmap(lambda d: one(d, heights[1]))(directions)
+        low_run = jnp.maximum(crouch - stand, 0.0) / RANGE
+    else:
+        low_run = jnp.zeros_like(stand)
     return stand / RANGE, jnp.clip(floor / FLOOR_SCALE, -1.0, 1.0), low_run
