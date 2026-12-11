@@ -57,10 +57,24 @@ def refreshed(slots: int, refresh: int, step: Any) -> jax.Array:
     return mine
 
 
-def cast(grid: tuple[Any, ...], position: Any, yaw: Any, rays: int) -> tuple[Any, Any, Any]:
-    """The `dist`, `floor` and `low` runs (each `rays` long) of a bot at `position` (feet) looking along `yaw`
-    degrees, on the field `grid`. A bot with no field reads open space: full distance, level floor."""
-    angles = jnp.deg2rad(yaw) + jnp.arange(rays) * (2 * jnp.pi / rays)
+def stride(slots: int, refresh: int) -> jax.Array:
+    """The offsets, from the decision's first slot, of the `slots // refresh` slots one decision refreshes."""
+    return jnp.arange(0, slots, refresh, dtype=jnp.int32)
+
+
+def due(offsets: Any, refresh: Any, step: Any) -> jax.Array:
+    """The indices of the ray slots a decision at `step` refreshes (the ones `refreshed` marks), given the
+    `offsets` of `stride`: a decision casts only these, not the whole ring."""
+    first: jax.Array = step % refresh + offsets
+    return first
+
+
+def cast(grid: tuple[Any, ...], position: Any, yaw: Any, rays: int, slots: Any = None) -> tuple[Any, Any, Any]:
+    """The `dist`, `floor` and `low` of a bot at `position` (feet) looking along `yaw` degrees, on the field
+    `grid`, for each of the ring's `slots` (default: all `rays`, in order). A bot with no field reads open
+    space: full distance, level floor."""
+    slots = jnp.arange(rays) if slots is None else slots
+    angles = jnp.deg2rad(yaw) + slots * (2 * jnp.pi / rays)
     directions = jnp.stack([jnp.cos(angles), jnp.sin(angles)], axis=-1)
 
     def one(direction: Any, height: float) -> tuple[Any, Any]:

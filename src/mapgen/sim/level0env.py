@@ -384,12 +384,15 @@ class Level0State(NamedTuple):
     # The learner's recoil (`mapgen.sim.level0recoil`) and the weapon's recoil table (shared); None with `guns` off.
     recoil: Any = None
     recoil_table: Any = None
+    # The offsets of the slots one decision's share of the ring covers (`rays.stride`; shared, so the share's size
+    # is a shape): a decision casts only those rays.
+    ray_stride: Any = None
 
 
 # The fields of `Level0State` that hold one table per map, shared by every episode of the batch: an episode reads
 # its own map's rows through `map_id`. They have no batch axis, so copying them into each episode (and into each
 # redraw of a setup) does not scale the cost of a reset with the batch.
-SHARED_FIELDS: Final = ("visible", "sight", "hull_heights", "gun_table", "recoil_table")
+SHARED_FIELDS: Final = ("visible", "sight", "hull_heights", "gun_table", "recoil_table", "ray_stride")
 # The `in_axes` / `out_axes` of a `jax.vmap` over the episodes of a `Level0State`.
 EPISODE_AXES: Final[Any] = Level0State._make(None if name in SHARED_FIELDS else 0 for name in Level0State._fields)
 
@@ -897,7 +900,7 @@ def _in_sight(state: Level0State) -> jax.Array:
     return result
 
 
-def _remember(state: Level0State, seen: jax.Array | None = None) -> Level0State:
+def _remember(state: Level0State, seen: jax.Array | None = None, whole_ring: bool = False) -> Level0State:
     """`state` with the target's position added to the agent's memory when it is in sight (`seen`, else
     `_in_sight`), and unchanged when it is not: the agent knows only what it sees."""
     if seen is None:
@@ -908,27 +911,28 @@ def _remember(state: Level0State, seen: jax.Array | None = None) -> Level0State:
         state._replace(
             seen_times=jnp.where(seen, times, state.seen_times),
             seen_points=jnp.where(seen, points, state.seen_points),
-        )
+        ),
+        whole_ring,
     )
 
 
-def _sweep(state: Level0State) -> Level0State:
-    """`state` with this decision's share of the ring's rays cast anew from the bot's place (all of them on the
-    first decision); the other rays keep their values."""
+def _sweep(state: Level0State, whole_ring: bool = False) -> Level0State:
+    """`state` with this decision's share of the ring's rays cast anew from the bot's place (all of them with
+    `whole_ring`, as at a reset); the other rays keep their values."""
     count = state.ray_dist.shape[-1]
     if count == 0:
         return state
     learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
     grid = (state.hull_heights, None, state.hull_origin, state.map_id)
-    dist, floor, low = rays.cast(grid, learner.position, learner.yaw, count)
+    slots = jnp.arange(count) if whole_ring else rays.due(state.ray_stride, state.ray_refresh, state.step)
+    dist, floor, low = rays.cast(grid, learner.position, learner.yaw, count, slots)
     open_ground = ~state.has_hull
     dist, floor, low = (jnp.where(open_ground, v, 0.0) for v in (dist, floor, low))
     dist = jnp.where(open_ground, 1.0, dist)
-    mine = rays.refreshed(count, state.ray_refresh, state.step) | (state.step == 0)
     return state._replace(
-        ray_dist=jnp.where(mine, dist, state.ray_dist),
-        ray_floor=jnp.where(mine, floor, state.ray_floor),
-        ray_low=jnp.where(mine, low, state.ray_low),
+        ray_dist=state.ray_dist.at[slots].set(dist),
+        ray_floor=state.ray_floor.at[slots].set(floor),
+        ray_low=state.ray_low.at[slots].set(low),
     )
 
 
@@ -1770,9 +1774,12 @@ def _draw(key: jax.Array, config: Level0Config, buckets: jax.Array) -> tuple[Lev
         ray_floor=jnp.zeros((batch, config.rays), jnp.float32),
         ray_low=jnp.zeros((batch, config.rays), jnp.float32),
         ray_refresh=jnp.full(batch, config.ray_refresh, jnp.int32),
+        ray_stride=rays.stride(config.rays, config.ray_refresh),
         **_gun_fields(config, jax.random.fold_in(key, 9)),
     )
-    result: Level0State = jax.vmap(_remember, in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES)(state)
+    result: Level0State = jax.vmap(lambda s: _remember(s, None, True), in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES)(
+        state
+    )
     return result, fell_back
 
 
