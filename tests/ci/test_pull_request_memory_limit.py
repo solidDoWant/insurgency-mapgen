@@ -28,3 +28,19 @@ def test_gated_pull_request_stages_plan_for_the_dind_limit() -> None:
         found = re.search(r"MEMORY_POD_LIMIT_MIB=(\d+)", command)
         assert found, f"{name}: the pull request command does not tell the memory gate the pod limit"
         assert int(found.group(1)) == limit, name
+
+
+def test_pull_request_stages_use_the_worker_counts_of_master() -> None:
+    stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
+    for name, stage in stages.items():
+        pr = re.search(r"PYTEST_WORKERS=(\d+)", stage.get("run-pull-request", ""))
+        master = re.search(r"PYTEST_WORKERS=(\d+)", stage.get("run", ""))
+        if pr and master:
+            assert pr.group(1) == master.group(1), name
+
+
+def test_largest_gated_stage_fits_the_pull_request_budget() -> None:
+    gate = (ROOT / "scripts" / "ci" / "memory-gate.sh").read_text()
+    peaks = [int(m) for m in re.findall(r"^\t[a-z0-9-]+\) echo (\d+) ;;$", gate, re.MULTILINE)]
+    assert peaks
+    assert max(peaks) <= _dind_limit_mib() * 80 // 100

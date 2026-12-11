@@ -43,20 +43,22 @@ spec:
     - pipelineTaskName: report
       serviceAccountName: ci-report
     # Every stage runs inside the dind sidecar's cgroup, so its memory is the memory of all stages
-    # together. A pull request runs the fast lane: only the unit tests that reach a changed file (at
-    # most 4 workers), and the other test stages end at once. 4 GiB is enough for that; a master run
-    # (push.yaml) keeps its large pod. The stage logs print their cgroup's memory.peak and a docker
-    # stats line every 10 s (scripts/ci/stage-memory.sh). Request == limit (kata). The namespace
-    # quota (52Gi) is only a ceiling and does not change.
+    # together. A pull request runs the fast lane: only the test files that reach a changed file,
+    # and a change to the simulator reaches most split stages. The memory gate (MEMORY_POD_LIMIT_MIB
+    # in ci.yaml, equal to this limit) plans at most 80% of it, and the largest stage alone
+    # (sim-3, 5.5 GiB) must fit, so the limit is 8 GiB; the PR worker counts equal master's.
+    # The stage logs print their cgroup's memory.peak and a docker stats line every 10 s
+    # (scripts/ci/stage-memory.sh). Request == limit (kata). The namespace quota (52Gi) is only a
+    # ceiling and does not change.
     - pipelineTaskName: ci
       sidecarSpecs:
         - name: dind
           computeResources:
             requests:
               cpu: "4"
-              memory: 4Gi
+              memory: 8Gi
             limits:
-              memory: 4Gi
+              memory: 8Gi
       stepSpecs:
         - name: run
           computeResources:

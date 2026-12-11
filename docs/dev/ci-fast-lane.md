@@ -17,7 +17,7 @@ A pull request gets a short CI run, the fast lane. A push to `master` runs every
 - `sim`, `sim-2`, `sim-3`, `sim-4`, `sim-5`, `sim-slow`, `sim-slow-2`, `sim-pipeline`, `solve` and `scripts` are skipped. Their `paths` in `ci.yaml` are directory globs (`src/**`, `tests/**`, `packages/**` and the dependency files), so a new test file never changes `ci.yaml`. `trace-package` and `chart` keep their `paths`.
 - The engine check gate runs as before, on a change to the puppet plugin.
 
-The pull request pod has 4 GiB of memory and 4 CPUs (`.tekton/pull-request.yaml`). The aim is a peak under 2.5 GiB and under 3 minutes of wall time for a change to one module and its tests. Time is a target, not a gate: a stage stops only at its 1,800 s hang guard, and a single test at 900 s.
+The pull request pod has 8 GiB of memory and 4 CPUs (`.tekton/pull-request.yaml`). The aim is a peak under 2.5 GiB and under 3 minutes of wall time for a change to one module and its tests. Time is a target, not a gate: a stage stops only at its 1,800 s hang guard, and a single test at 900 s.
 
 ## The result cache
 
