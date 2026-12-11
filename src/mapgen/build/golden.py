@@ -116,6 +116,7 @@ _LISTS = (
     ("cache", ("team", "cause", "weapon", "distance"), ("lost", "destroyed")),
     ("suppression", ("weapon", "path", "distance"), ("rise",)),
     ("suppression_spread", ("weapon", "level"), ("median", "max")),
+    ("suppression_sway", ("weapon", "level"), ("median", "max", "speed")),
 )
 _SLIDE_THRESHOLDS = ("sprint", "gap")
 # Row keys that a measure document written before the key existed leaves out, with the value that the
@@ -188,7 +189,7 @@ def flatten(document: Mapping[str, object]) -> dict[str, Value]:
     ``light.AREA.STATION.shot_share|first_shot``; ``flash.SIGHT.DISTANCE.ANGLE.duration|alpha``;
     ``cache_health``; ``cache.TEAM.CAUSE.WEAPON.DISTANCE.lost|destroyed``;
     ``suppression.WEAPON.PATH.DISTANCE.rise``; ``suppression_decay.hold|rate``;
-    ``suppression_spread.WEAPON.LEVEL.median|max``.
+    ``suppression_spread.WEAPON.LEVEL.median|max``; ``suppression_sway.WEAPON.LEVEL.median|max|speed``.
     """
     out: dict[str, object] = {}
     apex = document.get("jump_apex")

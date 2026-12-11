@@ -2657,6 +2657,51 @@
       "name": "suppression_spread.weapon_m4a1.50.0.median",
       "status": "measured",
       "tolerance": 0.001
+    },
+    {
+      "name": "suppression_sway.weapon_m4a1.0.0.max",
+      "reason": "the sway at a held suppression level is not measured in the engine yet",
+      "status": "pending"
+    },
+    {
+      "name": "suppression_sway.weapon_m4a1.0.0.median",
+      "reason": "the sway at a held suppression level is not measured in the engine yet",
+      "status": "pending"
+    },
+    {
+      "name": "suppression_sway.weapon_m4a1.0.0.speed",
+      "reason": "the sway at a held suppression level is not measured in the engine yet",
+      "status": "pending"
+    },
+    {
+      "name": "suppression_sway.weapon_m4a1.100.0.max",
+      "reason": "the sway at a held suppression level is not measured in the engine yet",
+      "status": "pending"
+    },
+    {
+      "name": "suppression_sway.weapon_m4a1.100.0.median",
+      "reason": "the sway at a held suppression level is not measured in the engine yet",
+      "status": "pending"
+    },
+    {
+      "name": "suppression_sway.weapon_m4a1.100.0.speed",
+      "reason": "the sway at a held suppression level is not measured in the engine yet",
+      "status": "pending"
+    },
+    {
+      "name": "suppression_sway.weapon_m4a1.50.0.max",
+      "reason": "the sway at a held suppression level is not measured in the engine yet",
+      "status": "pending"
+    },
+    {
+      "name": "suppression_sway.weapon_m4a1.50.0.median",
+      "reason": "the sway at a held suppression level is not measured in the engine yet",
+      "status": "pending"
+    },
+    {
+      "name": "suppression_sway.weapon_m4a1.50.0.speed",
+      "reason": "the sway at a held suppression level is not measured in the engine yet",
+      "status": "pending"
     }
   ],
   "weapons": {

@@ -64,4 +64,6 @@ L 12/03/2026 - 10:12:11: mapgen_puppet measure suppress_level map=fixture_measur
 L 12/03/2026 - 10:12:12: mapgen_puppet measure suppress_level map=fixture_measure uid=3 try=1 seconds=2.5 level=0
 L 12/03/2026 - 10:12:13: mapgen_puppet measure suppress_level map=fixture_measure uid=3 try=1 seconds=3 level=0
 L 12/03/2026 - 10:12:20: mapgen_puppet measure suppress_spread map=fixture_measure uid=3 weapon=weapon_m4a1 level=100 angle=1.5
+L 12/03/2026 - 10:12:25: mapgen_puppet measure suppress_sway map=fixture_measure uid=3 weapon=weapon_m4a1 level=100 try=1 seconds=0 pitch=1 yaw=0
+L 12/03/2026 - 10:12:25: mapgen_puppet measure suppress_sway map=fixture_measure uid=3 weapon=weapon_m4a1 level=100 try=1 seconds=0.05 pitch=2 yaw=0
 L 12/03/2026 - 10:12:30: mapgen_puppet measure step map=fixture_measure uid=3 name=suppression weapon=weapon_m4a1 status=ok reason=none tries=4 failed=0

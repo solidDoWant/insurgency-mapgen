@@ -160,7 +160,8 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   miss distance of a bullet that passed a target puppet, the median rise of the target's suppression level;
   ``suppression_decay``: the median seconds before the level starts to fall and its fall per second, null
   without a line; ``suppression_spread``: for each weapon and held level, the median and largest angle between
-  the aim and the impact of a shot; see ``mapgen.build.measure_suppression``.
+  the aim and the impact of a shot; ``suppression_sway``: for each weapon and held level, the median and largest
+  offset of the barrel from the view and its median speed; see ``mapgen.build.measure_suppression``.
 - ``magazine_sequence``: for each pattern of shots and reloads that the magazine run played with one weapon
   and one upgrade (null for none), the reloads in order, each with the rounds of every carried magazine
   before and after it (null for a weapon whose ammo uses no magazines), the clip, the chambered round and
@@ -220,7 +221,7 @@ from mapgen.build.measure_suppression import FIELDS as SUPPRESSION_FIELDS
 from mapgen.build.measure_suppression import KINDS as SUPPRESSION_KINDS
 from mapgen.build.measure_suppression import Suppression, SuppressionError
 
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 29
 STEP_NAMES = (
     "jump",
     "mantle",
@@ -1837,6 +1838,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         "suppression": suppression.rows(),
         "suppression_decay": suppression.decay(),
         "suppression_spread": suppression.spread_rows(),
+        "suppression_sway": suppression.sway_rows(),
         "steps": sorted(steps, key=lambda s: tuple("" if s[key] is None else str(s[key]) for key in _STEP_ORDER)),
     }
 
