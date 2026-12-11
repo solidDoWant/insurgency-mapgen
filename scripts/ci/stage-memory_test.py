@@ -3,6 +3,7 @@
 
 import os
 import pathlib
+import re
 import subprocess
 import tempfile
 import unittest
@@ -47,9 +48,11 @@ class StageMemory(unittest.TestCase):
         (self.cgroup / "cpu.stat").write_text("usage_usec 1000000\n")
         table = self.cgroup / "table.txt"
         result = run(self.cgroup, "true")
-        line = "::: stage-table: unit wall 0 s, cpu 0 s, peak 2 MiB"
-        self.assertIn(line, result.stdout)
-        self.assertEqual(table.read_text(), line + "\n")
+        # The wall seconds depend on how busy the machine is, so any whole number passes.
+        pattern = re.compile(r"^::: stage-table: unit wall \d+ s, cpu 0 s, peak 2 MiB$", re.MULTILINE)
+        self.assertRegex(result.stdout, pattern)
+        self.assertRegex(table.read_text(), pattern)
+        self.assertEqual(len(table.read_text().splitlines()), 1)
 
     def test_a_run_never_writes_to_the_table_file_of_the_environment_it_started_in(self) -> None:
         real = self.cgroup / "real-stage.table"

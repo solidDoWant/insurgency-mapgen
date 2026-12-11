@@ -963,7 +963,9 @@ def _exposure(state: Level0State) -> jax.Array:
     return result
 
 
-def _observe(state: Level0State) -> Observation:
+def _observe(state: Level0State, exposed: bool = True) -> Observation:
+    """What the agent sees. With `exposed` false the exposure is left 0, for a caller that fills it in for the
+    whole batch at once."""
     learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
     target = jax.tree.map(lambda a: a[TARGET], state.motors)
     knobs = jnp.stack([learner.reaction_time, learner.aim_spread, learner.tracking_lag, state.decision_noise])
@@ -991,7 +993,7 @@ def _observe(state: Level0State) -> Observation:
         speed=jnp.linalg.norm(state.velocity[:2]),
         # A fall of more than a stair step in one step is the air: a descent of stairs stays within it.
         on_ground=state.velocity[2] * state.dt > -hullfield.STEP_HEIGHT,
-        exposure=_exposure(state),
+        exposure=_exposure(state) if exposed else jnp.zeros((), jnp.float32),
         last_choices=jnp.stack(
             [
                 state.history.fire[0],
@@ -1161,7 +1163,7 @@ def _step_one(
         if name not in SHARED_FIELDS
     }
     new = new._replace(**kept)
-    obs = jax.tree.map(lambda frozen, moved: jnp.where(over, frozen, moved), _observe(new), obs)
+    obs = jax.tree.map(lambda frozen, moved: jnp.where(over, frozen, moved), _observe(new, False), obs)
     ended = new.reached & (new.weights[2] > 0.0)
     info = info._replace(reached=new.reached, goal_done=ended)
     return new, obs, jnp.where(over, 0.0, reward), done | ended, info
@@ -1366,7 +1368,7 @@ def _play_step(
     new = _remember(new, seen)
     return (
         new,
-        _observe(new),
+        _observe(new, False),
         reward,
         new.step >= new.steps,
         StepInfo(
@@ -1410,7 +1412,14 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
     new, obs, reward, done, info = jax.vmap(
         _step_one, in_axes=(EPISODE_AXES, 0, 0, 0), out_axes=(EPISODE_AXES, 0, 0, 0, 0)
     )(state, motion, positions, seen)
-    return StepResult(new, obs, reward, done, info)
+    # Like the eye lines, the exposure is read for the whole batch or not at all: inside the per-episode map
+    # a branch on one episode's target would run both sides.
+    exposure = jax.lax.cond(
+        targets,
+        lambda: jax.vmap(_exposure, in_axes=(EPISODE_AXES,))(new),
+        lambda: jnp.zeros(positions.shape[0], jnp.float32),
+    )
+    return StepResult(new, obs._replace(exposure=exposure), reward, done, info)
 
 
 @functools.partial(jax.jit, static_argnums=(8, 9))
