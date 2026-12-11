@@ -188,7 +188,7 @@ def test_the_profile_command_passes_the_region_cache_to_the_setup(
     (tmp_path / "regions").mkdir()
     caches: list[str | None] = []
 
-    def profile(c: TrainConfig, steps: int) -> dict[str, Any]:
+    def profile(c: TrainConfig, steps: int, *, one_call_per_step: bool = False) -> dict[str, Any]:
         caches.append(c.region_cache)
         return {"ok": True}
 

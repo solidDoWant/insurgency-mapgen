@@ -86,7 +86,8 @@ def mix_episodes(
     ]
     states = [p[0] for p in parts]
     for name in level0env.SHARED_FIELDS:  # the stages must play the same maps: their tables are shared
-        shapes = {getattr(s, name).shape for s in states}
+        # A table a setting leaves off is None in every stage that leaves it off.
+        shapes = {None if getattr(s, name) is None else getattr(s, name).shape for s in states}
         if len(shapes) != 1:
             raise ValueError(f"the stages do not play the same maps (the shapes of {name} differ)")
     state = level0env.episode_leaves(lambda *leaves: jnp.concatenate(leaves), *states)
