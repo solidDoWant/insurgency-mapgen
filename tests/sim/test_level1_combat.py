@@ -302,3 +302,48 @@ def test_an_enemy_is_in_sight_only_on_the_tick_it_was_seen() -> None:
     obs = env.observation()
     assert not np.asarray(obs.enemy_in_sight).any()
     assert not np.asarray(obs.sees_enemy).any()
+
+
+def _set_health(env: Level1Env, agent: int, value: float) -> None:
+    health = np.asarray(env.batch.state["health"]).copy()
+    health[:, agent] = value
+    env.batch.state["health"] = health
+
+
+def test_a_bot_reads_its_full_health_exactly_and_less_surely_as_the_value_goes_stale() -> None:
+    env = _env(MANY)
+    env.step(None)
+    first = env.observation()
+    assert (np.asarray(first.health) == 100.0).all()
+    env.play(None, seconds=8.0)
+    later = env.observation()
+    assert np.allclose(np.asarray(later.health_age)[:, 0], env.time - 0.1, atol=0.2)
+    assert (np.asarray(later.health) != 100.0).any()
+    assert np.abs(np.asarray(later.health) - 100.0).max() <= 100.0
+
+
+def test_a_change_of_health_makes_the_reading_exact_again() -> None:
+    env = _env(MANY)
+    env.play(None, seconds=3.0)
+    _set_health(env, 0, 60.0)
+    env.step(None)
+    obs = env.observation()
+    assert np.allclose(np.asarray(obs.health_age)[:, 0], 0.0, atol=1e-6)
+    assert np.allclose(np.asarray(obs.health)[:, 0], 60.0)
+    assert (np.asarray(obs.health_age)[:, 1] > 2.0).all()  # the others did not change
+
+
+def test_the_health_reading_noise_grows_with_the_age_and_repeats_with_the_seed() -> None:
+    def spread(seed: int) -> float:
+        env = _env(MANY, seed)
+        env.play(None, seconds=10.0)
+        return float(np.abs(np.asarray(env.observation().health) - 100.0).mean())
+
+    assert spread(5) == spread(5)
+    assert 0.0 < spread(5) < 100.0 * 0.5 * 10.0 + 1
+
+
+def test_a_dead_bot_reads_no_health() -> None:
+    env = _env(MANY)
+    _kill_first_learner(env)
+    assert (np.asarray(env.observation().health)[:, 0] == 0.0).all()

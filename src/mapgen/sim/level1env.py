@@ -48,6 +48,7 @@ from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam
 from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.jaxhealthmemory import JaxHealthMemory
 from mapgen.sim.jaxmotor import IntentArrays, command, idle_intents
 from mapgen.sim.jaxsightmemory import NEVER, JaxSightMemory
 from mapgen.sim.jaxskills import (
@@ -169,6 +170,10 @@ def no_action(players: int) -> Action:
     )
 
 
+# Health points of noise, per second since the value last changed (a starting value, not from the corpus).
+HEALTH_NOISE_RATE = 0.5
+
+
 class Observation(NamedTuple):
     """What the learner sees, with a leading axis of rounds (R) and L learners."""
 
@@ -197,6 +202,10 @@ class Observation(NamedTuple):
     enemy_seen_ago: Any
     enemy_known: Any
     enemy_in_sight: Any  # the learner itself sees that enemy now
+    # R x L: the learner's health as it reads it, 0 to 100: the true value plus noise whose standard deviation
+    # is `HEALTH_NOISE_RATE` times `health_age`, the seconds since the value last changed. 0 when dead.
+    health: Any
+    health_age: Any
 
 
 class StepInfo(NamedTuple):
@@ -316,6 +325,8 @@ class Level1Env:
         hooks.append(self._engagement)
         self._memory = JaxSightMemory()
         hooks.append(self._memory)
+        self._health = JaxHealthMemory()
+        hooks.append(self._health)
         if features.respawns:
             self.sim_map = self._with_spawn_zones(self.sim_map)
             self.rules: JaxCheckpointRules | None = JaxCheckpointRules(
@@ -428,7 +439,21 @@ class Level1Env:
             enemy_seen_ago=remembered["enemy_seen_ago"],
             enemy_known=remembered["enemy_known"],
             enemy_in_sight=remembered["enemy_in_sight"],
+            **self._health_reading(players, alive),
         )
+
+    def _health_reading(self, players: np.ndarray[Any, Any], alive: np.ndarray[Any, Any]) -> dict[str, Any]:
+        """The noisy health of `players` and the seconds since it last changed. The noise is drawn from the seed
+        and the tick, so the same run gives the same readings."""
+        own = self.batch.hook_state[self.batch.hooks.index(self._health)]
+        age = ((int(self.batch.tick) - np.asarray(own["changed_tick"])[:, players]) * TICK).astype(np.float32)
+        true = np.asarray(self.batch.state["health"])[:, players].astype(np.float32)
+        rng = np.random.default_rng(np.random.SeedSequence([self.seed, int(self.batch.tick), 3]))
+        noisy = np.clip(true + rng.standard_normal(true.shape) * HEALTH_NOISE_RATE * age, 0.0, 100.0)
+        return {
+            "health": jnp.asarray(np.where(alive, noisy, 0.0).astype(np.float32)),
+            "health_age": jnp.asarray(age),
+        }
 
     def _remembered(self, players: np.ndarray[Any, Any], opponents: np.ndarray[Any, Any]) -> dict[str, Any]:
         """The enemy slots of each of `players`, newest sighting first (ties by agent number).
