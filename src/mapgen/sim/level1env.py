@@ -59,6 +59,7 @@ from mapgen.sim.jaxskills import (
     skills,
 )
 from mapgen.sim.kits import attacker_weapons, kit_guns
+from mapgen.sim.level0env import MIN_START_SEPARATION
 from mapgen.sim.map import SimMap, SimStage, SimZone
 from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
 from mapgen.sim.regionmap import region_sim_map
@@ -316,6 +317,7 @@ class Level1Env:
             time_limit=config.episode_seconds,
             hooks=tuple(hooks),
             ends_on_arrival=False,
+            start_separation=MIN_START_SEPARATION,
         )
         self._ticks = max(1, round(DECISION_STEP / TICK))
         self._players = np.flatnonzero(self.batch.team == LEARNER_TEAM)

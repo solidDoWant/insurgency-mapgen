@@ -18,6 +18,7 @@ from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.jaxmotor import IntentArrays, idle_intents
 from mapgen.sim.jaxskills import MOVE_TO
+from mapgen.sim.level0env import MIN_START_SEPARATION
 from mapgen.sim.level1env import (
     LEARNER_TEAM,
     OPPONENT_TEAM,
@@ -177,3 +178,12 @@ def test_opponents_of_the_goals_kind_walk_to_the_goals_they_are_given() -> None:
     assert (np.asarray(env.observation(OPPONENT_TEAM).goal_area) == target).all()
     with pytest.raises(Level1EnvError, match="goals"):
         _env(0).set_action(_goto(env, target), OPPONENT_TEAM)
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_bots_start_apart_from_each_other(seed: int) -> None:
+    env = _env(0, seed)
+    start = np.asarray(env.batch.state["positions"])
+    for episode in start:
+        apart = np.linalg.norm(episode[:, None] - episode[None], axis=-1) + np.eye(len(episode)) * 1e9
+        assert apart.min() >= MIN_START_SEPARATION
