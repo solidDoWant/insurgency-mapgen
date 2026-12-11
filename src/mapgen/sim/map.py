@@ -138,6 +138,8 @@ class SimEdge:
     kind: str  # walk, jump, drop or ladder
     # False for the ladders and surfaces outside the nav: stock bots never use them.
     stock_bots: bool = True
+    # True for a walk link the export inferred between touching areas (`mapgen.sim.inferlinks`).
+    inferred: bool = False
 
 
 @dataclass(frozen=True)
@@ -288,6 +290,11 @@ class SimMap:
     # The links (source, target area ids) the player's hull cannot pass (`mapgen.sim.hullroutes`): no route
     # of any movement class takes them. Empty for a map whose links were not checked.
     blocked_links: frozenset[tuple[int, int]] = frozenset()
+
+    @property
+    def inferred_link_count(self) -> int:
+        """How many of the map's links were inferred between touching areas."""
+        return sum(1 for e in self.edges if e.inferred)
 
     @cached_property
     def _index(self) -> dict[int, int]:
@@ -535,11 +542,17 @@ class SimMap:
         )
 
 
-def build_sim_map(bsp_path: Path, nav_path: Path | None = None, script_path: Path | None = None) -> SimMap:
+def build_sim_map(
+    bsp_path: Path,
+    nav_path: Path | None = None,
+    script_path: Path | None = None,
+    infer_walk_links: bool | None = None,
+) -> SimMap:
     """Build the simulator map of the compiled map at `bsp_path`.
 
     The nav (`<name>.nav`) and the map script (`<name>.txt`) sit next to the BSP unless
-    `nav_path` or `script_path` names them."""
+    `nav_path` or `script_path` names them. `infer_walk_links` adds walk links between touching areas the nav
+    leaves unlinked (`mapgen.sim.inferlinks`); None follows `MAPGEN_INFER_WALK_LINKS`, which is off by default."""
     name = bsp_path.stem
     nav_bytes = (bsp_path.with_suffix(".nav") if nav_path is None else nav_path).read_bytes()
     nav = read_nav(nav_bytes)
@@ -563,8 +576,11 @@ def build_sim_map(bsp_path: Path, nav_path: Path | None = None, script_path: Pat
     ladders = read_ladders(bsp_path)
     match_nav_ladders(ladders, nav)
     lit = replace(with_lighting(sim, BSP(bsp_path), mesh), doors=read_doors(bsp_path, nav))
+    from mapgen.sim.inferlinks import inference_enabled, with_inferred_walk_links  # noqa: PLC0415 - builds on this module
     from mapgen.sim.reach import with_reachable_objectives  # noqa: PLC0415 - reach builds on this module
 
+    if infer_walk_links if infer_walk_links is not None else inference_enabled():
+        lit = with_inferred_walk_links(lit, mesh)
     return with_climbs(with_reachable_objectives(lit, mesh), ladders, reachable_surfaces(mesh, nav))
 
 
@@ -808,6 +824,7 @@ def sim_map_document(sim: SimMap) -> dict[str, object]:
             "seconds": e.seconds,
             "kind": e.kind,
             "stock_bots": e.stock_bots,
+            **({"inferred": True} if e.inferred else {}),
         }
 
     return {
@@ -948,7 +965,15 @@ def read_sim_map(path: Path, bsp_path: Path | None = None) -> SimMap:
             )
 
         def edge(e: dict[str, Any]) -> SimEdge:
-            return SimEdge(e["from"], e["to"], e["distance"], e["seconds"], e["kind"], bool(e["stock_bots"]))
+            return SimEdge(
+                e["from"],
+                e["to"],
+                e["distance"],
+                e["seconds"],
+                e["kind"],
+                bool(e["stock_bots"]),
+                bool(e.get("inferred", False)),
+            )
 
         areas = tuple(area(a) for a in doc["areas"])
         edges = tuple(edge(e) for e in doc["edges"])
@@ -1038,6 +1063,9 @@ def cached_sim_map(bsp_path: Path, cache: Path, build: Callable[[Path], SimMap])
         "nav_sha256": _file_sha256(bsp_path.with_suffix(".nav")),
         "heights": "mesh-ground-props-clip-lod-bbox",
     }
+    if os.environ.get("MAPGEN_INFER_WALK_LINKS") == "1":
+        # A map built with inferred links must not be read as one built without them, nor the reverse.
+        sources["inferred_walk_links"] = "on"
     try:
         if json.loads(stamp.read_text(encoding="utf-8")) == sources:
             sim = read_sim_map(target, bsp_path)

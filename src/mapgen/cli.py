@@ -133,6 +133,7 @@ from mapgen.sim.calibration_inputs import warning as stale_warning
 from mapgen.sim.confirm import calibration_input, read_genome, read_report
 from mapgen.sim.exploit import ExploitSearch, read_archive
 from mapgen.sim.explosives import ExplosiveTables, build_tables, read_tables, tables_path, write_tables
+from mapgen.sim.inferlinks import inference_enabled
 from mapgen.sim.map import SIM_CACHE_ENV, SimMap, SimMapError, build_sim_map, read_sim_map, sim_cache_dir, write_sim_map
 from mapgen.sim.screen import SCREEN_ROUNDS, ScreenError, SimScreen, read_thresholds, thresholds_from_corpus
 from mapgen.sim.trace import TraceError, convert_trace
@@ -1121,10 +1122,13 @@ def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.Argu
 
 def _sim_map(arguments: argparse.Namespace) -> int:
     try:
-        target = write_sim_map(build_sim_map(arguments.bsp), arguments.out or sim_cache_dir())
+        sim = build_sim_map(arguments.bsp)
+        target = write_sim_map(sim, arguments.out or sim_cache_dir())
     except (SimMapError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
+    if inference_enabled():
+        print(f"mapgen: {sim.map_name}: {sim.inferred_link_count} inferred walk links", file=sys.stderr)
     print(target)
     return 0
 
