@@ -164,6 +164,7 @@ One real check on a builder with these lines (total 404 s from submit to the end
 
 You need the game log of a measurement run on `fixture_measure` and the weapon class table that the operator returns with it (see [`puppet-protocol.md`](puppet-protocol.md), "Measurement lines").
 - `suppression_sway.WEAPON.LEVEL.median`, `.max` and `.speed`: the sway of a puppet at a held suppression level. `median` is the usual sway angle in degrees, `max` the largest sway angle, and `speed` the median speed of the sway in degrees per second. `median` and `max` are measured for `weapon_m4a1`. `speed` stays `pending`, because the speed changes from 0.1 to 2 degrees a second inside one 6-second try, so one try per level does not give a stable value.
+- `sway_crouch.WEAPON.LEVEL.median`: the sway angle of a crouched puppet. The engine check does not measure it. The value is the standing angle times the theater's `sway_radius_crouch_frac`, and it stays `pending`. The simulator's sway is tested against it (`tests/sim/test_suppression.py`).
 
 1. Read the measurement lines:
 
