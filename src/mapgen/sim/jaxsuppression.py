@@ -9,12 +9,13 @@ they win over the theater's ``suppression_recovery_rate`` (25), because the engi
 every 0.1 s and takes one frame time off per update. Suppression does not change the spread of a shot (the
 spread code never reads the level); it scales the sway through the two curves below.
 
-The sway switch (`sway`, off by default, only with suppression on) moves each round by the sway angle: the
-engine's sway angle sits on a circle, so a round fired at a random moment is off by the circle's radius in a
-random direction. The radius is the measured angle of a standing `weapon_m4a1` at level 0 (the golden value
-`suppression_sway.weapon_m4a1.0.0.median`), times the weapon's stance fraction from the theater, times the
-radius factor at the shooter's level. Only the standing angle is measured; the crouched and prone fractions
-are the theater's. The sway speed is not used: each round's error is drawn on its own, so no aim moves in time.
+`sway_degrees` models the engine's view sway: the radius of the circle the view sways on is the measured angle
+of a standing `weapon_m4a1` at level 0 (the golden value `suppression_sway.weapon_m4a1.0.0.median`), times the
+weapon's stance fraction from the theater, times the radius factor at the level. Only the standing angle is
+measured; the crouched fraction is the theater's, the prone one the design's 0.2. No round reads the sway: the
+engine's shots do not follow it. With sights up, the measured shot spread of a standing `weapon_m4a1` stays about
+0.09 degrees at levels 0, 50 and 100 while the sway radius goes from 0.4 to 1.2 degrees (golden values
+`aim_range_suppressed.*`).
 """
 
 from __future__ import annotations
@@ -23,7 +24,6 @@ import json
 from collections.abc import Sequence
 from typing import Any, Final
 
-import jax
 import jax.numpy as jnp
 
 from mapgen.sim import theater_values
@@ -97,13 +97,6 @@ def sway_degrees(weapons: Sequence[str], theater: str = "stock") -> Any:
     )
 
 
-def sway_offsets(key: jax.Array, radius: Any) -> tuple[Any, Any]:
-    """The yaw and pitch offsets in degrees of rounds swayed by `radius` degrees (any shape): the radius in a
-    uniformly random direction."""
-    angle = jax.random.uniform(key, jnp.shape(radius), minval=0.0, maxval=2.0 * jnp.pi)
-    return radius * jnp.cos(angle), radius * jnp.sin(angle)
-
-
 class Suppression:
     """The suppression values of one batch: each agent's ammo increment (A) and the player's resistance."""
 
@@ -151,7 +144,6 @@ __all__ = [
     "measured_sway_degrees",
     "step",
     "sway_degrees",
-    "sway_offsets",
     "sway_radius_factor",
     "sway_speed_factor",
 ]

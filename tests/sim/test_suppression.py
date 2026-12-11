@@ -1,4 +1,5 @@
-"""Suppression of the JAX engagement model: the rise per round, walls, the hold and decay, and the sway curves."""
+"""Suppression of the JAX engagement model: the rise per round, walls, the hold and decay, the sway curves, and
+rounds that the level does not move."""
 
 import json
 from pathlib import Path
@@ -81,39 +82,42 @@ def test_sway_follows_the_game_curves(level: int, radius: float, speed: float) -
 # Standing is measured in the engine; crouched is the theater's fraction of it, marked so in the golden file.
 @pytest.mark.parametrize("level", [0, 50, 100])
 @pytest.mark.parametrize(("stance", "prefix"), [(0, "suppression_sway"), (1, "sway_crouch")])
-def test_the_sway_of_a_round_matches_the_engine_s_sway_angle_at_a_held_level(
-    level: int, stance: int, prefix: str
-) -> None:
+def test_the_sway_radius_at_a_held_level_matches_the_engine_s_sway_angle(level: int, stance: int, prefix: str) -> None:
     row = ROWS[f"{prefix}.weapon_m4a1.{level}.0.median"]
     radius = sup.sway_degrees(["weapon_m4a1"])[0, stance] * sup.sway_radius_factor(jnp.asarray(float(level)))
-    yaw, pitch = sup.sway_offsets(jax.random.PRNGKey(0), jnp.full(4096, radius))
-    median = float(jnp.median(jnp.hypot(yaw, pitch)))
-    assert abs(median - row["expected"]) <= row["tolerance"]
-    # The direction is uniform: the offsets have no mean side.
-    assert abs(float(jnp.mean(yaw))) < 0.05 * float(radius)
-    assert abs(float(jnp.mean(pitch))) < 0.05 * float(radius)
+    assert abs(float(radius) - row["expected"]) <= row["tolerance"]
 
 
-def _swayed_hits(sway: bool, level: float) -> int:
-    hits = BulletHits(["weapon_m4a1"] * 2, [0.02, 0.02], aim_spread=[0.0, 0.0], suppression=True, sway=sway)
-    _, landed, _ = hits.tick(
-        key=jax.random.PRNGKey(1),
-        shots=jnp.asarray([hits.rounds, 0]),
-        target=jnp.asarray([1, 0]),
-        distance=jnp.asarray([2000.0, 2000.0], jnp.float32),
-        stance=jnp.zeros(2, jnp.int32),
-        aim_group=jnp.ones(2, jnp.int32),
-        spread_tan=jnp.zeros(2, jnp.float32),
-        level=jnp.asarray([level, 0.0], jnp.float32),
-    )
-    return int(landed[0])
+# The spread of 30 shots is known to about 13 percent: a spread that followed the sway radius would triple.
+SHOT_NOISE = 0.13
 
 
-def test_the_sway_switch_moves_a_suppressed_shooter_s_rounds_off_a_far_target() -> None:
-    rounds = BulletHits(["weapon_m4a1"] * 2, [0.02, 0.02]).rounds
-    # Without sway every round of an exact aim lands; at level 100 the 1.2 degree sway is 42 units at 2000.
-    assert _swayed_hits(False, 100.0) == rounds
-    assert _swayed_hits(True, 100.0) == 0
+@pytest.mark.parametrize("axis", ["yaw", "pitch"])
+@pytest.mark.parametrize("level", [50, 100])
+def test_the_engine_s_shot_spread_does_not_follow_the_sway_radius(level: int, axis: str) -> None:
+    spread = GOLDEN[f"aim_range_suppressed.weapon_m4a1.{level}.{axis}_std"]
+    base = GOLDEN[f"aim_range_suppressed.weapon_m4a1.0.{axis}_std"]
+    sway = GOLDEN[f"suppression_sway.weapon_m4a1.{level}.0.median"] / GOLDEN["suppression_sway.weapon_m4a1.0.0.median"]
+    assert abs(spread / base - 1.0) <= SHOT_NOISE
+    assert sway - 1.0 > SHOT_NOISE
+
+
+def _held_duel(level: float) -> np.ndarray[Any, Any]:
+    batch = _duel(True)
+    seen = []
+    for _ in range(60):
+        batch.state["suppression"][:] = level
+        batch.step()
+        seen.append(np.asarray(batch.health).copy())
+    return np.stack(seen)
+
+
+def test_a_shooter_held_at_any_suppression_level_lands_the_same_rounds() -> None:
+    # The engine's shot spread stays within the noise at levels 0, 50 and 100, so the level moves no round.
+    base = _held_duel(0.0)
+    assert (base < 100.0).any()
+    assert np.array_equal(_held_duel(50.0), base)
+    assert np.array_equal(_held_duel(100.0), base)
 
 
 def _tick(hits: BulletHits, distance: float, blocked: Any = None) -> Any:

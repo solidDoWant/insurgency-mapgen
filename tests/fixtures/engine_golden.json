@@ -10,6 +10,48 @@
       "status": "measured"
     },
     {
+      "expected": 0.089,
+      "name": "aim_range_suppressed.weapon_m4a1.0.pitch_std",
+      "reason": "operator run of the held-level aim-range test (standing, still, sights up, 30 shots per wall at 250 to 3000 units); the root mean square of the five walls' measured_std; the engine check holds no level",
+      "status": "pending",
+      "tolerance": 0.012
+    },
+    {
+      "expected": 0.089,
+      "name": "aim_range_suppressed.weapon_m4a1.0.yaw_std",
+      "reason": "operator run of the held-level aim-range test (standing, still, sights up, 30 shots per wall at 250 to 3000 units); the root mean square of the five walls' measured_std; the engine check holds no level",
+      "status": "pending",
+      "tolerance": 0.012
+    },
+    {
+      "expected": 0.092,
+      "name": "aim_range_suppressed.weapon_m4a1.100.pitch_std",
+      "reason": "operator run of the held-level aim-range test (standing, still, sights up, 30 shots per wall at 250 to 3000 units); the root mean square of the five walls' measured_std; the engine check holds no level",
+      "status": "pending",
+      "tolerance": 0.012
+    },
+    {
+      "expected": 0.098,
+      "name": "aim_range_suppressed.weapon_m4a1.100.yaw_std",
+      "reason": "operator run of the held-level aim-range test (standing, still, sights up, 30 shots per wall at 250 to 3000 units); the root mean square of the five walls' measured_std; the engine check holds no level",
+      "status": "pending",
+      "tolerance": 0.012
+    },
+    {
+      "expected": 0.089,
+      "name": "aim_range_suppressed.weapon_m4a1.50.pitch_std",
+      "reason": "operator run of the held-level aim-range test (standing, still, sights up, 30 shots per wall at 250 to 3000 units); the root mean square of the five walls' measured_std; the engine check holds no level",
+      "status": "pending",
+      "tolerance": 0.012
+    },
+    {
+      "expected": 0.082,
+      "name": "aim_range_suppressed.weapon_m4a1.50.yaw_std",
+      "reason": "operator run of the held-level aim-range test (standing, still, sights up, 30 shots per wall at 250 to 3000 units); the root mean square of the five walls' measured_std; the engine check holds no level",
+      "status": "pending",
+      "tolerance": 0.012
+    },
+    {
       "expected": "yes",
       "name": "breakable.breakable_crate.bullet.broke",
       "status": "measured"

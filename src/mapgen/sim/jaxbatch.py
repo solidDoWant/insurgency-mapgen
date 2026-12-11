@@ -1602,10 +1602,7 @@ class JaxEngagement:
 
     `optics`, one optic name per agent (``none`` for iron sights), is taken from the agents' loadouts. The
     model does not change its result for any optic yet: what an optic changes in the engine (the aimed field
-    of view and the spread or sway while aimed) is not read from the game files yet.
-
-    `sway` (off by default, only with `suppression`) moves each round by its shooter's sway at the shooter's
-    stance and suppression level (`mapgen.sim.jaxsuppression`)."""
+    of view and the spread or sway while aimed) is not read from the game files yet."""
 
     def __init__(
         self,
@@ -1625,7 +1622,6 @@ class JaxEngagement:
         bullet_weapons: Sequence[str] | None = None,
         theater: str = "stock",
         suppression: bool = False,
-        sway: bool = False,
     ) -> None:
         known = {name for name, _ in params.base_rate}
         for weapon in weapons:
@@ -1672,7 +1668,6 @@ class JaxEngagement:
                 [float(g.cycle or 0.0) for g in guns],
                 theater=theater,
                 suppression=suppression,
-                sway=sway,
             )
         elif suppression:
             raise ValueError("suppression needs bullet damage")
@@ -1900,7 +1895,6 @@ class JaxEngagement:
             aim_group=own["aim_group"],
             spread_tan=tables.spread_tan,
             blind=blind,
-            level=core["suppression"] if self.suppression else None,
         )
         health = jnp.maximum(core["health"] - lost, 0.0)
         if self.suppression:
