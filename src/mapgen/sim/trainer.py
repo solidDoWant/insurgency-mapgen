@@ -191,7 +191,8 @@ class TrainConfig(BaseModel):
     target_kl: float | None = Field(default=None, gt=0)
     value_clip: float | None = Field(default=None, gt=0)
     initial_log_std: float = -1.5
-    # A floor on the action noise's log standard deviation, so the policy keeps exploring (None: no floor).
+    # A floor on the move noise's log standard deviation, so the policy keeps exploring (None: no floor).
+    # It never applies to the view-angle head.
     min_log_std: float | None = None
     # The level-0 reward weights (outcomes only; `docs/dev/sim-trainer.md`). Movement uses goal, fall, path_error
     # and time; the aim, move-and-shoot and positional stages use hit. The defaults are the weights of the stages.
@@ -643,7 +644,11 @@ class Trainer:
     def _apply(self, params: Any, x: Any) -> tuple[Any, Any, Any, Any]:
         mean, logits, log_std, value = self.net.apply(params, x)  # type: ignore[misc]
         if self.config.min_log_std is not None:
-            log_std = jnp.maximum(log_std, self.config.min_log_std)
+            # The floor is for the move heads. The view-angle head's range is its own: a floor sized for the move noise
+            # would keep the aim too noisy to hit.
+            log_std = jnp.concatenate(
+                [jnp.maximum(log_std[..., :MOVE], self.config.min_log_std), log_std[..., MOVE:]], -1
+            )
         return mean, logits, log_std, value
 
     # Behaviour cloning.

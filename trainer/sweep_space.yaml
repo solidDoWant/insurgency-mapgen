@@ -23,8 +23,11 @@ settings:
   clip_epsilon: {target: config, kind: float, low: 0.05, high: 0.4, stages: all}
   target_kl: {target: config, kind: float, low: 0.005, high: 0.1, log: true, stages: all}
   entropy_coef: {target: config, kind: float, low: 0.0, high: 0.02, stages: all}
-  # The floor on the log-std of the move noise; null is off. The stages with continuous actions are the five level-0 stages.
-  min_log_std: {target: config, kind: choice, values: [null, -3.0, -2.75, -2.5, -2.25, -2.0], stages: [level0-1-movement, level0-2-aim, level0-3-move-and-shoot, level0-4-positional-primitives, level0-5-grenades]}
+  # The floor on the log-std of the move noise (the view-angle noise has no floor); null is off. The stages with continuous
+  # actions are the five level-0 stages. Aim has its own entry because -2.5 and above kept its view noise too wide to hit
+  # (the floor now spares the view head, but the aim values stay low until the floor is understood); both write `min_log_std`.
+  min_log_std: {target: config, kind: choice, values: [null, -3.0, -2.75, -2.5, -2.25, -2.0], stages: [level0-1-movement, level0-3-move-and-shoot, level0-4-positional-primitives, level0-5-grenades]}
+  min_log_std_aim: {target: config, key: min_log_std, kind: choice, values: [null, -3.0, -2.75], stages: [level0-2-aim]}
   gamma: {target: config, kind: float, low: 0.9, high: 0.999, stages: all}
   gae_lambda: {target: config, kind: float, low: 0.8, high: 0.99, stages: all}
   hidden: {target: config, kind: choice, values: [32, 64, 128, 256], stages: all}
