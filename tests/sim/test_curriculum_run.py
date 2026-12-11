@@ -101,12 +101,25 @@ def _whole_run(root: Path) -> tuple[Path, CurriculumRun]:
 
 
 @functools.cache
-def _command_run(root: Path) -> tuple[Path, int]:
-    """The same config run through the command, played once per process: its folder is also the second run that
-    the determinism check compares with the first."""
-    folder = _folder(root / "command")
-    code = main(["sim", "train", "--config", str(folder / "source.yaml"), "--run-dir", str(folder)])
-    return folder, code
+def _resumed_run(root: Path) -> tuple[Path, CurriculumRun, list[bytes | None]]:
+    """A run stopped after its first checkpoint and resumed, played once per process: the checkpoints that the
+    resumed run started from are recorded. It is also the second run that the determinism check compares with
+    the whole one."""
+    folder = _folder(root / "split")
+    stopped = train_curriculum(folder, config=folder / "source.yaml", stop_after_checkpoints=1)
+    starts: list[bytes | None] = []
+    original = MovementEnvironment.start
+
+    def start(self: MovementEnvironment, checkpoint: bytes | None) -> object:
+        starts.append(checkpoint)
+        return original(self, checkpoint)
+
+    MovementEnvironment.start = start  # type: ignore[method-assign]
+    try:
+        train_curriculum(folder, config=folder / "source.yaml")
+    finally:
+        MovementEnvironment.start = original  # type: ignore[method-assign]
+    return folder, stopped, starts
 
 
 # The tests that share a played run sit in one xdist group, so no second worker plays the same run again.
@@ -138,36 +151,29 @@ def test_the_curriculum_runs_all_five_stages_and_writes_the_run_folder(
 @pytest.mark.xdist_group("curriculum_run")
 def test_two_runs_give_the_same_bytes(tmp_path_factory: pytest.TempPathFactory) -> None:
     first, _run = _whole_run(tmp_path_factory.getbasetemp())
-    second, _code = _command_run(tmp_path_factory.getbasetemp())
+    second, _stopped, _starts = _resumed_run(tmp_path_factory.getbasetemp())
     assert _files(first) == _files(second)
 
 
 @pytest.mark.xdist_group("curriculum_run")
 def test_a_run_stopped_after_the_first_checkpoint_resumes_to_the_same_bytes(
-    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+    tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
     whole, _run = _whole_run(tmp_path_factory.getbasetemp())
-    split = _folder(tmp_path / "split")
-    stopped = train_curriculum(split, config=split / "source.yaml", stop_after_checkpoints=1)
+    split, stopped, starts = _resumed_run(tmp_path_factory.getbasetemp())
     assert stopped.stopped is not None
     assert "stopped at a checkpoint" in stopped.stopped
     assert stopped.step == 3
-    starts: list[bytes | None] = []
-    original = MovementEnvironment.start
-
-    def start(self: MovementEnvironment, checkpoint: bytes | None) -> object:
-        starts.append(checkpoint)
-        return original(self, checkpoint)
-
-    monkeypatch.setattr(MovementEnvironment, "start", start)
-    train_curriculum(split, config=split / "source.yaml")
     assert starts == [(split / "checkpoints" / "step-00000003.msgpack").read_bytes()]
     assert _files(split) == _files(whole)
 
 
-@pytest.mark.xdist_group("curriculum_run")
-def test_the_command_runs_the_curriculum_config(tmp_path_factory: pytest.TempPathFactory) -> None:
-    folder, code = _command_run(tmp_path_factory.getbasetemp())
+def test_the_command_runs_the_curriculum_config(tmp_path: Path) -> None:
+    folder = _folder(tmp_path / "command")
+    # Wiring only: one iteration per stage, no learning to check.
+    tiny = CONFIG.replace("ppo_iterations: 2", "ppo_iterations: 1").replace("_iterations: 4", "_iterations: 1")
+    (folder / "source.yaml").write_text(tiny.replace("checkpoint_every: 3", "checkpoint_every: 1"), encoding="utf-8")
+    code = main(["sim", "train", "--config", str(folder / "source.yaml"), "--run-dir", str(folder)])
     assert code == 0
     assert (folder / "stages.json").exists()
 
