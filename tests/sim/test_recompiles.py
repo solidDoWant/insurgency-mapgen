@@ -55,3 +55,25 @@ def test_each_scripted_commander_compiles_once_for_tables_of_one_shape() -> None
         make(_tables(2))(obs)
         make(_tables(2)._replace(zone=jnp.ones((2, 2), jnp.int32)))(obs)
         assert drain_compiles() == {}, make
+
+
+def test_a_level0_reset_draws_the_same_episodes_and_compiles_once_per_configuration() -> None:
+    import jax  # noqa: PLC0415
+
+    from mapgen.sim import aimstage, level0env  # noqa: PLC0415
+    from mapgen.sim.trainer import TrainConfig  # noqa: PLC0415
+
+    config = aimstage.AimEnvironment(
+        TrainConfig(hidden=8, rollout_episodes=8, exam_episodes=8, episode_seconds=1.0, bc_steps=1, ppo_iterations=2)
+    ).train_config
+    jax.clear_caches()  # type: ignore[no-untyped-call]
+    key = jax.random.key(1)
+    drain_compiles()
+    level0env.reset(key, config)
+    # The draw is one program, not the few hundred small ones that an eager draw compiles on its first call.
+    assert drain_compiles().get("compiles", 0) < 40  # type: ignore[operator]
+    state, _ = level0env.reset(jax.random.key(2), config)
+    assert drain_compiles() == {}
+    eager, _, _ = level0env.reset_counted(jax.random.key(2), config)
+    assert np.array_equal(np.asarray(state.motors.position), np.asarray(eager.motors.position))
+    assert np.array_equal(np.asarray(state.map_id), np.asarray(eager.map_id))

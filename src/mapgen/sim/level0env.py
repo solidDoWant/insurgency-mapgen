@@ -35,6 +35,7 @@ scripted level-0 controller with the signature of a policy, `policy(obs, key) ->
 from __future__ import annotations
 
 import functools
+import hashlib
 import logging
 import math
 from collections.abc import Callable, Mapping
@@ -1466,8 +1467,47 @@ def _reset_batch(  # noqa: PLR0917
 def reset(key: jax.Array, config: Level0Config) -> tuple[Level0State, Observation]:
     """`config.batch` new episodes from `key`: maps of the configured side of the split, routes, targets
     and knobs. With `min_sight_share` set, a setup whose target is rarely in sight is drawn again."""
-    state, obs, _ = reset_counted(key, config)
-    return state, obs
+    if isinstance(key, jax.core.Tracer):
+        state, obs, _ = reset_counted(key, config)
+        return state, obs
+    return _compiled_reset(config)(key)
+
+
+_RESETS: dict[tuple[str, bytes], Callable[[jax.Array], tuple[Level0State, Observation]]] = {}
+
+
+def _maps_fingerprint(maps: tuple[MicroMap | Region, ...]) -> bytes:
+    """A digest of the maps' contents: equal maps give equal bytes even when the objects are new."""
+    digest = hashlib.sha256()
+    for m in maps:
+        digest.update(repr((type(m).__name__, m.neighbors)).encode())
+        digest.update(np.ascontiguousarray(m.centers).tobytes())
+        visible = getattr(m, "visible", None)
+        if visible is not None:
+            digest.update(np.ascontiguousarray(visible).tobytes())
+        sight = getattr(m, "sight", None)
+        if sight is not None:
+            digest.update(np.ascontiguousarray(sight).tobytes())
+        digest.update(repr(getattr(m, "edge_kinds", None)).encode())
+    return digest.digest()
+
+
+def _compiled_reset(config: Level0Config) -> Callable[[jax.Array], tuple[Level0State, Observation]]:
+    """`reset` for `config` as one compiled program, kept by the config text and the contents of its maps (the
+    text does not name them): called eagerly, the draw dispatches a few hundred small programs, each compiled on
+    first use. A new key gives the same episodes as the eager draw."""
+    cache_key = (repr(config), _maps_fingerprint(tuple(config.maps())))
+    kept = _RESETS.get(cache_key)
+    if kept is not None:
+        return kept
+
+    def draw(k: jax.Array) -> tuple[Level0State, Observation]:
+        state, obs, _ = reset_counted(k, config)
+        return state, obs
+
+    fn = jax.jit(draw)
+    _RESETS[cache_key] = fn
+    return fn
 
 
 class Setups(NamedTuple):
