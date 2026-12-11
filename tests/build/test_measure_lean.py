@@ -62,6 +62,7 @@ def test_a_lean_that_moves_the_eye_sideways_reads_as_moved_against_the_still_row
         "lean_type": [1],
         "desired": [0],
         "amount": 0.0,
+        "ticks": None,
     }
     assert none["lean"] == "none"
     assert none["moved"] == "no"

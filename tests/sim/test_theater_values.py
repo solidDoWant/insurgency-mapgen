@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from mapgen.build.theater import WEAPON_FIELDS
 from mapgen.sim import theater_values as tv
 from mapgen.sim.guns import GUNS, theater_cycle
 
@@ -336,3 +337,11 @@ def test_the_committed_file_holds_the_tug_armour_hit_group_factors_of_each_armou
     assert heavy["damagehitgroups/hitgroup_head"] == 1
     for item in tv.ARMOUR_ITEMS:
         assert any(r["definition"] == item and r["tug"]["state"] == "set" for r in rows)
+
+
+def test_the_lean_spread_factor_is_a_weapon_key_the_records_read_with_its_engine_default() -> None:
+    weapons = next(k for k in tv.KEYS if k.section == "weapons")
+    assert "ballistics/spread_frac_lean" in weapons.keys
+    assert "ballistics/spread_frac_lean" in WEAPON_FIELDS
+    # weaponDefinition_t::Clear stores 1.0f in the factor, which InitFromKV keeps when the key is unset.
+    assert tv.engine_default("weapons", "ballistics/spread_frac_lean")["value"] == 1

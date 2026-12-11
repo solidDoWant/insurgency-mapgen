@@ -25,8 +25,9 @@
 //   readings counted (HITGROUP_HEAD) or -1 when the second reading found no head;
 //
 // and the lean send props at the reading: m_iLeanType, m_iDesiredLeanType and m_flLean (-1 when the
-// player has no such prop). A lean_held line before it gives the seconds from the first lean press to the
-// reading. A prone try
+// player has no such prop), and ticks: the game ticks from the lean press until m_flLean last changed,
+// which is how long a full lean takes (-1 without the prop). A lean_held line before it gives the seconds
+// from the first lean press to the reading. A prone try
 // that cannot take its stance fails with "stance", as the crouch and wall tries do, so these tries also
 // check prone pressed from a user command. A prone player that shows no lean state while the button is
 // held is a result (the game does not lean prone), not a failure.
@@ -58,6 +59,11 @@ bool g_leanShotRead = false;
 bool g_leanHeadRead = false;
 // When the lean reached its full amount in the running try, or -1.0 before.
 float g_leanFullAt = -1.0;
+// The game tick of the lean press in the running try, the m_flLean of the last command and the tick of the
+// last command that saw m_flLean change.
+int g_leanPressTick = 0;
+float g_leanLast = 0.0;
+int g_leanChangeTick = 0;
 
 // One lean try for each stance and each lean, at measure_jump.
 void LeanAddTries()
@@ -212,9 +218,19 @@ void LeanAct(int client, int &buttons, float now, const char[] map, int uid)
         g_measureSince = now;
         g_leanFullAt = -1.0;
         g_measureStep = 1;
+        g_leanPressTick = GetGameTickCount();
+        g_leanChangeTick = g_leanPressTick;
+        g_leanLast = HasEntProp(client, Prop_Send, "m_flLean") ? GetEntPropFloat(client, Prop_Send, "m_flLean") : -1.0;
     }
     buttons |= LeanButtons(t);
-    float lean = HasEntProp(client, Prop_Send, "m_flLean") ? GetEntPropFloat(client, Prop_Send, "m_flLean") : -1.0;
+    bool timed = HasEntProp(client, Prop_Send, "m_flLean");
+    float lean = timed ? GetEntPropFloat(client, Prop_Send, "m_flLean") : -1.0;
+    // A command sees the state the commands before it left, so the change seen here happened by this tick.
+    if (lean != g_leanLast)
+    {
+        g_leanLast = lean;
+        g_leanChangeTick = GetGameTickCount();
+    }
     if (LeanButtons(t) != 0 && g_leanFullAt < 0.0 && FloatAbs(lean) >= MEASURE_LEAN_FULL)
     {
         g_leanFullAt = now;
@@ -236,13 +252,14 @@ void LeanAct(int client, int &buttons, float now, const char[] map, int uid)
     // deployed build worker, which rejects a field it does not know.
     LogToGame("mapgen_puppet lean_held map=%s uid=%d stance=%d lean=%s held=%.3f", map, uid, stance,
         MEASURE_LEAN_NAMES[g_tryVariant[t]], now - g_measureSince);
-    LogToGame("mapgen_puppet measure lean map=%s uid=%d stance=%d lean=%s eye_dx=%.2f eye_dy=%.2f eye_dz=%.2f shot=%d shot_dx=%.2f shot_dy=%.2f shot_dz=%.2f hull_dx=%.2f hull_dy=%.2f head_hit=%d head_dy=%.2f group=%d lean_type=%d desired=%d amount=%.3f",
+    LogToGame("mapgen_puppet measure lean map=%s uid=%d stance=%d lean=%s eye_dx=%.2f eye_dy=%.2f eye_dz=%.2f shot=%d shot_dx=%.2f shot_dy=%.2f shot_dz=%.2f hull_dx=%.2f hull_dy=%.2f head_hit=%d head_dy=%.2f group=%d lean_type=%d desired=%d amount=%.3f ticks=%d",
         map, uid, stance, MEASURE_LEAN_NAMES[g_tryVariant[t]],
         eye[0] - g_leanEye[0], eye[1] - g_leanEye[1], eye[2] - g_leanEye[2],
         shotRead ? 1 : 0, shotRead ? shot[0] - g_leanShot[0] : 0.0, shotRead ? shot[1] - g_leanShot[1] : 0.0,
         shotRead ? shot[2] - g_leanShot[2] : 0.0,
         hull[0] - g_leanHull[0], hull[1] - g_leanHull[1],
         headRead ? 1 : 0, headRead ? headY - g_leanHeadY : 0.0, group,
-        LeanIntProp(client, "m_iLeanType"), LeanIntProp(client, "m_iDesiredLeanType"), lean);
+        LeanIntProp(client, "m_iLeanType"), LeanIntProp(client, "m_iDesiredLeanType"), lean,
+        timed ? g_leanChangeTick - g_leanPressTick : -1);
     MeasureNext(client);
 }

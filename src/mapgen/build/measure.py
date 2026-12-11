@@ -207,6 +207,7 @@ from mapgen.build.measure_damage import Damage, DamageError
 from mapgen.build.measure_hitgroup import FIELDS as HITGROUP_FIELDS
 from mapgen.build.measure_hitgroup import HitGroupError, HitGroups
 from mapgen.build.measure_lean import FIELDS as LEAN_FIELDS
+from mapgen.build.measure_lean import NO_TICKS as LEAN_NO_TICKS
 from mapgen.build.measure_lean import Lean, LeanError
 from mapgen.build.measure_light import DEFAULT_STATION as LIGHT_DEFAULT_STATION
 from mapgen.build.measure_light import FIELDS as LIGHT_FIELDS
@@ -219,7 +220,7 @@ from mapgen.build.measure_suppression import FIELDS as SUPPRESSION_FIELDS
 from mapgen.build.measure_suppression import KINDS as SUPPRESSION_KINDS
 from mapgen.build.measure_suppression import Suppression, SuppressionError
 
-SCHEMA_VERSION = 27
+SCHEMA_VERSION = 28
 STEP_NAMES = (
     "jump",
     "mantle",
@@ -398,8 +399,12 @@ _FIELDS = {
     **{kind: set(fields) for kind, fields in SUPPRESSION_FIELDS.items()},
 }
 # Fields a line may leave out, with the value that the absence means. A plugin that writes no ``full``
-# field only logs reloads that loaded a full magazine.
-_DEFAULTS = {"reload": {"full": "1"}, "light": {"station": LIGHT_DEFAULT_STATION}}
+# field only logs reloads that loaded a full magazine; one that writes no lean ``ticks`` did not time the lean.
+_DEFAULTS = {
+    "reload": {"full": "1"},
+    "light": {"station": LIGHT_DEFAULT_STATION},
+    "lean": {"ticks": LEAN_NO_TICKS},
+}
 
 
 class MeasureError(ValueError):

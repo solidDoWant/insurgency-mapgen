@@ -123,6 +123,7 @@ KEYS: Final = (
             "ballistics/bulletcount",
             "ballistics/maxrange",
             "ballistics/spread",
+            "ballistics/spread_frac_lean",
             "sway/sway_radius_stand_frac",
             "sway/sway_radius_crouch_frac",
         ),
@@ -242,6 +243,13 @@ ENGINE_DEFAULTS: Final[Mapping[tuple[str, str], EngineDefault]] = {
         "weaponDefinition_t::InitFromKV(KeyValues*, char const*, bool)",
         0x2D2B87,
         "At 0 the fire cycle is the weapon's fire_cycle key in seconds, not 60 / rounds_per_minute.",
+    ),
+    ("weapons", "ballistics/spread_frac_lean"): EngineDefault(
+        1,
+        "weaponDefinition_t::Clear()",
+        0x2D0238,
+        "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current"
+        " value as its default.",
     ),
     ("weapons", "ballistics/bulletcount"): EngineDefault(
         None,
