@@ -10,6 +10,7 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import positionalexam, positionalstage
@@ -20,6 +21,9 @@ from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.positionalexam import scripted_positional
 from mapgen.sim.regions import RegionSource
 from mapgen.sim.trainer import TrainConfig
+
+# Each test compiles its own loops; kept until the module ends they pile up.
+pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
 
 COLUMNS = 8
 SPACING = 96.0

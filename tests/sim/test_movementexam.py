@@ -7,12 +7,16 @@ import json
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from mapgen.sim import level0env, movementexam
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import REACH_RADIUS, Level0Config, Observation, scripted_policy
 from mapgen.sim.regions import Region
 from mapgen.sim.trainer import TrainConfig
+
+# Each test compiles its own loops; kept until the module ends they pile up.
+pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
 
 TRAINING = Level0Config(episode_seconds=5.0)
 SEED = 3
