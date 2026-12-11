@@ -8572,6 +8572,17 @@
     },
     {
       "definition": "weapon_akm",
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_akm",
       "key": "rounds_per_minute",
       "section": "weapons",
       "stock": {
@@ -8712,6 +8723,17 @@
           0.25,
           0.25
         ]
+      }
+    },
+    {
+      "definition": "weapon_aks74u",
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "state": "not_read"
       }
     },
     {
@@ -8860,6 +8882,17 @@
     },
     {
       "definition": "weapon_fal",
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_fal",
       "key": "rounds_per_minute",
       "section": "weapons",
       "stock": {
@@ -9000,6 +9033,17 @@
           0.18,
           0.18
         ]
+      }
+    },
+    {
+      "definition": "weapon_galil_sar",
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "state": "not_read"
       }
     },
     {
@@ -9148,6 +9192,17 @@
     },
     {
       "definition": "weapon_l1a1",
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_l1a1",
       "key": "rounds_per_minute",
       "section": "weapons",
       "stock": {
@@ -9288,6 +9343,17 @@
           0.19,
           0.19
         ]
+      }
+    },
+    {
+      "definition": "weapon_m14",
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "state": "not_read"
       }
     },
     {
@@ -9436,6 +9502,17 @@
     },
     {
       "definition": "weapon_m16a4",
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_m16a4",
       "key": "rounds_per_minute",
       "section": "weapons",
       "stock": {
@@ -9580,6 +9657,17 @@
     },
     {
       "definition": "weapon_m1a1",
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_m1a1",
       "key": "rounds_per_minute",
       "section": "weapons",
       "stock": {
@@ -9724,6 +9812,17 @@
     },
     {
       "definition": "weapon_m249",
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_m249",
       "key": "rounds_per_minute",
       "section": "weapons",
       "stock": {
@@ -9864,6 +9963,17 @@
           0.08,
           0.08
         ]
+      }
+    },
+    {
+      "definition": "weapon_m40a1",
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "state": "not_read"
       }
     },
     {
@@ -10016,6 +10126,17 @@
     },
     {
       "definition": "weapon_m4a1",
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_m4a1",
       "key": "rounds_per_minute",
       "section": "weapons",
       "stock": {
@@ -10160,6 +10281,17 @@
           2,
           0
         ]
+      }
+    },
+    {
+      "definition": "weapon_m590",
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "state": "not_read"
       }
     },
     {
@@ -10329,6 +10461,17 @@
     },
     {
       "definition": "weapon_mini14",
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_mini14",
       "key": "rounds_per_minute",
       "section": "weapons",
       "stock": {
@@ -10473,6 +10616,17 @@
     },
     {
       "definition": "weapon_mk18",
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_mk18",
       "key": "rounds_per_minute",
       "section": "weapons",
       "stock": {
@@ -10613,6 +10767,17 @@
           0.08,
           0.08
         ]
+      }
+    },
+    {
+      "definition": "weapon_mosin",
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "state": "not_read"
       }
     },
     {
@@ -10765,6 +10930,17 @@
     },
     {
       "definition": "weapon_mp40",
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_mp40",
       "key": "rounds_per_minute",
       "section": "weapons",
       "stock": {
@@ -10905,6 +11081,17 @@
           0.4,
           0.4
         ]
+      }
+    },
+    {
+      "definition": "weapon_mp5",
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "state": "not_read"
       }
     },
     {
@@ -11053,6 +11240,17 @@
     },
     {
       "definition": "weapon_rpk",
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_rpk",
       "key": "rounds_per_minute",
       "section": "weapons",
       "stock": {
@@ -11197,6 +11395,17 @@
     },
     {
       "definition": "weapon_sks",
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_sks",
       "key": "rounds_per_minute",
       "section": "weapons",
       "stock": {
@@ -11337,6 +11546,17 @@
           0.4,
           0.4
         ]
+      }
+    },
+    {
+      "definition": "weapon_sterling",
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "state": "not_read"
       }
     },
     {
@@ -11489,6 +11709,17 @@
     },
     {
       "definition": "weapon_toz",
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_toz",
       "engine_default": {
         "known": true,
         "note": "At 0 the fire cycle is the weapon's fire_cycle key in seconds, not 60 / rounds_per_minute.",
@@ -11633,6 +11864,17 @@
           0.4,
           0.4
         ]
+      }
+    },
+    {
+      "definition": "weapon_ump45",
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "state": "not_read"
       }
     },
     {

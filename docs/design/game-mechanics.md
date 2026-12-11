@@ -553,6 +553,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_akm` | `ballistics/bulletcount` | 1 | 1 |  |
 | weapons | `weapon_akm` | `ballistics/maxrange` | 10000 | 10000 |  |
 | weapons | `weapon_akm` | `ballistics/spread` | 0.22 0.22 0.22 | 0.22 0.22 0.22 |  |
+| weapons | `weapon_akm` | `ballistics/spread_frac_lean` | not read | not read |  |
 | weapons | `weapon_akm` | `rounds_per_minute` | 600 | 600 |  |
 | weapons | `weapon_akm` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_akm` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
@@ -561,6 +562,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_aks74u` | `ballistics/bulletcount` | 1 | 1 |  |
 | weapons | `weapon_aks74u` | `ballistics/maxrange` | 8000 | 8000 |  |
 | weapons | `weapon_aks74u` | `ballistics/spread` | 0.25 0.25 0.25 | 0.25 0.25 0.25 |  |
+| weapons | `weapon_aks74u` | `ballistics/spread_frac_lean` | not read | not read |  |
 | weapons | `weapon_aks74u` | `rounds_per_minute` | 700 | 700 |  |
 | weapons | `weapon_aks74u` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_aks74u` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
@@ -569,6 +571,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_fal` | `ballistics/bulletcount` | 1 | 1 |  |
 | weapons | `weapon_fal` | `ballistics/maxrange` | 10000 | 10000 |  |
 | weapons | `weapon_fal` | `ballistics/spread` | 0.16 0.16 0.16 | 0.16 0.16 0.16 |  |
+| weapons | `weapon_fal` | `ballistics/spread_frac_lean` | not read | not read |  |
 | weapons | `weapon_fal` | `rounds_per_minute` | 620 | 620 |  |
 | weapons | `weapon_fal` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_fal` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
@@ -577,6 +580,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_galil_sar` | `ballistics/bulletcount` | 1 | 1 |  |
 | weapons | `weapon_galil_sar` | `ballistics/maxrange` | 10000 | 10000 |  |
 | weapons | `weapon_galil_sar` | `ballistics/spread` | 0.18 0.18 0.18 | 0.18 0.18 0.18 |  |
+| weapons | `weapon_galil_sar` | `ballistics/spread_frac_lean` | not read | not read |  |
 | weapons | `weapon_galil_sar` | `rounds_per_minute` | 650 | 650 |  |
 | weapons | `weapon_galil_sar` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_galil_sar` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
@@ -585,6 +589,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_l1a1` | `ballistics/bulletcount` | 1 | 1 |  |
 | weapons | `weapon_l1a1` | `ballistics/maxrange` | 10000 | 10000 |  |
 | weapons | `weapon_l1a1` | `ballistics/spread` | 0.16 0.16 0.16 | 0.16 0.16 0.16 |  |
+| weapons | `weapon_l1a1` | `ballistics/spread_frac_lean` | not read | not read |  |
 | weapons | `weapon_l1a1` | `rounds_per_minute` | 620 | 620 |  |
 | weapons | `weapon_l1a1` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_l1a1` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
@@ -593,6 +598,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_m14` | `ballistics/bulletcount` | 1 | 1 |  |
 | weapons | `weapon_m14` | `ballistics/maxrange` | 10000 | 10000 |  |
 | weapons | `weapon_m14` | `ballistics/spread` | 0.19 0.19 0.19 | 0.19 0.19 0.19 |  |
+| weapons | `weapon_m14` | `ballistics/spread_frac_lean` | not read | not read |  |
 | weapons | `weapon_m14` | `rounds_per_minute` | 710 | 710 |  |
 | weapons | `weapon_m14` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_m14` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
@@ -601,6 +607,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_m16a4` | `ballistics/bulletcount` | 1 | 1 |  |
 | weapons | `weapon_m16a4` | `ballistics/maxrange` | 10000 | 10000 |  |
 | weapons | `weapon_m16a4` | `ballistics/spread` | 0.18 0.18 0.18 | 0.18 0.18 0.18 |  |
+| weapons | `weapon_m16a4` | `ballistics/spread_frac_lean` | not read | not read |  |
 | weapons | `weapon_m16a4` | `rounds_per_minute` | 780 | 780 |  |
 | weapons | `weapon_m16a4` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_m16a4` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
@@ -609,6 +616,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_m1a1` | `ballistics/bulletcount` | 1 | 1 |  |
 | weapons | `weapon_m1a1` | `ballistics/maxrange` | 10000 | 10000 |  |
 | weapons | `weapon_m1a1` | `ballistics/spread` | 0.19 0.19 0.19 | 0.19 0.19 0.19 |  |
+| weapons | `weapon_m1a1` | `ballistics/spread_frac_lean` | not read | not read |  |
 | weapons | `weapon_m1a1` | `rounds_per_minute` | 600 | 600 |  |
 | weapons | `weapon_m1a1` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_m1a1` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
@@ -617,6 +625,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_m249` | `ballistics/bulletcount` | 1 | 1 |  |
 | weapons | `weapon_m249` | `ballistics/maxrange` | 8000 | 8000 |  |
 | weapons | `weapon_m249` | `ballistics/spread` | 0.24 0.24 0.24 | 0.24 0.24 0.24 |  |
+| weapons | `weapon_m249` | `ballistics/spread_frac_lean` | not read | not read |  |
 | weapons | `weapon_m249` | `rounds_per_minute` | 775 | 775 |  |
 | weapons | `weapon_m249` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_m249` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
@@ -625,6 +634,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_m40a1` | `ballistics/bulletcount` | 1 | 1 |  |
 | weapons | `weapon_m40a1` | `ballistics/maxrange` | 40000 | 40000 |  |
 | weapons | `weapon_m40a1` | `ballistics/spread` | 0.08 0.08 0.08 | 0.08 0.08 0.08 |  |
+| weapons | `weapon_m40a1` | `ballistics/spread_frac_lean` | not read | not read |  |
 | weapons | `weapon_m40a1` | `rounds_per_minute` | unset | unset | 0 (`weaponDefinition_t::InitFromKV(KeyValues*, char const*, bool)` at `0x2d2b87`) |
 | weapons | `weapon_m40a1` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_m40a1` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
@@ -633,6 +643,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_m4a1` | `ballistics/bulletcount` | 1 | 1 |  |
 | weapons | `weapon_m4a1` | `ballistics/maxrange` | 10000 | 10000 |  |
 | weapons | `weapon_m4a1` | `ballistics/spread` | 0.22 0.22 0.22 | 0.22 0.22 0.22 |  |
+| weapons | `weapon_m4a1` | `ballistics/spread_frac_lean` | not read | not read |  |
 | weapons | `weapon_m4a1` | `rounds_per_minute` | 740 | 740 |  |
 | weapons | `weapon_m4a1` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_m4a1` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
@@ -641,6 +652,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_m590` | `ballistics/bulletcount` | unset | unset | not read (`Ammo_t::InitFromKV(KeyValues*, char const*, bool)` at `0x1b6674`) |
 | weapons | `weapon_m590` | `ballistics/maxrange` | 3000 | 3000 |  |
 | weapons | `weapon_m590` | `ballistics/spread` | 2 2 0 | 2 2 0 |  |
+| weapons | `weapon_m590` | `ballistics/spread_frac_lean` | not read | not read |  |
 | weapons | `weapon_m590` | `rounds_per_minute` | unset | unset | 0 (`weaponDefinition_t::InitFromKV(KeyValues*, char const*, bool)` at `0x2d2b87`) |
 | weapons | `weapon_m590` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_m590` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
@@ -650,6 +662,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_mini14` | `ballistics/bulletcount` | 1 | 1 |  |
 | weapons | `weapon_mini14` | `ballistics/maxrange` | 10000 | 10000 |  |
 | weapons | `weapon_mini14` | `ballistics/spread` | 0.19 0.19 0.19 | 0.19 0.19 0.19 |  |
+| weapons | `weapon_mini14` | `ballistics/spread_frac_lean` | not read | not read |  |
 | weapons | `weapon_mini14` | `rounds_per_minute` | 720 | 720 |  |
 | weapons | `weapon_mini14` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_mini14` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
@@ -658,6 +671,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_mk18` | `ballistics/bulletcount` | 1 | 1 |  |
 | weapons | `weapon_mk18` | `ballistics/maxrange` | 10000 | 10000 |  |
 | weapons | `weapon_mk18` | `ballistics/spread` | 0.22 0.22 0.22 | 0.22 0.22 0.22 |  |
+| weapons | `weapon_mk18` | `ballistics/spread_frac_lean` | not read | not read |  |
 | weapons | `weapon_mk18` | `rounds_per_minute` | 740 | 740 |  |
 | weapons | `weapon_mk18` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_mk18` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
@@ -666,6 +680,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_mosin` | `ballistics/bulletcount` | 1 | 1 |  |
 | weapons | `weapon_mosin` | `ballistics/maxrange` | 20000 | 20000 |  |
 | weapons | `weapon_mosin` | `ballistics/spread` | 0.08 0.08 0.08 | 0.08 0.08 0.08 |  |
+| weapons | `weapon_mosin` | `ballistics/spread_frac_lean` | not read | not read |  |
 | weapons | `weapon_mosin` | `rounds_per_minute` | unset | unset | 0 (`weaponDefinition_t::InitFromKV(KeyValues*, char const*, bool)` at `0x2d2b87`) |
 | weapons | `weapon_mosin` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_mosin` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
@@ -674,6 +689,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_mp40` | `ballistics/bulletcount` | 1 | 1 |  |
 | weapons | `weapon_mp40` | `ballistics/maxrange` | 8000 | 8000 |  |
 | weapons | `weapon_mp40` | `ballistics/spread` | 0.4 0.4 0.4 | 0.4 0.4 0.4 |  |
+| weapons | `weapon_mp40` | `ballistics/spread_frac_lean` | not read | not read |  |
 | weapons | `weapon_mp40` | `rounds_per_minute` | 500 | 500 |  |
 | weapons | `weapon_mp40` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_mp40` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
@@ -682,6 +698,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_mp5` | `ballistics/bulletcount` | 1 | 1 |  |
 | weapons | `weapon_mp5` | `ballistics/maxrange` | 8000 | 8000 |  |
 | weapons | `weapon_mp5` | `ballistics/spread` | 0.4 0.4 0.4 | 0.4 0.4 0.4 |  |
+| weapons | `weapon_mp5` | `ballistics/spread_frac_lean` | not read | not read |  |
 | weapons | `weapon_mp5` | `rounds_per_minute` | 900 | 900 |  |
 | weapons | `weapon_mp5` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_mp5` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
@@ -690,6 +707,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_rpk` | `ballistics/bulletcount` | 1 | 1 |  |
 | weapons | `weapon_rpk` | `ballistics/maxrange` | 10000 | 10000 |  |
 | weapons | `weapon_rpk` | `ballistics/spread` | 0.24 0.24 0.24 | 0.24 0.24 0.24 |  |
+| weapons | `weapon_rpk` | `ballistics/spread_frac_lean` | not read | not read |  |
 | weapons | `weapon_rpk` | `rounds_per_minute` | 600 | 600 |  |
 | weapons | `weapon_rpk` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_rpk` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
@@ -698,6 +716,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_sks` | `ballistics/bulletcount` | 1 | 1 |  |
 | weapons | `weapon_sks` | `ballistics/maxrange` | 12000 | 12000 |  |
 | weapons | `weapon_sks` | `ballistics/spread` | 0.16 0.16 0.16 | 0.16 0.16 0.16 |  |
+| weapons | `weapon_sks` | `ballistics/spread_frac_lean` | not read | not read |  |
 | weapons | `weapon_sks` | `rounds_per_minute` | 600 | 600 |  |
 | weapons | `weapon_sks` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_sks` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
@@ -706,6 +725,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_sterling` | `ballistics/bulletcount` | 1 | 1 |  |
 | weapons | `weapon_sterling` | `ballistics/maxrange` | 8000 | 8000 |  |
 | weapons | `weapon_sterling` | `ballistics/spread` | 0.4 0.4 0.4 | 0.4 0.4 0.4 |  |
+| weapons | `weapon_sterling` | `ballistics/spread_frac_lean` | not read | not read |  |
 | weapons | `weapon_sterling` | `rounds_per_minute` | 600 | 600 |  |
 | weapons | `weapon_sterling` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_sterling` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
@@ -714,6 +734,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_toz` | `ballistics/bulletcount` | unset | unset | not read (`Ammo_t::InitFromKV(KeyValues*, char const*, bool)` at `0x1b6674`) |
 | weapons | `weapon_toz` | `ballistics/maxrange` | 5000 | 1500 |  |
 | weapons | `weapon_toz` | `ballistics/spread` | 1.84 1.84 0 | 1.84 1.84 0 |  |
+| weapons | `weapon_toz` | `ballistics/spread_frac_lean` | not read | not read |  |
 | weapons | `weapon_toz` | `rounds_per_minute` | unset | unset | 0 (`weaponDefinition_t::InitFromKV(KeyValues*, char const*, bool)` at `0x2d2b87`) |
 | weapons | `weapon_toz` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_toz` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
@@ -722,6 +743,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_ump45` | `ballistics/bulletcount` | 1 | 1 |  |
 | weapons | `weapon_ump45` | `ballistics/maxrange` | 8000 | 8000 |  |
 | weapons | `weapon_ump45` | `ballistics/spread` | 0.4 0.4 0.4 | 0.4 0.4 0.4 |  |
+| weapons | `weapon_ump45` | `ballistics/spread_frac_lean` | not read | not read |  |
 | weapons | `weapon_ump45` | `rounds_per_minute` | 600 | 600 |  |
 | weapons | `weapon_ump45` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_ump45` | `sway/sway_radius_stand_frac` | 1 | 1 |  |

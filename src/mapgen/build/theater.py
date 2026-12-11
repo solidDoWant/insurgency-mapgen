@@ -267,6 +267,7 @@ WEAPON_FIELDS: Final = (
     "ammo_clip/clip_max_rounds",
     "ammo_clip/clip_default",
     "ballistics/spread",
+    "ballistics/spread_frac_lean",
     "ballistics/bulletcount",
     "ballistics/maxrange",
     "ballistics/firemodes/*",
