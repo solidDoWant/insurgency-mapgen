@@ -13,6 +13,9 @@ from mapgen.sim import aimstage, curriculum, grenadestage, positionalstage, shoo
 from mapgen.sim.trainer import TrainConfig
 from tests.sim.test_grenadeexam import FLOOR, WALL, _config
 
+# The three biggest files of their stage (2 to 3.5 GiB each) share one group, so no two run on the workers at once.
+pytestmark = pytest.mark.xdist_group("heavy-sim-files")
+
 RATE = 4e-4
 FINAL = 0.25
 DECAY = 3
