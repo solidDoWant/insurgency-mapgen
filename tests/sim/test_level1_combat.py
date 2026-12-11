@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 
+import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.core import TICK
 from mapgen.sim.curriculum import LEVEL1
+from mapgen.sim.jaxsightmemory import JaxSightMemory
 from mapgen.sim.level1env import (
     KNOB_NAMES,
     KNOB_RANGES,
@@ -172,22 +175,28 @@ def test_a_dead_teammate_is_marked_dead_and_does_not_report_a_sighting() -> None
     assert np.asarray(obs.ally_alive)[:, 0, 1].all()
 
 
+def _memory_state(env: Level1Env) -> dict[str, np.ndarray[Any, Any]]:
+    state = env.batch.hook_state[env.batch.hooks.index(env._memory)]
+    return {k: np.asarray(v).copy() for k, v in state.items()}
+
+
 def _forget(env: Level1Env) -> None:
-    memory = env.batch.hooks.index(env._memory)
-    state = dict(env.batch.hook_state[memory])
-    env.batch.hook_state[memory] = {
-        "last_position": np.zeros_like(np.asarray(state["last_position"])),
-        "last_tick": np.full_like(np.asarray(state["last_tick"]), -1),
-    }
+    state = _memory_state(env)
+    for name in ("last", "arrived"):
+        state[f"{name}_position"][:] = 0.0
+        state[f"{name}_tick"][:] = -1
+    env.batch.hook_state[env.batch.hooks.index(env._memory)] = state
 
 
-def _look(env: Level1Env, looker: int, seen: int, position: tuple[float, float, float], tick: int) -> None:
-    """Stand in for the sight table: `looker` saw `seen` at `position` on `tick`."""
-    memory = env.batch.hooks.index(env._memory)
-    state = dict(env.batch.hook_state[memory])
-    last_position, last_tick = np.asarray(state["last_position"]).copy(), np.asarray(state["last_tick"]).copy()
-    last_position[:, looker, seen], last_tick[:, looker, seen] = position, tick
-    env.batch.hook_state[memory] = {"last_position": last_position, "last_tick": last_tick}
+def _look(
+    env: Level1Env, looker: int, seen: int, position: tuple[float, float, float], tick: int, *, arrived: bool = False
+) -> None:
+    """Stand in for the sight table: `looker` saw `seen` at `position` on `tick`; with `arrived` the sighting is
+    also one its teammates have been told."""
+    state = _memory_state(env)
+    for name in ("last", "arrived") if arrived else ("last",):
+        state[f"{name}_position"][:, looker, seen], state[f"{name}_tick"][:, looker, seen] = position, tick
+    env.batch.hook_state[env.batch.hooks.index(env._memory)] = state
 
 
 def test_a_learner_knows_where_it_last_saw_each_enemy_and_how_long_ago() -> None:
@@ -198,7 +207,7 @@ def test_a_learner_knows_where_it_last_saw_each_enemy_and_how_long_ago() -> None
     env.play(None, seconds=2.0)
     _forget(env)
     here = np.asarray(env.observation().position)[:, 0]
-    _look(env, 0, enemy, (10.0, 20.0, 30.0), tick=env.batch.tick - 5)
+    _look(env, 0, enemy, (10.0, 20.0, 30.0), tick=env.batch.tick - 5, arrived=True)
     obs = env.observation()
     known = np.asarray(obs.enemy_known)
     assert known[:, 0].sum(axis=-1).tolist() == [1] * known.shape[0]
@@ -231,17 +240,49 @@ def test_a_real_sighting_fills_the_memory_of_the_one_who_saw() -> None:
     assert (memory[:, ~enemies][:, :, enemies] > 0).any()
 
 
-def test_a_teammate_s_sighting_arrives_only_after_the_share_delay() -> None:
+def test_a_teammate_hears_only_the_sightings_that_have_arrived() -> None:
     env = _env(MANY)
     enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
     env.play(None, seconds=2.0)
+    now = env.batch.tick
+    _forget(env)
+    _look(env, 0, enemy, (5.0, 5.0, 5.0), tick=now - 1)  # not yet told
+    assert not np.asarray(env.observation().enemy_known)[:, 1].any()
+    assert np.asarray(env.observation().enemy_known)[:, 0].any()  # the one who saw it always knows
+    _look(env, 0, enemy, (5.0, 5.0, 5.0), tick=now - 1, arrived=True)
+    assert np.asarray(env.observation().enemy_known)[:, 1].any()
+
+
+def test_a_new_sighting_inside_the_delay_does_not_hide_the_one_that_arrived() -> None:
+    env = _env(MANY)
+    enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
+    env.play(None, seconds=2.0)
+    now = env.batch.tick
+    _forget(env)
+    _look(env, 0, enemy, (1.0, 0.0, 0.0), tick=now - 10, arrived=True)
+    _look(env, 0, enemy, (9.0, 0.0, 0.0), tick=now - 2)
+    obs = env.observation()
+    here = np.asarray(obs.position)[:, 1]
+    assert np.allclose(np.asarray(obs.enemy_seen_ago)[:, 1, 0], 1.0)
+    assert np.allclose(np.asarray(obs.enemy_position)[:, 1, 0], np.array([1.0, 0.0, 0.0]) - here)
+    assert np.allclose(np.asarray(obs.enemy_seen_ago)[:, 0, 0], 0.2)  # the one who saw it knows the new one
+
+
+def test_the_sight_memory_passes_a_sighting_on_exactly_the_share_delay_later() -> None:
     delay = round(SHARE_DELAY / TICK)
-    for age, told in ((delay - 1, False), (delay, True)):
-        _forget(env)
-        _look(env, 0, enemy, (5.0, 5.0, 5.0), tick=env.batch.tick - age)
-        obs = env.observation()
-        assert np.asarray(obs.enemy_known)[:, 1].any() == told
-        assert np.asarray(obs.enemy_known)[:, 0].any()  # the one who saw it always knows
+    memory = JaxSightMemory()
+    batch = SimpleNamespace(alive=np.ones((1, 2), bool))
+    own = {k: jnp.asarray(v[0]) for k, v in memory.setup(batch).items()}
+    core = {"alive": jnp.ones(2, bool), "positions": jnp.asarray([[0.0, 0, 0], [7.0, 0, 0]])}
+    seen = jnp.asarray([[False, True], [False, False]])
+    arrived = []
+    for tick in range(1, delay + 3):
+        sight = seen if tick == 1 else jnp.zeros((2, 2), bool)
+        _, own = memory.tick(batch, core, own, sight=sight, key=None, tick=tick)  # type: ignore[arg-type]
+        arrived.append(int(own["arrived_tick"][0, 1]))
+    assert arrived[delay - 1] == -1  # tick `delay`: the sighting of tick 1 is delay - 1 ticks old
+    assert arrived[delay] == 1  # tick `delay` + 1: it is `delay` ticks old
+    assert float(own["arrived_position"][0, 1, 0]) == 7.0
 
 
 def test_an_enemy_is_in_sight_only_on_the_tick_it_was_seen() -> None:
