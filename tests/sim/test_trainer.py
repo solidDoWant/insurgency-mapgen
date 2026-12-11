@@ -1,9 +1,11 @@
 """The trainer's run folder: its files, resuming, and reading it without anything else."""
 
+import gc
 import json
 import os
 import shutil
 import subprocess
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -344,6 +346,18 @@ def test_the_cloning_data_is_freed_at_the_switch_to_ppo(tmp_path: Path) -> None:
     assert run._dataset is not None
     state, _, _ = run.train_steps(state, base, 1)
     assert run._dataset is None
+
+
+def test_no_cloning_array_is_reachable_after_the_switch_to_ppo(tmp_path: Path) -> None:
+    run = trainer.Trainer(_run_dir(tmp_path, "run"))
+    state = run._initial()
+    base = jax.random.key(0)
+    state, _, _ = run.train_steps(state, base, 10)
+    assert run._dataset is not None
+    watched = [weakref.ref(array) for array in run._dataset]
+    state, _, _ = run.train_steps(state, base, 1)
+    gc.collect()
+    assert [ref() for ref in watched] == [None, None, None]
 
 
 def test_a_trainer_alone_writes_each_setup_part_to_its_timing_log_as_soon_as_it_ends(
