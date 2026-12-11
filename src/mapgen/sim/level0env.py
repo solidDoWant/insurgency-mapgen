@@ -487,7 +487,10 @@ def _hull_arrays(
             box = np.concatenate([m.bounds[:, :2].min(axis=0), m.bounds[:, 2:].max(axis=0)]).astype(np.float64)
             box += np.array([-1.0, -1.0, 1.0, 1.0]) * hullfield.PAD
             span = (float(m.centers[:, 2].min()) - hullfield.PAD * 4, float(m.centers[:, 2].max()) + hullfield.PAD * 4)
-            _FIELDS[m.name] = hullfield.build_field(_triangles(m.map_name, mesh), box, span)
+            # The field depends only on the region and its mesh, so it is built on the host even when the
+            # caller is being traced.
+            with jax.ensure_compile_time_eval():
+                _FIELDS[m.name] = hullfield.build_field(_triangles(m.map_name, mesh), box, span)
         fields.append(_FIELDS[m.name])
     nx = max([f.floors.shape[0] for f in fields if f is not None], default=1)
     ny = max([f.floors.shape[1] for f in fields if f is not None], default=1)
