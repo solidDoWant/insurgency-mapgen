@@ -53,10 +53,10 @@ def test_the_check_uses_five_round_servers_with_the_fixed_runs_balanced() -> Non
     assert len(lanes) == 5
     assert [[run.name for run in lane] for lane in lanes] == [
         ["measure-1"],
-        ["measure-2", "suppression"],
+        ["measure-2"],
         ["aim", "aim-range", "light"],
         ["grenade", "ladder"],
-        ["fire-control", "pickup"],
+        ["fire-control", "pickup", "suppression"],
     ]
 
 
@@ -73,7 +73,7 @@ def test_each_weapon_is_measured_in_exactly_one_measurement_run() -> None:
 
 def test_the_body_steps_run_once_and_every_weapon_step_runs_for_every_measured_weapon() -> None:
     runs = _runs(plan(WEAPONS))
-    weapon_steps = ["reload_tactical", "reload_empty", "reload_interrupt", "slide", "rack"]
+    weapon_steps = ["reload_tactical", "reload_empty", "reload_interrupt", "slide", "rack", "stance"]
     steps = [_convars(runs[name])["mapgen_puppet_measure_steps"].split(",") for name in ("measure-1", "measure-2")]
     assert sorted(step for run in steps for step in run if step not in weapon_steps) == [
         "breakable",
@@ -83,7 +83,7 @@ def test_the_body_steps_run_once_and_every_weapon_step_runs_for_every_measured_w
         "mantle",
         "rack_kit",
     ]
-    assert all(run[-5:] == weapon_steps for run in steps)
+    assert all(run[-6:] == weapon_steps for run in steps)
 
 
 def test_no_lane_plans_more_than_the_mean_plus_its_largest_step() -> None:

@@ -300,7 +300,7 @@ def test_every_run_plays_with_its_settings_and_the_results_hold_every_run(tmp_pa
     assert 'mapgen_puppet_measure_suppression "weapon_m4a1"' in seen["suppression"]
     assert (
         'mapgen_puppet_measure_steps "door,door_shot,rack_kit,breakable,jump,'
-        'reload_tactical,reload_empty,reload_interrupt,slide,rack"' in seen["measure-1"]
+        'reload_tactical,reload_empty,reload_interrupt,slide,rack,stance"' in seen["measure-1"]
     )
     assert "mapgen_puppet_count 2" in seen["fire-control"]
     assert "mapgen_puppet_count 2" in seen["grenade"]
@@ -339,6 +339,7 @@ def test_every_run_plays_with_its_settings_and_the_results_hold_every_run(tmp_pa
         "reload_interrupt",
         "reload_tactical",
         "slide",
+        "stance",
         "suppression",
     }
     assert measure["crouch_eye"] == {"value": 44.0, "tries": 1}

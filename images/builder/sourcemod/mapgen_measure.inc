@@ -200,6 +200,8 @@
 #define MEASURE_CACHE 27
 // The suppression tries are in mapgen_measure_suppression.inc.
 #define MEASURE_SUPPRESSION 28
+// The stance tries are in mapgen_ladder.inc.
+#define MEASURE_STANCE 29
 // The most rounds of the light tries (mapgen_light.inc) that mapgen_puppet_measure_light_rounds can ask for.
 #define MEASURE_LIGHT_MAX_ROUNDS 30
 #define MEASURE_VARIANT_HOLD 0
@@ -367,7 +369,8 @@ char MEASURE_RELOAD_KINDS[][] = {"tactical", "empty", "interrupt"};
 #define MEASURE_STEP_LIGHT 28
 #define MEASURE_STEP_CACHE 29
 #define MEASURE_STEP_SUPPRESSION 30
-char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable", "pickup", "pickup_load", "drop_life", "drop_limit", "damage", "ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup", "magazine_sequence", "flash", "light", "cache", "suppression"};
+#define MEASURE_STEP_STANCE 31
+char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable", "pickup", "pickup_load", "drop_life", "drop_limit", "damage", "ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup", "magazine_sequence", "flash", "light", "cache", "suppression", "stance"};
 
 // The inputs of a rack try (MeasureRackAct) and how the puppet gets the weapon, as the rack line names them.
 #define MEASURE_RACK_WAIT 0
@@ -892,6 +895,10 @@ int MeasureStepOf(int kind, int input)
     {
         return MEASURE_STEP_SUPPRESSION;
     }
+    if (kind == MEASURE_STANCE)
+    {
+        return MEASURE_STEP_STANCE;
+    }
     return MEASURE_STEP_WALL;
 }
 
@@ -1197,6 +1204,7 @@ void MeasureBegin(int client)
             }
             MeasureAddSlides(weapons[w], slideFirst);
             slideFirst = false;
+            StanceAddTries(weapons[w]);
             for (int source = MEASURE_SOURCE_GIVE; source <= MEASURE_SOURCE_RESUPPLY; source++)
             {
                 for (int input = MEASURE_RACK_WAIT; input <= MEASURE_RACK_REDRAW; input++)
@@ -1339,7 +1347,8 @@ void MeasureNext(int client)
     bool gave = g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL || g_tryKind[t] == MEASURE_SLIDE
         || g_tryKind[t] == MEASURE_RACK || GrenadeKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_DOOR_SHOT
         || BreakGivesWeapon(t) || PickupKind(g_tryKind[t]) || DamageKind(g_tryKind[t])
-        || g_tryKind[t] == MEASURE_MAGAZINE_SEQUENCE || CacheGivesWeapon(t) || SuppressionKind(g_tryKind[t]);
+        || g_tryKind[t] == MEASURE_MAGAZINE_SEQUENCE || CacheGivesWeapon(t) || SuppressionKind(g_tryKind[t])
+        || StanceKind(g_tryKind[t]);
     MeasureDropWeapon(client);
     if (gave)
     {
@@ -2003,7 +2012,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         if (g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL || g_tryKind[t] == MEASURE_SLIDE
             || GrenadeKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_DOOR_SHOT || BreakGivesWeapon(t)
             || DamageKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_MAGAZINE_SEQUENCE || CacheGivesWeapon(t)
-            || SuppressionKind(g_tryKind[t]))
+            || SuppressionKind(g_tryKind[t]) || StanceKind(g_tryKind[t]))
         {
             g_measureClipBefore = -1;
             g_measureReserveBefore = -1;
@@ -2115,7 +2124,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         if (g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL || g_tryKind[t] == MEASURE_SLIDE
             || GrenadeKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_DOOR_SHOT || BreakGivesWeapon(t)
             || DamageKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_MAGAZINE_SEQUENCE || CacheGivesWeapon(t)
-            || SuppressionKind(g_tryKind[t]))
+            || SuppressionKind(g_tryKind[t]) || StanceKind(g_tryKind[t]))
         {
             int weapon = EntRefToEntIndex(g_measureWeapon);
             bool active = weapon != INVALID_ENT_REFERENCE && GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") == weapon;
@@ -2319,6 +2328,12 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     if (SuppressionKind(g_tryKind[t]))
     {
         SuppressionAct(client, buttons, now, map, uid);
+        return Plugin_Changed;
+    }
+
+    if (StanceKind(g_tryKind[t]))
+    {
+        StanceAct(client, buttons, now, map, uid);
         return Plugin_Changed;
     }
 

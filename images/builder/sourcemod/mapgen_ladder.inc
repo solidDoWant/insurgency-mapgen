@@ -515,3 +515,139 @@ void GapAct(int client, int &buttons, float vel[3], float now, const float origi
     vel[0] = MOVE_INPUT;
     buttons |= INS_FORWARD;
 }
+
+// The stance tries of the measurement mode: how long a stance change takes. They live in this file
+// because the build service takes a plugin upload of a fixed number of files. The line format is the
+// contract with mapgen.build.measure_stance (docs/dev/puppet-protocol.md, "Measurement lines").
+//
+// For each weapon of mapgen_puppet_measure_weapons, MEASURE_STANCE_TRIES tries at measure_jump, each with
+// the weapon given and drawn as the reload tries get theirs. A try settles standing with crouch released,
+// then presses crouch and holds it until the eye height (the eye's z above the origin, the player's view
+// offset) has not changed for MEASURE_STANCE_QUIET seconds, then lets go of crouch and waits the same way.
+// Each change logs a stance_ticks line: the game ticks from the press (or the release) until the last
+// command that saw the eye height change, and the eye height at the press and at the end. A change that
+// does not settle within MEASURE_STANCE_HOLD seconds is logged with settled=0. A try whose puppet is not
+// standing when it starts fails with "stance".
+//
+// The line is its own kind, not a "measure" line, so a reader that does not know it skips it.
+
+#define MEASURE_STANCE_TRIES 5
+// Seconds standing still with crouch released before the press.
+#define MEASURE_STANCE_STILL 0.5
+// Seconds with no change of the eye height that end a change.
+#define MEASURE_STANCE_QUIET 0.5
+// The most seconds a change may take.
+#define MEASURE_STANCE_HOLD 3.0
+
+// The eye height at the press or release, the last eye height seen, the game tick of the press or release,
+// the tick of the last command that saw the eye height change and the game time of that change.
+float g_stanceStartZ = 0.0;
+float g_stanceLastZ = 0.0;
+int g_stancePressTick = 0;
+int g_stanceChangeTick = 0;
+float g_stanceChangeAt = 0.0;
+
+bool StanceKind(int kind)
+{
+    return kind == MEASURE_STANCE;
+}
+
+// The stance tries of one weapon, at measure_jump.
+void StanceAddTries(const char[] weapon)
+{
+    float station[3];
+    if (!MeasureStation("measure_jump", station))
+    {
+        return;
+    }
+    for (int i = 0; i < MEASURE_STANCE_TRIES; i++)
+    {
+        MeasureAdd(MEASURE_STANCE, station, 0, 0, weapon);
+    }
+}
+
+// The eye height above the origin: the player's view offset.
+float StanceEyeHeight(int client)
+{
+    float eye[3];
+    float origin[3];
+    GetClientEyePosition(client, eye);
+    GetClientAbsOrigin(client, origin);
+    return eye[2] - origin[2];
+}
+
+void StanceStart(int client, float now)
+{
+    g_stanceStartZ = StanceEyeHeight(client);
+    g_stanceLastZ = g_stanceStartZ;
+    g_stancePressTick = GetGameTickCount();
+    g_stanceChangeTick = g_stancePressTick;
+    g_stanceChangeAt = now;
+    g_measureSince = now;
+}
+
+// Follows the eye height of the running change; true once it settled or ran out of time.
+bool StanceWatch(int client, float now)
+{
+    float z = StanceEyeHeight(client);
+    // A command sees the state the commands before it left, so the change seen here happened by this tick.
+    if (z != g_stanceLastZ)
+    {
+        g_stanceLastZ = z;
+        g_stanceChangeTick = GetGameTickCount();
+        g_stanceChangeAt = now;
+    }
+    return now - g_stanceChangeAt >= MEASURE_STANCE_QUIET || now - g_measureSince >= MEASURE_STANCE_HOLD;
+}
+
+void StanceLog(const char[] map, int uid, const char[] from, const char[] to, float now)
+{
+    LogToGame("mapgen_puppet stance_ticks map=%s uid=%d weapon=%s from=%s to=%s ticks=%d z_start=%.2f z_end=%.2f settled=%d",
+        map, uid, g_tryWeapon[g_measureTry], from, to, g_stanceChangeTick - g_stancePressTick, g_stanceStartZ,
+        g_stanceLastZ, now - g_stanceChangeAt >= MEASURE_STANCE_QUIET ? 1 : 0);
+}
+
+// A stance try: stands still, presses crouch until the eye settles, lets go until it settles again.
+void StanceAct(int client, int &buttons, float now, const char[] map, int uid)
+{
+    if (g_measureStep == 0)
+    {
+        if (GetEntProp(client, Prop_Send, "m_iCurrentStance") != 0)
+        {
+            MeasureFail(client, "stance");
+            return;
+        }
+        g_measureSince = now;
+        g_measureStep = 1;
+    }
+    if (g_measureStep == 1)
+    {
+        if (now - g_measureSince < MEASURE_STANCE_STILL)
+        {
+            return;
+        }
+        StanceStart(client, now);
+        g_measureStep = 2;
+        buttons |= INS_DUCK;
+        return;
+    }
+    if (g_measureStep == 2)
+    {
+        // The command that ends the crouch is the first with crouch released.
+        if (!StanceWatch(client, now))
+        {
+            buttons |= INS_DUCK;
+            return;
+        }
+        StanceLog(map, uid, "stand", "crouch", now);
+        StanceStart(client, now);
+        g_measureStep = 3;
+        return;
+    }
+    if (!StanceWatch(client, now))
+    {
+        return;
+    }
+    StanceLog(map, uid, "crouch", "stand", now);
+    MeasureNext(client);
+}

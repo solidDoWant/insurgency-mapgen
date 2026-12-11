@@ -148,5 +148,5 @@ def test_the_image_builds_the_suppression_tries_into_the_plugin() -> None:
     ignore = (ROOT / ".dockerignore").read_text().splitlines()
     assert "!images/builder/sourcemod/mapgen_measure_suppression.inc" in ignore
     measure = (SOURCEMOD / "mapgen_measure.inc").read_text()
-    assert '"cache", "suppression"};' in measure
+    assert '"cache", "suppression", "stance"};' in measure
     assert "SuppressionAddTries();" in measure

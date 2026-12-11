@@ -112,8 +112,9 @@ AIM_STANCES = "stand"
 FIRE_CONTROL_PUPPETS = 2
 MEASURE_PUPPETS = 1
 RELOAD_STEPS = ("reload_tactical", "reload_empty", "reload_interrupt")
-# The steps each measurement run does for each of its weapons: the reloads, the slide, then the rack.
-WEAPON_STEPS = (*RELOAD_STEPS, "slide", "rack")
+# The steps each measurement run does for each of its weapons: the reloads, the slide, the rack, then the
+# stance changes.
+WEAPON_STEPS = (*RELOAD_STEPS, "slide", "rack", "stance")
 # The steps a check does once, in one of the measurement runs. rack_kit times the puppet's own kit; door
 # tries each door of the map with each input; door_shot fires at a target behind each closed door with the
 # run's first weapon; breakable breaks each breakable with that weapon and with blast damage.
@@ -287,6 +288,9 @@ STEP_COST_SECONDS = {
     "damage_manual": 34,
     # Not yet measured: one try is a give, a settle of 2 game seconds, the shots and two reloads.
     "magazine_sequence": 8,
+    # Not yet measured: 5 tries, each a give, a settle of 2 game seconds, half a second standing and a
+    # crouch and a stand of at most 3 game seconds each (about 1.5 when the eye settles at once).
+    "stance": 6,
 }
 # The reloads and the slide of a sniper or a shotgun take longer: they reload one round at a time.
 CLASS_SCALE = {"sniper": 1.4, "shotgun": 1.4}
