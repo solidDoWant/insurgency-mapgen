@@ -10,10 +10,9 @@
   starts its empty reload by itself, as in `jaxguns.gun_tick`.
 
 A shot lands only when a round left the gun this step (``shots > 0``) and the motor's hit-box test passed. The
-aim error that spreads the shots is the bot's `aim_spread` knob, which the motor applies; the gun adds none.
+aim error of the bot (its `aim_spread` knob) is applied by the motor, besides the weapon's own spread.
 
-The gun has no recoil yet: how the game's recoil keys move the view is not settled. `view_kick` is the one place a
-per-shot kick of the view would be added.
+Recoil and the weapon's spread are in `mapgen.sim.level0recoil`; the motor turns each bullet by them.
 """
 
 from __future__ import annotations
@@ -50,11 +49,6 @@ def initial(gun: Gun, batch: int) -> tuple[GunTables, dict[str, Any]]:
     tables = gun_tables([gun])
     state = gun_state([gun], tables, batch)
     return tables, {name: jnp.asarray(value) for name, value in state.items()}
-
-
-def view_kick(shots: Any) -> Any:
-    """The yaw and pitch change, in degrees, that `shots` rounds add to the learner's view: none yet."""
-    return jnp.zeros(2, jnp.float32) * jnp.asarray(shots, jnp.float32)
 
 
 def tick(
@@ -95,4 +89,4 @@ def observe(tables: GunTables, g: dict[str, Any]) -> tuple[Any, Any, Any]:
     return g["estimate"][0], g["kind"][0] != 0, magazines_carried(tables, g)[0]
 
 
-__all__ = ["DEFAULT_WEAPON", "GUN_MODES", "initial", "learner_gun", "observe", "tick", "view_kick"]
+__all__ = ["DEFAULT_WEAPON", "GUN_MODES", "initial", "learner_gun", "observe", "tick"]
