@@ -369,8 +369,8 @@ class PageCache:
             self.pages = render_pages(self.folder, True) if self.viewer else render_pages(self.folder)
             self.revision = revision
             self.error = None
-        except (base.DashboardError, OSError) as error:
-            self.error = str(error)
+        except Exception as error:  # one bad rebuild must not stop the thread that rebuilds the pages
+            self.error = f"{type(error).__name__}: {error}"
 
     def start(self) -> None:
         self._thread.start()
