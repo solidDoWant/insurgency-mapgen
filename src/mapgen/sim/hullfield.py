@@ -575,10 +575,15 @@ def _heights(floors: Any, free: Any, at: Any, origin: Any) -> tuple[Any, Any]:
     """The floors and free heights of the cells `at` of a field: read as they are, or, when `free` is `None`,
     unpacked from the floor and roof codes of a packed field's table `floors` (`pack_fields`) with the base
     height `origin[2]`."""
+    return _unpack(floors[at], None if free is None else free[at], origin)
+
+
+def _unpack(floors: Any, free: Any, origin: Any) -> tuple[Any, Any]:
+    """The floors and free heights of cells already read from a field (`_heights`): as they are, or, when
+    `free` is `None`, unpacked from a packed field's floor and roof codes with the base height `origin[2]`."""
     if free is not None:
-        return floors[at], free[at]
-    codes = floors[at]
-    floor_codes, top = codes[..., 0], codes[..., 1]
+        return floors, free
+    floor_codes, top = floors[..., 0], floors[..., 1]
     floor = jnp.where(floor_codes == _NO_FLOOR, -jnp.inf, origin[2] + floor_codes.astype(jnp.float32) * HEIGHT_STEP)
     room = (top.astype(jnp.int32) - floor_codes.astype(jnp.int32)).astype(jnp.float32) * HEIGHT_STEP
     return floor, room
@@ -590,6 +595,14 @@ def _fits(grid: tuple[Any, ...], z: Any, xy: Any, height: Any, rise: Any) -> tup
     heights and origin, or the floors and free heights of several maps (map first), the origin and the map; the
     fields may be packed (`pack_fields`: the table in place of the floors, and `None` in place of the free
     heights)."""
+    return _fits_window(grid, _window(grid, xy), z, height, rise)
+
+
+def _window(grid: tuple[Any, ...], xy: Any) -> tuple[Any, Any, Any, Any]:
+    """What `_fits` reads of the field `grid` under a hull centred at `xy`, whatever its height and feet: the
+    cells under the footprint as stored (a packed field's codes, or floors and free heights), which of them
+    lie inside the field, and which the footprint covers. A caller that tests several feet or heights at the
+    same `xy` reads the field once; the cells stay packed, so the window is no larger than what it read."""
     floors, free, origin = grid[:3]
     nx, ny = _extent(floors)
     span = round(2 * HULL_HALF_WIDTH / CELL) + 1
@@ -605,7 +618,15 @@ def _fits(grid: tuple[Any, ...], z: Any, xy: Any, height: Any, rise: Any) -> tup
     # A grid of several maps (a fourth entry, the map's index) is read in place: slicing out the map's field
     # first lets XLA copy the whole field for every bot.
     at = cells if len(grid) == 3 else (grid[3], *cells)
-    f, room = _heights(floors, free, at, origin)
+    return floors[at], None if free is None else free[at], inside, near
+
+
+def _fits_window(
+    grid: tuple[Any, ...], window: tuple[Any, Any, Any, Any], z: Any, height: Any, rise: Any
+) -> tuple[Any, Any]:
+    """`_fits` on a `window` already read from the field `grid` (`_window`)."""
+    cells, free, inside, near = window
+    f, room = _unpack(cells, free, grid[2])
     f = jnp.where(inside[..., None], f, -jnp.inf)
     reach = (f <= z + rise) & near[..., None]
     support = jnp.max(jnp.where(reach, f, -jnp.inf))
