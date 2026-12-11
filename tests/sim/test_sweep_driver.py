@@ -306,3 +306,74 @@ def test_nvidia_smi_is_found_at_the_wsl_path(tmp_path: Path, monkeypatch: pytest
     assert missing["state"] == "unknown"
     fallback = gpu_state(wsl_tool=tmp_path / "none", jax_memory=lambda: (5, 100))
     assert (fallback["memory_used_mb"], fallback["memory_total_mb"], fallback["utilisation"]) == (5, 100, None)
+
+
+SPACE = (
+    "schema: 1\nsettings:\n"
+    "  ppo_epochs: {target: config, kind: int, low: 1, high: 10, stages: all}\n"
+    "  clip_epsilon: {target: config, kind: float, low: 0.05, high: 0.4, stages: all}\n"
+    "  hidden: {target: config, kind: choice, values: [32, 64], stages: all}\n"
+    "  only_other: {target: config, kind: int, low: 0, high: 10, stages: [other]}\n"
+)
+
+
+def _chosen(folder: Path, space: Path, names: tuple[str, ...] | None, **extra: Any) -> SweepDriver:
+    config = SweepConfig(stage=STAGE, base=BASE, trials=3, startup_trials=3, space=str(space), settings=names, **extra)
+    return SweepDriver(
+        folder,
+        config,
+        make_environments=lambda s, _d: {STAGE: Tiny(s.seed, s.learning_rate)},
+        declaration=_declaration(),
+        gpu=lambda: dict(NO_GPU),
+        poll_seconds=0.01,
+    )
+
+
+def test_a_sweep_tunes_only_the_named_settings_and_keeps_the_list_on_resume(tmp_path: Path) -> None:
+    space = tmp_path / "space.yaml"
+    space.write_text(SPACE, encoding="utf-8")
+    _chosen(tmp_path / "s", space, ("ppo_epochs", "clip_epsilon")).run()
+    for t in json.loads((tmp_path / "s" / STATUS_NAME).read_text())["trials"]:
+        assert sorted(t["settings"]) == ["clip_epsilon", "ppo_epochs"]
+    saved = SweepConfig.from_json((tmp_path / "s" / "sweep.json").read_text())
+    assert saved.settings == ("ppo_epochs", "clip_epsilon")
+    with pytest.raises(SweepError, match="differs"):
+        _chosen(tmp_path / "s", space, ("ppo_epochs",))
+
+
+@pytest.mark.parametrize("name", ["nonsense", "only_other"])
+def test_an_unknown_setting_or_one_for_another_stage_is_refused(tmp_path: Path, name: str) -> None:
+    space = tmp_path / "space.yaml"
+    space.write_text(SPACE, encoding="utf-8")
+    with pytest.raises(SweepError, match=name):
+        _chosen(tmp_path / "s", space, (name,))
+
+
+def _network_checkpoint(path: Path, hidden: int) -> None:
+    import numpy as np  # noqa: PLC0415
+    from flax import serialization  # noqa: PLC0415
+
+    params = {"params": {"Dense_0": {"kernel": np.zeros((5, hidden), np.float32), "bias": np.zeros(hidden)}}}
+    path.write_bytes(serialization.msgpack_serialize({"params": params, "step": 3}))
+
+
+def test_a_network_size_that_differs_from_the_start_checkpoint_is_refused(tmp_path: Path) -> None:
+    space = tmp_path / "space.yaml"
+    space.write_text(SPACE, encoding="utf-8")
+    checkpoint = tmp_path / "start.msgpack"
+    _network_checkpoint(checkpoint, 64)
+    with pytest.raises(SweepError, match=r"hidden=64.*\[32\]"):
+        _chosen(tmp_path / "a", space, ("hidden",), checkpoint=str(checkpoint))
+    with pytest.raises(SweepError, match=r"hidden=64.*\[128\]"):
+        SweepDriver(
+            tmp_path / "b",
+            SweepConfig(
+                stage=STAGE,
+                base={**BASE, "hidden": 128},
+                space=str(space),
+                settings=("ppo_epochs",),
+                checkpoint=str(checkpoint),
+            ),
+            declaration=_declaration(),
+        )
+    _chosen(tmp_path / "c", space, ("ppo_epochs",), checkpoint=str(checkpoint))  # base hidden 64 matches

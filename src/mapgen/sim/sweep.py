@@ -11,11 +11,12 @@ from __future__ import annotations
 import json
 import signal
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
 
+from flax import serialization
 from optuna.distributions import BaseDistribution, CategoricalDistribution, FloatDistribution, IntDistribution
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
@@ -119,6 +120,62 @@ def load_space(path: Path = DEFAULT_SPACE) -> dict[str, Setting]:
 def settings_for(space: Mapping[str, Setting], stage: str) -> dict[str, Setting]:
     """The settings that apply to a stage."""
     return {name: s for name, s in space.items() if s.applies_to(stage)}
+
+
+def chosen_settings(space: Mapping[str, Setting], stage: str, names: Sequence[str]) -> dict[str, Setting]:
+    """The settings of `space` named in `names`. A name the space lacks, or one that does not apply to `stage`,
+    is an error; every setting left out keeps the base config's value."""
+    applying = settings_for(space, stage)
+    for name in names:
+        if name not in space:
+            raise SweepError(f"unknown setting {name!r}; the sweep space has: {', '.join(sorted(space))}")
+        if name not in applying:
+            raise SweepError(
+                f"setting {name!r} does not apply to stage {stage!r}; it applies to: {', '.join(sorted(applying))}"
+            )
+    return {name: space[name] for name in sorted(set(names))}
+
+
+def checkpoint_hidden(data: bytes) -> int | None:
+    """The width of the network's hidden layers in a msgpack stage checkpoint, or None for any other bytes."""
+    try:
+        tree: Any = serialization.msgpack_restore(data)
+    except Exception:  # not msgpack: the checkpoint of a stage that is not a trained network
+        return None
+
+    def first_layer(node: Any) -> int | None:
+        if not isinstance(node, dict):
+            return None
+        layer = node.get("Dense_0")
+        if isinstance(layer, dict) and hasattr(layer.get("kernel"), "shape"):
+            return int(layer["kernel"].shape[-1])
+        for key in sorted(node, key=str):
+            found = first_layer(node[key])
+            if found is not None:
+                return found
+        return None
+
+    return first_layer(tree.get("params") if isinstance(tree, dict) else None)
+
+
+def check_hidden_matches(space: Mapping[str, Setting], stage: str, base: Mapping[str, Any], checkpoint: Path) -> None:
+    """Refuse a sweep whose network size can differ from the start checkpoint's: the weights would not load
+    (or would load into the wrong places). Checks the base `hidden`, and every value of `hidden` when tuned."""
+    try:
+        size = checkpoint_hidden(checkpoint.read_bytes())
+    except OSError:
+        return  # a missing checkpoint is reported where it is read
+    if size is None:
+        return
+    tuned = settings_for(space, stage).get("hidden")
+    sizes = set(tuned.values) if tuned is not None else {base.get("hidden", TrainConfig().hidden)}
+    other = sorted(int(v) for v in sizes if v != size)
+    if other:
+        raise SweepError(
+            f"the start checkpoint's network has hidden={size}, but this sweep would run hidden={other}; "
+            f"a checkpoint loads only into a network of its own size. Leave `hidden` out of --setting and "
+            f"set it to {size} in the base config"
+        )
 
 
 def distributions(space: Mapping[str, Setting], stage: str) -> dict[str, BaseDistribution]:
