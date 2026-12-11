@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 from mapgen.report.dashboard import dashboard_html
-from mapgen.sim import exam_replays, level0env, regions, trainer
+from mapgen.sim import exam_replays, level0env, trainer
 
 CONFIG = """seed: 3
 hidden: 8
@@ -369,13 +369,12 @@ def test_a_trainer_alone_writes_each_setup_part_to_its_timing_log_as_soon_as_it_
     (folder / "config.yaml").write_text(CONFIG + "region_files: regions\n", encoding="utf-8")
     seen: list[str] = []
 
-    def loading(path: Path, names: Any = None) -> dict[str, Any]:
+    def loading(path: Path) -> None:
         setuptiming.record("hull_links_build", 4.0, "yard_coop")
         seen.append((folder / "timing.jsonl").read_text(encoding="utf-8"))
         setuptiming.record("hull_links_build", 5.0, "court_coop")
-        return {}
 
-    monkeypatch.setattr(regions, "load_exported_sources", loading)
+    monkeypatch.setattr(trainer, "load_exported_sources", loading)
     setuptiming.drain()
     trainer.Trainer(folder)
     (first,) = (json.loads(x) for x in seen[0].splitlines())

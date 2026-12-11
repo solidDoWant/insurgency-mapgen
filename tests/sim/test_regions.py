@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
 
 import jax
 import numpy as np
@@ -291,23 +289,3 @@ def test_regions_built_by_several_processes_equal_regions_built_one_by_one(monke
     pooled = sample()
     monkeypatch.setattr(regions_module, "POOL_MIN_REGIONS", 10**6)
     assert sample() == pooled
-
-
-def test_sources_of_the_same_folder_are_read_once_per_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    reads: list[Path] = []
-
-    def reading(folder: Path, names: Collection[str] = regions_module.STOCK_MAPS) -> dict[str, Any]:
-        reads.append(folder)
-        return {name: object() for name in names}
-
-    monkeypatch.setattr(regions_module, "load_sources", reading)
-    regions_module.clear_memory()
-    try:
-        first = regions_module.shared_sources(tmp_path, ("a_coop", "b_coop"))
-        second = regions_module.shared_sources(tmp_path, ("b_coop", "a_coop"))
-        assert len(reads) == 1
-        assert all(first[name] is second[name] for name in first)
-        regions_module.shared_sources(tmp_path, ("a_coop",))
-        assert len(reads) == 2
-    finally:
-        regions_module.clear_memory()

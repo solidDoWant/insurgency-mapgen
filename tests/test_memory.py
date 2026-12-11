@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from mapgen.memory import memory_budget, process_memory_bytes
+from mapgen.memory import memory_budget
 
 GIB = 1024**3
 
@@ -49,10 +49,3 @@ def test_the_device_free_memory_bounds_the_budget(tmp_path: Path, device_gib: in
     cgroup = _cgroup(tmp_path, str(16 * GIB), 6 * GIB)
     budget = memory_budget(cgroup=cgroup, meminfo=tmp_path / "none", device_free=device_gib * GIB)
     assert budget == int(expected_gib * GIB * 0.8)
-
-
-def test_process_memory_reads_the_resident_and_anonymous_lines(tmp_path: Path) -> None:
-    status = tmp_path / "status"
-    status.write_text("Name:\tx\nVmRSS:\t   2048 kB\nRssAnon:\t   1024 kB\nRssFile:\t 1024 kB\n", encoding="utf-8")
-    assert process_memory_bytes(status) == {"rss_bytes": 2048 * 1024, "rss_anon_bytes": 1024 * 1024}
-    assert process_memory_bytes(tmp_path / "missing") == {}

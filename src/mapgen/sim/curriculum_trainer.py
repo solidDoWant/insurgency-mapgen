@@ -71,7 +71,6 @@ from pathlib import Path
 from typing import Any, Final, Protocol
 
 from mapgen.analyze.output import dumps
-from mapgen.memory import process_memory_bytes
 from mapgen.sim import setuptiming
 from mapgen.sim.curriculum import (
     CURRICULUM,
@@ -451,7 +450,7 @@ class CurriculumTrainer:
             self.heartbeat.update(phase, step)
         self._samples, self._since = 0, time.monotonic()
 
-    def _log_timing(self, decl: StageDeclaration, step: int, phase: str, **parts: float | str) -> None:
+    def _log_timing(self, decl: StageDeclaration, step: int, phase: str, **parts: float) -> None:
         """Append the seconds of each part of a checkpoint (`phase` "checkpoint") or of the steps right after it
         (`after_checkpoint`) to `timing.jsonl`, when the run logs steps. The readers of the logged steps skip them."""
         if self.log_every is None:
@@ -460,11 +459,6 @@ class CurriculumTrainer:
         line.update({k: round(v, 3) if isinstance(v, float) else v for k, v in parts.items()})
         with (self.run_dir / TIMING_NAME).open("a", encoding="utf-8") as out:
             out.write(json.dumps(line, sort_keys=True) + "\n")
-
-    def _log_memory(self, decl: StageDeclaration, step: int, part: str) -> None:
-        """Append the process's resident memory at `part` of a stage's start (one `memory` line of `timing.jsonl`),
-        when the run logs steps. The readers of the logged steps skip it."""
-        self._log_timing(decl, step, "memory", part=part, **process_memory_bytes())
 
     def _log_setup(self, decl: StageDeclaration, step: int, seconds: float) -> None:
         """Append the parts of the setup (`mapgen.sim.setuptiming`) as `setup` lines with a `part` key to
@@ -563,21 +557,15 @@ class CurriculumTrainer:
     ) -> tuple[StageResult, int]:
         """Train a stage from `start`; `begun` is the step the stage began at when this call resumes it."""
         began = time.monotonic()
-        self._log_memory(decl, step, "stage_start")
         # Each part of the setup (a map's hull links) is written when it ends, so a stopped setup still shows it.
         with setuptiming.written_to(self.run_dir / TIMING_NAME, phase="setup", stage=decl.name, step=step):
             state, exams, entry, local = self._begin(decl, env, start, step, origin=origin, begun=begun)
-            self._log_memory(decl, step, "after_start")
             self._rehearse(decl, env, entry)
         self._log_setup(decl, step, time.monotonic() - began)
         after_checkpoint = False
-        first_step = True
         while True:
             advanced = time.monotonic()
             state, count = self._advance(decl, env, state, step, local)
-            if first_step:
-                self._log_memory(decl, step + count, "after_first_step")
-                first_step = False
             if after_checkpoint:
                 self._log_timing(
                     decl, step + count, "after_checkpoint", seconds=time.monotonic() - advanced, steps=count
