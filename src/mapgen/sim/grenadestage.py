@@ -171,10 +171,26 @@ class GrenadeEnvironment:
         trunk = jnp.zeros((1, self.config.hidden))
         return self.head.init(key, trunk, jnp.zeros((1, THROW_FEATURES)))["params"]
 
+    def _resume(self, level0: Any, checkpoint: bytes) -> _State:
+        """The state this stage saved: weights, optimiser state and iteration, so the learning-rate schedule and
+        Adam's moments continue where the run stopped."""
+        head = self._fresh_head()
+        fresh = self.update_optimizer.init(head)
+        target = {
+            "params": {"level0": level0, "throw": head},
+            "resume": {"stage": "grenade", "opt_state": fresh, "iteration": 0},
+        }
+        loaded = restore_checked(target, checkpoint)
+        return _State(loaded["params"], loaded["resume"]["opt_state"], int(loaded["resume"]["iteration"]))
+
     def start(self, checkpoint: bytes | None) -> _State:
         level0 = self.trainer._initial().params
         if checkpoint is not None:
-            stored = serialization.msgpack_restore(checkpoint)["params"]
+            restored = serialization.msgpack_restore(checkpoint)
+            stored = restored["params"]
+            saved = restored.get("resume")
+            if isinstance(saved, dict) and saved.get("stage") == "grenade" and "throw" in stored:
+                return self._resume(level0, checkpoint)
             if "throw" in stored:
                 params = restore_checked({"params": {"level0": level0, "throw": self._fresh_head()}}, checkpoint)
                 params = params["params"]
@@ -200,7 +216,8 @@ class GrenadeEnvironment:
         return _State(params, opt_state, state.step + 1)
 
     def save(self, state: _State) -> bytes:
-        return bytes(serialization.to_bytes({"params": state.params}))
+        resume = {"stage": "grenade", "opt_state": state.opt_state, "iteration": state.step}
+        return bytes(serialization.to_bytes({"params": state.params, "resume": resume}))
 
     def _scores(self, policy: grenadeenv.Policy, holdout: bool, seed: int) -> dict[str, float]:
         config = replace(self.train_config, batch=self.config.exam_episodes, holdout=holdout)

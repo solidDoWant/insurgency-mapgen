@@ -471,7 +471,19 @@ class Level2Environment:
     def start(self, checkpoint: bytes | None) -> _State:
         params = self._init()
         if checkpoint is not None:
-            params = serialization.from_bytes(params, checkpoint)
+            saved = serialization.msgpack_restore(checkpoint)
+            if isinstance(saved, dict) and "resume" in saved:
+                if saved["resume"].get("stage") == self.stage.name:
+                    fresh = self.optimizer.init(params)
+                    target = {
+                        "params": params,
+                        "resume": {"stage": self.stage.name, "opt_state": fresh, "iteration": 0},
+                    }
+                    loaded = serialization.from_bytes(target, checkpoint)
+                    return _State(loaded["params"], loaded["resume"]["opt_state"], int(loaded["resume"]["iteration"]))
+                params = serialization.from_bytes({"params": params, "resume": saved["resume"]}, checkpoint)["params"]
+            else:
+                params = serialization.from_bytes(params, checkpoint)
         elif self.index == 0:
             params = self._clone(params)
         return _State(params, self.optimizer.init(params), 0)
@@ -486,12 +498,24 @@ class Level2Environment:
 
         def objective(p: Any) -> Any:
             return ppo_loss(
-                self.net, p, batch, clip=c.clip_epsilon, value_coef=c.value_coef, entropy_coef=c.entropy_coef
+                self.net,
+                p,
+                batch,
+                clip=c.clip_epsilon,
+                value_coef=c.value_coef,
+                entropy_coef=c.entropy_coef,
+                value_clip=c.value_clip,
             )
 
         (_, stats), grads = jax.value_and_grad(objective, has_aux=True)(params)
-        updates, opt_state = self.optimizer.update(grads, opt_state)
-        return optax.apply_updates(params, updates), opt_state, stats
+        updates, new_state = self.optimizer.update(grads, opt_state)
+        new_params = optax.apply_updates(params, updates)
+        # The KL of the parameters this epoch starts from: past the target, the epoch is skipped.
+        stopped = jnp.asarray(False) if c.target_kl is None else stats["approx_kl"] > c.target_kl
+        new_params = jax.tree.map(lambda new, old: jnp.where(stopped, old, new), new_params, params)
+        new_state = jax.tree.map(lambda new, old: jnp.where(stopped, old, new), new_state, opt_state)
+        stats = {**stats, "grad_norm": optax.global_norm(grads), "updated": 1.0 - stopped.astype(jnp.float32)}
+        return new_params, new_state, stats
 
     def _draw(self, step: int, i: int, salt: int) -> float:
         return float(np.random.default_rng(np.random.SeedSequence([self.config.seed, step, i, salt])).random())
@@ -571,6 +595,7 @@ class Level2Environment:
                     "mask_route": roll.mask_route.reshape(rows, -1),
                     "actions": roll.actions.reshape(rows, roll.actions.shape[2], -1),
                     "logp": roll.logp.reshape(rows, -1),
+                    "value": roll.value.reshape(rows, -1),
                     "advantage": adv.reshape(rows, -1),
                     "target": target.reshape(rows, -1),
                 }
@@ -582,8 +607,12 @@ class Level2Environment:
         mean, std = batch["advantage"].mean(), batch["advantage"].std()
         batch["advantage"] = (batch["advantage"] - mean) / (std + 1e-6)
         params, opt_state, stats = state.params, state.opt_state, {}
+        epochs = 0
         for _ in range(c.ppo_epochs):
             params, opt_state, stats = self._update(params, opt_state, batch)
+            if not float(stats["updated"]):
+                break
+            epochs += 1
         actions = np.asarray(batch["actions"])
         self._log(
             {
@@ -597,6 +626,9 @@ class Level2Environment:
                 "entropy": round(float(stats["entropy"]), 6),
                 "approx_kl": round(float(stats["approx_kl"]), 6),
                 "value_loss": round(float(stats["value_loss"]), 6),
+                "clip_fraction": round(float(stats["clip_fraction"]), 6),
+                "grad_norm": round(float(stats["grad_norm"]), 6),
+                "epochs": epochs,
                 "defend_share": round(float(np.mean([r["side"] for r in returns])), 6),
                 "groups_mean": round(float(np.mean([len(set(row)) for row in actions[:, :, 0].tolist()])), 6),
                 "sync_share": round(float(np.mean(actions[:, :, 5] > 0)), 6),
@@ -609,7 +641,8 @@ class Level2Environment:
         return _State(params, opt_state, state.step + 1, hall)
 
     def save(self, state: _State) -> bytes:
-        return bytes(serialization.to_bytes(state.params))
+        resume = {"stage": self.stage.name, "opt_state": state.opt_state, "iteration": state.step}
+        return bytes(serialization.to_bytes({"params": state.params, "resume": resume}))
 
     # -- the exam
 
