@@ -140,7 +140,7 @@ The observation of one bot at one decision step has fixed-size parts. Positions 
 | Knobs | the bot's own level-0 skill knobs (item 10) | 4 |
 | Server settings | the sampled settings of item 11 that change level 1 (friendly fire, `bot_damage`, respawn delay, resupply delay and penalty) | 6 |
 | Goal | kind (one-hot over the four goals), the centre of X, the next 3 waypoints of the nav path to X, time since the goal started | 17 |
-| Nearby areas | the 8 nearest areas: relative centre, seen from the last known enemy position (from the sight table), and whether a throw reaches it | 8 x 5 |
+| Nearby areas | the 16 nearest areas by path length: the per-area features of the next section, as one set read by attention | 16 x 14 |
 | Enemies | up to 4: relative position, seen now, time since last seen | 4 x 5 |
 | Allies | up to 5: relative position, alive, health, goal kind | 5 x 6 |
 | Event history | the last 16 events (below) | 16 x 8 |
@@ -159,6 +159,46 @@ The event history is a list of the bot's last 16 events, newest first, padded wi
 A teammate's sighting reaches the bot after `SHARE_DELAY`, as in the scripted level-1 policy.
 
 The model reads the event rows with one attention layer (64 wide, 4 heads) and pools them. A two-layer MLP of 128 units reads the pooled history and the other parts. The size is about 150,000 parameters. That is inside "a few million parameters at most" (item 2).
+
+### The input as a set of areas and a set of entities
+
+This part answers the owner's question on the level-1 input. It replaces the "Nearby areas" row above and adds to the other rows. The rule for every field: the bot gets only what a player could see, hear or be told by a teammate, and noise where a player's knowledge is fuzzy.
+
+**No area ids.** An id is a label with no meaning on a map the bot has not seen. The policy never reads one. The Move head picks a row of the area set (by slot), not an id, and the host maps the slot back to the area. The region's "goal area" is a row too.
+
+**Layout.** Two sets and a flat part:
+
+- The flat part: self, gun, loadout, knobs, settings, goal, objective and time (the table above, with the changes below).
+- The area set: the 16 areas nearest the bot by path length, plus the goal area and the areas on the next 3 waypoints, with duplicates removed (at most 20 rows). Each row has the features below. One attention layer (64 wide, 4 heads) lets each area read the others. This is the graph reading: the rows carry the path length from the bot and the path length to the goal, and an attention bias holds the nav link (two areas that touch attend to each other more). A full graph network is not needed for the first training.
+- The entity set: up to 4 enemy slots, up to 5 ally slots and the 16 event rows, with one attention layer. The table keeps their sizes.
+
+Both sets are padded and masked. Rows are sorted by path length from the bot, ties by the area's centre, so the order is the same on every run.
+
+**Per-area features** (all from the nav mesh and the sight table, never from an id): path length from the bot and from the goal (divided by 128 units); height relative to the bot; neighbour count (choke-ness); how many areas see this one and how many it sees (counts from the sight table, divided by the region's largest count); cover (the share of the area's sample points that the area's own neighbours' sight does not reach, so a low value means a standing bot is exposed); seen from the last known enemy position (yes or no); a throw reaches it (yes or no); the area-under-fire estimate (below); whether a teammate is in it; whether an enemy was last seen in it. The first 7 are map structure and are cached once per region. The rest change each step. The size is 14 with the relative centre (3 values: x, y, z in units of 128).
+
+**Enemies.** Each enemy slot holds the last-seen position, the time since it was seen and whether it is in sight now. A slot is filled only after the bot or a teammate saw that enemy (a teammate's report arrives after `SHARE_DELAY`). The position is the last seen, never the true one. The slots keep the agent order out of the input: they sort by time since last seen, newest first. A count of enemies alive (the scoreboard) is public in the game and stays in the flat part.
+
+**Teammates.** Each ally slot holds the relative position, alive, the goal kind, and whether it sees an enemy now. These are what a player gets from the HUD and callouts. An ally's health shows as one of three bands (full, hurt, down), as the squad HUD does, not the number.
+
+**Health.** The bot knows its own health from the number on its HUD, with an uncertainty that grows with the time since it last looked at it: the reading is the true value plus noise with a standard deviation of `HEALTH_NOISE_RATE` times the seconds since the last update, and the last update is any hit or spawn. The first value is set from the perception-noise work. It is a knob of the observation, not of the policy. The input holds the noisy value and the time since the last update, so the network can learn how far to trust it.
+
+**Hit direction.** After damage, one of four values (front, left, right, behind) relative to the view, and the time since. It is part of the event history (the "damage taken" event keeps the relative position of the source as a direction only, not a distance).
+
+**Sound.** The heard-fire rows hold a noisy bearing and a noisy distance. Footsteps use the same rows with a kind flag (shot or step). A sound is audible out to the hearing radius of its level (`docs/design/game-mechanics.md`). Gunshots are in the simulator. Footsteps are out of the simulator for now (the mechanics inventory says "Out at first"). The row has the flag, so footsteps need no change to the network when they come in.
+
+**Area under fire.** For each area in the set, a decayed count of shots heard that came from or toward it, and of seen impacts in it, estimated from the heard bearing and distance. The bot is told only what it heard. It lets the bot know an area is under fire before it enters (the owner's case for gunfire). The estimate decays with a half time of 5 seconds, a starting value.
+
+**Suppression.** Own suppression is already in the self part (0 to 100, divided by 100). The input holds the true level: a player feels it as the screen effect and the sway, so it is not noisy. It is sent from the cores when the suppression model is in.
+
+**Ammo.** The input holds the noisy round estimate (`ammo_estimate`) as a fraction of the magazine, never the true count. The carried magazines are exact: a player counts them on the HUD.
+
+**Objective.** Cache or point status (intact, destroyed, held, contested, for the current stage), capture progress (0 to 1) and time left in the round, in the flat part. They are public in the game.
+
+**Smoke and foliage.** A sighting through smoke or foliage gets position noise in proportion to the share of the line of sight that the cover blocks, and a delay to the "seen" flag. This is part of the perception-noise work. The sighting rows keep one more value, the noise level, so the network can tell a clear sighting from a poor one. The first training does not use it, and the value is 0.
+
+**Order of work.** In the first level-1 training: the area set without ids, enemy last-seen, teammates, objective and time, the noisy ammo estimate, health (with its noise), hit direction and heard fire. These fields exist now or are in the open issues of the fields table. They wait on mechanics: own suppression and the area-under-fire estimate (the suppression model), footsteps (hearing of steps), and smoke and foliage noise (perception noise). Each has a reserved slot in the input that is zero until its field exists, so a checkpoint keeps its shape when the field arrives. The network is trained again from the warm start when a waiting field joins, because a zero input teaches nothing.
+
+**Cost per step.** The area set is 20 rows of 14 values. One attention layer over 20 rows is about 20 x 20 x 64 multiply-adds for the scores and the same for the values, so near 100,000 per bot per decision. The entity set is 25 rows, about the same. The MLP stays at 128 units. In total the network grows from about 150,000 to about 250,000 parameters, still far inside "a few million", and the work per decision is about 1 million multiply-adds, below the budget of the 16-bot inference measurement. The static area features come from a cache built once per region. Only the dynamic features are computed each step.
 
 ### Action space
 
