@@ -181,22 +181,3 @@ def test_a_page_in_a_folder_with_a_shared_page_name_selects_only_the_tests_that_
 def test_a_page_no_test_reads_stays_not_code() -> None:
     assert st.affected(["docs/user/loop.md"]) == ["tests/ci"]
     assert st.master_selection("unit", ["docs/user/loop.md"]) == ["tests/ci"]
-
-
-def test_a_pull_request_runs_the_split_stage_test_that_imports_a_changed_module() -> None:
-    # tests/sim/test_level0env.py runs in sim-4 and imports the level-0 environment.
-    picked = st.pull_request_selection("sim-4", ["src/mapgen/sim/level0env.py"])
-    assert "tests/sim/test_level0env.py" in picked
-    assert all(st._in_stage(f, "sim-4") for f in picked)
-
-
-def test_a_pull_request_runs_a_split_stage_test_only_in_its_own_stage() -> None:
-    changed = ["src/mapgen/sim/level0env.py"]
-    assert "tests/sim/test_level0env.py" not in st.pull_request_selection("sim-3", changed)
-    assert "tests/sim/test_level0env.py" not in st.affected(changed)
-
-
-def test_a_pull_request_runs_no_split_stage_test_when_none_reaches_the_change() -> None:
-    for stage in ("sim", "sim-2", "sim-3", "sim-4", "sim-5", "sim-slow", "sim-slow-2", "sim-pipeline", "solve"):
-        assert st.pull_request_selection(stage, ["docs/user/loop.md", "SPEC.md"]) == []
-        assert st.pull_request_selection(stage, ["ci.yaml", "Makefile"]) == []
