@@ -29,6 +29,8 @@ from mapgen.sim.limits import AIM_ERROR_DEG
 STREAM: Final = 3
 # The random stream of the misses of a blinded shooter.
 BLIND_STREAM: Final = 4
+# The random stream of the sway direction of each round.
+SWAY_STREAM: Final = 5
 DEFAULT_AIM: Final = "chest"
 
 
@@ -46,6 +48,7 @@ class BulletHits:
         theater: str = "stock",
         aim_spread: Sequence[float] | None = None,
         suppression: bool = False,
+        sway: bool = False,
     ) -> None:
         hit_map = bullet_hits.committed_map(theater)
         table = bullet_hits.damage_table(weapons, theater)
@@ -67,6 +70,12 @@ class BulletHits:
         if suppression:
             self.suppression = jaxsuppression.Suppression(weapons, theater)
             self.eyes = jnp.asarray([hit_map.middle(stance, "head") for stance in bullet_hits.STANCES], f)
+        # The sway switch: each shooter's sway radius at level 0 in each stance (A x S), in degrees.
+        self.sway: Any = None
+        if sway:
+            if not suppression:
+                raise ValueError("sway needs suppression")
+            self.sway = jaxsuppression.sway_degrees(weapons, theater)
         spreads = [AIM_ERROR_DEG] * len(weapons) if aim_spread is None else list(aim_spread)
         self.aim_spread = jnp.asarray(spreads, f)
         # A gun fires at most every cycle that starts inside a tick.
@@ -87,6 +96,7 @@ class BulletHits:
         spread_tan: Any,
         blind: Any = None,
         blocked: Any = None,
+        level: Any = None,
     ) -> tuple[Any, Any, Any]:
         """The health each agent loses this tick (A), how many of each shooter's rounds hit (A), and the
         suppression each agent gains (A; None with the switch off). `blocked` (A, bool) marks the shooters
@@ -94,7 +104,9 @@ class BulletHits:
 
         `shots` (A) is the rounds each shooter fired at `target` (A, agent index) `distance` (A) away;
         `stance` (A) is each agent's stance index in `bullet_hits.STANCES`. `blind` (A) is each shooter's flash
-        strength, or None: a round of a blinded shooter misses with that chance, from a stream of its own."""
+        strength, or None: a round of a blinded shooter misses with that chance, from a stream of its own.
+        `level` (A) is each shooter's suppression level; with the sway switch on, each round moves by the
+        shooter's sway radius at its stance and level, in a random direction from a stream of its own."""
         count = shots.shape[0]
         shooter = jnp.arange(count)
         sigma = jnp.radians(aim_spread_at(self.aim_spread, distance))
@@ -106,9 +118,15 @@ class BulletHits:
         gained = None if self.suppression is None else jnp.zeros(count, jnp.float32)
         if blind is not None:
             misses = jax.random.uniform(jax.random.fold_in(key, BLIND_STREAM), (self.rounds, count)) < blind[None, :]
+        sway_yaw = sway_pitch = jnp.zeros((self.rounds, count), jnp.float32)
+        if self.sway is not None and level is not None:
+            radius = self.sway[shooter, stance] * jaxsuppression.sway_radius_factor(level)
+            sway_yaw, sway_pitch = jaxsuppression.sway_offsets(
+                jax.random.fold_in(key, SWAY_STREAM), jnp.broadcast_to(jnp.radians(radius), (self.rounds, count))
+            )
         for k in range(self.rounds):
-            yaw_error = sigma * draws[k, 0] + spread * draws[k, 2]
-            pitch_error = sigma * draws[k, 1] + spread * draws[k, 3]
+            yaw_error = sigma * draws[k, 0] + spread * draws[k, 2] + sway_yaw[k]
+            pitch_error = sigma * draws[k, 1] + spread * draws[k, 3] + sway_pitch[k]
             group, health = bullet_hits.jax_round_damage(
                 self.cells,
                 left=self.left,
@@ -140,4 +158,4 @@ class BulletHits:
         return lost, landed, gained
 
 
-__all__ = ["DEFAULT_AIM", "STREAM", "BulletHits"]
+__all__ = ["DEFAULT_AIM", "STREAM", "SWAY_STREAM", "BulletHits"]

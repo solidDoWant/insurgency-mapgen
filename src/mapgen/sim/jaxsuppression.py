@@ -8,17 +8,27 @@ level holds for `HOLD_SECONDS`, then falls by `DECAY_PER_SECOND`. These two are 
 they win over the theater's ``suppression_recovery_rate`` (25), because the engine updates the level only
 every 0.1 s and takes one frame time off per update. Suppression does not change the spread of a shot (the
 spread code never reads the level); it scales the sway through the two curves below.
+
+The sway switch (`sway`, off by default, only with suppression on) moves each round by the sway angle: the
+engine's sway angle sits on a circle, so a round fired at a random moment is off by the circle's radius in a
+random direction. The radius is the measured angle of a standing `weapon_m4a1` at level 0 (the golden value
+`suppression_sway.weapon_m4a1.0.0.median`), times the weapon's stance fraction from the theater, times the
+radius factor at the shooter's level. Only the standing angle is measured; the crouched and prone fractions
+are the theater's. The sway speed is not used: each round's error is drawn on its own, so no aim moves in time.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from typing import Any, Final
 
+import jax
 import jax.numpy as jnp
 
 from mapgen.sim import theater_values
 from mapgen.sim.bullet_damage import _cells
+from mapgen.sim.flash import GOLDEN_FILE
 
 # The near-miss radius (units): the engine tests d^2 against 4096. The measured rises of the M4A1
 # (39.887 at 16 units, 31.972 at 32, 18.744 at 48, 0.204 at 64, 0 at 128) fit this radius.
@@ -33,6 +43,14 @@ DECAY_PER_SECOND: Final = 3.6091
 # flat after the last point (`docs/design/game-mechanics.md`, suppression in the server library).
 SWAY_RADIUS_CURVE: Final = ((0.0, 1.0), (100.0, 3.0))
 SWAY_SPEED_CURVE: Final = ((0.0, 1.0), (100.0, 1.5))
+# The weapon and stance whose sway angle the engine check measures, and the golden value that holds it.
+SWAY_WEAPON: Final = "weapon_m4a1"
+SWAY_GOLDEN: Final = f"suppression_sway.{SWAY_WEAPON}.0.0.median"
+# The sway fraction of each stance in `mapgen.sim.bullet_hits.STANCES` order: the theater's keys for standing
+# and crouched; prone has no key in the values file, and its radius is 0.2 (`docs/design/game-mechanics.md`,
+# the sway row of the mechanics inventory).
+SWAY_STANCE_KEYS: Final = ("sway/sway_radius_stand_frac", "sway/sway_radius_crouch_frac")
+PRONE_SWAY_FRACTION: Final = 0.2
 
 
 def _curve(points: Sequence[tuple[float, float]], level: Any) -> Any:
@@ -47,6 +65,43 @@ def sway_radius_factor(level: Any) -> Any:
 def sway_speed_factor(level: Any) -> Any:
     """The factor on the sway speed at a suppression level."""
     return _curve(SWAY_SPEED_CURVE, level)
+
+
+def measured_sway_degrees() -> float:
+    """The engine's sway angle in degrees of a standing `SWAY_WEAPON` at level 0, from the golden file."""
+    for row in json.loads(GOLDEN_FILE.read_text(encoding="utf-8"))["values"]:
+        if row["name"] == SWAY_GOLDEN and row["status"] == "measured":
+            return float(row["expected"])
+    raise ValueError(f"{GOLDEN_FILE} has no measured {SWAY_GOLDEN}")
+
+
+def _stance_fractions(values: Any, weapon: str, theater: str) -> list[float]:
+    found: dict[str, float] = {}
+    for row in values["rows"]:
+        if (row["section"], row["definition"]) == ("weapons", weapon) and row["key"] in SWAY_STANCE_KEYS:
+            cell = row[theater]
+            if cell.get("state") == "set":
+                found[str(row["key"])] = float(cell["value"])
+    missing = [key for key in SWAY_STANCE_KEYS if key not in found]
+    if missing:
+        raise ValueError(f"the theater values have no {missing} for {weapon} in {theater}")
+    return [found[key] for key in SWAY_STANCE_KEYS] + [PRONE_SWAY_FRACTION]
+
+
+def sway_degrees(weapons: Sequence[str], theater: str = "stock") -> Any:
+    """The sway radius in degrees at level 0 of each weapon (W) in each stance (S), W x S."""
+    values = theater_values.load()
+    per_fraction = measured_sway_degrees() / _stance_fractions(values, SWAY_WEAPON, theater)[0]
+    return jnp.asarray(
+        [[per_fraction * f for f in _stance_fractions(values, w, theater)] for w in weapons], jnp.float32
+    )
+
+
+def sway_offsets(key: jax.Array, radius: Any) -> tuple[Any, Any]:
+    """The yaw and pitch offsets in degrees of rounds swayed by `radius` degrees (any shape): the radius in a
+    uniformly random direction."""
+    angle = jax.random.uniform(key, jnp.shape(radius), minval=0.0, maxval=2.0 * jnp.pi)
+    return radius * jnp.cos(angle), radius * jnp.sin(angle)
 
 
 class Suppression:
@@ -93,7 +148,10 @@ __all__ = [
     "NEAR_MISS_RADIUS",
     "Suppression",
     "head_offset",
+    "measured_sway_degrees",
     "step",
+    "sway_degrees",
+    "sway_offsets",
     "sway_radius_factor",
     "sway_speed_factor",
 ]
