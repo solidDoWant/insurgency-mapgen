@@ -51,6 +51,9 @@ the wall clock and the machine. Everything else depends on the seed and config o
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
+import gc
 import json
 import math
 import shutil
@@ -684,6 +687,18 @@ class Trainer:
             replay = _State(weights, opt_state, round_ * part)
             self._append(self._policy_data(weights, round_), round_)
 
+    def _release_cloning_data(self) -> None:
+        """Drops the cloning data, the compiled cloning programs and the allocator's free pages at the switch to
+        PPO, which reads none of them. Does nothing once done, so PPO steps pay for it once."""
+        if self._dataset is None:
+            return
+        self._dataset, self._policy_rounds = None, 0
+        gc.collect()
+        jax.clear_caches()  # type: ignore[no-untyped-call]
+        gc.collect()
+        with contextlib.suppress(OSError, AttributeError):  # not glibc: nothing to return
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+
     def _append(self, new: tuple[Any, Any, Any], round_: int) -> None:
         self._dataset = tuple(jnp.concatenate([a, b]) for a, b in zip(self._bc_data(), new, strict=True))  # type: ignore[assignment]
         self._policy_rounds = round_
@@ -867,8 +882,7 @@ class Trainer:
                 opt_state = state.opt_state
                 if state.step == c.bc_steps:
                     opt_state = self.ppo_optimizer.init(state.params)
-                # The cloning data is on the device and the host: drop it, PPO never reads it.
-                self._dataset, self._policy_rounds = None, 0
+                self._release_cloning_data()
                 first, many = jax.device_put(np.int32(state.step)), jax.device_put(np.int32(n))
                 params, opt_state, logged = self._ppo_steps(state.params, opt_state, base, first, many)
                 played += n * self.env.batch
