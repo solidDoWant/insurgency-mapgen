@@ -51,6 +51,16 @@ WORKERS_CAP_ENV: Final = "MAPGEN_HULL_LINK_WORKERS"
 # Memory (bytes) one process that builds a map's links is allowed, to size the pool by free memory: the
 # heaviest map measured on one CPU worker peaked at 2.24 GiB, and this leaves a margin over it.
 _WORKER_BYTES: Final = 11 * 1024**3 // 4
+# On an accelerator the pool's workers share the device: each may hold this much of its memory, and all of them
+# together no more than the total, so the build fits beside a training run. One process keeps a single host thread
+# busy and leaves the device mostly idle, because each map's build is mostly host work.
+_DEVICE_WORKER_BYTES: Final = 1024**3
+_DEVICE_BUILD_BYTES: Final = 6 * 1024**3
+# Device memory each process holds outside JAX's share (the driver's context).
+_DEVICE_CONTEXT_BYTES: Final = 512 * 1024**2
+_DEVICE_PROCESS_BYTES: Final = _DEVICE_WORKER_BYTES + _DEVICE_CONTEXT_BYTES
+# The share of the device's memory a JAX process takes when `XLA_PYTHON_CLIENT_MEM_FRACTION` is not set.
+_JAX_DEFAULT_FRACTION: Final = 0.75
 # Strides a link walk gets per stride of its straight length.
 _SLACK: Final = 4
 # Links walked in one jitted call: bounds the memory of the batch.
@@ -60,12 +70,12 @@ _CHUNK: Final = 4096
 _MIN_BATCH: Final = 64
 _GRID_BUCKET: Final = 256
 # Field data (bytes) filled and walked in one batch (`_stack_bytes`), on the CPU and on an accelerator: the
-# accelerator cap leaves room for a training run on the same device.
+# accelerator cap keeps a worker within its share of the device (`_DEVICE_WORKER_BYTES`).
 _STACK_BYTES_CPU: Final = 64 * 1024**2
-_STACK_BYTES_DEVICE: Final = 256 * 1024**2
+_STACK_BYTES_DEVICE: Final = 128 * 1024**2
 # Hits whose fields an accelerator fills in one batch (`_fill_hits`): the sort and the layer scan of these
-# fit in about a GiB of device memory.
-_FILL_HITS_DEVICE: Final = 1 << 23
+# fit in a worker's share of the device.
+_FILL_HITS_DEVICE: Final = 1 << 22
 # Areas further apart than this (units) share no border to walk through.
 TILE_LINK_GAP: Final = 64.0
 # The whole map's links are walked on fields over tiles of this side (units) and height bands of this
@@ -675,12 +685,29 @@ def worker_count(
     return max(1, count)
 
 
+def device_bytes() -> int | None:
+    """The memory of the accelerator JAX uses (bytes), from the share this process may take; None on the CPU or
+    when the device does not say."""
+    if jax.default_backend() == "cpu":
+        return None
+    stats = jax.devices()[0].memory_stats() or {}
+    limit = stats.get("bytes_limit")
+    if not isinstance(limit, int) or limit <= 0:
+        return None
+    try:
+        share = float(os.environ.get("XLA_PYTHON_CLIENT_MEM_FRACTION", _JAX_DEFAULT_FRACTION))
+    except ValueError:
+        return None
+    return int(limit / share) if 0 < share <= 1 else None
+
+
 @contextlib.contextmanager
-def _worker_environment() -> Iterator[None]:
+def _worker_environment(device: int | None = None) -> Iterator[None]:
     """The environment the pool's workers start with. Each worker is single-threaded and the pool is sized to the
     physical cores: workers that each run several compute or BLAS threads fight over the cores and run several
-    times slower than one alone. The workers always run on the CPU, whatever the parent uses: a hull walk is
-    geometry, and a pool bounded by device contexts would leave most cores idle."""
+    times slower than one alone. With `device` (the accelerator's memory, bytes), the workers build on the
+    accelerator, each allocating as it goes and capped at `_DEVICE_WORKER_BYTES` of it; otherwise they run on the
+    CPU, whatever the parent uses."""
     settings = {
         "OMP_NUM_THREADS": "1",
         "OPENBLAS_NUM_THREADS": "1",
@@ -692,7 +719,11 @@ def _worker_environment() -> Iterator[None]:
             )
         ),
     }
-    settings["JAX_PLATFORMS"] = "cpu"
+    if device is None:
+        settings["JAX_PLATFORMS"] = "cpu"
+    else:
+        settings["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
+        settings["XLA_PYTHON_CLIENT_MEM_FRACTION"] = f"{min(1.0, _DEVICE_WORKER_BYTES / device):.4f}"
     saved = {key: os.environ.get(key) for key in settings}
     os.environ.update(settings)
     try:
@@ -713,8 +744,8 @@ def with_hull_links_many(
     load: Callable[[Path, Path], tuple[SimMap, CollisionMesh]] | None = None,
 ) -> dict[str, SimMap]:
     """`with_hull_links` of every map in `sources` (name -> (map, mesh)): the maps whose stored links are stale
-    or missing are built in separate processes (`processes`, default `worker_count`, or one on an accelerator),
-    the rest are read."""
+    or missing are built in separate processes (`processes`, default `worker_count`, and on an accelerator no more
+    than `_DEVICE_BUILD_BYTES` of its memory holds), the rest are read."""
     stamps = {name: _stamp(sim, mesh) for name, (sim, mesh) in sources.items()}
     paths = {
         name: None if cache is None else hull_links_path(cache, sim.map_name) for name, (sim, _) in sources.items()
@@ -725,9 +756,14 @@ def with_hull_links_many(
         if stored is not None:
             blocked[name] = stored
     missing = sorted(set(sources) - set(blocked))
-    # On an accelerator one process builds every map on the device; a pool of CPU workers is for the CPU only.
+    # On an accelerator the workers build on it, as many as its memory budget holds; when the device does not
+    # tell its memory, one process builds every map.
+    device = device_bytes() if missing else None
     on_device = jax.default_backend() != "cpu"
-    workers = min(len(missing), processes or (1 if on_device else worker_count(len(missing))))
+    most = worker_count(len(missing))
+    if on_device:
+        most = 1 if device is None else min(most, min(_DEVICE_BUILD_BYTES, device) // _DEVICE_PROCESS_BYTES)
+    workers = min(len(missing), processes or most)
     if workers > 1:
         logger.info("building the hull links of %d maps in %d processes", len(missing), workers)
 
@@ -739,7 +775,7 @@ def with_hull_links_many(
 
         spawn = multiprocessing.get_context("spawn")
         with (
-            _worker_environment(),
+            _worker_environment(device),
             # A fresh worker for each map, so what one map leaves in a worker's memory never adds to the next.
             ProcessPoolExecutor(workers, mp_context=spawn, max_tasks_per_child=1) as pool,
         ):

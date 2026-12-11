@@ -51,6 +51,7 @@ the wall clock and the machine. Everything else depends on the seed and config o
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import shutil
@@ -76,7 +77,7 @@ from ruamel.yaml.error import YAMLError
 
 from mapgen.analyze.output import dumps
 from mapgen.report.episode_schema import LIGHT_SCHEMA
-from mapgen.sim import episode_record, level0env, movementexam
+from mapgen.sim import episode_record, level0env, movementexam, setuptiming
 from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVEMENT, MOVEMENT_REWARD
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, PIE_CORNER, IntentArrays, idle_intents
 from mapgen.sim.level0env import TARGET, Level0Config, Observation, Policy
@@ -585,13 +586,19 @@ class Trainer:
         # state (and every checkpoint) has the same shape whether or not the learning rate decays.
         self.ppo_optimizer = optax.chain(optax.clip_by_global_norm(c.max_grad_norm), optax.adam(1.0))
         self.ppo_schedule = lr_schedule(c, c.ppo_lr_decay_iterations if lr_decay is None else lr_decay)
-        self.sources = (
-            load_sources(Path(c.corpus), c.region_maps or STOCK_MAPS)
-            if c.corpus is not None
-            else None
-            if c.region_files is None
-            else load_exported_sources(Path(c.region_files))
-        )
+        with contextlib.ExitStack() as setup:
+            if not setuptiming.writing():
+                # Alone (not a curriculum stage, which writes them to its own log), each setup part goes to this
+                # run's timing log when it ends, so a stopped setup still shows the maps it finished.
+                run_dir.mkdir(parents=True, exist_ok=True)
+                setup.enter_context(setuptiming.written_to(run_dir / TIMING_NAME, phase="setup", step=0))
+            self.sources = (
+                load_sources(Path(c.corpus), c.region_maps or STOCK_MAPS)
+                if c.corpus is not None
+                else None
+                if c.region_files is None
+                else load_exported_sources(Path(c.region_files))
+            )
         self.env = self._env(c.rollout_episodes)
         self.stop = threading.Event()
         self._ppo_step = jax.jit(self._ppo, static_argnames=("steps",))
