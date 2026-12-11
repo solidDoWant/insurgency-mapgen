@@ -85,7 +85,8 @@ _STATIC, _MOVING, _ABOVE, _BELOW = range(4)
 
 
 def aim_config(training: Level0Config) -> Level0Config:
-    """The training configuration with the reward of the aim stage (hits, and the cost of leaving the route) and the sight rule of its setups.
+    """The training configuration with the reward of the aim stage (hits, and the cost of leaving the route)
+    and the sight rule of its setups.
 
     With `Level0Config.require_ranges`, raises `ExamError` when a range bucket with a share has no setup at all
     on the maps: the exam would silently measure another range."""
