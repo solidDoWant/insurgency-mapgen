@@ -7,7 +7,7 @@ import pytest
 from tests.ci import select_tests as st
 from tests.ci import stage_closure as sc
 
-STAGES = ["sim", "sim-2", "sim-3", "sim-4", "sim-slow", "sim-slow-2", "solve"]
+STAGES = ["sim", "sim-2", "sim-3", "sim-4", "sim-5", "sim-slow", "sim-slow-2", "solve"]
 
 
 def _paths(stage: str) -> list[str]:
