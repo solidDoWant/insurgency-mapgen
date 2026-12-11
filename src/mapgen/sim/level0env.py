@@ -209,6 +209,9 @@ class Level0Config:
     # With `guns` full: the share of episodes (0 to 1) whose gun starts with a clip drawn uniformly from 1 to the
     # magazine size (the bot's estimate starts right), so a bot meets an empty gun early in an episode.
     start_rounds: float = 0.0
+    # Let the hull walk through a displacement flagged "no hull collision" (a player falls through it), as the game
+    # does. Off: such a displacement counts as solid ground, as it always did.
+    honour_no_hull: bool = False
     # A folder that keeps the sampled regions between runs (see `sample_regions`).
     region_cache: Path | None = field(default=None, compare=False, repr=False)
     _regions: dict[bool, tuple[Region, ...]] = field(default_factory=dict, init=False, compare=False, repr=False)
@@ -533,22 +536,23 @@ def _map_arrays(maps: tuple[MicroMap | Region, ...]) -> tuple[np.ndarray, ...]:
 
 
 # The hull fields built in this process, by region name: a field depends only on the region and its mesh.
-_FIELDS: dict[str, hullfield.HullField] = {}
+_FIELDS: dict[tuple[str, bool], hullfield.HullField] = {}
 # The gathered triangles of the last mesh of each stock map, with the mesh they were gathered from.
-_TRIANGLES: dict[str, tuple[object, hullfield.MeshTriangles]] = {}
+_TRIANGLES: dict[tuple[str, bool], tuple[object, hullfield.MeshTriangles]] = {}
 
 
-def _triangles(map_name: str, mesh: CollisionMesh) -> hullfield.MeshTriangles:
+def _triangles(map_name: str, mesh: CollisionMesh, honour_no_hull: bool = False) -> hullfield.MeshTriangles:
     """The triangles of `mesh`, gathered once for all the regions cut from its map."""
-    kept = _TRIANGLES.get(map_name)
+    key = (map_name, honour_no_hull)
+    kept = _TRIANGLES.get(key)
     if kept is None or kept[0] is not mesh:
-        kept = (mesh, hullfield.mesh_triangles(mesh))
-        _TRIANGLES[map_name] = kept
+        kept = (mesh, hullfield.mesh_triangles(mesh, honour_no_hull=honour_no_hull))
+        _TRIANGLES[key] = kept
     return kept[1]
 
 
 def _hull_arrays(
-    maps: tuple[MicroMap | Region, ...], sources: Mapping[str, RegionSource] | None
+    maps: tuple[MicroMap | Region, ...], sources: Mapping[str, RegionSource] | None, honour_no_hull: bool = False
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """For each map, its hull field padded to the largest (floors -inf past its end), its corner, and whether
     it has one: a region whose source has a collision mesh does, a micro-map does not."""
@@ -558,15 +562,16 @@ def _hull_arrays(
         if mesh is None or not isinstance(m, Region) or m.bounds is None:
             fields.append(None)
             continue
-        if m.name not in _FIELDS:
+        if (m.name, honour_no_hull) not in _FIELDS:
             box = np.concatenate([m.bounds[:, :2].min(axis=0), m.bounds[:, 2:].max(axis=0)]).astype(np.float64)
             box += np.array([-1.0, -1.0, 1.0, 1.0]) * hullfield.PAD
             span = (float(m.centers[:, 2].min()) - hullfield.PAD * 4, float(m.centers[:, 2].max()) + hullfield.PAD * 4)
             # The field depends only on the region and its mesh, so it is built on the host even when the
             # caller is being traced.
             with jax.ensure_compile_time_eval():
-                _FIELDS[m.name] = hullfield.build_field(_triangles(m.map_name, mesh), box, span)
-        fields.append(_FIELDS[m.name])
+                triangles = _triangles(m.map_name, mesh, honour_no_hull)
+                _FIELDS[m.name, honour_no_hull] = hullfield.build_field(triangles, box, span)
+        fields.append(_FIELDS[m.name, honour_no_hull])
     nx = max([f.floors.shape[0] for f in fields if f is not None], default=1)
     ny = max([f.floors.shape[1] for f in fields if f is not None], default=1)
     floors = np.full((len(maps), nx, ny, hullfield.LAYERS), -np.inf, np.float32)
@@ -1556,7 +1561,7 @@ def _draw(key: jax.Array, config: Level0Config, buckets: jax.Array) -> tuple[Lev
     """`config.batch` new episodes from `key` with the range bucket of each, and which of them found no area in
     their bucket. No validity rule."""
     arrays = _map_arrays(config.maps())
-    hulls = _hull_arrays(config.maps(), config.region_sources)
+    hulls = _hull_arrays(config.maps(), config.region_sources, config.honour_no_hull)
     hull_heights, hull_origin = (jnp.asarray(a) for a in hullfield.pack_fields(*hulls[:3]))
     has_hull = jnp.asarray(hulls[3])
     routes = route_links(config.maps(), arrays[1], hulls)

@@ -93,3 +93,7 @@ def test_a_jitted_reset_builds_the_hull_field_of_a_region_it_has_not_seen() -> N
     state, _ = jax.jit(lambda k: reset(k, CONFIG))(jax.random.key(0))
     assert len(level0env._FIELDS) == 1
     assert state.map_id.shape == (CONFIG.batch,)
+
+
+def test_the_hull_walk_does_not_honour_no_hull_displacements_by_default() -> None:
+    assert level0env.Level0Config().honour_no_hull is False

@@ -452,3 +452,31 @@ def test_fields_filled_together_equal_each_field_filled_alone(
         assert np.array_equal(alone.origin, field.origin)
         assert np.array_equal(alone.floors, field.floors)
         assert np.array_equal(alone.free, field.free)
+
+
+def _wall_the_player_falls_through() -> CollisionMesh:
+    """The ground and a wall across x 40 to 60 whose faces are all flagged as ones a player falls through."""
+    ground = _boxes(GROUND)
+    wall = _boxes((40.0, -20.0, 0.0, 60.0, 20.0, 120.0))
+    faces = np.concatenate([ground.faces, wall.faces + len(ground.vertices)])
+    flagged = np.arange(len(faces)) >= len(ground.faces)
+    return CollisionMesh(np.concatenate([ground.vertices, wall.vertices]), faces, no_floor_faces=flagged)
+
+
+def _link_over(triangles: object) -> bool:
+    field = build_field(triangles, BOX, (-100.0, 300.0))  # type: ignore[arg-type]
+    return _link(field, [0.0, 0.0, 0.0], [100.0, 0.0, 0.0])
+
+
+def test_a_surface_a_player_falls_through_blocks_the_hull_unless_asked_to_honour_it() -> None:
+    mesh = _wall_the_player_falls_through()
+    assert not _link_over(mesh_triangles(mesh))
+    assert not _link_over(mesh_triangles(mesh, honour_no_hull=False))
+    assert _link_over(mesh_triangles(mesh, honour_no_hull=True))
+
+
+def test_honouring_no_hull_leaves_a_mesh_without_such_faces_as_it_was() -> None:
+    mesh = _boxes(GROUND, (40.0, -20.0, 0.0, 60.0, 20.0, 120.0))
+    plain, honoured = mesh_triangles(mesh), mesh_triangles(mesh, honour_no_hull=True)
+    assert plain.tri.tobytes() == honoured.tri.tobytes()
+    assert not _link_over(honoured)
