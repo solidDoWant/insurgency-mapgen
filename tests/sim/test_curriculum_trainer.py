@@ -475,8 +475,7 @@ def _retention_run(tmp_path: Path, retained: float) -> tuple[Any, Retaining, dic
 def test_a_later_stage_that_keeps_an_earlier_stage_inside_its_noise_band_passes(tmp_path: Path) -> None:
     result, one, status = _retention_run(tmp_path, 0.75)
     assert result.stopped is None
-    assert len(one.examined) == 1
-    assert one.examined[0] == checkpoint_path(tmp_path, result.results[1].best or 0).read_bytes()
+    assert checkpoint_path(tmp_path, result.results[1].best or 0).read_bytes() in one.examined
     kept = status["two"]["retention"]
     assert [(r["stage"], r["passes"], r["within_noise_band"], r["retained"]) for r in kept] == [
         ("one", False, True, True)
@@ -738,3 +737,93 @@ def test_the_run_page_reads_the_step_times_and_skips_the_checkpoint_timing_lines
     ]
     (tmp_path / "timing.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
     assert site.timing(tmp_path) == {4: 100.0, 6: 101.0}
+
+
+@dataclass
+class Forgetting(Retaining):
+    """An earlier stage that scores `retained` on every checkpoint except those trained for `forgot_at` steps."""
+
+    forgot_at: tuple[int, ...] = ()
+
+    def examine(self, checkpoint: bytes) -> dict[str, Any]:
+        self.examined.append(checkpoint)
+        score = 0.0 if json.loads(checkpoint)["steps"] in self.forgot_at else self.retained
+        split = {"policy": {"score": score}, "scripted": {"score": THRESHOLD}, "spread": {"score": self.spread}}
+        return {"training": split, "holdout": split}
+
+
+def _two_stages(tmp_path: Path, two_scores: list[float], one: Retaining, **options: Any) -> Any:
+    stages = (_scored("one"), _scored("two", "one"))
+    trainer = CurriculumTrainer(
+        tmp_path, {"one": one, "two": Synthetic(two_scores)}, stages=stages, checkpoint_every=EVERY, **options
+    )
+    return trainer.run()
+
+
+def _retention_records(run: Path) -> list[dict[str, Any]]:
+    return list(json.loads((run / "exams.json").read_text())["retention"])
+
+
+def test_earlier_stages_are_examined_every_nth_checkpoint_of_a_stage(tmp_path: Path) -> None:
+    one = Retaining([0.5, 0.9, 0.9, 0.9], retained=0.9)
+    _two_stages(tmp_path, [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.75, 0.75], one, retest_every=3)
+    two_steps = _status(tmp_path)["two"]["checkpoints"]
+    records = [r for r in _retention_records(tmp_path) if r["during"] == "two"]
+    assert [r["step"] for r in records[:3]] == [two_steps[2], two_steps[5], two_steps[8]]
+    assert {r["stage"] for r in records} == {"one"}
+
+
+def test_the_best_checkpoint_skips_one_that_forgot_an_earlier_stage(tmp_path: Path) -> None:
+    # The stage's best exam (the third, 0.99) forgot stage one; the second (0.9) did not and passes.
+    one = Forgetting([0.5, 0.9, 0.9, 0.9], retained=0.9, forgot_at=(6,))
+    result = _two_stages(tmp_path, [0.5, 0.9, 0.99, 0.9, 0.9, 0.9], one, retest_every=1)
+    entry = _status(tmp_path)["two"]
+    steps = entry["checkpoints"]
+    assert result.stopped is None
+    assert entry["best_checkpoint"] == steps[1]
+    assert entry["state"] == "passed"
+    forgot = [r["step"] for r in _retention_records(tmp_path) if r["during"] == "two" and not r["retained"]]
+    assert forgot == [steps[2]]
+
+
+def test_a_best_checkpoint_not_yet_examined_is_examined_before_the_stage_ends(tmp_path: Path) -> None:
+    one = Forgetting([0.5, 0.9, 0.9, 0.9], retained=0.9, forgot_at=(6,))
+    _two_stages(tmp_path, [0.5, 0.9, 0.99, 0.9, 0.9, 0.9], one, retest_every=100)
+    entry = _status(tmp_path)["two"]
+    assert entry["best_checkpoint"] == entry["checkpoints"][1]
+    assert {r["step"] for r in _retention_records(tmp_path) if r["during"] == "two"} >= {entry["best_checkpoint"]}
+
+
+def test_a_failed_stage_that_goes_on_records_its_retention_without_gating(tmp_path: Path) -> None:
+    one = Retaining([0.5, 0.9, 0.9, 0.9], retained=0.0)
+    result = _two_stages(tmp_path, [0.1] * 12, one, advance_on_fail=True, retest_every=100)
+    entry = _status(tmp_path)["two"]
+    assert entry["state"] == "failed"
+    assert entry["retention"][0]["stage"] == "one"
+    assert entry["retention"][0]["retained"] is False
+    assert "forgot" not in entry
+    assert result.results[1].best == entry["best_checkpoint"]
+
+
+def test_retention_exams_survive_a_resumed_run(tmp_path: Path) -> None:
+    one = Retaining([0.5, 0.9, 0.9, 0.9], retained=0.9)
+    stages = (_scored("one"), _scored("two", "one"))
+    environments = {"one": one, "two": Synthetic([0.1] * 12)}
+    CurriculumTrainer(
+        tmp_path, environments, stages=stages, checkpoint_every=EVERY, retest_every=1, stop_after_checkpoints=6
+    ).run()
+    before = _retention_records(tmp_path)
+    CurriculumTrainer(tmp_path, environments, stages=stages, checkpoint_every=EVERY, retest_every=1).run()
+    assert _retention_records(tmp_path)[: len(before)] == before
+
+
+def test_the_stage_page_charts_each_earlier_stage_over_the_checkpoints_with_a_forgot_mark(tmp_path: Path) -> None:
+    one = Forgetting([0.5, 0.9, 0.9, 0.9], retained=0.9, forgot_at=(6,))
+    _two_stages(tmp_path / "run", [0.5, 0.9, 0.99, 0.9, 0.9, 0.9], one, retest_every=1)
+    out = tmp_path / "site"
+    site.write_site(tmp_path / "run", out)
+    text = "\n".join(p.read_text(encoding="utf-8") for p in sorted(out.rglob("*.html")))
+    assert "Earlier skills on this stage" in text
+    assert "its own best" in text
+    assert "forgot" in text
+    assert "forgotten at 1 checkpoint(s)" in text
