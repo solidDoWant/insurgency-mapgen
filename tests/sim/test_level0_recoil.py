@@ -154,3 +154,20 @@ def test_a_stage_with_no_gun_has_no_recoil() -> None:
     state, _ = reset(jax.random.key(0), Level0Config(batch=2, episode_seconds=1.0))
     assert state.recoil is None
     assert state.motors.punch is None
+
+
+def test_a_replaced_kick_turns_the_view_by_the_ticks_of_the_fire_cycle() -> None:
+    # Operator's client check, view rise per burst against the full turn: m4a1 1.73, M249 1.43, AKM 1.81.
+    assert lr.replaced_turn(6 / 64) == pytest.approx(1.7285, abs=1e-3)
+    assert lr.replaced_turn(0.0811) == pytest.approx(1.7285, abs=1e-3)  # m4a1: 5.19 ticks, so 6
+    assert lr.replaced_turn(0.0774) == pytest.approx(1.43, rel=0.03)  # M249: 4.95 ticks, so 5
+    assert lr.replaced_turn(0.1) == pytest.approx(1.81, rel=0.03)  # AKM: 6.4 ticks, so 7
+    assert lr.replaced_turn(0.2) == pytest.approx(lr.KICK_FULL, abs=1e-3)
+    assert lr.replaced_turn(6 / 64) < lr.replaced_turn(7 / 64) == pytest.approx(lr.KICK_FULL, abs=1e-3)
+
+
+def test_the_table_of_a_weapon_takes_the_replaced_turn_from_its_cycle() -> None:
+    assert float(lr.table_of("weapon_m249").replaced) == pytest.approx(lr.replaced_turn(0.0774), abs=1e-3)
+    two = _table(replaced=1.0, lateral=[1.0, 1.0])
+    _, kick = lr.after_shots(two, _state(), jnp.int32(2), KEY, 0.1)
+    assert float(kick[1]) == pytest.approx(1.0 + lr.KICK_FULL)

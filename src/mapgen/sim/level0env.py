@@ -996,7 +996,9 @@ def _gun_fields(config: Level0Config, key: jax.Array) -> dict[str, Any]:
         "gun_table": tables,
         "gun_unlimited": jnp.full(config.batch, config.guns == "aim", jnp.bool_),
         "recoil": level0recoil.initial(config.batch),
-        "recoil_table": level0recoil.table_of(config.weapon),
+        "recoil_table": level0recoil.table_of(
+            config.weapon, cycle=level0guns.learner_gun(config.weapon, config.gun).cycle
+        ),
     }
 
 

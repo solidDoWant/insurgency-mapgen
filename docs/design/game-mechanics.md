@@ -820,7 +820,7 @@ Then the code makes three factors: the vertical factor fv = f, the lateral facto
 2. The view pitch goes down by KP × w and the view yaw by KY × w (`CINSPlayer::SnapEyeAngles`). So the view turns up by KP × w and to the side by KY × w.
 3. T goes down by the frame time.
 
-At 64 ticks a second, w is 0.2881 for a full tick. A single shot gets 7 ticks (6 full ticks and one of 0.00625 s, w = 0.1211). The total turn is 1.8496 × (KP, KY), not 1 × (KP, KY). During a burst with a cycle of 6 ticks (`weapon_m4a1`), the next shot replaces the kick after 6 ticks. Each shot then turns the view by 1.7285 × (KP, KY), and the last shot by 1.8496 × (KP, KY). The client runs the same step on each frame at `0x298070` in `client.so`, with its own frame time, and sets the view angles through the engine.
+At 64 ticks a second, w is 0.2881 for a full tick. A single shot gets 7 ticks (6 full ticks and one of 0.00625 s, w = 0.1211). The total turn is 1.8496 × (KP, KY), not 1 × (KP, KY). During a burst with a cycle of 6 ticks (`weapon_m4a1`), the next shot replaces the kick after 6 ticks. Each shot then turns the view by 1.7285 × (KP, KY), and the last shot by 1.8496 × (KP, KY). In general, a shot that the next shot replaces after n ticks turns the view by the sum of w over its first n ticks (n × 0.2881 for n up to 6, 1.4405 for 5 ticks), and the full 1.8496 for n of 7 or more. The next shot comes on the first tick at or after the fire cycle. The client runs the same step on each frame at `0x298070` in `client.so`, with its own frame time, and sets the view angles through the engine.
 
 A human player's flags at offsets `0xf69` and `0xf6a` of the player (not identified) can skip the view kick (`0x287d60`, `0x285e00`). A bot always gets it.
 

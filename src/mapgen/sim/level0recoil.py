@@ -20,24 +20,49 @@ What this model does not settle, with the value used (the design lists them as n
 * The speed, stance and spray curves and `spray_frac_*` keys of the spread factor are not in the theater values: the
   spread factor is 1 (`spread_factor` is where the curves go).
 * The learner turns like a player with a mouse: the view kick has no bot factor and the view does not return.
-* A step is one tick of 0.1 s. A kick lasts 0.1 s, so the whole turn of a round (1.8496 times its view kick, or 1.7285
-  when another round of the same step replaces it) lands in the step of the round, and the shot time inside a step is
-  not tracked: the time since the last round is 0 at the end of a step that fired.
+* A step is one tick of 0.1 s. A kick lasts 0.1 s, so the whole turn of a round (1.8496 times its view kick, or
+  `replaced_turn` of the weapon's fire cycle, 1.7285 for 6 ticks, when another round of the same step replaces it)
+  lands in the step of the round, and the shot time inside a step is not tracked: the time since the last round is 0
+  at the end of a step that fired.
 """
 
 from __future__ import annotations
 
+import math
 from typing import Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
 
 from mapgen.sim import kit_values
+from mapgen.sim.guns import GUNS
 
 # The turn that a kick gives the view over the 0.1 s it lasts at 64 ticks a second: a full kick, and a kick that the
 # next round (6 ticks later) replaces.
 KICK_FULL: Final = 1.8496
-KICK_REPLACED: Final = 1.7285
+TICK_RATE: Final = 64
+KICK_TIME: Final = 0.1
+
+
+def replaced_turn(cycle: float) -> float:
+    """The turn, as a multiple of the view kick, of a round that the next round replaces after a fire cycle of
+    `cycle` seconds. The next round comes on the first tick at or after the cycle, so the kick runs for n ticks, and
+    each tick turns the view by w = s * (2 - s) with s = 10 * min(tick time, time left). From 7 ticks on the kick is
+    over and the turn is `KICK_FULL`."""
+    ticks = max(1, math.ceil(cycle * TICK_RATE - 1e-6))
+    frame = 1.0 / TICK_RATE
+    left, total = KICK_TIME, 0.0
+    for _ in range(ticks):
+        if left <= 0.0:
+            break
+        s = 10.0 * min(frame, left)
+        total += s * (2.0 - s)
+        left -= frame
+    return total
+
+
+# The turn of a replaced kick for the 6-tick cycle of `weapon_m4a1`.
+KICK_REPLACED: Final = replaced_turn(6 / TICK_RATE)
 # The aim punch pitch is limited to this many degrees either way.
 PUNCH_LIMIT: Final = 89.0
 # The most rounds one 0.1 s step applies; a gun cannot fire more in a step.
@@ -58,6 +83,7 @@ class RecoilTable(NamedTuple):
     rest_delay: Any
     reset_time: Any
     spread: Any  # half-angle of the cone, degrees (`ballistics/spread`)
+    replaced: Any = KICK_REPLACED  # turn of a kick that the next round replaces, from the fire cycle
 
 
 class RecoilState(NamedTuple):
@@ -79,8 +105,14 @@ def _number(values: dict[str, Any], key: str, default: float) -> float:
     return float(entry["value"]) if entry is not None else default
 
 
-def table_of(weapon: str, doc: dict[str, Any] | None = None) -> RecoilTable:
-    """The recoil table of a weapon of the kit values. Raises ValueError for a weapon it does not hold."""
+def _gun_replaced(weapon: str) -> float:
+    gun = GUNS.get(weapon)
+    return replaced_turn(gun.cycle) if gun is not None and gun.cycle is not None else KICK_REPLACED
+
+
+def table_of(weapon: str, doc: dict[str, Any] | None = None, cycle: float | None = None) -> RecoilTable:
+    """The recoil table of a weapon of the kit values; `cycle` is its fire cycle in seconds (default: the gun
+    model's, else the 6-tick cycle). Raises ValueError for a weapon it does not hold."""
     doc = dict(kit_values.load()) if doc is None else doc
     weapons: dict[str, Any] = doc["weapons"]
     if weapon not in weapons:
@@ -101,6 +133,7 @@ def table_of(weapon: str, doc: dict[str, Any] | None = None) -> RecoilTable:
         rest_delay=f(_number(values, "recoil/recoil_rest_delay", 0.0)),
         reset_time=f(_number(values, "recoil/recoil_shot_reset_time", 0.2)),
         spread=f(cone),
+        replaced=f(replaced_turn(cycle) if cycle is not None else _gun_replaced(weapon)),
     )
 
 
@@ -144,7 +177,7 @@ def after_shots(table: RecoilTable, st: RecoilState, shots: Any, key: Any, dt: A
         carried = jnp.where(table.additive_max > 0.0, jnp.minimum(carried, table.additive_max), carried)
         fired = j < shots
         pitch = jnp.where(fired, jnp.clip(carried + vertical * punch, -PUNCH_LIMIT, PUNCH_LIMIT), pitch)
-        turn = jnp.where(j < shots - 1, KICK_REPLACED, KICK_FULL)
+        turn = jnp.where(j < shots - 1, table.replaced, KICK_FULL)
         kick = kick + jnp.where(fired, turn, 0.0) * jnp.stack([-(1.0 - punch) * lateral, (1.0 - punch) * vertical])
         count = count + fired.astype(jnp.int32)
     since = jnp.where(shots > 0, 0.0, st.since + dt)
@@ -166,6 +199,7 @@ __all__ = [
     "after_shots",
     "bullets_off",
     "initial",
+    "replaced_turn",
     "spread_factor",
     "spread_offset",
     "table_of",
