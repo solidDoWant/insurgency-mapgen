@@ -50,13 +50,16 @@ def _seconds(run: Callable[[], Any], repeat: int) -> float:
 
 def region_cache_for(config: TrainConfig, config_file: Path, given: Path | None) -> Path | None:
     """The folder of saved regions the profile's setup reads: the one asked for, the config's, or the
-    `regions/` folder next to the config file (a run folder's, which training fills), when it exists."""
+    `regions/` folder next to the config file's run folder (shared by the runs), or inside it, when it exists."""
     if given is not None:
         return given
     if config.region_cache is not None:
         return Path(config.region_cache)
-    beside = config_file.resolve().parent / "regions"
-    return beside if beside.is_dir() else None
+    run_dir = config_file.resolve().parent
+    for folder in (run_dir.parent / "regions", run_dir / "regions"):
+        if folder.is_dir():
+            return folder
+    return None
 
 
 def _build(config: TrainConfig) -> Trainer:

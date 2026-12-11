@@ -24,6 +24,7 @@ or anything published.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import itertools
 import json
@@ -31,7 +32,7 @@ import re
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import networkx as nx
 import numpy as np
@@ -92,7 +93,7 @@ MAP_SUFFIX: Final = ".simmap.json"
 CHECK_SUFFIX: Final = ".simcheck.json"
 # The saved regions of one sample, beside the run; bump the version when the sampler's output changes.
 CACHE_SCHEMA: Final = "sim_region_sample"
-CACHE_VERSION: Final = 6
+CACHE_VERSION: Final = 7
 # Every STRATUM_PERIOD-th region is anchored at an edge of the kind in STRATA at that position of the cycle, so the
 # regions hold ladders and drops (a random anchor seldom lands near one). A kind no map of the side has is skipped.
 STRATUM_PERIOD: Final = 6
@@ -408,6 +409,30 @@ _MEMO: dict[str, tuple[Region, ...]] = {}
 builds = 0
 
 
+def _pack_bits(array: npt.NDArray[np.bool_]) -> dict[str, Any]:
+    """A boolean array as its shape and its bits (base64 of the packed bytes): about 1/16 of the size as a text list."""
+    data = base64.b64encode(np.packbits(array.ravel()).tobytes()).decode()
+    return {"shape": list(array.shape), "bits": data}
+
+
+def _unpack_bits(packed: Mapping[str, Any]) -> npt.NDArray[np.bool_]:
+    shape = tuple(int(n) for n in packed["shape"])
+    count = int(np.prod(shape))
+    raw = np.frombuffer(base64.b64decode(packed["bits"]), np.uint8)
+    return np.unpackbits(raw, count=count).astype(np.bool_).reshape(shape)
+
+
+def _pack_floats(array: npt.NDArray[np.float32]) -> dict[str, Any]:
+    """A float32 array as its shape and little-endian bytes (base64), exact and NaN-preserving."""
+    data = base64.b64encode(np.ascontiguousarray(array, dtype="<f4").tobytes()).decode()
+    return {"shape": list(array.shape), "f4": data}
+
+
+def _unpack_floats(packed: Mapping[str, Any]) -> npt.NDArray[np.float32]:
+    shape = tuple(int(n) for n in packed["shape"])
+    return np.frombuffer(base64.b64decode(packed["f4"]), "<f4").astype(np.float32).reshape(shape)
+
+
 def _encode(regions: tuple[Region, ...], key: str) -> bytes:
     rows = [
         {
@@ -419,11 +444,9 @@ def _encode(regions: tuple[Region, ...], key: str) -> bytes:
             "visible": [[bool(x) for x in v] for v in r.visible],
             "edge_kinds": [[a, b, k] for (a, b), k in sorted(r.edge_kinds.items())],
             "bounds": None if r.bounds is None else [[float(x) for x in b] for b in r.bounds],
-            "sight": None if r.sight is None else r.sight.astype(int).tolist(),
-            "floors": None if r.floors is None else [[[float(x) for x in row] for row in g] for g in r.floors],
-            "link_floors": None
-            if r.link_floors is None
-            else [[[None if np.isnan(x) else float(x) for x in row] for row in g] for g in r.link_floors],
+            "sight": None if r.sight is None else _pack_bits(r.sight),
+            "floors": None if r.floors is None else _pack_floats(r.floors),
+            "link_floors": None if r.link_floors is None else _pack_floats(r.link_floors),
         }
         for r in regions
     ]
@@ -447,9 +470,9 @@ def _decode(raw: bytes, key: str) -> tuple[Region, ...] | None:
                 np.array(r["visible"], np.bool_),
                 {(int(a), int(b)): str(k) for a, b, k in r["edge_kinds"]},
                 None if r["bounds"] is None else np.array(r["bounds"], np.float32),
-                None if r["sight"] is None else np.array(r["sight"], np.bool_),
-                None if r["floors"] is None else np.array(r["floors"], np.float32),
-                None if r["link_floors"] is None else np.array(r["link_floors"], np.float64).astype(np.float32),
+                None if r["sight"] is None else _unpack_bits(r["sight"]),
+                None if r["floors"] is None else _unpack_floats(r["floors"]),
+                None if r["link_floors"] is None else _unpack_floats(r["link_floors"]),
             )
             for r in document["regions"]
         )
