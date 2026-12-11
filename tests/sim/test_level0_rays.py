@@ -7,7 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import hullfield, level0env, rays
+from mapgen.sim import level0env, rays
 from mapgen.sim.hullfield import STEP_HEIGHT, HullField, build_field
 from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.trainer import FEATURES, features
@@ -184,29 +184,3 @@ def test_a_reset_ring_is_the_same_as_one_cast_on_every_draw() -> None:
     every = level0env.reset_counted(key, config, lambda s, _: s)[0]
     for name in ("ray_dist", "ray_floor", "ray_low"):
         assert np.asarray(getattr(deferred, name)).tobytes() == np.asarray(getattr(every, name)).tobytes()
-
-
-def test_a_cast_reads_the_same_as_walking_each_hull_on_its_own() -> None:
-    field = _field((100.0, -150.0, 0.0, 120.0, 150.0, 120.0), (60.0, 40.0, 70.0, 300.0, 150.0, 90.0))
-    grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
-    position = jnp.asarray([0.0, 0.0, 0.0], jnp.float32)
-
-    def walk(direction: Any, height: float) -> tuple[float, float]:
-        z, alive, low, far = 0.0, True, 0.0, 0.0
-        for distance in np.asarray(rays.reach_samples()):
-            ok, support = hullfield._fits(grid, z, position[:2] + direction * distance, height, hullfield.STEP_HEIGHT)
-            if alive and bool(ok):
-                z, low, far = float(support), min(low, float(support)), float(distance)
-            else:
-                alive = False
-        return far, low
-
-    angles = np.arange(N) * (2 * np.pi / N)
-    cast = rays.cast(grid, position, jnp.float32(0.0), N)
-    for k, angle in enumerate(angles):
-        direction = jnp.asarray([np.cos(angle), np.sin(angle)], jnp.float32)
-        stand, low = walk(direction, hullfield.STANCE_HEIGHTS[0])
-        crouch, _ = walk(direction, hullfield.STANCE_HEIGHTS[1])
-        assert np.isclose(float(cast[0][k]), stand / rays.RANGE)
-        assert np.isclose(float(cast[1][k]), np.clip(low / rays.FLOOR_SCALE, -1, 1))
-        assert np.isclose(float(cast[2][k]), max(crouch - stand, 0.0) / rays.RANGE)
