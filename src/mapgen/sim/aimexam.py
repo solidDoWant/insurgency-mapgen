@@ -44,6 +44,7 @@ from mapgen.analyze.output import dumps
 from mapgen.sim import level0env, ranges
 from mapgen.sim.curriculum import AIM_KINDS
 from mapgen.sim.jaxguns import BODY_RADIUS
+from mapgen.sim.jaxmotor import hit_box_offset
 from mapgen.sim.level0env import (
     MIN_SIGHT_SHARE,
     VERTICAL_GAP,
@@ -184,9 +185,12 @@ class ViewTrace(NamedTuple):
     in_sight: Any  # the target's eye sees the bot's eye
     counted: Any  # the step began after the reaction time
     fire: Any = None  # the bot held the trigger in this step (steps x episodes); None when not recorded
+    # steps x episodes x 2: the aim error that acts on the bullets and not on the view (a bot that turns its own
+    # view); zero for a bot whose view already carries it. None counts as zero.
+    error: Any = None
 
 
-def _view(state: Level0State, info: Any, fire: Any) -> ViewTrace:
+def _view(state: Level0State, info: Any, fire: Any, steered: bool = False) -> ViewTrace:
     motors = state.motors
     return ViewTrace(
         motors.yaw[:, 0],
@@ -196,6 +200,7 @@ def _view(state: Level0State, info: Any, fire: Any) -> ViewTrace:
         info.exposed,
         info.counted,
         fire,
+        motors.error[:, 0] if steered else jnp.zeros_like(motors.error[:, 0]),
     )
 
 
@@ -215,7 +220,7 @@ def rollout_with_views(
         action = policy(obs, k)
         before = state
         result = step(state, action)
-        views.append(_view(before, result.info, action.fire))
+        views.append(_view(before, result.info, action.fire, action.view_change is not None))
         observations.append(obs)
         actions.append(action)
         rewards.append(result.reward)
@@ -285,13 +290,17 @@ def fire_offsets(trace: ViewTrace) -> np.ndarray[Any, Any]:
         return np.zeros(0)
     bot, target = np.asarray(trace.bot, np.float64)[1:], np.asarray(trace.target, np.float64)[1:]
     bearing = _bearing(bot, target)
-    off = np.hypot(
-        _wrap(np.asarray(trace.yaw, np.float64)[1:] - bearing[..., 0]),
-        np.asarray(trace.pitch, np.float64)[1:] - bearing[..., 1],
+    error = np.zeros(bearing.shape) if trace.error is None else np.asarray(trace.error, np.float64)[1:]
+    off = np.asarray(
+        hit_box_offset(
+            _wrap(np.asarray(trace.yaw, np.float64)[1:] + error[..., 0] - bearing[..., 0]),
+            np.asarray(trace.pitch, np.float64)[1:] + error[..., 1] - bearing[..., 1],
+            np.linalg.norm(target - bot, axis=-1),
+        ),
+        np.float64,
     )
-    size = np.degrees(np.arctan2(HIT_BOX_RADIUS, np.linalg.norm(target - bot, axis=-1)))
     chosen = np.asarray(trace.fire)[:-1] & np.asarray(trace.in_sight)[:-1] & np.asarray(trace.counted)[:-1]
-    return np.asarray((off / size)[chosen])
+    return off[chosen]
 
 
 def fire_on_target(trace: ViewTrace) -> float | None:
