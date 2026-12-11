@@ -179,10 +179,17 @@ class Observation(NamedTuple):
     enemies_alive: Any  # R: opponents alive
     goal_kind: Any  # R x L: the standing goal's kind
     goal_area: Any  # R x L: the standing goal's area
-    ammo: Any  # R x L: rounds in each learner's magazine (0 without combat)
+    ammo: Any  # R x L: the rounds each learner believes are in its gun, a noisy estimate (0 without combat)
     magazines: Any  # R x L: spare magazines each learner carries
     knobs: Any  # L x len(KNOB_NAMES): each learner's level-0 knobs, sampled for the episode
     settings: Any  # len(SETTING_NAMES): the episode's server settings
+    # R x L x L: what learner i knows of teammate j, as the HUD and callouts give it; row i = j is the learner
+    # itself and is masked off. The position is relative to learner i.
+    ally_position: Any  # x 3
+    ally_alive: Any
+    ally_goal_kind: Any
+    ally_sees_enemy: Any  # false for a dead teammate
+    ally_mask: Any
 
 
 class StepInfo(NamedTuple):
@@ -373,15 +380,21 @@ class Level1Env:
         own = batch.hook_state[0]
         rounds = self.config.rounds
         opponents = batch.team == (OPPONENT_TEAM if team == LEARNER_TEAM else LEARNER_TEAM)
-        ammo = np.zeros((rounds, len(players)), np.int32)
+        ammo = np.zeros((rounds, len(players)), np.float32)
         magazines = np.zeros((rounds, len(players)), np.int32)
         if self.config.combat:
             gun = batch.hook_state[batch.hooks.index(self._engagement)]
-            ammo = np.asarray(gun["gun_clip"])[:, players].astype(np.int32)
+            ammo = np.asarray(gun["gun_estimate"])[:, players].astype(np.float32)
             magazines = (np.asarray(gun["gun_mags"])[:, players] > 0).sum(axis=-1).astype(np.int32)
+        alive = np.asarray(state["alive"])[:, players]
+        position = np.asarray(state["positions"])[:, players]
+        sees = np.asarray(state["seen_enemy"])[:, players] >= 0
+        goal_kind = np.asarray(own[f"state.{team}.0"])
+        count = len(players)
+        ally = np.broadcast_to(~np.eye(count, dtype=bool), (rounds, count, count))
         return Observation(
             time=jnp.full(rounds, self.time, jnp.float32),
-            alive=jnp.asarray(np.asarray(state["alive"])[:, players]),
+            alive=jnp.asarray(alive),
             area=jnp.asarray(batch.area_ids[:, players].astype(np.int32)),
             position=jnp.asarray(np.asarray(state["positions"])[:, players]),
             sees_enemy=jnp.asarray(np.asarray(state["seen_enemy"])[:, players] >= 0),
@@ -396,6 +409,11 @@ class Level1Env:
                 else self.episode.knob_matrix(len(self.episode.knobs))[self.learners :]
             ),
             settings=jnp.asarray(self.episode.settings_vector()),
+            ally_position=jnp.asarray((position[:, None, :, :] - position[:, :, None, :]) * ally[..., None]),
+            ally_alive=jnp.asarray(np.broadcast_to(alive[:, None, :], ally.shape) & ally),
+            ally_goal_kind=jnp.asarray(np.where(ally, goal_kind[:, None, :], 0)),
+            ally_sees_enemy=jnp.asarray(np.broadcast_to((sees & alive)[:, None, :], ally.shape) & ally),
+            ally_mask=jnp.asarray(ally),
         )
 
     def set_action(self, action: Action, team: int = LEARNER_TEAM) -> None:

@@ -5,12 +5,14 @@ from __future__ import annotations
 from typing import Any
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxguns import NONE
 from mapgen.sim.level0env import Level0Config, Level0EnvError, reset, scripted_policy, step
+from mapgen.sim.trainer import FEATURES, features
 
 NO_ERROR = {
     "reaction_time": (0.0, 0.0),
@@ -132,3 +134,28 @@ def test_a_gun_run_twice_gives_the_same_bytes() -> None:
 def test_a_gun_configuration_the_environment_cannot_play_is_refused(kwargs: dict[str, Any]) -> None:
     with pytest.raises(Level0EnvError):
         Level0Config(batch=2, gun=None, **kwargs)
+
+
+def test_the_shot_wait_reads_zero_when_ready_and_the_reload_time_while_reloading() -> None:
+    played = _play(_config("full"))
+    waits = np.stack([np.asarray(r.observation.shot_wait) for _, r in played])
+    reloading = np.stack([np.asarray(r.observation.reloading) for _, r in played])
+    assert (waits >= 0.0).all()
+    assert reloading.any()
+    # A one-second reload never leaves more than a second to wait; a gun that is ready and idle waits 0.
+    assert waits.max() <= 1.0 + 1e-4
+    assert (waits[reloading] > 0.0).all()
+    assert (waits == 0.0).any()
+
+
+def test_a_gun_stage_feeds_its_state_to_the_network_input_and_no_gun_feeds_zeros() -> None:
+    played = _play(_config("full"))
+    obs = played[-1][1].observation
+    wide, narrow = features(obs, True), features(obs)
+    assert np.array_equal(np.asarray(wide[..., : narrow.shape[-1]]), np.asarray(narrow))
+    gun = np.asarray(wide[..., FEATURES + 7 :])
+    assert gun.shape[-1] == 4
+    assert np.allclose(gun[..., 0], np.asarray(obs.ammo_estimate) / 30.0)
+    assert np.array_equal(gun[..., 1], np.asarray(obs.reloading).astype(np.float32))
+    bare = reset(jax.random.key(0), Level0Config(batch=2, episode_seconds=1.0))[1]
+    assert (np.asarray(features(bare, True)[..., FEATURES + 7 :]) == jnp.zeros(4)).all()
