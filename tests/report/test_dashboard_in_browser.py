@@ -532,3 +532,28 @@ def test_a_tie_within_noise_reads_as_a_pass_and_a_passed_stage_that_still_trains
         assert "✘ fails" not in page.text("table.rules")
         assert "passed: training until it plateaus (2 of 4 checkpoints flat)" in page.text(".page-head")
         page.screenshot(1440, 900, tmp_path / "tie.png")
+
+
+def test_the_aim_page_marks_a_range_bucket_whose_draws_fell_back(browser: Browser, tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "curriculum.json").write_text(json.dumps(curriculum_json(CURRICULUM)), encoding="utf-8")
+    policy = {
+        "return": 1.0,
+        "episodes_close": 9.0,
+        "episodes_long": 0.0,
+        "range_episodes_drawn_long": 3.0,
+        "range_fallbacks_long": 3.0,
+    }
+    exam = {
+        "stage": "level0-2-aim",
+        "step": 3,
+        "phase": "ppo",
+        "training": {"policy": policy, "scripted": policy},
+        "holdout": {"policy": policy, "scripted": policy, "spread": dict.fromkeys(policy, 0.01)},
+    }
+    (run / "exams.json").write_text(json.dumps({"exams": [exam]}), encoding="utf-8")
+    out = tmp_path / "site"
+    site.write_site(run, out)
+    with browser.open((out / "stage-level0-2-aim.html").as_uri(), 1920, 1080) as page:
+        assert "3 of 3 fell back" in page.text("td.fell-back")

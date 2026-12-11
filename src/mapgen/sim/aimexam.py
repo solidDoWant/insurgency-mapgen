@@ -362,6 +362,19 @@ def setup_counts(seed: int, config: Level0Config, kinds: jax.Array) -> dict[str,
     return level0env.setup_totals(setups)
 
 
+def range_setup_counts(seed: int, config: Level0Config) -> dict[str, float]:
+    """The episodes drawn for each range bucket and those that found no area in it (`range_episodes_drawn_<bucket>`,
+    `range_fallbacks_<bucket>`), summed over the target kinds the exam plays."""
+    total: dict[str, float] = {}
+    for name in KINDS:
+        kinds = jnp.full(config.batch, KINDS.index(name), jnp.int32)
+        counts = setup_counts(seed, config, kinds)
+        for key, value in counts.items():
+            if key.startswith(("range_episodes_drawn_", "range_fallbacks_")):
+                total[key] = total.get(key, 0.0) + value
+    return dict(sorted(total.items()))
+
+
 def kind_scores(
     policy: Policy,
     config: Level0Config,

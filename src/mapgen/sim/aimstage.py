@@ -157,6 +157,7 @@ class AimEnvironment(Rehearsing):
             path_errors.append(scores["path_error"])
         result["return"] = round(float(np.mean(returns)), 4)
         result["path_error"] = round(float(np.mean(path_errors)), 4)
+        result.update(aimexam.range_setup_counts(seed, env))
         measured = ranges.summarise(pool, env.steps * env.dt, reach=True)
         return {**result, **{k: v for k, v in measured.items() if v is not None}}
 
