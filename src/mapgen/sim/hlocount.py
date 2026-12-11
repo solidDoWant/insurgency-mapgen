@@ -12,6 +12,7 @@ HLO text instead."""
 
 from __future__ import annotations
 
+import importlib
 import json
 import math
 import re
@@ -20,8 +21,9 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
-from mapgen.sim import rays
+from mapgen.sim import hullfield, rays
 
 _FUSION = re.compile(r"=\s*\S+\s+fusion\(")
 _HEADER = re.compile(r"^(?:ENTRY\s+)?%(\S+)\s+\((.*)\)\s+->\s+(.*)\s+\{$")
@@ -32,6 +34,10 @@ _BODY = re.compile(r"\bbody=%([\w.\-]+)")
 _CONDITION = re.compile(r"\bcondition=%([\w.\-]+)")
 _TRIPS = re.compile(r'"known_trip_count":\{"n":"(\d+)"\}')
 _SLICING = ("gather", "dynamic-slice")
+# jaxlib's HLO parser and XLA's cost analysis of a module: private modules with no stub, the only way to
+# cost one kernel. A jaxlib upgrade that moves them fails the tests of this module.
+_HLO: Any = importlib.import_module("jaxlib._hlo")
+_XLA: Any = importlib.import_module("jaxlib._jax")
 
 
 def _bytes(shapes: str) -> int:
@@ -76,30 +82,75 @@ def _fusion_bytes(result: str, body: list[str]) -> int:
     return total
 
 
-def _walk(computations: dict[str, tuple[str, list[str]]], name: str, runs: int, out: dict[str, int]) -> None:
+def _library(text: str) -> str:
+    """Every computation of an HLO module but its entry, to build one-kernel modules from."""
+    kept: list[str] = []
+    entry = False
+    for line in text.splitlines():
+        entry = entry or line.startswith("ENTRY")
+        if not entry and not line.startswith("HloModule"):
+            kept.append(line)
+        elif entry and line.startswith("}"):
+            entry = False
+    return "\n".join(kept)
+
+
+def _fusion_flops(library: str, computations: dict[str, tuple[str, list[str]]], line: str, called: str) -> int:
+    """XLA's cost analysis of one launch of the fusion on `line`: its own module, the fusion alone, its
+    operands as parameters. Its flops count the work per element; its bytes would count the whole array a
+    gather reads from, so `_fusion_bytes` is used for bytes."""
+    params = sorted(
+        (int(m.group(4).split(")")[0]), m.group(2))
+        for m in (_DEFINE.match(row) for row in computations[called][1])
+        if m and m.group(3) == "parameter"
+    )
+    define = _DEFINE.match(line)
+    kind = re.search(r"kind=(\w+)", line)
+    if define is None or kind is None:
+        raise ValueError(f"not a fusion: {line.strip()}")
+    rows = [f"  %p{i} = {shape} parameter({i})" for i, shape in params]
+    operands = ", ".join(f"%p{i}" for i, _ in params)
+    rows.append(f"  ROOT %kernel = {define.group(2)} fusion({operands}), kind={kind.group(1)}, calls=%{called}")
+    module = f"HloModule kernel\n\n{library}\n\nENTRY %main {{\n" + "\n".join(rows) + "\n}\n"
+    client = jax.devices("cpu")[0].client
+    cost = _XLA.hlo_module_cost_analysis(client, _HLO.hlo_module_from_text(module))
+    return int(cost.get("flops", 0.0))
+
+
+def _walk(
+    computations: dict[str, tuple[str, list[str]]], library: str, name: str, runs: int, out: dict[str, int]
+) -> None:
     for line in computations[name][1]:
         define = _DEFINE.match(line)
         if not define:
             continue
         op = define.group(3)
         if op == "fusion" and (called := _CALLS.search(line)):
+            moved = _fusion_bytes(*computations[called.group(1)])
+            flops = _fusion_flops(library, computations, line, called.group(1))
             out["launches"] += runs
-            out["bytes"] += runs * _fusion_bytes(*computations[called.group(1)])
+            out["bytes"] += runs * moved
+            out["flops"] += runs * flops
+            if runs > 1:
+                out["heaviest_bytes"] = max(out["heaviest_bytes"], moved)
+                out["heaviest_flops"] = max(out["heaviest_flops"], flops)
         elif op == "while" and (body := _BODY.search(line)) and (condition := _CONDITION.search(line)):
             trips = _TRIPS.search(line)
             if trips is None:
                 out["unknown_trips"] += 1
             count = runs * (int(trips.group(1)) if trips else 1)
-            _walk(computations, body.group(1), count, out)
-            _walk(computations, condition.group(1), count + runs, out)
+            _walk(computations, library, body.group(1), count, out)
+            _walk(computations, library, condition.group(1), count + runs, out)
         elif op == "call" and (called := _CALLS.search(line)):
-            _walk(computations, called.group(1), runs, out)
+            _walk(computations, library, called.group(1), runs, out)
 
 
 def count_launches(fn: Callable[..., Any], *args: Any) -> dict[str, int]:
     """The compiled HLO of `fn(*args)`: `fusions` and `whiles` as written, `instructions` (all lines that
-    define a value), `launches` (fusion runs, a loop body's counted once per trip), `bytes` (what those
-    launches read and write) and `unknown_trips` (loops whose trip count XLA does not know, counted once)."""
+    define a value), `launches` (fusion runs, a loop body's counted once per trip), `bytes` and `flops`
+    (what those launches read and write, and their work), `heaviest_bytes` and `heaviest_flops` (the most
+    any one launch of a fusion in a loop moves or works) and `unknown_trips` (loops whose trip count XLA
+    does not know, counted once)."""
     text = jax.jit(fn).lower(*args).compile().as_text() or ""
     counts = {
         "fusions": len(_FUSION.findall(text)),
@@ -107,9 +158,12 @@ def count_launches(fn: Callable[..., Any], *args: Any) -> dict[str, int]:
         "instructions": sum(" = " in line for line in text.splitlines()),
         "launches": 0,
         "bytes": 0,
+        "flops": 0,
+        "heaviest_bytes": 0,
+        "heaviest_flops": 0,
         "unknown_trips": 0,
     }
-    _walk(_computations(text), "ENTRY", 1, counts)
+    _walk(_computations(text), _library(text), "ENTRY", 1, counts)
     return counts
 
 
@@ -124,5 +178,28 @@ def ray_cast_launches(rays_count: int = 32, *, crouch: bool = True, size: int = 
     )
 
 
+def trainer_ray_casts() -> dict[str, dict[str, int]]:
+    """The counts of one 32-ray cast as the trainer runs it, on a packed field of three maps with every layer
+    (`pack_fields`, read in place by map index): `full`, the default ring of both stances every 16 units,
+    and `cheap`, standing only every 32 units. The no-ray config casts nothing."""
+    shape = (3, 64, 64, hullfield.LAYERS)
+    floors = np.full(shape, -np.inf, np.float32)
+    floors[..., 0] = 0.0
+    table, corners = hullfield.pack_fields(floors, np.full(shape, 100.0, np.float32), np.zeros((3, 2), np.float32))
+    grid = (jnp.asarray(table), None, jnp.asarray(corners[1]), jnp.int32(1))
+    configs = {"full": (rays.STEP, True), "cheap": (32.0, False)}
+    return {
+        name: count_launches(
+            lambda g, p, y, step=step, crouch=crouch: rays.cast(
+                g, p, y, 32, reach=rays.reach_samples(step), heights=rays.stance_heights(crouch)
+            ),
+            grid,
+            jnp.zeros(3, jnp.float32),
+            jnp.float32(0),
+        )
+        for name, (step, crouch) in configs.items()
+    }
+
+
 if __name__ == "__main__":
-    print(json.dumps(ray_cast_launches(), sort_keys=True))
+    print(json.dumps({"default": ray_cast_launches(), **trainer_ray_casts()}, sort_keys=True))
