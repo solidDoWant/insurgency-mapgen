@@ -59,6 +59,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 import numpy as np
 
+from mapgen.sim import turning
 from mapgen.sim.core import TICK, SimCoreError
 from mapgen.sim.explosives import ExplosiveTables, Fact, explosive_facts
 from mapgen.sim.flash import flash_peaks
@@ -140,6 +141,11 @@ def blind_strength(xp: Any, peak: Any, start: Any, length: Any, tick: Any) -> An
     return xp.where((since >= 0) & (since < length), peak * fade, 0.0)
 
 
+# Seconds an agent remembers where it last saw an enemy or heard fire, for where it looks (interim, not read
+# from the game; the sight memory has no forget time of its own).
+VIEW_MEMORY: Final = 10.0
+
+
 def stand_in_yaw(xp: Any, yaw: Any, last: Any, positions: Any, sight: Any) -> Any:
     """The view yaw (radians) of agents with no view of their own: toward the nearest enemy each sees, else the
     direction of its last move, else the yaw it had. `yaw` is A, `last` and `positions` A x 3 (the positions of
@@ -166,6 +172,27 @@ def turned_view(
     wanted = xp.where(sight.any(axis=1), stand_in_yaw(xp, wanted, last, positions, sight), wanted)
     delta = (wanted - yaw + xp.pi) % (2 * xp.pi) - xp.pi
     return yaw + xp.clip(delta, -max_turn, max_turn)
+
+
+def remembered_view_point(
+    xp: Any,
+    tick: Any,
+    memory: float,
+    *,
+    seen_tick: Any,
+    seen_point: Any,
+    heard_tick: Any | None = None,
+    heard_point: Any | None = None,
+) -> tuple[Any, Any]:
+    """The point (A x 3) an agent would look toward when it sees no enemy, and whether it is inside the agent's
+    memory (A): the newer of where an enemy was last seen and where fire was last heard, if at most `memory`
+    seconds ago. A tick of -1 means never."""
+    point, newest = seen_point, seen_tick
+    if heard_tick is not None and heard_point is not None:
+        newer = heard_tick > seen_tick
+        point = xp.where(newer[:, None], heard_point, seen_point)
+        newest = xp.where(newer, heard_tick, seen_tick)
+    return point, (newest >= 0) & ((tick - newest) * TICK <= memory)
 
 
 def positions_to(xp: Any, positions: Any, point: Any) -> Any:
@@ -290,9 +317,12 @@ class ExplosiveSettings:
 class Explosives(ExplosiveSettings):
     """The explosives hook of the NumPy core. Put it before `mapgen.sim.checkpoint.CheckpointRules`."""
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
+    def __init__(self, *args: Any, view_turns: bool = False, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._batch: Batch | None = None
+        # With `view_turns`, the flash's view turns as in the JAX core: toward the nearest enemy in sight, else
+        # where one was last seen (`VIEW_MEMORY` seconds), else the move, at the motor's standing turn limit.
+        self.view_turns = view_turns
 
     def _start(self, batch: Batch) -> None:
         if self.features.fuse_timing:
@@ -319,6 +349,8 @@ class Explosives(ExplosiveSettings):
             self.state["view_yaw"] = np.zeros((rounds, agents), dtype=np.float32)
             # No position yet: the first tick keeps the yaw.
             self.state["view_from"] = np.full((rounds, agents, 3), np.nan)
+            self.state["view_memory_point"] = np.zeros((rounds, agents, 3), dtype=np.float64)
+            self.state["view_memory_tick"] = np.full((rounds, agents), -1, dtype=np.int64)
             self.state["blind_peak"] = np.zeros((rounds, agents), dtype=np.float32)
             self.state["blind_from"] = np.zeros((rounds, agents), dtype=np.int32)
             self.state["blind_ticks"] = np.zeros((rounds, agents), dtype=np.int32)
@@ -333,13 +365,44 @@ class Explosives(ExplosiveSettings):
         live = ~batch.round_over
         if self.features.flash:
             for r in np.flatnonzero(live):
-                s["view_yaw"][r] = stand_in_yaw(np, s["view_yaw"][r], s["view_from"][r], batch.positions[r], sight[r])
+                if self.view_turns:
+                    self._turn_view(batch, int(r), sight[r], tick)
+                else:
+                    s["view_yaw"][r] = stand_in_yaw(
+                        np, s["view_yaw"][r], s["view_from"][r], batch.positions[r], sight[r]
+                    )
             s["view_from"] = np.array(batch.positions, dtype=np.float64)
         if self.features.launcher:
             batch.cache_hit = np.full(len(live), -1, dtype=np.int64)
         for r in np.flatnonzero(live):
             for i in range(s["command_tick"].shape[1]):
                 self._command(batch, int(r), i, tick)
+
+    def _turn_view(self, batch: Batch, r: int, sight: Bools, tick: int) -> None:
+        s = self.state
+        positions = batch.positions[r]
+        sees = sight.any(axis=1)
+        gap = positions[None, :, :2] - positions[:, None, :2]
+        nearest = np.argmin(np.where(sight, (gap**2).sum(-1), np.inf), axis=1)
+        s["view_memory_point"][r] = np.where(sees[:, None], positions[nearest], s["view_memory_point"][r])
+        s["view_memory_tick"][r] = np.where(sees, tick, s["view_memory_tick"][r])
+        point, remembered = remembered_view_point(
+            np,
+            tick,
+            VIEW_MEMORY,
+            seen_tick=s["view_memory_tick"][r],
+            seen_point=s["view_memory_point"][r],
+        )
+        s["view_yaw"][r] = turned_view(
+            np,
+            s["view_yaw"][r],
+            s["view_from"][r],
+            positions,
+            sight,
+            point=point,
+            remembered=remembered,
+            max_turn=np.radians(turning.turn_limit("stand").yaw) * TICK,
+        )
 
     def _command(self, batch: Batch, r: int, i: int, tick: int) -> None:
         s = self.state

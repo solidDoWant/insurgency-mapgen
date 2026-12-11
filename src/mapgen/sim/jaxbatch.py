@@ -70,7 +70,7 @@ import networkx as nx
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import fireperception, jaxcache, jaxsuppression, ladders
+from mapgen.sim import fireperception, jaxcache, jaxsuppression, ladders, turning
 from mapgen.sim.checkpoint import OUTCOMES, CheckpointRules, counterattack_clock, round_limit
 from mapgen.sim.checkpoint import SCHEMA_NAME as RULES_SCHEMA_NAME
 from mapgen.sim.checkpoint import SCHEMA_VERSION as RULES_SCHEMA_VERSION
@@ -89,7 +89,15 @@ from mapgen.sim.core import (
     expand_route,
 )
 from mapgen.sim.engagement import DEFAULT_PARAMS
-from mapgen.sim.explosive_use import EYE_HEIGHT, blind_strength, smoke_blocks, stand_in_yaw
+from mapgen.sim.explosive_use import (
+    EYE_HEIGHT,
+    VIEW_MEMORY,
+    blind_strength,
+    remembered_view_point,
+    smoke_blocks,
+    stand_in_yaw,
+    turned_view,
+)
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxguns import (
@@ -2385,10 +2393,50 @@ class JaxPolicies:
                 own[f"{_FIRE}{name}.{team}"] = np.broadcast_to(np.asarray(value), (rounds, *value.shape)).copy()
         return own
 
+    def _heard_points(self, core: State, own: State) -> tuple[Any, Any]:
+        """The newest heard shot of every agent as a point (A x 3, at its noisy bearing and distance) and the
+        tick it was heard (A); -1 for an agent that heard nothing or is on no team."""
+        agents = core["alive"].shape[0]
+        point = jnp.zeros((agents, 3), jnp.float32)
+        heard_tick = jnp.full(agents, -1, jnp.int32)
+        for team, players in self._players.items():
+            p = jnp.asarray(players)
+            time = own[f"{_FIRE}heard_time.{team}"][:, 0]
+            yaw = jnp.radians(own[f"{_FIRE}heard_yaw.{team}"][:, 0])
+            reach = own[f"{_FIRE}heard_distance.{team}"][:, 0, None]
+            toward = jnp.stack([jnp.cos(yaw), jnp.sin(yaw), jnp.zeros_like(yaw)], axis=-1)
+            point = point.at[p].set(jnp.nan_to_num(core["positions"][p] + reach * toward))
+            heard_tick = heard_tick.at[p].set(jnp.where(jnp.isnan(time), -1, jnp.round(time / TICK)).astype(jnp.int32))
+        return point, heard_tick
+
     def _perceive_fire(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> State:
-        """Each team's fire buffers after this tick's shots, and the stand-in views, under their `own` names."""
+        """Each team's fire buffers after this tick's shots, and the views, under their `own` names."""
         positions = core["positions"]
-        yaw = stand_in_yaw(jnp, own[f"{_FIRE}view_yaw"], own[f"{_FIRE}view_from"], positions, sight)
+        if self.position_noise is not None and "view_memory_tick" in core:
+            # The view of the explosives hook: toward the nearest seen enemy, else where an enemy was last seen or
+            # heard, else the move, at the motor's turn limit.
+            heard_point, heard_tick = self._heard_points(core, own)
+            point, remembered = remembered_view_point(
+                jnp,
+                tick,
+                VIEW_MEMORY,
+                seen_tick=core["view_memory_tick"],
+                seen_point=core["view_memory_point"],
+                heard_tick=heard_tick,
+                heard_point=heard_point,
+            )
+            yaw = turned_view(
+                jnp,
+                own[f"{_FIRE}view_yaw"],
+                own[f"{_FIRE}view_from"],
+                positions,
+                sight,
+                point=point,
+                remembered=remembered,
+                max_turn=jnp.radians(turning.turn_limit("stand").yaw) * TICK,
+            )
+        else:
+            yaw = stand_in_yaw(jnp, own[f"{_FIRE}view_yaw"], own[f"{_FIRE}view_from"], positions, sight)
         shots = fireperception.shots_of(core["fired_at"], positions, fireperception.UNSILENCED_DB)
         area = core["area_index"]
         end = area[jnp.clip(core["fired_at"], 0, area.shape[0] - 1)]
@@ -2486,6 +2534,10 @@ class JaxPolicies:
         }
         new_own = jax.tree_util.tree_map(lambda new, old: jnp.where(decide, new, old), new_own, own)
         kept = {name: value for name, value in mates.items() if name.startswith(_MATES)}
+        if self.fire_perception and self.position_noise is not None:
+            # Where each agent last heard fire, for the view of the explosives hook.
+            heard_point, heard_tick = self._heard_points(new_core, {**new_own, **fire})
+            new_core = {**new_core, "view_heard_point": heard_point, "view_heard_tick": heard_tick}
         return new_core, {**new_own, **fire, **kept, **area_fire}
 
     def _summarise_fire(self, batch: JaxBatch, core: State, own: State, *, tick: Any) -> State:
