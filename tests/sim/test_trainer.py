@@ -520,7 +520,6 @@ def test_chunks_inside_minibatches_give_the_same_update(tmp_path: Path) -> None:
         np.testing.assert_allclose(np.asarray(got), np.asarray(want), rtol=1e-3, atol=1e-6)
 
 
-def test_minibatches_that_do_not_divide_the_episodes_are_refused(tmp_path: Path) -> None:
-    folder = _run_dir(tmp_path, "run")
+def test_minibatches_that_do_not_divide_the_episodes_are_refused() -> None:
     with pytest.raises(ValueError, match="ppo_minibatches"):
         trainer.TrainConfig(rollout_episodes=6, ppo_minibatches=4)
