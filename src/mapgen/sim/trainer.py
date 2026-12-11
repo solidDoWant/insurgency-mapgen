@@ -548,17 +548,12 @@ def split_ring(x: Any, rays: int, after_rays: int = 0) -> tuple[Any, Any]:
     return jnp.concatenate([x[..., : end - 3 * rays], x[..., end:]], axis=-1), ring
 
 
-def ring_neighbours(rays: int) -> Any:
-    """For each slot of a ring of `rays`, the slots before it, itself and after it, wrapping within the ring."""
-    slots = np.arange(rays)
-    return np.stack([(slots - 1) % rays, slots, (slots + 1) % rays], axis=-1)
-
-
 class RingLayer(linen.Module):
-    """One circular 1-D convolution of kernel `RING_KERNEL` over a ring `(..., rays, channels)`, written as a gather
-    of each slot's neighbours and one matrix multiply. Its parameters have the names, shapes and initialisers of
-    `linen.Conv`, so checkpoints of the convolution load as they are. The GPU runs a convolution over these small
-    rings as many slow kernels; the gather and the multiply are one each."""
+    """One circular 1-D convolution of kernel `RING_KERNEL` over a ring `(..., rays, channels)`, written as each
+    slot's window (the slot before it, itself and the slot after it, wrapping within the ring) and one matrix
+    multiply. Its parameters have the names, shapes and initialisers of `linen.Conv`, so checkpoints of the
+    convolution load as they are. The GPU runs a convolution over these small rings as many slow kernels. The
+    window is built from fixed rolls, not a gather, because a gather's gradient is a slow scatter-add."""
 
     features: int
 
@@ -569,8 +564,7 @@ class RingLayer(linen.Module):
             "kernel", linen.initializers.lecun_normal(), (RING_KERNEL, channels, self.features), jnp.float32
         )
         bias = self.param("bias", linen.initializers.zeros_init(), (self.features,), jnp.float32)
-        window = jnp.take(ring, jnp.asarray(ring_neighbours(ring.shape[-2])), axis=-2)
-        flat = window.reshape(*ring.shape[:-1], RING_KERNEL * channels)
+        flat = jnp.concatenate([jnp.roll(ring, 1, axis=-2), ring, jnp.roll(ring, -1, axis=-2)], axis=-1)
         return flat @ kernel.reshape(RING_KERNEL * channels, self.features) + bias
 
 
