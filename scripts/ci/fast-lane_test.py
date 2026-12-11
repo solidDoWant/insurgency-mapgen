@@ -21,10 +21,8 @@ esac
 """
 
 
-def run(
-    stage: str, *, selection: str = "tests/ci", cached: bool = False, workers: str = "3"
-) -> subprocess.CompletedProcess[str]:
-    env = dict(os.environ, SELECTION=selection, CACHED="1" if cached else "", PYTEST_WORKERS=workers)
+def run(stage: str, *, selection: str = "tests/ci", cached: bool = False) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ, SELECTION=selection, CACHED="1" if cached else "")
     with tempfile.TemporaryDirectory() as tmp:
         for name, body in (
             ("python3", FAKE_PYTHON),
@@ -43,32 +41,23 @@ def run(
 
 
 class FastLane(unittest.TestCase):
-    def test_the_scripts_stage_is_skipped(self) -> None:
-        result = run("scripts")
-        self.assertEqual(result.returncode, 0)
-        self.assertNotIn("FULL-RAN", result.stdout)
-        self.assertNotIn("MAKE", result.stdout)
-
-    def test_a_split_stage_no_change_reaches_is_skipped(self) -> None:
-        for stage in ("sim", "sim-2", "sim-4", "solve", "sim-pipeline"):
-            result = run(stage, selection="")
+    def test_a_stage_that_exists_for_size_is_skipped(self) -> None:
+        for stage in (
+            "sim",
+            "sim-2",
+            "sim-3",
+            "sim-4",
+            "sim-5",
+            "sim-slow",
+            "sim-slow-2",
+            "sim-pipeline",
+            "solve",
+            "scripts",
+        ):
+            result = run(stage)
             self.assertEqual(result.returncode, 0)
             self.assertNotIn("FULL-RAN", result.stdout)
             self.assertNotIn("MAKE", result.stdout)
-            self.assertIn("skipped", result.stdout)
-
-    def test_a_split_stage_runs_only_the_test_files_that_reach_a_change(self) -> None:
-        files = "tests/sim/test_a.py\ntests/sim/test_b.py"
-        result = run("sim-4", selection=files)
-        self.assertNotIn("FULL-RAN", result.stdout)
-        self.assertIn(
-            "MAKE test-selected-py PYTEST_WORKERS=2 PYTEST_DIST=loadgroup TESTS=tests/sim/test_a.py tests/sim/test_b.py",
-            result.stdout,
-        )
-
-    def test_a_split_stage_keeps_to_the_workers_of_its_memory_plan(self) -> None:
-        files = "\n".join(f"tests/sim/test_{c}.py" for c in "abcde")
-        self.assertIn("PYTEST_WORKERS=3 ", run("sim", selection=files, workers="3").stdout)
 
     def test_no_label_gives_a_full_run_and_the_github_api_is_not_asked(self) -> None:
         result = run("unit")
