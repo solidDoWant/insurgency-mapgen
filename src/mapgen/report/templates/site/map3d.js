@@ -601,6 +601,10 @@
       var q = ep.bots[replay.selected].points[f];
       parts.ring.position.set(q[0], q[1], q[2] + 1);
     }
+    var absent = ep.hasTarget === false;
+    parts.bodies[1].holder.visible = !absent; parts.eyes[1].visible = !absent; parts.views[1].visible = !absent;
+    parts.sight.visible = !absent; parts.halos[1].visible = !absent;
+    if (absent) { parts.hit.visible = false; parts.shot.visible = false; }
     for (var k = 0; k < 2; k++) {
       var pk = ep.bots[k].points[f];
       parts.halos[k].position.set(pk[0], pk[1], pk[2] + 40);
@@ -630,6 +634,7 @@
     if (m.kind === "episode" && Array.isArray(m.bots) && m.bots.length === 2) {
       if (replay.group) { scene.remove(replay.group); replay.group = null; replay.parts = null; }
       replay.ep = m; replay.frame = 0; replay.mode = "follow"; replay.eyeCam = null;
+      document.getElementById("show-path-target").parentNode.hidden = m.hasTarget === false;
       replay.region = m.region && typeof m.region.map_name === "string" && Array.isArray(m.region.area_ids) ? m.region : null;
       var pick = document.getElementById("pick-map");
       var wanted = replay.region ? replay.region.map_name : null;
