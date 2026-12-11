@@ -210,6 +210,10 @@ class Level0Config:
     # Draw routes with at least this many points (None: as many as the episode length needs). A batch that mixes
     # episodes of different lengths gives every part the longest one's route length, so the parts stack.
     min_route_points: int | None = None
+    # Pad the per-map tables to at least this many areas and this many neighbour slots (None: the maps' own most).
+    # A batch that mixes stages gives every part the largest sizes, so the parts stack and share their tables.
+    min_areas: int | None = None
+    min_degree: int | None = None
     # The learner's gun (`mapgen.sim.level0guns`): `off` (firing is free), `aim` (the weapon's fire cycle, unlimited
     # rounds) or `full` (magazines, reloads asked for by the bot, its own round estimate in the observation).
     # `weapon` names the row of `mapgen.sim.guns.GUNS`; `gun` replaces that row.
@@ -529,9 +533,15 @@ def _edge_table(terrain: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return table, counts
 
 
-def _map_arrays(maps: tuple[MicroMap | Region, ...]) -> tuple[np.ndarray, ...]:
-    areas = max(len(m.centers) for m in maps)
-    degree = max(len(n) for m in maps for n in m.neighbors)
+def table_shape(config: Level0Config) -> tuple[int, int]:
+    """The areas and neighbour slots each map's table of the configuration is padded to."""
+    maps = config.maps()
+    areas = max(*(len(m.centers) for m in maps), config.min_areas or 0)
+    degree = max(*(len(n) for m in maps for n in m.neighbors), config.min_degree or 0)
+    return areas, degree
+
+
+def _map_arrays(maps: tuple[MicroMap | Region, ...], areas: int, degree: int) -> tuple[np.ndarray, ...]:
     centers = np.zeros((len(maps), areas, 3), np.float32)
     neighbors = np.full((len(maps), areas, degree), -1, np.int32)
     counts = np.zeros(len(maps), np.int32)
@@ -1711,7 +1721,7 @@ def _draw(
 ) -> tuple[Level0State, jax.Array]:
     """`config.batch` new episodes from `key` with the range bucket of each, and which of them found no area in
     their bucket. No validity rule. Without `whole_ring` the ring is left empty for the caller to cast."""
-    arrays = _map_arrays(config.maps())
+    arrays = _map_arrays(config.maps(), *table_shape(config))
     hulls = _hull_arrays(config.maps(), config.region_sources, config.honour_no_hull)
     hull_heights, hull_origin = (jnp.asarray(a) for a in hullfield.pack_fields(*hulls[:3]))
     has_hull = jnp.asarray(hulls[3])

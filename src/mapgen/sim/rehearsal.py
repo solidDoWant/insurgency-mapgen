@@ -79,9 +79,11 @@ def mix_episodes(
     sizes = [config.batch - sum(counts), *counts]
     points = max(level0env.route_points(c) for c in configs)
     steps = max(c.steps for c in configs)
+    tables = [level0env.table_shape(c) for c in configs]
+    areas, degree = max(a for a, _ in tables), max(d for _, d in tables)
     keys = jax.random.split(key, len(sources))
     parts = [
-        source.draw_episodes(k, replace(c, batch=n, min_route_points=points))
+        source.draw_episodes(k, replace(c, batch=n, min_route_points=points, min_areas=areas, min_degree=degree))
         for source, c, n, k in zip(sources, configs, sizes, keys, strict=True)
     ]
     states = [p[0] for p in parts]
