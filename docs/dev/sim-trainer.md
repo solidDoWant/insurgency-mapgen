@@ -448,4 +448,11 @@ In the move-and-shoot stage, `start_rounds` (default 0.5 there) is the share of 
 
 ### Counting launches without a GPU
 
-`uv run python -m mapgen.sim.hlocount` compiles one 32-ray cast on the CPU and prints the fusions, `while` loops and instructions in its HLO (the compiler's text form). The GPU runs each fusion and loop body as a small kernel launch, so a change to the ray cast is a candidate only when it cuts these counts. The CPU and GPU compilers fuse differently: treat the counts as a guide and confirm on the GPU with `--trace-fused`. A cut in launches alone is not enough: marching both stances in one loop cut the CPU count from 28 fusions and 896 instructions to 20 and 499, and halved the ray launches on the GPU, but each launch got heavier and the full-size rollout got slower, so it was reverted.
+`uv run python -m mapgen.sim.hlocount` compiles one 32-ray cast on the CPU and reads its HLO (the compiler's text form). It prints:
+
+- `fusions`, `whiles` and `instructions`: what the HLO holds, as written.
+- `launches`: how many times the fusions run. The GPU runs each fusion as one small kernel launch, and a fusion in a loop body runs once per trip.
+- `bytes`: what those launches read and write. A fusion that gathers a few cells of the hull field counts only the cells, so the number does not grow with the field. XLA's own `bytes accessed` counts a loop body once and the whole field for each gather, so it is not used.
+- `unknown_trips`: loops whose trip count XLA does not know. They count as one trip.
+
+A change to the ray cast is a candidate only when both `launches` and `bytes` go down. The CPU and GPU compilers fuse differently, so treat the counts as a guide and confirm on the GPU with `--trace-fused`. Launches alone are not enough: marching both stances in one loop cut the launches from 467 to 251 but raised the bytes from 2,471,075 to 2,497,290. On the GPU it halved the ray launches, but each launch got heavier and the full-size rollout got slower, so it was reverted.
