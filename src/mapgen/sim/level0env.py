@@ -54,6 +54,8 @@ from mapgen.sim.features import CurriculumStage
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxmotor import (
     NO_PRIMITIVE,
+    PEEK,
+    PIE_CORNER,
     IntentArrays,
     MotorState,
     idle_intents,
@@ -291,6 +293,10 @@ class Observation(NamedTuple):
     target_age: Any  # seconds since the target was last in sight (0 before it was ever seen)
     target_never_seen: Any  # the target has not been in sight yet this episode
     view_rate: Any  # 2: the agent's yaw and pitch change over the last step, degrees per second
+    speed: Any  # the agent's ground speed over the last step, units/s
+    on_ground: Any  # the agent did not fall over the last step
+    exposure: Any  # the share of the target's hit box in the agent's sight now (0 with no target)
+    last_choices: Any  # 4: the last step's fire, peek, pie corner and right-side bits
     # The ring of rays (`mapgen.sim.rays`), each N long (0 columns when the ring is off)
     ray_dist: Any
     ray_floor: Any
@@ -891,6 +897,28 @@ def _known_agents(state: Level0State) -> tuple[jax.Array, jax.Array]:
     return agents, present
 
 
+# Heights, as shares of the standing hull, of the points of the target's body that the exposure reads.
+EXPOSURE_HEIGHTS: Final = (0.1, 0.3, 0.5, 0.7, 0.9)
+
+
+def _exposure(state: Level0State) -> jax.Array:
+    """The share of the target's body points the learner's eye sees now. The area table must show the target,
+    and where the map has a hull field each point's line must also stay in open space; without a field the
+    share is 0 or 1."""
+    learner = state.motors.position[LEARNER]
+    target = state.motors.position[TARGET]
+    by_area = seen_from(state, _area_of(state.centers, state.area_count, learner), target)
+    eye = jnp.array([0.0, 0.0, EYE_HEIGHT])
+    heights = jnp.asarray(EXPOSURE_HEIGHTS, jnp.float32) * hullfield.STANCE_HEIGHTS[0]
+    grid = (state.hull_heights, None, state.hull_origin, state.map_id)
+    clear = jax.vmap(lambda h: hullfield.hull_sight(grid, learner + eye, target + jnp.array([0.0, 0.0, 1.0]) * h))(
+        heights
+    )
+    share = jnp.where(state.has_hull, clear.mean(), 1.0)
+    result: jax.Array = jnp.where(state.has_target & by_area, share, 0.0).astype(jnp.float32)
+    return result
+
+
 def _observe(state: Level0State) -> Observation:
     learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
     target = jax.tree.map(lambda a: a[TARGET], state.motors)
@@ -916,6 +944,18 @@ def _observe(state: Level0State) -> Observation:
         target_age=jnp.where(never, 0.0, state.time - state.seen_times[0]).astype(jnp.float32),
         target_never_seen=never,
         view_rate=state.view_rate,
+        speed=jnp.linalg.norm(state.velocity[:2]),
+        # A fall of more than a stair step in one step is the air: a descent of stairs stays within it.
+        on_ground=state.velocity[2] * state.dt > -hullfield.STEP_HEIGHT,
+        exposure=_exposure(state),
+        last_choices=jnp.stack(
+            [
+                state.history.fire[0],
+                state.history.primitive[0] == PEEK,
+                state.history.primitive[0] == PIE_CORNER,
+                state.history.primitive_side[0] > 0,
+            ]
+        ).astype(jnp.float32),
         ray_dist=state.ray_dist,
         ray_floor=state.ray_floor,
         ray_low=state.ray_low,

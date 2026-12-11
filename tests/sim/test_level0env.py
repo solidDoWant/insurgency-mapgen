@@ -24,6 +24,7 @@ from mapgen.sim.level0env import (
     step,
     within_reach,
 )
+from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.micromaps import is_holdout, micro_map, micro_maps, split
 
 SMALL = Level0Config(batch=8, episode_seconds=1.0, map_seeds=2)
@@ -213,3 +214,23 @@ def test_the_learners_route_is_the_same_with_or_without_a_target() -> None:
     without = reset(jax.random.key(5), replace(SMALL, with_target=False))[0]
     assert _bytes(with_target.route) == _bytes(without.route)
     assert _bytes(with_target.goal) == _bytes(without.goal)
+
+
+def test_the_observation_reports_speed_ground_exposure_and_the_last_choices() -> None:
+    played = rollout(jax.random.key(3), replace(SMALL, episode_seconds=3.0), scripted_policy)
+    obs = played.observations
+    speed = np.asarray(obs.speed)
+    assert speed.max() > 0.0
+    assert speed.min() >= 0.0
+    assert speed.max() <= 1.05 * MAX_SPEED
+    assert np.asarray(obs.on_ground).all()  # micro-maps are flat
+    exposure = np.asarray(obs.exposure)
+    assert exposure.min() >= 0.0
+    assert exposure.max() <= 1.0
+    # With no line of sight there is no exposure; a target in sight shows part of its body.
+    assert (exposure[np.asarray(played.info.in_sight)] > 0.0).any()
+    choices = np.asarray(obs.last_choices)
+    assert choices.shape[-1] == 4
+    # The first observation has no fire, peek or pie bit; later ones repeat the step before.
+    assert (choices[0, ..., :3] == 0.0).all()
+    assert (choices[1:, ..., 0] == np.asarray(played.actions.fire)[:-1].astype(np.float32)).all()

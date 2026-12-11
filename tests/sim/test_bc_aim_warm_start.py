@@ -39,6 +39,10 @@ def _observation(yaw: float, pitch: float, target: tuple[float, float, float]) -
         ray_dist=jnp.zeros((1, 0), jnp.float32),
         ray_floor=jnp.zeros((1, 0), jnp.float32),
         ray_low=jnp.zeros((1, 0), jnp.float32),
+        speed=jnp.zeros(1, jnp.float32),
+        on_ground=jnp.ones(1, jnp.bool_),
+        exposure=jnp.zeros(1, jnp.float32),
+        last_choices=jnp.zeros((1, 4), jnp.float32),
     )
 
 

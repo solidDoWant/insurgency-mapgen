@@ -38,7 +38,7 @@ from mapgen.sim.curriculum import THROW_KINDS
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, Action, Episode, scripted_policy
 from mapgen.sim.level0env import Level0Config
-from mapgen.sim.trainer import FEATURES, TrainConfig, Trainer, _State, activation_function, restore_checked
+from mapgen.sim.trainer import TrainConfig, Trainer, _State, activation_function, feature_count, restore_checked
 
 ACTIONS = 4
 THROW_FEATURES = 3 + len(GRENADES) + len(GEOMETRIES)
@@ -126,7 +126,9 @@ class GrenadeEnvironment:
     def _trunk(self, level0: Any, x: Any) -> Any:
         """The hidden layer of the level-0 actor for the throw `x` written into the start of its input."""
         padded = (
-            jnp.zeros((x.shape[0], FEATURES + rays.ray_features(self.config.rays)), jnp.float32)
+            jnp.zeros(
+                (x.shape[0], feature_count(self.config.senses) + rays.ray_features(self.config.rays)), jnp.float32
+            )
             .at[:, : x.shape[1]]
             .set(x)
         )
