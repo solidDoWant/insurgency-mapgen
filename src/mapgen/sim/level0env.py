@@ -298,10 +298,9 @@ class Level0State(NamedTuple):
     view_rate: Any  # 2: the agent's yaw and pitch change over the last step, degrees per second
     target_styles: Any  # SEGMENTS: the target's movement style (index of `target_styles.STYLES`) in each segment
     style_timing: Any  # SEGMENTS: the number in [0, 1) that sets the timing of the style of each segment
-    # M x X x Y x L: the hull field of each map (`mapgen.sim.hullfield`), floors and free heights (shared),
-    # packed (`hullfield.pack_fields`: floor and roof codes) or as they are
-    hull_floors: Any
-    hull_free: Any
+    # M x X x Y x L x 2: the hull field of each map (`mapgen.sim.hullfield`), packed (shared): the floor and roof
+    # codes of each layer side by side (`hullfield.pack_fields`)
+    hull_heights: Any
     hull_origin: Any  # 2 or 3: the corner of the episode's map's field, and the base height of a packed one
     has_hull: Any  # the episode's map has a field: the hull moves against the mesh, else on the nav ground
     has_target: Any  # the episode has a target (else it is parked, unseen and unhittable)
@@ -310,7 +309,7 @@ class Level0State(NamedTuple):
 # The fields of `Level0State` that hold one table per map, shared by every episode of the batch: an episode reads
 # its own map's rows through `map_id`. They have no batch axis, so copying them into each episode (and into each
 # redraw of a setup) does not scale the cost of a reset with the batch.
-SHARED_FIELDS: Final = ("visible", "sight", "hull_floors", "hull_free")
+SHARED_FIELDS: Final = ("visible", "sight", "hull_heights")
 # The `in_axes` / `out_axes` of a `jax.vmap` over the episodes of a `Level0State`.
 EPISODE_AXES: Final[Any] = Level0State._make(None if name in SHARED_FIELDS else 0 for name in Level0State._fields)
 
@@ -555,9 +554,7 @@ def grounded(state: Level0State, start: jax.Array, end: jax.Array, crouched: jax
     end inside solid space, climbs at most a stair step and falls down a drop. Without a field it is put on the
     nav ground (`on_ground`)."""
     height = jnp.where(crouched, hullfield.STANCE_HEIGHTS[1], hullfield.STANCE_HEIGHTS[0])
-    hull = hullfield.hull_move_substeps(
-        (state.hull_floors, state.hull_free, state.hull_origin, state.map_id), start, end, height
-    )
+    hull = hullfield.hull_move_substeps((state.hull_heights, None, state.hull_origin, state.map_id), start, end, height)
     result: jax.Array = jnp.where(state.has_hull, hull, on_ground(state, end))
     return result
 
@@ -792,7 +789,7 @@ def _in_sight(state: Level0State) -> jax.Array:
     # The area table is coarser than the walls: the eye line must also stay in open space of the hull field.
     eye = jnp.array([0.0, 0.0, EYE_HEIGHT])
     clear = hullfield.hull_sight(
-        (state.hull_floors, state.hull_free, state.hull_origin, state.map_id), learner + eye, target + eye
+        (state.hull_heights, None, state.hull_origin, state.map_id), learner + eye, target + eye
     )
     result: jax.Array = state.has_target & by_area & (clear | ~state.has_hull)
     return result
@@ -1023,8 +1020,8 @@ def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> 
     crouched = jnp.stack([motion.applied.crouch, motion.crouch][:bots], axis=1).reshape(-1)
     heights = jnp.where(crouched, hullfield.STANCE_HEIGHTS[1], hullfield.STANCE_HEIGHTS[0])
     hull = hullfield.hull_moves(
-        state.hull_floors,
-        state.hull_free,
+        state.hull_heights,
+        None,
         jnp.repeat(state.map_id, bots),
         jnp.repeat(state.hull_origin, bots, axis=0),
         starts,
@@ -1333,7 +1330,7 @@ def _draw(key: jax.Array, config: Level0Config, buckets: jax.Array) -> tuple[Lev
     their bucket. No validity rule."""
     arrays = _map_arrays(config.maps())
     hulls = _hull_arrays(config.maps(), config.region_sources)
-    hull_floors, hull_free, hull_origin = (jnp.asarray(a) for a in hullfield.pack_fields(*hulls[:3]))
+    hull_heights, hull_origin = (jnp.asarray(a) for a in hullfield.pack_fields(*hulls[:3]))
     has_hull = jnp.asarray(hulls[3])
     routes = route_links(config.maps(), arrays[1], hulls)
     # A route starts on a drawn terrain kind only along a link it may take.
@@ -1412,8 +1409,7 @@ def _draw(key: jax.Array, config: Level0Config, buckets: jax.Array) -> tuple[Lev
         view_rate=jnp.zeros((batch, 2), jnp.float32),
         target_styles=styles,
         style_timing=timing,
-        hull_floors=hull_floors,
-        hull_free=hull_free,
+        hull_heights=hull_heights,
         hull_origin=hull_origin[map_id],
         has_hull=has_hull[map_id],
         has_target=jnp.full(batch, config.with_target, jnp.bool_),
