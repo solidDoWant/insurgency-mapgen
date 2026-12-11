@@ -75,13 +75,13 @@
       { map_name: ep.map_name, anchor: ep.anchor, area_ids: ground.area_ids } : null;
     var drawn = { route: ep.route.map(function (p, t) { return [p[0], p[1], zs[1][t]]; }),
       bot: bots[0].map(function (p, t) { return [p[0], p[1], zs[0][t]]; }),
-      target: bots[1].map(function (p, t) { return [p[0], p[1], zs[1][t]]; }) };
-    var paths = DATA.path_layers.map(function (layer) {
+      target: ep.has_target === false ? [] : bots[1].map(function (p, t) { return [p[0], p[1], zs[1][t]]; }) };
+    var paths = DATA.path_layers.filter(function (layer) { return ep.has_target !== false || layer.key !== "target"; }).map(function (layer) {
       var points = drawn[layer.key];
       return { key: layer.key, name: layer.name, points: points,
         colours: points.map(function (_, t) { return shadeAt(layer, t, ep.bot.length); }) };
     });
-    return { kind: "episode", paths: paths, region: region, dt: views.a.ck ? views.a.ck.dt : 0.1, eyeHeights: DATA.eye_heights,
+    return { kind: "episode", hasTarget: ep.has_target !== false, paths: paths, region: region, dt: views.a.ck ? views.a.ck.dt : 0.1, eyeHeights: DATA.eye_heights,
       bots: [0, 1].map(function (b) {
         return { points: bots[b].map(function (p, t) { return [p[0], p[1], zs[b][t]]; }), look: look[b] };
       }), hits: ep.hits, fire: ep.aim };
@@ -511,7 +511,7 @@
     return ramp[Math.max(0, Math.min(ramp.length - 1, Math.round(t * (ramp.length - 1))))];
   }
   window.playerShadeAt = shadeAt;
-  function pathsOf(ep) { return { route: ep.route, bot: ep.bot, target: ep.target }; }
+  function pathsOf(ep) { return { route: ep.route, bot: ep.bot, target: ep.has_target === false ? [] : ep.target }; }
   // Draw one path as short segments, each in the shade of its frame, over a dark outline so it reads on any ground,
   // with a chevron every CHEVRON_GAP pixels along it, a filled circle at the start and a square at the last frame.
   // Returns the screen points that can be hovered.
@@ -580,7 +580,16 @@
   }
   window.fitStage = fitStage;
   window.addEventListener("resize", function () { fitStage(); draw(); });
+  // Controls and legend marks that belong to the target are hidden when no episode on show has one.
+  function showTargetControls() {
+    var any = ["a", "b"].some(function (side) {
+      var shown = side === "a" || !document.getElementById("view-b").hidden;
+      return shown && views[side].ep && views[side].ep.has_target !== false;
+    });
+    document.querySelectorAll("[data-needs-target]").forEach(function (node) { node.hidden = !any; });
+  }
   function draw() {
+    showTargetControls();
     var b = bounds();
     ["a", "b"].forEach(function (side) {
       var v = views[side];
@@ -604,11 +613,13 @@
         drawDrops(g, ground, to);
       }
       var count = v.ep.bot.length, drawn = pathsOf(v.ep), hot = [];
+      var targetShown = v.ep.has_target !== false;
       LAYERS.forEach(function (layer) {
-        if (layerOn(layer.key)) { hot = hot.concat(drawPath(g, layer, drawn[layer.key], count, to)); }
+        if (layerOn(layer.key) && (layer.key !== "target" || targetShown)) { hot = hot.concat(drawPath(g, layer, drawn[layer.key], count, to)); }
       });
       v.canvas._pathPoints = hot;
-      var bot = to(v.ep.bot[i]), target = to(v.ep.target[i]);
+      var bot = to(v.ep.bot[i]), hasTarget = v.ep.has_target !== false;
+      var target = hasTarget ? to(v.ep.target[i]) : bot;
       var start = to(v.ep.bot[0]);
       dot(g, start, "#1a8a3a", 11, true);
       var goal = v.ep.route.length ? to(v.ep.route[v.ep.route.length - 1]) : null;
@@ -617,7 +628,7 @@
         g.moveTo(goal[0], goal[1] - 11); g.lineTo(goal[0] + 11, goal[1]);
         g.lineTo(goal[0], goal[1] + 11); g.lineTo(goal[0] - 11, goal[1]); g.closePath(); g.fill();
       }
-      if (v.ep.aim[i]) {
+      if (hasTarget && v.ep.aim[i]) {
         // The line follows the learner's view, as far as the target; a record without a view draws it to the target.
         var view = v.ep.view && v.ep.view[i], hidden = v.ep.seen && !v.ep.seen[i], end = target;
         if (view) {
@@ -635,9 +646,9 @@
           g.fillStyle = "#222"; g.fillText(label, lx, ly);
         }
       }
-      g.fillStyle = "#c33"; g.fillRect(target[0] - 6, target[1] - 6, 12, 12);
+      if (hasTarget) { g.fillStyle = "#c33"; g.fillRect(target[0] - 6, target[1] - 6, 12, 12); }
       dot(g, bot, "#2a5db0", 6, false);
-      if (v.ep.hits[i]) { dot(g, target, "#1a8a3a", 12, true); }
+      if (hasTarget && v.ep.hits[i]) { dot(g, target, "#1a8a3a", 12, true); }
       var chosen = state.picked && state.side === side ? [bot, target][state.bot] : null;
       if (chosen) { dot(g, chosen, "#000", 11, true); }
       if (state.hover && state.hover.side === side && (state.hover.bot !== null)) {
@@ -645,10 +656,10 @@
       }
       v.canvas._points = [bot, target];
       v.canvas._marks = [
-        { p: bot, text: "Bot 0 (learner): click to inspect it" },
-        { p: target, text: "Target: click to inspect it" },
+        { p: bot, text: "Bot 0 (learner): click to inspect it" }
+      ].concat(hasTarget ? [{ p: target, text: "Target: click to inspect it" }] : []).concat([
         { p: start, text: "Start: where the bot began" }
-      ].concat(goal ? [{ p: goal, text: "Goal: the end of the scripted path" }] : []);
+      ]).concat(goal ? [{ p: goal, text: "Goal: the end of the scripted path" }] : []);
     });
     scrub.value = String(Math.floor(state.frame));
     var dtNow = (views.a.ck || views.b.ck || { dt: 0.1 }).dt;

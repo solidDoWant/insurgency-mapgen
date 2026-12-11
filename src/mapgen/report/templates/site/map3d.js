@@ -147,6 +147,7 @@
       var geometry = new T.BufferGeometry();
       geometry.setAttribute("position", new T.BufferAttribute(pos, 3));
       var lines = new T.LineSegments(geometry, new T.LineBasicMaterial({ color: EDGE_COLOURS[kind] || 0xffffff }));
+      lines.userData.allPositions = pos;
       var box = document.querySelector('[data-kind="' + kind + '"]');
       lines.visible = box ? box.checked : true;
       groups.edges[kind] = lines;
@@ -374,6 +375,19 @@
     var far = 1e9;
     boxPlanes[0].constant = on ? -(b.min.x - BOX_MARGIN) : far; boxPlanes[1].constant = on ? b.max.x + BOX_MARGIN : far;
     boxPlanes[2].constant = on ? -(b.min.y - BOX_MARGIN) : far; boxPlanes[3].constant = on ? b.max.y + BOX_MARGIN : far;
+    // A connection is drawn only when at least one end is inside the box.
+    var inside = function (a, k) {
+      return !on || (a[k] >= b.min.x - BOX_MARGIN && a[k] <= b.max.x + BOX_MARGIN &&
+        a[k + 1] >= b.min.y - BOX_MARGIN && a[k + 1] <= b.max.y + BOX_MARGIN);
+    };
+    Object.keys(groups.edges).forEach(function (kind) {
+      var lines = groups.edges[kind], all = lines.userData.allPositions, keep = [];
+      for (var i = 0; i < all.length; i += 6) {
+        if (inside(all, i) || inside(all, i + 3)) { keep.push(all[i], all[i + 1], all[i + 2], all[i + 3], all[i + 4], all[i + 5]); }
+      }
+      lines.geometry.setAttribute("position", new T.BufferAttribute(new Float32Array(keep), 3));
+      lines.geometry.computeBoundingSphere();
+    });
   }
   // Frame a region: its box from above and aside, the roof cut away over its height band, and (when the switch is on)
   // the ground outside it hidden.
@@ -601,6 +615,10 @@
       var q = ep.bots[replay.selected].points[f];
       parts.ring.position.set(q[0], q[1], q[2] + 1);
     }
+    var absent = ep.hasTarget === false;
+    parts.bodies[1].holder.visible = !absent; parts.eyes[1].visible = !absent; parts.views[1].visible = !absent;
+    parts.sight.visible = !absent; parts.halos[1].visible = !absent;
+    if (absent) { parts.hit.visible = false; parts.shot.visible = false; }
     for (var k = 0; k < 2; k++) {
       var pk = ep.bots[k].points[f];
       parts.halos[k].position.set(pk[0], pk[1], pk[2] + 40);
@@ -630,6 +648,7 @@
     if (m.kind === "episode" && Array.isArray(m.bots) && m.bots.length === 2) {
       if (replay.group) { scene.remove(replay.group); replay.group = null; replay.parts = null; }
       replay.ep = m; replay.frame = 0; replay.mode = "follow"; replay.eyeCam = null;
+      document.getElementById("show-path-target").parentNode.hidden = m.hasTarget === false;
       replay.region = m.region && typeof m.region.map_name === "string" && Array.isArray(m.region.area_ids) ? m.region : null;
       var pick = document.getElementById("pick-map");
       var wanted = replay.region ? replay.region.map_name : null;
@@ -769,6 +788,14 @@
     areaAt: areaAt,
     replayState: function () { return replay.last; },
     regionOnScreen: regionOnScreen,
+    edgeSegments: function () {
+      var out = [];
+      Object.keys(groups.edges).forEach(function (kind) {
+        var a = groups.edges[kind].geometry.getAttribute("position").array;
+        for (var i = 0; i < a.length; i += 6) { out.push(Array.prototype.slice.call(a, i, i + 6)); }
+      });
+      return out;
+    },
     boxPlaneConstants: function () { return boxPlanes.map(function (p) { return p.constant; }); },
     focusRegion: function () { return focusRegion(0); },
     regionVisible: function () { return !!groups.regions && groups.regions.visible; },

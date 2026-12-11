@@ -599,3 +599,45 @@ def test_the_player_script_labels_the_wall_slice_and_holds_it_near_a_boundary() 
     assert "bot eye" in script
     assert "WALL_HYSTERESIS" in script
     assert "pickSlice(slices, z, view.wallSlice)" in script
+
+
+def test_a_movement_episode_has_no_target_to_draw(run: Path) -> None:
+    checkpoint = _movement_run(run, "level0-1-movement")
+    assert [e["has_target"] for e in checkpoint["episodes"]] == [False, False]
+
+
+def test_an_aim_episode_with_a_moving_target_draws_it(run: Path) -> None:
+    checkpoint = _movement_run(run, "level0-movement-aim")
+    assert [e["has_target"] for e in checkpoint["episodes"]] == [True, True]
+
+
+def test_an_older_aim_replay_with_a_target_parked_on_the_start_hides_it(run: Path) -> None:
+    path = run / "replays" / "step-00004000.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["stage"] = "level0-movement-aim"
+    document["target_track"] = [[document["bot"][k][0]] * TICKS for k in range(2)]
+    path.write_text(json.dumps(document), encoding="utf-8")
+    episodes = next(c for c in player.player_data(run)["checkpoints"] if c["step"] == 4000)["episodes"]
+    assert [e["has_target"] for e in episodes] == [False, False]
+
+
+def _page_for(run: Path, tmp_path: Path, stage: str) -> tuple[str, str]:
+    _movement_run(run, stage)
+    page = _page(run, tmp_path)
+    script = (Path(player.__file__).parent / "templates" / "site" / player.SCRIPT).read_text(encoding="utf-8")
+    return page, script
+
+
+def test_every_target_control_and_legend_mark_can_be_hidden_when_there_is_no_target(run: Path, tmp_path: Path) -> None:
+    page, script = _page_for(run, tmp_path, "level0-1-movement")
+    for marker in ('id="layer-target"', 'id="focus-target"'):
+        tag = re.search(rf"<[^>]*{marker}[^>]*>", page)
+        assert tag is not None
+        assert "data-needs-target" in page[max(0, tag.start() - 60) : tag.end()]
+    legend = re.search(r'id="legend">(.*?)</ul>', page, re.S)
+    assert legend is not None
+    marked = re.findall(r'<li[^>]*data-needs-target[^>]*><span class="swatch (\w+)"', legend.group(1))
+    assert sorted(marked) == ["aim", "height", "hit", "target", "tpath"]
+    assert "node.hidden = !any" in script
+    assert "if (hasTarget && v.ep.aim[i])" in script
+    assert 'layer.key !== "target" || targetShown' in script

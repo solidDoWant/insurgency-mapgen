@@ -94,6 +94,15 @@ SHORTCUTS: Final = (
 SWATCH_LAYER: Final = {"path": "bot", "route": "route", "tpath": "target"}
 
 
+# The legend marks that only mean something when the episode has a target.
+TARGET_MARKS: Final = frozenset({"tpath", "aim", "target", "hit", "height"})
+
+
+def _needs_target(css: str) -> str:
+    """The attribute that lets the page hide a legend mark while no shown episode has a target."""
+    return " data-needs-target" if css in TARGET_MARKS else ""
+
+
 def _ramp_style(css: str) -> str:
     """The `style` attribute that paints a path swatch with its layer's colour stops, or nothing for other marks."""
     key = SWATCH_LAYER.get(css)
@@ -439,6 +448,12 @@ def _goal_reached(episode: dict[str, Any]) -> bool | None:
     return math.hypot(x1 - x0, y1 - y0) <= GOAL_RADIUS
 
 
+def _parked_target(episode: dict[str, Any]) -> bool:
+    """Whether the target never leaves the bot's start: a stage without a target parks it there."""
+    start = episode["bot"][0]
+    return all(p == start for p in episode["target"])
+
+
 def _scores(episode: dict[str, Any], kind: str = "aim") -> dict[str, Any]:
     if kind == "movement":  # a movement stage has no target to hit: its result is the goal and the time
         return {"hits": 0, "first_hit": None, "ticks": len(episode["bot"])}
@@ -500,6 +515,7 @@ def player_data(folder: Path) -> dict[str, Any]:
             entry["map_name"] = source.get("map_name")
             entry["anchor"] = source.get("anchor")
             _fill_heights(entry, source.get("areas", []))
+            entry["has_target"] = kind != "movement" and not _parked_target(entry)
             if kind == "movement":
                 entry["hits"] = [0] * len(entry["bot"])
             entry["score"] = _scores(entry, kind)
@@ -568,7 +584,7 @@ def page_body(folder: Path, live: bool) -> str:
     legend = (
         '<div class="panel" id="legend"><h2>Legend</h2><ul>'
         + "".join(
-            f'<li title="{escape(text)}"><span class="swatch {css}"{_ramp_style(css)}></span> '
+            f'<li title="{escape(text)}"{_needs_target(css)}><span class="swatch {css}"{_ramp_style(css)}></span> '
             f"{escape(name)}: {escape(text)}</li>"
             for css, name, text in LEGEND
         )
@@ -590,12 +606,13 @@ def page_body(folder: Path, live: bool) -> str:
         '<label><input type="checkbox" id="cam-eye"> Bot\'s eye</label>'
         '<button type="button" class="btn" id="focus-region">Focus region</button>'
         '<button type="button" class="btn" id="focus-bot">Focus bot</button>'
-        '<button type="button" class="btn" id="focus-target">Focus target</button></span>'
+        '<button type="button" class="btn" id="focus-target" data-needs-target>Focus target</button></span>'
     )
     layers = (
         '<span id="layer-tools" class="seg" role="group" aria-label="Path layers">'
         + "".join(
-            f'<label><input type="checkbox" id="layer-{key}" checked> {escape(name)}</label>'
+            f"<label{' data-needs-target' if key == 'target' else ''}>"
+            f'<input type="checkbox" id="layer-{key}" checked> {escape(name)}</label>'
             for key, name, _stops in PATH_LAYERS
         )
         + "</span>"
