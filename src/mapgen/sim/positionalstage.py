@@ -24,6 +24,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import positionalexam, ranges
+from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Level0State, Observation
 from mapgen.sim.level0exam import exam_config
@@ -50,6 +51,7 @@ class PositionalEnvironment(Rehearsing):
     """A `StageEnvironment` for the positional sub-stage."""
 
     def __init__(self, config: TrainConfig) -> None:
+        self._scripted = ScriptedReference()
         self.config = config
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config.yaml").write_text(config.model_dump_json(), encoding="utf-8")
@@ -163,7 +165,7 @@ class PositionalEnvironment(Rehearsing):
             second = self._score(policy, holdout, seed + 1)
             out[split] = {
                 "policy": first,
-                "scripted": self._score(scripted_positional, holdout, seed),
+                "scripted": self._scripted.get(split, self._score, scripted_positional, holdout, seed),
                 "spread": {k: round(abs(first[k] - second[k]), 4) for k in first if k in second},
             }
         return out
