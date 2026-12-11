@@ -182,6 +182,11 @@ def no_action(players: int) -> Action:
     )
 
 
+# `Observation.hit_direction`: the side of the view a blast came from, in quarters of the circle around it.
+HIT_NONE, HIT_FRONT, HIT_LEFT, HIT_RIGHT, HIT_BEHIND = -1, 0, 1, 2, 3
+HIT_QUARTER = 45.0  # degrees: half the width of the front and of the behind quarters
+
+
 class Observation(NamedTuple):
     """What the learner sees, with a leading axis of rounds (R) and L learners."""
 
@@ -232,6 +237,11 @@ class Observation(NamedTuple):
     heard_bearing: Any
     heard_distance: Any
     heard_known: Any
+    # R x L: where the last blast that struck the learner went off, relative to its view: `HIT_FRONT`, `HIT_LEFT`,
+    # `HIT_RIGHT`, `HIT_BEHIND`, or `HIT_NONE` (-1) when nothing has struck it; and the seconds since (0 for none).
+    # The direction only, never the distance.
+    hit_direction: Any
+    hit_ago: Any
 
 
 class StepInfo(NamedTuple):
@@ -481,7 +491,25 @@ class Level1Env:
             **self._health_reading(players, alive),
             **self._area_rows(players, alive, remembered),
             **self._heard_fire(team),
+            **self._hit_reading(players),
         )
+
+    def _hit_reading(self, players: np.ndarray[Any, Any]) -> dict[str, Any]:
+        """Which side of its view the last blast that struck each of `players` came from, and how long ago."""
+        state = self.batch.state
+        hit_tick = np.asarray(state["blast_hit_tick"])[:, players]
+        source = np.asarray(state["blast_from"])[:, players]
+        struck = hit_tick >= 0
+        gap = np.where(struck[..., None], source - np.asarray(state["positions"])[:, players], 0.0)
+        view = np.degrees(np.asarray(self.batch.hook_state[0]["perceived.view_yaw"], np.float64)[:, players])
+        off = (np.degrees(np.arctan2(gap[..., 1], gap[..., 0])) - view + 180.0) % 360.0 - 180.0
+        side = np.where(off > 0, HIT_LEFT, HIT_RIGHT)
+        side = np.where(
+            np.abs(off) <= HIT_QUARTER, HIT_FRONT, np.where(np.abs(off) >= 180.0 - HIT_QUARTER, HIT_BEHIND, side)
+        )
+        direction = np.where(struck, side, HIT_NONE).astype(np.int32)
+        ago = np.where(struck, (int(self.batch.tick) - hit_tick) * TICK, 0.0).astype(np.float32)
+        return {"hit_direction": jnp.asarray(direction), "hit_ago": jnp.asarray(ago)}
 
     def _heard_fire(self, team: int) -> dict[str, Any]:
         """The heard-fire slots of `team`'s players, from the buffers of the fire perception hook."""

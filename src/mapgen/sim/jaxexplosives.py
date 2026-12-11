@@ -111,6 +111,9 @@ class JaxExplosives(ExplosiveSettings):
             batch.state["blind_peak"] = np.zeros((rounds, agents), dtype=np.float32)
             batch.state["blind_from"] = np.zeros((rounds, agents), dtype=np.int32)
             batch.state["blind_ticks"] = np.zeros((rounds, agents), dtype=np.int32)
+        # Where the last blast that struck each agent went off, and its tick (-1 for none): the hit direction.
+        batch.state["blast_from"] = np.full((rounds, agents, 3), np.nan, dtype=np.float32)
+        batch.state["blast_hit_tick"] = np.full((rounds, agents), -1, dtype=np.int32)
         if self.features.launcher:
             batch.state["cache_hit"] = np.full(rounds, -1, dtype=np.int32)
         # What each agent holds, for the observation: a resupply sets it back to the starting counts.
@@ -173,6 +176,7 @@ class JaxExplosives(ExplosiveSettings):
             hit = jnp.full_like(hit, -1)
         smoke_center, smoke_until = core.get("smoke_center"), core.get("smoke_until")
         kills = own["blast_kills"]
+        blast_from, blast_hit_tick = core["blast_from"], core["blast_hit_tick"]
         flash = self.features.flash
         if flash:
             if self.view_turns and "view_memory_tick" in core:
@@ -247,6 +251,8 @@ class JaxExplosives(ExplosiveSettings):
             reach = self._blast[kind, jnp.where(at_holder, area[agent], target)]
             struck = blasts & reach[area] & alive
             health = jnp.where(struck, jnp.maximum(health - strength, 0.0), health)
+            blast_from = jnp.where(struck[:, None], centre, blast_from)
+            blast_hit_tick = jnp.where(struck, tick, blast_hit_tick)
             killed = struck & (health <= 0.0)
             kills = kills + killed.sum().astype(jnp.int32)
             alive = alive & ~killed
@@ -269,6 +275,7 @@ class JaxExplosives(ExplosiveSettings):
                 smoke_center = smoke_center.at[i].set(jnp.where(smokes, cloud, smoke_center[i]))
                 smoke_until = smoke_until.at[i].set(jnp.where(smokes, tick + self._smoke_ticks + 1, smoke_until[i]))
         core = {**core, "alive": alive, "health": health, "explosive_count": count}
+        core["blast_from"], core["blast_hit_tick"] = blast_from, blast_hit_tick
         if flash:
             core["view_yaw"], core["view_from"] = yaw, positions
             core["blind_peak"], core["blind_from"], core["blind_ticks"] = blind
