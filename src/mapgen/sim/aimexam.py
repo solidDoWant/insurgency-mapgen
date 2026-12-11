@@ -190,7 +190,7 @@ class ViewTrace(NamedTuple):
     target: Any  # steps x episodes x 3: the target's position
     in_sight: Any  # the target's eye sees the bot's eye
     counted: Any  # the step began after the reaction time
-    fire: Any = None  # the bot held the trigger in this step (steps x episodes); None when not recorded
+    fire: Any = None  # the bot fired a round in this step (held the trigger, with no gun); None when not recorded
     # steps x episodes x 2: the aim error that acts on the bullets and not on the view (a bot that turns its own
     # view); zero for a bot whose view already carries it. None counts as zero.
     error: Any = None
@@ -226,7 +226,10 @@ def rollout_with_views(
         action = policy(obs, k)
         before = state
         result = step(state, action)
-        views.append(_view(before, result.info, action.fire, action.view_change is not None))
+        # With a gun, a shot attempt is a round actually fired (the same `shots > 0` as the hit test); without
+        # one, the held trigger.
+        fired = action.fire if result.info.shots is None else result.info.shots > 0
+        views.append(_view(before, result.info, fired, action.view_change is not None))
         observations.append(obs)
         actions.append(action)
         rewards.append(result.reward)

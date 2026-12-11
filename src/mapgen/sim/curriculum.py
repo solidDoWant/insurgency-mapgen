@@ -479,11 +479,17 @@ LEVEL0_AIM: Final = _level0(
     ("aim", "target"),
     main_metric="hit_rate_in_sight_moving",
 )
+# With the gun model, the seconds per episode the bot spends badly timed with its gun: the enemy is in sight and it
+# begins a reload with rounds still in the clip, or it starts a step with the clip empty. The scripted controller
+# reloads at its own count of rounds; the policy must spend no more such time than it does (a tie within the exam's
+# spread).
+_RELOAD_TIMING: Final = StageMetric("reload_at_a_good_time", "Badly timed gun seconds in sight", "lower", " s")
+_RELOAD_RULE: Final = ExamRule("reload_at_a_good_time", "scripted", 0.0)
 LEVEL0_MOVE_AND_SHOOT: Final = _level0(
     "level0-3-move-and-shoot",
     LEVEL0_AIM.name,
-    (_PATH_ERROR, *_REACH_METRICS, _HIT_RATE, _SIGHT_HIT_RATE, _REJECTED, _RETURN),
-    (_PATH_RULE, *_REACH_RULES, _SIGHT_HIT_RULE, _RETURN_RULE),
+    (_PATH_ERROR, *_REACH_METRICS, _HIT_RATE, _SIGHT_HIT_RATE, _RELOAD_TIMING, _REJECTED, _RETURN),
+    (_PATH_RULE, *_REACH_RULES, _SIGHT_HIT_RULE, _RELOAD_RULE, _RETURN_RULE),
     ("position", "aim", "target"),
     main_metric="hit_rate_in_sight",
 )

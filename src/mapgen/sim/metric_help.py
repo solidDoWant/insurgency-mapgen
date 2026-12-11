@@ -113,6 +113,13 @@ FAMILIES: Final[tuple[Family, ...]] = (
         "higher",
     ),
     Family(
+        "reload_at_a_good_time",
+        "Badly timed gun seconds in sight",
+        "Mean seconds per episode with the enemy in sight and the gun badly timed: a reload begun with rounds still"
+        " in the clip, or a step begun with the clip empty{scope}",
+        "lower",
+    ),
+    Family(
         "lead",
         "Lead on moving targets",
         "Degrees the view is ahead of the moving target, mean over the steps where it moved"
