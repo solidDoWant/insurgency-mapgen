@@ -63,6 +63,7 @@ from mapgen.sim.jaxmotor import (
     motor_state,
     motor_step,
     teacher_view_change,
+    to_world,
 )
 from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.map import EYE_HEIGHT
@@ -212,6 +213,10 @@ class Level0Config:
     # Let the hull walk through a displacement flagged "no hull collision" (a player falls through it), as the game
     # does. Off: such a displacement counts as solid ground, as it always did.
     honour_no_hull: bool = False
+    # Let the learner lean (the Q and E keys, `IntentArrays.lean`). Off: no bot has a lean state and a lean intent
+    # changes nothing. On: the target's view of the learner and the learner's shots and sight start from the leaned
+    # head and shot start (`mapgen.sim.jaxmotor.lean_shot_offset`).
+    lean: bool = False
     # A folder that keeps the sampled regions between runs (see `sample_regions`).
     region_cache: Path | None = field(default=None, compare=False, repr=False)
     _regions: dict[bool, tuple[Region, ...]] = field(default_factory=dict, init=False, compare=False, repr=False)
@@ -859,8 +864,8 @@ def placed(state: Level0State) -> Level0State:
 
 
 def _in_sight(state: Level0State) -> jax.Array:
-    """Whether the learner's eye sees the target now."""
-    learner = state.motors.position[LEARNER]
+    """Whether the learner's eye sees the target now. A leaning learner looks from where its shots start."""
+    learner, _ = leaned_points(jax.tree.map(lambda a: a[LEARNER], state.motors))
     target = state.motors.position[TARGET]
     by_area = seen_from(state, _area_of(state.centers, state.area_count, learner), target)
     # The area table is coarser than the walls: the eye line must also stay in open space of the hull field.
@@ -923,8 +928,8 @@ EXPOSURE_HEIGHTS: Final = (0.1, 0.3, 0.5, 0.7, 0.9)
 def _exposure(state: Level0State) -> jax.Array:
     """The share of the target's body points the learner's eye sees now. The area table must show the target,
     and where the map has a hull field each point's line must also stay in open space; without a field the
-    share is 0 or 1."""
-    learner = state.motors.position[LEARNER]
+    share is 0 or 1. A leaning learner looks from where its shots start."""
+    learner, _ = leaned_points(jax.tree.map(lambda a: a[LEARNER], state.motors))
     target = state.motors.position[TARGET]
     by_area = seen_from(state, _area_of(state.centers, state.area_count, learner), target)
     eye = jnp.array([0.0, 0.0, EYE_HEIGHT])
@@ -1024,11 +1029,34 @@ def _taught(intent: IntentArrays, primitives: jax.Array, slides: jax.Array) -> I
     )
 
 
+def _with_lean(motors: MotorState, lean: bool) -> MotorState:
+    """The bots' motor states with an upright lean state when the lean switch is on, else unchanged."""
+    if not lean:
+        return motors
+    upright = jnp.zeros(motors.yaw.shape, jnp.float32)
+    return motors._replace(lean=upright, lean_offsets=jnp.zeros((*motors.yaw.shape, 3), jnp.float32))
+
+
+def leaned_points(motor: MotorState) -> tuple[jax.Array, jax.Array]:
+    """Where a bot's shot starts and where its head is: its position moved by its lean (its position as it is
+    without a lean state, so the switch-off path computes exactly what it did before lean)."""
+    if motor.lean_offsets is None:
+        return motor.position, motor.position
+    shot = motor.position + to_world(motor.yaw, motor.lean_offsets[:2])
+    head = motor.position + to_world(motor.yaw, motor.lean_offsets[2])
+    return shot, head
+
+
 def _applied(state: Level0State, action: IntentArrays, key: jax.Array) -> tuple[IntentArrays, IntentArrays, Any]:
     """The new intent history, the intent applied this step (held back by the decision noise) and its lag.
 
     An intent with no view change asks for the motor's own aim: the history keeps its last view changes, and the
-    applied intent carries none."""
+    applied intent carries none. With the lean switch off the history holds no lean and a lean intent is dropped;
+    with it on, an intent with no lean asks for none."""
+    if state.history.lean is None:
+        action = action._replace(lean=None)
+    elif action.lean is None:
+        action = action._replace(lean=jnp.zeros(state.history.lean.shape[1:], jnp.int32))
     scripted = action.view_change is None
     if scripted:
         action = action._replace(view_change=state.history.view_change[0])
@@ -1241,7 +1269,9 @@ def _play_step(
     target_next = jnp.where(target_reached, jnp.minimum(state.target_next + 1, last), state.target_next)
     time = now + state.dt
     path_error = jnp.linalg.norm(learner.position - _route_point(state.route, state.route_arc, MAX_SPEED * time))
-    area = _area_of(state.centers, state.area_count, learner.position)
+    # A leaning learner shoots from its leaned shot start and shows its leaned head.
+    shot, head = leaned_points(learner)
+    area = _area_of(state.centers, state.area_count, shot)
     visible = state.visible[state.map_id, area, _area_of(state.centers, state.area_count, target.position)]
     gun = state.gun
     shots: Any = None
@@ -1275,9 +1305,7 @@ def _play_step(
     reached_now = near & ~state.reached
     route_now = _route_point(state.route, state.route_arc, MAX_SPEED * time)
     fell = learner.position[2] < route_now[2] - FALL_DEPTH
-    exposed = state.has_target & seen_from(
-        state, _area_of(state.centers, state.area_count, target.position), learner.position
-    )
+    exposed = state.has_target & seen_from(state, _area_of(state.centers, state.area_count, target.position), head)
     reward = (
         -state.weights[0] * path_error
         + state.weights[1] * hit.astype(jnp.float32)
@@ -1617,14 +1645,17 @@ def _draw(key: jax.Array, config: Level0Config, buckets: jax.Array) -> tuple[Lev
         primitives=jnp.full(batch, config.primitives, jnp.bool_),
         slides=jnp.full(batch, config.stage.features.slide, jnp.bool_),
         map_id=map_id,
-        motors=motors if config.guns == "off" else motors._replace(punch=jnp.zeros((batch, 2, 2), jnp.float32)),
+        motors=_with_lean(
+            motors if config.guns == "off" else motors._replace(punch=jnp.zeros((batch, 2, 2), jnp.float32)),
+            config.lean,
+        ),
         route=route,
         route_arc=arc,
         progress=jnp.zeros(batch, jnp.int32),
         target_route=target_route,
         target_next=jnp.zeros(batch, jnp.int32),
         decision_noise=noise,
-        history=past,
+        history=past if not config.lean else past._replace(lean=jnp.zeros(past.fire.shape, jnp.int32)),
         lag=jnp.zeros(batch, jnp.int32),
         centers=episode_centers,
         area_count=episode_count,

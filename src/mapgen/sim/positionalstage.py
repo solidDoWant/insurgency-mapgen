@@ -31,7 +31,6 @@ from mapgen.sim.level0exam import exam_config
 from mapgen.sim.positionalexam import scripted_positional
 from mapgen.sim.rehearsal import Rehearsing, mix_episodes
 from mapgen.sim.trainer import (
-    ACTION,
     REPLAY_DIR,
     TrainConfig,
     Trainer,
@@ -87,7 +86,7 @@ class PositionalEnvironment(Rehearsing):
             jax.vmap(lambda o: features(o, c.senses))(obs).reshape(
                 -1, obs.ray_dist.shape[-1] * 3 + feature_count(c.senses)
             ),
-            actions.reshape(-1, ACTION),
+            actions.reshape(-1, actions.shape[-1]),
             returns.reshape(-1),
         )
         opt_state = self.trainer.bc_optimizer.init(params)

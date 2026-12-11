@@ -18,6 +18,9 @@ here: it delays what the policy observes. `teacher_view_change` gives the script
 `motor_step` works on one bot; `jax.vmap` plays it over bots and rounds. The draw comes from the key, so
 JAX's numbers differ from the NumPy generator's.
 
+With a `lean` intent (the Q and E keys) and a lean state (`MotorState.lean`, None leaves leaning out), the
+bot leans left or right: `lean_shot_offset` and `lean_head_offset` give how far its shot start and head move.
+
 With the slide intent, a bot that has sprinted long enough slides as measured in the game (`slide_distance`).
 The motor honours the intent whenever it is set; the level-0 environment takes it out of every action unless
 the `slide` feature switch is on.
@@ -29,7 +32,7 @@ in the ids and NaN for "no requested speed".
 from __future__ import annotations
 
 import math
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -83,6 +86,18 @@ SLIDE_EYE_HEIGHT = 44.0
 SLIDE_MIN_SPRINT = 1.5
 SLIDE_MIN_PAUSE = 1.5
 NEVER = -1e9
+# Lean, measured in the engine with a puppet that leans fully, standing and crouched (prone has no lean), in
+# units to the player's left (y) and up (z): where the shot starts and where the head hit box is, against the
+# same player upright. They match the theater's lean offsets (14 and 27 standing, 11 and 25 crouched). The eye
+# position the engine reports does not move with a lean.
+LEAN_SHOT_LEFT: Final = ((14.0, -11.0), (11.0, -2.0))  # (y, z) by stance: standing, crouched
+LEAN_SHOT_RIGHT: Final = ((-27.0, -11.0), (-25.0, -2.0))
+LEAN_HEAD_LEFT: Final = (16.73, 9.85)
+LEAN_HEAD_RIGHT: Final = (-29.66, -30.0)
+# The theater's lean speed (`LeanSpeedByWeight`), taken as the share of a full lean made in a second; the
+# engine has not timed a lean yet. Between upright and a full lean the offsets are taken as linear.
+LEAN_SPEED: Final = 3.8
+LEAN_LEFT, LEAN_NONE, LEAN_RIGHT = -1, 0, 1
 
 
 class IntentArrays(NamedTuple):
@@ -108,6 +123,8 @@ class IntentArrays(NamedTuple):
     # motor turns the view toward the aim target itself. The default keeps every caller that sets no view change
     # on the same compiled code.
     view_change: Any = None
+    # LEAN_LEFT, LEAN_NONE or LEAN_RIGHT (int32). `None` (no leaves): no lean asked; a leaning bot comes upright.
+    lean: Any = None
 
 
 def idle_intents(players: int) -> IntentArrays:
@@ -193,6 +210,51 @@ class MotorState(NamedTuple):
     # 2: yaw and pitch, in degrees, that turn the bullets away from the view (a gun's aim punch and spread); None for a
     # bot whose bullets go along its view
     punch: Any = None
+    # How far the bot leans: -1 full left to 1 full right; None for a bot that never leans (the lean switch is off).
+    lean: Any = None
+    # 3: the lean's shot start (y to the left, z up) and head (y to the left) offsets in the stance of the last step,
+    # in units; None with `lean`.
+    lean_offsets: Any = None
+
+
+def lean_shot_offset(lean: Any, crouched: Any) -> jax.Array:
+    """Where the shot starts against an upright player of the same stance, (y to the left, z up) in units, for a
+    lean of `lean` (-1 full left to 1 full right)."""
+    stance = jnp.where(crouched, 1, 0)
+    left = jnp.asarray(LEAN_SHOT_LEFT, jnp.float32)[stance]
+    right = jnp.asarray(LEAN_SHOT_RIGHT, jnp.float32)[stance]
+    result: jax.Array = jnp.where(lean < 0, -lean * left, lean * right)
+    return result
+
+
+def lean_head_offset(lean: Any, crouched: Any) -> jax.Array:
+    """How far the head moves to the left (units) against an upright player of the same stance for a lean of
+    `lean` (-1 full left to 1 full right)."""
+    stance = jnp.where(crouched, 1, 0)
+    left = jnp.asarray(LEAN_HEAD_LEFT, jnp.float32)[stance]
+    right = jnp.asarray(LEAN_HEAD_RIGHT, jnp.float32)[stance]
+    result: jax.Array = jnp.where(lean < 0, -lean * left, lean * right)
+    return result
+
+
+def to_world(yaw: Any, offset: Any) -> jax.Array:
+    """A (y to the left, z up) offset of a player facing `yaw` (degrees) as a world vector."""
+    rad = jnp.radians(yaw)
+    left = jnp.stack([-jnp.sin(rad), jnp.cos(rad), jnp.zeros_like(rad)])
+    offset = jnp.asarray(offset, jnp.float32)
+    if offset.ndim == 0:
+        scaled: jax.Array = left * offset
+        return scaled
+    result: jax.Array = left * offset[0] + jnp.array([0.0, 0.0, 1.0], jnp.float32) * offset[1]
+    return result
+
+
+def next_lean(lean: Any, asked: Any, dt: Any) -> jax.Array:
+    """The lean after a step of `dt` seconds toward `asked` (-1, 0 or 1; None for 0) at `LEAN_SPEED`."""
+    goal = jnp.float32(0.0) if asked is None else jnp.asarray(asked, jnp.float32)
+    step = LEAN_SPEED * dt
+    result: jax.Array = jnp.clip(lean + jnp.clip(goal - lean, -step, step), -1.0, 1.0).astype(jnp.float32)
+    return result
 
 
 def slide_distance(elapsed: Any) -> jax.Array:
@@ -444,6 +506,12 @@ def motor_step(  # noqa: PLR0915, PLR0917
             )
             <= 1.0
         )
+    lean, lean_offsets = None, None
+    if state.lean is not None:
+        lean = next_lean(state.lean, intent.lean, dt)
+        lean_offsets = jnp.concatenate(
+            [lean_shot_offset(lean, intent.crouch), lean_head_offset(lean, intent.crouch)[None]]
+        ).astype(jnp.float32)
     return MotorState(
         position=new,
         yaw=yaw,
@@ -471,6 +539,8 @@ def motor_step(  # noqa: PLR0915, PLR0917
         slide_origin=slide_origin,
         slide_ends=slide_ends.astype(jnp.float32),
         punch=state.punch,
+        lean=lean,
+        lean_offsets=lean_offsets,
     )
 
 
@@ -501,6 +571,10 @@ __all__ = [
     "AIM_AGENT",
     "AIM_NONE",
     "AIM_POINT",
+    "LEAN_LEFT",
+    "LEAN_NONE",
+    "LEAN_RIGHT",
+    "LEAN_SPEED",
     "NO_PRIMITIVE",
     "PEEK",
     "PIE_CORNER",
@@ -518,11 +592,15 @@ __all__ = [
     "hit_box_offset",
     "idle_intents",
     "lagged_point",
+    "lean_head_offset",
+    "lean_shot_offset",
     "limit_speed",
     "look_at",
     "motor_state",
     "motor_step",
+    "next_lean",
     "slide_distance",
     "teacher_view_change",
+    "to_world",
     "view_limit",
 ]
