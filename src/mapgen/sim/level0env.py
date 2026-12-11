@@ -1470,10 +1470,10 @@ def reset(key: jax.Array, config: Level0Config) -> tuple[Level0State, Observatio
     if isinstance(key, jax.core.Tracer):
         state, obs, _ = reset_counted(key, config)
         return state, obs
-    return _compiled_reset(config)(key)
+    return _compiled_reset(config)(key)[:2]
 
 
-_RESETS: dict[tuple[str, bytes], Callable[[jax.Array], tuple[Level0State, Observation]]] = {}
+_RESETS: dict[tuple[str, bytes], Callable[[jax.Array], tuple[Level0State, Observation, Setups]]] = {}
 
 
 def _maps_fingerprint(maps: tuple[MicroMap | Region, ...]) -> bytes:
@@ -1492,7 +1492,12 @@ def _maps_fingerprint(maps: tuple[MicroMap | Region, ...]) -> bytes:
     return digest.digest()
 
 
-def _compiled_reset(config: Level0Config) -> Callable[[jax.Array], tuple[Level0State, Observation]]:
+def reset_setups(key: jax.Array, config: Level0Config) -> Setups:
+    """How many setups `reset(key, config)` kept and rejected for each map, from the same compiled program."""
+    return _compiled_reset(config)(key)[2]
+
+
+def _compiled_reset(config: Level0Config) -> Callable[[jax.Array], tuple[Level0State, Observation, Setups]]:
     """`reset` for `config` as one compiled program, kept by the config text and the contents of its maps (the
     text does not name them): called eagerly, the draw dispatches a few hundred small programs, each compiled on
     first use. A new key gives the same episodes as the eager draw."""
@@ -1501,9 +1506,8 @@ def _compiled_reset(config: Level0Config) -> Callable[[jax.Array], tuple[Level0S
     if kept is not None:
         return kept
 
-    def draw(k: jax.Array) -> tuple[Level0State, Observation]:
-        state, obs, _ = reset_counted(k, config)
-        return state, obs
+    def draw(k: jax.Array) -> tuple[Level0State, Observation, Setups]:
+        return reset_counted(k, config)
 
     fn = jax.jit(draw)
     _RESETS[cache_key] = fn
@@ -1869,6 +1873,7 @@ __all__ = [
     "placed",
     "reset",
     "reset_counted",
+    "reset_setups",
     "rollout",
     "scores",
     "scripted_policy",

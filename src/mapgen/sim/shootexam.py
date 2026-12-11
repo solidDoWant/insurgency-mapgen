@@ -57,7 +57,7 @@ def reload_scores(played: Any, dt: float) -> dict[str, float]:
 def play_scores(policy: Policy, config: Level0Config, seed: int) -> dict[str, Any]:
     """The hit rate, the path error (units) and the mean return of `policy` on `config`."""
     played = rollout(jax.random.key(seed), config, policy)
-    rejected = level0env.reset_counted(jax.random.split(jax.random.key(seed))[0], config)[2]
+    rejected = level0env.reset_setups(jax.random.split(jax.random.key(seed))[0], config)
     return {
         **scores(played, config.dt),
         **reload_scores(played, config.dt),
