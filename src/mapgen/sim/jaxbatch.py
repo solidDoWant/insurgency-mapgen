@@ -75,6 +75,7 @@ from mapgen.sim.checkpoint import OUTCOMES, CheckpointRules, counterattack_clock
 from mapgen.sim.checkpoint import SCHEMA_NAME as RULES_SCHEMA_NAME
 from mapgen.sim.checkpoint import SCHEMA_VERSION as RULES_SCHEMA_VERSION
 from mapgen.sim.climbs import movement_of
+from mapgen.sim.concealment import depth_through
 from mapgen.sim.core import (
     FULL_HEALTH,
     SCHEMA_NAME,
@@ -2282,7 +2283,17 @@ class JaxPolicies:
             for name in history
         }
 
-    def _noisy_enemies(self, core: State, sight: Any, players: Any, squared: Any, key: Any) -> tuple[Any, Any]:
+    def _noisy_enemies(
+        self,
+        core: State,
+        sight: Any,
+        players: Any,
+        squared: Any,
+        key: Any,
+        *,
+        tick: Any,
+        smoke_radius: float | None = None,
+    ) -> tuple[Any, Any, Any]:
         """The team's positions of the agents it sees, with the error of `position_noise`, and the squared
         distance from each player to each agent as those positions give it. The error of an agent grows with
         its distance from the nearest player of the team that sees it; an agent no player sees, and the
@@ -2293,11 +2304,46 @@ class JaxPolicies:
         seen_by = sight[players]
         away = jnp.where(seen_by, jnp.sqrt(squared[players]), jnp.inf).min(axis=0)
         sd = jnp.where(jnp.isfinite(away), noise.near + noise.per_range * away, 0.0)
+        missed = jnp.zeros_like(seen_by)
+        if noise.concealment is not None:
+            depth = self._concealment_depth(core, players, smoke_radius, tick)
+            nearest = jnp.argmin(jnp.where(seen_by, squared[players], jnp.inf), axis=0)
+            sd = sd + noise.concealment.per_depth * depth[nearest, jnp.arange(depth.shape[1])]
+            missed = jax.random.uniform(jax.random.fold_in(key, 11), depth.shape) < 1.0 - jnp.exp(
+                -noise.concealment.miss_per_depth * depth
+            )
         noisy = positions + sd[:, None] * jax.random.normal(key, positions.shape, jnp.float32)
         mine = jnp.zeros(positions.shape[0], jnp.bool_).at[players].set(True)
         shown = jnp.where(mine[:, None], positions, noisy)
         delta = shown[None, :, :] - positions[players][:, None, :]
-        return shown, jnp.where(seen_by, (delta * delta).sum(axis=-1), squared[players])
+        seen = seen_by & ~missed
+        return shown, jnp.where(seen, (delta * delta).sum(axis=-1), squared[players]), seen
+
+    def _concealment_depth(self, core: State, players: Any, smoke_radius: float | None, tick: Any) -> Any:
+        """P x A: the depth of cover (`mapgen.sim.concealment`) from each player's eye to each agent's body, the
+        smoke clouds still up plus the foliage, less for an agent that is moving."""
+        noise = self.position_noise
+        assert noise is not None
+        assert noise.concealment is not None
+        cover = noise.concealment
+        eye = jnp.array([0.0, 0.0, EYE_HEIGHT], jnp.float32)
+        centers = [jnp.asarray([v[:3] for v in cover.foliage], jnp.float32).reshape(-1, 3)]
+        radii = [jnp.asarray([v[3] for v in cover.foliage], jnp.float32)]
+        density = [jnp.asarray([v[4] for v in cover.foliage], jnp.float32)]
+        if smoke_radius is not None and "smoke_center" in core:
+            centers.append(core["smoke_center"].astype(jnp.float32))
+            radii.append(jnp.full(core["smoke_until"].shape, smoke_radius, jnp.float32))
+            density.append((tick < core["smoke_until"]).astype(jnp.float32))
+        depth = depth_through(
+            jnp,
+            core["positions"][players] + eye,
+            core["positions"] + eye,
+            centers=jnp.concatenate(centers),
+            radii=jnp.concatenate(radii),
+            density=jnp.concatenate(density),
+        )
+        still = core["holding"]
+        return depth * jnp.where(still, 1.0, cover.moving_scale)[None, :]
 
     def observations(
         self,
@@ -2311,13 +2357,17 @@ class JaxPolicies:
         fire: State | None = None,
         mates: State | None = None,
         key: Any = None,
+        smoke_radius: float | None = None,
     ) -> TeamObservations:
         """What one team's players observe in one round; `squared` is `agent_squared_distances` of the
         positions. `mates` holds the teammate sight (A x A) and the team's seen hits, when observed."""
         players = jnp.asarray(self._players[team])
         positions, squared_seen = core["positions"], squared[players]
+        enemies = sight[players]
         if self.position_noise is not None and key is not None:
-            positions, squared_seen = self._noisy_enemies(core, sight, players, squared, key)
+            positions, squared_seen, enemies = self._noisy_enemies(
+                core, sight, players, squared, key, tick=tick, smoke_radius=smoke_radius
+            )
         stage = core["stage"]
         events = events or {}
         under_fire: dict[str, Any] = {}
@@ -2336,7 +2386,7 @@ class JaxPolicies:
             health=(core["health_estimate"] if "health_estimate" in core else core["health"])[players],
             positions=positions,
             nav_area=self._ids[core["area_index"][players]],
-            enemies=sight[players],
+            enemies=enemies,
             squared_distance=squared_seen,
             objective_index=jnp.where(self._has_objective[stage], stage, -1).astype(jnp.int32),
             counterattack=core["counterattack"],
@@ -2519,6 +2569,7 @@ class JaxPolicies:
                 else None,
                 mates=mates or None,
                 key=jax.random.fold_in(key, _POSITION_STREAM + team),
+                smoke_radius=batch.smoke_radius,
             )
             for name, value in events.items():
                 new_own[f"{name}.{team}"] = value
