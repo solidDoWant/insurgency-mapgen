@@ -119,6 +119,12 @@ The `lean` switch (`Level0Config.lean` and `TrainConfig.lean`, off by default) g
 
 If the switch is on, the network gets three more choices after the `ACTION` columns: slide, lean left and lean right (`trainer.LEAN_CHOICES`). If both lean bits or neither are set, the bot stands upright. The environment drops the slide bit unless the `slide` switch is on. The lean moves toward the asked side at the theater lean speed. The bot's shot start and its line of sight start from the leaned shot start. The exposure of the bot to the target uses the leaned head. The offsets are the engine measurements in `mapgen.sim.jaxmotor`. The scripted teacher does not lean, so its cloning data has the lean bits clear. Nothing in the reward is for a lean.
 
+### The crouch switch
+
+The `crouch` switch (`Level0Config.crouch` and `TrainConfig.crouch`, off by default) lets the level-0 policy crouch. If it is off, the motor states have no eye field and the network keeps its layout, so a run gives the same bytes as before and existing checkpoints load.
+
+If it is on, the network gets the `LEAN_CHOICES` and then `CROUCH_CHOICES` more choices after the `ACTION` columns (the environment still ignores lean unless its `lean` switch is on). The bot's eye moves between the standing and the crouched height over `jaxmotor.STANCE_SECONDS`, a placeholder until the engine measures a stance change. The learner's sight and exposure start from that eye, and the target's sight of the learner's head ends at it, over the cover of the hull field. Nothing in the reward is for a crouch.
+
 ### The slide switch
 
 The `slide` feature switch (`mapgen.sim.features.Features`, off by default) gives a level-0 bot the slide. With it off, the stage drops every slide intent, and the action and observation layout does not change, so existing checkpoints load and a run gives the same bytes as before. The level-0 stages and the GPU run keep it off.
