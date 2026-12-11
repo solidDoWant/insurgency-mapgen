@@ -508,7 +508,8 @@ def _seen_now(noise: PositionNoise, *, smoke: bool, seed: int) -> Any:
     _look(env, 0, enemy, (10.0, 20.0, 30.0), tick=env.batch.tick)
     return env.observation()
 
-    plain = PositionNoise(near=1.0, per_range=0.0, per_second_unseen=0.0)
+
+def test_smoke_over_a_seen_enemy_adds_error_to_its_remembered_position_and_may_hide_it_from_sight() -> None:
     cover = PositionNoise(
         near=1.0, per_range=0.0, per_second_unseen=0.0, concealment=Concealment(per_depth=0.5, miss_per_depth=0.0)
     )
@@ -518,8 +519,8 @@ def _seen_now(noise: PositionNoise, *, smoke: bool, seed: int) -> Any:
 
     def spread(noise: PositionNoise, smoke: bool) -> float:
         errors = []
-        for seed in range(6):
-            obs = _seen_now(noise, smoke=smoke, seed=seed)
+        for run in range(6):
+            obs = _seen_now(noise, smoke=smoke, seed=run)
             slot = int(np.flatnonzero(np.asarray(obs.enemy_known)[0, 0])[0])
             errors.append(
                 np.asarray(obs.enemy_position)[:, 0, slot]
