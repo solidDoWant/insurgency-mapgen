@@ -2,7 +2,7 @@
 # The pull request run of a test stage. A pull request gets the fast lane: the `unit` stage runs only
 # the unit tests that reach a changed file (tests/ci/select_tests.py), minus the test files that already
 # passed with the same inputs (scripts/ci/cached-tests.sh), and a split stage (sim,
-# sim-2, sim-3, sim-4, sim-5, sim-slow, sim-slow-2, sim-pipeline, solve) runs only its test files that reach a changed
+# sim-2, sim-3, sim-4, sim-5, sim-slow, sim-slow-2, sim-pipeline, solve) runs only its test files that changed or import a changed
 # file, or is skipped when none does; the `scripts` stage is skipped. `master` runs
 # every stage; no label gives a pull request a full run.
 #

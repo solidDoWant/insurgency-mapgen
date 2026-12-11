@@ -1,4 +1,4 @@
-"""Which unit tests a pull request needs: the ones that import a changed file, directly or not.
+"""Which tests a pull request needs. `unit`: the ones that import a changed file, directly or not. Split stages: the ones that changed or import a changed file themselves, up to a time estimate.
 
 Usage: python3 -m tests.ci.select_tests [BASE]
        python3 -m tests.ci.select_tests --stage STAGE [BASE]   (the files of a split stage that a pull request runs)
@@ -224,13 +224,56 @@ def master_selection(stage: str, changed: list[str]) -> list[str] | None:
     return sorted(f for f in reached_tests(changed) if _in_stage(f, stage))
 
 
-def pull_request_selection(stage: str, changed: list[str]) -> list[str]:
-    """The test files of a split stage that a pull request runs: the ones that reach a changed file.
+SPLIT_STAGES = ("sim", "sim-2", "sim-3", "sim-4", "sim-5", "sim-slow", "sim-slow-2", "sim-pipeline", "solve")
+# A pull request spends about this long on its split-stage test files (the target of the pull request run).
+PR_SECONDS = 480
+# An estimate, not a measurement: the CI keeps no per-file times a later run can read, so a file costs
+# its number of test functions times this.
+SECONDS_PER_TEST = 4
 
-    Unlike a master run there is no full-run rule: the CI config files select nothing by themselves,
-    as in `affected`, and `master` validates them.
+
+def _direct_imports(path: Path) -> set[str]:
+    """The files a Python file imports itself: not their parent packages, not what those import."""
+    return {str(f.relative_to(sc.ROOT)) for m in sc._imports(path) if (f := sc._module_file(m))}
+
+
+def _direct_tests(changed: list[str]) -> list[str]:
+    """Test files that changed, then those that import a changed Python file themselves."""
+    changed_set = set(changed)
+    own = [f for f in _test_files() if f in changed_set]
+    imported = [
+        f
+        for f in _test_files()
+        if f not in changed_set
+        and any(c.endswith(".py") for c in changed_set)
+        and _direct_imports(sc.ROOT / f) & changed_set
+    ]
+    return own + imported
+
+
+def pull_request_plan(changed: list[str], seconds: int = PR_SECONDS) -> tuple[list[str], list[str]]:
+    """(run, skipped) split-stage test files of a pull request.
+
+    A file is run when it changed or imports a changed file itself. Its cost is estimated; files run
+    in that order (changed test files first) until the time is used, and the rest are left to master.
     """
-    return sorted(f for f in reached_tests(changed) if _in_stage(f, stage))
+    picked = [f for f in _direct_tests(changed) if any(_in_stage(f, s) for s in SPLIT_STAGES)]
+    run: list[str] = []
+    skipped: list[str] = []
+    used = 0
+    for f in picked:
+        cost = max(1, count_tests([f])) * SECONDS_PER_TEST
+        if used + cost <= seconds or not run:
+            run.append(f)
+            used += cost
+        else:
+            skipped.append(f)
+    return run, skipped
+
+
+def pull_request_selection(stage: str, changed: list[str]) -> list[str]:
+    """The test files of a split stage that a pull request runs (see `pull_request_plan`)."""
+    return sorted(f for f in pull_request_plan(changed)[0] if _in_stage(f, stage))
 
 
 def count_tests(files: list[str]) -> int:
@@ -277,7 +320,11 @@ if __name__ == "__main__":
     if args[:1] == ["--stage"]:
         # --stage STAGE [BASE]: the test files of a split stage that a pull request reaches, one per line.
         base = args[2] if len(args) > 2 else "origin/master"
-        print("\n".join(pull_request_selection(args[1], changed_files(base))))
+        changes = changed_files(base)
+        print("\n".join(pull_request_selection(args[1], changes)))
+        left = sorted(f for f in pull_request_plan(changes)[1] if _in_stage(f, args[1]))
+        for f in left:
+            print(f"left to master (over the {PR_SECONDS} s of a pull request): {f}", file=sys.stderr)
         raise SystemExit(0)
     selected = affected(changed_files(next((a for a in args if not a.startswith("--")), "origin/master")))
     if "--workers" in args:
