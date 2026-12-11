@@ -111,6 +111,8 @@ class Level1Config:
     opponents: Opponents = "passive"
     kit: tuple[tuple[str, int], ...] = DEFAULT_KIT
     combat: bool = True
+    # With combat, the measured weapons get their spread cone and pellets (`mapgen.sim.guns.measured_spreads`).
+    weapon_spread: bool = False
     settings: GameSettings = ROUND_SERVER
     # When set, the health in the observation is a belief (`mapgen.sim.settings.HealthNoise`); off, the true value.
     health_noise: HealthNoise | None = None
@@ -352,7 +354,7 @@ class Level1Env:
         self._engagement = JaxEngagement(
             ["rifle"] * len(agents),
             reactions=reactions,
-            guns=kit_guns(weapons) if config.combat else None,
+            guns=kit_guns(weapons, weapon_spread=config.weapon_spread) if config.combat else None,
             health_noise=config.health_noise,
         )
         hooks.append(self._engagement)
