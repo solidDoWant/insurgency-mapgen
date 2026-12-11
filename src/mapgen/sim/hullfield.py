@@ -622,6 +622,41 @@ def _fits(grid: tuple[Any, ...], z: Any, xy: Any, height: Any, rise: Any) -> tup
     return ~solid & ~wall & ~low & jnp.all(inside | ~near), support
 
 
+def _fits_by_cell(grid: tuple[Any, ...], z: Any, xy: Any, height: Any, rise: Any) -> tuple[Any, Any]:
+    """`_fits` with the layers of each cell reduced in one pass, to one value per cell (the floor the feet are
+    over, the roof above it, the lowest floor above the reach), so that the rest reads a small array. The same
+    results; the perception rays use it, where a bot's many fits run one after another on a device."""
+    floors, free, origin = grid[:3]
+    nx, ny = _extent(floors)
+    span = round(2 * HULL_HALF_WIDTH / CELL) + 1
+    base = jnp.floor((xy - HULL_HALF_WIDTH - origin[:2]) / CELL).astype(jnp.int32) + 1
+    ii = base[0] + jnp.arange(span)
+    jj = base[1] + jnp.arange(span)
+    inside = ((ii >= 0) & (ii < nx))[:, None] & ((jj >= 0) & (jj < ny))[None, :]
+    # The grid points under the footprint: the window of `span` points may reach past its far side.
+    near = (origin[0] + ii * CELL <= xy[0] + HULL_HALF_WIDTH)[:, None] & (
+        origin[1] + jj * CELL <= xy[1] + HULL_HALF_WIDTH
+    )[None, :]
+    cells = (jnp.clip(ii, 0, nx - 1)[:, None], jnp.clip(jj, 0, ny - 1)[None, :])
+    # A grid of several maps (a fourth entry, the map's index) is read in place: slicing out the map's field
+    # first lets XLA copy the whole field for every bot.
+    at = cells if len(grid) == 3 else (grid[3], *cells)
+    f, room = _heights(floors, free, at, origin)
+    f = jnp.where(inside[..., None], f, -jnp.inf)
+    near_layers = near[..., None]
+    under = jnp.where((f <= z + rise) & near_layers, f, -jnp.inf)
+    layer = jnp.argmax(under, axis=-1)
+    floor = jnp.max(under, axis=-1)
+    roof = floor + jnp.take_along_axis(room, layer[..., None], axis=-1)[..., 0]
+    lowest_above = jnp.min(jnp.where((f > z + rise) & near_layers, f, jnp.inf), axis=-1)
+    support = jnp.max(floor)
+    # A floor that rises into the hull (above what the hull can reach, below its top) is a wall.
+    wall = jnp.any(lowest_above < support + height)
+    low = jnp.any(jnp.isfinite(floor) & (roof < support + height))
+    solid = jnp.any(~jnp.isfinite(floor) & near)
+    return ~solid & ~wall & ~low & jnp.all(inside | ~near), support
+
+
 def hull_move(grid: tuple[Any, ...], start: Any, end: Any, height: Any, rise: Any = STEP_HEIGHT) -> jax.Array:
     """Where a hull of `height` that stands at `start` (feet, 3) and moves toward `end` (x and y used) ends
     the tick, on the field `grid` (its floors, free heights and origin): the whole move, else the move along x
