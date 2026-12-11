@@ -267,3 +267,14 @@ def test_a_saved_region_with_a_mesh_loads_identical_and_small(tmp_path: Path) ->
     (path,) = tmp_path.glob("regions-*.json")
     sight_bytes = sum(r.sight.size for r in built if r.sight is not None)
     assert path.stat().st_size < sight_bytes // 2 + 20000  # a text list of ints took 3 bytes per cell
+
+
+def test_sight_cast_in_one_batch_equals_sight_cast_pair_by_pair() -> None:
+    one = _sources("a_coop", mesh=_wall(2.5 * STEP))["a_coop"]
+    two = _sources("a_coop", mesh=_wall(2.5 * STEP))["a_coop"]
+    ids = [a.id for a in one.sim.areas][:8]
+    keys = [(t, a) for t in ids for a in ids]
+    one.grid_sees_many(keys)
+    assert any(not one.grid_sees(*k).all() for k in keys)
+    for key in keys:
+        assert one.grid_sees(*key).tobytes() == two.grid_sees(*key).tobytes()

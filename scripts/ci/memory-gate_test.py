@@ -29,6 +29,7 @@ class MemoryGate(unittest.TestCase):
             "MEMORY_CGROUP_DIR": str(self.dir),
             "MEMORY_GATE_SETTLE": settle,
             "MEMORY_GATE_POLL": "0.2",
+            "MEMORY_GATE_FIRST": "unit",
             "LOG": str(self.log),
         }
         return subprocess.Popen(
@@ -45,6 +46,14 @@ class MemoryGate(unittest.TestCase):
         for p in (small, big):
             p.communicate(timeout=60)
         self.assertEqual(self.events(), ["start big", "end big", "start small", "end small"])
+
+    def test_unit_goes_before_a_bigger_waiting_stage(self) -> None:
+        # Budget is 800 MiB: unit (300) and big (600) do not fit together; big is bigger but unit goes first.
+        big = self.launch("big", 600)
+        unit = self.launch("unit", 300)
+        for p in (big, unit):
+            p.communicate(timeout=60)
+        self.assertEqual(self.events(), ["start unit", "end unit", "start big", "end big"])
 
     def test_stages_that_fit_together_run_together(self) -> None:
         a = self.launch("a", 300)

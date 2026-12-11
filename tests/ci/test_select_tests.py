@@ -3,6 +3,7 @@
 import pytest
 
 from tests.ci import select_tests as st
+from tests.ci import stage_closure as sc
 
 
 def test_a_change_to_a_module_selects_the_tests_that_import_it() -> None:
@@ -181,3 +182,41 @@ def test_a_page_in_a_folder_with_a_shared_page_name_selects_only_the_tests_that_
 def test_a_page_no_test_reads_stays_not_code() -> None:
     assert st.affected(["docs/user/loop.md"]) == ["tests/ci"]
     assert st.master_selection("unit", ["docs/user/loop.md"]) == ["tests/ci"]
+
+
+def test_a_pull_request_runs_the_split_stage_test_that_imports_a_changed_module() -> None:
+    # tests/sim/test_grenadeexam.py runs in sim-4 and imports the level-0 environment itself.
+    picked = st.pull_request_selection("sim-4", ["src/mapgen/sim/level0env.py"])
+    assert "tests/sim/test_grenadeexam.py" in picked
+    assert all(st._in_stage(f, "sim-4") for f in picked)
+
+
+def test_a_pull_request_runs_a_split_stage_test_only_in_its_own_stage() -> None:
+    changed = ["src/mapgen/sim/level0env.py"]
+    assert "tests/sim/test_grenadeexam.py" not in st.pull_request_selection("sim-3", changed)
+    assert "tests/sim/test_grenadeexam.py" not in st.affected(changed)
+
+
+def test_a_pull_request_runs_no_split_stage_test_when_none_reaches_the_change() -> None:
+    for stage in ("sim", "sim-2", "sim-3", "sim-4", "sim-5", "sim-slow", "sim-slow-2", "sim-pipeline", "solve"):
+        assert st.pull_request_selection(stage, ["docs/user/loop.md", "SPEC.md"]) == []
+        assert st.pull_request_selection(stage, ["ci.yaml", "Makefile"]) == []
+
+
+def test_a_pull_request_skips_a_split_stage_test_that_reaches_the_change_only_through_other_modules() -> None:
+    changed = ["src/mapgen/sim/rehearsal.py"]
+    direct = {f for f in st._test_files() if "src/mapgen/sim/rehearsal.py" in st._direct_imports(sc.ROOT / f)}
+    run, skipped = st.pull_request_plan(changed, seconds=10**9)
+    assert skipped == []
+    assert set(run) == {f for f in direct if any(st._in_stage(f, s) for s in st.SPLIT_STAGES)}
+    assert len(st.reached_tests(changed)) > len(direct)
+
+
+def test_a_pull_request_runs_a_changed_test_file_first_and_leaves_the_rest_to_master_over_the_time() -> None:
+    changed = ["src/mapgen/sim/level0env.py", "tests/sim/test_grenadeexam.py"]
+    full, _ = st.pull_request_plan(changed, seconds=10**9)
+    assert len(full) > 1
+    assert full[0] == "tests/sim/test_grenadeexam.py"
+    run, skipped = st.pull_request_plan(changed, seconds=1)
+    assert run == ["tests/sim/test_grenadeexam.py"]
+    assert sorted(run + skipped) == sorted(full)

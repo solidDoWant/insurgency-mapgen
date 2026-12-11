@@ -279,7 +279,8 @@ def best_exam(
 
     Checkpoints at the steps in `forgotten` (they lost an earlier stage) are not eligible. When none is left, they
     all are: the stage then fails on the forgetting instead of having no best checkpoint."""
-    eligible = [e for e in exams if int(e["step"]) not in forgotten] or exams
+    # Only a forgotten checkpoint needs its step read: with none forgotten, every exam is eligible.
+    eligible = ([e for e in exams if int(e["step"]) not in forgotten] or exams) if forgotten else exams
     best: dict[str, Any] | None = None
     best_rank = 0.0
     for exam in eligible:

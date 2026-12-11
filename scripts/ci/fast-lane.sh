@@ -1,19 +1,42 @@
 #!/usr/bin/env bash
 # The pull request run of a test stage. A pull request gets the fast lane: the `unit` stage runs only
 # the unit tests that reach a changed file (tests/ci/select_tests.py), minus the test files that already
-# passed with the same inputs (scripts/ci/cached-tests.sh), and the stages that exist only for size (sim,
-# sim-2, sim-3, sim-4, sim-5, sim-slow, sim-slow-2, sim-pipeline, solve, scripts) are skipped. `master` runs
+# passed with the same inputs (scripts/ci/cached-tests.sh), and a split stage (sim,
+# sim-2, sim-3, sim-4, sim-5, sim-slow, sim-slow-2, sim-pipeline, solve) runs only its test files that changed or import a changed
+# file, or is skipped when none does; the `scripts` stage is skipped. `master` runs
 # every stage; no label gives a pull request a full run.
 #
-# Usage: scripts/ci/fast-lane.sh STAGE FULL-COMMAND [ARGS...]
+# A split stage's COMMAND is the memory gate around `make test-selected-py`; it starts, and waits for
+# memory, only when the stage has files to run.
+#
+# Usage: scripts/ci/fast-lane.sh STAGE COMMAND [ARGS...]
 set -u
 
 stage=$1
 shift
 
-if [ "$stage" != unit ]; then
+if [ "$stage" = scripts ]; then
   echo "fast-lane: $stage runs on master; skipped on a pull request"
   exit 0
+fi
+
+if [ "$stage" != unit ]; then
+  # A split stage runs only its test files that reach a changed file, and skips when none does. Its workers
+  # stay within what the stage's pull request command sets (PYTEST_WORKERS), which is its memory plan.
+  selected=$(python3 -m tests.ci.select_tests --stage "$stage" origin/master) || exit 1
+  if [ -z "$selected" ]; then
+    echo "fast-lane: $stage skipped: no test of it reaches the changed files"
+    exit 0
+  fi
+  count=$(printf '%s\n' "$selected" | wc -l)
+  cap=${PYTEST_WORKERS:-1}
+  [ "$count" -ge "$cap" ] || cap=$count
+  echo "fast-lane: $stage runs only the test files that reach the changed files ($cap workers):"
+  echo "$selected"
+  # The rest of the command line (the memory gate and `make test-selected-py`) runs only now, so a
+  # stage that is skipped never waits for memory.
+  export PYTEST_WORKERS="$cap" PYTEST_DIST=loadgroup TESTS="${selected//$'\n'/ }"
+  exec "$@"
 fi
 
 selected=$(python3 -m tests.ci.select_tests origin/master) || exit 1
