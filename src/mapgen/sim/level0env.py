@@ -1466,8 +1466,32 @@ def _reset_batch(  # noqa: PLR0917
 def reset(key: jax.Array, config: Level0Config) -> tuple[Level0State, Observation]:
     """`config.batch` new episodes from `key`: maps of the configured side of the split, routes, targets
     and knobs. With `min_sight_share` set, a setup whose target is rarely in sight is drawn again."""
-    state, obs, _ = reset_counted(key, config)
-    return state, obs
+    if isinstance(key, jax.core.Tracer):
+        state, obs, _ = reset_counted(key, config)
+        return state, obs
+    return _compiled_reset(config)(key)
+
+
+_RESETS: dict[str, tuple[tuple[Any, ...], Callable[[jax.Array], tuple[Level0State, Observation]]]] = {}
+
+
+def _compiled_reset(config: Level0Config) -> Callable[[jax.Array], tuple[Level0State, Observation]]:
+    """`reset` for `config` as one compiled program, kept by the config and its map objects (the text of a config
+    does not name the maps' contents): called eagerly, the draw dispatches a few hundred small programs, each
+    compiled on first use. A new key gives the same episodes as the eager draw."""
+    name = repr(config)
+    maps = tuple(config.maps())
+    kept = _RESETS.get(name)
+    if kept is not None and len(kept[0]) == len(maps) and all(a is b for a, b in zip(kept[0], maps, strict=True)):
+        return kept[1]
+
+    def draw(k: jax.Array) -> tuple[Level0State, Observation]:
+        state, obs, _ = reset_counted(k, config)
+        return state, obs
+
+    fn = jax.jit(draw)
+    _RESETS[name] = (maps, fn)
+    return fn
 
 
 class Setups(NamedTuple):
