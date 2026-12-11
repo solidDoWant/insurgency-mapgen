@@ -41,8 +41,12 @@ spec:
       value: "{{ revision }}"
     - name: repo
       value: "{{ repo_owner }}/{{ repo_name }}"
+  # Tekton starts every timeout clock when the run or TaskRun is created, so
+  # no setting excludes the wait for a node (the ci pod sits in Pending behind
+  # the anti-affinity below; one wait measured about 21 minutes). The 1h of work
+  # plus that wait is the limit; the work itself is bounded by the stage hang guard.
   timeouts:
-    pipeline: 1h
+    pipeline: 1h30m
   # Master's runs are scheduled before pull request runs (non-preempting).
   taskRunTemplate:
     podTemplate:
