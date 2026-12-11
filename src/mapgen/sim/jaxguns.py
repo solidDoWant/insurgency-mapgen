@@ -312,6 +312,10 @@ def gun_tick(
     sigma = noise.shot + noise.under_fire * targeted_by(shots, target) + noise.per_burst_round * g["burst"].astype(f)
     error = jax.random.normal(key, shots.shape, f) * sigma * jnp.sqrt(shots.astype(f))
     estimate = g["estimate"] - shots.astype(f) + error
+    if noise.per_second > 0.0:
+        # The error also grows with time, whether or not the agent fires.
+        drift = jax.random.normal(jax.random.fold_in(key, 1), shots.shape, f) * (noise.per_second * TICK**0.5)
+        estimate = estimate + jnp.where(alive & live, drift, 0.0)
     estimate = jnp.where(done, clip.astype(f), jnp.where(click, 0.0, estimate))
     burst = jnp.where(shots > 0, g["burst"] + shots, 0)
     wait = jnp.where(shots > 0, wait + shots.astype(f) * t.cycle - TICK, wait - TICK)
