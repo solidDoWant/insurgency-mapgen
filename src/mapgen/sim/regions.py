@@ -397,7 +397,8 @@ def region_around(
     Raises `RegionError` for an anchor that is not an area of the map."""
     if anchor not in source._graph:
         raise RegionError(f"area {anchor} is not in map {source.sim.map_name!r}")
-    return _region(source, source.sim.map_name, anchor, radius, max_areas)
+    shape = _region(source, source.sim.map_name, anchor, radius, max_areas)
+    return None if shape is None else _complete(source, shape)
 
 
 def _sample(
