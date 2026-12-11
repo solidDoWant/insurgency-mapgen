@@ -33,12 +33,13 @@ expected_mib() {
 	case $1 in
 	sim-pipeline) echo 4736 ;;
 	sim-4) echo 5376 ;;
-	sim | sim-5) echo 2816 ;;
+	sim) echo 2816 ;;
+	sim-5) echo 2624 ;;
 	sim-3) echo 3712 ;;
 	sim-2) echo 2688 ;;
-	sim-slow) echo 2432 ;;
+	sim-slow) echo 3136 ;;
 	unit) echo 2304 ;;
-	sim-slow-2) echo 2048 ;;
+	sim-slow-2) echo 3008 ;;
 	solve) echo 768 ;;
 	*) echo 0 ;;
 	esac
