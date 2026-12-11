@@ -44,3 +44,13 @@ def test_split_stages_of_a_pull_request_run_one_worker_and_budget_a_file_under_t
         assert budget, name
         assert int(budget.group(1)) < limit, name
     assert checked == 9
+
+
+def test_a_split_stage_decides_to_skip_before_it_waits_in_the_memory_gate() -> None:
+    stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
+    for name, stage in stages.items():
+        command = stage.get("run-pull-request", "")
+        if "fast-lane.sh" not in command or "fast-lane.sh unit" in command or "fast-lane.sh scripts" in command:
+            continue
+        assert command.index("fast-lane.sh") < command.index("stage-memory.sh"), name
+        assert "MEMORY_GATE_FIRST=unit" in command, name
