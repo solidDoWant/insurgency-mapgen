@@ -377,3 +377,85 @@ def test_a_network_size_that_differs_from_the_start_checkpoint_is_refused(tmp_pa
             declaration=_declaration(),
         )
     _chosen(tmp_path / "c", space, ("ppo_epochs",), checkpoint=str(checkpoint))  # base hidden 64 matches
+
+
+class _Recording(Tiny):
+    """Tiny, but it takes a network checkpoint and notes the network size it started from."""
+
+    def __init__(self, seed: int, rate: float, hidden: int, log: list[tuple[int, int | None]]) -> None:
+        super().__init__(seed, rate)
+        self.hidden = hidden
+        self.log = log
+
+    def start(self, checkpoint: bytes | None) -> Any:
+        from mapgen.sim.sweep import checkpoint_hidden  # noqa: PLC0415
+
+        if checkpoint is not None:
+            self.log.append((self.hidden, checkpoint_hidden(checkpoint)))
+        return {"hash": f"seed-{self.seed}", "steps": 0}
+
+
+def _per_size(folder: Path, space: Path, paths: tuple[str, ...], log: list[tuple[int, int | None]]) -> SweepDriver:
+    config = SweepConfig(
+        stage=STAGE,
+        base=BASE,
+        trials=6,
+        startup_trials=6,
+        space=str(space),
+        settings=("hidden",),
+        checkpoints=paths,
+        seeds=(1, 2),
+    )
+    return SweepDriver(
+        folder,
+        config,
+        make_environments=lambda s, _d: {STAGE: _Recording(s.seed, s.learning_rate, s.hidden, log)},
+        declaration=_declaration(),
+        gpu=lambda: dict(NO_GPU),
+        poll_seconds=0.01,
+    )
+
+
+def test_each_trial_starts_from_the_checkpoint_of_its_own_network_size(tmp_path: Path) -> None:
+    space = tmp_path / "space.yaml"
+    space.write_text(SPACE, encoding="utf-8")
+    paths = []
+    for size in (32, 64):
+        path = tmp_path / f"c{size}.msgpack"
+        _network_checkpoint(path, size)
+        paths.append(str(path))
+    log: list[tuple[int, int | None]] = []
+    _per_size(tmp_path / "s", space, tuple(paths), log).run()
+    first_starts = [(trial, start) for trial, start in log if start is not None]  # later rungs resume own files
+    assert all(trial == start for trial, start in first_starts)
+    assert {trial for trial, _ in first_starts} == {32, 64}
+
+
+def test_a_network_size_without_a_checkpoint_is_refused_and_a_repeated_size_too(tmp_path: Path) -> None:
+    space = tmp_path / "space.yaml"
+    space.write_text(SPACE, encoding="utf-8")
+    for size, name in ((32, "a"), (64, "b")):
+        _network_checkpoint(tmp_path / f"{name}.msgpack", size)
+    _network_checkpoint(tmp_path / "c.msgpack", 64)
+    with pytest.raises(SweepError, match=r"hidden=\[64\]"):
+        _per_size(tmp_path / "s1", space, (str(tmp_path / "a.msgpack"),), [])
+    with pytest.raises(SweepError, match="two start checkpoints have hidden=64"):
+        _per_size(tmp_path / "s2", space, (str(tmp_path / "b.msgpack"), str(tmp_path / "c.msgpack")), [])
+
+
+def test_a_resume_keeps_the_checkpoints_and_other_checkpoints_are_an_error(tmp_path: Path) -> None:
+    space = tmp_path / "space.yaml"
+    space.write_text(SPACE, encoding="utf-8")
+    for size in (32, 64):
+        _network_checkpoint(tmp_path / f"c{size}.msgpack", size)
+    paths = (str(tmp_path / "c32.msgpack"), str(tmp_path / "c64.msgpack"))
+    _per_size(tmp_path / "s", space, paths, []).run()
+    saved = SweepConfig.from_json((tmp_path / "s" / "sweep.json").read_text())
+    assert saved.checkpoints == paths
+    _per_size(tmp_path / "s", space, paths, [])
+    with pytest.raises(SweepError, match="differs"):
+        _per_size(tmp_path / "s", space, paths[:1], [])
+
+
+def test_a_single_checkpoint_sweep_file_has_no_checkpoints_key() -> None:
+    assert "checkpoints" not in json.loads(SweepConfig(stage=STAGE, base=BASE, checkpoint="x").to_json())
