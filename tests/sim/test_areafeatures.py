@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from mapgen.sim.areafeatures import FEATURES, area_features
+from mapgen.sim.areafeatures import FEATURES, Situation, area_features
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 
 # Areas 1-3 are an open room that sees itself; 4-6 are a corridor that goes on from area 3, where each area sees
@@ -105,3 +105,40 @@ def test_the_view_feature_columns_hold_no_area_id() -> None:
     cache = area_features(_map())
     view = cache.view(bot_area=70, goal_area=91, rows=6)
     assert np.isin(view.features, [70.0, 12.0, 33.0, 45.0, 8.0, 91.0]).sum() == 0
+
+
+def _row(view: object, area: int, name: str) -> float:
+    ids = list(view.ids)  # type: ignore[attr-defined]
+    return float(view.features[ids.index(area), _column(name)])  # type: ignore[attr-defined]
+
+
+def test_without_a_situation_the_dynamic_columns_are_zero() -> None:
+    view = area_features(_map()).view(bot_area=12, goal_area=8, rows=6)
+    for name in ("seen_from_enemy", "throw_reach", "under_fire", "mate_here", "enemy_here"):
+        assert _row(view, 70, name) == 0.0
+        assert not view.features[:, _column(name)].any()
+
+
+def test_an_area_is_seen_from_the_enemy_when_the_last_known_enemy_area_sees_it() -> None:
+    view = area_features(_map()).view(
+        bot_area=12, goal_area=8, rows=6, situation=Situation(enemy_last_seen=frozenset({45}))
+    )
+    assert {a: _row(view, a, "seen_from_enemy") for a in (33, 8, 45, 70, 91)} == {33: 1, 8: 1, 45: 0, 70: 0, 91: 0}
+    assert _row(view, 45, "enemy_here") == 1.0
+    assert _row(view, 33, "enemy_here") == 0.0
+
+
+def test_the_teammate_throw_and_fire_columns_follow_the_situation() -> None:
+    situation = Situation(mates=frozenset({33}), throw_reach=frozenset({8, 45}), under_fire={91: 0.5})
+    view = area_features(_map()).view(bot_area=12, goal_area=8, rows=6, situation=situation)
+    assert [_row(view, a, "mate_here") for a in (33, 70)] == [1.0, 0.0]
+    assert [_row(view, a, "throw_reach") for a in (8, 45, 33)] == [1.0, 1.0, 0.0]
+    assert [_row(view, a, "under_fire") for a in (91, 8)] == [0.5, 0.0]
+
+
+def test_the_dynamic_columns_hold_no_area_id_and_repeat() -> None:
+    situation = Situation(enemy_last_seen=frozenset({91}), mates=frozenset({12}))
+    a = area_features(_map()).view(bot_area=70, goal_area=91, rows=6, situation=situation)
+    b = area_features(_map()).view(bot_area=70, goal_area=91, rows=6, situation=situation)
+    assert a.features.tobytes() == b.features.tobytes()
+    assert np.isin(a.features, [70.0, 12.0, 33.0, 45.0, 8.0, 91.0]).sum() == 0

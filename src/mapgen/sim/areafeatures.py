@@ -11,7 +11,8 @@ for the host, to turn the policy's slot choice back into an area; they are not f
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Final
 
 import networkx as nx
@@ -31,6 +32,12 @@ FEATURES: Final = (
     "rel_x",
     "rel_y",
     "rel_z",
+    # The columns that change each step (`Situation`); 0 when the view is built without one.
+    "seen_from_enemy",
+    "throw_reach",
+    "under_fire",
+    "mate_here",
+    "enemy_here",
 )
 UNITS: Final = 128.0  # lengths are divided by this, the spacing the level-0 trainer uses
 NEIGHBOUR_SCALE: Final = 4.0
@@ -47,15 +54,33 @@ class AreaView:
 
 
 @dataclass(frozen=True)
+class Situation:
+    """What one bot knows of the moment, as sets of area ids; each id is turned into a yes or no column.
+
+    `enemy_last_seen` are the areas where an enemy was last seen (the bot's own sightings and its team's), `mates`
+    the areas holding a teammate, `throw_reach` the areas a throw from the bot reaches. `under_fire` is an
+    estimate from heard fire (0 to 1 per area); it stays empty until the suppression model gives it."""
+
+    enemy_last_seen: frozenset[int] = frozenset()
+    mates: frozenset[int] = frozenset()
+    throw_reach: frozenset[int] = frozenset()
+    under_fire: Mapping[int, float] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class AreaFeatures:
     ids: tuple[int, ...]  # ascending
     centers: npt.NDArray[np.float64]
     static: npt.NDArray[np.float32]  # areas x len(FEATURES); the columns that do not depend on a bot are set
     graph: nx.DiGraph[int]
+    visible: npt.NDArray[np.bool_]  # areas x areas: [a, b] when area a sees area b
 
-    def view(self, bot_area: int, goal_area: int, rows: int) -> AreaView:
+    def view(self, bot_area: int, goal_area: int, rows: int, situation: Situation | None = None) -> AreaView:
         """The `rows` areas nearest `bot_area` by path length (ties by id),, and `goal_area` always
-        (it takes the last row when it is not near). The bot's own area comes first."""
+        (it takes the last row when it is not near). The bot's own area comes first. With a `situation`, the
+        dynamic columns are filled: an area is `seen_from_enemy` when it is seen from an area where an enemy was
+        last seen."""
+        situation = situation or Situation()
         index = {a: i for i, a in enumerate(self.ids)}
         if bot_area not in index or goal_area not in index:
             raise KeyError("area not in the map")
@@ -80,7 +105,13 @@ class AreaFeatures:
             features[row, FEATURES.index("to_goal")] = to_goal[area] / UNITS if area in to_goal else 0.0
             rel = (self.centers[k] - origin) / UNITS
             features[row, FEATURES.index("height")] = rel[2]
-            features[row, FEATURES.index("rel_x") :] = rel
+            features[row, FEATURES.index("rel_x") : FEATURES.index("rel_x") + 3] = rel
+            watched = [index[a] for a in situation.enemy_last_seen if a in index]
+            features[row, FEATURES.index("seen_from_enemy")] = bool(self.visible[watched, k].any()) if watched else 0
+            features[row, FEATURES.index("throw_reach")] = area in situation.throw_reach
+            features[row, FEATURES.index("under_fire")] = situation.under_fire.get(area, 0.0)
+            features[row, FEATURES.index("mate_here")] = area in situation.mates
+            features[row, FEATURES.index("enemy_here")] = area in situation.enemy_last_seen
         return AreaView(ids, features, mask)
 
 
@@ -106,7 +137,8 @@ def area_features(sim: SimMap) -> AreaFeatures:
         static[k, FEATURES.index("sees")] = len(sees[a]) / scale
         static[k, FEATURES.index("seen_by")] = len(seen_by[a]) / scale
         static[k, FEATURES.index("cover")] = len(near - seen_by[a]) / len(near) if near else 0.0
-    return AreaFeatures(ids, centers, static, graph)
+    visible = np.asarray([[b in sees[a] for b in ids] for a in ids], np.bool_)
+    return AreaFeatures(ids, centers, static, graph, visible)
 
 
-__all__ = ["FEATURES", "AreaFeatures", "AreaView", "area_features"]
+__all__ = ["FEATURES", "AreaFeatures", "AreaView", "Situation", "area_features"]
