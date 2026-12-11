@@ -76,3 +76,10 @@ def test_the_movement_scores_count_episodes_by_goal_distance() -> None:
     assert out["reach_rate_mid"] == 0.5
     assert "reach_rate_long" not in out
     assert out["episodes_long"] == 0.0
+
+
+def test_the_hit_rate_in_sight_counts_only_the_steps_in_sight() -> None:
+    out = summarise([RangeEpisode(1500.0, hits=2, counted=20, first_hit=1.0, seen=8)], 6.0)
+    assert out["hit_rate_in_sight_long"] == 0.25
+    assert out["hit_rate_long"] == 0.1
+    assert out["hit_rate_in_sight_mid"] is None

@@ -433,6 +433,8 @@ LEVEL0_MOVEMENT: Final = _level0(
 # exam's spread is a tie), the moving-target hit rate is better than the warm start's, and the training return beats
 # the warm start. The full exam (`aimexam.run`) adds the skill sweep: low, mid and high skill never fall in hit rate,
 # and the time to first hit is at most 0.5 s longer than the benchmark's.
+# The seconds the policy's mean time to first hit may exceed the scripted benchmark's.
+AIM_TIME_MARGIN: Final = 0.5
 AIM_KINDS: Final = ("static", "moving", "above", "below")
 _AIM_METRICS: Final = tuple(
     metric
@@ -443,6 +445,8 @@ _AIM_METRICS: Final = tuple(
         StageMetric(f"setups_rejected_{kind}", f"Setups rejected, {kind} targets", "lower"),
     )
 )
+_AIM_LONG: Final = StageMetric("hit_rate_in_sight_long", "Hit rate in sight, long range", "higher")
+_AIM_LONG_TIME: Final = StageMetric("time_to_first_hit_long", "Time to first hit, long range", "lower", " s")
 _AIM_LEAD: Final = StageMetric("lead", "Lead on moving targets", "higher", "°")
 # Bullets are hitscan, so the lead is an observation only. What the exam judges is where the view is at the
 # moment of each shot: the share of shots with the view inside the target's hit box, within the exam's measured
@@ -451,11 +455,13 @@ _AIM_ON_TARGET: Final = StageMetric("fire_on_target", "Shots on target at fire t
 _AIM_RULES: Final = (
     *(ExamRule(f"hit_rate_in_sight_{kind}", "scripted", 0.0) for kind in AIM_KINDS),
     ExamRule("fire_on_target", "scripted", 0.0, count_key="fire_measured"),
+    ExamRule("hit_rate_in_sight_long", "scripted", 0.0, count_key="episodes_long"),
+    ExamRule("time_to_first_hit_long", "scripted", -AIM_TIME_MARGIN, count_key="episodes_long"),
 )
 LEVEL0_AIM: Final = _level0(
     "level0-2-aim",
     LEVEL0_MOVEMENT.name,
-    (*_AIM_METRICS, _AIM_ON_TARGET, _AIM_LEAD, _RETURN),
+    (*_AIM_METRICS, _AIM_LONG, _AIM_LONG_TIME, _AIM_ON_TARGET, _AIM_LEAD, _RETURN),
     (*_AIM_RULES, _RETURN_RULE),
     ("aim", "target"),
     main_metric="hit_rate_in_sight_moving",

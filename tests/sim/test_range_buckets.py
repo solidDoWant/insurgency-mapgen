@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
+from mapgen.sim.aimexam import aim_config
 from mapgen.sim.level0env import (
     LEARNER,
     MIN_START_SEPARATION,
@@ -16,7 +20,10 @@ from mapgen.sim.level0env import (
     reset_counted,
     rollout,
     scripted_policy,
+    setup_totals,
+    unmet_range_shares,
 )
+from mapgen.sim.level0exam import ExamError
 from mapgen.sim.ranges import bucket_of
 from mapgen.sim.regions import Region
 
@@ -125,3 +132,25 @@ def test_a_map_with_no_area_far_enough_redraws_and_counts_it() -> None:
     _, _, setups = reset_counted(jax.random.key(6), config)
     assert int(np.sum(setups.separation_redraws)) == 32 * SETUP_ATTEMPTS
     assert int(np.sum(setups.unmet)) == 32
+
+
+def test_fallbacks_are_counted_for_each_bucket() -> None:
+    config = _config({"close": 0.0, "mid": 0.0, "long": 1.0}, _line(3, 100.0), 64)
+    totals = setup_totals(reset_counted(jax.random.key(3), config)[2])
+    assert totals["range_episodes_drawn_long"] == 64
+    assert totals["range_fallbacks_long"] == 64
+    assert totals["range_fallbacks_close"] == 0
+
+
+def test_a_share_no_area_pair_can_serve_is_reported_as_unmet() -> None:
+    config = _config({"close": 0.5, "mid": 0.0, "long": 0.5}, _line(3, 100.0))
+    assert unmet_range_shares(config) == ["long"]
+    assert unmet_range_shares(_config({"close": 0.5, "mid": 0.0, "long": 0.5}, _line(40, 100.0))) == []
+
+
+def test_the_aim_exam_refuses_a_share_the_maps_cannot_serve() -> None:
+    short = replace(_config({"close": 0.5, "mid": 0.0, "long": 0.5}, _line(3, 100.0)), require_ranges=True)
+    with pytest.raises(ExamError, match="long"):
+        aim_config(short)
+    wide = replace(_config({"close": 0.5, "mid": 0.0, "long": 0.5}, _line(40, 100.0)), require_ranges=True)
+    assert aim_config(wide).min_sight_share > 0.0

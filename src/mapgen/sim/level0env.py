@@ -64,7 +64,7 @@ from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.map import EYE_HEIGHT
 from mapgen.sim.micromaps import JITTER, SPACING, MicroMap, micro_maps, split
 from mapgen.sim.ranges import RANGE_BUCKETS, RANGE_NAMES
-from mapgen.sim.regions import LINK_SAMPLES, SIGHT_GRID, Region, RegionSource, sample_regions
+from mapgen.sim.regions import LINK_SAMPLES, MAX_AREAS, RADIUS, SIGHT_GRID, Region, RegionSource, sample_regions
 from mapgen.sim.settings import DEFAULT_KNOBS
 from mapgen.sim.terrain import edge_terrain
 
@@ -161,6 +161,10 @@ class Level0Config:
     # The maps held out of training; the calibration's held-out maps when None.
     held_out: tuple[str, ...] | None = None
     region_seed: int = 1
+    # How far a sampled region reaches (walking units from its anchor) and its area cap. The default set is too
+    # small to hold a target more than 1,000 units from the bot, so a run that trains long range uses the wide set.
+    region_radius: float = RADIUS
+    region_max_areas: int = MAX_AREAS
     min_height_span: float = 0.0
     # The share of episodes whose route starts with an edge of each terrain kind (`mapgen.sim.terrain`), drawn
     # among the edges of that kind in the maps; a kind the maps lack leaves the episode as drawn without it.
@@ -174,6 +178,8 @@ class Level0Config:
     )
     # Place the target at least `VERTICAL_GAP` above or below the bot when the region has such an area.
     vertical_targets: bool = False
+    # Refuse the aim exam when a range bucket with a share has no setup on the maps (see `unmet_range_shares`).
+    require_ranges: bool = False
     # Play exactly these maps instead of the configured ones (an exam on given regions).
     fixed_maps: tuple[MicroMap | Region, ...] | None = field(default=None, compare=False, repr=False)
     # The least share of an episode's steps the target must be in sight from the scripted route (0 turns the rule
@@ -228,6 +234,8 @@ class Level0Config:
                     self.region_seed,
                     holdout=self.holdout,
                     held_out=self.held_out,
+                    radius=self.region_radius,
+                    max_areas=self.region_max_areas,
                     min_height_span=self.min_height_span,
                     cache=self.region_cache,
                 )
@@ -1198,11 +1206,19 @@ class Setups(NamedTuple):
     unmet: Any  # episodes still invalid after the last draw (kept as drawn)
     range_fallbacks: Any  # episodes whose range bucket the map did not hold (the target was drawn from any area)
     separation_redraws: Any  # setups drawn again because the target started within `MIN_START_SEPARATION`
+    bucket_episodes: Any = None  # per range bucket (`RANGE_NAMES` order): the episodes drawn for it
+    bucket_fallbacks: Any = None  # per range bucket: those of them that found no area in the bucket
 
 
 def setup_totals(setups: Setups) -> dict[str, float]:
     """The counts of `setups` summed over the maps."""
+    per_bucket = {}
+    if setups.bucket_episodes is not None:
+        for index, name in enumerate(RANGE_NAMES):
+            per_bucket[f"range_episodes_drawn_{name}"] = float(setups.bucket_episodes[index])
+            per_bucket[f"range_fallbacks_{name}"] = float(setups.bucket_fallbacks[index])
     return {
+        **per_bucket,
         "setups_kept": float(np.sum(setups.kept)),
         "setups_rejected": float(np.sum(setups.rejected)),
         "setups_unmet": float(np.sum(setups.unmet)),
@@ -1305,7 +1321,22 @@ def reset_counted(
     assert state is not None
     unmet = jnp.zeros(maps, jnp.int32).at[state.map_id].add((~ok).astype(jnp.int32))
     fallbacks = jnp.zeros(maps, jnp.int32).at[state.map_id].add(fell.astype(jnp.int32))
-    return state, map_episodes(_observe, state), Setups(kept, rejected, unmet, fallbacks, near)
+    drawn_for = jnp.stack([(buckets == i).sum() for i in range(len(RANGE_NAMES))])
+    fell_for = jnp.stack([((buckets == i) & fell).sum() for i in range(len(RANGE_NAMES))])
+    return state, map_episodes(_observe, state), Setups(kept, rejected, unmet, fallbacks, near, drawn_for, fell_for)
+
+
+def unmet_range_shares(config: Level0Config) -> list[str]:
+    """The range buckets with a share above 0 that no map of `config` can serve: no area is that far from
+    another area (at least `MIN_START_SEPARATION` away), so every episode drawn for it would fall back."""
+    reach = np.zeros(len(RANGE_NAMES), np.bool_)
+    for m in config.maps():
+        centers = np.asarray(m.centers, np.float64)
+        away = np.linalg.norm(centers[:, None] - centers[None], axis=-1)
+        away = away[away >= MIN_START_SEPARATION]
+        for i, (_, low, high) in enumerate(RANGE_BUCKETS):
+            reach[i] |= bool(((away >= low) & (away < high)).any())
+    return [n for i, n in enumerate(RANGE_NAMES) if config.range_shares.get(n, 0.0) > 0.0 and not reach[i]]
 
 
 def _apart(state: Level0State) -> jax.Array:

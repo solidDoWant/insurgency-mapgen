@@ -2,7 +2,8 @@
 
 The buckets follow the engine's aim-range lane, which measures 250 to 3000 units. `close` is under 300 units,
 `mid` is 300 up to 1000 and `long` is 1000 up to 3000. An episode farther than the last edge belongs to no bucket.
-The exams report, for each bucket, `hit_rate_<bucket>`, `time_to_first_hit_<bucket>`, `reach_rate_<bucket>` and
+The exams report, for each bucket, `hit_rate_<bucket>`, `hit_rate_in_sight_<bucket>`,
+`time_to_first_hit_<bucket>`, `reach_rate_<bucket>` and
 `episodes_<bucket>`, next to the terrain keys. A bucket with no episode has a count of 0 and its rates are None
 (not measured), never 0.
 """
@@ -33,6 +34,7 @@ class RangeEpisode:
     counted: int = 0
     first_hit: float | None = None
     reached: bool = False
+    seen: int = 0  # the counted steps with the target in sight
 
 
 def bucket_of(distance: float) -> str | None:
@@ -61,6 +63,8 @@ def summarise(
         if hits:
             counted = sum(e.counted for e in group)
             out[f"hit_rate_{name}"] = round(sum(e.hits for e in group) / counted, 4) if counted else None
+            seen = sum(e.seen for e in group)
+            out[f"hit_rate_in_sight_{name}"] = round(sum(e.hits for e in group) / seen, 4) if seen else None
             out[f"time_to_first_hit_{name}"] = (
                 round(sum(episode_seconds if e.first_hit is None else e.first_hit for e in group) / len(group), 4)
                 if group
@@ -78,6 +82,7 @@ def from_rollout(played: Any, dt: float) -> list[RangeEpisode]:
     start = np.linalg.norm(np.asarray(obs.target_position)[0] - np.asarray(obs.position)[0], axis=-1)
     counted = np.asarray(played.info.counted)
     hit = np.asarray(played.info.hit) & counted
+    seen = counted & np.asarray(played.info.in_sight)
     reached = np.asarray(played.info.reached).any(axis=0)
     return [
         RangeEpisode(
@@ -86,6 +91,7 @@ def from_rollout(played: Any, dt: float) -> list[RangeEpisode]:
             int(counted[:, i].sum()),
             float(hit[:, i].argmax() * dt) if hit[:, i].any() else None,
             bool(reached[i]),
+            int(seen[:, i].sum()),
         )
         for i in range(start.shape[0])
     ]
