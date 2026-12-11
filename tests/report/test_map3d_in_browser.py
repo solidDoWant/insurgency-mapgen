@@ -14,7 +14,7 @@ from PIL import Image
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.report import live, map3d, site
 from mapgen.report.headless_browser import Browser, Page, find_browser, launch
-from mapgen.sim.map import write_sim_map
+from mapgen.sim.map import SimEdge, SimMap, visibility_matrix, write_sim_map
 from mapgen.sim.regions import MESH_SUFFIX, write_mesh
 from tests.report import map3d_fixture
 from tests.report.map3d_fixture import synthetic_map, write_export
@@ -306,3 +306,41 @@ def test_hide_outside_the_region_clips_the_ground_around_it(browser: Browser, vi
         )
         constants = page.evaluate("map3d.boxPlaneConstants()")
         assert all(c < 1e8 for c in constants)
+
+
+def _map_with_a_far_chain() -> SimMap:
+    """The synthetic map plus two areas far beyond the region radius, joined to it and to each other."""
+    base = synthetic_map()
+    areas = base.areas + tuple(map3d_fixture._area(i) for i in (20, 21))
+    ids = [a.id for a in areas]
+    edges = base.edges + tuple(
+        SimEdge(a, b, 100.0, 1.0, "walk") for a, b in ((base.areas[3].id, areas[4].id), (areas[4].id, areas[5].id))
+    )
+    visibility = visibility_matrix(ids, {i: [i] for i in ids})
+    return replace(base, areas=areas, edges=edges, visibility=visibility, ray_visibility=visibility)
+
+
+def test_hide_outside_the_region_hides_connections_with_both_ends_outside(
+    browser: Browser, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(map3d_fixture, "synthetic_map", _map_with_a_far_chain)
+    write_export(tmp_path / "export")
+    map3d.write_viewer(tmp_path / "export", tmp_path / "viewer", [map3d.RegionRequest(0, "synthetic_map", 10)])
+    with browser.open((tmp_path / "viewer" / map3d.PAGE).as_uri(), 1280, 800) as page:
+        page.settle()
+        page.click("#focus-region")
+        shown = page.evaluate("map3d.edgeSegments().length")
+        assert shown == 7
+        page.evaluate(
+            "(() => { const b = document.getElementById('hide-outside'); b.checked = true;"
+            "b.dispatchEvent(new Event('change')); })()"
+        )
+        segments = page.evaluate("map3d.edgeSegments()")
+        # the link from the region to the far area stays; the one between the two far areas goes
+        assert len(segments) == 6
+        assert all(min(s[0], s[3]) < 600 for s in segments)
+        page.evaluate(
+            "(() => { const b = document.getElementById('hide-outside'); b.checked = false;"
+            "b.dispatchEvent(new Event('change')); })()"
+        )
+        assert page.evaluate("map3d.edgeSegments().length") == 7
