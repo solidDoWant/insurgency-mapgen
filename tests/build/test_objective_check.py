@@ -584,12 +584,14 @@ def test_a_damage_reply_that_comes_between_two_attempts_belongs_to_the_attempt_b
     line = (
         "L 01/02/2030 - 10:00:00: mapgen_telemetry damage_cache stage=stage_bunker phase=before health=100 takedamage=2"
     )
-    # The reply comes after the first attempt's read window and before the second send.
+    # The server releases the reply once the first attempt is sent, and the wait before the second send is
+    # far longer than any stall, so the reply always lands before the second send and never after it.
     _, _, result = _check_round_result(
         tmp_path,
         {command: [line, *[act.TICK_LINE] * STAGE_TICKS]},
         reply_after_count={command: 1},
-        reply_delay={command: act.TIMING.reply_seconds * 1.5},
+        cache_interval_seconds=1.0,
+        cache_attempts=2,
     )
     assert result.objective_check is not None
     assert result.objective_check.stages[1].developer_lines == [f"attempt 1: {line}"]
@@ -684,6 +686,8 @@ def _check_round_result(
     reply_delay: dict[str, float] | None = None,
     cheats_wait_seconds: float | None = None,
     reply_seconds: float | None = None,
+    cache_interval_seconds: float | None = None,
+    cache_attempts: int | None = None,
 ) -> tuple[Path, str, PlaytestResult]:
     built = _first_built()
     plaza = obj.stage_plan(built.script, built.vmf, built.name)[0]
@@ -721,6 +725,10 @@ def _check_round_result(
         acts.round_timing = replace(acts.round_timing, cheats_wait_seconds=cheats_wait_seconds)
     if reply_seconds is not None:
         acts.round_timing = replace(acts.round_timing, reply_seconds=reply_seconds)
+    if cache_interval_seconds is not None:
+        acts.round_timing = replace(acts.round_timing, cache_interval_seconds=cache_interval_seconds)
+    if cache_attempts is not None:
+        acts.round_timing = replace(acts.round_timing, cache_attempts=cache_attempts)
     req = act.request(rounds=rounds)
     req.objective_check = True
     return folder, capture, act.play(acts, folder, req)
