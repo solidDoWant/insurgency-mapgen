@@ -154,6 +154,36 @@ DEFAULT_AMMO_NOISE: Final = AmmoNoise()
 
 
 @dataclass(frozen=True)
+class Concealment:
+    """Cover that hides a target without blocking the simulation's sight, as a perception effect only.
+
+    Smoke clouds and `foliage` volumes (x, y, z, radius, density) are balls. The depth of a line of sight is the
+    length of it inside each ball times that ball's density, summed. A seen enemy's position gets an extra
+    standard deviation of `per_depth * depth`, and the enemy is missed (not observed as seen) with probability
+    `1 - exp(-miss_per_depth * depth)`. A target that is holding still is hidden by the full depth; one that
+    is moving by `moving_scale` of it. All values are interim until measured in game.
+    """
+
+    # Extra standard deviation, in units, of the position for each unit of depth.
+    per_depth: float = 0.25
+    # The rate, per unit of depth, at which a target is missed.
+    miss_per_depth: float = 0.004
+    # The share of the depth that hides a moving target.
+    moving_scale: float = 0.5
+    # Foliage volumes from the map: (x, y, z, radius, density). The map export gives none yet.
+    foliage: tuple[tuple[float, float, float, float, float], ...] = ()
+
+    def __post_init__(self) -> None:
+        for name in ("per_depth", "miss_per_depth", "moving_scale"):
+            value = getattr(self, name)
+            if not (math.isfinite(value) and value >= 0.0):
+                raise SettingsError(f"{name} must be a finite number of at least 0, not {value!r}")
+        for volume in self.foliage:
+            if len(volume) != 5 or not all(math.isfinite(v) for v in volume) or volume[3] <= 0 or volume[4] < 0:
+                raise SettingsError(f"a foliage volume is (x, y, z, radius > 0, density >= 0), not {volume!r}")
+
+
+@dataclass(frozen=True)
 class PositionNoise:
     """How wrong a player's idea of where a seen enemy or a seen shot is, when the observation is switched on.
 
@@ -171,6 +201,8 @@ class PositionNoise:
     # Extra standard deviation, in units, for each second since an enemy was last seen, on the position the
     # bot remembers of it (0 in sight).
     per_second_unseen: float = 20.0
+    # Smoke and foliage that hide a target without blocking; None gives none.
+    concealment: Concealment | None = None
 
     def __post_init__(self) -> None:
         for name in ("near", "per_range", "fire_time", "per_second_unseen"):
