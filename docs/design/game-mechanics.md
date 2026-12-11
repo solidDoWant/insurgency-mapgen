@@ -746,7 +746,7 @@ A curve is a list of points (x, value). The engine reads a curve with one rule e
 | Spread | weapon `ballistics/spread` (three angles in degrees) | Not in the values file (the stock report is older than schema 2). | The shot spread is the theater `spread` multiplied by the spread factor of the next row. Call its first two angles sx and sy. For each bullet the engine takes a random r, uniform from −sy to sy degrees, and a random angle a, uniform from 0 to 360 degrees. It adds r × (sx / sy) × sin(a) to the pitch of the aim and r × cos(a) to the yaw. If sx is 0, the ratio is 1. If sy is 0, the bullet has no spread. The third angle is not used here. So the spread is a cone with a half-angle of sy degrees, and the distance from the aim is uniform, not the area. | `weaponDefinition_t::InitFromKV`: `UTIL_ParseAngles` at `0x2d4a2a`. Product in `CINSWeaponBallistic::FireBullet` at `0x2f0ae7` to `0x2f0b26`. `FireGenericBullets`: ratio at `0x215645` to `0x21567b`, random values at `0x215735` and `0x21575d`, angles at `0x215770` to `0x2157fe`. |
 | Bullet travel time | none: no ammo key sets a velocity, drag or gravity | The engine check read the delay between the trigger press and the strike on a wall (`aim-range` lane, `weapon_m4a1`, 60 shots at each of 250, 500, 1000, 2000 and 3000 units). The delay is 0 ticks at every distance. | **Read.** A bullet is hitscan: it strikes in the tick of the shot, so the right aim is on the target and no lead is needed. The simulator's hit test is an instant check of the view against the target's position at the end of the step, with no travel time. | Engine check `aim-range` lane, `aim_range.json` `delay_ticks`. Build `build-01M9C3ATXF5B1D3G4KR3F8YHED`, builder `sha-ce81bca1acb7`. Other ammo types were not read; none sets a velocity key. |
 | Accuracy by stance and movement | weapon `spread_frac_jump`, `spread_frac_lean`, `spread_frac_bipod`, `SpreadStandFracBySpeed`, `SpreadCrouchFracBySpeed`, `SpreadProneFracBySpeed`, `SpreadIronSightFracBySpeed`, `spray_frac_*`, `SprayFracByRecoilShots`, `SprayFracByRecoilPercent` | Not in the values file. | The spread factor is the base factor × max(1, `spread_frac_jump`) while the player jumps × a factor for each weapon upgrade. The base factor depends on the stance and the stance change, the speed of the player compared with the run and sprint speeds, the iron sights, the lean, the bipod and the recoil (the `Spread*FracBySpeed` and `spray_frac_*` keys). **Needs measurement:** how these parts combine. The engine measurement must measure the spread of many shots of one weapon at a wall at a known distance, standing, crouched and prone, each still, walking and running, with and without iron sights. | `CINSWeaponBallistic::GetSpreadMod` (`0x2f08e0`): jump factor at `0x2f09b0` to `0x2f09c5`, upgrade factors at `0x2f0940` to `0x2f098b`. `CINSWeapon::GetSpreadFrac` (`0x2f71a0`). Curves read by `weaponDefinition_t::InitFromKV` at `0x2d4a5e` to `0x2d4be0`. |
-| Recoil | weapon `recoil/*` and the `Recoil*FracByWeight` curves | Not in the values file. | The recoil fraction is one input of the spread factor above. **Needs measurement:** how far the aim moves for each shot of a long burst, standing and crouched, and how fast it comes back after the burst. Static analysis did not settle the formula. | `CINSPlayer::GetRecoilFraction` (`0x2870a0`), called by `CINSWeapon::GetSpreadFrac` at `0x2f71ef`. `CINSPlayer::IncrementRecoil` (`0x2879c0`). |
+| Recoil | weapon `recoil/*` (the `recoil_*` keys) and the `Recoil*FracByWeight` curves; upgrade `recoil/recoil_*_frac` | `weapon_m4a1`: vertical [2.55, 2.85], lateral [-0.8, 1.05], roll [-1.5, -1.5], aim punch [0.4, 0.7], rest rate 5, 2.5 more per shot for up to 5 shots, rest delay 0.12 s, shot reset 0.5 s, additive factor 0.85. Return keys from `weapon_base`: frac 0.5, delay 0.06 s, speed 6, 0.1 more per shot, controller only 1. | **Read.** Each shot draws a kick of three angles and an aim punch fraction. The kick splits into an aim punch, which moves the bullets, and a view kick, which turns the view. The aim punch pitch then decays at a rate that grows with the shot count. The full rules are in [Recoil in the game libraries](#recoil-in-the-game-libraries). | `CINSWeapon::CreateRecoil` (`0x301cd0`), `CINSPlayer::IncrementRecoil` (`0x2879c0`), `CINSPlayer::UpdateRecoil` (`0x287370`), `CINSPlayer::UpdateRecoilKick` (`0x285d10`). Keys read by `weaponDefinition_t::InitFromKV` at `0x2d2f09` to `0x2d330c`. |
 | Sway | weapon `sway/sway_radius_stand_frac`, `sway/sway_radius_crouch_frac` and the sway curves | Not in the values file. | See the "Sway" row of [Weapons](#weapons) and [Suppression in the server library](#suppression-in-the-server-library). **Needs measurement:** how far a sway radius moves the point of aim. | `CINSPlayer::SimulateBreathing` (`0x2941d0`). |
 | Movement speeds | player `speed/speed_prone`, `speed_crouch_walk`, `speed_crouch_run`, `speed_walk`, `speed_run`, `speed_sprint`, `SprintSpeedFactorByStamina`, `frac_speed_water` | Not in the values file (the stock report is older than schema 2). | The top speed depends on the stance. Crouched: `speed_crouch_walk` when the player walks, else `speed_crouch_run`. Prone: `speed_prone`. Standing: the sprint speed when the player sprints, `speed_walk` when the player walks, else `speed_run`. The sprint speed is `speed_sprint` × the `SprintSpeedFactorByStamina` curve at the current stamina. In water the speed is multiplied by `frac_speed_water`. | `CTheaterPlayerSettings::InitFromKV` (`0x2ca830`): keys read at `0x2caa48` to `0x2cab0a`. Speed getters from `0x28d650` to `0x28d6e0`. Sprint curve in `CINSPlayer::GetSprintTopSpeed` (`0x28d6e0`). Stance choice in `CINSGameMovement::GetStanceMaxSpeed` (`0x226190`). |
 | Side and back movement | player `speed/frac_side_move`, `speed/frac_back_move`, `frac_side_step` | Not in the values file. | The side part of the movement input is multiplied by `frac_side_move` (at most 1). The back part is multiplied by `frac_back_move`. | `CINSGameMovement::CheckParameters` (`0x229b70`): `GetSideMoveFrac` at `0x229da2`, `GetSideStepFrac` at `0x22a448`, `GetBackMoveFrac` at `0x22a476`. |
@@ -757,6 +757,119 @@ A curve is a list of points (x, value). The engine reads a curve with one rule e
 | Blast damage and radius | explosives `DetonateDamage`, `DetonateDamageRadius` | `grenade_m67` and `grenade_f1`: damage 160, radius 750 | For a target at distance d from the blast, with d at least 0.1, the damage is `DetonateDamage` × (1 − d / `DetonateDamageRadius`). A target at `DetonateDamageRadius` or farther takes no damage. The falloff is linear in d. | `explosiveDefinition_t::InitFromKV` (`0x2c2250`): read at `0x2c2413` and `0x2c2435`. `CINSRules::RadiusDamage` (`0x231060`): damage / radius at `0x2310ca` to `0x2310d4`, d at `0x231407` to `0x23140b`, radius test at `0x231421`, damage at `0x23142d` to `0x23143a`. |
 | Blast through cover | explosives `DetonatePenetrationRadius` | `grenade_m67` and `grenade_f1`: 40 | The blast traces a line to each target. When the line hits the world, the code reads `DetonatePenetrationRadius`. **Needs measurement:** the damage to a target behind a wall at distances below and above the penetration radius. | `CINSRules::RadiusDamage`: trace at `0x23139d`, `CBaseDetonator::GetDetonatePenetrationRadius` called at `0x231ace`. |
 | Fuse | explosives `FuseTime`, `Cookable` | `grenade_m67` and `grenade_f1`: fuse 4, `cookable` unset. The engine default of `Cookable` is 1 (set in `explosiveDefinition_t::Clear` at `0x2c1f5e`). | When a thrown grenade is created, the engine sets its detonation for the current time plus `FuseTime` seconds. The effect of a cook is in [Throwables](#throwables-cooking-cancelling-and-death-while-armed). | `explosiveDefinition_t::InitFromKV`: `FuseTime` at `0x2c2a49`, `Cookable` at `0x2c2a6c`. `CBaseGrenade::Spawn` (`0x21c0e0`): detonation time at `0x21c28f` to `0x21c2b2`. |
+
+### Recoil in the game libraries
+
+This section gives the recoil rules as static analysis read them. The server library is `server_srv.so` (sha256 `5d7fa541…`, see above). The client library is `client.so` in `/workspace/game-libs/server/insurgency/bin/` (sha256 `a535d605…`). It has no function names, so a client function is named by its address. `client.dll` and the Windows `server.dll` hold the same key strings. All angles are in degrees. Pitch is positive down, so a kick up makes the pitch smaller.
+
+#### The keys that the libraries read
+
+`weaponDefinition_t::InitFromKV` reads the `recoil` block of a weapon at `0x2d2f09` to `0x2d330c`. A range key (`recoil_vertical_range`, `recoil_lateral_range`, `recoil_roll_range`, `recoil_aim_punch`) is two numbers, read by `ReadRecoilRange` (`0x2d0040`). A range key that is not set gives 0 and 0. A number key that is not set keeps the default from `weaponDefinition_t::Clear` (`0x2d0140`): `recoil_rest_rate` 3, `recoil_additional_rest_per_shot` 0, `recoil_shot_reset_time` 0.2, `recoil_rest_max_shots` -1 (no limit), `recoil_roll_rest_rate` 200, `recoil_rest_delay` 0, `recoil_punch_additive_factor` 1, `recoil_punch_additive_max` 0, `recoil_focus_frac` 1 and `recoil_controller_frac` 1.
+
+The theaters set `recoil_shot_max_shots` (for example 8 for `weapon_m4a1`), but no library has that string. The game ignores this key. The shot limit that the game reads is `recoil_rest_max_shots` (5 in `weapon_base`).
+
+On the server, `recoil_freeaim_frac`, `recoil_controller_frac` and the five `recoil_return_*` keys are read and then not used. The client uses `recoil_controller_frac` and the `recoil_return_*` keys (see the return below). The `third_person` block of a weapon sets `recoil_frac_aim` (default 1), `recoil_frac_cam_pitch` and `recoil_frac_cam_yaw` (default 0). An upgrade sets `recoil_lateral_frac`, `recoil_vertical_frac` and `recoil_roll_frac` (`0x2d8082` to `0x2d80d5`).
+
+#### Order of events for one shot
+
+1. `CINSWeaponBallistic::FireBullet` (`0x2f09d0`) fires the bullets first, at `0x2f0b86`. The direction of the bullets is the eye angles plus the view punch plus the aim punch (`CINSPlayer::ActualEyeAngles`, `0x285c60`). So the recoil of a shot moves the next shot, not this one.
+2. `FireBullet` then calls `CINSWeapon::CreateRecoil` (virtual call at `0x2f0bad`).
+3. `CreateRecoil` computes the scale factors, draws the kick and calls `CINSPlayer::IncrementRecoil` at `0x302229`.
+
+#### The scale factors
+
+`CreateRecoil` evaluates each `Recoil*FracByWeight` curve at the weight that the player carries (`CINSPlayer::GetWeight`). A curve is read with the rule at the top of this table. An empty curve gives 1. Call the clamp of x between 0 and 1 `clamp01(x)`. The factor f starts at the `RecoilBaseFracByWeight` value and is multiplied by each of these parts:
+
+1. Lean: 1 + (c − 1) × clamp01((|lean| − 0.01) × 1.0101). The code reads c from the `RecoilBaseFracByWeight` curve again, not from `RecoilLeanFracByWeight`. No recoil code reads the lean curve (`0x301dfe` to `0x301ee4`).
+2. Movement, when the player moves: 1 + (`RecoilMoveFracByWeight` − 1) × clamp01(speed / 180) (`0x301f01` to `0x30200e`).
+3. Stance: the curve of the stance (`RecoilStandFracByWeight`, `RecoilCrouchFracByWeight`, `RecoilProneFracByWeight`). During a stance change, the value goes linearly from the curve of the old stance to the curve of the new stance, by the stance change fraction (`0x302280` to `0x3024a3`).
+4. Low stamina, when the stamina is below its maximum: 1 + (`RecoilLowStaminaFracByWeight` − 1) × clamp01(s), where s is the fraction of the stamina that is missing (`0x302970` to `0x302aa2`).
+5. Iron sights, in iron sights or while the sights go up or down: (1 + (`RecoilIronSightFracByWeight` − 1) × i) × (1 + (`recoil_ironsight_frac` − 1) × i), where i is clamp01 of the iron sight fraction (`0x3024ec` to `0x302638`).
+6. Bipod: `RecoilBipodFracByWeight` when the bipod is deployed (`0x30264a` to `0x302711`).
+7. Focus: `recoil_focus_frac` in focus mode (`0x302716` to `0x302732`).
+
+Then the code makes three factors: the vertical factor fv = f, the lateral factor fl = f and the roll factor fr = 1. For each upgrade on the weapon (up to 9), fv is multiplied by the upgrade's `recoil_lateral_frac`, fl by its `recoil_vertical_frac` and fr by its `recoil_roll_frac` (`0x302778` to `0x3027e4`). The names look swapped, but this is what the code does. Each factor is then clamped between 0 and the `RecoilMaxFracByWeight` value (1 if that curve is empty) at `0x302030` to `0x302063`.
+
+#### The kick of one shot
+
+`CreateRecoil` takes five draws from `SharedRandomFloat` (`0x36a890`), in this order. Each draw is uniform between the two numbers of the key:
+
+1. V from `recoil_vertical_range` (name `INSRecoilVert`). The vertical kick is V × fv.
+2. L from `recoil_lateral_range` (name `INSRecoilLat`). The lateral kick is L × fl.
+3. R from `recoil_roll_range` (name `INSRecoilRoll`). The roll kick is R × fr.
+4. a from `recoil_aim_punch` (name `INSAimPunch`), then clamped between 0 and 1.
+5. o from -1 to -0.5 (name `INSWeaponAimOffset`).
+
+`SharedRandomFloat` takes its seed from the random seed of the user command and the name. A puppet's commands have a random seed of 0 (see Spread above), so every shot of a puppet gets the same five values.
+
+`IncrementRecoil` (`0x2879c0`) then splits the kick (P, Y, R) = (V × fv, L × fl, R × fr):
+
+1. Lean: while the player leans, the code turns (P, Y) and the offset in the plane of the screen by the lean angle (`VectorRotate` calls at `0x287aa8` and `0x287ad9`).
+2. Aim punch pitch, the part that moves the bullets: new = clamp(k × old − P × a, −89, 89), where old is the aim punch pitch now and k is `recoil_punch_additive_factor`. If `recoil_punch_additive_max` is above 0, the carried part k × old is limited to −max at the least. In third person, P × a is also multiplied by `recoil_frac_aim` (`0x287b4e` to `0x287be3`).
+3. Aim punch roll: set to clamp(−R, −8, 8). The aim punch yaw does not change. So the lateral kick does not move the bullets directly.
+4. Offset: the code subtracts (o, 0, 0) from a position offset of the eye, clamped to ±5 forward and ±8 on the other axes (`0x287c25` to `0x287c8a`). `CINSPlayer::CalcPlayerPunchOffset` (`0x284fe0`) uses it for the view position, not for the angles.
+5. View kick, the part that turns the view: KP = (1 − a) × P and KY = (1 − a) × Y. In third person, KP = `recoil_frac_cam_pitch` × P and KY = `recoil_frac_cam_yaw` × Y (`0x287cbe` to `0x287ce6`). For a bot, KP is also multiplied by the cvar `bot_recoil_multiplier` (default 0.8). KY is not (`0x2880c0`).
+6. The kick time is set to 0.1 s (`0x287cff`). A new shot replaces KP, KY and the kick time. It does not add to them.
+7. The shot count goes up by 1, and the time of the last shot is set to the current time (`0x287d09` to `0x287d47`).
+
+#### The view kick on each tick
+
+`CINSPlayer::PreThink` calls `CINSPlayer::UpdateRecoil` at `0x684e73` and `CINSPlayer::UpdateRecoilKick` at `0x684e7b`, once each tick. `UpdateRecoilKick` (`0x285d10`) runs while the kick time T is above 0:
+
+1. s = 10 × min(frame time, T), and w = s × (2 − s).
+2. The view pitch goes down by KP × w and the view yaw by KY × w (`CINSPlayer::SnapEyeAngles`). So the view turns up by KP × w and to the side by KY × w.
+3. T goes down by the frame time.
+
+At 64 ticks a second, w is 0.2881 for a full tick. A single shot gets 7 ticks (6 full ticks and one of 0.00625 s, w = 0.1211). The total turn is 1.8496 × (KP, KY), not 1 × (KP, KY). During a burst with a cycle of 6 ticks (`weapon_m4a1`), the next shot replaces the kick after 6 ticks. Each shot then turns the view by 1.7285 × (KP, KY), and the last shot by 1.8496 × (KP, KY). The client runs the same step on each frame at `0x298070` in `client.so`, with its own frame time, and sets the view angles through the engine.
+
+A human player's flags at offsets `0xf69` and `0xf6a` of the player (not identified) can skip the view kick (`0x287d60`, `0x285e00`). A bot always gets it.
+
+#### The decay of the aim punch
+
+`UpdateRecoil` (`0x287370`) runs on each tick with a frame time above 0. Let n be the shot count and t the time since the last shot. The weapon gives these values (`CINSWeapon`, at `0x2f7ee0` to `0x2f7fba`). Without a weapon, the code uses 18, 200, 0.1 and 0.
+
+- The rate r(n) = `recoil_rest_rate` if n ≤ 1. Otherwise r(n) = `recoil_rest_rate` + `recoil_additional_rest_per_shot` × min(n, `recoil_rest_max_shots`). A limit of 0 or less means no limit.
+- The delay D = `recoil_rest_delay`.
+- The reset time S = `recoil_shot_reset_time`.
+
+On each tick:
+
+1. If t ≥ D, the step is r(n) × frame time × max(1, (t − D) × n). The aim punch pitch moves to 0 by this step and stops at 0. The first two axes of the eye offset move to 0 by the same step.
+2. If t ≥ D, n > 0 and t ≥ D + S, the shot count goes back to 0.
+3. On every tick, also before D, the aim punch roll moves to 0 at `recoil_roll_rest_rate` × frame time, and the third axis of the eye offset at r(n) × frame time.
+
+For `weapon_m4a1`, D is 0.12 s. Its shots are 6 ticks (0.094 s) apart, so the aim punch does not decay during a burst. After the burst, it decays at r(n) = 5 + 2.5 × min(n, 5) degrees a second (17.5 after 5 or more shots), times the factor max(1, (t − D) × n). The shot count resets 0.62 s after the last shot.
+
+`CINSGameMovement::DecayPunchAngle` (`0x227da0`) decays only the view punch, not the aim punch.
+
+#### The return of the view (client only)
+
+The server never returns the view after a kick. The client does, in `client.so`:
+
+1. On each shot (`0x299688` to `0x2996ec`), the client stores the return fraction `recoil_return_frac` and the return speed `recoil_return_speed` + `recoil_return_speed_per_shot` × n. If an amount to return is already stored and no return start time is set, the start time becomes the current time + `recoil_return_delay`.
+2. On each frame of the view kick (`0x298100` to `0x298119`), the amount to return grows by the return fraction × KP × w.
+3. When the kick time is over and the current time is at or after the start time, the amount moves to 0 at the return speed × frame time. The view pitch moves down by the same step (`0x298186` to `0x298236`). When the amount and the kick are both 0, the start time is cleared.
+
+So the return brings back only the pitch, and only `recoil_return_frac` of the pitch that the kick added. If `recoil_return_controller_only` is set, the client stores new return values only when an engine check at `0x2998d5` is true. The same check turns on `recoil_controller_frac`, which scales KP and KY (`0x299637`), so it is very likely the check for a game controller. `weapon_base` sets `recoil_return_controller_only` to 1. So a player with a mouse gets no return, and a bot on the server gets none either. The client cvar `cl_recoil_return_debug` prints these values.
+
+#### What the read did not settle
+
+- The puppet plugin sets the view angles of each command. If it sets them from its own aim and not from the current view, it undoes the view kick on each tick. Then only the aim punch moves the puppet's bullets. A puppet run that logs the view angles of each shot would answer this. The check with the game client below does not.
+- The client check at `0x2998d5` is very likely the game controller check, but it is not named in the library.
+- The flags at `0xf69` and `0xf6a` that can skip the view kick of a human player are not identified.
+- The swap of the upgrade fractions and the lean factor that reads the base curve are what the code does. They look like mistakes in the game, and an engine check with an upgrade or a lean would show them.
+- The values of the five draws for seed 0 are not computed here. A puppet run gives V and a from its first shot, because every shot of a puppet draws the same values.
+
+#### Expected values for the check
+
+The values are for a puppet (a bot) that stands still, in first person, with no iron sights, no lean and no upgrade, and with empty `Recoil*FracByWeight` curves (so every factor is 1). Each shot of a puppet has the same V, L and a. For `weapon_m4a1` (6 ticks between shots, k = 0.85, no additive maximum):
+
+- Aim punch pitch after shot j of the burst: −a × V × (1 − 0.85^j) / 0.15. Shot 1 gives −a × V, which lies between −1.995 and −1.02 degrees. A long burst goes to −6.67 × a × V.
+- The aim punch yaw stays 0. The aim punch roll is +1.5 after each shot (R = −1.5).
+- If the view kick is not undone by the plugin, each shot except the last turns the view up by 0.8 × (1 − a) × V × 1.7285 and sideways by (1 − a) × L × 1.7285. The last shot uses 1.8496 instead of 1.7285. The view does not come back after the burst.
+- After the burst, the aim punch pitch is constant for 0.12 s. Then it goes to 0 at r(n) × max(1, (t − 0.12) × n) degrees a second.
+
+A human player with a mouse gets the same values without the factor 0.8. The operator's check with the game client uses the debug lines of `sv_recoil_debug`. Its expected values are in the operator issue for this check.
 
 ## Health and damage
 
@@ -775,7 +888,7 @@ A curve is a list of points (x, value). The engine reads a curve with one rule e
 
 | Mechanic | What it does | Source | Map evaluation | Decision |
 |---|---|---|---|---|
-| Recoil | Recoil grows by 2.5 per shot for up to 5 shots, and resets after 0.3 s. Stance and weight scale it (`Recoil*FracByWeight`). | theater weapon: `recoil/recoil_additional_rest_per_shot`, `recoil_rest_max_shots`, `recoil_shot_reset_time`. | no | **Later.** The kill rate folds recoil in. Per-weapon recoil comes with the loadout stage. |
+| Recoil | Each shot kicks the aim up and to the side, and the kick builds up during a burst. Stance, weight, iron sights, the bipod and upgrades scale it. The aim comes back after the burst. | theater weapon: `recoil/*`. The formula is in [Recoil in the game libraries](#recoil-in-the-game-libraries). | no | **Later.** The kill rate folds recoil in. Per-weapon recoil comes with the loadout stage. |
 | Sway | The aim wanders. The radius is 0.2 in prone, 0.4 crouched and 1.0 standing, and it grows with low stamina, speed and suppression. Suppression multiplies the radius by 1 + 0.02 × level (1.0 at level 0, 3.0 at level 100) and the sway speed by 1 + 0.005 × level (see [Suppression in the server library](#suppression-in-the-server-library)). | theater weapon: `sway/sway_radius_*_frac`, `SwayRadiusByStamina`, `SwayRadiusFracBySpeed`, `SwayRadiusBySuppression`, `SwaySpeedBySuppression`. Server library: `CINSPlayer::SimulateBreathing`. | no | **Later** for stamina and speed. Stance factors in the engagement model stand in for them. **In before policy training** for the suppression part (owner, 2026-12-04). |
 | Accuracy by stance and movement | Same keys as sway and recoil. Moving makes the aim worse. | theater weapon: see above. | slightly | **In** for stance (the model has stand and crouch). **Later** for movement. |
 | Suppression | Incoming fire raises a suppression level from 0 to 100. An enemy bullet counts when its path passes within 64 units of the player's head (a near miss or a hit). It adds `SuppressionIncrement` (60 in the base ammo) × (1 − resistance) × (1 − d²/4096), where d is that distance. A player resists by 0.15 and recovers at 25 per second. Bots get suppression by the same rule as players. The level worsens sway (radius up to 3 times at 100). Humans also see a screen effect. | theater player: `suppression/suppression_resistance`, `suppression_recovery_rate`. theater ammo: `default_m16a1/SuppressionIncrement`. Server library: see [Suppression in the server library](#suppression-in-the-server-library). | yes (long open lanes) | **In before policy training** (owner, 2026-12-04). It stays later for the ranking test. The screen effect is a perception effect for humans: **not modeled**. |
