@@ -114,6 +114,36 @@ class StageMemory(unittest.TestCase):
             result.stdout,
         )
 
+    def _run_with_container(self, mib: int, budget: str, command: list[str]) -> subprocess.CompletedProcess[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            docker = pathlib.Path(tmp) / "docker"
+            docker.write_text(f"#!/bin/sh\necho 'stage-sim {mib}MiB / 12GiB'\n")
+            docker.chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{tmp}:{os.environ['PATH']}",
+                "MEMORY_CGROUP_DIR": str(self.cgroup),
+                "MEMORY_SAMPLE_AFTER": "1",
+                "MEMORY_SAMPLE_EVERY": "1",
+                "MEMORY_GATE_SETTLE": "0",
+                "MEMORY_GATE_DIR": str(self.cgroup / "gate"),
+                "MEMORY_STAGE_BUDGET_MIB": budget,
+            }
+            return subprocess.run([str(SCRIPT), "sim", *command], env=env, capture_output=True, text=True)
+
+    def test_a_stage_over_its_memory_budget_fails_and_names_the_running_test(self) -> None:
+        command = ["sh", "-c", 'echo "tests/sim/test_x.py::test_big" > "$MAPGEN_CURRENT_TEST_FILE"; sleep 3']
+        result = self._run_with_container(3073, "3072", command)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(
+            "over its memory budget of 3072 MiB: 3073 MiB while running tests/sim/test_x.py::test_big", result.stdout
+        )
+
+    def test_a_stage_at_exactly_its_memory_budget_passes(self) -> None:
+        result = self._run_with_container(3072, "3072", ["sleep", "2"])
+        self.assertEqual(result.returncode, 0)
+        self.assertNotIn("memory budget", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

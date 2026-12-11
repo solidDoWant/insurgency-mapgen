@@ -21,6 +21,11 @@
 # memory), so a run stopped by a timeout still shows the finished stages' lines in their logs. When
 # STAGE_TABLE_FILE is set, the line is also appended to that file.
 #
+# No stage may use more than MEMORY_STAGE_BUDGET_MIB (default 6144) of the pod's memory. The sampler
+# notes the first sample over it and the test pytest had last started (tests/conftest.py writes it to
+# MAPGEN_CURRENT_TEST_FILE); when the command ends, a stage that went over fails and names that test.
+# With several pytest workers the named test is one of those running at the time.
+#
 # When the command fails, the `FAILED`/`ERROR` test lines pytest recorded are repeated last.
 #
 # Usage: scripts/ci/stage-memory.sh LABEL COMMAND [ARGS...]
@@ -45,6 +50,12 @@ cpu_usec() {
 cpu_start=$(cpu_usec)
 wall_start=$SECONDS
 
+over_file=$(mktemp)
+rm -f "$over_file"
+current_test_file=$(mktemp)
+export MAPGEN_CURRENT_TEST_FILE=$current_test_file
+budget_mib=${MEMORY_STAGE_BUDGET_MIB:-6144}
+
 # Every MEMORY_SAMPLE_EVERY seconds (default 10) one line is printed with the
 # memory of each stage container and their sum, and the highest sum seen so
 # far, so a log cut short by an out-of-memory kill still shows who peaked.
@@ -61,6 +72,10 @@ if [ "${MEMORY_SAMPLE_EVERY:-10}" != 0 ] && command -v docker >/dev/null 2>&1; t
 				END { printf "%d%s", sum, list }')
 			total=${line%% *}
 			if [ "${total:-0}" -gt "$best" ] 2>/dev/null; then best=$total; fi
+			own=$(printf '%s\n' "${line#* }" | tr ' ' '\n' | sed -n "s/^stage-$label=//p" | head -n 1)
+			if [ "${own:-0}" -gt "$budget_mib" ] 2>/dev/null && [ ! -e "$over_file" ]; then
+				printf '%s MiB while running %s\n' "$own" "$(head -n 1 "$current_test_file" 2>/dev/null)" >"$over_file"
+			fi
 			echo "::: memory during $label: total ${line%% *} MiB (peak so far $best MiB): ${line#* }"
 			sleep "${MEMORY_SAMPLE_EVERY:-10}"
 		done
@@ -103,6 +118,11 @@ fi
 if [ "$peak_mib" != - ]; then
 	printf '::: peak memory of %s: %s MiB\n' "$label" "$peak_mib"
 fi
+if [ -s "$over_file" ]; then
+	printf '::: stage %s went over its memory budget of %s MiB: %s\n' "$label" "$budget_mib" "$(cat "$over_file")"
+	if [ "$status" -eq 0 ]; then status=1; fi
+fi
+rm -f "$over_file" "$current_test_file"
 # At most 10 lines, so they fit in the kept tail.
 if [ "$status" -ne 0 ] && [ -r "$failed_file" ]; then
 	head -n 10 "$failed_file" | cut -c 1-200

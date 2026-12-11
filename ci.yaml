@@ -50,8 +50,8 @@ stages:
   # Memory: on a push run every test stage starts at once in one pod, under the dind sidecar's
   # 12 GiB limit, and each pytest-xdist worker is its own JAX process with its own compiled code.
   # With 2 to 4 workers per stage a master run peaked at 12.1 GiB and the sidecar was OOM-killed.
-  # So the push `run` lines give each stage few workers: 2 for the longest stages (`sim-3`,
-  # `sim-4`, which set the run's length) and for `sim` and `unit`, 1 for the others, 2 for `solve`
+  # So the push `run` lines give each stage few workers: 2 for the longest stages (`sim-4`, and `sim-3` until its heaviest file took 5.3 GiB alone; it has 1 now,
+  # which set the run's length) and for `sim` and `unit`, 1 for the others, 2 for `solve`
   # (no JAX), 2 for `sim-pipeline` (each of its workers and the smoke test is a JAX process of about 0.9 GiB; with 2 workers the stage peaked at 4.9 GiB, with 4 workers at 10.1 GiB). `sim` and `sim-5` split the old `sim` files and run 1 worker each, so each part has about half its old peak. The aim is a peak under 9 GiB. A pull request
   # runs few tests per stage (the fast lane), so its `run-pull-request` lines keep their counts.
   lint:
@@ -130,7 +130,8 @@ stages:
       - "uv.lock"
   sim-3:
     # A group of `sim`'s test files (SIM_3_TESTS in the Makefile), run beside it. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-3 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-3" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=2 ./scripts/ci/stage-memory.sh sim-3 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-3 make test-sim-3-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-3 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    # A push run uses 1 worker: with 2, the heaviest file (test_aimexam.py, about 5.3 GiB alone) and another file made the stage reach 7.5 GiB and the dind sidecar ran out of memory.
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-3 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-3" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-3 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-3 make test-sim-3-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-3 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request skips it (no label changes that).
     run-pull-request: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-3 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-3" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=2 ./scripts/ci/stage-memory.sh sim-3 timeout -s INT -k 10 1800 ./scripts/ci/fast-lane.sh sim-3 make test-sim-3-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-3 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
