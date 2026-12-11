@@ -38,7 +38,7 @@ from mapgen.sim.curriculum import THROW_KINDS
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, Action, Episode, scripted_policy
 from mapgen.sim.level0env import Level0Config
-from mapgen.sim.trainer import FEATURES, TrainConfig, Trainer, _State, restore_checked
+from mapgen.sim.trainer import FEATURES, TrainConfig, Trainer, _State, activation_function, restore_checked
 
 ACTIONS = 4
 THROW_FEATURES = 3 + len(GRENADES) + len(GEOMETRIES)
@@ -127,11 +127,14 @@ class GrenadeEnvironment:
         """The hidden layer of the level-0 actor for the throw `x` written into the start of its input."""
         padded = jnp.zeros((x.shape[0], FEATURES), jnp.float32).at[:, : x.shape[1]].set(x)
         layers = level0["params"]
-        dense = linen.Dense(self.config.hidden)
-        h: Any = dense.apply({"params": layers["Dense_0"]}, padded)
-        h = linen.tanh(h)
-        out: Any = dense.apply({"params": layers["Dense_1"]}, h)
-        return linen.tanh(out)
+        act = activation_function(self.config.activation)
+        h: Any = padded
+        for i in range(self.config.depth):
+            h = linen.Dense(self.config.hidden).apply({"params": layers[f"Dense_{i}"]}, h)
+            if self.config.layer_norm:
+                h = linen.LayerNorm().apply({"params": layers[f"LayerNorm_{i}"]}, h)
+            h = act(h)
+        return h
 
     def _apply(self, params: Any, x: Any) -> tuple[Any, Any]:
         trunk = jax.lax.stop_gradient(self._trunk(params["level0"], x))

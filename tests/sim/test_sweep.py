@@ -287,3 +287,15 @@ def test_only_the_movement_stage_leaves_the_target_out(tmp_path: Path) -> None:
     aim = Trainer(tmp_path / "a", TrainConfig(hidden=8, rollout_episodes=4, episode_seconds=1.0))
     assert movement.env.with_target is False
     assert aim.env.with_target is True
+
+
+def test_the_space_offers_the_network_shape_and_entropy_choices_in_every_stage() -> None:
+    space = load_space()
+    assert space["activation"].values == ("tanh", "silu")
+    assert space["layer_norm"].values == (False, True)
+    assert space["depth"].values == (2, 3)
+    assert space["hidden"].values == (64, 128, 256)
+    assert space["entropy_coef"].values == (0.0, 0.001, 0.01)
+    for name in ("activation", "layer_norm", "depth", "hidden", "entropy_coef"):
+        assert space[name].stages is None
+        assert space[name].kind == "choice"
