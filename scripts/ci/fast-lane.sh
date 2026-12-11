@@ -6,7 +6,10 @@
 # file, or is skipped when none does; the `scripts` stage is skipped. `master` runs
 # every stage; no label gives a pull request a full run.
 #
-# Usage: scripts/ci/fast-lane.sh STAGE FULL-COMMAND [ARGS...]
+# A split stage's COMMAND is the memory gate around `make test-selected-py`; it starts, and waits for
+# memory, only when the stage has files to run.
+#
+# Usage: scripts/ci/fast-lane.sh STAGE COMMAND [ARGS...]
 set -u
 
 stage=$1
@@ -30,7 +33,10 @@ if [ "$stage" != unit ]; then
   [ "$count" -ge "$cap" ] || cap=$count
   echo "fast-lane: $stage runs only the test files that reach the changed files ($cap workers):"
   echo "$selected"
-  exec make test-selected-py PYTEST_WORKERS="$cap" PYTEST_DIST=loadgroup TESTS="${selected//$'\n'/ }"
+  # The rest of the command line (the memory gate and `make test-selected-py`) runs only now, so a
+  # stage that is skipped never waits for memory.
+  export PYTEST_WORKERS="$cap" PYTEST_DIST=loadgroup TESTS="${selected//$'\n'/ }"
+  exec "$@"
 fi
 
 selected=$(python3 -m tests.ci.select_tests origin/master) || exit 1

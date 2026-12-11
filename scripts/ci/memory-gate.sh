@@ -10,7 +10,7 @@
 # running stage keeps a file `run.LABEL` with its expected MiB, touched every
 # few seconds; each waiting stage keeps `wait.LABEL`. A file not touched for
 # MEMORY_GATE_STALE seconds (default 60) belongs to a dead stage and is ignored.
-# The biggest waiting stage goes first; ties go to the label that sorts first. A smaller stage
+# The stage named by MEMORY_GATE_FIRST, when set, goes before all others; then the biggest waiting stage goes first; ties go to the label that sorts first. A smaller stage
 # that fits beside the running stages does not wait for a bigger one that does not: the pod
 # would sit idle. While a stage waits it logs one line a minute (MEMORY_GATE_LOG_EVERY seconds)
 # with the budget and what runs now.
@@ -49,6 +49,8 @@ mine=${MEMORY_EXPECTED_MIB:-$(expected_mib "$label")}
 dir=${MEMORY_GATE_DIR:-.ci-memory-gate}
 stale=${MEMORY_GATE_STALE:-60}
 poll=${MEMORY_GATE_POLL:-2}
+# A stage named here goes before the others (a pull request run sets it to `unit`, the one that always runs).
+first=${MEMORY_GATE_FIRST:-}
 
 limit=${MEMORY_POD_LIMIT_MIB:-12288}
 max=$(cat "${MEMORY_CGROUP_DIR:-/sys/fs/cgroup}/memory.max" 2>/dev/null || true)
@@ -86,6 +88,8 @@ take_lock() {
 
 # Give the other stages a moment to register, so the biggest really goes first.
 sleep "${MEMORY_GATE_SETTLE:-3}"
+mykey=$mine
+[ "$label" != "$first" ] || mykey=$((mine + 1000000))
 echo "$mine" >"$dir/wait.$label"
 started=$SECONDS
 last_log=$SECONDS
@@ -95,7 +99,7 @@ while true; do
 	running_list=$(live run)
 	running=$(printf '%s\n' "$running_list" | awk '{ s += $1 } END { print s + 0 }')
 	# Waiting stages that go before this one and are about to start (they fit now, or the pod is empty).
-	ahead=$(live wait | awk -v m="$mine" -v l="$label" -v r="$running" -v b="$budget" '($1 > m || ($1 == m && $2 < l)) && (r == 0 || r + $1 <= b) { n++ } END { print n + 0 }')
+	ahead=$(live wait | awk -v mk="$mykey" -v l="$label" -v r="$running" -v b="$budget" -v first="$first" '{ k = $1 + ($2 == first ? 1000000 : 0) } (k > mk || (k == mk && $2 < l)) && (r == 0 || r + $1 <= b) { n++ } END { print n + 0 }')
 	# An empty pod admits the first stage even when it is over the budget; otherwise any stage
 	# that fits beside the running ones starts.
 	if [ "$ahead" -eq 0 ] && { [ "$running" -eq 0 ] || [ "$((running + mine))" -le "$budget" ]; }; then
