@@ -4028,10 +4028,13 @@ public void MeasureAimRangeDamage(int victim, int attacker, int inflictor, float
     // the aim_range line skips it and still reads the shot.
     LogToGame("mapgen_puppet aim_range_mode stance=%s speed=%.1f sights=%d",
         STANCE_NAMES[g_rangeFireStance], g_rangeFireSpeed, g_rangeFireSights);
-    LogToGame("mapgen_puppet aim_range uid=%d weapon=%s distance=%d drawn=%.3f,%.3f pos=%.2f,%.2f,%.2f eye=%.2f,%.2f,%.2f fire_eye=%.2f,%.2f,%.2f view=%.2f,%.2f t=%.2f",
+    LogToGame("mapgen_puppet aim_range uid=%d weapon=%s distance=%d drawn=%.3f,%.3f pos=%.2f,%.2f,%.2f eye=%.2f,%.2f,%.2f view=%.2f,%.2f t=%.2f",
         GetClientUserId(attacker), g_tryWeapon[t], g_rangeDistance[wall], g_rangeOffset[shot][0], g_rangeOffset[shot][1],
-        damagePosition[0], damagePosition[1], damagePosition[2], eye[0], eye[1], eye[2],
-        g_rangeFireEye[0], g_rangeFireEye[1], g_rangeFireEye[2], g_rangeView[0], g_rangeView[1], RoundTime());
+        damagePosition[0], damagePosition[1], damagePosition[2], eye[0], eye[1], eye[2], g_rangeView[0], g_rangeView[1],
+        RoundTime());
+    // The eye the bullet left from, read at the press before the command moved the puppet. It has a
+    // line of its own, after the shot's line: a reader that does not know it skips it.
+    LogToGame("mapgen_puppet aim_range_fire eye=%.2f,%.2f,%.2f", g_rangeFireEye[0], g_rangeFireEye[1], g_rangeFireEye[2]);
     LogToGame("mapgen_puppet aim_range_tick weapon=%s distance=%d fire_tick=%d tick=%d",
         g_tryWeapon[t], g_rangeDistance[wall], g_rangeFireTick, GetGameTickCount());
 }

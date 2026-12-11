@@ -243,7 +243,9 @@ def _moving_line(distance: float, drawn: tuple[float, float], fire_y: float, str
         "L 12/03/2026 - 10:00:00: mapgen_puppet aim_range_mode stance=stand speed=60.0 sights=0\n"
         f"L 12/03/2026 - 10:00:00: mapgen_puppet aim_range uid=2 weapon=weapon_m4a1 distance={distance:.1f}"
         f" drawn={drawn[0]:.4f},{drawn[1]:.4f} pos={pos[0]:.4f},{pos[1]:.4f},{pos[2]:.4f}"
-        f" eye=0.00,{strike_y:.2f},64.00 fire_eye=0.00,{fire_y:.2f},64.00 view=0.00,0.00 t=1.25"
+        f" eye=0.00,{strike_y:.2f},64.00 view=0.00,0.00 t=1.25\n"
+        f"L 12/03/2026 - 10:00:00: mapgen_puppet aim_range_fire eye=0.00,{fire_y:.2f},64.00\n"
+        "L 12/03/2026 - 10:00:00: mapgen_puppet aim_range_tick weapon=weapon_m4a1 distance=250 fire_tick=9 tick=9"
     )
 
 
@@ -262,18 +264,27 @@ def test_the_measured_angle_runs_from_the_eye_the_bullet_left_from() -> None:
 
 def test_a_line_without_the_fire_eye_takes_the_angle_from_the_strike_eye() -> None:
     shots = [
-        _moving_line(250.0, d, fire_y=side, strike_y=2.0 * side).replace(f" fire_eye=0.00,{side:.2f},64.00", "")
+        "\n".join(
+            line
+            for line in _moving_line(250.0, d, fire_y=side, strike_y=2.0 * side).split("\n")
+            if "aim_range_fire" not in line
+        )
         for d, side in zip(DRAWS, (1.0, -1.0, 1.0, -1.0), strict=True)
     ]
-    assert all("fire_eye" not in shot for shot in shots)
     groups: list[dict[str, Any]] = _read(shots)["groups"]  # type: ignore[assignment]
     (group,) = groups
     # One unit off at 250 units is about 0.23 degrees, alternating in sign.
     assert group["yaw"]["residual_std"] == pytest.approx(math.degrees(1.0 / 250.0), abs=0.002)
 
 
-@pytest.mark.parametrize("bad", ["fire_eye=1,2", "fire_eye=1,2,x", "fire_eye=1,2,inf"])
-def test_a_malformed_fire_eye_stops_the_read_and_names_the_line(bad: str) -> None:
-    shot = _moving_line(250.0, (1.0, 1.0), fire_y=1.0, strike_y=2.0).replace("fire_eye=0.00,1.00,64.00", bad)
-    with pytest.raises(AimRangeError, match="line 2: fire_eye"):
+@pytest.mark.parametrize("bad", ["eye=1,2", "eye=1,2,x", "eye=1,2,inf", "eye=1,2,3 t=1"])
+def test_a_malformed_fire_line_stops_the_read_and_names_the_line(bad: str) -> None:
+    shot = _moving_line(250.0, (1.0, 1.0), fire_y=1.0, strike_y=2.0).replace("fire eye=0.00,1.00,64.00", f"fire {bad}")
+    with pytest.raises(AimRangeError, match="line 3: "):
         _read([shot])
+
+
+def test_a_fire_line_without_a_shot_right_before_it_stops_the_read() -> None:
+    mode, shot, fire, tick = _moving_line(250.0, (1.0, 1.0), fire_y=1.0, strike_y=2.0).split("\n")
+    with pytest.raises(AimRangeError, match="line 4: aim_range_fire line without an aim_range line"):
+        _read([mode, shot, tick, fire])

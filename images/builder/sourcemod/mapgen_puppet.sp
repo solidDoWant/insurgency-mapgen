@@ -523,6 +523,13 @@ public void OnPluginStart()
             PrepSDKCall_AddParameter(SDKType_PlainOldData, SDKPass_Plain);
             g_forceChangeTeam = EndPrepSDKCall();
         }
+        StartPrepSDKCall(SDKCall_Static);
+        if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "MD5_PseudoRandom"))
+        {
+            PrepSDKCall_AddParameter(SDKType_PlainOldData, SDKPass_Plain);
+            PrepSDKCall_SetReturnInfo(SDKType_PlainOldData, SDKPass_Plain);
+            g_md5PseudoRandom = EndPrepSDKCall();
+        }
         StartPrepSDKCall(SDKCall_Player);
         if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CBasePlayer::ProcessUsercmds"))
         {
@@ -541,13 +548,6 @@ public void OnPluginStart()
             PrepSDKCall_AddParameter(SDKType_Vector, SDKPass_ByRef, _, VENCODE_FLAG_COPYBACK);
             PrepSDKCall_AddParameter(SDKType_Bool, SDKPass_Plain);
             g_findMuzzle = EndPrepSDKCall();
-        }
-        StartPrepSDKCall(SDKCall_Static);
-        if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "MD5_PseudoRandom"))
-        {
-            PrepSDKCall_AddParameter(SDKType_PlainOldData, SDKPass_Plain);
-            PrepSDKCall_SetReturnInfo(SDKType_PlainOldData, SDKPass_Plain);
-            g_md5PseudoRandom = EndPrepSDKCall();
         }
         DamagePrepare(conf);
         delete conf;

@@ -910,9 +910,27 @@ def test_the_aim_range_line_logs_the_eye_read_at_the_trigger_press() -> None:
     assert press < act.index("GetClientEyePosition(client, g_rangeFireEye);")
     damage = _function(measure, "MeasureAimRangeDamage")
     line = re.search(r'LogToGame\("(mapgen_puppet aim_range [^"]*)"', damage)
+    fire = re.search(r'LogToGame\("(mapgen_puppet aim_range_fire [^"]*)", (.*)\);', damage)
+    tick = re.search(r'LogToGame\("mapgen_puppet aim_range_tick ', damage)
     assert line is not None
-    assert "fire_eye=%.2f,%.2f,%.2f" in line.group(1)
-    assert "g_rangeFireEye[0], g_rangeFireEye[1], g_rangeFireEye[2], g_rangeView[0]" in damage
+    assert fire is not None
+    assert tick is not None
+    # The fire line comes after the shot's line, which an older reader then still takes, and before
+    # the tick line.
+    assert line.start() < fire.start() < tick.start()
+    assert fire.group(2) == "g_rangeFireEye[0], g_rangeFireEye[1], g_rangeFireEye[2]"
+    # The reader takes the logged line: the angle runs from the fire eye.
+    shot = line.group(1) % (2, "weapon_m4a1", 250, 0.0, 0.0, 250.0, 0.0, 64.0, 0.0, 9.0, 64.0, 0.0, 0.0, 1.0)
+    document = read_aim_range(
+        [
+            "L 12/05/2026 - 10:00:00: mapgen_puppet aim_range_mode stance=stand speed=0.0 sights=0",
+            f"L 12/05/2026 - 10:00:00: {shot}",
+            f"L 12/05/2026 - 10:00:00: {fire.group(1) % (0.0, 0.0, 64.0)}",
+        ]
+    )
+    groups: list[dict[str, object]] = document["groups"]  # type: ignore[assignment]
+    (group,) = groups
+    assert group["shots"] == 1
 
 
 def test_the_plugin_wraps_every_angle_into_minus_180_exclusive_to_180_inclusive() -> None:
@@ -2072,7 +2090,7 @@ def test_the_aim_range_test_turns_each_shot_by_the_drawn_offset_and_logs_a_line_
     damage = _function(measure, "MeasureAimRangeDamage")
     line = re.search(r'LogToGame\("(mapgen_puppet aim_range [^"]*)"', damage)
     assert line is not None
-    values = (2, "weapon_m4a1", 250, 1.5, -0.5, 6.54, 250.0, 64.0, 0.0, 0.0, 64.0, 0.0, 0.0, 64.0, 0.0, 90.0, 1.0)
+    values = (2, "weapon_m4a1", 250, 1.5, -0.5, 6.54, 250.0, 64.0, 0.0, 0.0, 64.0, 0.0, 90.0, 1.0)
     logged = line.group(1) % values
     mode = re.search(r'LogToGame\("(mapgen_puppet aim_range_mode [^"]*)"', damage)
     assert mode is not None
