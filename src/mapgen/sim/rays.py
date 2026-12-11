@@ -115,9 +115,13 @@ def cast(
         (_, _, low, far), _ = jax.lax.scan(body, init, reach)
         return far, low - start
 
-    stand, floor = jax.vmap(lambda d: one(d, heights[0]))(directions)
+    # Both stances march in one batch: one loop of 2 * rays lanes, not a loop per stance.
+    lanes = jnp.concatenate([directions] * heights.shape[0])
+    lane_heights = jnp.repeat(heights, directions.shape[0])
+    far, low = jax.vmap(one)(lanes, lane_heights)
+    stand, floor = far[: directions.shape[0]], low[: directions.shape[0]]
     if heights.shape[0] > 1:
-        crouch, _ = jax.vmap(lambda d: one(d, heights[1]))(directions)
+        crouch = far[directions.shape[0] :]
         low_run = jnp.maximum(crouch - stand, 0.0) / RANGE
     else:
         low_run = jnp.zeros_like(stand)
