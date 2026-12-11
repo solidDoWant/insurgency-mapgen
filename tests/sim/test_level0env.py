@@ -10,6 +10,7 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, STRAFE_SHOOT
 from mapgen.sim.level0env import (
@@ -26,6 +27,9 @@ from mapgen.sim.level0env import (
 )
 from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.micromaps import is_holdout, micro_map, micro_maps, split
+
+# Each test compiles its own loops; kept until the module ends they pile up.
+pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
 
 SMALL = Level0Config(batch=8, episode_seconds=1.0, map_seeds=2)
 
