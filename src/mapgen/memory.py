@@ -24,6 +24,23 @@ def _read_int(path: Path) -> int | None:
     return int(text) if text.isdigit() else None
 
 
+def process_memory_bytes(status: Path = Path("/proc/self/status")) -> dict[str, int]:
+    """The process's resident memory in bytes: `rss_bytes` (all of it) and `rss_anon_bytes` (without the file
+    pages, which the kernel can drop). Empty where the file or the lines are missing."""
+    try:
+        lines = status.read_text().splitlines()
+    except OSError:
+        return {}
+    names = {"VmRSS": "rss_bytes", "RssAnon": "rss_anon_bytes"}
+    found: dict[str, int] = {}
+    for line in lines:
+        name, _, rest = line.partition(":")
+        fields = rest.split()
+        if name in names and fields and fields[0].isdigit():
+            found[names[name]] = int(fields[0]) * 1024
+    return found
+
+
 def cgroup_free_bytes(cgroup: Path = CGROUP) -> int | None:
     """`memory.max` minus `memory.current` of the cgroup, or None without a limit (`max`) or a cgroup."""
     limit = _read_int(cgroup / "memory.max")
