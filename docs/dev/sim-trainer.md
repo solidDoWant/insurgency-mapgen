@@ -123,7 +123,7 @@ If the switch is on, the network gets three more choices after the `ACTION` colu
 
 The `crouch` switch (`Level0Config.crouch` and `TrainConfig.crouch`, off by default) lets the level-0 policy crouch. If it is off, the motor states have no eye field and the network keeps its layout, so a run gives the same bytes as before and existing checkpoints load.
 
-If it is on, the network gets the `LEAN_CHOICES` and then `CROUCH_CHOICES` more choices after the `ACTION` columns (the environment still ignores lean unless its `lean` switch is on). The bot's eye moves between the standing and the crouched height over `jaxmotor.STANCE_SECONDS`, a placeholder until the engine measures a stance change. The learner's sight and exposure start from that eye, and the target's sight of the learner's head ends at it, over the cover of the hull field. Nothing in the reward is for a crouch.
+If it is on, the network gets the `LEAN_CHOICES` and then `CROUCH_CHOICES` more choices after the `ACTION` columns (the environment still ignores lean unless its `lean` switch is on). The bot's eye moves between the standing and the crouched height over the times the engine measured: `jaxmotor.CROUCH_SECONDS` to crouch and `jaxmotor.STAND_UP_SECONDS` to stand up. The learner's sight and exposure start from that eye, and the target's sight of the learner's head ends at it, over the cover of the hull field. Nothing in the reward is for a crouch.
 
 ### The slide switch
 

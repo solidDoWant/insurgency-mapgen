@@ -1,12 +1,14 @@
 """The stance tries of the measurement puppet: the line they log reads as the reader's rows, a malformed line
 stops the read, and the engine check runs them for each weapon."""
 
+import json
 import re
 from pathlib import Path
 
 import pytest
 
 from mapgen.build.engine_check import WEAPON_STEPS, plan
+from mapgen.build.golden import compare, flatten
 from mapgen.build.measure import SCHEMA_VERSION, MeasureError, read_measurements
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -143,3 +145,40 @@ def test_the_stance_step_runs_for_every_weapon_of_the_measurement_runs() -> None
         if "stance" in convars.get("mapgen_puppet_measure_steps", "").split(","):
             timed += convars["mapgen_puppet_measure_weapons"].split(",")
     assert sorted(timed) == sorted(weapons)
+
+
+def test_stance_rows_flatten_to_the_ticks_of_each_weapon_and_change() -> None:
+    doc = {
+        "stance_ticks": [
+            {"weapon": "weapon_m4a1", "from": "stand", "to": "crouch", "ticks": 14, "tries": 5},
+            {"weapon": "weapon_m4a1", "from": "crouch", "to": "stand", "ticks": 13, "tries": 5},
+        ]
+    }
+    assert flatten(doc) == {
+        "stance_ticks.weapon_m4a1.stand.crouch.ticks": 14,
+        "stance_ticks.weapon_m4a1.crouch.stand.ticks": 13,
+    }
+
+
+def test_the_golden_file_holds_the_measured_stance_ticks_of_every_weapon() -> None:
+    golden = json.loads((ROOT / "tests" / "fixtures" / "engine_golden.json").read_text(encoding="utf-8"))
+    entries = {e["name"]: e for e in golden["values"]}
+    # The engine log gave 14 ticks to crouch and 13 to stand up, for every weapon and try.
+    for weapon in golden["weapons"]:
+        down = entries[f"stance_ticks.{weapon}.stand.crouch.ticks"]
+        up = entries[f"stance_ticks.{weapon}.crouch.stand.ticks"]
+        assert (down["expected"], down["status"], down["tolerance"]) == (14, "measured", 0)
+        assert (up["expected"], up["status"], up["tolerance"]) == (13, "measured", 0)
+    measured = {
+        "stance_ticks": [
+            {"weapon": w, "from": a, "to": b, "ticks": t}
+            for w in golden["weapons"]
+            for a, b, t in (("stand", "crouch", 14), ("crouch", "stand", 15))
+        ]
+    }
+    rows = compare(golden, measured, None)["values"]
+    assert isinstance(rows, list)
+    results = {r["name"]: r["result"] for r in rows}
+    weapon = sorted(golden["weapons"])[0]
+    assert results[f"stance_ticks.{weapon}.stand.crouch.ticks"] == "ok"
+    assert results[f"stance_ticks.{weapon}.crouch.stand.ticks"] == "mismatch"

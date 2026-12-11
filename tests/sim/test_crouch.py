@@ -14,7 +14,6 @@ from mapgen.model.exposure import CROUCH_EYE_HEIGHT as MODEL_CROUCH_EYE
 from mapgen.sim import hullfield, trainer
 from mapgen.sim.jaxmotor import (
     CROUCH_EYE_HEIGHT,
-    STANCE_SECONDS,
     STAND_EYE_HEIGHT,
     MotorState,
     idle_intents,
@@ -26,6 +25,10 @@ from mapgen.sim.map import EYE_HEIGHT
 from tests.sim.test_hullfield import _field
 
 DT = 1 / 64
+# The engine's ticks (64 a second) from the crouch press, and from its release, until the eye stops moving, from the
+# engine log (`stance_ticks`): the same for every weapon and try.
+CROUCH_TICKS = 14
+STAND_UP_TICKS = 13
 SMALL = Level0Config(batch=8, episode_seconds=1.0, map_seeds=2)
 
 
@@ -54,12 +57,11 @@ def test_the_eye_heights_are_the_ones_the_map_and_the_exposure_model_use() -> No
     assert CROUCH_EYE_HEIGHT == MODEL_CROUCH_EYE
 
 
-def test_a_crouch_lowers_the_eye_over_the_stance_time_and_standing_raises_it_again() -> None:
-    full = _ticks(STANCE_SECONDS)
-    assert _eye_after(full - 2, True) > CROUCH_EYE_HEIGHT + 0.1
-    assert _eye_after(full + 1, True) == pytest.approx(CROUCH_EYE_HEIGHT)
-    assert _eye_after(full - 2, False, CROUCH_EYE_HEIGHT) < STAND_EYE_HEIGHT - 0.1
-    assert _eye_after(full + 1, False, CROUCH_EYE_HEIGHT) == pytest.approx(STAND_EYE_HEIGHT)
+def test_a_crouch_lowers_the_eye_over_the_measured_ticks_and_standing_raises_it_again() -> None:
+    assert _eye_after(CROUCH_TICKS - 1, True) > CROUCH_EYE_HEIGHT + 0.1
+    assert _eye_after(CROUCH_TICKS, True) == pytest.approx(CROUCH_EYE_HEIGHT)
+    assert _eye_after(STAND_UP_TICKS - 1, False, CROUCH_EYE_HEIGHT) < STAND_EYE_HEIGHT - 0.1
+    assert _eye_after(STAND_UP_TICKS, False, CROUCH_EYE_HEIGHT) == pytest.approx(STAND_EYE_HEIGHT)
 
 
 def test_a_bot_without_an_eye_state_keeps_none_when_it_crouches() -> None:
