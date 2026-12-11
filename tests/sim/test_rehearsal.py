@@ -197,3 +197,19 @@ def test_stages_whose_map_tables_have_different_sizes_stack_in_one_mixed_batch(r
         assert state.visible.shape[1:] == (40, 40)
         assert state.centers.shape[1:] == (40, 3)
         assert state.step.shape[0] == obs.time.shape[0] == 8
+
+
+def test_stages_with_different_gun_modes_stack_with_the_mixing_stage_gun_tables() -> None:
+    own = Source(_config(AIM_WEIGHTS, guns="aim"))
+    movement = Source(_config(MOVEMENT_WEIGHTS))
+    state, obs, _steps = mix_episodes(own, [movement], 0.25, jax.random.key(3))
+    assert state.gun_table is not None
+    assert state.step.shape[0] == obs.time.shape[0] == 8
+    assert np.asarray(state.gun_unlimited).tolist() == [True] * 8
+
+
+def test_stages_that_play_different_gun_tables_do_not_mix() -> None:
+    own = Source(_config(AIM_WEIGHTS, guns="aim", weapon="weapon_m4a1"))
+    other = Source(_config(MOVEMENT_WEIGHTS, guns="aim", weapon="weapon_m249"))
+    with pytest.raises(ValueError, match="gun_table"):
+        mix_episodes(own, [other], 0.25, jax.random.key(3))

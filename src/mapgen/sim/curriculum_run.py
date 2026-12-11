@@ -96,6 +96,7 @@ def train_curriculum(
         stop_after_checkpoints=stop_after_checkpoints,
         log_every=settings.log_every if settings.curriculum == "level0" else None,
         rehearsal_share=settings.rehearsal_share if settings.curriculum == "level0" else 0.0,
+        force_pass=settings.force_pass,
     )
     if settings.curriculum == "level0":
         write_run_info(run_dir)
