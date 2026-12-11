@@ -41,6 +41,7 @@ from mapgen.sim.sweep import (
     Setting,
     SweepError,
     check_hidden_matches,
+    checkpoints_by_size,
     chosen_settings,
     load_space,
     run_trial,
@@ -48,6 +49,7 @@ from mapgen.sim.sweep import (
     trial_declaration,
 )
 from mapgen.sim.sweep_stats import trial_stats
+from mapgen.sim.trainer import TrainConfig
 
 STATUS_SCHEMA: Final = 1
 CONFIG_NAME: Final = "sweep.json"
@@ -75,6 +77,7 @@ class SweepConfig:
     parallel: int = 1
     trial_memory_mb: int | None = None
     checkpoint: str | None = None
+    checkpoints: tuple[str, ...] | None = None  # one start checkpoint per network size (`hidden`)
     space: str | None = None
     window: tuple[str, str] | None = None  # no trials between these local times ("18:00", "23:00")
     smoke: bool = False  # keep the base config's run sizes (`SIZE_SETTINGS`) instead of sampling them
@@ -82,6 +85,8 @@ class SweepConfig:
 
     def to_json(self) -> str:
         data = {k: (list(v) if isinstance(v, tuple) else v) for k, v in self.__dict__.items()}
+        if self.checkpoints is None:
+            del data["checkpoints"]  # a sweep with one checkpoint keeps its earlier file bytes
         return json.dumps(data, sort_keys=True, indent=2) + "\n"
 
     @staticmethod
@@ -90,6 +95,7 @@ class SweepConfig:
         data["seeds"] = tuple(data["seeds"])
         data["window"] = None if data.get("window") is None else tuple(data["window"])
         data["settings"] = None if data.get("settings") is None else tuple(data["settings"])
+        data["checkpoints"] = None if data.get("checkpoints") is None else tuple(data["checkpoints"])
         return SweepConfig(**data)
 
 
@@ -206,8 +212,15 @@ class SweepDriver:
         )
         if self.config.settings is not None:
             self.space = chosen_settings(self.space, self.config.stage, self.config.settings)
+        if self.config.checkpoint is not None and self.config.checkpoints is not None:
+            raise SweepError("a sweep takes one start checkpoint or one for each network size, not both")
+        self.by_size: dict[int, Path] | None = None
         if self.config.checkpoint is not None:
             check_hidden_matches(self.space, self.config.stage, self.config.base, Path(self.config.checkpoint))
+        elif self.config.checkpoints is not None:
+            self.by_size = checkpoints_by_size(
+                self.space, self.config.stage, self.config.base, [Path(c) for c in self.config.checkpoints]
+            )
         self.lock = threading.Lock()
         self.study = optuna.create_study(
             study_name=STUDY,
@@ -348,6 +361,8 @@ class SweepDriver:
         values = self._values(trial)
         number = trial.number
         checkpoint = None if self.config.checkpoint is None else Path(self.config.checkpoint)
+        if self.by_size is not None:
+            checkpoint = self.by_size[int(values.get("hidden", self.config.base.get("hidden", TrainConfig().hidden)))]
         seeds = self.config.seeds
         decl = trial_declaration(
             self.config.stage, self.config.base, values, seeds[0], space=self.space, declaration=self.declaration

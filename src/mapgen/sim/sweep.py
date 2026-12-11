@@ -178,6 +178,32 @@ def check_hidden_matches(space: Mapping[str, Setting], stage: str, base: Mapping
         )
 
 
+def checkpoints_by_size(
+    space: Mapping[str, Setting], stage: str, base: Mapping[str, Any], checkpoints: Sequence[Path]
+) -> dict[int, Path]:
+    """The start checkpoint of each network size, from several checkpoints of different sizes.
+
+    Two checkpoints of one size, a checkpoint whose size cannot be read, and a `hidden` the sweep can run
+    (the base config's, or every choice when tuned) that has no checkpoint are errors."""
+    by_size: dict[int, Path] = {}
+    for path in checkpoints:
+        try:
+            size = checkpoint_hidden(path.read_bytes())
+        except OSError as error:
+            raise SweepError(f"cannot read the start checkpoint {path}: {error}") from error
+        if size is None:
+            raise SweepError(f"{path} is not a network checkpoint, so its network size is unknown")
+        if size in by_size:
+            raise SweepError(f"two start checkpoints have hidden={size}: {by_size[size]} and {path}")
+        by_size[size] = path
+    tuned = settings_for(space, stage).get("hidden")
+    wanted = set(tuned.values) if tuned is not None else {base.get("hidden", TrainConfig().hidden)}
+    missing = sorted(int(v) for v in wanted if v not in by_size)
+    if missing:
+        raise SweepError(f"this sweep would run hidden={missing}, but no start checkpoint has that network size")
+    return by_size
+
+
 def distributions(space: Mapping[str, Setting], stage: str) -> dict[str, BaseDistribution]:
     """The Optuna search space of a stage, by setting name."""
     return {name: s.distribution() for name, s in settings_for(space, stage).items()}

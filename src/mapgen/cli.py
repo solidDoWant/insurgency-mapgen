@@ -1721,7 +1721,16 @@ def _sim_sweep(arguments: argparse.Namespace) -> int:
                 sampler_seed=arguments.sampler_seed,
                 parallel=arguments.parallel,
                 trial_memory_mb=arguments.trial_memory_mb,
-                checkpoint=None if arguments.checkpoint is None else str(arguments.checkpoint.resolve()),
+                checkpoint=(
+                    str(arguments.checkpoint[0].resolve())
+                    if arguments.checkpoint and len(arguments.checkpoint) == 1
+                    else None
+                ),
+                checkpoints=(
+                    tuple(sorted(str(c.resolve()) for c in arguments.checkpoint))
+                    if arguments.checkpoint and len(arguments.checkpoint) > 1
+                    else None
+                ),
                 window=None if arguments.window is None else (arguments.window[0], arguments.window[1]),
                 smoke=arguments.smoke,
                 settings=None if not arguments.setting else tuple(arguments.setting),
@@ -1761,7 +1770,16 @@ def _add_sweep_parser(sim_commands: "argparse._SubParsersAction[argparse.Argumen
     parser.add_argument("--sampler-seed", type=int, default=0)
     parser.add_argument("--parallel", type=int, default=1, help="most trials at once (default: 1)")
     parser.add_argument("--trial-memory-mb", type=int, default=None, help="device memory of one trial")
-    parser.add_argument("--checkpoint", type=Path, default=None, help="the checkpoint the stage starts from")
+    parser.add_argument(
+        "--checkpoint",
+        type=Path,
+        action="append",
+        default=None,
+        help=(
+            "the checkpoint the stage starts from. Repeat it to give one checkpoint for each network size: each "
+            "trial starts from the one whose `hidden` equals its own"
+        ),
+    )
     parser.add_argument("--window", nargs=2, metavar=("FROM", "TO"), default=None, help="no trials in HH:MM-HH:MM")
     parser.add_argument(
         "--setting",

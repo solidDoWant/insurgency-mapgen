@@ -39,7 +39,7 @@ The tests are in `tests/sim/test_sweep.py`. They use a tiny fake stage on the CP
 
 ## The sweep driver
 
-`mapgen sim sweep start SWEEP_DIR --config config.yaml --stage STAGE [--trials 24 --seeds 1 2 3 --parallel N --trial-memory-mb M --checkpoint PATH --window 18:00 23:00 --setting NAME ... --smoke]` runs the sweep. `mapgen.sim.sweep_driver.SweepDriver` is the code.
+`mapgen sim sweep start SWEEP_DIR --config config.yaml --stage STAGE [--trials 24 --seeds 1 2 3 --parallel N --trial-memory-mb M --checkpoint PATH ... --window 18:00 23:00 --setting NAME ... --smoke]` runs the sweep. `mapgen.sim.sweep_driver.SweepDriver` is the code.
 
 What it does:
 
@@ -53,7 +53,8 @@ What it does:
 - `ppo_stats` of each trial (`mapgen.sim.sweep_stats`): `entropy`, `kl`, `clip_fraction` and `grad_norm`, each with `last` and `worst`, read from the seed runs' `metrics.jsonl` rows of the stage. For one seed, `last` is the last logged value and `worst` is the lowest entropy or the highest of the others. Across seeds, `last` is the mean of the seeds' last values and `worst` the worst of their worst values. A stat with no logged value is missing. The trials table of the sweep dashboard shows each as `last / worst`, and the result file keeps them. Nothing picks the winner from them: the score is still the exam rank.
 - GPU state: `nvidia-smi` from `PATH`, else `/usr/lib/wsl/lib/nvidia-smi` (WSL), else the memory figures of the JAX device (`utilisation` is `null` then).
 - `--setting NAME` (repeat it) tunes only the named settings of `trainer/sweep_space.yaml`; the others keep the base config's values. The names go into `sweep.json`, so a resume uses the same list. An unknown name, or one that does not apply to the stage, is an error. The aim stage's warm-start length is `aim_bc_steps` (0 to 10,000, step 500).
-- A sweep that starts from `--checkpoint` refuses a network size that differs from the checkpoint's `hidden`: the weights would not load. This holds for the base config's `hidden`, and for `hidden` when it is tuned (every choice must equal the checkpoint's). Leave `hidden` out of `--setting` then.
+- A sweep that starts from one `--checkpoint` refuses a network size that differs from the checkpoint's `hidden`: the weights would not load. This holds for the base config's `hidden`, and for `hidden` when it is tuned (every choice must equal the checkpoint's). Leave `hidden` out of `--setting` then.
+- To tune `hidden` from a warm start, repeat `--checkpoint PATH`, once for each network size. The driver reads each checkpoint's `hidden`. Every trial (all its seeds) starts from the checkpoint whose `hidden` equals the trial's. The sweep is refused at start when two checkpoints have the same size, when a checkpoint is not a network checkpoint, or when a `hidden` the sweep can run (every choice, or the base config's when it is not tuned) has no checkpoint. A checkpoint of a size the sweep never runs is allowed. `sweep.json` keeps the paths as `checkpoints`, so a resume uses the same ones, and a start command with other checkpoints is an error. A sweep with one `--checkpoint` writes the same `sweep.json` as before.
 - `--smoke` checks the tools in minutes: it leaves `bc_steps` and `rollout_episodes` out of the search, so every trial keeps the values of the base config (which also holds the stage iteration caps). Use it with a small base config such as `trainer/gpu-smoke.yaml`. A sweep without `--smoke` is unchanged.
 
 The tests are in `tests/sim/test_sweep_driver.py`.
