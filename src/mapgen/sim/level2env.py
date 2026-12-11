@@ -528,15 +528,9 @@ class CommanderObs(NamedTuple):
 CommanderPolicy = Callable[[CommanderObs], Orders]
 
 
-def scripted_commander(
-    sim_map: SimMap, params: ScriptedParams = DEFAULT_PARAMS, tables: AttackTables | None = None
-) -> CommanderPolicy:
-    """The scripted attackers' commander as a policy.
-
-    Bots go in groups of `params.group_size` by player index (at most `max_groups` groups, from the knobs),
-    each group on one route picked by the `spread` rule among the first `routes_considered`, leaving
-    `spacing_seconds` apart."""
-    tables = tables or attack_tables(sim_map, RouteBook(params))
+@functools.partial(jax.jit, static_argnames=("params",))
+def _scripted_orders(tables: AttackTables, obs: CommanderObs, params: ScriptedParams) -> Orders:
+    """The orders of `scripted_commander`: one compiled program for every map, as the tables are an argument."""
     group_size = max(params.group_size, 1)
     names = {name: i for i, name in enumerate(KNOB_NAMES)}
 
@@ -569,7 +563,19 @@ def scripted_commander(
         players = obs.alive.shape[1]
         return jax.vmap(lambda k, s, kn: one(k, s, kn, players))(obs.key, obs.stage, obs.knobs)
 
-    return jax.jit(policy)
+    return policy(obs)
+
+
+def scripted_commander(
+    sim_map: SimMap, params: ScriptedParams = DEFAULT_PARAMS, tables: AttackTables | None = None
+) -> CommanderPolicy:
+    """The scripted attackers' commander as a policy.
+
+    Bots go in groups of `params.group_size` by player index (at most `max_groups` groups, from the knobs),
+    each group on one route picked by the `spread` rule among the first `routes_considered`, leaving
+    `spacing_seconds` apart."""
+    tables = tables or attack_tables(sim_map, RouteBook(params))
+    return lambda obs: _scripted_orders(tables, obs, params)
 
 
 @dataclass(frozen=True)
