@@ -620,6 +620,10 @@ class Trainer:
         self._bc_steps = jax.jit(self._bc_loop)
         self._ppo_steps = jax.jit(self._ppo_loop)
         self._act = jax.jit(lambda params, obs: _greedy(*self._apply(params, features(obs))[:2]))
+        # The greedy policy as intents in one compiled call: run op by op, building them costs more than the network.
+        self._intent: Callable[[Any, Observation], IntentArrays] = jax.jit(
+            lambda params, obs: to_intent(obs, self._act(params, obs))
+        )
         self._dataset: tuple[Any, Any, Any] | None = None
         self._policy_rounds = 0
         self.episodes_per_minute: float | None = None
@@ -1007,7 +1011,7 @@ class Trainer:
         """Score the greedy policy and the scripted controller on the training and the hold-out maps."""
 
         def policy(obs: Observation, _key: Any) -> IntentArrays:
-            return to_intent(obs, self._act(state.params, obs))
+            return self._intent(state.params, obs)
 
         entry: dict[str, Any] = {"step": state.step, "phase": "bc" if state.step <= self.config.bc_steps else "ppo"}
         replay = None
