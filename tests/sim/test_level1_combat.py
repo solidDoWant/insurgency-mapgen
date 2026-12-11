@@ -14,6 +14,11 @@ from mapgen.sim.core import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.jaxsightmemory import JaxSightMemory
 from mapgen.sim.level1env import (
+    HIT_BEHIND,
+    HIT_FRONT,
+    HIT_LEFT,
+    HIT_NONE,
+    HIT_RIGHT,
     KNOB_NAMES,
     KNOB_RANGES,
     LEARNER_TEAM,
@@ -491,3 +496,43 @@ def test_the_area_set_repeats_for_the_same_seed() -> None:
     a = _env(MANY, area_rows=6).observation()
     b = _env(MANY, area_rows=6).observation()
     assert np.asarray(a.area_features).tobytes() == np.asarray(b.area_features).tobytes()
+
+
+def _struck(env: Level1Env, victim: int, *, offset: tuple[float, float], view_degrees: float, tick_back: int) -> None:
+    """Stand in for the explosives hook: a blast `offset` from the learner `victim` struck it `tick_back` ticks ago,
+    while its view pointed `view_degrees` (+x is 0, +y is 90)."""
+    state = env.batch.state
+    where = np.asarray(state["positions"]).copy()
+    source = np.full(np.shape(state["blast_from"]), np.nan, np.float32)
+    source[:, victim, :2] = where[:, victim, :2] + np.asarray(offset, np.float32)
+    source[:, victim, 2] = where[:, victim, 2]
+    ticks = np.full(np.shape(state["blast_hit_tick"]), -1, np.int32)
+    ticks[:, victim] = int(env.batch.tick) - tick_back
+    state["blast_from"], state["blast_hit_tick"] = source, ticks
+    yaw = np.zeros(np.shape(env.batch.hook_state[0]["perceived.view_yaw"]), np.float32)
+    yaw[:, victim] = np.radians(view_degrees)
+    env.batch.hook_state[0]["perceived.view_yaw"] = yaw
+
+
+def test_a_blast_is_heard_as_front_left_right_or_behind_the_view() -> None:
+    env = _env(MANY)
+    env.play(None, seconds=1.0)
+    assert (np.asarray(env.observation().hit_direction) == HIT_NONE).all()
+    # The view points along +y (90 degrees); the source lies along each of the four axes.
+    cases = {(0.0, 100.0): HIT_FRONT, (-100.0, 0.0): HIT_LEFT, (100.0, 0.0): HIT_RIGHT, (0.0, -100.0): HIT_BEHIND}
+    for offset, expected in cases.items():
+        _struck(env, 1, offset=offset, view_degrees=90.0, tick_back=5)
+        obs = env.observation()
+        assert (np.asarray(obs.hit_direction)[:, 1] == expected).all(), offset
+        assert np.allclose(np.asarray(obs.hit_ago)[:, 1], 5 * TICK)
+        assert (np.asarray(obs.hit_direction)[:, [0, 2, 3]] == HIT_NONE).all()
+        assert (np.asarray(obs.hit_ago)[:, [0, 2, 3]] == 0.0).all()
+
+
+def test_a_blast_at_the_edge_of_the_front_quarter_is_still_in_front() -> None:
+    env = _env(MANY)
+    env.play(None, seconds=1.0)
+    _struck(env, 1, offset=(-100.0, 100.0), view_degrees=90.0, tick_back=0)
+    assert (np.asarray(env.observation().hit_direction)[:, 1] == HIT_FRONT).all()
+    _struck(env, 1, offset=(-100.0, 99.0), view_degrees=90.0, tick_back=0)
+    assert (np.asarray(env.observation().hit_direction)[:, 1] == HIT_LEFT).all()
