@@ -75,7 +75,7 @@ from mapgen.sim.checkpoint import OUTCOMES, CheckpointRules, counterattack_clock
 from mapgen.sim.checkpoint import SCHEMA_NAME as RULES_SCHEMA_NAME
 from mapgen.sim.checkpoint import SCHEMA_VERSION as RULES_SCHEMA_VERSION
 from mapgen.sim.climbs import movement_of
-from mapgen.sim.concealment import depth_through
+from mapgen.sim.concealment import cover_volumes, depth_through
 from mapgen.sim.core import (
     FULL_HEALTH,
     SCHEMA_NAME,
@@ -2327,21 +2327,15 @@ class JaxPolicies:
         assert noise.concealment is not None
         cover = noise.concealment
         eye = jnp.array([0.0, 0.0, EYE_HEIGHT], jnp.float32)
-        centers = [jnp.asarray([v[:3] for v in cover.foliage], jnp.float32).reshape(-1, 3)]
-        radii = [jnp.asarray([v[3] for v in cover.foliage], jnp.float32)]
-        density = [jnp.asarray([v[4] for v in cover.foliage], jnp.float32)]
-        if smoke_radius is not None and "smoke_center" in core:
-            centers.append(core["smoke_center"].astype(jnp.float32))
-            radii.append(jnp.full(core["smoke_until"].shape, smoke_radius, jnp.float32))
-            density.append((tick < core["smoke_until"]).astype(jnp.float32))
-        depth = depth_through(
+        volumes = cover_volumes(
             jnp,
-            core["positions"][players] + eye,
-            core["positions"] + eye,
-            centers=jnp.concatenate(centers),
-            radii=jnp.concatenate(radii),
-            density=jnp.concatenate(density),
+            cover.foliage,
+            smoke_center=core.get("smoke_center"),
+            smoke_until=core.get("smoke_until"),
+            smoke_radius=smoke_radius,
+            tick=tick,
         )
+        depth = depth_through(jnp, core["positions"][players] + eye, core["positions"] + eye, **volumes)
         still = core["holding"]
         return depth * jnp.where(still, 1.0, cover.moving_scale)[None, :]
 

@@ -26,3 +26,23 @@ def depth_through(xp: Any, eyes: Any, targets: Any, *, centers: Any, radii: Any,
     t1 = xp.clip((-b + root) / a, 0.0, 1.0)
     chord = xp.where(disc > 0.0, (t1 - t0) * xp.sqrt(a), 0.0)
     return (chord * density[None, None, :]).sum(-1)
+
+
+def cover_volumes(
+    xp: Any, foliage: Any, *, smoke_center: Any, smoke_until: Any, smoke_radius: float | None, tick: Any
+) -> dict[str, Any]:
+    """The balls of cover as `depth_through` takes them (`centers`, `radii`, `density`): the foliage volumes
+    (x, y, z, radius, density), then the smoke clouds, each with density 1 while it is up (`tick < until`).
+    `smoke_center` (C x 3) and `smoke_until` (C) are None with no smoke."""
+    centers = [xp.asarray([v[:3] for v in foliage], xp.float32).reshape(-1, 3)]
+    radii = [xp.asarray([v[3] for v in foliage], xp.float32)]
+    density = [xp.asarray([v[4] for v in foliage], xp.float32)]
+    if smoke_radius is not None and smoke_center is not None and smoke_until is not None:
+        centers.append(xp.asarray(smoke_center, xp.float32))
+        radii.append(xp.full(smoke_until.shape, smoke_radius, xp.float32))
+        density.append((tick < smoke_until).astype(xp.float32))
+    return {
+        "centers": xp.concatenate(centers),
+        "radii": xp.concatenate(radii),
+        "density": xp.concatenate(density),
+    }
