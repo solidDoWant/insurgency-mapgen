@@ -99,11 +99,13 @@ def cast(
     angles = jnp.deg2rad(yaw) + slots * (2 * jnp.pi / rays)
     directions = jnp.stack([jnp.cos(angles), jnp.sin(angles)], axis=-1)
 
-    def one(direction: Any, height: Any) -> tuple[Any, Any]:
-        def body(carry: tuple[Any, Any, Any, Any], distance: Any) -> tuple[tuple[Any, Any, Any, Any], None]:
+    def one(direction: Any) -> tuple[Any, Any, Any]:
+        """Walk one hull per entry of `heights` along `direction`; the field is read once for all of them."""
+
+        def body(carry: tuple[Any, ...], distance: Any) -> tuple[tuple[Any, ...], None]:
             z, alive, low, far = carry
-            xy = position[:2] + direction * distance
-            ok, support = hullfield._fits(grid, z, xy, height, hullfield.STEP_HEIGHT)
+            window = hullfield._window(grid, position[:2] + direction * distance)
+            ok, support = jax.vmap(lambda zz, h: hullfield._fits_in(window, zz, h, hullfield.STEP_HEIGHT))(z, heights)
             moved = alive & ok
             z = jnp.where(moved, support, z)
             low = jnp.where(moved, jnp.minimum(low, support), low)
@@ -111,14 +113,12 @@ def cast(
             return (z, moved, low, far), None
 
         start = position[2]
-        init = (start, jnp.bool_(True), start, jnp.float32(0.0))
+        count = heights.shape[0]
+        init = (jnp.full(count, start), jnp.ones(count, jnp.bool_), jnp.full(count, start), jnp.zeros(count))
         (_, _, low, far), _ = jax.lax.scan(body, init, reach)
-        return far, low - start
+        return far, low[0] - start, far[-1]
 
-    stand, floor = jax.vmap(lambda d: one(d, heights[0]))(directions)
-    if heights.shape[0] > 1:
-        crouch, _ = jax.vmap(lambda d: one(d, heights[1]))(directions)
-        low_run = jnp.maximum(crouch - stand, 0.0) / RANGE
-    else:
-        low_run = jnp.zeros_like(stand)
+    stand, floor, last = jax.vmap(one)(directions)
+    stand = stand[:, 0]
+    low_run = jnp.maximum(last - stand, 0.0) / RANGE if heights.shape[0] > 1 else jnp.zeros_like(stand)
     return stand / RANGE, jnp.clip(floor / FLOOR_SCALE, -1.0, 1.0), low_run
