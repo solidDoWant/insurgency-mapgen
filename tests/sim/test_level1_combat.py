@@ -7,6 +7,7 @@ from typing import Any
 
 import numpy as np
 
+from mapgen.sim.core import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.level1env import (
     KNOB_NAMES,
@@ -18,6 +19,7 @@ from mapgen.sim.level1env import (
     Level1Episode,
     sample_episode,
 )
+from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.settings import ROUND_SERVER
 from tests.sim.test_level1env import _region_map, _tables
 
@@ -193,14 +195,14 @@ def test_a_learner_knows_where_it_last_saw_each_enemy_and_how_long_ago() -> None
     enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
     obs = env.observation()
     assert not np.asarray(obs.enemy_known).any()  # nothing hidden is known at the start
-    env.step(None)
+    env.play(None, seconds=2.0)
     _forget(env)
     here = np.asarray(env.observation().position)[:, 0]
     _look(env, 0, enemy, (10.0, 20.0, 30.0), tick=env.batch.tick - 5)
     obs = env.observation()
     known = np.asarray(obs.enemy_known)
     assert known[:, 0].sum(axis=-1).tolist() == [1] * known.shape[0]
-    assert not known[:, 1].any()  # a teammate who did not see it knows nothing
+    assert known[:, 1].sum(axis=-1).tolist() == [1] * known.shape[0]  # told by the teammate
     slot = int(np.flatnonzero(known[0, 0])[0])
     assert np.allclose(np.asarray(obs.enemy_position)[:, 0, slot], np.array([10.0, 20.0, 30.0]) - here)
     assert np.allclose(np.asarray(obs.enemy_seen_ago)[:, 0, slot], 0.5)
@@ -227,3 +229,34 @@ def test_a_real_sighting_fills_the_memory_of_the_one_who_saw() -> None:
     enemies = env.batch.team != LEARNER_TEAM
     assert (memory[:, enemies][:, :, enemies] == -1).all()  # sight links opponents only
     assert (memory[:, ~enemies][:, :, enemies] > 0).any()
+
+
+def test_a_teammate_s_sighting_arrives_only_after_the_share_delay() -> None:
+    env = _env(MANY)
+    enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
+    env.play(None, seconds=2.0)
+    delay = round(SHARE_DELAY / TICK)
+    for age, told in ((delay - 1, False), (delay, True)):
+        _forget(env)
+        _look(env, 0, enemy, (5.0, 5.0, 5.0), tick=env.batch.tick - age)
+        obs = env.observation()
+        assert np.asarray(obs.enemy_known)[:, 1].any() == told
+        assert np.asarray(obs.enemy_known)[:, 0].any()  # the one who saw it always knows
+
+
+def test_an_enemy_is_in_sight_only_on_the_tick_it_was_seen() -> None:
+    env = _env(MANY)
+    enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
+    env.play(None, seconds=2.0)
+    _forget(env)
+    _look(env, 0, enemy, (5.0, 5.0, 5.0), tick=env.batch.tick)
+    obs = env.observation()
+    assert np.asarray(obs.enemy_in_sight)[:, 0].any()
+    assert not np.asarray(obs.enemy_in_sight)[:, 1].any()  # a teammate was told, it does not see it
+    assert np.asarray(obs.sees_enemy)[:, 0].all()
+    assert not np.asarray(obs.sees_enemy)[:, 1].any()
+    _forget(env)
+    _look(env, 0, enemy, (5.0, 5.0, 5.0), tick=env.batch.tick - 1)
+    obs = env.observation()
+    assert not np.asarray(obs.enemy_in_sight).any()
+    assert not np.asarray(obs.sees_enemy).any()
