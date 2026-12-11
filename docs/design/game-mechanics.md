@@ -745,7 +745,7 @@ A curve is a list of points (x, value). The engine reads a curve with one rule e
 | Pellets per shot | ammo `bulletcount`, weapon `ballistics/bulletcount` | Weapon key: 1 for the rifles, the machine gun and the SMG, unset for the shotguns. The server does not read the weapon key. It reads `bulletcount` only from the ammo, and an ammo that does not set it fires 1 pellet. | Each pellet is a separate bullet. Each pellet gets its own spread sample, its own trace and its own damage. | `Ammo_t::InitFromKV`, read at `0x1b6674`. `FireGenericBullets` (`0x215510`): one trace for each pellet in the loop from `0x215710` to `0x215828`. |
 | Spread | weapon `ballistics/spread` (three angles in degrees) | Not in the values file (the stock report is older than schema 2). | The shot spread is the theater `spread` multiplied by the spread factor of the next row. Call its first two angles sx and sy. For each bullet the engine takes a random r, uniform from −sy to sy degrees, and a random angle a, uniform from 0 to 360 degrees. It adds r × (sx / sy) × sin(a) to the pitch of the aim and r × cos(a) to the yaw. If sx is 0, the ratio is 1. If sy is 0, the bullet has no spread. The third angle is not used here. So the spread is a cone with a half-angle of sy degrees, and the distance from the aim is uniform, not the area. | `weaponDefinition_t::InitFromKV`: `UTIL_ParseAngles` at `0x2d4a2a`. Product in `CINSWeaponBallistic::FireBullet` at `0x2f0ae7` to `0x2f0b26`. `FireGenericBullets`: ratio at `0x215645` to `0x21567b`, random values at `0x215735` and `0x21575d`, angles at `0x215770` to `0x2157fe`. |
 | Bullet travel time | none: no ammo key sets a velocity, drag or gravity | The engine check read the delay between the trigger press and the strike on a wall (`aim-range` lane, `weapon_m4a1`, 60 shots at each of 250, 500, 1000, 2000 and 3000 units). The delay is 0 ticks at every distance. | **Read.** A bullet is hitscan: it strikes in the tick of the shot, so the right aim is on the target and no lead is needed. The simulator's hit test is an instant check of the view against the target's position at the end of the step, with no travel time. | Engine check `aim-range` lane, `aim_range.json` `delay_ticks`. Build `build-01M9C3ATXF5B1D3G4KR3F8YHED`, builder `sha-ce81bca1acb7`. Other ammo types were not read; none sets a velocity key. |
-| Accuracy by stance and movement | weapon `spread_frac_jump`, `spread_frac_lean`, `spread_frac_bipod`, `SpreadStandFracBySpeed`, `SpreadCrouchFracBySpeed`, `SpreadProneFracBySpeed`, `SpreadIronSightFracBySpeed`, `spray_frac_*`, `SprayFracByRecoilShots`, `SprayFracByRecoilPercent` | Not in the values file. | The spread factor is the base factor × max(1, `spread_frac_jump`) while the player jumps × a factor for each weapon upgrade. The base factor depends on the stance and the stance change, the speed of the player compared with the run and sprint speeds, the iron sights, the lean, the bipod and the recoil (the `Spread*FracBySpeed` and `spray_frac_*` keys). **Needs measurement:** how these parts combine. The engine measurement must measure the spread of many shots of one weapon at a wall at a known distance, standing, crouched and prone, each still, walking and running, with and without iron sights. | `CINSWeaponBallistic::GetSpreadMod` (`0x2f08e0`): jump factor at `0x2f09b0` to `0x2f09c5`, upgrade factors at `0x2f0940` to `0x2f098b`. `CINSWeapon::GetSpreadFrac` (`0x2f71a0`). Curves read by `weaponDefinition_t::InitFromKV` at `0x2d4a5e` to `0x2d4be0`. |
+| Accuracy by stance and movement | weapon `spread_frac_jump`, `spread_frac_lean`, `spread_frac_bipod`, `SpreadStandFracBySpeed`, `SpreadCrouchFracBySpeed`, `SpreadProneFracBySpeed`, `SpreadIronSightFracBySpeed`, `spray_frac_*`, `SprayFracByRecoilShots`, `SprayFracByRecoilPercent` | Not in the values file. | **Read.** The spread factor is max(A, B) × max(1, `spread_frac_jump`) while the player jumps × the `spread_frac` of each upgrade. A is the speed curve of the stance at the speed of the player, scaled by the lean, iron sights and bipod, and replaced by a jump value in the air. B is the `spray_frac` of the stance × the `SprayFracByRecoilShots` curve at the shot count, with the same kind of scaling. All three `ballistics/spread` angles are multiplied by the factor. The full rules are in [Spread in the game libraries](#spread-in-the-game-libraries). | `CINSWeapon::GetSpreadFrac` (`0x2f71a0`), `CINSPlayer::GetRecoilFraction` (`0x2870a0`), `CINSWeaponBallistic::GetSpreadMod` (`0x2f08e0`): jump factor at `0x2f09b0` to `0x2f09c5`, upgrade factors at `0x2f0940` to `0x2f098b`. Keys read by `weaponDefinition_t::InitFromKV` at `0x2d4a1d` to `0x2d4be0`, curves by `RecordVectorList` (`0x2d2760`). |
 | Recoil | weapon `recoil/*` (the `recoil_*` keys) and the `Recoil*FracByWeight` curves; upgrade `recoil/recoil_*_frac` | `weapon_m4a1`: vertical [2.55, 2.85], lateral [-0.8, 1.05], roll [-1.5, -1.5], aim punch [0.4, 0.7], rest rate 5, 2.5 more per shot for up to 5 shots, rest delay 0.12 s, shot reset 0.5 s, additive factor 0.85. Return keys from `weapon_base`: frac 0.5, delay 0.06 s, speed 6, 0.1 more per shot, controller only 1. | **Read.** Each shot draws a kick of three angles and an aim punch fraction. The kick splits into an aim punch, which moves the bullets, and a view kick, which turns the view. The aim punch pitch then decays at a rate that grows with the shot count. The full rules are in [Recoil in the game libraries](#recoil-in-the-game-libraries). | `CINSWeapon::CreateRecoil` (`0x301cd0`), `CINSPlayer::IncrementRecoil` (`0x2879c0`), `CINSPlayer::UpdateRecoil` (`0x287370`), `CINSPlayer::UpdateRecoilKick` (`0x285d10`). Keys read by `weaponDefinition_t::InitFromKV` at `0x2d2f09` to `0x2d330c`. |
 | Sway | weapon `sway/sway_radius_stand_frac`, `sway/sway_radius_crouch_frac` and the sway curves | Not in the values file. | See the "Sway" row of [Weapons](#weapons) and [Suppression in the server library](#suppression-in-the-server-library). **Needs measurement:** how far a sway radius moves the point of aim. | `CINSPlayer::SimulateBreathing` (`0x2941d0`). |
 | Movement speeds | player `speed/speed_prone`, `speed_crouch_walk`, `speed_crouch_run`, `speed_walk`, `speed_run`, `speed_sprint`, `SprintSpeedFactorByStamina`, `frac_speed_water` | Not in the values file (the stock report is older than schema 2). | The top speed depends on the stance. Crouched: `speed_crouch_walk` when the player walks, else `speed_crouch_run`. Prone: `speed_prone`. Standing: the sprint speed when the player sprints, `speed_walk` when the player walks, else `speed_run`. The sprint speed is `speed_sprint` × the `SprintSpeedFactorByStamina` curve at the current stamina. In water the speed is multiplied by `frac_speed_water`. | `CTheaterPlayerSettings::InitFromKV` (`0x2ca830`): keys read at `0x2caa48` to `0x2cab0a`. Speed getters from `0x28d650` to `0x28d6e0`. Sprint curve in `CINSPlayer::GetSprintTopSpeed` (`0x28d6e0`). Stance choice in `CINSGameMovement::GetStanceMaxSpeed` (`0x226190`). |
@@ -870,6 +870,87 @@ The values are for a puppet (a bot) that stands still, in first person, with no 
 - After the burst, the aim punch pitch is constant for 0.12 s. Then it goes to 0 at r(n) × max(1, (t − 0.12) × n) degrees a second.
 
 A human player with a mouse gets the same values without the factor 0.8. The operator's check with the game client uses the debug lines of `sv_recoil_debug`. Its expected values are in the operator issue for this check.
+
+### Spread in the game libraries
+
+This section gives the spread rules as static analysis read them from `server_srv.so` (sha256 `5d7fa541…`, see above). All angles are in degrees. The spread is the size of the cone around the aim that a bullet can go in.
+
+#### The keys that the libraries read
+
+`weaponDefinition_t::InitFromKV` reads these weapon keys at `0x2d4a1d` to `0x2d4be0`. A key that is not set keeps the default from `weaponDefinition_t::Clear` (`0x2d0140`, defaults at `0x2d021e` to `0x2d0404`):
+
+- `spread_frac_bipod`, `spread_frac_jump` and `spread_frac_lean`: numbers, default 1.
+- `spray_frac_stand`, `spray_frac_crouch`, `spray_frac_prone`, `spray_frac_ironsight`, `spray_frac_lean` and `spray_frac_bipod`: numbers, default 1.
+- `SpreadStandFracBySpeed`, `SpreadCrouchFracBySpeed`, `SpreadProneFracBySpeed` and `SpreadIronSightFracBySpeed`: curves of speed (units a second), default empty.
+- `SprayFracByRecoilShots` (a curve of the recoil shot count) and `SprayFracByRecoilPercent` (a curve of a percent), default empty.
+- The `third_person` block: `spread_frac_speed` and `spread_frac_spray`, default 1 (`0x2d4558` and `0x2d457d`, defaults at `0x2d0e8e`).
+
+An upgrade sets `spread_frac` (default 1), read by `weaponUpgradeDefinition_t::InitFromKV` at `0x2d8158` with the key `weapon_abilities` next to it.
+
+`RecordVectorList` (`0x2d2760`) reads a curve. Each subkey is one point. The name of the subkey is the x value: the code reads it with `strtol` in base 10, so only the whole-number part counts ("0.5" gives 0). The value of the subkey is the y value, read as a number (0 if it is not a number). The points stay in the order of the file. The code does not sort them.
+
+The spread code reads a curve with the rule at the top of the table above, with one detail. The code looks for the last point whose x is smaller than the input. Two points with the same x give the first value below that x and the second value at or above it. An empty curve gives 1.
+
+#### The spread factor
+
+`CINSWeapon::GetSpreadFrac` (`0x2f71a0`) computes two parts. The speed part A comes from the speed curves. The spray part B comes from the recoil. The result is max(A, B). Without a weapon definition or an owner, the result is 1. Call the clamp of x between 0 and 1 `clamp01(x)`. The stances are stand (0), crouch (1) and prone (2).
+
+The inputs are these:
+
+- v: the length of the absolute velocity of the player, with the vertical part (`0x2f7223` to `0x2f729e`).
+- rf: the recoil fraction from `CINSPlayer::GetRecoilFraction` (see below).
+- l: the lean amount. If the player leans, l = clamp01((|lean| − 0.01) × 1.0101), from `CINSPlayerShared::GetLeaning`. Otherwise l = 0 (`0x2f7790` to `0x2f782b`).
+
+The steps are these:
+
+1. Lean: the lean factor for A is FL = 1 + (`spread_frac_lean` − 1) × l. The recoil fraction becomes R = rf × (1 + (`spray_frac_lean` − 1) × l).
+2. Stance, when no stance change runs: A = (the speed curve of the stance at v) × FL. B = (`spray_frac_` of the stance) × R (`0x2f7488` to `0x2f7574`). The speed curves are `SpreadStandFracBySpeed`, `SpreadCrouchFracBySpeed` and `SpreadProneFracBySpeed`.
+3. Stance, during a stance change (`CINSPlayer::InStanceTransition`): let f = clamp01 of the stance change fraction (`CINSPlayerShared::GetStanceTransitionFraction`). The code goes linearly from the old stance (`GetLastStance`) to the new stance (`GetCurrentStance`). A = (old curve at v + (new curve at v − old curve at v) × f) × FL. B = (old `spray_frac` + (new `spray_frac` − old `spray_frac`) × f) × R (`0x2f72bc` to `0x2f799c`).
+4. Iron sights, in iron sights or while the sights go up or down: let i = clamp01 of the iron sight fraction (`CINSPlayerShared::GetIronsightFraction`). A is multiplied by 1 + (`SpreadIronSightFracBySpeed` at v − 1) × i. B is multiplied by 1 + (`spray_frac_ironsight` − 1) × i (`0x2f7593` to `0x2f76e0`).
+5. Bipod: with the bipod deployed, A is multiplied by `spread_frac_bipod` and B by `spray_frac_bipod` (`0x2f79d5` to `0x2f79f4`). While the bipod goes up or down, let b = clamp01(1 − the remaining ratio of the bipod change). A is multiplied by 1 + (`spread_frac_bipod` − 1) × b, and B by 1 + (`spray_frac_bipod` − 1) × b (`0x2f7702` to `0x2f7775`).
+6. Jump and landing (`0x2f79f9` to `0x2f7ce4`): the code computes a jump value J = `SpreadStandFracBySpeed` at the sprint top speed (`CINSPlayer::GetSprintTopSpeed`), not at v. In iron sights, J is multiplied by 1 + (`SpreadIronSightFracBySpeed` at the run top speed − 1) × i. Then:
+   - While the player jumps (`CINSPlayer::IsJumping`), A = J. The stance, lean and bipod factors of A do not apply.
+   - Else, if the last landing time is above 0 and at most 1 s ago, A = max(A, J × clamp01(1 − 3 × t)), where t is the time since the landing. So the effect of the landing ends 1/3 s after the landing.
+7. Third person: if the player is not in first person (`CINSPlayer::InFirstPerson`, `0x289e40`), A is multiplied by `third_person/spread_frac_speed` and B by `third_person/spread_frac_spray` (`0x2f742e` to `0x2f745c`).
+8. The result is max(A, B) (`0x2f7461` to `0x2f7466`).
+
+`CINSPlayer::GetRecoilFraction` (`0x2870a0`) gives rf. Without an active weapon, rf = 0. Otherwise:
+
+1. n is the recoil shot count of the player (offset `0x1838`, the count that `CINSPlayer::IncrementRecoil` raises and `CINSPlayer::UpdateRecoil` resets, see [Recoil in the game libraries](#recoil-in-the-game-libraries)). rf = `SprayFracByRecoilShots` at n (`0x2870f2` to `0x28718a`).
+2. If `recoil_punch_additive_max` is above 0, rf is multiplied by `SprayFracByRecoilPercent` at p, where p = −(the aim punch pitch) / `recoil_punch_additive_max`. The x values of this curve are multiplied by 0.01 before the lookup, so the keys are in percent (`0x28718d` to `0x2872a0`). If `recoil_punch_additive_max` is 0 or less, this step is skipped.
+
+Because an empty curve gives 1, B is at least the `spray_frac` of the stance (times the other spray factors) even before the first shot.
+
+#### From the factor to the bullets
+
+`CINSWeaponBallistic::GetSpreadMod` (`0x2f08e0`) multiplies the result of `GetSpreadFrac` by max(1, `spread_frac_jump`) while the player jumps (`0x2f09b0` to `0x2f09c5`). It then multiplies it by the `spread_frac` of each upgrade in the 9 upgrade slots of the weapon (`0x2f0940` to `0x2f098b`).
+
+`CINSWeaponBallistic::FireBullet` (`0x2f09d0`) multiplies each of the three `ballistics/spread` angles by this factor (`0x2f0ae7` to `0x2f0b26`) and passes them to `CINSPlayer::FireBullet` (`0x2f0b86`). `FireGenericBullets` (`0x215510`) uses the first two angles as the Spread row of the table above says. The third angle is not used. For each pellet, it takes two draws from `SharedRandomFloat`, in this order:
+
+1. r, uniform from −sy to sy, with the name `CINSPlayer::FireBullet Spread` (`0x215735`).
+2. d, uniform from 0 to 180, with the name `CINSPlayer::FireBullet SpreadDir` (`0x21575d`). The angle is a = 2 × d, from 0 to 360 degrees.
+
+The pitch gets r × (sx / sy) × sin(a) and the yaw gets r × cos(a) (`0x215768` to `0x2157fe`). The extra seed of `SharedRandomFloat` goes up by 1 for each pellet (`0x215834`), so the pellets of one shot get different draws. The first seed is a value of the weapon (offset `0x4d0`) plus a byte of the weapon (offset `0x4249`) (`0x2f0ad1` to `0x2f0b74`). The read did not identify these two fields.
+
+#### What the read did not settle
+
+- The values of the spread and spray keys in the stock theater are not known here. The theater report does not read these keys, and the stock theater file is not on the agent VM. The TUG 3.9 theater (`theaters/vendor/tug-scripts-3.9` in the tug2 repository) sets none of them, so with that theater every factor is 1 and the spread does not change with stance, speed, iron sights, lean, bipod, jump or recoil.
+- Whether a bot (a puppet) counts as first person for step 7. `InFirstPerson` reads a flag of the player at offset `0xf98` and `CINSPlayer::OverrideThirdPersonView`. With the default third-person keys (1), this does not change the result.
+- The two weapon fields that give the first seed of the pellet draws.
+
+#### Expected values for the check
+
+These are the values for `weapon_m4a1` (`ballistics/spread` 0.22 0.22 0.22), in first person, without iron sights, lean, bipod or upgrades, and not in the air.
+
+If the theater leaves every spread and spray key unset (the engine defaults, as in TUG 3.9), the factor is 1 in every case: standing still, walking, running and crouched still. The cone has a half-angle of 0.22 degrees. At a wall 500 units away, a bullet lands at most 500 × tan(0.22°) = 1.92 units from the aim point. The distance from the aim point is uniform from 0 to 1.92 units, so the median distance is 0.96 units.
+
+If the theater sets the keys, the factor for each case is max(A, B):
+
+- Standing still: A = `SpreadStandFracBySpeed` at 0, B = `spray_frac_stand` × `SprayFracByRecoilShots` at n.
+- Walking and running: the same, with A at the walk speed or the run speed (`speed_walk`, `speed_run`).
+- Crouched still: A = `SpreadCrouchFracBySpeed` at 0, B = `spray_frac_crouch` × `SprayFracByRecoilShots` at n.
+
+Here n is the shot count of the burst so far (0 for the first shot). If `recoil_punch_additive_max` is above 0, B also has the `SprayFracByRecoilPercent` factor.
 
 ## Health and damage
 
