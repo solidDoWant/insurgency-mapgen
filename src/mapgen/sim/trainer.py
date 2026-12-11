@@ -156,6 +156,9 @@ ACTION: Final = GAUSSIAN + CHOICES
 # comes first so the columns keep the place `to_intent` reads them from; the environment drops a slide unless the
 # stage's `slide` switch is on.
 LEAN_CHOICES: Final = 3
+# The crouch choice a policy with `crouch` on also makes, after the `LEAN_CHOICES` columns (which the environment
+# ignores unless its `lean` switch is on).
+CROUCH_CHOICES: Final = 1
 LOG_2PI_E: Final = math.log(2 * math.pi * math.e)
 
 
@@ -281,6 +284,9 @@ class TrainConfig(BaseModel):
     guns: Literal["off", "aim", "full"] = "off"
     # Let the bot lean (`Level0Config.lean`): the network gets the `LEAN_CHOICES` more choices. Off by default.
     lean: bool = False
+    # Let the bot crouch (`Level0Config.crouch`): the network gets the `LEAN_CHOICES` and `CROUCH_CHOICES` more
+    # choices. Off by default.
+    crouch: bool = False
     start_rounds: float = Field(default=0.0, ge=0.0, le=1.0)
     checkpoint_every: int = Field(default=50, ge=1)
     log_every: int = Field(default=10, ge=1)
@@ -489,12 +495,13 @@ def to_intent(obs: Observation, action: Any) -> IntentArrays:
     An action with one more column than `ACTION` (the slide bit, after the choices) also asks for a slide, which
     the environment drops unless the stage's `slide` switch is on. Two more after it (`LEAN_CHOICES` in all) ask
     for a lean left and a lean right (both or neither: upright); the environment drops a lean unless its `lean`
-    switch is on. The usual `ACTION` columns decode as before.
+    switch is on. One more after those (`CROUCH_CHOICES`) asks to crouch. The usual `ACTION` columns decode as before.
     """
     lean = None
     if action.shape[1] >= ACTION + LEAN_CHOICES:
         left, right = action[:, ACTION + 1] > 0.5, action[:, ACTION + 2] > 0.5
         lean = jnp.where(left & ~right, LEAN_LEFT, jnp.where(right & ~left, LEAN_RIGHT, LEAN_NONE)).astype(jnp.int32)
+    crouch = action[:, ACTION + LEAN_CHOICES] > 0.5 if action.shape[1] > ACTION + LEAN_CHOICES else None
     batch = action.shape[0]
     point = obs.position + action[:, :MOVE] * SCALE
     peek, pie = action[:, GAUSSIAN + 1] > 0.5, action[:, GAUSSIAN + 2] > 0.5
@@ -510,6 +517,7 @@ def to_intent(obs: Observation, action: Any) -> IntentArrays:
         reload=action[:, GAUSSIAN + 4] > 0.5,
         slide=action[:, ACTION] > 0.5 if action.shape[1] > ACTION else jnp.zeros(batch, jnp.bool_),
         lean=lean,
+        **({} if crouch is None else {"crouch": crouch}),
     )
 
 
@@ -581,6 +589,14 @@ class Level0Net(linen.Module):
         value = linen.Dense(1)(critic)[..., 0]
         log_std = self.param("log_std", linen.initializers.constant(self.initial_log_std), (GAUSSIAN,))
         return mean, logits, log_std, value
+
+
+def extra_choices(config: TrainConfig) -> int:
+    """How many choices follow the `CHOICES` in the network's action: none, the slide and lean ones with `lean`, and
+    with `crouch` those and the crouch one (the lean columns stay, so the crouch column has one place)."""
+    if config.crouch:
+        return LEAN_CHOICES + CROUCH_CHOICES
+    return LEAN_CHOICES if config.lean else 0
 
 
 def choice_bits(action: Any, width: int) -> Any:
@@ -770,7 +786,7 @@ class Trainer:
             rays=c.rays,
             after_rays=SENSE_FEATURES if c.senses else 0,
             ring_encoder=c.ring_encoder,
-            extra_choices=LEAN_CHOICES if c.lean else 0,
+            extra_choices=extra_choices(c),
         )
         self.bc_optimizer = optax.chain(optax.clip_by_global_norm(c.max_grad_norm), optax.adam(c.learning_rate))
         # Adam with a unit step: the step size of each iteration comes from `ppo_schedule`, so the optimiser
@@ -838,6 +854,7 @@ class Trainer:
             ray_refresh=c.ray_refresh,
             guns=c.guns,
             lean=c.lean,
+            crouch=c.crouch,
             start_rounds=c.start_rounds,
         )
 
@@ -865,6 +882,7 @@ class Trainer:
             ray_refresh=c.ray_refresh,
             guns=c.guns,
             lean=c.lean,
+            crouch=c.crouch,
             start_rounds=c.start_rounds,
         )
         k_reset, k_play = jax.random.split(jax.random.fold_in(jax.random.key(c.seed + 3), round_))
@@ -934,6 +952,7 @@ class Trainer:
                 ray_refresh=c.ray_refresh,
                 guns=c.guns,
                 lean=c.lean,
+                crouch=c.crouch,
                 start_rounds=c.start_rounds,
             )
             obs, actions, rewards = teacher_rollout(jax.random.key(c.seed + 2), env)

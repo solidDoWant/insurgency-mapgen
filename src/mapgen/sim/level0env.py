@@ -217,6 +217,10 @@ class Level0Config:
     # changes nothing. On: the target's view of the learner and the learner's shots and sight start from the leaned
     # head and shot start (`mapgen.sim.jaxmotor.lean_shot_offset`).
     lean: bool = False
+    # Let the learner crouch by choice (`IntentArrays.crouch` from the policy). On: the learner has an eye height
+    # that follows its stance, which its sight, its exposure and the target's sight of its head use. Off: its eye
+    # is always the standing one.
+    crouch: bool = False
     # A folder that keeps the sampled regions between runs (see `sample_regions`).
     region_cache: Path | None = field(default=None, compare=False, repr=False)
     _regions: dict[bool, tuple[Region, ...]] = field(default_factory=dict, init=False, compare=False, repr=False)
@@ -863,15 +867,30 @@ def placed(state: Level0State) -> Level0State:
     return result
 
 
+def eye_height(motor: MotorState) -> jax.Array:
+    """The height of a bot's eye above its origin: its stance's, or the standing one without an eye state."""
+    return jnp.float32(EYE_HEIGHT) if motor.eye is None else motor.eye
+
+
+def sight_clear(grid: tuple[Any, ...], from_eye: jax.Array, to_eye: jax.Array) -> jax.Array:
+    """Whether the line between two eyes stays in open space of the hull field `grid`: a bot that crouches
+    behind low cover is hidden from an eye that sees over it standing."""
+    return hullfield.hull_sight(grid, from_eye, to_eye)
+
+
 def _in_sight(state: Level0State) -> jax.Array:
-    """Whether the learner's eye sees the target now. A leaning learner looks from where its shots start."""
-    learner, _ = leaned_points(jax.tree.map(lambda a: a[LEARNER], state.motors))
+    """Whether the learner's eye sees the target now. A leaning learner looks from where its shots start, and a
+    crouched one from its lower eye."""
+    mine = jax.tree.map(lambda a: a[LEARNER], state.motors)
+    learner, _ = leaned_points(mine)
     target = state.motors.position[TARGET]
     by_area = seen_from(state, _area_of(state.centers, state.area_count, learner), target)
     # The area table is coarser than the walls: the eye line must also stay in open space of the hull field.
-    eye = jnp.array([0.0, 0.0, EYE_HEIGHT])
-    clear = hullfield.hull_sight(
-        (state.hull_heights, None, state.hull_origin, state.map_id), learner + eye, target + eye
+    up = jnp.array([0.0, 0.0, 1.0])
+    clear = sight_clear(
+        (state.hull_heights, None, state.hull_origin, state.map_id),
+        learner + up * eye_height(mine),
+        target + up * EYE_HEIGHT,
     )
     result: jax.Array = state.has_target & by_area & (clear | ~state.has_hull)
     return result
@@ -929,10 +948,11 @@ def _exposure(state: Level0State) -> jax.Array:
     """The share of the target's body points the learner's eye sees now. The area table must show the target,
     and where the map has a hull field each point's line must also stay in open space; without a field the
     share is 0 or 1. A leaning learner looks from where its shots start."""
-    learner, _ = leaned_points(jax.tree.map(lambda a: a[LEARNER], state.motors))
+    mine = jax.tree.map(lambda a: a[LEARNER], state.motors)
+    learner, _ = leaned_points(mine)
     target = state.motors.position[TARGET]
     by_area = seen_from(state, _area_of(state.centers, state.area_count, learner), target)
-    eye = jnp.array([0.0, 0.0, EYE_HEIGHT])
+    eye = jnp.array([0.0, 0.0, 1.0]) * eye_height(mine)
     heights = jnp.asarray(EXPOSURE_HEIGHTS, jnp.float32) * hullfield.STANCE_HEIGHTS[0]
     grid = (state.hull_heights, None, state.hull_origin, state.map_id)
     clear = jax.vmap(lambda h: hullfield.hull_sight(grid, learner + eye, target + jnp.array([0.0, 0.0, 1.0]) * h))(
@@ -1035,6 +1055,13 @@ def _with_lean(motors: MotorState, lean: bool) -> MotorState:
         return motors
     upright = jnp.zeros(motors.yaw.shape, jnp.float32)
     return motors._replace(lean=upright, lean_offsets=jnp.zeros((*motors.yaw.shape, 3), jnp.float32))
+
+
+def _with_crouch(motors: MotorState, crouch: bool) -> MotorState:
+    """The bots' motor states with a standing eye state when the crouch switch is on, else unchanged."""
+    if not crouch:
+        return motors
+    return motors._replace(eye=jnp.full(motors.yaw.shape, EYE_HEIGHT, jnp.float32))
 
 
 def leaned_points(motor: MotorState) -> tuple[jax.Array, jax.Array]:
@@ -1306,6 +1333,13 @@ def _play_step(
     route_now = _route_point(state.route, state.route_arc, MAX_SPEED * time)
     fell = learner.position[2] < route_now[2] - FALL_DEPTH
     exposed = state.has_target & seen_from(state, _area_of(state.centers, state.area_count, target.position), head)
+    if learner.eye is not None:
+        # The target's eye must also see the learner's own eye over the cover of the hull field.
+        up = jnp.array([0.0, 0.0, 1.0])
+        grid = (state.hull_heights, None, state.hull_origin, state.map_id)
+        exposed = exposed & (
+            sight_clear(grid, target.position + up * EYE_HEIGHT, head + up * learner.eye) | ~state.has_hull
+        )
     reward = (
         -state.weights[0] * path_error
         + state.weights[1] * hit.astype(jnp.float32)
@@ -1645,9 +1679,12 @@ def _draw(key: jax.Array, config: Level0Config, buckets: jax.Array) -> tuple[Lev
         primitives=jnp.full(batch, config.primitives, jnp.bool_),
         slides=jnp.full(batch, config.stage.features.slide, jnp.bool_),
         map_id=map_id,
-        motors=_with_lean(
-            motors if config.guns == "off" else motors._replace(punch=jnp.zeros((batch, 2, 2), jnp.float32)),
-            config.lean,
+        motors=_with_crouch(
+            _with_lean(
+                motors if config.guns == "off" else motors._replace(punch=jnp.zeros((batch, 2, 2), jnp.float32)),
+                config.lean,
+            ),
+            config.crouch,
         ),
         route=route,
         route_arc=arc,
