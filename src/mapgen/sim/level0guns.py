@@ -20,6 +20,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any, Final
 
+import jax
 import jax.numpy as jnp
 
 from mapgen.sim.guns import GUNS, Gun
@@ -46,9 +47,32 @@ def learner_gun(weapon: str, override: Gun | None) -> Gun:
 
 def initial(gun: Gun, batch: int) -> tuple[GunTables, dict[str, Any]]:
     """The catalogue (one row) and every episode's gun state (a leading batch axis, then one agent)."""
-    tables = gun_tables([gun])
-    state = gun_state([gun], tables, batch)
-    return tables, {name: jnp.asarray(value) for name, value in state.items()}
+    # Evaluated at once even inside a jitted reset: the catalogue is built from constants on the host.
+    with jax.ensure_compile_time_eval():
+        tables = gun_tables([gun])
+        state = gun_state([gun], tables, batch)
+        return tables, {name: jnp.asarray(value) for name, value in state.items()}
+
+
+def partial_start(tables: GunTables, g: dict[str, Any], share: float, key: Any) -> dict[str, Any]:
+    """`g` with the clip of a `share` of the episodes drawn uniformly from 1 to the magazine size; the bot's
+    estimate starts at the true count."""
+    k_pick, k_clip = jax.random.split(key)
+    batch = g["clip"].shape[0]
+    full = tables.magazine[g["kit"]]
+    picked = jax.random.uniform(k_pick, (batch,)) < share
+    drawn = jax.random.randint(k_clip, g["clip"].shape, 1, full + 1)
+    clip = jnp.where(picked[:, None], drawn, g["clip"])
+    return {**g, "clip": clip.astype(g["clip"].dtype), "estimate": clip.astype(jnp.float32)}
+
+
+def run_dry_seconds(gun: Gun) -> float:
+    """Seconds a gun held on the trigger takes to empty its magazine and reload it empty, plus a second to fire
+    again: the shortest episode in which running dry is part of the play."""
+    assert gun.cycle is not None
+    assert gun.magazine is not None
+    empty = gun.empty if gun.empty is not None else 0.0
+    return float(gun.cycle * gun.magazine + empty + 1.0)
 
 
 def tick(
@@ -96,4 +120,14 @@ def shot_wait(g: dict[str, Any]) -> Any:
     return jnp.maximum(g["wait"][0], jnp.where(reloading, g["reload"][0], 0.0))
 
 
-__all__ = ["DEFAULT_WEAPON", "GUN_MODES", "initial", "learner_gun", "observe", "shot_wait", "tick"]
+__all__ = [
+    "DEFAULT_WEAPON",
+    "GUN_MODES",
+    "initial",
+    "learner_gun",
+    "observe",
+    "partial_start",
+    "run_dry_seconds",
+    "shot_wait",
+    "tick",
+]

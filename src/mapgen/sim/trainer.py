@@ -141,7 +141,7 @@ def feature_count(senses: bool = False) -> int:
 MOVE: Final = 3
 VIEW: Final = 2  # the yaw and pitch change of the tick, in units of `episode_record.VIEW_SCALE` degrees
 GAUSSIAN: Final = MOVE + VIEW
-CHOICES: Final = 4  # fire, peek, pie corner, side (set: right, clear: left)
+CHOICES: Final = 5  # fire, peek, pie corner, side (set: right, clear: left), reload
 ACTION: Final = GAUSSIAN + CHOICES
 LOG_2PI_E: Final = math.log(2 * math.pi * math.e)
 
@@ -263,6 +263,10 @@ class TrainConfig(BaseModel):
     # The episode length in seconds. Unset: the movement stage plays `MOVEMENT_EPISODE_SECONDS` (its goal is a
     # point of the route, so the route must be long enough to be worth following), the other stages 5.
     episode_seconds: float | None = Field(default=None, gt=0)
+    # The learner's gun in the stage this config trains (`mapgen.sim.level0guns`): the aim stage plays `aim`, the
+    # move-and-shoot stage `full`; `start_rounds` is `Level0Config.start_rounds` (only with `full`).
+    guns: Literal["off", "aim", "full"] = "off"
+    start_rounds: float = Field(default=0.0, ge=0.0, le=1.0)
     checkpoint_every: int = Field(default=50, ge=1)
     log_every: int = Field(default=10, ge=1)
     exam_seed: int = 7
@@ -418,9 +422,9 @@ def features(obs: Observation, senses: bool = False) -> Any:
 
 
 def positional_bits(actions: IntentArrays) -> Any:
-    """The choice bits of intents: fire, peek, pie corner, right side (the inverse of `to_intent`)."""
+    """The choice bits of intents: fire, peek, pie corner, right side, reload (the inverse of `to_intent`)."""
     kinds = actions.primitive
-    columns = [actions.fire, kinds == PEEK, kinds == PIE_CORNER, actions.primitive_side > 0]
+    columns = [actions.fire, kinds == PEEK, kinds == PIE_CORNER, actions.primitive_side > 0, actions.reload]
     return jnp.stack(columns, axis=-1).astype(jnp.float32)
 
 
@@ -477,6 +481,7 @@ def to_intent(obs: Observation, action: Any) -> IntentArrays:
         primitive=jnp.where(pie, PIE_CORNER, jnp.where(peek, PEEK, NO_PRIMITIVE)).astype(jnp.int32),
         primitive_point=jnp.where(pie[:, None], point, obs.target_seen),
         primitive_side=jnp.where(action[:, GAUSSIAN + 3] > 0.5, 1, -1).astype(jnp.int32),
+        reload=action[:, GAUSSIAN + 4] > 0.5,
         slide=action[:, ACTION] > 0.5 if action.shape[1] > ACTION else jnp.zeros(batch, jnp.bool_),
     )
 
@@ -791,6 +796,8 @@ class Trainer:
             with_target=c.stage != "movement",
             rays=c.rays,
             ray_refresh=c.ray_refresh,
+            guns=c.guns,
+            start_rounds=c.start_rounds,
         )
 
     def _apply(self, params: Any, x: Any) -> tuple[Any, Any, Any, Any]:
@@ -815,6 +822,8 @@ class Trainer:
             with_target=c.stage != "movement",
             rays=c.rays,
             ray_refresh=c.ray_refresh,
+            guns=c.guns,
+            start_rounds=c.start_rounds,
         )
         k_reset, k_play = jax.random.split(jax.random.fold_in(jax.random.key(c.seed + 3), round_))
         state, obs = level0env.reset(k_reset, env)
@@ -881,6 +890,8 @@ class Trainer:
                 with_target=c.stage != "movement",
                 rays=c.rays,
                 ray_refresh=c.ray_refresh,
+                guns=c.guns,
+                start_rounds=c.start_rounds,
             )
             obs, actions, rewards = teacher_rollout(jax.random.key(c.seed + 2), env)
             returns = _returns(rewards, c.gamma)
