@@ -10,7 +10,10 @@
 # running stage keeps a file `run.LABEL` with its expected MiB, touched every
 # few seconds; each waiting stage keeps `wait.LABEL`. A file not touched for
 # MEMORY_GATE_STALE seconds (default 60) belongs to a dead stage and is ignored.
-# The biggest waiting stage goes first; ties go to the label that sorts first.
+# The biggest waiting stage goes first; ties go to the label that sorts first. A smaller stage
+# that fits beside the running stages does not wait for a bigger one that does not: the pod
+# would sit idle. While a stage waits it logs one line a minute (MEMORY_GATE_LOG_EVERY seconds)
+# with the budget and what runs now.
 # A stage with no expected peak in the table below, or with no usable gate
 # directory, runs at once.
 #
@@ -81,17 +84,25 @@ take_lock() {
 sleep "${MEMORY_GATE_SETTLE:-3}"
 echo "$mine" >"$dir/wait.$label"
 started=$SECONDS
+last_log=$SECONDS
+log_every=${MEMORY_GATE_LOG_EVERY:-60}
 while true; do
 	take_lock
-	running=$(live run | awk '{ s += $1 } END { print s + 0 }')
-	# Waiting stages that go before this one.
-	ahead=$(live wait | awk -v m="$mine" -v l="$label" '$1 > m || ($1 == m && $2 < l) { n++ } END { print n + 0 }')
-	# An empty pod admits the first stage even when it is over the budget.
+	running_list=$(live run)
+	running=$(printf '%s\n' "$running_list" | awk '{ s += $1 } END { print s + 0 }')
+	# Waiting stages that go before this one and are about to start (they fit now, or the pod is empty).
+	ahead=$(live wait | awk -v m="$mine" -v l="$label" -v r="$running" -v b="$budget" '($1 > m || ($1 == m && $2 < l)) && (r == 0 || r + $1 <= b) { n++ } END { print n + 0 }')
+	# An empty pod admits the first stage even when it is over the budget; otherwise any stage
+	# that fits beside the running ones starts.
 	if [ "$ahead" -eq 0 ] && { [ "$running" -eq 0 ] || [ "$((running + mine))" -le "$budget" ]; }; then
 		echo "$mine" >"$dir/run.$label"
 		rm -f "$dir/wait.$label"
 		rmdir "$lock"
 		break
+	fi
+	if [ "$((SECONDS - last_log))" -ge "$log_every" ]; then
+		last_log=$SECONDS
+		echo "::: memory gate: $label waits $((SECONDS - started)) s for memory: expected $mine MiB, running $running MiB ($(printf '%s\n' "$running_list" | awk 'NF { printf "%s=%s ", $2, $1 }')), budget $budget MiB" >&2
 	fi
 	touch "$dir/wait.$label"
 	rmdir "$lock"
