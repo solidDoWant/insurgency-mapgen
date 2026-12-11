@@ -105,8 +105,7 @@ from mapgen.sim.regions import (
     RADIUS,
     STOCK_MAPS,
     Region,
-    load_exported_sources,
-    load_sources,
+    shared_sources,
 )
 from mapgen.sim.walls import outside_areas, wall_slices
 
@@ -548,14 +547,40 @@ def split_ring(x: Any, rays: int, after_rays: int = 0) -> tuple[Any, Any]:
     return jnp.concatenate([x[..., : end - 3 * rays], x[..., end:]], axis=-1), ring
 
 
-class RingEncoder(linen.Module):
-    """Two 1-D convolutions over a ring of rays, `(..., rays, 3)` in (distance, floor height, crouch gain), the
-    same weights in every direction. Circular padding makes turning the ring by one slot turn the output by one slot."""
+def ring_neighbours(rays: int) -> Any:
+    """For each slot of a ring of `rays`, the slots before it, itself and after it, wrapping within the ring."""
+    slots = np.arange(rays)
+    return np.stack([(slots - 1) % rays, slots, (slots + 1) % rays], axis=-1)
+
+
+class RingLayer(linen.Module):
+    """One circular 1-D convolution of kernel `RING_KERNEL` over a ring `(..., rays, channels)`, written as a gather
+    of each slot's neighbours and one matrix multiply. Its parameters have the names, shapes and initialisers of
+    `linen.Conv`, so checkpoints of the convolution load as they are. The GPU runs a convolution over these small
+    rings as many slow kernels; the gather and the multiply are one each."""
+
+    features: int
 
     @linen.compact
     def __call__(self, ring: Any) -> Any:
-        for _ in range(2):
-            ring = linen.tanh(linen.Conv(RING_CHANNELS, (RING_KERNEL,), padding="CIRCULAR")(ring))
+        channels = ring.shape[-1]
+        kernel = self.param(
+            "kernel", linen.initializers.lecun_normal(), (RING_KERNEL, channels, self.features), jnp.float32
+        )
+        bias = self.param("bias", linen.initializers.zeros_init(), (self.features,), jnp.float32)
+        window = jnp.take(ring, jnp.asarray(ring_neighbours(ring.shape[-2])), axis=-2)
+        flat = window.reshape(*ring.shape[:-1], RING_KERNEL * channels)
+        return flat @ kernel.reshape(RING_KERNEL * channels, self.features) + bias
+
+
+class RingEncoder(linen.Module):
+    """Two 1-D convolutions over a ring of rays, `(..., rays, 3)` in (distance, floor height, crouch gain), the
+    same weights in every direction. The ring wraps, so turning the ring by one slot turns the output by one slot."""
+
+    @linen.compact
+    def __call__(self, ring: Any) -> Any:
+        for layer in range(2):
+            ring = linen.tanh(RingLayer(RING_CHANNELS, name=f"Conv_{layer}")(ring))
         return ring
 
 
@@ -809,11 +834,11 @@ class Trainer:
                 run_dir.mkdir(parents=True, exist_ok=True)
                 setup.enter_context(setuptiming.written_to(run_dir / TIMING_NAME, phase="setup", step=0))
             self.sources = (
-                load_sources(Path(c.corpus), c.region_maps or STOCK_MAPS)
+                shared_sources(Path(c.corpus), c.region_maps or STOCK_MAPS)
                 if c.corpus is not None
                 else None
                 if c.region_files is None
-                else load_exported_sources(Path(c.region_files))
+                else shared_sources(Path(c.region_files), exported=True)
             )
         self.env = self._env(c.rollout_episodes)
         self.stop = threading.Event()

@@ -829,6 +829,21 @@ def test_the_stage_page_charts_each_earlier_stage_over_the_checkpoints_with_a_fo
     assert "forgotten at 1 checkpoint(s)" in text
 
 
+def test_each_stage_start_logs_the_resident_memory_at_its_phases(tmp_path: Path) -> None:
+    CurriculumTrainer(
+        tmp_path,
+        {"one": Synthetic([0.9, 0.9, 0.9]), "two": Synthetic([0.9, 0.9, 0.9])},
+        stages=(_stage("one"), _stage("two", "one")),
+        checkpoint_every=EVERY,
+        log_every=1,
+    ).run()
+    lines = [json.loads(x) for x in (tmp_path / "timing.jsonl").read_text(encoding="utf-8").splitlines()]
+    memory = [(x["stage"], x["part"]) for x in lines if x.get("phase") == "memory"]
+    parts = ["stage_start", "after_start", "after_first_step"]
+    assert memory == [("one", p) for p in parts] + [("two", p) for p in parts]
+    assert all(x["rss_anon_bytes"] > 0 for x in lines if x.get("phase") == "memory")
+
+
 def test_a_forced_pass_counts_a_failing_stage_as_passed(tmp_path: Path) -> None:
     stages = (_stage("one"), _stage("two", "one"))
     result = CurriculumTrainer(

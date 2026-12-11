@@ -374,3 +374,21 @@ def test_the_written_site_has_the_icon_files_and_links(folder: Path, tmp_path: P
         assert (out / name).is_file()
     for page in sorted(out.glob("*.html")):
         assert 'href="favicon.svg"' in page.read_text(encoding="utf-8"), page.name
+
+
+def _memory_line(step: int, seconds: float) -> str:
+    return json.dumps({"phase": "memory", "step": step, "time": seconds, "rss_bytes": 1, "rss_anon_bytes": 1}) + "\n"
+
+
+def test_memory_lines_in_the_timing_log_are_not_step_timings(folder: Path) -> None:
+    log = folder / "timing.jsonl"
+    log.write_text(_memory_line(0, 5.0) + log.read_text(encoding="utf-8") + _memory_line(20, 2000.0), encoding="utf-8")
+    assert site.timing(folder) == {10: 1000.0, 20: 1100.0}
+
+
+def test_progress_ignores_memory_lines_in_the_timing_log(folder: Path) -> None:
+    log = folder / "timing.jsonl"
+    log.write_text(_memory_line(0, 5.0) + log.read_text(encoding="utf-8") + _memory_line(20, 2000.0), encoding="utf-8")
+    doc = live.progress(folder, now=1105.0)
+    assert doc["wall_seconds"] == 100
+    assert doc["eta_seconds"] == 800

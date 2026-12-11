@@ -206,7 +206,7 @@ def test_the_run_folder_has_the_files_the_dashboard_reads(tmp_path_factory: pyte
     assert steps == sorted(steps)
     timing = [json.loads(line) for line in (folder / "timing.jsonl").read_text().splitlines()]
     # The setup and checkpoint lines are timings of parts, which the readers of the logged steps skip.
-    parts = {"setup", "checkpoint", "after_checkpoint"}
+    parts = {"setup", "checkpoint", "after_checkpoint", "memory"}
     assert [t["step"] for t in timing if t.get("phase") not in parts] == steps
     assert {t["stage"] for t in timing if t.get("phase") == "setup"} == {r["stage"] for r in rows}
     info = json.loads((folder / "run.json").read_text())
