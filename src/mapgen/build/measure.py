@@ -207,7 +207,7 @@ from mapgen.build.measure_damage import Damage, DamageError
 from mapgen.build.measure_hitgroup import FIELDS as HITGROUP_FIELDS
 from mapgen.build.measure_hitgroup import HitGroupError, HitGroups
 from mapgen.build.measure_lean import FIELDS as LEAN_FIELDS
-from mapgen.build.measure_lean import NO_TICKS as LEAN_NO_TICKS
+from mapgen.build.measure_lean import TICKS_FIELDS as LEAN_TICKS_FIELDS
 from mapgen.build.measure_lean import Lean, LeanError
 from mapgen.build.measure_light import DEFAULT_STATION as LIGHT_DEFAULT_STATION
 from mapgen.build.measure_light import FIELDS as LIGHT_FIELDS
@@ -298,6 +298,8 @@ MAX_KIT = 16
 _POSITION = ("start_x", "start_y", "start_z", "end_x", "end_y", "end_z")
 
 _LINE = re.compile(r"mapgen_puppet measure (?P<kind>\S+)(?P<rest>.*)$")
+# The line before a lean line that gives how many ticks the lean took (``mapgen.build.measure_lean``).
+_LEAN_TICKS = re.compile(r"mapgen_puppet lean_ticks(?P<rest>.*)$")
 _PAIR = re.compile(r"^(?P<key>[a-z_]{1,16})=(?P<value>[A-Za-z0-9_.\-]{1,64})$")
 _NAME = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
 # A failed try: the plugin's ``measure_failed`` line. Its ``kind`` is the plugin's number of the try's kind;
@@ -399,12 +401,8 @@ _FIELDS = {
     **{kind: set(fields) for kind, fields in SUPPRESSION_FIELDS.items()},
 }
 # Fields a line may leave out, with the value that the absence means. A plugin that writes no ``full``
-# field only logs reloads that loaded a full magazine; one that writes no lean ``ticks`` did not time the lean.
-_DEFAULTS = {
-    "reload": {"full": "1"},
-    "light": {"station": LIGHT_DEFAULT_STATION},
-    "lean": {"ticks": LEAN_NO_TICKS},
-}
+# field only logs reloads that loaded a full magazine.
+_DEFAULTS = {"reload": {"full": "1"}, "light": {"station": LIGHT_DEFAULT_STATION}}
 
 
 class MeasureError(ValueError):
@@ -1353,6 +1351,29 @@ def _name(fields: Mapping[str, str], key: str) -> str:
     return fields[key]
 
 
+def _pairs(rest: str, kind: str) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for token in rest.split():
+        pair = _PAIR.match(token)
+        if pair is None or pair["key"] in fields:
+            raise MeasureError(f"bad field {token!r} in a {kind} line")
+        fields[pair["key"]] = pair["value"]
+    return fields
+
+
+def _lean_ticks(text: str) -> tuple[tuple[str, str, str, str], str] | None:
+    """The puppet, stance and lean of a ``lean_ticks`` line, and its ticks; None for another line."""
+    if len(text) > MAX_LINE:
+        raise MeasureError("a log line is too long")
+    found = _LEAN_TICKS.search(text)
+    if found is None:
+        return None
+    fields = _pairs(found["rest"], "lean_ticks")
+    if set(fields) != LEAN_TICKS_FIELDS:
+        raise MeasureError(f"a lean_ticks line needs the fields {sorted(LEAN_TICKS_FIELDS)}, got {sorted(fields)}")
+    return (fields["map"], fields["uid"], fields["stance"], fields["lean"]), fields["ticks"]
+
+
 def _parse_line(text: str) -> tuple[str, dict[str, str]] | None:
     if len(text) > MAX_LINE:
         raise MeasureError("a log line is too long")
@@ -1362,12 +1383,7 @@ def _parse_line(text: str) -> tuple[str, dict[str, str]] | None:
     kind = found["kind"]
     if kind not in _FIELDS:
         raise MeasureError(f"unknown measurement kind {kind!r}")
-    fields: dict[str, str] = {}
-    for token in found["rest"].split():
-        pair = _PAIR.match(token)
-        if pair is None or pair["key"] in fields:
-            raise MeasureError(f"bad field {token!r} in a {kind} line")
-        fields[pair["key"]] = pair["value"]
+    fields = _pairs(found["rest"], kind)
     for key, value in _DEFAULTS.get(kind, {}).items():
         fields.setdefault(key, value)
     if set(fields) != _FIELDS[kind]:
@@ -1589,9 +1605,10 @@ def _add_damage(damage: Damage, fields: Mapping[str, str]) -> None:
         raise MeasureError(str(exc)) from exc
 
 
-def _add_lean(lean: Lean, fields: Mapping[str, str]) -> None:
+def _add_lean(lean: Lean, fields: Mapping[str, str], ticks: dict[tuple[str, str, str, str], str]) -> None:
+    key = (fields["map"], fields["uid"], fields["stance"], fields["lean"])
     try:
-        lean.add(fields)
+        lean.add({**fields, "ticks": ticks.pop(key)} if key in ticks else fields)
     except LeanError as exc:
         raise MeasureError(str(exc)) from exc
 
@@ -1633,6 +1650,27 @@ def _add_light(light: Light, kind: str, fields: Mapping[str, str]) -> None:
         raise MeasureError(str(exc)) from exc
 
 
+def _read_other_line(
+    text: str,
+    per_weapon: _WeaponLines,
+    kits: _Kits,
+    classes: Mapping[str, str],
+    lean_ticks: dict[tuple[str, str, str, str], str],
+) -> None:
+    """Reads a line that is not a measurement line: a lean timing or a failed rack try, else nothing."""
+    timed = _lean_ticks(text)
+    if timed is not None:
+        lean_ticks[timed[0]] = timed[1]
+        return
+    failure = _rack_failure(text)
+    if failure is not None:
+        failed_kind, failed_fields = failure
+        if failed_kind == RACK_TRY_KIND:
+            per_weapon.fail_rack(failed_fields, classes)
+        else:
+            kits.fail(failed_fields)
+
+
 def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[str, object]:
     """The measurement document of the lines. ``classes`` maps a weapon classname to its weapon class."""
     check_classes(classes)
@@ -1655,6 +1693,8 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         Cache(),
         Suppression(),
     )
+    # The ticks of each lean_ticks line by puppet, stance and lean, until the lean line after it.
+    lean_ticks: dict[tuple[str, str, str, str], str] = {}
     # The kinds of line that name no firearm.
     by_kind: dict[str, Callable[[str, Mapping[str, str]], None]] = {
         "rack_kit": lambda _, fields: kits.add(fields),
@@ -1663,7 +1703,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         **dict.fromkeys(PICKUP_KINDS, pickups.add),
         **dict.fromkeys(CROUCH_KINDS, crouch.add),
         "damage": lambda _, fields: _add_damage(damage, fields),
-        "lean": lambda _, fields: _add_lean(lean, fields),
+        "lean": lambda _, fields: _add_lean(lean, fields, lean_ticks),
         "hitgroup": lambda _, fields: _add_hitgroup(hitgroups, fields),
         SEQUENCE_KIND: lambda _, fields: _add_sequence(sequences, fields),
         **dict.fromkeys(LIGHT_KINDS, lambda kind, fields: _add_light(light, kind, fields)),
@@ -1675,13 +1715,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     for text in lines:
         parsed = _parse_line(text.rstrip("\n"))
         if parsed is None:
-            failure = _rack_failure(text.rstrip("\n"))
-            if failure is not None:
-                failed_kind, failed_fields = failure
-                if failed_kind == RACK_TRY_KIND:
-                    per_weapon.fail_rack(failed_fields, classes)
-                else:
-                    kits.fail(failed_fields)
+            _read_other_line(text.rstrip("\n"), per_weapon, kits, classes, lean_ticks)
             continue
         kind, fields = parsed
         maps.add(_name(fields, "map"))

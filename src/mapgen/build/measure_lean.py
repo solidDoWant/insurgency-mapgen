@@ -6,10 +6,14 @@ one stance (``STANCES``) and one lean (``LEANS``): the puppet faces +x (so +y is
 it is, holds the lean button until the lean is full and reads again. The line gives the changes of the
 eye (which the game does not lean), of the shot origin (the eye plus the lean; ``shot`` 0 when the plugin
 could not read it), of the hull centre and of the middle of the head hitbox (``head_hit`` 0 when a reading
-found no head) and the lean send props at the reading. ``ticks`` is the number of game ticks from the press
-of the lean button until ``m_flLean`` last changed: how long a full lean takes (-1 when the plugin could not
-time it; a line from a plugin that does not time the lean leaves it out, which reads as -1). The ``none``
-lean holds no button: its changes are the noise of standing still.
+found no head) and the lean send props at the reading. The ``none`` lean holds no button: its changes are
+the noise of standing still.
+
+A ``mapgen_puppet lean_ticks`` line before a lean line gives ``ticks``: the game ticks from the press of the
+lean button until ``m_flLean`` last changed, which is how long a full lean takes (-1 when the plugin could
+not time it). It is a line of its own because an older reader rejects a lean line with a field it does not
+know, and skips this line. ``mapgen.build.measure`` passes its ``ticks`` to the next lean line of the same
+puppet, stance and lean; a lean line without one counts as not timed.
 
 ``rows`` gives one row for each stance and lean, with the tries, ``moved`` (``yes`` when the eye, the shot
 origin or the head moved more than ``MOVED_UNITS`` along the floor in every try, ``no`` when in none,
@@ -43,9 +47,11 @@ MAX_AMOUNT = 1000.0
 MAX_TICKS = 100_000
 # The value of ``ticks`` when the plugin did not time the lean.
 NO_TICKS = "-1"
+# The fields of a lean_ticks line.
+TICKS_FIELDS = frozenset({"map", "uid", "stance", "lean", "ticks"})
 _SHIFTS = ("eye_dx", "eye_dy", "eye_dz", "shot_dx", "shot_dy", "shot_dz", "hull_dx", "hull_dy", "head_dy")
 FIELDS = frozenset(
-    {"map", "uid", "stance", "lean", "shot", "head_hit", "group", "lean_type", "desired", "amount", "ticks", *_SHIFTS}
+    {"map", "uid", "stance", "lean", "shot", "head_hit", "group", "lean_type", "desired", "amount", *_SHIFTS}
 )
 
 
@@ -90,7 +96,7 @@ class _LeanTry:
             lean_type=_int(fields, "lean_type", -1, MAX_PROP),
             desired=_int(fields, "desired", -1, MAX_PROP),
             amount=_float(fields, "amount", MAX_AMOUNT),
-            ticks=_int(fields, "ticks", -1, MAX_TICKS),
+            ticks=_int({"ticks": fields.get("ticks", NO_TICKS)}, "ticks", -1, MAX_TICKS),
         )
 
     def moved(self) -> bool:
@@ -117,6 +123,7 @@ class Lean:
     tries: dict[tuple[int, str], list[_LeanTry]] = field(default_factory=dict)
 
     def add(self, fields: Mapping[str, str]) -> None:
+        """Adds a lean line; ``fields`` may carry the ``ticks`` of the lean_ticks line before it."""
         stance = _int(fields, "stance", min(STANCES), max(STANCES))
         lean = fields["lean"]
         if lean not in LEANS:

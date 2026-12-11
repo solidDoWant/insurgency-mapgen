@@ -4,10 +4,11 @@ rows, the engine check runs them, and their station leaves room to lean."""
 import re
 from pathlib import Path
 
+import pytest
 from srctools import VMF, Keyvalues, Vec
 
 from mapgen.build.engine_check import LADDER_RUN, LADDER_STEPS, plan
-from mapgen.build.measure import read_measurements
+from mapgen.build.measure import MeasureError, read_measurements
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCEMOD = ROOT / "images" / "builder" / "sourcemod"
@@ -42,10 +43,13 @@ def test_the_plugin_s_lean_line_reads_as_the_reader_s_rows() -> None:
     formats = re.findall(r'LogToGame\("(mapgen_puppet measure lean [^"]*)"', _lean_source())
     assert len(formats) == 1
     lean = str(formats[0])
+    timings = re.findall(r'LogToGame\("(mapgen_puppet lean_ticks [^"]*)"', _lean_source())
+    assert len(timings) == 1
+    ticks = str(timings[0])
     lines = [
-        lean
-        % ("fixture_measure", 7, 1, "left", 0.5, 18.0, -4.0, 1, 0.5, 17.0, -4.0, 0.0, 0.0, 1, 16.0, 1, 1, 1, -1.0, 14),
-        lean % ("fixture_measure", 7, 1, "none", 0.0, 0.0, 0.0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, -1, 0, 0, 0.0, 0),
+        ticks % ("fixture_measure", 7, 1, "left", 14),
+        lean % ("fixture_measure", 7, 1, "left", 0.5, 18.0, -4.0, 1, 0.5, 17.0, -4.0, 0.0, 0.0, 1, 16.0, 1, 1, 1, -1.0),
+        lean % ("fixture_measure", 7, 1, "none", 0.0, 0.0, 0.0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, -1, 0, 0, 0.0),
         "mapgen_puppet measure step map=fixture_measure uid=7 name=lean weapon=none status=ok reason=none"
         " tries=2 failed=0",
     ]
@@ -87,27 +91,63 @@ def test_the_plugin_s_lean_line_reads_as_the_reader_s_rows() -> None:
             "lean_type": [0],
             "desired": [0],
             "amount": 0.0,
-            "ticks": 0,
+            "ticks": None,
         },
     ]
 
 
 def test_the_lean_rows_give_the_median_ticks_to_a_full_lean_and_null_without_a_timing() -> None:
-    base = (
+    lean = (
         "mapgen_puppet measure lean map=fixture_measure uid=7 stance={stance} lean=right eye_dx=0 eye_dy=0"
         " eye_dz=0 shot=1 shot_dx=0 shot_dy=-17 shot_dz=0 hull_dx=0 hull_dy=0 head_hit=0 head_dy=0 group=-1"
         " lean_type=2 desired=2 amount=1.000"
     )
+    ticks = "mapgen_puppet lean_ticks map=fixture_measure uid=7 stance={stance} lean=right ticks={ticks}"
     lines = [
-        base.format(stance=0) + " ticks=12",
-        base.format(stance=0) + " ticks=-1",
-        base.format(stance=0) + " ticks=16",
-        # A line from a plugin that does not time the lean.
-        base.format(stance=1),
+        ticks.format(stance=0, ticks=12),
+        lean.format(stance=0),
+        ticks.format(stance=0, ticks=-1),
+        lean.format(stance=0),
+        ticks.format(stance=0, ticks=16),
+        lean.format(stance=0),
+        # A lean line with no timing before it, from a plugin that does not time the lean.
+        lean.format(stance=1),
     ]
     rows = read_measurements(lines, {})["lean"]
     assert isinstance(rows, list)
     assert [(row["stance"], row["tries"], row["ticks"]) for row in rows] == [(0, 3, 14), (1, 1, None)]
+
+
+def test_a_timing_counts_only_for_the_next_lean_line_of_its_stance_and_lean() -> None:
+    lean = (
+        "mapgen_puppet measure lean map=fixture_measure uid=7 stance=0 lean={lean} eye_dx=0 eye_dy=0"
+        " eye_dz=0 shot=0 shot_dx=0 shot_dy=0 shot_dz=0 hull_dx=0 hull_dy=0 head_hit=0 head_dy=0 group=-1"
+        " lean_type=0 desired=0 amount=0.000"
+    )
+    lines = [
+        "mapgen_puppet lean_ticks map=fixture_measure uid=7 stance=0 lean=left ticks=9",
+        lean.format(lean="none"),
+        lean.format(lean="left"),
+        lean.format(lean="left"),
+    ]
+    rows = read_measurements(lines, {})["lean"]
+    assert isinstance(rows, list)
+    assert [(row["lean"], row["tries"], row["ticks"]) for row in rows] == [("left", 2, 9), ("none", 1, None)]
+
+
+def test_a_malformed_timing_line_stops_the_read() -> None:
+    with pytest.raises(MeasureError):
+        read_measurements(["mapgen_puppet lean_ticks map=fixture_measure uid=7 stance=0 lean=left"], {})
+    with pytest.raises(MeasureError):
+        read_measurements(
+            [
+                "mapgen_puppet lean_ticks map=fixture_measure uid=7 stance=0 lean=left ticks=many",
+                "mapgen_puppet measure lean map=fixture_measure uid=7 stance=0 lean=left eye_dx=0 eye_dy=0"
+                " eye_dz=0 shot=0 shot_dx=0 shot_dy=0 shot_dz=0 hull_dx=0 hull_dy=0 head_hit=0 head_dy=0"
+                " group=-1 lean_type=0 desired=0 amount=0.000",
+            ],
+            {},
+        )
 
 
 def test_a_lean_try_counts_the_ticks_from_the_press_until_the_lean_stops_changing() -> None:
@@ -115,8 +155,7 @@ def test_a_lean_try_counts_the_ticks_from_the_press_until_the_lean_stops_changin
     assert "g_leanPressTick = GetGameTickCount();" in act
     assert "if (lean != g_leanLast)" in act
     assert "g_leanChangeTick = GetGameTickCount();" in act
-    assert "ticks=%d" in act
-    assert "g_leanChangeTick - g_leanPressTick : -1" in act
+    assert "timed ? g_leanChangeTick - g_leanPressTick : -1);" in act
 
 
 def test_the_lean_step_is_planned_in_every_stance_and_runs_in_the_ladder_run() -> None:
