@@ -28,8 +28,11 @@ stage's own best exam. A stage that forgot an earlier stage has not passed: it f
 names. The checkpoint a run ends on is the last stage's best one, so it is examined on every stage.
 
 A stage that passed and plateaued, or passed and hit its cap ("capped, not plateaued"), advances. A stage
-that hit its cap without passing has failed and the run stops. The run also stops before a stage that has
-no environment yet, with a message saying so.
+that ended without passing (cap, collapse, plateau, or forgot an earlier stage) has failed and the run stops.
+With `advance_on_fail` the run goes on from the best checkpoint of a failed stage instead: the stage stays
+`failed` in `stages.json`, with `continued` set, and the verdict of the run (`CurriculumRun.passed`) is still
+fail. A resumed run does the same. `continue_after_cap` is narrower: it only goes on past a stage at its cap.
+The run also stops before a stage that has no environment yet, with a message saying so.
 
 The run folder (`mapgen sim dashboard` reads it):
 
@@ -151,6 +154,16 @@ class CurriculumRun:
     step: int
     results: tuple[StageResult, ...]
     stopped: str | None
+
+    @property
+    def failed(self) -> tuple[str, ...]:
+        """The stages that ended without a pass, in order (a run that went on past them still failed)."""
+        return tuple(r.name for r in self.results if not r.advances)
+
+    @property
+    def passed(self) -> bool:
+        """The verdict: every stage ran and none failed."""
+        return self.stopped is None and not self.failed
 
 
 def checkpoint_path(run_dir: Path, step: int) -> Path:
@@ -294,6 +307,7 @@ class CurriculumTrainer:
         stages: tuple[StageDeclaration, ...] = CURRICULUM,
         checkpoint_every: int = 50,
         continue_after_cap: bool = False,
+        advance_on_fail: bool = False,
         run_to_cap: bool = False,
         stop_after_checkpoints: int | None = None,
         log_every: int | None = None,
@@ -308,6 +322,9 @@ class CurriculumTrainer:
         # A stage that hit its cap without passing normally ends the run; with this it still hands its best
         # checkpoint to the next stage (a smoke run that checks the plumbing, not the exam).
         self.continue_after_cap = continue_after_cap
+        # A stage that failed for any reason still hands its best checkpoint to the next stage. The stage
+        # stays failed and the run's verdict stays fail; the option only lets the run reach the later stages.
+        self.advance_on_fail = advance_on_fail
         # Train every stage to its step cap: the plateau and the collapse do not end a stage.
         self.run_to_cap = run_to_cap
         # Stop at a checkpoint when `stop` is set (SIGTERM) or after this many checkpoints of this call.
@@ -584,6 +601,19 @@ class CurriculumTrainer:
         except (OSError, ValueError, IndexError, AttributeError):
             return 0
 
+    def _goes_on(self, result: StageResult) -> bool:
+        """Whether the run continues after this finished stage."""
+        if result.advances or (self.continue_after_cap and result.capped):
+            return True
+        return self.advance_on_fail and result.best is not None
+
+    def _mark_continued(self, *results: StageResult) -> None:
+        """Record that the run went on past these failed stages."""
+        for result in results:
+            entry = self.status.get(result.name)
+            if entry is not None and entry.get("state") == "failed" and self.advance_on_fail:
+                entry["continued"] = True
+
     def _resume(self) -> tuple[list[StageResult], int, str | None] | None:
         """The finished stages, the last step and the stage to resume, read from the run folder; None: a new run."""
         try:
@@ -644,7 +674,8 @@ class CurriculumTrainer:
             results, step, resuming = resumed
             self._episodes = self._logged_episodes()
             first = len(results)
-            if results and not results[-1].advances and not (self.continue_after_cap and results[-1].capped):
+            self._mark_continued(*results)
+            if results and not self._goes_on(results[-1]):
                 return CurriculumRun(
                     step, tuple(results), f"stage {results[-1].name!r} did not pass its exam; the run stops"
                 )
@@ -675,7 +706,8 @@ class CurriculumTrainer:
                     self.exams[-1]["step"], tuple(results), "stopped at a checkpoint; run again to resume"
                 )
             results.append(result)
-            if not result.advances and not (self.continue_after_cap and result.capped):
+            self._mark_continued(result)
+            if not self._goes_on(result):
                 self._write(decl.name, step)
                 return CurriculumRun(step, tuple(results), f"stage {decl.name!r} did not pass its exam; the run stops")
         self._write(None, step)

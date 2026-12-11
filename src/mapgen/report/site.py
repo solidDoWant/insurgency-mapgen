@@ -201,7 +201,7 @@ def _state(run: Run, name: str) -> dict[str, Any]:
     entry = stages.get(name) if isinstance(stages, dict) else None
     if not isinstance(entry, dict):
         return {"state": "not started"}
-    if entry.get("state") == "failed" and entry.get("capped") and is_smoke(run):
+    if entry.get("state") == "failed" and entry.get("capped") and not entry.get("continued") and is_smoke(run):
         return {**entry, "state": "capped"}
     return entry
 
@@ -445,9 +445,10 @@ def _section(tag: str, title: str, inner: str) -> str:
     )
 
 
-def _badge(state: str) -> str:
+def _badge(state: str, continued: bool = False) -> str:
     kind = "pending" if state == "exam pending" else slug(state)
-    return f'<span class="badge {kind}">{STATE_MARK[state]}</span>'
+    mark = f"{STATE_MARK[state]} (continued)" if continued and state == "failed" else STATE_MARK[state]
+    return f'<span class="badge {kind}">{mark}</span>'
 
 
 def _stat(label: str, value: str, detail: str = "", cls: str = "") -> str:
@@ -510,7 +511,7 @@ def _timeline(run: Run) -> str:
                 f'<span class="eyebrow">Stage {number_}</span></div>'
                 f'<a class="tname" href="stage-{slug(decl["name"])}.html" title="{escape(decl["name"], quote=True)}">'
                 f"{escape(stage_title(decl['name']))}</a>"
-                f"{_badge(state)}{facts_html}</div></li>"
+                f"{_badge(state, st.get('continued') is True)}{facts_html}</div></li>"
             )
         title = escape(LEVEL_NAMES.get(level, f"Level {level}"))
         parts.append(
@@ -613,6 +614,12 @@ def overview(run: Run) -> str:
         notes += (
             '<p class="note smoke"><strong>Smoke run.</strong> Stages stop at their step cap to check the plumbing, '
             "so a capped stage was not trained to a result. It is not an exam failure.</p>"
+        )
+    continued = _continued(run)
+    if continued:
+        notes += (
+            '<p class="note continued"><strong>The run failed.</strong> It went on past these failed stages: '
+            f"{escape(', '.join(continued))}. A later stage that passed does not undo the failure.</p>"
         )
     if unbuilt in names:
         unbuilt_level = next(int(s.get("level", 0)) for s in run.stages if s["name"] == unbuilt)
@@ -946,7 +953,18 @@ def _state_line(entry: dict[str, Any], state: str) -> str:
         if isinstance(flat, int) and isinstance(window, int) and not isinstance(flat, bool):
             return f"passed: training until it plateaus ({flat} of {window} checkpoints flat)"
         return "passed: training until it plateaus"
+    if state == "failed" and entry.get("continued") is True:
+        return f"{STATE_MARK[state]} (continued)"
     return STATE_MARK[state]
+
+
+def _continued(run: Run) -> list[str]:
+    """The stages the run went on past after they failed, in curriculum order."""
+    return [
+        str(s["name"])
+        for s in run.stages
+        if _state(run, str(s["name"])).get("state") == "failed" and _state(run, str(s["name"])).get("continued") is True
+    ]
 
 
 def _stage_page(run: Run, decl: dict[str, Any]) -> str:

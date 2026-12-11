@@ -228,6 +228,9 @@ class TrainConfig(BaseModel):
     shoot_iterations: int = Field(default=100, ge=1)
     positional_iterations: int = Field(default=100, ge=1)
     continue_after_cap: bool = False
+    # `advance_on_fail` goes on to the next stage from the best checkpoint of a stage that failed for any reason
+    # (cap, collapse, plateau without a pass, forgot an earlier stage). The stage stays failed and so does the run.
+    advance_on_fail: bool = False
     # The level-0 curriculum: from the second stage on, this share of each training batch is episodes of the
     # earlier stages that passed, split evenly (a fixed count per stage), each with its own stage's scenarios,
     # switches and reward. 0 trains on the stage's own episodes only.
