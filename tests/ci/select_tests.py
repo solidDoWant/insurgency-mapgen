@@ -1,4 +1,5 @@
-"""Which tests a pull request needs. `unit`: the ones that import a changed file, directly or not. Split stages: the ones that changed or import a changed file themselves, up to a time estimate.
+"""Which tests a pull request needs. `unit`: those that import a changed file, directly or not.
+Split stages: those that changed or import a changed file themselves, up to a time estimate.
 
 Usage: python3 -m tests.ci.select_tests [BASE]
        python3 -m tests.ci.select_tests --stage STAGE [BASE]   (the files of a split stage that a pull request runs)

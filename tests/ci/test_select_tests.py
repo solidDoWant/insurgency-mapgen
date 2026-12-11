@@ -3,6 +3,7 @@
 import pytest
 
 from tests.ci import select_tests as st
+from tests.ci import stage_closure as sc
 
 
 def test_a_change_to_a_module_selects_the_tests_that_import_it() -> None:
@@ -204,7 +205,7 @@ def test_a_pull_request_runs_no_split_stage_test_when_none_reaches_the_change() 
 
 def test_a_pull_request_skips_a_split_stage_test_that_reaches_the_change_only_through_other_modules() -> None:
     changed = ["src/mapgen/sim/rehearsal.py"]
-    direct = {f for f in st._test_files() if "src/mapgen/sim/rehearsal.py" in st._direct_imports(st.sc.ROOT / f)}
+    direct = {f for f in st._test_files() if "src/mapgen/sim/rehearsal.py" in st._direct_imports(sc.ROOT / f)}
     run, skipped = st.pull_request_plan(changed, seconds=10**9)
     assert skipped == []
     assert set(run) == {f for f in direct if any(st._in_stage(f, s) for s in st.SPLIT_STAGES)}
@@ -214,7 +215,8 @@ def test_a_pull_request_skips_a_split_stage_test_that_reaches_the_change_only_th
 def test_a_pull_request_runs_a_changed_test_file_first_and_leaves_the_rest_to_master_over_the_time() -> None:
     changed = ["src/mapgen/sim/level0env.py", "tests/sim/test_grenadeexam.py"]
     full, _ = st.pull_request_plan(changed, seconds=10**9)
-    assert len(full) > 1 and full[0] == "tests/sim/test_grenadeexam.py"
+    assert len(full) > 1
+    assert full[0] == "tests/sim/test_grenadeexam.py"
     run, skipped = st.pull_request_plan(changed, seconds=1)
     assert run == ["tests/sim/test_grenadeexam.py"]
     assert sorted(run + skipped) == sorted(full)
