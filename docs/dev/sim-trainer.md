@@ -448,11 +448,29 @@ In the move-and-shoot stage, `start_rounds` (default 0.5 there) is the share of 
 
 ### Counting launches without a GPU
 
-`uv run python -m mapgen.sim.hlocount` compiles one 32-ray cast on the CPU and reads its HLO (the compiler's text form). It prints:
+`uv run python -m mapgen.sim.hlocount` compiles the 32-ray cast on the CPU and reads its HLO (the compiler's text form). It prints the counts for three casts:
+
+- `default`: both stances every 16 units, on a small field with one layer.
+- `full`: as the trainer runs it, on a packed field of three maps with 4 layers, read by map index. Both stances every 16 units: the 32-ray profile row.
+- `cheap`: the same field, standing only, every 32 units (`ray_step 32`, `ray_crouch` off).
+
+The no-ray row casts nothing, so it has no counts. For each cast it prints:
 
 - `fusions`, `whiles` and `instructions`: what the HLO holds, as written.
 - `launches`: how many times the fusions run. The GPU runs each fusion as one small kernel launch, and a fusion in a loop body runs once per trip.
 - `bytes`: what those launches read and write. A fusion that gathers a few cells of the hull field counts only the cells, so the number does not grow with the field. XLA's own `bytes accessed` counts a loop body once and the whole field for each gather, so it is not used.
+- `flops`: the work of those launches. For each fusion, XLA's cost analysis runs on a module that holds only that fusion.
+- `heaviest_bytes` and `heaviest_flops`: the most bytes and the most work of any one launch of a fusion in a loop. These are the kernels that the GPU runs thousands of times per step.
 - `unknown_trips`: loops whose trip count XLA does not know. They count as one trip.
 
-A change to the ray cast is a candidate only when both `launches` and `bytes` go down. The CPU and GPU compilers fuse differently, so treat the counts as a guide and confirm on the GPU with `--trace-fused`. Launches alone are not enough: marching both stances in one loop cut the launches from 467 to 251 but raised the bytes from 2,471,075 to 2,497,290. On the GPU it halved the ray launches, but each launch got heavier and the full-size rollout got slower, so it was reverted.
+**The rule for a ray-cast change:** on `full`, `launches` and `bytes` must go down, and neither `heaviest_bytes` nor `heaviest_flops` may go up. The test `test_no_kernel_of_the_trainers_ray_cast_gets_heavier` checks the second part. The CPU and GPU compilers fuse differently, so treat the counts as a guide and confirm on the GPU with `--trace-fused`.
+
+The baseline is the cast that the 4090 profiles found fastest. The table also shows the two tries that cut launches and were slower on the GPU:
+
+| `full` cast | launches | bytes | heaviest bytes | heaviest flops |
+|---|---|---|---|---|
+| baseline | 467 | 3,847,019 | 25,892 | 70,368 |
+| both stances in one batch (reverted) | 275 | 5,070,034 | 52,000 | 140,736 |
+| windows read before the march (reverted) | 252 | 3,665,486 | 40,272 | 91,584 |
+
+Both tries made the heaviest kernel heavier. On the GPU, the ray kernels took more device time, and the rollout got slower.
