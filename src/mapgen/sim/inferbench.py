@@ -23,7 +23,8 @@ from mapgen.analyze.output import dumps
 SCHEMA_NAME: Final = "sim_infer_bench"
 SCHEMA_VERSION: Final = 1
 LEVELS: Final = ("L0", "L1", "L2")
-TEAM_SIZE: Final = 16
+TEAM_SIZE: Final = 16  # the default team of the budget
+MAX_TEAM_SIZE: Final = 25  # the bot count of the owner's servers
 THREADS: Final = 2
 TICK_RATE: Final = 64.0
 LEVEL_RATES: Final = {"L0": 64.0, "L1": 10.0, "L2": 1.0}
@@ -74,8 +75,8 @@ def _time(call: Any, repetitions: int) -> list[float]:
     return samples
 
 
-def _team_calls(sim_map: Any) -> dict[str, Any]:
-    """One zero-argument jitted call per level for a team of 16 bots on `sim_map`."""
+def _team_calls(sim_map: Any, team_size: int = TEAM_SIZE) -> dict[str, Any]:
+    """One zero-argument jitted call per level for a team of `team_size` bots on `sim_map`."""
     import jax  # noqa: PLC0415
     import jax.numpy as jnp  # noqa: PLC0415
 
@@ -87,7 +88,7 @@ def _team_calls(sim_map: Any) -> dict[str, Any]:
     from mapgen.sim.skill_params import SkillParams  # noqa: PLC0415
 
     area = sim_map.areas[0].id
-    players, agents = TEAM_SIZE, 2 * TEAM_SIZE
+    players, agents = team_size, 2 * team_size
     positions = np.zeros((1, agents, 3))
     positions[0, :, 0] = np.arange(agents) * 10.0
     enemies = np.zeros((1, players, agents), dtype=np.bool_)
@@ -134,12 +135,18 @@ def _team_calls(sim_map: Any) -> dict[str, Any]:
 
 
 def run(
-    sim_map: Any, *, repetitions: int = DEFAULT_REPETITIONS, budget_ms: float = DEFAULT_BUDGET_MS
+    sim_map: Any,
+    *,
+    repetitions: int = DEFAULT_REPETITIONS,
+    budget_ms: float = DEFAULT_BUDGET_MS,
+    team_size: int = TEAM_SIZE,
 ) -> dict[str, Any]:
     """Time the three levels; the report holds p50 and p99 in milliseconds per level and per tick."""
     if repetitions < 1:
         raise InferBenchError("--repetitions must be at least 1")
-    calls = _team_calls(sim_map)
+    if not 1 <= team_size <= MAX_TEAM_SIZE:
+        raise InferBenchError(f"--team-size must be from 1 to {MAX_TEAM_SIZE}")
+    calls = _team_calls(sim_map, team_size)
     levels = {}
     for name in LEVELS:
         samples = _time(calls[name], repetitions)
@@ -149,7 +156,7 @@ def run(
         "schema": SCHEMA_NAME,
         "schema_version": SCHEMA_VERSION,
         "policy": "scripted",
-        "team_size": TEAM_SIZE,
+        "team_size": team_size,
         "threads": THREADS,
         "device": "cpu",
         "tick_rate_hz": TICK_RATE,
