@@ -1,4 +1,4 @@
-"""The aim-range reader: spread of the measured angle by weapon and distance."""
+"""The aim-range reader: spread of the measured angle by weapon, distance, stance, speed and sights."""
 
 from __future__ import annotations
 
@@ -17,7 +17,11 @@ def _line(
     distance: float,
     drawn: tuple[float, float],
     view: tuple[float, float],
+    *,
     eye_z: float = 64.0,
+    stance: str = "stand",
+    speed: float = 0.0,
+    sights: int = 0,
 ) -> str:
     # The bullet struck along the view turned by the drawn offset (yaw, pitch).
     yaw, pitch = math.radians(view[1] + drawn[0]), math.radians(view[0] + drawn[1])
@@ -29,7 +33,8 @@ def _line(
     return (
         f"L 12/03/2026 - 10:00:00: mapgen_puppet aim_range uid=2 weapon={weapon} distance={distance:.1f}"
         f" drawn={drawn[0]:.4f},{drawn[1]:.4f} pos={pos[0]:.4f},{pos[1]:.4f},{pos[2]:.4f}"
-        f" eye=0.00,0.00,{eye_z:.2f} view={view[0]:.2f},{view[1]:.2f} t=1.25"
+        f" eye=0.00,0.00,{eye_z:.2f} view={view[0]:.2f},{view[1]:.2f}"
+        f" stance={stance} speed={speed:.1f} sights={sights} t=1.25"
     )
 
 
@@ -77,6 +82,14 @@ def test_residual_follows_the_aim_the_engine_added_beyond_the_drawn_offset() -> 
         lambda s: s.replace("weapon=w", "weapon=a/b"),
         lambda s: s.replace("eye=0.00,0.00,64.00", "eye=nan,0.00,64.00"),
         lambda s: s.replace("distance=500.0", "distance=-5"),
+        lambda s: s.replace(" stance=stand", ""),
+        lambda s: s.replace("stance=stand", "stance=lying"),
+        lambda s: s.replace(" speed=0.0", ""),
+        lambda s: s.replace("speed=0.0", "speed=-1.0"),
+        lambda s: s.replace("speed=0.0", "speed=2000.5"),
+        lambda s: s.replace("speed=0.0", "speed=inf"),
+        lambda s: s.replace(" sights=0", ""),
+        lambda s: s.replace("sights=0", "sights=2"),
     ],
 )
 def test_a_malformed_line_stops_the_read_and_names_the_line(mutate) -> None:  # type: ignore[no-untyped-def]
@@ -93,7 +106,7 @@ def test_two_runs_give_the_same_bytes(tmp_path: Path) -> None:
         assert main([str(log), "--out", str(tmp_path / name)]) == 0
         outs.append((tmp_path / name).read_bytes())
     assert outs[0] == outs[1]
-    assert json.loads(outs[0])["schema_version"] == 2
+    assert json.loads(outs[0])["schema_version"] == 3
     assert to_json(read_aim_range(_lines())).encode() == outs[0]
 
 
@@ -138,3 +151,53 @@ def test_delay_ticks_give_the_range_between_trigger_press_and_strike_for_each_di
 def test_a_malformed_tick_line_stops_the_read_and_names_the_line(bad: str) -> None:
     with pytest.raises(AimRangeError, match="line 2"):
         read_aim_range([_line("w", 250.0, (0.0, 0.0), (0.0, 0.0)), bad])
+
+
+def _modes(document: dict[str, object]) -> dict[tuple[object, ...], dict[str, object]]:
+    groups = document["groups"]
+    assert isinstance(groups, list)
+    return {(g["weapon"], g["distance"], g["stance"], g["speed_band"]["min"], g["sights"]): g for g in groups}
+
+
+def test_groups_split_by_stance_speed_band_and_sights() -> None:
+    lines = [
+        _line("w", 500.0, (1.0, 0.0), (0.0, 0.0)),
+        _line("w", 500.0, (-1.0, 0.0), (0.0, 0.0), speed=3.0),
+        _line("w", 500.0, (2.0, 0.0), (0.0, 0.0), stance="crouch"),
+        _line("w", 500.0, (2.0, 0.0), (0.0, 0.0), stance="prone", speed=180.0),
+        _line("w", 500.0, (2.0, 0.0), (0.0, 0.0), stance="prone", speed=182.0, sights=1),
+        _line("w", 500.0, (-2.0, 0.0), (0.0, 0.0), stance="prone", speed=199.0, sights=1),
+    ]
+    groups = _modes(read_aim_range(lines))
+    assert sorted((k[2], k[3], k[4], g["shots"]) for k, g in groups.items()) == [
+        ("crouch", 0.0, False, 1),
+        ("prone", 175.0, False, 1),
+        ("prone", 175.0, True, 2),
+        ("stand", 0.0, False, 2),
+    ]
+    still = groups[("w", 500.0, "stand", 0.0, False)]
+    assert still["speed_band"] == {"min": 0.0, "max": 25.0}
+    assert still["yaw"]["measured_std"] == pytest.approx(1.0, abs=1e-3)  # type: ignore[index]
+    assert groups[("w", 500.0, "prone", 175.0, True)]["yaw"]["measured_std"] == pytest.approx(2.0, abs=1e-3)  # type: ignore[index]
+
+
+def test_a_speed_band_holds_its_lower_end_and_not_its_upper_end() -> None:
+    lines = [
+        _line("w", 500.0, (0.0, 0.0), (0.0, 0.0), speed=24.9),
+        _line("w", 500.0, (0.0, 0.0), (0.0, 0.0), speed=25.0),
+        _line("w", 500.0, (0.0, 0.0), (0.0, 0.0), speed=49.9),
+        _line("w", 500.0, (0.0, 0.0), (0.0, 0.0), speed=50.0),
+    ]
+    groups = _modes(read_aim_range(lines))
+    assert {k[3]: g["shots"] for k, g in groups.items()} == {0.0: 1, 25.0: 2, 50.0: 1}
+
+
+def test_every_group_of_a_weapon_and_distance_carries_its_delay() -> None:
+    lines = [
+        _line("w", 250.0, (0.0, 0.0), (0.0, 0.0)),
+        _line("w", 250.0, (0.0, 0.0), (0.0, 0.0), stance="crouch", sights=1),
+        _tick(250, 1),
+        _tick(250, 3),
+    ]
+    groups = read_aim_range(lines)["groups"]
+    assert [g["delay_ticks"] for g in groups] == [{"min": 1, "max": 3}] * 2  # type: ignore[attr-defined]

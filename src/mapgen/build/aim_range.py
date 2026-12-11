@@ -3,12 +3,16 @@
 For each bullet of the range test the plugin logs one ``mapgen_puppet aim_range`` line
 (``docs/dev/puppet-protocol.md``, "Aim range line"): the ``weapon``, the ``distance`` to the struck
 point, ``drawn=YAW,PITCH`` (the aim offset the engine check asked for, in degrees), the struck position
-``pos``, the puppet's ``eye`` and ``view=PITCH,YAW``, and the server ticks of the trigger press
-(``fire_tick``) and of the strike (``tick``): the same delay at every distance means the bullet is
-hitscan. This module groups the lines by weapon and distance. Per group and per axis it gives the
-standard deviation of the measured angle (the bullet direction from
-the eye, less the view) and of the measured angle less the drawn offset, with the shot
-count. The standard deviation is the population one, so a group of one shot has 0.
+``pos``, the puppet's ``eye`` and ``view=PITCH,YAW``, the puppet's ``stance`` (stand, crouch or
+prone), its horizontal ``speed`` (units per second) and whether its iron ``sights`` were up (1) or not
+(0), all three read at the trigger press, and the server ticks of the trigger press (``fire_tick``)
+and of the strike (``tick``): the same delay at every distance means the bullet is hitscan.
+This module groups the lines by weapon, distance, stance, speed band (``SPEED_BAND`` units per second
+wide, from 0) and sights. Per group and per axis it gives the standard deviation of the measured angle
+(the bullet direction from the eye, less the view) and of the measured angle less the drawn offset,
+with the shot count. The standard deviation is the population one, so a group of one shot has 0. The trigger-to-strike
+delay of the ``aim_range_tick`` lines is given for each weapon and distance, so every group of a
+weapon and distance carries the same ``delay_ticks``.
 
 Angles follow the Source engine (``mapgen.build.aim``). The log is untrusted input: a malformed
 ``aim_range`` line stops the read with ``AimRangeError`` naming the line; other lines are ignored. The
@@ -24,19 +28,25 @@ import statistics
 import sys
 from collections.abc import Iterable
 from pathlib import Path
+from typing import NamedTuple
 
 from mapgen.analyze.output import dumps
 from mapgen.build.aim import MIN_DISTANCE, _bullet_angles, _wrap
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 DECIMALS = 3
 MAX_LINE = 512
 MAX_DISTANCE = 100000.0
+# The width of a speed band in units per second: a band holds the speeds from a multiple of it up to,
+# not including, the next. Still, walking and running then fall in different bands.
+SPEED_BAND = 25.0
+MAX_SPEED = 2000.0
+STANCES = ("stand", "crouch", "prone")
 
 _LINE = re.compile(r"mapgen_puppet aim_range (?P<rest>.*)$")
 _PAIR = re.compile(r"^(?P<key>[a-z_]{1,16})=(?P<value>[A-Za-z0-9_.,\-]{1,96})$")
 _NAME = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
-_FIELDS = {"uid", "weapon", "distance", "drawn", "pos", "eye", "view", "t"}
+_FIELDS = {"uid", "weapon", "distance", "drawn", "pos", "eye", "view", "stance", "speed", "sights", "t"}
 _TICK_LINE = re.compile(r"mapgen_puppet aim_range_tick (?P<rest>.*)$")
 _TICK_FIELDS = {"weapon", "distance", "fire_tick", "tick"}
 
@@ -58,8 +68,24 @@ def _numbers(text: str, count: int, key: str) -> tuple[float, ...]:
     return values
 
 
-def _parse(text: str) -> tuple[str, float, tuple[float, float], float, float] | None:
-    """The (weapon, distance, drawn, yaw error, pitch error) of an ``aim_range`` line, or None."""
+class _Shot(NamedTuple):
+    weapon: str
+    distance: float
+    stance: str
+    band: float
+    sights: bool
+    drawn: tuple[float, float]
+    yaw: float
+    pitch: float
+
+
+def speed_band(speed: float) -> float:
+    """The lower end of the speed band that holds ``speed``."""
+    return math.floor(speed / SPEED_BAND) * SPEED_BAND + 0.0
+
+
+def _parse(text: str) -> _Shot | None:
+    """The shot of an ``aim_range`` line, or None for another line."""
     if len(text) > MAX_LINE:
         raise AimRangeError("aim_range line too long")
     match = _LINE.search(text)
@@ -83,8 +109,24 @@ def _parse(text: str) -> tuple[str, float, tuple[float, float], float, float] | 
     view_pitch, view_yaw = _numbers(fields["view"], 2, "view")
     if not -90.0 <= view_pitch <= 90.0:
         raise AimRangeError(f"view pitch {view_pitch} is outside -90..90")
+    if fields["stance"] not in STANCES:
+        raise AimRangeError(f"stance {fields['stance'][:20]!r} is not one of {', '.join(STANCES)}")
+    (speed,) = _numbers(fields["speed"], 1, "speed")
+    if not 0.0 <= speed <= MAX_SPEED:
+        raise AimRangeError(f"speed {speed} is outside 0..{MAX_SPEED}")
+    if fields["sights"] not in ("0", "1"):
+        raise AimRangeError(f"sights={fields['sights'][:20]!r} is not 0 or 1")
     bullet_pitch, bullet_yaw = _bullet_angles(_numbers(fields["eye"], 3, "eye"), _numbers(fields["pos"], 3, "pos"))
-    return weapon, distance, (drawn_yaw, drawn_pitch), _wrap(bullet_yaw - view_yaw), bullet_pitch - view_pitch
+    return _Shot(
+        weapon,
+        round(distance, 2) + 0.0,
+        fields["stance"],
+        speed_band(speed),
+        fields["sights"] == "1",
+        (drawn_yaw, drawn_pitch),
+        _wrap(bullet_yaw - view_yaw),
+        bullet_pitch - view_pitch,
+    )
 
 
 def _parse_tick(text: str) -> tuple[str, float, int] | None:
@@ -124,8 +166,9 @@ def _axis(measured: list[float], drawn: list[float]) -> dict[str, float]:
 
 
 def read_aim_range(lines: Iterable[str]) -> dict[str, object]:
-    """The aim-range document: per weapon and distance, the deviation of each axis and the shot count."""
-    groups: dict[tuple[str, float], list[tuple[float, float, float, float]]] = {}
+    """The aim-range document: per weapon, distance, stance, speed band and sights, the deviation of each
+    axis and the shot count."""
+    groups: dict[tuple[str, float, int, float, bool], list[_Shot]] = {}
     delays: dict[tuple[str, float], list[int]] = {}
     for number, text in enumerate(lines, start=1):
         try:
@@ -140,16 +183,19 @@ def read_aim_range(lines: Iterable[str]) -> dict[str, object]:
             if tick is not None:
                 delays.setdefault((tick[0], tick[1]), []).append(tick[2])
             continue
-        weapon, distance, drawn, yaw, pitch = parsed
-        groups.setdefault((weapon, round(distance, 2) + 0.0), []).append((yaw, pitch, drawn[0], drawn[1]))
+        key = (parsed.weapon, parsed.distance, STANCES.index(parsed.stance), parsed.band, parsed.sights)
+        groups.setdefault(key, []).append(parsed)
     entries: list[dict[str, object]] = []
-    for (weapon, distance), shots in sorted(groups.items()):
+    for (weapon, distance, stance, band, sights), shots in sorted(groups.items()):
         entry: dict[str, object] = {
             "weapon": weapon,
             "distance": distance,
+            "stance": STANCES[stance],
+            "speed_band": {"min": band, "max": band + SPEED_BAND},
+            "sights": sights,
             "shots": len(shots),
-            "yaw": _axis([s[0] for s in shots], [s[2] for s in shots]),
-            "pitch": _axis([s[1] for s in shots], [s[3] for s in shots]),
+            "yaw": _axis([s.yaw for s in shots], [s.drawn[0] for s in shots]),
+            "pitch": _axis([s.pitch for s in shots], [s.drawn[1] for s in shots]),
         }
         if (weapon, distance) in delays:
             ticks = delays[(weapon, distance)]
@@ -163,7 +209,9 @@ def to_json(document: dict[str, object]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Spread of the measured aim by weapon and distance.")
+    parser = argparse.ArgumentParser(
+        description="Spread of the measured aim by weapon, distance, stance, speed and sights."
+    )
     parser.add_argument("log", type=Path, help="the game log with the mapgen_puppet aim_range lines")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)

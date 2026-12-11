@@ -7,7 +7,8 @@ distance and on each axis, the shot count, the standard deviation of the measure
 standard deviation ``aim_std``. A shot's angle is the drawn offset plus the weapon's own spread, so:
 
 - (a) at each distance, ``residual_std`` is the weapon's spread, the same angle at every distance. The
-  weapon's spread on an axis is the pooled residual deviation of all its distances.
+  weapon's spread on an axis is the pooled residual deviation of all its distances, taken apart for each
+  stance, speed band and sights (a mode), as each mode spreads by its own angle.
 - (b) at each distance, ``measured_std`` is ``sqrt(aim_std**2 + weapon**2)``.
 
 Each comparison holds when the deviation lies inside a chi-square bound for its shot count: with ``n``
@@ -62,8 +63,19 @@ def _axis(row: Mapping[str, object], axis: str, key: str) -> float:
     return _number(values, key)
 
 
+def _mode(group: Mapping[str, object]) -> tuple[str, str, float, bool]:
+    """The weapon, stance, lower end of the speed band and sights of a group."""
+    band = group.get("speed_band")
+    if not isinstance(band, Mapping):
+        raise ValueError("aim_range: speed_band is not an object")
+    sights = group.get("sights")
+    if not isinstance(sights, bool):
+        raise ValueError("aim_range: sights is not true or false")
+    return str(group.get("weapon")), str(group.get("stance")), _number(band, "min"), sights
+
+
 def check(document: Mapping[str, object]) -> dict[str, object]:
-    """The verdict on an ``aim_range.json``: one row per weapon, distance and axis, and ``pass``.
+    """The verdict on an ``aim_range.json``: one row per weapon, mode, distance and axis, and ``pass``.
 
     ``data`` is False when a planned distance has no group of at least ``MIN_SHOTS`` shots.
     """
@@ -77,12 +89,13 @@ def check(document: Mapping[str, object]) -> dict[str, object]:
     covered = {_number(g, "distance") for g in usable}
     missing = sorted(float(d) for d in planned if float(d) not in covered)
     data = bool(usable) and not missing
-    weapons = sorted({str(g.get("weapon")) for g in usable})
+    modes = sorted({_mode(g) for g in usable})
     comparisons = 2 * len(AXES) * len(usable)
     alpha = (1.0 - CONFIDENCE) / max(comparisons, 1)
     rows: list[dict[str, object]] = []
-    for weapon in weapons:
-        own = sorted((g for g in usable if g.get("weapon") == weapon), key=lambda g: _number(g, "distance"))
+    for mode in modes:
+        weapon, stance, band, sights = mode
+        own = sorted((g for g in usable if _mode(g) == mode), key=lambda g: _number(g, "distance"))
         total = sum(_number(g, "shots") for g in own)
         for axis in AXES:
             spread = math.sqrt(sum(_number(g, "shots") * _axis(g, axis, "residual_std") ** 2 for g in own) / total)
@@ -97,6 +110,9 @@ def check(document: Mapping[str, object]) -> dict[str, object]:
                     rows.append(
                         {
                             "weapon": weapon,
+                            "stance": stance,
+                            "speed_band": band,
+                            "sights": sights,
                             "distance": _number(group, "distance"),
                             "axis": axis,
                             "check": name,

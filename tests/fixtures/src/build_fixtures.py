@@ -249,6 +249,9 @@ MEASURE_CEILING = 400
 AIM_RANGE_STATION = (-900, 1400, 136)
 AIM_RANGE_EYE = 64
 AIM_RANGE_PEDESTAL = 128
+# The pedestal's half-width east and west, across the line of fire: a moving aim-distance try strafes up
+# to 128 units to either side of the station, and the player is 16 units wide on each side of its origin.
+AIM_RANGE_PEDESTAL_HALF_WIDTH = 176
 AIM_RANGE_WALLS = ((250, 50), (500, -50), (1000, 20), (2000, -20), (3000, 0))
 # A wall's half-size: the tangent of the 1.5 degree spread cap plus 1 degree of weapon spread, with a
 # 96 unit minimum for the near walls, which a slanted view meets at an angle.
@@ -320,10 +323,12 @@ def aim_wall(vmf: VMF) -> None:
 
 
 def aim_range(vmf: VMF) -> None:
-    """The aim-distance station, its pedestal and five `func_breakable` walls named `measure_aim_range_<n>`."""
+    """The aim-distance station, its pedestal, wide enough to strafe on, and five `func_breakable` walls
+    named `measure_aim_range_<n>`."""
     sx, sy, sz = AIM_RANGE_STATION
     vmf.create_ent("info_target", origin=f"{sx} {sy} {sz}", angles="0 90 0", targetname="measure_aim_range")
-    box(vmf, (sx - 32, sy - 32, 0), (sx + 32, sy + 32, AIM_RANGE_PEDESTAL))
+    half = AIM_RANGE_PEDESTAL_HALF_WIDTH
+    box(vmf, (sx - half, sy - 32, 0), (sx + half, sy + 32, AIM_RANGE_PEDESTAL))
     eye_z = sz + AIM_RANGE_EYE
     for distance, bearing in AIM_RANGE_WALLS:
         half = max(AIM_RANGE_MIN_HALF, math.ceil(distance * math.tan(math.radians(AIM_RANGE_SPREAD_DEGREES))))

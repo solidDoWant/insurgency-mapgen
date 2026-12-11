@@ -410,28 +410,36 @@ AIM_RANGE_GOLDEN = {
 WEAPON_SPREAD = 0.2
 
 
-def _aim_range_log(offsets: list[tuple[int, float, float]], seed: int = 7) -> list[str]:
+def _aim_range_log(
+    offsets: list[tuple[int, float, float]],
+    seed: int = 7,
+    spread: float = WEAPON_SPREAD,
+    mode: str = "stance=stand speed=0.0 sights=0",
+) -> list[str]:
     """``aim_range`` lines of a stand-in engine: each bullet flies along the view toward the wall, turned
-    by the drawn offset plus a normal weapon spread of ``WEAPON_SPREAD``."""
+    by the drawn offset plus a normal weapon spread of ``spread``, all shot in the one ``mode``."""
     noise = random.Random(seed)
     lines = []
     for distance, yaw, pitch in offsets:
         drawn_yaw, drawn_pitch = round(yaw, 3), round(pitch, 3)
-        bullet_yaw = math.radians(90.0 + drawn_yaw + noise.gauss(0.0, WEAPON_SPREAD))
-        bullet_pitch = math.radians(drawn_pitch + noise.gauss(0.0, WEAPON_SPREAD))
+        bullet_yaw = math.radians(90.0 + drawn_yaw + noise.gauss(0.0, spread))
+        bullet_pitch = math.radians(drawn_pitch + noise.gauss(0.0, spread))
         x = distance * math.cos(bullet_pitch) * math.cos(bullet_yaw)
         y = distance * math.cos(bullet_pitch) * math.sin(bullet_yaw)
         z = 64.0 - distance * math.sin(bullet_pitch)
         lines.append(
             f"L 12/05/2026 - 10:00:00: mapgen_puppet aim_range uid=2 weapon=weapon_m4a1 distance={distance} "
             f"drawn={drawn_yaw:.3f},{drawn_pitch:.3f} pos={x:.2f},{y:.2f},{z:.2f} eye=0.00,0.00,64.00 "
-            "view=0.00,90.00 t=1.00"
+            f"view=0.00,90.00 {mode} t=1.00"
         )
     return lines
 
 
-def _aim_range_gate(tmp_path: Path, offsets: list[tuple[int, float, float]]) -> tuple[bool, list[str]]:
-    files = {**_files(), "aim_range.json": aim_range_document(_aim_range_log(offsets))}
+def _aim_range_gate(
+    tmp_path: Path, offsets: list[tuple[int, float, float]], lines: list[str] | None = None
+) -> tuple[bool, list[str]]:
+    log = _aim_range_log(offsets) if lines is None else lines
+    files = {**_files(), "aim_range.json": aim_range_document(log)}
     repo = _repo(tmp_path)
     (repo / "tests" / "fixtures" / "engine_golden.json").write_text(json.dumps(AIM_RANGE_GOLDEN))
     said: list[str] = []
@@ -464,6 +472,17 @@ def test_offsets_of_a_fixed_angle_at_every_distance_fail_the_aim_range_gate(tmp_
     assert not passed
     assert any(line.startswith("FAIL aim_range: mismatch") for line in said), said
     assert any(line.startswith("FAIL aim_range weapon_m4a1") for line in said), said
+
+
+def test_each_stance_speed_and_sights_mode_is_judged_by_its_own_spread(tmp_path: Path) -> None:
+    offsets = draw_aim_offsets()
+    hip = _aim_range_log(offsets, seed=7, spread=0.4)
+    sights = _aim_range_log(offsets, seed=8, spread=0.05, mode="stance=prone speed=180.0 sights=1")
+    passed, said = _aim_range_gate(tmp_path, offsets, hip + sights)
+    assert passed, said
+    report = json.loads((tmp_path / "out" / "report.json").read_text())
+    modes = {(row["stance"], row["speed_band"], row["sights"]) for row in report["aim_range"]["rows"]}
+    assert modes == {("stand", 0.0, False), ("prone", 175.0, True)}
 
 
 def test_an_aim_range_wall_without_enough_shots_has_no_data(tmp_path: Path) -> None:

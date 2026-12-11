@@ -239,7 +239,8 @@ def run_gate(
     for row in rows:
         if not row["ok"]:
             say(
-                f"FAIL aim_range {row['weapon']} {row['distance']:g} {row['axis']} {row['check']}: "
+                f"FAIL aim_range {row['weapon']} {row['stance']} speed={row['speed_band']:g}+ "
+                f"sights={int(row['sights'])} {row['distance']:g} {row['axis']} {row['check']}: "
                 f"std {row['actual']} outside {row['low']}..{row['high']} (expected {row['expected']}, "
                 f"{row['shots']} shots)"
             )

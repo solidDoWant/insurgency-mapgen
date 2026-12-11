@@ -30,11 +30,11 @@ The aim-distance test checks the aim rule of the puppet brain in the engine. The
 2. The run writes the offsets to `addons/sourcemod/data/mapgen_aim_range.txt` on its round server, one `distance yaw pitch` line for each shot.
 3. The plugin stands the puppet at the `measure_aim_range` station of `fixture_measure`. For each wall, it turns the view from the centre of the wall by each offset, and fires one shot. It waits 0.5 game seconds between shots, so that the recoil of the last shot is gone. A wall takes more shots than one magazine holds. When the magazine is empty, the plugin fills it again at once and does not reload, because the round server has no call that refills the magazines of a weapon that the plugin gave. If the fill does not hold, the try of that wall fails at once with a `measure_failed` line with the reason `no_refill`. Each bullet on the wall gives one `aim_range` line (see [`puppet-protocol.md`](puppet-protocol.md), "Aim range line").
 
-`aim_range.json` comes only from the `aim-range` run. For each distance and axis, it holds the spread of the measured angles (`measured_std`), the spread of the measured angle less the drawn offset (`residual_std`), the shot count, and the spread of the rule (`aim_std`). It also lists the planned distances.
+`aim_range.json` comes only from the `aim-range` run. The engine check runs only the default mode: standing, still, hip fire. For each distance, mode and axis, it holds the spread of the measured angles (`measured_std`), the spread of the measured angle less the drawn offset (`residual_std`), the shot count, and the spread of the rule (`aim_std`). It also lists the planned distances.
 
 Each angle is the drawn offset plus the spread of the weapon. So `mapgen.build.aim_range_check` does two comparisons at each distance, on each axis:
 
-- (a) `residual_std` is the spread of the weapon. The spread of the weapon is the same angle at every distance. The check takes it from the residuals of all distances together.
+- (a) `residual_std` is the spread of the weapon. The spread of the weapon is the same angle at every distance. The check takes it from the residuals of all distances of one mode together. A mode is a stance, a speed band and the sights.
 - (b) `measured_std` is `sqrt(aim_std² + weapon spread²)`.
 
 A comparison passes when the value is inside a chi-square bound for the shot count. This bound is the range that the standard deviation of that many normal shots falls in, 95% of the time. The 95% is for the whole check: the check splits it over its 20 comparisons. So a correct engine fails the check 5% of the time at most. With 60 shots, the bound is about 26% under to 29% over the expected value. A distance with fewer than 30 shots on its wall has no data.

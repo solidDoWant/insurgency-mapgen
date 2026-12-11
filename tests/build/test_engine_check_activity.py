@@ -230,7 +230,7 @@ RUNS: dict[str, Any] = {
     "aim": [*_aim_lines(), DONE],
     "aim-range": [
         f"{STAMP} aim_range uid=2 weapon=weapon_m4a1 distance=250 drawn=0.000,0.000 pos=0.00,250.00,64.00 "
-        "eye=0.00,0.00,64.00 view=0.00,90.00 t=1.00",
+        "eye=0.00,0.00,64.00 view=0.00,90.00 stance=stand speed=0.0 sights=0 t=1.00",
         DONE,
     ],
     "fire-control": [FIRE_CONTROL, _step("fire_control"), f"{STAMP} measure_done uid=2 tries=1"],
