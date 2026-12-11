@@ -259,13 +259,16 @@ def test_every_group_of_a_weapon_and_distance_carries_its_delay() -> None:
     assert [g["delay_ticks"] for g in groups] == [{"min": 1, "max": 3}] * 2  # type: ignore[attr-defined]
 
 
-def _moving_line(distance: float, drawn: tuple[float, float], fire_y: float, strike_y: float) -> str:
-    """A shot of a strafing puppet: the bullet leaves the eye at ``fire_y`` along the view turned by
-    ``drawn``; by the strike the eye has moved on to ``strike_y``."""
+def _moving_line(
+    distance: float, drawn: tuple[float, float], fire_y: float, strike_y: float, from_y: float | None = None
+) -> str:
+    """A shot of a strafing puppet: the eye is at ``fire_y`` at the press and at ``strike_y`` at the
+    strike; the bullet leaves from ``from_y`` (the fire eye by default) along the view turned by ``drawn``."""
     yaw, pitch = math.radians(drawn[0]), math.radians(drawn[1])
+    start = fire_y if from_y is None else from_y
     pos = (
         distance * math.cos(pitch) * math.cos(yaw),
-        fire_y + distance * math.cos(pitch) * math.sin(yaw),
+        start + distance * math.cos(pitch) * math.sin(yaw),
         64.0 - distance * math.sin(pitch),
     )
     return (
@@ -278,10 +281,11 @@ def _moving_line(distance: float, drawn: tuple[float, float], fire_y: float, str
     )
 
 
-def test_the_measured_angle_runs_from_the_eye_the_bullet_left_from() -> None:
-    # The puppet strafes one unit a shot to alternate sides; the strike-time eye is a unit further on.
+def test_the_measured_angle_runs_from_one_step_past_the_strike_eye() -> None:
+    # The puppet strafes one unit a command to alternate sides: the eye is one unit out at the press and
+    # two at the strike, and the bullet leaves as from three.
     shots = [
-        _moving_line(250.0, d, fire_y=side, strike_y=2.0 * side)
+        _moving_line(250.0, d, fire_y=side, strike_y=2.0 * side, from_y=3.0 * side)
         for d, side in zip(DRAWS, (1.0, -1.0, 1.0, -1.0), strict=True)
     ]
     groups: list[dict[str, Any]] = _read(shots)["groups"]  # type: ignore[assignment]

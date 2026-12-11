@@ -6,10 +6,19 @@ distance and on each axis, the shot count, the standard deviation of the measure
 (``measured_std``) and of the measured angle less the drawn offset (``residual_std``), and the rule's
 standard deviation ``aim_std``. A shot's angle is the drawn offset plus the weapon's own spread, so:
 
-- (a) at each distance, ``residual_std`` is the weapon's spread, the same angle at every distance. The
-  weapon's spread on an axis is the pooled residual deviation of all its distances, taken apart for each
-  stance, speed band and sights (a mode), as each mode spreads by its own angle.
-- (b) at each distance, ``measured_std`` is ``sqrt(aim_std**2 + weapon**2)``.
+- (a) at each distance, ``residual_std`` is the weapon's spread. The spread of a mode (a stance, speed
+  band, sights and suppression level, as each mode spreads by its own angle) has two parts: an angle, the same at every
+  distance, and an offset, a distance in units off the line the angle is drawn around, which turns
+  the shot by an angle that falls as one over the distance. A moving puppet's shot can carry such an
+  offset when its eye is read a step away from where the bullet left. So the check fits, on each axis,
+  ``residual_std(d)**2 = angle**2 + degrees(offset / d)**2`` over the distances ``d`` of the mode, by
+  least squares weighted by the shot count, and expects that value at each distance. Neither part is
+  below 0: when the fit gives one below 0, that part is 0 and the other is fitted alone. A mode with
+  one distance has no offset. The angle is the mode's spread (``spreads``), and a moving mode's
+  ``still_fraction`` is its angle over the angle of the still mode (speed band 0) of the same weapon,
+  stance, sights and suppression level.
+- (b) at each distance, ``measured_std`` is ``sqrt(aim_std**2 + spread**2)``, the spread of (a) at
+  that distance.
 
 Each comparison holds when the deviation lies inside a chi-square bound for its shot count: with ``n``
 shots of a normal error of deviation ``s``, ``n * std**2 / s**2`` (``std`` the population deviation the
@@ -92,8 +101,30 @@ def _mode_order(mode: _Mode) -> tuple[str, str, float, bool, float]:
     return weapon, stance or "", -1.0 if band is None else band, bool(sights), -1.0 if level is None else level
 
 
+def _fit(own: list[Mapping[str, object]], axis: str) -> tuple[float, float]:
+    """The squared angle and squared offset term (degrees squared, the offset term times one over the
+    distance squared) of the residual deviations of one mode's groups on ``axis``."""
+    points = [
+        (1.0 / _number(g, "distance") ** 2, _axis(g, axis, "residual_std") ** 2, _number(g, "shots")) for g in own
+    ]
+    total = sum(w for _, _, w in points)
+    mean_x = sum(x * w for x, _, w in points) / total
+    mean_y = sum(y * w for _, y, w in points) / total
+    spread_x = sum(w * (x - mean_x) ** 2 for x, _, w in points)
+    if spread_x <= 0.0:
+        return mean_y, 0.0
+    slope = sum(w * (x - mean_x) * (y - mean_y) for x, y, w in points) / spread_x
+    if slope <= 0.0:
+        return mean_y, 0.0
+    angle = mean_y - slope * mean_x
+    if angle < 0.0:
+        return 0.0, sum(w * x * y for x, y, w in points) / sum(w * x * x for x, _, w in points)
+    return angle, slope
+
+
 def check(document: Mapping[str, object]) -> dict[str, object]:
-    """The verdict on an ``aim_range.json``: one row per weapon, mode, distance and axis, and ``pass``.
+    """The verdict on an ``aim_range.json``: one row per weapon, mode, distance and axis, the fitted
+    angle and offset (units) of each mode and axis (``spreads``), and ``pass``.
 
     ``data`` is False when a planned distance has no group of at least ``MIN_SHOTS`` shots.
     """
@@ -111,14 +142,16 @@ def check(document: Mapping[str, object]) -> dict[str, object]:
     comparisons = 2 * len(AXES) * len(usable)
     alpha = (1.0 - CONFIDENCE) / max(comparisons, 1)
     rows: list[dict[str, object]] = []
+    fits: dict[tuple[_Mode, str], tuple[float, float]] = {}
     for mode in modes:
         weapon, stance, band, sights, level = mode
         own = sorted((g for g in usable if _mode(g) == mode), key=lambda g: _number(g, "distance"))
-        total = sum(_number(g, "shots") for g in own)
         for axis in AXES:
-            spread = math.sqrt(sum(_number(g, "shots") * _axis(g, axis, "residual_std") ** 2 for g in own) / total)
+            angle, offset = _fit(own, axis)
+            fits[(mode, axis)] = (math.sqrt(angle), math.radians(math.sqrt(offset)))
             for group in own:
                 shots = int(_number(group, "shots"))
+                spread = math.sqrt(angle + offset / _number(group, "distance") ** 2)
                 combined = math.hypot(_number(group, "aim_std"), spread)
                 for name, actual, expected in (
                     ("residual", _axis(group, axis, "residual_std"), spread),
@@ -143,10 +176,29 @@ def check(document: Mapping[str, object]) -> dict[str, object]:
                     if level is not None:
                         row["suppression_level"] = level
                     rows.append(row)
+    spreads: list[dict[str, object]] = []
+    for (mode, axis), (angle, offset) in fits.items():
+        weapon, stance, band, sights, level = mode
+        still = fits.get(((weapon, stance, 0.0, sights, level), axis)) if band is not None else None
+        fraction = None if still is None or band == 0.0 or still[0] <= 0.0 else round(angle / still[0], DECIMALS) + 0.0
+        entry: dict[str, object] = {
+            "weapon": weapon,
+            "stance": stance,
+            "speed_band": band,
+            "sights": sights,
+            "axis": axis,
+            "angle": round(angle, DECIMALS) + 0.0,
+            "offset": round(offset, DECIMALS) + 0.0,
+            "still_fraction": fraction,
+        }
+        if level is not None:
+            entry["suppression_level"] = level
+        spreads.append(entry)
     return {
         "data": data,
         "missing": missing,
         "alpha": alpha,
         "pass": data and all(row["ok"] for row in rows),
         "rows": rows,
+        "spreads": spreads,
     }

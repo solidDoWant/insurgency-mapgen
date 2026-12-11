@@ -10,12 +10,15 @@ line of its own so that a reader which knows only the ``aim_range`` line still r
 it, an ``aim_range_tick`` line gives the server ticks of the trigger press (``fire_tick``) and of the
 strike (``tick``): the same delay at every distance means the bullet is hitscan.
 Between the ``aim_range`` line and its ``aim_range_tick`` line, an ``aim_range_fire`` line gives the
-``eye`` the puppet fired from: the plugin reads it at the trigger press, before the command moves the
-puppet. The ``eye`` of the ``aim_range`` line is read at the strike; a moving puppet has moved on by
-then, and the angle from it carries an offset that falls as one over the distance. So a shot with an
-``aim_range_fire`` line takes its angle from that line's eye, and a shot of an older plugin without
-one from its own ``eye``. The fire eye has a line of its own, after the shot, so that a reader which
-does not know it still reads the shots.
+``eye`` the plugin read at the trigger press, before the command moved the puppet. The ``eye`` of the
+``aim_range`` line is read at the strike, after the move. A moving puppet's bullet leaves as from one
+more step on: from the strike eye plus the step from the fire eye to it. The operator's strafing runs
+show it: from that point the spread is the same angle from 250 to 3000 units, while from the fire eye or
+the strike eye a part of it falls as one over the distance. (The same line follows if the engine fires
+from the strike eye along the view the plugin set one command before.) So a shot with an
+``aim_range_fire`` line takes its angle from that point, and a shot of an older plugin without one
+from its own ``eye``. A still puppet has one eye for all three. The fire eye has a line of its own,
+after the shot, so that a reader which does not know it still reads the shots.
 A try that holds the puppet at a suppression level logs an ``aim_range_level`` line with the ``level``
 (0 to 100) before the ``aim_range_mode`` line of each shot; the shot is then in that level's group, and
 the group has ``suppression_level``. A shot without one is held at no level, and its group has no
@@ -23,7 +26,7 @@ the group has ``suppression_level``. A shot without one is held at no level, and
 not know it skips it and still reads the shot.
 This module groups the lines by weapon, distance, stance, speed band (``SPEED_BAND`` units per second
 wide, from 0) and sights. Per group and per axis it gives the standard deviation of the measured angle
-(the bullet direction from the fire eye, less the view) and of the measured angle less the drawn offset,
+(the bullet direction from the point it left from, less the view) and of the measured angle less the drawn offset,
 with the shot count. The standard deviation is the population one, so a group of one shot has 0. The trigger-to-strike
 delay of the ``aim_range_tick`` lines is given for each weapon and distance, so every group of a
 weapon and distance carries the same ``delay_ticks``.
@@ -104,11 +107,17 @@ class _Shot(NamedTuple):
     pitch: float
     pos: tuple[float, ...]
     view: tuple[float, float]
+    eye: tuple[float, ...]
 
     def from_eye(self, eye: tuple[float, ...]) -> _Shot:
         """The shot with its angle taken from ``eye`` instead of the eye of its line."""
         pitch, yaw = _bullet_angles(eye, self.pos)
         return self._replace(yaw=_wrap(yaw - self.view[1]), pitch=pitch - self.view[0])
+
+    def fired_at(self, fire_eye: tuple[float, ...]) -> _Shot:
+        """The shot with its angle taken from where its bullet left: the strike eye, one more step on
+        from ``fire_eye``, the eye at the trigger press."""
+        return self.from_eye(tuple(2.0 * s - f for s, f in zip(self.eye, fire_eye, strict=True)))
 
 
 def speed_band(speed: float) -> float:
@@ -186,8 +195,9 @@ def _parse(text: str, mode: _Mode | None) -> _Shot | None:
         0.0,
         pos,
         (view_pitch, view_yaw),
+        _numbers(fields["eye"], 3, "eye"),
     )
-    return shot.from_eye(_numbers(fields["eye"], 3, "eye"))
+    return shot.from_eye(shot.eye)
 
 
 def _parse_level(text: str) -> float | None:
@@ -260,7 +270,7 @@ def read_aim_range(lines: Iterable[str]) -> dict[str, object]:
             if fire is not None:
                 if last is None:
                     raise AimRangeError("aim_range_fire line without an aim_range line right before it")
-                last[-1] = last[-1].from_eye(fire)
+                last[-1] = last[-1].fired_at(fire)
             tick = _parse_tick(line) if parsed is None and mode is None and level is None and fire is None else None
         except AimRangeError as exc:
             raise AimRangeError(f"line {number}: {exc}") from exc

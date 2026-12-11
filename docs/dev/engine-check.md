@@ -34,8 +34,10 @@ The aim-distance test checks the aim rule of the puppet brain in the engine. The
 
 Each angle is the drawn offset plus the spread of the weapon. So `mapgen.build.aim_range_check` does two comparisons at each distance, on each axis:
 
-- (a) `residual_std` is the spread of the weapon. The spread of the weapon is the same angle at every distance. The check takes it from the residuals of all distances of one mode together. A mode is a stance, a speed band and the sights.
-- (b) `measured_std` is `sqrt(aim_std² + weapon spread²)`.
+- (a) `residual_std` is the spread of the weapon. A mode is a stance, a speed band, the sights and, if the try held one, a suppression level. The spread of a mode has two parts. The angle is the same at every distance. The offset is a distance in units off the line of the shot, so its angle falls as one over the distance. A moving puppet can show an offset when the plugin reads its eye one step away from where the bullet left. On each axis, the check fits `residual_std(d)² = angle² + degrees(offset / d)²` over the distances `d` of the mode. The fit is a least-squares fit, weighted by the shot count. Neither part is less than 0. A mode with one distance has no offset. The check expects the fitted value at each distance.
+- (b) `measured_std` is `sqrt(aim_std² + spread²)`, with the spread of (a) at that distance.
+
+The verdict lists the angle and the offset of each mode and axis under `spreads`. The angle is the spread of the mode. For a moving mode, `still_fraction` is its angle divided by the angle of the still mode (speed band 0) with the same weapon, stance, sights and suppression level. A mode with a suppression level also holds `suppression_level`. It is `null` for a still mode and for a moving mode without a still mode.
 
 An `aim_range.json` from an older reader has no mode in its groups. The build service runs the deployed reader, so the check of a branch can get such a file. The check then takes all the shots of a weapon as one mode, and its rows have no stance, speed band or sights.
 
