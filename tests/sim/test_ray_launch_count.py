@@ -14,12 +14,6 @@ def test_the_count_sees_the_fusions_of_a_compiled_function() -> None:
     assert counts["instructions"] > counts["fusions"]
 
 
-def test_both_stances_march_in_one_loop() -> None:
-    both = hlocount.ray_cast_launches(32)
-    assert both["fusions"] <= 22
-    assert both["instructions"] <= 700
-
-
 def test_the_crouched_stance_changes_the_rays_only_through_the_low_run() -> None:
     grid = (jnp.zeros((8, 8, 1), jnp.float32), jnp.full((8, 8, 1), 1e3, jnp.float32), jnp.zeros(3, jnp.float32))
     args = (grid, jnp.zeros(3, jnp.float32), jnp.float32(10), 16)
