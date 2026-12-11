@@ -547,7 +547,7 @@ def _timeline(run: Run) -> str:
                 f'<span class="eyebrow">Stage {number_}</span></div>'
                 f'<a class="tname" href="stage-{slug(decl["name"])}.html" title="{escape(decl["name"], quote=True)}">'
                 f"{escape(stage_title(decl['name']))}</a>"
-                f"{_badge(state, st.get('continued') is True)}{facts_html}</div></li>"
+                f"{_badge(state, st.get('continued') is True)}{_started_note(run, decl['name'])}{facts_html}</div></li>"
             )
         title = escape(LEVEL_NAMES.get(level, f"Level {level}"))
         parts.append(
@@ -1011,7 +1011,38 @@ def _retention_charts(run: Run, name: str) -> str:
     )
 
 
-def _state_line(entry: dict[str, Any], state: str) -> str:
+def failed_before(run: Run, name: str) -> str | None:
+    """The nearest earlier failed stage when `name` has started (the run went on past that failure)."""
+    names = [str(d["name"]) for d in run.stages]
+    if name not in names or _state(run, name).get("state", "not started") == "not started":
+        return None
+    for earlier in reversed(names[: names.index(name)]):
+        if _state(run, earlier).get("state") == "failed":
+            return earlier
+    return None
+
+
+def _started_note(run: Run, name: str) -> str:
+    text = _started_after(run, name)
+    return f'<div class="muted small started-after">{escape(text)}</div>' if text else ""
+
+
+def _started_after(run: Run, name: str) -> str:
+    earlier = failed_before(run, name)
+    return f"started after {stage_title(earlier)} failed" if earlier else ""
+
+
+def _state_line(entry: dict[str, Any], state: str, after: str = "") -> str:
+    """The state of a stage in words, then `after` when it is set."""
+    line = _state_words(entry, state)
+    return f"{line} · {after}" if after else line
+
+
+def _state_text(run: Run, name: str, entry: dict[str, Any], state: str) -> str:
+    return _state_line(entry, state, _started_after(run, name))
+
+
+def _state_words(entry: dict[str, Any], state: str) -> str:
     """The state of a stage in words; a stage that passed but has not plateaued says it still trains."""
     if state == "training" and entry.get("passed") is True and entry.get("plateaued") is False:
         flat, window = entry.get("plateau_flat"), entry.get("plateau_window")
@@ -1044,7 +1075,8 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
     body = [
         f'<div class="page-head">{_strip_of_stages(run, name)}<span class="eyebrow">Stage {number_} · {escape(level)}'
         f'</span><div class="title-row"><h1>{escape(stage_title(name))}</h1>{_badge(state)}</div>'
-        f'<p class="muted"><code>{escape(name)}</code> · {escape(level)} · {escape(_state_line(st, state))}</p></div>'
+        f'<p class="muted"><code>{escape(name)}</code> · {escape(level)} · '
+        f"{escape(_state_text(run, name, st, state))}</p></div>"
     ]
     body.append(_section("01", "Is it still learning?", _learning(run, state, metrics, rows, name)))
     body.append(_regression_list(run, name))
