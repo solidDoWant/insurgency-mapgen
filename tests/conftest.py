@@ -72,13 +72,13 @@ def trim_heap() -> None:
 def _release_compiled_loops() -> None:
     # Read from sys.modules, not imported: an import here would make every test file depend on the
     # simulator sources in the result cache, which follows imports.
-    jaxbatch = sys.modules.get("mapgen.sim.jaxbatch")
-    if jaxbatch is None:
+    jax = sys.modules.get("jax")
+    if jax is None:
         return
-    import jax  # noqa: PLC0415
-
-    jaxbatch.clear_loop_cache()
-    jax.clear_caches()  # type: ignore[no-untyped-call]
+    jaxbatch = sys.modules.get("mapgen.sim.jaxbatch")
+    if jaxbatch is not None:
+        jaxbatch.clear_loop_cache()
+    jax.clear_caches()
     gc.collect()
     trim_heap()
 
