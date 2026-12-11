@@ -1568,6 +1568,9 @@ class JaxEngagement:
     and a resupply before its first shot (`mapgen.sim.jaxguns`), and publishes who is waiting (``racking`` in
     the core state). Every gun then needs a measured rack time.
 
+    `armour`, one damage factor per agent (`mapgen.sim.armour.armour_factor`), scales the kill rate of the shots
+    at that agent; left out, the model ignores armour.
+
     `optics`, one optic name per agent (``none`` for iron sights), is taken from the agents' loadouts. The
     model does not change its result for any optic yet: what an optic changes in the engine (the aimed field
     of view and the spread or sway while aimed) is not read from the game files yet."""
@@ -1584,6 +1587,7 @@ class JaxEngagement:
         ammo_noise: AmmoNoise = DEFAULT_AMMO_NOISE,
         optics: Sequence[str] | None = None,
         racking: bool = False,
+        armour: Sequence[float] | None = None,
         bullet_weapons: Sequence[str] | None = None,
         theater: str = "stock",
     ) -> None:
@@ -1596,6 +1600,7 @@ class JaxEngagement:
             ("rate_scales", rate_scales),
             ("guns", guns),
             ("optics", optics),
+            ("armour", armour),
             ("bullet_weapons", bullet_weapons),
         ):
             if values is not None and len(values) != len(weapons):
@@ -1612,6 +1617,7 @@ class JaxEngagement:
         if racking and (guns is None or any(g.rack is None for g in (*guns, *kits))):
             raise ValueError("racking needs guns with a measured rack time")
         self.racking = racking
+        self.armour = None if armour is None else tuple(float(v) for v in armour)
         self._guns = None if self.guns is None else gun_tables(self.guns + self.kits)
         self.ammo_noise = ammo_noise
         # The bullet-damage switch: rounds hit by hitbox and take read health (`mapgen.sim.jaxbullets`).
@@ -1635,6 +1641,7 @@ class JaxEngagement:
         self._half = jnp.asarray([p.lookup("half_distance", w) for w in self.weapons], f)
         self._shooter = jnp.asarray([p.lookup("shooter_stance", s) for s in stances], f)
         self._target = jnp.asarray([p.lookup("target_stance", s) for s in stances], f)
+        self._armour = None if self.armour is None else jnp.asarray(self.armour, f)
         # A player in a crouch-only area is crouched there, so it is a crouched target whatever its gait.
         self._crouch_only = jnp.asarray(batch.padded(crouch_only(batch.sim_map), False, (0,)))
         self._crouch_target = jnp.asarray(p.lookup("target_stance", "crouch"), f)
@@ -1668,6 +1675,8 @@ class JaxEngagement:
         d = jnp.sqrt(jnp.take_along_axis(squared, nearest[:, None], axis=1)[:, 0])
         target = jnp.where(self._crouch_only[core["area_index"]], self._crouch_target, self._target)
         rate = self._rate * self._shooter * target[nearest] / (1 + (d / self._half) ** 2)
+        if self._armour is not None:
+            rate = rate * self._armour[nearest]
         # A blinded shooter aims worse by its flash strength.
         blind = (
             blind_strength(jnp, core["blind_peak"], core["blind_from"], core["blind_ticks"], tick)
@@ -1831,7 +1840,7 @@ class JaxEngagement:
         return alive & (draws < hit_enemy), alive & (draws < hit_mate)
 
     def trace_key(self) -> Hashable:
-        return (len(self.weapons), self._guns is not None, self.ammo_noise, self.racking)
+        return (len(self.weapons), self._guns is not None, self.ammo_noise, self.racking, self.armour)
 
 
 def agent_squared_distances(positions: Any) -> Any:
