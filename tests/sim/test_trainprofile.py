@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import tempfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -133,3 +134,64 @@ def test_a_fused_trace_needs_its_folder(tmp_path: Path) -> None:
     config.write_text(CONFIG, encoding="utf-8")
     assert main(["sim", "train-profile", "--config", str(config), "--trace-fused", "1"]) == 2
     assert main(["sim", "train-profile", "--config", str(config), "--trace-fused", "0", "--trace-dir", "t"]) == 2
+
+
+def _live_bytes() -> int:
+    return sum(a.nbytes for a in jax.live_arrays())  # type: ignore[no-untyped-call]
+
+
+def test_each_timed_part_holds_no_more_than_the_trainer_does(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = TrainConfig(seed=3, hidden=8, bc_steps=2, rollout_episodes=64, episode_seconds=1.0)
+    with tempfile.TemporaryDirectory() as folder:
+        trainer = Trainer(Path(folder), config.model_copy(update={"bc_steps": 1}))
+    state = trainer._initial()
+    env_state, obs = level0env.reset(jax.random.key(0), trainer.env)
+    batch = sum(a.nbytes for a in jax.tree_util.tree_leaves((env_state, obs)))
+    del env_state, obs
+    jax.clear_caches()  # type: ignore[no-untyped-call]
+
+    seen: list[int] = []
+    real = trainprofile._seconds
+
+    def watched(run: Callable[[], Any], repeat: int) -> float:
+        jax.block_until_ready(run())  # type: ignore[no-untyped-call]
+        seen.append(_live_bytes())
+        return real(run, repeat)
+
+    monkeypatch.setattr(trainprofile, "_seconds", watched)
+    trainprofile.profile(config, 2)
+    state_bytes = sum(a.nbytes for a in jax.tree_util.tree_leaves((state.params, state.opt_state)))
+    # No part runs with more than one batch of episodes and the training state alive (and the first, with
+    # the optimiser's second copy of the state); the parts after the iteration hold no batch at all.
+    # seen: the whole-run rates, then reset (no batch alive), rollout, iteration, log pull, checkpoint bytes.
+    idle = seen[2]
+    assert max(seen[3:5]) - idle <= batch  # the rollout and the iteration hold one batch of episodes
+    assert max(seen[5:]) - idle <= state_bytes  # the parts after the iteration hold none
+
+
+def test_the_profile_reads_the_region_cache_of_the_run_folder(tmp_path: Path) -> None:
+    config_file = tmp_path / "config.yaml"
+    config = TrainConfig()
+    assert trainprofile.region_cache_for(config, config_file, None) is None
+    (tmp_path / "regions").mkdir()
+    assert trainprofile.region_cache_for(config, config_file, None) == tmp_path / "regions"
+    own = config.model_copy(update={"region_cache": str(tmp_path / "shared")})
+    assert trainprofile.region_cache_for(own, config_file, None) == tmp_path / "shared"
+    assert trainprofile.region_cache_for(own, config_file, tmp_path / "given") == tmp_path / "given"
+
+
+def test_the_profile_command_passes_the_region_cache_to_the_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text(CONFIG, encoding="utf-8")
+    (tmp_path / "regions").mkdir()
+    caches: list[str | None] = []
+
+    def profile(c: TrainConfig, steps: int) -> dict[str, Any]:
+        caches.append(c.region_cache)
+        return {"ok": True}
+
+    monkeypatch.setattr(trainprofile, "profile", profile)
+    assert main(["sim", "train-profile", "--config", str(config)]) == 0
+    assert caches == [str(tmp_path / "regions")]

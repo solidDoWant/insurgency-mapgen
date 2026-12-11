@@ -33,28 +33,34 @@ def _seconds(run: Callable[[], Any], repeat: int) -> float:
     return (time.perf_counter() - began) / repeat
 
 
-def profile(config: TrainConfig, steps: int) -> dict[str, Any]:
-    """The per-part times of one PPO iteration and the rates of `steps` iterations, for `config`."""
+def region_cache_for(config: TrainConfig, config_file: Path, given: Path | None) -> Path | None:
+    """The folder of saved regions the profile's setup reads: the one asked for, the config's, or the
+    `regions/` folder next to the config file (a run folder's, which training fills), when it exists."""
+    if given is not None:
+        return given
+    if config.region_cache is not None:
+        return Path(config.region_cache)
+    beside = config_file.resolve().parent / "regions"
+    return beside if beside.is_dir() else None
+
+
+def _build(config: TrainConfig) -> Trainer:
+    """A trainer for `config`; its regions come from `config.region_cache` when set, as in a run."""
     with tempfile.TemporaryDirectory() as folder:
-        trainer = Trainer(Path(folder), config.model_copy(update={"bc_steps": 1}))
+        return Trainer(Path(folder), config.model_copy(update={"bc_steps": 1}))
+
+
+def profile(config: TrainConfig, steps: int) -> dict[str, Any]:
+    """The per-part times of one PPO iteration and the rates of `steps` iterations, for `config`.
+
+    Only one batch of episodes is alive at a time: the whole-run rates come first (the shape the trainer
+    runs, one fused call), then each part runs on a batch made for it that is dropped before the next part.
+    The device's peak is then the trainer's, not the sum of every part's buffers.
+    """
+    trainer = _build(config)
     base = jax.random.key(config.seed + 1)
     state, _, _ = trainer.train_steps(trainer._initial(), base, 2)  # the warm-start step and one iteration
-    params, opt_state = state.params, state.opt_state
-    key = jax.random.key(config.seed + 2)
-    k_reset, k_play = jax.random.split(key)
-    env_state, obs = level0env.reset(k_reset, trainer.env)
-    reset = jax.jit(lambda k: level0env.reset(k, trainer.env))
-    collect = jax.jit(trainer._collect)
-    _, _, logged = trainer._ppo_step(params, opt_state, env_state, obs, k_play)
-
-    parts = {
-        "reset": _seconds(lambda: reset(k_reset), steps),
-        "rollout": _seconds(lambda: collect(params, env_state, obs, k_play), steps),
-        "iteration": _seconds(lambda: trainer._ppo_step(params, opt_state, env_state, obs, k_play), steps),
-        "log_pull": _seconds(lambda: {k: float(v) for k, v in logged.items()}, steps),
-        "checkpoint_bytes": _seconds(lambda: trainer.state_bytes(state), max(1, steps // 10)),
-    }
-    parts["advantages_and_updates"] = max(parts.pop("iteration") - parts["rollout"], 0.0)
+    jax.block_until_ready(state.params)  # type: ignore[no-untyped-call]
 
     def eager() -> Any:
         s = state
@@ -67,6 +73,21 @@ def profile(config: TrainConfig, steps: int) -> dict[str, Any]:
 
     fused = _seconds(lambda: trainer.train_steps(state, base, steps)[0].params, 1)
     single = _seconds(eager, 1)
+
+    key = jax.random.key(config.seed + 2)
+    k_reset, k_play = jax.random.split(key)
+    params, opt_state = state.params, state.opt_state
+    reset = jax.jit(lambda k: level0env.reset(k, trainer.env))
+    parts = {"reset": _seconds(lambda: reset(k_reset), steps)}
+    held = [reset(k_reset)]  # a list, so the batch can be dropped while the timed lambdas stay valid
+    collect = jax.jit(trainer._collect)
+    parts["rollout"] = _seconds(lambda: collect(params, *held[0], k_play), steps)
+    parts["iteration"] = _seconds(lambda: trainer._ppo_step(params, opt_state, *held[0], k_play), steps)
+    _, _, logged = trainer._ppo_step(params, opt_state, *held[0], k_play)
+    held.clear()  # the batch is not needed by the parts that follow
+    parts["log_pull"] = _seconds(lambda: {k: float(v) for k, v in logged.items()}, steps)
+    parts["checkpoint_bytes"] = _seconds(lambda: trainer.state_bytes(state), max(1, steps // 10))
+    parts["advantages_and_updates"] = max(parts.pop("iteration") - parts["rollout"], 0.0)
     samples = config.rollout_episodes * trainer.env.steps
     return {
         "rollout_episodes": config.rollout_episodes,
