@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import json
 from pathlib import Path
@@ -12,6 +13,7 @@ import pytest
 
 from mapgen.sim import level2exam
 from mapgen.sim.inferbench import DEFAULT_BUDGET_MS
+from mapgen.sim.jaxcache import drain_compiles
 from mapgen.sim.level2env import (
     LEVEL2_STAGES,
     CommanderObs,
@@ -195,3 +197,15 @@ def test_results_must_rise_with_skill_and_with_the_commander_tier() -> None:
     flat = _flat(0.8)
     flat["cross/weak/mid"] = 0.8 + level2exam.MONOTONE_SLACK + 0.01
     assert not level2exam.pass_rules(_results(flat), bench, 0.5, 2.0)["monotone_in_commander_tier"]
+
+
+def test_a_cell_with_other_server_settings_compiles_nothing() -> None:
+    sim = _sim()
+    commander = scripted_commander(sim)
+    config = dataclasses.replace(CONFIG, time_limit=20.0)
+    centre = level2exam.centre_settings(config.settings)
+    other = dataclasses.replace(centre, capture_time=21.0, speedup_rate=0.1, wave_count_attackers=7)
+    level2exam.play_cell(sim, config, commander, ("strong", "mid", centre), 3)
+    drain_compiles()
+    level2exam.play_cell(sim, config, commander, ("strong", "mid", other), 3)
+    assert drain_compiles() == {}
