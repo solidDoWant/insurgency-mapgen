@@ -20,7 +20,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import bullet_damage, bullet_hits
+from mapgen.sim import bullet_damage, bullet_hits, jaxsuppression
 from mapgen.sim.core import TICK
 from mapgen.sim.jaxmotor import aim_spread_at
 from mapgen.sim.limits import AIM_ERROR_DEG
@@ -45,6 +45,7 @@ class BulletHits:
         *,
         theater: str = "stock",
         aim_spread: Sequence[float] | None = None,
+        suppression: bool = False,
     ) -> None:
         hit_map = bullet_hits.committed_map(theater)
         table = bullet_hits.damage_table(weapons, theater)
@@ -61,6 +62,11 @@ class BulletHits:
                 if (hit_map.cells[s] == g).any():
                     middles[s, g] = hit_map.middle(stance, group)
         self.middles = jnp.asarray(np.where(np.isnan(middles), middles[:, [1]], middles), f)
+        # The suppression switch: the eye of each stance is the middle of its head group, as the hit map has it.
+        self.suppression: jaxsuppression.Suppression | None = None
+        if suppression:
+            self.suppression = jaxsuppression.Suppression(weapons, theater)
+            self.eyes = jnp.asarray([hit_map.middle(stance, "head") for stance in bullet_hits.STANCES], f)
         spreads = [AIM_ERROR_DEG] * len(weapons) if aim_spread is None else list(aim_spread)
         self.aim_spread = jnp.asarray(spreads, f)
         # A gun fires at most every cycle that starts inside a tick.
@@ -80,8 +86,11 @@ class BulletHits:
         aim_group: Any,
         spread_tan: Any,
         blind: Any = None,
-    ) -> tuple[Any, Any]:
-        """The health each agent loses this tick (A) and how many of each shooter's rounds hit (A).
+        blocked: Any = None,
+    ) -> tuple[Any, Any, Any]:
+        """The health each agent loses this tick (A), how many of each shooter's rounds hit (A), and the
+        suppression each agent gains (A; None with the switch off). `blocked` (A, bool) marks the shooters
+        whose rounds a wall stops: they add no suppression.
 
         `shots` (A) is the rounds each shooter fired at `target` (A, agent index) `distance` (A) away;
         `stance` (A) is each agent's stance index in `bullet_hits.STANCES`. `blind` (A) is each shooter's flash
@@ -94,9 +103,12 @@ class BulletHits:
         aim = self.middles[stance[target], aim_group]
         lost = jnp.zeros(count, jnp.float32)
         landed = jnp.zeros(count, jnp.int32)
+        gained = None if self.suppression is None else jnp.zeros(count, jnp.float32)
         if blind is not None:
             misses = jax.random.uniform(jax.random.fold_in(key, BLIND_STREAM), (self.rounds, count)) < blind[None, :]
         for k in range(self.rounds):
+            yaw_error = sigma * draws[k, 0] + spread * draws[k, 2]
+            pitch_error = sigma * draws[k, 1] + spread * draws[k, 3]
             group, health = bullet_hits.jax_round_damage(
                 self.cells,
                 left=self.left,
@@ -109,15 +121,23 @@ class BulletHits:
                 stance=stance[target],
                 distance=distance,
                 aim_height=aim,
-                yaw_error=sigma * draws[k, 0] + spread * draws[k, 2],
-                pitch_error=sigma * draws[k, 1] + spread * draws[k, 3],
+                yaw_error=yaw_error,
+                pitch_error=pitch_error,
             )
             fired = k < shots
             if blind is not None:
                 fired = fired & ~misses[k]
             lost = lost.at[target].add(jnp.where(fired, health, 0.0))
             landed = landed + (fired & (group != bullet_hits.MISS)).astype(jnp.int32)
-        return lost, landed
+            if self.suppression is not None and gained is not None:
+                up = aim + distance * jnp.tan(pitch_error)
+                vertical = jaxsuppression.head_offset(up, self.eyes[stance[target]])
+                reaches = fired if blocked is None else fired & ~blocked
+                rise = self.suppression.round_rise(shooter, distance * jnp.tan(yaw_error), vertical, reaches)
+                gained = gained.at[target].add(rise)
+        if gained is not None:
+            gained = jnp.minimum(gained, jaxsuppression.MAX_LEVEL)
+        return lost, landed, gained
 
 
 __all__ = ["DEFAULT_AIM", "STREAM", "BulletHits"]
