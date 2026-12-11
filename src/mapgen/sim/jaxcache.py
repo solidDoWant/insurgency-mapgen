@@ -69,3 +69,40 @@ def cache_summary() -> str:
         f"JAX compilation cache {jax_cache_dir()}: {_counts['hits']} hits, {_counts['misses']} misses"
         " (a miss compiled the program and stored it)"
     )
+
+
+_COMPILE_EVENT: Final = "/jax/core/compile/backend_compile_duration"
+_compiled: list[tuple[str, float]] = []
+_timing = False
+
+
+def _on_duration(event: str, duration_secs: float, **kwargs: str | int) -> None:
+    if event == _COMPILE_EVENT:
+        _compiled.append((str(kwargs.get("fun_name", "?")), float(duration_secs)))
+
+
+def count_compiles() -> None:
+    """Start recording every backend compile (its function name and seconds) from JAX's monitoring events (once)."""
+    global _timing  # noqa: PLW0603
+    if not _timing:
+        _timing = True
+        jax.monitoring.register_event_duration_secs_listener(_on_duration)
+
+
+def drain_compiles() -> dict[str, object]:
+    """The compiles since the last call, as the `compiles`, `compile_seconds` and `compiled` keys of a timing line
+    (the function names, sorted, each with its count), and forget them. Empty when nothing compiled."""
+    taken, _compiled[:] = list(_compiled), []
+    if not taken:
+        return {}
+    names: dict[str, int] = {}
+    for name, _seconds in taken:
+        names[name] = names.get(name, 0) + 1
+    return {
+        "compiles": len(taken),
+        "compile_seconds": round(sum(s for _n, s in taken), 3),
+        "compiled": {name: names[name] for name in sorted(names)},
+    }
+
+
+count_compiles()  # from import on, so the compiles before the first log line are counted too

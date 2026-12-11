@@ -494,10 +494,12 @@ class CurriculumTrainer:
                 continue
             self._save(env, state, step)
             exam = {**env.exam(state), "stage": decl.name, "step": step}
-            if self.log_every is not None:
-                self._log(decl, env, step, local, exam)
+            # The record plays the exam again and compiles; it goes before the log line, so the line holds the
+            # compiles of its own checkpoint.
             if hasattr(env, "record"):
                 env.record(state, step, self.run_dir)
+            if self.log_every is not None:
+                self._log(decl, env, step, local, exam)
             exams.append(exam)
             self.exams.append(exam)
             best = best_exam(decl, exams)

@@ -82,6 +82,7 @@ from mapgen.report.episode_schema import LIGHT_SCHEMA
 from mapgen.sim import episode_record, level0env, movementexam, setuptiming
 from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVEMENT, MOVEMENT_REWARD
 from mapgen.sim.examcache import ScriptedReference
+from mapgen.sim.jaxcache import drain_compiles
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, PIE_CORNER, IntentArrays, idle_intents
 from mapgen.sim.level0env import TARGET, Level0Config, Observation, Policy
 from mapgen.sim.level0exam import exam_config
@@ -1287,7 +1288,7 @@ def write_log_line(run_dir: Path, line: dict[str, Any], timing: dict[str, Any] |
     the device's use, which depend on the machine) to `timing.jsonl`."""
     with (run_dir / METRICS_NAME).open("a", encoding="utf-8") as metrics:
         metrics.write(json.dumps(line, sort_keys=True) + "\n")
-    stamp = {**(timing or {}), "step": line["step"], "time": round(time.time(), 3)}
+    stamp = {**(timing or {}), **drain_compiles(), "step": line["step"], "time": round(time.time(), 3)}
     with (run_dir / TIMING_NAME).open("a", encoding="utf-8") as out:
         out.write(json.dumps(stamp, sort_keys=True) + "\n")
 
