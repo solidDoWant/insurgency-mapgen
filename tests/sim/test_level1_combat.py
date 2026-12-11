@@ -23,7 +23,7 @@ from mapgen.sim.level1env import (
     sample_episode,
 )
 from mapgen.sim.limits import SHARE_DELAY
-from mapgen.sim.settings import ROUND_SERVER
+from mapgen.sim.settings import ROUND_SERVER, HealthNoise
 from tests.sim.test_level1env import _region_map, _tables
 
 MANY, RESPAWNS = 1, 2
@@ -310,40 +310,28 @@ def _set_health(env: Level1Env, agent: int, value: float) -> None:
     env.batch.state["health"] = health
 
 
-def _reading_error(env: Level1Env) -> float:
-    """Mean distance between the health a learner reads and its true health."""
-    obs = env.observation()
-    true = np.asarray(env.batch.state["health"])[:, : np.asarray(obs.health).shape[1]]
-    return float(np.abs(np.asarray(obs.health) - np.clip(true, 0, 100)).mean())
-
-
-def test_a_bot_reads_its_health_exactly_at_first_and_less_surely_as_the_value_goes_stale() -> None:
+def test_with_the_health_noise_off_a_bot_reads_its_true_health_with_age_zero() -> None:
     env = _env(MANY)
-    env.step(None)
-    assert _reading_error(env) < 0.5
-    env.play(None, seconds=8.0)
-    assert _reading_error(env) > 0.5
-
-
-def test_a_change_of_health_makes_the_reading_exact_again() -> None:
-    env = _env(MANY)
-    env.play(None, seconds=3.0)
+    env.play(None, seconds=2.0)
     _set_health(env, 0, 60.0)
     env.step(None)
     obs = env.observation()
-    assert np.allclose(np.asarray(obs.health_age)[:, 0], 0.0, atol=1e-6)
     assert np.allclose(np.asarray(obs.health)[:, 0], 60.0)
-    assert (np.asarray(obs.health_age)[:, 1] > 2.0).all()  # the others did not change
+    assert np.allclose(np.asarray(obs.health)[:, 1], 100.0)
+    assert (np.asarray(obs.health_age) == 0.0).all()
 
 
-def test_the_health_reading_noise_grows_with_the_age_and_repeats_with_the_seed() -> None:
-    def error(seed: int, seconds: float) -> float:
-        env = _env(MANY, seed)
-        env.play(None, seconds=seconds)
-        return _reading_error(env)
-
-    assert error(5, 10.0) == error(5, 10.0)
-    assert error(5, 10.0) > error(5, 2.0)
+def test_with_the_health_noise_on_a_bot_reads_a_belief_and_the_seconds_since_its_showing() -> None:
+    env = _env(MANY, health_noise=HealthNoise())
+    env.play(None, seconds=1.0)
+    _set_health(env, 0, 60.0)
+    env.step(None)
+    obs = env.observation()
+    belief, age = np.asarray(obs.health)[:, 0], np.asarray(obs.health_age)
+    assert (belief < 100.0).all()
+    assert not np.allclose(belief, 60.0)
+    assert (age[:, 0] > 0.9).all()
+    assert (age[:, 0] < HealthNoise().interval).all()
 
 
 def test_a_dead_bot_reads_no_health() -> None:
