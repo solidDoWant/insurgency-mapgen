@@ -143,7 +143,7 @@ def test_every_range_is_inside_the_legal_values_of_its_setting() -> None:
     for name, setting in space.items():
         if setting.target == "config":
             for value in setting.extremes():
-                TrainConfig.model_validate({name: value})  # raises when the value is illegal
+                TrainConfig.model_validate({setting.key: value})  # raises when the value is illegal
         elif setting.target == "stage":
             assert all(v >= 1 for v in setting.extremes())
         else:

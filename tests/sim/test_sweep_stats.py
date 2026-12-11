@@ -57,16 +57,24 @@ def test_a_folder_without_metrics_gives_no_stats(tmp_path: Path) -> None:
 def test_every_continuous_action_stage_sweeps_min_log_std() -> None:
     space = load_space()
     for stage in STAGES:
-        assert "min_log_std" in settings_for(space, stage)
+        assert {"min_log_std", "min_log_std_aim"} & set(settings_for(space, stage))
     setting = space["min_log_std"]
     assert None in setting.values
     assert min(v for v in setting.values if v is not None) == -3.0
     assert max(v for v in setting.values if v is not None) == -2.0
 
 
+def test_aim_never_sweeps_a_floor_of_minus_two_and_a_half_or_above() -> None:
+    space = load_space()
+    aim = settings_for(space, "level0-2-aim")
+    assert "min_log_std" not in aim
+    assert aim["min_log_std_aim"].key == "min_log_std"
+    assert all(v is None or v < -2.5 for v in aim["min_log_std_aim"].values)
+
+
 def test_a_min_log_std_in_a_trial_reaches_the_trainer_config() -> None:
-    settings, config, _ = trial_declaration("level0-2-aim", {}, {"min_log_std": -2.5}, 1)
-    assert settings.min_log_std == -2.5
-    assert config["min_log_std"] == -2.5
-    off, _, _ = trial_declaration("level0-2-aim", {}, {"min_log_std": None}, 1)
+    settings, config, _ = trial_declaration("level0-2-aim", {}, {"min_log_std_aim": -2.75}, 1)
+    assert settings.min_log_std == -2.75
+    assert config["min_log_std"] == -2.75
+    off, _, _ = trial_declaration("level0-2-aim", {}, {"min_log_std_aim": None}, 1)
     assert off.min_log_std is None

@@ -22,7 +22,7 @@ Rules for the file:
 
 Reward weights are not yet config keys of the stage environments. A trial that sets one stops with an error until they are.
 
-`min_log_std` is a `choice` of `null` (off) and -3 to -2 in steps of 0.25. It applies to the five level-0 stages, which have continuous move actions. The trial's `config.yaml` carries it to the trainer (`sim-trainer.md`).
+`min_log_std` is a `choice` of `null` (off) and -3 to -2 in steps of 0.25. It applies to the four level-0 stages other than aim. Aim has its own setting, `min_log_std_aim`, with only `null`, -3 and -2.75, until the floor is understood; both write the `min_log_std` key. The floor never applies to the view-angle heads. The trial's `config.yaml` carries it to the trainer (`sim-trainer.md`).
 
 ## The trial runner
 
