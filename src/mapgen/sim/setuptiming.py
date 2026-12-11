@@ -1,14 +1,19 @@
 """Where a training start spends its setup time: one record per part (reading a map, building its hull links,
-sampling its regions) and map, kept in memory until the trainer writes them to `timing.jsonl`."""
+sampling its regions) and map, kept in memory until the trainer writes them to `timing.jsonl`, or written there as
+soon as they are made while `written_to` is in effect, so a setup that is stopped still shows the parts it finished."""
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 _PARTS: list[dict[str, Any]] = []
+# The file and the fields each record is written with, while `written_to` is in effect.
+_SINKS: list[tuple[Path, dict[str, Any]]] = []
 
 
 def record(part: str, seconds: float, map_name: str | None = None, **extra: Any) -> None:
@@ -16,7 +21,22 @@ def record(part: str, seconds: float, map_name: str | None = None, **extra: Any)
     line: dict[str, Any] = {"part": part, "seconds": round(seconds, 3), **extra}
     if map_name is not None:
         line["map"] = map_name
-    _PARTS.append(line)
+    if not _SINKS:
+        _PARTS.append(line)
+        return
+    path, fields = _SINKS[-1]
+    with path.open("a", encoding="utf-8") as out:
+        out.write(json.dumps({**fields, **line, "time": round(time.time(), 3)}, sort_keys=True) + "\n")
+
+
+@contextmanager
+def written_to(path: Path, **fields: Any) -> Iterator[None]:
+    """Append each record made in the block to `path` at once, as a JSON line with `fields` added."""
+    _SINKS.append((path, fields))
+    try:
+        yield
+    finally:
+        _SINKS.pop()
 
 
 @contextmanager

@@ -19,7 +19,9 @@ from mapgen.sim.hullfield import (
     STEP_HEIGHT,
     HullField,
     build_field,
+    field_hits,
     field_over,
+    fields_from_hits,
     hull_move,
     hull_move_substeps,
     hull_moves,
@@ -412,3 +414,41 @@ def test_a_field_cut_from_the_hits_of_a_box_equals_a_field_built_over_its_span(
         assert np.array_equal(built.origin, cut.origin)
         assert np.array_equal(built.floors, cut.floors)
         assert np.array_equal(built.free, cut.free)
+
+
+@settings(max_examples=30, deadline=None)
+@given(
+    boxes=st.lists(
+        st.tuples(
+            st.floats(-150, 100),
+            st.floats(-150, 100),
+            st.floats(-60, 150),
+            st.floats(5, 90),
+            st.floats(5, 90),
+            st.floats(1, 90),
+        ),
+        min_size=1,
+        max_size=8,
+    ),
+    tiles=st.lists(
+        st.tuples(st.floats(-250, 50), st.floats(-250, 50), st.floats(40, 300), st.floats(-100, 150)),
+        min_size=2,
+        max_size=5,
+    ),
+)
+def test_fields_filled_together_equal_each_field_filled_alone(
+    boxes: list[tuple[float, float, float, float, float, float]],
+    tiles: list[tuple[float, float, float, float]],
+) -> None:
+    solids = [(x, y, z, x + w, y + d, z + h) for x, y, z, w, d, h in boxes]
+    triangles = mesh_triangles(_boxes(GROUND, *solids))
+    parts = [
+        field_hits(triangles, np.array([x, y, x + size, y + size * 0.7]), (low, low + 200.0))
+        for x, y, size, low in tiles
+    ]
+    together = fields_from_hits(parts)
+    for part, field in zip(parts, together, strict=True):
+        (alone,) = fields_from_hits([part])
+        assert np.array_equal(alone.origin, field.origin)
+        assert np.array_equal(alone.floors, field.floors)
+        assert np.array_equal(alone.free, field.free)

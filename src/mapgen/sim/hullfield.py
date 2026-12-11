@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import functools
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -139,33 +140,52 @@ def tile_hits(mesh: CollisionMesh | MeshTriangles, box: npt.NDArray[np.float64],
     return TileHits(key, cell, corner.astype(np.float32), nx, ny, ids, nz, rays, faces, heights)
 
 
-def field_over(triangles: MeshTriangles, tile: TileHits, z_span: tuple[float, float]) -> HullField:
-    """`build_field(triangles, tile.box, z_span, tile.cell)`, from the hits of `tile`."""
-    floors = np.full((tile.nx, tile.ny, LAYERS), -np.inf, np.float32)
-    free = np.zeros((tile.nx, tile.ny, LAYERS), np.float32)
+@dataclass(frozen=True)
+class FieldHits:
+    """The hits of one field before its layers are filled (`fields_from_hits` fills many fields in few device
+    calls): each hit's grid point (flat index), face and height, and each face's crossing step and whether it
+    is walkable."""
+
+    origin: npt.NDArray[np.float32]
+    nx: int
+    ny: int
+    rays: npt.NDArray[np.int64]
+    faces: npt.NDArray[np.int64]
+    heights: npt.NDArray[np.float64]
+    crossing: npt.NDArray[np.int64]
+    walkable: npt.NDArray[np.bool_]
+
+
+def _no_hits(origin: npt.NDArray[np.float32], nx: int, ny: int) -> FieldHits:
+    empty = np.zeros(0, np.int64)
+    return FieldHits(origin, nx, ny, empty, empty, np.zeros(0, np.float64), empty, np.zeros(0, np.bool_))
+
+
+def _faces(
+    sheet: npt.NDArray[np.bool_], nz: npt.NDArray[np.float64]
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.bool_]]:
+    """Each face's step going down a ray (+1 into a solid, a face that looks up; -1 out of one; 0 across a
+    displacement) and whether a bot stands on it."""
+    walkable = (np.abs(nz) >= WALKABLE_NZ) & (sheet | (nz > 0))
+    crossing = np.where(sheet, 0, np.where(nz > 0, 1, np.where(nz < 0, -1, 0))).astype(np.int64)
+    return crossing, walkable
+
+
+def hits_over(triangles: MeshTriangles, tile: TileHits, z_span: tuple[float, float]) -> FieldHits:
+    """The hits of `field_over(triangles, tile, z_span)`."""
     take = (triangles.hi[tile.ids, 2] >= z_span[0]) & (triangles.lo[tile.ids, 2] <= z_span[1])
     if not take.any():
-        return HullField(tile.origin, floors, free)
-    sheet, nz = triangles.sheet[tile.ids][take], tile.nz[take]
-    walkable = (np.abs(nz) >= WALKABLE_NZ) & (sheet | (nz > 0))
-    crossing = np.where(sheet, 0, np.where(nz > 0, 1, np.where(nz < 0, -1, 0)))
+        return _no_hits(tile.origin, tile.nx, tile.ny)
+    crossing, walkable = _faces(triangles.sheet[tile.ids][take], tile.nz[take])
     renumber = np.cumsum(take) - 1
     chosen = take[tile.faces]
-    rays, heights = tile.rays[chosen], tile.heights[chosen]
     faces = renumber[tile.faces[chosen]]
-    order = _hit_order(rays, faces, crossing[faces], heights)
-    heights, rays, faces = heights[order], rays[order], faces[order]
-    _fill_layers(
-        floors=floors,
-        free=free,
-        rays=rays,
-        heights=heights,
-        faces=faces,
-        crossing=crossing,
-        walkable=walkable,
-        ny=tile.ny,
-    )
-    return HullField(tile.origin, floors, free)
+    return FieldHits(tile.origin, tile.nx, tile.ny, tile.rays[chosen], faces, tile.heights[chosen], crossing, walkable)
+
+
+def field_over(triangles: MeshTriangles, tile: TileHits, z_span: tuple[float, float]) -> HullField:
+    """`build_field(triangles, tile.box, z_span, tile.cell)`, from the hits of `tile`."""
+    return fields_from_hits([hits_over(triangles, tile, z_span)])[0]
 
 
 def build_field(
@@ -175,6 +195,13 @@ def build_field(
     `z_span`. Every face counts (player clip blocks a player as a wall does). Faces other than displacements
     bound closed solids and face out of them, so a floor under a crate (the crate's underside on it) has no
     room. Deterministic: the hits are sorted. Many fields over one mesh take its `mesh_triangles`."""
+    return fields_from_hits([field_hits(mesh, box, z_span, cell)])[0]
+
+
+def field_hits(
+    mesh: CollisionMesh | MeshTriangles, box: npt.NDArray[np.float64], z_span: tuple[float, float], cell: float = CELL
+) -> FieldHits:
+    """The hits of `build_field(mesh, box, z_span, cell)`."""
     triangles = mesh if isinstance(mesh, MeshTriangles) else mesh_triangles(mesh)
     tri, lo, hi = triangles.tri, triangles.lo, triangles.hi
     keep = (
@@ -189,15 +216,11 @@ def build_field(
     sheet = triangles.sheet[keep]
     # Grid points at half units: brush edges lie on whole units, and a vertical line down the edge two brushes
     # share would cross both their faces at one height, which the inside count reads as one crossing.
-    corner = np.floor(np.asarray(box[:2], np.float64)) - 0.5
-    nx = int(np.ceil((box[2] - corner[0]) / cell)) + 1
-    ny = int(np.ceil((box[3] - corner[1]) / cell)) + 1
-    floors = np.full((nx, ny, LAYERS), -np.inf, np.float32)
-    free = np.zeros((nx, ny, LAYERS), np.float32)
+    corner, nx, ny = _grid(box, cell)
     origin = corner.astype(np.float32)
     box = np.array([corner[0], corner[1], box[2], box[3]], np.float64)
     if len(tri) == 0:
-        return HullField(origin, floors, free)
+        return _no_hits(origin, nx, ny)
     normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
     nz = normals[:, 2] / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
     # A wall a fraction of a degree off vertical is still crossed by a line through its edge or its thin
@@ -205,18 +228,47 @@ def build_field(
     upright = np.abs(nz) < _WALL_NZ
     tri, sheet, nz = tri[~upright], sheet[~upright], nz[~upright]
     if len(tri) == 0:
-        return HullField(origin, floors, free)
-    walkable = (np.abs(nz) >= WALKABLE_NZ) & (sheet | (nz > 0))
-    # Going down a ray: +1 into a solid (a face that looks up), -1 out of one, 0 across a displacement.
-    crossing = np.where(sheet, 0, np.where(nz > 0, 1, np.where(nz < 0, -1, 0)))
+        return _no_hits(origin, nx, ny)
+    crossing, walkable = _faces(sheet, nz)
     rays, faces, heights = _vertical_hits(tri, box, cell, nx, ny, flat=np.abs(nz) > _FLAT_NZ)
-    # Highest hit first; at one height, the faces that leave a solid before those that enter one.
-    order = _hit_order(rays, faces, crossing[faces], heights)
-    heights, rays, faces = heights[order], rays[order], faces[order]
-    _fill_layers(
-        floors=floors, free=free, rays=rays, heights=heights, faces=faces, crossing=crossing, walkable=walkable, ny=ny
-    )
-    return HullField(origin, floors, free)
+    return FieldHits(origin, nx, ny, rays, faces, heights, crossing, walkable)
+
+
+def fields_from_hits(parts: Sequence[FieldHits]) -> list[HullField]:
+    """The field of each of `parts`. The hits of all of them are sorted and scanned together: each part's grid
+    points and faces are numbered after the previous part's, so no two parts share a ray and each field is the
+    one it would be alone."""
+    cells = np.array([p.nx * p.ny for p in parts], np.int64)
+    ray_base = np.concatenate([[0], np.cumsum(cells)[:-1]]).astype(np.int64)
+    face_base = np.concatenate([[0], np.cumsum([len(p.crossing) for p in parts])[:-1]]).astype(np.int64)
+    floors = np.full((int(cells.sum()), 1, LAYERS), -np.inf, np.float32)
+    free = np.zeros((int(cells.sum()), 1, LAYERS), np.float32)
+    if any(len(p.rays) for p in parts):
+        rays = np.concatenate([p.rays + b for p, b in zip(parts, ray_base, strict=True)])
+        faces = np.concatenate([p.faces + b for p, b in zip(parts, face_base, strict=True)])
+        heights = np.concatenate([p.heights for p in parts])
+        crossing = np.concatenate([p.crossing for p in parts])
+        walkable = np.concatenate([p.walkable for p in parts])
+        # Highest hit first; at one height, the faces that leave a solid before those that enter one.
+        order = _hit_order(rays, faces, crossing[faces], heights)
+        _fill_layers(
+            floors=floors,
+            free=free,
+            rays=rays[order],
+            heights=heights[order],
+            faces=faces[order],
+            crossing=crossing,
+            walkable=walkable,
+            ny=1,
+        )
+    return [
+        HullField(
+            p.origin,
+            floors[b : b + p.nx * p.ny, 0].reshape(p.nx, p.ny, LAYERS),
+            free[b : b + p.nx * p.ny, 0].reshape(p.nx, p.ny, LAYERS),
+        )
+        for p, b in zip(parts, ray_base, strict=True)
+    ]
 
 
 def _vertical_hits(
