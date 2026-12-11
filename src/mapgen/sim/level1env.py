@@ -61,6 +61,7 @@ from mapgen.sim.jaxskills import (
 )
 from mapgen.sim.kits import attacker_weapons, kit_guns
 from mapgen.sim.level0env import MIN_START_SEPARATION
+from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.map import SimMap, SimStage, SimZone
 from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
 from mapgen.sim.regionmap import region_sim_map
@@ -176,7 +177,7 @@ class Observation(NamedTuple):
     alive: Any  # R x L
     area: Any  # R x L: the nav area id of each learner
     position: Any  # R x L x 3
-    sees_enemy: Any  # R x L
+    sees_enemy: Any  # R x L: the learner sees an enemy now
     enemies_alive: Any  # R: opponents alive
     goal_kind: Any  # R x L: the standing goal's kind
     goal_area: Any  # R x L: the standing goal's area
@@ -196,6 +197,7 @@ class Observation(NamedTuple):
     enemy_position: Any  # x 3
     enemy_seen_ago: Any
     enemy_known: Any
+    enemy_in_sight: Any  # the learner itself sees that enemy now
 
 
 class StepInfo(NamedTuple):
@@ -396,17 +398,17 @@ class Level1Env:
             magazines = (np.asarray(gun["gun_mags"])[:, players] > 0).sum(axis=-1).astype(np.int32)
         alive = np.asarray(state["alive"])[:, players]
         position = np.asarray(state["positions"])[:, players]
-        sees = np.asarray(state["seen_enemy"])[:, players] >= 0
         goal_kind = np.asarray(own[f"state.{team}.0"])
         count = len(players)
         ally = np.broadcast_to(~np.eye(count, dtype=bool), (rounds, count, count))
         remembered = self._remembered(players, opponents)
+        sees = np.asarray(remembered["enemy_in_sight"]).any(axis=-1) & alive
         return Observation(
             time=jnp.full(rounds, self.time, jnp.float32),
             alive=jnp.asarray(alive),
             area=jnp.asarray(batch.area_ids[:, players].astype(np.int32)),
             position=jnp.asarray(np.asarray(state["positions"])[:, players]),
-            sees_enemy=jnp.asarray(np.asarray(state["seen_enemy"])[:, players] >= 0),
+            sees_enemy=jnp.asarray(sees),
             enemies_alive=jnp.asarray(np.asarray(state["alive"])[:, opponents].sum(axis=1).astype(np.int32)),
             goal_kind=jnp.asarray(own[f"state.{team}.0"]),
             goal_area=jnp.asarray(own[f"state.{team}.1"]),
@@ -421,28 +423,47 @@ class Level1Env:
             ally_position=jnp.asarray((position[:, None, :, :] - position[:, :, None, :]) * ally[..., None]),
             ally_alive=jnp.asarray(np.broadcast_to(alive[:, None, :], ally.shape) & ally),
             ally_goal_kind=jnp.asarray(np.where(ally, goal_kind[:, None, :], 0)),
-            ally_sees_enemy=jnp.asarray(np.broadcast_to((sees & alive)[:, None, :], ally.shape) & ally),
+            ally_sees_enemy=jnp.asarray(np.broadcast_to(sees[:, None, :], ally.shape) & ally),
             ally_mask=jnp.asarray(ally),
-            **remembered,
+            enemy_position=remembered["enemy_position"],
+            enemy_seen_ago=remembered["enemy_seen_ago"],
+            enemy_known=remembered["enemy_known"],
+            enemy_in_sight=remembered["enemy_in_sight"],
         )
 
     def _remembered(self, players: np.ndarray[Any, Any], opponents: np.ndarray[Any, Any]) -> dict[str, Any]:
-        """The enemy slots of each of `players`: the sightings it made, newest first (ties by agent number)."""
+        """The enemy slots of each of `players`, newest sighting first (ties by agent number).
+
+        A sighting is the player's own, or a teammate's once `SHARE_DELAY` has passed since the teammate saw it.
+        `enemy_in_sight` is true for an enemy the player itself sees now."""
         memory = self.batch.hook_state[self.batch.hooks.index(self._memory)]
         enemies = np.flatnonzero(opponents)
-        last = np.asarray(memory["last_tick"])[:, players][:, :, enemies]  # R x L x E
+        tick = np.asarray(memory["last_tick"])[:, players][:, :, enemies]  # R x P x E: the mates' own sightings
         where = np.asarray(memory["last_position"])[:, players][:, :, enemies]
+        now = int(self.batch.tick)
+        delay = max(1, round(SHARE_DELAY / TICK))
+        count = len(players)
+        told = np.where((tick != NEVER) & (now - tick >= delay), tick, NEVER)  # what a teammate may pass on
+        own = np.eye(count, dtype=bool)[None, :, :, None]
+        # R x P (hearer) x P (teller) x E: the hearer's own sighting, or a teammate's that has had time to arrive.
+        heard = np.where(own, tick[:, None, :, :], told[:, None, :, :])
+        teller = np.argmax(heard, axis=2)  # the first teller on a tie
+        last = np.take_along_axis(heard, teller[:, :, None, :], axis=2)[:, :, 0]
+        where = np.take_along_axis(where[:, None], teller[:, :, None, :, None], axis=2)[:, :, 0]
+        in_sight = (tick == now) & (last == tick)
         order = np.argsort(-last, axis=-1, kind="stable")
         last = np.take_along_axis(last, order, axis=-1)
         where = np.take_along_axis(where, order[..., None], axis=2)
+        in_sight = np.take_along_axis(in_sight, order, axis=-1)
         known = last != NEVER
         position = np.asarray(self.batch.state["positions"])[:, players]
         relative = np.where(known[..., None], where - position[:, :, None, :], 0.0)
-        ago = np.where(known, (self.batch.tick - last) * TICK, 0.0)
+        ago = np.where(known, (now - last) * TICK, 0.0)
         return {
             "enemy_position": jnp.asarray(relative.astype(np.float32)),
             "enemy_seen_ago": jnp.asarray(ago.astype(np.float32)),
             "enemy_known": jnp.asarray(known),
+            "enemy_in_sight": jnp.asarray(in_sight & known),
         }
 
     def set_action(self, action: Action, team: int = LEARNER_TEAM) -> None:
