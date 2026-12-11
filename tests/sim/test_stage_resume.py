@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import aimstage, positionalstage, shootstage
-from mapgen.sim.trainer import TrainConfig
+from mapgen.sim.trainer import FEATURES, TrainConfig
 
 BEFORE = 2
 AFTER = 2
@@ -73,7 +73,6 @@ def test_a_stage_started_from_another_stage_checkpoint_begins_at_iteration_zero(
 def test_the_log_std_floor_holds_the_noise_up() -> None:
     env = aimstage.AimEnvironment(_config(min_log_std=-0.5, initial_log_std=-3.0))
     state = env.start(None)
-    from mapgen.sim.trainer import FEATURES
 
     _, _, log_std, _ = env.trainer._apply(state.params, np.zeros((1, FEATURES), np.float32))
     assert float(log_std.max()) == pytest.approx(-0.5)
