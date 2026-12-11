@@ -304,3 +304,26 @@ def test_sweep_pages_link_the_icons_and_ship_them(sweep: Path, tmp_path: Path) -
     assert (out / "favicon.png").is_file()
     for page in sorted(out.glob("*.html")):
         assert 'href="favicon.svg"' in page.read_text(encoding="utf-8"), page.name
+
+
+def test_the_trials_table_shows_the_four_training_stats_of_each_trial(sweep: Path, tmp_path: Path) -> None:
+    sweep_site.write(sweep, tmp_path / "out")
+    text = _read(tmp_path / "out" / "trials.html")
+    for label in ("Entropy (last / worst)", "KL (last / worst)", "Clip fraction (last / worst)"):
+        assert label in text
+    assert "Gradient norm (last / worst)" in text
+    row = re.search(r'<tr data-trial="2">(.*?)</tr>', text, re.S)
+    assert row is not None
+    assert "1.48 / 1.23" in row.group(1)  # entropy: last, then lowest
+    assert "0.012 / 0.022" in row.group(1)  # kl
+    assert "0.3 / 0.7" in row.group(1)  # grad norm: worst is the highest
+    failed = re.search(r'<tr data-trial="4">(.*?)</tr>', text, re.S)
+    assert failed is not None
+    assert "none yet" in failed.group(1)
+
+
+def test_the_result_file_carries_the_training_stats_of_each_trial(sweep: Path, tmp_path: Path) -> None:
+    (sweep / "sweep.json").write_text(SweepConfig(stage=STAGE, base={}, trials=12).to_json(), encoding="utf-8")
+    document = sweep_result.result_document(sweep)
+    assert document["trials"][2]["ppo_stats"]["entropy"] == {"last": 1.48, "worst": 1.23}
+    assert document["trials"][4]["ppo_stats"] == {}

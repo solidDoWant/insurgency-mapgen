@@ -54,6 +54,7 @@ def result_document(directory: Path) -> dict[str, Any]:
                 "pruned": t["status"] == "pruned",
                 "reason": t["reason"],
                 "seconds": t["seconds"],
+                "ppo_stats": t.get("ppo_stats", {}),
             }
             for t in status["trials"]
         ),

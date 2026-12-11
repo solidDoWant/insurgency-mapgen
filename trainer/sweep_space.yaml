@@ -23,6 +23,8 @@ settings:
   clip_epsilon: {target: config, kind: float, low: 0.05, high: 0.4, stages: all}
   target_kl: {target: config, kind: float, low: 0.005, high: 0.1, log: true, stages: all}
   entropy_coef: {target: config, kind: float, low: 0.0, high: 0.02, stages: all}
+  # The floor on the log-std of the move noise; null is off. The stages with continuous actions are the five level-0 stages.
+  min_log_std: {target: config, kind: choice, values: [null, -3.0, -2.75, -2.5, -2.25, -2.0], stages: [level0-1-movement, level0-2-aim, level0-3-move-and-shoot, level0-4-positional-primitives, level0-5-grenades]}
   gamma: {target: config, kind: float, low: 0.9, high: 0.999, stages: all}
   gae_lambda: {target: config, kind: float, low: 0.8, high: 0.99, stages: all}
   hidden: {target: config, kind: choice, values: [32, 64, 128, 256], stages: all}

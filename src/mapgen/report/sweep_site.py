@@ -122,6 +122,9 @@ def _shell(title: str, active: str, body: str, stage: str, up: str | None) -> st
     )
 
 
+PPO_LABELS: Final = {"entropy": "Entropy", "kl": "KL", "clip_fraction": "Clip fraction", "grad_norm": "Gradient norm"}
+
+
 def _seconds(value: Any) -> str:
     seconds = _num(value)
     return "unknown" if seconds is None else site._duration(seconds)
@@ -144,6 +147,10 @@ def _spread_text(trial: dict[str, Any]) -> str:
     if found is None:
         return "none yet"
     return f"{sweep_charts.number(found[0])} ± {sweep_charts.number(found[1])}"
+
+
+def _stat_text(value: float) -> str:
+    return f"{value:.4g}"
 
 
 def _finished(status: dict[str, Any]) -> list[dict[str, Any]]:
@@ -278,7 +285,18 @@ def _trials(folder: Path, status: dict[str, Any], seen: set[str]) -> str:
     head = "".join(
         f'<th><button type="button" class="sort" data-col="{i}">{escape(label)}</button></th>'
         for i, label in enumerate(
-            ["", "Trial", "Status", "Score", "Seeds (mean ± spread)", "Time", *names, "Why", "Run pages"]
+            [
+                "",
+                "Trial",
+                "Status",
+                "Score",
+                "Seeds (mean ± spread)",
+                "Time",
+                *(f"{label} (last / worst)" for label in PPO_LABELS.values()),
+                *names,
+                "Why",
+                "Run pages",
+            ]
         )
         if label
     )
@@ -296,10 +314,23 @@ def _trials(folder: Path, status: dict[str, Any], seen: set[str]) -> str:
             f'<td data-v="{"" if found is None else found[0]}">{escape(_spread_text(t))}</td>',
             f'<td data-v="{seconds}">{_seconds(seconds)}</td>',
         ]
+        stats = t.get("ppo_stats") or {}
+        for key in PPO_LABELS:
+            pair = stats.get(key) if isinstance(stats, dict) else None
+            last, worst = (_num(pair.get("last")), _num(pair.get("worst"))) if isinstance(pair, dict) else (None, None)
+            text = "none yet" if last is None or worst is None else f"{_stat_text(last)} / {_stat_text(worst)}"
+            cells.append(f'<td data-v="{"" if worst is None else worst}">{text}</td>')
         for name in names:
+            present = name in t["settings"]
             value = t["settings"].get(name)
             number = _num(value)
-            text = "" if value is None else sweep_charts.number(number) if number is not None else str(value)
+            text = (
+                ("off" if present else "")
+                if value is None
+                else sweep_charts.number(number)
+                if number is not None
+                else str(value)
+            )
             cells.append(f'<td data-v="{"" if number is None else number}">{escape(text)}</td>')
         cells.append(f"<td>{escape(str(t.get('reason') or ''))}</td>")
         links = " ".join(

@@ -31,6 +31,14 @@ def trial(number: int, status: str, scores: list[float], seeds: tuple[int, ...])
         "seed_scores": scores,
         "seed_spread": [min(scores), max(scores)] if scores else None,
         "seconds": 60.0 + number,
+        "ppo_stats": {}
+        if status == "failed"
+        else {
+            "entropy": {"last": 1.5 - 0.01 * number, "worst": 1.25 - 0.01 * number},
+            "kl": {"last": 0.01 + 0.001 * number, "worst": 0.02 + 0.001 * number},
+            "clip_fraction": {"last": 0.1, "worst": 0.2 + 0.01 * number},
+            "grad_norm": {"last": 0.3, "worst": 0.5 + 0.1 * number},
+        },
         "run": f"trials/trial-{number:04d}",
     }
 

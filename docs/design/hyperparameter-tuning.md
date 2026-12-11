@@ -42,7 +42,9 @@ Determinism (`SPEC.md`, principle 2): the study uses a fixed sampler seed. Paral
 
 Each tunable setting has a range in `trainer/sweep_space.yaml`. The sweep never goes outside its range.
 
-Tuned freely (learning settings): learning rate, its decay length and final fraction, `rollout_episodes`, `ppo_epochs`, the PPO clip, `target_kl`, the entropy coefficient, the discount and GAE values, `hidden`, `bc_steps`, and `bc_batch`.
+Tuned freely (learning settings): learning rate, its decay length and final fraction, `rollout_episodes`, `ppo_epochs`, the PPO clip, `target_kl`, the entropy coefficient, `min_log_std` (the floor on the log-std of the move noise; "off" is one of its values) for the aim stage and every other stage with continuous actions, the discount and GAE values, `hidden`, `bc_steps`, and `bc_batch`.
+
+The sweep records each trial's entropy, KL, clip fraction and gradient norm in the trial table and shows them on the tuning page, so a collapse or an unstable update shows per setting. A series becomes one value per trial as its last value and its worst value over the trial (`docs/dev/sim-sweep.md`). The score, and so the winner, does not read them. The operator decided both on the tuning issue.
 
 Tuned only inside a range that keeps the owner's rule (outcomes, not scripted tactics): the weights of the outcome rewards (damage, deaths, the goal result, time) and radii such as the reach radius. A range must keep each weight positive and keep the order that the reward page states (for example an objective is worth more than one kill). No sweep adds a reward term, and none sets a weight on a stance, a primitive, a reload, a throw or a position. The agents set the ranges and post them for the operator to check before the first sweep.
 
