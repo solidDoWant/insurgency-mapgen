@@ -272,6 +272,8 @@ WEAPON_FIELDS: Final = (
     "ballistics/firemodes/*",
     "recoil/*",
     "sway/*",
+    "optics/*",
+    "optics_fov_override/*",
     "explosives/*",
 )
 AMMO_FIELDS: Final = (
@@ -299,6 +301,8 @@ UPGRADE_FIELDS: Final = (
     "magsize_override",
     "recoil/*",
     "sway/*",
+    "optics/*",
+    "optics_fov_override/*",
     "allowed_weapons/*",
 )
 TEMPLATE_FIELDS: Final = ("team", "buy_order/*", "allowed_items/*")
