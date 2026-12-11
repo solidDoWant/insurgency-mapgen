@@ -1580,6 +1580,10 @@ class JaxEngagement:
     `armour`, one damage factor per agent (`mapgen.sim.armour.armour_factor`), scales the kill rate of the shots
     at that agent; left out, the model ignores armour.
 
+    `aimed_zoom`, one factor per agent (`mapgen.sim.aimed_zoom.zoom_factor`), multiplies that agent's half distance:
+    the sights-up view zooms in, so a target keeps its kill rate farther away. Left out, the half distance is the
+    class's.
+
     `optics`, one optic name per agent (``none`` for iron sights), is taken from the agents' loadouts. The
     model does not change its result for any optic yet: what an optic changes in the engine (the aimed field
     of view and the spread or sway while aimed) is not read from the game files yet."""
@@ -1597,6 +1601,7 @@ class JaxEngagement:
         optics: Sequence[str] | None = None,
         racking: bool = False,
         armour: Sequence[float] | None = None,
+        aimed_zoom: Sequence[float] | None = None,
         bullet_weapons: Sequence[str] | None = None,
         theater: str = "stock",
         suppression: bool = False,
@@ -1611,6 +1616,7 @@ class JaxEngagement:
             ("guns", guns),
             ("optics", optics),
             ("armour", armour),
+            ("aimed_zoom", aimed_zoom),
             ("bullet_weapons", bullet_weapons),
         ):
             if values is not None and len(values) != len(weapons):
@@ -1628,6 +1634,7 @@ class JaxEngagement:
             raise ValueError("racking needs guns with a measured rack time")
         self.racking = racking
         self.armour = None if armour is None else tuple(float(v) for v in armour)
+        self.aimed_zoom = None if aimed_zoom is None else tuple(float(v) for v in aimed_zoom)
         self._guns = None if self.guns is None else gun_tables(self.guns + self.kits)
         self.ammo_noise = ammo_noise
         # The bullet-damage switch: rounds hit by hitbox and take read health (`mapgen.sim.jaxbullets`).
@@ -1654,6 +1661,8 @@ class JaxEngagement:
         scales = self.rate_scales or (1.0,) * count
         self._rate = jnp.asarray([p.lookup("base_rate", w) * k for w, k in zip(self.weapons, scales, strict=True)], f)
         self._half = jnp.asarray([p.lookup("half_distance", w) for w in self.weapons], f)
+        if self.aimed_zoom is not None:
+            self._half = self._half * jnp.asarray(self.aimed_zoom, f)
         self._shooter = jnp.asarray([p.lookup("shooter_stance", s) for s in stances], f)
         self._target = jnp.asarray([p.lookup("target_stance", s) for s in stances], f)
         self._armour = None if self.armour is None else jnp.asarray(self.armour, f)
@@ -1887,6 +1896,7 @@ class JaxEngagement:
             self.ammo_noise,
             self.racking,
             self.armour,
+            self.aimed_zoom,
             self.suppression,
         )
 

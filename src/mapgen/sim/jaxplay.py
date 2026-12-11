@@ -29,6 +29,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim.aimed_zoom import DEFAULT_FOV, zoom_factor
 from mapgen.sim.armour import armour_factor
 from mapgen.sim.core import TICK, AgentSpec
 from mapgen.sim.engagement import DEFAULT_PARAMS as ENGAGEMENT_DEFAULTS
@@ -149,12 +150,15 @@ def play(
     loadouts: Sequence[Loadout] | None = None,
     racking: bool = False,
     armour: bool = False,
+    aimed_zoom: bool = False,
+    view_fov: float = DEFAULT_FOV,
 ) -> Played:
     """Play `rounds` rounds from `first_round` of `seed`. `policies(agents)` builds the policy hook.
 
     `reactions` (seconds) and `rate_scales` (kill-rate multipliers), by team, give a side its own values in
     the engagement model; a team they leave out keeps the shared reaction time and a multiplier of 1.
-    `loadout_variety` and `loadouts` choose each agent's kit; `racking` and `armour` turn their features on."""
+    `loadout_variety` and `loadouts` choose each agent's kit; `racking`, `armour` and `aimed_zoom` turn on their
+    features."""
     played = prepare(
         sim,
         policies,
@@ -173,6 +177,8 @@ def play(
         loadouts=loadouts,
         racking=racking,
         armour=armour,
+        aimed_zoom=aimed_zoom,
+        view_fov=view_fov,
     )
     played.batch.run()
     return played
@@ -205,6 +211,8 @@ def prepare(
     loadouts: Sequence[Loadout] | None = None,
     racking: bool = False,
     armour: bool = False,
+    aimed_zoom: bool = False,
+    view_fov: float = DEFAULT_FOV,
 ) -> Played:
     """The batch `play` plays, with its hooks and probes set up and not yet played; the arguments are `play`'s.
     `bucket` pads the map's axes and tables to bucket lengths (`JaxBatch`), so maps of other sizes can share a loop.
@@ -219,7 +227,11 @@ def prepare(
     the run (`JaxPlayError`, naming the weapons).
 
     `armour` (off by default) scales the kill rate of the shots at each agent by the damage factor of the armour
-    in its kit (`mapgen.sim.armour`)."""
+    in its kit (`mapgen.sim.armour`).
+
+    `aimed_zoom` (off by default) lengthens each agent's half distance by the zoom of its weapon's sights
+    (`mapgen.sim.aimed_zoom`), for a player whose FOV setting is `view_fov` degrees. A magnified optic sets the aimed
+    FOV to its scope FOV."""
     if loadouts is None and loadout_variety:
         loadouts = sampled_loadouts(attackers, defenders, seed)
     if loadouts is None:
@@ -246,6 +258,9 @@ def prepare(
         optics=[view.optic for view in views],
         racking=racking,
         armour=[armour_factor(view.armour) for view in views] if armour else None,
+        aimed_zoom=[zoom_factor(w, view_fov, optic=v.optic) for w, v in zip(weapons, views, strict=True)]
+        if aimed_zoom
+        else None,
     )
     rules = JaxCheckpointRules(sim)
     watch = JaxSanity(sanity)

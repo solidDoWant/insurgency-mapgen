@@ -1,0 +1,263 @@
+{
+  "schema_version": 1,
+  "scopes": {
+    "optic_2xaimpoint": {
+      "file": "default_weapon_upgrades.theater",
+      "key": "theater/weapon_upgrades/optic_2xaimpoint/optics_fov_override/fov_wpn_scope",
+      "value": 16
+    },
+    "optic_elcan": {
+      "file": "default_weapon_upgrades.theater",
+      "key": "theater/weapon_upgrades/optic_elcan/optics_fov_override/fov_wpn_scope",
+      "value": 14
+    },
+    "optic_po4x24": {
+      "file": "default_weapon_upgrades.theater",
+      "key": "theater/weapon_upgrades/optic_po4x24/optics_fov_override/fov_wpn_scope",
+      "value": 12
+    },
+    "optic_scope_7x": {
+      "file": "default_weapon_upgrades.theater",
+      "key": "theater/weapon_upgrades/optic_scope_7x/optics_fov_override/fov_wpn_scope",
+      "value": 10
+    },
+    "optic_scope_mk4": {
+      "file": "default_weapon_upgrades.theater",
+      "key": "theater/weapon_upgrades/optic_scope_mk4/optics_fov_override/fov_wpn_scope",
+      "value": 10
+    }
+  },
+  "theater_sha256": "20a058fcc09f7033589525757a34b98bfab0c15985c7161df79ee6dda6db2749",
+  "weapons": {
+    "weapon_ak74": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_ak74/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_akm": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_akm/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_aks74u": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_aks74u/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_anm14": {
+      "file": "base_weapon.theater",
+      "key": "theater/weapons/weapon_base/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_at4": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_at4/fov/fov_plr_ironsight",
+      "value": -10
+    },
+    "weapon_c4_clicker": {
+      "file": "base_weapon.theater",
+      "key": "theater/weapons/weapon_base/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_c4_ied": {
+      "file": "base_weapon.theater",
+      "key": "theater/weapons/weapon_base/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_f1": {
+      "file": "base_weapon.theater",
+      "key": "theater/weapons/weapon_base/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_fal": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_fal/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_galil": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_galil/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_galil_sar": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_galil_sar/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_gp25_he": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_gp25_he/fov/fov_plr_ironsight",
+      "value": -5
+    },
+    "weapon_gp25_smoke": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_gp25_smoke/fov/fov_plr_ironsight",
+      "value": -5
+    },
+    "weapon_gurkha": {
+      "file": "base_weapon.theater",
+      "key": "theater/weapons/weapon_base/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_kabar": {
+      "file": "base_weapon.theater",
+      "key": "theater/weapons/weapon_base/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_l1a1": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_l1a1/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_m14": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_m14/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_m16a4": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_m16a4/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_m18": {
+      "file": "base_weapon.theater",
+      "key": "theater/weapons/weapon_base/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_m1911": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_m1911/fov/fov_plr_ironsight",
+      "value": -10
+    },
+    "weapon_m1a1": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_m1a1/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_m203_he": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_m203_he/fov/fov_plr_ironsight",
+      "value": -5
+    },
+    "weapon_m203_smoke": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_m203_smoke/fov/fov_plr_ironsight",
+      "value": -5
+    },
+    "weapon_m249": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_m249/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_m40a1": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_m40a1/fov/fov_plr_ironsight",
+      "value": -10
+    },
+    "weapon_m45": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_m45/fov/fov_plr_ironsight",
+      "value": -10
+    },
+    "weapon_m4a1": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_m4a1/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_m590": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_m590/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_m67": {
+      "file": "base_weapon.theater",
+      "key": "theater/weapons/weapon_base/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_m84": {
+      "file": "base_weapon.theater",
+      "key": "theater/weapons/weapon_base/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_m9": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_m9/fov/fov_plr_ironsight",
+      "value": -10
+    },
+    "weapon_makarov": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_makarov/fov/fov_plr_ironsight",
+      "value": -10
+    },
+    "weapon_mini14": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_mini14/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_mk18": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_mk18/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_model10": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_model10/fov/fov_plr_ironsight",
+      "value": -10
+    },
+    "weapon_molotov": {
+      "file": "base_weapon.theater",
+      "key": "theater/weapons/weapon_base/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_mosin": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_mosin/fov/fov_plr_ironsight",
+      "value": -10
+    },
+    "weapon_mp40": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_mp40/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_mp5": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_mp5/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_p2a1": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_p2a1/fov/fov_plr_ironsight",
+      "value": -10
+    },
+    "weapon_rpg7": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_rpg7/fov/fov_plr_ironsight",
+      "value": -10
+    },
+    "weapon_rpk": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_rpk/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_sks": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_sks/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_sterling": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_sterling/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_toz": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_toz/fov/fov_plr_ironsight",
+      "value": -25
+    },
+    "weapon_ump45": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_ump45/fov/fov_plr_ironsight",
+      "value": -25
+    }
+  }
+}

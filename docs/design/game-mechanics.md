@@ -995,6 +995,10 @@ Read from the Linux `client.so` shipped with the server files (offsets in that f
 - So a fully aimed player with no focus sees F + s × `fov_plr_ironsight`. In the stock theater `fov_plr_ironsight` is −25 for 32 weapons, −10 for 10 and −5 for 4. The `fov_wpn_*` values are the view model's.
 - None of the eight `optic_*` upgrades sets `fov_plr_ironsight` or `fov_plr_focus` in `optics_fov_override`, so an optic does not change the player's aimed FOV: it uses the weapon's value. An optic changes the view model's FOV (`fov_wpn_*`), and a magnified optic gives `fov_wpn_scope` for its scope view.
 
+#### What the simulator reads (aimed zoom)
+
+The engagement model's aimed half distance is the class's half distance × `tan(F/2) / tan(aimed/2)`. F is a configuration value (default 90, the `fov_desired` default). The aimed FOV is F + s × `fov_plr_ironsight` of the weapon, as above. A magnified optic (an optic upgrade whose `optics_fov_override` sets `fov_wpn_scope` above 0: `CINSWeapon::HasScope` at `0x2fc590` tests `GetFOVWeaponScope` at `0x2fc4d0` above 0) shows the view through its lens at that scope FOV (10 to 16 in the stock theater), so its aimed FOV is the scope FOV. Iron sights and red dots set no scope FOV and keep the weapon's. The values are in `src/mapgen/sim/aimed_zoom.json`, with the file and key of each. The switch is off by default.
+
 ## Health and damage
 
 | Mechanic | What it does | Source | Map evaluation | Decision |
