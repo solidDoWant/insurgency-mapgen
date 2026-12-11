@@ -141,6 +141,10 @@ MAGAZINE_SCALE: Final = 8.0
 SHOT_WAIT_CAP: Final = 4.0
 
 
+# The stream of the run's key the minibatch shuffles come from.
+SHUFFLE_STREAM = 1
+
+
 def feature_count(senses: bool = False) -> int:
     """The width of `features(obs, senses)`."""
     return FEATURES + (SENSE_FEATURES if senses else 0)
@@ -247,6 +251,9 @@ class TrainConfig(BaseModel):
     # update's memory then does not grow with the episode count, and the result is the full-batch gradient up to
     # float rounding (the sums run in another order). 0: the whole batch at once.
     ppo_chunk_episodes: int = Field(default=0, ge=0)
+    # PPO minibatches: each epoch shuffles the episodes and splits them into this many equal groups, one optimiser
+    # step per group (1: one step per epoch on the whole batch). Chunks apply inside each group.
+    ppo_minibatches: int = Field(default=1, ge=1)
     learning_rate: float = Field(default=1e-3, gt=0)
     ppo_learning_rate: float = Field(default=3e-4, gt=0)
     max_grad_norm: float = Field(default=0.5, gt=0)
@@ -364,6 +371,8 @@ class TrainConfig(BaseModel):
             raise ValueError("set corpus or region_files, not both")
         if max(self.level2_attackers, self.level2_defenders) > self.max_team_bots:
             raise ValueError(f"level2_attackers and level2_defenders are at most max_team_bots ({self.max_team_bots})")
+        if self.rollout_episodes % self.ppo_minibatches:
+            raise ValueError(f"ppo_minibatches ({self.ppo_minibatches}) must divide rollout_episodes")
         return self
 
     @property
@@ -1084,6 +1093,7 @@ class Trainer:
             rollout=(x, actions, old_logp, values, rewards),
             iteration=iteration,
             steps=steps,
+            shuffle_key=jax.random.fold_in(key, SHUFFLE_STREAM) if self.config.ppo_minibatches > 1 else None,
         )
 
     def _update(
@@ -1095,6 +1105,7 @@ class Trainer:
         rollout: tuple[Any, ...],
         iteration: Any,
         steps: int | None,
+        shuffle_key: Any = None,
     ) -> tuple[Any, Any, Any]:
         """The PPO epochs on a collected `rollout` (features, actions, log-probs, values and rewards, each with
         the step axis first and the episode axis second); `lengths` is each episode's step count."""
@@ -1112,6 +1123,93 @@ class Trainer:
         flat_adv = _standardise(flat_adv, None if steps is None else weight)
         x, actions = x.reshape(-1, x.shape[-1]), actions.reshape(-1, actions.shape[-1])
         old_logp, targets = old_logp.reshape(-1), targets.reshape(-1) * c.return_scale
+        data = (x, actions, old_logp, targets, flat_adv, old_values, weight)
+        episodes = rewards.shape[1]
+        learning_rate = self.ppo_schedule(iteration)
+        if c.ppo_minibatches > 1:
+            if episodes % c.ppo_minibatches:
+                raise TrainerError(f"ppo_minibatches {c.ppo_minibatches} does not divide the {episodes} episodes")
+            epoch = self._minibatch_epoch(data, steps, episodes, learning_rate, shuffle_key)
+            start = (params, opt_state, jnp.asarray(False))
+            (params, opt_state, _), terms = jax.lax.scan(epoch, start, jax.random.split(shuffle_key, c.ppo_epochs))
+        else:
+            grad_terms = self._grad_terms(data, steps, episodes)
+            epoch = self._epoch(grad_terms, learning_rate)
+            start = (params, opt_state, jnp.asarray(False))
+            (params, opt_state, _), terms = jax.lax.scan(epoch, start, None, length=c.ppo_epochs)
+        logged = {name: value[-1] for name, value in terms.items() if name != "updated"}
+        logged |= {
+            "epochs": jnp.sum(terms["updated"]),
+            "return": jnp.mean(jnp.sum(rewards, axis=0)),
+            "learning_rate": jnp.asarray(learning_rate),
+            "episode_length": jnp.asarray(float(self.env.steps)),
+        }
+        return params, opt_state, logged
+
+    def _epoch(self, grad_terms: Callable[[Any], tuple[Any, Any]], learning_rate: Any) -> Callable[..., Any]:
+        """The scan body of one full-batch epoch: one optimiser step from the gradient `grad_terms` gives."""
+
+        def epoch(carry: Any, _: Any) -> tuple[Any, Any]:
+            p, s, stopped = carry
+            terms, grads = grad_terms(p)
+            return self._step(p, s, stopped, terms, grads=grads, learning_rate=learning_rate)
+
+        return epoch
+
+    def _step(self, p: Any, s: Any, stopped: Any, terms: Any, *, grads: Any, learning_rate: Any) -> tuple[Any, Any]:
+        """One optimiser step; past `target_kl` the step and the later ones are skipped."""
+        c = self.config
+        updates, new_s = self.ppo_optimizer.update(grads, s, p)
+        new_p = optax.apply_updates(p, jax.tree.map(lambda u: u * learning_rate, updates))
+        if c.target_kl is not None:
+            # The KL of the parameters this step starts from: past the target, this and later steps are skipped.
+            stopped = stopped | (terms["kl"] > c.target_kl)
+            new_p = jax.tree.map(lambda new, old: jnp.where(stopped, old, new), new_p, p)
+            new_s = jax.tree.map(lambda new, old: jnp.where(stopped, old, new), new_s, s)
+        logged = {**terms, "grad_norm": optax.global_norm(grads), "updated": 1.0 - stopped.astype(jnp.float32)}
+        return (new_p, new_s, stopped), logged
+
+    def _minibatch_epoch(
+        self, data: tuple[Any, ...], steps: int | None, episodes: int, learning_rate: Any, key: Any
+    ) -> Callable[..., Any]:
+        """The scan body of one epoch of minibatches: the episodes are shuffled with the epoch's key and split
+        into `ppo_minibatches` equal groups, and each group (whole episodes, with their advantages and targets)
+        takes one optimiser step. The logged terms are the minibatches' mean."""
+        c = self.config
+        count = c.ppo_minibatches
+        size = episodes // count
+        steps_per_episode = data[0].shape[0] // episodes
+
+        def take(a: Any, index: Any) -> Any:
+            return a.reshape(steps_per_episode, episodes, *a.shape[1:])[:, index].reshape(-1, *a.shape[1:])
+
+        def epoch(carry: Any, epoch_key: Any) -> tuple[Any, Any]:
+            groups = jax.random.permutation(epoch_key, episodes).reshape(count, size)
+
+            def minibatch(inner: Any, index: Any) -> tuple[Any, Any]:
+                p, s, stopped = inner
+                part = tuple(take(a, index) for a in data)
+                terms, grads = self._grad_terms(part, steps, size)(p)
+                return self._step(p, s, stopped, terms, grads=grads, learning_rate=learning_rate)
+
+            carry, logged = jax.lax.scan(minibatch, carry, groups)
+            mean = {name: jnp.mean(value, axis=0) for name, value in logged.items() if name != "updated"}
+            return carry, {**mean, "updated": jnp.mean(logged["updated"])}
+
+        return epoch
+
+    def _grad_terms(self, data: tuple[Any, ...], steps: int | None, episodes: int) -> Callable[[Any], tuple[Any, Any]]:
+        """The loss terms and gradient of `data` (`episodes` whole episodes), at once or by slices of
+        `ppo_chunk_episodes` episodes."""
+        c = self.config
+        if 0 < c.ppo_chunk_episodes < episodes:
+            return self._chunked_grad(data[:6], data[6], steps, -(-episodes // c.ppo_chunk_episodes))
+        return _full_batch_grad(self._loss(data, steps))
+
+    def _loss(self, data: tuple[Any, ...], steps: int | None) -> Callable[[Any], tuple[Any, Any]]:
+        """The PPO loss over `data` as a function of the parameters, giving the loss and its terms."""
+        c = self.config
+        x, actions, old_logp, targets, flat_adv, old_values, weight = data
         mean_of = jnp.mean if steps is None else _weighted_mean(weight)
 
         def loss_fn(p: Any) -> tuple[Any, Any]:
@@ -1135,39 +1233,7 @@ class Trainer:
             }
             return total, terms
 
-        episodes = rewards.shape[1]
-        if 0 < c.ppo_chunk_episodes < episodes:
-            batch = (x, actions, old_logp, targets, flat_adv, old_values)
-            chunks = -(-episodes // c.ppo_chunk_episodes)
-            grad_terms = self._chunked_grad(batch, weight, steps, chunks)
-        else:
-            grad_terms = _full_batch_grad(loss_fn)
-
-        learning_rate = self.ppo_schedule(iteration)
-
-        def epoch(carry: Any, _: Any) -> tuple[Any, Any]:
-            p, s, stopped = carry
-            terms, grads = grad_terms(p)
-            updates, new_s = self.ppo_optimizer.update(grads, s, p)
-            new_p = optax.apply_updates(p, jax.tree.map(lambda u: u * learning_rate, updates))
-            if c.target_kl is not None:
-                # The KL of the parameters this epoch starts from: past the target, this and later epochs are skipped.
-                stopped = stopped | (terms["kl"] > c.target_kl)
-                new_p = jax.tree.map(lambda new, old: jnp.where(stopped, old, new), new_p, p)
-                new_s = jax.tree.map(lambda new, old: jnp.where(stopped, old, new), new_s, s)
-            logged = {**terms, "grad_norm": optax.global_norm(grads), "updated": 1.0 - stopped.astype(jnp.float32)}
-            return (new_p, new_s, stopped), logged
-
-        start = (params, opt_state, jnp.asarray(False))
-        (params, opt_state, _), terms = jax.lax.scan(epoch, start, None, length=c.ppo_epochs)
-        logged = {name: value[-1] for name, value in terms.items() if name != "updated"}
-        logged |= {
-            "epochs": jnp.sum(terms["updated"]),
-            "return": jnp.mean(jnp.sum(rewards, axis=0)),
-            "learning_rate": jnp.asarray(learning_rate),
-            "episode_length": jnp.asarray(float(self.env.steps)),
-        }
-        return params, opt_state, logged
+        return loss_fn
 
     def _chunked_grad(
         self,

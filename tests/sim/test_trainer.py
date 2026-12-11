@@ -1,6 +1,7 @@
 """The trainer's run folder: its files, resuming, and reading it without anything else."""
 
 import gc
+import hashlib
 import json
 import os
 import shutil
@@ -465,3 +466,61 @@ def test_the_update_scratch_memory_at_a_chunk_size_does_not_grow_with_the_episod
     # Without chunks the scratch memory grows with the batch.
     whole_small, whole_large = (_update_temp_bytes(folder, episodes, 0) for episodes in (32, 128))
     assert whole_large > 2 * whole_small
+
+
+def _one_update(folder: Path, **update: Any) -> tuple[Any, Any]:
+    base = trainer.read_config(folder / "config.yaml").model_copy(
+        update={"bc_steps": 0, "value_clip": 0.5, "target_kl": 0.5, "rollout_episodes": 4, **update}
+    )
+    run = trainer.Trainer(folder, base)
+    state = run._initial()
+    k_reset, k_play = jax.random.split(jax.random.key(3))
+    env_state, obs = level0env.reset(k_reset, run.env)
+    params, _, logged = run._ppo_step(state.params, state.opt_state, env_state, obs, k_play)
+    return params, logged
+
+
+def _digest(params: Any, logged: dict[str, Any]) -> str:
+    h = hashlib.sha256()
+    for leaf in jax.tree.leaves(params):
+        h.update(np.asarray(leaf).tobytes())
+    for name in sorted(logged):
+        h.update(np.asarray(logged[name]).tobytes())
+    return h.hexdigest()
+
+
+def test_one_minibatch_gives_the_bytes_of_the_update_before_minibatches_existed(tmp_path: Path) -> None:
+    # The digest was taken from the full-batch update as it was before the setting was added (same config as
+    # `_one_update`, `hidden: 8`, one second episodes).
+    folder = _run_dir(tmp_path, "run")
+    assert _digest(*_one_update(folder)) == "1b4333298c68ff03798c7ff872ee24a93debba137476b8680688abc3c77ec696"
+
+
+def test_minibatches_are_deterministic_and_differ_from_the_full_batch(tmp_path: Path) -> None:
+    folder = _run_dir(tmp_path, "run")
+    first = _digest(*_one_update(folder, ppo_minibatches=2))
+    assert first == _digest(*_one_update(folder, ppo_minibatches=2))
+    assert first != _digest(*_one_update(folder))
+
+
+def test_minibatch_updates_take_one_step_per_minibatch(tmp_path: Path) -> None:
+    folder = _run_dir(tmp_path, "run")
+    full = _one_update(folder, ppo_epochs=1, target_kl=None)[1]
+    split = _one_update(folder, ppo_epochs=1, target_kl=None, ppo_minibatches=4)[1]
+    assert float(full["epochs"]) == float(split["epochs"]) == 1.0
+    # Four steps from the same start move the parameters further than one: the grad norms differ.
+    assert float(full["grad_norm"]) != float(split["grad_norm"])
+
+
+def test_chunks_inside_minibatches_give_the_same_update(tmp_path: Path) -> None:
+    folder = _run_dir(tmp_path, "run")
+    whole, _ = _one_update(folder, ppo_minibatches=2)
+    chunked, _ = _one_update(folder, ppo_minibatches=2, ppo_chunk_episodes=1)
+    for got, want in zip(jax.tree.leaves(chunked), jax.tree.leaves(whole), strict=True):
+        np.testing.assert_allclose(np.asarray(got), np.asarray(want), rtol=1e-3, atol=1e-6)
+
+
+def test_minibatches_that_do_not_divide_the_episodes_are_refused(tmp_path: Path) -> None:
+    folder = _run_dir(tmp_path, "run")
+    with pytest.raises(ValueError, match="ppo_minibatches"):
+        trainer.TrainConfig(rollout_episodes=6, ppo_minibatches=4)
