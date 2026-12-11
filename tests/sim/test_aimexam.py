@@ -30,6 +30,9 @@ from tests.sim.test_regions import HELD, NAMES, _sources
 
 STEP = 0.1
 
+# Each test compiles its own loops; kept until the module ends they pile up.
+pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
+
 
 def _training(**changes: object) -> Level0Config:
     config = Level0Config(batch=8, episode_seconds=3.0, region_sources=_sources(*NAMES), region_count=6)

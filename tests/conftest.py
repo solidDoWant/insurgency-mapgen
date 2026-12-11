@@ -96,14 +96,20 @@ def free_compiled_loops() -> Iterator[None]:
 
 
 @pytest.fixture
-def free_compiled_loops_each_test() -> Iterator[None]:
+def free_compiled_loops_each_test(request: pytest.FixtureRequest) -> Iterator[None]:
     """Drop the compiled JAX loops after every test of a module that opts in.
 
     For modules whose tests each compile their own loops: kept until the module ends, they
-    pile up to more than the biggest single test needs.
+    pile up to more than the biggest single test needs. A second release runs when the test's
+    teardown is reported (`pytest_runtest_logreport`): the first one, inside the fixture, left
+    about 1.5 GiB that only that later one freed.
     """
     yield
     _release_compiled_loops()
+    _RELEASE_AFTER_REPORT.add(request.node.nodeid)
+
+
+_RELEASE_AFTER_REPORT: set[str] = set()
 
 
 @pytest.fixture(scope="session")
@@ -272,6 +278,9 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
     path = report.nodeid.split("::", 1)[0]
     _file_seconds[path] = _file_seconds.get(path, 0.0) + report.duration
     _note_failure(report)
+    if report.when == "teardown" and report.nodeid in _RELEASE_AFTER_REPORT:
+        _RELEASE_AFTER_REPORT.discard(report.nodeid)
+        _release_compiled_loops()
 
 
 def pytest_collectreport(report: pytest.CollectReport) -> None:
