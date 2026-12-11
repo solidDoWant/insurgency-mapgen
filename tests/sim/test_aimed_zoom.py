@@ -179,5 +179,6 @@ def test_a_played_magnified_optic_zooms_more_than_iron_sights() -> None:
         aimed_zoom=True,
     )
     zoom = _engagement(played).aimed_zoom
-    assert zoom is not None and zoom[0] == zoom_factor(plain.primary, optic="optic_elcan")
+    assert zoom is not None
+    assert zoom[0] == zoom_factor(plain.primary, optic="optic_elcan")
     assert zoom[0] > 4 * zoom_factor(plain.primary)
