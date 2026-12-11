@@ -278,3 +278,14 @@ def test_sight_cast_in_one_batch_equals_sight_cast_pair_by_pair() -> None:
     assert any(not one.grid_sees(*k).all() for k in keys)
     for key in keys:
         assert one.grid_sees(*key).tobytes() == two.grid_sees(*key).tobytes()
+
+
+def test_regions_built_by_several_processes_equal_regions_built_one_by_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    def sample() -> bytes:
+        regions_module.clear_memory()
+        sources = _sources(*NAMES, mesh=_wall(2.5 * STEP))
+        return regions_module._encode(sample_regions(sources, 6, 3, holdout=False, held_out=HELD), "k")
+
+    pooled = sample()
+    monkeypatch.setattr(regions_module, "POOL_MIN_REGIONS", 10**6)
+    assert sample() == pooled

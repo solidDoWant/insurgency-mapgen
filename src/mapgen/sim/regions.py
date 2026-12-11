@@ -28,9 +28,13 @@ import base64
 import hashlib
 import itertools
 import json
+import multiprocessing
+import os
 import re
+import warnings
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, field
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -346,16 +350,27 @@ def _region(source: RegionSource, name: str, anchor: int, radius: float, max_are
         tuple(sorted({local[b] for b in set(undirected[a]) | set(graph.predecessors(a)) if b in local} - {local[a]}))
         for a in ids
     )
-    pairs = [(ids[i], ids[j]) for i, j in itertools.combinations(range(len(ids)), 2)]
-    visible = np.eye(len(ids), dtype=np.bool_)
-    for (i, j), seen in zip(itertools.combinations(range(len(ids)), 2), source.sees(pairs), strict=True):
-        visible[i, j] = visible[j, i] = seen
     kinds: dict[tuple[int, int], str] = {}
     for a, b, data in graph.subgraph(chosen).edges(data=True):
         if a in local and b in local:
             for pair in ((local[a], local[b]), (local[b], local[a])):
                 if kinds.get(pair, "walk") == "walk":
                     kinds[pair] = data.get("kind", "walk")
+    return Region(name, anchor, ids, centers, neighbors, np.eye(len(ids), dtype=np.bool_), kinds)
+
+
+def _complete(source: RegionSource, shape: Region) -> Region:
+    """`shape` (the areas, centres, neighbours and edges the draw decides on) with the sight data that needs the
+    ray caster: the `visible` matrix and, with a collision mesh, the grids of sight, floors and links."""
+    ids, neighbors = shape.area_ids, shape.neighbors
+    by_id = {a.id: a for a in source.sim.areas}
+    visible = shape.visible.copy()
+    for (i, j), seen in zip(
+        itertools.combinations(range(len(ids)), 2),
+        source.sees([(ids[i], ids[j]) for i, j in itertools.combinations(range(len(ids)), 2)]),
+        strict=True,
+    ):
+        visible[i, j] = visible[j, i] = seen
     bounds = sight = floors = link_floors = None
     if source.mesh is not None:
         floors = np.array([source.floor_grid(a) for a in ids], np.float32)
@@ -366,7 +381,7 @@ def _region(source: RegionSource, name: str, anchor: int, radius: float, max_are
         bounds = np.array([area_bounds(by_id[a]) for a in ids], np.float32)
         source.grid_sees_many([(t, a) for t in ids for a in ids])
         sight = np.array([[source.grid_sees(t, a) for a in ids] for t in ids], np.bool_)
-    return Region(name, anchor, ids, centers, neighbors, visible, kinds, bounds, sight, floors, link_floors)
+    return replace(shape, visible=visible, bounds=bounds, sight=sight, floors=floors, link_floors=link_floors)
 
 
 def _edge_starts(source: RegionSource, kind: str) -> list[int]:
@@ -382,7 +397,8 @@ def region_around(
     Raises `RegionError` for an anchor that is not an area of the map."""
     if anchor not in source._graph:
         raise RegionError(f"area {anchor} is not in map {source.sim.map_name!r}")
-    return _region(source, source.sim.map_name, anchor, radius, max_areas)
+    shape = _region(source, source.sim.map_name, anchor, radius, max_areas)
+    return None if shape is None else _complete(source, shape)
 
 
 def _sample(
@@ -427,7 +443,36 @@ def _sample(
                 break
         else:
             raise RegionError(f"no region of at least {min_height_span} units of height found in {TRIES} tries")
-    return tuple(regions)
+    return _complete_all(sources, regions)
+
+
+# The sources the worker processes of `_complete_all` read; set before they fork, so no source is pickled.
+_WORKER_SOURCES: Mapping[str, RegionSource] = {}
+# A set is built by several processes when it has at least this many regions with a collision mesh.
+POOL_MIN_REGIONS: Final = 4
+POOL_MAX_WORKERS: Final = 8
+
+
+def _complete_one(shape: Region) -> Region:
+    return _complete(_WORKER_SOURCES[shape.map_name], shape)
+
+
+def _complete_all(sources: Mapping[str, RegionSource], shapes: list[Region]) -> tuple[Region, ...]:
+    """`_complete` of each drawn shape, in draw order. A big set with a mesh is spread over processes: the draw
+    is finished before, and `map` keeps the order, so the regions are the same as when built one by one."""
+    workers = min(POOL_MAX_WORKERS, len(shapes), os.cpu_count() or 1)
+    if workers < 2 or len(shapes) < POOL_MIN_REGIONS or any(sources[r.map_name].mesh is None for r in shapes):
+        return tuple(_complete(sources[r.map_name], r) for r in shapes)
+    global _WORKER_SOURCES  # noqa: PLW0603 - read by the forked workers
+    _WORKER_SOURCES = sources
+    try:
+        with warnings.catch_warnings():
+            # The fork warning is about threads of this process; the workers use only numpy and the ray caster.
+            warnings.simplefilter("ignore", DeprecationWarning)
+            with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("fork")) as pool:
+                return tuple(pool.map(_complete_one, shapes))
+    finally:
+        _WORKER_SOURCES = {}
 
 
 _MEMO: dict[str, tuple[Region, ...]] = {}
