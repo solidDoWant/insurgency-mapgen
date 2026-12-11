@@ -28,6 +28,9 @@ run has none of that feature:
   or a resupply waits for the gun's measured rack time, and the scripted agents wait for it before they move
   out (`mapgen.sim.jaxguns`). Like `drops`, it is not part of the scenario: the engagement hook that plays it
   (`mapgen.sim.jaxplay.prepare`) reads the switch.
+- `armour`: off, the engagement model ignores armour. On, the rounds that `mapgen.sim.jaxplay.prepare` plays with it
+  scale the kill rate of shots at each agent by the damage factor of the armour in its kit (`mapgen.sim.armour`).
+  Like `racking`, it is not part of the scenario: the engagement hook reads the switch.
 - `slide`: off, a level-0 bot cannot slide. On, the level-0 environment lets the policy choose a slide, which a
   bot that has sprinted long enough starts with the measured profile (`mapgen.sim.jaxmotor`). Like `racking`,
   it is not part of the scenario: the environment reads the switch.
@@ -77,6 +80,7 @@ class Features:
     loadout_variety: bool = False
     drops: bool = False
     racking: bool = False
+    armour: bool = False
     slide: bool = False
     doors: DoorFeatures = field(default_factory=DoorFeatures)
     climbs: ClimbFeatures = field(default_factory=ClimbFeatures)
@@ -127,6 +131,7 @@ class Features:
                 loadout_variety=False,
                 drops=False,
                 racking=False,
+                armour=False,
                 slide=False,
             )
             == Features()

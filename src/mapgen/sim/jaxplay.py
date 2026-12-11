@@ -29,6 +29,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim.armour import armour_factor
 from mapgen.sim.core import TICK, AgentSpec
 from mapgen.sim.engagement import DEFAULT_PARAMS as ENGAGEMENT_DEFAULTS
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, run_together
@@ -147,12 +148,13 @@ def play(
     loadout_variety: bool = False,
     loadouts: Sequence[Loadout] | None = None,
     racking: bool = False,
+    armour: bool = False,
 ) -> Played:
     """Play `rounds` rounds from `first_round` of `seed`. `policies(agents)` builds the policy hook.
 
     `reactions` (seconds) and `rate_scales` (kill-rate multipliers), by team, give a side its own values in
     the engagement model; a team they leave out keeps the shared reaction time and a multiplier of 1.
-    `loadout_variety` and `loadouts` choose each agent's kit, and `racking` turns racking on (`prepare`)."""
+    `loadout_variety` and `loadouts` choose each agent's kit; `racking` and `armour` turn their features on."""
     played = prepare(
         sim,
         policies,
@@ -170,6 +172,7 @@ def play(
         loadout_variety=loadout_variety,
         loadouts=loadouts,
         racking=racking,
+        armour=armour,
     )
     played.batch.run()
     return played
@@ -201,6 +204,7 @@ def prepare(
     loadout_variety: bool = False,
     loadouts: Sequence[Loadout] | None = None,
     racking: bool = False,
+    armour: bool = False,
 ) -> Played:
     """The batch `play` plays, with its hooks and probes set up and not yet played; the arguments are `play`'s.
     `bucket` pads the map's axes and tables to bucket lengths (`JaxBatch`), so maps of other sizes can share a loop.
@@ -212,7 +216,10 @@ def prepare(
     `racking` (the curriculum's racking switch) makes each gun wait its measured rack time after a spawn or
     a resupply, and the scripted agents wait for it before they move out. A weapon with no measured rack
     time plays with its class stand-in's (`mapgen.sim.kits.rack_stand_ins`); a weapon with neither refuses
-    the run (`JaxPlayError`, naming the weapons)."""
+    the run (`JaxPlayError`, naming the weapons).
+
+    `armour` (off by default) scales the kill rate of the shots at each agent by the damage factor of the armour
+    in its kit (`mapgen.sim.armour`)."""
     if loadouts is None and loadout_variety:
         loadouts = sampled_loadouts(attackers, defenders, seed)
     if loadouts is None:
@@ -238,6 +245,7 @@ def prepare(
         guns=kit_guns(weapons),
         optics=[view.optic for view in views],
         racking=racking,
+        armour=[armour_factor(view.armour) for view in views] if armour else None,
     )
     rules = JaxCheckpointRules(sim)
     watch = JaxSanity(sanity)
