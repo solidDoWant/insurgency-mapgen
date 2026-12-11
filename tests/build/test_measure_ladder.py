@@ -282,3 +282,18 @@ def test_the_golden_file_holds_the_measured_ladder_and_crouch_values() -> None:
     # The gaps are 4 units apart, so the hull height has no tolerance.
     assert entries["crouch_gap.1.lowest_passed"]["tolerance"] == 0
     assert entries["crouch_gap.1.highest_blocked"]["tolerance"] == 0
+
+
+def test_lean_rows_flatten_to_ticks_and_whether_the_view_moved() -> None:
+    doc = {
+        "lean": [
+            {"stance": 1, "lean": "left", "ticks": 17, "moved": "yes"},
+            {"stance": 2, "lean": "right", "ticks": 0, "moved": "no"},
+        ]
+    }
+    assert flatten(doc) == {
+        "lean.1.left.ticks": 17,
+        "lean.1.left.moved": "yes",
+        "lean.2.right.ticks": 0,
+        "lean.2.right.moved": "no",
+    }

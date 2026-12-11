@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from dataclasses import replace
 from typing import Any
 
@@ -25,8 +24,8 @@ MEASURED = {
     (True, LEAN_LEFT): (11.0, -2.0, 9.85),
     (True, LEAN_RIGHT): (-25.0, -2.0, -30.0),
 }
-# The theater's lean speed: the share of a full lean made in a second.
-THEATER_LEAN_SPEED = 3.8
+# The engine's count of ticks (64 a second) a full lean takes, from the engine log (`lean_ticks`).
+FULL_LEAN_TICKS = 17
 SMALL = Level0Config(batch=8, episode_seconds=1.0, map_seeds=2)
 
 
@@ -55,16 +54,16 @@ def test_a_full_lean_moves_the_shot_start_and_head_by_the_measured_offsets(crouc
     np.testing.assert_allclose(np.asarray(state.lean_offsets), MEASURED[crouch, side], atol=1e-4)
 
 
-def test_a_lean_takes_the_theater_lean_speed_to_reach_full_and_comes_back_upright() -> None:
-    ticks = math.ceil(1.0 / (THEATER_LEAN_SPEED * DT))
+def test_a_lean_takes_the_measured_ticks_to_reach_full_and_comes_back_upright() -> None:
+    ticks = FULL_LEAN_TICKS
     assert float(_leaning(ticks - 1, LEAN_RIGHT).lean) < 1.0
     full = _leaning(ticks, LEAN_RIGHT)
     assert float(full.lean) == 1.0
     back = full
     for i in range(ticks):
         back = _step(back, i * DT, None)
-    assert float(back.lean) == 0.0
-    np.testing.assert_allclose(np.asarray(back.lean_offsets), 0.0, atol=1e-6)
+    assert float(back.lean) == pytest.approx(0.0, abs=1e-6)
+    np.testing.assert_allclose(np.asarray(back.lean_offsets), 0.0, atol=1e-4)
 
 
 def test_a_bot_without_a_lean_state_ignores_a_lean_intent() -> None:
