@@ -30,6 +30,7 @@ exposed seconds. The stage passes when all of these hold:
 from __future__ import annotations
 
 import itertools
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Final
@@ -161,14 +162,30 @@ def _observe(state: Level0State) -> Observation:
 _play_step = jax.jit(step)  # compiled once: run eagerly, every step of every rollout dispatches its operations alone
 
 
+# One compiled reset for each configuration and its maps' contents, kept for the life of the process: run eagerly,
+# a reset dispatches every draw op by op from the host, and each op compiles on its own in every process.
+_RESETS: dict[
+    tuple[str, bytes], Callable[[jax.Array, jax.Array], tuple[Level0State, Observation, level0env.Setups]]
+] = {}
+
+
 def reset_counted(
     key: jax.Array, config: Level0Config, kinds: jax.Array
 ) -> tuple[Level0State, Observation, level0env.Setups]:
     """`config.batch` new episodes of the scenarios `kinds`, and the setups kept and rejected for each map.
 
     A setup whose target cannot be shown by a peek at the opening (`peekable`) is drawn again."""
-    state, _, setups = level0env.reset_counted(key, config, lambda s, k: with_kinds(s, kinds, k), peekable)
-    return state, _observe(state), setups
+
+    def reset(k: jax.Array, kind_of: jax.Array) -> tuple[Level0State, Observation, level0env.Setups]:
+        state, _, setups = level0env.reset_counted(k, config, lambda s, key_: with_kinds(s, kind_of, key_), peekable)
+        return state, _observe(state), setups
+
+    if isinstance(key, jax.core.Tracer):
+        return reset(key, kinds)
+    cache_key = (repr(config), level0env._maps_fingerprint(tuple(config.maps())))
+    if cache_key not in _RESETS:
+        _RESETS[cache_key] = jax.jit(reset)
+    return _RESETS[cache_key](key, kinds)
 
 
 def reset_kinds(key: jax.Array, config: Level0Config, kinds: jax.Array) -> tuple[Level0State, Observation]:
