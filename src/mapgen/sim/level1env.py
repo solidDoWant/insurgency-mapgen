@@ -49,6 +49,7 @@ from mapgen.sim.features import CurriculumStage
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxmotor import IntentArrays, command, idle_intents
+from mapgen.sim.jaxsightmemory import NEVER, JaxSightMemory
 from mapgen.sim.jaxskills import (
     NO_GOAL,
     JaxSkillParams,
@@ -190,6 +191,11 @@ class Observation(NamedTuple):
     ally_goal_kind: Any
     ally_sees_enemy: Any  # false for a dead teammate
     ally_mask: Any
+    # R x L x E (E opponents): what learner i last saw of the enemies, newest sighting first. The position is
+    # relative to learner i and zero in an empty slot; `enemy_seen_ago` is game seconds and 0 in an empty slot.
+    enemy_position: Any  # x 3
+    enemy_seen_ago: Any
+    enemy_known: Any
 
 
 class StepInfo(NamedTuple):
@@ -307,6 +313,8 @@ class Level1Env:
             ["rifle"] * len(agents), reactions=reactions, guns=kit_guns(weapons) if config.combat else None
         )
         hooks.append(self._engagement)
+        self._memory = JaxSightMemory()
+        hooks.append(self._memory)
         if features.respawns:
             self.sim_map = self._with_spawn_zones(self.sim_map)
             self.rules: JaxCheckpointRules | None = JaxCheckpointRules(
@@ -392,6 +400,7 @@ class Level1Env:
         goal_kind = np.asarray(own[f"state.{team}.0"])
         count = len(players)
         ally = np.broadcast_to(~np.eye(count, dtype=bool), (rounds, count, count))
+        remembered = self._remembered(players, opponents)
         return Observation(
             time=jnp.full(rounds, self.time, jnp.float32),
             alive=jnp.asarray(alive),
@@ -414,7 +423,27 @@ class Level1Env:
             ally_goal_kind=jnp.asarray(np.where(ally, goal_kind[:, None, :], 0)),
             ally_sees_enemy=jnp.asarray(np.broadcast_to((sees & alive)[:, None, :], ally.shape) & ally),
             ally_mask=jnp.asarray(ally),
+            **remembered,
         )
+
+    def _remembered(self, players: np.ndarray[Any, Any], opponents: np.ndarray[Any, Any]) -> dict[str, Any]:
+        """The enemy slots of each of `players`: the sightings it made, newest first (ties by agent number)."""
+        memory = self.batch.hook_state[self.batch.hooks.index(self._memory)]
+        enemies = np.flatnonzero(opponents)
+        last = np.asarray(memory["last_tick"])[:, players][:, :, enemies]  # R x L x E
+        where = np.asarray(memory["last_position"])[:, players][:, :, enemies]
+        order = np.argsort(-last, axis=-1, kind="stable")
+        last = np.take_along_axis(last, order, axis=-1)
+        where = np.take_along_axis(where, order[..., None], axis=2)
+        known = last != NEVER
+        position = np.asarray(self.batch.state["positions"])[:, players]
+        relative = np.where(known[..., None], where - position[:, :, None, :], 0.0)
+        ago = np.where(known, (self.batch.tick - last) * TICK, 0.0)
+        return {
+            "enemy_position": jnp.asarray(relative.astype(np.float32)),
+            "enemy_seen_ago": jnp.asarray(ago.astype(np.float32)),
+            "enemy_known": jnp.asarray(known),
+        }
 
     def set_action(self, action: Action, team: int = LEARNER_TEAM) -> None:
         """Give the learners these goals (R x L arrays) from the next tick (`team` the opponents' team: theirs)."""

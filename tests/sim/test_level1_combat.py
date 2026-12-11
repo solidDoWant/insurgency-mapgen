@@ -168,3 +168,62 @@ def test_a_dead_teammate_is_marked_dead_and_does_not_report_a_sighting() -> None
     assert not np.asarray(obs.ally_alive)[:, 1, 0].any()
     assert not np.asarray(obs.ally_sees_enemy)[:, 1, 0].any()
     assert np.asarray(obs.ally_alive)[:, 0, 1].all()
+
+
+def _forget(env: Level1Env) -> None:
+    memory = env.batch.hooks.index(env._memory)
+    state = dict(env.batch.hook_state[memory])
+    env.batch.hook_state[memory] = {
+        "last_position": np.zeros_like(np.asarray(state["last_position"])),
+        "last_tick": np.full_like(np.asarray(state["last_tick"]), -1),
+    }
+
+
+def _look(env: Level1Env, looker: int, seen: int, position: tuple[float, float, float], tick: int) -> None:
+    """Stand in for the sight table: `looker` saw `seen` at `position` on `tick`."""
+    memory = env.batch.hooks.index(env._memory)
+    state = dict(env.batch.hook_state[memory])
+    last_position, last_tick = np.asarray(state["last_position"]).copy(), np.asarray(state["last_tick"]).copy()
+    last_position[:, looker, seen], last_tick[:, looker, seen] = position, tick
+    env.batch.hook_state[memory] = {"last_position": last_position, "last_tick": last_tick}
+
+
+def test_a_learner_knows_where_it_last_saw_each_enemy_and_how_long_ago() -> None:
+    env = _env(MANY)
+    enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
+    obs = env.observation()
+    assert not np.asarray(obs.enemy_known).any()  # nothing hidden is known at the start
+    env.step(None)
+    _forget(env)
+    here = np.asarray(env.observation().position)[:, 0]
+    _look(env, 0, enemy, (10.0, 20.0, 30.0), tick=env.batch.tick - 5)
+    obs = env.observation()
+    known = np.asarray(obs.enemy_known)
+    assert known[:, 0].sum(axis=-1).tolist() == [1] * known.shape[0]
+    assert not known[:, 1].any()  # a teammate who did not see it knows nothing
+    slot = int(np.flatnonzero(known[0, 0])[0])
+    assert np.allclose(np.asarray(obs.enemy_position)[:, 0, slot], np.array([10.0, 20.0, 30.0]) - here)
+    assert np.allclose(np.asarray(obs.enemy_seen_ago)[:, 0, slot], 0.5)
+
+
+def test_the_enemy_slots_are_ordered_by_the_time_since_they_were_seen() -> None:
+    env = _env(MANY)
+    enemies = np.flatnonzero(env.batch.team != LEARNER_TEAM)
+    env.play(None, seconds=2.0)
+    _forget(env)
+    now = env.batch.tick
+    _look(env, 0, int(enemies[1]), (1.0, 0.0, 0.0), tick=now - 2)
+    _look(env, 0, int(enemies[0]), (2.0, 0.0, 0.0), tick=now - 9)
+    obs = env.observation()
+    ago = np.asarray(obs.enemy_seen_ago)[0, 0]
+    assert ago[0] < ago[1]
+    assert np.asarray(obs.enemy_known)[0, 0].tolist() == [True, True]
+
+
+def test_a_real_sighting_fills_the_memory_of_the_one_who_saw() -> None:
+    env = _env(MANY)
+    env.play(None, seconds=6.0)
+    memory = np.asarray(env.batch.hook_state[env.batch.hooks.index(env._memory)]["last_tick"])
+    enemies = env.batch.team != LEARNER_TEAM
+    assert (memory[:, enemies][:, :, enemies] == -1).all()  # sight links opponents only
+    assert (memory[:, ~enemies][:, :, enemies] > 0).any()
