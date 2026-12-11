@@ -221,3 +221,30 @@ def observe_teammates(hits: Any, *, now: Any, sees: Any, hit: Any, alive: Any) -
     stamp = jnp.full(take.shape, now, jnp.float32)
     pushed = jnp.concatenate([stamp[..., None], kept[..., :-1]], axis=-1)
     return jnp.where(take[..., None], pushed, kept)
+
+
+# An area's recent-fire amount below this is dropped to zero, so old fire fades out completely.
+FADE_FLOOR: Final = 0.01
+
+
+def empty_area_fire(areas: int) -> Any:
+    """A of zeros: no recent fire in any area."""
+    return jnp.zeros(areas, jnp.float32)
+
+
+def nearest_area(points: Any, centers: Any) -> Any:
+    """The index of the area whose center is nearest each point (`points` N x 3, `centers` A x 3); -1 for a
+    point with a NaN."""
+    away = jnp.sum((points[:, None, :] - centers[None, :, :]) ** 2, axis=-1)
+    return jnp.where(jnp.isnan(points).any(axis=-1), -1, jnp.argmin(away, axis=-1).astype(jnp.int32))
+
+
+def observe_area_fire(amount: Any, *, dt: Any, areas: Any) -> Any:
+    """The team's recent fire in each of A areas after one tick: the old amounts fade by `exp(-dt /
+    RECENT_SECONDS)` (and drop to zero under `FADE_FLOOR`), and each entry of `areas` (N area indexes, -1 for
+    none) adds 1 to its area. The amount counts the fire events the team's players perceived, never fire that
+    none of them perceived."""
+    faded = amount * jnp.exp(-jnp.asarray(dt, jnp.float32) / RECENT_SECONDS)
+    faded = jnp.where(faded < FADE_FLOOR, 0.0, faded)
+    taken = areas >= 0
+    return faded.at[jnp.where(taken, areas, 0)].add(taken.astype(jnp.float32))

@@ -448,3 +448,13 @@ def test_an_env_with_other_settings_plays_the_same_bytes_after_another_env_fille
     clear_loop_cache()
     assert run(slower) != alone
     assert run(episode) == alone
+
+
+def test_the_recent_fire_of_the_commander_is_one_amount_per_area_and_absent_when_off() -> None:
+    off = Level2Env(_sim(), CONFIG, 5)
+    assert off.observation().recent_fire is None
+    env = Level2Env(_sim(), replace(CONFIG, recent_fire=True), 5)
+    env.play(scripted_commander(env.sim_map), seconds=20.0)
+    fire = np.asarray(env.observation().recent_fire)
+    assert fire.shape == (CONFIG.rounds, len(_sim().areas))
+    assert np.all(fire >= 0.0)
