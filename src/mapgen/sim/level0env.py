@@ -206,6 +206,9 @@ class Level0Config:
     guns: str = "off"
     weapon: str = level0guns.DEFAULT_WEAPON
     gun: Gun | None = field(default=None, compare=False, repr=False)
+    # With `guns` full: the share of episodes (0 to 1) whose gun starts with a clip drawn uniformly from 1 to the
+    # magazine size (the bot's estimate starts right), so a bot meets an empty gun early in an episode.
+    start_rounds: float = 0.0
     # A folder that keeps the sampled regions between runs (see `sample_regions`).
     region_cache: Path | None = field(default=None, compare=False, repr=False)
     _regions: dict[bool, tuple[Region, ...]] = field(default_factory=dict, init=False, compare=False, repr=False)
@@ -238,6 +241,8 @@ class Level0Config:
     def _check_gun(self) -> None:
         if self.guns not in level0guns.GUN_MODES:
             raise Level0EnvError(f"guns must be one of {list(level0guns.GUN_MODES)}, not {self.guns!r}")
+        if not 0.0 <= self.start_rounds <= 1.0:
+            raise Level0EnvError(f"start_rounds must be a share from 0 to 1, not {self.start_rounds}")
         if self.guns != "off":
             if abs(self.dt - TICK) > 1e-9:
                 raise Level0EnvError(f"a gun plays in steps of {TICK} s, not dt {self.dt}")
@@ -979,11 +984,13 @@ def _gun_observation(state: Level0State) -> dict[str, Any]:
     }
 
 
-def _gun_fields(config: Level0Config) -> dict[str, Any]:
+def _gun_fields(config: Level0Config, key: jax.Array) -> dict[str, Any]:
     """The gun's fields of a new batch: none with `guns` off."""
     if config.guns == "off":
         return {}
     tables, gun = level0guns.initial(level0guns.learner_gun(config.weapon, config.gun), config.batch)
+    if config.guns == "full" and config.start_rounds > 0.0:
+        gun = level0guns.partial_start(tables, gun, config.start_rounds, key)
     return {
         "gun": gun,
         "gun_table": tables,
@@ -1620,7 +1627,7 @@ def _draw(key: jax.Array, config: Level0Config, buckets: jax.Array) -> tuple[Lev
         ray_floor=jnp.zeros((batch, config.rays), jnp.float32),
         ray_low=jnp.zeros((batch, config.rays), jnp.float32),
         ray_refresh=jnp.full(batch, config.ray_refresh, jnp.int32),
-        **_gun_fields(config),
+        **_gun_fields(config, jax.random.fold_in(key, 9)),
     )
     result: Level0State = jax.vmap(_remember, in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES)(state)
     return result, fell_back

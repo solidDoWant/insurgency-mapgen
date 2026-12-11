@@ -17,11 +17,11 @@ from __future__ import annotations
 import tempfile
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import jax
 
-from mapgen.sim import level0env, shootexam
+from mapgen.sim import level0env, level0guns, shootexam
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Level0State, Observation, scripted_policy
@@ -37,6 +37,20 @@ from mapgen.sim.trainer import (
     stage_start,
 )
 
+# The share of episodes that start with a part clip, when the config sets none.
+START_ROUNDS: Final = 0.5
+
+
+def shooting_gun(config: TrainConfig) -> dict[str, Any]:
+    """The settings the stage adds to a config: the full gun model, a share of episodes that start with a part
+    clip, and an episode long enough to empty a magazine at the fire cycle and reload it."""
+    gun = level0guns.learner_gun(level0guns.DEFAULT_WEAPON, None)
+    return {
+        "guns": "full",
+        "start_rounds": config.start_rounds or START_ROUNDS,
+        "episode_seconds": max(config.seconds, level0guns.run_dry_seconds(gun)),
+    }
+
 
 class MoveAndShootEnvironment(Rehearsing):
     """A `StageEnvironment` for the move-and-shoot sub-stage."""
@@ -45,7 +59,8 @@ class MoveAndShootEnvironment(Rehearsing):
         self._scripted = ScriptedReference()
         self.config = config
         with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "config.yaml").write_text(config.model_dump_json(), encoding="utf-8")
+            own = config.model_copy(update=shooting_gun(config))
+            (Path(folder) / "config.yaml").write_text(own.model_dump_json(), encoding="utf-8")
             self.trainer = Trainer(Path(folder), lr_decay=config.shoot_lr_decay_iterations)
         self.train_config = replace(self.trainer.env, min_sight_share=level0env.MIN_SIGHT_SHARE)
         # One compiled reset per iteration: run eagerly, the setup's draws dispatch op by op on the host.

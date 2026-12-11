@@ -50,7 +50,7 @@ class AimEnvironment(Rehearsing):
         self.config = config
         # The stage's own trainer clones for `aim_bc_steps`, so its `bc_steps` is that count.
         cloning = 4 * config.bc_steps if config.aim_bc_steps is None else config.aim_bc_steps
-        own = config.model_copy(update={"bc_steps": cloning})
+        own = config.model_copy(update={"bc_steps": cloning, "guns": "aim"})
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config.yaml").write_text(own.model_dump_json(), encoding="utf-8")
             self.trainer = Trainer(Path(folder), lr_decay=config.aim_lr_decay_iterations)
