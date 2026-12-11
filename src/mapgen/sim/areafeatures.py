@@ -74,6 +74,24 @@ class AreaFeatures:
     static: npt.NDArray[np.float32]  # areas x len(FEATURES); the columns that do not depend on a bot are set
     graph: nx.DiGraph[int]
     visible: npt.NDArray[np.bool_]  # areas x areas: [a, b] when area a sees area b
+    # Path lengths from one area to all the others, and from all the others to one area, kept once computed: a map
+    # has few areas, and every learner's view at every step asks for the same few sources.
+    _from: dict[int, dict[int, float]] = field(default_factory=dict, repr=False, compare=False)
+    _to: dict[int, dict[int, float]] = field(default_factory=dict, repr=False, compare=False)
+
+    def lengths_from(self, area: int) -> dict[int, float]:
+        """Path length (units) from `area` to every area it reaches."""
+        if area not in self._from:
+            self._from[area] = nx.single_source_dijkstra_path_length(self.graph, area, weight="distance")
+        return self._from[area]
+
+    def lengths_to(self, area: int) -> dict[int, float]:
+        """Path length (units) from every area that reaches `area` to it."""
+        if area not in self._to:
+            self._to[area] = nx.single_source_dijkstra_path_length(
+                self.graph.reverse(copy=False), area, weight="distance"
+            )
+        return self._to[area]
 
     def view(self, bot_area: int, goal_area: int, rows: int, situation: Situation | None = None) -> AreaView:
         """The `rows` areas nearest `bot_area` by path length (ties by id),, and `goal_area` always
@@ -84,10 +102,7 @@ class AreaFeatures:
         index = {a: i for i, a in enumerate(self.ids)}
         if bot_area not in index or goal_area not in index:
             raise KeyError("area not in the map")
-        from_bot: dict[int, float] = nx.single_source_dijkstra_path_length(self.graph, bot_area, weight="distance")
-        to_goal: dict[int, float] = nx.single_source_dijkstra_path_length(
-            self.graph.reverse(copy=False), goal_area, weight="distance"
-        )
+        from_bot, to_goal = self.lengths_from(bot_area), self.lengths_to(goal_area)
         far = float("inf")
         order = sorted(self.ids, key=lambda a: (from_bot.get(a, far), a))
         chosen = order[:rows]

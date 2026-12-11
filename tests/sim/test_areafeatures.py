@@ -142,3 +142,14 @@ def test_the_dynamic_columns_hold_no_area_id_and_repeat() -> None:
     b = area_features(_map()).view(bot_area=70, goal_area=91, rows=6, situation=situation)
     assert a.features.tobytes() == b.features.tobytes()
     assert np.isin(a.features, [70.0, 12.0, 33.0, 45.0, 8.0, 91.0]).sum() == 0
+
+
+def test_the_path_lengths_are_computed_once_per_source_and_do_not_change_the_view() -> None:
+    cache = area_features(_map())
+    first = cache.view(bot_area=12, goal_area=8, rows=6)
+    assert cache.lengths_from(12) is cache.lengths_from(12)
+    assert cache.lengths_to(8) is cache.lengths_to(8)
+    assert cache.lengths_from(12)[91] == 100.0 * 4  # 12-33, 33-45, 45-8, 8-91 along the links
+    again = cache.view(bot_area=12, goal_area=8, rows=6)
+    assert first.features.tobytes() == again.features.tobytes()
+    assert first.features.tobytes() == area_features(_map()).view(bot_area=12, goal_area=8, rows=6).features.tobytes()
