@@ -129,6 +129,9 @@ class Level0EnvError(ValueError):
     """A configuration the environment cannot run."""
 
 
+RAY_STEP: Final = rays.STEP
+
+
 @dataclass(frozen=True)
 class Level0Config:
     """The configuration of the level-0 stage: maps, episode length, knob ranges and reward weights."""
@@ -187,6 +190,11 @@ class Level0Config:
     # The default meets the in-game trace budget for 16 rays.
     rays: int = 0
     ray_refresh: int = 2
+    # Cheaper rays, which change what the policy sees (the defaults are the full ring): the distance between the
+    # samples along a ray (`RANGE` must be a multiple of it), and whether the crouched hull is walked too (off: the
+    # `low` run reads 0).
+    ray_step: float = RAY_STEP
+    ray_crouch: bool = True
     # Place the target at least `VERTICAL_GAP` above or below the bot when the region has such an area.
     vertical_targets: bool = False
     # Refuse the aim exam when a range bucket with a share has no setup on the maps (see `unmet_range_shares`).
@@ -247,6 +255,8 @@ class Level0Config:
             raise Level0EnvError("range_shares must add up to at most 1")
         if self.rays < 0 or self.ray_refresh < 1 or (self.rays and self.rays % self.ray_refresh):
             raise Level0EnvError("rays must be 0 or more, and ray_refresh at least 1 and a divisor of rays")
+        if not (self.ray_step > 0.0) or round(rays.RANGE / self.ray_step) * self.ray_step != rays.RANGE:
+            raise Level0EnvError("ray_step must be above 0 and divide the ray range")
         self._check_gun()
         if self.batch < 1 or not (self.dt > 0.0) or not (self.episode_seconds >= self.dt):
             raise Level0EnvError("batch must be at least 1 and episode_seconds at least one step of dt > 0")
@@ -387,12 +397,25 @@ class Level0State(NamedTuple):
     # The offsets of the slots one decision's share of the ring covers (`rays.stride`; shared, so the share's size
     # is a shape): a decision casts only those rays.
     ray_stride: Any = None
+    # The distances a cast samples and the hull heights it walks (`rays.reach_samples`, `rays.stance_heights`;
+    # shared, so their counts are shapes).
+    ray_reach: Any = None
+    ray_heights: Any = None
 
 
 # The fields of `Level0State` that hold one table per map, shared by every episode of the batch: an episode reads
 # its own map's rows through `map_id`. They have no batch axis, so copying them into each episode (and into each
 # redraw of a setup) does not scale the cost of a reset with the batch.
-SHARED_FIELDS: Final = ("visible", "sight", "hull_heights", "gun_table", "recoil_table", "ray_stride")
+SHARED_FIELDS: Final = (
+    "visible",
+    "sight",
+    "hull_heights",
+    "gun_table",
+    "recoil_table",
+    "ray_stride",
+    "ray_reach",
+    "ray_heights",
+)
 # The `in_axes` / `out_axes` of a `jax.vmap` over the episodes of a `Level0State`.
 EPISODE_AXES: Final[Any] = Level0State._make(None if name in SHARED_FIELDS else 0 for name in Level0State._fields)
 
@@ -925,7 +948,9 @@ def _sweep(state: Level0State, whole_ring: bool = False) -> Level0State:
     learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
     grid = (state.hull_heights, None, state.hull_origin, state.map_id)
     slots = jnp.arange(count) if whole_ring else rays.due(state.ray_stride, state.ray_refresh, state.step)
-    dist, floor, low = rays.cast(grid, learner.position, learner.yaw, count, slots)
+    dist, floor, low = rays.cast(
+        grid, learner.position, learner.yaw, count, slots=slots, reach=state.ray_reach, heights=state.ray_heights
+    )
     open_ground = ~state.has_hull
     dist, floor, low = (jnp.where(open_ground, v, 0.0) for v in (dist, floor, low))
     dist = jnp.where(open_ground, 1.0, dist)
@@ -1775,6 +1800,8 @@ def _draw(key: jax.Array, config: Level0Config, buckets: jax.Array) -> tuple[Lev
         ray_low=jnp.zeros((batch, config.rays), jnp.float32),
         ray_refresh=jnp.full(batch, config.ray_refresh, jnp.int32),
         ray_stride=rays.stride(config.rays, config.ray_refresh),
+        ray_reach=rays.reach_samples(config.ray_step),
+        ray_heights=rays.stance_heights(config.ray_crouch),
         **_gun_fields(config, jax.random.fold_in(key, 9)),
     )
     result: Level0State = jax.vmap(lambda s: _remember(s, None, True), in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES)(

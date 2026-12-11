@@ -105,7 +105,7 @@ def test_a_decision_casts_only_the_rays_it_refreshes(refresh: int, monkeypatch: 
     real = rays.cast
 
     def counting(*args: Any, **kwargs: Any) -> Any:
-        slots: Any = args[4] if len(args) > 4 else kwargs["slots"]
+        slots: Any = kwargs["slots"]
         casts.append(int(slots.shape[-1]))
         return real(*args, **kwargs)
 
@@ -123,3 +123,38 @@ def test_the_slots_cast_are_the_slots_refreshed(refresh: int) -> None:
     for step in range(2 * refresh):
         due = np.asarray(rays.due(rays.stride(N, refresh), refresh, step))
         assert due.tolist() == np.flatnonzero(np.asarray(rays.refreshed(N, refresh, step))).tolist()
+
+
+def test_a_coarser_ray_samples_fewer_distances_and_reads_the_same_wall_to_within_a_step() -> None:
+    field = _field((100.0, -150.0, 0.0, 120.0, 150.0, 120.0))
+    grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+    reach = rays.reach_samples(32.0)
+    assert reach.shape == (rays.SAMPLES // 2,)
+    fine = np.asarray(rays.cast(grid, jnp.zeros(3), jnp.float32(0.0), N)[0])
+    coarse = np.asarray(rays.cast(grid, jnp.zeros(3), jnp.float32(0.0), N, reach=reach)[0])
+    assert np.all(coarse * rays.RANGE % 32.0 == 0.0)
+    assert np.all(np.abs(fine - coarse) <= 32.0 / rays.RANGE)
+
+
+def test_a_ring_without_the_crouched_hull_reads_the_same_distance_and_no_low_run() -> None:
+    field = _field((60.0, -150.0, 60.0, 300.0, 150.0, 90.0))
+    grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+    both = rays.cast(grid, jnp.zeros(3), jnp.float32(0.0), N)
+    stand = rays.cast(grid, jnp.zeros(3), jnp.float32(0.0), N, heights=rays.stance_heights(False))
+    assert np.asarray(both[2]).max() > 0.0
+    assert np.array_equal(np.asarray(both[0]), np.asarray(stand[0]))
+    assert np.array_equal(np.asarray(both[1]), np.asarray(stand[1]))
+    assert not np.asarray(stand[2]).any()
+
+
+def test_the_cheaper_ray_settings_reach_the_state_and_default_to_the_full_ring() -> None:
+    full, _ = level0env.reset(jax.random.key(0), level0env.Level0Config(batch=2, rays=N))
+    cheap, _ = level0env.reset(
+        jax.random.key(0), level0env.Level0Config(batch=2, rays=N, ray_step=48.0, ray_crouch=False)
+    )
+    assert full.ray_reach.shape == (rays.SAMPLES,)
+    assert full.ray_heights.shape == (2,)
+    assert cheap.ray_reach.shape == (rays.SAMPLES // 3,)
+    assert cheap.ray_heights.shape == (1,)
+    with pytest.raises(level0env.Level0EnvError):
+        level0env.Level0Config(rays=N, ray_step=20.0)

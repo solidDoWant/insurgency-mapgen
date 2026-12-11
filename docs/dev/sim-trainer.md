@@ -113,6 +113,8 @@ With `rays: N` in the run config (default 0: no rays, and the input is unchanged
 
 In the game each ray is an engine trace, and `srcds` runs game logic on one thread. The budget is traces per second = rays x traces per ray (stand hull, crouch hull, floor sample: 3) x ray refreshes per second x 32 bots, under about 10,000. Level 0 decides 10 times a second. `ray_refresh: k` (default 2) refreshes 1/k of the ring on each decision (slots `j` with `j % k == step % k`) and keeps the other values; training uses the same pattern. 16 rays with `ray_refresh: 2` is 16 x 3 x 5 x 32 = 7,680 traces per second. 16 rays refreshed on every decision is 15,360, over the budget. `rays` must divide by `ray_refresh`.
 
+Two settings cut the cost of a cast and change what the policy sees. Both default to the full ring. `ray_step` (default 16) is the distance in game units between the samples along a ray, and must divide the ray range of 384: 32 halves the samples. `ray_crouch: false` leaves out the crouched hull, so the third run of each ray reads 0. Each roughly halves the cast cost on a CPU; both together cut it about 5 times.
+
 ### The lean switch
 
 The `lean` switch (`Level0Config.lean` and `TrainConfig.lean`, off by default) gives a level-0 bot the lean (the Q and E keys). If the switch is off, the motor states and the intent history have no lean field. A lean intent then changes nothing, and the network and its actions keep their layout. A run gives the same bytes as before, and existing checkpoints load.

@@ -204,6 +204,9 @@ MOVEMENT_EPISODE_SECONDS: Final = 9.0
 DEFAULT_EPISODE_SECONDS: Final = 5.0
 
 
+RAY_STEP: Final = rays.STEP
+
+
 class TrainConfig(BaseModel):
     """`config.yaml`: every setting of a run. Unknown keys are an error."""
 
@@ -217,6 +220,9 @@ class TrainConfig(BaseModel):
     # full sweep takes. The input grows by 3 numbers per ray, so a run with rays does not load a checkpoint without.
     rays: int = Field(default=0, ge=0)
     ray_refresh: int = Field(default=2, ge=1)
+    # Cheaper rays that change what the policy sees (`Level0Config.ray_step`, `ray_crouch`).
+    ray_step: float = Field(default=RAY_STEP, gt=0.0)
+    ray_crouch: bool = True
     hidden: int = Field(default=64, ge=1)
     # The shape of the level-0 network. `depth` is the hidden layers of each head; `layer_norm` normalises each
     # hidden layer before its activation. The defaults are the original network, so its checkpoints still load.
@@ -852,6 +858,8 @@ class Trainer:
             with_target=c.stage != "movement",
             rays=c.rays,
             ray_refresh=c.ray_refresh,
+            ray_step=c.ray_step,
+            ray_crouch=c.ray_crouch,
             guns=c.guns,
             lean=c.lean,
             crouch=c.crouch,
@@ -880,6 +888,8 @@ class Trainer:
             with_target=c.stage != "movement",
             rays=c.rays,
             ray_refresh=c.ray_refresh,
+            ray_step=c.ray_step,
+            ray_crouch=c.ray_crouch,
             guns=c.guns,
             lean=c.lean,
             crouch=c.crouch,
@@ -950,6 +960,8 @@ class Trainer:
                 with_target=c.stage != "movement",
                 rays=c.rays,
                 ray_refresh=c.ray_refresh,
+                ray_step=c.ray_step,
+                ray_crouch=c.ray_crouch,
                 guns=c.guns,
                 lean=c.lean,
                 crouch=c.crouch,
