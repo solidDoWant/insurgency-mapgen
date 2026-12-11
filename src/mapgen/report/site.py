@@ -1213,6 +1213,21 @@ RANGE_COLUMNS: Final = (
 )
 
 
+def _fallback_cells(exam: dict[str, Any], who: str, name: str) -> str:
+    """The setup draws of a bucket and how many fell back to any area (the map held no area in the bucket). A
+    bucket with draws that all or partly fell back is marked, never silent."""
+    drawn = _score(exam, "holdout", who, f"range_episodes_drawn_{name}")
+    fell = _score(exam, "holdout", who, f"range_fallbacks_{name}")
+    if drawn is None or fell is None:
+        return '<td class="num">not measured</td><td class="num">not measured</td>'
+    flag = (
+        f'<span class="badge regression">✘ {int(fell)} of {int(drawn)} fell back to another range</span>'
+        if fell > 0
+        else "none"
+    )
+    return f'<td class="num">{int(drawn)}</td><td class="num fell-back">{flag}</td>'
+
+
 def _ranges(exam: dict[str, Any]) -> str:
     """A table of the exam results of each range bucket, with the episode count, for the policy and the scripted
     benchmark on the hold-out maps. A value that the exam did not measure reads "not measured", never 0."""
@@ -1227,6 +1242,7 @@ def _ranges(exam: dict[str, Any]) -> str:
                 value = _score(exam, "holdout", who, f"{family}_{name}") if count > 0 else None
                 text = "not measured" if value is None else (f"{value * 100:.1f}%" if is_share else number(value))
                 cells.append(f'<td class="num">{text}</td>')
+            cells.append(_fallback_cells(exam, who, name))
             rows.append(
                 f"<tr><td>{escape(name)} ({escape(RANGE_SPANS[name])} units)</td><td>{label}</td>"
                 f'<td class="num">{int(count)}</td>{"".join(cells)}</tr>'
@@ -1236,7 +1252,8 @@ def _ranges(exam: dict[str, Any]) -> str:
     head = "".join(f"<th>{escape(label)}</th>" for _, label, _ in RANGE_COLUMNS)
     return (
         '<p class="muted">The range is the distance from the bot to its target (or goal) when the episode began.</p>'
-        f"<table><thead><tr><th>Range</th><th>Bot</th><th>Episodes</th>{head}</tr></thead>"
+        f"<table><thead><tr><th>Range</th><th>Bot</th><th>Episodes</th>{head}"
+        "<th>Drawn</th><th>Fell back</th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table>"
     )
 
