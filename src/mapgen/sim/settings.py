@@ -154,6 +154,35 @@ DEFAULT_AMMO_NOISE: Final = AmmoNoise()
 
 
 @dataclass(frozen=True)
+class HealthNoise:
+    """How a player's knowledge of its own health works when the observation is switched on.
+
+    The game shows health only at times (cues), not all the time. At each showing the player knows its
+    health; after a hit it knows the health fell but not by how much. So the reading is the true health at
+    a showing, drops by the loss times an uncertain factor at a hit, and drifts by an independent error each
+    second until the next showing. All values are interim: the showing interval and cues are not read from
+    the game files yet (the client has only the cue names, no timing); the operator is asked to measure them
+    in game.
+    """
+
+    # Seconds between two showings of the true health.
+    interval: float = 3.0
+    # Standard deviation of the factor that the player's idea of a loss differs from 1.
+    hit_sigma: float = 0.3
+    # Standard deviation, in health points, that the error grows by over one second after a hit, until the
+    # next showing (the seconds add as independent errors).
+    per_second: float = 2.0
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.interval) and self.interval > 0.0):
+            raise SettingsError(f"interval must be a finite number above 0, not {self.interval!r}")
+        for name in ("hit_sigma", "per_second"):
+            value = getattr(self, name)
+            if not (math.isfinite(value) and value >= 0.0):
+                raise SettingsError(f"{name} must be a finite number of at least 0, not {value!r}")
+
+
+@dataclass(frozen=True)
 class Level0Knobs:
     """One agent's level-0 skill knobs: the limits on how it reacts and aims, set at run time.
 

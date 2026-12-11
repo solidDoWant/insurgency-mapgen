@@ -116,7 +116,14 @@ from mapgen.sim.policy import (
     device_loadout,
     loadout_arrays,
 )
-from mapgen.sim.settings import DEFAULT_AMMO_NOISE, ROUND_SERVER, AmmoNoise, EngagementParams, GameSettings
+from mapgen.sim.settings import (
+    DEFAULT_AMMO_NOISE,
+    ROUND_SERVER,
+    AmmoNoise,
+    EngagementParams,
+    GameSettings,
+    HealthNoise,
+)
 
 jaxcache.configure()
 
@@ -1598,6 +1605,7 @@ class JaxEngagement:
         guns: Sequence[Gun] | None = None,
         kits: Sequence[Gun] = (),
         ammo_noise: AmmoNoise = DEFAULT_AMMO_NOISE,
+        health_noise: HealthNoise | None = None,
         optics: Sequence[str] | None = None,
         racking: bool = False,
         armour: Sequence[float] | None = None,
@@ -1637,6 +1645,8 @@ class JaxEngagement:
         self.aimed_zoom = None if aimed_zoom is None else tuple(float(v) for v in aimed_zoom)
         self._guns = None if self.guns is None else gun_tables(self.guns + self.kits)
         self.ammo_noise = ammo_noise
+        # The health-reading switch: with it, the observation holds an estimate (`_health_reading`).
+        self.health_noise = health_noise
         # The bullet-damage switch: rounds hit by hitbox and take read health (`mapgen.sim.jaxbullets`).
         self._bullets: BulletHits | None = None
         if bullet_weapons is not None:
@@ -1692,9 +1702,54 @@ class JaxEngagement:
             self._stance = jnp.asarray(
                 [2 if spec.gait == "prone" else int(spec.gait == "crouch") for spec in batch.agents]
             )
+        if self.health_noise is not None:
+            # The true health last tick, the health the player believes, the seconds since the last showing
+            # and whether a hit has happened since it.
+            own["health_prev"] = np.full((rounds, count), FULL_HEALTH, dtype=np.float32)
+            own["health_belief"] = np.full((rounds, count), FULL_HEALTH, dtype=np.float32)
+            own["health_age"] = np.zeros((rounds, count), dtype=np.float32)
+            own["health_hit"] = np.zeros((rounds, count), dtype=np.bool_)
         return own
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
+        core, after = self._fight(batch, core, own, sight=sight, key=key, tick=tick)
+        if self.health_noise is not None:
+            core, reading = self._health_reading(core, own, jax.random.fold_in(key, 3))
+            after = {**after, **reading}
+        return core, after
+
+    def _health_reading(self, core: State, own: State, key: Any) -> tuple[State, State]:
+        """The health each player believes it has, published as ``health_estimate`` for the observation. At a
+        showing (every `interval` seconds, and at a spawn, when the health rises) the belief is the true
+        health; a hit lowers it by the loss times an uncertain factor; after a hit the belief drifts by an
+        error each second until the next showing. The errors come from a stream of their own."""
+        noise = self.health_noise
+        assert noise is not None
+        f = jnp.float32
+        true, alive = core["health"], core["alive"]
+        lost = jnp.maximum(own["health_prev"] - true, 0.0)
+        reset = true > own["health_prev"]
+        age = own["health_age"] + TICK
+        shown = reset | (age >= noise.interval - TICK / 2) | ~alive
+        k_hit, k_drift = jax.random.split(key)
+        factor = 1.0 + noise.hit_sigma * jax.random.normal(k_hit, true.shape, f)
+        belief = own["health_belief"] - lost * jnp.maximum(factor, 0.0)
+        hit = own["health_hit"] | (lost > 0.0)
+        drift = noise.per_second * TICK**0.5 * jax.random.normal(k_drift, true.shape, f)
+        belief = jnp.where(hit, belief + drift, belief)
+        belief = jnp.clip(belief, 0.0, FULL_HEALTH)
+        belief = jnp.where(shown, true, belief)
+        reading = {
+            "health_prev": true,
+            "health_belief": belief,
+            "health_age": jnp.where(shown, 0.0, age),
+            "health_hit": jnp.where(shown, False, hit),
+        }
+        return {**core, "health_estimate": belief}, reading
+
+    def _fight(
+        self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any
+    ) -> tuple[State, State]:
         visible_for = jnp.where(sight, own["visible_for"] + TICK, 0.0)
         ready = sight & (visible_for >= self._ready_at[:, None])
         squared = agent_squared_distances(core["positions"])
@@ -1898,6 +1953,7 @@ class JaxEngagement:
             self.armour,
             self.aimed_zoom,
             self.suppression,
+            *(() if self.health_noise is None else (self.health_noise,)),
         )
 
 
@@ -2219,7 +2275,7 @@ class JaxPolicies:
             players=players,
             active=~core["round_over"],
             alive=core["alive"][players],
-            health=core["health"][players],
+            health=(core["health_estimate"] if "health_estimate" in core else core["health"])[players],
             positions=core["positions"],
             nav_area=self._ids[core["area_index"][players]],
             enemies=sight[players],
