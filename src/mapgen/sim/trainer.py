@@ -243,9 +243,10 @@ class TrainConfig(BaseModel):
     ppo_iterations: int = Field(default=100, ge=0)
     rollout_episodes: int = Field(default=64, ge=1)
     ppo_epochs: int = Field(default=4, ge=1)
-    # Each full-batch update sums the gradient of this many equal slices of the rollout, one slice at a time: the
-    # update's memory falls with the slice size and the result is the full-batch gradient (up to float rounding).
-    ppo_chunks: int = Field(default=1, ge=1)
+    # Each update sums the gradient over slices of this many episodes of the rollout, one slice at a time: the
+    # update's memory then does not grow with the episode count, and the result is the full-batch gradient up to
+    # float rounding (the sums run in another order). 0: the whole batch at once.
+    ppo_chunk_episodes: int = Field(default=0, ge=0)
     learning_rate: float = Field(default=1e-3, gt=0)
     ppo_learning_rate: float = Field(default=3e-4, gt=0)
     max_grad_norm: float = Field(default=0.5, gt=0)
@@ -1075,10 +1076,32 @@ class Trainer:
         `steps` is set for a batch that mixes episodes of different lengths: the rollout runs that many steps, and
         each episode counts only its own `env_state.steps` first ones (nothing after its end is rewarded,
         bootstrapped or trained on)."""
-        c = self.config
         x, actions, old_logp, values, rewards = self._collect(params, env_state, obs, key, steps)
+        return self._update(
+            params,
+            opt_state,
+            lengths=env_state.steps,
+            rollout=(x, actions, old_logp, values, rewards),
+            iteration=iteration,
+            steps=steps,
+        )
+
+    def _update(
+        self,
+        params: Any,
+        opt_state: Any,
+        *,
+        lengths: Any,
+        rollout: tuple[Any, ...],
+        iteration: Any,
+        steps: int | None,
+    ) -> tuple[Any, Any, Any]:
+        """The PPO epochs on a collected `rollout` (features, actions, log-probs, values and rewards, each with
+        the step axis first and the episode axis second); `lengths` is each episode's step count."""
+        c = self.config
+        x, actions, old_logp, values, rewards = rollout
         old_values = values.reshape(-1)
-        valid, rewards, discounts = _episode_ends(env_state.steps, rewards, c.gamma, steps)
+        valid, rewards, discounts = _episode_ends(lengths, rewards, c.gamma, steps)
         values = values / c.return_scale
         bootstrap = jnp.concatenate([values, jnp.zeros_like(values[:1])])
         gae = jax.vmap(rlax.truncated_generalized_advantage_estimation, in_axes=(1, 1, None, 1), out_axes=1)
@@ -1112,9 +1135,11 @@ class Trainer:
             }
             return total, terms
 
-        if c.ppo_chunks > 1:
+        episodes = rewards.shape[1]
+        if 0 < c.ppo_chunk_episodes < episodes:
             batch = (x, actions, old_logp, targets, flat_adv, old_values)
-            grad_terms = self._chunked_grad(batch, weight, steps)
+            chunks = -(-episodes // c.ppo_chunk_episodes)
+            grad_terms = self._chunked_grad(batch, weight, steps, chunks)
         else:
             grad_terms = _full_batch_grad(loss_fn)
 
@@ -1135,10 +1160,9 @@ class Trainer:
 
         start = (params, opt_state, jnp.asarray(False))
         (params, opt_state, _), terms = jax.lax.scan(epoch, start, None, length=c.ppo_epochs)
-        updated = terms.pop("updated")
-        logged = {name: value[-1] for name, value in terms.items()}
-        logged["epochs"] = jnp.sum(updated)
+        logged = {name: value[-1] for name, value in terms.items() if name != "updated"}
         logged |= {
+            "epochs": jnp.sum(terms["updated"]),
             "return": jnp.mean(jnp.sum(rewards, axis=0)),
             "learning_rate": jnp.asarray(learning_rate),
             "episode_length": jnp.asarray(float(self.env.steps)),
@@ -1150,20 +1174,21 @@ class Trainer:
         batch: tuple[Any, ...],
         weight: Any,
         steps: int | None,
+        chunks: int,
     ) -> Callable[[Any], tuple[Any, Any]]:
         """A function of the parameters giving the loss terms and gradient of the whole batch, summed over
-        `ppo_chunks` slices that go through the network one after the other (the slice's activations are freed
+        `chunks` slices that go through the network one after the other (the slice's activations are freed
         before the next). Every term is a sum over samples divided by the whole batch's count, so the slices add up
         to the full-batch loss; the batch is padded with samples that count for nothing."""
         c = self.config
         x, actions, old_logp, targets, advantage, old_values = batch
         n = x.shape[0]
-        size = -(-n // c.ppo_chunks)
-        pad = size * c.ppo_chunks - n
+        size = -(-n // chunks)
+        pad = size * chunks - n
 
         def split(a: Any) -> Any:
             a = jnp.concatenate([a, jnp.zeros((pad, *a.shape[1:]), a.dtype)]) if pad else a
-            return a.reshape(c.ppo_chunks, size, *a.shape[1:])
+            return a.reshape(chunks, size, *a.shape[1:])
 
         real = split(jnp.ones(n, jnp.float32))
         counted = split(jnp.ones(n, jnp.float32) if steps is None else weight)
@@ -1186,7 +1211,7 @@ class Trainer:
                 value_loss = jnp.sum(w * error) / total
                 p_bit = jax.nn.sigmoid(logits)
                 bernoulli = -(p_bit * jax.nn.log_sigmoid(logits) + (1 - p_bit) * jax.nn.log_sigmoid(-logits))
-                entropy = jnp.sum(log_std + 0.5 * LOG_2PI_E) / c.ppo_chunks + jnp.sum(
+                entropy = jnp.sum(log_std + 0.5 * LOG_2PI_E) / chunks + jnp.sum(
                     real_ * jnp.sum(bernoulli, axis=-1)
                 ) / jnp.sum(real)
                 loss = policy + c.value_coef * value_loss - c.entropy_coef * entropy
@@ -1223,7 +1248,7 @@ class Trainer:
                 )
             }
             start = (jax.tree.map(jnp.zeros_like, params), zero_terms)
-            (grads, terms), _ = jax.lax.scan(one, start, jnp.arange(c.ppo_chunks))
+            (grads, terms), _ = jax.lax.scan(one, start, jnp.arange(chunks))
             mean_difference = terms.pop("difference_sum") / n
             variance = terms.pop("difference_squares") / n - mean_difference**2
             terms["explained_variance"] = 1.0 - variance / (target_variance + 1e-8)

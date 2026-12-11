@@ -423,13 +423,13 @@ def test_a_run_with_senses_trains_and_a_config_without_them_still_loads(tmp_path
     assert (folder / "metrics.jsonl").exists()
 
 
-@pytest.mark.parametrize("chunks", [2, 7])
-def test_a_chunked_ppo_update_gives_the_full_batch_update(tmp_path: Path, chunks: int) -> None:
+@pytest.mark.parametrize("episodes", [2, 3])
+def test_a_chunked_ppo_update_gives_the_full_batch_update(tmp_path: Path, episodes: int) -> None:
     folder = _run_dir(tmp_path, "run")
     base = trainer.read_config(folder / "config.yaml").model_copy(update={"bc_steps": 0, "value_clip": 0.5})
     results = []
-    for count in (1, chunks):
-        run = trainer.Trainer(folder, base.model_copy(update={"ppo_chunks": count}))
+    for size in (0, episodes):  # 4 episodes: chunks of 2 divide the batch, chunks of 3 need padding
+        run = trainer.Trainer(folder, base.model_copy(update={"ppo_chunk_episodes": size}))
         state = run._initial()
         k_reset, k_play = jax.random.split(jax.random.key(3))
         env_state, obs = level0env.reset(k_reset, run.env)
@@ -439,3 +439,29 @@ def test_a_chunked_ppo_update_gives_the_full_batch_update(tmp_path: Path, chunks
         np.testing.assert_allclose(np.asarray(got), np.asarray(want), rtol=1e-3, atol=1e-6)
     for name, want in logged.items():
         np.testing.assert_allclose(float(chunk_logged[name]), float(want), rtol=1e-3, atol=1e-5, err_msg=name)
+
+
+def _update_temp_bytes(folder: Path, episodes: int, chunk_episodes: int) -> int:
+    """The compiled PPO update's scratch memory for a rollout of `episodes`, from abstract inputs."""
+    config = trainer.read_config(folder / "config.yaml").model_copy(
+        update={"rollout_episodes": episodes, "ppo_chunk_episodes": chunk_episodes}
+    )
+    run = trainer.Trainer(folder, config)
+    params, opt_state = jax.eval_shape(lambda: (run._initial().params, run._initial().opt_state))
+    key = jax.eval_shape(lambda: jax.random.key(0))
+    env_state, obs = jax.eval_shape(lambda k: level0env.reset(k, run.env), key)
+    rollout = jax.eval_shape(run._collect, params, env_state, obs, key)
+    update = jax.jit(lambda p, o, lengths, r: run._update(p, o, lengths=lengths, rollout=r, iteration=0, steps=None))
+    compiled = update.lower(params, opt_state, env_state.steps, rollout).compile()
+    analysis = compiled.memory_analysis()
+    assert analysis is not None
+    return int(analysis.temp_size_in_bytes)
+
+
+def test_the_update_scratch_memory_at_a_chunk_size_does_not_grow_with_the_episodes(tmp_path: Path) -> None:
+    folder = _run_dir(tmp_path, "run")
+    small, large = (_update_temp_bytes(folder, episodes, 8) for episodes in (32, 128))
+    assert large <= 1.25 * small
+    # Without chunks the scratch memory grows with the batch.
+    whole_small, whole_large = (_update_temp_bytes(folder, episodes, 0) for episodes in (32, 128))
+    assert whole_large > 2 * whole_small
