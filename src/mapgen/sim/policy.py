@@ -675,6 +675,8 @@ class TeamObservations(NamedTuple):
     magazines: Any = None
     # P: the player waits for its gun's rack after a spawn or a resupply; None where racking is off.
     racking: Any = None
+    # P: each player's own suppression level, 0 to 100; None where suppression is off.
+    suppression: Any = None
     # P x `EVENT_HISTORY`, newest first: what each player recently observed, as the one-round `Observation`'s
     # `events` list it. A kind is an `EVENT_KINDS` index, or -1 in an empty slot; the time is game seconds;
     # the position is NaN where the event has none; the source is the agent it came from, or -1.
