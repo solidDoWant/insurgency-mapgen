@@ -110,6 +110,8 @@ FLOOR_REACH_UP: Final = 24.0
 FLOOR_REACH_DOWN: Final = 64.0
 # Points along each link, ends included, where the floor of the strip between two areas is read from the mesh.
 LINK_SAMPLES: Final = 17
+# How many (target, area) pairs of sight rays go to the ray caster in one call (25 rays each).
+GRID_SIGHT_BATCH: Final = 4096
 
 
 def area_bounds(area: SimArea) -> npt.NDArray[np.float64]:
@@ -225,6 +227,29 @@ class RegionSource:
             self._grid_sight[key] = self.mesh.visible_many(segments).reshape(SIGHT_GRID, SIGHT_GRID)
         return self._grid_sight[key]
 
+    def grid_sees_many(self, keys: list[tuple[int, int]]) -> None:
+        """Cast and keep `grid_sees` for every (target, area) key not kept yet, many keys in one ray call. Each
+        segment is cast on its own, so the result of a key is the same as when it is cast alone."""
+        missing = sorted(set(keys) - self._grid_sight.keys())
+        if not missing:
+            return
+        assert self.mesh is not None
+        by_id = {a.id: a for a in self.sim.areas}
+        cells = SIGHT_GRID * SIGHT_GRID
+        points = {
+            a: grid_points(by_id[a]) + np.array([0.0, 0.0, eye_height(by_id[a])]) for a in {k[1] for k in missing}
+        }
+        for first in range(0, len(missing), GRID_SIGHT_BATCH):
+            chunk = missing[first : first + GRID_SIGHT_BATCH]
+            segments = np.empty((len(chunk), cells, 2, 3), np.float64)
+            for row, (target, area) in enumerate(chunk):
+                segments[row, :, 0] = np.array(by_id[target].center, np.float64) + np.array(
+                    [0.0, 0.0, eye_height(by_id[target])]
+                )
+                segments[row, :, 1] = points[area]
+            seen = self.mesh.visible_many(segments.reshape(-1, 2, 3)).reshape(len(chunk), SIGHT_GRID, SIGHT_GRID)
+            self._grid_sight.update(zip(chunk, seen, strict=True))
+
     def floor_grid(self, area: int) -> npt.NDArray[np.float64]:
         """G x G: the height of the mesh floor under each point of the grid over area `area`. Each point starts
         from the height of the area's own surface there (bilinear between its corners) and takes the first mesh
@@ -339,6 +364,7 @@ def _region(source: RegionSource, name: str, anchor: int, radius: float, max_are
             for j, b in enumerate(beside):
                 link_floors[i, j] = source.link_floor(ids[i], ids[b])
         bounds = np.array([area_bounds(by_id[a]) for a in ids], np.float32)
+        source.grid_sees_many([(t, a) for t in ids for a in ids])
         sight = np.array([[source.grid_sees(t, a) for a in ids] for t in ids], np.bool_)
     return Region(name, anchor, ids, centers, neighbors, visible, kinds, bounds, sight, floors, link_floors)
 
