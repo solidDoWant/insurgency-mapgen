@@ -476,9 +476,6 @@ def _complete_all(sources: Mapping[str, RegionSource], shapes: list[Region]) -> 
 
 
 _MEMO: dict[str, tuple[Region, ...]] = {}
-# The sources loaded in this process, by where they came from: the stage environments of one run each ask for the
-# same maps, and a source (the map, its hull links and its collision mesh) is the largest thing a run holds.
-_SOURCES: dict[tuple[str, str, tuple[str, ...]], dict[str, RegionSource]] = {}
 # How many times `_sample` ran in this process; tests read it to see that a second start did not build again.
 builds = 0
 
@@ -629,7 +626,6 @@ def sample_long_regions(
 def clear_memory() -> None:
     """Forget the regions drawn in this process (the saved files stay)."""
     _MEMO.clear()
-    _SOURCES.clear()
 
 
 def _map_file(folder: Path, name: str, suffix: str) -> Path:
@@ -657,17 +653,6 @@ def load_sources(corpus: Path, names: Collection[str] = STOCK_MAPS) -> dict[str,
     with setuptiming.timed("hull_links"):
         swept = with_hull_links_many(loaded, sim_cache_dir())
     return {name: RegionSource(swept[name], loaded[name][1]) for name in sorted(loaded)}
-
-
-def shared_sources(
-    folder: Path, names: Collection[str] = STOCK_MAPS, *, exported: bool = False
-) -> dict[str, RegionSource]:
-    """`load_sources` (or, with `exported`, `load_exported_sources`) of the same folder and maps, read once per
-    process: every caller gets the same sources, which nothing changes but their cache of cast sight lines."""
-    key = ("exported" if exported else "corpus", str(folder.resolve()), tuple(sorted(names)))
-    if key not in _SOURCES:
-        _SOURCES[key] = (load_exported_sources if exported else load_sources)(folder, names)
-    return dict(_SOURCES[key])
 
 
 def write_mesh(path: Path, mesh: CollisionMesh) -> None:
@@ -812,6 +797,5 @@ __all__ = [
     "load_sources",
     "sample_long_regions",
     "sample_regions",
-    "shared_sources",
     "write_mesh",
 ]

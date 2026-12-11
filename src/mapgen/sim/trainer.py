@@ -105,7 +105,8 @@ from mapgen.sim.regions import (
     RADIUS,
     STOCK_MAPS,
     Region,
-    shared_sources,
+    load_exported_sources,
+    load_sources,
 )
 from mapgen.sim.walls import outside_areas, wall_slices
 
@@ -805,11 +806,11 @@ class Trainer:
                 run_dir.mkdir(parents=True, exist_ok=True)
                 setup.enter_context(setuptiming.written_to(run_dir / TIMING_NAME, phase="setup", step=0))
             self.sources = (
-                shared_sources(Path(c.corpus), c.region_maps or STOCK_MAPS)
+                load_sources(Path(c.corpus), c.region_maps or STOCK_MAPS)
                 if c.corpus is not None
                 else None
                 if c.region_files is None
-                else shared_sources(Path(c.region_files), exported=True)
+                else load_exported_sources(Path(c.region_files))
             )
         self.env = self._env(c.rollout_episodes)
         self.stop = threading.Event()
