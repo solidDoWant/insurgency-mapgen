@@ -69,30 +69,56 @@ def due(offsets: Any, refresh: Any, step: Any) -> jax.Array:
     return first
 
 
-def cast(grid: tuple[Any, ...], position: Any, yaw: Any, rays: int, slots: Any = None) -> tuple[Any, Any, Any]:
+def reach_samples(step: float = STEP) -> jax.Array:
+    """The distances along a ray, from the bot, at which a cast reads the field: every `step` out to `RANGE`."""
+    return jnp.arange(1, round(RANGE / step) + 1, dtype=jnp.float32) * step
+
+
+def stance_heights(crouch: bool = True) -> jax.Array:
+    """The hull heights a cast walks: the standing hull and, with `crouch`, the crouched one."""
+    return jnp.asarray(hullfield.STANCE_HEIGHTS[: 2 if crouch else 1], jnp.float32)
+
+
+def cast(
+    grid: tuple[Any, ...],
+    position: Any,
+    yaw: Any,
+    rays: int,
+    *,
+    slots: Any = None,
+    reach: Any = None,
+    heights: Any = None,
+) -> tuple[Any, Any, Any]:
     """The `dist`, `floor` and `low` of a bot at `position` (feet) looking along `yaw` degrees, on the field
     `grid`, for each of the ring's `slots` (default: all `rays`, in order). A bot with no field reads open
-    space: full distance, level floor."""
+    space: full distance, level floor. `reach` (default `reach_samples()`) are the distances sampled and `heights`
+    (default both stances) the hulls walked: fewer of either cut the work. Without the crouched hull, `low` is 0."""
     slots = jnp.arange(rays) if slots is None else slots
+    reach = reach_samples() if reach is None else reach
+    heights = stance_heights() if heights is None else heights
     angles = jnp.deg2rad(yaw) + slots * (2 * jnp.pi / rays)
     directions = jnp.stack([jnp.cos(angles), jnp.sin(angles)], axis=-1)
 
-    def one(direction: Any, height: float) -> tuple[Any, Any]:
-        def body(carry: tuple[Any, Any, Any, Any], i: Any) -> tuple[tuple[Any, Any, Any, Any], None]:
-            z, alive, low, reach = carry
-            xy = position[:2] + direction * (STEP * (i + 1))
+    def one(direction: Any, height: Any) -> tuple[Any, Any]:
+        def body(carry: tuple[Any, Any, Any, Any], distance: Any) -> tuple[tuple[Any, Any, Any, Any], None]:
+            z, alive, low, far = carry
+            xy = position[:2] + direction * distance
             ok, support = hullfield._fits(grid, z, xy, height, hullfield.STEP_HEIGHT)
             moved = alive & ok
             z = jnp.where(moved, support, z)
             low = jnp.where(moved, jnp.minimum(low, support), low)
-            reach = jnp.where(moved, STEP * (i + 1), reach)
-            return (z, moved, low, reach), None
+            far = jnp.where(moved, distance, far)
+            return (z, moved, low, far), None
 
         start = position[2]
         init = (start, jnp.bool_(True), start, jnp.float32(0.0))
-        (_, _, low, reach), _ = jax.lax.scan(body, init, jnp.arange(SAMPLES))
-        return reach, low - start
+        (_, _, low, far), _ = jax.lax.scan(body, init, reach)
+        return far, low - start
 
-    stand, floor = jax.vmap(lambda d: one(d, hullfield.STANCE_HEIGHTS[0]))(directions)
-    crouch, _ = jax.vmap(lambda d: one(d, hullfield.STANCE_HEIGHTS[1]))(directions)
-    return stand / RANGE, jnp.clip(floor / FLOOR_SCALE, -1.0, 1.0), jnp.maximum(crouch - stand, 0.0) / RANGE
+    stand, floor = jax.vmap(lambda d: one(d, heights[0]))(directions)
+    if heights.shape[0] > 1:
+        crouch, _ = jax.vmap(lambda d: one(d, heights[1]))(directions)
+        low_run = jnp.maximum(crouch - stand, 0.0) / RANGE
+    else:
+        low_run = jnp.zeros_like(stand)
+    return stand / RANGE, jnp.clip(floor / FLOOR_SCALE, -1.0, 1.0), low_run
