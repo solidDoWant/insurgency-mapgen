@@ -222,8 +222,16 @@ def test_a_new_batch_of_episodes_is_made_only_when_no_other_is_alive(monkeypatch
     real = level0env.reset
     alive: list[int] = []
 
+    def batch_sized() -> list[Any]:
+        return [a for a in jax.live_arrays() if a.shape[:1] == (episodes,)]  # type: ignore[no-untyped-call]
+
+    # Live arrays belong to the whole test process: arrays that earlier tests keep alive (caches, module
+    # constants) are not the profile's batches, so only arrays made after this point are counted.
+    earlier = batch_sized()  # kept alive to the end, so no new array reuses one of their ids
+    before = {id(a) for a in earlier}
+
     def watched(key: Any, env: Any) -> Any:
-        alive.append(len([a for a in jax.live_arrays() if a.shape[:1] == (episodes,)]))  # type: ignore[no-untyped-call]
+        alive.append(len([a for a in batch_sized() if id(a) not in before]))
         return real(key, env)
 
     monkeypatch.setattr(level0env, "reset", watched)
