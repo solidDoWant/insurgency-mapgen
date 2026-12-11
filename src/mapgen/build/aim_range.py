@@ -3,7 +3,11 @@
 For each bullet of the range test the plugin logs one ``mapgen_puppet aim_range`` line
 (``docs/dev/puppet-protocol.md``, "Aim range line"): the ``weapon``, the ``distance`` to the struck
 point, ``drawn=YAW,PITCH`` (the aim offset the engine check asked for, in degrees), the struck position
-``pos``, the puppet's ``eye`` and ``view=PITCH,YAW``. Right before it, an ``aim_range_mode`` line gives
+``pos``, the puppet's ``eye`` at the strike, the ``fire_eye`` it fired from and ``view=PITCH,YAW``.
+The measured angle runs from ``fire_eye``, the eye the plugin reads at the trigger press before the
+command moves the puppet: a moving puppet has moved on by the strike, and the angle from the strike's
+``eye`` carries an offset that falls as one over the distance. A line of an older plugin without
+``fire_eye`` takes the angle from ``eye``. Right before it, an ``aim_range_mode`` line gives
 the puppet's ``stance`` (stand, crouch or prone), its horizontal ``speed`` (units per second) and
 whether its iron ``sights`` were up (1) or not (0), all three read at the trigger press. The mode has a
 line of its own so that a reader which knows only the ``aim_range`` line still reads the shots. After
@@ -11,7 +15,7 @@ it, an ``aim_range_tick`` line gives the server ticks of the trigger press (``fi
 strike (``tick``): the same delay at every distance means the bullet is hitscan.
 This module groups the lines by weapon, distance, stance, speed band (``SPEED_BAND`` units per second
 wide, from 0) and sights. Per group and per axis it gives the standard deviation of the measured angle
-(the bullet direction from the eye, less the view) and of the measured angle less the drawn offset,
+(the bullet direction from the fire eye, less the view) and of the measured angle less the drawn offset,
 with the shot count. The standard deviation is the population one, so a group of one shot has 0. The trigger-to-strike
 delay of the ``aim_range_tick`` lines is given for each weapon and distance, so every group of a
 weapon and distance carries the same ``delay_ticks``.
@@ -51,6 +55,7 @@ _LINE = re.compile(r"mapgen_puppet aim_range (?P<rest>.*)$")
 _PAIR = re.compile(r"^(?P<key>[a-z_]{1,16})=(?P<value>[A-Za-z0-9_.,\-]{1,96})$")
 _NAME = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
 _FIELDS = {"uid", "weapon", "distance", "drawn", "pos", "eye", "view", "t"}
+_OPTIONAL_FIELDS = {"fire_eye"}
 _MODE_LINE = re.compile(r"mapgen_puppet aim_range_mode (?P<rest>.*)$")
 _MODE_FIELDS = {"stance", "speed", "sights"}
 _TICK_LINE = re.compile(r"mapgen_puppet aim_range_tick (?P<rest>.*)$")
@@ -96,8 +101,11 @@ class _Mode(NamedTuple):
     sights: bool
 
 
-def _fields(text: str, line: re.Pattern[str], name: str, wanted: set[str]) -> dict[str, str] | None:
-    """The fields of a ``name`` line, which must be exactly ``wanted``, or None for another line."""
+def _fields(
+    text: str, line: re.Pattern[str], name: str, wanted: set[str], optional: frozenset[str] = frozenset()
+) -> dict[str, str] | None:
+    """The fields of a ``name`` line, which must be ``wanted`` and any of ``optional``, or None for another
+    line."""
     if len(text) > MAX_LINE:
         raise AimRangeError(f"{name} line too long")
     match = line.search(text)
@@ -109,7 +117,7 @@ def _fields(text: str, line: re.Pattern[str], name: str, wanted: set[str]) -> di
         if pair is None:
             raise AimRangeError(f"malformed field {token[:40]!r}")
         fields[pair.group("key")] = pair.group("value")
-    if set(fields) != wanted:
+    if not wanted <= set(fields) <= wanted | optional:
         raise AimRangeError(f"{name} line has fields {sorted(fields)}, wants {sorted(wanted)}")
     return fields
 
@@ -131,7 +139,7 @@ def _parse_mode(text: str) -> _Mode | None:
 
 def _parse(text: str, mode: _Mode | None) -> _Shot | None:
     """The shot of an ``aim_range`` line, in the ``mode`` of the line before it, or None for another line."""
-    fields = _fields(text, _LINE, "aim_range", _FIELDS)
+    fields = _fields(text, _LINE, "aim_range", _FIELDS, frozenset(_OPTIONAL_FIELDS))
     if fields is None:
         return None
     if mode is None:
@@ -146,7 +154,10 @@ def _parse(text: str, mode: _Mode | None) -> _Shot | None:
     view_pitch, view_yaw = _numbers(fields["view"], 2, "view")
     if not -90.0 <= view_pitch <= 90.0:
         raise AimRangeError(f"view pitch {view_pitch} is outside -90..90")
-    bullet_pitch, bullet_yaw = _bullet_angles(_numbers(fields["eye"], 3, "eye"), _numbers(fields["pos"], 3, "pos"))
+    eye = _numbers(fields["eye"], 3, "eye")
+    if "fire_eye" in fields:
+        eye = _numbers(fields["fire_eye"], 3, "fire_eye")
+    bullet_pitch, bullet_yaw = _bullet_angles(eye, _numbers(fields["pos"], 3, "pos"))
     return _Shot(
         weapon,
         round(distance, 2) + 0.0,

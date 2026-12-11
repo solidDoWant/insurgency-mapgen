@@ -876,6 +876,45 @@ def test_each_queued_command_carries_the_held_view_as_its_aim_direction() -> Non
     assert "ShotPath" not in source
 
 
+def test_each_queued_command_gets_the_random_seed_of_its_own_command_number() -> None:
+    source = puppet_source()
+    games = (PLUGIN.parent / "mapgen_director.games.txt").read_text()
+
+    # The seed field of Insurgency's CUserCmd, where the server's ReadUsercmd stores
+    # MD5_PseudoRandom(command_number) & 0x7fffffff for a network client's command.
+    assert "#define USERCMD_RANDOM_SEED 64\n" in source
+    assert re.search(r'"MD5_PseudoRandom"\s*\{[^}]*"linux"\s*"@_Z16MD5_PseudoRandomj"', games)
+    assert 'PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "MD5_PseudoRandom")' in source
+    seed = _function(source, "CommandSeed")
+    assert "return SDKCall(g_md5PseudoRandom, commandNumber) & 0x7fffffff;" in seed
+    # Without the symbol the number itself is the seed: still one seed per command.
+    assert "return commandNumber & 0x7fffffff;" in seed
+
+    # Every queued command takes a new number, and its seed comes from that number, so no two commands
+    # (and no two shots) share a seed.
+    frame = _function(source, "OnGameFrame")
+    number = frame.index("g_commandNumber++;")
+    write = frame.index("WriteCommandInt(USERCMD_RANDOM_SEED, CommandSeed(g_commandNumber));")
+    queue = frame.index("SDKCall(g_processUsercmds, client, g_userCmd, 1, 1, 0, false);")
+    assert number < write < queue
+    assert frame.count("g_commandNumber++;") == 1
+    assert frame.count("USERCMD_RANDOM_SEED") == 1
+
+
+def test_the_aim_range_line_logs_the_eye_read_at_the_trigger_press() -> None:
+    measure = (PLUGIN.parent / "mapgen_measure.inc").read_text()
+
+    # The press is in the command the shot fires from, read before the command moves the puppet.
+    act = _function(measure, "MeasureWallAct")
+    press = act.index("buttons |= INS_ATTACK1;\n        g_measureTriggerDown = true;\n        g_rangeFireTick")
+    assert press < act.index("GetClientEyePosition(client, g_rangeFireEye);")
+    damage = _function(measure, "MeasureAimRangeDamage")
+    line = re.search(r'LogToGame\("(mapgen_puppet aim_range [^"]*)"', damage)
+    assert line is not None
+    assert "fire_eye=%.2f,%.2f,%.2f" in line.group(1)
+    assert "g_rangeFireEye[0], g_rangeFireEye[1], g_rangeFireEye[2], g_rangeView[0]" in damage
+
+
 def test_the_plugin_wraps_every_angle_into_minus_180_exclusive_to_180_inclusive() -> None:
     source = puppet_source()
 
@@ -2033,7 +2072,7 @@ def test_the_aim_range_test_turns_each_shot_by_the_drawn_offset_and_logs_a_line_
     damage = _function(measure, "MeasureAimRangeDamage")
     line = re.search(r'LogToGame\("(mapgen_puppet aim_range [^"]*)"', damage)
     assert line is not None
-    values = (2, "weapon_m4a1", 250, 1.5, -0.5, 6.54, 250.0, 64.0, 0.0, 0.0, 64.0, 0.0, 90.0, 1.0)
+    values = (2, "weapon_m4a1", 250, 1.5, -0.5, 6.54, 250.0, 64.0, 0.0, 0.0, 64.0, 0.0, 0.0, 64.0, 0.0, 90.0, 1.0)
     logged = line.group(1) % values
     mode = re.search(r'LogToGame\("(mapgen_puppet aim_range_mode [^"]*)"', damage)
     assert mode is not None
