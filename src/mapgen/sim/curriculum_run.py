@@ -57,12 +57,17 @@ def stages_for(config: TrainConfig) -> tuple[StageDeclaration, ...]:
     )
 
 
+def shared_region_cache(run_dir: Path) -> Path:
+    """The default folder of saved regions: `regions/` beside the run folders, so runs build each set once."""
+    return run_dir.resolve().parent / "regions"
+
+
 def environments(config: TrainConfig, run_dir: Path) -> dict[str, StageEnvironment]:
     """The stage environments that exist, by stage name."""
     if config.curriculum == "level2":
         return {s.name: Level2Environment(config, run_dir, i) for i, s in enumerate(LEVEL2)}
-    if config.region_cache is None:  # a configured folder is shared by the runs that name it
-        config = config.model_copy(update={"region_cache": str(run_dir / "regions")})
+    if config.region_cache is None:  # one folder under the runs' parent folder, shared by every run there
+        config = config.model_copy(update={"region_cache": str(shared_region_cache(run_dir))})
     return {
         LEVEL0_MOVEMENT.name: MovementEnvironment(config, run_dir),
         LEVEL0_AIM.name: AimEnvironment(config),
