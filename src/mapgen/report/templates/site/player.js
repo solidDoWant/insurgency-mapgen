@@ -390,19 +390,76 @@
     g.strokeStyle = color; g.lineWidth = width; g.stroke();
   }
 
-  // The wall slice whose height is nearest to the bot's eye: its segments are the walls that block the bot.
-  function drawWalls(g, ground, to, z) {
-    var slices = ground.walls || [];
-    if (!slices.length) { return; }
-    var best = slices[0];
-    slices.forEach(function (s) { if (Math.abs(s.z - z) < Math.abs(best.z - z)) { best = s; } });
-    g.strokeStyle = "#f2c14e"; g.lineWidth = 2.5;
+  // The wall slice drawn for a bot eye height. The slice in use stays until another one is nearer by more than
+  // WALL_HYSTERESIS units, so a bot walking along a slice boundary does not flip the wall layer back and forth.
+  var WALL_HYSTERESIS = 24;
+  function pickSlice(slices, z, current) {
+    var best = 0;
+    slices.forEach(function (s, k) { if (Math.abs(s.z - z) < Math.abs(slices[best].z - z)) { best = k; } });
+    if (current !== null && current !== undefined && current < slices.length && current !== best &&
+        Math.abs(slices[current].z - z) - Math.abs(slices[best].z - z) <= WALL_HYSTERESIS) { return current; }
+    return best;
+  }
+  function wallPin() {
+    var pin = document.getElementById("wall-pin");
+    return pin && pin.value !== "follow" ? Number(pin.value) : null;
+  }
+  // Fills the pin choice with the slice heights of the maps on screen; "follow the bot" is the default.
+  function fillWallPin() {
+    var pin = document.getElementById("wall-pin");
+    if (!pin) { return; }
+    var heights = [];
+    ["a", "b"].forEach(function (side) {
+      var ground = groundOf(views[side]);
+      (ground && ground.walls || []).forEach(function (s) { if (heights.indexOf(s.z) < 0) { heights.push(s.z); } });
+    });
+    heights.sort(function (x, y) { return x - y; });
+    var key = heights.join(",");
+    if (pin.getAttribute("data-heights") === key) { return; }
+    var keep = pin.value;
+    pin.setAttribute("data-heights", key);
+    pin.textContent = "";
+    var follow = document.createElement("option");
+    follow.value = "follow"; follow.textContent = "follow the bot";
+    pin.appendChild(follow);
+    heights.forEach(function (h) {
+      var o = document.createElement("option");
+      o.value = String(h); o.textContent = "z = " + Math.round(h);
+      pin.appendChild(o);
+    });
+    pin.value = heights.map(String).indexOf(keep) >= 0 ? keep : "follow";
+  }
+  document.getElementById("wall-pin").addEventListener("change", function () { draw(); });
+  function strokeSlice(g, slice, to, color, width) {
+    g.strokeStyle = color; g.lineWidth = width;
     g.beginPath();
-    best.segments.forEach(function (s) {
+    slice.segments.forEach(function (s) {
       var p = to([s[0], s[1]]), q = to([s[2], s[3]]);
       g.moveTo(p[0], p[1]); g.lineTo(q[0], q[1]);
     });
     g.stroke();
+  }
+  // The wall slice nearest to the bot's eye (or the pinned one): its segments are the walls that block the bot.
+  // The slices just above and below are drawn faintly, and a label says which slice is on screen.
+  function drawWalls(g, ground, to, z, view) {
+    var slices = (ground.walls || []).slice().sort(function (x, y) { return x.z - y.z; });
+    if (!slices.length) { return; }
+    var pin = wallPin(), index;
+    if (pin !== null) {
+      index = pickSlice(slices, pin, null);
+    } else {
+      index = pickSlice(slices, z, view.wallSlice);
+    }
+    view.wallSlice = index;
+    if (index > 0) { strokeSlice(g, slices[index - 1], to, "rgba(242,193,78,.18)", 1.5); }
+    if (index + 1 < slices.length) { strokeSlice(g, slices[index + 1], to, "rgba(242,193,78,.18)", 1.5); }
+    strokeSlice(g, slices[index], to, "#f2c14e", 2.5);
+    var text = "walls at z = " + Math.round(slices[index].z) + (pin !== null ? " (pinned)" : "") +
+      " \u00b7 bot eye " + Math.round(z);
+    view.wallLabel = text;
+    g.font = "600 12px sans-serif"; g.textBaseline = "top"; g.textAlign = "left";
+    g.fillStyle = "rgba(0,0,0,.55)"; g.fillRect(6, 6, g.measureText(text).width + 10, 20);
+    g.fillStyle = "#f2c14e"; g.fillText(text, 11, 10);
   }
   // Walkable areas the region leaves out, faint, so that empty space only means nothing is walkable.
   function drawOutside(g, ground, to) {
@@ -540,6 +597,7 @@
       var g = v.canvas.getContext("2d");
       g.clearRect(0, 0, v.canvas.width, v.canvas.height);
       var ground = groundOf(v);
+      fillWallPin();
       g.fillStyle = ground ? "#2c302b" : css("--panel-2", "#fafafa");
       g.fillRect(0, 0, v.canvas.width, v.canvas.height);
       if (!v.ep) { return; }
@@ -551,7 +609,7 @@
       var i = Math.min(Math.floor(state.frame), v.ep.bot.length - 1);
       if (ground) {
         drawOutline(g, ground, to);
-        drawWalls(g, ground, to, v.ep.bot_z[i] + (DATA.eye_heights.stand || 0));
+        drawWalls(g, ground, to, v.ep.bot_z[i] + (DATA.eye_heights.stand || 0), v);
         drawDrops(g, ground, to);
       }
       var count = v.ep.bot.length, drawn = pathsOf(v.ep), hot = [];
