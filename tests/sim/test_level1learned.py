@@ -6,11 +6,13 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim.core import TICK
 from mapgen.sim.jaxskills import MOVE_TO, NO_GOAL
 from mapgen.sim.level1areanet import AreaNet
-from mapgen.sim.level1env import Observation
+from mapgen.sim.level1env import LEARNER_TEAM, Observation
 from mapgen.sim.level1learned import LearnedLevel1Policy, flat_input
-from tests.sim.test_level1_combat import MANY, _env
+from mapgen.sim.settings import PositionNoise
+from tests.sim.test_level1_combat import MANY, _env, _forget, _look
 
 
 def _obs() -> Observation:
@@ -58,3 +60,26 @@ def test_the_goal_follows_the_scores_when_the_rows_are_reordered() -> None:
     )
     policy = LearnedLevel1Policy(params)
     assert np.array_equal(np.asarray(policy(obs).area), np.asarray(policy(swapped).area))
+
+
+def _noisy_obs(noise: PositionNoise | None, seconds_ago: float) -> Observation:
+    env = _env(MANY, area_rows=6, position_noise=noise)
+    enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
+    env.play(None, seconds=2.0)
+    _forget(env)
+    _look(env, 0, enemy, (10.0, 20.0, 30.0), tick=env.batch.tick - round(seconds_ago / TICK))
+    return env.observation()
+
+
+def test_the_enemy_uncertainty_is_in_the_observation_only_with_the_switch_and_widens_the_flat_input() -> None:
+    off = _noisy_obs(None, 3.0)
+    assert off.enemy_uncertainty is None
+    noise = PositionNoise(near=2.0, per_range=0.0, per_second_unseen=5.0)
+    on = _noisy_obs(noise, 3.0)
+    known = np.asarray(on.enemy_known)
+    sd = np.asarray(on.enemy_uncertainty)
+    assert sd.shape == known.shape
+    assert np.allclose(sd[known], 2.0 + 5.0 * 3.0)  # near + per_second_unseen * 3 s, exactly
+    assert (sd[~known] == 0.0).all()
+    slots = known.shape[-1]
+    assert np.asarray(flat_input(on)).shape[-1] == np.asarray(flat_input(off)).shape[-1] + slots

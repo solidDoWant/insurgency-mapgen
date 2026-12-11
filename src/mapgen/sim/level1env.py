@@ -252,6 +252,10 @@ class Observation(NamedTuple):
     # The direction only, never the distance.
     hit_direction: Any
     hit_ago: Any
+    # R x L x E: the standard deviation (units) of the error that `enemy_position` carries, 0 in an empty slot:
+    # `near + per_range * range + per_second_unseen * seconds since seen`, plus the cover's share. None unless
+    # `Level1Config.position_noise` is set, so the observation keeps its fields with the switch off.
+    enemy_uncertainty: Any = None
 
 
 class StepInfo(NamedTuple):
@@ -502,6 +506,7 @@ class Level1Env:
             **self._area_rows(players, alive, remembered),
             **self._heard_fire(team),
             **self._hit_reading(players),
+            enemy_uncertainty=remembered.get("enemy_uncertainty"),
         )
 
     def _hit_reading(self, players: np.ndarray[Any, Any]) -> dict[str, Any]:
@@ -630,7 +635,11 @@ class Level1Env:
                 missed = rng.random(depth.shape) < 1.0 - np.exp(-cover.miss_per_depth * depth)
                 in_sight = in_sight & ~missed
             relative = np.where(known[..., None], relative + sd[..., None] * rng.standard_normal(relative.shape), 0.0)
+        uncertainty = {}
+        if noise is not None:
+            uncertainty = {"enemy_uncertainty": jnp.asarray(np.where(known, sd, 0.0).astype(np.float32))}
         return {
+            **uncertainty,
             "enemy_position": jnp.asarray(relative.astype(np.float32)),
             "enemy_seen_ago": jnp.asarray(ago.astype(np.float32)),
             "enemy_known": jnp.asarray(known),

@@ -19,6 +19,7 @@ from mapgen.sim.level1env import KNOB_NAMES, KNOB_RANGES, ROUTE_WIDTH, Action, O
 
 UNITS: Final = 4096.0  # game units that scale a position or a distance to about 1
 KINDS: Final = 8  # width of the one-hot of a goal kind
+UNCERTAINTY_UNITS: Final = 400.0  # game units that scale a position error to about 1
 HIT_VALUES: Final = 5  # none, front, left, right, behind
 
 
@@ -74,6 +75,9 @@ def flat_input(obs: Observation) -> Any:
         jax.nn.one_hot(jnp.asarray(obs.hit_direction) + 1, HIT_VALUES, dtype=f),
         own(jnp.minimum(jnp.asarray(obs.hit_ago, f), 30.0) / 30.0),
     ]
+    if obs.enemy_uncertainty is not None:
+        # Only with the position-noise switch on, so the input keeps its width with it off.
+        parts.append(own(jnp.minimum(jnp.asarray(obs.enemy_uncertainty, f), UNCERTAINTY_UNITS) / UNCERTAINTY_UNITS))
     return jnp.concatenate(parts, axis=-1)
 
 
