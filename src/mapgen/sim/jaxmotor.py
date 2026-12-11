@@ -35,9 +35,9 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim import jaxcache, turning
+from mapgen.sim.jaxguns import BODY_RADIUS
 from mapgen.sim.kinematics import (
     CORNER_RADIUS,
-    FIRE_CONE,
     PEEK_HOLD,
     PEEK_OFFSET,
     PIE_SWEEP,
@@ -301,6 +301,15 @@ def _primitive_position(  # noqa: PLR0917
     return result
 
 
+def hit_box_offset(yaw_error: Any, pitch_error: Any, distance: Any) -> Any:
+    """How far a shot line is from the centre of a target's hit box, in hit box sizes: the angle between the line
+    and the line to the target's aim point (yaw and pitch errors in degrees), divided by the angle that a hit box
+    of `BODY_RADIUS` subtends at `distance`. A shot hits when this is at most 1, so the same angle that hits at
+    5 m misses at 50 m. The simulator's hit test and the exam's `fire_on_target` both use this function."""
+    size = jnp.degrees(jnp.arctan2(BODY_RADIUS, distance))
+    return jnp.hypot(yaw_error, pitch_error) / size
+
+
 def aim_spread_at(spread: Any, distance: Any) -> Any:
     """`mapgen.sim.limits.aim_spread_at` on arrays: the aim error's standard deviation at `distance`."""
     offset = AIM_NEAR_RANGE * jnp.tan(jnp.radians(spread))
@@ -408,7 +417,7 @@ def motor_step(  # noqa: PLR0915, PLR0917
         dpitch = jnp.clip(pitch_l + error[1] - state.pitch, -limit[1], limit[1])
         yaw = jnp.where(turning, state.yaw + dyaw, state.yaw)
         pitch = jnp.where(turning, state.pitch + dpitch, state.pitch)
-        on_target = turning & (jnp.abs(_wrap(yaw_t - yaw)) <= FIRE_CONE) & (jnp.abs(pitch_t - pitch) <= FIRE_CONE)
+        on_target = turning & (hit_box_offset(_wrap(yaw_t - yaw), pitch_t - pitch, distance) <= 1.0)
         # A pie-corner with nothing to aim at looks along the way.
         path_yaw, _ = look_at(pos, new)
         moved = jnp.any(new != pos)
@@ -423,10 +432,8 @@ def motor_step(  # noqa: PLR0915, PLR0917
         change = jnp.where(reacting, 0.0, change)
         yaw = state.yaw + change[0]
         pitch = state.pitch + change[1]
-        on_target = (
-            turning
-            & (jnp.abs(_wrap(yaw_t - (yaw + error[0]))) <= FIRE_CONE)
-            & (jnp.abs(pitch_t - (pitch + error[1])) <= FIRE_CONE)
+        on_target = turning & (
+            hit_box_offset(_wrap(yaw_t - (yaw + error[0])), pitch_t - (pitch + error[1]), distance) <= 1.0
         )
     return MotorState(
         position=new,
@@ -498,6 +505,7 @@ __all__ = [
     "IntentArrays",
     "MotorState",
     "command",
+    "hit_box_offset",
     "idle_intents",
     "lagged_point",
     "limit_speed",

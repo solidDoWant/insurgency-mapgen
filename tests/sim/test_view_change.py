@@ -16,7 +16,6 @@ from mapgen.sim.jaxmotor import (
     teacher_view_change,
     view_limit,
 )
-from mapgen.sim.kinematics import FIRE_CONE
 from mapgen.sim.settings import Level0Knobs
 from mapgen.sim.turning import turn_limit
 
@@ -111,9 +110,9 @@ def test_view_change_turns_freely_with_no_aim_target() -> None:
 @pytest.mark.parametrize("turn_rate", [90.0, 360.0])
 def test_teacher_view_changes_reproduce_the_scripted_aim(turn_rate: float) -> None:
     # The scripted bot turns at most the smaller of its knob and the theater limit, as the view change does.
-    capped = Level0Knobs(turn_rate=min(turn_rate, turn_limit("stand").yaw), reaction_time=0.1)
+    capped = Level0Knobs(turn_rate=min(turn_rate, turn_limit("stand").yaw), reaction_time=0.1, aim_spread=0.3)
     scripted = motor_state((0.0, 0.0, 0.0), knobs=capped)
-    taught = motor_state((0.0, 0.0, 0.0), knobs=Level0Knobs(turn_rate=turn_rate, reaction_time=0.1))
+    taught = motor_state((0.0, 0.0, 0.0), knobs=Level0Knobs(turn_rate=turn_rate, reaction_time=0.1, aim_spread=0.3))
     walk_to = jnp.zeros(3, jnp.float32)
     fired = []
     for k in range(60):
@@ -148,10 +147,37 @@ def test_bullets_go_where_the_view_plus_the_target_error_points() -> None:
     walk_to = jnp.zeros(3, jnp.float32)
     state = motor_state((0.0, 0.0, 0.0), knobs=Level0Knobs(aim_spread=30.0, reaction_time=0.0))
     outcomes = []
+    hit_box_angle = float(np.degrees(np.arctan2(16.0, 500.0)))
     for seed in range(20):
         key = jax.random.key(seed)
         at = _motor_step(state, _intent(aim=True, change=(0.0, 0.0)), 0.0, DT, table, present, walk_to, False, key)
-        within = bool((np.abs(np.asarray(at.error)) <= FIRE_CONE).all())
+        within = float(np.hypot(*np.asarray(at.error))) <= hit_box_angle
         assert bool(at.fired) == within
         outcomes.append(within)
     assert not all(outcomes)
+
+
+@pytest.mark.parametrize(("offset_in_boxes", "hits"), [(0.98, True), (1.02, False)])
+def test_a_shot_hits_only_inside_the_hit_box_at_the_targets_distance(offset_in_boxes: float, hits: bool) -> None:
+    # At about 9 m (472 units) the 16-unit hit box subtends 1.94 degrees: a shot 1.98 degrees off is a miss, though
+    # it lies well inside a fixed 5 degree cone.
+    distance = 472.0
+    box = float(np.degrees(np.arctan2(16.0, distance)))
+    table = np.zeros((5, 3), np.float32)
+    table[TARGET] = (distance, 0.0, 0.0)
+    present = np.zeros(5, bool)
+    present[TARGET] = True
+    exact = Level0Knobs(aim_spread=0.0, reaction_time=0.0)
+    state = motor_state((0.0, 0.0, 0.0), knobs=exact)._replace(yaw=jnp.float32(offset_in_boxes * box))
+    at = _motor_step(
+        state,
+        _intent(aim=True, change=(0.0, 0.0)),
+        0.0,
+        DT,
+        table,
+        present,
+        jnp.zeros(3, jnp.float32),
+        False,
+        jax.random.key(1),
+    )
+    assert bool(at.fired) == hits
