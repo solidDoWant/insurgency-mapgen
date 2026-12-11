@@ -217,3 +217,29 @@ def test_the_overview_of_a_running_curriculum_shows_the_rate_and_the_time_left(t
     overview = live.render_pages(folder)["index.html"]
     assert "Left for this stage" in overview
     assert "episodes per minute" in overview
+
+
+@pytest.mark.xdist_group("curriculum_run")
+def test_no_stage_compiles_again_after_its_first_checkpoint(tmp_path_factory: pytest.TempPathFactory) -> None:
+    folder, _run = _whole_run(tmp_path_factory.getbasetemp())
+    stages = json.loads((folder / "stages.json").read_text())["stages"]
+    rows = {int(r["step"]): r for r in map(json.loads, (folder / "metrics.jsonl").read_text().splitlines())}
+    stage_of = {step: r["stage"] for step, r in rows.items()}
+    # The trainer drops every compiled program when cloning ends, so the first checkpoint after that compiles again:
+    # a stage settles at its first checkpoint in the PPO phase, or at its first checkpoint when it never clones.
+    settled = {}
+    for stage, info in stages.items():
+        ppo = [c for c in sorted(info["checkpoints"]) if rows[c]["phase"] == "ppo"]
+        settled[stage] = ppo[0] if ppo else min(info["checkpoints"])
+    timing = [json.loads(line) for line in (folder / "timing.jsonl").read_text().splitlines()]
+    assert any(t.get("compiles") for t in timing), "the compiles of the first checkpoints are recorded"
+    again = {
+        stage: sorted(
+            name
+            for t in timing
+            if t.get("step", 0) > settled[stage] and stage_of.get(t["step"]) == stage
+            for name in t.get("compiled", {})
+        )
+        for stage in stages
+    }
+    assert {stage: names for stage, names in again.items() if names} == {}

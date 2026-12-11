@@ -78,6 +78,36 @@ def timing(folder: Path) -> dict[int, float]:
     return found
 
 
+def compiles(folder: Path) -> list[tuple[int, int, float, dict[str, int]]]:
+    """(step, compiles, seconds, function counts) of each timing line that compiled something."""
+    path = folder / "timing.jsonl"
+    found: list[tuple[int, int, float, dict[str, int]]] = []
+    if not path.is_file():
+        return found
+    for line in base._read_text(path).splitlines():
+        try:
+            row = json.loads(line)
+            count = row.get("compiles")
+            if base._is_number(count) and int(count) > 0:
+                names = {str(k): int(v) for k, v in dict(row.get("compiled", {})).items()}
+                found.append((int(row["step"]), int(count), float(row.get("compile_seconds", 0.0)), names))
+        except (ValueError, KeyError, TypeError):
+            continue
+    return found
+
+
+def _compile_table(folder: Path) -> str:
+    rows = compiles(folder)
+    if not rows:
+        return "<p>No compiles are recorded.</p>"
+    body = "".join(
+        f"<tr><td>{step}</td><td>{count}</td><td>{seconds:.1f}</td>"
+        f"<td><code>{escape(', '.join(f'{n} x{c}' for n, c in names.items()))}</code></td></tr>"
+        for step, count, seconds, names in rows
+    )
+    return f"<table><tr><th>Step</th><th>Compiles</th><th>Seconds</th><th>Functions</th></tr>{body}</table>"
+
+
 def intervals(rows: list[dict[str, Any]], timing: dict[int, float]) -> list[tuple[float, float, float, float]]:
     """(step, steps, seconds, episodes) between consecutive timed log lines, without the stops."""
     timed = [r for r in rows if int(r["step"]) in timing]
@@ -1437,6 +1467,12 @@ def _run_info(run: Run) -> str:
         f'<div class="grid-2"><div class="panel"><dl class="kv">{facts}</dl></div>'
         f'<div class="stats">{stats}</div></div>'
         + _section("RATE", "Rate history", f'<div class="charts wide">{chart}</div>')
+        + _section(
+            "COMP",
+            "Compiles per checkpoint",
+            f'<div class="panel">{_compile_table(run.folder)}<p>After the first checkpoint of a stage this '
+            "should show nothing: a later compile means a program is built again.</p></div>",
+        )
         + _section("CFG", "Config", f'<div class="panel"><table class="config">{cfg}</table></div>'),
     )
 
