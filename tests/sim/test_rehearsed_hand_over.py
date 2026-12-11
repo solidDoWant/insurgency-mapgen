@@ -8,8 +8,10 @@ from pathlib import Path
 
 import pytest
 
+from mapgen.sim import curriculum_run
 from mapgen.sim.curriculum import (
     LEVEL0_AIM,
+    LEVEL0_GRENADES,
     LEVEL0_MOVE_AND_SHOOT,
     LEVEL0_MOVEMENT,
     LEVEL0_POSITIONAL,
@@ -23,7 +25,15 @@ from tests.sim.test_curriculum_run import (  # noqa: F401  (the autouse fixtures
 
 
 @pytest.mark.parametrize("rays", [0, 4])
-def test_every_stage_hands_over_to_the_next_rehearsing_the_stages_that_passed(tmp_path: Path, rays: int) -> None:
+def test_every_stage_hands_over_to_the_next_rehearsing_the_stages_that_passed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rays: int
+) -> None:
+    # The grenade stage rehearses nothing and compiles the most: the run stops before it, which keeps the memory
+    # of this test inside a stage's budget.
+    real = curriculum_run.environments
+    monkeypatch.setattr(
+        curriculum_run, "environments", lambda *a: {k: v for k, v in real(*a).items() if k != LEVEL0_GRENADES.name}
+    )
     tiny = CONFIG.replace("ppo_iterations: 2", "ppo_iterations: 1").replace("_iterations: 4", "_iterations: 1")
     text = (
         tiny.replace("rollout_episodes: 4", "rollout_episodes: 8").replace("checkpoint_every: 3", "checkpoint_every: 1")
