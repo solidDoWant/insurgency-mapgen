@@ -72,13 +72,13 @@ def trim_heap() -> None:
 def _release_compiled_loops() -> None:
     # Read from sys.modules, not imported: an import here would make every test file depend on the
     # simulator sources in the result cache, which follows imports.
-    jaxbatch = sys.modules.get("mapgen.sim.jaxbatch")
-    if jaxbatch is None:
+    jax = sys.modules.get("jax")
+    if jax is None:
         return
-    import jax  # noqa: PLC0415
-
-    jaxbatch.clear_loop_cache()
-    jax.clear_caches()  # type: ignore[no-untyped-call]
+    jaxbatch = sys.modules.get("mapgen.sim.jaxbatch")
+    if jaxbatch is not None:
+        jaxbatch.clear_loop_cache()
+    jax.clear_caches()
     gc.collect()
     trim_heap()
 
@@ -96,27 +96,14 @@ def free_compiled_loops() -> Iterator[None]:
 
 
 @pytest.fixture
-def free_compiled_loops_each_test(request: pytest.FixtureRequest) -> Iterator[None]:
+def free_compiled_loops_each_test() -> Iterator[None]:
     """Drop the compiled JAX loops after every test of a module that opts in.
 
     For modules whose tests each compile their own loops: kept until the module ends, they
-    pile up to more than the biggest single test needs. A second release runs when the test's
-    teardown is reported (`pytest_runtest_logreport`): the first one, inside the fixture, left
-    about 1.5 GiB that only that later one freed.
+    pile up to more than the biggest single test needs.
     """
     yield
     _release_compiled_loops()
-    _RELEASE_AFTER_REPORT.add(request.node.nodeid)
-
-
-_RELEASE_AFTER_REPORT: set[str] = set()
-
-
-def release_after_report(nodeid: str) -> None:
-    """The second release of `free_compiled_loops_each_test`, run when the test's teardown is reported."""
-    if nodeid in _RELEASE_AFTER_REPORT:
-        _RELEASE_AFTER_REPORT.discard(nodeid)
-        _release_compiled_loops()
 
 
 @pytest.fixture(scope="session")
@@ -285,10 +272,6 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
     path = report.nodeid.split("::", 1)[0]
     _file_seconds[path] = _file_seconds.get(path, 0.0) + report.duration
     _note_failure(report)
-    # Looked up by name: the session-file tests run this hook from a copy of the file without it.
-    after = globals().get("release_after_report")
-    if report.when == "teardown" and after is not None:
-        after(report.nodeid)
 
 
 def pytest_collectreport(report: pytest.CollectReport) -> None:
