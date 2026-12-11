@@ -10,7 +10,8 @@ import numpy as np
 import optax
 import pytest
 
-from mapgen.sim import trainer
+from mapgen.sim import level0env, rays, trainer
+from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.trainer import Level0Net, RingEncoder, TrainConfig
 
 RAYS = 8
@@ -90,3 +91,29 @@ def test_trainer_builds_its_conv_network_over_the_configured_rays(tmp_path: Any)
     params = run._initial().params
     assert "RingEncoder_0" in params["params"]
     assert params["params"]["Dense_0"]["kernel"].shape[0] == trainer.FEATURES + 4 * trainer.RING_CHANNELS
+
+
+@pytest.mark.parametrize("senses", [False, True])
+def test_the_ring_is_read_from_where_the_features_put_it(senses: bool) -> None:
+    config = level0env.Level0Config(batch=2, rays=RAYS, ray_refresh=1)
+    state, _ = level0env.reset(jax.random.key(0), config)
+    obs = level0env.step(state, idle_intents(2)).observation
+    x = trainer.features(obs, senses)
+    assert x.shape[-1] == trainer.feature_count(senses) + rays.ray_features(RAYS)
+    flat, ring = trainer.split_ring(x, RAYS, trainer.SENSE_FEATURES if senses else 0)
+    expected = np.stack([obs.ray_dist, obs.ray_floor, obs.ray_low], axis=-1)
+    assert np.array_equal(np.asarray(ring), expected)
+    assert flat.shape[-1] == trainer.feature_count(senses)
+    assert np.array_equal(np.asarray(flat[..., :FLAT]), np.asarray(x[..., :FLAT]))
+    if senses:
+        assert np.array_equal(
+            np.asarray(flat[..., -trainer.SENSE_FEATURES :]), np.asarray(x[..., -trainer.SENSE_FEATURES :])
+        )
+        assert np.array_equal(np.asarray(flat[..., -1]), np.asarray(x[..., -1]))
+
+    net: Any = Level0Net(hidden=8, rays=RAYS, ring_encoder="conv", after_rays=trainer.SENSE_FEATURES if senses else 0)
+    params = net.init(jax.random.key(0), x)
+    assert (
+        params["params"]["Dense_0"]["kernel"].shape[0] == trainer.feature_count(senses) + RAYS * trainer.RING_CHANNELS
+    )
+    assert np.isfinite(np.asarray(net.apply(params, x)[0])).all()

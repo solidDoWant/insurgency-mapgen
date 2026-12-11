@@ -471,6 +471,15 @@ RING_CHANNELS: Final = 8
 RING_KERNEL: Final = 3
 
 
+def split_ring(x: Any, rays: int, after_rays: int = 0) -> tuple[Any, Any]:
+    """The features without the ring, and the ring as `(..., rays, 3)`: the three runs of `rays` values (distance,
+    floor, crouch gain) that end `after_rays` features before the end of `x`, laid out as `features` puts them."""
+    end = x.shape[-1] - after_rays
+    runs = x[..., end - 3 * rays : end]
+    ring = jnp.swapaxes(runs.reshape(*runs.shape[:-1], 3, rays), -1, -2)
+    return jnp.concatenate([x[..., : end - 3 * rays], x[..., end:]], axis=-1), ring
+
+
 class RingEncoder(linen.Module):
     """Two 1-D convolutions over a ring of rays, `(..., rays, 3)` in (distance, floor height, crouch gain), the
     same weights in every direction. Circular padding makes turning the ring by one slot turn the output by one slot."""
@@ -484,8 +493,8 @@ class RingEncoder(linen.Module):
 
 class Level0Net(linen.Module):
     """The level-0 actor-critic: features in; the mean of the move and view change, the choice logits, their
-    log-std and the value out. With `ring_encoder="conv"` and `rays` above zero, the last `3 * rays` features
-    (three runs of `rays`, as `mapgen.sim.rays` lays them out) go through a `RingEncoder` and the flattened result
+    log-std and the value out. With `ring_encoder="conv"` and `rays` above zero, the `3 * rays` ring features
+    (ending `after_rays` before the end of the input) go through a `RingEncoder`, and the flattened result
     replaces them in the input of the dense layers."""
 
     hidden: int
@@ -494,6 +503,8 @@ class Level0Net(linen.Module):
     activation: str = "tanh"
     layer_norm: bool = False
     rays: int = 0
+    # How many features follow the rays in the input (the senses, when on).
+    after_rays: int = 0
     ring_encoder: str = "concat"
 
     def _head(self, x: Any) -> Any:
@@ -507,10 +518,9 @@ class Level0Net(linen.Module):
     @linen.compact
     def __call__(self, x: Any) -> tuple[Any, Any, Any, Any]:
         if self.ring_encoder == "conv" and self.rays > 0:
-            flat, runs = x[..., : -3 * self.rays], x[..., -3 * self.rays :]
-            ring = jnp.swapaxes(runs.reshape(*runs.shape[:-1], 3, self.rays), -1, -2)
+            flat, ring = split_ring(x, self.rays, self.after_rays)
             encoded = RingEncoder()(ring)
-            x = jnp.concatenate([flat, encoded.reshape(*runs.shape[:-1], -1)], axis=-1)
+            x = jnp.concatenate([flat, encoded.reshape(*ring.shape[:-2], -1)], axis=-1)
         actor = self._head(x)
         mean = linen.Dense(GAUSSIAN)(actor)
         logits = linen.Dense(CHOICES)(actor)
@@ -695,6 +705,7 @@ class Trainer:
             activation=c.activation,
             layer_norm=c.layer_norm,
             rays=c.rays,
+            after_rays=SENSE_FEATURES if c.senses else 0,
             ring_encoder=c.ring_encoder,
         )
         self.bc_optimizer = optax.chain(optax.clip_by_global_norm(c.max_grad_norm), optax.adam(c.learning_rate))
