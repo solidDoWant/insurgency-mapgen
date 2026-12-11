@@ -2818,49 +2818,76 @@
       "tolerance": 0.001
     },
     {
+      "expected": 0.4,
       "name": "suppression_sway.weapon_m4a1.0.0.max",
-      "reason": "the operator has not run the sway tries yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.01
     },
     {
+      "expected": 0.3999,
       "name": "suppression_sway.weapon_m4a1.0.0.median",
-      "reason": "the operator has not run the sway tries yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.01
     },
     {
       "name": "suppression_sway.weapon_m4a1.0.0.speed",
-      "reason": "the operator has not run the sway tries yet",
+      "reason": "one 6 s try per level; the speed wanders within a try",
       "status": "pending"
     },
     {
+      "expected": 1.2,
       "name": "suppression_sway.weapon_m4a1.100.0.max",
-      "reason": "the operator has not run the sway tries yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.01
     },
     {
+      "expected": 1.1999,
       "name": "suppression_sway.weapon_m4a1.100.0.median",
-      "reason": "the operator has not run the sway tries yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.01
     },
     {
       "name": "suppression_sway.weapon_m4a1.100.0.speed",
-      "reason": "the operator has not run the sway tries yet",
+      "reason": "one 6 s try per level; the speed wanders within a try",
       "status": "pending"
     },
     {
+      "expected": 0.8,
       "name": "suppression_sway.weapon_m4a1.50.0.max",
-      "reason": "the operator has not run the sway tries yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.01
     },
     {
+      "expected": 0.7999,
       "name": "suppression_sway.weapon_m4a1.50.0.median",
-      "reason": "the operator has not run the sway tries yet",
-      "status": "pending"
+      "status": "measured",
+      "tolerance": 0.01
     },
     {
       "name": "suppression_sway.weapon_m4a1.50.0.speed",
-      "reason": "the operator has not run the sway tries yet",
+      "reason": "one 6 s try per level; the speed wanders within a try",
       "status": "pending"
+    },
+    {
+      "expected": 0.16,
+      "name": "sway_crouch.weapon_m4a1.0.0.median",
+      "reason": "theater-derived, not measured: the standing angle times sway_radius_crouch_frac (0.4); the puppet's sway is measured standing only",
+      "status": "pending",
+      "tolerance": 0.01
+    },
+    {
+      "expected": 0.48,
+      "name": "sway_crouch.weapon_m4a1.100.0.median",
+      "reason": "theater-derived, not measured: the standing angle times sway_radius_crouch_frac (0.4); the puppet's sway is measured standing only",
+      "status": "pending",
+      "tolerance": 0.01
+    },
+    {
+      "expected": 0.32,
+      "name": "sway_crouch.weapon_m4a1.50.0.median",
+      "reason": "theater-derived, not measured: the standing angle times sway_radius_crouch_frac (0.4); the puppet's sway is measured standing only",
+      "status": "pending",
+      "tolerance": 0.01
     }
   ],
   "weapons": {

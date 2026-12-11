@@ -21,6 +21,10 @@ GOLDEN = {
     for row in json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text())["values"]
     if "expected" in row
 }
+ROWS = {
+    row["name"]: row
+    for row in json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text())["values"]
+}
 ONE = jnp.zeros(1, jnp.int32)
 
 
@@ -72,6 +76,44 @@ def test_the_level_never_passes_100_or_goes_below_0() -> None:
 def test_sway_follows_the_game_curves(level: int, radius: float, speed: float) -> None:
     assert float(sup.sway_radius_factor(jnp.asarray(float(level)))) == pytest.approx(radius)
     assert float(sup.sway_speed_factor(jnp.asarray(float(level)))) == pytest.approx(speed)
+
+
+# Standing is measured in the engine; crouched is the theater's fraction of it, marked so in the golden file.
+@pytest.mark.parametrize("level", [0, 50, 100])
+@pytest.mark.parametrize(("stance", "prefix"), [(0, "suppression_sway"), (1, "sway_crouch")])
+def test_the_sway_of_a_round_matches_the_engine_s_sway_angle_at_a_held_level(
+    level: int, stance: int, prefix: str
+) -> None:
+    row = ROWS[f"{prefix}.weapon_m4a1.{level}.0.median"]
+    radius = sup.sway_degrees(["weapon_m4a1"])[0, stance] * sup.sway_radius_factor(jnp.asarray(float(level)))
+    yaw, pitch = sup.sway_offsets(jax.random.PRNGKey(0), jnp.full(4096, radius))
+    median = float(jnp.median(jnp.hypot(yaw, pitch)))
+    assert abs(median - row["expected"]) <= row["tolerance"]
+    # The direction is uniform: the offsets have no mean side.
+    assert abs(float(jnp.mean(yaw))) < 0.05 * float(radius)
+    assert abs(float(jnp.mean(pitch))) < 0.05 * float(radius)
+
+
+def _swayed_hits(sway: bool, level: float) -> int:
+    hits = BulletHits(["weapon_m4a1"] * 2, [0.02, 0.02], aim_spread=[0.0, 0.0], suppression=True, sway=sway)
+    _, landed, _ = hits.tick(
+        key=jax.random.PRNGKey(1),
+        shots=jnp.asarray([hits.rounds, 0]),
+        target=jnp.asarray([1, 0]),
+        distance=jnp.asarray([2000.0, 2000.0], jnp.float32),
+        stance=jnp.zeros(2, jnp.int32),
+        aim_group=jnp.ones(2, jnp.int32),
+        spread_tan=jnp.zeros(2, jnp.float32),
+        level=jnp.asarray([level, 0.0], jnp.float32),
+    )
+    return int(landed[0])
+
+
+def test_the_sway_switch_moves_a_suppressed_shooter_s_rounds_off_a_far_target() -> None:
+    rounds = BulletHits(["weapon_m4a1"] * 2, [0.02, 0.02]).rounds
+    # Without sway every round of an exact aim lands; at level 100 the 1.2 degree sway is 42 units at 2000.
+    assert _swayed_hits(False, 100.0) == rounds
+    assert _swayed_hits(True, 100.0) == 0
 
 
 def _tick(hits: BulletHits, distance: float, blocked: Any = None) -> Any:
