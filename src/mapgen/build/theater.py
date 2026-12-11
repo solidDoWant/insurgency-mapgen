@@ -275,6 +275,7 @@ WEAPON_FIELDS: Final = (
     "sway/*",
     "optics/*",
     "optics_fov_override/*",
+    "fov/*",
     "explosives/*",
 )
 AMMO_FIELDS: Final = (
