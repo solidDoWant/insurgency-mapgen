@@ -1830,7 +1830,7 @@ def _sim_train_profile(arguments: argparse.Namespace) -> int:
                 folder = arguments.trace_dir / str(episodes)
                 row = trainprofile.trace_fused(sized, arguments.trace_fused, folder)
             else:
-                row = trainprofile.profile(sized, arguments.steps)
+                row = trainprofile.profile(sized, arguments.steps, one_call_per_step=arguments.one_call_per_step)
             print(json.dumps(row, sort_keys=True), flush=True)
     except (trainer.TrainerError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
@@ -1854,6 +1854,14 @@ def _add_train_profile_parser(sim_commands: "argparse._SubParsersAction[argparse
     parser.add_argument("--steps", type=int, default=20, help="PPO iterations per timing (default: 20)")
     parser.add_argument(
         "--rollout-episodes", type=int, nargs="+", default=None, help="the episodes per PPO iteration to try"
+    )
+    parser.add_argument(
+        "--one-call-per-step",
+        action="store_true",
+        help=(
+            "also time one host call per step (off by default: it needs a second compiled step and its memory); "
+            'its rate is "out_of_memory" when the step does not fit, and "skipped" when this flag is absent'
+        ),
     )
     parser.add_argument(
         "--region-cache",
