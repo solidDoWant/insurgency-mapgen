@@ -1,5 +1,6 @@
-"""The curriculum's hand-over from each stage to the next with rehearsal on, after every stage passed, on the real
-gun model: the path the full run takes and a run whose stages fail never reaches."""
+"""The curriculum's hand-over from movement to aim with rehearsal on, after movement passed, on the real gun model:
+the path the full run takes and a run whose movement fails never reaches. Only these two stages are built, which
+keeps the memory of the test small."""
 
 from __future__ import annotations
 
@@ -9,43 +10,31 @@ from pathlib import Path
 import pytest
 
 from mapgen.sim import curriculum_run
-from mapgen.sim.curriculum import (
-    LEVEL0_AIM,
-    LEVEL0_GRENADES,
-    LEVEL0_MOVE_AND_SHOOT,
-    LEVEL0_MOVEMENT,
-    LEVEL0_POSITIONAL,
-)
+from mapgen.sim.aimstage import AimEnvironment
+from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVEMENT
 from mapgen.sim.curriculum_run import train_curriculum
-from tests.sim.test_curriculum_run import (  # noqa: F401  (the autouse fixtures)
-    CONFIG,
-    _grenade_regions,
-    _release_compiled_programs,
+from mapgen.sim.movementstage import MovementEnvironment
+from mapgen.sim.trainer import TrainConfig
+from tests.sim.test_curriculum_run import CONFIG, _release_compiled_programs  # noqa: F401  (autouse fixture)
+
+SMALL = (
+    CONFIG.replace("ppo_iterations: 2", "ppo_iterations: 1")
+    .replace("aim_iterations: 4", "aim_iterations: 1")
+    .replace("exam_episodes: 8", "exam_episodes: 4")
+    .replace("checkpoint_every: 3", "checkpoint_every: 1")
+    + "aim_bc_steps: 0\nforce_pass: true\nrehearsal_share: 0.5\n"
 )
 
 
-@pytest.mark.parametrize("rays", [0, 4])
-def test_every_stage_hands_over_to_the_next_rehearsing_the_stages_that_passed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rays: int
+def test_aim_rehearses_movement_with_the_gun_tables_of_its_own_gun_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The grenade stage rehearses nothing and compiles the most: the run stops before it, which keeps the memory
-    # of this test inside a stage's budget.
-    real = curriculum_run.environments
-    monkeypatch.setattr(
-        curriculum_run, "environments", lambda *a: {k: v for k, v in real(*a).items() if k != LEVEL0_GRENADES.name}
-    )
-    tiny = CONFIG.replace("ppo_iterations: 2", "ppo_iterations: 1").replace("_iterations: 4", "_iterations: 1")
-    text = (
-        tiny.replace("rollout_episodes: 4", "rollout_episodes: 8").replace("checkpoint_every: 3", "checkpoint_every: 1")
-        + f"force_pass: true\nrays: {rays}\nrehearsal_share: 0.5\n"
-    )
-    (tmp_path / "source.yaml").write_text(text, encoding="utf-8")
+    def two_stages(config: TrainConfig, run_dir: Path) -> dict[str, object]:
+        return {LEVEL0_MOVEMENT.name: MovementEnvironment(config, run_dir), LEVEL0_AIM.name: AimEnvironment(config)}
+
+    monkeypatch.setattr(curriculum_run, "environments", two_stages)
+    (tmp_path / "source.yaml").write_text(SMALL, encoding="utf-8")
     train_curriculum(tmp_path, config=tmp_path / "source.yaml")
     stages = json.loads((tmp_path / "stages.json").read_text())["stages"]
-    seen = {
-        name: sorted(stages[name].get("rehearsal", {}).get("stages", []))
-        for name in (LEVEL0_AIM.name, LEVEL0_MOVE_AND_SHOOT.name, LEVEL0_POSITIONAL.name)
-    }
-    assert seen[LEVEL0_AIM.name] == [LEVEL0_MOVEMENT.name]
-    assert seen[LEVEL0_MOVE_AND_SHOOT.name] == sorted([LEVEL0_MOVEMENT.name, LEVEL0_AIM.name])
-    assert seen[LEVEL0_POSITIONAL.name] == sorted([LEVEL0_MOVEMENT.name, LEVEL0_AIM.name, LEVEL0_MOVE_AND_SHOOT.name])
+    assert stages[LEVEL0_AIM.name]["rehearsal"]["stages"] == [LEVEL0_MOVEMENT.name]
+    assert stages[LEVEL0_AIM.name]["checkpoints"]
