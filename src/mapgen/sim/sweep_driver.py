@@ -39,6 +39,7 @@ from mapgen.sim.curriculum_trainer import EXAMS_NAME, STAGES_NAME, best_exam
 from mapgen.sim.sweep import (
     EnvironmentFactory,
     Setting,
+    Shape,
     SweepError,
     check_hidden_matches,
     checkpoints_by_size,
@@ -214,7 +215,7 @@ class SweepDriver:
             self.space = chosen_settings(self.space, self.config.stage, self.config.settings)
         if self.config.checkpoint is not None and self.config.checkpoints is not None:
             raise SweepError("a sweep takes one start checkpoint or one for each network size, not both")
-        self.by_size: dict[int, Path] | None = None
+        self.by_size: dict[Shape, Path] | None = None
         if self.config.checkpoint is not None:
             check_hidden_matches(self.space, self.config.stage, self.config.base, Path(self.config.checkpoint))
         elif self.config.checkpoints is not None:
@@ -357,12 +358,20 @@ class SweepDriver:
                 )
         return values
 
+    def _shape(self, values: Mapping[str, Any]) -> Shape:
+        """The network shape a trial runs: its sampled values, else the base config's, else the default."""
+
+        def pick(name: str) -> Any:
+            return values.get(name, self.config.base.get(name, getattr(TrainConfig(), name)))
+
+        return int(pick("hidden")), int(pick("depth")), bool(pick("layer_norm"))
+
     def _work(self, trial: Trial) -> str:
         values = self._values(trial)
         number = trial.number
         checkpoint = None if self.config.checkpoint is None else Path(self.config.checkpoint)
         if self.by_size is not None:
-            checkpoint = self.by_size[int(values.get("hidden", self.config.base.get("hidden", TrainConfig().hidden)))]
+            checkpoint = self.by_size[self._shape(values)]
         seeds = self.config.seeds
         decl = trial_declaration(
             self.config.stage, self.config.base, values, seeds[0], space=self.space, declaration=self.declaration

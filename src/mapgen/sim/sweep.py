@@ -136,72 +136,122 @@ def chosen_settings(space: Mapping[str, Setting], stage: str, names: Sequence[st
     return {name: space[name] for name in sorted(set(names))}
 
 
-def checkpoint_hidden(data: bytes) -> int | None:
-    """The width of the network's hidden layers in a msgpack stage checkpoint, or None for any other bytes."""
+Shape = tuple[
+    int, int, bool
+]  # the network's width, depth and layer norm: what decides which weights a checkpoint holds
+
+
+def checkpoint_shape(data: bytes) -> Shape | None:
+    """The (`hidden`, `depth`, `layer_norm`) of the network in a msgpack stage checkpoint, or None for any other
+    bytes. The activation has no weights, so a checkpoint does not record it.
+
+    The layers of a level-0 network are `Dense_0` upward in creation order: the actor's `depth` layers, the move
+    and choice outputs, the critic's `depth` layers and the value: 2 x depth + 3 of them."""
     try:
         tree: Any = serialization.msgpack_restore(data)
     except Exception:  # not msgpack: the checkpoint of a stage that is not a trained network
         return None
 
-    def first_layer(node: Any) -> int | None:
+    def network(node: Any) -> Shape | None:
         if not isinstance(node, dict):
             return None
         layer = node.get("Dense_0")
         if isinstance(layer, dict) and hasattr(layer.get("kernel"), "shape"):
-            return int(layer["kernel"].shape[-1])
+            dense = sum(1 for key in node if str(key).startswith("Dense_"))
+            return int(layer["kernel"].shape[-1]), max((dense - 3) // 2, 1), "LayerNorm_0" in node
         for key in sorted(node, key=str):
-            found = first_layer(node[key])
+            found = network(node[key])
             if found is not None:
                 return found
         return None
 
-    return first_layer(tree.get("params") if isinstance(tree, dict) else None)
+    return network(tree.get("params") if isinstance(tree, dict) else None)
+
+
+def checkpoint_hidden(data: bytes) -> int | None:
+    """The width of the network's hidden layers in a msgpack stage checkpoint, or None for any other bytes."""
+    shape = checkpoint_shape(data)
+    return None if shape is None else shape[0]
+
+
+def _wanted(space: Mapping[str, Setting], stage: str, base: Mapping[str, Any], name: str) -> list[Any]:
+    """Every value `name` can take in a sweep of `stage`: all its choices when tuned, else the base config's."""
+    tuned = settings_for(space, stage).get(name)
+    if tuned is not None:
+        return sorted(set(tuned.extremes()))
+    return [base.get(name, getattr(TrainConfig(), name))]
+
+
+def _shape_text(hidden: int, depth: int, layer_norm: bool) -> str:
+    return f"hidden={hidden}, depth={depth}, layer_norm={'on' if layer_norm else 'off'}"
 
 
 def check_hidden_matches(space: Mapping[str, Setting], stage: str, base: Mapping[str, Any], checkpoint: Path) -> None:
-    """Refuse a sweep whose network size can differ from the start checkpoint's: the weights would not load
-    (or would load into the wrong places). Checks the base `hidden`, and every value of `hidden` when tuned."""
+    """Refuse a sweep whose network shape can differ from the start checkpoint's: the weights would not load
+    (or would load into the wrong places). Checks the base `hidden`, `depth` and `layer_norm`, and every value
+    of each that is tuned."""
     try:
-        size = checkpoint_hidden(checkpoint.read_bytes())
+        shape = checkpoint_shape(checkpoint.read_bytes())
     except OSError:
         return  # a missing checkpoint is reported where it is read
-    if size is None:
+    if shape is None:
         return
-    tuned = settings_for(space, stage).get("hidden")
-    sizes = set(tuned.values) if tuned is not None else {base.get("hidden", TrainConfig().hidden)}
-    other = sorted(int(v) for v in sizes if v != size)
+    size, depth, layer_norm = shape
+    other = sorted(int(v) for v in _wanted(space, stage, base, "hidden") if v != size)
     if other:
         raise SweepError(
             f"the start checkpoint's network has hidden={size}, but this sweep would run hidden={other}; "
             f"a checkpoint loads only into a network of its own size. Leave `hidden` out of --setting and "
             f"set it to {size} in the base config"
         )
+    other = sorted(int(v) for v in _wanted(space, stage, base, "depth") if v != depth)
+    if other:
+        raise SweepError(
+            f"the start checkpoint's network has depth={depth}, but this sweep would run depth={other}; "
+            f"a checkpoint loads only into a network of its own depth. Leave `depth` out of --setting and "
+            f"set it to {depth} in the base config"
+        )
+    other_norm = sorted(bool(v) for v in _wanted(space, stage, base, "layer_norm") if bool(v) != layer_norm)
+    if other_norm:
+        state = "on" if layer_norm else "off"
+        raise SweepError(
+            f"the start checkpoint's network has layer_norm={state}, but this sweep would run the other setting; "
+            f"a checkpoint loads only into a network with its own layer norm. Leave `layer_norm` out of "
+            f"--setting and set it to {state} in the base config"
+        )
 
 
 def checkpoints_by_size(
     space: Mapping[str, Setting], stage: str, base: Mapping[str, Any], checkpoints: Sequence[Path]
-) -> dict[int, Path]:
-    """The start checkpoint of each network size, from several checkpoints of different sizes.
+) -> dict[Shape, Path]:
+    """The start checkpoint of each network shape (`hidden`, `depth`, `layer_norm`), from several checkpoints.
 
-    Two checkpoints of one size, a checkpoint whose size cannot be read, and a `hidden` the sweep can run
-    (the base config's, or every choice when tuned) that has no checkpoint are errors."""
-    by_size: dict[int, Path] = {}
+    Two checkpoints of one shape, a checkpoint whose shape cannot be read, and a shape the sweep can run
+    (the base config's values, or every choice of a tuned one) that has no checkpoint are errors."""
+    by_shape: dict[Shape, Path] = {}
     for path in checkpoints:
         try:
-            size = checkpoint_hidden(path.read_bytes())
+            shape = checkpoint_shape(path.read_bytes())
         except OSError as error:
             raise SweepError(f"cannot read the start checkpoint {path}: {error}") from error
-        if size is None:
+        if shape is None:
             raise SweepError(f"{path} is not a network checkpoint, so its network size is unknown")
-        if size in by_size:
-            raise SweepError(f"two start checkpoints have hidden={size}: {by_size[size]} and {path}")
-        by_size[size] = path
-    tuned = settings_for(space, stage).get("hidden")
-    wanted = set(tuned.values) if tuned is not None else {base.get("hidden", TrainConfig().hidden)}
-    missing = sorted(int(v) for v in wanted if v not in by_size)
+        if shape in by_shape:
+            raise SweepError(f"two start checkpoints have {_shape_text(*shape)}: {by_shape[shape]} and {path}")
+        by_shape[shape] = path
+    sizes = {int(v) for v in _wanted(space, stage, base, "hidden")}
+    missing = sorted(v for v in sizes if v not in {h for h, _, _ in by_shape})
     if missing:
         raise SweepError(f"this sweep would run hidden={missing}, but no start checkpoint has that network size")
-    return by_size
+    for hidden in sorted(sizes):
+        for depth in sorted(int(v) for v in _wanted(space, stage, base, "depth")):
+            for norm in sorted(bool(v) for v in _wanted(space, stage, base, "layer_norm")):
+                if (hidden, depth, norm) not in by_shape:
+                    raise SweepError(
+                        f"this sweep would run {_shape_text(hidden, depth, norm)}, "
+                        f"but no start checkpoint has that network shape"
+                    )
+    return by_shape
 
 
 def distributions(space: Mapping[str, Setting], stage: str) -> dict[str, BaseDistribution]:

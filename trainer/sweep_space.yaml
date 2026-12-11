@@ -22,7 +22,7 @@ settings:
   ppo_epochs: {target: config, kind: int, low: 1, high: 10, stages: all}
   clip_epsilon: {target: config, kind: float, low: 0.05, high: 0.4, stages: all}
   target_kl: {target: config, kind: float, low: 0.005, high: 0.1, log: true, stages: all}
-  entropy_coef: {target: config, kind: float, low: 0.0, high: 0.02, stages: all}
+  entropy_coef: {target: config, kind: choice, values: [0.0, 0.001, 0.01], stages: all}
   # The floor on the log-std of the move noise (the view-angle noise has no floor); null is off. The stages with continuous
   # actions are the five level-0 stages. Aim has its own entry because -2.5 and above kept its view noise too wide to hit
   # (the floor now spares the view head, but the aim values stay low until the floor is understood); both write `min_log_std`.
@@ -30,7 +30,13 @@ settings:
   min_log_std_aim: {target: config, key: min_log_std, kind: choice, values: [null, -3.0, -2.75], stages: [level0-2-aim]}
   gamma: {target: config, kind: float, low: 0.9, high: 0.999, stages: all}
   gae_lambda: {target: config, kind: float, low: 0.8, high: 0.99, stages: all}
-  hidden: {target: config, kind: choice, values: [32, 64, 128, 256], stages: all}
+  # The network's shape. A start checkpoint holds weights of one `hidden`, `depth` and `layer_norm`, so a sweep that
+  # tunes any of them needs a checkpoint for each shape it can run (the sweep refuses one without). The activation has
+  # no weights, so every checkpoint loads into either; it only changes what the weights compute.
+  hidden: {target: config, kind: choice, values: [64, 128, 256], stages: all}
+  depth: {target: config, kind: choice, values: [2, 3], stages: all}
+  activation: {target: config, kind: choice, values: [tanh, silu], stages: all}
+  layer_norm: {target: config, kind: choice, values: [false, true], stages: all}
   bc_steps: {target: config, kind: int, low: 0, high: 10000, step: 500, stages: [level0-1-movement, level0-4-positional-primitives, level0-5-grenades]}
   # The cloning steps of the aim stage's own warm start (the aim stage's counterpart of bc_steps).
   aim_bc_steps: {target: config, kind: int, low: 0, high: 10000, step: 500, stages: [level0-2-aim]}

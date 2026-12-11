@@ -181,6 +181,11 @@ class TrainConfig(BaseModel):
 
     seed: int = 1
     hidden: int = Field(default=64, ge=1)
+    # The shape of the level-0 network. `depth` is the hidden layers of each head; `layer_norm` normalises each
+    # hidden layer before its activation. The defaults are the original network, so its checkpoints still load.
+    depth: int = Field(default=2, ge=1)
+    activation: Literal["tanh", "silu"] = "tanh"
+    layer_norm: bool = False
     # Behaviour cloning: steps (0 starts PPO from the random policy), scripted episodes, samples per step.
     bc_steps: int = Field(default=200, ge=0)
     bc_episodes: int = Field(default=64, ge=1)
@@ -427,21 +432,35 @@ def to_intent(obs: Observation, action: Any) -> IntentArrays:
     )
 
 
+def activation_function(name: str) -> Callable[[Any], Any]:
+    """The hidden-layer activation of the level-0 network by its config name."""
+    return linen.silu if name == "silu" else linen.tanh
+
+
 class Level0Net(linen.Module):
     """The level-0 actor-critic: features in; the mean of the move and view change, the choice logits, their
     log-std and the value out."""
 
     hidden: int
     initial_log_std: float = -1.5
+    depth: int = 2
+    activation: str = "tanh"
+    layer_norm: bool = False
+
+    def _head(self, x: Any) -> Any:
+        for _ in range(self.depth):
+            x = linen.Dense(self.hidden)(x)
+            if self.layer_norm:
+                x = linen.LayerNorm()(x)
+            x = activation_function(self.activation)(x)
+        return x
 
     @linen.compact
     def __call__(self, x: Any) -> tuple[Any, Any, Any, Any]:
-        actor = linen.tanh(linen.Dense(self.hidden)(x))
-        actor = linen.tanh(linen.Dense(self.hidden)(actor))
+        actor = self._head(x)
         mean = linen.Dense(GAUSSIAN)(actor)
         logits = linen.Dense(CHOICES)(actor)
-        critic = linen.tanh(linen.Dense(self.hidden)(x))
-        critic = linen.tanh(linen.Dense(self.hidden)(critic))
+        critic = self._head(x)
         value = linen.Dense(1)(critic)[..., 0]
         log_std = self.param("log_std", linen.initializers.constant(self.initial_log_std), (GAUSSIAN,))
         return mean, logits, log_std, value
@@ -615,7 +634,13 @@ class Trainer:
         self._scripted = ScriptedReference()
         self.config = config if config is not None else read_config(run_dir / CONFIG_NAME)
         c = self.config
-        self.net = Level0Net(hidden=c.hidden, initial_log_std=c.initial_log_std)
+        self.net = Level0Net(
+            hidden=c.hidden,
+            initial_log_std=c.initial_log_std,
+            depth=c.depth,
+            activation=c.activation,
+            layer_norm=c.layer_norm,
+        )
         self.bc_optimizer = optax.chain(optax.clip_by_global_norm(c.max_grad_norm), optax.adam(c.learning_rate))
         # Adam with a unit step: the step size of each iteration comes from `ppo_schedule`, so the optimiser
         # state (and every checkpoint) has the same shape whether or not the learning rate decays.

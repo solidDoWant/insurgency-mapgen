@@ -42,7 +42,7 @@ Determinism (`SPEC.md`, principle 2): the study uses a fixed sampler seed. Paral
 
 Each tunable setting has a range in `trainer/sweep_space.yaml`. The sweep never goes outside its range.
 
-Tuned freely (learning settings): learning rate, its decay length and final fraction, `rollout_episodes`, `ppo_epochs`, the PPO clip, `target_kl`, the entropy coefficient, `min_log_std` (the floor on the log-std of the move noise; "off" is one of its values) for the aim stage and every other stage with continuous actions, the discount and GAE values, `hidden`, `bc_steps`, and `bc_batch`.
+Tuned freely (learning settings): learning rate, its decay length and final fraction, `rollout_episodes`, `ppo_epochs`, the PPO clip, `target_kl`, the entropy coefficient (0, 0.001 or 0.01), the network's `depth` (2 or 3), `activation` (`tanh` or `silu`) and `layer_norm` (off or on), `min_log_std` (the floor on the log-std of the move noise; "off" is one of its values) for the aim stage and every other stage with continuous actions, the discount and GAE values, `hidden` (64, 128 or 256), `bc_steps`, and `bc_batch`.
 
 The sweep records each trial's entropy, KL, clip fraction and gradient norm in the trial table and shows them on the tuning page, so a collapse or an unstable update shows per setting. A series becomes one value per trial as its last value and its worst value over the trial (`docs/dev/sim-sweep.md`). The score, and so the winner, does not read them. The operator decided both on the tuning issue.
 

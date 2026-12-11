@@ -349,11 +349,15 @@ def test_an_unknown_setting_or_one_for_another_stage_is_refused(tmp_path: Path, 
         _chosen(tmp_path / "s", space, (name,))
 
 
-def _network_checkpoint(path: Path, hidden: int) -> None:
+def _network_checkpoint(path: Path, hidden: int, depth: int = 2, layer_norm: bool = False) -> None:
     import numpy as np  # noqa: PLC0415
     from flax import serialization  # noqa: PLC0415
 
-    params = {"params": {"Dense_0": {"kernel": np.zeros((5, hidden), np.float32), "bias": np.zeros(hidden)}}}
+    layer = {"kernel": np.zeros((5, hidden), np.float32), "bias": np.zeros(hidden)}
+    layers: dict[str, Any] = {f"Dense_{i}": layer for i in range(2 * depth + 3)}
+    if layer_norm:
+        layers.update({f"LayerNorm_{i}": {"scale": np.ones(hidden)} for i in range(2 * depth)})
+    params = {"params": layers}
     path.write_bytes(serialization.msgpack_serialize({"params": params, "step": 3}))
 
 
@@ -459,3 +463,57 @@ def test_a_resume_keeps_the_checkpoints_and_other_checkpoints_are_an_error(tmp_p
 
 def test_a_single_checkpoint_sweep_file_has_no_checkpoints_key() -> None:
     assert "checkpoints" not in json.loads(SweepConfig(stage=STAGE, base=BASE, checkpoint="x").to_json())
+
+
+SHAPE_SPACE = (
+    "schema: 1\nsettings:\n"
+    "  depth: {target: config, kind: choice, values: [2, 3], stages: all}\n"
+    "  layer_norm: {target: config, kind: choice, values: [false, true], stages: all}\n"
+    "  ppo_epochs: {target: config, kind: int, low: 1, high: 10, stages: all}\n"
+)
+
+
+def test_a_depth_that_differs_from_the_start_checkpoint_is_refused(tmp_path: Path) -> None:
+    space = tmp_path / "space.yaml"
+    space.write_text(SHAPE_SPACE, encoding="utf-8")
+    checkpoint = tmp_path / "start.msgpack"
+    _network_checkpoint(checkpoint, 64)
+    with pytest.raises(SweepError, match=r"depth=2.*depth=\[3\]"):
+        _chosen(tmp_path / "a", space, ("depth",), checkpoint=str(checkpoint))
+    _chosen(tmp_path / "b", space, ("ppo_epochs",), checkpoint=str(checkpoint))
+    deep = tmp_path / "deep.msgpack"
+    _network_checkpoint(deep, 64, depth=3)
+    with pytest.raises(SweepError, match=r"depth=3.*depth=\[2\]"):
+        _chosen(tmp_path / "c", space, ("ppo_epochs",), checkpoint=str(deep))
+
+
+def test_a_layer_norm_that_differs_from_the_start_checkpoint_is_refused(tmp_path: Path) -> None:
+    space = tmp_path / "space.yaml"
+    space.write_text(SHAPE_SPACE, encoding="utf-8")
+    plain = tmp_path / "plain.msgpack"
+    _network_checkpoint(plain, 64)
+    with pytest.raises(SweepError, match="layer_norm=off"):
+        _chosen(tmp_path / "a", space, ("layer_norm",), checkpoint=str(plain))
+    normed = tmp_path / "normed.msgpack"
+    _network_checkpoint(normed, 64, layer_norm=True)
+    with pytest.raises(SweepError, match="layer_norm=on"):
+        _chosen(tmp_path / "b", space, ("ppo_epochs",), checkpoint=str(normed))
+
+
+def test_a_network_shape_without_a_checkpoint_is_refused(tmp_path: Path) -> None:
+    space = tmp_path / "space.yaml"
+    space.write_text(SHAPE_SPACE, encoding="utf-8")
+    shallow = tmp_path / "shallow.msgpack"
+    _network_checkpoint(shallow, 64)
+    with pytest.raises(SweepError, match=r"depth=3, layer_norm=off.*no start checkpoint"):
+        _per_shape(tmp_path / "a", space, (str(shallow),), ("depth",))
+    deep = tmp_path / "deep.msgpack"
+    _network_checkpoint(deep, 64, depth=3)
+    _per_shape(tmp_path / "b", space, (str(shallow), str(deep)), ("depth",))
+    with pytest.raises(SweepError, match=r"layer_norm=on.*no start checkpoint"):
+        _per_shape(tmp_path / "c", space, (str(shallow), str(deep)), ("depth", "layer_norm"))
+
+
+def _per_shape(folder: Path, space: Path, paths: tuple[str, ...], names: tuple[str, ...]) -> SweepDriver:
+    config = SweepConfig(stage=STAGE, base=BASE, space=str(space), settings=names, checkpoints=paths)
+    return SweepDriver(folder, config, declaration=_declaration())
