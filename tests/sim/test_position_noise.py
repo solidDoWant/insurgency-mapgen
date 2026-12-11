@@ -95,3 +95,38 @@ def test_a_seen_enemy_is_observed_off_its_true_position_only_with_the_switch() -
     error = noisy[:, 1] - exact[:, 1]
     assert np.all(np.any(error != 0.0, axis=1))
     assert 3.0 < np.std(error) < 7.0
+
+
+def test_the_newest_heard_shot_is_published_for_the_view_only_with_the_switch() -> None:
+    agents = [AgentSpec(ATTACK, ((TARGET,),)), AgentSpec(DEFEND, ((SHOOTER,),))]
+    sim_map = corridor_map(sight=4)
+    init = lambda players: jnp.zeros((2, 3), jnp.float32)  # noqa: E731
+    teams = {ATTACK: JaxTeam(_record, init, jnp.float32(0)), DEFEND: JaxTeam(_record, init, jnp.float32(0))}
+
+    def run(noise: PositionNoise | None) -> JaxBatch:
+        batch = JaxBatch(
+            sim_map,
+            agents,
+            seed=5,
+            rounds=8,
+            time_limit=30.0,
+            hooks=(
+                JaxEngagement(["rifle"] * 2),
+                JaxPolicies(sim_map, teams, [TARGET], fire_perception=True, position_noise=noise),
+            ),
+            ends_on_arrival=False,
+        )
+        for _ in range(40):
+            batch.step()
+        return batch
+
+    assert "view_heard_tick" not in run(None).state
+    state = run(PositionNoise()).state
+    heard = np.asarray(state["view_heard_tick"])
+    assert (heard >= 0).any()
+    # Each agent heard the other one: the point is on the far side of its own position, near the shooter.
+    positions = np.asarray(state["positions"])
+    point = np.asarray(state["view_heard_point"])
+    gap = np.linalg.norm(point - positions[:, ::-1], axis=-1)
+    own_gap = np.linalg.norm(positions - positions[:, ::-1], axis=-1)
+    assert (gap[heard >= 0] < own_gap[heard >= 0]).all()

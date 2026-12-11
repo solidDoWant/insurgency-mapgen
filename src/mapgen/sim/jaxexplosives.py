@@ -25,9 +25,11 @@ from mapgen.sim.explosive_use import (
     NOTHING,
     PENDING,
     SMOKE,
+    VIEW_MEMORY,
     WAITING,
     ExplosiveSettings,
     flash_blinds,
+    remembered_view_point,
     stand_in_yaw,
     ticks,
     turned_view,
@@ -37,10 +39,6 @@ from mapgen.sim.jaxmotor import allowed_throws, idle_intents
 
 if TYPE_CHECKING:
     from mapgen.sim.jaxbatch import JaxBatch, State
-
-
-# Seconds an agent remembers where it last saw an enemy, for where it looks (interim, not read from the game).
-VIEW_MEMORY = 10.0
 
 
 class JaxExplosives(ExplosiveSettings):
@@ -56,8 +54,8 @@ class JaxExplosives(ExplosiveSettings):
         super().__init__(*args, **kwargs)
         self.policy_throws = policy_throws
         # With `view_turns`, the view the flash uses turns at the level-0 motor's standing turn limit toward the
-        # nearest enemy in sight, else where an enemy was last seen (`VIEW_MEMORY` seconds), else the move; the
-        # sight memory hook must publish the view (`JaxSightMemory(publish_view=True)`).
+        # nearest enemy in sight, else where an enemy was last seen or fire was heard (`VIEW_MEMORY` seconds), else
+        # the move; the sight memory hook must publish the view (`JaxSightMemory(publish_view=True)`).
         self.view_turns = view_turns
 
     def trace_key(self) -> Hashable:
@@ -178,8 +176,15 @@ class JaxExplosives(ExplosiveSettings):
         flash = self.features.flash
         if flash:
             if self.view_turns and "view_memory_tick" in core:
-                seen_ago = (tick - core["view_memory_tick"]) * TICK
-                remembered = (core["view_memory_tick"] >= 0) & (seen_ago <= VIEW_MEMORY)
+                point, remembered = remembered_view_point(
+                    jnp,
+                    tick,
+                    VIEW_MEMORY,
+                    seen_tick=core["view_memory_tick"],
+                    seen_point=core["view_memory_point"],
+                    heard_tick=core.get("view_heard_tick"),
+                    heard_point=core.get("view_heard_point"),
+                )
                 limit = jnp.radians(turning.turn_limit("stand").yaw) * TICK
                 yaw = turned_view(
                     jnp,
@@ -187,7 +192,7 @@ class JaxExplosives(ExplosiveSettings):
                     core["view_from"],
                     positions,
                     sight,
-                    point=core["view_memory_point"],
+                    point=point,
                     remembered=remembered,
                     max_turn=limit,
                 )
