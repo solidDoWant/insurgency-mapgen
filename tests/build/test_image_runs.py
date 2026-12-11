@@ -28,8 +28,8 @@ def test_image_push_runs_are_never_cancelled(path: Path) -> None:
 @pytest.mark.parametrize("path", IMAGE_RUNS, ids=lambda p: p.name)
 def test_image_run_timeouts_fit_a_cold_build(path: Path) -> None:
     text = path.read_text()
-    assert "timeout: 30m" in text
-    assert "pipeline: 1h" in text
+    assert "timeout: 1h\n" in text
+    assert "pipeline: 2h30m" in text
 
 
 @pytest.mark.parametrize("image", ["client", "compile", "builder"])

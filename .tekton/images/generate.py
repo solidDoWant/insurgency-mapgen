@@ -35,6 +35,8 @@ PIPELINE = '''\
       - name: source@@CA_WS@@
     tasks:
       - name: clone
+        # Same reason as the build: the clock includes the wait for a node.
+        timeout: 1h30m
         taskRef:
           resolver: cluster
           params:
@@ -53,8 +55,10 @@ PIPELINE = '''\
           - name: output
             workspace: source
       - name: build
-        # A cold build takes about 7 to 11 minutes, a cached one 2 to 3.
-        timeout: 30m
+        # A cold build takes about 7 to 11 minutes, a cached one 2 to 3. Tekton starts this clock
+        # when the TaskRun is created, so a wait for node resources counts against it (one wait
+        # used the whole 30 minutes and the build never ran): the limit is the work plus that wait.
+        timeout: 1h
         runAfter:
           - clone
         taskRef:
@@ -158,7 +162,7 @@ metadata:
     - name: target
       value: {target}
 {service_account}  timeouts:
-    pipeline: 1h
+    pipeline: 2h30m
   workspaces:
 {ca_workspace}    - name: source
       volumeClaimTemplate:
