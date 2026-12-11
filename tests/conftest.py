@@ -11,6 +11,7 @@ from functools import partial
 from pathlib import Path
 
 import pytest
+from _pytest.nodeid import NodeId
 from hypothesis import settings
 
 from mapgen.analyze.cache import cache_from_environment
@@ -19,6 +20,18 @@ from mapgen.corpus.manifest import MANIFEST_NAME, read_manifest
 from tests import compile_budget
 
 pytest_plugins = ["tests.worker_exit"]
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_finish(session: pytest.Session) -> None:
+    """Make `xdist_group` work: pytest reads a test's id from `_id`, but pytest-xdist writes the
+    group name into `_nodeid`, so without this every group is ignored and its tests spread over the workers.
+    """
+    for item in session.items:
+        grouped = getattr(item, "_nodeid", None)
+        if isinstance(grouped, str) and grouped != item.nodeid:
+            item._id = NodeId.parse(grouped)
+
 
 # Many tests compile the same JAX program again. A shared on-disk cache makes each compile happen once for
 # every test worker. The variables are read when JAX is first imported, so they are set here, before any test.

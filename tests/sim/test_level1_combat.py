@@ -8,6 +8,7 @@ from typing import Any
 
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.core import TICK
@@ -31,6 +32,9 @@ from mapgen.sim.level1env import (
 from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.settings import ROUND_SERVER, Concealment, HealthNoise, PositionNoise
 from tests.sim.test_level1env import _region_map, _tables
+
+# The three biggest files of their stage (2 to 3.5 GiB each) share one group, so no two run on the workers at once.
+pytestmark = pytest.mark.xdist_group("heavy-sim-files")
 
 MANY, RESPAWNS = 1, 2
 

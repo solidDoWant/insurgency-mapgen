@@ -16,6 +16,9 @@ import pytest
 from mapgen.report.dashboard import dashboard_html
 from mapgen.sim import exam_replays, level0env, regions, trainer
 
+# The three biggest files of their stage (2 to 3.5 GiB each) share one group, so no two run on the workers at once.
+pytestmark = pytest.mark.xdist_group("heavy-sim-files")
+
 CONFIG = """seed: 3
 hidden: 8
 bc_steps: 10
