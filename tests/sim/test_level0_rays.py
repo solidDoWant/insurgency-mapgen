@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -95,3 +97,29 @@ def test_the_ring_is_the_same_on_every_run() -> None:
 def test_a_ring_must_divide_into_its_refresh_parts() -> None:
     with pytest.raises(level0env.Level0EnvError):
         level0env.Level0Config(rays=6, ray_refresh=4)
+
+
+@pytest.mark.parametrize("refresh", [1, 2, 4])
+def test_a_decision_casts_only_the_rays_it_refreshes(refresh: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    casts: list[int] = []
+    real = rays.cast
+
+    def counting(*args: Any, **kwargs: Any) -> Any:
+        slots: Any = args[4] if len(args) > 4 else kwargs["slots"]
+        casts.append(int(slots.shape[-1]))
+        return real(*args, **kwargs)
+
+    config = level0env.Level0Config(batch=2, rays=N, ray_refresh=refresh)
+    state, _ = level0env.reset(jax.random.key(3), config)
+    monkeypatch.setattr(rays, "cast", counting)
+    with jax.disable_jit():
+        level0env.step(state, idle_intents(2))
+    assert casts
+    assert set(casts) == {N // refresh}
+
+
+@pytest.mark.parametrize("refresh", [1, 2, 4])
+def test_the_slots_cast_are_the_slots_refreshed(refresh: int) -> None:
+    for step in range(2 * refresh):
+        due = np.asarray(rays.due(rays.stride(N, refresh), refresh, step))
+        assert due.tolist() == np.flatnonzero(np.asarray(rays.refreshed(N, refresh, step))).tolist()
