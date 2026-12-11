@@ -84,3 +84,22 @@ def test_scroll_position_survives_a_redraw(browser: Browser, served: tuple[Path,
         (run / "exams.json").write_text(json.dumps({"exams": [_tie_exam()]}), encoding="utf-8")
         assert _wait(page, f"document.querySelector('main').getAttribute('data-revision') !== '{first}'")
         assert page.evaluate("window.scrollY") == 400
+
+
+def test_charts_stay_drawn_when_a_refresh_returns_a_page_without_them(
+    browser: Browser, served: tuple[Path, str]
+) -> None:
+    _run, url = served
+    with browser.open(f"{url}/stage-{NAME}.html", 1280, 800) as page:
+        drawn = page.evaluate(
+            "document.querySelector('main').insertAdjacentHTML('beforeend', '<svg></svg>');"
+            "document.querySelectorAll('main svg').length"
+        )
+        assert drawn > 0
+        # The next refresh gets a page with a new revision and no charts, as a half-read run folder would give.
+        page.evaluate(
+            "const real = window.fetch; window.fetch = (u, o) => String(u).includes('/api/') ? real(u, o) : "
+            "Promise.resolve(new Response('<main data-revision=\"broken\"><p>empty</p></main>'))"
+        )
+        assert _wait(page, "document.getElementById('live-failed') !== null")
+        assert page.evaluate("document.querySelectorAll('main svg').length") == drawn

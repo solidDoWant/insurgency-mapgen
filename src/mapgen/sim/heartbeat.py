@@ -27,6 +27,13 @@ FRESH_SECONDS: Final = 60.0  # a heartbeat older than this means the trainer is 
 FINISHED: Final = "finished"
 
 
+def write_bytes_atomic(path: Path, data: bytes) -> None:
+    """Write a file so a reader sees the old or the new content, never a half-written one."""
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_bytes(data)
+    temporary.replace(path)
+
+
 def _write(path: Path, document: dict[str, Any]) -> None:
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(json.dumps(document, sort_keys=True, indent=2) + "\n", encoding="utf-8")

@@ -14,6 +14,7 @@ from mapgen.report import live, site
 from mapgen.sim.curriculum import CURRICULUM, LEVEL0_AIM, LEVEL0_MOVEMENT, ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.curriculum_trainer import CurriculumError, CurriculumTrainer, checkpoint_path
 from mapgen.sim.features import CurriculumStage
+from mapgen.sim.heartbeat import write_bytes_atomic
 
 EVERY = 2
 THRESHOLD = 0.8
@@ -685,3 +686,21 @@ def test_a_stage_hands_over_without_the_programs_it_compiled(tmp_path: Path) -> 
     assert one.cached_at_start == [0]
     assert program._cache_size() == 0  # type: ignore[attr-defined]
     assert two.cached_at_start == [0]
+
+
+def test_run_files_are_written_without_a_visible_partial_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    target = tmp_path / "exams.json"
+    target.write_bytes(b'{"old": 1}')
+    real = Path.write_bytes
+    direct: list[Path] = []
+
+    def spy(self: Path, data: Any) -> int:
+        if self == target:
+            direct.append(self)
+        return real(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", spy)
+    write_bytes_atomic(target, b'{"new": 2}')
+    assert target.read_bytes() == b'{"new": 2}'
+    assert not direct
+    assert not (tmp_path / "exams.json.tmp").exists()
