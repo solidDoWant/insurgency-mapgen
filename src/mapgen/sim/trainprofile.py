@@ -12,9 +12,12 @@ depend on the machine, so they go to standard output only and never into a run f
 
 from __future__ import annotations
 
+import contextlib
+import gc
+import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +25,18 @@ import jax
 
 from mapgen.sim import level0env
 from mapgen.sim.trainer import TrainConfig, Trainer, device_usage
+
+
+@contextlib.contextmanager
+def _phase(name: str) -> Iterator[None]:
+    """Log the start and the seconds of one setup or timing phase to standard error."""
+    print(f"train-profile: {name} ...", file=sys.stderr, flush=True)
+    began = time.perf_counter()
+    try:
+        yield
+    finally:
+        print(f"train-profile: {name} done in {time.perf_counter() - began:.1f} s", file=sys.stderr, flush=True)
+        gc.collect()  # frees the phase's batches and results before the next phase allocates
 
 
 def _seconds(run: Callable[[], Any], repeat: int) -> float:
@@ -57,10 +72,12 @@ def profile(config: TrainConfig, steps: int) -> dict[str, Any]:
     runs, one fused call), then each part runs on a batch made for it that is dropped before the next part.
     The device's peak is then the trainer's, not the sum of every part's buffers.
     """
-    trainer = _build(config)
+    with _phase("trainer build (regions, nav, region cache read)"):
+        trainer = _build(config)
     base = jax.random.key(config.seed + 1)
-    state, _, _ = trainer.train_steps(trainer._initial(), base, 2)  # the warm-start step and one iteration
-    jax.block_until_ready(state.params)  # type: ignore[no-untyped-call]
+    with _phase("warm start and compile step"):
+        state, _, _ = trainer.train_steps(trainer._initial(), base, 2)  # the warm-start step and one iteration
+        jax.block_until_ready(state.params)  # type: ignore[no-untyped-call]
 
     def eager() -> Any:
         s = state
@@ -69,24 +86,40 @@ def profile(config: TrainConfig, steps: int) -> dict[str, Any]:
             e, o = level0env.reset(k_r, trainer.env)
             p, os, _ = trainer._ppo_step(s.params, s.opt_state, e, o, k_p)
             s = type(s)(p, os, s.step + 1)
+            del e, o  # the next reset must not allocate while this batch is alive
         return s.params
 
-    fused = _seconds(lambda: trainer.train_steps(state, base, steps)[0].params, 1)
-    single = _seconds(eager, 1)
+    with _phase("timing: steps in one call"):
+        fused = _seconds(lambda: trainer.train_steps(state, base, steps)[0].params, 1)
+    single: float | None
+    with _phase("timing: one call per step"):
+        try:
+            single = _seconds(eager, 1)
+        except jax.errors.JaxRuntimeError as error:
+            if "RESOURCE_EXHAUSTED" not in str(error):
+                raise
+            # The fused rate is the one that matters; the per-step rate is dropped when it does not fit.
+            print("train-profile: one call per step ran out of device memory; its rate is null", file=sys.stderr)
+            single = None
 
     key = jax.random.key(config.seed + 2)
     k_reset, k_play = jax.random.split(key)
     params, opt_state = state.params, state.opt_state
     reset = jax.jit(lambda k: level0env.reset(k, trainer.env))
-    parts = {"reset": _seconds(lambda: reset(k_reset), steps)}
+    with _phase("timing: reset"):
+        parts = {"reset": _seconds(lambda: reset(k_reset), steps)}
     held = [reset(k_reset)]  # a list, so the batch can be dropped while the timed lambdas stay valid
     collect = jax.jit(trainer._collect)
-    parts["rollout"] = _seconds(lambda: collect(params, *held[0], k_play), steps)
-    parts["iteration"] = _seconds(lambda: trainer._ppo_step(params, opt_state, *held[0], k_play), steps)
-    _, _, logged = trainer._ppo_step(params, opt_state, *held[0], k_play)
+    with _phase("timing: rollout"):
+        parts["rollout"] = _seconds(lambda: collect(params, *held[0], k_play), steps)
+    with _phase("timing: iteration"):
+        parts["iteration"] = _seconds(lambda: trainer._ppo_step(params, opt_state, *held[0], k_play), steps)
+        _, _, logged = trainer._ppo_step(params, opt_state, *held[0], k_play)
     held.clear()  # the batch is not needed by the parts that follow
-    parts["log_pull"] = _seconds(lambda: {k: float(v) for k, v in logged.items()}, steps)
-    parts["checkpoint_bytes"] = _seconds(lambda: trainer.state_bytes(state), max(1, steps // 10))
+    with _phase("timing: log pull"):
+        parts["log_pull"] = _seconds(lambda: {k: float(v) for k, v in logged.items()}, steps)
+    with _phase("timing: checkpoint bytes"):
+        parts["checkpoint_bytes"] = _seconds(lambda: trainer.state_bytes(state), max(1, steps // 10))
     parts["advantages_and_updates"] = max(parts.pop("iteration") - parts["rollout"], 0.0)
     samples = config.rollout_episodes * trainer.env.steps
     return {
@@ -94,7 +127,7 @@ def profile(config: TrainConfig, steps: int) -> dict[str, Any]:
         "seconds_per_part": {name: round(value, 6) for name, value in sorted(parts.items())},
         "steps_per_second": round(steps / fused, 3),
         "samples_per_second": round(steps * samples / fused, 1),
-        "one_call_per_step_steps_per_second": round(steps / single, 3),
+        "one_call_per_step_steps_per_second": None if single is None else round(steps / single, 3),
         "device": f"{jax.devices()[0].platform}: {jax.devices()[0].device_kind}",
         **device_usage(),
     }

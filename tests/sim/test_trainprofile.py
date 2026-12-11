@@ -195,3 +195,38 @@ def test_the_profile_command_passes_the_region_cache_to_the_setup(
     monkeypatch.setattr(trainprofile, "profile", profile)
     assert main(["sim", "train-profile", "--config", str(config)]) == 0
     assert caches == [str(tmp_path / "regions")]
+
+
+def test_the_profile_logs_each_setup_phase_to_standard_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text(CONFIG, encoding="utf-8")
+    assert main(["sim", "train-profile", "--config", str(config), "--steps", "2"]) == 0
+    captured = capsys.readouterr()
+    lines = captured.err.splitlines()
+    for phase in (
+        "trainer build",
+        "warm start and compile step",
+        "timing: steps in one call",
+        "timing: one call per step",
+        "timing: rollout",
+    ):
+        assert any(line.startswith("train-profile: ") and phase in line and " done in " in line for line in lines)
+    assert all(json.loads(line) for line in captured.out.splitlines())
+
+
+def test_a_new_batch_of_episodes_is_made_only_when_no_other_is_alive(monkeypatch: pytest.MonkeyPatch) -> None:
+    episodes = 7  # a leading size no other array of the trainer has
+    config = TrainConfig(seed=3, hidden=8, bc_steps=2, rollout_episodes=episodes, episode_seconds=1.0)
+    real = level0env.reset
+    alive: list[int] = []
+
+    def watched(key: Any, env: Any) -> Any:
+        alive.append(len([a for a in jax.live_arrays() if a.shape[:1] == (episodes,)]))  # type: ignore[no-untyped-call]
+        return real(key, env)
+
+    monkeypatch.setattr(level0env, "reset", watched)
+    trainprofile.profile(config, 3)
+    assert len(alive) >= 3  # the one-call-per-step timing makes a batch for each step
+    assert max(alive) == 0
