@@ -47,7 +47,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import hullfield, hullroutes, jaxcache, level0guns, rays, target_styles
+from mapgen.sim import hullfield, hullroutes, jaxcache, level0guns, level0recoil, rays, target_styles
 from mapgen.sim.core import TICK
 from mapgen.sim.curriculum import LEVEL0_STAGE, TERRAIN_KINDS
 from mapgen.sim.features import CurriculumStage
@@ -363,12 +363,15 @@ class Level0State(NamedTuple):
     gun: Any = None
     gun_table: Any = None
     gun_unlimited: Any = None
+    # The learner's recoil (`mapgen.sim.level0recoil`) and the weapon's recoil table (shared); None with `guns` off.
+    recoil: Any = None
+    recoil_table: Any = None
 
 
 # The fields of `Level0State` that hold one table per map, shared by every episode of the batch: an episode reads
 # its own map's rows through `map_id`. They have no batch axis, so copying them into each episode (and into each
 # redraw of a setup) does not scale the cost of a reset with the batch.
-SHARED_FIELDS: Final = ("visible", "sight", "hull_heights", "gun_table")
+SHARED_FIELDS: Final = ("visible", "sight", "hull_heights", "gun_table", "recoil_table")
 # The `in_axes` / `out_axes` of a `jax.vmap` over the episodes of a `Level0State`.
 EPISODE_AXES: Final[Any] = Level0State._make(None if name in SHARED_FIELDS else 0 for name in Level0State._fields)
 
@@ -981,7 +984,13 @@ def _gun_fields(config: Level0Config) -> dict[str, Any]:
     if config.guns == "off":
         return {}
     tables, gun = level0guns.initial(level0guns.learner_gun(config.weapon, config.gun), config.batch)
-    return {"gun": gun, "gun_table": tables, "gun_unlimited": jnp.full(config.batch, config.guns == "aim", jnp.bool_)}
+    return {
+        "gun": gun,
+        "gun_table": tables,
+        "gun_unlimited": jnp.full(config.batch, config.guns == "aim", jnp.bool_),
+        "recoil": level0recoil.initial(config.batch),
+        "recoil_table": level0recoil.table_of(config.weapon),
+    }
 
 
 def _taught(intent: IntentArrays, primitives: jax.Array, slides: jax.Array) -> IntentArrays:
@@ -1133,8 +1142,20 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
     present = jnp.ones(2, jnp.bool_)
     nowhere = jnp.zeros(3, jnp.float32)
     no_walk = jnp.bool_(False)
+    held = _held_back(learner, applied, lag, state.dt)
+    if state.recoil is not None:
+        # This step's bullets leave off the view by the aim punch of the earlier rounds and the weapon's spread.
+        held = held._replace(
+            punch=level0recoil.bullets_off(
+                state.recoil_table,
+                state.recoil,
+                jax.random.fold_in(k_learner, 7),
+                applied.crouch,
+                jnp.linalg.norm(state.velocity),
+            )
+        )
     learner = motor_step(
-        _held_back(learner, applied, lag, state.dt),
+        held,
         applied,
         now,
         state.dt,
@@ -1215,7 +1236,9 @@ def _play_step(
             sees=visible & state.has_target,
             key=k_gun,
         )
-        kick = level0guns.view_kick(shots)
+        recoil, kick = level0recoil.after_shots(
+            state.recoil_table, state.recoil, shots, jax.random.fold_in(k_gun, 7), state.dt
+        )
         learner = learner._replace(
             yaw=learner.yaw + kick[0], pitch=learner.pitch + kick[1], fired=learner.fired & (shots > 0)
         )
@@ -1249,6 +1272,7 @@ def _play_step(
         velocity=velocity,
         view_rate=view_rate.astype(jnp.float32),
         gun=gun,
+        recoil=recoil if gun is not None else None,
     )
     new = _remember(new, seen)
     return (
@@ -1564,7 +1588,7 @@ def _draw(key: jax.Array, config: Level0Config, buckets: jax.Array) -> tuple[Lev
         primitives=jnp.full(batch, config.primitives, jnp.bool_),
         slides=jnp.full(batch, config.stage.features.slide, jnp.bool_),
         map_id=map_id,
-        motors=motors,
+        motors=motors if config.guns == "off" else motors._replace(punch=jnp.zeros((batch, 2, 2), jnp.float32)),
         route=route,
         route_arc=arc,
         progress=jnp.zeros(batch, jnp.int32),

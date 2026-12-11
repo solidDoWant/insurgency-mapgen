@@ -12,7 +12,6 @@ import pytest
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxguns import NONE
 from mapgen.sim.level0env import Level0Config, Level0EnvError, reset, scripted_policy, step
-from mapgen.sim.level0guns import view_kick
 from mapgen.sim.trainer import FEATURES, features
 
 NO_ERROR = {
@@ -127,10 +126,6 @@ def test_a_gun_run_twice_gives_the_same_bytes() -> None:
         return b"".join(np.asarray(x).tobytes() for _, r in played for x in jax.tree.leaves(r.state.gun))
 
     assert digest() == digest()
-
-
-def test_the_view_has_no_recoil_kick_yet() -> None:
-    assert np.asarray(view_kick(5)).tolist() == [0.0, 0.0]
 
 
 @pytest.mark.parametrize(

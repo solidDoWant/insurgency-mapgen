@@ -190,6 +190,9 @@ class MotorState(NamedTuple):
     slide_since: Any  # when the last slide began, NaN for none yet
     slide_origin: Any  # 3: where it began
     slide_ends: Any  # when the last slide ends (`NEVER` before the first)
+    # 2: yaw and pitch, in degrees, that turn the bullets away from the view (a gun's aim punch and spread); None for a
+    # bot whose bullets go along its view
+    punch: Any = None
 
 
 def slide_distance(elapsed: Any) -> jax.Array:
@@ -410,6 +413,7 @@ def motor_step(  # noqa: PLR0915, PLR0917
     # Every aimer, scripted or learned, turns within the same human limit for its state.
     stance = jnp.where(intent.crouch, _CROUCH, 0)
     limit = view_limit(stance, step_length > 0.0, sprinting, state.turn_rate, dt)
+    bullets = jnp.zeros(2, jnp.float32) if state.punch is None else state.punch
     if intent.view_change is None:
         yaw_l, pitch_l = look_at(new, lagged_point(track_times, track_points, now - state.tracking_lag))
         yaw_t, pitch_t = look_at(new, target)
@@ -417,7 +421,9 @@ def motor_step(  # noqa: PLR0915, PLR0917
         dpitch = jnp.clip(pitch_l + error[1] - state.pitch, -limit[1], limit[1])
         yaw = jnp.where(turning, state.yaw + dyaw, state.yaw)
         pitch = jnp.where(turning, state.pitch + dpitch, state.pitch)
-        on_target = turning & (hit_box_offset(_wrap(yaw_t - yaw), pitch_t - pitch, distance) <= 1.0)
+        on_target = turning & (
+            hit_box_offset(_wrap(yaw_t - yaw - bullets[0]), pitch_t - pitch - bullets[1], distance) <= 1.0
+        )
         # A pie-corner with nothing to aim at looks along the way.
         path_yaw, _ = look_at(pos, new)
         moved = jnp.any(new != pos)
@@ -433,7 +439,10 @@ def motor_step(  # noqa: PLR0915, PLR0917
         yaw = state.yaw + change[0]
         pitch = state.pitch + change[1]
         on_target = turning & (
-            hit_box_offset(_wrap(yaw_t - (yaw + error[0])), pitch_t - (pitch + error[1]), distance) <= 1.0
+            hit_box_offset(
+                _wrap(yaw_t - (yaw + error[0] + bullets[0])), pitch_t - (pitch + error[1] + bullets[1]), distance
+            )
+            <= 1.0
         )
     return MotorState(
         position=new,
@@ -461,6 +470,7 @@ def motor_step(  # noqa: PLR0915, PLR0917
         slide_since=slide_since.astype(jnp.float32),
         slide_origin=slide_origin,
         slide_ends=slide_ends.astype(jnp.float32),
+        punch=state.punch,
     )
 
 
