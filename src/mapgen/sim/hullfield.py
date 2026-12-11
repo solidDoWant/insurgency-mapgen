@@ -668,26 +668,39 @@ _SHARED: Final = ((0, 3), (3, 4), (4, 5), (6, 6))
 _OWN: Final = (1, 2, 5)
 
 
-def _both_moves(grid: tuple[Any, ...], start: Any, end: Any, height: Any) -> tuple[jax.Array, jax.Array]:
-    """`hull_move` and `_split_move` (`SUBSTEPS` parts) from `start` toward `end`, with each footprint the two
-    share tested once: 17 footprints, not 21."""
-    delta = end[:2] - start[:2]
-    part = delta / SUBSTEPS
-    whole_tries = _tries(start, delta)
+def _whole_move(grid: tuple[Any, ...], start: Any, end: Any, height: Any) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """`hull_move` from `start` toward `end`, with whether each of its tries fits and its floor, which the
+    split move's first part reuses (`_split_rest`)."""
+    tries = _tries(start, end[:2] - start[:2])
+    ok, floor = jax.vmap(lambda xy: _fits(grid, start[2], xy, height, STEP_HEIGHT))(tries)
+    return _picked(start, tries, ok, floor), ok, floor
+
+
+def _split_rest(grid: tuple[Any, ...], start: Any, end: Any, height: Any, tested: tuple[Any, Any]) -> jax.Array:
+    """`_split_move` (`SUBSTEPS` parts) from `start` toward `end`, given whether each of the whole move's tries
+    fits and its floor (`tested`, from `_whole_move`): the first part tests only the footprints the whole move
+    did not, 10 footprints, not 14."""
+    ok, floor = tested
+    part = (end[:2] - start[:2]) / SUBSTEPS
     first_tries = _tries(start, part)
-    tested = jnp.concatenate([whole_tries, first_tries[jnp.array(_OWN)]])
-    ok, floor = jax.vmap(lambda xy: _fits(grid, start[2], xy, height, STEP_HEIGHT))(tested)
+    own_ok, own_floor = jax.vmap(lambda xy: _fits(grid, start[2], xy, height, STEP_HEIGHT))(
+        first_tries[jnp.array(_OWN)]
+    )
     order = [0] * len(first_tries)
     for mine, theirs in _SHARED:
         order[mine] = theirs
     for k, mine in enumerate(_OWN):
-        order[mine] = len(whole_tries) + k
+        order[mine] = ok.shape[0] + k
     pick = jnp.array(order)
-    whole = _picked(start, whole_tries, ok[: len(whole_tries)], floor[: len(whole_tries)])
-    here = _picked(start, first_tries, ok[pick], floor[pick])
+    here = _picked(start, first_tries, jnp.concatenate([ok, own_ok])[pick], jnp.concatenate([floor, own_floor])[pick])
     for _ in range(SUBSTEPS - 1):
         here = _move_by(grid, here, part, height)
-    return whole, here
+    return here
+
+
+# The share of a batch's bots whose split move runs in the usual case: in a GPU profile of level-0 training about
+# a fifth of the bots were blocked in each step. A step with more blocked bots runs the split move for every bot.
+_SPLIT_SHARE: Final = 0.25
 
 
 def hull_move_substeps(grid: tuple[Any, ...], start: Any, end: Any, height: Any, substeps: int = SUBSTEPS) -> jax.Array:
@@ -715,17 +728,36 @@ def hull_moves(  # noqa: PLR0917
     map `map_ids[i]`'s field (`floors`, `free`, origin `origins[i]`). The `active` bots whose whole move did not
     reach its end take the `SUBSTEPS` split move; the others keep the whole move.
 
-    Every bot computes both moves and keeps one. On the GPU this is one pass of fused kernels a tick: splitting
-    only the blocked bots needs a loop whose condition goes to the host on every pass, and in a GPU profile of
-    level-0 training about a fifth of the bots were blocked in each step, so the loop ran about ten passes. Each
-    bot ends where `hull_move_substeps` alone puts it, whatever the other bots do."""
+    Every bot makes the whole move. The split move runs for a fixed number of rows (`_SPLIT_SHARE` of the
+    bots), filled with the blocked bots, so its footprints are not tested for the bots that throw it away; a step
+    with more blocked bots runs it for every bot. Both are one pass of fused kernels with no device loop: a loop's
+    condition goes to the host on every pass on a GPU. Each bot ends where `hull_move_substeps` alone puts it,
+    whatever the other bots do."""
+    bots = starts.shape[0]
 
-    def both(m: Any, origin: Any, start: Any, end: Any, height: Any) -> tuple[jax.Array, jax.Array]:
-        grid = (floors, free, origin, m)
-        return _both_moves(grid, start, end, height)
+    def whole(m: Any, origin: Any, start: Any, end: Any, height: Any) -> tuple[jax.Array, jax.Array, jax.Array]:
+        return _whole_move((floors, free, origin, m), start, end, height)
 
-    moved, stepped = jax.vmap(both)(map_ids, origins, starts, ends, heights)
+    moved, ok, floor = jax.vmap(whole)(map_ids, origins, starts, ends, heights)
     blocked = active & (jnp.linalg.norm(moved[:, :2] - ends[:, :2], axis=-1) > _FREE_SLACK)
+
+    def split(m: Any, origin: Any, move: tuple[Any, Any, Any], tested: tuple[Any, Any]) -> jax.Array:
+        return _split_rest((floors, free, origin, m), *move, tested)
+
+    rows = max(1, math.ceil(bots * _SPLIT_SHARE))
+
+    def few() -> jax.Array:
+        # Rows past the blocked bots repeat bot 0: each computes the same place, and only a blocked bot keeps it.
+        picked = jnp.nonzero(blocked, size=rows, fill_value=0)[0]
+        args = (map_ids, origins, (starts, ends, heights), (ok, floor))
+        some: jax.Array = moved.at[picked].set(jax.vmap(split)(*jax.tree.map(lambda a: a[picked], args)))
+        return some
+
+    def every() -> jax.Array:
+        stepped: jax.Array = jax.vmap(split)(map_ids, origins, (starts, ends, heights), (ok, floor))
+        return stepped
+
+    stepped = jax.lax.cond(jnp.sum(blocked) <= rows, few, every)
     result: jax.Array = jnp.where(blocked[:, None], stepped, moved)
     return result
 
