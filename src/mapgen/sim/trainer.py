@@ -81,6 +81,7 @@ from mapgen.analyze.output import dumps
 from mapgen.report.episode_schema import LIGHT_SCHEMA
 from mapgen.sim import episode_record, level0env, movementexam, setuptiming
 from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVEMENT, MOVEMENT_REWARD
+from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, PIE_CORNER, IntentArrays, idle_intents
 from mapgen.sim.level0env import TARGET, Level0Config, Observation, Policy
 from mapgen.sim.level0exam import exam_config
@@ -580,6 +581,7 @@ class Trainer:
     def __init__(self, run_dir: Path, config: TrainConfig | None = None, *, lr_decay: int | None = None) -> None:
         """`lr_decay`: the stage's own learning-rate decay length in PPO iterations (None: the config's shared one)."""
         self.run_dir = run_dir
+        self._scripted = ScriptedReference()
         self.config = config if config is not None else read_config(run_dir / CONFIG_NAME)
         c = self.config
         self.net = Level0Net(hidden=c.hidden, initial_log_std=c.initial_log_std)
@@ -1003,14 +1005,13 @@ class Trainer:
             replay = played if split == "training" else replay
             entry[split] = {
                 "policy": self._score(played),
-                "scripted": self._score(self._play(level0env.scripted_policy, split == "holdout")),
+                "scripted": self._scripted.get(split, self._scripted_scores, split == "holdout"),
             }
             if self.config.stage == "movement":
                 env = replace(self._env(self.config.exam_episodes), holdout=split == "holdout")
-                for who, mover in (("policy", policy), ("scripted", level0env.scripted_policy)):
-                    entry[split][who].update(
-                        movementexam.sit(mover, env, self.config.exam_seed, holdout=split == "holdout")
-                    )
+                entry[split]["policy"].update(
+                    movementexam.sit(policy, env, self.config.exam_seed, holdout=split == "holdout")
+                )
         warm = next((e for e in exams if e["step"] == self.config.bc_steps), None)
         entry["improved_over_warm_start"] = (
             None
@@ -1019,6 +1020,14 @@ class Trainer:
         )
         assert replay is not None
         return entry, replay
+
+    def _scripted_scores(self, holdout: bool) -> dict[str, float]:
+        """The scripted controller's exam scores; they do not depend on the policy, so an exam computes them once."""
+        scores = self._score(self._play(level0env.scripted_policy, holdout))
+        if self.config.stage == "movement":
+            env = replace(self._env(self.config.exam_episodes), holdout=holdout)
+            scores.update(movementexam.sit(level0env.scripted_policy, env, self.config.exam_seed, holdout=holdout))
+        return scores
 
     def _stage_name(self) -> str:
         """The curriculum sub-stage this run trains, by the name `stages.json` gives it."""
