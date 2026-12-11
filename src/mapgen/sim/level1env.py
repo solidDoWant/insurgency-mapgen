@@ -203,6 +203,13 @@ class Observation(NamedTuple):
     # showing of the true value. With `Level1Config.health_noise` off, the belief is the true health and the age 0.
     health: Any
     health_age: Any
+    # R x L x `SLOTS`: the last gunshots the learner heard, newest first (`mapgen.sim.fireperception`): the seconds
+    # since each, its noisy bearing in degrees (+x is 0, +y is 90, in the map frame) and its noisy distance.
+    # The shooter is never given. An empty slot holds 0 in all three and false in `heard_known`.
+    heard_ago: Any
+    heard_bearing: Any
+    heard_distance: Any
+    heard_known: Any
 
 
 class StepInfo(NamedTuple):
@@ -438,7 +445,24 @@ class Level1Env:
             enemy_known=remembered["enemy_known"],
             enemy_in_sight=remembered["enemy_in_sight"],
             **self._health_reading(players, alive),
+            **self._heard_fire(team),
         )
+
+    def _heard_fire(self, team: int) -> dict[str, Any]:
+        """The heard-fire slots of `team`'s players, from the buffers of the fire perception hook."""
+        own = self.batch.hook_state[0]
+        time = np.asarray(own[f"perceived.heard_time.{team}"], np.float32)
+        known = ~np.isnan(time)
+
+        def zero(values: Any) -> Any:
+            return jnp.asarray(np.where(known, values, 0.0).astype(np.float32))
+
+        return {
+            "heard_ago": zero(float(self.batch.time) - time),
+            "heard_bearing": zero(np.asarray(own[f"perceived.heard_yaw.{team}"])),
+            "heard_distance": zero(np.asarray(own[f"perceived.heard_distance.{team}"])),
+            "heard_known": jnp.asarray(known),
+        }
 
     def _health_reading(self, players: np.ndarray[Any, Any], alive: np.ndarray[Any, Any]) -> dict[str, Any]:
         """The health of `players` as each believes it, and the seconds since its last showing."""

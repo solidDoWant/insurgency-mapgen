@@ -338,3 +338,46 @@ def test_a_dead_bot_reads_no_health() -> None:
     env = _env(MANY)
     _kill_first_learner(env)
     assert (np.asarray(env.observation().health)[:, 0] == 0.0).all()
+
+
+def _hear(env: Level1Env, listener: int, *, heard_at: float, bearing: float, distance: float) -> None:
+    """Stand in for the fire perception hook: the learner `listener` heard one shot (in every round)."""
+    own = env.batch.hook_state[0]
+    for name, value in (("heard_time", heard_at), ("heard_yaw", bearing), ("heard_distance", distance)):
+        key = f"perceived.{name}.{LEARNER_TEAM}"
+        buffer = np.full(np.shape(own[key]), np.nan, np.float32)
+        buffer[:, listener, 0] = value
+        own[key] = buffer
+
+
+def test_a_learner_gets_the_shots_it_heard_with_their_age_and_noisy_place() -> None:
+    env = _env(MANY)
+    env.play(None, seconds=1.0)
+    _hear(env, 1, heard_at=env.time - 0.5, bearing=-90.0, distance=700.0)
+    obs = env.observation()
+    known = np.asarray(obs.heard_known)
+    assert known[:, 1, 0].all()
+    assert not known[:, 1, 1:].any()
+    assert not known[:, 0].any()
+    assert np.allclose(np.asarray(obs.heard_ago)[:, 1, 0], 0.5, atol=0.11)
+    assert np.allclose(np.asarray(obs.heard_bearing)[:, 1, 0], -90.0)
+    assert np.allclose(np.asarray(obs.heard_distance)[:, 1, 0], 700.0)
+    assert (np.asarray(obs.heard_ago)[~known] == 0.0).all()
+    assert (np.asarray(obs.heard_bearing)[~known] == 0.0).all()
+
+
+def test_nobody_has_heard_a_shot_before_any_is_fired() -> None:
+    env = _env(MANY)
+    assert not np.asarray(env.observation().heard_known).any()
+
+
+def test_a_learner_hears_the_gunfire_of_a_fight() -> None:
+    env = _env(MANY, opponents="shooting")
+    heard = []
+    for _ in range(150):
+        env.step(None)
+        heard.append(env.observation())
+    known = np.stack([np.asarray(o.heard_known) for o in heard])
+    assert known.any()
+    ago = np.stack([np.asarray(o.heard_ago) for o in heard])
+    assert (ago[known] <= 5.0 + 1e-3).all()
