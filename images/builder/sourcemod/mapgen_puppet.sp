@@ -130,6 +130,11 @@
 // CINSWeapon::FindMuzzle without eye data gave the eye and +x for a puppet: muzzleposition reads as an
 // offset from the eye and muzzleangles as the bullets' angles, both zero in a command the plugin queues.
 #define USERCMD_MUZZLE_ANGLES 112
+// random_seed (64) seeds the spread draw of the shot (SharedRandomFloat). The server's
+// ReadUsercmd (server_srv.so, sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483,
+// 0x366709) sets it for each network command to MD5_PseudoRandom(command_number) & 0x7fffffff and
+// stores it at this offset; a command of an aim-distance try does the same, so each shot draws its own spread.
+#define USERCMD_RANDOM_SEED 64
 
 #define INS_ATTACK1 (1 << 0)
 #define INS_DUCK (1 << 2)
@@ -270,8 +275,10 @@ Handle g_forceChangeTeam = null;
 Handle g_processUsercmds = null;
 // CINSWeapon::FindMuzzle: where the bullets of a weapon leave from and which way they go.
 Handle g_findMuzzle = null;
+// MD5_PseudoRandom(unsigned int): the random seed a network client's command gets from its number.
+Handle g_md5PseudoRandom = null;
 // The user command each puppet gets every frame; the game copies it, so it stays zero except for
-// the command number and tick written before each call.
+// the command number, tick, random seed and aim written before each call.
 char g_userCmd[USERCMD_BYTES];
 int g_commandNumber = 0;
 
@@ -516,6 +523,13 @@ public void OnPluginStart()
             PrepSDKCall_AddParameter(SDKType_PlainOldData, SDKPass_Plain);
             g_forceChangeTeam = EndPrepSDKCall();
         }
+        StartPrepSDKCall(SDKCall_Static);
+        if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "MD5_PseudoRandom"))
+        {
+            PrepSDKCall_AddParameter(SDKType_PlainOldData, SDKPass_Plain);
+            PrepSDKCall_SetReturnInfo(SDKType_PlainOldData, SDKPass_Plain);
+            g_md5PseudoRandom = EndPrepSDKCall();
+        }
         StartPrepSDKCall(SDKCall_Player);
         if (PrepSDKCall_SetFromConf(conf, SDKConf_Signature, "CBasePlayer::ProcessUsercmds"))
         {
@@ -537,6 +551,10 @@ public void OnPluginStart()
         }
         DamagePrepare(conf);
         delete conf;
+    }
+    if (g_md5PseudoRandom == null)
+    {
+        LogError("Could not prepare MD5_PseudoRandom: each user command takes its command number as its random seed");
     }
     if (g_findMuzzle == null)
     {

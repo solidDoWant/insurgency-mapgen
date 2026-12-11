@@ -489,6 +489,8 @@ bool g_tryAimSights[MEASURE_MAX_TRIES];
 int g_rangeSide = 1;
 int g_rangeFireStance = 0;
 float g_rangeFireSpeed = 0.0;
+// The eye at the last trigger press, read before the command moves the puppet: where the bullet leaves from.
+float g_rangeFireEye[3];
 int g_rangeFireSights = 0;
 ConVar g_measureAimStances;
 ConVar g_measureAimSpeeds;
@@ -2789,6 +2791,7 @@ void MeasureWallAct(int client, int &buttons, float elapsed)
         g_rangeFireStance = MeasureAimRangeStance(client);
         g_rangeFireSpeed = MeasureHorizontalSpeed(client);
         g_rangeFireSights = MeasureAimRangeSights(client) ? 1 : 0;
+        GetClientEyePosition(client, g_rangeFireEye);
     }
     g_measureLastClip = clip;
 }
@@ -3925,6 +3928,14 @@ int MeasureAimRangeStance(int client)
     return stance >= 0 && stance < sizeof(STANCE_NAMES) ? stance : 0;
 }
 
+// Whether `client` is the measuring puppet in a running aim-distance try, whose commands get their own
+// random seed (CommandSeed) so that each shot draws its own spread.
+bool MeasureAimRangeSeeds(int client)
+{
+    return Measuring() && client == g_measureClient && g_measureState != MEASURE_DONE
+        && g_measureTry < g_measureTries && g_tryRange[g_measureTry];
+}
+
 // Whether the player's iron sights are up.
 bool MeasureAimRangeSights(int client)
 {
@@ -4029,6 +4040,9 @@ public void MeasureAimRangeDamage(int victim, int attacker, int inflictor, float
         GetClientUserId(attacker), g_tryWeapon[t], g_rangeDistance[wall], g_rangeOffset[shot][0], g_rangeOffset[shot][1],
         damagePosition[0], damagePosition[1], damagePosition[2], eye[0], eye[1], eye[2], g_rangeView[0], g_rangeView[1],
         RoundTime());
+    // The eye the bullet left from, read at the press before the command moved the puppet. It has a
+    // line of its own, after the shot's line: a reader that does not know it skips it.
+    LogToGame("mapgen_puppet aim_range_fire eye=%.2f,%.2f,%.2f", g_rangeFireEye[0], g_rangeFireEye[1], g_rangeFireEye[2]);
     LogToGame("mapgen_puppet aim_range_tick weapon=%s distance=%d fire_tick=%d tick=%d",
         g_tryWeapon[t], g_rangeDistance[wall], g_rangeFireTick, GetGameTickCount());
 }

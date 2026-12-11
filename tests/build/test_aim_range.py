@@ -6,6 +6,7 @@ import json
 import math
 import statistics
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -227,3 +228,63 @@ def test_every_group_of_a_weapon_and_distance_carries_its_delay() -> None:
     ]
     groups = _read(lines)["groups"]
     assert [g["delay_ticks"] for g in groups] == [{"min": 1, "max": 3}] * 2  # type: ignore[attr-defined]
+
+
+def _moving_line(distance: float, drawn: tuple[float, float], fire_y: float, strike_y: float) -> str:
+    """A shot of a strafing puppet: the bullet leaves the eye at ``fire_y`` along the view turned by
+    ``drawn``; by the strike the eye has moved on to ``strike_y``."""
+    yaw, pitch = math.radians(drawn[0]), math.radians(drawn[1])
+    pos = (
+        distance * math.cos(pitch) * math.cos(yaw),
+        fire_y + distance * math.cos(pitch) * math.sin(yaw),
+        64.0 - distance * math.sin(pitch),
+    )
+    return (
+        "L 12/03/2026 - 10:00:00: mapgen_puppet aim_range_mode stance=stand speed=60.0 sights=0\n"
+        f"L 12/03/2026 - 10:00:00: mapgen_puppet aim_range uid=2 weapon=weapon_m4a1 distance={distance:.1f}"
+        f" drawn={drawn[0]:.4f},{drawn[1]:.4f} pos={pos[0]:.4f},{pos[1]:.4f},{pos[2]:.4f}"
+        f" eye=0.00,{strike_y:.2f},64.00 view=0.00,0.00 t=1.25\n"
+        f"L 12/03/2026 - 10:00:00: mapgen_puppet aim_range_fire eye=0.00,{fire_y:.2f},64.00\n"
+        "L 12/03/2026 - 10:00:00: mapgen_puppet aim_range_tick weapon=weapon_m4a1 distance=250 fire_tick=9 tick=9"
+    )
+
+
+def test_the_measured_angle_runs_from_the_eye_the_bullet_left_from() -> None:
+    # The puppet strafes one unit a shot to alternate sides; the strike-time eye is a unit further on.
+    shots = [
+        _moving_line(250.0, d, fire_y=side, strike_y=2.0 * side)
+        for d, side in zip(DRAWS, (1.0, -1.0, 1.0, -1.0), strict=True)
+    ]
+    groups: list[dict[str, Any]] = _read(shots)["groups"]  # type: ignore[assignment]
+    (group,) = groups
+    assert group["yaw"]["residual_std"] == 0.0
+    assert group["pitch"]["residual_std"] == 0.0
+    assert group["yaw"]["measured_std"] == round(statistics.pstdev([d[0] for d in DRAWS]), 3)
+
+
+def test_a_line_without_the_fire_eye_takes_the_angle_from_the_strike_eye() -> None:
+    shots = [
+        "\n".join(
+            line
+            for line in _moving_line(250.0, d, fire_y=side, strike_y=2.0 * side).split("\n")
+            if "aim_range_fire" not in line
+        )
+        for d, side in zip(DRAWS, (1.0, -1.0, 1.0, -1.0), strict=True)
+    ]
+    groups: list[dict[str, Any]] = _read(shots)["groups"]  # type: ignore[assignment]
+    (group,) = groups
+    # One unit off at 250 units is about 0.23 degrees, alternating in sign.
+    assert group["yaw"]["residual_std"] == pytest.approx(math.degrees(1.0 / 250.0), abs=0.002)
+
+
+@pytest.mark.parametrize("bad", ["eye=1,2", "eye=1,2,x", "eye=1,2,inf", "eye=1,2,3 t=1"])
+def test_a_malformed_fire_line_stops_the_read_and_names_the_line(bad: str) -> None:
+    shot = _moving_line(250.0, (1.0, 1.0), fire_y=1.0, strike_y=2.0).replace("fire eye=0.00,1.00,64.00", f"fire {bad}")
+    with pytest.raises(AimRangeError, match="line 3: "):
+        _read([shot])
+
+
+def test_a_fire_line_without_a_shot_right_before_it_stops_the_read() -> None:
+    mode, shot, fire, tick = _moving_line(250.0, (1.0, 1.0), fire_y=1.0, strike_y=2.0).split("\n")
+    with pytest.raises(AimRangeError, match="line 4: aim_range_fire line without an aim_range line"):
+        _read([mode, shot, tick, fire])

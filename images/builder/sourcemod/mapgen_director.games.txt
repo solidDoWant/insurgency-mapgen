@@ -113,6 +113,14 @@
 				"library"	"server"
 				"linux"		"@_ZN11CBasePlayer15ProcessUsercmdsEP8CUserCmdiiib"
 			}
+			// Called with SDKCall by mapgen_puppet, not detoured: the random seed of a user command from
+			// its command number, as the server's ReadUsercmd sets it for a network client's command.
+			// A local symbol of server_srv.so, which SourceMod finds in the library's symbol table.
+			"MD5_PseudoRandom"
+			{
+				"library"	"server"
+				"linux"		"@_Z16MD5_PseudoRandomj"
+			}
 			// Called with SDKCall by mapgen_puppet, not detoured: where a weapon's bullets leave from
 			// and which way they go. CINSWeaponBallistic::FireBullet fires from the position and along
 			// the direction it returns, which follow lean, sway and free aim, not the eye and the view.

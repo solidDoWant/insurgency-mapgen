@@ -12,6 +12,20 @@ void WriteCommandInt(int offset, int value)
     }
 }
 
+// The random seed of the user command numbered `commandNumber`: the one a network client's command of
+// that number gets (USERCMD_RANDOM_SEED), or the number itself without MD5_PseudoRandom. Either way two
+// commands get different seeds, so their shots draw different spreads. Only the aim-distance tries
+// take it (MeasureAimRangeSeeds); every other command keeps the seed 0, the one the other measurements
+// and their golden values were taken with.
+int CommandSeed(int commandNumber)
+{
+    if (g_md5PseudoRandom == null)
+    {
+        return commandNumber & 0x7fffffff;
+    }
+    return SDKCall(g_md5PseudoRandom, commandNumber) & 0x7fffffff;
+}
+
 // Queues one user command for each living puppet in a live round. The game runs it through
 // PlayerRunCommand, where OnPlayerRunCmd fills it from the puppet's command.
 public void OnGameFrame()
@@ -32,6 +46,7 @@ public void OnGameFrame()
             g_commandNumber++;
             WriteCommandInt(USERCMD_COMMAND_NUMBER, g_commandNumber);
             WriteCommandInt(USERCMD_TICK_COUNT, GetGameTickCount());
+            WriteCommandInt(USERCMD_RANDOM_SEED, MeasureAimRangeSeeds(client) ? CommandSeed(g_commandNumber) : 0);
             // The view the puppet holds now, which OnPlayerRunCmd set in the last command: the
             // command's aim direction is copied before OnPlayerRunCmd runs, so it cannot take the
             // view of this command's turn.

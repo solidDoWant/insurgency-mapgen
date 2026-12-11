@@ -9,16 +9,24 @@ whether its iron ``sights`` were up (1) or not (0), all three read at the trigge
 line of its own so that a reader which knows only the ``aim_range`` line still reads the shots. After
 it, an ``aim_range_tick`` line gives the server ticks of the trigger press (``fire_tick``) and of the
 strike (``tick``): the same delay at every distance means the bullet is hitscan.
+Between the ``aim_range`` line and its ``aim_range_tick`` line, an ``aim_range_fire`` line gives the
+``eye`` the puppet fired from: the plugin reads it at the trigger press, before the command moves the
+puppet. The ``eye`` of the ``aim_range`` line is read at the strike; a moving puppet has moved on by
+then, and the angle from it carries an offset that falls as one over the distance. So a shot with an
+``aim_range_fire`` line takes its angle from that line's eye, and a shot of an older plugin without
+one from its own ``eye``. The fire eye has a line of its own, after the shot, so that a reader which
+does not know it still reads the shots.
 This module groups the lines by weapon, distance, stance, speed band (``SPEED_BAND`` units per second
 wide, from 0) and sights. Per group and per axis it gives the standard deviation of the measured angle
-(the bullet direction from the eye, less the view) and of the measured angle less the drawn offset,
+(the bullet direction from the fire eye, less the view) and of the measured angle less the drawn offset,
 with the shot count. The standard deviation is the population one, so a group of one shot has 0. The trigger-to-strike
 delay of the ``aim_range_tick`` lines is given for each weapon and distance, so every group of a
 weapon and distance carries the same ``delay_ticks``.
 
 Angles follow the Source engine (``mapgen.build.aim``). The log is untrusted input: a malformed
 ``aim_range``, ``aim_range_mode`` or ``aim_range_tick`` line, or an ``aim_range`` line without an
-``aim_range_mode`` line right before it, stops the read with ``AimRangeError`` naming the line; other
+``aim_range_mode`` line right before it, or an ``aim_range_fire`` line without an ``aim_range`` line
+right before it, stops the read with ``AimRangeError`` naming the line; other
 lines are ignored. The
 output is sorted and rounded, so the same log gives the same bytes.
 """
@@ -55,6 +63,8 @@ _MODE_LINE = re.compile(r"mapgen_puppet aim_range_mode (?P<rest>.*)$")
 _MODE_FIELDS = {"stance", "speed", "sights"}
 _TICK_LINE = re.compile(r"mapgen_puppet aim_range_tick (?P<rest>.*)$")
 _TICK_FIELDS = {"weapon", "distance", "fire_tick", "tick"}
+_FIRE_LINE = re.compile(r"mapgen_puppet aim_range_fire (?P<rest>.*)$")
+_FIRE_FIELDS = {"eye"}
 
 
 class AimRangeError(ValueError):
@@ -83,6 +93,13 @@ class _Shot(NamedTuple):
     drawn: tuple[float, float]
     yaw: float
     pitch: float
+    pos: tuple[float, ...]
+    view: tuple[float, float]
+
+    def from_eye(self, eye: tuple[float, ...]) -> _Shot:
+        """The shot with its angle taken from ``eye`` instead of the eye of its line."""
+        pitch, yaw = _bullet_angles(eye, self.pos)
+        return self._replace(yaw=_wrap(yaw - self.view[1]), pitch=pitch - self.view[0])
 
 
 def speed_band(speed: float) -> float:
@@ -146,17 +163,28 @@ def _parse(text: str, mode: _Mode | None) -> _Shot | None:
     view_pitch, view_yaw = _numbers(fields["view"], 2, "view")
     if not -90.0 <= view_pitch <= 90.0:
         raise AimRangeError(f"view pitch {view_pitch} is outside -90..90")
-    bullet_pitch, bullet_yaw = _bullet_angles(_numbers(fields["eye"], 3, "eye"), _numbers(fields["pos"], 3, "pos"))
-    return _Shot(
+    pos = _numbers(fields["pos"], 3, "pos")
+    shot = _Shot(
         weapon,
         round(distance, 2) + 0.0,
         mode.stance,
         mode.band,
         mode.sights,
         (drawn_yaw, drawn_pitch),
-        _wrap(bullet_yaw - view_yaw),
-        bullet_pitch - view_pitch,
+        0.0,
+        0.0,
+        pos,
+        (view_pitch, view_yaw),
     )
+    return shot.from_eye(_numbers(fields["eye"], 3, "eye"))
+
+
+def _parse_fire(text: str) -> tuple[float, ...] | None:
+    """The eye of an ``aim_range_fire`` line, or None for another line."""
+    fields = _fields(text, _FIRE_LINE, "aim_range_fire", _FIRE_FIELDS)
+    if fields is None:
+        return None
+    return _numbers(fields["eye"], 3, "eye")
 
 
 def _parse_tick(text: str) -> tuple[str, float, int] | None:
@@ -191,21 +219,30 @@ def read_aim_range(lines: Iterable[str]) -> dict[str, object]:
     groups: dict[tuple[str, float, int, float, bool], list[_Shot]] = {}
     delays: dict[tuple[str, float], list[int]] = {}
     mode: _Mode | None = None
+    # The group and the shot of the aim_range line right before, which an aim_range_fire line takes.
+    last: list[_Shot] | None = None
     for number, text in enumerate(lines, start=1):
         line = text.rstrip("\n")
         try:
             # Each aim_range line takes the mode of the aim_range_mode line right before it.
             parsed = _parse(line, mode)
             mode = None if parsed is not None else _parse_mode(line)
-            tick = _parse_tick(line) if parsed is None and mode is None else None
+            fire = _parse_fire(line) if parsed is None and mode is None else None
+            if fire is not None:
+                if last is None:
+                    raise AimRangeError("aim_range_fire line without an aim_range line right before it")
+                last[-1] = last[-1].from_eye(fire)
+            tick = _parse_tick(line) if parsed is None and mode is None and fire is None else None
         except AimRangeError as exc:
             raise AimRangeError(f"line {number}: {exc}") from exc
+        last = None
         if tick is not None:
             delays.setdefault((tick[0], tick[1]), []).append(tick[2])
         if parsed is None:
             continue
         key = (parsed.weapon, parsed.distance, STANCES.index(parsed.stance), parsed.band, parsed.sights)
-        groups.setdefault(key, []).append(parsed)
+        last = groups.setdefault(key, [])
+        last.append(parsed)
     entries: list[dict[str, object]] = []
     for (weapon, distance, stance, band, sights), shots in sorted(groups.items()):
         entry: dict[str, object] = {
