@@ -79,7 +79,7 @@ from ruamel.yaml.error import YAMLError
 
 from mapgen.analyze.output import dumps
 from mapgen.report.episode_schema import LIGHT_SCHEMA
-from mapgen.sim import episode_record, level0env, movementexam, setuptiming
+from mapgen.sim import episode_record, level0env, movementexam, rays, setuptiming
 from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVEMENT, MOVEMENT_REWARD
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.heartbeat import write_bytes_atomic
@@ -180,6 +180,10 @@ class TrainConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     seed: int = 1
+    # The ring of local perception rays the policy sees (`mapgen.sim.rays`): how many (0: none) and the decisions a
+    # full sweep takes. The input grows by 3 numbers per ray, so a run with rays does not load a checkpoint without.
+    rays: int = Field(default=0, ge=0)
+    ray_refresh: int = Field(default=2, ge=1)
     hidden: int = Field(default=64, ge=1)
     # Behaviour cloning: steps (0 starts PPO from the random policy), scripted episodes, samples per step.
     bc_steps: int = Field(default=200, ge=0)
@@ -359,6 +363,9 @@ def features(obs: Observation) -> Any:
         obs.view_rate / VIEW_RATE_SCALE,
         (jnp.minimum(obs.target_age, AGE_CAP) / AGE_CAP)[..., None],
         obs.target_never_seen.astype(jnp.float32)[..., None],
+        obs.ray_dist,
+        obs.ray_floor,
+        obs.ray_low,
     ]
     return jnp.concatenate(parts, axis=-1).astype(jnp.float32)
 
@@ -678,6 +685,8 @@ class Trainer:
             reward_weights=self._reward_weights(),
             # Walking the route is the whole movement task: no target to look at, hit or be blocked by.
             with_target=c.stage != "movement",
+            rays=c.rays,
+            ray_refresh=c.ray_refresh,
         )
 
     def _apply(self, params: Any, x: Any) -> tuple[Any, Any, Any, Any]:
@@ -696,7 +705,13 @@ class Trainer:
         """Features, teacher actions and teacher returns of `bc_episodes` episodes played by the greedy
         policy `params`: the states it reaches, each labelled with the action the scripted controller takes there."""
         c = self.config
-        env = Level0Config(batch=c.bc_episodes, episode_seconds=c.seconds, with_target=c.stage != "movement")
+        env = Level0Config(
+            batch=c.bc_episodes,
+            episode_seconds=c.seconds,
+            with_target=c.stage != "movement",
+            rays=c.rays,
+            ray_refresh=c.ray_refresh,
+        )
         k_reset, k_play = jax.random.split(jax.random.fold_in(jax.random.key(c.seed + 3), round_))
         state, obs = level0env.reset(k_reset, env)
         observations, labels, rewards = [], [], []
@@ -711,7 +726,7 @@ class Trainer:
         returns = _returns(jnp.stack(rewards), c.gamma)
         flat = jax.vmap(features)(stacked)
         return (
-            flat.reshape(-1, FEATURES),
+            flat.reshape(-1, flat.shape[-1]),
             jnp.stack(labels).reshape(-1, ACTION),
             returns.reshape(-1),
         )
@@ -756,11 +771,17 @@ class Trainer:
         """Features, scripted actions and scripted returns of `bc_episodes` scripted training episodes."""
         if self._dataset is None:
             c = self.config
-            env = Level0Config(batch=c.bc_episodes, episode_seconds=c.seconds, with_target=c.stage != "movement")
+            env = Level0Config(
+                batch=c.bc_episodes,
+                episode_seconds=c.seconds,
+                with_target=c.stage != "movement",
+                rays=c.rays,
+                ray_refresh=c.ray_refresh,
+            )
             obs, actions, rewards = teacher_rollout(jax.random.key(c.seed + 2), env)
             returns = _returns(rewards, c.gamma)
             flat = jax.vmap(features)(obs)
-            self._dataset = (flat.reshape(-1, FEATURES), actions.reshape(-1, ACTION), returns.reshape(-1))
+            self._dataset = (flat.reshape(-1, flat.shape[-1]), actions.reshape(-1, ACTION), returns.reshape(-1))
         return self._dataset
 
     def _bc(self, params: Any, opt_state: Any, key: Any, data: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
@@ -829,7 +850,7 @@ class Trainer:
         weight = valid.reshape(-1).astype(jnp.float32)
         flat_adv = advantages.reshape(-1)
         flat_adv = _standardise(flat_adv, None if steps is None else weight)
-        x, actions = x.reshape(-1, FEATURES), actions.reshape(-1, ACTION)
+        x, actions = x.reshape(-1, x.shape[-1]), actions.reshape(-1, ACTION)
         old_logp, targets = old_logp.reshape(-1), targets.reshape(-1) * c.return_scale
         mean_of = jnp.mean if steps is None else _weighted_mean(weight)
 
@@ -945,7 +966,9 @@ class Trainer:
     # The run folder.
 
     def _initial(self) -> _State:
-        params = self.net.init(jax.random.key(self.config.seed), jnp.zeros((1, FEATURES)))
+        params = self.net.init(
+            jax.random.key(self.config.seed), jnp.zeros((1, FEATURES + rays.ray_features(self.config.rays)))
+        )
         return _State(params, self.bc_optimizer.init(params), 0)
 
     def _template(self, step: int) -> _State:
