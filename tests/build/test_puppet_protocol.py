@@ -2244,3 +2244,38 @@ def test_the_plugin_draws_the_decision_noise_hold_back_at_each_decision_step() -
     assert "DrawDecisionLag(g_puppets[i]);" in timer
     assert timer.index("DrawDecisionLag(") < timer.index("if (g_inFlight)")
     assert "g_heldSteps[client] = 0;" in _function(source, "ResetCommand")
+
+
+def test_an_aim_range_try_holds_its_suppression_level_and_logs_it_before_the_mode_line() -> None:
+    measure = (PLUGIN.parent / "mapgen_measure.inc").read_text()
+    names = re.search(r"char MEASURE_AIM_LEVELS\[\]\[\] = \{([^}]*)\};", measure)
+    assert names is not None
+    assert [float(n.strip().strip('"')) for n in names.group(1).split(",")] == [0.0, 50.0, 100.0]
+    assert '"mapgen_puppet_measure_aim_range_levels", ""' in measure
+    add = _function(measure, "MeasureAddAimRange")
+    assert "MeasureAimRangeChosen(g_measureAimLevels, MEASURE_AIM_LEVELS, sizeof(MEASURE_AIM_LEVELS), levels);" in add
+    assert "g_tryAimLevel[before] = level >= 0 ? StringToFloat(MEASURE_AIM_LEVELS[level]) : -1.0;" in add
+    # Every command of the try writes the level, so it never falls between commands.
+    move = _function(measure, "MeasureAimRangeMove")
+    assert "SuppressionSetLevel(client, g_tryAimLevel[t]);" in move
+    assert "MeasureAimRangeMove(" in _function(measure, "MeasureRunCmd")
+    damage = _function(measure, "MeasureAimRangeDamage")
+    level = re.search(r'LogToGame\("(mapgen_puppet aim_range_level [^"]*)", g_tryAimLevel\[t\]\);', damage)
+    mode = re.search(r'LogToGame\("(mapgen_puppet aim_range_mode [^"]*)"', damage)
+    line = re.search(r'LogToGame\("(mapgen_puppet aim_range [^"]*)"', damage)
+    assert level is not None
+    assert mode is not None
+    assert line is not None
+    # The level line comes before the mode line, which stays right before the shot's line.
+    assert level.start() < mode.start() < line.start()
+    logged = line.group(1) % (2, "weapon_m4a1", 250, 0.0, 0.0, 250.0, 0.0, 64.0, 0.0, 0.0, 64.0, 0.0, 0.0, 1.0)
+    document = read_aim_range(
+        [
+            f"L 12/05/2026 - 10:00:00: {level.group(1) % 50.0}",
+            f"L 12/05/2026 - 10:00:00: {mode.group(1) % ('stand', 0.0, 1)}",
+            f"L 12/05/2026 - 10:00:00: {logged}",
+        ]
+    )
+    groups: list[dict[str, object]] = document["groups"]  # type: ignore[assignment]
+    (group,) = groups
+    assert group["suppression_level"] == 50.0

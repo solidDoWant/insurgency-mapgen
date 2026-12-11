@@ -16,6 +16,11 @@ then, and the angle from it carries an offset that falls as one over the distanc
 ``aim_range_fire`` line takes its angle from that line's eye, and a shot of an older plugin without
 one from its own ``eye``. The fire eye has a line of its own, after the shot, so that a reader which
 does not know it still reads the shots.
+A try that holds the puppet at a suppression level logs an ``aim_range_level`` line with the ``level``
+(0 to 100) before the ``aim_range_mode`` line of each shot; the shot is then in that level's group, and
+the group has ``suppression_level``. A shot without one is held at no level, and its group has no
+``suppression_level``. The level has a line of its own, before the mode line, so that a reader which does
+not know it skips it and still reads the shot.
 This module groups the lines by weapon, distance, stance, speed band (``SPEED_BAND`` units per second
 wide, from 0) and sights. Per group and per axis it gives the standard deviation of the measured angle
 (the bullet direction from the fire eye, less the view) and of the measured angle less the drawn offset,
@@ -26,7 +31,7 @@ weapon and distance carries the same ``delay_ticks``.
 Angles follow the Source engine (``mapgen.build.aim``). The log is untrusted input: a malformed
 ``aim_range``, ``aim_range_mode`` or ``aim_range_tick`` line, or an ``aim_range`` line without an
 ``aim_range_mode`` line right before it, or an ``aim_range_fire`` line without an ``aim_range`` line
-right before it, stops the read with ``AimRangeError`` naming the line; other
+right before it, or a malformed ``aim_range_level`` line, stops the read with ``AimRangeError`` naming the line; other
 lines are ignored. The
 output is sorted and rounded, so the same log gives the same bytes.
 """
@@ -65,6 +70,9 @@ _TICK_LINE = re.compile(r"mapgen_puppet aim_range_tick (?P<rest>.*)$")
 _TICK_FIELDS = {"weapon", "distance", "fire_tick", "tick"}
 _FIRE_LINE = re.compile(r"mapgen_puppet aim_range_fire (?P<rest>.*)$")
 _FIRE_FIELDS = {"eye"}
+_LEVEL_LINE = re.compile(r"mapgen_puppet aim_range_level (?P<rest>.*)$")
+_LEVEL_FIELDS = {"level"}
+MAX_LEVEL = 100.0
 
 
 class AimRangeError(ValueError):
@@ -90,6 +98,7 @@ class _Shot(NamedTuple):
     stance: str
     band: float
     sights: bool
+    level: float | None
     drawn: tuple[float, float]
     yaw: float
     pitch: float
@@ -111,6 +120,7 @@ class _Mode(NamedTuple):
     stance: str
     band: float
     sights: bool
+    level: float | None = None
 
 
 def _fields(text: str, line: re.Pattern[str], name: str, wanted: set[str]) -> dict[str, str] | None:
@@ -170,6 +180,7 @@ def _parse(text: str, mode: _Mode | None) -> _Shot | None:
         mode.stance,
         mode.band,
         mode.sights,
+        mode.level,
         (drawn_yaw, drawn_pitch),
         0.0,
         0.0,
@@ -177,6 +188,17 @@ def _parse(text: str, mode: _Mode | None) -> _Shot | None:
         (view_pitch, view_yaw),
     )
     return shot.from_eye(_numbers(fields["eye"], 3, "eye"))
+
+
+def _parse_level(text: str) -> float | None:
+    """The suppression level of an ``aim_range_level`` line, or None for another line."""
+    fields = _fields(text, _LEVEL_LINE, "aim_range_level", _LEVEL_FIELDS)
+    if fields is None:
+        return None
+    (level,) = _numbers(fields["level"], 1, "level")
+    if not 0.0 <= level <= MAX_LEVEL:
+        raise AimRangeError(f"level {level} is outside 0..{MAX_LEVEL}")
+    return round(level, 2) + 0.0
 
 
 def _parse_fire(text: str) -> tuple[float, ...] | None:
@@ -214,11 +236,13 @@ def _axis(measured: list[float], drawn: list[float]) -> dict[str, float]:
 
 
 def read_aim_range(lines: Iterable[str]) -> dict[str, object]:
-    """The aim-range document: per weapon, distance, stance, speed band and sights, the deviation of each
-    axis and the shot count."""
-    groups: dict[tuple[str, float, int, float, bool], list[_Shot]] = {}
+    """The aim-range document: per weapon, distance, stance, speed band, sights and held suppression level,
+    the deviation of each axis and the shot count."""
+    groups: dict[tuple[str, float, int, float, bool, float], list[_Shot]] = {}
     delays: dict[tuple[str, float], list[int]] = {}
     mode: _Mode | None = None
+    # The level of the aim_range_level line before, which the next aim_range_mode line takes.
+    held: float | None = None
     # The group and the shot of the aim_range line right before, which an aim_range_fire line takes.
     last: list[_Shot] | None = None
     for number, text in enumerate(lines, start=1):
@@ -227,12 +251,17 @@ def read_aim_range(lines: Iterable[str]) -> dict[str, object]:
             # Each aim_range line takes the mode of the aim_range_mode line right before it.
             parsed = _parse(line, mode)
             mode = None if parsed is not None else _parse_mode(line)
-            fire = _parse_fire(line) if parsed is None and mode is None else None
+            if mode is not None:
+                mode, held = mode._replace(level=held), None
+            level = _parse_level(line) if parsed is None and mode is None else None
+            if level is not None:
+                held = level
+            fire = _parse_fire(line) if parsed is None and mode is None and level is None else None
             if fire is not None:
                 if last is None:
                     raise AimRangeError("aim_range_fire line without an aim_range line right before it")
                 last[-1] = last[-1].from_eye(fire)
-            tick = _parse_tick(line) if parsed is None and mode is None and fire is None else None
+            tick = _parse_tick(line) if parsed is None and mode is None and level is None and fire is None else None
         except AimRangeError as exc:
             raise AimRangeError(f"line {number}: {exc}") from exc
         last = None
@@ -240,11 +269,13 @@ def read_aim_range(lines: Iterable[str]) -> dict[str, object]:
             delays.setdefault((tick[0], tick[1]), []).append(tick[2])
         if parsed is None:
             continue
-        key = (parsed.weapon, parsed.distance, STANCES.index(parsed.stance), parsed.band, parsed.sights)
+        # A shot held at no level sorts before the held levels.
+        held_key = -1.0 if parsed.level is None else parsed.level
+        key = (parsed.weapon, parsed.distance, STANCES.index(parsed.stance), parsed.band, parsed.sights, held_key)
         last = groups.setdefault(key, [])
         last.append(parsed)
     entries: list[dict[str, object]] = []
-    for (weapon, distance, stance, band, sights), shots in sorted(groups.items()):
+    for (weapon, distance, stance, band, sights, held_key), shots in sorted(groups.items()):
         entry: dict[str, object] = {
             "weapon": weapon,
             "distance": distance,
@@ -255,6 +286,8 @@ def read_aim_range(lines: Iterable[str]) -> dict[str, object]:
             "yaw": _axis([s.yaw for s in shots], [s.drawn[0] for s in shots]),
             "pitch": _axis([s.pitch for s in shots], [s.drawn[1] for s in shots]),
         }
+        if held_key >= 0.0:
+            entry["suppression_level"] = held_key
         if (weapon, distance) in delays:
             ticks = delays[(weapon, distance)]
             entry["delay_ticks"] = {"min": min(ticks), "max": max(ticks)}
