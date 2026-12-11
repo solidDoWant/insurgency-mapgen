@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from typing import Any
+
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -12,6 +15,36 @@ def test_the_count_sees_the_fusions_of_a_compiled_function() -> None:
     counts = hlocount.count_launches(lambda x: jnp.sin(x) @ jnp.cos(x).T, jnp.ones((4, 4)))
     assert counts["fusions"] >= 1
     assert counts["instructions"] > counts["fusions"]
+
+
+def _loop(trips: int) -> dict[str, int]:
+    def run(x: jax.Array) -> Any:
+        return jax.lax.fori_loop(0, trips, lambda i, v: jnp.sin(v * i), x)
+
+    return hlocount.count_launches(run, jnp.ones(1000, jnp.float32))
+
+
+def test_a_loop_body_counts_once_per_trip() -> None:
+    short, long = _loop(100), _loop(200)
+    assert short["whiles"] == long["whiles"] == 1
+    assert short["unknown_trips"] == long["unknown_trips"] == 0
+    assert long["launches"] - short["launches"] >= 100
+    # Each trip reads and writes the 4,000-byte vector at least once.
+    assert long["bytes"] - short["bytes"] >= 100 * 2 * 4000
+
+
+def _gather(size: int) -> dict[str, int]:
+    return hlocount.count_launches(lambda t, i: t[i] * 2.0, jnp.ones(size, jnp.float32), jnp.arange(8))
+
+
+def test_a_gather_counts_the_cells_read_not_the_whole_table() -> None:
+    small, large = _gather(1_000), _gather(1_000_000)
+    assert large["bytes"] == small["bytes"]
+    assert large["bytes"] < 1_000
+
+
+def test_the_ray_cast_count_does_not_grow_with_the_field() -> None:
+    assert hlocount.ray_cast_launches(size=8) == hlocount.ray_cast_launches(size=128)
 
 
 def test_the_crouched_stance_changes_the_rays_only_through_the_low_run() -> None:
