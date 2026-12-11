@@ -584,10 +584,12 @@ def _heights(floors: Any, free: Any, at: Any, origin: Any) -> tuple[Any, Any]:
     return floor, room
 
 
-def _window(grid: tuple[Any, ...], xy: Any) -> tuple[Any, ...]:
-    """What a hull with its centre at `xy` reads of the field `grid` (see `_fits`): the floors and free heights
-    of the grid points under its footprint, which of those lie in the field, and which lie under the footprint.
-    It does not depend on the hull's height or feet, so hulls at one `xy` share it."""
+def _fits(grid: tuple[Any, ...], z: Any, xy: Any, height: Any, rise: Any) -> tuple[Any, Any]:
+    """Whether a hull of `height` with its feet near `z` fits with its centre at `xy`, and the floor it then
+    stands on: the highest floor under the footprint at most `rise` above `z`. `grid` is a field's floors, free
+    heights and origin, or the floors and free heights of several maps (map first), the origin and the map; the
+    fields may be packed (`pack_fields`: the table in place of the floors, and `None` in place of the free
+    heights)."""
     floors, free, origin = grid[:3]
     nx, ny = _extent(floors)
     span = round(2 * HULL_HALF_WIDTH / CELL) + 1
@@ -605,21 +607,6 @@ def _window(grid: tuple[Any, ...], xy: Any) -> tuple[Any, ...]:
     at = cells if len(grid) == 3 else (grid[3], *cells)
     f, room = _heights(floors, free, at, origin)
     f = jnp.where(inside[..., None], f, -jnp.inf)
-    return f, room, inside, near
-
-
-def _fits(grid: tuple[Any, ...], z: Any, xy: Any, height: Any, rise: Any) -> tuple[Any, Any]:
-    """Whether a hull of `height` with its feet near `z` fits with its centre at `xy`, and the floor it then
-    stands on: the highest floor under the footprint at most `rise` above `z`. `grid` is a field's floors, free
-    heights and origin, or the floors and free heights of several maps (map first), the origin and the map; the
-    fields may be packed (`pack_fields`: the table in place of the floors, and `None` in place of the free
-    heights)."""
-    return _fits_in(_window(grid, xy), z, height, rise)
-
-
-def _fits_in(window: tuple[Any, ...], z: Any, height: Any, rise: Any) -> tuple[Any, Any]:
-    """`_fits` on a `_window` already read."""
-    f, room, inside, near = window
     reach = (f <= z + rise) & near[..., None]
     support = jnp.max(jnp.where(reach, f, -jnp.inf))
     # A floor that rises into the hull (above what the hull can reach, below its top) is a wall.
