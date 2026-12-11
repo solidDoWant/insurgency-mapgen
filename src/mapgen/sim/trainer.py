@@ -89,7 +89,16 @@ from mapgen.sim.level0env import TARGET, Level0Config, Observation, Policy
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.micromaps import SPACING
-from mapgen.sim.regions import STOCK_MAPS, Region, load_exported_sources, load_sources
+from mapgen.sim.regions import (
+    LONG_MAX_AREAS,
+    LONG_RADIUS,
+    MAX_AREAS,
+    RADIUS,
+    STOCK_MAPS,
+    Region,
+    load_exported_sources,
+    load_sources,
+)
 from mapgen.sim.walls import outside_areas, wall_slices
 
 CHECKPOINT_DIR: Final = "checkpoints"
@@ -661,6 +670,10 @@ class Trainer:
             region_sources=self.sources,
             region_count=c.region_count,
             region_seed=c.seed,
+            # The aim stage trains and examines long range, which the default regions are too small to hold.
+            region_radius=LONG_RADIUS if c.stage == "aim" else RADIUS,
+            region_max_areas=LONG_MAX_AREAS if c.stage == "aim" else MAX_AREAS,
+            require_ranges=c.stage == "aim" and self.sources is not None,
             region_cache=None if c.region_cache is None else Path(c.region_cache),
             reward_weights=self._reward_weights(),
             # Walking the route is the whole movement task: no target to look at, hit or be blocked by.
