@@ -47,9 +47,11 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import hullfield, hullroutes, jaxcache, target_styles
+from mapgen.sim import hullfield, hullroutes, jaxcache, level0guns, target_styles
+from mapgen.sim.core import TICK
 from mapgen.sim.curriculum import LEVEL0_STAGE, TERRAIN_KINDS
 from mapgen.sim.features import CurriculumStage
+from mapgen.sim.guns import Gun
 from mapgen.sim.jaxmotor import (
     NO_PRIMITIVE,
     IntentArrays,
@@ -191,6 +193,12 @@ class Level0Config:
     # Draw routes with at least this many points (None: as many as the episode length needs). A batch that mixes
     # episodes of different lengths gives every part the longest one's route length, so the parts stack.
     min_route_points: int | None = None
+    # The learner's gun (`mapgen.sim.level0guns`): `off` (firing is free), `aim` (the weapon's fire cycle, unlimited
+    # rounds) or `full` (magazines, reloads asked for by the bot, its own round estimate in the observation).
+    # `weapon` names the row of `mapgen.sim.guns.GUNS`; `gun` replaces that row.
+    guns: str = "off"
+    weapon: str = level0guns.DEFAULT_WEAPON
+    gun: Gun | None = field(default=None, compare=False, repr=False)
     # A folder that keeps the sampled regions between runs (see `sample_regions`).
     region_cache: Path | None = field(default=None, compare=False, repr=False)
     _regions: dict[bool, tuple[Region, ...]] = field(default_factory=dict, init=False, compare=False, repr=False)
@@ -214,8 +222,20 @@ class Level0Config:
             raise Level0EnvError(f"range_shares must name range buckets {list(RANGE_NAMES)} with shares of 0 or more")
         if sum(ranged.values()) > 1.0 + 1e-9:
             raise Level0EnvError("range_shares must add up to at most 1")
+        self._check_gun()
         if self.batch < 1 or not (self.dt > 0.0) or not (self.episode_seconds >= self.dt):
             raise Level0EnvError("batch must be at least 1 and episode_seconds at least one step of dt > 0")
+
+    def _check_gun(self) -> None:
+        if self.guns not in level0guns.GUN_MODES:
+            raise Level0EnvError(f"guns must be one of {list(level0guns.GUN_MODES)}, not {self.guns!r}")
+        if self.guns != "off":
+            if abs(self.dt - TICK) > 1e-9:
+                raise Level0EnvError(f"a gun plays in steps of {TICK} s, not dt {self.dt}")
+            try:
+                level0guns.learner_gun(self.weapon, self.gun)
+            except ValueError as error:
+                raise Level0EnvError(str(error)) from error
 
     @property
     def steps(self) -> int:
@@ -264,6 +284,10 @@ class Observation(NamedTuple):
     target_age: Any  # seconds since the target was last in sight (0 before it was ever seen)
     target_never_seen: Any  # the target has not been in sight yet this episode
     view_rate: Any  # 2: the agent's yaw and pitch change over the last step, degrees per second
+    # With a gun (`Level0Config.guns` is not `off`; else None, so the observation is as without a gun):
+    ammo_estimate: Any = None  # the bot's own count of the rounds in its gun, never the true one
+    reloading: Any = None  # a reload is under way
+    magazines: Any = None  # the carried magazines that hold rounds (the loose rounds of a round-by-round weapon)
 
 
 class Level0State(NamedTuple):
@@ -312,12 +336,17 @@ class Level0State(NamedTuple):
     hull_origin: Any  # 2 or 3: the corner of the episode's map's field, and the base height of a packed one
     has_hull: Any  # the episode's map has a field: the hull moves against the mesh, else on the nav ground
     has_target: Any  # the episode has a target (else it is parked, unseen and unhittable)
+    # The learner's gun (None with `guns` off): its state as `mapgen.sim.jaxguns` keeps it with one agent, the gun
+    # catalogue of one row (shared), and whether the rounds are unlimited (the `aim` mode).
+    gun: Any = None
+    gun_table: Any = None
+    gun_unlimited: Any = None
 
 
 # The fields of `Level0State` that hold one table per map, shared by every episode of the batch: an episode reads
 # its own map's rows through `map_id`. They have no batch axis, so copying them into each episode (and into each
 # redraw of a setup) does not scale the cost of a reset with the batch.
-SHARED_FIELDS: Final = ("visible", "sight", "hull_heights")
+SHARED_FIELDS: Final = ("visible", "sight", "hull_heights", "gun_table")
 # The `in_axes` / `out_axes` of a `jax.vmap` over the episodes of a `Level0State`.
 EPISODE_AXES: Final[Any] = Level0State._make(None if name in SHARED_FIELDS else 0 for name in Level0State._fields)
 
@@ -850,7 +879,23 @@ def _observe(state: Level0State) -> Observation:
         target_age=jnp.where(never, 0.0, state.time - state.seen_times[0]).astype(jnp.float32),
         target_never_seen=never,
         view_rate=state.view_rate,
+        **_gun_observation(state),
     )
+
+
+def _gun_observation(state: Level0State) -> dict[str, Any]:
+    if state.gun is None:
+        return {}
+    estimate, reloading, magazines = level0guns.observe(state.gun_table, state.gun)
+    return {"ammo_estimate": estimate, "reloading": reloading, "magazines": magazines}
+
+
+def _gun_fields(config: Level0Config) -> dict[str, Any]:
+    """The gun's fields of a new batch: none with `guns` off."""
+    if config.guns == "off":
+        return {}
+    tables, gun = level0guns.initial(level0guns.learner_gun(config.weapon, config.gun), config.batch)
+    return {"gun": gun, "gun_table": tables, "gun_unlimited": jnp.full(config.batch, config.guns == "aim", jnp.bool_)}
 
 
 def _taught(intent: IntentArrays, primitives: jax.Array, slides: jax.Array) -> IntentArrays:
@@ -1055,7 +1100,7 @@ def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> 
 def _play_step(
     state: Level0State, motion: _Motion, positions: jax.Array, seen: jax.Array
 ) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
-    key, history, _, lag, before, learner, target, _, style = motion
+    key, history, applied, lag, before, learner, target, _, style = motion
     now = state.time
     # Nothing walks through a wall: the hull moves against the mesh, or onto the nav ground without one.
     learner_wanted, target_wanted = learner.position, target.position
@@ -1072,6 +1117,22 @@ def _play_step(
     path_error = jnp.linalg.norm(learner.position - _route_point(state.route, state.route_arc, MAX_SPEED * time))
     area = _area_of(state.centers, state.area_count, learner.position)
     visible = state.visible[state.map_id, area, _area_of(state.centers, state.area_count, target.position)]
+    gun = state.gun
+    if gun is not None:
+        key, k_gun = jax.random.split(key)
+        gun, shots = level0guns.tick(
+            state.gun_table,
+            gun,
+            unlimited=state.gun_unlimited,
+            firing=applied.fire,
+            reload=applied.reload,
+            sees=visible & state.has_target,
+            key=k_gun,
+        )
+        kick = level0guns.view_kick(shots)
+        learner = learner._replace(
+            yaw=learner.yaw + kick[0], pitch=learner.pitch + kick[1], fired=learner.fired & (shots > 0)
+        )
     hit = learner.fired & visible & state.has_target
     counted = now >= learner.reaction_time
     near = within_reach(learner.position, state.goal) & _followed_to_goal(state, progress)
@@ -1101,6 +1162,7 @@ def _play_step(
         reached=state.reached | near,
         velocity=velocity,
         view_rate=view_rate.astype(jnp.float32),
+        gun=gun,
     )
     new = _remember(new, seen)
     return (
@@ -1444,6 +1506,7 @@ def _draw(key: jax.Array, config: Level0Config, buckets: jax.Array) -> tuple[Lev
         hull_origin=hull_origin[map_id],
         has_hull=has_hull[map_id],
         has_target=jnp.full(batch, config.with_target, jnp.bool_),
+        **_gun_fields(config),
     )
     result: Level0State = jax.vmap(_remember, in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES)(state)
     return result, fell_back
@@ -1466,6 +1529,8 @@ def scripted_policy(obs: Observation, key: jax.Array) -> IntentArrays:
         move_point=obs.waypoint,
         aim_at=jnp.full(batch, TARGET, jnp.int32),
         fire=jnp.ones(batch, jnp.bool_),
+        # With a gun the scripted bot reloads once its own count says the gun is empty.
+        reload=jnp.zeros(batch, jnp.bool_) if obs.ammo_estimate is None else obs.ammo_estimate < 0.5,
     )
 
 
