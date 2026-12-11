@@ -142,7 +142,7 @@ class AimEnvironment(Rehearsing):
         if holdout:
             env = aimexam.aim_config(exam_config(env, "mixed", c.exam_episodes))
         result: dict[str, float] = {}
-        returns = []
+        returns, path_errors = [], []
         pool: list[ranges.RangeEpisode] = []
         for kind in aimexam.KINDS:
             if kind == "moving":
@@ -154,8 +154,10 @@ class AimEnvironment(Rehearsing):
             result[f"hits_per_visible_second_{kind}"] = round(scores["hits_per_visible_second"], 4)
             result[f"setups_rejected_{kind}"] = scores.get("setups_rejected", 0.0)
             returns.append(scores["return"])
+            path_errors.append(scores["path_error"])
         result["return"] = round(float(np.mean(returns)), 4)
-        measured = ranges.summarise(pool, env.steps * env.dt)
+        result["path_error"] = round(float(np.mean(path_errors)), 4)
+        measured = ranges.summarise(pool, env.steps * env.dt, reach=True)
         return {**result, **{k: v for k, v in measured.items() if v is not None}}
 
     def examine(self, checkpoint: bytes) -> dict[str, Any]:

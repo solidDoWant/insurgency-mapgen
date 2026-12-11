@@ -7,8 +7,9 @@ the largest height difference of the right sign (a micro-map is flat, so there t
 in motion). Every other rule is the level-0 environment's: the same motor, the same reaction time, aim
 spread and tracking lag, the same speed limit and the same sight.
 
-The reward counts outcomes only: a hit step pays the hit weight, so more hits and an earlier first hit pay
-more. The path-error weight is 0.
+The reward is a hit step paying the hit weight, so more hits and an earlier first hit pay more, less the
+movement path-error weight for each unit from the route's point of that moment. The bot has a route to walk
+while it aims, and without that cost it earns more by leaving the route for a better angle.
 
 The exam plays every kind at the four skill settings of `level0exam` on the hold-out maps and reports
 the hit rate and the time to first hit (the episode length for an episode with no hit). The stage passes
@@ -17,7 +18,9 @@ when all of these hold:
 - for every kind and setting, the hit rate is no more than `HIT_MARGIN` below the scripted benchmark's;
 - for every kind and setting, the time to first hit is at most `TIME_MARGIN` seconds above the benchmark's;
 - for every kind, the mixed-setting hit rate beats the warm start's;
-- for every kind, the hit rate never falls from low to mid to high skill.
+- for every kind, the hit rate never falls from low to mid to high skill;
+- for every kind, setting and range bucket, the reach rate is at least the benchmark's;
+- for every kind and setting, the mean path error is at most `PATH_MARGIN` units above the benchmark's.
 
 The lead is reported only and never decides the pass: bullets are hitscan, so no lead is needed, and the right
 aim is on the target. What matters is the aim offset at the moment of each shot (`fire_offsets`).
@@ -42,7 +45,7 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import level0env, ranges
-from mapgen.sim.curriculum import AIM_KINDS
+from mapgen.sim.curriculum import AIM_KINDS, MOVEMENT_REWARD
 from mapgen.sim.jaxguns import BODY_RADIUS
 from mapgen.sim.level0env import (
     MIN_SIGHT_SHARE,
@@ -59,7 +62,7 @@ from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_co
 from mapgen.sim.target_styles import STYLES
 
 SCHEMA_NAME: Final = "aim_exam"
-SCHEMA_VERSION: Final = 4
+SCHEMA_VERSION: Final = 5
 RESULTS_NAME: Final = "aim_exam.json"
 KINDS: Final = AIM_KINDS
 EXAM_SEED: Final = 20262
@@ -67,6 +70,8 @@ DEFAULT_BATCH: Final = 64
 # The most a hit rate may fall below the benchmark's, and the most a time to first hit may exceed it (seconds).
 HIT_MARGIN: Final = 0.05
 TIME_MARGIN: Final = 0.5
+# The most the mean path error (units) may exceed the benchmark's.
+PATH_MARGIN: Final = 5.0
 # A target whose bearing changes by less than this per step (degrees) is not moving across the view.
 MIN_BEARING_CHANGE: Final = 0.05
 # Larger bearing changes are the bot and the target passing through each other, not a target crossing the view.
@@ -80,7 +85,7 @@ _STATIC, _MOVING, _ABOVE, _BELOW = range(4)
 
 
 def aim_config(training: Level0Config) -> Level0Config:
-    """The training configuration with the reward of the aim stage (hits only) and the sight rule of its setups.
+    """The training configuration with the reward of the aim stage (hits, and the cost of leaving the route) and the sight rule of its setups.
 
     With `Level0Config.require_ranges`, raises `ExamError` when a range bucket with a share has no setup at all
     on the maps: the exam would silently measure another range."""
@@ -89,7 +94,7 @@ def aim_config(training: Level0Config) -> Level0Config:
         raise ExamError(f"no setup of the maps puts the target in the range bucket(s) {missing}: widen the regions")
     return replace(
         training,
-        reward_weights={"path_error": 0.0, "hit": training.reward_weights["hit"]},
+        reward_weights={"path_error": MOVEMENT_REWARD["path_error"], "hit": training.reward_weights["hit"]},
         min_sight_share=MIN_SIGHT_SHARE,
     )
 
@@ -308,6 +313,7 @@ def aim_scores(played: Rollout, config: Level0Config) -> dict[str, float]:
     hits = np.asarray(played.info.hit) & counted
     first = np.where(hits.any(axis=0), hits.argmax(axis=0) * config.dt, config.steps * config.dt)
     return {
+        "path_error": float(np.mean(np.asarray(played.info.path_error))),
         "hit_rate": float(hits.sum() / max(int(counted.sum()), 1)),
         **sight_scores(played.info, config.dt),
         "time_to_first_hit": float(first.mean()),
@@ -362,7 +368,7 @@ def kind_scores(
         pooled.extend(ranges.from_rollout(played, config.dt))
         each.append({**aim_scores(played, config), **setup_counts(seed, config, kinds)})
     mean = {key: float(np.mean([e[key] for e in each])) for key in each[0]}
-    return {**mean, **ranges.summarise(pooled, config.steps * config.dt)}
+    return {**mean, **ranges.summarise(pooled, config.steps * config.dt, reach=True)}
 
 
 def _scores(policy: Policy, training: Level0Config, batch: int, seed: int) -> dict[str, dict[str, dict[str, float]]]:
@@ -382,6 +388,20 @@ def _leads(policy: Policy, training: Level0Config, batch: int, seed: int) -> dic
     return leads
 
 
+def _reaches_goal(policy: dict[str, Any], bench: dict[str, Any]) -> dict[str, bool]:
+    """For each kind, whether the policy reaches its goal at least as often as the benchmark in every range
+    bucket and setting that has episodes."""
+    return {
+        k: all(
+            policy[k][s][f"reach_rate_{b}"] >= bench[k][s][f"reach_rate_{b}"]
+            for s in SETTINGS
+            for b in ranges.RANGE_NAMES
+            if policy[k][s].get(f"reach_rate_{b}") is not None and bench[k][s].get(f"reach_rate_{b}") is not None
+        )
+        for k in KINDS
+    }
+
+
 def _rules(results: dict[str, Any]) -> dict[str, Any]:
     policy, bench, warm = results["policy"], results["benchmark"], results["warm_start"]
     near_benchmark = {
@@ -399,10 +419,15 @@ def _rules(results: dict[str, Any]) -> dict[str, Any]:
         k: all(a <= b for a, b in itertools.pairwise(policy[k][s]["hit_rate_in_sight"] for s in ORDERED_SETTINGS))
         for k in KINDS
     }
+    keeps_route = {
+        k: all(policy[k][s]["path_error"] <= bench[k][s]["path_error"] + PATH_MARGIN for s in SETTINGS) for k in KINDS
+    }
     return {
         "near_benchmark": near_benchmark,
         "beats_warm_start": beats_warm_start,
         "monotone": monotone,
+        "reaches_goal": _reaches_goal(policy, bench),
+        "keeps_route": keeps_route,
     }
 
 
@@ -444,7 +469,7 @@ def run(
         "kinds": list(KINDS),
         "styles": list(STYLES),
         "settings": list(SETTINGS),
-        "rules": {"hit_margin": HIT_MARGIN, "time_margin_seconds": TIME_MARGIN},
+        "rules": {"hit_margin": HIT_MARGIN, "time_margin_seconds": TIME_MARGIN, "path_margin_units": PATH_MARGIN},
         "results": results,
         **rules,
         "leads_moving_target": mixed_lead is not None and mixed_lead > 0.0,  # reported, not a pass rule

@@ -360,6 +360,16 @@ _SIGHT_HIT_RULE: Final = ExamRule("hit_rate_in_sight", "scripted", 0.0)
 _REJECTED: Final = StageMetric("setups_rejected", "Setups rejected", "lower")
 _RETURN: Final = StageMetric("return", "Return", "higher")
 _PATH_RULE: Final = ExamRule("path_error", "scripted", 0.0)
+# Reaching the goal at the end of the route: the bot must arrive as the scripted controller does, in every range
+# bucket the exam has episodes for (a bucket with none is left out). A path error alone cannot show a bot that
+# never arrives.
+_REACH_NAMES: Final = ("close", "mid", "long")
+_REACH_METRICS: Final = tuple(
+    StageMetric(f"reach_rate_{name}", f"Reach rate, {name} targets", "higher") for name in _REACH_NAMES
+)
+_REACH_RULES: Final = tuple(
+    ExamRule(f"reach_rate_{name}", "scripted", 0.0, count_key=f"episodes_{name}") for name in _REACH_NAMES
+)
 _RETURN_RULE: Final = ExamRule("return", "warm_start", 0.0, split="training")
 
 
@@ -452,8 +462,11 @@ _AIM_LEAD: Final = StageMetric("lead", "Lead on moving targets", "higher", "°")
 # moment of each shot: the share of shots with the view inside the target's hit box, within the exam's measured
 # spread of the scripted controller's (the rule's tie, so the noise is counted once).
 _AIM_ON_TARGET: Final = StageMetric("fire_on_target", "Shots on target at fire time", "higher")
+# The bot walks its route while it aims: the path error is judged against the scripted controller's.
 _AIM_RULES: Final = (
     *(ExamRule(f"hit_rate_in_sight_{kind}", "scripted", 0.0) for kind in AIM_KINDS),
+    _PATH_RULE,
+    *_REACH_RULES,
     ExamRule("fire_on_target", "scripted", 0.0, count_key="fire_measured"),
     ExamRule("hit_rate_in_sight_long", "scripted", 0.0, count_key="episodes_long"),
     ExamRule("time_to_first_hit_long", "scripted", -AIM_TIME_MARGIN, count_key="episodes_long"),
@@ -461,7 +474,7 @@ _AIM_RULES: Final = (
 LEVEL0_AIM: Final = _level0(
     "level0-2-aim",
     LEVEL0_MOVEMENT.name,
-    (*_AIM_METRICS, _AIM_LONG, _AIM_LONG_TIME, _AIM_ON_TARGET, _AIM_LEAD, _RETURN),
+    (*_AIM_METRICS, _AIM_LONG, _AIM_LONG_TIME, _PATH_ERROR, *_REACH_METRICS, _AIM_ON_TARGET, _AIM_LEAD, _RETURN),
     (*_AIM_RULES, _RETURN_RULE),
     ("aim", "target"),
     main_metric="hit_rate_in_sight_moving",
@@ -469,8 +482,8 @@ LEVEL0_AIM: Final = _level0(
 LEVEL0_MOVE_AND_SHOOT: Final = _level0(
     "level0-3-move-and-shoot",
     LEVEL0_AIM.name,
-    (_PATH_ERROR, _HIT_RATE, _SIGHT_HIT_RATE, _REJECTED, _RETURN),
-    (_PATH_RULE, _SIGHT_HIT_RULE, _RETURN_RULE),
+    (_PATH_ERROR, *_REACH_METRICS, _HIT_RATE, _SIGHT_HIT_RATE, _REJECTED, _RETURN),
+    (_PATH_RULE, *_REACH_RULES, _SIGHT_HIT_RULE, _RETURN_RULE),
     ("position", "aim", "target"),
     main_metric="hit_rate_in_sight",
 )

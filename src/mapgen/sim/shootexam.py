@@ -11,6 +11,8 @@ these hold:
 
 - at every setting, the hit rate is no more than `HIT_MARGIN` below the benchmark's;
 - at every setting, the path error is no more than `PATH_MARGIN` units above the benchmark's;
+- at every setting, the reach rate in each range bucket with episodes is at least the benchmark's: a path error
+  averaged over the episode cannot show a bot that never arrives;
 - the mixed-setting return beats the warm start's;
 - the hit rate never falls from low to mid to high skill.
 """
@@ -63,7 +65,16 @@ def _rules(results: dict[str, Any]) -> dict[str, Any]:
         for s in SETTINGS
     }
     hits = [policy[s]["hit_rate_in_sight"] for s in ORDERED_SETTINGS]
+    reaches_goal = {
+        s: all(
+            policy[s][f"reach_rate_{b}"] >= bench[s][f"reach_rate_{b}"]
+            for b in ranges.RANGE_NAMES
+            if policy[s].get(f"reach_rate_{b}") is not None and bench[s].get(f"reach_rate_{b}") is not None
+        )
+        for s in SETTINGS
+    }
     return {
+        "reaches_goal": reaches_goal,
         "near_benchmark": near_benchmark,
         "beats_warm_start": policy["mixed"]["return"] > warm["mixed"]["return"],
         "monotone": all(a <= b for a, b in itertools.pairwise(hits)),
@@ -99,7 +110,10 @@ def run(
         "rules": {"hit_margin": HIT_MARGIN, "path_margin_units": PATH_MARGIN},
         "results": results,
         **rules,
-        "passed": all(rules["near_benchmark"].values()) and rules["beats_warm_start"] and rules["monotone"],
+        "passed": all(rules["near_benchmark"].values())
+        and all(rules["reaches_goal"].values())
+        and rules["beats_warm_start"]
+        and rules["monotone"],
     }
 
 

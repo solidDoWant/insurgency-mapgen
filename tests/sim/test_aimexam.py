@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import aimexam, aimstage
-from mapgen.sim.curriculum import LEVEL0_AIM
+from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVE_AND_SHOOT
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import (
     VERTICAL_GAP,
@@ -22,7 +22,7 @@ from mapgen.sim.level0env import (
     Policy,
     scripted_policy,
 )
-from mapgen.sim.level0exam import exam_config
+from mapgen.sim.level0exam import SETTINGS, exam_config
 from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.trainer import TrainConfig
 from tests.sim.test_hull_clip import _yard
@@ -378,3 +378,62 @@ def test_aim_reset_runs_inside_jit_on_regions_with_a_hull_field() -> None:
     state, obs = jax.jit(lambda k: aimexam.reset_kinds(k, config, kinds))(jax.random.key(1))
     assert bool(state.has_hull.all())
     assert obs.position.shape[0] == 4
+
+
+def test_leaving_the_route_costs_reward_in_the_aim_stage() -> None:
+    weights = aimexam.aim_config(Level0Config()).reward_weights
+    assert weights["path_error"] > 0.0
+    assert weights["hit"] > 0.0
+
+
+@pytest.mark.xdist_group("aimexam_exams")
+def test_the_exam_reports_the_path_error_and_fails_a_policy_that_leaves_the_route(
+    stronger_aimer_exam: dict[str, Any],
+) -> None:
+    assert all(stronger_aimer_exam["keeps_route"].values())
+    assert "path_error" in stronger_aimer_exam["results"]["policy"]["moving"]["mixed"]
+    results = stronger_aimer_exam["results"]
+    results = {
+        **results,
+        "policy": {
+            k: {
+                s: {**v, "path_error": results["benchmark"][k][s]["path_error"] + aimexam.PATH_MARGIN + 1.0}
+                for s, v in by.items()
+            }
+            for k, by in results["policy"].items()
+        },
+    }
+    assert not any(aimexam._rules(results)["keeps_route"].values())
+    results["policy"] = {
+        k: {
+            s: {**v, "path_error": results["benchmark"][k][s]["path_error"] + aimexam.PATH_MARGIN}
+            for s, v in by.items()
+        }
+        for k, by in results["policy"].items()
+    }
+    assert all(aimexam._rules(results)["keeps_route"].values())
+
+
+def test_the_aim_stage_judges_the_path_error_against_the_scripted_controller() -> None:
+    document = LEVEL0_AIM.as_json()
+    assert "path_error" in [m["key"] for m in document["metrics"]]  # type: ignore[attr-defined]
+    rule = next(r for r in document["rules"] if r["metric"] == "path_error")  # type: ignore[attr-defined]
+    assert rule["gate"] is True
+
+
+@pytest.mark.parametrize("stage", [LEVEL0_AIM, LEVEL0_MOVE_AND_SHOOT])
+def test_reaching_the_goal_is_a_gated_rule_judged_against_the_scripted_controller(stage: Any) -> None:
+    rules = {r["metric"]: r for r in stage.as_json()["rules"]}
+    for name in ("close", "mid", "long"):
+        rule = rules[f"reach_rate_{name}"]
+        assert rule["gate"] is True
+        assert rule["count_key"] == f"episodes_{name}"
+
+
+def test_the_aim_exam_fails_a_policy_that_never_arrives_where_the_benchmark_does() -> None:
+    def results(reach: float) -> dict[str, Any]:
+        cell = {"reach_rate_close": reach, "reach_rate_mid": None}
+        return {k: {s: dict(cell) for s in SETTINGS} for k in aimexam.KINDS}
+
+    assert all(aimexam._reaches_goal(results(0.9), results(0.9)).values())
+    assert not any(aimexam._reaches_goal(results(0.0), results(0.9)).values())
