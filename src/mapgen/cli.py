@@ -1616,7 +1616,9 @@ def _sim_infer_bench(arguments: argparse.Namespace) -> int:
     try:
         inferbench.pin_cpu()
         sim = read_sim_map(arguments.sim_map, None)
-        report = inferbench.run(sim, repetitions=arguments.repetitions, budget_ms=arguments.budget_ms)
+        report = inferbench.run(
+            sim, repetitions=arguments.repetitions, budget_ms=arguments.budget_ms, team_size=arguments.team_size
+        )
         data = inferbench.report_bytes(report)
         if arguments.out is not None:
             arguments.out.write_bytes(data)
@@ -1879,7 +1881,8 @@ def _add_infer_bench_parser(sim_commands: "argparse._SubParsersAction[argparse.A
         "infer-bench",
         help="time one batched decision of a 16-bot team at each level on 2 CPU threads",
         description=(
-            "Pin JAX to the CPU with 2 threads, then time one batched decision of a team of 16 bots at level 0 "
+            "Pin JAX to the CPU with 2 threads, then time one batched decision of a team of 16 bots (--team-size) "
+            "at level 0 "
             "(motor), level 1 (skills) and level 2 (team commander) of a simulator map, after a warm-up. Print p50 "
             "and p99 per level and for one 64 Hz tick (level 0 every tick, level 1 at 10 Hz, level 2 at 1 Hz) and "
             "write them as JSON. Exit 1 when the p99 of a tick is over --budget-ms. The timings differ from "
@@ -1889,6 +1892,7 @@ def _add_infer_bench_parser(sim_commands: "argparse._SubParsersAction[argparse.A
     parser.add_argument("sim_map", type=Path, help="the DIR/<name>.simmap.json of `mapgen sim map`")
     parser.add_argument("--repetitions", type=int, default=200, help="timed calls per level")
     parser.add_argument("--budget-ms", type=float, default=2.0, help="the p99 limit of one tick, in milliseconds")
+    parser.add_argument("--team-size", type=int, default=16, help="bots in the team, from 1 to 25 (default 16)")
     parser.add_argument("--out", type=Path, default=None, help="the JSON file")
     parser.set_defaults(handler=_sim_infer_bench)
 
