@@ -145,6 +145,8 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
 - ``lean``: for each stance and lean (``left``, ``none`` or ``right``) that the puppet held, whether the
   lean moved the player and the median changes of its eye, shot origin, hull and hitboxes; see
   ``mapgen.build.measure_lean``.
+- ``stance_ticks``: for each weapon and stance change (crouch pressed, crouch released), the game ticks
+  until the eye height stopped changing; see ``mapgen.build.measure_stance``.
 - ``hitgroup``: for each stance and view (``front`` or ``side``) that the puppet scanned, the grid of hit
   groups that rays cast at it met, and the area of each hit group; see ``mapgen.build.measure_hitgroup``.
 - ``light``: for each lit area (``dark``, ``medium`` or ``bright``) that the puppet stood in and each bot
@@ -217,11 +219,12 @@ from mapgen.build.measure_light import Light, LightError
 from mapgen.build.measure_sequence import FIELDS as SEQUENCE_FIELDS
 from mapgen.build.measure_sequence import KIND as SEQUENCE_KIND
 from mapgen.build.measure_sequence import SequenceError, Sequences
+from mapgen.build.measure_stance import StanceError, StanceTicks
 from mapgen.build.measure_suppression import FIELDS as SUPPRESSION_FIELDS
 from mapgen.build.measure_suppression import KINDS as SUPPRESSION_KINDS
 from mapgen.build.measure_suppression import Suppression, SuppressionError
 
-SCHEMA_VERSION = 29
+SCHEMA_VERSION = 30
 STEP_NAMES = (
     "jump",
     "mantle",
@@ -255,6 +258,7 @@ STEP_NAMES = (
     "magazine_sequence",
     "cache",
     "suppression",
+    "stance",
 )
 STEP_STATUSES = ("failed", "ok", "skipped")
 # The order of the steps in the document: by name, then weapon; the other fields only break ties.
@@ -301,6 +305,8 @@ _POSITION = ("start_x", "start_y", "start_z", "end_x", "end_y", "end_z")
 _LINE = re.compile(r"mapgen_puppet measure (?P<kind>\S+)(?P<rest>.*)$")
 # The line before a lean line that gives how many ticks the lean took (``mapgen.build.measure_lean``).
 _LEAN_TICKS = re.compile(r"mapgen_puppet lean_ticks(?P<rest>.*)$")
+# The line of one timed stance change (``mapgen.build.measure_stance``).
+_STANCE_TICKS = re.compile(r"mapgen_puppet stance_ticks(?P<rest>.*)$")
 _PAIR = re.compile(r"^(?P<key>[a-z_]{1,16})=(?P<value>[A-Za-z0-9_.\-]{1,64})$")
 _NAME = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
 # A failed try: the plugin's ``measure_failed`` line. Its ``kind`` is the plugin's number of the try's kind;
@@ -1657,8 +1663,24 @@ def _read_other_line(
     kits: _Kits,
     classes: Mapping[str, str],
     lean_ticks: dict[tuple[str, str, str, str], str],
+    *,
+    stance: StanceTicks,
 ) -> None:
-    """Reads a line that is not a measurement line: a lean timing or a failed rack try, else nothing."""
+    """Reads a line that is not a measurement line: a lean or stance timing or a failed rack try, else
+    nothing."""
+    if len(text) > MAX_LINE:
+        raise MeasureError("a log line is too long")
+    changed = _STANCE_TICKS.search(text)
+    if changed is not None:
+        fields = _pairs(changed["rest"], "stance_ticks")
+        try:
+            stance.add(fields)
+        except StanceError as exc:
+            raise MeasureError(str(exc)) from exc
+        _name(fields, "map")
+        _name(fields, "weapon")
+        _number(fields, "uid", 1e10)
+        return
     timed = _lean_ticks(text)
     if timed is not None:
         lean_ticks[timed[0]] = timed[1]
@@ -1696,6 +1718,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     )
     # The ticks of each lean_ticks line by puppet, stance and lean, until the lean line after it.
     lean_ticks: dict[tuple[str, str, str, str], str] = {}
+    stance_ticks = StanceTicks()
     # The kinds of line that name no firearm.
     by_kind: dict[str, Callable[[str, Mapping[str, str]], None]] = {
         "rack_kit": lambda _, fields: kits.add(fields),
@@ -1716,7 +1739,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     for text in lines:
         parsed = _parse_line(text.rstrip("\n"))
         if parsed is None:
-            _read_other_line(text.rstrip("\n"), per_weapon, kits, classes, lean_ticks)
+            _read_other_line(text.rstrip("\n"), per_weapon, kits, classes, lean_ticks, stance=stance_ticks)
             continue
         kind, fields = parsed
         maps.add(_name(fields, "map"))
@@ -1829,6 +1852,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         "crouch_eye": crouch.eye(),
         "crouch_gap": crouch.gap_rows(),
         "lean": lean.rows(),
+        "stance_ticks": stance_ticks.rows(),
         "hitgroup": hitgroups.rows(),
         "light": light.light_rows(),
         "flash": light.flash_rows(),
