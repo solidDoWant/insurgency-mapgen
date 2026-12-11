@@ -299,3 +299,26 @@ def test_the_space_offers_the_network_shape_and_entropy_choices_in_every_stage()
     for name in ("activation", "layer_norm", "depth", "hidden", "entropy_coef"):
         assert space[name].stages is None
         assert space[name].kind == "choice"
+
+
+def test_a_real_trial_compiles_nothing_after_its_first_checkpoint(tmp_path: Path) -> None:
+    base = {
+        "hidden": 16,
+        "bc_steps": 0,
+        "ppo_iterations": 6,
+        "rollout_episodes": 4,
+        "exam_episodes": 8,
+        "episode_seconds": 2.0,
+        "checkpoint_every": 2,
+        "log_every": 1,
+        "continue_after_cap": True,
+    }
+    stage = "level0-1-movement"
+    run_trial(tmp_path, stage=stage, base=base, values={"entropy_coef": 0.001}, seed=1, space=load_space())
+    timing = [json.loads(line) for line in (tmp_path / "timing.jsonl").read_text().splitlines()]
+    # The first checkpoint compiles the PPO loop and the exam; the checkpoints after it reuse them.
+    first = base["checkpoint_every"]
+    assert any(t.get("compiled", {}).get("jit(_ppo_loop)") for t in timing if t.get("step", 0) <= first)
+    assert max(t["step"] for t in timing if "step" in t) > first + 2, "the trial ran past its first checkpoint"
+    again = {t["step"]: sorted(t["compiled"]) for t in timing if t.get("step", 0) > first and t.get("compiles")}
+    assert again == {}
