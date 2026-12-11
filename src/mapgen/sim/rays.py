@@ -103,7 +103,7 @@ def cast(
         def body(carry: tuple[Any, Any, Any, Any], distance: Any) -> tuple[tuple[Any, Any, Any, Any], None]:
             z, alive, low, far = carry
             xy = position[:2] + direction * distance
-            ok, support = hullfield._fits_by_cell(grid, z, xy, height, hullfield.STEP_HEIGHT)
+            ok, support = hullfield._fits(grid, z, xy, height, hullfield.STEP_HEIGHT)
             moved = alive & ok
             z = jnp.where(moved, support, z)
             low = jnp.where(moved, jnp.minimum(low, support), low)
