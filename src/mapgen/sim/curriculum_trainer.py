@@ -71,7 +71,7 @@ from mapgen.sim.curriculum import (
     noise_band,
 )
 from mapgen.sim.heartbeat import Heartbeat
-from mapgen.sim.trainer import TIMING_NAME, device_usage, write_log_line
+from mapgen.sim.trainer import TIMING_NAME, device_usage, release_compiled_memory, write_log_line
 
 CURRICULUM_NAME: Final = "curriculum.json"
 STAGES_NAME: Final = "stages.json"
@@ -706,6 +706,8 @@ class CurriculumTrainer:
                     self.exams[-1]["step"], tuple(results), "stopped at a checkpoint; run again to resume"
                 )
             results.append(result)
+            # The stage's compiled programs are no use to the next stage; held, they add up across stages.
+            release_compiled_memory()
             self._mark_continued(result)
             if not self._goes_on(result):
                 self._write(decl.name, step)
