@@ -8,7 +8,7 @@ import os
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import jax
 import jax.numpy as jnp
@@ -480,21 +480,71 @@ def test_pool_workers_are_single_threaded_and_the_environment_is_restored(monkey
     assert os.environ["JAX_PLATFORMS"] == "gpu"
 
 
-def test_on_an_accelerator_the_maps_are_built_in_one_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    yard, court = _yard("yard_coop"), _yard("court_coop")
+def test_device_workers_keep_the_accelerator_and_take_a_capped_share_of_its_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JAX_PLATFORMS", "cuda")
+    monkeypatch.delenv("XLA_PYTHON_CLIENT_PREALLOCATE", raising=False)
+    with hullroutes._worker_environment(device=24 * 1024**3):
+        assert os.environ["JAX_PLATFORMS"] == "cuda"
+        assert os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] == "false"
+        # One GiB of a 24 GiB device.
+        assert os.environ["XLA_PYTHON_CLIENT_MEM_FRACTION"] == "0.0417"
+        assert os.environ["OMP_NUM_THREADS"] == "1"
+    assert "XLA_PYTHON_CLIENT_PREALLOCATE" not in os.environ
+
+
+class _Pool:
+    """A stand-in for the process pool that builds in this process and keeps the worker count and environment."""
+
+    seen: ClassVar[list[tuple[int, str | None]]] = []
+
+    def __init__(self, workers: int, **_: object) -> None:
+        _Pool.seen.append((workers, os.environ.get("XLA_PYTHON_CLIENT_MEM_FRACTION")))
+
+    def __enter__(self) -> _Pool:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        return None
+
+    def submit(self, job: Any, *args: Any) -> Any:
+        from concurrent.futures import Future  # noqa: PLC0415
+
+        done: Future[Any] = Future()
+        done.set_result(job(*args))
+        return done
+
+
+@pytest.mark.parametrize(
+    ("device", "maps", "workers", "fraction"),
+    [
+        # 6 GiB at 1.5 GiB a process (its share and the driver's context).
+        (24 * 1024**3, 6, 4, "0.0417"),
+        (24 * 1024**3, 3, 3, "0.0417"),
+        # A device smaller than the budget holds fewer.
+        (3 * 1024**3, 6, 2, "0.3333"),
+        # A device that does not tell its memory builds in one process.
+        (None, 6, 1, None),
+    ],
+)
+def test_on_an_accelerator_the_maps_are_built_by_as_many_processes_as_its_memory_budget_holds(  # noqa: PLR0917
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, device: int | None, maps: int, workers: int, fraction: str | None
+) -> None:
+    yard = _yard("yard_coop")
     assert yard.mesh is not None
-    assert court.mesh is not None
-    sources = {"yard_coop": (yard.sim, yard.mesh), "court_coop": (court.sim, court.mesh)}
-    monkeypatch.setattr(hullroutes, "worker_count", lambda *_: 2)
+    names = [f"map{k}_coop" for k in range(maps)]
+    sources = {name: (replace(yard.sim, map_name=name), yard.mesh) for name in names}
+    monkeypatch.setattr(hullroutes, "worker_count", lambda *_: 16)
     monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
-
-    def refuse(*_: object, **__: object) -> None:
-        raise AssertionError("a pool of CPU workers was started on an accelerator")
-
-    monkeypatch.setattr(hullroutes, "ProcessPoolExecutor", refuse)
+    monkeypatch.setattr(hullroutes, "device_bytes", lambda: device)
+    monkeypatch.delenv("XLA_PYTHON_CLIENT_MEM_FRACTION", raising=False)
+    _Pool.seen = []
+    monkeypatch.setattr(hullroutes, "ProcessPoolExecutor", _Pool)
     built = hullroutes.with_hull_links_many(sources, tmp_path)
-    assert sorted(built) == ["court_coop", "yard_coop"]
-    assert hull_links_path(tmp_path, "court_coop").is_file()
+    assert sorted(built) == names
+    assert _Pool.seen == ([] if workers == 1 else [(workers, fraction)])
+    assert all(hull_links_path(tmp_path, name).is_file() for name in names)
 
 
 def test_a_failed_map_leaves_the_files_of_the_maps_that_finished_and_a_second_call_reads_them(
@@ -675,3 +725,32 @@ def test_a_batch_of_fields_to_fill_ends_once_it_reaches_the_hit_limit(
     assert batches == sizes
     for field, part in zip(fields, parts, strict=True):
         assert np.array_equal(field.floors, real([part])[0].floors)
+
+
+class _Device:
+    def __init__(self, stats: dict[str, int] | None) -> None:
+        self.stats = stats
+
+    def memory_stats(self) -> dict[str, int] | None:
+        return self.stats
+
+
+@pytest.mark.parametrize(
+    ("stats", "fraction", "expected"),
+    [
+        ({"bytes_limit": 18 * 1024**3}, None, 24 * 1024**3),
+        ({"bytes_limit": 12 * 1024**3}, "0.5", 24 * 1024**3),
+        ({}, None, None),
+        (None, None, None),
+    ],
+)
+def test_the_device_memory_is_its_limit_over_the_share_this_process_takes(
+    monkeypatch: pytest.MonkeyPatch, stats: dict[str, int] | None, fraction: str | None, expected: int | None
+) -> None:
+    monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
+    monkeypatch.setattr(jax, "devices", lambda: [_Device(stats)])
+    if fraction is None:
+        monkeypatch.delenv("XLA_PYTHON_CLIENT_MEM_FRACTION", raising=False)
+    else:
+        monkeypatch.setenv("XLA_PYTHON_CLIENT_MEM_FRACTION", fraction)
+    assert hullroutes.device_bytes() == expected

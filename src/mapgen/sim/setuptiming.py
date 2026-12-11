@@ -39,6 +39,11 @@ def written_to(path: Path, **fields: Any) -> Iterator[None]:
         _SINKS.pop()
 
 
+def writing() -> bool:
+    """Whether records are written at once (`written_to` is in effect)."""
+    return bool(_SINKS)
+
+
 @contextmanager
 def timed(part: str, map_name: str | None = None) -> Iterator[None]:
     """Record the time of the block as `part`."""

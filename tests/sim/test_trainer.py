@@ -344,3 +344,27 @@ def test_the_cloning_data_is_freed_at_the_switch_to_ppo(tmp_path: Path) -> None:
     assert run._dataset is not None
     state, _, _ = run.train_steps(state, base, 1)
     assert run._dataset is None
+
+
+def test_a_trainer_alone_writes_each_setup_part_to_its_timing_log_as_soon_as_it_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mapgen.sim import setuptiming  # noqa: PLC0415
+
+    folder = _run_dir(tmp_path, "run")
+    (folder / "config.yaml").write_text(CONFIG + "region_files: regions\n", encoding="utf-8")
+    seen: list[str] = []
+
+    def loading(path: Path) -> None:
+        setuptiming.record("hull_links_build", 4.0, "yard_coop")
+        seen.append((folder / "timing.jsonl").read_text(encoding="utf-8"))
+        setuptiming.record("hull_links_build", 5.0, "court_coop")
+
+    monkeypatch.setattr(trainer, "load_exported_sources", loading)
+    setuptiming.drain()
+    trainer.Trainer(folder)
+    (first,) = (json.loads(x) for x in seen[0].splitlines())
+    assert (first["phase"], first["part"], first["map"], first["step"]) == ("setup", "hull_links_build", "yard_coop", 0)
+    lines = [json.loads(x) for x in (folder / "timing.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [(x["map"], x["seconds"]) for x in lines] == [("yard_coop", 4.0), ("court_coop", 5.0)]
+    assert setuptiming.drain() == []

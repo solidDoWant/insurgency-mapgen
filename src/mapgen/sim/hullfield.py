@@ -432,7 +432,10 @@ def _fill_layers(
     number of steps, the most hits on one ray."""
     if len(rays) == 0:
         return 0
-    ray_ids, first, sizes = np.unique(rays, return_index=True, return_counts=True)
+    # The hits come sorted by ray, so each ray's hits are one run: its start and length, with no second sort.
+    first = np.flatnonzero(np.concatenate([[True], rays[1:] != rays[:-1]]))
+    ray_ids = rays[first]
+    sizes = np.diff(np.concatenate([first, [len(rays)]]))
     count, deepest = len(ray_ids), int(sizes.max())
     found = np.zeros(count, np.int64)
     kept_z = np.zeros((count, LAYERS))
