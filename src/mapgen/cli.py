@@ -1808,6 +1808,9 @@ def _sim_train_profile(arguments: argparse.Namespace) -> int:
         return 2
     try:
         config = trainer.read_config(arguments.config)
+        cache = trainprofile.region_cache_for(config, arguments.config, arguments.region_cache)
+        if cache is not None:
+            config = config.model_copy(update={"region_cache": str(cache)})
         sizes = sorted(set(arguments.rollout_episodes or [config.rollout_episodes]))
         if arguments.trace_fused is not None and sizes[-1] > trainprofile.TRACE_MAX_EPISODES:
             print(
@@ -1845,6 +1848,15 @@ def _add_train_profile_parser(sim_commands: "argparse._SubParsersAction[argparse
     parser.add_argument("--steps", type=int, default=20, help="PPO iterations per timing (default: 20)")
     parser.add_argument(
         "--rollout-episodes", type=int, nargs="+", default=None, help="the episodes per PPO iteration to try"
+    )
+    parser.add_argument(
+        "--region-cache",
+        type=Path,
+        default=None,
+        help=(
+            "the folder of saved regions (default: the config's region_cache, else the regions/ folder next to "
+            "the config when it exists, as in a run folder), so the setup does not sample them again"
+        ),
     )
     parser.add_argument(
         "--trace-fused",

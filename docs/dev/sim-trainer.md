@@ -378,6 +378,8 @@ The trainer runs several steps in one call of one compiled JAX function (`Traine
 - The steps and samples per second of N steps in one call, and the steps per second of one call per step.
 - The peak memory and the use of the device, when the device reports them.
 
+Only one batch of episodes is alive at a time: the rates of the fused call come first, then each part runs on a batch made for it that is dropped before the parts that follow. The setup reads saved regions from `--region-cache DIR`, else the config's `region_cache`, else the `regions/` folder next to the config file when it exists (a run folder's, which training fills), so it does not sample the regions again.
+
 It writes no file. The peak memory is the peak of the whole process, so the command runs the values from smallest to largest. PPO updates use the whole batch, so `rollout_episodes` is the only batch size to sweep.
 
 `--trace-fused N --trace-dir DIR` writes a device trace and does not time anything. For each `rollout_episodes` value, the command first runs the warm-up that compiles the call, outside the trace. Then it traces only N iterations in one call (`Trainer.train_steps`, the way the trainer runs them) into `DIR/<episodes>/`. No other part of the profile runs, so the trace holds only the rollout and update kernels. The Python tracer is off. The command refuses more than 256 rollout episodes (`TRACE_MAX_EPISODES`), because a trace of a full batch once used up the host's memory. It prints one JSON line per value with the traced seconds and the folder.
