@@ -43,8 +43,10 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.areafeatures import FEATURES, Situation, area_features
+from mapgen.sim.concealment import cover_volumes, depth_through
 from mapgen.sim.core import TICK, AgentSpec
 from mapgen.sim.curriculum import LEVEL1_1V1
+from mapgen.sim.explosive_use import EYE_HEIGHT
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam
@@ -66,7 +68,15 @@ from mapgen.sim.map import SimMap, SimStage, SimZone
 from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource, sample_regions
-from mapgen.sim.settings import ROUND_SERVER, GameSettings, HealthNoise, Level0Knobs, PositionNoise, sample_settings
+from mapgen.sim.settings import (
+    ROUND_SERVER,
+    Concealment,
+    GameSettings,
+    HealthNoise,
+    Level0Knobs,
+    PositionNoise,
+    sample_settings,
+)
 from mapgen.sim.skill_params import SkillParams
 
 LEARNER_TEAM, OPPONENT_TEAM = 2, 3
@@ -611,6 +621,14 @@ class Level1Env:
             # The error is tight in sight and grows with the range and with the seconds since the sighting.
             rng = np.random.default_rng(np.random.SeedSequence([self.seed, 2, now]))
             sd = noise.near + noise.per_range * np.linalg.norm(relative, axis=-1) + noise.per_second_unseen * ago
+            cover = noise.concealment
+            if cover is not None:
+                # Cover between the eye and the remembered place adds error, and an enemy seen through it may
+                # be missed: it is then not in sight now.
+                depth = self._remembered_cover(players, where, cover, now)
+                sd = sd + cover.per_depth * depth
+                missed = rng.random(depth.shape) < 1.0 - np.exp(-cover.miss_per_depth * depth)
+                in_sight = in_sight & ~missed
             relative = np.where(known[..., None], relative + sd[..., None] * rng.standard_normal(relative.shape), 0.0)
         return {
             "enemy_position": jnp.asarray(relative.astype(np.float32)),
@@ -618,6 +636,28 @@ class Level1Env:
             "enemy_known": jnp.asarray(known),
             "enemy_in_sight": jnp.asarray(in_sight & known),
         }
+
+    def _remembered_cover(self, players: Any, where: Any, cover: Concealment, now: int) -> Any:
+        """R x P x E: the depth of cover from each player's eye to the place of each of its enemy slots."""
+        state = self.batch.state
+        eye = np.array([0.0, 0.0, EYE_HEIGHT])
+        positions = np.asarray(state["positions"])[:, players] + eye
+        smoke, until = state.get("smoke_center"), state.get("smoke_until")
+        depth = np.zeros(where.shape[:3])
+        for r in range(where.shape[0]):
+            volumes = cover_volumes(
+                np,
+                cover.foliage,
+                smoke_center=None if smoke is None else np.asarray(smoke)[r],
+                smoke_until=None if until is None else np.asarray(until)[r],
+                smoke_radius=self.batch.smoke_radius,
+                tick=now,
+            )
+            count, slots = where.shape[1:3]
+            grid = depth_through(np, positions[r], (where[r] + eye).reshape(-1, 3), **volumes)
+            owner = np.arange(count)
+            depth[r] = grid.reshape(count, count, slots)[owner, owner]
+        return depth
 
     def set_action(self, action: Action, team: int = LEARNER_TEAM) -> None:
         """Give the learners these goals (R x L arrays) from the next tick (`team` the opponents' team: theirs)."""

@@ -29,7 +29,7 @@ from mapgen.sim.level1env import (
     sample_episode,
 )
 from mapgen.sim.limits import SHARE_DELAY
-from mapgen.sim.settings import ROUND_SERVER, HealthNoise, PositionNoise
+from mapgen.sim.settings import ROUND_SERVER, Concealment, HealthNoise, PositionNoise
 from tests.sim.test_level1env import _region_map, _tables
 
 MANY, RESPAWNS = 1, 2
@@ -496,6 +496,47 @@ def test_the_area_set_repeats_for_the_same_seed() -> None:
     a = _env(MANY, area_rows=6).observation()
     b = _env(MANY, area_rows=6).observation()
     assert np.asarray(a.area_features).tobytes() == np.asarray(b.area_features).tobytes()
+
+
+def _seen_now(noise: PositionNoise, *, smoke: bool, seed: int) -> Any:
+    """The observation of a learner that sees an enemy at a point this tick, with a smoke cloud on the point or none."""
+    env = _env(MANY, seed, position_noise=noise)
+    enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
+    env.play(None, seconds=2.0)
+    _forget(env)
+    if smoke:
+        state = env.batch.state
+        assert env.batch.smoke_radius is not None
+        centers, until = np.asarray(state["smoke_center"]).copy(), np.asarray(state["smoke_until"]).copy()
+        centers[:, 0], until[:, 0] = (10.0, 20.0, 30.0), env.batch.tick + 100
+        state["smoke_center"], state["smoke_until"] = centers, until
+    _look(env, 0, enemy, (10.0, 20.0, 30.0), tick=env.batch.tick)
+    return env.observation()
+
+
+def test_smoke_over_a_seen_enemy_adds_error_to_its_remembered_position_and_may_hide_it_from_sight() -> None:
+    cover = PositionNoise(
+        near=1.0, per_range=0.0, per_second_unseen=0.0, concealment=Concealment(per_depth=0.5, miss_per_depth=0.0)
+    )
+    hidden = PositionNoise(
+        near=1.0, per_range=0.0, per_second_unseen=0.0, concealment=Concealment(per_depth=0.0, miss_per_depth=1.0)
+    )
+
+    def spread(noise: PositionNoise, smoke: bool) -> float:
+        errors = []
+        for run in range(6):
+            obs = _seen_now(noise, smoke=smoke, seed=run)
+            slot = int(np.flatnonzero(np.asarray(obs.enemy_known)[0, 0])[0])
+            errors.append(
+                np.asarray(obs.enemy_position)[:, 0, slot]
+                - (np.array([10.0, 20.0, 30.0]) - np.asarray(obs.position)[:, 0])
+            )
+        return float(np.std(np.asarray(errors)))
+
+    assert spread(cover, smoke=False) < 1.5  # no cloud: only the 1-unit error
+    assert spread(cover, smoke=True) > 5.0  # the cloud adds half a unit for each unit of depth
+    assert np.asarray(_seen_now(hidden, smoke=False, seed=1).enemy_in_sight)[:, 0].any()
+    assert not np.asarray(_seen_now(hidden, smoke=True, seed=1).enemy_in_sight)[:, 0].any()
 
 
 def _struck(env: Level1Env, victim: int, *, offset: tuple[float, float], view_degrees: float, tick_back: int) -> None:
