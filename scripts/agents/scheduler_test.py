@@ -2895,5 +2895,77 @@ class SchedulerMasterGuardTest(unittest.TestCase):
         self.assertEqual(issues[0][3], ("bug", "ci-health"))
 
 
+class RunCancelTest(unittest.TestCase):
+    """Superseded master push runs: cancelled when they wait or a stage hangs, never when merely long."""
+
+    NOW = dt.datetime(2026, 12, 11, 12, 0, tzinfo=dt.timezone.utc)
+
+    def at(self, seconds_ago):
+        return (self.NOW - dt.timedelta(seconds=seconds_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def push(self, run, status):
+        return dict(push_run(1, None, run, status=status), started_at=self.at(5000))
+
+    def stage(self, name, seconds):
+        return {"id": 2, "name": f"stage: {name}", "status": "in_progress", "started_at": self.at(seconds),
+                "details_url": DASH + "x", "output": {}}
+
+    def decide(self, *runs):
+        shas = [f"{i:040x}" for i in range(len(runs))]
+        return s.run_cancel.to_cancel(list(zip(shas, runs)), self.NOW), shas
+
+    def test_a_superseded_run_that_has_not_started_is_cancelled(self):
+        found, shas = self.decide([self.push("new", "in_progress")], [self.push("old", "queued")])
+        self.assertEqual([(c["run"], c["by"], c["reason"]) for c in found], [("old", shas[0], "not started")])
+
+    def test_a_superseded_run_with_a_stage_past_the_limit_and_margin_is_cancelled(self):
+        hung = [self.push("old", "in_progress"), self.stage("sim", 2401)]
+        found, _ = self.decide([self.push("new", "queued")], hung)
+        self.assertEqual([(c["run"], c["reason"]) for c in found], [("old", "stage hung: sim ran 2401 s")])
+
+    def test_a_stage_at_exactly_the_limit_and_margin_is_not_hung(self):
+        found, _ = self.decide([self.push("new", "queued")], [self.push("old", "in_progress"), self.stage("sim", 2400)])
+        self.assertEqual(found, [])
+
+    def test_a_long_run_with_stages_within_the_limit_is_not_cancelled(self):
+        found, _ = self.decide([self.push("new", "queued")], [self.push("old", "in_progress"), self.stage("unit", 1700)])
+        self.assertEqual(found, [])
+
+    def test_a_queued_run_with_a_running_stage_has_started(self):
+        found, _ = self.decide([self.push("new", "queued")], [self.push("old", "queued"), self.stage("unit", 10)])
+        self.assertEqual(found, [])
+
+    def test_the_run_of_the_newest_commit_is_never_cancelled(self):
+        hung = [self.push("only", "queued"), self.stage("sim", 9000)]
+        found, _ = self.decide(hung)
+        self.assertEqual(found, [])
+
+    def test_a_newer_commit_without_a_push_run_does_not_supersede(self):
+        found, _ = self.decide([], [self.push("old", "queued")])
+        self.assertEqual(found, [])
+
+    def test_finished_runs_are_left_alone(self):
+        found, _ = self.decide([self.push("new", "in_progress")], [self.push("old", "completed")])
+        self.assertEqual(found, [])
+
+    def test_step_cancels_once_and_logs(self):
+        shas = ["a" * 40, "b" * 40]
+        gh = FakeGuardGitHub(shas, {shas[0]: [self.push("new", "in_progress")], shas[1]: [self.push("old", "queued")]})
+        cancelled, lines = [], []
+        gh.cancel_run = lambda sha, run: cancelled.append((sha, run))
+        state = {}
+        watch = s.run_cancel.RunCancel(gh, {}, state, lambda kind, **f: lines.append(f["line"]), lambda: self.NOW)
+        watch.step()
+        watch.step()
+        self.assertEqual(cancelled, [(shas[1], "old")])
+        self.assertEqual(lines, ["cancelled old: superseded by aaaaaaaaaa, not started"])
+
+    def test_dry_run_cancels_nothing(self):
+        shas = ["a" * 40, "b" * 40]
+        gh = FakeGuardGitHub(shas, {shas[0]: [self.push("new", "in_progress")], shas[1]: [self.push("old", "queued")]})
+        gh.cancel_run = lambda sha, run: self.fail("cancelled in a dry run")
+        s.run_cancel.RunCancel(gh, {}, {}, lambda kind, **f: None, lambda: self.NOW, dry_run=True).step()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
