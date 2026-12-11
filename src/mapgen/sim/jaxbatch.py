@@ -127,6 +127,7 @@ from mapgen.sim.policy import (
 from mapgen.sim.settings import (
     DEFAULT_AMMO_NOISE,
     ROUND_SERVER,
+    SETTING_RANGES,
     AmmoNoise,
     EngagementParams,
     GameSettings,
@@ -1339,8 +1340,9 @@ class JaxCheckpointRules:
         return round_limit(self.settings, len(self.stages))
 
     def trace_key(self) -> Hashable:
-        # The stage count and the timings are loop inputs; the settings' other values are constants of the trace.
-        return (self.settings,)
+        # Every setting is a loop input (`_rates`, `_limits`, the tick tables), so batches with other drawn settings
+        # share the compiled loop; the shapes of the inputs are the rest of the key.
+        return "checkpoint-rules"
 
     def setup(self, batch: JaxBatch) -> State:
         s = self.settings
@@ -1384,8 +1386,28 @@ class JaxCheckpointRules:
             _ticks(counterattack_clock(s, finale=True)),
         )
         self._clock = jnp.asarray(clock, i32)
+        # The settings the tick reads as numbers, in the order `tick` unpacks them. The thresholds carry the
+        # tolerance already, and the chance is 1 when a counterattack always follows a capture.
+        self._rates = jnp.asarray(
+            [
+                s.capture_time,
+                s.speedup_rate,
+                s.counterattack_capture_speedup,
+                TICK / s.cache_destroy_time,
+                1.0 if s.counterattack_always else s.counterattack_chance,
+                s.wave_dpr_attackers - 1e-9,
+                s.wave_dpr_attackers_finale - 1e-9,
+                s.wave_dpr_defenders - 1e-9,
+                s.wave_dpr_defenders_finale - 1e-9,
+            ],
+            jnp.float32,
+        )
+        self._limits = jnp.asarray([s.speedup_max, s.wave_capture_increment, s.wave_count_defenders_per_obj], i32)
         # Every wave is logged: attackers get their count plus one increment per stage, defenders their count.
-        log = max(1, s.wave_count_attackers + count * s.wave_capture_increment + s.wave_count_defenders)
+        # The log is as long as the most waves any drawn setting calls, so its shape (a part of the loop's key) does
+        # not change from one draw to the next.
+        drawn = int(SETTING_RANGES["wave_count_attackers"].high + SETTING_RANGES["wave_count_defenders"].high)
+        log = max(1, drawn, s.wave_count_attackers + count * s.wave_capture_increment + s.wave_count_defenders)
         rounds = batch.alive.shape[0]
         return {
             "stage": np.zeros(rounds, dtype=np.int32),
@@ -1405,20 +1427,21 @@ class JaxCheckpointRules:
         }
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
-        s = self.settings
+        capture_time, speedup_rate, counter_speedup, cache_rate, chance = (self._rates[i] for i in range(5))
+        speedup_max, capture_increment, defenders_per_obj = (self._limits[i] for i in range(3))
         last = self._last
         stage, phase, progress = own["stage"], own["phase"], own["progress"]
         live = ~core["round_over"]
         in_zone = self._zone[stage][core["area_index"]] & core["alive"]
         attackers = (in_zone & self._attacks).sum()
         defenders = (in_zone & ~self._attacks).sum()
-        n = jnp.minimum(attackers, s.speedup_max)
-        capture = s.capture_time / (1 + s.speedup_rate * jnp.maximum(n - 1, 0))
-        m = jnp.minimum(defenders, s.speedup_max)
-        counter = s.capture_time / (1 + s.speedup_rate * jnp.maximum(m - 1, 0)) / s.counterattack_capture_speedup
+        n = jnp.minimum(attackers, speedup_max)
+        capture = capture_time / (1 + speedup_rate * jnp.maximum(n - 1, 0))
+        m = jnp.minimum(defenders, speedup_max)
+        counter = capture_time / (1 + speedup_rate * jnp.maximum(m - 1, 0)) / counter_speedup
 
         taking = live & self._has_objective[stage] & (phase == _CAPTURING)
-        cache_step = jnp.where(attackers > 0, TICK / s.cache_destroy_time, -progress)
+        cache_step = jnp.where(attackers > 0, cache_rate, -progress)
         zone_step = jnp.where(attackers == 0, -progress, jnp.where(defenders == 0, TICK / capture, 0.0))
         progress = jnp.where(taking, progress + jnp.where(self._is_cache[stage], cache_step, zone_step), progress)
         if "cache_hit" in core:
@@ -1439,7 +1462,6 @@ class JaxCheckpointRules:
         held = recapturing & ~retaken & (tick - own["since"] >= duration)
         waited = live & (phase == _COUNTER_WAIT) & (tick - own["since"] >= delay)
 
-        chance = 1.0 if s.counterattack_always else s.counterattack_chance
         counters = captured & self._can_counter[stage] & (jax.random.uniform(key) < chance)
         advance = (captured & ~counters) | held
         win = advance & finale
@@ -1450,9 +1472,7 @@ class JaxCheckpointRules:
         stage_done = jnp.where(captured, own["stage_done"].at[stage].set(tick), own["stage_done"])
         phase = jnp.where(counters, _COUNTER_WAIT, jnp.where(waited, _COUNTER, jnp.where(moves_on, _CAPTURING, phase)))
         waves = own["waves"]
-        waves = jnp.where(
-            moves_on, waves.at[0].add(s.wave_capture_increment).at[2].set(s.wave_count_defenders_per_obj), waves
-        )
+        waves = jnp.where(moves_on, waves.at[0].add(capture_increment).at[2].set(defenders_per_obj), waves)
         counter_clock = jnp.where(finale, self._clock[2], self._clock[1])
         deadline = jnp.where(
             counters, tick + counter_clock, jnp.where(moves_on, tick + self._clock[0], own["deadline"])
@@ -1493,7 +1513,7 @@ class JaxCheckpointRules:
         return core, {**own, "outcome": jnp.where(wiped, 2, own["outcome"])}
 
     def _waves(self, batch: JaxBatch, core: State, own: State, tick: Any) -> tuple[State, State]:
-        s = self.settings
+        thresholds = self._rates[5:9]
         dead = ~core["alive"]
         stage = own["stage"]
         finale = stage == self._last
@@ -1505,13 +1525,13 @@ class JaxCheckpointRules:
             members = self._attacks if side == 0 else ~self._attacks
             ratio = (dead & members).sum() / members.sum()
             if side == 0:
-                threshold = jnp.where(finale, s.wave_dpr_attackers_finale, s.wave_dpr_attackers)
+                threshold = jnp.where(finale, thresholds[1], thresholds[0])
                 budget = waves[0] > 0
             else:
-                threshold = jnp.where(finale, s.wave_dpr_defenders_finale, s.wave_dpr_defenders)
+                threshold = jnp.where(finale, thresholds[3], thresholds[2])
                 budget = (waves[1] > 0) & (waves[2] > 0)
             size = self._sizes[stage, side]
-            called = ~core["round_over"] & budget & (ratio > 0) & (ratio >= threshold - 1e-9) & (size > 0)
+            called = ~core["round_over"] & budget & (ratio > 0) & (ratio >= threshold) & (size > 0)
             who = dead & members & called
             rank = jnp.cumsum(dead & members) - 1
             mask |= who

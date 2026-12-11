@@ -19,12 +19,13 @@ from mapgen.sim.jaxbatch import (
     clear_loop_cache,
     loop_traces,
 )
+from mapgen.sim.jaxcache import drain_compiles
 from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.map import SimMap
 from mapgen.sim.routes import DEFAULT_PARAMS as SCRIPTED_PARAMS
 from mapgen.sim.routes import ScriptedParams
 from mapgen.sim.screen import load_sim_map
-from mapgen.sim.settings import ROUND_SERVER, EngagementParams
+from mapgen.sim.settings import ROUND_SERVER, EngagementParams, GameSettings
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
@@ -104,16 +105,25 @@ def test_the_bench_command_plays_on_the_jax_core_by_default() -> None:
 _UNSHARED_LIMIT = 61.7
 
 
-def _play_corridor(attack: ScriptedParams, engagement: EngagementParams) -> bytes:
+def _corridor_batch(
+    attack: ScriptedParams, engagement: EngagementParams, settings: GameSettings = ROUND_SERVER
+) -> tuple[JaxBatch, JaxCheckpointRules]:
     sim = corridor_map()
     agents = [AgentSpec(ATTACK, ((1,),))] * 3 + [AgentSpec(DEFEND, ((10,),))] * 3
-    rules = JaxCheckpointRules(sim, ROUND_SERVER)
+    rules = JaxCheckpointRules(sim, settings)
     hooks = (
         scripted_policies(sim, attackers=ATTACK, defenders=DEFEND, attack=attack),
         JaxEngagement(["rifle"] * len(agents), engagement),
         rules,
     )
     batch = JaxBatch(sim, agents, seed=11, rounds=4, time_limit=_UNSHARED_LIMIT, hooks=hooks, ends_on_arrival=False)
+    return batch, rules
+
+
+def _play_corridor(
+    attack: ScriptedParams, engagement: EngagementParams, settings: GameSettings = ROUND_SERVER
+) -> bytes:
+    batch, rules = _corridor_batch(attack, engagement, settings)
     batch.run()
     state = b"".join(batch.state[name].tobytes() for name in sorted(batch.state))
     return dumps({"batch": batch.document(), "rules": rules.document(batch)}) + state
@@ -133,3 +143,38 @@ def test_two_parameter_vectors_share_one_compiled_loop_and_each_plays_as_a_fresh
     clear_loop_cache()
     assert shared[1] == _play_corridor(*second)
     assert shared[0] != shared[1]
+
+
+def test_batches_with_other_game_settings_share_one_compiled_loop_and_each_plays_as_a_fresh_run() -> None:
+    other = dataclasses.replace(
+        ROUND_SERVER,
+        capture_time=9.5,
+        speedup_rate=0.4,
+        speedup_max=2,
+        counterattack_chance=0.25,
+        wave_dpr_attackers=0.3,
+        wave_dpr_defenders_finale=0.7,
+        wave_count_attackers=7,
+        wave_count_defenders=13,
+    )
+    args = (SCRIPTED_PARAMS, ENGAGEMENT_PARAMS)
+    clear_loop_cache()
+    before = loop_traces()
+    shared = [_play_corridor(*args, ROUND_SERVER), _play_corridor(*args, other)]
+    assert loop_traces() - before == 1
+    clear_loop_cache()
+    assert shared[1] == _play_corridor(*args, other)
+    assert shared[0] != shared[1]
+
+
+def test_stepping_a_batch_with_other_game_settings_compiles_nothing() -> None:
+    args = (SCRIPTED_PARAMS, ENGAGEMENT_PARAMS)
+    other = dataclasses.replace(ROUND_SERVER, capture_time=9.5, speedup_rate=0.4, wave_count_defenders=13)
+    first, _ = _corridor_batch(*args, ROUND_SERVER)
+    for _ in range(3):
+        first.step()
+    drain_compiles()
+    second, _ = _corridor_batch(*args, other)
+    for _ in range(3):
+        second.step()
+    assert drain_compiles() == {}
