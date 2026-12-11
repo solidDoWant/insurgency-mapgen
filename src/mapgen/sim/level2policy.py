@@ -247,8 +247,11 @@ def ppo_loss(
     clip: float,
     value_coef: float,
     entropy_coef: float,
+    value_clip: float | None = None,
 ) -> tuple[Any, dict[str, Any]]:
-    """The clipped PPO objective over a flat batch of decisions (N rounds-steps x P attackers)."""
+    """The clipped PPO objective over a flat batch of decisions (N rounds-steps x P attackers). With `value_clip`,
+    the value prediction may move at most that far from the rollout's value (`batch["value"]`) before the loss
+    stops rewarding it."""
     logits, value = net.apply(
         params, batch["tokens"], batch["context"], batch["alive"], Masks(batch["mask_area"], batch["mask_route"])
     )
@@ -259,11 +262,22 @@ def ppo_loss(
     norm = jnp.maximum(w.sum(), 1.0)
     surrogate = jnp.minimum(ratio * adv, jnp.clip(ratio, 1.0 - clip, 1.0 + clip) * adv)
     policy = -(surrogate * w).sum() / norm
-    critic = (((value - batch["target"]) ** 2) * w).sum() / norm
+    squared = (value - batch["target"]) ** 2
+    if value_clip is not None:
+        clipped = batch["value"] + jnp.clip(value - batch["value"], -value_clip, value_clip)
+        squared = jnp.maximum(squared, (clipped - batch["target"]) ** 2)
+    critic = (squared * w).sum() / norm
+    clip_fraction = ((jnp.abs(ratio - 1.0) > clip).astype(jnp.float32) * w).sum() / norm
     ent = (entropy(logits) * w).sum() / norm
     kl = ((batch["logp"] - new) * w).sum() / norm
     total = policy + value_coef * critic - entropy_coef * ent
-    return total, {"policy": policy, "value_loss": critic, "entropy": ent, "approx_kl": kl}
+    return total, {
+        "policy": policy,
+        "value_loss": critic,
+        "entropy": ent,
+        "approx_kl": kl,
+        "clip_fraction": clip_fraction,
+    }
 
 
 __all__ = [
