@@ -144,6 +144,12 @@ def release_compiled_memory() -> None:
     compiled again (same results); call it where a stage of work ends and the next compiles other programs."""
     gc.collect()
     jax.clear_caches()  # type: ignore[no-untyped-call]
+    trim_heap()
+
+
+def trim_heap() -> None:
+    """Returns the allocator's free pages to the system. A compile leaves gigabytes of freed memory in glibc's
+    arenas, which count as used until trimmed."""
     gc.collect()
     with contextlib.suppress(OSError, AttributeError):  # not glibc: nothing to return
         ctypes.CDLL("libc.so.6").malloc_trim(0)
@@ -631,6 +637,7 @@ class Trainer:
         )
         self._dataset: tuple[Any, Any, Any] | None = None
         self._policy_rounds = 0
+        self._ppo_compiled = False
         self.episodes_per_minute: float | None = None
 
     def _reward_weights(self) -> dict[str, float]:
@@ -720,12 +727,13 @@ class Trainer:
             self._append(self._policy_data(weights, round_), round_)
 
     def _release_cloning_data(self) -> None:
-        """Drops the cloning data, the compiled cloning programs and the allocator's free pages at the switch to
-        PPO, which reads none of them. Does nothing once done, so PPO steps pay for it once."""
+        """Drops the cloning data and the compiled cloning loop at the switch to PPO, which reads neither. The other
+        compiled programs (the exams') stay: dropping them costs a recompile of each. Does nothing once done."""
         if self._dataset is None:
             return
         self._dataset, self._policy_rounds = None, 0
-        release_compiled_memory()
+        self._bc_steps.clear_cache()  # type: ignore[attr-defined]
+        trim_heap()
 
     def _append(self, new: tuple[Any, Any, Any], round_: int) -> None:
         self._dataset = tuple(jnp.concatenate([a, b]) for a, b in zip(self._bc_data(), new, strict=True))  # type: ignore[assignment]
@@ -913,6 +921,9 @@ class Trainer:
                 self._release_cloning_data()
                 first, many = jax.device_put(np.int32(state.step)), jax.device_put(np.int32(n))
                 params, opt_state, logged = self._ppo_steps(state.params, opt_state, base, first, many)
+                if not self._ppo_compiled:
+                    self._ppo_compiled = True
+                    trim_heap()  # the compile above has just finished: its garbage is the largest free block
                 played += n * self.env.batch
             state = _State(params, opt_state, state.step + n)
             count -= n
