@@ -183,3 +183,17 @@ def test_the_stage_page_names_the_rehearsed_stages() -> None:
     assert "4 per batch" in html
     assert "earlier stages" in html
     assert site._retention_section({}) == ""
+
+
+@pytest.mark.parametrize("rays", [0, 8])
+def test_stages_whose_map_tables_have_different_sizes_stack_in_one_mixed_batch(rays: int) -> None:
+    # One stage pads its tables wider than the other's maps need, as a stage with its own region set does.
+    own = Source(_config(AIM_WEIGHTS, rays=rays))
+    wide = Source(_config(MOVEMENT_WEIGHTS, rays=rays, min_areas=40, min_degree=9))
+    narrow_areas, narrow_degree = level0env.table_shape(own.config)
+    assert (narrow_areas, narrow_degree) < (40, 9)
+    for first, second in ((own, wide), (wide, own)):
+        state, obs, _ = mix_episodes(first, [second], 0.25, jax.random.key(3))
+        assert state.visible.shape[1:] == (40, 40)
+        assert state.centers.shape[1:] == (40, 3)
+        assert state.step.shape[0] == obs.time.shape[0] == 8
