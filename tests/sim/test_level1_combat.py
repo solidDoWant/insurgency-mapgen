@@ -9,6 +9,7 @@ from typing import Any
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.core import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.jaxsightmemory import JaxSightMemory
@@ -441,3 +442,52 @@ def test_with_the_switch_on_the_view_turns_no_faster_than_the_motor_limit_a_tick
     limit = float(np.radians(180.0) * TICK)
     turned = _view_turns(PositionNoise())
     assert 0.0 < turned <= limit + 1e-5
+
+
+def _area_column(obs: Any, name: str) -> Any:
+    return np.asarray(obs.area_features)[..., FEATURES.index(name)]
+
+
+def test_without_area_rows_the_observation_has_no_area_set() -> None:
+    obs = _env(MANY).observation()
+    assert np.asarray(obs.area_features).shape[2] == 0
+    assert np.asarray(obs.area_ids).shape[2] == 0
+
+
+def test_each_learner_reads_the_areas_nearest_it_with_its_own_area_first() -> None:
+    env = _env(MANY, area_rows=5)
+    obs = env.observation()
+    ids, mask = np.asarray(obs.area_ids), np.asarray(obs.area_mask)
+    assert ids.shape == (3, 4, 5)
+    assert (ids[:, :, 0] == np.asarray(obs.area)).all()
+    assert (ids[mask] >= 0).all()
+    assert (ids[~mask] == -1).all()
+    assert mask[:, :, 0].all()
+    assert np.asarray(obs.area_features).shape == (3, 4, 5, len(FEATURES))
+    assert np.allclose(_area_column(obs, "rel_x")[:, :, 0], 0.0)  # the first row is the learner's own area
+
+
+def test_the_area_set_marks_where_an_enemy_was_last_seen_and_where_a_teammate_stands() -> None:
+    env = _env(MANY, area_rows=40)
+    enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
+    env.play(None, seconds=1.0)
+    _forget(env)
+    areas = list(env.sim_map.areas)
+    far = max(
+        areas, key=lambda a: float(np.linalg.norm(np.asarray(a.center) - np.asarray(env.observation().position)[0, 0]))
+    )
+    _look(env, 0, enemy, (far.center[0], far.center[1], far.center[2]), tick=env.batch.tick - 2)
+    obs = env.observation()
+    ids = np.asarray(obs.area_ids)[0, 0]
+    here = _area_column(obs, "enemy_here")[0, 0]
+    assert here[ids == far.id].tolist() == [1.0]
+    assert here.sum() == 1.0
+    mate_area = int(np.asarray(obs.area)[0, 1])
+    mates = _area_column(obs, "mate_here")[0, 0]
+    assert mates[ids == mate_area].sum() == (1.0 if mate_area != int(np.asarray(obs.area)[0, 0]) else 0.0)
+
+
+def test_the_area_set_repeats_for_the_same_seed() -> None:
+    a = _env(MANY, area_rows=6).observation()
+    b = _env(MANY, area_rows=6).observation()
+    assert np.asarray(a.area_features).tobytes() == np.asarray(b.area_features).tobytes()

@@ -140,7 +140,7 @@ The observation of one bot at one decision step has fixed-size parts. Positions 
 | Knobs | the bot's own level-0 skill knobs (item 10) | 4 |
 | Server settings | the sampled settings of item 11 that change level 1 (friendly fire, `bot_damage`, respawn delay, resupply delay and penalty) | 6 |
 | Goal | kind (one-hot over the four goals), the centre of X, the next 3 waypoints of the nav path to X, time since the goal started | 17 |
-| Nearby areas | the 16 nearest areas by path length: the per-area features of the next section, as one set read by attention | 16 x 14 |
+| Nearby areas | the 16 nearest areas by path length: the per-area features of the next section, as one set read by attention | 16 x 15 |
 | Enemies | up to 4: relative position, seen now, time since last seen | 4 x 5 |
 | Allies | up to 5: relative position, alive, health, goal kind | 5 x 6 |
 | Event history | the last 16 events (below) | 16 x 8 |
@@ -205,7 +205,7 @@ Both sets are padded and masked. Rows are sorted by path length from the bot, ti
 
 **Order of work.** In the first level-1 training: the area set without ids, enemy last-seen, teammates, objective and time, the noisy ammo estimate, health (with its noise), hit direction and heard fire. These fields exist now or are in the open issues of the fields table. They wait on mechanics: own suppression and the area-under-fire estimate (the suppression model), footsteps (hearing of steps), and smoke and foliage noise (perception noise). Each has a reserved slot in the input that is zero until its field exists, so a checkpoint keeps its shape when the field arrives. The network is trained again from the warm start when a waiting field joins, because a zero input teaches nothing.
 
-**Cost per step.** The area set is 20 rows of 14 values. One attention layer over 20 rows is about 20 x 20 x 64 multiply-adds for the scores and the same for the values, so near 100,000 per bot per decision. The entity set is 25 rows, about the same. The MLP stays at 128 units. In total the network grows from about 150,000 to about 250,000 parameters, still far inside "a few million", and the work per decision is about 1 million multiply-adds, below the budget of the 16-bot inference measurement. The static area features come from a cache built once per region. Only the dynamic features are computed each step.
+**Cost per step.** The area set is 20 rows of 15 values. One attention layer over 20 rows is about 20 x 20 x 64 multiply-adds for the scores and the same for the values, so near 100,000 per bot per decision. The entity set is 25 rows, about the same. The MLP stays at 128 units. In total the network grows from about 150,000 to about 250,000 parameters, still far inside "a few million", and the work per decision is about 1 million multiply-adds, below the budget of the 16-bot inference measurement. The static area features come from a cache built once per region. Only the dynamic features are computed each step.
 
 ### Action space
 

@@ -42,6 +42,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim.areafeatures import FEATURES, Situation, area_features
 from mapgen.sim.core import TICK, AgentSpec
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.explosives import ExplosiveTables
@@ -116,10 +117,15 @@ class Level1Config:
     # When set, the enemy positions the bots observe carry an error (`mapgen.sim.settings.PositionNoise`) that
     # also grows with the seconds since the enemy was last seen; off, the last seen position is exact.
     position_noise: PositionNoise | None = None
+    # The rows of the area set in the observation (`Observation.area_features`); 0 gives none. The static columns
+    # come from a cache built once per map, the dynamic ones are computed at each observation.
+    area_rows: int = 0
 
     def __post_init__(self) -> None:
         if self.learners < 1 or self.opponents_count < 1 or self.rounds < 1:
             raise Level1EnvError("learners, opponents_count and rounds must each be at least 1")
+        if self.area_rows < 0:
+            raise Level1EnvError("area_rows must be at least 0")
         if not self.episode_seconds >= DECISION_STEP:
             raise Level1EnvError("episode_seconds must be at least one decision step")
         if self.opponents not in ("passive", "shooting", "goals"):
@@ -211,6 +217,12 @@ class Observation(NamedTuple):
     # showing of the true value. With `Level1Config.health_noise` off, the belief is the true health and the age 0.
     health: Any
     health_age: Any
+    # R x L x `Level1Config.area_rows` (x `areafeatures.FEATURES`): the areas each learner reads, nearest by path
+    # length first, with the goal area always in. `area_ids` turns a row back into an area for the host and is -1
+    # in an empty row; it is not a policy input.
+    area_ids: Any
+    area_features: Any
+    area_mask: Any
     # R x L x `SLOTS`: the last gunshots the learner heard, newest first (`mapgen.sim.fireperception`): the seconds
     # since each, its noisy bearing in degrees (+x is 0, +y is 90, in the map frame) and its noisy distance.
     # The shooter is never given. An empty slot holds 0 in all three and false in `heard_known`.
@@ -344,6 +356,7 @@ class Level1Env:
             health_noise=config.health_noise,
         )
         hooks.append(self._engagement)
+        self._areas = area_features(self.sim_map) if config.area_rows > 0 else None
         self._memory = JaxSightMemory(publish_view=config.position_noise is not None)
         hooks.append(self._memory)
         if features.respawns:
@@ -464,6 +477,7 @@ class Level1Env:
             enemy_known=remembered["enemy_known"],
             enemy_in_sight=remembered["enemy_in_sight"],
             **self._health_reading(players, alive),
+            **self._area_rows(players, alive, remembered),
             **self._heard_fire(team),
         )
 
@@ -482,6 +496,44 @@ class Level1Env:
             "heard_distance": zero(np.asarray(own[f"perceived.heard_distance.{team}"])),
             "heard_known": jnp.asarray(known),
         }
+
+    def _area_rows(
+        self, players: np.ndarray[Any, Any], alive: np.ndarray[Any, Any], remembered: dict[str, Any]
+    ) -> dict[str, Any]:
+        """The area set of each of `players` (`areafeatures`). Enemies count where each learner last saw them;
+        the throw and under-fire columns stay empty until their inputs exist."""
+        rows, rounds = self.config.area_rows, self.config.rounds
+        count = len(players)
+        ids = np.full((rounds, count, rows), -1, np.int32)
+        features = np.zeros((rounds, count, rows, len(FEATURES)), np.float32)
+        mask = np.zeros((rounds, count, rows), np.bool_)
+        if self._areas is not None and rows > 0:
+            cache = self._areas
+            standing = np.asarray(self.batch.state["positions"])[:, players]
+            where = standing[:, :, None, :] + np.asarray(remembered["enemy_position"])
+            known = np.asarray(remembered["enemy_known"])
+            area = self.batch.area_ids[:, players]
+            goal = np.asarray(self.batch.hook_state[0][f"state.{self._team_of(players)}.1"])
+            known_ids = set(cache.ids)
+            for r in range(rounds):
+                mates_at = {int(area[r, i]) for i in range(count) if alive[r, i]}
+                for i in range(count):
+                    if not alive[r, i] or int(area[r, i]) not in known_ids:
+                        continue
+                    seen = {
+                        int(cache.ids[int(np.argmin(((cache.centers - where[r, i, e]) ** 2).sum(axis=1)))])
+                        for e in np.flatnonzero(known[r, i])
+                    }
+                    target = int(goal[r, i]) if int(goal[r, i]) in known_ids else int(area[r, i])
+                    situation = Situation(
+                        enemy_last_seen=frozenset(seen), mates=frozenset(mates_at - {int(area[r, i])})
+                    )
+                    view = cache.view(int(area[r, i]), target, rows, situation)
+                    ids[r, i], features[r, i], mask[r, i] = view.ids, view.features, view.mask
+        return {"area_ids": jnp.asarray(ids), "area_features": jnp.asarray(features), "area_mask": jnp.asarray(mask)}
+
+    def _team_of(self, players: np.ndarray[Any, Any]) -> int:
+        return int(self.batch.team[players[0]])
 
     def _health_reading(self, players: np.ndarray[Any, Any], alive: np.ndarray[Any, Any]) -> dict[str, Any]:
         """The health of `players` as each believes it, and the seconds since its last showing."""
