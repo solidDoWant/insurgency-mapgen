@@ -48,7 +48,6 @@ from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam
 from mapgen.sim.jaxexplosives import JaxExplosives
-from mapgen.sim.jaxhealthmemory import JaxHealthMemory
 from mapgen.sim.jaxmotor import IntentArrays, command, idle_intents
 from mapgen.sim.jaxsightmemory import NEVER, JaxSightMemory
 from mapgen.sim.jaxskills import (
@@ -66,7 +65,7 @@ from mapgen.sim.map import SimMap, SimStage, SimZone
 from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource, sample_regions
-from mapgen.sim.settings import ROUND_SERVER, GameSettings, Level0Knobs, sample_settings
+from mapgen.sim.settings import ROUND_SERVER, GameSettings, HealthNoise, Level0Knobs, sample_settings
 from mapgen.sim.skill_params import SkillParams
 
 LEARNER_TEAM, OPPONENT_TEAM = 2, 3
@@ -112,6 +111,8 @@ class Level1Config:
     kit: tuple[tuple[str, int], ...] = DEFAULT_KIT
     combat: bool = True
     settings: GameSettings = ROUND_SERVER
+    # When set, the health in the observation is a belief (`mapgen.sim.settings.HealthNoise`); off, the true value.
+    health_noise: HealthNoise | None = None
 
     def __post_init__(self) -> None:
         if self.learners < 1 or self.opponents_count < 1 or self.rounds < 1:
@@ -170,10 +171,6 @@ def no_action(players: int) -> Action:
     )
 
 
-# Health points of noise, per second since the value last changed (a starting value, not from the corpus).
-HEALTH_NOISE_RATE = 0.5
-
-
 class Observation(NamedTuple):
     """What the learner sees, with a leading axis of rounds (R) and L learners."""
 
@@ -202,8 +199,8 @@ class Observation(NamedTuple):
     enemy_seen_ago: Any
     enemy_known: Any
     enemy_in_sight: Any  # the learner itself sees that enemy now
-    # R x L: the learner's health as it reads it, 0 to 100: the true value plus noise whose standard deviation
-    # is `HEALTH_NOISE_RATE` times `health_age`, the seconds since the value last changed. 0 when dead.
+    # R x L: the learner's health as it believes it, 0 to 100 (0 when dead), and the seconds since the last
+    # showing of the true value. With `Level1Config.health_noise` off, the belief is the true health and the age 0.
     health: Any
     health_age: Any
 
@@ -320,13 +317,14 @@ class Level1Env:
         reactions = [k.reaction_time for k in self.episode.knobs[: self.learners]]
         reactions += [k.reaction_time for k in self.episode.knobs[self.learners : len(agents)]]
         self._engagement = JaxEngagement(
-            ["rifle"] * len(agents), reactions=reactions, guns=kit_guns(weapons) if config.combat else None
+            ["rifle"] * len(agents),
+            reactions=reactions,
+            guns=kit_guns(weapons) if config.combat else None,
+            health_noise=config.health_noise,
         )
         hooks.append(self._engagement)
         self._memory = JaxSightMemory()
         hooks.append(self._memory)
-        self._health = JaxHealthMemory()
-        hooks.append(self._health)
         if features.respawns:
             self.sim_map = self._with_spawn_zones(self.sim_map)
             self.rules: JaxCheckpointRules | None = JaxCheckpointRules(
@@ -443,17 +441,16 @@ class Level1Env:
         )
 
     def _health_reading(self, players: np.ndarray[Any, Any], alive: np.ndarray[Any, Any]) -> dict[str, Any]:
-        """The noisy health of `players` and the seconds since it last changed. The noise is drawn from the seed
-        and the tick, so the same run gives the same readings."""
-        own = self.batch.hook_state[self.batch.hooks.index(self._health)]
-        age = ((int(self.batch.tick) - np.asarray(own["changed_tick"])[:, players]) * TICK).astype(np.float32)
-        true = np.asarray(self.batch.state["health"])[:, players].astype(np.float32)
-        rng = np.random.default_rng(np.random.SeedSequence([self.seed, int(self.batch.tick), 3]))
-        noisy = np.clip(true + rng.standard_normal(true.shape) * HEALTH_NOISE_RATE * age, 0.0, 100.0)
-        return {
-            "health": jnp.asarray(np.where(alive, noisy, 0.0).astype(np.float32)),
-            "health_age": jnp.asarray(age),
-        }
+        """The health of `players` as each believes it, and the seconds since its last showing."""
+        state = self.batch.state
+        belief = np.asarray(state["health_estimate"] if "health_estimate" in state else state["health"])
+        if self.config.health_noise is None:
+            age = np.zeros(belief[:, players].shape, np.float32)
+        else:
+            own = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
+            age = np.asarray(own["health_age"])[:, players].astype(np.float32)
+        health = np.where(alive, np.clip(belief[:, players], 0.0, 100.0), 0.0).astype(np.float32)
+        return {"health": jnp.asarray(health), "health_age": jnp.asarray(age)}
 
     def _remembered(self, players: np.ndarray[Any, Any], opponents: np.ndarray[Any, Any]) -> dict[str, Any]:
         """The enemy slots of each of `players`, newest sighting first (ties by agent number).
