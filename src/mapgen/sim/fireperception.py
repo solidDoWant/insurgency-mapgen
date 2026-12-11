@@ -204,3 +204,20 @@ def shots_of(fired_at: Any, positions: Any, level_db: Any) -> Shots:
         kind=jnp.full(count, IMPACT, jnp.int32),
         tracer=jnp.zeros(count, jnp.bool_),
     )
+
+
+def empty_teammate_hits(players: int) -> Any:
+    """P x P x `SLOTS` of NaN: no teammate hit seen."""
+    return jnp.full((players, players, SLOTS), jnp.nan, jnp.float32)
+
+
+def observe_teammates(hits: Any, *, now: Any, sees: Any, hit: Any, alive: Any) -> Any:
+    """The teammate hits each of P players has seen, newest first, after one tick: player `i` takes in a hit
+    on teammate `j` (`hit`, P) when it sees it (`sees`, P x P, false on the diagonal) and is alive (`alive`,
+    P). `hits[i, j]` holds the times, game seconds; a slot older than `RECENT_SECONDS` is emptied (NaN)."""
+    now = jnp.asarray(now, jnp.float32)
+    kept = jnp.where((now - hits) <= RECENT_SECONDS, hits, jnp.nan)
+    take = sees & hit[None, :] & alive[:, None]
+    stamp = jnp.full(take.shape, now, jnp.float32)
+    pushed = jnp.concatenate([stamp[..., None], kept[..., :-1]], axis=-1)
+    return jnp.where(take[..., None], pushed, kept)

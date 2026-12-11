@@ -761,21 +761,30 @@ class JaxBatch:
         positions' x and y and `eye_z` plus the area's eye height."""
         return candidates
 
-    def _sight(self, s: State, tick: Any) -> tuple[State, Any]:
+    def _lines_of_sight(self, s: State, tick: Any) -> Any:
+        """A x A: the pairs of living agents, of any team, whose line of sight is open this tick."""
         area = s["area_index"]
         living = s["alive"][:, None] & s["alive"][None, :]
-        candidates = self._vis[area[:, None], area[None, :]] & self._enemies & living & ~s["round_over"]
+        candidates = self._vis[area[:, None], area[None, :]] & living & ~s["round_over"]
         if self.smoke_radius is not None:
             eyes = jnp.concatenate([s["positions"][:, :2], s["eye_z"][:, None] + EYE_HEIGHT], axis=-1)
             smoked = smoke_blocks(jnp, eyes, s["smoke_center"], s["smoke_until"], radius=self.smoke_radius, tick=tick)
             candidates = candidates & ~smoked
         if "blind_peak" in s:
-            # A blinded agent detects an enemy with the chance `1 - strength`. The draws depend on the tick and
+            # A blinded agent detects another agent with the chance `1 - strength`. The draws depend on the tick and
             # the agent, so they are the same in every round of a batch.
             strength = blind_strength(jnp, s["blind_peak"], s["blind_from"], s["blind_ticks"], tick)
             draws = jax.random.uniform(jax.random.fold_in(jax.random.PRNGKey(_DETECT_SEED), tick), strength.shape)
             candidates = candidates & (draws < 1.0 - strength)[:, None]
-        sight = self._refine_sight(s, candidates)
+        return candidates
+
+    def teammate_sight(self, s: State, tick: Any) -> Any:
+        """A x A: the teammates each agent sees, by the test that gives the enemies it sees; never itself."""
+        mates = ~self._enemies & ~jnp.eye(self._enemies.shape[0], dtype=jnp.bool_)
+        return self._refine_sight(s, self._lines_of_sight(s, tick) & mates)
+
+    def _sight(self, s: State, tick: Any) -> tuple[State, Any]:
+        sight = self._refine_sight(s, self._lines_of_sight(s, tick) & self._enemies)
         new = sight.any(axis=1) & (s["seen_tick"] < 0)
         seen_tick = jnp.where(new, tick, s["seen_tick"])
         seen_enemy = jnp.where(new, jnp.argmax(sight, axis=1).astype(jnp.int32), s["seen_enemy"])
@@ -1668,6 +1677,8 @@ class JaxEngagement:
             if self.suppression:
                 # Published for the policies: each agent's level, 0 to 100.
                 batch.state["suppression"] = np.zeros((rounds, count), dtype=np.float32)
+                # And who was hit by gunfire in the last tick, so a teammate who sees it can tell.
+                batch.state["hit"] = np.zeros((rounds, count), dtype=np.bool_)
                 own["suppression_hold"] = np.zeros((rounds, count), dtype=np.float32)
             self._stance = jnp.asarray(
                 [2 if spec.gait == "prone" else int(spec.gait == "crouch") for spec in batch.agents]
@@ -1771,7 +1782,7 @@ class JaxEngagement:
         killed = (mates & core["alive"]).sum().astype(jnp.int32)
         alive = core["alive"] & ~hits & ~stray & ~mates
         if self._bullets is not None:
-            core = {**core, "health": jnp.where(alive, core["health"], 0.0)}
+            core = {**self._publish_hits(core, stray | mates), "health": jnp.where(alive, core["health"], 0.0)}
         after["kills"] = own["kills"] + self._kills_of(direct | (fired[:, None] & strays), core["alive"], alive)
         return {
             **core,
@@ -1810,9 +1821,19 @@ class JaxEngagement:
             blind=blind,
         )
         health = jnp.maximum(core["health"] - lost, 0.0)
+        if self.suppression:
+            core = {**core, "wounded": health < core["health"]}
         died = core["alive"] & (health <= 0.0)
         direct = (fired & (landed > 0))[:, None] & (jnp.arange(count)[None, :] == target[:, None])
         return {**core, "health": health}, died, direct, gained
+
+    def _publish_hits(self, core: State, struck: Any) -> State:
+        """With suppression on, the core with ``hit`` (A): the living agents that a round wounded or killed this
+        tick, ``wounded`` (from `_bullet_hits`) or `struck` (a stray round's kill)."""
+        if not self.suppression:
+            return core
+        others = {name: value for name, value in core.items() if name != "wounded"}
+        return {**others, "hit": core["alive"] & (core["wounded"] | struck) & ~core["round_over"]}
 
     def _kills_of(self, reached: Any, before: Any, after: Any) -> Any:
         """The enemies each shooter killed this tick (A): `reached` (S x J) is who each shooter's rounds hit. An
@@ -1904,6 +1925,8 @@ class JaxTeam:
 # The prefix of the fire-perception state in `JaxPolicies`'s own state, and its random stream.
 _FIRE = "perceived."
 _FIRE_STREAM = 1000
+# The prefix of the teammate hits each player has seen, in `JaxPolicies`'s own state.
+_MATES = "teammates."
 
 
 class JaxPolicies:
@@ -1928,6 +1951,9 @@ class JaxPolicies:
     the hearing range of an unsilenced shot (the batch kits carry no suppressors), and seen when the round's
     end, at its target, is in the player's view and its area sees the target's area. The view is the flash's
     stand-in (`mapgen.sim.explosive_use.stand_in_yaw`), as the batch has no view direction of its own.
+
+    With the engagement model's suppression on, each player also sees the suppression level of the teammates
+    it sees and, every tick, takes in the hits they take (`teammate_suppression` and `teammate_hit_time`).
     """
 
     def __init__(
@@ -1952,6 +1978,7 @@ class JaxPolicies:
             tuple((team, tuple(int(p) for p in players)) for team, players in self._players.items()),
             tuple((team, fn) for team, (fn, _) in self._fns.items()),
             self.fire_perception,
+            self._mates_under_fire,
         )
 
     def _movement_classes(self) -> list[Movement]:
@@ -2075,7 +2102,18 @@ class JaxPolicies:
             own[f"event_position.{team}"] = np.full((rounds, p, EVENT_HISTORY, 3), np.nan, dtype=np.float32)
             own[f"event_source.{team}"] = np.full((rounds, p, EVENT_HISTORY), -1, dtype=np.int32)
         self._publish_requests(batch, rounds)
-        return {**own, **self._fire_state(rounds, batch.alive.shape[1])}
+        return {**own, **self._fire_state(rounds, batch.alive.shape[1]), **self._mates_state(batch, rounds)}
+
+    def _mates_state(self, batch: JaxBatch, rounds: int) -> State:
+        """Each team's empty buffers of seen teammate hits; none where teammates under fire are not observed."""
+        # Teammates under fire are observed only where the engagement model has suppression.
+        self._mates_under_fire = any(isinstance(h, JaxEngagement) and h.suppression for h in batch.hooks)
+        own: State = {}
+        if self._mates_under_fire:
+            for team, players in self._players.items():
+                empty = np.asarray(fireperception.empty_teammate_hits(len(players)))
+                own[f"{_MATES}hit_time.{team}"] = np.broadcast_to(empty, (rounds, *empty.shape)).copy()
+        return own
 
     @staticmethod
     def _observed_loadout(batch: JaxBatch) -> LoadoutArrays | None:
@@ -2127,11 +2165,21 @@ class JaxPolicies:
         *,
         events: State | None = None,
         fire: State | None = None,
+        mates: State | None = None,
     ) -> TeamObservations:
-        """What one team's players observe in one round; `squared` is `agent_squared_distances` of the positions."""
+        """What one team's players observe in one round; `squared` is `agent_squared_distances` of the
+        positions. `mates` holds the teammate sight (A x A) and the team's seen hits, when observed."""
         players = jnp.asarray(self._players[team])
         stage = core["stage"]
         events = events or {}
+        under_fire: dict[str, Any] = {}
+        if mates is not None:
+            sees = mates["sight"][players][:, players]
+            level = core["suppression"][players]
+            under_fire = {
+                "teammate_suppression": jnp.where(sees, level[None, :], jnp.nan),
+                "teammate_hit_time": mates[f"{_MATES}hit_time.{team}"],
+            }
         return TeamObservations(
             time=jnp.asarray(tick, jnp.float32) * jnp.float32(TICK),
             players=players,
@@ -2155,6 +2203,7 @@ class JaxPolicies:
             loadout=None if self._loadout is None else LoadoutArrays(*(f[players] for f in self._loadout)),
             explosives=core["explosive_count"][players] if "explosive_count" in core else None,
             **(fire or {}),
+            **under_fire,
         )
 
     def _walk(self, core: State, move: Any) -> State:
@@ -2252,7 +2301,8 @@ class JaxPolicies:
         decide = tick % self._every == 0
         # Fire is perceived every tick, not only at a decision step, so a burst between two decisions counts.
         fire = self._perceive_fire(batch, core, own, sight=sight, key=key, tick=tick) if self.fire_perception else {}
-        own = {**own, **fire}
+        mates = self._watch_mates(batch, core, own, tick=tick) if self._mates_under_fire else {}
+        own = {**own, **fire, **mates}
         new_own = dict(own)
         moves: list[Any] = []
         stays: list[Any] = []
@@ -2277,6 +2327,7 @@ class JaxPolicies:
                 fire={name: fire[f"{_FIRE}{name}.{team}"] for name in fireperception.FireBuffers._fields}
                 if fire
                 else None,
+                mates=mates or None,
             )
             for name, value in events.items():
                 new_own[f"{name}.{team}"] = value
@@ -2314,7 +2365,31 @@ class JaxPolicies:
             "throw_request_area": jnp.where(decide, throw_areas, -1),
         }
         new_own = jax.tree_util.tree_map(lambda new, old: jnp.where(decide, new, old), new_own, own)
-        return new_core, {**new_own, **fire}
+        kept = {name: value for name, value in mates.items() if name.startswith(_MATES)}
+        return new_core, {**new_own, **fire, **kept}
+
+    def _watch_mates(self, batch: JaxBatch, core: State, own: State, *, tick: Any) -> State:
+        """The teammate sight (under ``sight``) and each team's seen teammate hits after this tick, under their
+        `own` names. A hit is the engagement model's of the last tick, seen if the teammate is in sight now; a
+        teammate the hit killed is still seen where it fell."""
+        hit = core["hit"]
+        alive = core["alive"]
+        # Sight depends on who is alive only through the living pairs, so one call serves both tests.
+        seen_or_hit = batch.teammate_sight({**core, "alive": alive | hit}, tick)
+        sight = seen_or_hit & alive[:, None] & alive[None, :]
+        now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
+        out: State = {"sight": sight}
+        for team, players in self._players.items():
+            p = jnp.asarray(players)
+            name = f"{_MATES}hit_time.{team}"
+            out[name] = fireperception.observe_teammates(
+                own[name],
+                now=now,
+                sees=seen_or_hit[p][:, p],
+                hit=hit[p],
+                alive=core["alive"][p] & ~core["round_over"],
+            )
+        return out
 
 
 __all__ = [

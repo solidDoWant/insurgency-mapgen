@@ -38,3 +38,5 @@ Both types have `to_dict` and `from_dict`, and each dict has `schema_version` (n
 ## Fire perception
 
 `JaxPolicies(..., fire_perception=True)` fills the fire fields of `TeamObservations` (`heard_*` and `seen_fire_*`) every tick. The engagement model publishes the agent that each agent fired at (`fired_at` in the core state). `mapgen.sim.fireperception` turns those shots into what each player hears and sees. The level-1 and level-2 environments turn it on. Other uses leave it off, and the fields stay `None`.
+
+When `JaxEngagement(suppression=True)` is in the hooks, `JaxPolicies` also fills `teammate_suppression` and `teammate_hit_time`. The engagement model publishes who took a gunfire hit in the last tick (`hit` in the core state). Each tick, a player takes in the hits of the teammates that it sees (`JaxBatch.teammate_sight`, the enemy sight test for teammates). A teammate that a hit killed is still seen where it fell. With suppression off, the fields stay `None` and the hook keeps no state for them.

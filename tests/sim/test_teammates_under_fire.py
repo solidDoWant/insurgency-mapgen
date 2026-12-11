@@ -1,0 +1,140 @@
+"""In the batch, a player sees the suppression level and the recent hits of the teammates it can see, and
+nothing of a teammate out of its sight."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.sim import fireperception
+from mapgen.sim.bullet_damage import HIT_GROUPS
+from mapgen.sim.core import AgentSpec
+from mapgen.sim.guns import GUNS
+from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement, JaxPolicies, JaxTeam
+from mapgen.sim.policy import TeamObservations, TeamOrders
+from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
+
+# Each area sees the areas up to 4 away: the shooter in area 10 sees the target in area 6 and no other
+# attacker; the watcher in area 3 sees the target, the far attacker in area 1 does not.
+TARGET, WATCHER, FAR, SHOOTER = 6, 3, 1, 10
+# The attackers in id order: the target, the watcher, the far one.
+T, W, F = 0, 1, 2
+
+
+def _record(obs: TeamObservations, state: Any, params: Any, key: Any) -> tuple[TeamOrders, Any]:
+    """Keep, for each player and teammate, the highest suppression level and the newest hit time seen."""
+    count = obs.alive.shape[0]
+    orders = TeamOrders(
+        jnp.full(count, -1, jnp.int32),
+        jnp.zeros(count, jnp.int32),
+        jnp.full(count, -1, jnp.int32),
+        jnp.zeros(count, bool),
+    )
+    if obs.teammate_suppression is None:
+        return orders, state
+    level, hit = state
+    return orders, (jnp.fmax(level, obs.teammate_suppression), jnp.fmax(hit, obs.teammate_hit_time[..., 0]))
+
+
+def _batch(*, suppression: bool, seed: int = 5) -> JaxBatch:
+    gun = GUNS["weapon_m4a1"]
+    agents = [
+        AgentSpec(ATTACK, ((TARGET,),)),
+        AgentSpec(ATTACK, ((WATCHER,),)),
+        AgentSpec(ATTACK, ((FAR,),)),
+        AgentSpec(DEFEND, ((SHOOTER,),)),
+    ]
+    sim_map = corridor_map(sight=4)
+
+    def init(players: int) -> Any:
+        empty = jnp.full((players, players), jnp.nan, jnp.float32)
+        return (empty, empty)
+
+    teams = {
+        ATTACK: JaxTeam(_record, init, jnp.float32(0)),
+        DEFEND: JaxTeam(_record, init, jnp.float32(0)),
+    }
+    batch = JaxBatch(
+        sim_map,
+        agents,
+        seed=seed,
+        rounds=2,
+        time_limit=30.0,
+        hooks=(
+            JaxPolicies(sim_map, teams, [WATCHER]),
+            JaxEngagement(
+                ["rifle"] * 4,
+                reactions=[0.1] * 4,
+                rate_scales=[0.0] * 4,
+                guns=[gun] * 4,
+                bullet_weapons=["weapon_m4a1"] * 4,
+                suppression=suppression,
+            ),
+        ),
+        ends_on_arrival=False,
+    )
+    # Rounds at the legs wound before they kill, so the target lives on suppressed after its first hit.
+    aim = batch.hook_state[1]["aim_group"]
+    batch.hook_state[1]["aim_group"] = np.full_like(np.asarray(aim), HIT_GROUPS.index("leftleg"))
+    return batch
+
+
+def _play(batch: JaxBatch, ticks: int = 40) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+    for _ in range(ticks):
+        batch.step()
+    own = batch.hook_state[0]
+    return np.asarray(own[f"state.{ATTACK}.0"]), np.asarray(own[f"state.{ATTACK}.1"])  # R x P x P each
+
+
+def test_a_player_sees_the_suppression_and_hits_of_a_teammate_in_its_sight() -> None:
+    level, hit = _play(_batch(suppression=True))
+    assert np.all(level[:, W, T] > 0.0)
+    assert np.all(level[:, W, T] <= 100.0)
+    assert np.all(~np.isnan(hit[:, W, T]))
+    assert np.all(hit[:, W, T] >= 0.0)
+
+
+def test_a_player_gets_nothing_of_a_teammate_out_of_its_sight() -> None:
+    level, hit = _play(_batch(suppression=True))
+    assert np.all(np.isnan(level[:, F, T]))
+    assert np.all(np.isnan(hit[:, F, T]))
+
+
+def test_the_teammates_are_unhit_and_unsuppressed_when_no_one_shoots_them() -> None:
+    level, hit = _play(_batch(suppression=True))
+    # The watcher is never shot: the target sees it unsuppressed and never hit.
+    assert np.all(level[:, T, W] == 0.0)
+    assert np.all(np.isnan(hit[:, T, W]))
+
+
+def test_hits_older_than_the_recent_window_are_forgotten() -> None:
+    hits = fireperception.empty_teammate_hits(2)
+    sees = jnp.asarray([[False, True], [True, False]])
+    hit = jnp.asarray([False, True])
+    hits = fireperception.observe_teammates(hits, now=1.0, sees=sees, hit=hit, alive=jnp.ones(2, bool))
+    assert float(hits[0, 1, 0]) == 1.0
+    assert np.all(np.isnan(np.asarray(hits[1])))
+    edge = 1.0 + fireperception.RECENT_SECONDS
+    kept = fireperception.observe_teammates(hits, now=edge, sees=sees, hit=~hit, alive=jnp.ones(2, bool))
+    assert float(kept[0, 1, 0]) == 1.0
+    gone = fireperception.observe_teammates(hits, now=edge + 0.1, sees=sees, hit=~hit, alive=jnp.ones(2, bool))
+    assert np.all(np.isnan(np.asarray(gone[0])))
+
+
+def test_with_suppression_off_the_observation_and_the_state_have_no_teammate_fields() -> None:
+    batch = _batch(suppression=False)
+    level, hit = _play(batch)
+    assert np.all(np.isnan(level))
+    assert np.all(np.isnan(hit))
+    assert not any(k.startswith("teammates.") for k in batch.hook_state[0])
+    assert "hit" not in batch.state
+
+
+def test_the_same_seed_gives_the_same_teammate_bytes() -> None:
+    def play() -> bytes:
+        level, hit = _play(_batch(suppression=True, seed=9))
+        return level.tobytes() + hit.tobytes()
+
+    assert play() == play()

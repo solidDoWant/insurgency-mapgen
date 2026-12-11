@@ -146,6 +146,7 @@ The observation of one bot at one decision step has fixed-size parts. Positions 
 | Event history | the last 16 events (below) | 16 x 8 |
 | Heard fire | the last 4 gunshots heard (`heard_time`, `heard_yaw`, `heard_distance` in `TeamObservations`): the time, a noisy bearing and a noisy distance. A shot is heard out to the hearing radius of its sound level (`docs/design/game-mechanics.md`). The bot never learns the shooter. | 4 x 3 |
 | Seen fire | the last 4 impacts, near misses and tracers in view with a line of sight (`seen_fire_time`, `seen_fire_kind`, `seen_fire_position`). In the batch, a round ends at its target. There is no noise until the perception-noise work. | 4 x 5 |
+| Teammates under fire | for each teammate in sight, its suppression level now (`teammate_suppression` in `TeamObservations`), and the last 4 hits that the bot saw it take in the last 5 seconds (`teammate_hit_time`). "In sight" is the test that gives the enemies in sight. A bot gets nothing of a teammate that it does not see. The fields exist only when suppression is on. | 5 x 5 |
 
 The event history is a list of the bot's last 16 events, newest first, padded with empty rows. Each row has the kind (one-hot over 6 kinds), the time since the event and its relative position. The kinds are:
 
