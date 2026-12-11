@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import Any
 
 import jax
+import jax.extend.core as jax_core
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -135,3 +136,58 @@ def test_bots_walking_stairs_end_where_split_whole_moves_put_them() -> None:
         assert bool(jnp.all(jnp.isfinite(new) == jnp.isfinite(old)))
     # The walls stopped bots in many ticks, so the split moves were compared too.
     assert blocked > BOTS
+
+
+def _wall(heading_x: int) -> tuple[Any, ...]:
+    """`hull_moves` arguments for `BOTS` bots on flat ground with a wall 40 high at x 200 to 224: the first
+    `heading_x` walk into the wall (it blocks each whole move), the others walk along it, away from it."""
+    floors = np.full((1, 60, 60, 4), -np.inf, np.float32)
+    free = np.zeros((1, 60, 60, 4), np.float32)
+    floors[0, :, :, 0], free[0, :, :, 0] = 0.0, 1e4
+    floors[0, 25:28, :, 0] = 40.0
+    rng = np.random.default_rng(2)
+    into = np.arange(BOTS) < heading_x
+    x = np.where(into, rng.uniform(170.0, 180.0, BOTS), rng.uniform(40.0, 120.0, BOTS))
+    here = np.c_[x, rng.uniform(40.0, 300.0, BOTS), np.zeros(BOTS)].astype(np.float32)
+    step = np.where(into[:, None], [17.0, 0.0, 0.0], [0.0, 17.0, 0.0]).astype(np.float32)
+    return (
+        jnp.asarray(floors),
+        jnp.asarray(free),
+        jnp.zeros(BOTS, jnp.int32),
+        jnp.zeros((BOTS, 2), jnp.float32),
+        jnp.asarray(here),
+        jnp.asarray(here + step),
+        jnp.full(BOTS, STANCE_HEIGHTS[0], jnp.float32),
+        jnp.ones(BOTS, jnp.bool_),
+    )
+
+
+@pytest.mark.parametrize("heading_x", [BOTS // 8, BOTS // 4, BOTS // 4 + 1, BOTS])
+def test_each_bot_ends_where_its_own_split_move_puts_it_however_many_are_blocked(heading_x: int) -> None:
+    args = _wall(heading_x)
+    moved = jax.jit(hull_moves)(*args)
+    alone = jax.jit(_substeps_batch)(*args)
+    whole = jax.vmap(lambda s, e: hull_move((args[0][0], args[1][0], args[3][0]), s, e, STANCE_HEIGHTS[0]))(
+        args[4], args[5]
+    )
+    blocked = int(jnp.sum(jnp.linalg.norm(whole[:, :2] - args[5][:, :2], axis=-1) > 1e-2))
+    assert blocked == heading_x
+    assert np.array_equal(np.asarray(moved), np.asarray(alone))
+
+
+def test_the_split_move_tests_footprints_only_for_a_quarter_of_the_bots() -> None:
+    # The split move's footprints are most of the hull mover's memory traffic, and about four bots in five
+    # throw it away: in the usual case it runs for a quarter of the bots, not for every bot.
+    jaxpr = jax.make_jaxpr(hull_moves)(*_batch(*_field(40)))
+    conds = [e for e in jaxpr.jaxpr.eqns if e.primitive.name == "cond"]
+    assert len(conds) == 1
+
+    def cost(branch: Any) -> float:
+        compiled = jax.jit(jax_core.jaxpr_as_fun(branch)).lower(*(v.aval for v in conds[0].invars[1:])).compile()
+        analysis = compiled.cost_analysis()
+        analysis = analysis[0] if isinstance(analysis, list) else analysis
+        assert analysis is not None
+        return float(analysis["bytes accessed"])
+
+    every, few = (cost(b) for b in conds[0].params["branches"])
+    assert few <= 0.4 * every
