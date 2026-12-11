@@ -240,6 +240,9 @@ class Level2Config:
     # The uncommanded defenders are the stock-defender policy at its calibration values, not the layered
     # scripted defenders. Only for an attack learner against defenders no commander leads.
     stock_defenders: bool = False
+    # The commander also sees the recent fire its bots perceived, per area (`CommanderObs.recent_fire`). Off
+    # leaves the observation and every output as they were.
+    recent_fire: bool = False
 
     def __post_init__(self) -> None:
         if self.learner not in SIDES:
@@ -523,6 +526,10 @@ class CommanderObs(NamedTuple):
     knobs: Any  # R x len(KNOB_NAMES)
     settings: Any  # R x len(SETTING_NAMES)
     key: Any  # R: one random key per round and decision
+    # R x areas, the areas in ascending id order (`AreaCenters.ids`): the fire the commander's bots perceived
+    # (heard, seen, or taken by a teammate in sight), fading over `fireperception.RECENT_SECONDS`; None when
+    # the config's `recent_fire` is off. Fire that none of the bots perceived is not in it.
+    recent_fire: Any = None
 
 
 CommanderPolicy = Callable[[CommanderObs], Orders]
@@ -796,7 +803,9 @@ class Level2Env:
         if self.config.stock_defenders:
             scripted = JaxTeam(stock_defenders(stock_tables(sim)), stock_state, stock_params())
         teams = {self.attack_team: commanded, self.defend_team: commanded if self._defenders_commanded else scripted}
-        return JaxPolicies(sim, teams, sorted({int(a) for a in named if a >= 0}), fire_perception=True)
+        return JaxPolicies(
+            sim, teams, sorted({int(a) for a in named if a >= 0}), fire_perception=True, recent_fire=config.recent_fire
+        )
 
     # -- the commander's side
 
@@ -849,7 +858,17 @@ class Level2Env:
                 jnp.asarray(self.episode.settings_vector(), jnp.float32), (rounds, len(SETTING_NAMES))
             ),
             key=keys,
+            recent_fire=self._recent_fire(side),
         )
+
+    def _recent_fire(self, side: Side) -> Any:
+        """The commander's recent fire per area, in ascending area id order; None with the summary off."""
+        if not self.config.recent_fire:
+            return None
+        team = self._sides[side].team
+        by_id = np.argsort(self.batch.geometry.ids, kind="stable")
+        fire = np.asarray(self.batch.hook_state[0][f"area_fire.{team}"], np.float32)
+        return jnp.asarray(fire[:, by_id])
 
     def set_orders(self, orders: Orders, *, decision: int | None = None, side: Side = "attack") -> None:
         """Give the bots of `side` (the attackers by default) these orders (R x P arrays). The level-1 skills

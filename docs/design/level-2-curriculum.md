@@ -82,6 +82,7 @@ The commander sees only what its bots report (item 10, information knobs). One d
 - **Counts:** own bots alive, own waves left, and the number of enemies reported in the last 10 seconds. The true enemy count is not an input, because a player does not see it.
 - **The candidate areas,** one token each: position relative to the objective, walk time from each group's center, light level, and whether the area sees the objective.
 - **The routes,** one token each: the length and the walk time.
+- **Recent fire,** one number per nav area (behind the `recent_fire` switch, off by default): the gunfire the team's own bots perceived, counted at the area where it was heard (the noisy bearing and distance), seen (the impact point) or seen to hit a teammate (the teammate's area). Each count fades out over 5 game seconds. Fire that none of the bots perceived is not in it, and nothing here is a rule or a reward about avoiding fire.
 - **The rolling event history,** one token per event, the newest `history_window` events: sightings, contacts (shots given or taken), own losses, enemy losses, objective events (capture started, objective taken, cache destroyed, counterattack started) and the team's own orders. Each token holds the event type, the time since it, its position and its group. With the `adapts` knob off, the history keeps only the events of the current stage.
 - **Inputs that are not state:** the side, the commander knobs, the server settings (item 11) and the team skill composition.
 

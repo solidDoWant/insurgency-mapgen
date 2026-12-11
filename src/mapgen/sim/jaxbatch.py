@@ -1927,6 +1927,8 @@ _FIRE = "perceived."
 _FIRE_STREAM = 1000
 # The prefix of the teammate hits each player has seen, in `JaxPolicies`'s own state.
 _MATES = "teammates."
+# The prefix of each team's recent fire per area (A), in `JaxPolicies`'s own state.
+_AREA_FIRE = "area_fire."
 
 
 class JaxPolicies:
@@ -1957,9 +1959,18 @@ class JaxPolicies:
     """
 
     def __init__(
-        self, sim_map: SimMap, teams: Mapping[int, JaxTeam], targets: Sequence[int], *, fire_perception: bool = False
+        self,
+        sim_map: SimMap,
+        teams: Mapping[int, JaxTeam],
+        targets: Sequence[int],
+        *,
+        fire_perception: bool = False,
+        recent_fire: bool = False,
     ) -> None:
+        if recent_fire and not fire_perception:
+            raise ValueError("the recent-fire summary needs fire perception")
         self.fire_perception = fire_perception
+        self.recent_fire = recent_fire
         self.sim_map = sim_map
         self.teams = dict(sorted(teams.items()))
         self.targets = tuple(sorted({int(t) for t in targets}))
@@ -1979,6 +1990,7 @@ class JaxPolicies:
             tuple((team, fn) for team, (fn, _) in self._fns.items()),
             self.fire_perception,
             self._mates_under_fire,
+            self.recent_fire,
         )
 
     def _movement_classes(self) -> list[Movement]:
@@ -2102,7 +2114,19 @@ class JaxPolicies:
             own[f"event_position.{team}"] = np.full((rounds, p, EVENT_HISTORY, 3), np.nan, dtype=np.float32)
             own[f"event_source.{team}"] = np.full((rounds, p, EVENT_HISTORY), -1, dtype=np.int32)
         self._publish_requests(batch, rounds)
-        return {**own, **self._fire_state(rounds, batch.alive.shape[1]), **self._mates_state(batch, rounds)}
+        return {
+            **own,
+            **self._fire_state(rounds, batch.alive.shape[1]),
+            **self._mates_state(batch, rounds),
+            **self._area_fire_state(batch, rounds),
+        }
+
+    def _area_fire_state(self, batch: JaxBatch, rounds: int) -> State:
+        """Each team's empty recent fire per area; none with the summary off."""
+        if not self.recent_fire:
+            return {}
+        empty = np.asarray(fireperception.empty_area_fire(len(batch.geometry.ids)))
+        return {f"{_AREA_FIRE}{team}": np.broadcast_to(empty, (rounds, *empty.shape)).copy() for team in self._players}
 
     def _mates_state(self, batch: JaxBatch, rounds: int) -> State:
         """Each team's empty buffers of seen teammate hits; none where teammates under fire are not observed."""
@@ -2303,6 +2327,7 @@ class JaxPolicies:
         fire = self._perceive_fire(batch, core, own, sight=sight, key=key, tick=tick) if self.fire_perception else {}
         mates = self._watch_mates(batch, core, own, tick=tick) if self._mates_under_fire else {}
         own = {**own, **fire, **mates}
+        area_fire = self._summarise_fire(batch, core, own, tick=tick) if self.recent_fire else {}
         new_own = dict(own)
         moves: list[Any] = []
         stays: list[Any] = []
@@ -2366,7 +2391,36 @@ class JaxPolicies:
         }
         new_own = jax.tree_util.tree_map(lambda new, old: jnp.where(decide, new, old), new_own, own)
         kept = {name: value for name, value in mates.items() if name.startswith(_MATES)}
-        return new_core, {**new_own, **fire, **kept}
+        return new_core, {**new_own, **fire, **kept, **area_fire}
+
+    def _summarise_fire(self, batch: JaxBatch, core: State, own: State, *, tick: Any) -> State:
+        """Each team's recent fire per area after this tick, from the fire its players perceived this tick: the
+        nearest heard shot (at its noisy bearing and distance from the player), the nearest seen fire (at its
+        position) and each seen teammate hit (at the teammate). Nothing reaches it that no player perceived."""
+        centers = jnp.asarray(batch.geometry.centers, jnp.float32)
+        now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
+        out: State = {}
+        for team, players in self._players.items():
+            p = jnp.asarray(players)
+            buffers = {name: own[f"{_FIRE}{name}.{team}"] for name in fireperception.FireBuffers._fields}
+            fresh_heard = buffers["heard_time"][:, 0] == now
+            yaw = jnp.radians(buffers["heard_yaw"][:, 0])
+            at = core["positions"][p]
+            heard = at + buffers["heard_distance"][:, 0, None] * jnp.stack(
+                [jnp.cos(yaw), jnp.sin(yaw), jnp.zeros_like(yaw)], axis=-1
+            )
+            fresh_seen = buffers["seen_fire_time"][:, 0] == now
+            areas = [
+                jnp.where(fresh_heard, fireperception.nearest_area(heard, centers), -1),
+                jnp.where(fresh_seen, fireperception.nearest_area(buffers["seen_fire_position"][:, 0], centers), -1),
+            ]
+            if self._mates_under_fire:
+                # One entry for each teammate that a player saw take a hit this tick.
+                struck = (own[f"{_MATES}hit_time.{team}"][..., 0] == now).any(axis=0)
+                areas.append(jnp.where(struck, core["area_index"][p], -1))
+            name = f"{_AREA_FIRE}{team}"
+            out[name] = fireperception.observe_area_fire(own[name], dt=jnp.float32(TICK), areas=jnp.concatenate(areas))
+        return out
 
     def _watch_mates(self, batch: JaxBatch, core: State, own: State, *, tick: Any) -> State:
         """The teammate sight (under ``sight``) and each team's seen teammate hits after this tick, under their
