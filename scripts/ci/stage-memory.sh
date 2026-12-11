@@ -17,6 +17,10 @@
 # stage used (cgroup cpu.stat) beside its wall time; CPU seconds far under wall time times the
 # cores granted mean the stage waited for cores.
 #
+# It also prints one `::: stage-table:` line (name, wall seconds, CPU seconds, peak
+# memory), so a run stopped by a timeout still shows the finished stages' lines in their logs. When
+# STAGE_TABLE_FILE is set, the line is also appended to that file.
+#
 # When the command fails, the `FAILED`/`ERROR` test lines pytest recorded are repeated last.
 #
 # Usage: scripts/ci/stage-memory.sh LABEL COMMAND [ARGS...]
@@ -78,11 +82,26 @@ if [ -n "$sampler" ]; then
 	wait "$sampler" 2>/dev/null
 fi
 cpu_end=$(cpu_usec)
+cpu_s=-
+peak_mib=-
 if [ -n "$cpu_start" ] && [ -n "$cpu_end" ]; then
-	printf '::: cpu of %s: %s s of %s s wall\n' "$label" "$(((cpu_end - cpu_start) / 1000000))" "$((SECONDS - wall_start))"
+	cpu_s=$(((cpu_end - cpu_start) / 1000000))
 fi
 if [ -r "$cgroup/memory.peak" ]; then
-	printf '::: peak memory of %s: %s MiB\n' "$label" "$(($(cat "$cgroup/memory.peak") / 1048576))"
+	peak_mib=$(($(cat "$cgroup/memory.peak") / 1048576))
+fi
+table_line=$(printf '::: stage-table: %s wall %s s, cpu %s s, peak %s MiB' "$label" "$((SECONDS - wall_start))" "$cpu_s" "$peak_mib")
+if [ "$cpu_s" != - ] || [ "$peak_mib" != - ]; then
+	printf '%s\n' "$table_line"
+fi
+if [ -n "${STAGE_TABLE_FILE:-}" ]; then
+	printf '%s\n' "$table_line" >>"$STAGE_TABLE_FILE" 2>/dev/null || true
+fi
+if [ "$cpu_s" != - ]; then
+	printf '::: cpu of %s: %s s of %s s wall\n' "$label" "$cpu_s" "$((SECONDS - wall_start))"
+fi
+if [ "$peak_mib" != - ]; then
+	printf '::: peak memory of %s: %s MiB\n' "$label" "$peak_mib"
 fi
 # At most 10 lines, so they fit in the kept tail.
 if [ "$status" -ne 0 ] && [ -r "$failed_file" ]; then
