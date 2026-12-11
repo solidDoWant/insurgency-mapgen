@@ -20,14 +20,22 @@ from pathlib import Path
 from typing import Any
 
 import jax
-from flax import serialization
 
 from mapgen.sim import level0env, shootexam
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Level0State, Observation, scripted_policy
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.rehearsal import Rehearsing, mix_episodes
-from mapgen.sim.trainer import REPLAY_DIR, TrainConfig, Trainer, _State, level0_checkpoint, to_intent
+from mapgen.sim.trainer import (
+    REPLAY_DIR,
+    TrainConfig,
+    Trainer,
+    _State,
+    level0_checkpoint,
+    stage_checkpoint,
+    stage_start,
+    to_intent,
+)
 
 
 class MoveAndShootEnvironment(Rehearsing):
@@ -54,10 +62,7 @@ class MoveAndShootEnvironment(Rehearsing):
         return drawn
 
     def start(self, checkpoint: bytes | None) -> _State:
-        params = self.trainer._initial().params
-        if checkpoint is not None:
-            params = self.trainer.params_from_bytes(checkpoint)
-        return _State(params, self.trainer.ppo_optimizer.init(params), 0)
+        return stage_start(self.trainer, "shoot", checkpoint)
 
     def step(self, state: _State, step: int) -> _State:
         key = jax.random.fold_in(self.base, step)
@@ -70,7 +75,7 @@ class MoveAndShootEnvironment(Rehearsing):
         return _State(params, opt_state, state.step + 1)
 
     def save(self, state: _State) -> bytes:
-        return bytes(serialization.to_bytes({"params": state.params}))
+        return stage_checkpoint("shoot", state)
 
     def _policy(self, state: _State) -> Any:
         trainer = self.trainer

@@ -3,7 +3,8 @@
 It trains the level-0 actor-critic of `mapgen.sim.trainer` with PPO on episodes of every target kind
 (`mapgen.sim.aimexam`: static, moving, above, below), one kind in four episodes, and rewards hits only.
 It starts from the checkpoint of the movement sub-stage (the network weights); with none it starts from a
-new network. A checkpoint holds the weights only: the optimiser starts again with each stage.
+new network. A checkpoint holds the weights (what a later stage starts from) and the stage's optimiser state and
+iteration, so a resumed stage continues its learning-rate schedule and Adam moments exactly.
 
 Its exam plays the greedy policy and the scripted controller on the training and the hold-out maps, with
 the knobs sampled over their whole range, and reports for each the hit rate of each kind, the return
@@ -23,14 +24,22 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 import numpy as np
-from flax import serialization
 
 from mapgen.sim import aimexam, ranges
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Level0State, Observation, scripted_policy
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.rehearsal import Rehearsing, mix_episodes
-from mapgen.sim.trainer import REPLAY_DIR, TrainConfig, Trainer, _State, level0_checkpoint, to_intent
+from mapgen.sim.trainer import (
+    REPLAY_DIR,
+    TrainConfig,
+    Trainer,
+    _State,
+    level0_checkpoint,
+    stage_checkpoint,
+    stage_start,
+    to_intent,
+)
 
 
 class AimEnvironment(Rehearsing):
@@ -58,11 +67,7 @@ class AimEnvironment(Rehearsing):
         return drawn
 
     def start(self, checkpoint: bytes | None) -> _State:
-        template = self.trainer._initial()
-        params = template.params
-        if checkpoint is not None:
-            params = self.trainer.params_from_bytes(checkpoint)
-        return _State(params, self.trainer.ppo_optimizer.init(params), 0)
+        return stage_start(self.trainer, "aim", checkpoint)
 
     def step(self, state: _State, step: int) -> _State:
         key = jax.random.fold_in(self.base, step)
@@ -75,7 +80,7 @@ class AimEnvironment(Rehearsing):
         return _State(params, opt_state, state.step + 1)
 
     def save(self, state: _State) -> bytes:
-        return bytes(serialization.to_bytes({"params": state.params}))
+        return stage_checkpoint("aim", state)
 
     def record(self, state: _State, step: int, run_dir: Path) -> None:
         """The replay and light records of the training-map exam: one episode kind in four, the greedy policy."""

@@ -22,7 +22,6 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 import numpy as np
-from flax import serialization
 
 from mapgen.sim import positionalexam, ranges
 from mapgen.sim.jaxmotor import IntentArrays
@@ -40,6 +39,8 @@ from mapgen.sim.trainer import (
     _State,
     features,
     level0_checkpoint,
+    stage_checkpoint,
+    stage_start,
     teacher_rollout,
     to_intent,
 )
@@ -92,11 +93,7 @@ class PositionalEnvironment(Rehearsing):
         return params
 
     def start(self, checkpoint: bytes | None) -> _State:
-        params = self.trainer._initial().params
-        if checkpoint is not None:
-            params = self.trainer.params_from_bytes(checkpoint)
-        params = self._clone(params)
-        return _State(params, self.trainer.ppo_optimizer.init(params), 0)
+        return stage_start(self.trainer, "positional", checkpoint, self._clone)
 
     def step(self, state: _State, step: int) -> _State:
         key = jax.random.fold_in(self.base, step)
@@ -109,7 +106,7 @@ class PositionalEnvironment(Rehearsing):
         return _State(params, opt_state, state.step + 1)
 
     def save(self, state: _State) -> bytes:
-        return bytes(serialization.to_bytes({"params": state.params}))
+        return stage_checkpoint("positional", state)
 
     def record(self, state: _State, step: int, run_dir: Path) -> None:
         """The replay and light records of the training-map exam: one episode kind in two, the greedy policy."""

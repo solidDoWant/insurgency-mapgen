@@ -59,6 +59,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -186,6 +187,8 @@ class TrainConfig(BaseModel):
     target_kl: float | None = Field(default=None, gt=0)
     value_clip: float | None = Field(default=None, gt=0)
     initial_log_std: float = -1.5
+    # A floor on the action noise's log standard deviation, so the policy keeps exploring (None: no floor).
+    min_log_std: float | None = None
     # The level-0 reward weights (outcomes only; `docs/dev/sim-trainer.md`). Movement uses goal, fall, path_error
     # and time; the aim, move-and-shoot and positional stages use hit. The defaults are the weights of the stages.
     reward_goal: float = Field(default=MOVEMENT_REWARD["goal"], gt=0)
@@ -515,6 +518,37 @@ def lr_schedule(config: TrainConfig, decay_iterations: int) -> Any:
     )
 
 
+def stage_checkpoint(stage: str, state: _State) -> bytes:
+    """A PPO stage's checkpoint: the weights (what a later stage warm-starts from) and, under `resume`, the
+    optimiser state and the iteration of this stage, so a resumed run continues the learning-rate schedule and
+    Adam's moments exactly."""
+    resume = {"stage": stage, "opt_state": state.opt_state, "iteration": state.step}
+    return bytes(serialization.to_bytes({"params": state.params, "resume": resume}))
+
+
+def stage_start(
+    trainer: Trainer, stage: str, checkpoint: bytes | None, prepare: Callable[[Any], Any] | None = None
+) -> _State:
+    """The state a PPO stage starts from. A checkpoint this stage saved resumes where it stopped; any other
+    (the previous stage's, or none) gives its weights (passed through `prepare`, when given), a new optimiser
+    and iteration 0."""
+    params = trainer._initial().params if checkpoint is None else trainer.params_from_bytes(checkpoint)
+    saved = None
+    if checkpoint is not None:
+        try:
+            saved = serialization.msgpack_restore(checkpoint).get("resume")
+        except (ValueError, KeyError, TypeError, AttributeError):
+            saved = None
+    if isinstance(saved, dict) and saved.get("stage") == stage:
+        fresh = trainer.ppo_optimizer.init(params)
+        target = {"params": params, "resume": {"stage": stage, "opt_state": fresh, "iteration": 0}}
+        loaded = restore_checked(target, checkpoint or b"")
+        return _State(loaded["params"], loaded["resume"]["opt_state"], int(loaded["resume"]["iteration"]))
+    if prepare is not None:
+        params = prepare(params)
+    return _State(params, trainer.ppo_optimizer.init(params), 0)
+
+
 def _episode_end(goal_done: Any) -> dict[str, Any]:
     """Where an episode ended, as the frame a player shows it at: the frame after the first step that ended it on
     its goal reward (the bots are frozen from there), or the last frame when only the time limit ended it."""
@@ -594,6 +628,8 @@ class Trainer:
 
     def _apply(self, params: Any, x: Any) -> tuple[Any, Any, Any, Any]:
         mean, logits, log_std, value = self.net.apply(params, x)  # type: ignore[misc]
+        if self.config.min_log_std is not None:
+            log_std = jnp.maximum(log_std, self.config.min_log_std)
         return mean, logits, log_std, value
 
     # Behaviour cloning.
