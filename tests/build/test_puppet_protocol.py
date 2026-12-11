@@ -2033,12 +2033,17 @@ def test_the_aim_range_test_turns_each_shot_by_the_drawn_offset_and_logs_a_line_
     damage = _function(measure, "MeasureAimRangeDamage")
     line = re.search(r'LogToGame\("(mapgen_puppet aim_range [^"]*)"', damage)
     assert line is not None
-    values = (2, "weapon_m4a1", 250, 1.5, -0.5, 6.54, 250.0, 64.0, 0.0, 0.0, 64.0, 0.0, 90.0, "crouch", 92.4, 1, 1.0)
+    values = (2, "weapon_m4a1", 250, 1.5, -0.5, 6.54, 250.0, 64.0, 0.0, 0.0, 64.0, 0.0, 90.0, 1.0)
     logged = line.group(1) % values
+    mode = re.search(r'LogToGame\("(mapgen_puppet aim_range_mode [^"]*)"', damage)
+    assert mode is not None
+    # The mode line comes before the shot's line, which keeps the fields an older reader takes.
+    assert mode.start() < line.start()
+    logged_mode = mode.group(1) % ("crouch", 92.4, 1)
     tick = re.search(r'LogToGame\("(mapgen_puppet aim_range_tick [^"]*)"', damage)
     assert tick is not None
     logged_tick = tick.group(1) % ("weapon_m4a1", 250, 500, 501)
-    document = read_aim_range([f"L 12/05/2026 - 10:00:00: {logged}", f"L 12/05/2026 - 10:00:00: {logged_tick}"])
+    document = read_aim_range([f"L 12/05/2026 - 10:00:00: {text}" for text in (logged_mode, logged, logged_tick)])
     assert document["groups"] == [
         {
             "weapon": "weapon_m4a1",

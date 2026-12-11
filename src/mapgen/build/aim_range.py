@@ -3,10 +3,12 @@
 For each bullet of the range test the plugin logs one ``mapgen_puppet aim_range`` line
 (``docs/dev/puppet-protocol.md``, "Aim range line"): the ``weapon``, the ``distance`` to the struck
 point, ``drawn=YAW,PITCH`` (the aim offset the engine check asked for, in degrees), the struck position
-``pos``, the puppet's ``eye`` and ``view=PITCH,YAW``, the puppet's ``stance`` (stand, crouch or
-prone), its horizontal ``speed`` (units per second) and whether its iron ``sights`` were up (1) or not
-(0), all three read at the trigger press, and the server ticks of the trigger press (``fire_tick``)
-and of the strike (``tick``): the same delay at every distance means the bullet is hitscan.
+``pos``, the puppet's ``eye`` and ``view=PITCH,YAW``. Right before it, an ``aim_range_mode`` line gives
+the puppet's ``stance`` (stand, crouch or prone), its horizontal ``speed`` (units per second) and
+whether its iron ``sights`` were up (1) or not (0), all three read at the trigger press. The mode has a
+line of its own so that a reader which knows only the ``aim_range`` line still reads the shots. After
+it, an ``aim_range_tick`` line gives the server ticks of the trigger press (``fire_tick``) and of the
+strike (``tick``): the same delay at every distance means the bullet is hitscan.
 This module groups the lines by weapon, distance, stance, speed band (``SPEED_BAND`` units per second
 wide, from 0) and sights. Per group and per axis it gives the standard deviation of the measured angle
 (the bullet direction from the eye, less the view) and of the measured angle less the drawn offset,
@@ -15,7 +17,9 @@ delay of the ``aim_range_tick`` lines is given for each weapon and distance, so 
 weapon and distance carries the same ``delay_ticks``.
 
 Angles follow the Source engine (``mapgen.build.aim``). The log is untrusted input: a malformed
-``aim_range`` line stops the read with ``AimRangeError`` naming the line; other lines are ignored. The
+``aim_range``, ``aim_range_mode`` or ``aim_range_tick`` line, or an ``aim_range`` line without an
+``aim_range_mode`` line right before it, stops the read with ``AimRangeError`` naming the line; other
+lines are ignored. The
 output is sorted and rounded, so the same log gives the same bytes.
 """
 
@@ -46,7 +50,9 @@ STANCES = ("stand", "crouch", "prone")
 _LINE = re.compile(r"mapgen_puppet aim_range (?P<rest>.*)$")
 _PAIR = re.compile(r"^(?P<key>[a-z_]{1,16})=(?P<value>[A-Za-z0-9_.,\-]{1,96})$")
 _NAME = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
-_FIELDS = {"uid", "weapon", "distance", "drawn", "pos", "eye", "view", "stance", "speed", "sights", "t"}
+_FIELDS = {"uid", "weapon", "distance", "drawn", "pos", "eye", "view", "t"}
+_MODE_LINE = re.compile(r"mapgen_puppet aim_range_mode (?P<rest>.*)$")
+_MODE_FIELDS = {"stance", "speed", "sights"}
 _TICK_LINE = re.compile(r"mapgen_puppet aim_range_tick (?P<rest>.*)$")
 _TICK_FIELDS = {"weapon", "distance", "fire_tick", "tick"}
 
@@ -84,11 +90,17 @@ def speed_band(speed: float) -> float:
     return math.floor(speed / SPEED_BAND) * SPEED_BAND + 0.0
 
 
-def _parse(text: str) -> _Shot | None:
-    """The shot of an ``aim_range`` line, or None for another line."""
+class _Mode(NamedTuple):
+    stance: str
+    band: float
+    sights: bool
+
+
+def _fields(text: str, line: re.Pattern[str], name: str, wanted: set[str]) -> dict[str, str] | None:
+    """The fields of a ``name`` line, which must be exactly ``wanted``, or None for another line."""
     if len(text) > MAX_LINE:
-        raise AimRangeError("aim_range line too long")
-    match = _LINE.search(text)
+        raise AimRangeError(f"{name} line too long")
+    match = line.search(text)
     if match is None:
         return None
     fields: dict[str, str] = {}
@@ -97,8 +109,33 @@ def _parse(text: str) -> _Shot | None:
         if pair is None:
             raise AimRangeError(f"malformed field {token[:40]!r}")
         fields[pair.group("key")] = pair.group("value")
-    if set(fields) != _FIELDS:
-        raise AimRangeError(f"aim_range line has fields {sorted(fields)}, wants {sorted(_FIELDS)}")
+    if set(fields) != wanted:
+        raise AimRangeError(f"{name} line has fields {sorted(fields)}, wants {sorted(wanted)}")
+    return fields
+
+
+def _parse_mode(text: str) -> _Mode | None:
+    """The stance, speed band and sights of an ``aim_range_mode`` line, or None for another line."""
+    fields = _fields(text, _MODE_LINE, "aim_range_mode", _MODE_FIELDS)
+    if fields is None:
+        return None
+    if fields["stance"] not in STANCES:
+        raise AimRangeError(f"stance {fields['stance'][:20]!r} is not one of {', '.join(STANCES)}")
+    (speed,) = _numbers(fields["speed"], 1, "speed")
+    if not 0.0 <= speed <= MAX_SPEED:
+        raise AimRangeError(f"speed {speed} is outside 0..{MAX_SPEED}")
+    if fields["sights"] not in ("0", "1"):
+        raise AimRangeError(f"sights={fields['sights'][:20]!r} is not 0 or 1")
+    return _Mode(fields["stance"], speed_band(speed), fields["sights"] == "1")
+
+
+def _parse(text: str, mode: _Mode | None) -> _Shot | None:
+    """The shot of an ``aim_range`` line, in the ``mode`` of the line before it, or None for another line."""
+    fields = _fields(text, _LINE, "aim_range", _FIELDS)
+    if fields is None:
+        return None
+    if mode is None:
+        raise AimRangeError("aim_range line without an aim_range_mode line before it")
     weapon = fields["weapon"]
     if _NAME.match(weapon) is None:
         raise AimRangeError(f"weapon {weapon[:40]!r} is not a classname")
@@ -109,20 +146,13 @@ def _parse(text: str) -> _Shot | None:
     view_pitch, view_yaw = _numbers(fields["view"], 2, "view")
     if not -90.0 <= view_pitch <= 90.0:
         raise AimRangeError(f"view pitch {view_pitch} is outside -90..90")
-    if fields["stance"] not in STANCES:
-        raise AimRangeError(f"stance {fields['stance'][:20]!r} is not one of {', '.join(STANCES)}")
-    (speed,) = _numbers(fields["speed"], 1, "speed")
-    if not 0.0 <= speed <= MAX_SPEED:
-        raise AimRangeError(f"speed {speed} is outside 0..{MAX_SPEED}")
-    if fields["sights"] not in ("0", "1"):
-        raise AimRangeError(f"sights={fields['sights'][:20]!r} is not 0 or 1")
     bullet_pitch, bullet_yaw = _bullet_angles(_numbers(fields["eye"], 3, "eye"), _numbers(fields["pos"], 3, "pos"))
     return _Shot(
         weapon,
         round(distance, 2) + 0.0,
-        fields["stance"],
-        speed_band(speed),
-        fields["sights"] == "1",
+        mode.stance,
+        mode.band,
+        mode.sights,
         (drawn_yaw, drawn_pitch),
         _wrap(bullet_yaw - view_yaw),
         bullet_pitch - view_pitch,
@@ -131,19 +161,9 @@ def _parse(text: str) -> _Shot | None:
 
 def _parse_tick(text: str) -> tuple[str, float, int] | None:
     """The (weapon, distance, ticks from trigger to strike) of an ``aim_range_tick`` line, or None."""
-    if len(text) > MAX_LINE:
-        raise AimRangeError("aim_range_tick line too long")
-    match = _TICK_LINE.search(text)
-    if match is None:
+    fields = _fields(text, _TICK_LINE, "aim_range_tick", _TICK_FIELDS)
+    if fields is None:
         return None
-    fields: dict[str, str] = {}
-    for token in match.group("rest").split():
-        pair = _PAIR.match(token)
-        if pair is None:
-            raise AimRangeError(f"malformed field {token[:40]!r}")
-        fields[pair.group("key")] = pair.group("value")
-    if set(fields) != _TICK_FIELDS:
-        raise AimRangeError(f"aim_range_tick line has fields {sorted(fields)}, wants {sorted(_TICK_FIELDS)}")
     if _NAME.match(fields["weapon"]) is None:
         raise AimRangeError(f"weapon {fields['weapon'][:40]!r} is not a classname")
     ticks = []
@@ -170,18 +190,19 @@ def read_aim_range(lines: Iterable[str]) -> dict[str, object]:
     axis and the shot count."""
     groups: dict[tuple[str, float, int, float, bool], list[_Shot]] = {}
     delays: dict[tuple[str, float], list[int]] = {}
+    mode: _Mode | None = None
     for number, text in enumerate(lines, start=1):
+        line = text.rstrip("\n")
         try:
-            parsed = _parse(text.rstrip("\n"))
+            # Each aim_range line takes the mode of the aim_range_mode line right before it.
+            parsed = _parse(line, mode)
+            mode = None if parsed is not None else _parse_mode(line)
+            tick = _parse_tick(line) if parsed is None and mode is None else None
         except AimRangeError as exc:
             raise AimRangeError(f"line {number}: {exc}") from exc
+        if tick is not None:
+            delays.setdefault((tick[0], tick[1]), []).append(tick[2])
         if parsed is None:
-            try:
-                tick = _parse_tick(text.rstrip("\n"))
-            except AimRangeError as exc:
-                raise AimRangeError(f"line {number}: {exc}") from exc
-            if tick is not None:
-                delays.setdefault((tick[0], tick[1]), []).append(tick[2])
             continue
         key = (parsed.weapon, parsed.distance, STANCES.index(parsed.stance), parsed.band, parsed.sights)
         groups.setdefault(key, []).append(parsed)

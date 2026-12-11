@@ -63,15 +63,31 @@ def _axis(row: Mapping[str, object], axis: str, key: str) -> float:
     return _number(values, key)
 
 
-def _mode(group: Mapping[str, object]) -> tuple[str, str, float, bool]:
-    """The weapon, stance, lower end of the speed band and sights of a group."""
+_Mode = tuple[str, str | None, float | None, bool | None]
+
+
+def _mode(group: Mapping[str, object]) -> _Mode:
+    """The weapon, stance, lower end of the speed band and sights of a group.
+
+    A reader older than the ``aim_range_mode`` line writes groups without these keys: the build service
+    runs the deployed reader, so a branch's check can get such a document. All the shots of a weapon then
+    make one mode, with None for the stance, speed band and sights.
+    """
+    weapon = str(group.get("weapon"))
+    if not any(key in group for key in ("stance", "speed_band", "sights")):
+        return weapon, None, None, None
     band = group.get("speed_band")
     if not isinstance(band, Mapping):
         raise ValueError("aim_range: speed_band is not an object")
     sights = group.get("sights")
     if not isinstance(sights, bool):
         raise ValueError("aim_range: sights is not true or false")
-    return str(group.get("weapon")), str(group.get("stance")), _number(band, "min"), sights
+    return weapon, str(group.get("stance")), _number(band, "min"), sights
+
+
+def _mode_order(mode: _Mode) -> tuple[str, str, float, bool]:
+    weapon, stance, band, sights = mode
+    return weapon, stance or "", -1.0 if band is None else band, bool(sights)
 
 
 def check(document: Mapping[str, object]) -> dict[str, object]:
@@ -89,7 +105,7 @@ def check(document: Mapping[str, object]) -> dict[str, object]:
     covered = {_number(g, "distance") for g in usable}
     missing = sorted(float(d) for d in planned if float(d) not in covered)
     data = bool(usable) and not missing
-    modes = sorted({_mode(g) for g in usable})
+    modes = sorted({_mode(g) for g in usable}, key=_mode_order)
     comparisons = 2 * len(AXES) * len(usable)
     alpha = (1.0 - CONFIDENCE) / max(comparisons, 1)
     rows: list[dict[str, object]] = []

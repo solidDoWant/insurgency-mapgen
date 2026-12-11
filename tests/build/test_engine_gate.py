@@ -427,19 +427,30 @@ def _aim_range_log(
         x = distance * math.cos(bullet_pitch) * math.cos(bullet_yaw)
         y = distance * math.cos(bullet_pitch) * math.sin(bullet_yaw)
         z = 64.0 - distance * math.sin(bullet_pitch)
+        lines.append(f"L 12/05/2026 - 10:00:00: mapgen_puppet aim_range_mode {mode}")
         lines.append(
             f"L 12/05/2026 - 10:00:00: mapgen_puppet aim_range uid=2 weapon=weapon_m4a1 distance={distance} "
             f"drawn={drawn_yaw:.3f},{drawn_pitch:.3f} pos={x:.2f},{y:.2f},{z:.2f} eye=0.00,0.00,64.00 "
-            f"view=0.00,90.00 {mode} t=1.00"
+            "view=0.00,90.00 t=1.00"
         )
     return lines
 
 
+def _without_modes(document: dict[str, Any]) -> dict[str, Any]:
+    """``document`` as a reader older than the mode line writes it: its groups have no mode keys."""
+    groups = [{k: v for k, v in g.items() if k not in ("stance", "speed_band", "sights")} for g in document["groups"]]
+    return {**document, "schema_version": 2, "groups": groups}
+
+
 def _aim_range_gate(
-    tmp_path: Path, offsets: list[tuple[int, float, float]], lines: list[str] | None = None
+    tmp_path: Path,
+    offsets: list[tuple[int, float, float]],
+    lines: list[str] | None = None,
+    modes: bool = True,
 ) -> tuple[bool, list[str]]:
     log = _aim_range_log(offsets) if lines is None else lines
-    files = {**_files(), "aim_range.json": aim_range_document(log)}
+    document = aim_range_document(log)
+    files = {**_files(), "aim_range.json": document if modes else _without_modes(document)}
     repo = _repo(tmp_path)
     (repo / "tests" / "fixtures" / "engine_golden.json").write_text(json.dumps(AIM_RANGE_GOLDEN))
     said: list[str] = []
@@ -483,6 +494,20 @@ def test_each_stance_speed_and_sights_mode_is_judged_by_its_own_spread(tmp_path:
     report = json.loads((tmp_path / "out" / "report.json").read_text())
     modes = {(row["stance"], row["speed_band"], row["sights"]) for row in report["aim_range"]["rows"]}
     assert modes == {("stand", 0.0, False), ("prone", 175.0, True)}
+
+
+@pytest.mark.parametrize(
+    ("offsets", "passes"), [(draw_aim_offsets, True), (_fixed_offsets, False)], ids=["drawn", "fixed_angle"]
+)
+def test_a_document_of_a_reader_without_modes_is_judged_as_one_mode(tmp_path: Path, offsets: Any, passes: bool) -> None:
+    passed, said = _aim_range_gate(tmp_path, offsets(), modes=False)
+    assert passed is passes, said
+    report = json.loads((tmp_path / "out" / "report.json").read_text())
+    rows = report["aim_range"]["rows"]
+    assert len(rows) == 2 * 2 * len(AIM_RANGE_DISTANCES)
+    assert {(row["stance"], row["speed_band"], row["sights"]) for row in rows} == {(None, None, None)}
+    if not passes:
+        assert any(line.startswith("FAIL aim_range weapon_m4a1 ") for line in said), said
 
 
 def test_an_aim_range_wall_without_enough_shots_has_no_data(tmp_path: Path) -> None:
