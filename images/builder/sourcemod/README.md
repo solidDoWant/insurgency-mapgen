@@ -170,6 +170,7 @@ The operator also takes the list of stock weapon upgrades that change magazines 
 - `mapgen_puppet_measure_aim_range_stances`: the stances of the aim-distance test, separated by commas: `stand`, `crouch`, `prone`. The default is `stand`.
 - `mapgen_puppet_measure_aim_range_speeds`: the speeds of the aim-distance test, separated by commas: `still`, `walk` (the walk input held) and `run` (the normal move, with no sprint). The default is `still`.
 - `mapgen_puppet_measure_aim_range_sights`: the iron sights of the aim-distance test, separated by commas: `0` (hip fire) and `1` (the aim input held). The default is `0`.
+- `mapgen_puppet_measure_aim_range_levels`: the suppression levels that the aim-distance test holds, separated by commas: `0`, `50`, `100`. A try with a level writes the level at each command, as the suppression spread tries do. The default is empty: the tries hold no level.
 - `mapgen_puppet_measure_fire_control`: 1 runs only the fire-control test. The default is 0. The test needs `mapgen_puppet_count 2`.
 - `mapgen_puppet_fire_angles`: where the plugin also writes the view of a puppet, so that its weapon fires along the view. See [Fire direction](../../../docs/dev/puppet-protocol.md#fire-direction). The default is 3.
 

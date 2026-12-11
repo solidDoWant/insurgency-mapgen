@@ -208,6 +208,35 @@ def test_groups_split_by_stance_speed_band_and_sights() -> None:
     assert groups[("w", 500.0, "prone", 175.0, True)]["yaw"]["measured_std"] == pytest.approx(2.0, abs=1e-3)  # type: ignore[index]
 
 
+def _level(level: str) -> str:
+    return f"L 12/03/2026 - 10:00:00: mapgen_puppet aim_range_level level={level}"
+
+
+def test_groups_split_by_held_suppression_level_and_a_shot_held_at_none_has_no_level() -> None:
+    lines = [
+        _line("w", 500.0, (1.0, 0.0), (0.0, 0.0)),
+        _level("0.0") + "\n" + _line("w", 500.0, (1.0, 0.0), (0.0, 0.0)),
+        _level("50.0") + "\n" + _line("w", 500.0, (2.0, 0.0), (0.0, 0.0)),
+        _level("100.0") + "\n" + _line("w", 500.0, (3.0, 0.0), (0.0, 0.0)),
+        _level("100.0") + "\n" + _line("w", 500.0, (-3.0, 0.0), (0.0, 0.0)),
+    ]
+    groups = _read(lines)["groups"]
+    assert isinstance(groups, list)
+    assert [(g.get("suppression_level"), g["shots"]) for g in groups] == [(None, 1), (0.0, 1), (50.0, 1), (100.0, 2)]
+    assert groups[3]["yaw"]["measured_std"] == pytest.approx(3.0, abs=1e-3)
+    # The level holds for the one shot after it: the next shot without a level line is held at none.
+    after = _read([lines[3], lines[0]])["groups"]
+    assert isinstance(after, list)
+    assert [g.get("suppression_level") for g in after] == [None, 100.0]
+
+
+@pytest.mark.parametrize("bad", ["level=100.5", "level=-1", "level=x", "level=50 extra=1"])
+def test_a_malformed_level_line_stops_the_read_and_names_the_line(bad: str) -> None:
+    line = f"L 12/03/2026 - 10:00:00: mapgen_puppet aim_range_level {bad}"
+    with pytest.raises(AimRangeError, match="line 1"):
+        _read([line + "\n" + _line("w", 500.0, (1.0, 0.0), (0.0, 0.0))])
+
+
 def test_a_speed_band_holds_its_lower_end_and_not_its_upper_end() -> None:
     lines = [
         _line("w", 500.0, (0.0, 0.0), (0.0, 0.0), speed=24.9),
