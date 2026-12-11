@@ -316,6 +316,10 @@ int MEASURE_TACTICAL_SHORT[MEASURE_ADD_MAGAZINES] = {1, 0, 2};
 #define MEASURE_AIM_RANGE_STRAFE 128.0
 // The speeds of the aim-distance test, in MEASURE_AIM_STILL, MEASURE_AIM_WALK, MEASURE_AIM_RUN order.
 char MEASURE_AIM_SPEEDS[][] = {"still", "walk", "run"};
+// The suppression levels an aim-distance try can hold, as mapgen_puppet_measure_aim_range_levels names them.
+// A try holds its level at each command, as the suppression spread tries do; with none chosen, a try holds
+// no level and logs no aim_range_level line.
+char MEASURE_AIM_LEVELS[][] = {"0", "50", "100"};
 #define MEASURE_AIM_STILL 0
 #define MEASURE_AIM_WALK 1
 #define MEASURE_AIM_RUN 2
@@ -486,6 +490,8 @@ int g_rangeFireTick = 0; // the server tick of the last trigger press of an aim-
 // try strafes to, and the stance, horizontal speed and sights bit read at the last trigger press.
 int g_tryAimSpeed[MEASURE_MAX_TRIES];
 bool g_tryAimSights[MEASURE_MAX_TRIES];
+// The suppression level an aim-distance try holds, or -1 for none.
+float g_tryAimLevel[MEASURE_MAX_TRIES];
 int g_rangeSide = 1;
 int g_rangeFireStance = 0;
 float g_rangeFireSpeed = 0.0;
@@ -495,6 +501,7 @@ int g_rangeFireSights = 0;
 ConVar g_measureAimStances;
 ConVar g_measureAimSpeeds;
 ConVar g_measureAimSights;
+ConVar g_measureAimLevels;
 
 // The puppet that measures in this round, 0 before one is chosen.
 int g_measureClient = 0;
@@ -640,6 +647,7 @@ void MeasureCreateConVars()
     g_measureAimStances = CreateConVar("mapgen_puppet_measure_aim_range_stances", "stand", "The stances the aim-distance test takes, separated by commas: stand, crouch, prone");
     g_measureAimSpeeds = CreateConVar("mapgen_puppet_measure_aim_range_speeds", "still", "The speeds the aim-distance test takes, separated by commas: still, walk, run (no sprint)");
     g_measureAimSights = CreateConVar("mapgen_puppet_measure_aim_range_sights", "0", "The iron sights the aim-distance test takes, separated by commas: 0 hip fire, 1 iron sights");
+    g_measureAimLevels = CreateConVar("mapgen_puppet_measure_aim_range_levels", "", "The suppression levels the aim-distance test holds, separated by commas: 0, 50, 100; empty holds none");
     g_measureAimRange = CreateConVar("mapgen_puppet_measure_aim_range", "0", "1: the measurement runs only the aim-distance test: one try per measure_aim_range_<distance> wall, each shot turned by the next offset of data/mapgen_aim_range.txt", _, true, 0.0, true, 1.0);
     g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death, door, door_shot, breakable, pickup, pickup_load, drop_life, drop_limit, damage, ladder, ladder_exit, crouch, crouch_gap, lean, hitgroup, magazine_sequence, flash, light, cache, suppression); empty runs every step");
     GrenadeCreateConVars();
@@ -990,6 +998,7 @@ void MeasureAdd(int kind, const float station[3], int height, int input, const c
     g_tryRange[g_measureTries] = false;
     g_tryAimSpeed[g_measureTries] = MEASURE_AIM_STILL;
     g_tryAimSights[g_measureTries] = false;
+    g_tryAimLevel[g_measureTries] = -1.0;
     g_tryGround[g_measureTries] = MEASURE_GROUND_FLAT;
     g_trySprint[g_measureTries] = MEASURE_SLIDE_SPRINT;
     g_tryPause[g_measureTries] = -1.0;
@@ -3879,7 +3888,8 @@ void MeasureAimRangeChosen(ConVar convar, const char[][] names, int count, bool[
 
 // One try per wall and mode of the aim-distance test with `weapon`, at measure_aim_range: for each wall,
 // the chosen stances in STANCE_NAMES order, each with the chosen speeds in MEASURE_AIM_SPEEDS order, each
-// with hip fire, then iron sights.
+// with hip fire, then iron sights, each at the chosen suppression levels in MEASURE_AIM_LEVELS order (one
+// try that holds no level when none is chosen).
 void MeasureAddAimRange(const char[] weapon)
 {
     float station[3];
@@ -3891,6 +3901,13 @@ void MeasureAddAimRange(const char[] weapon)
     bool stances[3];
     bool speeds[3];
     bool sights[2];
+    bool levels[3];
+    MeasureAimRangeChosen(g_measureAimLevels, MEASURE_AIM_LEVELS, sizeof(MEASURE_AIM_LEVELS), levels);
+    bool anyLevel = false;
+    for (int level = 0; level < sizeof(levels); level++)
+    {
+        anyLevel = anyLevel || levels[level];
+    }
     MeasureAimRangeChosen(g_measureAimStances, STANCE_NAMES, sizeof(STANCE_NAMES), stances);
     MeasureAimRangeChosen(g_measureAimSpeeds, MEASURE_AIM_SPEEDS, sizeof(MEASURE_AIM_SPEEDS), speeds);
     MeasureAimRangeChosen(g_measureAimSights, sightNames, sizeof(sightNames), sights);
@@ -3906,14 +3923,26 @@ void MeasureAddAimRange(const char[] weapon)
                     {
                         continue;
                     }
-                    int before = g_measureTries;
-                    MeasureAdd(MEASURE_WALL, station, 0, stance, weapon);
-                    if (g_measureTries > before)
+                    for (int level = anyLevel ? 0 : -1; level < sizeof(levels); level++)
                     {
-                        g_tryView[before] = wall;
-                        g_tryRange[before] = true;
-                        g_tryAimSpeed[before] = speed;
-                        g_tryAimSights[before] = sight == 1;
+                        if (level >= 0 && !levels[level])
+                        {
+                            continue;
+                        }
+                        int before = g_measureTries;
+                        MeasureAdd(MEASURE_WALL, station, 0, stance, weapon);
+                        if (g_measureTries > before)
+                        {
+                            g_tryView[before] = wall;
+                            g_tryRange[before] = true;
+                            g_tryAimSpeed[before] = speed;
+                            g_tryAimSights[before] = sight == 1;
+                            g_tryAimLevel[before] = level >= 0 ? StringToFloat(MEASURE_AIM_LEVELS[level]) : -1.0;
+                        }
+                        if (level < 0)
+                        {
+                            break;
+                        }
                     }
                 }
             }
@@ -3958,6 +3987,10 @@ bool MeasureAimRangeReady(int client)
 void MeasureAimRangeMove(int client, int &buttons, float vel[3])
 {
     int t = g_measureTry;
+    if (g_tryAimLevel[t] >= 0.0)
+    {
+        SuppressionSetLevel(client, g_tryAimLevel[t]);
+    }
     buttons &= ~(MEASURE_AIM_INPUT | INS_WALK_SLOW | INS_SPRINT);
     if (g_tryAimSights[t])
     {
@@ -4032,6 +4065,12 @@ public void MeasureAimRangeDamage(int victim, int attacker, int inflictor, float
     int shot = g_rangeFirst[wall] + g_measureShots;
     float eye[3];
     GetClientEyePosition(attacker, eye);
+    // The held level goes on its own line, before the mode line: a reader that does not know it skips it,
+    // and the mode line stays right before the shot's line.
+    if (g_tryAimLevel[t] >= 0.0)
+    {
+        LogToGame("mapgen_puppet aim_range_level level=%.1f", g_tryAimLevel[t]);
+    }
     // The mode goes on its own line, before the aim_range line it belongs to: a reader that knows only
     // the aim_range line skips it and still reads the shot.
     LogToGame("mapgen_puppet aim_range_mode stance=%s speed=%.1f sights=%d",

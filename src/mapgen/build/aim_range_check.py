@@ -63,31 +63,33 @@ def _axis(row: Mapping[str, object], axis: str, key: str) -> float:
     return _number(values, key)
 
 
-_Mode = tuple[str, str | None, float | None, bool | None]
+_Mode = tuple[str, str | None, float | None, bool | None, float | None]
 
 
 def _mode(group: Mapping[str, object]) -> _Mode:
-    """The weapon, stance, lower end of the speed band and sights of a group.
+    """The weapon, stance, lower end of the speed band, sights and held suppression level of a group.
 
     A reader older than the ``aim_range_mode`` line writes groups without these keys: the build service
     runs the deployed reader, so a branch's check can get such a document. All the shots of a weapon then
-    make one mode, with None for the stance, speed band and sights.
+    make one mode, with None for the stance, speed band and sights. A group held at no suppression level
+    has None for the level.
     """
     weapon = str(group.get("weapon"))
     if not any(key in group for key in ("stance", "speed_band", "sights")):
-        return weapon, None, None, None
+        return weapon, None, None, None, None
     band = group.get("speed_band")
     if not isinstance(band, Mapping):
         raise ValueError("aim_range: speed_band is not an object")
     sights = group.get("sights")
     if not isinstance(sights, bool):
         raise ValueError("aim_range: sights is not true or false")
-    return weapon, str(group.get("stance")), _number(band, "min"), sights
+    level = _number(group, "suppression_level") if "suppression_level" in group else None
+    return weapon, str(group.get("stance")), _number(band, "min"), sights, level
 
 
-def _mode_order(mode: _Mode) -> tuple[str, str, float, bool]:
-    weapon, stance, band, sights = mode
-    return weapon, stance or "", -1.0 if band is None else band, bool(sights)
+def _mode_order(mode: _Mode) -> tuple[str, str, float, bool, float]:
+    weapon, stance, band, sights, level = mode
+    return weapon, stance or "", -1.0 if band is None else band, bool(sights), -1.0 if level is None else level
 
 
 def check(document: Mapping[str, object]) -> dict[str, object]:
@@ -110,7 +112,7 @@ def check(document: Mapping[str, object]) -> dict[str, object]:
     alpha = (1.0 - CONFIDENCE) / max(comparisons, 1)
     rows: list[dict[str, object]] = []
     for mode in modes:
-        weapon, stance, band, sights = mode
+        weapon, stance, band, sights, level = mode
         own = sorted((g for g in usable if _mode(g) == mode), key=lambda g: _number(g, "distance"))
         total = sum(_number(g, "shots") for g in own)
         for axis in AXES:
@@ -123,23 +125,24 @@ def check(document: Mapping[str, object]) -> dict[str, object]:
                     ("measured", _axis(group, axis, "measured_std"), combined),
                 ):
                     low, high = std_bounds(expected, shots, alpha)
-                    rows.append(
-                        {
-                            "weapon": weapon,
-                            "stance": stance,
-                            "speed_band": band,
-                            "sights": sights,
-                            "distance": _number(group, "distance"),
-                            "axis": axis,
-                            "check": name,
-                            "shots": shots,
-                            "actual": actual,
-                            "expected": round(expected, DECIMALS) + 0.0,
-                            "low": round(low, DECIMALS) + 0.0,
-                            "high": round(high, DECIMALS) + 0.0,
-                            "ok": low <= actual <= high,
-                        }
-                    )
+                    row: dict[str, object] = {
+                        "weapon": weapon,
+                        "stance": stance,
+                        "speed_band": band,
+                        "sights": sights,
+                        "distance": _number(group, "distance"),
+                        "axis": axis,
+                        "check": name,
+                        "shots": shots,
+                        "actual": actual,
+                        "expected": round(expected, DECIMALS) + 0.0,
+                        "low": round(low, DECIMALS) + 0.0,
+                        "high": round(high, DECIMALS) + 0.0,
+                        "ok": low <= actual <= high,
+                    }
+                    if level is not None:
+                        row["suppression_level"] = level
+                    rows.append(row)
     return {
         "data": data,
         "missing": missing,

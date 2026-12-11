@@ -496,6 +496,26 @@ def test_each_stance_speed_and_sights_mode_is_judged_by_its_own_spread(tmp_path:
     assert modes == {("stand", 0.0, False), ("prone", 175.0, True)}
 
 
+def _held(lines: list[str], level: float) -> list[str]:
+    """``lines`` with an ``aim_range_level`` line before each mode line, as a try held at ``level`` logs."""
+    out: list[str] = []
+    for line in lines:
+        if "aim_range_mode" in line:
+            out.append(f"L 12/05/2026 - 10:00:00: mapgen_puppet aim_range_level level={level:.1f}")
+        out.append(line)
+    return out
+
+
+def test_each_held_suppression_level_is_judged_by_its_own_spread(tmp_path: Path) -> None:
+    offsets = draw_aim_offsets()
+    calm = _held(_aim_range_log(offsets, seed=7, spread=0.05), 0.0)
+    suppressed = _held(_aim_range_log(offsets, seed=8, spread=0.4), 100.0)
+    passed, said = _aim_range_gate(tmp_path, offsets, calm + suppressed)
+    assert passed, said
+    report = json.loads((tmp_path / "out" / "report.json").read_text())
+    assert {row["suppression_level"] for row in report["aim_range"]["rows"]} == {0.0, 100.0}
+
+
 @pytest.mark.parametrize(
     ("offsets", "passes"), [(draw_aim_offsets, True), (_fixed_offsets, False)], ids=["drawn", "fixed_angle"]
 )
