@@ -124,6 +124,15 @@ SCALE: Final = SPACING
 VELOCITY_SCALE: Final = MAX_SPEED
 VIEW_RATE_SCALE: Final = 360.0
 FEATURES: Final = 3 * 3 + 5 + len(level0env.KNOBS) + 3 + 2 + 3 + 2
+# The extra inputs of `TrainConfig.senses`: speed, on-ground flag, target exposure and the last choice bits.
+SENSE_FEATURES: Final = 1 + 1 + 1 + 4
+
+
+def feature_count(senses: bool = False) -> int:
+    """The width of `features(obs, senses)`."""
+    return FEATURES + (SENSE_FEATURES if senses else 0)
+
+
 MOVE: Final = 3
 VIEW: Final = 2  # the yaw and pitch change of the tick, in units of `episode_record.VIEW_SCALE` degrees
 GAUSSIAN: Final = MOVE + VIEW
@@ -180,6 +189,9 @@ class TrainConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     seed: int = 1
+    # Adds the bot's own speed, on-ground flag, the share of the target in sight and its last choices to the
+    # network input. Off keeps the input, and so the checkpoints, of runs before it.
+    senses: bool = False
     # The ring of local perception rays the policy sees (`mapgen.sim.rays`): how many (0: none) and the decisions a
     # full sweep takes. The input grows by 3 numbers per ray, so a run with rays does not load a checkpoint without.
     rays: int = Field(default=0, ge=0)
@@ -348,9 +360,10 @@ def _view_error(obs: Observation) -> Any:
 AGE_CAP: Final = 5.0
 
 
-def features(obs: Observation) -> Any:
-    """The network input of each observation in a batch: FEATURES numbers. The target is where the bot saw it
-    `tracking_lag` seconds ago, never where it is now."""
+def features(obs: Observation, senses: bool = False) -> Any:
+    """The network input of each observation in a batch: `feature_count(senses)` numbers. The target is where the
+    bot saw it `tracking_lag` seconds ago, never where it is now. With `senses` the input ends with the bot's own
+    speed (in run speeds), its on-ground flag, the share of the target in sight and its last choice bits."""
 
     def relative(point: Any) -> Any:
         return (point - obs.position) / SCALE
@@ -372,6 +385,13 @@ def features(obs: Observation) -> Any:
         obs.ray_floor,
         obs.ray_low,
     ]
+    if senses:
+        parts += [
+            (obs.speed / VELOCITY_SCALE)[..., None],
+            obs.on_ground.astype(jnp.float32)[..., None],
+            obs.exposure[..., None],
+            obs.last_choices,
+        ]
     return jnp.concatenate(parts, axis=-1).astype(jnp.float32)
 
 
@@ -671,7 +691,7 @@ class Trainer:
         self._ppo_step = jax.jit(self._ppo, static_argnames=("steps",))
         self._bc_steps = jax.jit(self._bc_loop)
         self._ppo_steps = jax.jit(self._ppo_loop)
-        self._act = jax.jit(lambda params, obs: _greedy(*self._apply(params, features(obs))[:2]))
+        self._act = jax.jit(lambda params, obs: _greedy(*self._apply(params, features(obs, self.config.senses))[:2]))
         # The greedy policy as intents in one compiled call: run op by op, building them costs more than the network.
         self._intent: Callable[[Any, Observation], IntentArrays] = jax.jit(
             lambda params, obs: to_intent(obs, self._act(params, obs))
@@ -749,7 +769,7 @@ class Trainer:
             state, obs = result.state, result.observation
         stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *observations)
         returns = _returns(jnp.stack(rewards), c.gamma)
-        flat = jax.vmap(features)(stacked)
+        flat = jax.vmap(lambda o: features(o, self.config.senses))(stacked)
         return (
             flat.reshape(-1, flat.shape[-1]),
             jnp.stack(labels).reshape(-1, ACTION),
@@ -805,7 +825,7 @@ class Trainer:
             )
             obs, actions, rewards = teacher_rollout(jax.random.key(c.seed + 2), env)
             returns = _returns(rewards, c.gamma)
-            flat = jax.vmap(features)(obs)
+            flat = jax.vmap(lambda o: features(o, self.config.senses))(obs)
             self._dataset = (flat.reshape(-1, flat.shape[-1]), actions.reshape(-1, ACTION), returns.reshape(-1))
         return self._dataset
 
@@ -833,7 +853,7 @@ class Trainer:
     ) -> tuple[Any, ...]:
         def body(carry: Any, k: Any) -> tuple[Any, Any]:
             state, observation = carry
-            x = features(observation)
+            x = features(observation, self.config.senses)
             mean, logits, log_std, value = self._apply(params, x)
             k_move, k_bits = jax.random.split(k)
             move = mean + jnp.exp(log_std) * jax.random.normal(k_move, mean.shape)
@@ -992,7 +1012,8 @@ class Trainer:
 
     def _initial(self) -> _State:
         params = self.net.init(
-            jax.random.key(self.config.seed), jnp.zeros((1, FEATURES + rays.ray_features(self.config.rays)))
+            jax.random.key(self.config.seed),
+            jnp.zeros((1, feature_count(self.config.senses) + rays.ray_features(self.config.rays))),
         )
         return _State(params, self.bc_optimizer.init(params), 0)
 
@@ -1254,7 +1275,7 @@ class Trainer:
         """What the policy at `params` makes of a batch of one observation: its value (in return units), the
         probabilities of the four fire and peek choices (best first, as `[code, probability]` with code
         `2 * peek + fire`; the three most likely are kept) and its entropy."""
-        _, logits, log_std, value = self._apply(params, features(obs))
+        _, logits, log_std, value = self._apply(params, features(obs, self.config.senses))
         p_fire, p_peek = (float(q) for q in np.asarray(jax.nn.sigmoid(logits))[0][:2])
         choices = [
             [2 * k + f, (p_peek if k else 1 - p_peek) * (p_fire if f else 1 - p_fire)] for k in (0, 1) for f in (0, 1)

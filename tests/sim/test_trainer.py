@@ -394,3 +394,26 @@ def test_the_switch_to_ppo_drops_the_cloning_program_and_keeps_the_others(tmp_pa
     state, _, _ = run.train_steps(state, base, 1)
     assert run._bc_steps._cache_size() == 0  # type: ignore[attr-defined]
     assert run._act._cache_size() > 0  # type: ignore[attr-defined]
+
+
+def test_the_senses_switch_widens_the_network_input_and_the_default_keeps_it() -> None:
+    played = level0env.rollout(
+        jax.random.key(1),
+        level0env.Level0Config(batch=2, episode_seconds=1.0, map_seeds=2),
+        level0env.scripted_policy,
+    )
+    obs = jax.tree.map(lambda a: a[0], played.observations)
+    assert trainer.features(obs).shape[-1] == trainer.feature_count() == trainer.FEATURES
+    wide = trainer.features(obs, True)
+    assert wide.shape[-1] == trainer.feature_count(True) == trainer.FEATURES + 7
+    assert np.array_equal(np.asarray(wide[..., : trainer.FEATURES]), np.asarray(trainer.features(obs)))
+
+
+def test_a_run_with_senses_trains_and_a_config_without_them_still_loads(tmp_path: Path) -> None:
+    folder = tmp_path / "run"
+    folder.mkdir()
+    (folder / "config.yaml").write_text(CONFIG + "senses: true\n", encoding="utf-8")
+    assert trainer.read_config(folder / "config.yaml").senses
+    assert not trainer.read_config(_run_dir(tmp_path, "plain") / "config.yaml").senses
+    trainer.Trainer(folder).run()
+    assert (folder / "metrics.jsonl").exists()

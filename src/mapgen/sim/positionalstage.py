@@ -32,12 +32,12 @@ from mapgen.sim.positionalexam import scripted_positional
 from mapgen.sim.rehearsal import Rehearsing, mix_episodes
 from mapgen.sim.trainer import (
     ACTION,
-    FEATURES,
     REPLAY_DIR,
     TrainConfig,
     Trainer,
     _returns,
     _State,
+    feature_count,
     features,
     level0_checkpoint,
     stage_checkpoint,
@@ -84,7 +84,9 @@ class PositionalEnvironment(Rehearsing):
         obs, actions, rewards = teacher_rollout(k_play, self.train_config, scripted_positional, start)
         returns = _returns(rewards, c.gamma)
         data = (
-            jax.vmap(features)(obs).reshape(-1, obs.ray_dist.shape[-1] * 3 + FEATURES),
+            jax.vmap(lambda o: features(o, c.senses))(obs).reshape(
+                -1, obs.ray_dist.shape[-1] * 3 + feature_count(c.senses)
+            ),
             actions.reshape(-1, ACTION),
             returns.reshape(-1),
         )
