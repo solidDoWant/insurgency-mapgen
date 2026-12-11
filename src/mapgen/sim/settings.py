@@ -161,7 +161,8 @@ class HealthNoise:
     health; after a hit it knows the health fell but not by how much. So the reading is the true health at
     a showing, drops by the loss times an uncertain factor at a hit, and drifts by an independent error each
     second until the next showing. All values are interim: the showing interval and cues are not read from
-    the game files yet.
+    the game files yet (the client has only the cue names, no timing); the operator is asked to measure them
+    in game.
     """
 
     # Seconds between two showings of the true health.
