@@ -431,6 +431,7 @@ The view of an agent:
 
 - Where the level-0 motor runs, the flash uses its real view direction (`MotorState.yaw`).
 - The batch cores have no view direction, so they use a stand-in. **This is an approximation.** While an agent sees an enemy, its view points at the nearest enemy that it sees. If it sees no enemy, the view is the direction of its last move. An agent that stands still keeps its last view.
+- **View that turns (switch: `JaxExplosives(view_turns=True)` with `JaxSightMemory(publish_view=True)`, on with `Level1Config.position_noise`; off by default).** Level 1 gets no turn action: where a bot looks is level 0's job. The batch view looks at, in this order, the nearest enemy it sees, else the place it last saw an enemy while that is at most `VIEW_MEMORY` seconds old (interim, not read from the game), else the direction of its last move, else where it looks now. It turns at most the level-0 motor's standing turn limit (`mapgen.sim.turning`) each tick, the short way round, so a flash or a hit from behind lands as in game. The flash blind reads this view. Heard fire does not yet steer the view, and the fire perception still uses the stand-in view.
 - **Limitation:** with the stand-in, agents in the batch simulator cannot learn to turn away from a flash. Real players do this. When the batch state gets a real view direction for another reason (aim, or perception noise), the flash must use that direction.
 
 The level-2 commander does not order flashbangs. Its utility head keeps the three kinds frag, smoke and launcher.

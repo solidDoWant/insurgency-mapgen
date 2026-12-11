@@ -422,3 +422,22 @@ def test_a_stage_without_objectives_gives_an_empty_objective() -> None:
     obs = _env(MANY).observation()
     assert not np.asarray(obs.objective_status).any()
     assert not np.asarray(obs.capture_progress).any()
+
+
+def _view_turns(noise: PositionNoise | None) -> float:
+    """The most any bot's view turns in one tick over two seconds, radians."""
+    env = _env(MANY, 3, position_noise=noise)
+    env.play(None, seconds=0.5)
+    most = 0.0
+    for _ in range(20):
+        before = np.asarray(env.batch.state["view_yaw"]).copy()
+        env.batch.step()
+        delta = np.asarray(env.batch.state["view_yaw"]) - before
+        most = max(most, float(np.abs((delta + np.pi) % (2 * np.pi) - np.pi).max()))
+    return most
+
+
+def test_with_the_switch_on_the_view_turns_no_faster_than_the_motor_limit_a_tick() -> None:
+    limit = float(np.radians(180.0) * TICK)
+    turned = _view_turns(PositionNoise())
+    assert 0.0 < turned <= limit + 1e-5

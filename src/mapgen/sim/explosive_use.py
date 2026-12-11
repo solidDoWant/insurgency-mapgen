@@ -154,6 +154,26 @@ def stand_in_yaw(xp: Any, yaw: Any, last: Any, positions: Any, sight: Any) -> An
     return xp.where(sight.any(axis=1), xp.arctan2(to_enemy[:, 1], to_enemy[:, 0]), yaw)
 
 
+def turned_view(
+    xp: Any, yaw: Any, last: Any, positions: Any, sight: Any, *, point: Any, remembered: Any, max_turn: Any
+) -> Any:
+    """The view yaw (radians) after one tick of a view that turns at most `max_turn` radians a tick toward where
+    the agent would look: the nearest enemy it sees, else `point` (A x 3) when `remembered` (A) says it is
+    inside the agent's memory, else the direction of its last move, else where it looks now."""
+    moving = stand_in_yaw(xp, yaw, last, positions, xp.zeros_like(sight))
+    toward = positions_to(xp, positions, point)
+    wanted = xp.where(remembered, toward, moving)
+    wanted = xp.where(sight.any(axis=1), stand_in_yaw(xp, wanted, last, positions, sight), wanted)
+    delta = (wanted - yaw + xp.pi) % (2 * xp.pi) - xp.pi
+    return yaw + xp.clip(delta, -max_turn, max_turn)
+
+
+def positions_to(xp: Any, positions: Any, point: Any) -> Any:
+    """The yaw (radians) from each position (A x 3) to its point (A x 3)."""
+    gap = point[:, :2] - positions[:, :2]
+    return xp.arctan2(gap[:, 1], gap[:, 0])
+
+
 def flash_blinds(xp: Any, eyes: Any, yaw: Any, centre: Any, sees: Any, *, tick: Any, blind: Any) -> Any:
     """The blind state (`blind_peak`, `blind_from`, `blind_ticks`, each A) after a flash at `centre` this tick.
     `eyes` is A x 3, `yaw` A (radians) and `sees` A (whether the blast sees each agent). A flash that is stronger

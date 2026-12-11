@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING, Any
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim import turning
+from mapgen.sim.core import TICK
 from mapgen.sim.explosive_use import (
     EYE_HEIGHT,
     FLASH,
@@ -28,12 +30,17 @@ from mapgen.sim.explosive_use import (
     flash_blinds,
     stand_in_yaw,
     ticks,
+    turned_view,
 )
 from mapgen.sim.grenadeenv import FUSE_START, RELEASE
 from mapgen.sim.jaxmotor import allowed_throws, idle_intents
 
 if TYPE_CHECKING:
     from mapgen.sim.jaxbatch import JaxBatch, State
+
+
+# Seconds an agent remembers where it last saw an enemy, for where it looks (interim, not read from the game).
+VIEW_MEMORY = 10.0
 
 
 class JaxExplosives(ExplosiveSettings):
@@ -45,12 +52,16 @@ class JaxExplosives(ExplosiveSettings):
     last throw is still in the air. The throw then follows the rules of any command. A request the agent
     cannot make (`mapgen.sim.jaxmotor.allowed_throws`) does nothing and uses nothing."""
 
-    def __init__(self, *args: Any, policy_throws: bool = False, **kwargs: Any) -> None:
+    def __init__(self, *args: Any, policy_throws: bool = False, view_turns: bool = False, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.policy_throws = policy_throws
+        # With `view_turns`, the view the flash uses turns at the level-0 motor's standing turn limit toward the
+        # nearest enemy in sight, else where an enemy was last seen (`VIEW_MEMORY` seconds), else the move; the
+        # sight memory hook must publish the view (`JaxSightMemory(publish_view=True)`).
+        self.view_turns = view_turns
 
     def trace_key(self) -> Hashable:
-        return (self.features, self.smoke_radius, self.policy_throws)
+        return (self.features, self.smoke_radius, self.policy_throws, self.view_turns)
 
     def setup(self, batch: JaxBatch) -> State:
         rounds, agents = batch.alive.shape
@@ -166,7 +177,22 @@ class JaxExplosives(ExplosiveSettings):
         kills = own["blast_kills"]
         flash = self.features.flash
         if flash:
-            yaw = stand_in_yaw(jnp, core["view_yaw"], core["view_from"], positions, sight)
+            if self.view_turns and "view_memory_tick" in core:
+                seen_ago = (tick - core["view_memory_tick"]) * TICK
+                remembered = (core["view_memory_tick"] >= 0) & (seen_ago <= VIEW_MEMORY)
+                limit = jnp.radians(turning.turn_limit("stand").yaw) * TICK
+                yaw = turned_view(
+                    jnp,
+                    core["view_yaw"],
+                    core["view_from"],
+                    positions,
+                    sight,
+                    point=core["view_memory_point"],
+                    remembered=remembered,
+                    max_turn=limit,
+                )
+            else:
+                yaw = stand_in_yaw(jnp, core["view_yaw"], core["view_from"], positions, sight)
             blind = (core["blind_peak"], core["blind_from"], core["blind_ticks"])
         timing = self.features.fuse_timing
         local, release = own.get("local"), own.get("release")

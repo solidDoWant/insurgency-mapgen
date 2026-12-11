@@ -30,11 +30,12 @@ class JaxSightMemory:
     what the looker's teammates know of it. A newer sighting that is still inside the delay does not replace it.
     A ring of the last `delay` ticks of memory delivers each sighting after the delay."""
 
-    def __init__(self, delay_ticks: int | None = None) -> None:
+    def __init__(self, delay_ticks: int | None = None, *, publish_view: bool = False) -> None:
         self.delay = max(1, round(SHARE_DELAY / TICK)) if delay_ticks is None else delay_ticks
+        self.publish_view = publish_view
 
     def trace_key(self) -> Hashable:
-        return (self.delay,)
+        return (self.delay, self.publish_view)
 
     def setup(self, batch: JaxBatch) -> State:
         rounds, count = batch.alive.shape
@@ -60,6 +61,15 @@ class JaxSightMemory:
         seen = sight & core["alive"][None, :]
         position = jnp.where(seen[..., None], core["positions"][None, :, :], own["last_position"])
         last = jnp.where(seen, tick, own["last_tick"]).astype(jnp.int32)
+        if self.publish_view:
+            # The newest own sighting of each looker, for the view that turns toward where an enemy was seen.
+            newest = jnp.argmax(last, axis=1)
+            rows = jnp.arange(last.shape[0])
+            core = {
+                **core,
+                "view_memory_point": position[rows, newest].astype(jnp.float32),
+                "view_memory_tick": last[rows, newest].astype(jnp.int32),
+            }
         return core, {
             "last_position": position.astype(jnp.float32),
             "last_tick": last,
