@@ -148,3 +148,19 @@ def test_rounds_with_a_noisy_estimate_give_the_same_bytes_for_the_same_seed() ->
         return dumps({"rounds": batch.document()["rounds"], "guns": state})
 
     assert play() == play()
+
+
+def test_the_error_grows_with_time_without_shots_and_a_default_noise_has_no_time_term() -> None:
+    assert AmmoNoise().per_second == 0.0
+    idle = Gun(cycle=0.1, magazine=500, spares=0, chamber=False, tactical=2.0, empty=3.0)
+
+    def spread(per_second: float, seconds: float) -> float:
+        batch = _duel(idle, AmmoNoise(0.0, 0.0, 0.0, per_second), rounds=64, seconds=seconds)
+        for _ in range(100):
+            batch.step()
+        own = _own(batch)
+        return float(np.std(own["estimate"] - own["clip"]))
+
+    assert spread(0.0, 20.0) == 0.0
+    assert spread(0.5, 20.0) > 0.5
+    assert spread(1.0, 20.0) > 1.5 * spread(0.5, 20.0)
