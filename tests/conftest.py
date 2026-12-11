@@ -203,8 +203,14 @@ def jax_compile_summary(counts: dict[str, float]) -> str:
 
 
 def pytest_runtest_setup(item: pytest.Item) -> None:
-    """Count JAX's compiles once a test module has imported JAX; a run without JAX never imports it."""
+    """Count JAX's compiles once a test module has imported JAX; a run without JAX never imports it.
+
+    Also records the test being started for the stage's memory budget check (scripts/ci/stage-memory.sh).
+    """
     global _jax_listening  # noqa: PLW0603
+    current = os.environ.get("MAPGEN_CURRENT_TEST_FILE")
+    if current:
+        Path(current).write_text(item.nodeid + "\n", encoding="utf-8")
     if _jax_listening or "jax" not in sys.modules:
         return
     _jax_listening = True
