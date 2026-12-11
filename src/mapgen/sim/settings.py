@@ -168,9 +168,12 @@ class PositionNoise:
     per_range: float = 0.02
     # Standard deviation, in seconds, of the time at which a seen shot is believed to have happened.
     fire_time: float = 0.1
+    # Extra standard deviation, in units, for each second since an enemy was last seen, on the position the
+    # bot remembers of it (0 in sight).
+    per_second_unseen: float = 20.0
 
     def __post_init__(self) -> None:
-        for name in ("near", "per_range", "fire_time"):
+        for name in ("near", "per_range", "fire_time", "per_second_unseen"):
             value = getattr(self, name)
             if not (math.isfinite(value) and value >= 0.0):
                 raise SettingsError(f"{name} must be a finite number of at least 0, not {value!r}")
