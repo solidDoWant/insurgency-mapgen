@@ -100,6 +100,7 @@ _LISTS = (
     ("door", ("door", "input"), ("opened", "open_seconds", "pass_seconds", "closes", "close_seconds")),
     ("door_shot", ("door",), ("bullets_pass",)),
     ("breakable", ("target", "cause"), ("broke", "health", "damage")),
+    ("lean", ("stance", "lean"), ("ticks", "moved")),
     (
         "pickup",
         ("weapon", "held"),
@@ -185,7 +186,7 @@ def flatten(document: Mapping[str, object]) -> dict[str, Value]:
     ``pickup_load.WEAPON.CARRIED.loads``; ``drop_life.WEAPON.removed|lasted``;
     ``drop_limit.WEAPON.remaining|capped``;
     ``ladder.DIRECTION.speed|mount|dismount|eye_low|eye_high|fires|aims``; ``ladder_exit.INPUT.left|speed``;
-    ``crouch_eye``; ``crouch_gap.STANCE.lowest_passed|highest_blocked``;
+    ``crouch_eye``; ``crouch_gap.STANCE.lowest_passed|highest_blocked``; ``lean.STANCE.SIDE.ticks|moved``;
     ``light.AREA.STATION.shot_share|first_shot``; ``flash.SIGHT.DISTANCE.ANGLE.duration|alpha``;
     ``cache_health``; ``cache.TEAM.CAUSE.WEAPON.DISTANCE.lost|destroyed``;
     ``suppression.WEAPON.PATH.DISTANCE.rise``; ``suppression_decay.hold|rate``;

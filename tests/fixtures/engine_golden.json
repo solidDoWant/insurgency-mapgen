@@ -1541,6 +1541,105 @@
       "tolerance": 1.0
     },
     {
+      "expected": "yes",
+      "name": "lean.0.left.moved",
+      "status": "measured"
+    },
+    {
+      "expected": 17,
+      "name": "lean.0.left.ticks",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": "no",
+      "name": "lean.0.none.moved",
+      "status": "measured"
+    },
+    {
+      "expected": 0,
+      "name": "lean.0.none.ticks",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": "yes",
+      "name": "lean.0.right.moved",
+      "status": "measured"
+    },
+    {
+      "expected": 17,
+      "name": "lean.0.right.ticks",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": "yes",
+      "name": "lean.1.left.moved",
+      "status": "measured"
+    },
+    {
+      "expected": 17,
+      "name": "lean.1.left.ticks",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": "no",
+      "name": "lean.1.none.moved",
+      "status": "measured"
+    },
+    {
+      "expected": 0,
+      "name": "lean.1.none.ticks",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": "yes",
+      "name": "lean.1.right.moved",
+      "status": "measured"
+    },
+    {
+      "expected": 17,
+      "name": "lean.1.right.ticks",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": "no",
+      "name": "lean.2.left.moved",
+      "status": "measured"
+    },
+    {
+      "expected": 0,
+      "name": "lean.2.left.ticks",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": "no",
+      "name": "lean.2.none.moved",
+      "status": "measured"
+    },
+    {
+      "expected": 0,
+      "name": "lean.2.none.ticks",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": "no",
+      "name": "lean.2.right.moved",
+      "status": "measured"
+    },
+    {
+      "expected": 0,
+      "name": "lean.2.right.ticks",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
       "expected": 4.0465,
       "name": "light.bright.far.first_shot",
       "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Median over the 36 tries with a shot. Tolerance: the check compares the median of its 3 tries, over the tries with a shot, so it covers that median and not one try. It is the smallest step of 0.5 s for which, by enumeration of all draws of 3 from the 60 pooled tries (a try with no shot counts as no shot), at most 0.2 % of the checks fail.",

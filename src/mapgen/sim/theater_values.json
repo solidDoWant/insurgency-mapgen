@@ -8572,13 +8572,23 @@
     },
     {
       "definition": "weapon_akm",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_akm/ballistics/spread_frac_lean",
+        "state": "unset"
       },
       "tug": {
-        "state": "not_read"
+        "key": "weapons/weapon_akm/ballistics/spread_frac_lean",
+        "state": "unset"
       }
     },
     {
@@ -8727,13 +8737,23 @@
     },
     {
       "definition": "weapon_aks74u",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_aks74u/ballistics/spread_frac_lean",
+        "state": "unset"
       },
       "tug": {
-        "state": "not_read"
+        "key": "weapons/weapon_aks74u/ballistics/spread_frac_lean",
+        "state": "unset"
       }
     },
     {
@@ -8882,13 +8902,23 @@
     },
     {
       "definition": "weapon_fal",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_fal/ballistics/spread_frac_lean",
+        "state": "unset"
       },
       "tug": {
-        "state": "not_read"
+        "key": "weapons/weapon_fal/ballistics/spread_frac_lean",
+        "state": "unset"
       }
     },
     {
@@ -9037,13 +9067,23 @@
     },
     {
       "definition": "weapon_galil_sar",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_galil_sar/ballistics/spread_frac_lean",
+        "state": "unset"
       },
       "tug": {
-        "state": "not_read"
+        "key": "weapons/weapon_galil_sar/ballistics/spread_frac_lean",
+        "state": "unset"
       }
     },
     {
@@ -9192,13 +9232,23 @@
     },
     {
       "definition": "weapon_l1a1",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_l1a1/ballistics/spread_frac_lean",
+        "state": "unset"
       },
       "tug": {
-        "state": "not_read"
+        "key": "weapons/weapon_l1a1/ballistics/spread_frac_lean",
+        "state": "unset"
       }
     },
     {
@@ -9347,13 +9397,23 @@
     },
     {
       "definition": "weapon_m14",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_m14/ballistics/spread_frac_lean",
+        "state": "unset"
       },
       "tug": {
-        "state": "not_read"
+        "key": "weapons/weapon_m14/ballistics/spread_frac_lean",
+        "state": "unset"
       }
     },
     {
@@ -9502,13 +9562,23 @@
     },
     {
       "definition": "weapon_m16a4",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_m16a4/ballistics/spread_frac_lean",
+        "state": "unset"
       },
       "tug": {
-        "state": "not_read"
+        "key": "weapons/weapon_m16a4/ballistics/spread_frac_lean",
+        "state": "unset"
       }
     },
     {
@@ -9657,13 +9727,23 @@
     },
     {
       "definition": "weapon_m1a1",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_m1a1/ballistics/spread_frac_lean",
+        "state": "unset"
       },
       "tug": {
-        "state": "not_read"
+        "key": "weapons/weapon_m1a1/ballistics/spread_frac_lean",
+        "state": "unset"
       }
     },
     {
@@ -9812,13 +9892,23 @@
     },
     {
       "definition": "weapon_m249",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_m249/ballistics/spread_frac_lean",
+        "state": "unset"
       },
       "tug": {
-        "state": "not_read"
+        "key": "weapons/weapon_m249/ballistics/spread_frac_lean",
+        "state": "unset"
       }
     },
     {
@@ -9967,13 +10057,23 @@
     },
     {
       "definition": "weapon_m40a1",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_m40a1/ballistics/spread_frac_lean",
+        "state": "unset"
       },
       "tug": {
-        "state": "not_read"
+        "key": "weapons/weapon_m40a1/ballistics/spread_frac_lean",
+        "state": "unset"
       }
     },
     {
@@ -10126,13 +10226,23 @@
     },
     {
       "definition": "weapon_m4a1",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_m4a1/ballistics/spread_frac_lean",
+        "state": "unset"
       },
       "tug": {
-        "state": "not_read"
+        "key": "weapons/weapon_m4a1/ballistics/spread_frac_lean",
+        "state": "unset"
       }
     },
     {
@@ -10285,13 +10395,23 @@
     },
     {
       "definition": "weapon_m590",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_m590/ballistics/spread_frac_lean",
+        "state": "unset"
       },
       "tug": {
-        "state": "not_read"
+        "key": "weapons/weapon_m590/ballistics/spread_frac_lean",
+        "state": "unset"
       }
     },
     {
@@ -10461,13 +10581,23 @@
     },
     {
       "definition": "weapon_mini14",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_mini14/ballistics/spread_frac_lean",
+        "state": "unset"
       },
       "tug": {
-        "state": "not_read"
+        "key": "weapons/weapon_mini14/ballistics/spread_frac_lean",
+        "state": "unset"
       }
     },
     {
@@ -10616,13 +10746,23 @@
     },
     {
       "definition": "weapon_mk18",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_mk18/ballistics/spread_frac_lean",
+        "state": "unset"
       },
       "tug": {
-        "state": "not_read"
+        "key": "weapons/weapon_mk18/ballistics/spread_frac_lean",
+        "state": "unset"
       }
     },
     {
@@ -10771,13 +10911,23 @@
     },
     {
       "definition": "weapon_mosin",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_mosin/ballistics/spread_frac_lean",
+        "state": "unset"
       },
       "tug": {
-        "state": "not_read"
+        "key": "weapons/weapon_mosin/ballistics/spread_frac_lean",
+        "state": "unset"
       }
     },
     {
@@ -10930,13 +11080,23 @@
     },
     {
       "definition": "weapon_mp40",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_mp40/ballistics/spread_frac_lean",
+        "state": "unset"
       },
       "tug": {
-        "state": "not_read"
+        "key": "weapons/weapon_mp40/ballistics/spread_frac_lean",
+        "state": "unset"
       }
     },
     {
@@ -11085,13 +11245,23 @@
     },
     {
       "definition": "weapon_mp5",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_mp5/ballistics/spread_frac_lean",
+        "state": "unset"
       },
       "tug": {
-        "state": "not_read"
+        "key": "weapons/weapon_mp5/ballistics/spread_frac_lean",
+        "state": "unset"
       }
     },
     {
@@ -11240,13 +11410,23 @@
     },
     {
       "definition": "weapon_rpk",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_rpk/ballistics/spread_frac_lean",
+        "state": "unset"
       },
       "tug": {
-        "state": "not_read"
+        "key": "weapons/weapon_rpk/ballistics/spread_frac_lean",
+        "state": "unset"
       }
     },
     {
@@ -11395,13 +11575,23 @@
     },
     {
       "definition": "weapon_sks",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_sks/ballistics/spread_frac_lean",
+        "state": "unset"
       },
       "tug": {
-        "state": "not_read"
+        "key": "weapons/weapon_sks/ballistics/spread_frac_lean",
+        "state": "unset"
       }
     },
     {
@@ -11550,13 +11740,23 @@
     },
     {
       "definition": "weapon_sterling",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_sterling/ballistics/spread_frac_lean",
+        "state": "unset"
       },
       "tug": {
-        "state": "not_read"
+        "key": "weapons/weapon_sterling/ballistics/spread_frac_lean",
+        "state": "unset"
       }
     },
     {
@@ -11709,13 +11909,23 @@
     },
     {
       "definition": "weapon_toz",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_toz/ballistics/spread_frac_lean",
+        "state": "unset"
       },
       "tug": {
-        "state": "not_read"
+        "key": "weapons/weapon_toz/ballistics/spread_frac_lean",
+        "state": "unset"
       }
     },
     {
@@ -11868,13 +12078,23 @@
     },
     {
       "definition": "weapon_ump45",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_ump45/ballistics/spread_frac_lean",
+        "state": "unset"
       },
       "tug": {
-        "state": "not_read"
+        "key": "weapons/weapon_ump45/ballistics/spread_frac_lean",
+        "state": "unset"
       }
     },
     {
@@ -11938,8 +12158,8 @@
     },
     "tug": {
       "full": true,
-      "merged_sha256": "5833182cb7d03e3c2106a2ece2672134813f0e7f3e9b00f1b62488c7200ab6d8",
-      "sha256": "b6ce343915f2c5802e7a78da46a934b129e5fc907fbbe59e17dcf6a7e1438169"
+      "merged_sha256": "8efa98ed7b13f625fdaf24c269e76014daf57865d3cf7920fe8d49efbe53fb4b",
+      "sha256": "2dbee19538f114002639ecf6f4b7b6c9e5edc69a53ab7c748244d71d43f055d1"
     }
   }
 }

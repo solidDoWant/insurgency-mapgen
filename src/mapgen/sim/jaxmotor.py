@@ -31,6 +31,7 @@ in the ids and NaN for "no requested speed".
 
 from __future__ import annotations
 
+import json
 import math
 from typing import Any, Final, NamedTuple
 
@@ -38,6 +39,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim import jaxcache, turning
+from mapgen.sim.flash import GOLDEN_FILE
 from mapgen.sim.jaxguns import BODY_RADIUS
 from mapgen.sim.kinematics import (
     CORNER_RADIUS,
@@ -94,9 +96,25 @@ LEAN_SHOT_LEFT: Final = ((14.0, -11.0), (11.0, -2.0))  # (y, z) by stance: stand
 LEAN_SHOT_RIGHT: Final = ((-27.0, -11.0), (-25.0, -2.0))
 LEAN_HEAD_LEFT: Final = (16.73, 9.85)
 LEAN_HEAD_RIGHT: Final = (-29.66, -30.0)
-# The theater's lean speed (`LeanSpeedByWeight`), taken as the share of a full lean made in a second; the
-# engine has not timed a lean yet. Between upright and a full lean the offsets are taken as linear.
-LEAN_SPEED: Final = 3.8
+# A full lean takes `lean.<stance>.<side>.ticks` ticks of the engine's 64 a second (the same standing and
+# crouched, on both sides), read from the golden file so the value is not typed in. LEAN_SPEED is the share of a
+# full lean made in a second. Between upright and a full lean the offsets are taken as linear.
+ENGINE_TICKS_PER_SECOND: Final = 64
+
+
+def _measured_lean_ticks() -> int:
+    values = json.loads(GOLDEN_FILE.read_text(encoding="utf-8"))["values"]
+    ticks = {
+        int(v["expected"]) for v in values if str(v["name"]).startswith("lean.") and str(v["name"]).endswith(".ticks")
+    }
+    moving = {t for t in ticks if t > 0}
+    if len(moving) != 1:
+        raise ValueError(f"the golden lean rows disagree on the ticks of a full lean: {sorted(ticks)}")
+    return moving.pop()
+
+
+LEAN_TICKS: Final = _measured_lean_ticks()
+LEAN_SPEED: Final = ENGINE_TICKS_PER_SECOND / LEAN_TICKS
 LEAN_LEFT, LEAN_NONE, LEAN_RIGHT = -1, 0, 1
 # The eye above the origin standing and crouched (`mapgen.sim.map.EYE_HEIGHT` and `mapgen.model.exposure.
 # CROUCH_EYE_HEIGHT`), and the seconds a change between them takes. The theater has no time for it, so this is a
@@ -596,6 +614,7 @@ __all__ = [
     "LEAN_NONE",
     "LEAN_RIGHT",
     "LEAN_SPEED",
+    "LEAN_TICKS",
     "NO_PRIMITIVE",
     "PEEK",
     "PIE_CORNER",
