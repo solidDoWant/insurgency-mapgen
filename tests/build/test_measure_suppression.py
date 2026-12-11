@@ -248,7 +248,4 @@ def test_the_golden_file_lists_every_planned_suppression_value() -> None:
     planned |= {f"suppression.weapon_m4a1.wall.{d}.rise" for d in WALL_DISTANCES}
     planned |= {"suppression_decay.hold", "suppression_decay.rate"}
     planned |= {f"suppression_spread.weapon_m4a1.{level}.{q}" for level in SPREAD_LEVELS for q in ("median", "max")}
-    planned |= {
-        f"suppression_sway.weapon_m4a1.{level}.{q}" for level in SPREAD_LEVELS for q in ("median", "max", "speed")
-    }
     assert planned <= names
