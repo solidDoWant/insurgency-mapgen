@@ -272,7 +272,8 @@ def test_the_sight_memory_passes_a_sighting_on_exactly_the_share_delay_later() -
     delay = round(SHARE_DELAY / TICK)
     memory = JaxSightMemory()
     batch = SimpleNamespace(alive=np.ones((1, 2), bool))
-    own = {k: jnp.asarray(v[0]) for k, v in memory.setup(batch).items()}
+    setup: Any = memory.setup
+    own = {k: jnp.asarray(v[0]) for k, v in setup(batch).items()}
     core = {"alive": jnp.ones(2, bool), "positions": jnp.asarray([[0.0, 0, 0], [7.0, 0, 0]])}
     seen = jnp.asarray([[False, True], [False, False]])
     arrived = []
