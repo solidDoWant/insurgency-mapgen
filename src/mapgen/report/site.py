@@ -139,6 +139,7 @@ class Run:
     lights: dict[int, list[str]]  # light record names of each checkpoint, sorted
     crumb: tuple[str, str] | None = None  # (link, text) back to the sweep this run is a trial of
     viewer: bool = False  # the site has a 3D map page: the nav links to it
+    retention: tuple[dict[str, Any], ...] = ()  # the exams of earlier stages on this run's checkpoints
 
 
 def slug(name: str) -> str:
@@ -218,6 +219,11 @@ def _load(folder: Path, out: Path, live: bool = False, crumb: tuple[str, str] | 
         frozenset(player.replay_steps(folder)),
         _light_records(folder),
         crumb,
+        retention=tuple(
+            r
+            for r in (exams_doc.get("retention", []) if isinstance(exams_doc, dict) else [])
+            if isinstance(r, dict) and base._is_number(r.get("step")) and isinstance(r.get("stage"), str)
+        ),
     )
 
 
@@ -976,6 +982,35 @@ def _retention_section(st: dict[str, Any]) -> str:
     return _section("01b", "Did it forget the earlier stages?", note + table)
 
 
+def _retention_charts(run: Run, name: str) -> str:
+    """One chart per earlier stage: its main metric on this stage's checkpoints, its own best as a reference line
+    with the edge of the noise band, and a mark where a checkpoint forgot it."""
+    charts: list[str] = []
+    mine = [r for r in run.retention if r.get("during") == name]
+    for stage in dict.fromkeys(str(r["stage"]) for r in mine):
+        rows = sorted((r for r in mine if r["stage"] == stage), key=lambda r: r["step"])
+        points = tuple((float(r["step"]), float(r["value"])) for r in rows if base._is_number(r.get("value")))
+        own, band = rows[-1].get("own_best"), rows[-1].get("band")
+        lines: list[HLine] = []
+        if base._is_number(own):
+            lines.append(HLine("bench", float(own or 0.0), "its own best"))
+            if base._is_number(band):
+                decl = next((d for d in run.stages if d["name"] == stage), {})
+                main = next((m for m in decl.get("metrics", []) if m["key"] == rows[-1].get("metric")), None)
+                sign = -1.0 if main is None or main["better"] == "higher" else 1.0
+                lines.append(HLine("thr", float(own or 0.0) + sign * float(band or 0.0), "edge of the noise band"))
+        forgot = tuple((float(r["step"]), "forgot") for r in rows if r.get("retained") is False)
+        title = f"{stage_title(stage)}: " + (f"forgotten at {len(forgot)} checkpoint(s)" if forgot else "kept")
+        charts.append(line_chart(title, [Series("hold", points, bad=forgot)], lines))
+    if not charts:
+        return ""
+    return _section(
+        "01c",
+        "Earlier skills on this stage's checkpoints",
+        f'<div class="charts spaced">{"".join(charts)}</div>',
+    )
+
+
 def _state_line(entry: dict[str, Any], state: str) -> str:
     """The state of a stage in words; a stage that passed but has not plateaued says it still trains."""
     if state == "training" and entry.get("passed") is True and entry.get("plateaued") is False:
@@ -1014,6 +1049,7 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
     body.append(_section("01", "Is it still learning?", _learning(run, state, metrics, rows, name)))
     body.append(_regression_list(run, name))
     body.append(_retention_section(st))
+    body.append(_retention_charts(run, name))
     warm = exams[0] if exams else None
     if not exams:
         body.append(

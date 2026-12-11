@@ -21,11 +21,20 @@ A stage is done when its exam has passed and plateaued, or when it reaches its s
 With `run_to_cap`, neither the plateau nor the collapse ends a stage: it trains to its step cap (a comparison
 run that shows the whole curve), and its best checkpoint is still the one the next stage starts from.
 
-Retention: when a stage is done on a checkpoint that passed, the trainer also runs the exam of every earlier
+Retention during a stage: every `retest_every` checkpoints (4 by default) the trainer runs the exam of each earlier
+stage on that checkpoint and records the result in the `retention` list of `exams.json`, with the step and the
+stage being trained (`during`). A checkpoint that forgot an earlier stage is not eligible as the stage's best one,
+so the next stage starts from a checkpoint that keeps every skill. When the best checkpoint has not been tested yet,
+it is tested before the stage ends, and the next best takes its place if it forgot.
+
+Retention at the end: when a stage is done on a checkpoint that passed, the trainer also runs the exam of every earlier
 stage of the run (`RetainingEnvironment.examine`) on that checkpoint. An earlier stage is retained when the
 checkpoint still passes its rules, or when its main metric is within the exam's noise band of the earlier
 stage's own best exam. A stage that forgot an earlier stage has not passed: it fails, "forgot" with the stage
 names. The checkpoint a run ends on is the last stage's best one, so it is examined on every stage.
+
+A stage that ends without a pass and goes on (`advance_on_fail`) has its best checkpoint tested too; that result is
+recorded and does not gate.
 
 A stage that passed and plateaued, or passed and hit its cap ("capped, not plateaued"), advances. A stage
 that ended without passing (cap, collapse, plateau, or forgot an earlier stage) has failed and the run stops.
@@ -203,7 +212,7 @@ def _timed(parts: dict[str, float], name: str) -> Iterator[None]:
     try:
         yield
     finally:
-        parts[name] = time.monotonic() - began
+        parts[name] = parts.get(name, 0.0) + time.monotonic() - began
 
 
 def checkpoint_path(run_dir: Path, step: int) -> Path:
@@ -263,17 +272,23 @@ def _learning(
     return {"metric": key, **{k: None if v is None else round(v, 6) for k, v in values.items()}}
 
 
-def best_exam(decl: StageDeclaration, exams: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """The exam with the largest rank (the earliest on a tie); the last exam when none can be ranked."""
+def best_exam(
+    decl: StageDeclaration, exams: list[dict[str, Any]], forgotten: frozenset[int] | set[int] = frozenset()
+) -> dict[str, Any] | None:
+    """The exam with the largest rank (the earliest on a tie); the last exam when none can be ranked.
+
+    Checkpoints at the steps in `forgotten` (they lost an earlier stage) are not eligible. When none is left, they
+    all are: the stage then fails on the forgetting instead of having no best checkpoint."""
+    eligible = [e for e in exams if int(e["step"]) not in forgotten] or exams
     best: dict[str, Any] | None = None
     best_rank = 0.0
-    for exam in exams:
+    for exam in eligible:
         rank = decl.rank(exam, exams[0])
         if rank is None:
             continue
         if best is None or rank > best_rank:
             best, best_rank = exam, rank
-    return best if best is not None else (exams[-1] if exams else None)
+    return best if best is not None else (eligible[-1] if eligible else None)
 
 
 def _collapsed(decl: StageDeclaration, exams: list[dict[str, Any]], best: dict[str, Any] | None, local: int) -> bool:
@@ -352,9 +367,14 @@ class CurriculumTrainer:
         stop_after_checkpoints: int | None = None,
         log_every: int | None = None,
         rehearsal_share: float = 0.0,
+        retest_every: int = 4,
     ) -> None:
         if checkpoint_every < 1:
             raise CurriculumError("checkpoint_every must be at least 1")
+        if retest_every < 1:
+            raise CurriculumError("retest_every must be at least 1")
+        # Every this many checkpoints of a stage, each earlier stage's exam runs on the checkpoint.
+        self.retest_every = retest_every
         self.run_dir = run_dir
         self.environments = environments
         self.stages = stages
@@ -385,6 +405,8 @@ class CurriculumTrainer:
         self._samples = 0
         self._since = time.monotonic()
         self.exams: list[dict[str, Any]] = []
+        # The retention exams: an earlier stage's exam of a checkpoint, with the stage being trained (`during`).
+        self.retention: list[dict[str, Any]] = []
         self.status: dict[str, dict[str, Any]] = {}
 
     def _write(self, current: str | None, step: int, *, unbuilt: str | None = None) -> None:
@@ -394,6 +416,8 @@ class CurriculumTrainer:
             stages["stopped_unbuilt"] = unbuilt
         write_bytes_atomic(self.run_dir / STAGES_NAME, dumps(stages))
         exams = {"schema": EXAMS_SCHEMA, "version": EXAMS_VERSION, "exams": self.exams}
+        if self.retention:
+            exams["retention"] = self.retention
         write_bytes_atomic(self.run_dir / EXAMS_NAME, dumps(exams))
 
     def _log(
@@ -558,26 +582,15 @@ class CurriculumTrainer:
             exam = self._checkpoint(decl, env, state, step, local, parts=parts)
             exams.append(exam)
             self.exams.append(exam)
-            best = best_exam(decl, exams)
-            passed = best is not None and decl.passes(best, exams[0])
-            window = _plateau(decl, exams)
-            collapsed = _collapsed(decl, exams, best, local)
-            result = StageResult(
-                decl.name,
-                passed,
-                window is not None,
-                capped,
-                None if best is None else int(best["step"]),
-                window,
-                collapsed,
-            )
-            entry.update(_progress(decl, exams, best, result, window))
-            done = capped or (not self.run_to_cap and (result.advances or collapsed))
-            if done and result.advances:
+            if len(exams) % self.retest_every == 0:
                 with _timed(parts, "retention_seconds"):
-                    result = self._forget(decl, result, entry)
+                    self._retest(decl, step)
+            with _timed(parts, "retention_seconds"):
+                result, done, best = self._decide(decl, exams, capped, local)
+            entry.update(_progress(decl, exams, best, result, result.window))
             if done:
-                self._label(entry, result, collapsed)
+                with _timed(parts, "retention_seconds"):
+                    result = self._finish(decl, exams, result, entry)
             with _timed(parts, "write_seconds"):
                 self._write(decl.name, step)
             self._log_timing(decl, step, "checkpoint", **parts)
@@ -588,6 +601,80 @@ class CurriculumTrainer:
             limit = self.stop_after_checkpoints
             if self.stop.is_set() or (limit is not None and self._saved >= limit):
                 raise _Stopped
+
+    def _decide(
+        self, decl: StageDeclaration, exams: list[dict[str, Any]], capped: bool, local: int
+    ) -> tuple[StageResult, bool, dict[str, Any] | None]:
+        """The stage's best exam among the checkpoints that kept the earlier stages, its result and whether it is done.
+
+        A best checkpoint that is about to end the stage is examined on the earlier stages first; when it forgot
+        one, the next best eligible checkpoint takes its place."""
+        best = best_exam(decl, exams, self._forgotten(decl))
+        result, done = self._judge(decl, exams, best, capped, local)
+        while done and result.advances and best is not None:
+            if not any(not r["retained"] for r in self._retention(decl, int(best["step"]))):
+                break
+            forgotten = self._forgotten(decl)
+            following = best_exam(decl, exams, forgotten)
+            if following is best or all(int(e["step"]) in forgotten for e in exams):
+                break
+            best = following
+            result, done = self._judge(decl, exams, best, capped, local)
+        return result, done, best
+
+    def _finish(
+        self, decl: StageDeclaration, exams: list[dict[str, Any]], result: StageResult, entry: dict[str, Any]
+    ) -> StageResult:
+        """End the stage: record its retention and set its state and result text."""
+        if result.advances:
+            result = self._forget(decl, result, entry)
+        elif lost := self._lost(decl, exams):
+            # The checkpoints that passed all forgot an earlier stage.
+            entry["forgot"] = lost
+            top = best_exam(decl, exams)
+            entry["retention"] = [] if top is None else self._retention(decl, int(top["step"]))
+        elif self.advance_on_fail and result.best is not None:
+            entry["retention"] = self._retention(decl, result.best)
+        self._label(entry, result, result.collapsed)
+        return result
+
+    def _judge(
+        self,
+        decl: StageDeclaration,
+        exams: list[dict[str, Any]],
+        best: dict[str, Any] | None,
+        capped: bool,
+        local: int,
+    ) -> tuple[StageResult, bool]:
+        """The stage's result with `best` as its best exam, and whether the stage is done."""
+        passed = best is not None and decl.passes(best, exams[0])
+        window = _plateau(decl, exams)
+        collapsed = _collapsed(decl, exams, best, local)
+        result = StageResult(
+            decl.name,
+            passed,
+            window is not None,
+            capped,
+            None if best is None else int(best["step"]),
+            window,
+            collapsed,
+        )
+        return result, capped or (not self.run_to_cap and (result.advances or collapsed))
+
+    def _forgotten(self, decl: StageDeclaration) -> set[int]:
+        """The steps of this stage's checkpoints that a retention exam found to have forgotten an earlier stage."""
+        return {int(r["step"]) for r in self.retention if r["during"] == decl.name and not r["retained"]}
+
+    def _lost(self, decl: StageDeclaration, exams: list[dict[str, Any]]) -> list[str]:
+        """The earlier stages that the stage's best checkpoint forgot, when it passes its own rules but is not
+        eligible for that reason; empty otherwise."""
+        top = best_exam(decl, exams)
+        if top is None or int(top["step"]) not in self._forgotten(decl) or not decl.passes(top, exams[0]):
+            return []
+        return [r["stage"] for r in self._retention(decl, int(top["step"])) if not r["retained"]]
+
+    def _retest(self, decl: StageDeclaration, step: int) -> None:
+        self._retention(decl, step)
 
     def _checkpoint(
         self,
@@ -650,20 +737,28 @@ class CurriculumTrainer:
         entry["passed"] = False
         return replace(result, passed=False)
 
-    def _retention(self, decl: StageDeclaration, best: int) -> list[dict[str, Any]]:
-        """The exam of each earlier stage on the checkpoint at step `best`, in the order of the stages."""
+    def _retention(self, decl: StageDeclaration, step: int) -> list[dict[str, Any]]:
+        """The exam of each earlier stage on the checkpoint at `step`, in the order of the stages.
+
+        Each is run once and kept in `self.retention`; a later call for the same step reads it back."""
+        known = {r["stage"]: r for r in self.retention if r["during"] == decl.name and int(r["step"]) == step}
         data: bytes | None = None
         found: list[dict[str, Any]] = []
         for earlier in self.stages[: [s.name for s in self.stages].index(decl.name)]:
+            if earlier.name in known:
+                found.append({k: v for k, v in known[earlier.name].items() if k != "during"})
+                continue
             env = self.environments.get(earlier.name)
             exams = [e for e in self.exams if e["stage"] == earlier.name]
             examine = getattr(env, "examine", None)
             if examine is None or not exams:
                 continue
             if data is None:
-                data = checkpoint_path(self.run_dir, best).read_bytes()
-            exam = {**examine(data), "stage": earlier.name, "step": best}
-            found.append(retention_entry(earlier, exam, exams))
+                data = checkpoint_path(self.run_dir, step).read_bytes()
+            exam = {**examine(data), "stage": earlier.name, "step": step}
+            entry = retention_entry(earlier, exam, exams)
+            self.retention.append({**entry, "during": decl.name})
+            found.append(entry)
         return found
 
     def _logged_episodes(self) -> int:
@@ -696,6 +791,7 @@ class CurriculumTrainer:
             return None
         self.status = saved["stages"]
         self.exams = exams["exams"]
+        self.retention = exams.get("retention", [])
         results: list[StageResult] = []
         for decl in self.stages:
             entry = self.status.get(decl.name)
