@@ -33,7 +33,7 @@ import numpy as np
 import optax
 from flax import linen, serialization
 
-from mapgen.sim import grenadeenv, grenadeexam
+from mapgen.sim import grenadeenv, grenadeexam, rays
 from mapgen.sim.curriculum import THROW_KINDS
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, Action, Episode, scripted_policy
@@ -125,7 +125,11 @@ class GrenadeEnvironment:
 
     def _trunk(self, level0: Any, x: Any) -> Any:
         """The hidden layer of the level-0 actor for the throw `x` written into the start of its input."""
-        padded = jnp.zeros((x.shape[0], FEATURES), jnp.float32).at[:, : x.shape[1]].set(x)
+        padded = (
+            jnp.zeros((x.shape[0], FEATURES + rays.ray_features(self.config.rays)), jnp.float32)
+            .at[:, : x.shape[1]]
+            .set(x)
+        )
         layers = level0["params"]
         act = activation_function(self.config.activation)
         h: Any = padded

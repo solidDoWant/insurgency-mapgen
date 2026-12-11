@@ -84,7 +84,7 @@ class PositionalEnvironment(Rehearsing):
         obs, actions, rewards = teacher_rollout(k_play, self.train_config, scripted_positional, start)
         returns = _returns(rewards, c.gamma)
         data = (
-            jax.vmap(features)(obs).reshape(-1, FEATURES),
+            jax.vmap(features)(obs).reshape(-1, obs.ray_dist.shape[-1] * 3 + FEATURES),
             actions.reshape(-1, ACTION),
             returns.reshape(-1),
         )

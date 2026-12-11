@@ -1,0 +1,97 @@
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.sim import level0env, rays
+from mapgen.sim.hullfield import STEP_HEIGHT, HullField, build_field
+from mapgen.sim.jaxmotor import idle_intents
+from mapgen.sim.trainer import FEATURES, features
+from tests.sim.test_hullfield import BOX, GROUND, _boxes
+
+N = 8
+
+
+def _cast(field: HullField, position: list[float], yaw: float = 0.0, count: int = N) -> tuple[np.ndarray, ...]:
+    grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+    out = rays.cast(grid, jnp.asarray(position, jnp.float32), jnp.float32(yaw), count)
+    return tuple(np.asarray(a) for a in out)
+
+
+def _field(*boxes: tuple[float, float, float, float, float, float], ground: bool = True) -> HullField:
+    base = (GROUND,) if ground else ()
+    return build_field(_boxes(*base, *boxes), BOX, (-100.0, 300.0))
+
+
+def test_a_wall_ahead_shortens_only_the_ray_that_points_at_it() -> None:
+    dist, _, _ = _cast(_field((100.0, -150.0, 0.0, 120.0, 150.0, 120.0)), [0.0, 0.0, 0.0])
+    walk = (100.0 - 17.0) / rays.RANGE
+    assert dist[0] == pytest.approx(walk, abs=rays.STEP / rays.RANGE)
+    assert dist[N // 2] > 0.4  # straight behind: open ground (to the edge of the field)
+    assert dist[0] < dist[N // 2]
+
+
+def test_the_ring_turns_with_the_yaw() -> None:
+    field = _field((100.0, -150.0, 0.0, 120.0, 150.0, 120.0))
+    ahead = _cast(field, [0.0, 0.0, 0.0], yaw=0.0)[0]
+    turned = _cast(field, [0.0, 0.0, 0.0], yaw=90.0)[0]
+    # A quarter turn left moves the wall from slot 0 to the slot a quarter ring to the right of the view.
+    assert turned[N - N // 4] == pytest.approx(ahead[0], abs=1e-3)
+    assert turned[0] > ahead[0]
+
+
+def test_a_drop_ahead_reads_as_a_negative_floor_and_a_step_up_is_not_a_drop() -> None:
+    ledge = _field((-300.0, -300.0, -20.0, 60.0, 300.0, 0.0), (60.0, -300.0, -80.0, 300.0, 300.0, -60.0), ground=False)
+    floor = _cast(ledge, [0.0, 0.0, 0.0])[1]
+    assert floor[0] < -0.3
+    assert floor[N // 2] == pytest.approx(0.0, abs=1e-6)
+    step = _cast(_field((60.0, -300.0, 0.0, 300.0, 300.0, STEP_HEIGHT)), [0.0, 0.0, 0.0])[1]
+    assert step[0] == pytest.approx(0.0, abs=1e-6)  # the lowest floor on the way is where it started
+
+
+def test_a_low_ceiling_blocks_the_standing_ray_but_not_the_crouched_one() -> None:
+    field = _field((60.0, -150.0, 60.0, 300.0, 150.0, 90.0))
+    dist, _, low = _cast(field, [0.0, 0.0, 0.0])
+    assert low[0] > 0.2
+    assert low[N // 2] == 0.0
+    assert dist[0] < dist[N // 2]
+
+
+@pytest.mark.parametrize("refresh", [1, 2, 4])
+def test_each_ray_is_refreshed_only_on_its_own_decisions(refresh: int) -> None:
+    steps = 4 * refresh
+    seen = np.stack([np.asarray(rays.refreshed(N, refresh, s)) for s in range(steps)])
+    for slot in range(N):
+        assert list(np.flatnonzero(seen[:, slot])) == list(range(slot % refresh, steps, refresh))
+    assert np.array_equal(seen, np.stack([np.asarray(rays.refreshed(N, refresh, s)) for s in range(steps)]))
+
+
+def test_the_default_ring_meets_the_trace_budget() -> None:
+    assert rays.traces_per_second(16, 2) == 7680
+    assert rays.traces_per_second(16, 2) < rays.TRACE_BUDGET
+    assert rays.traces_per_second(16, 1) > rays.TRACE_BUDGET
+
+
+def test_a_ring_adds_its_runs_to_the_features_and_none_leaves_them_as_before() -> None:
+    plain_state, plain = level0env.reset(jax.random.key(0), level0env.Level0Config(batch=2))
+    ringed_state, ringed = level0env.reset(jax.random.key(0), level0env.Level0Config(batch=2, rays=N, ray_refresh=2))
+    assert features(plain).shape == (2, FEATURES)
+    assert features(ringed).shape == (2, FEATURES + rays.ray_features(N))
+    assert ringed.ray_dist.shape == (2, N)
+    assert plain_state.ray_dist.shape == (2, 0)
+    assert ringed_state.ray_refresh.tolist() == [2, 2]
+
+
+def test_the_ring_is_the_same_on_every_run() -> None:
+    config = level0env.Level0Config(batch=2, rays=N, ray_refresh=2)
+    state, _ = level0env.reset(jax.random.key(3), config)
+    first = level0env.step(state, idle_intents(2)).observation
+    again = level0env.step(state, idle_intents(2)).observation
+    assert np.asarray(features(first)).tobytes() == np.asarray(features(again)).tobytes()
+
+
+def test_a_ring_must_divide_into_its_refresh_parts() -> None:
+    with pytest.raises(level0env.Level0EnvError):
+        level0env.Level0Config(rays=6, ray_refresh=4)

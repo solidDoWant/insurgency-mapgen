@@ -47,7 +47,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import hullfield, hullroutes, jaxcache, level0guns, target_styles
+from mapgen.sim import hullfield, hullroutes, jaxcache, level0guns, rays, target_styles
 from mapgen.sim.core import TICK
 from mapgen.sim.curriculum import LEVEL0_STAGE, TERRAIN_KINDS
 from mapgen.sim.features import CurriculumStage
@@ -178,6 +178,11 @@ class Level0Config:
     range_shares: Mapping[str, float] = field(
         default_factory=lambda: {name: 1 / len(RANGE_NAMES) for name in RANGE_NAMES}
     )
+    # The ring of local perception rays (`mapgen.sim.rays`): how many (0 gives the policy none) and how many decisions
+    # a full sweep of the ring takes (each decision refreshes 1/`ray_refresh` of it; the rest keep their values).
+    # The default meets the in-game trace budget for 16 rays.
+    rays: int = 0
+    ray_refresh: int = 2
     # Place the target at least `VERTICAL_GAP` above or below the bot when the region has such an area.
     vertical_targets: bool = False
     # Refuse the aim exam when a range bucket with a share has no setup on the maps (see `unmet_range_shares`).
@@ -222,6 +227,8 @@ class Level0Config:
             raise Level0EnvError(f"range_shares must name range buckets {list(RANGE_NAMES)} with shares of 0 or more")
         if sum(ranged.values()) > 1.0 + 1e-9:
             raise Level0EnvError("range_shares must add up to at most 1")
+        if self.rays < 0 or self.ray_refresh < 1 or (self.rays and self.rays % self.ray_refresh):
+            raise Level0EnvError("rays must be 0 or more, and ray_refresh at least 1 and a divisor of rays")
         self._check_gun()
         if self.batch < 1 or not (self.dt > 0.0) or not (self.episode_seconds >= self.dt):
             raise Level0EnvError("batch must be at least 1 and episode_seconds at least one step of dt > 0")
@@ -284,6 +291,10 @@ class Observation(NamedTuple):
     target_age: Any  # seconds since the target was last in sight (0 before it was ever seen)
     target_never_seen: Any  # the target has not been in sight yet this episode
     view_rate: Any  # 2: the agent's yaw and pitch change over the last step, degrees per second
+    # The ring of rays (`mapgen.sim.rays`), each N long (0 columns when the ring is off)
+    ray_dist: Any
+    ray_floor: Any
+    ray_low: Any
     # With a gun (`Level0Config.guns` is not `off`; else None, so the observation is as without a gun):
     ammo_estimate: Any = None  # the bot's own count of the rounds in its gun, never the true one
     reloading: Any = None  # a reload is under way
@@ -336,6 +347,10 @@ class Level0State(NamedTuple):
     hull_origin: Any  # 2 or 3: the corner of the episode's map's field, and the base height of a packed one
     has_hull: Any  # the episode's map has a field: the hull moves against the mesh, else on the nav ground
     has_target: Any  # the episode has a target (else it is parked, unseen and unhittable)
+    ray_dist: Any  # N: the ring's last values (`mapgen.sim.rays`), N = 0 without a ring
+    ray_floor: Any  # N
+    ray_low: Any  # N
+    ray_refresh: Any  # the decisions a full sweep of the ring takes
     # The learner's gun (None with `guns` off): its state as `mapgen.sim.jaxguns` keeps it with one agent, the gun
     # catalogue of one row (shared), and whether the rounds are unlimited (the `aim` mode).
     gun: Any = None
@@ -839,9 +854,31 @@ def _remember(state: Level0State, seen: jax.Array | None = None) -> Level0State:
         seen = _in_sight(state)
     times = jnp.roll(state.seen_times, 1).at[0].set(state.time)
     points = jnp.roll(state.seen_points, 1, axis=0).at[0].set(state.motors.position[TARGET])
+    return _sweep(
+        state._replace(
+            seen_times=jnp.where(seen, times, state.seen_times),
+            seen_points=jnp.where(seen, points, state.seen_points),
+        )
+    )
+
+
+def _sweep(state: Level0State) -> Level0State:
+    """`state` with this decision's share of the ring's rays cast anew from the bot's place (all of them on the
+    first decision); the other rays keep their values."""
+    count = state.ray_dist.shape[-1]
+    if count == 0:
+        return state
+    learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
+    grid = (state.hull_heights, None, state.hull_origin, state.map_id)
+    dist, floor, low = rays.cast(grid, learner.position, learner.yaw, count)
+    open_ground = ~state.has_hull
+    dist, floor, low = (jnp.where(open_ground, v, 0.0) for v in (dist, floor, low))
+    dist = jnp.where(open_ground, 1.0, dist)
+    mine = rays.refreshed(count, state.ray_refresh, state.step) | (state.step == 0)
     return state._replace(
-        seen_times=jnp.where(seen, times, state.seen_times),
-        seen_points=jnp.where(seen, points, state.seen_points),
+        ray_dist=jnp.where(mine, dist, state.ray_dist),
+        ray_floor=jnp.where(mine, floor, state.ray_floor),
+        ray_low=jnp.where(mine, low, state.ray_low),
     )
 
 
@@ -879,6 +916,9 @@ def _observe(state: Level0State) -> Observation:
         target_age=jnp.where(never, 0.0, state.time - state.seen_times[0]).astype(jnp.float32),
         target_never_seen=never,
         view_rate=state.view_rate,
+        ray_dist=state.ray_dist,
+        ray_floor=state.ray_floor,
+        ray_low=state.ray_low,
         **_gun_observation(state),
     )
 
@@ -1506,6 +1546,10 @@ def _draw(key: jax.Array, config: Level0Config, buckets: jax.Array) -> tuple[Lev
         hull_origin=hull_origin[map_id],
         has_hull=has_hull[map_id],
         has_target=jnp.full(batch, config.with_target, jnp.bool_),
+        ray_dist=jnp.zeros((batch, config.rays), jnp.float32),
+        ray_floor=jnp.zeros((batch, config.rays), jnp.float32),
+        ray_low=jnp.zeros((batch, config.rays), jnp.float32),
+        ray_refresh=jnp.full(batch, config.ray_refresh, jnp.int32),
         **_gun_fields(config),
     )
     result: Level0State = jax.vmap(_remember, in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES)(state)
