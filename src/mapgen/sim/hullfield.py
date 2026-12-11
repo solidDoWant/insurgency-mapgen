@@ -315,11 +315,11 @@ def _vertical_hits(
                 size = min(rows, max(_MIN_ROWS, 1 << max(len(part) - 1, 0).bit_length()))
                 pad = size - len(part)
                 hit, cell_index, z = _hits_block(
-                    np.pad(geometry[part], ((0, pad), (0, 0))),
-                    np.pad(counts[part], (0, pad)),
-                    np.pad(thin_face[part], (0, pad)),
-                    np.asarray(box[:2], np.float64),
-                    np.int64(ny),
+                    jnp.asarray(np.pad(geometry[part], ((0, pad), (0, 0)))),
+                    jnp.asarray(np.pad(counts[part], (0, pad))),
+                    jnp.asarray(np.pad(thin_face[part], (0, pad))),
+                    jnp.asarray(box[:2], jnp.float64),
+                    jnp.asarray(ny, jnp.int64),
                     cell=float(cell),
                     points=points,
                 )
@@ -400,10 +400,10 @@ def _hit_order(
     pad = size - count
     with jax.enable_x64(True):
         order = _sort_hits(
-            np.pad(rays, (0, pad), constant_values=np.iinfo(np.int64).max),
-            np.pad(-np.round(heights, 3), (0, pad)),
-            np.pad(steps, (0, pad)),
-            np.pad(faces, (0, pad)),
+            jnp.asarray(np.pad(rays, (0, pad), constant_values=np.iinfo(np.int64).max)),
+            jnp.asarray(np.pad(-np.round(heights, 3), (0, pad))),
+            jnp.asarray(np.pad(steps, (0, pad))),
+            jnp.asarray(np.pad(faces, (0, pad))),
         )
         return np.asarray(order)[:count].astype(np.int64)
 
@@ -469,11 +469,11 @@ def _fill_layers(
                 block_walk[rank, row] = walk[at]
                 block_valid[rank, row] = True
                 out = _scan_layers(
-                    block_step,
-                    block_z,
-                    block_rounded,
-                    block_walk,
-                    block_valid,
+                    jnp.asarray(block_step),
+                    jnp.asarray(block_z),
+                    jnp.asarray(block_rounded),
+                    jnp.asarray(block_walk),
+                    jnp.asarray(block_valid),
                 )
                 found[part], kept_z[part], kept_room[part] = (np.asarray(o)[: len(part)] for o in out)
     kept = np.minimum(found, LAYERS)
