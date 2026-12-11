@@ -229,6 +229,7 @@ RUNS: dict[str, Any] = {
     "measure-2": [_step("reload_tactical", "weapon_m590"), _bullet(90.0), DONE],
     "aim": [*_aim_lines(), DONE],
     "aim-range": [
+        f"{STAMP} aim_range_mode stance=stand speed=0.0 sights=0",
         f"{STAMP} aim_range uid=2 weapon=weapon_m4a1 distance=250 drawn=0.000,0.000 pos=0.00,250.00,64.00 "
         "eye=0.00,0.00,64.00 view=0.00,90.00 t=1.00",
         DONE,

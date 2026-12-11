@@ -293,8 +293,13 @@ int MEASURE_TACTICAL_SHORT[MEASURE_ADD_MAGAZINES] = {1, 0, 2};
 // The most views the wall test holds in one run, one set of tries each.
 #define MEASURE_WALL_MAX_VIEWS 8
 // The aim-distance test (mapgen_puppet_measure_aim_range): from the measure_aim_range station the
-// puppet fires at each func_breakable measure_aim_range_<distance>, one try per wall with the first
-// weapon of mapgen_puppet_measure_weapons. The aim offsets are drawn by the engine check with the
+// puppet fires at each func_breakable measure_aim_range_<distance>, one try per wall and mode with the
+// first weapon of mapgen_puppet_measure_weapons. A mode is a stance, a speed and the iron sights, each
+// chosen by its own ConVar (default stand, still, hip fire). A moving try strafes across the line of
+// fire, turning back MEASURE_AIM_RANGE_STRAFE units to either side of the station; walk holds INS_WALK
+// and run is the plain move, without sprint. A shot waits until the stance is reached and the
+// iron-sights bit of m_iPlayerFlags matches the mode, and its line gives the stance, the horizontal
+// speed and the sights bit read at the trigger press. The aim offsets are drawn by the engine check with the
 // brain's own rule and come in the file MEASURE_AIM_RANGE_FILE, one "distance yaw pitch" line per shot
 // (degrees), the shots of one wall together. Shot k of a wall turns the view from the wall's centre by
 // offset k. The file follows the leader spots file of mapgen_director.sp; SourceMod's File API reads
@@ -306,6 +311,19 @@ int MEASURE_TACTICAL_SHORT[MEASURE_ADD_MAGAZINES] = {1, 0, 2};
 // Game seconds between two shots of the aim-distance test, so the recoil of one shot has settled
 // before the next: each shot then spreads by the weapon alone, as a first shot does.
 #define MEASURE_AIM_RANGE_GAP 0.5
+#define MEASURE_AIM_RANGE_STRAFE 128.0
+// The speeds of the aim-distance test, in MEASURE_AIM_STILL, MEASURE_AIM_WALK, MEASURE_AIM_RUN order.
+char MEASURE_AIM_SPEEDS[][] = {"still", "walk", "run"};
+#define MEASURE_AIM_STILL 0
+#define MEASURE_AIM_WALK 1
+#define MEASURE_AIM_RUN 2
+// The walk input of Insurgency (INS_WALK in tug2's insurgencydy.inc).
+#define INS_WALK_SLOW (1 << 16)
+// The aim input, which raises the iron sights (INS_AIM, defined by mapgen_grenade.inc after this file).
+#define MEASURE_AIM_INPUT (1 << 18)
+// The iron-sights bit of m_iPlayerFlags (CINSPlayer::GetPlayerFlags, read by CINSWeapon::InIronsights),
+// as mapgen_ladder.inc reads it.
+#define MEASURE_AIM_SIGHTS_FLAG 0x1
 // As in sdkhooks.inc's DMG_BULLET, the damage type of a bullet (mapgen_bullet.inc is included later).
 #define MEASURE_BULLET_DAMAGE (1 << 1)
 
@@ -461,6 +479,17 @@ float g_rangeOffset[MEASURE_AIM_RANGE_SHOTS][2];
 float g_rangeView[3];
 float g_rangeLastShot = -1000.0;
 int g_rangeFireTick = 0; // the server tick of the last trigger press of an aim-distance try
+// The mode of each aim-distance try (its stance is g_tryVariant), the side (1 right, -1 left) a moving
+// try strafes to, and the stance, horizontal speed and sights bit read at the last trigger press.
+int g_tryAimSpeed[MEASURE_MAX_TRIES];
+bool g_tryAimSights[MEASURE_MAX_TRIES];
+int g_rangeSide = 1;
+int g_rangeFireStance = 0;
+float g_rangeFireSpeed = 0.0;
+int g_rangeFireSights = 0;
+ConVar g_measureAimStances;
+ConVar g_measureAimSpeeds;
+ConVar g_measureAimSights;
 
 // The puppet that measures in this round, 0 before one is chosen.
 int g_measureClient = 0;
@@ -603,6 +632,9 @@ void MeasureCreateConVars()
     g_measureWallRounds = CreateConVar("mapgen_puppet_measure_wall_rounds", "30", "The rounds each wall try fires, at most MEASURE_WALL_ROUNDS", _, true, 1.0, true, float(MEASURE_WALL_ROUNDS));
     g_measureLightRounds = CreateConVar("mapgen_puppet_measure_light_rounds", "3", "The rounds of the light tries: each round tries every room from each bot station; the full measurement asks for 30", _, true, 1.0, true, float(MEASURE_LIGHT_MAX_ROUNDS));
     g_measureWallStances = CreateConVar("mapgen_puppet_measure_wall_stances", "stand,crouch,prone", "The stances the wall test takes, separated by commas");
+    g_measureAimStances = CreateConVar("mapgen_puppet_measure_aim_range_stances", "stand", "The stances the aim-distance test takes, separated by commas: stand, crouch, prone");
+    g_measureAimSpeeds = CreateConVar("mapgen_puppet_measure_aim_range_speeds", "still", "The speeds the aim-distance test takes, separated by commas: still, walk, run (no sprint)");
+    g_measureAimSights = CreateConVar("mapgen_puppet_measure_aim_range_sights", "0", "The iron sights the aim-distance test takes, separated by commas: 0 hip fire, 1 iron sights");
     g_measureAimRange = CreateConVar("mapgen_puppet_measure_aim_range", "0", "1: the measurement runs only the aim-distance test: one try per measure_aim_range_<distance> wall, each shot turned by the next offset of data/mapgen_aim_range.txt", _, true, 0.0, true, 1.0);
     g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death, door, door_shot, breakable, pickup, pickup_load, drop_life, drop_limit, damage, ladder, ladder_exit, crouch, crouch_gap, lean, hitgroup, magazine_sequence, flash, light, cache, suppression); empty runs every step");
     GrenadeCreateConVars();
@@ -947,6 +979,8 @@ void MeasureAdd(int kind, const float station[3], int height, int input, const c
     g_tryVariant[g_measureTries] = input;
     g_tryView[g_measureTries] = 0;
     g_tryRange[g_measureTries] = false;
+    g_tryAimSpeed[g_measureTries] = MEASURE_AIM_STILL;
+    g_tryAimSights[g_measureTries] = false;
     g_tryGround[g_measureTries] = MEASURE_GROUND_FLAT;
     g_trySprint[g_measureTries] = MEASURE_SLIDE_SPRINT;
     g_tryPause[g_measureTries] = -1.0;
@@ -1890,6 +1924,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         if (g_tryRange[g_measureTry])
         {
             MeasureAimRangeView(client, angles);
+            MeasureAimRangeMove(client, buttons, vel);
         }
         buttons |= MeasureWallStance(client, g_tryVariant[g_measureTry]);
     }
@@ -2731,11 +2766,14 @@ void MeasureWallAct(int client, int &buttons, float elapsed)
         g_measureStep = 1;
     }
     else if (clip > 0 && !triggerDown && WeaponReady(weapon) && !InReload(weapon)
-        && (!g_tryRange[t] || GetGameTime() - g_rangeLastShot >= MEASURE_AIM_RANGE_GAP))
+        && (!g_tryRange[t] || (GetGameTime() - g_rangeLastShot >= MEASURE_AIM_RANGE_GAP && MeasureAimRangeReady(client))))
     {
         buttons |= INS_ATTACK1;
         g_measureTriggerDown = true;
         g_rangeFireTick = GetGameTickCount();
+        g_rangeFireStance = MeasureAimRangeStance(client);
+        g_rangeFireSpeed = MeasureHorizontalSpeed(client);
+        g_rangeFireSights = MeasureAimRangeSights(client) ? 1 : 0;
     }
     g_measureLastClip = clip;
 }
@@ -3799,7 +3837,31 @@ bool MeasureAimRangeWall(int index, int distance)
     return false;
 }
 
-// One try per wall of the aim-distance test with `weapon`, standing at measure_aim_range.
+// The names of `names` that the comma-separated value of `convar` lists, as flags in `chosen`.
+void MeasureAimRangeChosen(ConVar convar, const char[][] names, int count, bool[] chosen)
+{
+    char text[64];
+    char parts[4][16];
+    convar.GetString(text, sizeof(text));
+    int listed = ExplodeString(text, ",", parts, sizeof(parts), sizeof(parts[]));
+    for (int i = 0; i < count; i++)
+    {
+        chosen[i] = false;
+    }
+    for (int i = 0; i < listed; i++)
+    {
+        TrimString(parts[i]);
+        int index = IndexOf(parts[i], names, count);
+        if (index >= 0)
+        {
+            chosen[index] = true;
+        }
+    }
+}
+
+// One try per wall and mode of the aim-distance test with `weapon`, at measure_aim_range: for each wall,
+// the chosen stances in STANCE_NAMES order, each with the chosen speeds in MEASURE_AIM_SPEEDS order, each
+// with hip fire, then iron sights.
 void MeasureAddAimRange(const char[] weapon)
 {
     float station[3];
@@ -3807,15 +3869,92 @@ void MeasureAddAimRange(const char[] weapon)
     {
         return;
     }
+    char sightNames[][] = {"0", "1"};
+    bool stances[3];
+    bool speeds[3];
+    bool sights[2];
+    MeasureAimRangeChosen(g_measureAimStances, STANCE_NAMES, sizeof(STANCE_NAMES), stances);
+    MeasureAimRangeChosen(g_measureAimSpeeds, MEASURE_AIM_SPEEDS, sizeof(MEASURE_AIM_SPEEDS), speeds);
+    MeasureAimRangeChosen(g_measureAimSights, sightNames, sizeof(sightNames), sights);
     for (int wall = 0; wall < g_rangeWalls; wall++)
     {
-        int before = g_measureTries;
-        MeasureAdd(MEASURE_WALL, station, 0, 0, weapon);
-        if (g_measureTries > before)
+        for (int stance = 0; stance < sizeof(stances); stance++)
         {
-            g_tryView[before] = wall;
-            g_tryRange[before] = true;
+            for (int speed = 0; speed < sizeof(speeds); speed++)
+            {
+                for (int sight = 0; sight < sizeof(sights); sight++)
+                {
+                    if (!stances[stance] || !speeds[speed] || !sights[sight])
+                    {
+                        continue;
+                    }
+                    int before = g_measureTries;
+                    MeasureAdd(MEASURE_WALL, station, 0, stance, weapon);
+                    if (g_measureTries > before)
+                    {
+                        g_tryView[before] = wall;
+                        g_tryRange[before] = true;
+                        g_tryAimSpeed[before] = speed;
+                        g_tryAimSights[before] = sight == 1;
+                    }
+                }
+            }
         }
+    }
+}
+
+// The stance the player is in (STANCE_NAMES order), stand for a value outside it.
+int MeasureAimRangeStance(int client)
+{
+    int stance = GetEntProp(client, Prop_Send, "m_iCurrentStance");
+    return stance >= 0 && stance < sizeof(STANCE_NAMES) ? stance : 0;
+}
+
+// Whether the player's iron sights are up.
+bool MeasureAimRangeSights(int client)
+{
+    return (GetEntProp(client, Prop_Send, "m_iPlayerFlags") & MEASURE_AIM_SIGHTS_FLAG) != 0;
+}
+
+// Whether the running aim-distance try may shoot: the player is in its stance with the sights as its
+// mode wants them.
+bool MeasureAimRangeReady(int client)
+{
+    int t = g_measureTry;
+    return GetEntProp(client, Prop_Send, "m_iCurrentStance") == g_tryVariant[t]
+        && MeasureAimRangeSights(client) == g_tryAimSights[t];
+}
+
+// The inputs of the mode of a command of an aim-distance try: the sights held for iron sights and,
+// once the try acts, the strafe of a moving try, which turns back when the puppet is more than
+// MEASURE_AIM_RANGE_STRAFE units to the side of the station it strafes to. The side is measured along
+// the right of the view toward the wall.
+void MeasureAimRangeMove(int client, int &buttons, float vel[3])
+{
+    int t = g_measureTry;
+    buttons &= ~(MEASURE_AIM_INPUT | INS_WALK_SLOW | INS_SPRINT);
+    if (g_tryAimSights[t])
+    {
+        buttons |= MEASURE_AIM_INPUT;
+    }
+    if (g_tryAimSpeed[t] == MEASURE_AIM_STILL || g_measureState != MEASURE_ACT)
+    {
+        g_rangeSide = 1;
+        return;
+    }
+    float origin[3];
+    GetClientAbsOrigin(client, origin);
+    float yaw = DegToRad(g_rangeView[1]);
+    float side = (origin[0] - g_tryStation[t][0]) * Sine(yaw) - (origin[1] - g_tryStation[t][1]) * Cosine(yaw);
+    if (side * g_rangeSide > MEASURE_AIM_RANGE_STRAFE)
+    {
+        g_rangeSide = -g_rangeSide;
+    }
+    vel[1] = g_rangeSide * MOVE_INPUT;
+    buttons |= g_rangeSide > 0 ? INS_RIGHT : INS_LEFT;
+    if (g_tryAimSpeed[t] == MEASURE_AIM_WALK)
+    {
+        buttons |= INS_WALK_SLOW;
     }
 }
 
@@ -3845,8 +3984,8 @@ void MeasureAimRangeView(int client, float angles[3])
 }
 
 // A bullet of the measuring puppet on the wall of the running aim-distance try: one aim_range line with
-// the wall's distance, the offset of the shot (the shot count rises only after the command) and the
-// view toward the wall's centre that the offset turned from.
+// the wall's distance, the offset of the shot (the shot count rises only after the command), the view
+// toward the wall's centre that the offset turned from, and the stance, speed and sights of the press.
 public void MeasureAimRangeDamage(int victim, int attacker, int inflictor, float damage, int damagetype, int weapon,
     const float damageForce[3], const float damagePosition[3], int damagecustom)
 {
@@ -3867,6 +4006,10 @@ public void MeasureAimRangeDamage(int victim, int attacker, int inflictor, float
     int shot = g_rangeFirst[wall] + g_measureShots;
     float eye[3];
     GetClientEyePosition(attacker, eye);
+    // The mode goes on its own line, before the aim_range line it belongs to: a reader that knows only
+    // the aim_range line skips it and still reads the shot.
+    LogToGame("mapgen_puppet aim_range_mode stance=%s speed=%.1f sights=%d",
+        STANCE_NAMES[g_rangeFireStance], g_rangeFireSpeed, g_rangeFireSights);
     LogToGame("mapgen_puppet aim_range uid=%d weapon=%s distance=%d drawn=%.3f,%.3f pos=%.2f,%.2f,%.2f eye=%.2f,%.2f,%.2f view=%.2f,%.2f t=%.2f",
         GetClientUserId(attacker), g_tryWeapon[t], g_rangeDistance[wall], g_rangeOffset[shot][0], g_rangeOffset[shot][1],
         damagePosition[0], damagePosition[1], damagePosition[2], eye[0], eye[1], eye[2], g_rangeView[0], g_rangeView[1],

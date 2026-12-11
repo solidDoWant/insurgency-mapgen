@@ -236,6 +236,24 @@ def test_every_aim_view_from_the_wall_test_station_strikes_the_damageable_aim_wa
         assert 120.0 <= to_wall < _first_hit(world, eye, direction), (pitch, yaw)
 
 
+def test_the_aim_range_pedestal_holds_a_strafe_across_the_line_of_fire() -> None:
+    vmf = load_vmf("fixture_measure")
+    station = next(e for e in vmf.entities if e["targetname"] == "measure_aim_range").get_origin()
+    # The plugin turns a moving try back 128 units to either side; the player is 16 units wide each side.
+    reach = 128 + 16
+    under = [
+        b.get_bbox()
+        for b in vmf.brushes
+        if (box := b.get_bbox())[0].x <= station.x <= box[1].x
+        and box[0].y <= station.y <= box[1].y
+        and box[1].z <= station.z
+    ]
+    top = max(under, key=lambda bbox: bbox[1].z)
+    assert top[1].z == pytest.approx(station.z - 8, abs=8)
+    assert top[0].x <= station.x - reach
+    assert top[1].x >= station.x + reach
+
+
 def test_aim_range_walls_take_damage_at_five_distances_and_cover_the_spread_there() -> None:
     vmf = load_vmf("fixture_measure")
     station = next(e for e in vmf.entities if e["targetname"] == "measure_aim_range").get_origin()

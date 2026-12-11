@@ -2035,14 +2035,22 @@ def test_the_aim_range_test_turns_each_shot_by_the_drawn_offset_and_logs_a_line_
     assert line is not None
     values = (2, "weapon_m4a1", 250, 1.5, -0.5, 6.54, 250.0, 64.0, 0.0, 0.0, 64.0, 0.0, 90.0, 1.0)
     logged = line.group(1) % values
+    mode = re.search(r'LogToGame\("(mapgen_puppet aim_range_mode [^"]*)"', damage)
+    assert mode is not None
+    # The mode line comes before the shot's line, which keeps the fields an older reader takes.
+    assert mode.start() < line.start()
+    logged_mode = mode.group(1) % ("crouch", 92.4, 1)
     tick = re.search(r'LogToGame\("(mapgen_puppet aim_range_tick [^"]*)"', damage)
     assert tick is not None
     logged_tick = tick.group(1) % ("weapon_m4a1", 250, 500, 501)
-    document = read_aim_range([f"L 12/05/2026 - 10:00:00: {logged}", f"L 12/05/2026 - 10:00:00: {logged_tick}"])
+    document = read_aim_range([f"L 12/05/2026 - 10:00:00: {text}" for text in (logged_mode, logged, logged_tick)])
     assert document["groups"] == [
         {
             "weapon": "weapon_m4a1",
             "distance": 250.0,
+            "stance": "crouch",
+            "speed_band": {"min": 75.0, "max": 100.0},
+            "sights": True,
             "shots": 1,
             "yaw": {"measured_std": 0.0, "residual_std": 0.0},
             "pitch": {"measured_std": 0.0, "residual_std": 0.0},
@@ -2053,6 +2061,35 @@ def test_the_aim_range_test_turns_each_shot_by_the_drawn_offset_and_logs_a_line_
     assert "g_rangeFireTick = GetGameTickCount();" in _function(measure, "MeasureWallAct")
     assert "g_rangeOffset[shot][0], g_rangeOffset[shot][1]" in damage
     assert "g_rangeView[0], g_rangeView[1]" in damage
+    # The stance, speed and sights of the line are read at the trigger press, and the press waits until
+    # the stance and the sights are those of the try's mode.
+    assert "STANCE_NAMES[g_rangeFireStance], g_rangeFireSpeed, g_rangeFireSights" in damage
+    act = _function(measure, "MeasureWallAct")
+    assert "MeasureAimRangeReady(client)" in act
+    assert "g_rangeFireSpeed = MeasureHorizontalSpeed(client);" in act
+    ready = _function(measure, "MeasureAimRangeReady")
+    assert '"m_iCurrentStance") == g_tryVariant[t]' in ready
+    assert "MeasureAimRangeSights(client) == g_tryAimSights[t]" in ready
+
+
+def test_an_aim_range_try_takes_the_inputs_of_its_mode() -> None:
+    measure = (PLUGIN.parent / "mapgen_measure.inc").read_text()
+    assert "MeasureAimRangeMove(client, buttons, vel);" in _function(measure, "MeasureRunCmd")
+    move = _function(measure, "MeasureAimRangeMove")
+    # Iron sights hold the aim input; a moving try strafes across the line of fire and turns back past
+    # the strafe width; walk holds the walk input and no mode sprints.
+    assert "buttons |= MEASURE_AIM_INPUT;" in move
+    assert "buttons &= ~(MEASURE_AIM_INPUT | INS_WALK_SLOW | INS_SPRINT);" in move
+    assert "vel[1] = g_rangeSide * MOVE_INPUT;" in move
+    assert "side * g_rangeSide > MEASURE_AIM_RANGE_STRAFE" in move
+    assert "buttons |= INS_WALK_SLOW;" in move
+    assert "#define MEASURE_AIM_INPUT (1 << 18)" in measure
+    assert "#define INS_WALK_SLOW (1 << 16)" in measure
+    add = _function(measure, "MeasureAddAimRange")
+    for convar in ("g_measureAimStances", "g_measureAimSpeeds", "g_measureAimSights"):
+        assert convar in add
+    for name, default in (("stances", "stand"), ("speeds", "still"), ("sights", "0")):
+        assert f'"mapgen_puppet_measure_aim_range_{name}", "{default}"' in measure
 
 
 def test_an_aim_range_try_refills_its_clip_in_place_and_fails_at_once_without_a_refill() -> None:
