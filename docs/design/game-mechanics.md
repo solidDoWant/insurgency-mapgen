@@ -986,6 +986,15 @@ Read from `server_srv.so` (sha256 `5d7fa54153211d0e850092d2d430b94f24fad6a2df38d
 
 What this settles: the base FOV of a weapon with no optic is the weapon's own `fov_wpn_ironsight`, or its `fov_wpn_default`, and both come from the weapon's theater `fov` block. No stock report read that block before, so the base values are in none of the committed files.
 
+#### The player's view FOV when aiming (client library)
+
+Read from the Linux `client.so` shipped with the server files (offsets in that file; it has no function symbols). The server has no caller of the player FOV getters.
+
+- The client's `weaponDefinition_t::InitFromKV` stores `fov_plr_ironsight` at definition offset `0x1064` and `fov_plr_focus` at `0x1068` (read at `0x2dae64` to `0x2daea8`). The getters are `0x2f80d0` (ironsight) and `0x2f8060` (focus). They are the same as the server's `CINSWeapon::GetFOVPlayerIronsight` (`0x2fc640`, optic value at `0x2c8` of the upgrade, else the weapon's `0xfa4`) and `GetFOVPlayerFocus` (`0x2fc5d0`, `0x2cc`, else `0xfa8`).
+- The player's FOV function is at `0x59cf50`. With base FOV F (the player's own setting, `fov_desired`, default 90, range 75 to 110, ConVar at `0x1a1e8b`) and a weapon in its sights, it returns F + s × (`fov_plr_ironsight` × k × smoothstep(i) + `fov_plr_focus` × f). Here s is F / 90 when F is below 90 and 1 otherwise (constants at `0x59cff9` to `0x59d013`), i is the iron sight fraction (1 when fully aimed), f is the focus fraction (0 without focus), and k = f-blend of the console variable `cl_ads_fov_scale` (default 1.0, range up to 1.0, `0x1a4484`), which is 1 with no focus.
+- So a fully aimed player with no focus sees F + s × `fov_plr_ironsight`. In the stock theater `fov_plr_ironsight` is −25 for 32 weapons, −10 for 10 and −5 for 4. The `fov_wpn_*` values are the view model's.
+- None of the eight `optic_*` upgrades sets `fov_plr_ironsight` or `fov_plr_focus` in `optics_fov_override`, so an optic does not change the player's aimed FOV: it uses the weapon's value. An optic changes the view model's FOV (`fov_wpn_*`), and a magnified optic gives `fov_wpn_scope` for its scope view.
+
 ## Health and damage
 
 | Mechanic | What it does | Source | Map evaluation | Decision |
