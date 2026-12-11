@@ -253,7 +253,8 @@ def test_an_enemy_is_in_sight_only_on_the_tick_it_was_seen() -> None:
     obs = env.observation()
     assert np.asarray(obs.enemy_in_sight)[:, 0].any()
     assert not np.asarray(obs.enemy_in_sight)[:, 1].any()  # a teammate was told, it does not see it
-    assert np.asarray(obs.sees_enemy)[:, 0].all() and not np.asarray(obs.sees_enemy)[:, 1].any()
+    assert np.asarray(obs.sees_enemy)[:, 0].all()
+    assert not np.asarray(obs.sees_enemy)[:, 1].any()
     _forget(env)
     _look(env, 0, enemy, (5.0, 5.0, 5.0), tick=env.batch.tick - 1)
     obs = env.observation()
