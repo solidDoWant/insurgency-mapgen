@@ -204,3 +204,28 @@ def test_a_route_link_into_a_part_a_walk_cannot_leave_is_left_out() -> None:
     hulls = (field.floors[None], field.free[None], field.origin[None], np.array([True]))
     links = route_links((region,), neighbors, hulls)
     assert links[0].tolist() == [[-1, -1], [-1, 2], [1, -1]]
+
+
+def test_regions_sharing_a_name_but_not_their_areas_get_their_own_route_links() -> None:
+    field = build_field(
+        CollisionMesh(*_box_mesh([(-300, -300, -20, 300, 300, 0)])),
+        np.array([-200.0, -200.0, 200.0, 200.0]),
+        (-100.0, 300.0),
+    )
+    hulls = (field.floors[None], field.free[None], field.origin[None], np.array([True]))
+    big: Any = SimpleNamespace(
+        name="same",
+        area_ids=(1, 2, 3),
+        centers=np.array([[-100.0, 0.0, 0.0], [0.0, 0.0, 0.0], [100.0, 0.0, 0.0]], np.float32),
+        neighbors=[[1], [0, 2], [1]],
+    )
+    small: Any = SimpleNamespace(
+        name="same",
+        area_ids=(1, 2),
+        centers=np.array([[-100.0, 0.0, 0.0], [0.0, 0.0, 0.0]], np.float32),
+        neighbors=[[1], [0]],
+    )
+    wide = route_links((big,), np.array([[[1, -1], [0, 2], [1, -1]]], np.int32), hulls)
+    narrow = route_links((small,), np.array([[[1, -1], [0, -1]]], np.int32), hulls)
+    assert wide[0].tolist() == [[1, -1], [0, 2], [1, -1]]
+    assert narrow[0].tolist() == [[1, -1], [0, -1]]
