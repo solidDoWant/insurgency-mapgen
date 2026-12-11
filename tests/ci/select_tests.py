@@ -188,6 +188,7 @@ def stage_tests(stage: str) -> set[str]:
         "sim-2": ["SIM_2_TESTS"],
         "sim-3": ["SIM_3_TESTS"],
         "sim-4": ["SIM_4_TESTS"],
+        "sim-5": ["SIM_5_TESTS"],
         "sim-slow": ["SIM_SLOW_1_TESTS"],
         "sim-slow-2": ["SIM_SLOW_2_TESTS"],
         "sim-pipeline": ["SIM_PIPELINE_TESTS", "SMOKE_TESTS"],
@@ -203,7 +204,7 @@ def _in_stage(file: str, stage: str) -> bool:
     if stage != "sim":
         return listed(stage_tests(stage))
     others = set().union(
-        *(stage_tests(s) for s in ("sim-2", "sim-3", "sim-4", "sim-slow", "sim-slow-2", "sim-pipeline"))
+        *(stage_tests(s) for s in ("sim-2", "sim-3", "sim-4", "sim-5", "sim-slow", "sim-slow-2", "sim-pipeline"))
     )
     others |= set(sc.makefile_tests("UNIT_TESTS_IN_SPLIT_DIRS"))
     return listed(set(sc.makefile_tests("SIM_TESTS"))) and not listed(others)

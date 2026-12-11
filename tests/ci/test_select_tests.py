@@ -122,7 +122,7 @@ def test_a_deleted_module_selects_the_test_that_names_it() -> None:
 
 
 def test_a_docs_change_runs_no_simulator_or_solver_stage_on_master() -> None:
-    for stage in ("sim", "sim-2", "sim-3", "sim-4", "sim-slow", "sim-slow-2", "sim-pipeline", "solve"):
+    for stage in ("sim", "sim-2", "sim-3", "sim-4", "sim-5", "sim-slow", "sim-slow-2", "sim-pipeline", "solve"):
         assert st.master_selection(stage, ["docs/user/loop.md", "SPEC.md"]) == []
 
 
@@ -133,9 +133,10 @@ def test_a_change_to_a_module_selects_the_stages_whose_tests_reach_it() -> None:
 
 
 def test_a_sim_file_no_other_stage_takes_belongs_to_the_sim_stage_only() -> None:
-    changed = ["tests/sim/test_aim_range.py"]
-    assert st.master_selection("sim", changed) == ["tests/sim/test_aim_range.py"]
+    changed = ["tests/sim/test_core.py"]
+    assert st.master_selection("sim", changed) == ["tests/sim/test_core.py"]
     assert st.master_selection("sim-2", changed) == []
+    assert st.master_selection("sim-5", changed) == []
 
 
 @pytest.mark.parametrize(
