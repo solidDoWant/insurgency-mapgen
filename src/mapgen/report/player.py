@@ -545,6 +545,7 @@ def page_body(folder: Path, live: bool) -> str:
         '<label>Frame <input type="range" id="scrub" min="0" max="0" value="0"></label> '
         '<span id="frame-text"></span> '
         '<label><input type="checkbox" id="past-end"> Play past the end</label> '
+        '<label>Walls <select id="wall-pin"><option value="follow">follow the bot</option></select></label> '
         '<label>Speed <select id="speed"><option value="0.25">0.25x</option><option value="0.5">0.5x</option>'
         '<option value="1" selected>1x</option><option value="2">2x</option><option value="4">4x</option>'
         "</select></label> "

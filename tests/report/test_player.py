@@ -586,3 +586,16 @@ def test_a_light_record_accepts_only_an_end_inside_the_episode(run: Path, end: d
 
 def test_an_aim_stage_name_reads_as_the_aim_task() -> None:
     assert player.task_text("level0-2-aim") == "Aim at the target and hit it."
+
+
+def test_the_player_page_offers_a_wall_slice_pin_that_follows_the_bot_by_default(run: Path, tmp_path: Path) -> None:
+    page = _page(run, tmp_path)
+    assert re.search(r'<select id="wall-pin"><option value="follow">follow the bot</option>', page)
+
+
+def test_the_player_script_labels_the_wall_slice_and_holds_it_near_a_boundary() -> None:
+    script = (Path(player.__file__).parent / "templates" / "site" / "player.js").read_text(encoding="utf-8")
+    assert '"walls at z = "' in script
+    assert "bot eye" in script
+    assert "WALL_HYSTERESIS" in script
+    assert "pickSlice(slices, z, view.wallSlice)" in script
