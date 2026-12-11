@@ -70,7 +70,7 @@ from mapgen.sim.curriculum import (
     exam_score,
     noise_band,
 )
-from mapgen.sim.heartbeat import Heartbeat
+from mapgen.sim.heartbeat import Heartbeat, write_bytes_atomic
 from mapgen.sim.trainer import TIMING_NAME, device_usage, release_compiled_memory, write_log_line
 
 CURRICULUM_NAME: Final = "curriculum.json"
@@ -351,9 +351,9 @@ class CurriculumTrainer:
         stages: dict[str, Any] = {"schema": STAGES_SCHEMA, "current": current, "step": step, "stages": self.status}
         if unbuilt is not None:
             stages["stopped_unbuilt"] = unbuilt
-        (self.run_dir / STAGES_NAME).write_bytes(dumps(stages))
+        write_bytes_atomic(self.run_dir / STAGES_NAME, dumps(stages))
         exams = {"schema": EXAMS_SCHEMA, "version": EXAMS_VERSION, "exams": self.exams}
-        (self.run_dir / EXAMS_NAME).write_bytes(dumps(exams))
+        write_bytes_atomic(self.run_dir / EXAMS_NAME, dumps(exams))
 
     def _log(
         self,

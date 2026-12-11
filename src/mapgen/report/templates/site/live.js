@@ -23,6 +23,18 @@
     page.insertBefore(note, page.firstChild);
   }
 
+  // A small note while the page keeps its old charts because the new copy lost them.
+  function failed(show) {
+    var note = document.getElementById("live-failed");
+    if (!show) { if (note) { note.remove(); } return; }
+    if (note) { return; }
+    note = document.createElement("p");
+    note.id = "live-failed";
+    note.className = "panel";
+    note.textContent = "Update failed, retrying.";
+    page.insertBefore(note, page.firstChild);
+  }
+
   // Redraw the page only when its own revision changed, and keep the scroll position.
   function pollPage() {
     if (!page || page.querySelector("[data-live=self]")) { return Promise.resolve(); }
@@ -30,6 +42,9 @@
       var fresh = new DOMParser().parseFromString(text, "text/html").querySelector("main");
       var next = fresh ? fresh.getAttribute("data-revision") : null;
       if (!fresh || next === null || next === revision) { return; }
+      // A copy built from half-written files has fewer charts: keep what is drawn and try again.
+      if (fresh.querySelectorAll("svg").length < page.querySelectorAll("svg").length) { failed(true); return; }
+      failed(false);
       if (document.querySelector("input.pick:checked")) { stale(); return; }
       var x = window.scrollX, y = window.scrollY;
       revision = next;
@@ -137,7 +152,10 @@
 
   function pollMetrics() {
     if (!explorer) { return Promise.resolve(); }
-    return get("/api/metrics").then(drawExplorer);
+    return get("/api/metrics").then(function (doc) {
+      if (!doc.keys.length && lastDoc && lastDoc.keys.length) { throw new Error("empty metrics"); }
+      drawExplorer(doc);
+    });
   }
 
   if (explorer) {
@@ -145,7 +163,7 @@
   }
 
   function tick() {
-    Promise.all([pollProgress(), pollMetrics(), pollPage()]).catch(function () {}).then(function () {
+    Promise.all([pollProgress(), pollMetrics(), pollPage()]).catch(function () { failed(true); }).then(function () {
       setTimeout(tick, EVERY_MS);
     });
   }

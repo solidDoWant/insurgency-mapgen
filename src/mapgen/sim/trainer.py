@@ -82,6 +82,7 @@ from mapgen.report.episode_schema import LIGHT_SCHEMA
 from mapgen.sim import episode_record, level0env, movementexam, setuptiming
 from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVEMENT, MOVEMENT_REWARD
 from mapgen.sim.examcache import ScriptedReference
+from mapgen.sim.heartbeat import write_bytes_atomic
 from mapgen.sim.jaxcache import drain_compiles
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, PIE_CORNER, IntentArrays, idle_intents
 from mapgen.sim.level0env import TARGET, Level0Config, Observation, Policy
@@ -983,11 +984,11 @@ class Trainer:
             kept = [
                 line for line in metrics.read_text(encoding="utf-8").splitlines() if json.loads(line)["step"] <= step
             ]
-            metrics.write_text("".join(f"{line}\n" for line in kept), encoding="utf-8")
+            write_bytes_atomic(metrics, "".join(f"{line}\n" for line in kept).encode())
         timing = self.run_dir / TIMING_NAME
         if timing.exists():
             lines = [x for x in timing.read_text(encoding="utf-8").splitlines() if json.loads(x)["step"] <= step]
-            timing.write_text("".join(f"{x}\n" for x in lines), encoding="utf-8")
+            write_bytes_atomic(timing, "".join(f"{x}\n" for x in lines).encode())
         exams = self.run_dir / EXAMS_NAME
         if not exams.exists():
             return []
@@ -996,7 +997,7 @@ class Trainer:
 
     def _write_exams(self, exams: list[dict[str, Any]]) -> None:
         document = {"schema": EXAMS_SCHEMA, "version": EXAMS_VERSION, "exams": exams}
-        (self.run_dir / EXAMS_NAME).write_bytes(dumps(document))
+        write_bytes_atomic(self.run_dir / EXAMS_NAME, dumps(document))
 
     def _play(self, policy: level0env.Policy, holdout: bool) -> level0env.Rollout:
         c = self.config
