@@ -324,7 +324,13 @@ class Level1Env:
         if throws and explosive_tables is not None:
             kit = dict(config.kit)
             hooks.append(
-                JaxExplosives(explosive_tables, [kit] * len(agents), features=self.explosives, policy_throws=True)
+                JaxExplosives(
+                    explosive_tables,
+                    [kit] * len(agents),
+                    features=self.explosives,
+                    policy_throws=True,
+                    view_turns=config.position_noise is not None,
+                )
             )
         # An exam passes the episode it wants; training lets the seed draw one.
         self.episode = episode or sample_episode(config, seed, len(agents))
@@ -338,7 +344,7 @@ class Level1Env:
             health_noise=config.health_noise,
         )
         hooks.append(self._engagement)
-        self._memory = JaxSightMemory()
+        self._memory = JaxSightMemory(publish_view=config.position_noise is not None)
         hooks.append(self._memory)
         if features.respawns:
             self.sim_map = self._with_spawn_zones(self.sim_map)
