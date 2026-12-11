@@ -45,7 +45,7 @@ def test_the_profile_prints_each_part_and_rate_for_each_batch_size(
             "checkpoint_bytes",
         }
         assert row["steps_per_second"] > 0
-        assert row["one_call_per_step_steps_per_second"] > 0
+        assert row["one_call_per_step_steps_per_second"] == "skipped"
         assert row["samples_per_second"] == pytest.approx(
             row["steps_per_second"] * row["rollout_episodes"] * 10, rel=1e-2
         )
@@ -209,7 +209,6 @@ def test_the_profile_logs_each_setup_phase_to_standard_error(
         "trainer build",
         "warm start and compile step",
         "timing: steps in one call",
-        "timing: one call per step",
         "timing: rollout",
     ):
         assert any(line.startswith("train-profile: ") and phase in line and " done in " in line for line in lines)
@@ -238,3 +237,25 @@ def test_a_new_batch_of_episodes_is_made_only_when_no_other_is_alive(monkeypatch
     trainprofile.profile(config, 3)
     assert len(alive) >= 3  # the one-call-per-step timing makes a batch for each step
     assert max(alive) == 0
+
+
+def test_the_per_step_timing_runs_only_when_asked_for(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text(CONFIG, encoding="utf-8")
+    assert main(["sim", "train-profile", "--config", str(config), "--steps", "2", "--one-call-per-step"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["one_call_per_step_steps_per_second"] > 0
+    assert "timing: one call per step done" in captured.err
+
+
+def test_a_per_step_timing_that_does_not_fit_is_reported_before_it_runs(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = TrainConfig(seed=3, hidden=8, bc_steps=2, rollout_episodes=4, episode_seconds=1.0)
+    monkeypatch.setattr(trainprofile, "_free_device_bytes", lambda: 1)
+    row = trainprofile.profile(config, 2, one_call_per_step=True)
+    assert row["one_call_per_step_steps_per_second"] == "out_of_memory"
+    assert row["steps_per_second"] > 0
+    err = capsys.readouterr().err
+    assert "does not fit" in err
+    assert "ran out of device memory" not in err  # it was known before the step ran

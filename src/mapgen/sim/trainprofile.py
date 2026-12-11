@@ -65,7 +65,35 @@ def _build(config: TrainConfig) -> Trainer:
         return Trainer(Path(folder), config.model_copy(update={"bc_steps": 1}))
 
 
-def profile(config: TrainConfig, steps: int) -> dict[str, Any]:
+SKIPPED = "skipped"
+OUT_OF_MEMORY = "out_of_memory"
+
+
+def _free_device_bytes() -> int | None:
+    """The bytes the default device has free, or None when it does not report them (the CPU)."""
+    device = jax.devices()[0]
+    stats = device.memory_stats() if hasattr(device, "memory_stats") else None
+    if not stats or not isinstance(stats.get("bytes_limit"), int):
+        return None
+    return int(stats["bytes_limit"]) - int(stats.get("bytes_in_use", 0))
+
+
+def _step_fits(trainer: Trainer, state: Any, key: Any) -> bool:
+    """Whether one `_ppo_step` call fits in the free device memory, by the compiler's own account of its
+    arguments, temporaries and results. It makes no batch, so a step that does not fit is known at once and
+    the allocator never retries for minutes. A device that reports no memory always fits."""
+    free = _free_device_bytes()
+    if free is None:
+        return True
+    env_state, obs = jax.eval_shape(lambda k: level0env.reset(k, trainer.env), key)
+    analysis = trainer._ppo_step.lower(state.params, state.opt_state, env_state, obs, key).compile().memory_analysis()
+    if analysis is None:
+        return True
+    need = analysis.argument_size_in_bytes + analysis.temp_size_in_bytes + analysis.output_size_in_bytes
+    return bool(need <= free)
+
+
+def profile(config: TrainConfig, steps: int, *, one_call_per_step: bool = False) -> dict[str, Any]:
     """The per-part times of one PPO iteration and the rates of `steps` iterations, for `config`.
 
     Only one batch of episodes is alive at a time: the whole-run rates come first (the shape the trainer
@@ -91,16 +119,20 @@ def profile(config: TrainConfig, steps: int) -> dict[str, Any]:
 
     with _phase("timing: steps in one call"):
         fused = _seconds(lambda: trainer.train_steps(state, base, steps)[0].params, 1)
-    single: float | None
-    with _phase("timing: one call per step"):
-        try:
-            single = _seconds(eager, 1)
-        except jax.errors.JaxRuntimeError as error:
-            if "RESOURCE_EXHAUSTED" not in str(error):
-                raise
-            # The fused rate is the one that matters; the per-step rate is dropped when it does not fit.
-            print("train-profile: one call per step ran out of device memory; its rate is null", file=sys.stderr)
-            single = None
+    single: float | str = SKIPPED  # off unless asked for: it needs a second executable and its memory
+    if one_call_per_step:
+        with _phase("timing: one call per step"):
+            if not _step_fits(trainer, state, jax.random.key(0)):
+                print("train-profile: one call per step does not fit in device memory; skipped", file=sys.stderr)
+                single = OUT_OF_MEMORY
+            else:
+                try:
+                    single = steps / _seconds(eager, 1)
+                except jax.errors.JaxRuntimeError as error:
+                    if "RESOURCE_EXHAUSTED" not in str(error):
+                        raise
+                    print("train-profile: one call per step ran out of device memory", file=sys.stderr)
+                    single = OUT_OF_MEMORY
 
     key = jax.random.key(config.seed + 2)
     k_reset, k_play = jax.random.split(key)
@@ -127,7 +159,7 @@ def profile(config: TrainConfig, steps: int) -> dict[str, Any]:
         "seconds_per_part": {name: round(value, 6) for name, value in sorted(parts.items())},
         "steps_per_second": round(steps / fused, 3),
         "samples_per_second": round(steps * samples / fused, 1),
-        "one_call_per_step_steps_per_second": None if single is None else round(steps / single, 3),
+        "one_call_per_step_steps_per_second": single if isinstance(single, str) else round(single, 3),
         "device": f"{jax.devices()[0].platform}: {jax.devices()[0].device_kind}",
         **device_usage(),
     }
