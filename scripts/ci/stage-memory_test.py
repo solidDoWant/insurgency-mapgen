@@ -40,6 +40,17 @@ class StageMemory(unittest.TestCase):
         result = run(self.cgroup, "sh", "-c", script)
         self.assertIn("::: cpu of unit: 7 s of ", result.stdout)
 
+    def test_prints_one_table_line_and_appends_it_to_the_table_file(self) -> None:
+        (self.cgroup / "memory.peak").write_text(f"{2 * 1024 * 1024}\n")
+        (self.cgroup / "cpu.stat").write_text("usage_usec 1000000\n")
+        table = self.cgroup / "table.txt"
+        os.environ["STAGE_TABLE_FILE"] = str(table)
+        self.addCleanup(os.environ.pop, "STAGE_TABLE_FILE")
+        result = run(self.cgroup, "true")
+        line = "::: stage-table: unit wall 0 s, cpu 0 s, peak 2 MiB"
+        self.assertIn(line, result.stdout)
+        self.assertEqual(table.read_text(), line + "\n")
+
     def test_gives_the_command_a_thread_budget(self) -> None:
         result = run(self.cgroup, "sh", "-c", 'echo "$OMP_NUM_THREADS $OPENBLAS_NUM_THREADS $XLA_FLAGS"')
         self.assertIn("1 1 --xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1", result.stdout)

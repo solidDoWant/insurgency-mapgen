@@ -70,6 +70,9 @@ spec:
     # reservation only. The stages' CPU budget is the Pipeline param `cpus` (16),
     # which ci-tools pins them to; the pod can use that many cores without a request.
     - pipelineTaskName: ci
+      # The shared Pipeline's task limit is 1h, and its clock includes the wait
+      # for a node. Same as the pipeline limit above.
+      timeout: 1h30m
       podTemplate:
         # At most one CI pod per node: a second run waits in Pending instead of
         # sharing the node and hitting the stage time limit. The labels are the

@@ -79,3 +79,9 @@ Instead, each stage runs through `scripts/ci/memory-gate.sh` (called by `scripts
 Every stage also gets a thread budget from `scripts/ci/stage-memory.sh`: `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS` and `MKL_NUM_THREADS` are 1, and XLA runs its CPU backend with one thread (`--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1`). All stages of a push run share the 8 cores of the pod, and without the budget each pytest worker starts its own pool of threads. Set `MAPGEN_STAGE_THREADS` to change the number; a value already in the environment wins. At its end each stage prints `::: cpu of <stage>: N s of M s wall`. A CPU time far below the wall time means the stage waited for cores.
 
 **A change that raises a stage's peak must say why in its PR.** When the measured peak of a stage grows, update its value in the table of `memory-gate.sh` in the same PR. The wait of a stage is part of the time of a run, so a new stage or a bigger peak also makes other stages wait.
+
+## Timeouts and the stage table
+
+The `ci` task of a master push run has the same limit as the run: `.tekton/push.yaml` sets `timeout: 1h30m` for it under `taskRunSpecs`, because the shared Pipeline's default is 1 h and Tekton counts the wait for a node in it. `tests/ci/test_push_run_timeout.py` fails if the task limit is lower than the run limit.
+
+Each stage prints one line when it finishes, from `scripts/ci/stage-memory.sh`: `::: stage-table: <name> wall <s> s, cpu <s> s, peak <MiB> MiB`. A run that a timeout stops still shows these lines in the logs of the stages that finished. If `STAGE_TABLE_FILE` is set, the script also appends each line to that file.
