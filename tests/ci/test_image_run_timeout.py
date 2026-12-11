@@ -22,3 +22,10 @@ def test_image_build_limit_leaves_room_for_the_node_wait(path: Path) -> None:
     pipeline = re.search(r"^  timeouts:\n    pipeline: (\S+)$", text, re.M)
     assert pipeline is not None
     assert _minutes(pipeline.group(1)) > _minutes(build.group(1))
+
+
+@pytest.mark.parametrize("path", sorted(IMAGES.glob("*-p*.yaml")), ids=lambda p: p.name)
+def test_image_clone_limit_is_longer_than_the_default_task_limit(path: Path) -> None:
+    clone = re.search(r"- name: clone\n        # .*\n        timeout: (\S+)$", path.read_text(), re.M)
+    assert clone is not None
+    assert _minutes(clone.group(1)) > 60

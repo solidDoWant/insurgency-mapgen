@@ -35,6 +35,8 @@ PIPELINE = '''\
       - name: source@@CA_WS@@
     tasks:
       - name: clone
+        # Same reason as the build: the clock includes the wait for a node.
+        timeout: 1h30m
         taskRef:
           resolver: cluster
           params:
@@ -160,7 +162,7 @@ metadata:
     - name: target
       value: {target}
 {service_account}  timeouts:
-    pipeline: 1h30m
+    pipeline: 2h30m
   workspaces:
 {ca_workspace}    - name: source
       volumeClaimTemplate:
