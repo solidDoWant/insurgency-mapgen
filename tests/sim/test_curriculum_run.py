@@ -80,11 +80,16 @@ def _folder(path: Path) -> Path:
     return path
 
 
+# Files that hold the process ID or the wall-clock time (or the source path) by design; they are liveness and
+# bookkeeping data, not training output.
+_BOOKKEEPING = {"source.yaml", "train.pid", "timing.jsonl", "run.json", "heartbeat.json", "starts.jsonl", "paused.json"}
+
+
 def _files(folder: Path) -> dict[str, bytes]:
     return {
         str(p.relative_to(folder)): p.read_bytes()
         for p in sorted(folder.rglob("*"))
-        if p.is_file() and p.name not in {"source.yaml", "train.pid", "timing.jsonl", "run.json"}
+        if p.is_file() and p.name not in _BOOKKEEPING
     }
 
 
