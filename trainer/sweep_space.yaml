@@ -37,6 +37,8 @@ settings:
   depth: {target: config, kind: choice, values: [2, 3], stages: all}
   activation: {target: config, kind: choice, values: [tanh, silu], stages: all}
   layer_norm: {target: config, kind: choice, values: [false, true], stages: all}
+  # How the network reads the local perception rays; no effect while there are none.
+  ring_encoder: {target: config, kind: choice, values: [concat, conv], stages: all}
   bc_steps: {target: config, kind: int, low: 0, high: 10000, step: 500, stages: [level0-1-movement, level0-4-positional-primitives, level0-5-grenades]}
   # The cloning steps of the aim stage's own warm start (the aim stage's counterpart of bc_steps).
   aim_bc_steps: {target: config, kind: int, low: 0, high: 10000, step: 500, stages: [level0-2-aim]}
