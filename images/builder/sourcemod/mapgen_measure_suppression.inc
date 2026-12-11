@@ -1,6 +1,6 @@
 // The suppression tries of the measurement mode (mapgen_measure.inc): the rise of a player's suppression
 // level from one bullet that passes it, how the level falls again, and the spread of a shot at a held
-// level. The line format is the contract with mapgen.build.measure_suppression
+// level, and the sway of a puppet at a held level. The line format is the contract with mapgen.build.measure_suppression
 // (docs/dev/puppet-protocol.md, "Measurement lines"). The step is apart from the cache step and uses
 // none of its state.
 //
@@ -26,6 +26,12 @@
 //   bullet each MEASURE_SUPPRESSION_SPREAD_GAP seconds, so the recoil of the last one is gone. Each bullet
 //   that strikes the aim wall gives one suppress_spread line: the angle between the view and the line
 //   from the eye to the point where the bullet struck (the wall's damage position, as in mapgen_bullet.inc).
+// - Sway: the shooter stands at measure_reload as in a spread try, with its sights up and its level held
+//   at the try's level, and fires nothing. After MEASURE_SUPPRESSION_SIGHTS seconds, each command for
+//   MEASURE_SUPPRESSION_SWAY_WATCH seconds gives one suppress_sway line: the sway angle (pitch and yaw)
+//   that the game's breathing simulation wrote for the shooter. A puppet's bullets leave along the aim
+//   direction that the plugin writes into its user command, so its shots never show the sway; the angle
+//   is read from the player instead. The game runs the same breathing code for every player.
 //
 // - Enemy: the game adds suppression only to players of the other team. The target is the shooter's
 //   teammate puppet, so a try sets the target's m_iTeamNum to the other team while it runs and puts it
@@ -44,10 +50,14 @@
 // server_srv.so, sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483:
 // CINSPlayer::GetSuppression 0x2853d0 reads the level at 0x1da8; CINSPlayer::IncrementSuppression
 // 0x286b20 writes it at 0x286c24 and adds to the hold time at 0x1db0 (0x286be8 to 0x286bf8);
-// CINSPlayer::ResetSuppression 0x2853e0 clears both.
+// CINSPlayer::ResetSuppression 0x2853e0 clears both. CINSPlayer::SimulateBreathing 0x2941d0, which
+// CINSPlayer::PreThink calls at 0x684ec3 before UpdateSuppression, reads the level (0x294514) and writes
+// the sway angle (pitch, yaw, roll) at SWAY_ANGLE_OFFSET (0x29493c to 0x29494c), with the roll always 0;
+// CINSPlayer::GetBreathingAdjust 0x285b30 returns that address. tug2 has no code that reads the sway.
 
 #define SUPPRESSION_LEVEL_OFFSET 0x1da8
 #define SUPPRESSION_HOLD_OFFSET 0x1db0
+#define SWAY_ANGLE_OFFSET 0x1be8
 #define MEASURE_SUPPRESSION_MAX_LEVEL 100.0
 #define MEASURE_SUPPRESSION_PROBE_LEVEL 50.0
 #define MEASURE_SUPPRESSION_PROBE_SECONDS 2.0
@@ -61,6 +71,10 @@
 #define MEASURE_SUPPRESSION_WALL_FACE_X -240.0
 #define MEASURE_SUPPRESSION_SPREAD_SHOTS 10
 #define MEASURE_SUPPRESSION_SPREAD_GAP 0.5
+// The seconds of sway that a sway try logs, after its sights come up.
+#define MEASURE_SUPPRESSION_SWAY_WATCH 6.0
+// A sway angle past this many degrees, or a roll that is not 0, shows that the offset holds another value.
+#define MEASURE_SUPPRESSION_SWAY_LIMIT 45.0
 // Seconds from the start of a try to its first bullet: the sights come up and the target stands still.
 #define MEASURE_SUPPRESSION_SIGHTS 1.0
 // The longest wait for a pressed shot to leave the weapon.
@@ -70,10 +84,11 @@
 #define MEASURE_SUPPRESSION_WALL_SHOOTER "measure_fire_shooter"
 #define MEASURE_SUPPRESSION_SPREAD_STATION "measure_reload"
 
-// The kinds of try: a rise in the open, a rise through the wall, and a spread try.
+// The kinds of try: a rise in the open, a rise through the wall, a spread try and a sway try.
 #define MEASURE_SUPPRESSION_OPEN 0
 #define MEASURE_SUPPRESSION_WALL 1
 #define MEASURE_SUPPRESSION_SPREAD 2
+#define MEASURE_SUPPRESSION_SWAY 3
 char MEASURE_SUPPRESSION_PATHS[][] = {"open", "wall"};
 
 int MEASURE_SUPPRESSION_DISTANCES[] = {16, 32, 48, 64, 128, 256};
@@ -126,7 +141,7 @@ void SuppressionSetLevel(int client, float level)
 }
 
 // The tries: for each miss distance, MEASURE_SUPPRESSION_RISE_TRIES open tries; the same through the
-// wall at MEASURE_SUPPRESSION_WALL_MISS; one spread try for each level. A map without the stations has
+// wall at MEASURE_SUPPRESSION_WALL_MISS; one spread try and one sway try for each level. A map without the stations has
 // none of the tries that need them.
 void SuppressionAddTries()
 {
@@ -167,6 +182,10 @@ void SuppressionAddTries()
         for (int l = 0; l < sizeof(MEASURE_SUPPRESSION_LEVELS); l++)
         {
             MeasureAdd(MEASURE_SUPPRESSION, station, MEASURE_SUPPRESSION_LEVELS[l], MEASURE_SUPPRESSION_SPREAD, weapon);
+        }
+        for (int l = 0; l < sizeof(MEASURE_SUPPRESSION_LEVELS); l++)
+        {
+            MeasureAdd(MEASURE_SUPPRESSION, station, MEASURE_SUPPRESSION_LEVELS[l], MEASURE_SUPPRESSION_SWAY, weapon);
         }
     }
 }
@@ -226,7 +245,8 @@ void SuppressionView(int client, float angles[3])
     int t = g_measureTry;
     angles[1] = g_tryVariant[t] == MEASURE_SUPPRESSION_OPEN ? 90.0 : 0.0;
     angles[0] = 0.0;
-    if (g_tryVariant[t] == MEASURE_SUPPRESSION_SPREAD || g_suppressionTarget == 0)
+    if (g_tryVariant[t] == MEASURE_SUPPRESSION_SPREAD || g_tryVariant[t] == MEASURE_SUPPRESSION_SWAY
+        || g_suppressionTarget == 0)
     {
         return;
     }
@@ -404,6 +424,11 @@ void SuppressionAct(int client, int &buttons, float now, const char[] map, int u
         SuppressionSpreadAct(client, buttons, weapon, now);
         return;
     }
+    if (g_tryVariant[t] == MEASURE_SUPPRESSION_SWAY)
+    {
+        SuppressionSwayAct(client, now, map, uid);
+        return;
+    }
     if (g_measureStep == 0)
     {
         SuppressionReset();
@@ -505,6 +530,42 @@ void SuppressionSpreadAct(int client, int &buttons, int weapon, float now)
     if (SuppressionPress(buttons, weapon, now))
     {
         g_suppressionShots++;
+    }
+}
+
+// One command of a sway try: hold the shooter's level and, after the sights come up, log its sway angle.
+void SuppressionSwayAct(int client, float now, const char[] map, int uid)
+{
+    int t = g_measureTry;
+    SuppressionSetLevel(client, float(g_tryHeight[t]));
+    if (g_measureStep == 0)
+    {
+        SuppressionReset();
+        g_suppressionSince = now;
+        g_measureStep = 1;
+        return;
+    }
+    float seconds = now - g_suppressionSince - MEASURE_SUPPRESSION_SIGHTS;
+    if (seconds < 0.0)
+    {
+        return;
+    }
+    float pitch = GetEntDataFloat(client, SWAY_ANGLE_OFFSET);
+    float yaw = GetEntDataFloat(client, SWAY_ANGLE_OFFSET + 4);
+    float roll = GetEntDataFloat(client, SWAY_ANGLE_OFFSET + 8);
+    // A NaN fails every comparison, so the bounds are written to pass only a number inside them.
+    if (!(FloatAbs(pitch) <= MEASURE_SUPPRESSION_SWAY_LIMIT) || !(FloatAbs(yaw) <= MEASURE_SUPPRESSION_SWAY_LIMIT)
+        || roll != 0.0)
+    {
+        LogToGame("mapgen_puppet measure_sway_probe uid=%d pitch=%.4f yaw=%.4f roll=%.4f", uid, pitch, yaw, roll);
+        MeasureFail(client, "sway_field");
+        return;
+    }
+    LogToGame("mapgen_puppet measure suppress_sway map=%s uid=%d weapon=%s level=%d try=%d seconds=%.4f pitch=%.4f yaw=%.4f",
+        map, uid, g_tryWeapon[t], g_tryHeight[t], t, seconds, pitch, yaw);
+    if (seconds >= MEASURE_SUPPRESSION_SWAY_WATCH)
+    {
+        MeasureNext(client);
     }
 }
 
