@@ -35,7 +35,6 @@ from mapgen.sim.trainer import (
     level0_checkpoint,
     stage_checkpoint,
     stage_start,
-    to_intent,
 )
 
 
@@ -83,7 +82,7 @@ class MoveAndShootEnvironment(Rehearsing):
         trainer = self.trainer
 
         def policy(obs: Observation, _key: Any) -> IntentArrays:
-            return to_intent(obs, trainer._act(state.params, obs))
+            return trainer._intent(state.params, obs)
 
         return policy
 

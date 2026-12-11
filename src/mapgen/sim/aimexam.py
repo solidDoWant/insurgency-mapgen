@@ -31,6 +31,7 @@ current position scores 0 and one that lags behind scores below 0. It is reporte
 from __future__ import annotations
 
 import itertools
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Final, NamedTuple
@@ -138,14 +139,27 @@ def _observe(state: Level0State) -> Observation:
     return observation
 
 
+# One compiled reset for each distinct configuration, kept for the life of the process: an exam plays the same
+# few configurations at every checkpoint, so it compiles them once. Run eagerly, a reset dispatches every draw op
+# by op from the host and costs far more than the episodes it sets up.
+_RESETS: dict[str, Callable[[jax.Array, jax.Array], tuple[Level0State, Observation, level0env.Setups]]] = {}
+
+
 def reset_counted(
     key: jax.Array, config: Level0Config, kinds: jax.Array
 ) -> tuple[Level0State, Observation, level0env.Setups]:
     """`config.batch` new episodes whose targets are of `kinds`, and the setups kept and rejected for each map.
 
     A setup whose target is out of sight for most of the episode (`Level0Config.min_sight_share`) is drawn again."""
-    state, _, setups = level0env.reset_counted(key, config, lambda s, k: with_kinds(s, kinds, k))
-    return state, _observe(state), setups
+    name = repr(config)
+    if name not in _RESETS:
+
+        def reset(k: jax.Array, kind_of: jax.Array) -> tuple[Level0State, Observation, level0env.Setups]:
+            state, _, setups = level0env.reset_counted(k, config, lambda s, key_: with_kinds(s, kind_of, key_))
+            return state, _observe(state), setups
+
+        _RESETS[name] = jax.jit(reset)
+    return _RESETS[name](key, kinds)
 
 
 def reset_kinds(key: jax.Array, config: Level0Config, kinds: jax.Array) -> tuple[Level0State, Observation]:

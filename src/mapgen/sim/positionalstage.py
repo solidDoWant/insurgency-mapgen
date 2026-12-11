@@ -43,7 +43,6 @@ from mapgen.sim.trainer import (
     stage_checkpoint,
     stage_start,
     teacher_rollout,
-    to_intent,
 )
 
 
@@ -115,7 +114,7 @@ class PositionalEnvironment(Rehearsing):
         trainer = self.trainer
 
         def policy(obs: Observation, _key: Any) -> IntentArrays:
-            return to_intent(obs, trainer._act(state.params, obs))
+            return trainer._intent(state.params, obs)
 
         env = replace(self.train_config, batch=self.config.exam_episodes, holdout=False)
         kinds = jnp.arange(env.batch) % len(positionalexam.KINDS)
@@ -155,7 +154,7 @@ class PositionalEnvironment(Rehearsing):
         trainer = self.trainer
 
         def policy(obs: Observation, _key: Any) -> IntentArrays:
-            return to_intent(obs, trainer._act(state.params, obs))
+            return trainer._intent(state.params, obs)
 
         seed = self.config.exam_seed
         out: dict[str, Any] = {}

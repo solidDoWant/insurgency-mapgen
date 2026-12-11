@@ -22,7 +22,7 @@ from mapgen.sim.curriculum import LEVEL0_MOVEMENT
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Level0State, Observation
 from mapgen.sim.level0exam import exam_config
-from mapgen.sim.trainer import REPLAY_DIR, TrainConfig, Trainer, _State, level0_checkpoint, to_intent
+from mapgen.sim.trainer import REPLAY_DIR, TrainConfig, Trainer, _State, level0_checkpoint
 
 
 class MovementEnvironment:
@@ -83,7 +83,7 @@ class MovementEnvironment:
         entry, self._played = trainer._exam(state, [])
 
         def policy(obs: Observation, _key: Any) -> IntentArrays:
-            return to_intent(obs, trainer._act(state.params, obs))
+            return trainer._intent(state.params, obs)
 
         # The same policy on the same hold-out maps with another seed: how far an exam moves by chance.
         config = trainer.config
