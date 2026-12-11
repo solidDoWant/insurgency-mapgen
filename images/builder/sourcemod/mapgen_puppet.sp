@@ -133,7 +133,7 @@
 // random_seed (64) seeds the spread draw of the shot (SharedRandomFloat). The server's
 // ReadUsercmd (server_srv.so, sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483,
 // 0x366709) sets it for each network command to MD5_PseudoRandom(command_number) & 0x7fffffff and
-// stores it at this offset; a command the plugin queues does the same, so each shot draws its own spread.
+// stores it at this offset; a command of an aim-distance try does the same, so each shot draws its own spread.
 #define USERCMD_RANDOM_SEED 64
 
 #define INS_ATTACK1 (1 << 0)

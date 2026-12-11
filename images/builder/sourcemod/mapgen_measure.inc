@@ -3928,6 +3928,14 @@ int MeasureAimRangeStance(int client)
     return stance >= 0 && stance < sizeof(STANCE_NAMES) ? stance : 0;
 }
 
+// Whether `client` is the measuring puppet in a running aim-distance try, whose commands get their own
+// random seed (CommandSeed) so that each shot draws its own spread.
+bool MeasureAimRangeSeeds(int client)
+{
+    return Measuring() && client == g_measureClient && g_measureState != MEASURE_DONE
+        && g_measureTry < g_measureTries && g_tryRange[g_measureTry];
+}
+
 // Whether the player's iron sights are up.
 bool MeasureAimRangeSights(int client)
 {
