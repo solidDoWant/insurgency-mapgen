@@ -259,3 +259,12 @@ def test_a_per_step_timing_that_does_not_fit_is_reported_before_it_runs(
     err = capsys.readouterr().err
     assert "does not fit" in err
     assert "ran out of device memory" not in err  # it was known before the step ran
+
+
+def test_the_profile_reads_the_region_cache_shared_by_the_runs(tmp_path: Path) -> None:
+    run = tmp_path / "runs" / "one"
+    run.mkdir(parents=True)
+    config_file = run / "config.yaml"
+    assert trainprofile.region_cache_for(TrainConfig(), config_file, None) is None
+    (tmp_path / "runs" / "regions").mkdir()
+    assert trainprofile.region_cache_for(TrainConfig(), config_file, None) == tmp_path / "runs" / "regions"

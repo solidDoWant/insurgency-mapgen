@@ -22,7 +22,7 @@ from mapgen.sim.curriculum import (
     LEVEL0_MOVEMENT,
     LEVEL0_POSITIONAL,
 )
-from mapgen.sim.curriculum_run import train_curriculum
+from mapgen.sim.curriculum_run import shared_region_cache, train_curriculum
 from mapgen.sim.curriculum_trainer import CurriculumRun
 from mapgen.sim.grenadestage import GrenadeEnvironment
 from mapgen.sim.movementstage import MovementEnvironment
@@ -250,3 +250,8 @@ def test_no_stage_compiles_again_after_its_first_checkpoint(tmp_path_factory: py
         for stage in stages
     }
     assert {stage: names for stage, names in again.items() if names} == {}
+
+
+def test_runs_in_one_parent_folder_share_the_default_region_cache(tmp_path: Path) -> None:
+    assert shared_region_cache(tmp_path / "runs" / "a") == shared_region_cache(tmp_path / "runs" / "b")
+    assert shared_region_cache(tmp_path / "runs" / "a") == (tmp_path / "runs" / "regions").resolve()

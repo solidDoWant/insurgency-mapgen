@@ -241,3 +241,29 @@ def test_a_saved_file_of_an_older_version_is_sampled_again(tmp_path: Path) -> No
     assert old != path.read_bytes()
     path.write_bytes(old)
     assert _fresh(tmp_path)[1] == 1
+
+
+def test_a_saved_region_with_a_mesh_loads_identical_and_small(tmp_path: Path) -> None:
+    sources = _sources("a_coop", mesh=_wall(2.5 * STEP))
+    built = sample_regions(sources, 2, 1, holdout=False, held_out=(), cache=tmp_path)
+    assert built[0].sight is not None
+    assert built[0].floors is not None
+    assert built[0].link_floors is not None
+    regions_module.clear_memory()
+    before = regions_module.builds
+    loaded = sample_regions(sources, 2, 1, holdout=False, held_out=(), cache=tmp_path)
+    assert regions_module.builds == before
+    for a, b in zip(built, loaded, strict=True):
+        assert a.sight is not None
+        assert b.sight is not None
+        assert (a.sight.shape, a.sight.dtype) == (b.sight.shape, b.sight.dtype)
+        assert a.sight.tobytes() == b.sight.tobytes()
+        assert a.floors is not None
+        assert b.floors is not None
+        assert a.floors.tobytes() == b.floors.tobytes()
+        assert a.link_floors is not None
+        assert b.link_floors is not None
+        assert a.link_floors.tobytes() == b.link_floors.tobytes()  # NaN positions included
+    (path,) = tmp_path.glob("regions-*.json")
+    sight_bytes = sum(r.sight.size for r in built if r.sight is not None)
+    assert path.stat().st_size < sight_bytes // 2 + 20000  # a text list of ints took 3 bytes per cell
