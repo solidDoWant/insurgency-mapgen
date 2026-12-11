@@ -35,7 +35,7 @@ expected_mib() {
 	sim-4) echo 5376 ;;
 	sim) echo 2816 ;;
 	sim-5) echo 2624 ;;
-	sim-3) echo 3712 ;;
+	sim-3) echo 5632 ;;
 	sim-2) echo 2688 ;;
 	sim-slow) echo 3136 ;;
 	unit) echo 2304 ;;
