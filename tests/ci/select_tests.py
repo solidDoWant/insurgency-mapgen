@@ -1,14 +1,13 @@
 """Which unit tests a pull request needs: the ones that import a changed file, directly or not.
 
 Usage: python3 -m tests.ci.select_tests [BASE]
-       python3 -m tests.ci.select_tests --stage STAGE [BASE]   (the files of a split stage that a pull request runs)
 
 Prints one test file per line. A change under `.tekton/images/` selects the tests in `tests/build`.
 A change to the CI config (`ci.yaml`, `Makefile`, the rest of `.tekton/`, the
 dependency files) selects no test by itself: `tests/ci` checks its consistency and `master` runs the
 rest. A data file selects the tests whose source names it, and the tests that import the Python files
-that sit beside it. The tests of the split stages (`sim`, `solve`, ...) are never listed here: each split stage
-runs the ones that reach a change (`--stage`). The tests in tests/ci always run.
+that sit beside it. The tests of the split stages (`sim`, `solve`, ...) are never listed: those stages
+run only on master. The tests in tests/ci always run.
 """
 
 import fnmatch
@@ -224,15 +223,6 @@ def master_selection(stage: str, changed: list[str]) -> list[str] | None:
     return sorted(f for f in reached_tests(changed) if _in_stage(f, stage))
 
 
-def pull_request_selection(stage: str, changed: list[str]) -> list[str]:
-    """The test files of a split stage that a pull request runs: the ones that reach a changed file.
-
-    Unlike a master run there is no full-run rule: the CI config files select nothing by themselves,
-    as in `affected`, and `master` validates them.
-    """
-    return sorted(f for f in reached_tests(changed) if _in_stage(f, stage))
-
-
 def count_tests(files: list[str]) -> int:
     """How many test functions the files define (a directory counts its test files); parametrized cases count once."""
     total = 0
@@ -273,11 +263,6 @@ if __name__ == "__main__":
         # --master STAGE BASE: `full`, or `selective` and then one test file per line.
         picked = master_selection(args[1], changed_files_since(args[2]))
         print("full" if picked is None else "\n".join(["selective", *picked]))
-        raise SystemExit(0)
-    if args[:1] == ["--stage"]:
-        # --stage STAGE [BASE]: the test files of a split stage that a pull request reaches, one per line.
-        base = args[2] if len(args) > 2 else "origin/master"
-        print("\n".join(pull_request_selection(args[1], changed_files(base))))
         raise SystemExit(0)
     selected = affected(changed_files(next((a for a in args if not a.startswith("--")), "origin/master")))
     if "--workers" in args:
