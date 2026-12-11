@@ -58,6 +58,10 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/mapgen"]
 
+[tool.hatch.build.targets.wheel.force-include]
+# The simulator reads the engine-measured values at import, so an installed mapgen carries the file.
+"tests/fixtures/engine_golden.json" = "mapgen/sim/engine_golden.json"
+
 [tool.uv]
 # The interpreter comes from the Nix dev shell (UV_PYTHON); uv never downloads one.
 python-downloads = "never"
