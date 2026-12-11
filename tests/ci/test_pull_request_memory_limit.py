@@ -28,3 +28,19 @@ def test_gated_pull_request_stages_plan_for_the_dind_limit() -> None:
         found = re.search(r"MEMORY_POD_LIMIT_MIB=(\d+)", command)
         assert found, f"{name}: the pull request command does not tell the memory gate the pod limit"
         assert int(found.group(1)) == limit, name
+
+
+def test_split_stages_of_a_pull_request_run_one_worker_and_budget_a_file_under_the_pod() -> None:
+    stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
+    limit = _dind_limit_mib()
+    checked = 0
+    for name, stage in stages.items():
+        command = stage.get("run-pull-request", "")
+        if "fast-lane.sh" not in command or "fast-lane.sh unit" in command or "fast-lane.sh scripts" in command:
+            continue
+        checked += 1
+        assert "PYTEST_WORKERS=1 " in command, name
+        budget = re.search(r"MEMORY_STAGE_BUDGET_MIB=(\d+)", command)
+        assert budget, name
+        assert int(budget.group(1)) < limit, name
+    assert checked == 9

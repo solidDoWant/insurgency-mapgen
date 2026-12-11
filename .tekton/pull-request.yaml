@@ -43,8 +43,10 @@ spec:
     - pipelineTaskName: report
       serviceAccountName: ci-report
     # Every stage runs inside the dind sidecar's cgroup, so its memory is the memory of all stages
-    # together. A pull request runs the fast lane: only the unit tests that reach a changed file (at
-    # most 4 workers), and the other test stages end at once. 4 GiB is enough for that; a master run
+    # together. A pull request runs the fast lane: the unit tests and the split-stage test files that
+    # reach a changed file, each split stage with 1 worker, and the memory gate plans stages one after
+    # another within 80% of this 4 GiB (MEMORY_POD_LIMIT_MIB in ci.yaml). A stage over 3584 MiB fails
+    # naming its test file; shrink that test, never this limit. A master run
     # (push.yaml) keeps its large pod. The stage logs print their cgroup's memory.peak and a docker
     # stats line every 10 s (scripts/ci/stage-memory.sh). Request == limit (kata). The namespace
     # quota (52Gi) is only a ceiling and does not change.
