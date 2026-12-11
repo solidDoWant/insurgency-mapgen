@@ -163,7 +163,7 @@ One real check on a builder with these lines (total 404 s from submit to the end
 ## Run the check on a log
 
 You need the game log of a measurement run on `fixture_measure` and the weapon class table that the operator returns with it (see [`puppet-protocol.md`](puppet-protocol.md), "Measurement lines").
-- `suppression_sway.WEAPON.LEVEL.median`, `.max` and `.speed`: the sway of a puppet at a held suppression level. `median` is the usual offset of the barrel from the view in degrees, `max` the largest offset, and `speed` the median speed of the offset in degrees per second. The golden file lists them when the plugin logs the sway lines.
+- `suppression_sway.WEAPON.LEVEL.median`, `.max` and `.speed`: the sway of a puppet at a held suppression level. `median` is the usual sway angle in degrees, `max` the largest sway angle, and `speed` the median speed of the sway in degrees per second. They are `pending` until the operator runs the sway tries.
 
 1. Read the measurement lines:
 

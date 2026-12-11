@@ -2756,6 +2756,51 @@
       "name": "suppression_spread.weapon_m4a1.50.0.median",
       "status": "measured",
       "tolerance": 0.001
+    },
+    {
+      "name": "suppression_sway.weapon_m4a1.0.0.max",
+      "reason": "the operator has not run the sway tries yet",
+      "status": "pending"
+    },
+    {
+      "name": "suppression_sway.weapon_m4a1.0.0.median",
+      "reason": "the operator has not run the sway tries yet",
+      "status": "pending"
+    },
+    {
+      "name": "suppression_sway.weapon_m4a1.0.0.speed",
+      "reason": "the operator has not run the sway tries yet",
+      "status": "pending"
+    },
+    {
+      "name": "suppression_sway.weapon_m4a1.100.0.max",
+      "reason": "the operator has not run the sway tries yet",
+      "status": "pending"
+    },
+    {
+      "name": "suppression_sway.weapon_m4a1.100.0.median",
+      "reason": "the operator has not run the sway tries yet",
+      "status": "pending"
+    },
+    {
+      "name": "suppression_sway.weapon_m4a1.100.0.speed",
+      "reason": "the operator has not run the sway tries yet",
+      "status": "pending"
+    },
+    {
+      "name": "suppression_sway.weapon_m4a1.50.0.max",
+      "reason": "the operator has not run the sway tries yet",
+      "status": "pending"
+    },
+    {
+      "name": "suppression_sway.weapon_m4a1.50.0.median",
+      "reason": "the operator has not run the sway tries yet",
+      "status": "pending"
+    },
+    {
+      "name": "suppression_sway.weapon_m4a1.50.0.speed",
+      "reason": "the operator has not run the sway tries yet",
+      "status": "pending"
     }
   ],
   "weapons": {

@@ -49,6 +49,7 @@ def _format(kind: str) -> str:
 
 def test_the_plugin_s_suppression_lines_read_as_the_reader_s_rows() -> None:
     rise, level, spread = _format("suppress"), _format("suppress_level"), _format("suppress_spread")
+    sway = _format("suppress_sway")
     lines = [
         rise % ("fixture_measure", 7, "weapon_m4a1", "open", 16, 0.0, 47.8),
         rise % ("fixture_measure", 7, "weapon_m4a1", "wall", 16, 0.0, 0.0),
@@ -56,6 +57,8 @@ def test_the_plugin_s_suppression_lines_read_as_the_reader_s_rows() -> None:
         level % ("fixture_measure", 7, 3, 1.0, 47.8),
         level % ("fixture_measure", 7, 3, 2.0, 0.0),
         spread % ("fixture_measure", 7, "weapon_m4a1", 50, 1.25),
+        sway % ("fixture_measure", 7, "weapon_m4a1", 100, 9, 0.0, 3.0, 4.0),
+        sway % ("fixture_measure", 7, "weapon_m4a1", 100, 9, 0.5, 0.0, 0.0),
         "mapgen_puppet measure step map=fixture_measure uid=7 name=suppression weapon=weapon_m4a1 status=ok"
         " reason=none tries=3 failed=0",
     ]
@@ -66,6 +69,9 @@ def test_the_plugin_s_suppression_lines_read_as_the_reader_s_rows() -> None:
     assert document["suppression_decay"] == {"tries": 1, "hold": 1.0, "rate": 47.8}
     assert document["suppression_spread"] == [
         {"weapon": "weapon_m4a1", "level": 50.0, "shots": 1, "median": 1.25, "max": 1.25}
+    ]
+    assert document["suppression_sway"] == [
+        {"weapon": "weapon_m4a1", "level": 100.0, "ticks": 2, "median": 2.5, "max": 5.0, "speed": 10.0}
     ]
 
 
@@ -79,6 +85,11 @@ def test_the_suppression_tries_cover_every_pending_suppression_value_of_the_gold
         f"suppression_spread.{weapon}.{float(level)}.{quantity}"
         for level in _numbers("MEASURE_SUPPRESSION_LEVELS")
         for quantity in ("median", "max")
+    }
+    names |= {
+        f"suppression_sway.{weapon}.{float(level)}.{quantity}"
+        for level in _numbers("MEASURE_SUPPRESSION_LEVELS")
+        for quantity in ("median", "max", "speed")
     }
     golden = {entry["name"] for entry in json.loads(GOLDEN.read_text(encoding="utf-8"))["values"]}
     assert {name for name in golden if name.startswith("suppression")} == names
@@ -139,6 +150,25 @@ def test_the_level_is_read_only_after_its_field_falls_as_the_game_s_level_does()
     probe = _function(source, "SuppressionProbe")
     assert 'MeasureFail(client, "level_field");' in probe
     assert "level < MEASURE_SUPPRESSION_PROBE_LEVEL" in probe
+
+
+def test_each_level_gets_a_sway_try_that_holds_the_level_and_fires_nothing() -> None:
+    source = _source()
+    tries = _function(source, "SuppressionAddTries")
+    assert "MEASURE_SUPPRESSION_LEVELS[l], MEASURE_SUPPRESSION_SWAY, weapon" in tries
+    act = _function(source, "SuppressionAct")
+    assert act.index("SuppressionProbe(client, now)") < act.index("SuppressionSwayAct(client, now, map, uid);")
+    sway = _function(source, "SuppressionSwayAct")
+    assert sway.startswith("    int t = g_measureTry;\n    SuppressionSetLevel(client, float(g_tryHeight[t]));")
+    assert "buttons" not in sway
+
+
+def test_a_sway_angle_outside_its_bounds_or_with_a_roll_fails_the_try_instead_of_logging() -> None:
+    sway = _function(_source(), "SuppressionSwayAct")
+    assert "roll != 0.0" in sway
+    assert sway.count("<= MEASURE_SUPPRESSION_SWAY_LIMIT") == 2
+    assert sway.index('MeasureFail(client, "sway_field");') < sway.index("measure suppress_sway")
+    assert 0.0 < _define("MEASURE_SUPPRESSION_SWAY_LIMIT") < 180.0
 
 
 def test_the_image_builds_the_suppression_tries_into_the_plugin() -> None:
