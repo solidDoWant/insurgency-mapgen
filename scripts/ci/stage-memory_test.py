@@ -18,6 +18,8 @@ def run(cgroup: pathlib.Path, *command: str) -> subprocess.CompletedProcess[str]
         "MEMORY_SAMPLE_EVERY": "0",
         "MEMORY_GATE_SETTLE": "0",
         "MEMORY_GATE_DIR": str(cgroup / "gate"),
+        # A real stage's file, inherited from the CI pod, must never receive these runs' lines.
+        "STAGE_TABLE_FILE": str(cgroup / "table.txt"),
     }
     return subprocess.run([str(SCRIPT), "unit", *command], env=env, capture_output=True, text=True)
 
@@ -44,12 +46,17 @@ class StageMemory(unittest.TestCase):
         (self.cgroup / "memory.peak").write_text(f"{2 * 1024 * 1024}\n")
         (self.cgroup / "cpu.stat").write_text("usage_usec 1000000\n")
         table = self.cgroup / "table.txt"
-        os.environ["STAGE_TABLE_FILE"] = str(table)
-        self.addCleanup(os.environ.pop, "STAGE_TABLE_FILE")
         result = run(self.cgroup, "true")
         line = "::: stage-table: unit wall 0 s, cpu 0 s, peak 2 MiB"
         self.assertIn(line, result.stdout)
         self.assertEqual(table.read_text(), line + "\n")
+
+    def test_a_run_never_writes_to_the_table_file_of_the_environment_it_started_in(self) -> None:
+        real = self.cgroup / "real-stage.table"
+        os.environ["STAGE_TABLE_FILE"] = str(real)
+        self.addCleanup(os.environ.pop, "STAGE_TABLE_FILE")
+        run(self.cgroup, "true")
+        self.assertFalse(real.exists())
 
     def test_gives_the_command_a_thread_budget(self) -> None:
         result = run(self.cgroup, "sh", "-c", 'echo "$OMP_NUM_THREADS $OPENBLAS_NUM_THREADS $XLA_FLAGS"')
