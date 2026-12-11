@@ -48,8 +48,11 @@ class AimEnvironment(Rehearsing):
     def __init__(self, config: TrainConfig) -> None:
         self._scripted = ScriptedReference()
         self.config = config
+        # The stage's own trainer clones for `aim_bc_steps`, so its `bc_steps` is that count.
+        cloning = 4 * config.bc_steps if config.aim_bc_steps is None else config.aim_bc_steps
+        own = config.model_copy(update={"bc_steps": cloning})
         with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "config.yaml").write_text(config.model_dump_json(), encoding="utf-8")
+            (Path(folder) / "config.yaml").write_text(own.model_dump_json(), encoding="utf-8")
             self.trainer = Trainer(Path(folder), lr_decay=config.aim_lr_decay_iterations)
         self.train_config = aimexam.aim_config(self.trainer.env)
         # One compiled reset per iteration: run eagerly, the setup's draws dispatch op by op on the host.
@@ -68,7 +71,21 @@ class AimEnvironment(Rehearsing):
         return drawn
 
     def start(self, checkpoint: bytes | None) -> _State:
-        return stage_start(self.trainer, "aim", checkpoint)
+        return stage_start(self.trainer, "aim", checkpoint, self.warm_start)
+
+    def warm_start(self, params: Any) -> Any:
+        """`params` after `aim_bc_steps` cloning steps on the scripted teacher's episodes of every target kind: the
+        stages before aim never show a target, so aim learns to turn to it and fire by cloning, as movement
+        learns to walk the route. A stage resumed from its own checkpoint skips this (`stage_start`)."""
+        trainer = self.trainer
+        steps = trainer.config.bc_steps
+        if steps == 0:
+            return params
+        # The trainer's own cloning: scripted episodes, then rounds on the policy's own states.
+        cloned, _, _ = trainer.train_steps(_State(params, trainer.bc_optimizer.init(params), 0), self.base, steps)
+        # The cloning data and programs are of no use to PPO, which reads none of them.
+        trainer._release_cloning_data()
+        return cloned.params
 
     def step(self, state: _State, step: int) -> _State:
         key = jax.random.fold_in(self.base, step)
