@@ -334,7 +334,7 @@ def test_a_batched_stage_stops_at_each_logged_step_and_logs_its_samples_per_seco
     CurriculumTrainer(tmp_path, {"one": env}, stages=(_stage("one", cap=11),), checkpoint_every=4, log_every=3).run()
     assert env.calls == [3, 1, 2, 2, 1, 2]  # to step 3 (log), 4 (checkpoint), 6 (log), 8 (both), 9, 11 (cap)
     lines = [json.loads(line) for line in (tmp_path / "timing.jsonl").read_text().splitlines()]
-    timing = [line for line in lines if line.get("phase") != "setup"]
+    timing = [line for line in lines if "phase" not in line]
     assert [line["step"] for line in timing] == [3, 4, 6, 8, 9, 11]
     assert [line["stage"] for line in lines if line.get("phase") == "setup"] == ["one"]
     assert all(line["samples_per_second"] > 0 for line in timing)
@@ -704,3 +704,37 @@ def test_run_files_are_written_without_a_visible_partial_state(tmp_path: Path, m
     assert target.read_bytes() == b'{"new": 2}'
     assert not direct
     assert not (tmp_path / "exams.json.tmp").exists()
+||||||| parent of f55c856f (feat(sim): time each part of a checkpoint in timing.jsonl)
+
+def test_each_checkpoint_writes_the_seconds_of_its_parts_and_of_the_steps_after_it(tmp_path: Path) -> None:
+    env = Batched([0.5, 0.75, 0.9375, 0.875, 0.90625])
+    CurriculumTrainer(tmp_path, {"one": env}, stages=(_stage("one", cap=11),), checkpoint_every=4, log_every=3).run()
+    lines = [json.loads(line) for line in (tmp_path / "timing.jsonl").read_text().splitlines()]
+    checkpoints = [line for line in lines if line.get("phase") == "checkpoint"]
+    assert [line["step"] for line in checkpoints] == [4, 8, 11]
+    for line in checkpoints:
+        assert {"save_seconds", "exam_seconds", "write_seconds"} <= line.keys()
+        assert all(line[k] >= 0 for k in line if k.endswith("_seconds"))
+    after = [line for line in lines if line.get("phase") == "after_checkpoint"]
+    assert [line["step"] for line in after] == [6, 9]  # the steps that follow the checkpoints at 4 and 8
+    assert [line["steps"] for line in after] == [2, 1]
+
+
+def test_a_run_that_does_not_log_writes_no_checkpoint_timing(tmp_path: Path) -> None:
+    CurriculumTrainer(
+        tmp_path, {"one": Synthetic([0.5, 0.75, 0.9375])}, stages=(_stage("one", cap=6),), checkpoint_every=3
+    ).run()
+    assert not (tmp_path / "timing.jsonl").exists() or "checkpoint" not in (tmp_path / "timing.jsonl").read_text()
+
+
+def test_the_run_page_reads_the_step_times_and_skips_the_checkpoint_timing_lines(tmp_path: Path) -> None:
+    from mapgen.report import site  # noqa: PLC0415
+
+    rows = [
+        {"step": 4, "time": 100.0},
+        {"phase": "checkpoint", "step": 4, "time": 250.0, "exam_seconds": 9.0},
+        {"phase": "after_checkpoint", "step": 6, "time": 260.0, "seconds": 5.0, "steps": 2},
+        {"step": 6, "time": 101.0},
+    ]
+    (tmp_path / "timing.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    assert site.timing(tmp_path) == {4: 100.0, 6: 101.0}

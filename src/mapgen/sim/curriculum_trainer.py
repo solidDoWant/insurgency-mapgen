@@ -55,7 +55,8 @@ import json
 import re
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final, Protocol
@@ -164,6 +165,45 @@ class CurriculumRun:
     def passed(self) -> bool:
         """The verdict: every stage ran and none failed."""
         return self.stopped is None and not self.failed
+
+
+def _progress(
+    decl: StageDeclaration,
+    exams: list[dict[str, Any]],
+    best: dict[str, Any] | None,
+    result: StageResult,
+    window: tuple[int, int] | None,
+) -> dict[str, Any]:
+    """The status entry's fields after an exam: the pass, the plateau, the best checkpoint and what was not measured."""
+    margin = None if best is None else decl.rank(best, exams[0])
+    return {
+        "passed": result.passed,
+        "plateaued": result.plateaued,
+        "plateau_from": None if window is None else window[0],
+        "plateau_to": None if window is None else window[1],
+        "plateau_flat": _plateau_flat(decl, exams),
+        "plateau_window": decl.plateau_window,
+        "rule_results": [] if best is None else decl.rule_results(best, exams[0]),
+        "capped": result.capped,
+        "collapsed": result.collapsed,
+        "checkpoint": result.best,
+        "best_checkpoint": result.best,
+        "margin": None if margin is None else round(margin, 6),
+        "learning": _learning(decl, exams, best),
+        "not_measured": [] if best is None else decl.not_measured(best),
+        "not_used": decl.not_used(),
+        "checkpoints": [int(e["step"]) for e in exams],
+    }
+
+
+@contextmanager
+def _timed(parts: dict[str, float], name: str) -> Iterator[None]:
+    """Add the seconds the block takes to `parts[name]`."""
+    began = time.monotonic()
+    try:
+        yield
+    finally:
+        parts[name] = time.monotonic() - began
 
 
 def checkpoint_path(run_dir: Path, step: int) -> Path:
@@ -339,6 +379,7 @@ class CurriculumTrainer:
             raise CurriculumError("rehearsal_share must be at least 0 and below 1")
         self.rehearsal_share = rehearsal_share
         self._saved = 0
+        self._after_checkpoint = False  # the next steps are the first after a checkpoint
         self._episodes = 0
         # Environment steps since the last logged line and its time, for the line's samples per second.
         self._samples = 0
@@ -384,6 +425,16 @@ class CurriculumTrainer:
             self.heartbeat.update(phase, step)
         self._samples, self._since = 0, time.monotonic()
 
+    def _log_timing(self, decl: StageDeclaration, step: int, phase: str, **parts: float) -> None:
+        """Append the seconds of each part of a checkpoint (`phase` "checkpoint") or of the steps right after it
+        (`after_checkpoint`) to `timing.jsonl`, when the run logs steps. The readers of the logged steps skip them."""
+        if self.log_every is None:
+            return
+        line = {"phase": phase, "stage": decl.name, "step": step, "time": round(time.time(), 3)}
+        line.update({k: round(v, 3) if isinstance(v, float) else v for k, v in parts.items()})
+        with (self.run_dir / TIMING_NAME).open("a", encoding="utf-8") as out:
+            out.write(json.dumps(line, sort_keys=True) + "\n")
+
     def _log_setup(self, decl: StageDeclaration, step: int, seconds: float) -> None:
         """Append the parts of the setup (`mapgen.sim.setuptiming`) as `setup` lines with a `part` key to
         `timing.jsonl`, and, when the run logs steps, the stage's own total (the readers of the log steps skip them)."""
@@ -408,6 +459,7 @@ class CurriculumTrainer:
     ) -> tuple[Any, int]:
         """The state after the next steps and their count: one step, or, when the environment runs several
         in one call, every step up to the next logged step, checkpoint or the cap. Counts their episodes."""
+        began = time.monotonic()
         if hasattr(env, "steps"):
             ahead = [self.checkpoint_every - local % self.checkpoint_every, decl.step_cap - local]
             if self.log_every is not None:
@@ -416,6 +468,9 @@ class CurriculumTrainer:
             state = env.steps(state, step, count)
         else:
             count, state = 1, env.step(state, step)
+        if self._after_checkpoint:
+            self._log_timing(decl, step + count, "after_checkpoint", seconds=time.monotonic() - began, steps=count)
+            self._after_checkpoint = False
         self._episodes += getattr(env, "episodes", 0)
         self._samples += getattr(env, "samples", 0)
         return state, count
@@ -482,8 +537,15 @@ class CurriculumTrainer:
             state, exams, entry, local = self._begin(decl, env, start, step, origin=origin, begun=begun)
             self._rehearse(decl, env, entry)
         self._log_setup(decl, step, time.monotonic() - began)
+        after_checkpoint = False
         while True:
+            advanced = time.monotonic()
             state, count = self._advance(decl, env, state, step, local)
+            if after_checkpoint:
+                self._log_timing(
+                    decl, step + count, "after_checkpoint", seconds=time.monotonic() - advanced, steps=count
+                )
+                after_checkpoint = False
             step += count
             local += count
             capped = local >= decl.step_cap
@@ -492,14 +554,8 @@ class CurriculumTrainer:
                 self._log(decl, env, step, local)
             if not checkpoint:
                 continue
-            self._save(env, state, step)
-            exam = {**env.exam(state), "stage": decl.name, "step": step}
-            # The record plays the exam again and compiles; it goes before the log line, so the line holds the
-            # compiles of its own checkpoint.
-            if hasattr(env, "record"):
-                env.record(state, step, self.run_dir)
-            if self.log_every is not None:
-                self._log(decl, env, step, local, exam)
+            parts: dict[str, float] = {}
+            exam = self._checkpoint(decl, env, state, step, local, parts=parts)
             exams.append(exam)
             self.exams.append(exam)
             best = best_exam(decl, exams)
@@ -515,58 +571,73 @@ class CurriculumTrainer:
                 window,
                 collapsed,
             )
-            margin = None if best is None else decl.rank(best, exams[0])
-            entry.update(
-                {
-                    "passed": passed,
-                    "plateaued": result.plateaued,
-                    "plateau_from": None if window is None else window[0],
-                    "plateau_to": None if window is None else window[1],
-                    "plateau_flat": _plateau_flat(decl, exams),
-                    "plateau_window": decl.plateau_window,
-                    "rule_results": [] if best is None else decl.rule_results(best, exams[0]),
-                    "capped": capped,
-                    "collapsed": collapsed,
-                    "checkpoint": result.best,
-                    "best_checkpoint": result.best,
-                    "margin": None if margin is None else round(margin, 6),
-                    "learning": _learning(decl, exams, best),
-                    "not_measured": [] if best is None else decl.not_measured(best),
-                    "not_used": decl.not_used(),
-                    "checkpoints": [int(e["step"]) for e in exams],
-                }
-            )
+            entry.update(_progress(decl, exams, best, result, window))
             done = capped or (not self.run_to_cap and (result.advances or collapsed))
             if done and result.advances:
-                result = self._forget(decl, result, entry)
-            if done and entry.get("forgot"):
-                entry["state"] = "failed"
-                entry["result"] = "failed, forgot " + ", ".join(entry["forgot"])
-            elif done and result.advances:
-                entry["state"] = "passed"
-                entry["result"] = (
-                    "passed, plateaued"
-                    if result.plateaued
-                    else "passed, stopped at best checkpoint after collapse"
-                    if collapsed
-                    else "capped, not plateaued"
-                )
-            elif done:
-                entry["state"] = "failed"
-                entry["result"] = (
-                    "failed, collapsed"
-                    if collapsed
-                    else "failed, plateaued"
-                    if result.plateaued
-                    else "failed, capped, not plateaued"
-                )
-            self._write(decl.name, step)
+                with _timed(parts, "retention_seconds"):
+                    result = self._forget(decl, result, entry)
+            if done:
+                self._label(entry, result, collapsed)
+            with _timed(parts, "write_seconds"):
+                self._write(decl.name, step)
+            self._log_timing(decl, step, "checkpoint", **parts)
             if done:
                 return result, step
+            self._after_checkpoint = True
             self._saved += 1
             limit = self.stop_after_checkpoints
             if self.stop.is_set() or (limit is not None and self._saved >= limit):
                 raise _Stopped
+
+    def _checkpoint(
+        self,
+        decl: StageDeclaration,
+        env: StageEnvironment,
+        state: Any,
+        step: int,
+        local: int,
+        *,
+        parts: dict[str, float],
+    ) -> dict[str, Any]:
+        """Save the checkpoint, run its exam and write its replay records and log line; the seconds of each go
+        to `parts`."""
+        with _timed(parts, "save_seconds"):
+            self._save(env, state, step)
+        with _timed(parts, "exam_seconds"):
+            exam = {**env.exam(state), "stage": decl.name, "step": step}
+        # The record plays the exam again and compiles; it goes before the log line, so the line holds the
+        # compiles of its own checkpoint.
+        if hasattr(env, "record"):
+            with _timed(parts, "record_seconds"):
+                env.record(state, step, self.run_dir)
+        if self.log_every is not None:
+            self._log(decl, env, step, local, exam)
+        return exam
+
+    @staticmethod
+    def _label(entry: dict[str, Any], result: StageResult, collapsed: bool) -> None:
+        """Set the final state and the result text of a stage that has ended."""
+        if entry.get("forgot"):
+            entry["state"] = "failed"
+            entry["result"] = "failed, forgot " + ", ".join(entry["forgot"])
+        elif result.advances:
+            entry["state"] = "passed"
+            entry["result"] = (
+                "passed, plateaued"
+                if result.plateaued
+                else "passed, stopped at best checkpoint after collapse"
+                if collapsed
+                else "capped, not plateaued"
+            )
+        else:
+            entry["state"] = "failed"
+            entry["result"] = (
+                "failed, collapsed"
+                if collapsed
+                else "failed, plateaued"
+                if result.plateaued
+                else "failed, capped, not plateaued"
+            )
 
     def _forget(self, decl: StageDeclaration, result: StageResult, entry: dict[str, Any]) -> StageResult:
         """Record the retention exams of a stage that advances; a stage that forgot an earlier one has not passed."""
