@@ -335,6 +335,17 @@ def test_the_same_view_error_is_on_target_near_and_off_target_far() -> None:
     assert aimexam.fire_on_target(_shots_trace(2.0, 3000.0)) == 0.0
 
 
+def test_the_aim_error_on_the_bullets_moves_a_shot_off_the_view() -> None:
+    size = float(np.degrees(np.arctan2(aimexam.HIT_BOX_RADIUS, 1000.0)))
+    steps = 6
+    # A view dead on the target, with an error of two hit boxes on the bullets: a miss. Its opposite cancels a
+    # view that is off by the same angle: a hit.
+    on_view = _shots_trace(0.0)._replace(error=np.tile([2.0 * size, 0.0], (steps, 1, 1)))
+    cancelled = _shots_trace(2.0 * size)._replace(error=np.tile([-2.0 * size, 0.0], (steps, 1, 1)))
+    assert aimexam.fire_on_target(on_view) == 0.0
+    assert aimexam.fire_on_target(cancelled) == 1.0
+
+
 def test_only_steps_with_the_trigger_held_and_the_target_in_sight_count_as_shots() -> None:
     assert aimexam.fire_on_target(_shots_trace(0.0, fire=False)) is None
     assert aimexam.fire_on_target(_shots_trace(0.0, in_sight=False)) is None
