@@ -23,7 +23,7 @@ from mapgen.sim.level1env import (
     sample_episode,
 )
 from mapgen.sim.limits import SHARE_DELAY
-from mapgen.sim.settings import ROUND_SERVER, HealthNoise
+from mapgen.sim.settings import ROUND_SERVER, HealthNoise, PositionNoise
 from tests.sim.test_level1env import _region_map, _tables
 
 MANY, RESPAWNS = 1, 2
@@ -338,6 +338,31 @@ def test_a_dead_bot_reads_no_health() -> None:
     env = _env(MANY)
     _kill_first_learner(env)
     assert (np.asarray(env.observation().health)[:, 0] == 0.0).all()
+
+
+def _remembered_error(seconds_ago: float, noise: PositionNoise | None) -> np.ndarray[Any, Any]:
+    """The error of the position a learner remembers of an enemy it saw `seconds_ago` ago, over several seeds."""
+    errors = []
+    for seed in range(40):
+        env = _env(MANY, seed, position_noise=noise)
+        enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
+        env.play(None, seconds=4.0)
+        _forget(env)
+        here = np.asarray(env.observation().position)[:, 0]
+        _look(env, 0, enemy, (10.0, 20.0, 30.0), tick=env.batch.tick - round(seconds_ago / TICK))
+        obs = env.observation()
+        slot = int(np.flatnonzero(np.asarray(obs.enemy_known)[0, 0])[0])
+        errors.append(np.asarray(obs.enemy_position)[:, 0, slot] - (np.array([10.0, 20.0, 30.0]) - here))
+    return np.asarray(errors)
+
+
+def test_a_remembered_enemy_position_is_exact_without_the_switch_and_less_exact_the_longer_ago_with_it() -> None:
+    assert np.all(_remembered_error(3.0, None) == 0.0)
+    noise = PositionNoise(near=1.0, per_range=0.0, per_second_unseen=5.0)
+    recent = np.std(_remembered_error(0.5, noise))
+    old = np.std(_remembered_error(3.0, noise))
+    assert 0.6 * (1.0 + 5.0 * 0.5) < recent < 1.5 * (1.0 + 5.0 * 0.5)
+    assert 0.6 * (1.0 + 5.0 * 3.0) < old < 1.5 * (1.0 + 5.0 * 3.0)
 
 
 def _hear(env: Level1Env, listener: int, *, heard_at: float, bearing: float, distance: float) -> None:

@@ -65,7 +65,7 @@ from mapgen.sim.map import SimMap, SimStage, SimZone
 from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource, sample_regions
-from mapgen.sim.settings import ROUND_SERVER, GameSettings, HealthNoise, Level0Knobs, sample_settings
+from mapgen.sim.settings import ROUND_SERVER, GameSettings, HealthNoise, Level0Knobs, PositionNoise, sample_settings
 from mapgen.sim.skill_params import SkillParams
 
 LEARNER_TEAM, OPPONENT_TEAM = 2, 3
@@ -113,6 +113,9 @@ class Level1Config:
     settings: GameSettings = ROUND_SERVER
     # When set, the health in the observation is a belief (`mapgen.sim.settings.HealthNoise`); off, the true value.
     health_noise: HealthNoise | None = None
+    # When set, the enemy positions the bots observe carry an error (`mapgen.sim.settings.PositionNoise`) that
+    # also grows with the seconds since the enemy was last seen; off, the last seen position is exact.
+    position_noise: PositionNoise | None = None
 
     def __post_init__(self) -> None:
         if self.learners < 1 or self.opponents_count < 1 or self.rounds < 1:
@@ -388,7 +391,9 @@ class Level1Env:
         if self.config.opponents == "goals":
             # The opponents are given goals like the learners, by `set_opponent_action`.
             teams[OPPONENT_TEAM] = JaxTeam(functools.partial(_learners, (ids, centers, level0)), learner_init, params)
-        return JaxPolicies(sim, teams, [int(a.id) for a in ordered], fire_perception=True)
+        return JaxPolicies(
+            sim, teams, [int(a.id) for a in ordered], fire_perception=True, position_noise=self.config.position_noise
+        )
 
     @property
     def time(self) -> float:
@@ -505,6 +510,12 @@ class Level1Env:
         position = np.asarray(self.batch.state["positions"])[:, players]
         relative = np.where(known[..., None], where - position[:, :, None, :], 0.0)
         ago = np.where(known, (now - last) * TICK, 0.0)
+        noise = self.config.position_noise
+        if noise is not None:
+            # The error is tight in sight and grows with the range and with the seconds since the sighting.
+            rng = np.random.default_rng(np.random.SeedSequence([self.seed, 2, now]))
+            sd = noise.near + noise.per_range * np.linalg.norm(relative, axis=-1) + noise.per_second_unseen * ago
+            relative = np.where(known[..., None], relative + sd[..., None] * rng.standard_normal(relative.shape), 0.0)
         return {
             "enemy_position": jnp.asarray(relative.astype(np.float32)),
             "enemy_seen_ago": jnp.asarray(ago.astype(np.float32)),
