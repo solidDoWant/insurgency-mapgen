@@ -10,7 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import level0env
-from mapgen.sim.hullfield import HULL_HALF_WIDTH, STANCE_HEIGHTS, build_field, hull_moves, players_move
+from mapgen.sim.hullfield import HULL_HALF_WIDTH, STANCE_HEIGHTS, build_field, hull_moves, players_fall, players_move
 from mapgen.sim.jaxmotor import idle_intents
 from tests.sim.test_hullfield import GROUND, _boxes
 
@@ -213,3 +213,81 @@ def test_a_living_target_blocks_the_learner() -> None:
 def test_a_dead_target_does_not_block_the_learner() -> None:
     _, dead = _gaps_after_walking_into_the_target()
     assert np.all(dead < 2 * HULL_HALF_WIDTH - 1.0)
+
+
+def _floor_world(floors: list[float]) -> Callable[[jax.Array, jax.Array], jax.Array]:
+    """A world in which each bot's floor is `floors[i]` wherever it goes."""
+
+    def world(starts: jax.Array, ends: jax.Array) -> jax.Array:
+        return ends.at[..., 2].set(jnp.array([floors], jnp.float32))
+
+    return world
+
+
+def _drop(units: list[float]) -> Callable[[int, jax.Array, jax.Array], jax.Array]:
+    """A fall in which bot i drops `units[i]` in the step, or lands on its floor if that is nearer."""
+
+    def air_height(i: int, z: jax.Array, floor: jax.Array) -> jax.Array:
+        return jnp.maximum(z - units[i], floor)
+
+    return air_height
+
+
+def test_a_bot_falling_onto_an_enemys_head_lands_on_it() -> None:
+    # The bot is 5 units over the enemy's head, over a floor far below, and drops 80 units in the step.
+    here = jnp.array([[[10.0, 0.0, STAND + 5.0], [0.0, 0.0, 0.0]]], jnp.float32)
+    places, floors = players_fall(
+        here,
+        here,
+        jnp.full((1, 2), STAND, jnp.float32),
+        jnp.array([[2, 3]]),
+        jnp.ones((1, 2), jnp.bool_),
+        world=_floor_world([-200.0, 0.0]),
+        air_height=_drop([80.0, 80.0]),
+        falls=jnp.array([[True, False]]),
+    )
+    np.testing.assert_allclose(np.asarray(floors[0]), [STAND, 0.0])
+    np.testing.assert_allclose(np.asarray(places[0, 0, :2]), [10.0, 0.0])
+
+
+def test_a_bot_falling_onto_an_enemy_who_falls_too_lands_on_his_head_where_his_fall_ends() -> None:
+    # Both fall at once. The enemy, moved first, drops 40 units to 160, so his head ends at 160 + STAND; the bot
+    # above him drops 120 units from 280, past that height, and lands on his head there.
+    here = jnp.array([[[0.0, 0.0, 200.0], [10.0, 0.0, 280.0]]], jnp.float32)
+    places, floors = players_fall(
+        here,
+        here,
+        jnp.full((1, 2), STAND, jnp.float32),
+        jnp.array([[2, 3]]),
+        jnp.ones((1, 2), jnp.bool_),
+        world=_floor_world([-500.0, -500.0]),
+        air_height=_drop([40.0, 120.0]),
+        falls=jnp.array([[True, True]]),
+    )
+    np.testing.assert_allclose(np.asarray(floors[0]), [-500.0, 160.0 + STAND])
+    np.testing.assert_allclose(np.asarray(places[0, 1, :2]), [10.0, 0.0])
+
+
+def test_a_falling_bot_an_enemy_holds_blocks_later_bots_at_the_height_its_fall_ends() -> None:
+    # Bot 0 falls from 100 and walks at an enemy standing on a ledge at 60; the world turns its move into him, so
+    # it is held at its start and falls 80 units to 20 there. Bot 2, the enemy's teammate, then walks under
+    # that start: its box (0 to STAND) would overlap bot 0's at 20, so it is held, though bot 0's start box
+    # (100 up) is clear of it.
+    def world(starts: jax.Array, ends: jax.Array) -> jax.Array:
+        return _floor_world([0.0, 60.0, 0.0])(starts, ends.at[:, 0, 0].add(20.0))
+
+    here = jnp.array([[[0.0, 0.0, 100.0], [40.0, 0.0, 60.0], [-80.0, 0.0, 0.0]]], jnp.float32)
+    ends = jnp.array([[[20.0, 0.0, 100.0], [40.0, 0.0, 60.0], [-20.0, 0.0, 0.0]]], jnp.float32)
+    places, floors = players_fall(
+        here,
+        ends,
+        jnp.full((1, 3), STAND, jnp.float32),
+        jnp.array([[2, 3, 3]]),
+        jnp.ones((1, 3), jnp.bool_),
+        world=world,
+        air_height=_drop([80.0, 80.0, 80.0]),
+        falls=jnp.array([[True, False, False]]),
+    )
+    np.testing.assert_allclose(np.asarray(places[0, 0, :2]), [0.0, 0.0])
+    np.testing.assert_allclose(np.asarray(floors[0, 0]), 0.0)
+    np.testing.assert_allclose(np.asarray(places[0, 2]), [-80.0, 0.0, 0.0])

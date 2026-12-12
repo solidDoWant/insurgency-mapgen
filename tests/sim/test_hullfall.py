@@ -13,7 +13,16 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level0env
-from mapgen.sim.hullfield import FATAL_DROP, GRAVITY, STANCE_HEIGHTS, build_field, fall_damage, fall_step, hull_move
+from mapgen.sim.hullfield import (
+    FATAL_DROP,
+    GRAVITY,
+    HULL_HALF_WIDTH,
+    STANCE_HEIGHTS,
+    build_field,
+    fall_damage,
+    fall_step,
+    hull_move,
+)
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.regions import RegionSource
 from tests.sim.test_hull_clip import SIDE, SPACING, _box_mesh
@@ -128,6 +137,8 @@ class _Walk(NamedTuple):
     lost: np.ndarray
     links: np.ndarray
     xs: np.ndarray
+    enemy: np.ndarray
+    ys: np.ndarray
 
 
 def _walk(
@@ -159,7 +170,7 @@ def _walk(
         position = position.at[:, 1].set(jnp.array(enemy, jnp.float32))
     state = state._replace(motors=state.motors._replace(position=position))
     stepper = jax.jit(level0env.step)
-    heights, speeds, lost, links, xs = [], [], [], [], []
+    heights, speeds, lost, links, xs, enemies, ys = [], [], [], [], [], [], []
     for k in range(steps):
         action = level0env.scripted_policy(obs, jax.random.key(k))
         action = action._replace(move_point=jnp.tile(jnp.array(goal, jnp.float32), (2, 1)))
@@ -167,17 +178,27 @@ def _walk(
         state, obs = result.state, result.observation
         heights.append(np.asarray(state.motors.position)[0, 0, 2])
         xs.append(np.asarray(state.motors.position)[0, 0, 0])
+        ys.append(np.asarray(state.motors.position)[0, 0, 1])
+        enemies.append(np.asarray(state.motors.position)[0, 1])
         if falling:
             speeds.append(np.asarray(state.fall_speed)[0, 0])
             lost.append(np.asarray(state.fall_lost)[0, 0])
         if ladder:
             links.append(np.asarray(state.climb_link)[0, 0])
-    return _Walk(np.array(heights), np.array(speeds), np.array(lost), np.array(links), np.array(xs))
+    return _Walk(
+        np.array(heights),
+        np.array(speeds),
+        np.array(lost),
+        np.array(links),
+        np.array(xs),
+        np.array(enemies),
+        np.array(ys),
+    )
 
 
 def test_a_learner_that_walks_off_a_ledge_falls_over_ticks_and_pays_the_engines_damage() -> None:
     dt = level0env.Level0Config().dt
-    heights, speeds, lost, _, _ = _walk(True)
+    heights, speeds, lost = _walk(True)[:3]
     first = int(np.argmax(heights < PLATEAU - 1e-3))
     assert heights[first] < PLATEAU - 1e-3
     # From rest, a fall of PLATEAU units takes sqrt(2 * PLATEAU / GRAVITY) seconds: the tick after that is the landing.
@@ -209,22 +230,38 @@ def test_an_enemy_far_below_does_not_hold_a_falling_learner() -> None:
     free = _walk(True, enemy=AWAY, steps=40)
     below = _walk(True, enemy=ENEMY_BELOW, steps=40)
     first = int(np.argmax(free.heights < PLATEAU - 1e-3))
-    landed = first + int(np.argmin(free.speeds[first:] > 0.0))
-    # Through the whole fall the learner moves as it does with no enemy near, over the enemy's head.
-    np.testing.assert_allclose(below.xs[: landed - 1], free.xs[: landed - 1], atol=1e-3)
-    np.testing.assert_allclose(below.heights[:landed], free.heights[:landed], atol=1e-3)
-    assert np.all(below.heights[first:landed] > 0.0)
+    # While the learner's box is clear of the enemy's at the start and the end of the step, it moves as it does
+    # with no enemy near, over the enemy's head.
+    clear = int(np.argmax(free.heights < STANCE_HEIGHTS[0]))
+    assert clear > first
+    np.testing.assert_allclose(below.xs[:clear], free.xs[:clear], atol=1e-3)
+    np.testing.assert_allclose(below.heights[:clear], free.heights[:clear], atol=1e-3)
+    # The step that would drop it into his box ends on his head instead.
+    assert below.heights[clear] == pytest.approx(STANCE_HEIGHTS[0], abs=1e-3)
 
 
-def test_an_enemy_at_the_learners_height_holds_it_after_it_lands() -> None:
+def test_a_learner_falling_over_an_enemy_lands_on_his_head_and_never_ends_a_step_inside_his_box() -> None:
+    below = _walk(True, enemy=ENEMY_BELOW, steps=40)
+    over_him = np.all(
+        np.abs(below.enemy[:, :2] - np.stack([below.xs, below.ys], axis=-1)) < 2 * HULL_HALF_WIDTH, axis=-1
+    )
+    reach = (below.heights < below.enemy[:, 2] + STANCE_HEIGHTS[0] - 1e-3) & (
+        below.enemy[:, 2] < below.heights + STANCE_HEIGHTS[0]
+    )
+    inside = over_him & reach
+    assert not np.any(inside)
+    assert np.any(over_him & (below.heights > below.enemy[:, 2] + STANCE_HEIGHTS[0] - 1e-3))
+
+
+def test_a_learner_that_falls_onto_an_enemy_stands_on_his_head_while_he_stays() -> None:
     free = _walk(True, enemy=AWAY, steps=40)
     held = _walk(True, enemy=ENEMY_BELOW, steps=40)
     first = int(np.argmax(free.heights < PLATEAU - 1e-3))
     landed = first + int(np.argmin(free.speeds[first:] > 0.0))
-    assert held.heights[landed] == pytest.approx(0.0, abs=1e-3)
-    # On the ground the enemy blocks it for some ticks, and it ends behind where the free learner is.
-    assert np.any(np.diff(held.xs[landed + 1 : landed + 6]) == 0.0)
-    assert held.xs[landed + 3] < free.xs[landed + 3] - 1.0
+    assert held.heights[landed] == pytest.approx(STANCE_HEIGHTS[0], abs=1e-3)
+    # The enemy has not moved yet: it keeps standing on his head, with no fall speed to pay damage for.
+    assert held.heights[landed + 1] == pytest.approx(STANCE_HEIGHTS[0], abs=1e-3)
+    assert held.lost[-1] < free.lost[-1]
 
 
 def test_a_learner_that_climbs_down_a_ladder_takes_no_fall_damage() -> None:
