@@ -116,7 +116,7 @@ def test_the_commander_knobs_are_inputs_of_the_observation() -> None:
     assert obs.knobs.shape == (2, len(KNOB_NAMES))
     assert np.allclose(np.asarray(obs.knobs[0]), env.episode.knobs.vector())
     assert obs.skill.shape == (2, 3)
-    assert obs.enemy_skill.shape == (2, 3)
+    assert "enemy_skill" not in obs._fields
 
 
 def _full(value: float, dtype: Any) -> Any:
@@ -458,3 +458,40 @@ def test_the_recent_fire_of_the_commander_is_one_amount_per_area_and_absent_when
     fire = np.asarray(env.observation().recent_fire)
     assert fire.shape == (CONFIG.rounds, len(_sim().areas))
     assert np.all(fire >= 0.0)
+
+
+def _moved_env(**knobs: float) -> Level2Env:
+    env = Level2Env(_sim(), _pinned(**knobs), 4)
+    for _ in range(8):
+        env.step(_walker)
+    return env
+
+
+def test_the_commander_sees_where_its_bots_were_a_report_delay_ago() -> None:
+    now = _moved_env()
+    late = _moved_env(report_delay=5.0)
+    assert not np.array_equal(np.asarray(now.observation().position), np.asarray(late.observation().position))
+    fresh = np.asarray(now.observation().position)
+    assert np.allclose(fresh, now.batch.positions[:, :3])
+    assert np.array_equal(np.asarray(now.observation().area), now.batch.area_ids[:, :3])
+
+
+def test_a_lost_report_leaves_the_commander_the_last_position_it_got() -> None:
+    env = Level2Env(_sim(), _pinned(report_drop=1.0), 4)
+    for _ in range(6):
+        env.step(_walker)
+    obs = env.observation()
+    assert (np.asarray(obs.area) == -1).all()
+    assert (np.asarray(obs.position) == 0.0).all()
+
+
+def test_a_moved_bot_changes_the_observation_only_through_a_report() -> None:
+    quiet, moved = Level2Env(_sim(), _pinned(report_drop=1.0), 4), Level2Env(_sim(), _pinned(report_drop=1.0), 4)
+    positions = np.array(moved.batch.state["positions"])
+    positions[:, :3] += 500.0
+    moved.batch.state["positions"] = (
+        jnp.asarray(positions) if not isinstance(moved.batch.state["positions"], np.ndarray) else positions
+    )
+    a, b = quiet.observation(), moved.observation()
+    for name in ("position", "area"):
+        assert np.asarray(getattr(a, name)).tobytes() == np.asarray(getattr(b, name)).tobytes()
