@@ -826,7 +826,7 @@ Then the code makes three factors: the vertical factor fv = f, the lateral facto
 
 `IncrementRecoil` (`0x2879c0`) then splits the kick (P, Y, R) = (V × fv, L × fl, R × fr):
 
-1. Lean: while the player leans, the code turns (P, Y) and the offset in the plane of the screen by the lean angle (`VectorRotate` calls at `0x287aa8` and `0x287ad9`).
+1. Lean: while the player leans, the code turns (P, Y) and the offset in the plane of the screen by the lean angle (`VectorRotate` calls at `0x287aa8` and `0x287ad9`). The angle is a roll: the lean at player offset `0x1aec` times the maximum lean roll at offset `0x1a98`, which `CINSPlayer::GetMaxLeanRollOffset` (`0x284bd0`) returns (`0x287a56` to `0x287a72`). The server library holds the player key `lean_roll_offset_stance`, which is probably where the maximum comes from. That is not confirmed, and the theater report does not read the player's lean keys. The level-0 simulator leaves this rotation out.
 2. Aim punch pitch, the part that moves the bullets: new = clamp(k × old − P × a, −89, 89), where old is the aim punch pitch now and k is `recoil_punch_additive_factor`. If `recoil_punch_additive_max` is above 0, the carried part k × old is limited to −max at the least. In third person, P × a is also multiplied by `recoil_frac_aim` (`0x287b4e` to `0x287be3`).
 3. Aim punch roll: set to clamp(−R, −8, 8). The aim punch yaw does not change. So the lateral kick does not move the bullets directly.
 4. Offset: the code subtracts (o, 0, 0) from a position offset of the eye, clamped to ±5 forward and ±8 on the other axes (`0x287c25` to `0x287c8a`). `CINSPlayer::CalcPlayerPunchOffset` (`0x284fe0`) uses it for the view position, not for the angles.
