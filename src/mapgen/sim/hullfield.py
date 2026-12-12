@@ -962,13 +962,6 @@ def _clear_of(
     return result
 
 
-def _first_clear(tries: Any, ok: Any) -> jax.Array:
-    """The first of `tries` (batch x tries x 3) that `ok` allows; the last try is the bot's start, always allowed."""
-    pick = jnp.argmax(ok.at[:, -1].set(True), axis=-1)
-    result: jax.Array = jnp.take_along_axis(tries, pick[:, None, None], axis=1)[:, 0]
-    return result
-
-
 def players_move(
     starts: Any,
     ends: Any,
@@ -977,7 +970,6 @@ def players_move(
     solid: Any,
     *,
     world: Callable[[jax.Array, jax.Array], jax.Array],
-    air_height: Callable[[int, jax.Array, jax.Array], jax.Array] | None = None,
 ) -> jax.Array:
     """Where the bots of a batch of episodes (batch x bots x 3) end a step when they block their enemies, as the
     engine's players do. Bot i moves from `starts` toward `ends` with a hull of `heights` (batch x bots);
@@ -989,39 +981,81 @@ def players_move(
     into an enemy is cut first, as a wall cuts it: the whole move, else the slide along x, then along y, then a
     part of the move, else none. The world then moves the cut move, and a bot whose world move would still end in
     an enemy (a wall turned its slide into him) stays where it was. So bots that start apart never overlap.
-    With `air_height(i, z, floor)`, a bot whose world move ends more than a stair step below its start is in the
-    air, and the last pass does not test it at the floor under it. `air_height` gives the feet height bot i
-    ends the step at: it starts at `z` (batch x 1), and the world's move ends at `floor` (batch x tries) or, if
-    higher, on the head of an enemy it falls onto (`head_floor`). The bot is tested over the whole height it
-    sweeps, from that end height up to its start height plus its own height: an enemy far below does not hold
-    it (boxes more than a player's height apart do not touch), one at its height does, and one it falls onto
-    is landed on, not entered. Later bots are tested against its end height. The place returned is still the
-    world's: the caller applies the fall, with the same `head_floor`.
     The cost is two box tests per pair of bots and try: O(bots squared) per episode, vectorised over the batch."""
+    places, _floors = _players_pass(starts, ends, heights, teams, solid, world=world, fall=None)
+    return places
+
+
+def players_fall(
+    starts: Any,
+    ends: Any,
+    heights: Any,
+    teams: Any,
+    solid: Any,
+    *,
+    world: Callable[[jax.Array, jax.Array], jax.Array],
+    air_height: Callable[[int, jax.Array, jax.Array], jax.Array],
+    falls: Any,
+) -> tuple[jax.Array, jax.Array]:
+    """`players_move` for bots that can fall: the places (batch x bots x 3, the world's) and the floor each bot
+    falls against this step (batch x bots). The caller applies the fall to that floor with the function behind
+    `air_height`, so the height it gives a bot is the height this pass tested it at.
+
+    `air_height(i, z, floor)` is the feet height bot i ends the step at when it starts at `z` (batch x 1) over
+    `floor` (batch x tries); `falls` (batch x bots) marks the bots that can be in the air (the others end at
+    the world's height, their floor). A falling bot's floor is the floor under its place: under the world's
+    move, or under its start when an enemy holds it there. If it ends over an enemy whose head it started
+    above, it lands on his head (`head_floor`): the floor is the higher of the two. It is tested over the whole
+    height it sweeps, from its end height up to its start height plus its own height. So an enemy far below
+    does not hold it, one at its height does, and one it falls onto is landed on, never entered. The bots after
+    it are tested against it at its end height, whether it moved or was held."""
+    return _players_pass(starts, ends, heights, teams, solid, world=world, fall=(air_height, falls))
+
+
+def _players_pass(
+    starts: Any,
+    ends: Any,
+    heights: Any,
+    teams: Any,
+    solid: Any,
+    *,
+    world: Callable[[jax.Array, jax.Array], jax.Array],
+    fall: tuple[Callable[[int, jax.Array, jax.Array], jax.Array], Any] | None,
+) -> tuple[jax.Array, jax.Array]:
+    """The two passes of `players_move` (cut, then kept), with the fall of `players_fall` in the second."""
     bots = starts.shape[1]
     enemy = (teams[:, :, None] != teams[:, None, :]) & solid[:, :, None] & solid[:, None, :]
 
-    def sequential(targets: Any, tries_of: Callable[[int, Any], Any], *, in_air: bool = False) -> jax.Array:
+    def sequential(
+        targets: Any, tries_of: Callable[[int, Any], Any], start_floor: Any = None
+    ) -> tuple[jax.Array, jax.Array]:
         placed: jax.Array = starts
-        shown: jax.Array = starts  # where the others are tested: the end height of a bot that falls
+        floors: jax.Array = starts[..., 2]
+        shown: jax.Array = starts  # where the others are tested: a falling bot at its end height
         for i in range(bots):
             tries = tries_of(i, targets)
-            seen, reach = tries, None
-            if in_air and air_height is not None:
-                # The bot ends the step where its fall takes it, on an enemy's head if it falls onto him. It
-                # must not touch an enemy anywhere in the height range it sweeps: from there up to its start.
+            seen, reach, floor = tries, None, tries[..., 2]
+            if fall is not None and start_floor is not None:
+                air_height, falls = fall
                 z0 = starts[:, i, None, 2]
+                # The last try is the start: a held bot falls to the floor under it, not to its start height.
+                under = tries[..., 2].at[:, -1].set(start_floor[:, i])
                 head = jnp.max(
                     head_floor(tries[:, :, None], z0[..., None], shown[:, None], heights[:, None], enemy[:, i, None]),
                     axis=-1,
                 )
-                end = air_height(i, z0, jnp.maximum(tries[..., 2], head))
+                floor = jnp.where(falls[:, i, None], jnp.maximum(under, head), tries[..., 2])
+                end = jnp.where(falls[:, i, None], air_height(i, z0, floor), tries[..., 2])
                 seen = tries.at[..., 2].set(end)
-                reach = heights[:, i, None] + jnp.maximum(z0 - end, 0.0)
+                # The box spans the height swept from the end up to the start, less a thousandth so that a box
+                # that only touches the top of the sweep (a bot standing on the head it left) is not hit.
+                reach = heights[:, i, None] + jnp.maximum(z0 - end - 1e-3, 0.0)
             ok = _clear_of(seen, starts[:, i], heights[:, i], shown, heights, enemy=enemy[:, i], swept=reach)
-            placed = placed.at[:, i].set(_first_clear(tries, ok))
-            shown = shown.at[:, i].set(_first_clear(seen, ok))
-        return placed
+            pick = jnp.argmax(ok.at[:, -1].set(True), axis=-1)  # the last try, the start, is always allowed
+            placed = placed.at[:, i].set(jnp.take_along_axis(tries, pick[:, None, None], axis=1)[:, 0])
+            shown = shown.at[:, i].set(jnp.take_along_axis(seen, pick[:, None, None], axis=1)[:, 0])
+            floors = floors.at[:, i].set(jnp.take_along_axis(floor, pick[:, None], axis=1)[:, 0])
+        return placed, floors
 
     def cut(i: int, targets: Any) -> jax.Array:
         start, end = starts[:, i], targets[:, i]
@@ -1034,5 +1068,8 @@ def players_move(
     def kept(i: int, targets: Any) -> jax.Array:
         return jnp.stack([targets[:, i], starts[:, i]], axis=1)
 
-    moved = world(starts, sequential(ends, cut))
-    return sequential(moved, kept, in_air=air_height is not None)
+    moved = world(starts, sequential(ends, cut)[0])
+    if fall is None:
+        return sequential(moved, kept)
+    # The floor under each bot's start, for a bot an enemy holds there in the air.
+    return sequential(moved, kept, world(starts, starts)[..., 2])

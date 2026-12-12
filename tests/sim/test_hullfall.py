@@ -245,7 +245,10 @@ def test_a_learner_falling_over_an_enemy_lands_on_his_head_and_never_ends_a_step
     over_him = np.all(
         np.abs(below.enemy[:, :2] - np.stack([below.xs, below.ys], axis=-1)) < 2 * HULL_HALF_WIDTH, axis=-1
     )
-    inside = over_him & (below.heights < below.enemy[:, 2] + STANCE_HEIGHTS[0] - 1e-3) & (below.heights > 1e-3)
+    reach = (below.heights < below.enemy[:, 2] + STANCE_HEIGHTS[0] - 1e-3) & (
+        below.enemy[:, 2] < below.heights + STANCE_HEIGHTS[0]
+    )
+    inside = over_him & reach
     assert not np.any(inside)
     assert np.any(over_him & (below.heights > below.enemy[:, 2] + STANCE_HEIGHTS[0] - 1e-3))
 
