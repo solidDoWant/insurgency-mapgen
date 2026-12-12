@@ -48,6 +48,7 @@ docs/admin/
   calibration-smoke.md      The calibration smoke test: the command, the budgets and what a pass looks like.
   engine-check-theater.md   Run the engine check with a theater that is installed on the server.
   trace-ingest.md           The ingest of human traces from the trace bucket: variables, schedule, metrics.
+  trainer-restarts.md       Run the trainer unattended: exit codes and restart limits of trainer/run.sh.
 
 docs/dev/
   README.md                The layout, the commands, the test tiers and how to add an analyzer.

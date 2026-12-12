@@ -376,6 +376,8 @@ A curriculum run writes `heartbeat.json` in the run folder every 5 seconds (time
 
 `mapgen sim pause RUN_DIR --reason "GPU measurement"` writes `paused.json`, and the dashboard shows the reason while the run is paused. It does not stop the trainer. Starting the trainer again removes the note; `--clear` removes it by hand.
 
+`trainer/run.sh` restarts the trainer after a crash. The operator page [Run the trainer unattended](../admin/trainer-restarts.md) has the exit codes and limits.
+
 `mapgen sim train end-stage --run-dir RUN_DIR [--stage NAME]` ends a stuck stage without stopping the run. It writes `end_stage.json` in the run folder. At its next checkpoint the trainer removes the file and ends the stage as if it reached its cap: it picks the best checkpoint, runs the retention exam, and hands on (or stops, when `advance_on_fail` is off and the stage failed). The stage's `result` ends with `ended by request`, its entry has `ended_by_request: true`, and the dashboard says "ended by request". With `--stage`, a stage with another name ignores the request, and the file stays. The stage page shows the command while the stage trains.
 
 The JSON endpoints are `/api/progress`, `/api/metrics` and `/api/stages`.
