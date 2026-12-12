@@ -821,6 +821,24 @@ def _arc(points: jax.Array) -> jax.Array:
     return jnp.concatenate([jnp.zeros(1, points.dtype), jnp.cumsum(lengths)])
 
 
+def _timed_arc(points: jax.Array, centers: jax.Array, links: jax.Array, ends: jax.Array) -> jax.Array:
+    """`_arc` of the route `points` (the centres of areas of one map) where a ladder link counts the distance
+    the bot walks at full speed in the time the climb takes: the ground it walks to and from the ladder, plus the
+    mount, the climb and the dismount at `MAX_SPEED`. Without it a route over a ladder is too short for the
+    episode that is meant to cover it. `links` is the map's A x D neighbour table and `ends` its A x D x 2 x 3
+    ladder ends (NaN off ladders)."""
+    area = jnp.argmin(jnp.linalg.norm(centers[None] - points[:, None], axis=-1), axis=-1)
+    here, there = area[:-1], area[1:]
+    slots = (links[here] == there[:, None]) & ~jnp.isnan(ends[here, :, 0, 0])
+    slot = jnp.argmax(slots, axis=-1)
+    bottom, top = ends[here, slot, 0], ends[here, slot, 1]
+    mount, climb, dismount = ladder_seconds(bottom, top)
+    ground = jnp.linalg.norm(points[1:, :2] - points[:-1, :2], axis=-1)
+    walked = jnp.linalg.norm(points[1:] - points[:-1], axis=-1)
+    lengths = jnp.where(jnp.any(slots, axis=-1), ground + MAX_SPEED * (mount + climb + dismount), walked)
+    return jnp.concatenate([jnp.zeros(1, points.dtype), jnp.cumsum(lengths)])
+
+
 def _route_point(route: jax.Array, arc: jax.Array, distance: jax.Array) -> jax.Array:
     """The point `distance` along the route, or its end."""
     d = jnp.clip(distance, 0.0, arc[-1])
@@ -852,6 +870,8 @@ def _reset_one(  # noqa: PLR0917
     goal_step: jax.Array,
     max_steps: jax.Array,
     candidates: int,
+    ends: jax.Array,
+    laddered: bool,
 ) -> tuple[Any, ...]:
     k_map, k_start, k_route, k_tstart, k_troute, k_knobs, k_yaw, k_next = jax.random.split(key, 8)
     map_id = jax.random.randint(k_map, (), 0, centers.shape[0])
@@ -897,10 +917,16 @@ def _reset_one(  # noqa: PLR0917
 
     route = centers[map_id][jnp.where(forced, jnp.concatenate([start[None], onward]), plain)]
     steps = max_steps
+
+    def arc_of(points: jax.Array) -> jax.Array:
+        if laddered:
+            return _timed_arc(points, centers[map_id], neighbors[map_id], ends[map_id])
+        return _arc(points)
+
     goal_fell = jnp.bool_(False)
     if candidates > 1:
         route, steps, goal_fell = _goal_by_range(
-            route, route_of, k_route, k_distance, bucket, edges, goal_step, max_steps, candidates
+            route, route_of, k_route, k_distance, bucket, edges, goal_step, max_steps, candidates, arc_of
         )
         fallback = goal_fell
     target_route = centers[map_id][_walk(k_troute, target_start, neighbors[map_id], route_points)]
@@ -919,7 +945,7 @@ def _reset_one(  # noqa: PLR0917
         map_id,
         motors,
         route,
-        _arc(route),
+        arc_of(route),
         target_route,
         knobs[3],
         past,
@@ -940,6 +966,7 @@ def _goal_by_range(  # noqa: PLR0917
     goal_step: jax.Array,
     max_steps: jax.Array,
     candidates: int,
+    arc_of: Callable[[jax.Array], jax.Array],
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """The route, the episode's step count and whether the bucket was missed, for an episode whose goal is drawn
     by range. A straight distance is drawn inside the bucket; the first candidate route that reaches it within
@@ -953,7 +980,7 @@ def _goal_by_range(  # noqa: PLR0917
     routes = jnp.concatenate([first_route[None], jax.vmap(route_of)(keys[1:])])
 
     def reach(route: jax.Array) -> tuple[jax.Array, jax.Array]:
-        arc = _arc(route)
+        arc = arc_of(route)
         straight = jnp.linalg.norm(route - route[0], axis=-1)
         index = jnp.argmax(straight >= wanted)
         return arc[index], (straight[index] >= wanted) & (arc[index] <= longest)
@@ -1887,7 +1914,7 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
     return StepResult(new, obs._replace(exposure=exposure), reward, done, info)
 
 
-@functools.partial(jax.jit, static_argnums=(8, 9, 17))
+@functools.partial(jax.jit, static_argnums=(8, 9, 17, 19))
 def _reset_batch(  # noqa: PLR0917
     keys: jax.Array,
     buckets: jax.Array,
@@ -1907,6 +1934,8 @@ def _reset_batch(  # noqa: PLR0917
     goal_step: jax.Array,
     max_steps: jax.Array,
     candidates: int,
+    ends: jax.Array,
+    laddered: bool,
 ) -> tuple[Any, ...]:
     def one(k: jax.Array, bucket: jax.Array) -> tuple[Any, ...]:
         return _reset_one(
@@ -1928,6 +1957,8 @@ def _reset_batch(  # noqa: PLR0917
             goal_step,
             max_steps,
             candidates,
+            ends,
+            laddered,
         )
 
     result: tuple[Any, ...] = jax.vmap(one)(keys, buckets)
@@ -2226,6 +2257,8 @@ def _draw(
         jnp.float32(MAX_SPEED * config.dt * GOAL_ROUTE_SHARE),
         jnp.int32(config.steps),
         GOAL_CANDIDATES if config.goal_ranges else 1,
+        t.ladder_ends,
+        config.ladder_training,
     )
     batch = config.batch
     styles, timing = target_styles.draw(jax.random.fold_in(key, STYLE_STREAM), batch)
