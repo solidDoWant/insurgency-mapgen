@@ -20,10 +20,19 @@ while IFS= read -r -d '' entry; do
 	[[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && export "$entry"
 done <"$PYTEST_CAPPED_ENVFILE"
 rm -f "$PYTEST_CAPPED_ENVFILE"
+# A signal that arrives before the child exists is remembered and passed on as
+# soon as it does.
+child=
+pending=
+# The child gets its own process group, so the kill reaches everything it
+# started. Interactive runs (--pdb) need plain `uv run pytest` instead: a
+# background job has no terminal input.
 set -m
+relay() { kill -TERM -- "-$child" 2>/dev/null; }
+trap 'pending=TERM; [[ -n $child ]] && relay' TERM INT HUP
 nice -n 19 "$@" &
 child=$!
-trap 'kill -TERM -- "-$child" 2>/dev/null' TERM INT HUP
+[[ -n $pending ]] && relay
 wait "$child"
 status=$?
 # wait returns early when a trapped signal arrives; wait for the real exit.

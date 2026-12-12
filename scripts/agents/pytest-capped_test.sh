@@ -6,7 +6,7 @@ set -euo pipefail
 
 script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pytest-capped.sh"
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap '[[ -s $work/uv.pid ]] && kill -KILL "$(cat "$work/uv.pid")" 2>/dev/null; rm -rf "$work"' EXIT
 mkdir "$work/bin" "$work/tmp"
 cat >"$work/bin/sudo" <<'INNER'
 #!/usr/bin/env bash
@@ -25,7 +25,26 @@ while [[ $1 != -- ]]; do
 	shift
 done
 shift
-exec env -i "${pairs[@]}" "$@"
+# Like the real sudo: run the command as a child and pass TERM on to it. The
+# trap is set before the fork; a TERM that arrives earlier is passed on after it.
+child=
+pending=
+trap 'pending=1; [[ -n $child ]] && kill -TERM "$child" 2>/dev/null' TERM INT HUP
+if [[ -n ${FAKE_SUDO_READY:-} ]]; then
+	: >"$FAKE_SUDO_READY"
+	sleep 0.5 &
+	wait $!
+fi
+env -i "${pairs[@]}" "$@" &
+child=$!
+[[ -n $pending ]] && kill -TERM "$child" 2>/dev/null
+wait "$child"
+status=$?
+while kill -0 "$child" 2>/dev/null; do
+	wait "$child"
+	status=$?
+done
+exit "$status"
 INNER
 cat >"$work/bin/uv" <<'INNER'
 #!/usr/bin/env bash
@@ -132,3 +151,23 @@ if kill -0 "$uv_pid" 2>/dev/null; then
 	fail "pytest still running after the run was killed"
 fi
 [[ -z $(ls -A "$work/tmp") ]] || fail "environment file left behind after a kill"
+
+# A TERM that arrives while sudo has started but its child does not exist yet
+# still stops the run. The fake sudo writes a ready file, then waits before it
+# starts the child.
+rm -f "$work/uv.pid" "$work/ready"
+FAKE_SUDO_READY="$work/ready" FAKE_HANG=1 TMPDIR="$work/tmp" FAKE_SUDO_LOG="$work/sudo.log" \
+	FAKE_UV_LOG="$work/uv.log" FAKE_UV_PID="$work/uv.pid" FAKE_UV_ENV="$work/uv.env" PATH="$work/bin:$PATH" \
+	"$script" tests/a_test.py >"$work/out" 2>&1 &
+script_pid=$!
+for _ in $(seq 100); do
+	[[ -e $work/ready ]] && break
+	sleep 0.05
+done
+[[ -e $work/ready ]] || fail "fake sudo never started"
+kill -TERM "$script_pid"
+wait "$script_pid" || true
+[[ -z $(ls -A "$work/tmp") ]] || fail "environment file left behind after an early TERM"
+if [[ -s $work/uv.pid ]] && kill -0 "$(cat "$work/uv.pid")" 2>/dev/null; then
+	fail "pytest still running after an early TERM"
+fi
