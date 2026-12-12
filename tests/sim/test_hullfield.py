@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -32,6 +33,7 @@ from mapgen.sim.hullfield import (
     pack_fields,
     tile_hits,
 )
+from mapgen.sim.jaxcache import drain_compiles
 
 STAND, CROUCH, PRONE = STANCE_HEIGHTS
 BOX = np.array([-200.0, -200.0, 200.0, 200.0])
@@ -511,3 +513,15 @@ def test_honouring_no_hull_leaves_a_mesh_without_such_faces_as_it_was() -> None:
     plain, honoured = mesh_triangles(mesh), mesh_triangles(mesh, honour_no_hull=True)
     assert plain.tri.tobytes() == honoured.tri.tobytes()
     assert not _link_over(honoured)
+
+
+def test_building_a_field_compiles_no_program_to_move_its_inputs_to_the_device() -> None:
+    # Moving a numpy block of a new shape with `jnp.asarray` compiles a copy program for that shape; a field is
+    # built over many shapes, so it must use `jax.device_put`, which compiles nothing.
+    jax.clear_caches()  # type: ignore[no-untyped-call]
+    drain_compiles()
+    build_field(_boxes(GROUND, (0.0, 0.0, 0.0, 40.0, 40.0, 60.0)), BOX, (-100.0, 300.0))
+    compiled = drain_compiles()["compiled"]
+    assert isinstance(compiled, dict)
+    assert "jit(stage)" not in compiled
+    assert compiled  # the hit and layer kernels did compile, so the census was running
