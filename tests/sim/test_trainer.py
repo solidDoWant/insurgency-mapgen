@@ -542,3 +542,46 @@ def test_chunks_inside_minibatches_give_the_same_update(tmp_path: Path) -> None:
 def test_minibatches_that_do_not_divide_the_episodes_are_refused() -> None:
     with pytest.raises(ValueError, match="ppo_minibatches"):
         trainer.TrainConfig(rollout_episodes=6, ppo_minibatches=4)
+
+
+def _movement_run(tmp_path: Path) -> trainer.Trainer:
+    folder = _run_dir(tmp_path, "movement")
+    config = trainer.read_config(folder / "config.yaml").model_copy(update={"stage": "movement"})
+    return trainer.Trainer(folder, config)
+
+
+def test_behaviour_cloning_data_stops_each_episode_at_its_own_step_limit(tmp_path: Path) -> None:
+    run = _movement_run(tmp_path)
+    c = run.config
+    env_state, _ = level0env.reset(jax.random.split(jax.random.key(c.seed + 2))[0], run._bc_env())
+    limits = np.asarray(env_state.steps)
+    assert limits.sum() < limits.size * run.env.steps
+    features, actions, returns = run._bc_data()
+    assert features.shape[0] == actions.shape[0] == returns.shape[0] == int(limits.sum())
+
+
+def test_policy_played_cloning_data_stops_each_episode_at_its_own_step_limit(tmp_path: Path) -> None:
+    run = _movement_run(tmp_path)
+    c = run.config
+
+    def limits_of(round_: int) -> np.ndarray:
+        k_reset, _ = jax.random.split(jax.random.fold_in(jax.random.key(c.seed + 3), round_))
+        return np.asarray(level0env.reset(k_reset, run._bc_env())[0].steps)
+
+    # The first round whose episodes are not all full length, so the cut is visible.
+    round_ = next(r for r in range(1, 50) if limits_of(r).sum() < limits_of(r).size * run.env.steps)
+    limits = limits_of(round_)
+    features, actions, returns = run._policy_data(run._initial().params, round_)
+    assert features.shape[0] == actions.shape[0] == returns.shape[0] == int(limits.sum())
+
+
+def test_ppo_counts_only_each_episodes_own_steps_without_rehearsal(tmp_path: Path) -> None:
+    run = _movement_run(tmp_path)
+    state = run._initial()
+    env_state, obs = level0env.reset(jax.random.key(5), run.env)
+    short = env_state._replace(steps=jax.numpy.full_like(env_state.steps, 3))
+    key = jax.random.key(6)
+    _, _, logged = run._ppo_step(state.params, state.opt_state, short, obs, key)
+    rewards = run._collect(state.params, short, obs, key)[4]
+    assert rewards.shape[0] == run.env.steps > 3
+    np.testing.assert_allclose(float(logged["return"]), float(rewards[:3].sum(axis=0).mean()), rtol=1e-4)

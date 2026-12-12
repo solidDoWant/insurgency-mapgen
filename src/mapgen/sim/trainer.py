@@ -1042,6 +1042,7 @@ class Trainer:
         )
         k_reset, k_play = jax.random.split(jax.random.fold_in(jax.random.key(c.seed + 3), round_))
         state, obs = level0env.reset(k_reset, env)
+        ends = state.steps
         observations, labels, rewards = [], [], []
         for k in jax.random.split(k_play, env.steps):
             teacher = level0env.scripted_policy(obs, k)
@@ -1051,12 +1052,15 @@ class Trainer:
             rewards.append(result.reward)
             state, obs = result.state, result.observation
         stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *observations)
-        returns = _returns(jnp.stack(rewards), c.gamma)
+        reward = jnp.stack(rewards)
+        # An episode ends at its own step count, as in `_bc_data`: later steps earn nothing and are not samples.
+        valid = (jnp.arange(reward.shape[0])[:, None] < ends[None, :]).reshape(-1)
+        returns = _returns(jnp.where(valid.reshape(reward.shape), reward, 0.0), c.gamma)
         flat = jax.vmap(lambda o: features(o, self.config.senses))(stacked)
         return (
-            flat.reshape(-1, flat.shape[-1]),
-            jnp.stack(labels).reshape(-1, labels[0].shape[-1]),
-            returns.reshape(-1),
+            flat.reshape(-1, flat.shape[-1])[valid],
+            jnp.stack(labels).reshape(-1, labels[0].shape[-1])[valid],
+            returns.reshape(-1)[valid],
         )
 
     def _add_policy_data(self, params: Any, step: int, base: Any) -> None:
@@ -1095,32 +1099,41 @@ class Trainer:
         self._dataset = tuple(jnp.concatenate([a, b]) for a, b in zip(self._bc_data(), new, strict=True))  # type: ignore[assignment]
         self._policy_rounds = round_
 
+    def _bc_env(self) -> Level0Config:
+        """The environment of the scripted behaviour-cloning episodes."""
+        c = self.config
+        return Level0Config(
+            batch=c.bc_episodes,
+            episode_seconds=c.seconds,
+            with_target=c.stage != "movement",
+            goal_ranges=c.stage == "movement",
+            rays=c.rays,
+            ray_refresh=c.ray_refresh,
+            ray_step=c.ray_step,
+            ray_crouch=c.ray_crouch,
+            guns=c.guns,
+            lean=c.lean,
+            weapon_lowering=c.weapon_lowering,
+            crouch=c.crouch,
+            start_rounds=c.start_rounds,
+        )
+
     def _bc_data(self) -> tuple[Any, Any, Any]:
         """Features, scripted actions and scripted returns of `bc_episodes` scripted training episodes."""
         if self._dataset is None:
             c = self.config
-            env = Level0Config(
-                batch=c.bc_episodes,
-                episode_seconds=c.seconds,
-                with_target=c.stage != "movement",
-                goal_ranges=c.stage == "movement",
-                rays=c.rays,
-                ray_refresh=c.ray_refresh,
-                ray_step=c.ray_step,
-                ray_crouch=c.ray_crouch,
-                guns=c.guns,
-                lean=c.lean,
-                weapon_lowering=c.weapon_lowering,
-                crouch=c.crouch,
-                start_rounds=c.start_rounds,
-            )
-            obs, actions, rewards = teacher_rollout(jax.random.key(c.seed + 2), env)
-            returns = _returns(rewards, c.gamma)
+            env = self._bc_env()
+            key = jax.random.key(c.seed + 2)
+            start = level0env.reset(jax.random.split(key)[0], env)
+            obs, actions, rewards = teacher_rollout(key, env, start=start)
+            # An episode ends at its own step count: the steps after it earn nothing and are not samples.
+            valid = (jnp.arange(rewards.shape[0])[:, None] < start[0].steps[None, :]).reshape(-1)
+            returns = _returns(jnp.where(valid.reshape(rewards.shape), rewards, 0.0), c.gamma)
             flat = jax.vmap(lambda o: features(o, self.config.senses))(obs)
             self._dataset = (
-                flat.reshape(-1, flat.shape[-1]),
-                actions.reshape(-1, actions.shape[-1]),
-                returns.reshape(-1),
+                flat.reshape(-1, flat.shape[-1])[valid],
+                actions.reshape(-1, actions.shape[-1])[valid],
+                returns.reshape(-1)[valid],
             )
         return self._dataset
 
@@ -1213,6 +1226,10 @@ class Trainer:
         out each run for its own steps only (`_collect_parts`). `own_episodes` is how many of the batch's first
         episodes are the stage's own (the rest are rehearsed from earlier stages); the logged `own_return` is
         their mean return."""
+        if steps is None and self.env.goal_ranges:
+            # Episodes of different lengths (each its route's time limit): the rollout runs the longest, and each
+            # episode counts only its own steps.
+            steps = self.env.steps
         x, actions, old_logp, values, rewards = self._collect(params, env_state, obs, key, steps, parts=parts)
         return self._update(
             params,
