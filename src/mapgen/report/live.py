@@ -65,7 +65,7 @@ EXPECTED_METRICS: Final = (
     "grad_norm",
     "learning_rate",
 )
-PHASES: Final = {"bc": "behaviour cloning", "ppo": "PPO"}
+PHASES: Final = {"bc": "behaviour cloning", "warm_check": "warm-start check", "ppo": "PPO"}
 _JS: Final = Path(__file__).parent / "templates" / "site" / "live.js"
 
 

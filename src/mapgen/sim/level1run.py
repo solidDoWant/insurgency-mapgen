@@ -170,6 +170,7 @@ def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.E
         (run_dir / PID_NAME).write_text(f"{os.getpid()}\n", encoding="utf-8")
         print(f"mapgen: level-1 run, process {os.getpid()} (stop it with kill {os.getpid()})", file=sys.stderr)
         beat = Heartbeat(run_dir)
+        stage = level1.stage.name
 
         def stop_requested(*_: object) -> None:
             stop.set()
@@ -178,6 +179,17 @@ def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.E
         previous = signal.signal(signal.SIGTERM, stop_requested)
         try:
             with beat:
+                beat.set_phase(stage, "setup", 0)
+
+                def training() -> None:
+                    beat.set_phase(stage, "training", 0)
+
+                def updated(iteration: int) -> None:
+                    memory(iteration)
+                    beat.update(phase="ppo", step=iteration + 1)
+                    beat.set_phase(stage, "training", iteration + 1)
+
+                memory = _MemoryLog(run_dir, settings.memory_every)
                 result = train(
                     [sim for sim, _ in regions],
                     level1,
@@ -186,7 +198,8 @@ def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.E
                     tables_for=tables_for,
                     resume=(run_dir / RESUME_FILE).is_file(),
                     stop=stop,
-                    after_update=_MemoryLog(run_dir, settings.memory_every),
+                    after_update=updated,
+                    on_training=training,
                 )
                 beat.stop_reason(STOPPED if result.stopped else FINISHED)
                 return result

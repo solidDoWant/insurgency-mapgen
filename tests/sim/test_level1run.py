@@ -16,7 +16,8 @@ import pytest
 
 from mapgen.cli import main
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import explosives, level1run, level1trainer
+from mapgen.report import dashboard, site
+from mapgen.sim import explosives, heartbeat, level1run, level1trainer
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.explosive_use import ExplosiveFeatures
 from mapgen.sim.league import LeagueConfig
@@ -240,3 +241,38 @@ def test_sigterm_stops_the_run_and_the_heartbeat_says_so(tmp_path: Path, monkeyp
     beat = json.loads((tmp_path / "heartbeat.json").read_text())
     assert beat["state"] == "stopped"
     assert beat["reason"] == level1run.STOPPED
+
+
+def test_the_dashboard_of_a_level1_run_shows_its_metric_curves_and_league(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    assert main(["sim", "train", "--config", str(_config(run))]) == 0
+    page = dashboard.dashboard_html(run)
+    for metric in ("policy_loss", "value_loss", "entropy", "win_rate"):
+        assert f"<title>{metric}" in page or f">{metric}<" in page, metric
+    summary = site.build_pages(site._load(run, tmp_path / "site"))
+    stage_page = summary[f"stage-{site.slug(LEVEL1_1V1.name)}.html"]
+    assert "Does the league cycle?" in stage_page
+    assert level1trainer.WARM_START_NAME in stage_page
+
+
+def test_the_run_writes_the_phase_files_the_live_view_reads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, str, int]] = []
+    real = heartbeat.Heartbeat.set_phase
+
+    def record(self: heartbeat.Heartbeat, stage: str, phase: str, step: int, part: str | None = None) -> None:
+        calls.append((stage, phase, step))
+        real(self, stage, phase, step, part)
+
+    monkeypatch.setattr(heartbeat.Heartbeat, "set_phase", record)
+    level1run.train_level1(tmp_path, config=_config(tmp_path))
+    name = LEVEL1_1V1.name
+    assert calls == [(name, "setup", 0), (name, "training", 0), (name, "training", 1), (name, "training", 2)]
+    document = json.loads((tmp_path / "phase.json").read_text())
+    assert (document["stage"], document["phase"], document["step"]) == (name, "training", 2)
+    now = json.loads((tmp_path / "heartbeat.json").read_text())["time"]
+    monkeypatch.setattr(heartbeat, "run_state", lambda *_a: {"state": "training"})
+    doing = heartbeat.current_phase(tmp_path, now)
+    assert doing is not None
+    assert (doing["stage"], doing["phase"], doing["step"]) == (name, "training", 2)
+    status = site.paused_status(tmp_path, {"stages": {name: {"state": "training"}}})
+    assert status["stages"][name]["activity"] == "training"

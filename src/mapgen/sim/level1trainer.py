@@ -775,6 +775,7 @@ def train(
     resume: bool = False,
     stop: threading.Event | None = None,
     after_update: Callable[[int], None] | None = None,
+    on_training: Callable[[], None] | None = None,
 ) -> TrainResult:
     """Warm-start from the scripted policy, then train with PPO against the league, on `regions`.
 
@@ -788,7 +789,8 @@ def train(
     start is not played again, `metrics.jsonl` keeps its lines up to the saved iteration and grows from there, and the
     run ends in the same state as an unbroken one (`TrainResult.episodes` then holds only the iterations played now).
     Without `resume` the run starts fresh and empties `metrics.jsonl`. `after_update(iteration)` is called when an
-    iteration's PPO update and checkpoint are done (the run's memory line is read there)."""
+    iteration's PPO update and checkpoint are done (the run's memory line is read there). `on_training()` is called
+    once the warm start is over, before the PPO iterations."""
     _check_inputs(regions, level1, run_dir, resume)
     if run_dir is not None:
         (run_dir / CHECKPOINT_DIR).mkdir(parents=True, exist_ok=True)
@@ -809,6 +811,8 @@ def train(
         assert run_dir is not None
         warm = load_params(run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}")
     members = {WARM_START_NAME: policy_factory(warm, trainer.net), BENCHMARK_NAME: scripted_benchmark}
+    if on_training is not None:
+        on_training()
     episodes = run_league_training(
         league,
         regions,
