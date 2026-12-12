@@ -982,6 +982,8 @@ def _retention_section(st: dict[str, Any]) -> str:
     rows: list[str] = []
     for r in kept:
         verdict = "still passes" if r["passes"] else "within its noise band" if r["within_noise_band"] else "forgotten"
+        if r["retained"] and r["passes"] is False and not r["within_noise_band"]:
+            verdict = "kept"
         value = "" if r["value"] is None else number(r["value"])
         own = "" if r["own_best"] is None else number(r["own_best"])
         rows.append(
@@ -989,6 +991,15 @@ def _retention_section(st: dict[str, Any]) -> str:
             f'<td class="num">{own}</td><td><span class="pill {"ok" if r["retained"] else "no"}">'
             f"{escape(verdict)}</span></td></tr>"
         )
+        for rule in r.get("rules") or []:
+            rv = "" if rule["value"] is None else number(rule["value"])
+            ro = "" if rule["own_best"] is None else number(rule["own_best"])
+            rv_text = "kept" if rule["retained"] else "forgotten"
+            rows.append(
+                f'<tr class="sub"><td class="rule">&nbsp;&nbsp;{escape(str(rule["metric"]))}</td>'
+                f'<td class="num">{rv}</td><td class="num">{ro}</td><td><span class="pill '
+                f'{"ok" if rule["retained"] else "no"}">{rv_text}</span></td></tr>'
+            )
     table = (
         "<table><thead><tr><th>Earlier stage</th><th>Main metric now</th><th>Its own best</th><th>Verdict</th>"
         f"</tr></thead><tbody>{''.join(rows)}</tbody></table>"

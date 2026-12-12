@@ -335,30 +335,61 @@ def _collapsed(decl: StageDeclaration, exams: list[dict[str, Any]], best: dict[s
 
 
 def retention_entry(decl: StageDeclaration, exam: dict[str, Any], exams: list[dict[str, Any]]) -> dict[str, Any]:
-    """How an earlier stage's exam of a later checkpoint compares with the stage's own result.
+    """How an earlier stage's exam of a later checkpoint compares with the stage's own result, rule by rule.
 
-    `exams` are the earlier stage's own exams: the first is its warm start, the best is its own passing result."""
+    `exams` are the earlier stage's own exams: the first is its warm start, the best is its own passing result.
+    Every measured gating rule of the stage is re-judged on the checkpoint. A rule is retained when it still meets
+    its line or its value sits within the noise band (from the stage's own best exam) of the stage's own value.
+    The stage is retained only when every such rule is, so one metric cannot hide a loss on another."""
     own = best_exam(decl, exams)
     passes = decl.passes(exam, exams[0])
+    by_key = {m.key: m for m in decl.metrics}
+    checked = {(r["metric"], r["split"]): r for r in decl.rule_results(exam, exams[0])}
+    rules: list[dict[str, Any]] = []
+    for rule in decl.rules:
+        result = checked[(rule.metric, rule.split)]
+        if not rule.gate or result["status"] != "measured":
+            continue
+        kind = by_key[rule.metric]
+        value = exam_score(exam, rule.split, "policy", rule.metric)
+        reference = exam_score(own, rule.split, "policy", rule.metric)
+        band = None if reference is None else noise_band(own or {}, rule.split, rule.metric, reference)
+        sign = 1.0 if kind.better == "higher" else -1.0
+        within = value is not None and reference is not None and band is not None and sign * (reference - value) <= band
+        rules.append(
+            {
+                "metric": rule.metric,
+                "split": rule.split,
+                "value": value,
+                "own_best": reference,
+                "band": band,
+                "ok": bool(result["ok"]),
+                "within_noise_band": within,
+                "retained": bool(result["ok"]) or within,
+            }
+        )
     metric, value, reference, band = decl.main_metric, None, None, None
-    within = False
-    main = next((m for m in decl.metrics if m.key == metric), None)
-    if main is not None and own is not None:
-        value = exam_score(exam, "holdout", "policy", main.key)
-        reference = exam_score(own, "holdout", "policy", main.key)
-        if value is not None and reference is not None:
-            band = noise_band(own, "holdout", main.key, reference)
-            sign = 1.0 if main.better == "higher" else -1.0
-            within = sign * (reference - value) <= band
+    main = next((r for r in rules if r["metric"] == metric and r["split"] == "holdout"), None)
+    if main is None:
+        mm = next((m for m in decl.metrics if m.key == metric), None)
+        if mm is not None and own is not None:
+            value = exam_score(exam, "holdout", "policy", mm.key)
+            reference = exam_score(own, "holdout", "policy", mm.key)
+            if reference is not None:
+                band = noise_band(own, "holdout", mm.key, reference)
+    else:
+        value, reference, band = main["value"], main["own_best"], main["band"]
+    retained = all(r["retained"] for r in rules) if rules else passes
     return {
         "stage": decl.name,
         "passes": passes,
-        "within_noise_band": within,
-        "retained": passes or within,
+        "within_noise_band": retained and not all(r["ok"] for r in rules) if rules else False,
+        "retained": retained,
         "metric": metric,
         "value": value,
         "own_best": reference,
         "band": band,
+        "rules": rules,
         "step": int(exam["step"]),
     }
 

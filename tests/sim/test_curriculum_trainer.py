@@ -1074,3 +1074,60 @@ def test_ladder_pass_verdict_follows_the_switch() -> None:
     assert "ladder" not in movementexam.passes(policy, scripted)
     assert movementexam.passes(policy, scripted, ladder_training=True)["ladder"] is False
     assert movementexam.passes(scripted, scripted, ladder_training=True)["ladder"] is True
+
+
+@dataclass
+class TwoMetrics(Synthetic):
+    """A stage with a main metric `score` and a second rule metric `other`; it examines a later checkpoint with
+    `other_now` on the second one and a score inside the noise band on the first."""
+
+    other_now: float = 0.0
+
+    def exam(self, state: Any) -> dict[str, Any]:
+        score = self.scores[min(state["steps"] // EVERY - 1, len(self.scores) - 1)]
+        return self._split(score, 0.9)
+
+    def examine(self, checkpoint: bytes) -> dict[str, Any]:
+        return self._split(0.875, self.other_now)
+
+    def _split(self, score: float, other: float) -> dict[str, Any]:
+        split = {
+            "policy": {"score": score, "other": other},
+            "scripted": {"score": THRESHOLD, "other": 0.5},
+            "spread": {"score": self.spread, "other": 0.0},
+        }
+        return {"training": split, "holdout": split}
+
+
+def _two_metric_stage(name: str, starts_from: str | None = None) -> StageDeclaration:
+    return replace(
+        _stage(name, starts_from),
+        metrics=(StageMetric("score", "Score", "higher"), StageMetric("other", "Other", "higher")),
+        rules=(ExamRule("score", "value", THRESHOLD), ExamRule("other", "value", 0.5)),
+        main_metric="score",
+    )
+
+
+def _two_metric_run(tmp_path: Path, other_now: float) -> dict[str, Any]:
+    one = TwoMetrics([0.5, 0.875, 0.875, 0.875], other_now=other_now)
+    stages = (_two_metric_stage("one"), _scored("two", "one"))
+    CurriculumTrainer(
+        tmp_path, {"one": one, "two": Synthetic([0.5, 0.9, 0.9, 0.9])}, stages=stages, checkpoint_every=EVERY
+    ).run()
+    return _status(tmp_path)
+
+
+def test_losing_a_rule_other_than_the_main_metric_fails_retention(tmp_path: Path) -> None:
+    status = _two_metric_run(tmp_path, 0.1)
+    entry = status["two"]["retention"][0]
+    assert entry["retained"] is False
+    assert {r["metric"]: r["retained"] for r in entry["rules"]} == {"score": True, "other": False}
+    assert status["two"]["forgot"] == ["one"]
+
+
+def test_keeping_every_rule_retains_the_stage_with_one_verdict_per_rule(tmp_path: Path) -> None:
+    status = _two_metric_run(tmp_path, 0.9)
+    entry = status["two"]["retention"][0]
+    assert entry["retained"] is True
+    assert [r["metric"] for r in entry["rules"]] == ["score", "other"]
+    assert status["two"]["passed"] is True
