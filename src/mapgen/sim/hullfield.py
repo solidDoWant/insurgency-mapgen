@@ -334,11 +334,11 @@ def _vertical_hits(
                 size = min(rows, max(_MIN_ROWS, 1 << max(len(part) - 1, 0).bit_length()))
                 pad = size - len(part)
                 hit, cell_index, z = _hits_block(
-                    jnp.asarray(np.pad(geometry[part], ((0, pad), (0, 0)))),
-                    jnp.asarray(np.pad(counts[part], (0, pad))),
-                    jnp.asarray(np.pad(thin_face[part], (0, pad))),
-                    jnp.asarray(box[:2], jnp.float64),
-                    jnp.asarray(ny, jnp.int64),
+                    jax.device_put(np.pad(geometry[part], ((0, pad), (0, 0)))),
+                    jax.device_put(np.pad(counts[part], (0, pad))),
+                    jax.device_put(np.pad(thin_face[part], (0, pad))),
+                    jax.device_put(np.asarray(box[:2], np.float64)),
+                    jax.device_put(np.int64(ny)),
                     cell=float(cell),
                     points=points,
                 )
@@ -419,10 +419,10 @@ def _hit_order(
     pad = size - count
     with jax.enable_x64(True):
         order = _sort_hits(
-            jnp.asarray(np.pad(rays, (0, pad), constant_values=np.iinfo(np.int64).max)),
-            jnp.asarray(np.pad(-np.round(heights, 3), (0, pad))),
-            jnp.asarray(np.pad(steps, (0, pad))),
-            jnp.asarray(np.pad(faces, (0, pad))),
+            jax.device_put(np.pad(rays, (0, pad), constant_values=np.iinfo(np.int64).max)),
+            jax.device_put(np.pad(-np.round(heights, 3), (0, pad))),
+            jax.device_put(np.pad(steps, (0, pad))),
+            jax.device_put(np.pad(faces, (0, pad))),
         )
         return np.asarray(order)[:count].astype(np.int64)
 
@@ -488,11 +488,11 @@ def _fill_layers(
                 block_walk[rank, row] = walk[at]
                 block_valid[rank, row] = True
                 out = _scan_layers(
-                    jnp.asarray(block_step),
-                    jnp.asarray(block_z),
-                    jnp.asarray(block_rounded),
-                    jnp.asarray(block_walk),
-                    jnp.asarray(block_valid),
+                    jax.device_put(block_step),
+                    jax.device_put(block_z),
+                    jax.device_put(block_rounded),
+                    jax.device_put(block_walk),
+                    jax.device_put(block_valid),
                 )
                 found[part], kept_z[part], kept_room[part] = (np.asarray(o)[: len(part)] for o in out)
     kept = np.minimum(found, LAYERS)
