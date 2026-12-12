@@ -4,7 +4,9 @@
 stock class template that is not a VIP one: its team, and each ``buy_order`` entry as a kind (``weapon``,
 ``weapon_upgrade`` or ``gear``), a definition name, the theater file and the key path. For the primary of
 each class it keeps the numbers the loadout needs (`WEAPON_KEYS`), and for each explosive the ammunition's
-``carry`` (the explosive count). The document holds numbers, definition names and key paths only, never
+``carry`` (the explosive count). For each weapon and gear item of a buy order it keeps the weight that the
+game adds to the carrier when the item is equipped (``weapon_weight``, ``gear_weight``), so `kit_weight` gives a
+class's carried weight. The document holds numbers, definition names and key paths only, never
 theater text (principle 1), and is sorted, so the same report gives the same bytes.
 
 ``python -m mapgen.sim.kit_values <report>`` rewrites `VALUES_FILE` from a report.
@@ -20,7 +22,7 @@ from typing import Final
 
 from mapgen.analyze.output import dumps
 
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 VALUES_FILE: Final = Path(__file__).with_name("kit_values.json")
 FULL_REPORT_SCHEMA: Final = 2
 # The weapons of a buy order that are not the primary.
@@ -47,6 +49,9 @@ WEAPON_KEYS: Final = (
     "rounds_per_minute",
 )
 RECOIL_PREFIX: Final = "recoil/"
+# The key of each buy-order kind that holds the weight the game adds when the item is equipped. Weapon upgrades also
+# have a weight key, but the theater report does not read it, so an upgrade counts as weightless.
+WEIGHT_KEYS: Final = {"weapon": "weapon_weight", "gear": "gear_weight"}
 
 
 class KitValuesError(ValueError):
@@ -114,6 +119,8 @@ def document(report: Mapping[str, object]) -> dict[str, object]:
     classes: dict[str, object] = {}
     used_weapons: dict[str, object] = {}
     used_ammo: dict[str, object] = {}
+    sections = {"weapon": weapons, "gear": _records(report, "player_gear")}
+    item_weights: dict[str, object] = {}
     for name in sorted(templates):
         if _is_vip(name):
             continue
@@ -124,6 +131,13 @@ def document(report: Mapping[str, object]) -> dict[str, object]:
         for row in buy:
             kind, _, definition = str(row["value"]).partition(":")
             entries.append({"kind": kind, "name": definition, "file": row["file"], "key": row["key"]})
+        for entry in entries:
+            weight_key = WEIGHT_KEYS.get(str(entry["kind"]))
+            if weight_key is None:
+                continue
+            weight = _values_of(sections[str(entry["kind"])].get(str(entry["name"]))).get(weight_key)
+            if isinstance(weight, Mapping):
+                item_weights[str(entry["name"])] = _entry(weight)
         team = template["values"]["team"]  # type: ignore[index]
         parts = _split(entries)
         classes[name] = {
@@ -150,7 +164,35 @@ def document(report: Mapping[str, object]) -> dict[str, object]:
         "classes": classes,
         "weapons": {k: used_weapons[k] for k in sorted(used_weapons)},
         "ammo": {k: used_ammo[k] for k in sorted(used_ammo)},
+        "item_weights": {k: item_weights[k] for k in sorted(item_weights)},
     }
+
+
+def kit_weight(values: Mapping[str, object], template: str) -> float:
+    """The weight a player of a class template carries: the sum of the weights of the weapons and gear of its buy
+    order (an item with no weight counts as 0). Raises KitValuesError for a class the document does not hold."""
+    classes = values.get("classes")
+    kit = classes.get(template) if isinstance(classes, Mapping) else None
+    if not isinstance(kit, Mapping):
+        raise KitValuesError(f"no kit for {template!r}")
+    weights = values.get("item_weights")
+    weights = weights if isinstance(weights, Mapping) else {}
+    total = 0.0
+    for entry in kit["buy_order"]:
+        weight = weights.get(entry["name"]) if entry["kind"] in WEIGHT_KEYS else None
+        total += float(weight["value"]) if isinstance(weight, Mapping) else 0.0
+    return total
+
+
+def weapon_kit_weight(values: Mapping[str, object], weapon: str) -> float:
+    """The carried weight of the first stock class, by name, whose primary is `weapon`. Raises KitValuesError when
+    no class carries it."""
+    classes = values.get("classes")
+    names = sorted(classes) if isinstance(classes, Mapping) else []
+    for name in names:
+        if classes[name]["primary"] == weapon:  # type: ignore[index]
+            return kit_weight(values, name)
+    raise KitValuesError(f"no stock class carries {weapon!r}")
 
 
 def to_bytes(values: Mapping[str, object]) -> bytes:
@@ -178,4 +220,14 @@ if __name__ == "__main__":
     sys.exit(main())
 
 
-__all__ = ["VALUES_FILE", "WEAPON_KEYS", "KitValuesError", "document", "load", "to_bytes"]
+__all__ = [
+    "VALUES_FILE",
+    "WEAPON_KEYS",
+    "WEIGHT_KEYS",
+    "KitValuesError",
+    "document",
+    "kit_weight",
+    "load",
+    "to_bytes",
+    "weapon_kit_weight",
+]

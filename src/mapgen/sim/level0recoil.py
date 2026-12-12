@@ -16,7 +16,10 @@ draws a pellet, scaled by `spread_factor`.
 
 What this model does not settle, with the value used (the design lists them as not known for the theaters in use):
 
-* The `Recoil*FracByWeight` curves are not in the theater values: every recoil factor is 1.
+* The `Recoil*FracByWeight` curves scale each round's kick only with `table_of(weight=...)` (the level-0 switch
+  `recoil_by_weight`); without it every recoil factor is 1. With it, the factor is the base curve times the movement
+  part (by speed) times the stance curve, capped by the max curve, all at the carried weight (`recoil_scale`). The
+  learner has no lean, bipod, iron sights, prone stance, stance change or stamina, so those parts are 1.
 * The speed, stance and spray curves and `spray_frac_*` keys of the spread factor are not in the theater values: the
   spread factor is 1 (`spread_factor` is where the curves go).
 * The learner turns like a player with a mouse: the view kick has no bot factor and the view does not return.
@@ -33,6 +36,7 @@ from typing import Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from mapgen.sim import kit_values
 from mapgen.sim.guns import GUNS
@@ -67,6 +71,18 @@ KICK_REPLACED: Final = replaced_turn(6 / TICK_RATE)
 PUNCH_LIMIT: Final = 89.0
 # The most rounds one 0.1 s step applies; a gun cannot fire more in a step.
 MAX_SHOTS: Final = 4
+# The speed, in units a second, at and above which the movement curve applies in full.
+MOVE_FULL_SPEED: Final = 180.0
+
+
+class WeightFactors(NamedTuple):
+    """The `Recoil*FracByWeight` curves of a weapon, each read at the weight the player carries."""
+
+    base: Any
+    move: Any
+    stand: Any
+    crouch: Any
+    cap: Any  # `RecoilMaxFracByWeight`: the most the scale may reach
 
 
 class RecoilTable(NamedTuple):
@@ -84,6 +100,7 @@ class RecoilTable(NamedTuple):
     reset_time: Any
     spread: Any  # half-angle of the cone, degrees (`ballistics/spread`)
     replaced: Any = KICK_REPLACED  # turn of a kick that the next round replaces, from the fire cycle
+    by_weight: WeightFactors | None = None  # the recoil curves at the carried weight; None: every factor is 1
 
 
 class RecoilState(NamedTuple):
@@ -110,9 +127,32 @@ def _gun_replaced(weapon: str) -> float:
     return replaced_turn(gun.cycle) if gun is not None and gun.cycle is not None else KICK_REPLACED
 
 
-def table_of(weapon: str, doc: dict[str, Any] | None = None, cycle: float | None = None) -> RecoilTable:
+def curve_at(values: dict[str, Any], curve: str, x: float) -> float:
+    """A theater curve of a weapon's kit values (keys `<curve>/<x>`) at `x`: linear between two points, the end
+    value past either end, and 1 when the theater sets no point."""
+    prefix = f"{curve}/"
+    points = sorted((float(k[len(prefix) :]), float(v["value"])) for k, v in values.items() if k.startswith(prefix))
+    if not points:
+        return 1.0
+    return float(np.interp(x, [p[0] for p in points], [p[1] for p in points]))
+
+
+def weight_factors(values: dict[str, Any], weight: float) -> WeightFactors:
+    """The recoil curves of a weapon's kit values at the carried `weight`."""
+    f = jnp.float32
+
+    def at(name: str) -> Any:
+        return f(curve_at(values, f"recoil/recoil{name}fracbyweight", weight))
+
+    return WeightFactors(base=at("base"), move=at("move"), stand=at("stand"), crouch=at("crouch"), cap=at("max"))
+
+
+def table_of(
+    weapon: str, doc: dict[str, Any] | None = None, cycle: float | None = None, weight: float | None = None
+) -> RecoilTable:
     """The recoil table of a weapon of the kit values; `cycle` is its fire cycle in seconds (default: the gun
-    model's, else the 6-tick cycle). Raises ValueError for a weapon it does not hold."""
+    model's, else the 6-tick cycle). With `weight`, the kick scales by the weapon's recoil curves at that carried
+    weight; without it, every recoil factor is 1. Raises ValueError for a weapon it does not hold."""
     doc = dict(kit_values.load()) if doc is None else doc
     weapons: dict[str, Any] = doc["weapons"]
     if weapon not in weapons:
@@ -134,7 +174,16 @@ def table_of(weapon: str, doc: dict[str, Any] | None = None, cycle: float | None
         reset_time=f(_number(values, "recoil/recoil_shot_reset_time", 0.2)),
         spread=f(cone),
         replaced=f(replaced_turn(cycle) if cycle is not None else _gun_replaced(weapon)),
+        by_weight=None if weight is None else weight_factors(values, weight),
     )
+
+
+def recoil_scale(factors: WeightFactors, crouched: Any, speed: Any) -> Any:
+    """What a round's vertical and lateral kick are multiplied by: the base curve, times 1 + (move - 1) times the
+    speed share of `MOVE_FULL_SPEED` (at most 1), times the stance curve, kept between 0 and the max curve."""
+    moving = jnp.clip(jnp.asarray(speed, jnp.float32) / MOVE_FULL_SPEED, 0.0, 1.0)
+    scale = factors.base * (1.0 + (factors.move - 1.0) * moving) * jnp.where(crouched, factors.crouch, factors.stand)
+    return jnp.clip(scale, 0.0, factors.cap)
 
 
 def initial(batch: int) -> RecoilState:
@@ -168,15 +217,21 @@ def bullets_off(table: RecoilTable, st: RecoilState, key: Any, crouched: Any, sp
     return offset + jnp.stack([jnp.float32(0.0), st.pitch])
 
 
-def after_shots(table: RecoilTable, st: RecoilState, shots: Any, key: Any, dt: Any) -> tuple[RecoilState, Any]:
-    """The recoil after a step in which the gun fired `shots` rounds, and the yaw and pitch change of the view."""
+def after_shots(
+    table: RecoilTable, st: RecoilState, shots: Any, key: Any, dt: Any, *, crouched: Any = False, speed: Any = 0.0
+) -> tuple[RecoilState, Any]:
+    """The recoil after a step in which the gun fired `shots` rounds, and the yaw and pitch change of the view.
+    `crouched` and `speed` (units a second) are the shooter's in that step; they count only with `table.by_weight`."""
     pitch, count = st.pitch, st.shots
+    scale = None if table.by_weight is None else recoil_scale(table.by_weight, crouched, speed)
     kick = jnp.zeros(2, jnp.float32)
     shots = jnp.minimum(shots, MAX_SHOTS)
     for j in range(MAX_SHOTS):
         k_v, k_l, k_a = jax.random.split(jax.random.fold_in(key, j), 3)
         vertical = jax.random.uniform(k_v, (), minval=table.vertical[0], maxval=table.vertical[1])
         lateral = jax.random.uniform(k_l, (), minval=table.lateral[0], maxval=table.lateral[1])
+        if scale is not None:
+            vertical, lateral = vertical * scale, lateral * scale
         punch = jnp.clip(jax.random.uniform(k_a, (), minval=table.aim_punch[0], maxval=table.aim_punch[1]), 0.0, 1.0)
         carried = table.additive_factor * pitch
         carried = jnp.where(table.additive_max > 0.0, jnp.minimum(carried, table.additive_max), carried)
@@ -199,14 +254,19 @@ __all__ = [
     "KICK_FULL",
     "KICK_REPLACED",
     "MAX_SHOTS",
+    "MOVE_FULL_SPEED",
     "RecoilState",
     "RecoilTable",
+    "WeightFactors",
     "after_shots",
     "bullets_off",
+    "curve_at",
     "initial",
+    "recoil_scale",
     "replaced_turn",
     "settled",
     "spread_factor",
     "spread_offset",
     "table_of",
+    "weight_factors",
 ]

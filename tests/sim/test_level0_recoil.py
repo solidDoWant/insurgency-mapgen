@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import jax
@@ -171,3 +172,99 @@ def test_the_table_of_a_weapon_takes_the_replaced_turn_from_its_cycle() -> None:
     two = _table(replaced=1.0, lateral=[1.0, 1.0])
     _, kick = lr.after_shots(two, _state(), jnp.int32(2), KEY, 0.1)
     assert float(kick[1]) == pytest.approx(1.0 + lr.KICK_FULL)
+
+
+def _factors(base: float = 1.0, move: float = 1.5, stand: float = 1.0, crouch: float = 0.75, cap: float = 2.0) -> Any:
+    return lr.WeightFactors(base=F(base), move=F(move), stand=F(stand), crouch=F(crouch), cap=F(cap))
+
+
+@pytest.mark.parametrize(
+    ("crouched", "speed", "expected"),
+    [
+        (False, 0.0, 1.0),  # standing still: base x stand
+        (True, 0.0, 0.75),  # crouched still: base x crouch
+        (False, 90.0, 1.25),  # half of the full-move speed: 1 + (1.5 - 1) x 0.5
+        (False, 180.0, 1.5),  # exactly the full-move speed
+        (False, 181.0, 1.5),  # past it the movement part stays at the move curve
+        (True, 180.0, 1.125),  # crouched and moving
+    ],
+)
+def test_the_recoil_scale_follows_speed_and_stance(crouched: bool, speed: float, expected: float) -> None:
+    assert float(lr.recoil_scale(_factors(), crouched, speed)) == pytest.approx(expected)
+
+
+def test_the_recoil_scale_is_capped_by_the_max_curve_and_starts_from_the_base_curve() -> None:
+    assert float(lr.recoil_scale(_factors(base=2.0, cap=2.5), False, 180.0)) == pytest.approx(2.5)
+    assert float(lr.recoil_scale(_factors(base=2.0, cap=2.5), True, 0.0)) == pytest.approx(1.5)
+
+
+def test_the_scale_multiplies_the_vertical_and_lateral_kick() -> None:
+    table = _table(lateral=[1.0, 1.0])._replace(by_weight=_factors())
+    st, kick = lr.after_shots(table, _state(), jnp.int32(1), KEY, 0.1, crouched=False, speed=180.0)
+    # Vertical 2 x 1.5 = 3, of which 0.5 is the aim punch; the view gets the other half of 3 up and 1.5 sideways.
+    assert float(st.pitch) == pytest.approx(1.5)
+    assert np.asarray(kick).tolist() == pytest.approx([-0.75 * lr.KICK_FULL, 1.5 * lr.KICK_FULL])
+
+
+def test_without_the_curves_the_stance_and_speed_change_nothing() -> None:
+    table = _table(lateral=[1.0, 1.0])
+    plain = lr.after_shots(table, _state(), jnp.int32(3), KEY, 0.1)
+    moving = lr.after_shots(table, _state(), jnp.int32(3), KEY, 0.1, crouched=True, speed=250.0)
+    assert np.asarray(plain[1]).tobytes() == np.asarray(moving[1]).tobytes()
+    assert np.asarray(plain[0].pitch).tobytes() == np.asarray(moving[0].pitch).tobytes()
+
+
+def test_a_curve_is_linear_between_points_flat_past_the_ends_and_one_when_unset() -> None:
+    values = {"recoil/c/60": {"value": 1.6}, "recoil/c/640": {"value": 1.4}}
+    assert lr.curve_at(values, "recoil/c", 350.0) == pytest.approx(1.5)
+    assert lr.curve_at(values, "recoil/c", 0.0) == pytest.approx(1.6)
+    assert lr.curve_at(values, "recoil/c", 900.0) == pytest.approx(1.4)
+    assert lr.curve_at(values, "recoil/other", 350.0) == 1.0
+
+
+def test_the_table_reads_the_stock_recoil_curves_at_the_carried_weight() -> None:
+    assert lr.table_of("weapon_m4a1").by_weight is None
+    factors = lr.table_of("weapon_m4a1", weight=350.0).by_weight
+    assert factors is not None
+    # Stock m4a1: move 1.6 at 60 and 1.4 at 640, base 1.01 and 0.97, crouch 0.75, stand 1, max 2.
+    assert float(factors.move) == pytest.approx(1.5)
+    assert float(factors.base) == pytest.approx(0.99)
+    assert float(factors.crouch) == pytest.approx(0.75)
+    assert float(factors.stand) == pytest.approx(1.0)
+    assert float(factors.cap) == pytest.approx(2.0)
+
+
+def _burst_hits(table: lr.RecoilTable, crouched: bool, speed: float, half_height: float, rounds: int = 10) -> int:
+    """Rounds of bursts held on the centre of a target `half_height` degrees tall either way that hit it."""
+    hits = 0
+    for burst in range(20):
+        st = lr.initial(1)._replace(pitch=F(0.0), shots=jnp.int32(0), since=F(1e6))
+        key = jax.random.key(100 + burst)
+        for j in range(rounds):
+            k_off, k_shot = jax.random.split(jax.random.fold_in(key, j))
+            off = np.asarray(lr.bullets_off(table, st, k_off, crouched, speed))
+            hits += int(abs(off[1]) <= half_height and abs(off[0]) <= half_height)
+            st, _ = lr.after_shots(table, st, jnp.int32(1), k_shot, 0.1, crouched=crouched, speed=speed)
+    return hits
+
+
+def test_a_still_crouched_shooter_hits_far_more_than_a_moving_one_with_the_curves() -> None:
+    # A target 36 units across either way at 500 units, held on its centre for bursts of 10 rounds.
+    half = float(np.degrees(np.arctan(36.0 / 500.0)))
+    table = lr.table_of("weapon_m4a1", weight=387.0)
+    still = _burst_hits(table, crouched=True, speed=0.0, half_height=half)
+    moving = _burst_hits(table, crouched=False, speed=200.0, half_height=half)
+    assert still > 1.5 * moving  # 110 and 54 of 200 rounds
+    plain = lr.table_of("weapon_m4a1")
+    assert _burst_hits(plain, True, 0.0, half) == _burst_hits(plain, False, 200.0, half)
+
+
+def test_the_level0_switch_gives_the_table_the_curves_at_the_kit_weight() -> None:
+    off, _ = reset(jax.random.key(3), CONFIG)
+    assert off.recoil_table.by_weight is None
+    on, _ = reset(jax.random.key(3), replace(CONFIG, recoil_by_weight=True))
+    # The m4a1 is the demolitions class's primary, a kit of 387 (light armour 64, carrier 128, knife 1, M9 64, m4a1
+    # 130): move 1.6 - 0.2 x 327 / 580.
+    assert float(on.recoil_table.by_weight.move) == pytest.approx(1.6 - 0.2 * 327 / 580)
+    plain, kicked = _hits(None), _hits(on.recoil_table)
+    assert plain[1].tobytes() != kicked[1].tobytes()
