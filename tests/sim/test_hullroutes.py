@@ -20,6 +20,7 @@ from mapgen.sim import hullfield, hullroutes
 from mapgen.sim.hullroutes import cut_off_stages, hull_links_path, with_hull_links
 from mapgen.sim.map import (
     SimArea,
+    SimDoor,
     SimEdge,
     SimMap,
     SimMapError,
@@ -797,6 +798,51 @@ def test_the_default_level_config_follows_the_switch(monkeypatch: pytest.MonkeyP
     assert Level0Config().honour_no_hull is False
     monkeypatch.setenv(hullfield.HONOUR_NO_HULL_ENV, "1")
     assert Level0Config().honour_no_hull is True
+
+
+def _walled_pair(*doors: SimDoor) -> tuple[SimMap, CollisionMesh]:
+    # Two rooms 160 units apart with a wall between them: the wall is a door or a breakable in the mesh.
+    areas = (_area(0, 0.0, 0.0, 0.0), _area(1, 160.0, 0.0, 0.0))
+    edges = tuple(SimEdge(a, b, 160.0, 1.0, "walk") for a, b in ((0, 1), (1, 0)))
+    stage = SimStage(0, SimObjective("cache", (160.0, 0.0, 0.0), (1,)), SimZone("spawn", 2, (), (0,)), None)
+    sim = SimMap("door_coop", 2, areas, edges, visibility_matrix([0, 1], {0: [1], 1: [0]}), (stage,), doors=doors)
+    mesh = _box_mesh([(-200.0, -200.0, -20.0, 400.0, 200.0, 0.0), (76.0, -200.0, 0.0, 84.0, 200.0, 120.0)])
+    return sim, mesh
+
+
+def _door_box(kind: str, **changes: object) -> SimDoor:
+    door = SimDoor(1, kind, (76.0, -200.0, 0.0), (84.0, 200.0, 120.0), "touch", False, True, ((0, 1),))
+    return replace(door, **changes)  # type: ignore[arg-type]
+
+
+def test_a_door_a_player_opens_or_a_breakable_is_no_wall_to_the_hull_walk() -> None:
+    for door in (_door_box("door"), _door_box("door", opening_mode="use"), _door_box("breakable", opening_mode="none")):
+        sim, mesh = _walled_pair(door)
+        assert cut_off_stages(with_hull_links(sim, mesh)) == []
+
+
+def test_a_locked_door_or_one_a_script_opens_stays_a_wall_to_the_hull_walk() -> None:
+    for door in (_door_box("door", locked=True), _door_box("door", opening_mode="none")):
+        sim, mesh = _walled_pair(door)
+        assert cut_off_stages(with_hull_links(sim, mesh)) == [0]
+    sim, mesh = _walled_pair()
+    assert cut_off_stages(with_hull_links(sim, mesh)) == [0]
+
+
+def test_a_link_across_an_openable_door_stays_blocked_when_it_also_climbs_too_high() -> None:
+    # Beyond the door the floor is 40 units higher: more than a stair step, with or without the door.
+    sim, _ = _walled_pair(_door_box("door"))
+    sim = replace(sim, areas=(sim.areas[0], _area(1, 160.0, 0.0, 40.0)))
+    mesh = _box_mesh(
+        [
+            (-200.0, -200.0, -20.0, 80.0, 200.0, 0.0),
+            (76.0, -200.0, 0.0, 84.0, 200.0, 120.0),
+            (84.0, -200.0, -20.0, 400.0, 200.0, 40.0),
+        ]
+    )
+    checked = with_hull_links(sim, mesh)
+    assert (0, 1) in checked.blocked_links
+    assert cut_off_stages(checked) == [0]
 
 
 def test_a_ladder_that_is_the_only_way_up_is_in_the_routes() -> None:

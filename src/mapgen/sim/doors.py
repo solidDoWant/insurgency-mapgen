@@ -55,7 +55,7 @@ def _blocks(door: SimDoor, features: DoorFeatures) -> bool:
     return features.glass_blocks
 
 
-def _passable(door: SimDoor) -> bool:
+def player_can_open(door: SimDoor) -> bool:
     return door.kind == "door" and not door.locked and door.opening_mode in PLAYER_MODES
 
 
@@ -68,7 +68,7 @@ def apply_doors(sim: SimMap, features: DoorFeatures) -> SimMap:
     removed: set[tuple[int, int]] = set()
     for door in blocking:
         pairs = [pair for a, b in door.crossings for pair in ((a, b), (b, a))]
-        if not _passable(door):
+        if not player_can_open(door):
             removed.update(pairs)
             continue
         seconds = features.opening_seconds.get(door.opening_mode)
