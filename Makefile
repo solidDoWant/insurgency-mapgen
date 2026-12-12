@@ -9,6 +9,10 @@ UV_RUN := uv run --locked
 # CI sets 4 for each of its two test stages.
 PYTEST_WORKERS ?= 4
 
+# On the agents' VM (where `systemd-run` exists) the local corpus run goes
+# through the memory-capped wrapper; elsewhere it is plain pytest.
+CAPPED_PYTEST := $(if $(shell command -v systemd-run 2>/dev/null),./scripts/agents/pytest-capped.sh,$(UV_RUN) pytest)
+
 # The phase whose checklist `make scoreboard` scores (docs/acceptance/phase-$(PHASE).md).
 PHASE ?= 1
 
@@ -194,7 +198,7 @@ test-scripts: ## Run the tests of the agent, CI and check scripts (the two slow 
 	@./scripts/ci/timed.sh scheduler_test.py ./scripts/agents/scheduler_test.py & p1=$$!; \
 	./scripts/ci/timed.sh wait-ci_test.sh ./scripts/agents/wait-ci_test.sh & p2=$$!; \
 	status=0; \
-	for t in ./scripts/agents/wait-deploy_test.sh ./scripts/ci/test-guard_test.py ./scripts/ci/builder-image-tag_test.py ./scripts/ci/image-superseded_test.py ./scripts/ci/run-superseded_test.py ./scripts/ci/harbor-trust_test.py ./scripts/ci/stage-memory_test.py ./scripts/ci/fast-lane_test.py ./scripts/ci/master-lane_test.py ./scripts/acceptance-scoreboard_test.py ./scripts/scoreboard_test.py ./scripts/check-images_test.py ./scripts/check-tracking-ids_test.py ./scripts/check-game-files_test.py; do \
+	for t in ./scripts/agents/wait-deploy_test.sh ./scripts/agents/pytest-capped_test.sh ./scripts/ci/test-guard_test.py ./scripts/ci/builder-image-tag_test.py ./scripts/ci/image-superseded_test.py ./scripts/ci/run-superseded_test.py ./scripts/ci/harbor-trust_test.py ./scripts/ci/stage-memory_test.py ./scripts/ci/fast-lane_test.py ./scripts/ci/master-lane_test.py ./scripts/acceptance-scoreboard_test.py ./scripts/scoreboard_test.py ./scripts/check-images_test.py ./scripts/check-tracking-ids_test.py ./scripts/check-game-files_test.py; do \
 	./scripts/ci/timed.sh "$$(basename $$t)" "$$t" || status=1; done; \
 	wait $$p1 || status=1; wait $$p2 || status=1; \
 	exit $$status
@@ -205,7 +209,7 @@ test: test-py test-scripts ## Run the unit and property tests (corpus tests excl
 .PHONY: corpus-check
 corpus-check: ## Run the corpus tests against the official corpus (MAPGEN_CORPUS, default /workspace/corpus; MAPS="a_coop b_coop" for some maps). Skips with a message when the corpus is missing. Needs MAPGEN_LIVE_TESTS=1 in the environment (agents may set it for this target only).
 	@[ "$${MAPGEN_LIVE_TESTS:-}" = 1 ] || { echo "corpus-check: the corpus tests skip unless MAPGEN_LIVE_TESTS=1 is set: run 'MAPGEN_LIVE_TESTS=1 make corpus-check'" >&2; exit 1; }
-	MAPGEN_CORPUS_MAPS="$(MAPS)" $(UV_RUN) pytest -m corpus --durations=0
+	MAPGEN_CORPUS_MAPS="$(MAPS)" $(CAPPED_PYTEST) -m corpus --durations=0
 
 .PHONY: dashboard-shots
 dashboard-shots: ## Save full-page PNGs of the dashboard at 1920 and 1440 px: make dashboard-shots [RUN=run-folder] [OUT=/tmp/dashboard-shots].
