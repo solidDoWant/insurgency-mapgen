@@ -245,11 +245,6 @@ def rollout(key: jax.Array, config: Level0Config, policy: Policy, kinds: jax.Arr
 
 # Before the target has been seen, the scripted controller tries the sides in turn: each side for this many seconds.
 SIDE_SECONDS: Final = 1.0
-# How far past the opening the point that gives a peek its direction is, units.
-LINE_RANGE: Final = 400.0
-# The peek's line is snapped to this many directions in half a turn. A primitive restarts when its point changes,
-# so the point may not move with the bot or when the target is first seen.
-LINE_DIRECTIONS: Final = 8
 
 
 def scripted_positional(obs: Observation, key: jax.Array) -> IntentArrays:
@@ -261,13 +256,8 @@ def scripted_positional(obs: Observation, key: jax.Array) -> IntentArrays:
     never = obs.target_never_seen
     to_open = (obs.waypoint - obs.position)[:, :2]
     seen_line = (obs.target_seen - obs.waypoint)[:, :2]
-    across = jnp.stack([-to_open[:, 1], to_open[:, 0]], axis=-1)
-    line = jnp.where(never[:, None], across, seen_line)
-    step = jnp.pi / LINE_DIRECTIONS
-    index = jnp.round(jnp.arctan2(line[:, 1], line[:, 0]) / step).astype(jnp.int32) % LINE_DIRECTIONS
-    angle = index * step
-    direction = jnp.stack([jnp.cos(angle), jnp.sin(angle)], axis=-1)
-    line_point = obs.waypoint.at[:, :2].add(LINE_RANGE * direction)
+    line_point = level0env.peek_line_point(obs)
+    direction = (line_point - obs.waypoint)[:, :2] / level0env.LINE_RANGE
     distance = jnp.linalg.norm(to_open, axis=-1)
     corner = distance > (PEEK_OFFSET + CORNER_RADIUS) / 2.0
     right = jnp.stack([direction[:, 1], -direction[:, 0]], axis=-1)

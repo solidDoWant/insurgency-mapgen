@@ -554,7 +554,7 @@ def to_intent(obs: Observation, action: Any) -> IntentArrays:
         view_change=(action[:, MOVE:GAUSSIAN] * episode_record.VIEW_SCALE).astype(jnp.float32),
         fire=action[:, GAUSSIAN] > 0.5,
         primitive=jnp.where(pie, PIE_CORNER, jnp.where(peek, PEEK, NO_PRIMITIVE)).astype(jnp.int32),
-        primitive_point=jnp.where(pie[:, None], point, obs.target_seen),
+        primitive_point=jnp.where(pie[:, None], point, level0env.peek_line_point(obs)),
         primitive_side=jnp.where(action[:, GAUSSIAN + 3] > 0.5, 1, -1).astype(jnp.int32),
         reload=action[:, GAUSSIAN + 4] > 0.5,
         slide=action[:, ACTION] > 0.5 if action.shape[1] > ACTION else jnp.zeros(batch, jnp.bool_),
