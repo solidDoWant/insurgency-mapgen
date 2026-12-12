@@ -98,7 +98,7 @@ MAP_SUFFIX: Final = ".simmap.json"
 CHECK_SUFFIX: Final = ".simcheck.json"
 # The saved regions of one sample, beside the run; bump the version when the sampler's output changes.
 CACHE_SCHEMA: Final = "sim_region_sample"
-CACHE_VERSION: Final = 7
+CACHE_VERSION: Final = 8
 # Every STRATUM_PERIOD-th region is anchored at an edge of the kind in STRATA at that position of the cycle, so the
 # regions hold ladders and drops (a random anchor seldom lands near one). A kind no map of the side has is skipped.
 STRATUM_PERIOD: Final = 6
@@ -333,10 +333,24 @@ def held_out_maps(names: Collection[str] = STOCK_MAPS) -> frozenset[str]:
     return frozenset(split(sorted(names), SPLIT_SEED, HELD_OUT)[1])
 
 
-def _region(source: RegionSource, name: str, anchor: int, radius: float, max_areas: int) -> Region | None:
+def _region(
+    source: RegionSource,
+    name: str,
+    anchor: int,
+    radius: float,
+    max_areas: int,
+    *,
+    must_keep: Collection[int] = (),
+) -> Region | None:
+    """The region around `anchor`. The areas of `must_keep` that the anchor links to directly stay in it, even
+    when a long link (a ladder) puts them past `radius` or the area cap."""
     graph = source._graph
     reached = nx.single_source_dijkstra_path_length(graph, anchor, cutoff=radius, weight="distance")
-    near = sorted(reached, key=lambda a: (reached[a], a))[:max_areas]
+    kept = {a for a in must_keep if graph.has_edge(anchor, a)}
+    for a in kept - set(reached):
+        reached[a] = graph.edges[anchor, a]["distance"]
+    near = sorted(reached, key=lambda a: (a not in kept, reached[a], a))[:max_areas]
+    near = sorted(near, key=lambda a: (reached[a], a))
     chosen = set(near)
     # Keep the part of the ball that is joined to the anchor by edges between chosen areas.
     undirected = graph.subgraph(chosen).to_undirected()
@@ -448,6 +462,33 @@ def _held_out_partners(source: RegionSource, name: str) -> dict[int, set[int]]:
     return partners
 
 
+def _usable_anchors(
+    source: RegionSource,
+    name: str,
+    anchors: list[int],
+    partners: Mapping[int, set[int]],
+    *,
+    radius: float,
+    max_areas: int,
+    min_height_span: float,
+) -> list[int]:
+    """The `anchors` whose region keeps a held-out ladder partner of the anchor and is tall enough. Regions follow
+    links forward and stop at `max_areas`, so only some ends of a ladder keep their partner (a ladder that only
+    goes down is not reached from its bottom end). Warns when none is left."""
+    usable = []
+    for a in anchors:
+        region = _region(source, name, a, radius, max_areas, must_keep=partners.get(a, ()))
+        if (
+            region is not None
+            and partners.get(a, set()) & set(region.area_ids)
+            and region.height_span >= min_height_span
+        ):
+            usable.append(a)
+    if not usable:
+        _LOG.warning("split map %s has no held-out anchor that keeps its ladder; it is left out", name)
+    return usable
+
+
 def _sample(
     sources: Mapping[str, RegionSource],
     count: int,
@@ -474,6 +515,16 @@ def _sample(
     # The anchors of a split map on this side.
     side_areas = {n: split_anchors(sources[n], n, radius, holdout=holdout) for n in sorted(split & set(sources))}
     partners = {n: _held_out_partners(sources[n], n) for n in side_areas} if holdout else {}
+    for n, held_partners in partners.items():
+        side_areas[n] = _usable_anchors(
+            sources[n],
+            n,
+            side_areas[n],
+            held_partners,
+            radius=radius,
+            max_areas=max_areas,
+            min_height_span=min_height_span,
+        )
     for n, ids in side_areas.items():
         _LOG.info("split map %s: %d %s anchors", n, len(ids), "held-out" if holdout else "training")
     names = sorted(
@@ -499,9 +550,7 @@ def _sample(
                 else:
                     anchor = sources[name].sim.areas[int(rng.integers(len(sources[name].sim.areas)))].id
             source = sources[name]
-            region = _region(source, name, anchor, radius, max_areas)
-            if region is not None and name in partners and not partners[name].get(anchor, set()) & set(region.area_ids):
-                region = None  # a held-out region must keep its anchor's ladder
+            region = _region(source, name, anchor, radius, max_areas, must_keep=partners.get(name, {}).get(anchor, ()))
             if region is not None and region.height_span >= min_height_span:
                 regions.append(region)
                 break

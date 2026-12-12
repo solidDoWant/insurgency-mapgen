@@ -7,7 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level0recoil, ranges, shootexam
+from mapgen.sim import aimexam, level0recoil, ranges, shootexam
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Observation, reset_counted, rollout, scripted_policy
 from mapgen.sim.level0env import fallbacks_by_map as by_map
@@ -77,11 +77,14 @@ def test_a_fallback_episode_is_not_counted_in_any_range_bucket() -> None:
     played = rollout(key, config, scripted_policy)
     fell = np.asarray(reset_counted(jax.random.split(key)[0], config)[2].fell)
     assert 0 < fell.sum() < config.batch
+    # The key that decides which episodes fall back must be the rollout's: a wrong one marks other episodes.
+    assert not np.array_equal(fell, np.asarray(reset_counted(key, config)[2].fell))
     start = np.linalg.norm(
         np.asarray(played.observations.target_position)[0] - np.asarray(played.observations.position)[0], axis=-1
     )
     kept = ranges.from_rollout(played, config.dt, fell)
     assert [e.distance for e in kept] == pytest.approx(start[~fell].tolist())
+    assert min(e.distance for e in kept) >= ranges.MID_MAX
     assert len(ranges.from_rollout(played, config.dt)) == config.batch
 
 
@@ -95,3 +98,11 @@ def test_the_exam_reports_fallbacks_by_map_and_no_long_episode() -> None:
     }
     assert scores["episodes_long"] == scores["episodes_mid"] == scores["episodes_close"] == 0.0
     assert by_map(reset_counted(jax.random.key(3), config)[2], config)["map_fallbacks_line_long"] == 16.0
+
+
+def test_the_fallbacks_by_map_are_a_mean_over_the_kinds_like_the_range_fallbacks() -> None:
+    config = _all_long_on_a_short_map(batch=8)
+    every = aimexam.kind_scores(scripted_policy, config, 3)
+    one = aimexam.kind_scores(scripted_policy, config, 3, "static")
+    assert every["map_fallbacks_line_long"] == one["map_fallbacks_line_long"] == 8.0
+    assert every["range_fallbacks_long"] == one["range_fallbacks_long"]

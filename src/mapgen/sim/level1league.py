@@ -3,8 +3,11 @@
 `run_league_training` runs `iterations` rounds of training play. In each, every episode asks the league for its
 opponent: the current policy (self-play), the warm start, a past checkpoint or the scripted benchmark, and plays the
 learner against it with `level1exam.play_group`, on a region and goal pair that the seed and the episode number
-fix. The learner's score against each pool member goes into the league's record. Every `checkpoint_every`
-iterations the current policy is frozen into the pool. The caller supplies the learner of each iteration
+fix. Each setup is played twice, the second time with the two policies swapped, and the pair counts as the games of
+the episode (the record of each pool member counts pairs). The second game is always `play_group`: a trainer's `play`
+sees the first game of each pair only. The learner's score against each pool member goes into the league's
+record. Every `checkpoint_every` iterations the current policy is frozen into the pool. The caller supplies the
+learner of each iteration
 (`learner(iteration)` gives its parameters, `build` makes the policy), so a trainer that updates weights between
 iterations passes them; this module only picks opponents, plays and records. The exam is not involved: it keeps
 its own frozen benchmark and pool.
@@ -106,9 +109,12 @@ def run_league_training(  # noqa: PLR0917
             sim_map, tasks, group_seed = group_inputs(regions, config, episode, seed)
             learners, opponents = config.team_sizes()
             knobs = (*skill_knobs("mid", learners, group_seed), *skill_knobs("mid", opponents, group_seed + 1))
-            score, kills, deaths = play(
-                sim_map, config, current, other, tasks, Level1Episode(knobs, settings), group_seed, tables_for(sim_map)
-            )
+            setup = (sim_map, config, current, other, tasks, Level1Episode(knobs, settings), group_seed)
+            score, kills, deaths = play(*setup, tables_for(sim_map))
+            # The same setup again with the two policies in each other's seats, so its built-in advantage cancels.
+            score_b, kills_b, deaths_b = play_group(*setup, tables_for(sim_map), swapped=True)
+            score = np.concatenate([score, score_b])
+            kills, deaths = np.concatenate([kills, kills_b]), np.concatenate([deaths, deaths_b])
             rounds = int(np.asarray(score).shape[0])
             result = EpisodeResult(
                 iteration, episode, name, rounds, float(score.sum()), float(kills.sum()), float(deaths.sum())

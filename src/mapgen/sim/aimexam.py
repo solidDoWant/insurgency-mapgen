@@ -99,7 +99,8 @@ _STATIC, _MOVING, _ABOVE, _BELOW = range(4)
 def stop_and_aim_policy(obs: Observation, key: jax.Array) -> IntentArrays:
     """The aim benchmark: walk the route while the target is out of sight; with it in sight, stop and aim while
     the bot is no more than `STOP_SLACK` seconds of walking behind the route's point of the moment, and walk on
-    once it is; fire only once the view is within the angle the hit box covers at that distance.
+    once it is; fire only once the view is within the angle the hit box covers at that distance and the aim punch
+    has settled.
 
     The slack keeps the benchmark able to reach its goal: the goal is where the route's point is after
     `GOAL_FRACTION` of the episode, so a bot that stops without limit while the target stays in sight never gets
@@ -122,9 +123,9 @@ def stop_and_aim_policy(obs: Observation, key: jax.Array) -> IntentArrays:
 
 def hit_rate_benchmark(stopping: dict[str, Any], walking: dict[str, Any]) -> dict[str, Any]:
     """The scores of the stop-and-aim benchmark, with each hit rate in sight (`hit_rate_in_sight*`) raised to the
-    walk-and-fire controller's when that is higher. The benchmark stops only within its slack, so the plain walker
-    that fires every step can hit more; a bar below it would be no bar. Reach and the other rules keep the
-    stop-and-aim scores."""
+    walk-and-fire controller's when that is higher. The benchmark stops only within its slack, so the scripted
+    walker (which fires once its punch has settled, without stopping to aim) can hit more; a bar below it would be
+    no bar. Reach and the other rules keep the stop-and-aim scores."""
     return {
         k: max(v, walking[k]) if k.startswith("hit_rate_in_sight") and k in walking else v for k, v in stopping.items()
     }
@@ -471,7 +472,8 @@ def kind_scores(
     kind: str | None = None,
     episodes: list[ranges.RangeEpisode] | None = None,
 ) -> dict[str, Any]:
-    """`aim_scores` of one kind, or of every kind in turn when `kind` is None (the mean over kinds)."""
+    """`aim_scores` of one kind, or of every kind in turn when `kind` is None (the mean over kinds, the per-map
+    fallback counts included)."""
     names = KINDS if kind is None else (kind,)
     each, pooled = [], episodes if episodes is not None else []
     by_map: dict[str, float] = {}
@@ -486,7 +488,7 @@ def kind_scores(
     mean = {key: float(np.mean([e[key] for e in each])) for key in each[0]}
     return {
         **mean,
-        **dict(sorted(by_map.items())),
+        **{key: count / len(names) for key, count in sorted(by_map.items())},
         **ranges.summarise(pooled, config.steps * config.dt, reach=True),
     }
 

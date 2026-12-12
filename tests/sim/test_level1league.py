@@ -96,9 +96,15 @@ def _expected_tag(result: EpisodeResult) -> int:
 
 def test_each_episode_is_played_by_the_opponent_that_the_league_named(run: _Run) -> None:
     assert len(run.results) == 16
-    # `play_group` builds the learner's policy, then the opponent's, for each episode.
-    played = list(zip(run.calls[0::2], run.calls[1::2], strict=True))
-    assert played == [(LEARNER_TAG + r.iteration, _expected_tag(r)) for r in run.results]
+    # Each episode builds the learner's policy, then the opponent's, and again with the seats swapped.
+    played = [tuple(run.calls[i : i + 4]) for i in range(0, len(run.calls), 4)]
+    assert played == [
+        (LEARNER_TAG + r.iteration, _expected_tag(r), _expected_tag(r), LEARNER_TAG + r.iteration) for r in run.results
+    ]
+
+
+def test_each_episode_counts_the_pair_of_games(run: _Run) -> None:
+    assert {r.rounds for r in run.results} == {2 * CONFIG.rounds}
 
 
 def test_all_four_kinds_of_opponent_play_and_the_pool_rolls(run: _Run) -> None:
