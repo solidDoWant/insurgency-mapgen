@@ -127,7 +127,12 @@ class GrenadeEnvironment:
         """The hidden layer of the level-0 actor for the throw `x` written into the start of its input."""
         padded = (
             jnp.zeros(
-                (x.shape[0], feature_count(self.config.senses) + rays.ray_features(self.config.rays)), jnp.float32
+                (
+                    x.shape[0],
+                    feature_count(self.config.senses, self.config.weapon_lowering)
+                    + rays.ray_features(self.config.rays),
+                ),
+                jnp.float32,
             )
             .at[:, : x.shape[1]]
             .set(x)

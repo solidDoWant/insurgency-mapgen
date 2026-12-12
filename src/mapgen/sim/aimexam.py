@@ -45,7 +45,7 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import level0env, ranges
-from mapgen.sim.curriculum import AIM_KINDS, MOVEMENT_REWARD
+from mapgen.sim.curriculum import AIM_KINDS, LEVEL0_AIM, MOVEMENT_REWARD, STAGE_REWARD_TERMS
 from mapgen.sim.jaxguns import BODY_RADIUS
 from mapgen.sim.jaxmotor import IntentArrays, hit_box_offset
 from mapgen.sim.level0env import (
@@ -61,6 +61,7 @@ from mapgen.sim.level0env import (
     step,
 )
 from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
+from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.target_styles import STYLES
 
 SCHEMA_NAME: Final = "aim_exam"
@@ -83,15 +84,24 @@ MAX_BEARING_CHANGE: Final = 45.0
 MAX_TRACKING_OFFSET: Final = 10.0
 # The target's hit box, as a radius around the point the bot aims at (units): the body of a player.
 HIT_BOX_RADIUS: Final = BODY_RADIUS
+# The benchmark stops to aim only while it is at most this many seconds of walking behind the route's point. The
+# goal leaves `1 - GOAL_FRACTION` of the episode spare (a second of the 5-second aim episode). The slack is a quarter
+# of that: the distance to the route's point is a straight line, shorter than the route round a corner, and a bot
+# that stopped needs time to speed up again. With half of it the benchmark missed the goal in half of the episodes.
+STOP_SLACK: Final = 0.25
 _STATIC, _MOVING, _ABOVE, _BELOW = range(4)
 
 
 def stop_and_aim_policy(obs: Observation, key: jax.Array) -> IntentArrays:
-    """The aim benchmark: walk the route while the target is out of sight; with it in sight, stop, aim and fire
-    only once the view is within the angle the hit box covers at that distance.
+    """The aim benchmark: walk the route while the target is out of sight; with it in sight, stop and aim while
+    the bot is no more than `STOP_SLACK` seconds of walking behind the route's point of the moment, and walk on
+    once it is; fire only once the view is within the angle the hit box covers at that distance.
 
-    A benchmark for the hit-rate rules, not a tactic the learner must copy."""
+    The slack keeps the benchmark able to reach its goal: the goal is where the route's point is after
+    `GOAL_FRACTION` of the episode, so a bot that stops without limit while the target stays in sight never gets
+    there. A benchmark for the hit-rate and reach rules, not a tactic the learner must copy."""
     base = scripted_policy(obs, key)
+    behind = jnp.linalg.norm((obs.route_point - obs.position)[:, :2], axis=-1)
     seen = jnp.asarray(obs.target_visible, jnp.bool_)
     delta = obs.target_seen - obs.position
     flat = jnp.hypot(delta[:, 0], delta[:, 1])
@@ -100,12 +110,14 @@ def stop_and_aim_policy(obs: Observation, key: jax.Array) -> IntentArrays:
     yaw_error = (wanted_yaw - obs.yaw + 180.0) % 360.0 - 180.0
     error = jnp.hypot(yaw_error * jnp.cos(jnp.radians(wanted_pitch)), wanted_pitch - obs.pitch)
     cone = jnp.degrees(jnp.arctan2(HIT_BOX_RADIUS, jnp.maximum(jnp.hypot(flat, delta[:, 2]), 1.0)))
-    return base._replace(has_move_point=~seen, fire=seen & (error <= cone))
+    stop = seen & (behind <= MAX_SPEED * STOP_SLACK)
+    return base._replace(has_move_point=~stop, fire=seen & (error <= cone))
 
 
 def aim_config(training: Level0Config) -> Level0Config:
-    """The training configuration with the reward of the aim stage (hits, and the cost of leaving the route)
-    and the sight rule of its setups.
+    """The training configuration with the reward of the aim stage (the training weights of its terms,
+    `curriculum.STAGE_REWARD_TERMS`; the path term at least the movement stage's default when they name none) and
+    the sight rule of its setups.
 
     With `Level0Config.require_ranges`, raises `ExamError` when a range bucket with a share has no setup at all
     on the maps: the exam would silently measure another range."""
@@ -114,7 +126,10 @@ def aim_config(training: Level0Config) -> Level0Config:
         raise ExamError(f"no setup of the maps puts the target in the range bucket(s) {missing}: widen the regions")
     return replace(
         training,
-        reward_weights={"path_error": MOVEMENT_REWARD["path_error"], "hit": training.reward_weights["hit"]},
+        reward_weights={
+            "path_error": MOVEMENT_REWARD["path_error"],
+            **{t: w for t, w in training.reward_weights.items() if t in STAGE_REWARD_TERMS[LEVEL0_AIM.name]},
+        },
         min_sight_share=MIN_SIGHT_SHARE,
     )
 

@@ -62,7 +62,8 @@ def _area_walk(region: Any, points: np.ndarray) -> list[int]:
 
 def stopping_distances(distances: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """From the distance to the goal at each step (steps x episodes): the last one and the smallest one."""
-    return distances[-1], distances.min(axis=0)
+    last = distances.shape[0] - 1 - np.argmax(~np.isnan(distances[::-1]), axis=0)
+    return distances[last, np.arange(distances.shape[1])], np.nanmin(distances, axis=0)
 
 
 def play(policy: Policy, config: Level0Config, seed: int) -> list[dict[str, Any]]:
@@ -70,11 +71,14 @@ def play(policy: Policy, config: Level0Config, seed: int) -> list[dict[str, Any]
     of the episode (`final_distance`) and at its closest (`closest_distance`)."""
     k_reset, k_policy = jax.random.split(jax.random.key(seed))
     state, obs = level0env.reset(k_reset, config)
-    goal_distance = MAX_SPEED * config.episode_seconds * GOAL_FRACTION
+    lengths = np.asarray(state.steps)
+    goal_distances = MAX_SPEED * lengths * config.dt * GOAL_FRACTION
     route = np.asarray(state.route)
     arc = np.asarray(state.route_arc)
     batch = route.shape[0]
-    goal_index = np.array([min(int(np.searchsorted(arc[i], goal_distance)), route.shape[1] - 1) for i in range(batch)])
+    goal_index = np.array(
+        [min(int(np.searchsorted(arc[i], goal_distances[i])), route.shape[1] - 1) for i in range(batch)]
+    )
     goals = np.asarray(state.goal)
     start_distance = np.linalg.norm(goals - np.asarray(state.motors.position)[:, LEARNER], axis=-1)
     maps = config.maps()
@@ -85,20 +89,21 @@ def play(policy: Policy, config: Level0Config, seed: int) -> list[dict[str, Any]
     ]
     reached = np.zeros(batch, bool)
     distances = []
-    time = np.full(batch, config.episode_seconds, np.float64)
+    time = lengths * config.dt
     fell = np.zeros(batch, bool)
-    for k in jax.random.split(k_policy, config.steps):
+    for index, k in enumerate(jax.random.split(k_policy, config.steps)):
         result = level0env.step(state, policy(obs, k))
         state, obs = result.state, result.observation
         position = np.asarray(state.motors.position)[:, LEARNER]
         now = float(np.asarray(state.time)[0])
-        distances.append(np.linalg.norm(position - goals, axis=-1))
-        near = np.asarray(within_reach(position, goals))
+        playing = index < lengths  # an episode's steps past its own length are not scored
+        distances.append(np.where(playing, np.linalg.norm(position - goals, axis=-1), np.nan))
+        near = np.asarray(within_reach(position, goals)) & playing
         first = near & ~reached
         time[first] = now
         reached |= near
         due = np.asarray(obs.route_point)
-        fell |= position[:, 2] < due[:, 2] - FALL_DEPTH
+        fell |= (position[:, 2] < due[:, 2] - FALL_DEPTH) & playing
     final, closest = stopping_distances(np.stack(distances))
     return [
         {
@@ -150,7 +155,7 @@ def exam_config(
 ) -> Level0Config:
     """The exam configuration: hold-out maps (or `maps`), mid skill, the training episode length."""
     mid = {name: ((lo + hi) / 2.0,) * 2 for name, (lo, hi) in training.knob_ranges.items()}
-    config = replace(training, holdout=holdout, batch=batch, knob_ranges=mid, fixed_maps=maps)
+    config = replace(training, holdout=holdout, batch=batch, knob_ranges=mid, fixed_maps=maps, goal_ranges=True)
     return config
 
 

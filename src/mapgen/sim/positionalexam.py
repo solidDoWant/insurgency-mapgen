@@ -42,7 +42,7 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import level0env, ranges
-from mapgen.sim.curriculum import POSITIONAL_KINDS
+from mapgen.sim.curriculum import EXPOSED_COST, POSITIONAL_KINDS
 from mapgen.sim.jaxmotor import PEEK, PIE_CORNER, IntentArrays, idle_intents
 from mapgen.sim.kinematics import CORNER_RADIUS, PEEK_OFFSET
 from mapgen.sim.level0env import (
@@ -68,8 +68,8 @@ DEFAULT_BATCH: Final = 64
 # The most the hit rate may fall below the benchmark's, and the most the exposed seconds may exceed it.
 HIT_MARGIN: Final = 0.05
 EXPOSURE_MARGIN: Final = 0.25
-# The reward per step in the target's sight, against 1 per hit.
-EXPOSED_WEIGHT: Final = 0.2
+# The reward per step in the target's sight, against 1 per hit, when the training weights name none.
+EXPOSED_WEIGHT: Final = EXPOSED_COST
 # The target stands at least this far from the opening.
 MIN_RANGE: Final = 100.0
 CANDIDATES: Final = 256  # (opening, target) pairs tried for each episode
@@ -77,8 +77,15 @@ _PEEK, _CORNER = range(2)
 
 
 def positional_config(training: Level0Config) -> Level0Config:
-    """The training configuration with the reward of the positional stage and primitives allowed."""
-    weights = {"path_error": 0.0, "hit": training.reward_weights["hit"], "exposed": EXPOSED_WEIGHT}
+    """The training configuration with the reward of the positional stage (hits, the cost of each step in the
+    target's sight and of each shot, as the training weights give them) and primitives allowed."""
+    given = training.reward_weights
+    weights = {
+        "path_error": 0.0,
+        "hit": given["hit"],
+        "exposed": given.get("exposed", EXPOSED_WEIGHT),
+        "shot": given.get("shot", 0.0),
+    }
     return replace(training, reward_weights=weights, primitives=True)
 
 

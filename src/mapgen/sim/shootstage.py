@@ -22,6 +22,7 @@ from typing import Any, Final
 import jax
 
 from mapgen.sim import level0env, level0guns, shootexam
+from mapgen.sim.curriculum import LEVEL0_MOVE_AND_SHOOT
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Level0State, Observation, scripted_policy
@@ -34,6 +35,7 @@ from mapgen.sim.trainer import (
     _State,
     level0_checkpoint,
     stage_checkpoint,
+    stage_reward_weights,
     stage_start,
 )
 
@@ -62,7 +64,11 @@ class MoveAndShootEnvironment(Rehearsing):
             own = config.model_copy(update=shooting_gun(config))
             (Path(folder) / "config.yaml").write_text(own.model_dump_json(), encoding="utf-8")
             self.trainer = Trainer(Path(folder), lr_decay=config.shoot_lr_decay_iterations)
-        self.train_config = replace(self.trainer.env, min_sight_share=level0env.MIN_SIGHT_SHARE)
+        self.train_config = replace(
+            self.trainer.env,
+            min_sight_share=level0env.MIN_SIGHT_SHARE,
+            reward_weights=stage_reward_weights(config, LEVEL0_MOVE_AND_SHOOT.name),
+        )
         # One compiled reset per iteration: run eagerly, the setup's draws dispatch op by op on the host.
         self._reset = jax.jit(self._draw, static_argnums=(2, 3, 4, 5), static_argnames=("guns", "cells"))
         self.base = jax.random.key(config.seed + 2)

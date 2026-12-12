@@ -81,7 +81,16 @@ from ruamel.yaml.error import YAMLError
 from mapgen.analyze.output import dumps
 from mapgen.report.episode_schema import LIGHT_SCHEMA
 from mapgen.sim import episode_record, level0env, movementexam, rays, setuptiming
-from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVEMENT, MOVEMENT_REWARD
+from mapgen.sim.curriculum import (
+    BAD_RELOAD_COST,
+    EXPOSED_COST,
+    LEVEL0_AIM,
+    LEVEL0_MOVEMENT,
+    LEVEL0_POSITIONAL,
+    MOVEMENT_REWARD,
+    SHOT_COST,
+    STAGE_REWARD_TERMS,
+)
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.heartbeat import write_bytes_atomic
 from mapgen.sim.jaxcache import drain_compiles
@@ -92,6 +101,7 @@ from mapgen.sim.jaxmotor import (
     NO_PRIMITIVE,
     PEEK,
     PIE_CORNER,
+    RAISE_SECONDS,
     IntentArrays,
     idle_intents,
 )
@@ -136,6 +146,8 @@ FEATURES: Final = 3 * 3 + 5 + len(level0env.KNOBS) + 3 + 2 + 3 + 2
 # The extra inputs of `TrainConfig.senses`: speed, on-ground flag, target exposure, the last choice bits and the
 # gun (rounds, reloading, magazines, time to the next shot).
 SENSE_FEATURES: Final = 1 + 1 + 1 + 4 + 4
+# The extra inputs of `TrainConfig.weapon_lowering`: the weapon is lowered, and the seconds until it is ready.
+WEAPON_FEATURES: Final = 2
 # The gun inputs' scales: rounds, spare magazines and seconds of wait (a longer wait reads the same).
 AMMO_SCALE: Final = 30.0
 MAGAZINE_SCALE: Final = 8.0
@@ -146,9 +158,9 @@ SHOT_WAIT_CAP: Final = 4.0
 SHUFFLE_STREAM = 1
 
 
-def feature_count(senses: bool = False) -> int:
-    """The width of `features(obs, senses)`."""
-    return FEATURES + (SENSE_FEATURES if senses else 0)
+def feature_count(senses: bool = False, weapon_lowering: bool = False) -> int:
+    """The width of `features(obs, senses)` of an observation with the weapon inputs when `weapon_lowering`."""
+    return FEATURES + (SENSE_FEATURES if senses else 0) + (WEAPON_FEATURES if weapon_lowering else 0)
 
 
 MOVE: Final = 3
@@ -200,6 +212,27 @@ def trim_heap() -> None:
 
 def _write_document(path: Path, document: dict[str, Any]) -> None:
     path.write_bytes(dumps(document))
+
+
+def stage_reward_weights(config: TrainConfig, stage: str) -> dict[str, float]:
+    """The reward weights (`Level0Config.reward_weights`) of the level-0 sub-stage named `stage`: the config's
+    weight for each term the stage trains with (`curriculum.STAGE_REWARD_TERMS`), 0 for the required terms it
+    does not. With `exam_rewards` off the shooting stages keep the earlier reward."""
+    weights = {
+        "path_error": config.reward_path_error,
+        "hit": config.reward_hit,
+        "goal": config.reward_goal,
+        "time": config.reward_time,
+        "fall": config.reward_fall,
+        "exposed": config.reward_exposed,
+        "shot": config.reward_shot,
+        "bad_reload": config.reward_bad_reload,
+    }
+    terms = STAGE_REWARD_TERMS[stage]
+    if not config.exam_rewards and stage != LEVEL0_MOVEMENT.name:
+        terms = ("hit", "exposed") if stage == LEVEL0_POSITIONAL.name else ("path_error", "hit")
+        weights["exposed"] = EXPOSED_COST
+    return {"path_error": 0.0, "hit": 0.0} | {term: weights[term] for term in terms}
 
 
 class TrainerError(Exception):
@@ -294,13 +327,19 @@ class TrainConfig(BaseModel):
     # A floor on the view-angle heads' (yaw and pitch) log standard deviation in every stage, with a range of its
     # own (None: no floor). Without a floor or an `entropy_coef` the view noise can shrink until exploring stops.
     min_log_std_view: float | None = None
-    # The level-0 reward weights (outcomes only; `docs/dev/sim-trainer.md`). Movement uses goal, fall, path_error
-    # and time; the aim, move-and-shoot and positional stages use hit. The defaults are the weights of the stages.
+    # The level-0 reward weights (outcomes only; `docs/dev/sim-trainer.md`). Each sub-stage uses the terms its exam
+    # checks (`curriculum.STAGE_REWARD_TERMS`, read by `stage_reward_weights`).
     reward_goal: float = Field(default=MOVEMENT_REWARD["goal"], gt=0)
     reward_fall: float = Field(default=MOVEMENT_REWARD["fall"], gt=0)
     reward_path_error: float = Field(default=MOVEMENT_REWARD["path_error"], gt=0)
     reward_time: float = Field(default=MOVEMENT_REWARD["time"], gt=0)
     reward_hit: float = Field(default=1.0, gt=0)
+    reward_shot: float = Field(default=SHOT_COST, gt=0)
+    reward_bad_reload: float = Field(default=BAD_RELOAD_COST, gt=0)
+    reward_exposed: float = Field(default=EXPOSED_COST, gt=0)
+    # Train the aim, move-and-shoot and positional stages on every term their exam checks (on), or on the earlier
+    # reward (off): hits and the path term for aim and move-and-shoot, hits and a fixed exposure cost for positional.
+    exam_rewards: bool = False
     # The episode length in seconds. Unset: the movement stage plays `MOVEMENT_EPISODE_SECONDS` (its goal is a
     # point of the route, so the route must be long enough to be worth following), the other stages 5.
     episode_seconds: float | None = Field(default=None, gt=0)
@@ -309,6 +348,10 @@ class TrainConfig(BaseModel):
     guns: Literal["off", "aim", "full"] = "off"
     # Let the bot lean (`Level0Config.lean`): the network gets the `LEAN_CHOICES` more choices. Off by default.
     lean: bool = False
+    # Model the forced weapon lowering (`Level0Config.weapon_lowering`) and show the bot whether its weapon is lowered
+    # and the seconds until it is ready: the input grows by `WEAPON_FEATURES`, so a run with it does not load a
+    # checkpoint without. Off by default.
+    weapon_lowering: bool = False
     # Let the bot crouch (`Level0Config.crouch`): the network gets the `LEAN_CHOICES` and `CROUCH_CHOICES` more
     # choices. Off by default.
     crouch: bool = False
@@ -451,6 +494,16 @@ def _view_error(obs: Observation) -> Any:
 AGE_CAP: Final = 5.0
 
 
+def _weapon_features(obs: Observation) -> list[Any]:
+    """The weapon-lowering inputs: lowered, and the wait in raise times. Nothing when the observation has none."""
+    if obs.weapon_wait is None:
+        return []
+    return [
+        (obs.weapon_wait > 0.0).astype(jnp.float32)[..., None],
+        (jnp.minimum(obs.weapon_wait, RAISE_SECONDS) / RAISE_SECONDS)[..., None],
+    ]
+
+
 def _gun_features(obs: Observation) -> list[Any]:
     """The bot's own gun as inputs: its estimate of the rounds, whether it reloads, the magazines it carries and the
     time to the next shot. All zero where the stage plays no gun."""
@@ -497,6 +550,7 @@ def features(obs: Observation, senses: bool = False) -> Any:
             obs.last_choices,
             *_gun_features(obs),
         ]
+    parts += _weapon_features(obs)
     return jnp.concatenate(parts, axis=-1).astype(jnp.float32)
 
 
@@ -872,7 +926,7 @@ class Trainer:
             activation=c.activation,
             layer_norm=c.layer_norm,
             rays=c.rays,
-            after_rays=SENSE_FEATURES if c.senses else 0,
+            after_rays=(SENSE_FEATURES if c.senses else 0) + (WEAPON_FEATURES if c.weapon_lowering else 0),
             ring_encoder=c.ring_encoder,
             extra_choices=extra_choices(c),
         )
@@ -915,16 +969,8 @@ class Trainer:
         self.episodes_per_minute: float | None = None
 
     def _reward_weights(self) -> dict[str, float]:
-        c = self.config
-        if c.stage == "movement":
-            return {
-                "path_error": c.reward_path_error,
-                "hit": MOVEMENT_REWARD["hit"],
-                "goal": c.reward_goal,
-                "time": c.reward_time,
-                "fall": c.reward_fall,
-            }
-        return {"path_error": 0.01, "hit": c.reward_hit}
+        stage = LEVEL0_MOVEMENT if self.config.stage == "movement" else LEVEL0_AIM
+        return stage_reward_weights(self.config, stage.name)
 
     def _env(self, batch: int) -> Level0Config:
         """The environment of PPO and the exams: regions of the stock maps when the run has a corpus."""
@@ -942,14 +988,19 @@ class Trainer:
             require_ranges=c.stage == "aim" and self.sources is not None,
             region_cache=None if c.region_cache is None else Path(c.region_cache),
             reward_weights=self._reward_weights(),
+            # Movement's whole task is the goal; a stage with a target plays on after it, so that arriving never
+            # costs the hits the rest of the episode could pay.
+            end_at_goal=c.stage == "movement",
             # Walking the route is the whole movement task: no target to look at, hit or be blocked by.
             with_target=c.stage != "movement",
+            goal_ranges=c.stage == "movement",
             rays=c.rays,
             ray_refresh=c.ray_refresh,
             ray_step=c.ray_step,
             ray_crouch=c.ray_crouch,
             guns=c.guns,
             lean=c.lean,
+            weapon_lowering=c.weapon_lowering,
             crouch=c.crouch,
             start_rounds=c.start_rounds,
         )
@@ -978,12 +1029,14 @@ class Trainer:
             batch=c.bc_episodes,
             episode_seconds=c.seconds,
             with_target=c.stage != "movement",
+            goal_ranges=c.stage == "movement",
             rays=c.rays,
             ray_refresh=c.ray_refresh,
             ray_step=c.ray_step,
             ray_crouch=c.ray_crouch,
             guns=c.guns,
             lean=c.lean,
+            weapon_lowering=c.weapon_lowering,
             crouch=c.crouch,
             start_rounds=c.start_rounds,
         )
@@ -1050,12 +1103,14 @@ class Trainer:
                 batch=c.bc_episodes,
                 episode_seconds=c.seconds,
                 with_target=c.stage != "movement",
+                goal_ranges=c.stage == "movement",
                 rays=c.rays,
                 ray_refresh=c.ray_refresh,
                 ray_step=c.ray_step,
                 ray_crouch=c.ray_crouch,
                 guns=c.guns,
                 lean=c.lean,
+                weapon_lowering=c.weapon_lowering,
                 crouch=c.crouch,
                 start_rounds=c.start_rounds,
             )
@@ -1472,7 +1527,13 @@ class Trainer:
     def _initial(self) -> _State:
         params = self.net.init(
             jax.random.key(self.config.seed),
-            jnp.zeros((1, feature_count(self.config.senses) + rays.ray_features(self.config.rays))),
+            jnp.zeros(
+                (
+                    1,
+                    feature_count(self.config.senses, self.config.weapon_lowering)
+                    + rays.ray_features(self.config.rays),
+                )
+            ),
         )
         return _State(params, self.bc_optimizer.init(params), 0)
 
