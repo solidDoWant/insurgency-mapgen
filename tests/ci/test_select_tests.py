@@ -220,3 +220,11 @@ def test_a_pull_request_runs_a_changed_test_file_first_and_leaves_the_rest_to_ma
     run, skipped = st.pull_request_plan(changed, seconds=1)
     assert run == ["tests/sim/test_grenadeexam.py"]
     assert sorted(run + skipped) == sorted(full)
+
+
+def test_a_pull_request_that_changes_the_trainer_runs_no_more_than_the_measured_time_allows() -> None:
+    changed = ["docs/dev/sim-trainer.md", "src/mapgen/sim/trainer.py", "tests/sim/test_trainer.py"]
+    run, skipped = st.pull_request_plan(changed)
+    measured_seconds_per_test = 6.5
+    assert st.count_tests(run) * measured_seconds_per_test <= st.PR_SECONDS
+    assert skipped
