@@ -46,7 +46,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import bullet_damage, hullfield, jaxcache, level0guns, level0recoil, rays, target_styles
+from mapgen.model.navgraph import LADDER_SPEED
+from mapgen.sim import bullet_damage, hullfield, jaxcache, ladders, level0guns, level0recoil, rays, target_styles
 from mapgen.sim.core import TICK
 from mapgen.sim.curriculum import LEVEL0_STAGE, TERRAIN_KINDS
 from mapgen.sim.features import CurriculumStage
@@ -71,7 +72,7 @@ from mapgen.sim.level0tables import (
     map_tables,
 )
 from mapgen.sim.limits import MAX_SPEED
-from mapgen.sim.map import EYE_HEIGHT
+from mapgen.sim.map import EYE_HEIGHT, LADDER_REACH
 from mapgen.sim.micromaps import JITTER, LADDER_SIZES, SPACING, MicroMap, micro_maps, split
 from mapgen.sim.ranges import RANGE_BUCKETS, RANGE_NAMES
 from mapgen.sim.regions import MAX_AREAS, RADIUS, SIGHT_GRID, Region, RegionSource, sample_regions
@@ -150,9 +151,12 @@ class Level0Config:
         default_factory=lambda: {"corridor": (4, 8, 16), "corner": (4, 8, 16), "rooms": (2, 3)}
     )
     map_seeds: int = 4
-    # Add the micro-maps with a ladder (`mapgen.sim.micromaps.LADDER_SIZES`) to the maps played, unless
-    # `map_sizes` names that shape itself. Off: the maps are exactly as `map_sizes` and `map_seeds` give them.
-    # On also judges the movement stage's ladder rules like the other terrain kinds (`curriculum.movement_stage`).
+    # Train on ladders. On: the micro-maps with a ladder (`mapgen.sim.micromaps.LADDER_SIZES`) join the maps played
+    # (unless `map_sizes` names that shape itself), a route may take a ladder link, a bot that reaches a ladder's foot
+    # heading for the area at its other end climbs it (`climb_ladders`), and the movement stage judges its ladder
+    # rules like the other terrain kinds (`curriculum.movement_stage`). Off: the maps are exactly as `map_sizes` and
+    # `map_seeds` give them, a route never takes a ladder link on a map with a hull field, and on the nav ground a
+    # ladder link is a strip like any other.
     ladder_training: bool = False
     # name -> (lowest, highest), sampled uniformly per agent and episode; lower is better for each.
     knob_ranges: Mapping[str, tuple[float, float]] = field(
@@ -441,6 +445,12 @@ class Level0State(NamedTuple):
     target_health: Any = None
     # With the weapon-lowering switch (else None): how far from the eye a wall lowers the learner's weapon, units.
     wall_reach: Any = None
+    # With `ladder_training` (None without): the foot and far end of each ladder link of each map (M x A x D x 2 x 3,
+    # NaN off ladders; shared), and for each bot (learner, target) the flat index (area x D + slot) of the ladder
+    # link it is on (-1: none) and the seconds it has been on it.
+    ladder_ends: Any = None
+    climb_link: Any = None
+    climb_time: Any = None
 
 
 # The fields of `Level0State` that hold one table per map, shared by every episode of the batch: an episode reads
@@ -461,6 +471,7 @@ SHARED_FIELDS: Final = (
     "ray_reach",
     "ray_heights",
     "hit_model",
+    "ladder_ends",
 )
 # The `in_axes` / `out_axes` of a `jax.vmap` over the episodes of a `Level0State`.
 EPISODE_AXES: Final[Any] = Level0State._make(None if name in SHARED_FIELDS else 0 for name in Level0State._fields)
@@ -567,11 +578,19 @@ def on_ground(state: Level0State, point: jax.Array) -> jax.Array:
     along = end - start
     length = jnp.maximum((along**2).sum(-1), 1e-6)
     t = jnp.clip(((point[:2] - start) * along).sum(-1) / length, 0.0, 1.0)
+    ladder = None
+    if state.ladder_ends is not None:
+        # A ladder is climbed (`climb_ladders`), not walked: its strip ends halfway, where a map without area
+        # rectangles has the ladder's foot (`level0tables.ladder_ends`), on the floor of the area it starts from.
+        ladder = ~jnp.isnan(state.ladder_ends[state.map_id][..., 0, 0])
+        t = jnp.where(ladder, jnp.minimum(t, 0.5), t)
     nearest = start + along * t[..., None]
     offset = point[:2] - nearest
     distance = jnp.linalg.norm(offset, axis=-1)
     pulled = nearest + offset * (jnp.minimum(state.half_width, distance) / jnp.maximum(distance, 1e-6))[..., None]
     floor = jnp.where(links >= 0, link_floor_at(state.link_floors[state.map_id], t), centers[:, None, 2])
+    if ladder is not None:
+        floor = jnp.where(ladder, state.link_floors[state.map_id][..., 0], floor)
     cost = jnp.where(here[:, None], jnp.maximum(distance - state.half_width, 0.0), jnp.inf)
     best = jnp.argmin(cost + HEIGHT_TIE * jnp.abs(floor - point[2]))
     chosen = pulled.reshape(-1, 2)[best]
@@ -1504,10 +1523,28 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
         result: jax.Array = jax.vmap(one, in_axes=(EPISODE_AXES, 0))(state, positions)
         return result
 
+    climbs: tuple[jax.Array, jax.Array] | None = None
+    if state.ladder_ends is not None:
+        # The learner heads for its move point; the target for its route's next point.
+        heading = jnp.stack(
+            [motion.applied.move_point, state.target_route[jnp.arange(positions.shape[0]), state.target_next]], axis=1
+        )
+        going = jnp.stack([motion.applied.has_move_point, state.has_target], axis=1)
+        positions, link, time = jax.vmap(climb_ladders, in_axes=(EPISODE_AXES, 0, 0, 0))(
+            state, positions, heading, going
+        )
+        climbs = (link, time)
     seen = jax.lax.cond(targets, sight, lambda: jnp.zeros(positions.shape[0], jnp.bool_))
     new, obs, reward, done, info = jax.vmap(
         _step_one, in_axes=(EPISODE_AXES, 0, 0, 0), out_axes=(EPISODE_AXES, 0, 0, 0, 0)
     )(state, motion, positions, seen)
+    if climbs is not None:
+        # An episode that has ended keeps its bots as they were, on a ladder or not.
+        over = _over(state)[:, None]
+        new = new._replace(
+            climb_link=jnp.where(over, state.climb_link, climbs[0]),
+            climb_time=jnp.where(over, state.climb_time, climbs[1]),
+        )
     # Like the eye lines, the exposure is read for the whole batch or not at all: inside the per-episode map
     # a branch on one episode's target would run both sides.
     exposure = jax.lax.cond(
@@ -1569,6 +1606,7 @@ TABLE_FIELDS: Final = {
     "link_floors": "link_floors",
     "sight": "sight",
     "hull_heights": "hull_heights",
+    "ladder_ends": "ladder_ends",
 }
 
 
@@ -1895,11 +1933,75 @@ def _draw(
         ray_heights=rays.stance_heights(config.ray_crouch),
         **_gun_fields(config, jax.random.fold_in(key, 9)),
         **_health_fields(config),
+        **_climb_fields(config, t),
     )
     result: Level0State = jax.vmap(
         lambda s: _remember(s, None, True if whole_ring else None), in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES
     )(state)
     return result, fell_back
+
+
+def _climb_fields(config: Level0Config, tables: MapTables) -> dict[str, Any]:
+    """The ladder fields of a new batch: none without `ladder_training`, else no bot on a ladder."""
+    if not config.ladder_training:
+        return {}
+    return {
+        "ladder_ends": tables.ladder_ends,
+        "climb_link": jnp.full((config.batch, 2), -1, jnp.int32),
+        "climb_time": jnp.zeros((config.batch, 2), jnp.float32),
+    }
+
+
+def ladder_seconds(foot: Any, top: Any) -> tuple[Any, Any, Any]:
+    """The mount, climb and dismount seconds of a ladder from `foot` to `top` (the measured values of
+    `mapgen.sim.ladders`, by direction, and the climb at `LADDER_SPEED`)."""
+    up = top[..., 2] > foot[..., 2]
+    mount = jnp.where(up, ladders.MOUNT_UP_SECONDS, ladders.MOUNT_DOWN_SECONDS)
+    dismount = jnp.where(up, ladders.DISMOUNT_UP_SECONDS, ladders.DISMOUNT_DOWN_SECONDS)
+    return mount, jnp.abs(top[..., 2] - foot[..., 2]) / LADDER_SPEED, dismount
+
+
+def climb_ladders(
+    state: Level0State, positions: jax.Array, heading: jax.Array, going: jax.Array
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """One episode's bots (2 x 3 `positions`, where the mover put them this step) with the ladders applied, and
+    their new `climb_link` and `climb_time`.
+
+    A bot not on a ladder mounts a ladder link of its area when it is within `LADDER_REACH` of the link's foot (in
+    x and y, and less than a stair step above or below it) and heads (`going`) for a point in the area at the
+    link's other end (`heading`). It then stands at the foot for the mount time, moves straight up or down at
+    `LADDER_SPEED`, stands at the far end for the dismount time, and steps off there: the next step the motor
+    moves it from the far end. The step it steps off counts the time it has been on the ladder."""
+    ends = state.ladder_ends[state.map_id]  # A x D x 2 x 3
+    links = state.links[state.map_id]
+    degree = links.shape[1]
+    centers, count = episode_centers(state), state.area_count
+    flat_ends = ends.reshape(-1, 2, 3)
+
+    def one(position: jax.Array, point: jax.Array, wants: jax.Array, link: jax.Array, time: jax.Array) -> Any:
+        here = _area_of(centers, count, position)
+        there = _area_of(centers, count, point)
+        foot = ends[here, :, 0]
+        offset = position - foot
+        near = (jnp.linalg.norm(offset[:, :2], axis=-1) <= LADDER_REACH) & (jnp.abs(offset[:, 2]) <= STEP_HEIGHT)
+        mounts = near & (links[here] == there) & ~jnp.isnan(foot[:, 0]) & wants & (link < 0)
+        slot = jnp.argmax(mounts)
+        link = jnp.where(jnp.any(mounts), here * degree + slot, link)
+        on = link >= 0
+        bottom, top = flat_ends[jnp.maximum(link, 0), 0], flat_ends[jnp.maximum(link, 0), 1]
+        # The step it mounts starts its time on the ladder; each later step adds one step's time.
+        time = jnp.where(on & jnp.any(mounts), 0.0, jnp.where(on, time + state.dt, 0.0))
+        mount, climb, dismount = ladder_seconds(bottom, top)
+        share = jnp.clip((time - mount) / jnp.maximum(climb, 1e-6), 0.0, 1.0)
+        at = bottom + (top - bottom) * share
+        off = on & (time >= mount + climb + dismount)
+        new_position = jnp.where(on, at, position)
+        return new_position, jnp.where(off, -1, link).astype(jnp.int32), time.astype(jnp.float32)
+
+    result: tuple[jax.Array, jax.Array, jax.Array] = jax.vmap(one)(
+        positions, heading, going, state.climb_link, state.climb_time
+    )
+    return result
 
 
 def step(state: Level0State, action: IntentArrays) -> StepResult:

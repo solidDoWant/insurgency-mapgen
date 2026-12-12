@@ -177,16 +177,22 @@ _PASSABLE: dict[tuple[str, tuple[int, ...]], np.ndarray] = {}
 
 
 def route_links(
-    maps: tuple[MicroMap | Region, ...], neighbors: np.ndarray, hulls: tuple[np.ndarray, ...]
+    maps: tuple[MicroMap | Region, ...],
+    neighbors: np.ndarray,
+    hulls: tuple[np.ndarray, ...],
+    *,
+    ladders: bool = False,
 ) -> np.ndarray:
     """`neighbors` with the links a route may take: on a map with a hull field (`hulls`, from `_hull_arrays`),
     only the links `hullroutes.passable_links` keeps; the others become -1. A route needs the motor to follow it, and
-    the motor cannot jump or climb a ladder."""
+    the motor cannot jump. With `ladders` (`Level0Config.ladder_training`) a ladder link stays: the bot climbs it
+    (`level0env`), it does not walk it, so the hull walk does not judge it. Without, it goes."""
     floors, free, origin, has = hulls
     out = neighbors.copy()
     for i, m in enumerate(maps):
         if not has[i]:
             continue
+        ladder = _ladder_slots(m, out.shape[2]) if ladders else None
         key = (m.name, tuple(getattr(m, "area_ids", ())))
         if key not in _PASSABLE:
             # The table depends only on the region and its field, so it is computed on the host even when
@@ -197,9 +203,70 @@ def route_links(
             removed = total - int(_PASSABLE[key].sum())
             logger.info("route links of %s: %d of %d removed (the hull cannot pass them)", m.name, removed, total)
         ok = _PASSABLE[key]
+        if ladder is not None:
+            ok = ok | ladder[: ok.shape[0], : ok.shape[1]]
         part = out[i, : ok.shape[0], : ok.shape[1]]
         out[i, : ok.shape[0], : ok.shape[1]] = np.where(ok, part, -1)
     return out
+
+
+def _ladder_slots(m: MicroMap | Region, degree: int) -> np.ndarray:
+    """A x D: whether each neighbour slot of `m` is a ladder link."""
+    kinds = getattr(m, "edge_kinds", {})
+    out = np.zeros((len(m.centers), degree), np.bool_)
+    for a, near in enumerate(m.neighbors):
+        for slot, b in enumerate(near):
+            out[a, slot] = kinds.get((a, b)) == "ladder"
+    return out
+
+
+def ladder_ends(maps: tuple[MicroMap | Region, ...], areas: int, degree: int) -> np.ndarray:
+    """For each map, area and neighbour slot that is a ladder link, its foot and its far end (M x A x D x 2 x 3);
+    NaN elsewhere. The ends follow the area-level simulator's rule (`mapgen.sim.core.Graph`), so a climb takes the
+    same time in both: the foot is the border point of the area the bot leaves (the middle of the overlap of the
+    two areas' rectangles, clipped into each), on that area's floor, and the far end is straight above or below it
+    on the floor of the area it reaches. A map without rectangles uses the middle of the two centres."""
+    out = np.full((len(maps), areas, degree, 2, 3), np.nan, np.float32)
+    for i, m in enumerate(maps):
+        ladder = _ladder_slots(m, degree)
+        bounds = getattr(m, "bounds", None)
+        floors = getattr(m, "floors", None)
+        centers = np.asarray(m.centers, np.float64)
+        for a, near in enumerate(m.neighbors):
+            for slot, b in enumerate(near):
+                if not ladder[a, slot]:
+                    continue
+                if bounds is None:
+                    exit_xy = entry_xy = (centers[a, :2] + centers[b, :2]) / 2
+                else:
+                    src, dst = np.asarray(bounds[a], np.float64), np.asarray(bounds[b], np.float64)
+                    middle = (np.maximum(src[:2], dst[:2]) + np.minimum(src[2:], dst[2:])) / 2
+                    exit_xy = np.clip(middle, src[:2], src[2:])
+                    entry_xy = np.clip(middle, dst[:2], dst[2:])
+                foot_z = _floor_at(m, a, exit_xy, bounds, floors)
+                top_z = _floor_at(m, b, entry_xy, bounds, floors)
+                out[i, a, slot, 0] = (*exit_xy, foot_z)
+                out[i, a, slot, 1] = (*exit_xy, top_z)
+    return out
+
+
+def _floor_at(m: MicroMap | Region, area: int, xy: np.ndarray, bounds: Any, floors: Any) -> float:
+    """The floor height of `area` at `xy`: bilinear over its floor grid, or its centre height without one."""
+    if bounds is None or floors is None:
+        return float(m.centers[area][2])
+    x0, y0, x1, y1 = (float(v) for v in bounds[area])
+    last = SIGHT_GRID - 1
+    u = float(np.clip((xy[0] - x0) / max(x1 - x0, 1e-3), 0.0, 1.0)) * last
+    v = float(np.clip((xy[1] - y0) / max(y1 - y0, 1e-3), 0.0, 1.0)) * last
+    i0, j0 = min(int(u), last - 1), min(int(v), last - 1)
+    fu, fv = u - i0, v - j0
+    g = np.asarray(floors[area], np.float64)
+    return float(
+        g[i0, j0] * (1 - fu) * (1 - fv)
+        + g[i0 + 1, j0] * fu * (1 - fv)
+        + g[i0, j0 + 1] * (1 - fu) * fv
+        + g[i0 + 1, j0 + 1] * fu * fv
+    )
 
 
 def _passable(m: MicroMap | Region, grid: tuple[np.ndarray, ...]) -> np.ndarray:
@@ -233,6 +300,9 @@ class MapTables(NamedTuple):
     routes: Any  # M x A x D: `links` with only the links a route may take (`route_links`)
     edge_table: Any  # the links of each terrain kind (`_edge_table`)
     edge_counts: Any
+    # M x A x D x 2 x 3: the foot and the far end of each ladder link (`ladder_ends`), NaN off ladders; None
+    # without `Level0Config.ladder_training`.
+    ladder_ends: Any = None
 
 
 # The tables built in this process, by the contents of the maps and the settings that shape them.
@@ -250,6 +320,7 @@ def map_tables(config: Level0Config) -> MapTables:
         config.region_sources is None,
         config.honour_no_hull,
         config.min_hull_cells,
+        config.ladder_training,
     )
     kept = _TABLES.get(cache_key)
     if kept is not None:
@@ -258,7 +329,7 @@ def map_tables(config: Level0Config) -> MapTables:
         arrays = _map_arrays(maps, *shape)
         hulls = _hull_arrays(maps, config.region_sources, config.honour_no_hull, config.min_hull_cells)
         hull_heights, hull_origin = hullfield.pack_fields(*hulls[:3])
-        routes = route_links(maps, arrays[1], hulls)
+        routes = route_links(maps, arrays[1], hulls, ladders=config.ladder_training)
         # A route starts on a drawn terrain kind only along a link it may take.
         terrain = np.where(routes >= 0, arrays[7], -1).astype(arrays[7].dtype)
         table, count_of = _edge_table(terrain)
@@ -280,9 +351,10 @@ def map_tables(config: Level0Config) -> MapTables:
             routes=routes,
             edge_table=table,
             edge_counts=count_of,
+            ladder_ends=ladder_ends(maps, *shape) if config.ladder_training else None,
         )
         # Only the device copy is kept: the host arrays are dropped when this returns.
-        tables = MapTables._make(jax.device_put(np.asarray(a)) for a in host)
+        tables = MapTables._make(None if a is None else jax.device_put(np.asarray(a)) for a in host)
     _TABLES[cache_key] = tables
     return tables
 
