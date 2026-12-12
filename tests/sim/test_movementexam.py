@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import json
+from dataclasses import replace
 
 import jax
 import jax.numpy as jnp
@@ -196,6 +197,17 @@ def test_every_terrain_kind_gets_a_share_of_the_episodes() -> None:
         counts[episode["kind"]] += 1
     for kind in ("drop", "stairs"):
         assert counts[kind] >= 40, counts
+
+
+def test_ladder_training_samples_enough_ladder_episodes_for_the_exam() -> None:
+    config = movementexam.exam_config(replace(TRAINING, ladder_training=True), (_long_flat_region(),), 256)
+    kinds = [e["kind"] for e in movementexam.play(scripted_policy, config, SEED)]
+    assert kinds.count("ladder") >= movementexam.LADDER_MIN_EPISODES
+
+
+def test_the_exam_without_ladder_training_has_no_ladder_share() -> None:
+    config = movementexam.exam_config(TRAINING, (_long_flat_region(),), 256)
+    assert config.terrain_shares == TRAINING.terrain_shares
 
 
 def test_a_map_without_a_kind_leaves_that_share_to_the_walk() -> None:

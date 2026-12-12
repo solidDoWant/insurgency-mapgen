@@ -481,10 +481,16 @@ _MOVEMENT_METRICS: Final = tuple(
     )
 )
 # The stock maps have no ladder and the generator places none, so the ladder rules do not gate level 0 unless
-# ladder training is on (`Level0Config.ladder_training`); then they are ordinary rules that need `MIN_EPISODES`
-# episodes of the kind.
+# ladder training is on (`Level0Config.ladder_training`); then they are ordinary rules that need
+# `LADDER_MIN_EPISODES` episodes of the kind: a ladder rate on a handful of episodes is inside the noise band.
 UNUSED_TERRAIN_KINDS: Final = ("ladder",)
 MIN_EPISODES: Final = 4  # a kind with fewer episodes cannot be judged
+LADDER_MIN_EPISODES: Final = 64  # the same for a ladder kind, which the exam samples on purpose (`movementexam`)
+
+
+def min_episodes(kind: str) -> int:
+    """The fewest episodes of terrain `kind` an exam needs to judge its rules."""
+    return LADDER_MIN_EPISODES if kind in UNUSED_TERRAIN_KINDS else MIN_EPISODES
 
 
 def _movement_rules(ladder_training: bool) -> tuple[ExamRule, ...]:
@@ -499,7 +505,7 @@ def _movement_rules(ladder_training: bool) -> tuple[ExamRule, ...]:
             count_key=f"episodes_{kind}",
             gate=not unused(kind),
             unused=unused(kind),
-            min_count=MIN_EPISODES if kind in UNUSED_TERRAIN_KINDS else 1,
+            min_count=LADDER_MIN_EPISODES if kind in UNUSED_TERRAIN_KINDS else 1,
         )
         for kind in TERRAIN_KINDS
         for name, margin in (("reach_rate", -REACH_MARGIN), ("time", -TIME_MARGIN), ("fall_rate", -FALL_MARGIN))

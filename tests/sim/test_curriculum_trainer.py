@@ -309,7 +309,7 @@ def test_movement_rules_for_a_terrain_kind_without_episodes_are_not_measured_rat
 def test_ladder_rules_are_not_used_on_the_stock_maps_and_never_gate_the_movement_stage() -> None:
     kinds = ("flat", "slope", "stairs", "drop", "ladder")
     good = {f"{n}_{k}": v for k in kinds for n, v in (("reach_rate", 0.9), ("time", 3.0), ("fall_rate", 0.0))}
-    good.update({f"episodes_{k}": 10.0 for k in kinds})
+    good.update({f"episodes_{k}": 64.0 for k in kinds})
     bad = {**good, "reach_rate_ladder": 0.0, "time_ladder": 9.0, "fall_rate_ladder": 1.0}
     exam = {
         "holdout": {"policy": bad, "scripted": dict(good)},
@@ -1058,10 +1058,10 @@ def test_the_end_stage_command_writes_the_request_file(tmp_path: Path) -> None:
     assert json.loads((tmp_path / END_STAGE_NAME).read_text(encoding="utf-8")) == {"stage": "aim"}
 
 
-def _ladder_exam(ladder: dict[str, float], episodes: float = 10.0) -> dict[str, Any]:
+def _ladder_exam(ladder: dict[str, float], episodes: float = 64.0) -> dict[str, Any]:
     kinds = ("flat", "slope", "stairs", "drop", "ladder")
     good = {f"{n}_{k}": v for k in kinds for n, v in (("reach_rate", 0.9), ("time", 3.0), ("fall_rate", 0.0))}
-    good.update({f"episodes_{k}": 10.0 for k in kinds})
+    good.update({f"episodes_{k}": 64.0 for k in kinds})
     policy = {**good, **ladder, "episodes_ladder": episodes}
     return {
         "holdout": {"policy": policy, "scripted": dict(good)},
@@ -1087,14 +1087,22 @@ def test_ladder_training_passes_a_policy_at_parity_on_ladders() -> None:
 def test_ladder_training_leaves_a_ladder_with_too_few_episodes_not_measured() -> None:
     stage = movement_stage(ladder_training=True)
     bad = {"reach_rate_ladder": 0.0}
-    assert stage.not_measured(_ladder_exam(bad, episodes=3.0)) == [
+    assert stage.not_measured(_ladder_exam(bad, episodes=63.0)) == [
         "fall_rate_ladder",
         "reach_rate_ladder",
         "time_ladder",
     ]
-    assert stage.passes(_ladder_exam(bad, episodes=3.0), _LADDER_WARM)
-    assert stage.not_measured(_ladder_exam(bad, episodes=4.0)) == []
-    assert not stage.passes(_ladder_exam(bad, episodes=4.0), _LADDER_WARM)
+    assert stage.passes(_ladder_exam(bad, episodes=63.0), _LADDER_WARM)
+    assert stage.not_measured(_ladder_exam(bad, episodes=64.0)) == []
+    assert not stage.passes(_ladder_exam(bad, episodes=64.0), _LADDER_WARM)
+
+
+def test_ladder_pass_verdict_needs_the_ladder_floor_of_episodes() -> None:
+    exam = _ladder_exam({"reach_rate_ladder": 0.9}, episodes=63.0)
+    policy, scripted = exam["holdout"]["policy"], exam["holdout"]["scripted"]
+    assert movementexam.passes(policy, scripted, ladder_training=True)["ladder"] is False
+    policy["episodes_ladder"] = 64.0
+    assert movementexam.passes(policy, scripted, ladder_training=True)["ladder"] is True
 
 
 def test_ladder_pass_verdict_follows_the_switch() -> None:
