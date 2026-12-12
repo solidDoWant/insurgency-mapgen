@@ -306,6 +306,7 @@ def _check(
         tie = False
         if said is not None and said.get("status") == "measured" and said.get("achieved") is not None:
             own, ok, tie = float(said["achieved"]), bool(said["ok"]), bool(said.get("tie"))
+        flaw = said.get("flaw") if said is not None else None
         results.append(
             {
                 "rule": rule,
@@ -313,6 +314,7 @@ def _check(
                 "ref": ref,
                 "achieved": own,
                 "ok": ok,
+                "flaw": flaw,
                 "tie": tie,
                 "tie_band": _score(exam, split, "spread", key) or 0.0,
                 "needed": needed,
@@ -764,6 +766,8 @@ def _verdict_text(c: dict[str, Any]) -> str:
     if c.get("tie"):
         gap = c["got"] - c["ref"]
         return f"✓ tie within noise ({gap:+.3f}, band ±{number(c['tie_band'])})".replace("-", "\u2212")
+    if c.get("flaw"):
+        return f"✘ fails: flawed benchmark ({escape(c['flaw'])})"
     return "✔ holds" if c["ok"] else "✘ fails"
 
 

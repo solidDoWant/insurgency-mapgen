@@ -763,6 +763,7 @@ def _reset_one(  # noqa: PLR0917
     plain = _walk(k_route, start, neighbors[map_id], route_points)
     first = neighbors[map_id][start, f_slot]
     onward = _walk(k_route, first, neighbors[map_id], route_points - 1, start)
+
     def route_of(k: jax.Array) -> jax.Array:
         walk = _walk(k, start, neighbors[map_id], route_points)
         onward_walk = _walk(k, first, neighbors[map_id], route_points - 1, start)
@@ -803,7 +804,7 @@ def _reset_one(  # noqa: PLR0917
     )
 
 
-def _goal_by_range(
+def _goal_by_range(  # noqa: PLR0917
     first_route: jax.Array,
     route_of: Callable[[jax.Array], jax.Array],
     k_route: jax.Array,

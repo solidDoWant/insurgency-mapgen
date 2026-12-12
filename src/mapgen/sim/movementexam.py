@@ -76,7 +76,9 @@ def play(policy: Policy, config: Level0Config, seed: int) -> list[dict[str, Any]
     route = np.asarray(state.route)
     arc = np.asarray(state.route_arc)
     batch = route.shape[0]
-    goal_index = np.array([min(int(np.searchsorted(arc[i], goal_distances[i])), route.shape[1] - 1) for i in range(batch)])
+    goal_index = np.array(
+        [min(int(np.searchsorted(arc[i], goal_distances[i])), route.shape[1] - 1) for i in range(batch)]
+    )
     goals = np.asarray(state.goal)
     start_distance = np.linalg.norm(goals - np.asarray(state.motors.position)[:, LEARNER], axis=-1)
     maps = config.maps()

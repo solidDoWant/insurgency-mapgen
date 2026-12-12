@@ -299,7 +299,8 @@ def test_episode_time_follows_the_drawn_route_to_the_goal() -> None:
     assert steps.min() < steps.max()
     longest = steps[straight >= 1000.0]
     shortest = steps[straight < 300.0]
-    assert longest.size and shortest.size
+    assert longest.size
+    assert shortest.size
     assert longest.min() > shortest.max()  # a farther goal gets more time
 
 

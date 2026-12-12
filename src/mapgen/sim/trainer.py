@@ -1036,7 +1036,7 @@ class Trainer:
                 batch=c.bc_episodes,
                 episode_seconds=c.seconds,
                 with_target=c.stage != "movement",
-            goal_ranges=c.stage == "movement",
+                goal_ranges=c.stage == "movement",
                 rays=c.rays,
                 ray_refresh=c.ray_refresh,
                 ray_step=c.ray_step,

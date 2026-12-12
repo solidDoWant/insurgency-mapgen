@@ -196,6 +196,7 @@ def _progress(
         "plateau_flat": _plateau_flat(decl, exams),
         "plateau_window": decl.plateau_window,
         "rule_results": [] if best is None else decl.rule_results(best, exams[0]),
+        "benchmark_flaws": [] if best is None else decl.benchmark_flaws(best),
         "capped": result.capped,
         "collapsed": result.collapsed,
         "checkpoint": result.best,
@@ -867,6 +868,7 @@ class CurriculumTrainer:
             self._save(env, state, step)
         with _timed(parts, "exam_seconds"):
             exam = {**env.exam(state), "stage": decl.name, "step": step}
+            exam["benchmark_flaws"] = decl.benchmark_flaws(exam)
         # The record plays the exam again and compiles; it goes before the log line, so the line holds the
         # compiles of its own checkpoint.
         if hasattr(env, "record"):

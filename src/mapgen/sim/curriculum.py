@@ -46,6 +46,8 @@ STEP_CAP: Final = 1000  # training steps a stage may take, by default
 # tests nothing: the exam flags it and the rule fails until the benchmark is fixed.
 BENCHMARK_FLOOR: Final = 0.05
 BENCHMARK_CEILING: Final = 0.95
+# The margin of an exam whose gating rule has a degenerate benchmark: below every pass.
+FLAWED_BENCHMARK_MARGIN: Final = -1.0
 NOISE_SHARE: Final = 0.05  # a value this share of the best one is never counted as a real change
 NOISE_SIGMAS: Final = 2.0  # how many standard errors (or seed spreads) a drop must exceed to be more than noise
 PASS_TOLERANCE: Final = 1e-9  # a margin this close to 0 passes (float rounding of the exam values)
@@ -242,7 +244,7 @@ class StageDeclaration:
         by_key = {m.key: m for m in self.metrics}
         gating = [rule for rule in self.rules if rule.gate and rule.measured(exam)]
         if any(rule.benchmark_flaw(by_key, exam) for rule in gating):
-            return -1.0
+            return FLAWED_BENCHMARK_MARGIN
         found = [rule.achieved(by_key, exam, warm) for rule in gating]
         if not found or any(value is None for value in found):
             return None
@@ -276,6 +278,8 @@ class StageDeclaration:
         ]
         if not found:
             return None
+        if self.benchmark_flaws(exam):
+            found.append(FLAWED_BENCHMARK_MARGIN)
         lowest = min(found)
         main = next((m for m in self.metrics if m.key == self.main_metric), None)
         if lowest < -PASS_TOLERANCE:
@@ -348,11 +352,13 @@ class StageDeclaration:
                 entry["status"] = "not_measured"
             else:
                 achieved, tie = rule.assess(by_key, exam, warm)
+                flaw = rule.benchmark_flaw(by_key, exam) if rule.gate else None
                 entry |= {
+                    "flaw": flaw,
                     "status": "measured",
                     "achieved": None if achieved is None else round(achieved, 9),
                     "tie": tie,
-                    "ok": achieved is not None and achieved >= -PASS_TOLERANCE,
+                    "ok": flaw is None and achieved is not None and achieved >= -PASS_TOLERANCE,
                     "learner": exam_score(exam, rule.split, "policy", rule.metric),
                     "benchmark": exam_score(exam, rule.split, "scripted", rule.metric)
                     if rule.reference == "scripted"
