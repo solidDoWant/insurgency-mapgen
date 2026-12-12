@@ -242,7 +242,9 @@ def test_the_recorded_goal_is_the_goal_of_the_seeded_episode_in_both_records(tmp
     document = json.loads(next(folder.glob("step-*[0-9].json")).read_text())
     np.testing.assert_allclose(document["goals"], np.asarray(state.goal), atol=0.01)
     assert document["goal_ticks"] == pytest.approx(np.asarray(state.steps) * level0env.GOAL_FRACTION, abs=1e-3)
-    assert len(document["goal_reached"]) == len(document["goals"])
+    reached = np.asarray(played.info.reached).astype(bool)
+    last = np.asarray(state.steps) - 1
+    assert document["goal_reached"] == [bool(reached[t, e]) for e, t in enumerate(last)]
     for episode in range(len(document["goals"])):
         light = json.loads(next(folder.glob(f"step-*.episode-{episode}.light.json")).read_text())
         np.testing.assert_allclose(light["goal"], np.asarray(state.goal)[episode], atol=0.01)
