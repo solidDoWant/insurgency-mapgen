@@ -660,17 +660,17 @@ def _episode_of(run: Path, tmp_path: Path) -> dict[str, Any]:
 def _with_route(run: Path, goals: list[list[float]] | None) -> None:
     path = run / "replays" / "step-00004000.json"
     document = json.loads(path.read_text(encoding="utf-8"))
-    document["route_points"] = [[[t * 10.0, 0.0, 0.0] for t in range(TICKS)] for _ in range(2)]
+    document["route_points"] = [[[t * 10.0, t * 5.0, 0.0] for t in range(TICKS)] for _ in range(2)]
     if goals is not None:
         document["goals"] = goals
     path.write_text(json.dumps(document), encoding="utf-8")
 
 
 def test_a_recorded_goal_mid_route_is_the_goal_and_ends_the_drawn_route(run: Path, tmp_path: Path) -> None:
-    _with_route(run, [[300.0, 0.0, 0.0], [300.0, 0.0, 0.0]])
+    _with_route(run, [[300.0, 150.0, 0.0], [300.0, 150.0, 0.0]])
     episode = _episode_of(run, tmp_path)
-    assert episode["goal"] == [300.0, 0.0]
-    assert episode["route"][-1] == [300.0, 0.0]
+    assert episode["goal"] == [300.0, 150.0]
+    assert episode["route"][-1] == [300.0, 150.0]
     assert len(episode["route"]) == 31
 
 
@@ -681,9 +681,35 @@ def test_a_replay_without_a_recorded_goal_draws_the_whole_route(run: Path, tmp_p
     assert len(episode["route"]) == TICKS
 
 
-def test_the_goal_reached_check_uses_the_recorded_goal(run: Path, tmp_path: Path) -> None:
-    # The bot ends at x = 490 (tick 49), 190 from this goal and 0 from the route's end.
-    _with_route(run, [[300.0, 0.0, 0.0], [300.0, 0.0, 0.0]])
+def test_a_route_that_comes_back_on_itself_is_cut_at_the_goal_tick(run: Path, tmp_path: Path) -> None:
+    path = run / "replays" / "step-00004000.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    # Out to x = 240 at tick 24, then back: x = 50 at tick 5 and again at tick 45.
+    out_and_back = [[t * 10.0 if t <= 24 else 480.0 - t * 10.0, 0.0, 0.0] for t in range(TICKS)]
+    document["route_points"] = [out_and_back, out_and_back]
+    document["goals"] = [[50.0, 0.0, 0.0]] * 2
+    document["goal_ticks"] = [45.0, 45.0]
+    path.write_text(json.dumps(document), encoding="utf-8")
+    route = _episode_of(run, tmp_path)["route"]
+    assert len(route) == 47
+    assert route[24] == [240.0, 0.0]
+    assert route[-1] == [50.0, 0.0]
+
+
+def test_goal_reached_is_the_recorded_answer_of_the_simulator(run: Path, tmp_path: Path) -> None:
+    # The bot ends 190 units from this goal, so a radius check says no; the simulator says yes for episode 0.
+    _with_route(run, [[300.0, 150.0, 0.0], [300.0, 150.0, 0.0]])
+    path = run / "replays" / "step-00004000.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["goal_reached"] = [True, False]
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert _episode_of(run, tmp_path)["goal_reached"] is True
+    document["goal_reached"] = [False, False]
+    path.write_text(json.dumps(document), encoding="utf-8")
     assert _episode_of(run, tmp_path)["goal_reached"] is False
+
+
+def test_goal_reached_falls_back_to_the_radius_without_a_recorded_goal(run: Path, tmp_path: Path) -> None:
+    # The bot ends at x = 490 on a route that ends at x = 490.
     _with_route(run, None)
-    assert _episode_of(run, tmp_path)["goal_reached"] in (True, False)
+    assert _episode_of(run, tmp_path)["goal_reached"] is True

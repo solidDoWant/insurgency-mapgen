@@ -347,7 +347,7 @@ def _episodes(document: Any) -> list[dict[str, Any]]:
         route = _track(routes[index], len(bot)) if isinstance(routes, list) and index < len(routes) else None
         goal = _goal_point(document.get("goals"), index)
         if route and goal:
-            route = _route_to_goal(route, goal)
+            route = _route_to_goal(route, goal, _number_at(document.get("goal_ticks"), index))
         flags = hits[index] if isinstance(hits, list) and index < len(hits) else []
         map_id = episode_map[index] if isinstance(episode_map, list) and index < len(episode_map) else None
         found.append(
@@ -360,6 +360,7 @@ def _episodes(document: Any) -> list[dict[str, Any]]:
                 "target_z": _heights(targets[index] if isinstance(targets, list) else None, len(bot)),
                 "route": route or [],
                 "goal": goal,
+                "goal_reached": _bool_at(document.get("goal_reached"), index),
                 "hits": [1 if isinstance(f, int | float) and f else 0 for f in flags][: len(bot)],
             }
         )
@@ -458,17 +459,34 @@ def _goal_point(goals: Any, index: int) -> list[float] | None:
     return track[0] if track else None
 
 
-def _route_to_goal(route: list[list[float]], goal: list[float]) -> list[list[float]]:
-    """The route up to its point nearest the goal: the pace points after it are not part of the task."""
+def _number_at(values: Any, index: int) -> float | None:
+    value = values[index] if isinstance(values, list) and index < len(values) else None
+    return float(value) if value is not None and _is_num(value) else None
+
+
+def _bool_at(values: Any, index: int) -> bool | None:
+    value = values[index] if isinstance(values, list) and index < len(values) else None
+    return value if isinstance(value, bool) else None
+
+
+def _route_to_goal(route: list[list[float]], goal: list[float], goal_tick: float | None) -> list[list[float]]:
+    """The route up to the goal: the pace points after it are not part of the task. The route has one point per
+    tick, so the goal lies `goal_tick` ticks along it: the points before that tick, then the goal itself. Without
+    the tick (a replay that did not record it), the route is cut at its point nearest the goal in x and y."""
+    if goal_tick is not None:
+        return [*route[: min(math.floor(goal_tick) + 1, len(route))], goal]
     near = min(range(len(route)), key=lambda i: (math.hypot(route[i][0] - goal[0], route[i][1] - goal[1]), i))
     return route[: near + 1]
 
 
 def _goal_reached(episode: dict[str, Any]) -> bool | None:
-    """Whether the bot ended within `GOAL_RADIUS` of the goal (the end of its route when the goal was not
-    recorded); None for an episode with no route."""
+    """Whether the bot reached the goal: the simulator's own answer when the replay recorded it, else whether the
+    bot ended within `GOAL_RADIUS` of the goal (the end of its route when the goal was not recorded); None for an
+    episode with no route."""
     if not episode["route"]:
         return None
+    if episode.get("goal_reached") is not None:
+        return bool(episode["goal_reached"])
     (x0, y0), (x1, y1) = episode["bot"][-1], episode.get("goal") or episode["route"][-1]
     return math.hypot(x1 - x0, y1 - y0) <= GOAL_RADIUS
 

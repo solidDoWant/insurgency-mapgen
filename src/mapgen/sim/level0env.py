@@ -2491,6 +2491,8 @@ class Rollout(NamedTuple):
     lengths: Any = None
     # Each episode's goal point (batch x 3, Hammer units), for a rollout that knows it (None: not recorded).
     goal: Any = None
+    # How many ticks of full-speed walking along the route the goal lies at (batch; fractional).
+    goal_tick: Any = None
 
 
 def rollout(key: jax.Array, config: Level0Config, policy: Policy) -> Rollout:
@@ -2498,6 +2500,11 @@ def rollout(key: jax.Array, config: Level0Config, policy: Policy) -> Rollout:
     k_reset, k_policy = jax.random.split(key)
     state, obs = reset(k_reset, config)
     lengths, goal = state.steps, state.goal
+    goal_tick = (
+        lengths.astype(jnp.float32) * jnp.float32(GOAL_FRACTION)
+        if config.goal_ranges
+        else jnp.full(lengths.shape, _goal_distance(config) / (MAX_SPEED * config.dt), jnp.float32)
+    )
     observations, actions, rewards, infos = [], [], [], []
     for k in jax.random.split(k_policy, config.steps):
         action = policy(obs, k)
@@ -2511,7 +2518,7 @@ def rollout(key: jax.Array, config: Level0Config, policy: Policy) -> Rollout:
     def stack(items: list[Any]) -> Any:
         return jax.tree.map(lambda *xs: jnp.stack(xs), *items)
 
-    return Rollout(stack(observations), stack(actions), jnp.stack(rewards), stack(infos), lengths, goal)
+    return Rollout(stack(observations), stack(actions), jnp.stack(rewards), stack(infos), lengths, goal, goal_tick)
 
 
 def sight_scores(info: StepInfo, dt: float) -> dict[str, float]:

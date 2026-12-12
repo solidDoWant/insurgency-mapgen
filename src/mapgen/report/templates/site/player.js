@@ -660,7 +660,7 @@
         { p: bot, text: "Bot 0 (learner): click to inspect it" }
       ].concat(hasTarget ? [{ p: target, text: "Target: click to inspect it" }] : []).concat([
         { p: start, text: "Start: where the bot began" }
-      ]).concat(goal ? [{ p: goal, text: v.ep.goal ? "Goal: where the episode ends when the bot reaches it" : "Goal: end of the drawn route (goal not recorded)" }] : []);
+      ]).concat(goal ? [{ p: goal, text: v.ep.goal ? "Goal: the point the route is scored to" : "Goal: end of the drawn route (goal not recorded)" }] : []);
     });
     scrub.value = String(Math.floor(state.frame));
     var dtNow = (views.a.ck || views.b.ck || { dt: 0.1 }).dt;

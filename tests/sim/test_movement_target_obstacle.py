@@ -227,3 +227,22 @@ def test_the_replay_records_each_goal_on_the_route_before_its_end(tmp_path: Path
         nearest = int(np.argmin(distances))
         assert distances[nearest] <= MAX_SPEED * 0.1
         assert nearest < len(route) - 1
+
+
+def test_the_recorded_goal_is_the_goal_of_the_seeded_episode_in_both_records(tmp_path: Path) -> None:
+    trainer = _movement_trainer(tmp_path, False)
+    trainer.run_dir.mkdir(parents=True, exist_ok=True)
+    env = trainer._split_env(holdout=False)
+    state0 = trainer._initial()
+    played = trainer._play(lambda obs, _key: trainer._intent(state0.params, obs), False)
+    state = level0env.reset(jax.random.split(jax.random.key(trainer.config.exam_seed))[0], env)[0]
+    trainer._write_replay(trainer._initial(), played)
+    trainer._write_light(trainer._initial(), played)
+    folder = trainer.run_dir / "replays"
+    document = json.loads(next(folder.glob("step-*[0-9].json")).read_text())
+    np.testing.assert_allclose(document["goals"], np.asarray(state.goal), atol=0.01)
+    assert document["goal_ticks"] == pytest.approx(np.asarray(state.steps) * level0env.GOAL_FRACTION, abs=1e-3)
+    assert len(document["goal_reached"]) == len(document["goals"])
+    for episode in range(len(document["goals"])):
+        light = json.loads(next(folder.glob(f"step-*.episode-{episode}.light.json")).read_text())
+        np.testing.assert_allclose(light["goal"], np.asarray(state.goal)[episode], atol=0.01)
