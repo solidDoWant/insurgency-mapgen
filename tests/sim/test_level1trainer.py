@@ -7,7 +7,7 @@ import json
 import threading
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import jax
 import jax.numpy as jnp
@@ -513,3 +513,23 @@ def test_a_learner_in_either_seat_is_scored_and_paid_for_its_own_side() -> None:
     # With only the kill term paying, a round's reward is that learner's own kills.
     np.testing.assert_allclose(reward1.sum(axis=(0, 2)), kills1)
     np.testing.assert_allclose(reward2.sum(axis=(0, 2)), kills2)
+
+
+class _CountingNet(AreaNet):
+    """The area network that counts the calls of its `apply`, which a compiled step makes only while tracing."""
+
+    calls: ClassVar[list[int]] = []
+
+    def apply(self, *args: Any, **kwargs: Any) -> Any:
+        _CountingNet.calls.append(1)
+        return super().apply(*args, **kwargs)
+
+
+def test_the_learner_traces_its_network_once_for_all_the_steps_of_a_shape(runs: tuple[Path, Path]) -> None:
+    params = load_params(runs[0] / "checkpoints" / "level1-00002.msgpack")
+    env = Level1Env(_sim(), replace(LEVEL1, opponents="goals"), 1, explosive_tables=_tables())
+    policy = policy_factory(params, _CountingNet())(env, Task("move", min(a.id for a in _sim().areas)))
+    _CountingNet.calls.clear()
+    for _ in range(4):
+        policy(env.observation())
+    assert len(_CountingNet.calls) == 1
