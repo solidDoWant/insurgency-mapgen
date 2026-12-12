@@ -72,6 +72,8 @@ LEVEL0: Final[dict[str, Source]] = {
     # A glance at the target's model: the armour class, misread more often with range, and never the target's ammo.
     # The misread curve is interim (`level0loadout.MISREAD_CURVE`).
     "armour_read": P,
+    # The level-0 command's weight of time against risk: level 1 sets it, as it sets the route.
+    "urgency": K,
 }
 
 LEVEL1: Final[dict[str, Source]] = {

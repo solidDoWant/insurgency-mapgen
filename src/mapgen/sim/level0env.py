@@ -94,6 +94,8 @@ logger = logging.getLogger(__name__)
 STYLE_STREAM = 0x57
 # Folded into a reset key to draw each episode's range bucket, once for all the redraws of its setup.
 RANGE_STREAM = 0x58
+# Folded into a reset key to draw each episode's urgency without moving any other draw.
+URGENCY_STREAM = 0x59
 
 jaxcache.configure()
 
@@ -300,6 +302,11 @@ class Level0Config:
     episode_loadout: bool = False
     # The hit group the learner's view line is taken to aim at (a scripted bot aims at the chest centre).
     aim_group: str = "chest"
+    # Give each episode an urgency, the level-0 command's weight of time against risk: a number in [0, 1] (0: take
+    # no risk, 1: time matters most) drawn uniformly from the episode's key. The observation holds it (`urgency`)
+    # and the `time` reward term is multiplied by it, so the choice between moving fast and pieing is learned, not
+    # set by a rule. Off: no episode has an urgency and the state, the steps and the observation are as before.
+    urgency: bool = False
     # A folder that keeps the sampled regions between runs (see `sample_regions`).
     region_cache: Path | None = field(default=None, compare=False, repr=False)
     _regions: dict[bool, tuple[Region, ...]] = field(default_factory=dict, init=False, compare=False, repr=False)
@@ -428,6 +435,8 @@ class Observation(NamedTuple):
     # The armour class the learner reads off the target now, an index of `level0loadout.ARMOUR_CLASSES` (-1: the
     # target is not in sight). A wrong reading becomes likelier with range; the target's ammo is never given.
     armour_read: Any = None
+    # With `Level0Config.urgency` (else None): the episode's urgency in [0, 1], the weight of time against risk.
+    urgency: Any = None
 
 
 class Level0State(NamedTuple):
@@ -515,6 +524,8 @@ class Level0State(NamedTuple):
     ladder_ends: Any = None
     climb_link: Any = None
     climb_time: Any = None
+    # With `urgency` (else None): each episode's urgency in [0, 1], which weights its `time` reward term.
+    urgency: Any = None
 
 
 # The fields of `Level0State` that hold one table per map, shared by every episode of the batch: an episode reads
@@ -1109,6 +1120,7 @@ class MapKnowledge(NamedTuple):
     waypoint: Any
     route_point: Any
     has_target: Any
+    urgency: Any = None  # the command's weight of time against risk (None without `Level0Config.urgency`)
 
 
 class Knowledge(NamedTuple):
@@ -1168,6 +1180,7 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
             waypoint=state.route[state.progress],
             route_point=_route_point(state.route, state.route_arc, MAX_SPEED * state.time),
             has_target=state.has_target,
+            urgency=state.urgency,
         ),
     )
 
@@ -1217,6 +1230,7 @@ def observe(known: Knowledge, host: HostView) -> Observation:
         armour_read=seen.armour_class,
         **own.gun,
         weapon_wait=own.weapon_wait,
+        urgency=ground.urgency,
     )
 
 
@@ -1590,6 +1604,11 @@ def _after_hits(state: Level0State, hit: Any, landing: Any) -> tuple[Any, Any, A
     return health - taken, state.has_target & (health - taken > 0.0), jnp.minimum(taken, jnp.maximum(health, 0.0))
 
 
+def _time_weight(state: Level0State) -> Any:
+    """The factor of the `time` reward term: the episode's urgency, or 1 without one."""
+    return 1.0 if state.urgency is None else state.urgency
+
+
 def _play_step(
     state: Level0State, motion: _Motion, positions: jax.Array, seen: jax.Array
 ) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
@@ -1664,7 +1683,7 @@ def _play_step(
         -state.weights[0] * path_error
         + state.weights[1] * paid
         + state.weights[2] * reached_now.astype(jnp.float32)
-        - state.weights[3] * state.dt * (~state.reached).astype(jnp.float32)
+        - state.weights[3] * _time_weight(state) * state.dt * (~state.reached).astype(jnp.float32)
         - state.weights[4] * fell.astype(jnp.float32)
         - state.weights[5] * exposed.astype(jnp.float32)
         - state.weights[6] * (applied.fire if shots is None else shots).astype(jnp.float32)
@@ -2176,6 +2195,9 @@ def _draw(
         **_gun_fields(config, jax.random.fold_in(key, 9)),
         **_health_fields(config, jax.random.fold_in(key, 10)),
         **_climb_fields(config, t),
+        urgency=jax.random.uniform(jax.random.fold_in(key, URGENCY_STREAM), (batch,), jnp.float32)
+        if config.urgency
+        else None,
     )
     result: Level0State = jax.vmap(
         lambda s: _remember(s, None, True if whole_ring else None), in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES

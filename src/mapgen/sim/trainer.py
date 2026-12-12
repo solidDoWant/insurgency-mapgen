@@ -89,6 +89,7 @@ from mapgen.sim.curriculum import (
     LEVEL0_POSITIONAL,
     LEVEL0_STAGE,
     MOVEMENT_REWARD,
+    POSITIONAL_TIME_COST,
     SHOT_COST,
     STAGE_REWARD_TERMS,
 )
@@ -152,6 +153,8 @@ WEAPON_FEATURES: Final = 2
 # The extra inputs of `TrainConfig.episode_loadout`: the one-hot of the bot's own ammo, and the one-hot of the armour
 # class it reads off the target (all zero when the target is not in sight).
 LOADOUT_FEATURES: Final = len(level0loadout.ammo_types()) + len(level0loadout.ARMOUR_CLASSES)
+# The extra input of `TrainConfig.urgency`: the episode's urgency in [0, 1].
+URGENCY_FEATURES: Final = 1
 # The gun inputs' scales: rounds, spare magazines and seconds of wait (a longer wait reads the same).
 AMMO_SCALE: Final = 30.0
 MAGAZINE_SCALE: Final = 8.0
@@ -162,14 +165,17 @@ SHOT_WAIT_CAP: Final = 4.0
 SHUFFLE_STREAM = 1
 
 
-def feature_count(senses: bool = False, weapon_lowering: bool = False, episode_loadout: bool = False) -> int:
-    """The width of `features(obs, senses)` of an observation with the weapon inputs when `weapon_lowering` and the
-    ammo and armour inputs when `episode_loadout`."""
+def feature_count(
+    senses: bool = False, weapon_lowering: bool = False, episode_loadout: bool = False, urgency: bool = False
+) -> int:
+    """The width of `features(obs, senses)` of an observation with the weapon inputs when `weapon_lowering`, the
+    ammo and armour inputs when `episode_loadout` and the urgency input when `urgency`."""
     return (
         FEATURES
         + (SENSE_FEATURES if senses else 0)
         + (WEAPON_FEATURES if weapon_lowering else 0)
         + (LOADOUT_FEATURES if episode_loadout else 0)
+        + (URGENCY_FEATURES if urgency else 0)
     )
 
 
@@ -242,6 +248,10 @@ def stage_reward_weights(config: TrainConfig, stage: str) -> dict[str, float]:
     if not config.exam_rewards and stage != LEVEL0_MOVEMENT.name:
         terms = ("hit", "exposed") if stage == LEVEL0_POSITIONAL.name else ("path_error", "hit")
         weights["exposed"] = EXPOSED_COST
+    if config.urgency and stage == LEVEL0_POSITIONAL.name:
+        # With urgency the positional stage pays for time too, so a slow pie is not always the best choice.
+        weights["time"] = config.reward_positional_time
+        terms = (*terms, "time")
     return {"path_error": 0.0, "hit": 0.0} | {term: weights[term] for term in terms}
 
 
@@ -347,6 +357,8 @@ class TrainConfig(BaseModel):
     reward_shot: float = Field(default=SHOT_COST, gt=0)
     reward_bad_reload: float = Field(default=BAD_RELOAD_COST, gt=0)
     reward_exposed: float = Field(default=EXPOSED_COST, gt=0)
+    # The positional stage's time weight per second, used only with `urgency` (which multiplies it by the urgency).
+    reward_positional_time: float = Field(default=POSITIONAL_TIME_COST, gt=0)
     # Train the aim, move-and-shoot and positional stages on every term their exam checks (on), or on the earlier
     # reward (off): hits and the path term for aim and move-and-shoot, hits and a fixed exposure cost for positional.
     exam_rewards: bool = False
@@ -366,6 +378,10 @@ class TrainConfig(BaseModel):
     # health, so this turns that on too) and show the bot its own ammo and its read of the target's armour: the input
     # grows by `LOADOUT_FEATURES`, so a run with it does not load a checkpoint without. Off by default.
     episode_loadout: bool = False
+    # Draw each episode's urgency (`Level0Config.urgency`): the bot sees it, every stage's `time` reward term is
+    # multiplied by it, and the positional stage gets a time term (`reward_positional_time`). The input grows by
+    # `URGENCY_FEATURES`, so a run with it does not load a checkpoint without. Off by default.
+    urgency: bool = False
     # Let the bot crouch (`Level0Config.crouch`): the network gets the `LEAN_CHOICES` and `CROUCH_CHOICES` more
     # choices. Off by default.
     crouch: bool = False
@@ -579,6 +595,8 @@ def features(obs: Observation, senses: bool = False) -> Any:
         ]
     parts += _weapon_features(obs)
     parts += _loadout_features(obs)
+    if obs.urgency is not None:
+        parts.append(jnp.asarray(obs.urgency, jnp.float32)[..., None])
     return jnp.concatenate(parts, axis=-1).astype(jnp.float32)
 
 
@@ -982,7 +1000,8 @@ class Trainer:
             rays=c.rays,
             after_rays=(SENSE_FEATURES if c.senses else 0)
             + (WEAPON_FEATURES if c.weapon_lowering else 0)
-            + (LOADOUT_FEATURES if c.episode_loadout else 0),
+            + (LOADOUT_FEATURES if c.episode_loadout else 0)
+            + (URGENCY_FEATURES if c.urgency else 0),
             ring_encoder=c.ring_encoder,
             extra_choices=extra_choices(c),
         )
@@ -1061,6 +1080,7 @@ class Trainer:
             weapon_lowering=c.weapon_lowering,
             episode_loadout=c.episode_loadout,
             target_health=c.episode_loadout,
+            urgency=c.urgency,
             crouch=c.crouch,
             low_cover=c.low_cover,
             start_rounds=c.start_rounds,
@@ -1100,6 +1120,7 @@ class Trainer:
             weapon_lowering=c.weapon_lowering,
             episode_loadout=c.episode_loadout,
             target_health=c.episode_loadout,
+            urgency=c.urgency,
             crouch=c.crouch,
             low_cover=c.low_cover,
             start_rounds=c.start_rounds,
@@ -1180,6 +1201,7 @@ class Trainer:
             weapon_lowering=c.weapon_lowering,
             episode_loadout=c.episode_loadout,
             target_health=c.episode_loadout,
+            urgency=c.urgency,
             crouch=c.crouch,
             low_cover=c.low_cover,
             start_rounds=c.start_rounds,
@@ -1623,7 +1645,12 @@ class Trainer:
             jnp.zeros(
                 (
                     1,
-                    feature_count(self.config.senses, self.config.weapon_lowering, self.config.episode_loadout)
+                    feature_count(
+                        self.config.senses,
+                        self.config.weapon_lowering,
+                        self.config.episode_loadout,
+                        self.config.urgency,
+                    )
                     + rays.ray_features(self.config.rays),
                 )
             ),

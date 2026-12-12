@@ -611,6 +611,9 @@ STAGE_REWARD_TERMS: Final = {
 SHOT_COST: Final = 0.1
 BAD_RELOAD_COST: Final = 0.2
 EXPOSED_COST: Final = 0.2
+# The positional stage's time cost per second with the urgency switch on, multiplied by each episode's urgency: the
+# same base weight as the movement stage's time term.
+POSITIONAL_TIME_COST: Final = MOVEMENT_REWARD["time"]
 # The grenade sub-stage is examined by the geometry of the throw (`mapgen.sim.grenadeexam`). Its pass rule: on the
 # hold-out maps, for each thrown kind (frag, smoke) and each geometry (open: the low arc is clear, over: only the high
 # arc is clear; both found with the map's collision mesh) the share of throws that go off within 150 units of the
