@@ -351,7 +351,7 @@ A past checkpoint is drawn with a weight of `(1 - win rate)` squared, plus a sma
 
 The league cannot move the goalposts: a stage passes only on the exam rules, against the frozen scripted benchmark and the Elo rule "not more than 25 under the best earlier checkpoint". The dashboard shows the win rate of the current policy against each pool member over time, so cycling is visible.
 
-The parameters of the pool stay on the GPU for opponent play. `mapgen.sim.league.fits_budget` checks that the pool's parameters (8 checkpoints, the latest and the learner's copy) fit a set budget.
+The parameters of the pool stay on the GPU for opponent play. `mapgen.sim.league.fits_budget` checks that the pool's parameters (the warm start, 8 checkpoints, the latest and the learner's copy) fit a set budget.
 
 ## When a stage ends
 
