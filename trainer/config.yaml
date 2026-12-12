@@ -52,3 +52,9 @@ reward_fall: 2.0
 reward_path_error: 0.01
 reward_time: 0.5
 reward_hit: 1.0
+reward_shot: 0.1
+reward_bad_reload: 0.2
+reward_exposed: 0.2
+# true: the aim, move-and-shoot and positional stages train on every term their exam checks (shot, bad_reload,
+# exposed, ...). false: they keep the earlier reward (hits and the path term; hits and a fixed exposure cost).
+exam_rewards: false

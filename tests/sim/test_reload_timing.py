@@ -39,7 +39,14 @@ def test_a_learner_that_never_reloads_or_fires_is_timed_well() -> None:
 
 
 def test_a_learner_that_runs_dry_with_the_enemy_in_sight_is_timed_badly() -> None:
-    assert _bad_seconds(_learner(reload=False, fire=True)) > 0.0
+    # A gun held on the trigger starts its empty reload by itself, so it stays dry only once its spare magazines
+    # are spent: the episode is long enough for the rifle to spend them all.
+    config = replace(CONFIG, episode_seconds=18.0)
+    played = rollout(jax.random.key(1), config, _learner(reload=False, fire=True))
+    spent = np.asarray(played.observations.magazines) == 0
+    assert spent.any(axis=0).all()
+    bad = np.asarray(played.info.bad_reload)
+    assert (bad * spent).sum() > 1.0
 
 
 def _dry_seconds(has_target: bool, reload: bool = True) -> float:

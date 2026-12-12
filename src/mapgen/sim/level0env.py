@@ -1366,6 +1366,15 @@ def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> 
     return result
 
 
+def _bad_gun_seconds(state: Level0State, gun: dict[str, Any], reload: Any, before_clip: Any, before_kind: Any) -> Any:
+    """The avoidable bad gun timing of a step, in seconds: a reload begun with rounds in the clip throws away the
+    firing time of those rounds; a step that starts empty with no reload begun is dry. The reload that follows a
+    clip emptied by firing is not counted: a bot that keeps hitting a target that does not die must make it."""
+    tactical = reload & (before_kind == 0) & (before_clip > 0) & (gun["kind"][0] != 0) & (gun["clip"][0] > 0)
+    dry = (before_clip == 0) & (gun["kind"][0] == 0)
+    return jnp.where(tactical, before_clip * state.gun_table.cycle[gun["kit"][0]], 0.0) + jnp.where(dry, state.dt, 0.0)
+
+
 def _play_step(
     state: Level0State, motion: _Motion, positions: jax.Array, seen: jax.Array
 ) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
@@ -1411,16 +1420,7 @@ def _play_step(
         learner = learner._replace(
             yaw=learner.yaw + kick[0], pitch=learner.pitch + kick[1], fired=learner.fired & (shots > 0)
         )
-        tactical = (
-            applied.reload & (before_kind == 0) & (before_clip > 0) & (gun["kind"][0] != 0) & (gun["clip"][0] > 0)
-        )
-        # The avoidable bad timing, in seconds: a reload begun with rounds in the clip throws away the firing time
-        # of those rounds; a step that starts empty with no reload begun is dry. The reload that follows a clip
-        # emptied by firing is not counted: a bot that keeps hitting a target that does not die must make it.
-        dry = (before_clip == 0) & (gun["kind"][0] == 0)
-        wasted = jnp.where(tactical, before_clip * state.gun_table.cycle[gun["kit"][0]], 0.0) + jnp.where(
-            dry, state.dt, 0.0
-        )
+        wasted = _bad_gun_seconds(state, gun, applied.reload, before_clip, before_kind)
     hit = learner.fired & visible & state.has_target
     target_health, has_target = state.target_health, state.has_target
     if target_health is not None:
