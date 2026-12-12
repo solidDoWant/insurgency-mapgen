@@ -14,6 +14,7 @@ import numpy as np
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import hullfield, hullroutes, lowcover
 from mapgen.sim.curriculum import TERRAIN_KINDS
+from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.micromaps import MicroMap
 from mapgen.sim.regions import LINK_SAMPLES, SIGHT_GRID, Region, RegionSource
 from mapgen.sim.terrain import edge_terrain
@@ -28,6 +29,9 @@ logger = logging.getLogger(__name__)
 # The walkable ground is the strip along each link and the disc at each centre, this share of the median
 # link length wide on each side: the same ground the replay player draws.
 GROUND_HALF_WIDTH: Final = 0.275
+
+# The tick length (seconds) of a level-0 configuration by default: the step the mover is walked with.
+DEFAULT_DT: Final = 0.1
 
 
 def _half_width(m: MicroMap | Region) -> float:
@@ -226,8 +230,7 @@ def route_links(
             # The table depends only on the region and its field, so it is computed on the host even when
             # the caller is being traced.
             with jax.ensure_compile_time_eval():
-                grid = (floors[i], free[i], origin[i])
-                _PASSABLE[key] = _passable(m, grid, _points_of(m, grid, low_cover))
+                _PASSABLE[key] = _passable(m, (floors[i], free[i], origin[i]))
             total = sum(len(near) for near in m.neighbors)
             removed = total - int(_PASSABLE[key].sum())
             logger.info("route links of %s: %d of %d removed (the hull cannot pass them)", m.name, removed, total)
@@ -236,63 +239,6 @@ def route_links(
             ok = ok | ladder[: ok.shape[0], : ok.shape[1]]
         part = out[i, : ok.shape[0], : ok.shape[1]]
         out[i, : ok.shape[0], : ok.shape[1]] = np.where(ok, part, -1)
-    return out
-
-
-# The step between the points tried when a route point is moved to ground the hull stands on (units).
-SNAP_STEP: Final = 8.0
-
-# The route points of each region and its field: an area's centre, or where a hull stands nearest it.
-_POINTS: dict[tuple[str, tuple[int, ...], bool], np.ndarray] = {}
-
-
-def _snapped(m: MicroMap | Region, grid: tuple[np.ndarray, ...]) -> np.ndarray:
-    """A x 3: for each area of `m`, the point a route passes: its centre when a standing hull fits there, and
-    otherwise the point inside its rectangle, nearest the centre, where one does (the centre when none does,
-    so the links into the area fail their walk and the area is left out of every route)."""
-    centers = np.asarray(m.centers, np.float32)
-    bounds = getattr(m, "bounds", None)
-    points = centers.copy()
-    if bounds is None or len(centers) == 0:
-        return points
-    stands = hullroutes._standing(grid, centers)
-    floors = getattr(m, "floors", None)
-    for a in np.flatnonzero(~stands):
-        x0, y0, x1, y1 = (float(v) for v in bounds[a])
-        xs = np.arange(x0, x1 + 1e-3, SNAP_STEP, dtype=np.float32)
-        ys = np.arange(y0, y1 + 1e-3, SNAP_STEP, dtype=np.float32)
-        xy = np.stack(np.meshgrid(xs, ys, indexing="ij"), axis=-1).reshape(-1, 2)
-        z = np.array(
-            [_floor_at(m, int(a), p, bounds, floors) if floors is not None else centers[a, 2] for p in xy], np.float32
-        )
-        feet = np.concatenate([xy, z[:, None]], axis=1)
-        fits = hullroutes._standing(grid, feet)
-        if fits.any():
-            away = np.linalg.norm(xy - centers[a, :2], axis=1)
-            points[a] = feet[int(np.argmin(np.where(fits, away, np.inf)))]
-    return points
-
-
-def _points_of(m: MicroMap | Region, grid: tuple[np.ndarray, ...], low_cover: bool) -> np.ndarray:
-    key = (m.name, tuple(getattr(m, "area_ids", ())), low_cover)
-    if key not in _POINTS:
-        with jax.ensure_compile_time_eval():
-            _POINTS[key] = _snapped(m, grid)
-    return _POINTS[key]
-
-
-def route_points(
-    maps: tuple[MicroMap | Region, ...], centers: np.ndarray, hulls: tuple[np.ndarray, ...], *, low_cover: bool = False
-) -> np.ndarray:
-    """`centers` (M x A x 3, padded) with each area's route point: where a route and a goal lie. A map with
-    a hull field moves a centre the hull cannot stand at to ground it can (`_snapped`); the scripted walk and
-    the learner read the same table."""
-    floors, free, origin, has = hulls
-    out = centers.copy()
-    for i, m in enumerate(maps):
-        if has[i]:
-            found = _points_of(m, (floors[i], free[i], origin[i]), low_cover)
-            out[i, : len(found)] = found
     return out
 
 
@@ -355,11 +301,38 @@ def _floor_at(m: MicroMap | Region, area: int, xy: np.ndarray, bounds: Any, floo
     )
 
 
-def _passable(m: MicroMap | Region, grid: tuple[np.ndarray, ...], points: np.ndarray) -> np.ndarray:
+def _log_unwalkable(
+    m: MicroMap | Region,
+    grid: tuple[np.ndarray, ...],
+    centers: np.ndarray,
+    pairs: list[tuple[int, int]],
+    passes: np.ndarray,
+) -> None:
+    """Log how many of the links the hull walk passes the step mover cannot walk from one centre to within
+    `REACH_RADIUS` of the next (it moves a tick's distance at a time, as a bot does)."""
+    from mapgen.sim.level0env import REACH_RADIUS  # noqa: PLC0415 - level0env imports this module
+
+    if not pairs:
+        return
+    index = np.asarray(pairs)
+    walked = hullroutes.mover_passes(
+        grid, centers[index[:, 0]], centers[index[:, 1]], step=MAX_SPEED * DEFAULT_DT, reach=REACH_RADIUS
+    )
+    logger.info(
+        "route links of %s: %d of %d passed links the step mover cannot walk",
+        m.name,
+        int((passes & ~walked).sum()),
+        int(passes.sum()),
+    )
+
+
+def _passable(m: MicroMap | Region, grid: tuple[np.ndarray, ...]) -> np.ndarray:
     degree = max((len(near) for near in m.neighbors), default=0)
     ok = np.zeros((len(m.centers), degree), np.bool_)
     slots = [(a, slot, b) for a, near in enumerate(m.neighbors) for slot, b in enumerate(near)]
-    passes = hullroutes.passable_links(grid, points, [(a, b) for a, _, b in slots])
+    centers = np.asarray(m.centers, np.float32)
+    passes = hullroutes.passable_links(grid, centers, [(a, b) for a, _, b in slots])
+    _log_unwalkable(m, grid, centers, [(a, b) for a, _, b in slots], passes)
     for (a, slot, _), good in zip(slots, passes, strict=True):
         ok[a, slot] = good
     return ok
@@ -371,7 +344,6 @@ class MapTables(NamedTuple):
     instead of each holding its own as constants."""
 
     centers: Any  # M x A x 3
-    points: Any  # M x A x 3: the point a route passes in each area (`route_points`)
     links: Any  # M x A x D: the areas next to each area, -1 where none
     counts: Any  # M: the areas of each map
     visible: Any  # M x A x A
@@ -423,7 +395,6 @@ def map_tables(config: Level0Config) -> MapTables:
             maps, config.region_sources, config.honour_no_hull, config.min_hull_cells, config.low_cover
         )
         hull_heights, hull_origin = hullfield.pack_fields(*hulls[:3])
-        points = route_points(maps, arrays[0], hulls, low_cover=config.low_cover)
         routes = route_links(maps, arrays[1], hulls, ladders=config.ladder_training, low_cover=config.low_cover)
         # A route starts on a drawn terrain kind only along a link it may take.
         terrain = np.where(routes >= 0, arrays[7], -1).astype(arrays[7].dtype)
@@ -431,7 +402,6 @@ def map_tables(config: Level0Config) -> MapTables:
         centers, neighbors, counts, visible, bounds, sight, half_width, _, floors, link_floors = arrays
         host = MapTables(
             centers=centers,
-            points=points,
             links=neighbors,
             counts=counts,
             visible=visible,

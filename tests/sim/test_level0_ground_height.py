@@ -11,9 +11,9 @@ import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.hullfield import HullField, build_field, pack_fields
-from mapgen.sim.hullroutes import _standing
+from mapgen.sim.hullroutes import mover_passes
 from mapgen.sim.level0env import grounded, on_ground, route_whole, waypoint_reached
-from mapgen.sim.level0tables import route_links, route_points
+from mapgen.sim.level0tables import route_links
 from mapgen.sim.regions import LINK_SAMPLES
 
 
@@ -236,43 +236,22 @@ def test_regions_sharing_a_name_but_not_their_areas_get_their_own_route_links() 
     assert narrow[0].tolist() == [[1, -1], [0, -1]]
 
 
-def hulls_grid(hulls: tuple[Any, ...]) -> tuple[Any, ...]:
-    return (hulls[0][0], hulls[1][0], hulls[2][0])
-
-
-def _crate_region() -> tuple[Any, tuple[Any, ...], np.ndarray]:
-    # Area 2 is a dead-end spur whose centre lies under a pillar; its rectangle reaches 60 units past the crate.
+def _floor_field(boxes: list[tuple[float, ...]]) -> tuple[Any, ...]:
     field = build_field(
-        CollisionMesh(*_box_mesh([(-300, -300, -20, 300, 300, 0), (95, -5, 0, 105, 5, 80)])),
+        CollisionMesh(*_box_mesh([(-300, -300, -20, 300, 300, 0), *boxes])),
         np.array([-200.0, -200.0, 200.0, 200.0]),
         (-100.0, 300.0),
     )
-    region: Any = SimpleNamespace(
-        name="crate-spur",
-        centers=np.array([[-100.0, 0.0, 0.0], [0.0, 0.0, 0.0], [100.0, 0.0, 0.0]], np.float32),
-        bounds=np.array([[-150.0, -50.0, -50.0, 50.0], [-50.0, -50.0, 50.0, 50.0], [50.0, -50.0, 150.0, 50.0]]),
-        neighbors=[[1], [0, 2], [1]],
-    )
-    hulls = (field.floors[None], field.free[None], field.origin[None], np.array([True]))
-    return region, hulls, np.array([[[1, -1], [0, 2], [1, -1]]], np.int32)
+    return (field.floors, field.free, field.origin)
 
 
-def test_a_route_point_under_a_pillar_moves_to_ground_the_hull_stands_on() -> None:
-    region, hulls, neighbors = _crate_region()
-    points = route_points((region,), np.asarray(region.centers)[None], hulls)
-    assert points[0, 0].tolist() == [-100.0, 0.0, 0.0]
-    assert points[0, 1].tolist() == [0.0, 0.0, 0.0]
-    moved = points[0, 2]
-    # The centre is under the crate; the point is on ground inside the area's rectangle where a hull stands.
-    assert not _standing(hulls_grid(hulls), np.asarray(region.centers[2:3], np.float32))[0]
-    assert _standing(hulls_grid(hulls), moved[None])[0]
-    assert 50.0 <= moved[0] <= 150.0
-    assert moved[2] == 0.0
-    assert route_links((region,), neighbors, hulls)[0].tolist() == [[1, -1], [0, 2], [1, -1]]
-
-
-def test_a_route_point_is_left_at_the_centre_without_a_hull_field() -> None:
-    region, hulls, _ = _crate_region()
-    centers = np.asarray(region.centers)[None]
-    off = (*hulls[:3], np.array([False]))
-    assert route_points((region,), centers, off).tolist() == centers.tolist()
+def test_the_step_mover_walks_open_ground_and_stops_at_a_wall() -> None:
+    start = np.array([[0.0, 0.0, 0.0]], np.float32)
+    end = np.array([[150.0, 0.0, 0.0]], np.float32)
+    open_ground = mover_passes(_floor_field([]), start, end, step=25.0, reach=8.0)
+    walled = mover_passes(_floor_field([(70, -150, 0, 80, 150, 80)]), start, end, step=25.0, reach=8.0)
+    assert open_ground.tolist() == [True]
+    assert walled.tolist() == [False]
+    # Within the reach of the end counts: the wall leaves the mover 40 units short, so a reach of 60 passes.
+    near = mover_passes(_floor_field([(70, -150, 0, 80, 150, 80)]), start, end, step=25.0, reach=100.0)
+    assert near.tolist() == [True]

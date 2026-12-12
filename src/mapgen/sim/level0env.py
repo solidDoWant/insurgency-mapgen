@@ -2331,7 +2331,7 @@ def _draw(
         keys,
         buckets,
         jnp.asarray([(low, high) for _, low, high in RANGE_BUCKETS], jnp.float32),
-        t.points,
+        centers,
         t.routes,
         counts,
         ranges,

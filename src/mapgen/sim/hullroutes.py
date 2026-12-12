@@ -108,6 +108,72 @@ def _walk_links(
     return result
 
 
+@functools.partial(jax.jit, static_argnames=("ticks",))
+def _mover_walk_links(
+    floors: jax.Array,
+    free: jax.Array,
+    origin: jax.Array,
+    starts: jax.Array,
+    ends: jax.Array,
+    step: jax.Array,
+    reach: jax.Array,
+    *,
+    ticks: int,
+) -> jax.Array:
+    def one(start: jax.Array, end: jax.Array) -> jax.Array:
+        grid = (floors, free, origin)
+
+        def tick(here: jax.Array, _: None) -> tuple[jax.Array, None]:
+            offset = end[:2] - here[:2]
+            move = offset * jnp.minimum(1.0, step / jnp.maximum(jnp.linalg.norm(offset), 1e-6))
+            target = here.at[:2].add(move)
+            return hullfield.hull_move_substeps(grid, here, target, hullfield.STANCE_HEIGHTS[0]), None
+
+        there, _ = jax.lax.scan(tick, start, None, length=ticks)
+        close: jax.Array = (jnp.linalg.norm((there - end)[:2]) <= reach) & (jnp.abs(there[2] - end[2]) < reach)
+        return close
+
+    result: jax.Array = jax.vmap(one)(starts, ends)
+    return result
+
+
+def mover_passes(
+    grid: tuple[Any, ...],
+    starts: npt.NDArray[np.float32],
+    ends: npt.NDArray[np.float32],
+    *,
+    step: float,
+    reach: float,
+) -> npt.NDArray[np.bool_]:
+    """Whether the step mover (`hullfield.hull_move_substeps`, moving `step` units a tick straight at the end,
+    as a bot does) gets from each of `starts` to within `reach` of `ends` on the field `grid`. The walk of
+    `hullfield.link_passable` takes moves of `hullfield.STRIDE`, so it can pass a corner the mover cannot."""
+    if len(starts) == 0:
+        return np.zeros(0, np.bool_)
+    floors, free, origin = _bucketed(grid)
+    longest = float(np.linalg.norm((ends - starts)[:, :2], axis=1).max())
+    ticks = _SLACK * math.ceil(longest / step) + 2
+    ticks = 1 << (ticks - 1).bit_length()
+    out = np.zeros(len(starts), np.bool_)
+    for first in range(0, len(starts), _CHUNK):
+        count = min(_CHUNK, len(starts) - first)
+        size = max(_MIN_BATCH, 1 << max(count - 1, 0).bit_length())
+        pad = ((0, size - count), (0, 0))
+        part = slice(first, first + count)
+        result = _mover_walk_links(
+            floors,
+            free,
+            origin,
+            jax.device_put(np.pad(starts[part], pad)),
+            jax.device_put(np.pad(ends[part], pad)),
+            jnp.float32(step),
+            jnp.float32(reach),
+            ticks=ticks,
+        )
+        out[part] = np.asarray(result)[:count]
+    return out
+
+
 def _bucketed(grid: tuple[Any, ...]) -> tuple[jax.Array, jax.Array, jax.Array]:
     """The field `grid` with its sides padded up to a multiple of `_GRID_BUCKET` cells. Padding cells hold no
     floor, which a hull cannot stand on, as it cannot beyond the field's edge."""
