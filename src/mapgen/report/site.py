@@ -1049,6 +1049,8 @@ def _state_words(entry: dict[str, Any], state: str) -> str:
         if isinstance(flat, int) and isinstance(window, int) and not isinstance(flat, bool):
             return f"passed: training until it plateaus ({flat} of {window} checkpoints flat)"
         return "passed: training until it plateaus"
+    if entry.get("ended_by_request") is True and state in ("passed", "failed"):
+        return f"{STATE_MARK[state]} (ended by request)"
     if state == "failed" and entry.get("continued") is True:
         return f"{STATE_MARK[state]} (continued)"
     return STATE_MARK[state]
@@ -1061,6 +1063,17 @@ def _continued(run: Run) -> list[str]:
         for s in run.stages
         if _state(run, str(s["name"])).get("state") == "failed" and _state(run, str(s["name"])).get("continued") is True
     ]
+
+
+def _end_stage_command(run: Run, name: str, state: str) -> str:
+    """The copyable command that ends a stage being trained at its next checkpoint."""
+    if state != "training":
+        return ""
+    command = f"mapgen sim train end-stage --run-dir {run.folder} --stage {name}"
+    return (
+        '<p class="muted">End this stage at its next checkpoint and go on to the next one:</p>'
+        f'<div class="codebox"><code>{escape(command)}</code><button class="btn copy" type="button">Copy</button></div>'
+    )
 
 
 def _stage_page(run: Run, decl: dict[str, Any]) -> str:
@@ -1076,7 +1089,8 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
         f'<div class="page-head">{_strip_of_stages(run, name)}<span class="eyebrow">Stage {number_} · {escape(level)}'
         f'</span><div class="title-row"><h1>{escape(stage_title(name))}</h1>{_badge(state)}</div>'
         f'<p class="muted"><code>{escape(name)}</code> · {escape(level)} · '
-        f"{escape(_state_text(run, name, st, state))}</p></div>"
+        f"{escape(_state_text(run, name, st, state))}</p></div>",
+        _end_stage_command(run, name, state),
     ]
     body.append(_section("01", "Is it still learning?", _learning(run, state, metrics, rows, name)))
     body.append(_regression_list(run, name))
@@ -1307,6 +1321,8 @@ def _best_mark(run: Run, stage: str, step: int) -> str:
     text = {"passed": "handed on", "failed": "failed at best", "capped": "handed on at the cap"}.get(
         state, "best so far"
     )
+    if _state(run, stage).get("ended_by_request") is True and state in ("passed", "failed"):
+        text = "ended by request"
     why = "The stage's best checkpoint."
     decl = next((d for d in run.stages if d.get("name") == stage), None)
     exams = _exams_of(run, stage)
