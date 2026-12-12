@@ -129,7 +129,12 @@ class GrenadeEnvironment:
             jnp.zeros(
                 (
                     x.shape[0],
-                    feature_count(self.config.senses, self.config.weapon_lowering, self.config.episode_loadout)
+                    feature_count(
+                        self.config.senses,
+                        self.config.weapon_lowering,
+                        self.config.episode_loadout,
+                        self.config.urgency,
+                    )
                     + rays.ray_features(self.config.rays),
                 ),
                 jnp.float32,

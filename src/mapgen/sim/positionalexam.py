@@ -78,7 +78,8 @@ _PEEK, _CORNER = range(2)
 
 def positional_config(training: Level0Config) -> Level0Config:
     """The training configuration with the reward of the positional stage (hits, the cost of each step in the
-    target's sight and of each shot, as the training weights give them) and primitives allowed."""
+    target's sight and of each shot, as the training weights give them; with `Level0Config.urgency` also their
+    time weight) and primitives allowed."""
     given = training.reward_weights
     weights = {
         "path_error": 0.0,
@@ -86,6 +87,9 @@ def positional_config(training: Level0Config) -> Level0Config:
         "exposed": given.get("exposed", EXPOSED_WEIGHT),
         "shot": given.get("shot", 0.0),
     }
+    if training.urgency and "time" in given:
+        # With urgency the stage also pays for time, weighted by each episode's urgency.
+        weights["time"] = given["time"]
     return replace(training, reward_weights=weights, primitives=True)
 
 
