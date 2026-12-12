@@ -11,7 +11,7 @@ def _episode(kind: str, final: float, closest: float, goal: float = 100.0) -> di
         "reached": True,
         "time": 1.0,
         "fell": False,
-        "goal_distance": goal,
+        "start_distance": goal,
         "final_distance": final,
         "closest_distance": closest,
     }
@@ -27,9 +27,9 @@ def test_scores_give_final_and_closest_distance_per_kind() -> None:
     assert out["final_distance_drop"] == 7.0
     assert out["final_distance"] == 25.0  # median of 7, 10, 20, 30, 40, 50
     assert out["reach_radius"] == 48.0
-    assert out["goal_distance_p90_flat"] == 100.0
-    assert out["goal_distance_p90_drop"] == 500.0
-    assert out["goal_distance_p90"] == 300.0  # linear interpolation between the 5th and 6th sorted values
+    assert out["start_distance_p90_flat"] == 100.0
+    assert out["start_distance_p90_drop"] == 500.0
+    assert out["start_distance_p90"] == 300.0  # linear interpolation between the 5th and 6th sorted values
 
 
 def test_an_episode_that_passes_the_goal_and_moves_away_has_a_closest_distance_below_its_final() -> None:

@@ -104,7 +104,6 @@ def play(policy: Policy, config: Level0Config, seed: int) -> list[dict[str, Any]
         {
             "kind": kinds[i],
             "start_distance": float(start_distance[i]),
-            "goal_distance": float(min(goal_distance, arc[i, -1])),
             "reached": bool(reached[i]),
             "time": float(time[i]),
             "fell": bool(fell[i]),
@@ -117,7 +116,8 @@ def play(policy: Policy, config: Level0Config, seed: int) -> list[dict[str, Any]
 
 def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
     """Per terrain kind, `reach_rate_<kind>`, `time_<kind>`, `fall_rate_<kind>`, `episodes_<kind>`, the 90th percentile
-    of the route length to the goal (`goal_distance_p90_<kind>`) and the median
+    of the straight distance from the start to the goal (`start_distance_p90_<kind>`; the route length to the goal
+    is the same for every episode, so it says nothing) and the median
     and 90th percentile of the final distance to the goal and the median closest distance, and the same over
     all episodes with no suffix. A kind with no episode has no entry. `reach_radius` is the radius in force."""
     out: dict[str, float] = {}
@@ -129,7 +129,7 @@ def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
         out[f"time{name}"] = round(sum(e["time"] for e in chosen) / n, 4)
         out[f"fall_rate{name}"] = round(sum(e["fell"] for e in chosen) / n, 4)
         out[f"episodes{name}"] = float(n)
-        out[f"goal_distance_p90{name}"] = round(float(np.percentile([e["goal_distance"] for e in chosen], 90)), 2)
+        out[f"start_distance_p90{name}"] = round(float(np.percentile([e["start_distance"] for e in chosen], 90)), 2)
         final = np.array([e["final_distance"] for e in chosen])
         out[f"final_distance{name}"] = round(float(np.median(final)), 2)
         out[f"final_distance_p90{name}"] = round(float(np.percentile(final, 90)), 2)
