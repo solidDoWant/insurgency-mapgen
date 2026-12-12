@@ -585,3 +585,49 @@ def test_ppo_counts_only_each_episodes_own_steps_without_rehearsal(tmp_path: Pat
     rewards = run._collect(state.params, short, obs, key)[4]
     assert rewards.shape[0] == run.env.steps > 3
     np.testing.assert_allclose(float(logged["return"]), float(rewards[:3].sum(axis=0).mean()), rtol=1e-4)
+
+
+def _short_limit_step(run: trainer.Trainer, limit: int, key: int = 6) -> dict[str, Any]:
+    state = run._initial()
+    env_state, obs = level0env.reset(jax.random.key(5), run.env)
+    short = env_state._replace(steps=jax.numpy.full_like(env_state.steps, limit))
+    return run._ppo_step(state.params, state.opt_state, short, obs, jax.random.key(key))[2]  # type: ignore[no-any-return]
+
+
+def test_ppo_logs_the_samples_and_episode_length_inside_each_episodes_limit(tmp_path: Path) -> None:
+    run = _movement_run(tmp_path)
+    logged = _short_limit_step(run, 3)
+    assert int(logged["samples"]) == 3 * run.env.batch
+    assert float(logged["episode_length"]) == 3.0
+
+
+def test_entropy_and_explained_variance_ignore_the_steps_after_each_limit(tmp_path: Path) -> None:
+    run = _movement_run(tmp_path)
+    plain = _short_limit_step(run, 3)
+    chunked = _short_limit_step(
+        trainer.Trainer(run.run_dir, run.config.model_copy(update={"ppo_chunk_episodes": 2})), 3
+    )
+    for name in ("entropy", "explained_variance"):
+        np.testing.assert_allclose(float(chunked[name]), float(plain[name]), rtol=1e-3, atol=1e-5, err_msg=name)
+
+
+def test_the_choice_entropy_averages_over_the_counted_samples_only() -> None:
+    logits = jax.numpy.asarray([[0.0, 0.0], [5.0, -5.0], [9.0, 9.0]])
+    log_std = jax.numpy.zeros(1)
+    counted = trainer._entropy(logits[:1], log_std)
+    masked = trainer._entropy(logits, log_std, jax.numpy.asarray([1.0, 0.0, 0.0]))
+    np.testing.assert_allclose(float(masked), float(counted), rtol=1e-6)
+
+
+def test_the_weighted_variance_ignores_samples_without_weight() -> None:
+    values = jax.numpy.asarray([1.0, 3.0, 100.0])
+    got = trainer._weighted_variance(values, jax.numpy.asarray([1.0, 1.0, 0.0]))
+    np.testing.assert_allclose(float(got), 1.0, rtol=1e-6)
+
+
+def test_the_exam_return_sums_each_episode_over_its_own_steps_only() -> None:
+    rewards = jax.numpy.asarray([[1.0, 10.0], [2.0, 20.0], [4.0, 40.0], [8.0, 80.0]])
+    played = level0env.Rollout(None, None, rewards, None, jax.numpy.asarray([2, 3]))  # type: ignore[arg-type]
+    np.testing.assert_allclose(trainer.episode_returns(played), [3.0, 70.0])
+    whole = level0env.Rollout(None, None, rewards, None)  # type: ignore[arg-type]
+    np.testing.assert_allclose(trainer.episode_returns(whole), [15.0, 150.0])
