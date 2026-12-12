@@ -72,7 +72,7 @@ from typing import Any, Final, Protocol
 
 from mapgen.analyze.output import dumps
 from mapgen.memory import device_memory_stats, process_memory_bytes
-from mapgen.sim import setuptiming
+from mapgen.sim import aimexam, level0env, positionalexam, setuptiming
 from mapgen.sim.curriculum import (
     CURRICULUM,
     PLATEAU_RELATIVE,
@@ -354,11 +354,13 @@ def retention_entry(decl: StageDeclaration, exam: dict[str, Any], exams: list[di
     }
 
 
-def _trim_after_first(exams: list[dict[str, Any]]) -> None:
-    """After a stage's first checkpoint: its exam and retention checks compiled programs, and the compiler's freed
-    memory stays in the allocator until it is trimmed."""
-    if len(exams) == 1:
-        trim_heap()
+def release_exam_programs() -> None:
+    """Drops the exams' compiled reset programs (and the maps they close over), then returns the freed memory. An
+    exam compiles them again at its next checkpoint, with the same results."""
+    aimexam._RESETS.clear()
+    positionalexam._RESETS.clear()
+    level0env._RESETS.clear()
+    trim_heap()
 
 
 class CurriculumTrainer:
@@ -377,6 +379,7 @@ class CurriculumTrainer:
         stop_after_checkpoints: int | None = None,
         log_every: int | None = None,
         memory_every: int = 0,
+        free_exam_programs: bool = False,
         rehearsal_share: float = 0.0,
         force_pass: bool = False,
         retest_every: int = 4,
@@ -408,6 +411,8 @@ class CurriculumTrainer:
         self.log_every = log_every
         # Every this many steps (0: off) a `memory` line is written; the steps run in calls that end there.
         self.memory_every = memory_every
+        # Drop the exams' compiled programs after each checkpoint: less memory held, and a compile at the next one.
+        self.free_exam_programs = free_exam_programs
         # The share of each training batch that comes from the earlier stages that passed (see `_rehearse`).
         if not 0.0 <= rehearsal_share < 1.0:
             raise CurriculumError("rehearsal_share must be at least 0 and below 1")
@@ -475,6 +480,14 @@ class CurriculumTrainer:
         line.update({k: round(v, 3) if isinstance(v, float) else v for k, v in parts.items()})
         with (self.run_dir / TIMING_NAME).open("a", encoding="utf-8") as out:
             out.write(json.dumps(line, sort_keys=True) + "\n")
+
+    def _free_after_checkpoint(self, exams: list[dict[str, Any]]) -> None:
+        """Return memory after a checkpoint. After a stage's first one the compiler's freed memory (from the exam
+        and retention programs) is trimmed; with `free_exam_programs` the exams' programs are dropped at each."""
+        if self.free_exam_programs:
+            release_exam_programs()
+        elif len(exams) == 1:
+            trim_heap()
 
     def _log_after_first_step(self, decl: StageDeclaration, step: int) -> None:
         """The first step compiles the stage's programs; the compiler's freed memory stays in the allocator until it
@@ -650,7 +663,7 @@ class CurriculumTrainer:
             with _timed(parts, "write_seconds"):
                 self._write(decl.name, step)
             self._log_timing(decl, step, "checkpoint", **parts)
-            _trim_after_first(exams)
+            self._free_after_checkpoint(exams)
             if done:
                 return result, step
             self._after_checkpoint = True

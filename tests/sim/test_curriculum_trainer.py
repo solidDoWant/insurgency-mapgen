@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from mapgen.report import live, site
-from mapgen.sim import curriculum_trainer
+from mapgen.sim import aimexam, curriculum_trainer
 from mapgen.sim.curriculum import CURRICULUM, LEVEL0_AIM, LEVEL0_MOVEMENT, ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.curriculum_trainer import CurriculumError, CurriculumTrainer, checkpoint_path
 from mapgen.sim.features import CurriculumStage
@@ -910,3 +910,19 @@ def test_the_heap_is_trimmed_after_the_first_step_and_after_the_first_checkpoint
     assert seen[0] == 0
     assert seen[1] >= 1  # first step: before any checkpoint; second: after the first one
     assert len(seen) == 2  # not at every later checkpoint
+
+
+@pytest.mark.parametrize("free", [True, False])
+def test_the_exams_compiled_programs_are_dropped_after_a_checkpoint_only_when_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, free: bool
+) -> None:
+    kept: dict[str, Any] = {"exam": object()}
+    monkeypatch.setattr(aimexam, "_RESETS", kept)
+    CurriculumTrainer(
+        tmp_path,
+        {"one": Synthetic([0.1, 0.1, 0.1, 0.1])},
+        stages=(_stage("one", cap=2 * EVERY),),
+        checkpoint_every=EVERY,
+        free_exam_programs=free,
+    ).run()
+    assert (len(kept) == 0) is free

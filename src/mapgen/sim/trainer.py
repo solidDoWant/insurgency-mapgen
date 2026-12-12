@@ -310,6 +310,9 @@ class TrainConfig(BaseModel):
     # Write a `memory` line to `timing.jsonl` every this many steps of a stage (0: only at logged steps). Steps
     # run in calls that end at each of those steps, so the results are the same as without it.
     memory_every: int = Field(default=0, ge=0)
+    # Drop the exams' compiled programs after each checkpoint (they compile again at the next one): the same results,
+    # less memory held between checkpoints, more compile time.
+    free_exam_programs: bool = False
     exam_seed: int = 7
     exam_episodes: int = Field(default=32, ge=1)
     # The corpus folder: when set, the PPO steps and the exams play regions of the stock maps, and only the
