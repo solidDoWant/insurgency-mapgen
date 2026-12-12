@@ -608,6 +608,10 @@ class StepInfo(NamedTuple):
     damage: Any = None
     killed: Any = None
     rounds: Any = None
+    # What the shot cost reads (for tests and checks): the rounds fired this step (the applied trigger without a gun,
+    # 0 once the episode is over) and whether the target is in sight by the hit rule (the area table only).
+    fired: Any = None
+    hit_sight: Any = None
 
 
 class StepResult(NamedTuple):
@@ -1523,7 +1527,7 @@ def _step_one(
     new = new._replace(**kept)
     obs = jax.tree.map(lambda frozen, moved: jnp.where(over, frozen, moved), _observe(new, False), obs)
     ended = new.reached & new.ends_at_goal
-    info = info._replace(reached=new.reached, goal_done=ended)
+    info = info._replace(reached=new.reached, goal_done=ended, fired=jnp.where(over, 0.0, info.fired))
     if info.damage is not None:
         # An episode that is over records no more damage, rounds or kills: the frozen health says if the target died.
         info = info._replace(
@@ -1832,6 +1836,8 @@ def _play_step(
             None if target_health is None else removed,
             None if target_health is None else target_health <= 0.0,
             None if target_health is None else (applied.fire if shots is None else shots).astype(jnp.float32),
+            (applied.fire if shots is None else shots).astype(jnp.float32),
+            in_sight,
         ),
     )
 
