@@ -519,6 +519,8 @@ class CurriculumTrainer:
         step: int,
         local: int,
         exam: dict[str, Any] | None = None,
+        *,
+        rate: float | None = None,
     ) -> None:
         logged = getattr(env, "logged", None) or {}
         # The update the step was: the loss it logged says it. An environment that logs neither falls back to the
@@ -543,12 +545,16 @@ class CurriculumTrainer:
         # The sample count may be a device array (`add_counts` skips the transfer while it adds); the log line is JSON.
         samples = float(self._samples)
         if samples:
-            timing["samples_per_second"] = round(samples / max(time.monotonic() - self._since, 1e-9), 1)
+            timing["samples_per_second"] = self._rate() if rate is None else rate
         write_log_line(self.run_dir, line, timing)
         self._log_memory(decl, step, "step")
         if self.heartbeat is not None:
             self.heartbeat.update(phase, step)
         self._samples, self._since = 0, time.monotonic()
+
+    def _rate(self) -> float:
+        """Environment steps per second since the last reset of the window, in the training steps only."""
+        return round(float(self._samples) / max(time.monotonic() - self._since, 1e-9), 1)
 
     def _phase(self, decl: StageDeclaration, phase: str, step: int, part: str | None = None) -> None:
         if self.heartbeat is not None:
@@ -760,6 +766,8 @@ class CurriculumTrainer:
         self._log_memory(decl, step, "stage_start")
         state, exams, entry, local = self._set_up(decl, env, start, step, origin=origin, begun=begun)
         self._log_setup(decl, step, time.monotonic() - began)
+        # Setup and cloning are not training: the rate window starts here.
+        self._samples, self._since = 0, time.monotonic()
         after_checkpoint = False
         first_step = True
         while True:
@@ -924,7 +932,8 @@ class CurriculumTrainer:
         parts: dict[str, float],
     ) -> dict[str, Any]:
         """Save the checkpoint, run its exam and write its replay records and log line; the seconds of each go
-        to `parts`."""
+        to `parts`. The samples per second are taken before the save and the exam, so only training counts."""
+        rate = self._rate()
         with _timed(parts, "save_seconds"):
             self._save(env, state, step)
         with _timed(parts, "exam_seconds"):
@@ -942,7 +951,9 @@ class CurriculumTrainer:
                     trainer.background_writes = True
                 env.record(state, step, self.run_dir)
         if self.log_every is not None:
-            self._log(decl, env, step, local, exam)
+            self._log(decl, env, step, local, exam, rate=rate)
+        # The next window starts after the save, exam and record.
+        self._since = time.monotonic()
         return exam
 
     @staticmethod
