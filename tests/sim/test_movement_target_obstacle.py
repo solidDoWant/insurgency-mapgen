@@ -213,3 +213,38 @@ def test_the_movement_replay_flags_an_obstacle_target_only_with_bot_collision(tm
         trainer._write_replay(trainer._initial(), played)
         document = json.loads(next((trainer.run_dir / "replays").glob("step-*.json")).read_text())
         assert ("target_obstacle" in document) is collision
+
+
+def test_the_replay_records_each_goal_on_the_route_before_its_end(tmp_path: Path) -> None:
+    trainer = _movement_trainer(tmp_path, False)
+    trainer.run_dir.mkdir(parents=True, exist_ok=True)
+    played = level0env.rollout(jax.random.key(2), trainer._env(8), level0env.walking_policy)
+    trainer._write_replay(trainer._initial(), played)
+    document = json.loads(next((trainer.run_dir / "replays").glob("step-*.json")).read_text())
+    assert len(document["goals"]) == len(document["route_points"])
+    for goal, route in zip(document["goals"], document["route_points"], strict=True):
+        distances = np.hypot(*(np.asarray(route)[:, :2] - np.asarray(goal)[:2]).T)
+        nearest = int(np.argmin(distances))
+        assert distances[nearest] <= MAX_SPEED * 0.1
+        assert nearest < len(route) - 1
+
+
+def test_the_recorded_goal_is_the_goal_of_the_seeded_episode_in_both_records(tmp_path: Path) -> None:
+    trainer = _movement_trainer(tmp_path, False)
+    trainer.run_dir.mkdir(parents=True, exist_ok=True)
+    env = trainer._split_env(holdout=False)
+    state0 = trainer._initial()
+    played = trainer._play(lambda obs, _key: trainer._intent(state0.params, obs), False)
+    state = level0env.reset(jax.random.split(jax.random.key(trainer.config.exam_seed))[0], env)[0]
+    trainer._write_replay(trainer._initial(), played)
+    trainer._write_light(trainer._initial(), played)
+    folder = trainer.run_dir / "replays"
+    document = json.loads(next(folder.glob("step-*[0-9].json")).read_text())
+    np.testing.assert_allclose(document["goals"], np.asarray(state.goal), atol=0.01)
+    assert document["goal_ticks"] == pytest.approx(np.asarray(state.steps) * level0env.GOAL_FRACTION, abs=1e-3)
+    reached = np.asarray(played.info.reached).astype(bool)
+    last = np.asarray(state.steps) - 1
+    assert document["goal_reached"] == [bool(reached[t, e]) for e, t in enumerate(last)]
+    for episode in range(len(document["goals"])):
+        light = json.loads(next(folder.glob(f"step-*.episode-{episode}.light.json")).read_text())
+        np.testing.assert_allclose(light["goal"], np.asarray(state.goal)[episode], atol=0.01)

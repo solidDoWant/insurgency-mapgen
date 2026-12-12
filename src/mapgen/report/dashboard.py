@@ -21,10 +21,12 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoes
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
+from mapgen.report import level1_run
+
 DASHBOARD_FILE: Final = "dashboard.html"
 VIDEO_SUFFIXES: Final = (".mp4", ".gif")
 REPLAY_SUFFIXES: Final = (".mp4", ".gif", ".npz")
-_SPECIAL_METRICS: Final = frozenset({"step", "rounds_per_minute", "workers", "stage"})
+_SPECIAL_METRICS: Final = frozenset({"step", "rounds_per_minute", "workers", "stage", "phase_step"})
 _MAX_FILE_BYTES: Final = 256 * 1024 * 1024
 
 _ENVIRONMENT = Environment(
@@ -92,6 +94,8 @@ def _read_metrics(folder: Path, partial_tail: bool = False) -> list[dict[str, An
         if not isinstance(row, dict) or not _is_number(row.get("step")):
             raise DashboardError(f"{path} line {number}: needs an object with a numeric step")
         rows.append(row)
+    if level1_run.is_level1(_read_config(folder)):
+        return level1_run.level1_rows(rows)
     return sorted(rows, key=lambda row: row["step"])
 
 

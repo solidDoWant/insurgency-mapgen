@@ -16,10 +16,11 @@ import pytest
 
 from mapgen.cli import main
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import explosives, level1run, level1trainer
+from mapgen.report import dashboard, site
+from mapgen.sim import explosives, heartbeat, level1run, level1trainer
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.explosive_use import ExplosiveFeatures
-from mapgen.sim.league import LeagueConfig
+from mapgen.sim.league import WARM_START_NAME, LeagueConfig
 from mapgen.sim.level1env import Level1Config
 from mapgen.sim.level1trainer import RESUME_FILE, Level1TrainConfig, train
 from mapgen.sim.map import SimMap
@@ -75,7 +76,15 @@ def _config(folder: Path, **extra: Any) -> Path:
 
 
 def _files(run: Path) -> dict[str, bytes]:
-    skip = {"heartbeat.json", "starts.jsonl", "train.pid", "phase.json", "peak_memory.json", "timing.jsonl"}
+    skip = {
+        "heartbeat.json",
+        "starts.jsonl",
+        "train.pid",
+        "phase.json",
+        "peak_memory.json",
+        "timing.jsonl",
+        "stages.json",
+    }
     return {
         p.relative_to(run).as_posix(): p.read_bytes()
         for p in sorted(run.rglob("*"))
@@ -240,3 +249,48 @@ def test_sigterm_stops_the_run_and_the_heartbeat_says_so(tmp_path: Path, monkeyp
     beat = json.loads((tmp_path / "heartbeat.json").read_text())
     assert beat["state"] == "stopped"
     assert beat["reason"] == level1run.STOPPED
+
+
+def _open_gate_config(folder: Path) -> Path:
+    """A config whose warm-start check accepts any win rate: these tests read the files, not the cloning quality."""
+    path = _config(folder)
+    document = json.loads(path.read_text())
+    document["level1"]["warm_band"] = 1.0
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return path
+
+
+def test_the_dashboard_of_a_level1_run_shows_its_metric_curves_and_league(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    assert main(["sim", "train", "--config", str(_open_gate_config(run))]) == 0
+    page = dashboard.dashboard_html(run)
+    for metric in ("policy_loss", "value_loss", "entropy", "win_rate"):
+        assert f"<title>{metric}" in page or f">{metric}<" in page, metric
+    summary = site.build_pages(site._load(run, tmp_path / "site"))
+    stage_page = summary[f"stage-{site.slug(LEVEL1_1V1.name)}.html"]
+    assert "Does the league cycle?" in stage_page
+    assert WARM_START_NAME in stage_page
+
+
+def test_the_live_stage_list_shows_what_a_real_level1_run_does(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    name = LEVEL1_1V1.name
+    seen: list[tuple[str, str, str | None]] = []
+    real = heartbeat.Heartbeat.set_phase
+
+    def record(self: heartbeat.Heartbeat, stage: str, phase: str, step: int, part: str | None = None) -> None:
+        real(self, stage, phase, step, part)
+        status = site.paused_status(tmp_path, json.loads((tmp_path / "stages.json").read_text()))
+        entry = status["stages"][stage]
+        seen.append((phase, entry["state"], entry.get("activity")))
+
+    monkeypatch.setattr(heartbeat.Heartbeat, "set_phase", record)
+    level1run.train_level1(tmp_path, config=_open_gate_config(tmp_path))
+    assert seen == [
+        ("setup", "training", "setting up, 0 s"),
+        ("training", "training", "training"),
+        ("training", "training", "training"),
+        ("training", "training", "training"),
+    ]
+    document = json.loads((tmp_path / "phase.json").read_text())
+    assert (document["stage"], document["phase"], document["step"]) == (name, "training", 2)
+    assert json.loads((tmp_path / "stages.json").read_text())["stages"] == {name: {"state": "passed"}}

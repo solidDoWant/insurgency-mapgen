@@ -1962,12 +1962,35 @@ class Trainer:
             # The whole episode in Hammer units.
             "bot": np.round(bot, 2).tolist(),
             "route_points": np.round(track(obs.route_point), 2).tolist(),
+            # The point each episode's bot is to reach and how many ticks of full-speed walking along the route it
+            # lies at (the route goes on past it), and whether the bot reached it by the end by the env's own rule.
+            # Left out when not known.
+            **self._goal_fields(played),
             "target_track": np.round(target, 2).tolist(),
             "hits": np.asarray(played.info.hit).T.astype(int).tolist(),
             # The summed reward of each episode, the number the player header shows.
             "returns": np.round(episode_returns(played, np.float64), 4).tolist(),
         }
         self._put(folder / f"step-{state.step:08d}.json", document)
+
+    @staticmethod
+    def _goal_fields(played: level0env.Rollout) -> dict[str, Any]:
+        if played.goal is None or played.goal_tick is None:
+            return {}
+        return {
+            "goals": np.round(np.asarray(played.goal, np.float64), 2).tolist(),
+            "goal_ticks": np.round(np.asarray(played.goal_tick, np.float64), 3).tolist(),
+            "goal_reached": Trainer._reached_by_limit(played).tolist(),
+        }
+
+    @staticmethod
+    def _reached_by_limit(played: level0env.Rollout) -> np.ndarray:
+        """Whether each episode reached its goal by its own last scored step (its step limit, when it has one)."""
+        reached = np.asarray(played.info.reached).astype(bool)  # steps x episodes
+        if played.lengths is None:
+            return reached[-1]
+        last = np.clip(np.asarray(played.lengths, np.int64) - 1, 0, reached.shape[0] - 1)
+        return reached[last, np.arange(reached.shape[1])]
 
     def _write_light(self, state: _State, played: level0env.Rollout) -> None:
         """One light record per exam episode: the seed, the action code of each bot at each tick and the
@@ -2014,6 +2037,11 @@ class Trainer:
                 "views": np.round(np.stack([yaw[:, episode], pitch[:, episode]], axis=1), 2).tolist(),
                 "seen": seen[:, episode].astype(int).tolist(),
                 "end": _episode_end(goal_done[:, episode]),
+                **(
+                    {"goal": np.round(np.asarray(played.goal, np.float64)[episode], 2).tolist()}
+                    if played.goal is not None
+                    else {}
+                ),
                 **{k: v for k, v in source.items() if k != "area_ids"},
             }
             name = f"step-{state.step:08d}.episode-{episode}{LIGHT_SUFFIX}"
