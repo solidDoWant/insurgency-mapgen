@@ -531,6 +531,73 @@ class CommanderObs(NamedTuple):
     recent_fire: Any = None
 
 
+class CommanderOwn(NamedTuple):
+    """The commander's own side: its bots' skill (R x P) and its knobs; the fields mean what `CommanderObs`'s do."""
+
+    skill: Any
+    knobs: Any
+
+
+class CommanderPerception(NamedTuple):
+    """What the commander's bots sense now."""
+
+    recent_fire: Any
+
+
+class CommanderChannels(NamedTuple):
+    """What the commander hears from its bots and reads from the HUD."""
+
+    stage: Any
+    stage_time: Any
+    alive: Any
+    sees_enemy: Any
+    objective_progress: Any
+    counterattack: Any
+    area: Any
+    position: Any
+
+
+class CommanderMap(NamedTuple):
+    """What a commander knows before the round, and the clock."""
+
+    time: Any
+    side: Any
+    settings: Any
+
+
+class CommanderKnowledge(NamedTuple):
+    """Everything a commander knows. `observe` builds the observation from this alone, so no world field reaches
+    a commander policy without passing through one of these parts. `key` is the decision's random key."""
+
+    own: CommanderOwn
+    perception: CommanderPerception
+    team: CommanderChannels
+    map: CommanderMap
+    key: Any
+
+
+def observe(knowledge: CommanderKnowledge) -> CommanderObs:
+    """The observation of `knowledge`. It reads nothing else: the world never reaches it."""
+    own, seen, team, known = knowledge.own, knowledge.perception, knowledge.team, knowledge.map
+    return CommanderObs(
+        time=known.time,
+        stage=team.stage,
+        stage_time=team.stage_time,
+        alive=team.alive,
+        area=team.area,
+        position=team.position,
+        sees_enemy=team.sees_enemy,
+        objective_progress=team.objective_progress,
+        counterattack=team.counterattack,
+        skill=own.skill,
+        side=known.side,
+        knobs=own.knobs,
+        settings=known.settings,
+        key=knowledge.key,
+        recent_fire=seen.recent_fire,
+    )
+
+
 CommanderPolicy = Callable[[CommanderObs], Orders]
 
 
@@ -851,24 +918,35 @@ class Level2Env:
         keys = jax.vmap(lambda k: jax.random.fold_in(k, self._decisions))(self._keys)
         if side == "defend":
             keys = jax.vmap(lambda k: jax.random.fold_in(k, 1))(keys)
-        return CommanderObs(
-            time=jnp.full(rounds, self.time, jnp.float32),
-            stage=jnp.asarray(stage),
-            stage_time=jnp.asarray(np.float32(self.time) - self._stage_began),
-            alive=jnp.asarray(alive),
-            area=jnp.asarray(area),
-            position=jnp.asarray(position),
-            sees_enemy=jnp.asarray(sees),
-            objective_progress=jnp.asarray(np.asarray(state["objective_progress"], np.float32)),
-            counterattack=jnp.asarray(np.asarray(state["counterattack"])),
-            skill=jnp.broadcast_to(skill[players], (rounds, len(players))),
-            side=jnp.full(rounds, float(side == "defend"), jnp.float32),
-            knobs=jnp.broadcast_to(jnp.asarray(self.episode.knobs.vector(), jnp.float32), (rounds, len(KNOB_NAMES))),
-            settings=jnp.broadcast_to(
-                jnp.asarray(self.episode.settings_vector(), jnp.float32), (rounds, len(SETTING_NAMES))
-            ),
-            key=keys,
-            recent_fire=self._recent_fire(side),
+        return observe(
+            CommanderKnowledge(
+                own=CommanderOwn(
+                    skill=jnp.broadcast_to(skill[players], (rounds, len(players))),
+                    knobs=jnp.broadcast_to(
+                        jnp.asarray(self.episode.knobs.vector(), jnp.float32), (rounds, len(KNOB_NAMES))
+                    ),
+                ),
+                perception=CommanderPerception(recent_fire=self._recent_fire(side)),
+                team=CommanderChannels(
+                    stage=jnp.asarray(stage),
+                    stage_time=jnp.asarray(np.float32(self.time) - self._stage_began),
+                    alive=jnp.asarray(alive),
+                    sees_enemy=jnp.asarray(sees),
+                    objective_progress=jnp.asarray(np.asarray(state["objective_progress"], np.float32)),
+                    counterattack=jnp.asarray(np.asarray(state["counterattack"])),
+                    # The bots' places as their last reports gave them (`_reports`).
+                    area=jnp.asarray(area),
+                    position=jnp.asarray(position),
+                ),
+                map=CommanderMap(
+                    time=jnp.full(rounds, self.time, jnp.float32),
+                    side=jnp.full(rounds, float(side == "defend"), jnp.float32),
+                    settings=jnp.broadcast_to(
+                        jnp.asarray(self.episode.settings_vector(), jnp.float32), (rounds, len(SETTING_NAMES))
+                    ),
+                ),
+                key=keys,
+            )
         )
 
     def _recent_fire(self, side: Side) -> Any:
@@ -1257,8 +1335,13 @@ __all__ = [
     "SETTING_NAMES",
     "SIDES",
     "UTILITY_NONE",
+    "CommanderChannels",
     "CommanderKnobs",
+    "CommanderKnowledge",
+    "CommanderMap",
     "CommanderObs",
+    "CommanderOwn",
+    "CommanderPerception",
     "CommanderPolicy",
     "Episode",
     "Level2Config",
@@ -1274,6 +1357,7 @@ __all__ = [
     "depart_times",
     "goals_of",
     "no_orders",
+    "observe",
     "reaction_of",
     "sample_episode",
     "saved_scripted_round",

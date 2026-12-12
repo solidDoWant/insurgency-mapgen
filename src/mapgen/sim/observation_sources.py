@@ -56,7 +56,9 @@ LEVEL0: Final[dict[str, Source]] = {
     "view_rate": OWN,
     "speed": OWN,
     "on_ground": OWN,
-    "exposure": H,
+    # The current sight of the target: it must follow the same sight test that updates `target_seen`, so a
+    # detection chance added to level-0 sight must apply to it too.
+    "exposure": P,
     "last_choices": OWN,
     "ray_dist": P,
     "ray_floor": P,
