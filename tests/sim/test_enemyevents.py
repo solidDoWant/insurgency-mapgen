@@ -66,9 +66,18 @@ def _shots(who: int, rounds: int = 1) -> np.ndarray[Any, Any]:
     return out
 
 
+def _noticed_in_both_rounds(update: Any, kind: int, tick: int) -> EnemyEvents:
+    """The first tracker seed whose draw notices the event in both rounds (a 0.9 chance each at 5 m)."""
+    for seed in range(50):
+        events = _events(seed)
+        update(events)
+        if events.reading(tick)[1][:, 0, 0, kind].all():
+            return events
+    raise AssertionError("no seed noticed the event in both rounds")
+
+
 def test_a_hit_the_observer_landed_in_sight_is_kept_with_its_time_and_never_a_health() -> None:
-    events = _events()
-    _tick(events, 10, shots=_shots(0), hurt=np.ones((2, 2), bool))
+    events = _noticed_in_both_rounds(lambda e: _tick(e, 10, shots=_shots(0), hurt=np.ones((2, 2), bool)), HIT, 14)
     ago, known, _ = events.reading(14)
     assert known[:, 0, 0, HIT].all()
     assert np.allclose(ago[:, 0, 0, HIT], 4 * TICK)
@@ -134,10 +143,9 @@ def test_an_enemys_shots_out_of_sight_are_not_attached_to_it() -> None:
 
 
 def test_a_reload_is_noticed_once_when_it_starts_and_not_while_it_goes_on() -> None:
-    events = _events()
     started = np.zeros((2, 2), bool)
     started[:, 1] = True
-    _tick(events, 10, reloading=started)
+    events = _noticed_in_both_rounds(lambda e: _tick(e, 10, reloading=started), RELOAD, 10)
     assert events.reading(10)[1][..., RELOAD].all()
     before = events.at.copy()
     _tick(events, 11, reloading=started)
@@ -172,11 +180,11 @@ def test_what_a_player_noticed_does_not_change_when_the_enemys_hidden_health_and
     plain, changed = _env(1), _env(1)
     for env in (plain, changed):
         env._events[LEARNER_TEAM].at[:, 0, 0, HIT] = 0
+    # Hide the changes first, then step both: the changed health and ammo go through the event tracker.
+    _hide_changes(changed)
     for env in (plain, changed):
         env.step(None)
-    before = _bytes(plain.observation())
-    _hide_changes(changed)
-    assert _bytes(changed.observation()) == before
+    assert _bytes(changed.observation()) == _bytes(plain.observation())
 
 
 def test_a_seen_shot_is_noticed_by_chance_that_falls_with_range_and_halves_behind_cover() -> None:
