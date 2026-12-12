@@ -109,11 +109,18 @@ def _always_fire(obs: Observation, key: jax.Array) -> object:
 
 
 def _shot_cost(played: Any, weight: float) -> tuple[float, float, float]:
-    """The summed reward, the cost the weight puts on the rounds fired blind, and the rounds fired in sight."""
+    """The summed reward, the cost the weight puts on the rounds that did not hit, and the rounds that hit."""
+    fired = np.asarray(played.info.fired, np.float32)
+    hit = np.asarray(played.info.hit, bool)
+    total = float(np.asarray(played.rewards).sum())
+    return total, -weight * float(fired[~hit].sum()), float(fired[hit].sum())
+
+
+def _missed_in_sight(played: Any) -> float:
     fired = np.asarray(played.info.fired, np.float32)
     sight = np.asarray(played.info.hit_sight, bool)
-    total = float(np.asarray(played.rewards).sum())
-    return total, -weight * float(fired[~sight].sum()), float(fired[sight].sum())
+    hit = np.asarray(played.info.hit, bool)
+    return float(fired[sight & ~hit].sum())
 
 
 def test_each_shot_with_no_target_in_sight_costs_the_shot_weight() -> None:
@@ -127,7 +134,7 @@ def test_each_shot_with_no_target_in_sight_costs_the_shot_weight() -> None:
     assert float(np.asarray(quiet.rewards).sum()) == 0.0
 
 
-def test_a_shot_at_a_target_in_sight_costs_nothing() -> None:
+def test_a_shot_that_hits_costs_nothing_and_a_miss_in_sight_costs_the_shot_weight() -> None:
     # A killed target is out of sight, so the rounds after the kill are the blind ones.
     config = replace(
         SMALL, episode_seconds=3.0, target_health=True, reward_weights={"path_error": 0.0, "hit": 0.0, "shot": 0.5}
@@ -135,6 +142,7 @@ def test_a_shot_at_a_target_in_sight_costs_nothing() -> None:
     played = rollout(jax.random.key(3), config, _always_fire)  # type: ignore[arg-type]
     total, expected, in_sight = _shot_cost(played, 0.5)
     assert in_sight > 0
+    assert _missed_in_sight(played) > 0  # a miss in sight is charged
     assert expected < 0  # at least one blind step fired, so a version that never charges fails
     assert np.isclose(total, expected, rtol=1e-5)
 
@@ -148,7 +156,7 @@ def test_each_round_of_the_gun_with_no_target_in_sight_costs_the_shot_weight() -
     assert np.isclose(total, expected, rtol=1e-5)
 
 
-def test_a_round_of_the_gun_at_a_target_in_sight_costs_nothing() -> None:
+def test_a_round_of_the_gun_that_hits_costs_nothing_and_a_miss_in_sight_costs_the_shot_weight() -> None:
     config = replace(
         SMALL,
         batch=4,
@@ -160,11 +168,12 @@ def test_a_round_of_the_gun_at_a_target_in_sight_costs_nothing() -> None:
     played = rollout(jax.random.key(3), config, _always_fire)  # type: ignore[arg-type]
     total, expected, in_sight = _shot_cost(played, 0.5)
     assert in_sight > 0
+    assert _missed_in_sight(played) > 0  # a miss in sight is charged
     assert expected < 0
     assert np.isclose(total, expected, rtol=1e-5)
 
 
-def test_the_aim_stage_weights_charge_only_rounds_fired_out_of_sight(tmp_path: Path) -> None:
+def test_the_aim_stage_weights_charge_every_round_that_does_not_hit(tmp_path: Path) -> None:
     trainer = _trainer(tmp_path / "a", reward_shot=0.5)
     config = replace(
         aimexam.aim_config(trainer.env), batch=4, episode_seconds=15.0, map_seeds=2, guns="aim", target_health=True
@@ -175,6 +184,7 @@ def test_the_aim_stage_weights_charge_only_rounds_fired_out_of_sight(tmp_path: P
     played = rollout(jax.random.key(3), config, _always_fire)  # type: ignore[arg-type]
     total, expected, in_sight = _shot_cost(played, 0.5)
     assert in_sight > 0
+    assert _missed_in_sight(played) > 0  # a miss in sight is charged
     assert expected < 0
     assert np.isclose(total, expected, rtol=1e-5)
 
