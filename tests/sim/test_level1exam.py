@@ -201,7 +201,7 @@ def test_a_win_rate_over_the_floor_with_a_wide_interval_does_not_beat_the_benchm
 @pytest.mark.xdist_group("level1_self_exam")
 def test_the_exam_reports_observations_without_changing_the_pass_result() -> None:
     report = _load(_self_exam())
-    assert report["schema_version"] == 3
+    assert report["schema_version"] == 4
     assert sorted(report["observations"]) == sorted(level1exam.SETTINGS_SKILLS)
     mid = report["observations"]["mid"]
     assert mid["take_cover"]["not_measured"]
@@ -217,6 +217,46 @@ def test_the_observations_give_the_same_bytes_twice() -> None:
     first = _run(scripted, scripted, scripted, 6, 2)
     assert _load(first)["observations"]
     assert _run(scripted, scripted, scripted, 6, 2) == first
+
+
+def test_the_exam_reports_each_sides_win_share_per_region_and_goal_pair() -> None:
+    scripted = level1exam.scripted_benchmark
+    report = _load(_run(scripted, scripted, scripted, 6, 6))
+    balance = report["setup_balance"][_sim().map_name]
+    assert sorted(balance) == ["leave vs take", "move vs hold", "take vs hold"]
+    for pair, cell in balance.items():
+        goals = pair.split(" vs ")
+        assert sorted(cell) == sorted([*goals, "draw", "rounds"])
+        assert cell["rounds"] == 12
+        assert abs(cell[goals[0]] + cell[goals[1]] + cell["draw"] - 1.0) < 1e-9
+
+
+def test_the_setup_balance_simulates_each_setup_once_and_credits_the_goal_that_won(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[Any, ...]] = []
+
+    def stub(sim_map: Any, config: Level1Config, policy: Any, tasks: Any, *rest: Any) -> Any:
+        calls.append((sim_map.map_name, tasks, rest[1]))
+
+        def seat_zero_score(order: Any) -> Any:
+            # Seat 0 wins only when its goal is "take".
+            return np.full(config.rounds, 1.0 if order[0].kind == "take" else 0.0)
+
+        return seat_zero_score(tasks), seat_zero_score((tasks[1], tasks[0]))
+
+    monkeypatch.setattr(level1exam, "play_group", _lopsided_games)
+    monkeypatch.setattr(level1exam, "play_setup", stub)
+    scripted = level1exam.scripted_benchmark
+    report = _load(_run(scripted, scripted, scripted, 6, 6))
+    balance = report["setup_balance"][_sim().map_name]
+    assert balance["take vs hold"]["take"] == 1.0
+    assert balance["leave vs take"]["take"] == 1.0
+    assert balance["move vs hold"]["hold"] == 0.5
+    # Six groups of six rounds, each simulated once, however many ways it is scored.
+    assert len(calls) == 6
+    assert len({c[2] for c in calls}) == 6
+    assert sum(cell["rounds"] for cell in balance.values()) == 36
 
 
 def _lopsided_games(  # noqa: PLR0917

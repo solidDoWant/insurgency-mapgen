@@ -457,6 +457,27 @@ def test_level1_stage_page_shows_the_exam_observations_and_names_the_missing_fie
     assert "exam observations" not in _text(out / f"stage-{site.slug(level0[0])}.html")
 
 
+def test_level1_stage_page_shows_the_win_share_of_each_side_per_setup(tmp_path: Path) -> None:
+    folder = tmp_path / "run"
+    shutil.copytree(FIXTURE, folder)
+    (folder / "exams").mkdir(exist_ok=True)
+    balance = {
+        "ministry <b>": {
+            "take vs hold": {"take": 0.25, "hold": 0.625, "draw": 0.125, "rounds": 48.0},
+        }
+    }
+    (folder / "exams" / "level1_exam.json").write_text(json.dumps({"setup_balance": balance}), encoding="utf-8")
+    out = tmp_path / "site"
+    site.write_site(folder, out)
+    level1 = [d["name"] for d in _curriculum() if d.get("level") == 1]
+    html = _text(out / f"stage-{site.slug(level1[0])}.html")
+    assert "lopsided" in html
+    assert "ministry &lt;b&gt;" in html
+    assert "take 25%, hold 62%" in html or "take 25%, hold 63%" in html
+    level0 = [d["name"] for d in _curriculum() if d.get("level") == 0]
+    assert "lopsided" not in _text(out / f"stage-{site.slug(level0[0])}.html")
+
+
 def _movement_decl() -> dict[str, Any]:
     metrics = [
         {"key": "fall_rate_flat", "label": "Fall rate", "better": "lower", "unit": ""},

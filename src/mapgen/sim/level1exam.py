@@ -66,7 +66,7 @@ from mapgen.sim.map import SimMap
 from mapgen.sim.settings import SETTING_RANGES, GameSettings, Level0Knobs
 
 SCHEMA_NAME: Final = "level1_exam"
-SCHEMA_VERSION: Final = 3
+SCHEMA_VERSION: Final = 4
 RESULTS_NAME: Final = "level1_exam.json"
 EXAM_SEED: Final = 20261
 WARM_START_NAME: Final = "warm_start"
@@ -225,13 +225,16 @@ class Outcome:
         for side, mask in enumerate((mine, ~mine)):
             self.took[side] |= goal_done("take", area, ids, alive, mask)
 
-    def scores(self) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]:
-        """The learner's score of each round (1, 0.5, 0), and its kills and deaths."""
+    def scores(
+        self, tasks: tuple[Task, Task] | None = None
+    ) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+        """The learner's score of each round (1, 0.5, 0), and its kills and deaths. `tasks` scores the same rounds
+        with other goals on the two teams (the first team's goal first); the default is the goals of the game."""
         batch = self.env.batch
         mine = batch.team == LEARNER_TEAM
         ids, alive = np.asarray(batch.area_ids), np.asarray(batch.state["alive"])
         done = []
-        for side, (task, mask) in enumerate(zip(self.tasks, (mine, ~mine), strict=True)):
+        for side, (task, mask) in enumerate(zip(tasks or self.tasks, (mine, ~mine), strict=True)):
             if task.kind == "hold":
                 done.append(~self.took[1 - side] & (alive & mask).any(axis=1))
             else:
@@ -259,6 +262,42 @@ def play_group(  # noqa: PLR0917
 
     `tasks` are the goals of the first and the second seat. The learner sits in the first seat; with `swapped` the
     two policies change seats, so the learner has the second seat's goal and team."""
+    outcome = _simulate(sim_map, config, learner, other, tasks, episode, seed, tables, observed, swapped)
+    score, kills, deaths = outcome.scores()
+    if swapped:
+        return 1.0 - score, deaths, kills
+    return score, kills, deaths
+
+
+def play_setup(  # noqa: PLR0917
+    sim_map: SimMap,
+    config: Level1Config,
+    policy: PolicyFactory,
+    tasks: tuple[Task, Task],
+    episode: Level1Episode,
+    seed: int,
+    tables: ExplosiveTables | None = None,
+) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+    """One simulated group of `policy` on both seats, scored twice: the first seat's score of each round with
+    `tasks` as the goals, and with the goals on the other teams. The teams keep their seats and moves; only the
+    goals change sides."""
+    outcome = _simulate(sim_map, config, policy, policy, tasks, episode, seed, tables, None, False)
+    return outcome.scores(tasks)[0], outcome.scores((tasks[1], tasks[0]))[0]
+
+
+def _simulate(  # noqa: PLR0917
+    sim_map: SimMap,
+    config: Level1Config,
+    learner: PolicyFactory,
+    other: PolicyFactory,
+    tasks: tuple[Task, Task],
+    episode: Level1Episode,
+    seed: int,
+    tables: ExplosiveTables | None,
+    observed: Counts | None,
+    swapped: bool,
+) -> Outcome:
+    """Play the rounds of one group and return what happened, ready to be scored."""
     config = replace(config, opponents="goals")
     env = Level1Env(sim_map, config, seed, episode=episode, explosive_tables=tables)
     first, second = (other, learner) if swapped else (learner, other)
@@ -278,10 +317,7 @@ def play_group(  # noqa: PLR0917
     if observed is not None and recorder is not None:
         for recording in recorder.recordings():
             count_round(observed, recording)
-    score, kills, deaths = outcome.scores()
-    if swapped:
-        return 1.0 - score, deaths, kills
-    return score, kills, deaths
+    return outcome
 
 
 def group_inputs(
@@ -349,6 +385,50 @@ def play_cell(
         "deaths": deaths,
         "exchange_ratio": kills / max(deaths, 1.0),
     }
+
+
+def setup_balance(
+    benchmark: PolicyFactory,
+    regions: Sequence[SimMap],
+    config: Level1Config,
+    *,
+    settings: GameSettings,
+    games: int,
+    seed: int,
+    tables_for: TablesFor = _no_tables,
+) -> dict[str, dict[str, dict[str, float]]]:
+    """How lopsided each setup is: the scripted benchmark on both sides, per region and goal pair.
+
+    The result maps region name to the pair's name (`take vs hold`) to the share of rounds each goal's side won
+    (by goal name) and the share nobody won (`draw`), with the rounds played. Each pair is played with the goals on
+    either team, at least `games` rounds in all. Nothing is filtered: a lopsided setup is only shown.
+    """
+    rounds = config.rounds
+    groups = len(GOALS) * max(1, math.ceil(games / (rounds * len(GOALS))))
+    learners, opponents = config.team_sizes()
+    balance: dict[str, dict[str, dict[str, float]]] = {}
+    for region in sorted(regions, key=lambda m: m.map_name):
+        counts: dict[str, dict[str, float]] = {f"{a} vs {b}": {a: 0.0, b: 0.0, "draw": 0.0} for a, b in GOAL_PAIRS}
+        for group in range(groups):
+            sim_map, tasks, group_seed = group_inputs([region], config, group, seed)
+            first, second = tasks[0].kind, tasks[1].kind
+            cell = counts[next(k for k in counts if {first, second} == set(k.split(" vs ")))]
+            knobs = (*skill_knobs("mid", learners, group_seed), *skill_knobs("mid", opponents, group_seed + 1))
+            # One simulated group, scored under both goal orders: the teams keep their seats and the goals change
+            # sides, so a team's own advantage shows apart from the goal's.
+            scores = play_setup(
+                sim_map, config, benchmark, tasks, Level1Episode(knobs, settings), group_seed, tables_for(sim_map)
+            )
+            for goals, score in zip((tasks, (tasks[1], tasks[0])), scores, strict=True):
+                # `score` is the first seat's: a win counts for the goal that seat has in this order.
+                cell[goals[0].kind] += float((score == 1.0).sum())
+                cell[goals[1].kind] += float((score == 0.0).sum())
+                cell["draw"] += float((score == 0.5).sum())
+        balance[region.map_name] = {
+            pair: {**{k: v / sum(cell.values()) for k, v in cell.items()}, "rounds": sum(cell.values()) / 2}
+            for pair, cell in counts.items()
+        }
+    return balance
 
 
 def elo_ratings(
@@ -504,6 +584,9 @@ def run(
             CHECKPOINT_NAME: policy,
         }
         ratings = elo_ratings(pool, regions, config, games=elo_games, settings=centre, seed=seed, tables_for=tables_for)
+        balance = setup_balance(
+            benchmark, regions, config, settings=centre, games=elo_games, seed=seed, tables_for=tables_for
+        )
     except Level1EnvError as error:
         raise ExamError(str(error)) from error
     report: dict[str, Any] = {
@@ -518,6 +601,7 @@ def run(
         "cells": cells,
         # Information only: no pass rule reads them.
         "observations": {s: observations(counted[s]) for s in SETTINGS_SKILLS},
+        "setup_balance": balance,
         "sweeps": {
             "points": points,
             "not_swept": dict(sorted(not_swept.items())),
@@ -558,6 +642,7 @@ __all__ = [
     "report_bytes",
     "run",
     "scripted_benchmark",
+    "setup_balance",
     "skill_knobs",
     "sweep_plan",
     "sweep_points",

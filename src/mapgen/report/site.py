@@ -33,7 +33,7 @@ from mapgen.report import map3d, player
 from mapgen.report.icons import ICON_LINKS, write_icons
 from mapgen.report.site_charts import HLine, Series, bar_chart, line_chart, number
 from mapgen.report.site_league import league_section
-from mapgen.report.site_observations import observations_section
+from mapgen.report.site_observations import balance_section, observations_section
 from mapgen.sim import heartbeat
 from mapgen.sim.curriculum import CURRICULUM, NOISE_SHARE, PASS_TOLERANCE, TERRAIN_KINDS, curriculum_json, noise_band
 from mapgen.sim.curriculum_trainer import best_exam
@@ -1252,6 +1252,7 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
         [
             _section("05", "Replays", _replay_links(run, exams, name)),
             _observations_section(run, decl),
+            _balance_section(run, decl),
             *(
                 [_section("07", "How does it do at each range?", table)]
                 if exams and (table := _ranges(exams[-1]))
@@ -1361,6 +1362,12 @@ def _extra_sections(exams: list[dict[str, Any]], decl: dict[str, Any]) -> list[s
         *([_section("03", "How near does the bot stop to its goal?", stop)] if stop else []),
         *([_section("04", "Which skill settings are weak?", skills)] if skills else []),
     ]
+
+
+def _balance_section(run: Run, decl: dict[str, Any]) -> str:
+    """How lopsided each level-1 setup is, when the run folder holds the exam's balance."""
+    table = balance_section(run.folder) if int(decl.get("level", 0)) == 1 else ""
+    return _section("09", "Which setups are lopsided? (scripted win share by side)", table) if table else ""
 
 
 def _observations_section(run: Run, decl: dict[str, Any]) -> str:
