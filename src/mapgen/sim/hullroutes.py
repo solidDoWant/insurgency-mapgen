@@ -571,6 +571,19 @@ def _store_links(sim: SimMap, path: Path | None, stamp: dict[str, object], block
         logger.warning("cannot keep the hull links of %s in %s: %s", sim.map_name, path, error)
 
 
+# Stages of a map that the hull cuts off on purpose: map -> stage (the index in `SimMap.stages`, as in the log) ->
+# the reason. The export logs one info line for such a stage, not the warning. The stock-map corpus test lists
+# the same table.
+KNOWN_GAPS: Final[Mapping[str, Mapping[int, str]]] = {
+    "cs_assault": {
+        5: (
+            "the only nav route from the attacker spawn to the objective is a drop longer than FATAL_DROP, which "
+            "kills a player; left out until the owner says how players reach it in game"
+        )
+    }
+}
+
+
 def _door_links(sim: SimMap) -> frozenset[tuple[int, int]]:
     """The links, both ways, that cross a door a player opens or a glass or thin breakable. The collision mesh holds
     them as solid, so the hull walk fails there; `mapgen.sim.doors` decides what they do to a route instead."""
@@ -621,7 +634,11 @@ def _apply_links(sim: SimMap, blocked: frozenset[tuple[int, int]]) -> SimMap:
     logger.info("route links of %s: %d of %d left out (the hull cannot pass them)", sim.map_name, len(blocked), total)
     checked = replace(sim, blocked_links=blocked)
     # A stage the nav mesh alone already leaves without a walk is not the hull's doing.
+    known = KNOWN_GAPS.get(sim.map_name, {})
     for stage in sorted(set(cut_off_stages(checked)) - set(cut_off_stages(sim))):
+        if stage in known:
+            logger.info("%s stage %d: no hull walk, left out of training (%s)", sim.map_name, stage, known[stage])
+            continue
         logger.warning(
             "%s stage %d: no walk the hull passes leads from the attacker spawn to the objective", sim.map_name, stage
         )
@@ -891,6 +908,7 @@ def cut_off_stages(sim: SimMap) -> list[int]:
 
 
 __all__ = [
+    "KNOWN_GAPS",
     "SCHEMA_NAME",
     "SCHEMA_VERSION",
     "blocked_links",

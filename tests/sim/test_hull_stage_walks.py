@@ -8,13 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from mapgen.sim.hullroutes import cut_off_stages
+from mapgen.sim.hullroutes import KNOWN_GAPS, cut_off_stages
 from mapgen.sim.regions import load_sources
 
 pytestmark = pytest.mark.corpus
-
-# Stages the hull cuts off because their walk needs a ladder or a jump: map -> stages. None today.
-KNOWN_GAPS: dict[str, tuple[int, ...]] = {}
 
 MAPS = ("buhriz_coop", "heights_coop", "ministry_coop", "sinjar_coop", "verticality_coop")
 
@@ -23,5 +20,5 @@ MAPS = ("buhriz_coop", "heights_coop", "ministry_coop", "sinjar_coop", "vertical
 def test_every_stage_has_a_hull_walk_from_spawn_to_objective(corpus_dir: Path, name: str) -> None:
     sim = load_sources(corpus_dir, [name])[name].sim
     without_hull = set(cut_off_stages(replace(sim, blocked_links=frozenset())))
-    cut = [k for k in cut_off_stages(sim) if k not in without_hull and k not in KNOWN_GAPS.get(name, ())]
+    cut = [k for k in cut_off_stages(sim) if k not in without_hull and k not in KNOWN_GAPS.get(name, {})]
     assert cut == []

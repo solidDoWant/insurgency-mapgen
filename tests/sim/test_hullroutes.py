@@ -870,3 +870,24 @@ def test_a_ladder_that_is_the_only_way_up_is_in_the_routes() -> None:
     assert not {(1, 2), (2, 1)} & checked.blocked_links
     assert _walk(checked, 2, 0) == [(2, 1), (1, 0)]
     assert cut_off_stages(checked) == []
+
+
+def test_a_cut_off_stage_in_the_known_gaps_is_logged_as_info_and_another_still_warns(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    source = _yard("yard_coop")
+    assert source.mesh is not None
+    spawn = SimZone("spawn", 2, (), (0,))
+    # Area 5 stands inside the first crate, so the hull passes no link into it: both stages are cut off.
+    stages = tuple(SimStage(k, SimObjective("cache", (0.0, 0.0, 0.0), (5,)), spawn, None) for k in (0, 1))
+    sim = replace(source.sim, stages=stages)
+    monkeypatch.setattr(hullroutes, "KNOWN_GAPS", {"yard_coop": {0: "no way in"}})
+    with caplog.at_level(logging.INFO, logger=hullroutes.logger.name):
+        with_hull_links(sim, source.mesh)
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and "stage" in r.getMessage()]
+    infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO and "stage" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "stage 1:" in warnings[0]
+    assert len(infos) == 1
+    assert "stage 0:" in infos[0]
+    assert "no way in" in infos[0]
