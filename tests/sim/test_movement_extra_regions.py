@@ -11,11 +11,12 @@ import pytest
 
 from mapgen.sim import trainer as trainer_module
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
-from mapgen.sim.regions import STOCK_MAPS, Region, RegionSource, anchor_held_out, clear_memory
+from mapgen.sim.regions import STOCK_MAPS, Region, RegionSource, clear_memory, ladder_edge_held_out
 from mapgen.sim.trainer import TrainConfig, Trainer
 
 EXTRA = "extra_map"
 STEP = 96.0
+COUNT = 200
 
 
 def _line(name: str, ladder: bool) -> SimMap:
@@ -27,12 +28,12 @@ def _line(name: str, ladder: bool) -> SimMap:
             ((x - 40.0, -40.0, z), (x + 40.0, -40.0, z), (x + 40.0, 40.0, z), (x - 40.0, 40.0, z)),
             None,
         )
-        for i in range(40)
+        for i in range(COUNT)
         for x, z in [(i * STEP, i * 40.0)]
     )
     edges = tuple(
         e
-        for i in range(39)
+        for i in range(COUNT - 1)
         for e in (
             SimEdge(i, i + 1, STEP, 1.0, "ladder" if ladder and i % 8 == 3 else "walk"),
             SimEdge(i + 1, i, STEP, 1.0, "ladder" if ladder and i % 8 == 3 else "walk"),
@@ -71,9 +72,19 @@ def _ladder_share(trainer: Trainer, holdout: bool) -> tuple[int, int]:
     return sum("ladder" in m.edge_kinds.values() for m in maps), len(maps)
 
 
-def _extra_anchors(trainer: Trainer, holdout: bool) -> set[int]:
+def _extra_regions(trainer: Trainer, holdout: bool) -> list[Region]:
     maps = replace(trainer.env, holdout=holdout).maps()
-    return {m.anchor for m in maps if isinstance(m, Region) and m.map_name == EXTRA}
+    return [m for m in maps if isinstance(m, Region) and m.map_name == EXTRA]
+
+
+def _ladder_edges(regions: list[Region]) -> set[tuple[int, int]]:
+    """The ladder edges inside `regions`, as (low, high) pairs of area ids."""
+    return {
+        (min(r.area_ids[i], r.area_ids[j]), max(r.area_ids[i], r.area_ids[j]))
+        for r in regions
+        for (i, j), kind in r.edge_kinds.items()
+        if kind == "ladder"
+    }
 
 
 def test_extra_map_regions_are_split_by_region_between_training_and_the_exam(
@@ -86,12 +97,26 @@ def test_extra_map_regions_are_split_by_region_between_training_and_the_exam(
     assert training > 0
     assert total == 24
     assert held > 0
-    train_anchors, held_anchors = _extra_anchors(run, False), _extra_anchors(run, True)
-    assert train_anchors
-    assert held_anchors
-    assert not train_anchors & held_anchors
-    assert all(anchor_held_out(EXTRA, a) for a in held_anchors)
-    assert not any(anchor_held_out(EXTRA, a) for a in train_anchors)
+    train, held_regions = _extra_regions(run, False), _extra_regions(run, True)
+    assert train
+    assert held_regions
+    assert not set().union(*(r.area_ids for r in train)) & set().union(*(r.area_ids for r in held_regions))
+    assert not _ladder_edges(train) & _ladder_edges(held_regions)
+
+
+def test_a_held_out_ladder_region_holds_both_ends_of_its_ladder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_sources(monkeypatch)
+    run = Trainer(tmp_path / "run", _config(region_count=24))
+    held_regions = _extra_regions(run, True)
+    ladders = _ladder_edges(held_regions)
+    assert ladders
+    assert all(ladder_edge_held_out(EXTRA, low, high) for low, high in ladders)
+    for r in held_regions:
+        assert r.anchor in r.area_ids
+        if "ladder" in r.edge_kinds.values():
+            assert any(low in r.area_ids and high in r.area_ids for low, high in ladders)
 
 
 def test_the_region_split_is_the_same_in_every_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -99,8 +124,8 @@ def test_the_region_split_is_the_same_in_every_start(tmp_path: Path, monkeypatch
     first = Trainer(tmp_path / "a", _config(region_count=24))
     clear_memory()
     second = Trainer(tmp_path / "b", _config(region_count=24))
-    assert _extra_anchors(first, True) == _extra_anchors(second, True)
-    assert _extra_anchors(first, False) == _extra_anchors(second, False)
+    for side in (True, False):
+        assert [r.name for r in _extra_regions(first, side)] == [r.name for r in _extra_regions(second, side)]
 
 
 def test_the_exam_reports_ladder_reach_on_real_regions_apart_from_micro_maps(

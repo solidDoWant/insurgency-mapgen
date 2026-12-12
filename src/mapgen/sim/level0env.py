@@ -182,7 +182,7 @@ class Level0Config:
     # `map_seeds` give them, a route never takes a ladder link on a map with a hull field, and on the nav ground a
     # ladder link is a strip like any other.
     ladder_training: bool = False
-    # Maps of `region_sources` split between training and the exam by region (`regions.anchor_held_out`)
+    # Maps of `region_sources` split between training and the exam by ladder (`regions.split_anchors`)
     # instead of by map name, so real-map ladders are examined too. Empty: the split is by map name alone.
     split_region_maps: tuple[str, ...] = ()
     # name -> (lowest, highest), sampled uniformly per agent and episode; lower is better for each.

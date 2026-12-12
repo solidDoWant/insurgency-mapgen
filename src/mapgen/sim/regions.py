@@ -401,15 +401,38 @@ def region_around(
     return None if shape is None else _complete(source, shape)
 
 
-# The share of a split map's anchors (the areas a region is cut around) that belong to the hold-out side.
+# The share of a split map's ladder edges that belong to the hold-out side.
 SPLIT_HOLDOUT_SHARE: Final = 0.25
 
 
-def anchor_held_out(map_name: str, anchor: int) -> bool:
-    """Whether regions of `map_name` around `anchor` are on the hold-out side of a by-region split: a fixed hash of
-    the map name and the anchor, so the split is the same in every process and run."""
-    digest = hashlib.sha256(f"{map_name}@{anchor}".encode()).digest()
+def ladder_edge_held_out(map_name: str, low: int, high: int) -> bool:
+    """Whether the ladder edge between areas `low` and `high` of `map_name` is on the hold-out side of a by-ladder
+    split: a fixed hash of the map name and the two area ids, so the split is the same in every process and run."""
+    digest = hashlib.sha256(f"{map_name}:{low}-{high}".encode()).digest()
     return int.from_bytes(digest[:8], "big") < SPLIT_HOLDOUT_SHARE * 2**64
+
+
+def split_anchors(source: RegionSource, name: str, radius: float, *, holdout: bool) -> list[int]:
+    """The sorted anchors a map split by ladder gives to one side. Hold-out: the ends of the ladder edges the hash
+    holds out. Training: every area farther than two region radii (along the map's links, either way) from those
+    ends. A region has every area within `radius` of its anchor, so a training region and a hold-out region share
+    no area, and a training region holds no held-out ladder."""
+    graph = source._graph
+    ends = sorted(
+        {
+            end
+            for a, b, data in graph.edges(data=True)
+            if data.get("kind") == "ladder" and ladder_edge_held_out(name, min(a, b), max(a, b))
+            for end in (a, b)
+        }
+    )
+    if holdout:
+        return ends
+    near: set[int] = set()
+    undirected = graph.to_undirected(as_view=True)
+    for end in ends:
+        near |= set(nx.single_source_dijkstra_path_length(undirected, end, cutoff=2 * radius, weight="distance"))
+    return sorted(a.id for a in source.sim.areas if a.id not in near)
 
 
 def _sample(
@@ -428,18 +451,15 @@ def _sample(
     held-out maps alone when `holdout` is true. `held_out` defaults to the calibration's held-out maps.
 
     Each region has at least `min_height_span` units between its lowest and highest area centre.
-    The maps in `split_maps` are split by region instead: each of their anchors is on one side only
-    (`anchor_held_out`), so such a map gives regions to both sides and no region is in both.
+    The maps in `split_maps` are split by ladder instead (`split_anchors`): such a map gives regions to both
+    sides, and the regions of the two sides share no area.
     Raises `RegionError` when no region of the side of the split can be found."""
     if count < 1:
         raise RegionError("count must be at least 1")
     held = held_out_maps() if held_out is None else frozenset(held_out)
     split = frozenset(split_maps)
-    # The areas of a split map that are on this side; None for a map taken whole.
-    side_areas = {
-        n: [a.id for a in sources[n].sim.areas if anchor_held_out(n, a.id) == holdout]
-        for n in sorted(split & set(sources))
-    }
+    # The anchors of a split map on this side.
+    side_areas = {n: split_anchors(sources[n], n, radius, holdout=holdout) for n in sorted(split & set(sources))}
     names = sorted(
         [n for n in sources if n not in split and (n in held) == holdout] + [n for n, ids in side_areas.items() if ids]
     )
@@ -450,9 +470,7 @@ def _sample(
     for index in range(count):
         stratum = STRATA.get(index % STRATUM_PERIOD)
         starts = {n: _edge_starts(sources[n], stratum) for n in names} if stratum else {}
-        starts = {
-            n: [a for a in ids if anchor_held_out(n, a) == holdout] if n in split else ids for n, ids in starts.items()
-        }
+        starts = {n: sorted(set(ids) & set(side_areas[n])) if n in split else ids for n, ids in starts.items()}
         with_edges = [n for n in names if starts.get(n)]
         for _try in range(TRIES):
             if with_edges:
@@ -869,14 +887,15 @@ __all__ = [
     "Region",
     "RegionError",
     "RegionSource",
-    "anchor_held_out",
     "clear_memory",
     "export_sources",
     "held_out_maps",
+    "ladder_edge_held_out",
     "load_exported_sources",
     "load_sources",
     "sample_long_regions",
     "sample_regions",
     "shared_sources",
+    "split_anchors",
     "write_mesh",
 ]
