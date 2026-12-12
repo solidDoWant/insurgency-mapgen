@@ -193,8 +193,8 @@ class Level0Config:
     # Optional terms (0 when absent): + goal x (1 on the step the bot first reaches the goal), - time x
     # (seconds until it has), - fall x (1 for each step it is fallen).
     # `exposed`: - exposed x (1 for each step the target's eye has a clear line to the agent's eye). `shot`: - shot x
-    # (each round fired with the target out of sight; without a gun, each step the bot holds the trigger with it
-    # out of sight; a round at a target in sight costs nothing). `bad_reload`:
+    # (each round fired that does not hit, whether the target is out of sight or in sight and missed; without a gun,
+    # each step the bot holds the trigger without a hit; a round that hits costs nothing). `bad_reload`:
     # - bad_reload x (the seconds of avoidable bad gun timing in sight, `StepInfo.bad_reload`; 0 without the full gun).
     reward_weights: Mapping[str, float] = field(default_factory=lambda: {"path_error": 0.01, "hit": 1.0})
     # Let the intents carry a primitive (pie corner or peek); the stages before the positional one take them out.
@@ -1813,9 +1813,7 @@ def _play_step(
         - state.weights[3] * _time_weight(state) * state.dt * (~state.reached).astype(jnp.float32)
         - state.weights[4] * fell.astype(jnp.float32)
         - state.weights[5] * exposed.astype(jnp.float32)
-        - state.weights[6]
-        * (applied.fire if shots is None else shots).astype(jnp.float32)
-        * (~in_sight).astype(jnp.float32)
+        - state.weights[6] * (applied.fire if shots is None else shots).astype(jnp.float32) * (~hit).astype(jnp.float32)
     )
     if shots is not None:
         reward = reward - state.weights[7] * jnp.where(seen, wasted, 0.0).astype(jnp.float32)
