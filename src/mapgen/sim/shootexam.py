@@ -37,7 +37,7 @@ from mapgen.sim.level0env import Level0Config, Policy, rollout, scores
 from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
 
 SCHEMA_NAME: Final = "move_and_shoot_exam"
-SCHEMA_VERSION: Final = 4
+SCHEMA_VERSION: Final = 5
 RESULTS_NAME: Final = "move_and_shoot_exam.json"
 EXAM_SEED: Final = 20263
 DEFAULT_BATCH: Final = 64
@@ -69,7 +69,8 @@ def play_scores(policy: Policy, config: Level0Config, seed: int) -> dict[str, An
         **scores(played, config.dt),
         **reload_scores(played, config.dt),
         **level0env.setup_totals(rejected),
-        **ranges.summarise(ranges.from_rollout(played, config.dt), config.steps * config.dt, reach=True),
+        **level0env.fallbacks_by_map(rejected, config),
+        **ranges.summarise(ranges.from_rollout(played, config.dt, rejected.fell), config.steps * config.dt, reach=True),
         "return": float(np.mean(np.asarray(played.rewards).sum(axis=0))),
     }
 

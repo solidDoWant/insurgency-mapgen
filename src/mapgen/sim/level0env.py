@@ -441,6 +441,8 @@ class Observation(NamedTuple):
     ammo_estimate: Any = None  # the bot's own count of the rounds in its gun, never the true one
     reloading: Any = None  # a reload is under way
     shot_wait: Any = None  # seconds until the gun can fire its next round (0: ready)
+    # The aim punch has settled to at most the weapon's base spread: the bot feels its own kick and knows its gun.
+    recoil_settled: Any = None
     magazines: Any = None  # the carried magazines that hold rounds (the loose rounds of a round-by-round weapon)
     # With `Level0Config.weapon_lowering` (else None): seconds until the weapon can fire again, 0 when it is ready. A
     # positive value is a lowered weapon: the bot sees its own view model down, as a player does.
@@ -1319,6 +1321,7 @@ def _gun_observation(state: Level0State) -> dict[str, Any]:
         "reloading": reloading,
         "magazines": magazines,
         "shot_wait": level0guns.shot_wait(state.gun),
+        "recoil_settled": level0recoil.settled(state.recoil_table, state.recoil),
     }
 
 
@@ -2076,6 +2079,24 @@ class Setups(NamedTuple):
     separation_redraws: Any  # setups drawn again because the target started within `MIN_START_SEPARATION`
     bucket_episodes: Any = None  # per range bucket (`RANGE_NAMES` order): the episodes drawn for it
     bucket_fallbacks: Any = None  # per range bucket: those of them that found no area in the bucket
+    fell: Any = None  # per episode: its range bucket was not held (the episode is not a sample of the bucket)
+    map_bucket_fallbacks: Any = None  # maps x range buckets: the fallbacks of each bucket on each map
+
+
+def fallbacks_by_map(setups: Setups, config: Level0Config) -> dict[str, float]:
+    """The range fallbacks of each bucket on each map as `map_fallbacks_<map name>_<bucket>` (the regions of one
+    stock map add up), sorted by key; a map with none still appears with zeros. Empty when `setups` does not
+    count them by map."""
+    if setups.map_bucket_fallbacks is None:
+        return {}
+    counts = np.asarray(setups.map_bucket_fallbacks)
+    out: dict[str, float] = {}
+    for index, m in enumerate(config.maps()):
+        name = m.map_name if isinstance(m, Region) else f"{m.shape}-{m.size}-{m.seed}"
+        for b, bucket in enumerate(RANGE_NAMES):
+            key = f"map_fallbacks_{name}_{bucket}"
+            out[key] = out.get(key, 0.0) + float(counts[index, b])
+    return dict(sorted(out.items()))
 
 
 def setup_totals(setups: Setups) -> dict[str, float]:
@@ -2203,7 +2224,14 @@ def reset_counted(
     fallbacks = jnp.zeros(maps, jnp.int32).at[state.map_id].add(fell.astype(jnp.int32))
     drawn_for = jnp.stack([(buckets == i).sum() for i in range(len(RANGE_NAMES))])
     fell_for = jnp.stack([((buckets == i) & fell).sum() for i in range(len(RANGE_NAMES))])
-    return state, map_episodes(_observe, state), Setups(kept, rejected, unmet, fallbacks, near, drawn_for, fell_for)
+    by_map = jnp.zeros((maps, len(RANGE_NAMES)), jnp.int32)
+    for i in range(len(RANGE_NAMES)):
+        by_map = by_map.at[state.map_id, i].add(((buckets == i) & fell).astype(jnp.int32))
+    return (
+        state,
+        map_episodes(_observe, state),
+        Setups(kept, rejected, unmet, fallbacks, near, drawn_for, fell_for, fell, by_map),
+    )
 
 
 def unmet_range_shares(config: Level0Config) -> list[str]:
@@ -2464,13 +2492,16 @@ Policy = Callable[[Observation, jax.Array], IntentArrays]
 
 
 def scripted_policy(obs: Observation, key: jax.Array) -> IntentArrays:
-    """The scripted level-0 controller: walk to the route's next waypoint, aim at the target and fire."""
+    """The scripted level-0 controller: walk to the route's next waypoint and aim at the target. With a gun it
+    fires only once its aim punch has settled to the weapon's base spread, as a bot that lets the kick die away
+    between rounds does; without one it fires every step."""
     batch = obs.time.shape[0]
+    fire = jnp.ones(batch, jnp.bool_) if obs.recoil_settled is None else obs.recoil_settled
     return idle_intents(batch)._replace(
         has_move_point=jnp.ones(batch, jnp.bool_),
         move_point=obs.waypoint,
         aim_at=jnp.full(batch, TARGET, jnp.int32),
-        fire=jnp.ones(batch, jnp.bool_),
+        fire=fire,
         # With a gun the scripted bot reloads once its own count says the gun is empty.
         reload=jnp.zeros(batch, jnp.bool_) if obs.ammo_estimate is None else obs.ammo_estimate < 0.5,
     )

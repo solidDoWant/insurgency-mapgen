@@ -65,7 +65,7 @@ from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.target_styles import STYLES
 
 SCHEMA_NAME: Final = "aim_exam"
-SCHEMA_VERSION: Final = 5
+SCHEMA_VERSION: Final = 6
 RESULTS_NAME: Final = "aim_exam.json"
 KINDS: Final = AIM_KINDS
 EXAM_SEED: Final = 20262
@@ -461,13 +461,21 @@ def kind_scores(
     """`aim_scores` of one kind, or of every kind in turn when `kind` is None (the mean over kinds)."""
     names = KINDS if kind is None else (kind,)
     each, pooled = [], episodes if episodes is not None else []
+    by_map: dict[str, float] = {}
     for name in names:
         kinds = jnp.full(config.batch, KINDS.index(name), jnp.int32)
         played = rollout(jax.random.key(seed), config, policy, kinds)
-        pooled.extend(ranges.from_rollout(played, config.dt))
-        each.append({**aim_scores(played, config), **setup_counts(seed, config, kinds)})
+        setups = reset_counted(jax.random.split(jax.random.key(seed))[0], config, kinds)[2]
+        pooled.extend(ranges.from_rollout(played, config.dt, setups.fell))
+        each.append({**aim_scores(played, config), **level0env.setup_totals(setups)})
+        for key, count in level0env.fallbacks_by_map(setups, config).items():
+            by_map[key] = by_map.get(key, 0.0) + count
     mean = {key: float(np.mean([e[key] for e in each])) for key in each[0]}
-    return {**mean, **ranges.summarise(pooled, config.steps * config.dt, reach=True)}
+    return {
+        **mean,
+        **dict(sorted(by_map.items())),
+        **ranges.summarise(pooled, config.steps * config.dt, reach=True),
+    }
 
 
 def _scores(policy: Policy, training: Level0Config, batch: int, seed: int) -> dict[str, dict[str, dict[str, float]]]:
