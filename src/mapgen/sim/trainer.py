@@ -1083,6 +1083,7 @@ class Trainer:
             region_sources=self.sources,
             region_count=c.region_count,
             ladder_training=c.ladder_training,
+            split_region_maps=c.extra_region_maps if c.stage == "movement" and self.sources is not None else (),
             region_seed=c.seed,
             # The aim stage trains and examines long range, which the default regions are too small to hold.
             region_radius=LONG_RADIUS if c.stage == "aim" else RADIUS,

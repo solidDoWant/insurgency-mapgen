@@ -38,6 +38,7 @@ from mapgen.sim.curriculum import (
 from mapgen.sim.hullfield import HULL_HALF_WIDTH
 from mapgen.sim.level0env import FALL_DEPTH, GOAL_FRACTION, LEARNER, REACH_RADIUS, Level0Config, Policy, within_reach
 from mapgen.sim.limits import MAX_SPEED
+from mapgen.sim.regions import Region
 from mapgen.sim.terrain import edge_terrain
 
 # Version of the exam's numbers. 2 added the target-blocking numbers (`blocked_rate`, `blocked_time`).
@@ -151,6 +152,8 @@ def play(
     return [
         {
             "kind": kinds[i],
+            # Only a ladder episode on a region says which side of the real/micro line it is on.
+            **({"real_map": True} if kinds[i] == "ladder" and isinstance(maps[int(map_ids[i])], Region) else {}),
             "start_distance": float(start_distance[i]),
             "reached": bool(reached[i]),
             "time": float(time[i]),
@@ -201,6 +204,15 @@ def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
             out[f"blocked_time{name}"] = round(
                 sum(e["blocked_steps"] for e in chosen) / max(sum(e["steps"] for e in chosen), 1), 4
             )
+    # Ladders on real map regions next to those on micro-maps, reported apart (only when a real one was played).
+    if any(e.get("real_map") for e in episodes):
+        for suffix, chosen in (
+            ("ladder_real", [e for e in episodes if e["kind"] == "ladder" and e.get("real_map")]),
+            ("ladder_micro", [e for e in episodes if e["kind"] == "ladder" and not e.get("real_map")]),
+        ):
+            if chosen:
+                out[f"episodes_{suffix}"] = float(len(chosen))
+                out[f"reach_rate_{suffix}"] = round(sum(e["reached"] for e in chosen) / len(chosen), 4)
     out["reach_radius"] = REACH_RADIUS
     if with_blocks:
         out["schema_version"] = float(SCHEMA_VERSION)

@@ -182,6 +182,9 @@ class Level0Config:
     # `map_seeds` give them, a route never takes a ladder link on a map with a hull field, and on the nav ground a
     # ladder link is a strip like any other.
     ladder_training: bool = False
+    # Maps of `region_sources` split between training and the exam by ladder (`regions.split_anchors`)
+    # instead of by map name, so real-map ladders are examined too. Empty: the split is by map name alone.
+    split_region_maps: tuple[str, ...] = ()
     # name -> (lowest, highest), sampled uniformly per agent and episode; lower is better for each.
     knob_ranges: Mapping[str, tuple[float, float]] = field(default_factory=lambda: dict(DEFAULT_KNOB_RANGES))
     turn_rate: float = DEFAULT_KNOBS.turn_rate
@@ -396,6 +399,7 @@ class Level0Config:
                     max_areas=self.region_max_areas,
                     min_height_span=self.min_height_span,
                     cache=self.region_cache,
+                    split_maps=self.split_region_maps,
                 )
             return self._regions[self.holdout] + self._exam_ladder_maps()
         sizes = dict(self.map_sizes)
