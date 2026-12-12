@@ -625,3 +625,28 @@ def test_a_weapons_own_spread_curve_adds_to_the_imported_points() -> None:
         "ballistics/spreadstandfracbyspeed/150": 5,
         "ballistics/spreadstandfracbyspeed/300": 6,
     }
+
+
+RECOIL_CURVES = tuple(
+    f"Recoil{n}FracByWeight"
+    for n in ("Base", "IronSight", "Bipod", "Lean", "Move", "Stand", "Crouch", "Prone", "LowStamina", "Max")
+)
+
+
+def test_the_weapon_record_holds_every_recoil_curve_by_weight_in_lower_case() -> None:
+    curves = " ".join(f'"{c}" {{ "0" "{n + 1}" "40" "{n + 30}" }}' for n, c in enumerate(RECOIL_CURVES))
+    text = f"""
+"theater"
+{{
+    "weapons"
+    {{
+        "weapon_rifle" {{ "recoil" {{ "recoil_ironsight_frac" "0.6" {curves} }} }}
+    }}
+}}
+"""
+    rifle = by_name(th.records(th.load(reader({"t.theater": text}), "t.theater"))["weapons"], "weapon_rifle")
+    assert rifle.values["recoil/recoil_ironsight_frac"].value == 0.6
+    for n, curve in enumerate(RECOIL_CURVES):
+        assert rifle.values[f"recoil/{curve.lower()}/0"].value == n + 1
+        assert rifle.values[f"recoil/{curve.lower()}/40"].value == n + 30
+    assert not [m for m in rifle.missing if "fracbyweight" in m]
