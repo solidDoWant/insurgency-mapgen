@@ -19,7 +19,7 @@ STEP = 96.0
 COUNT = 200
 
 
-def _line(name: str, ladder: bool) -> SimMap:
+def _line(name: str, ladder: bool, *, one_way: bool = False, rise: float = 40.0, ladder_length: float = STEP) -> SimMap:
     areas = tuple(
         SimArea(
             i,
@@ -29,14 +29,32 @@ def _line(name: str, ladder: bool) -> SimMap:
             None,
         )
         for i in range(COUNT)
-        for x, z in [(i * STEP, i * 40.0)]
+        for x, z in [(i * STEP, i * rise)]
     )
     edges = tuple(
         e
         for i in range(COUNT - 1)
         for e in (
-            SimEdge(i, i + 1, STEP, 1.0, "ladder" if ladder and i % 8 == 3 else "walk"),
-            SimEdge(i + 1, i, STEP, 1.0, "ladder" if ladder and i % 8 == 3 else "walk"),
+            ()
+            if one_way
+            else (
+                SimEdge(
+                    i,
+                    i + 1,
+                    ladder_length if ladder and i % 8 == 3 else STEP,
+                    1.0,
+                    "ladder" if ladder and i % 8 == 3 else "walk",
+                ),
+            )
+        )
+        + (
+            SimEdge(
+                i + 1,
+                i,
+                ladder_length if ladder and i % 8 == 3 else STEP,
+                1.0,
+                "ladder" if ladder and i % 8 == 3 else "walk",
+            ),
         )
     )
     everyone = {a.id: [b.id for b in areas] for a in areas}
@@ -225,3 +243,50 @@ def test_the_movement_exam_plays_ladder_episodes_on_the_mixed_exam_maps(
     env = replace(run.env, holdout=True, batch=64)
     played = movementexam.play(level0env.scripted_policy, movementexam.exam_config(env, batch=64), 3)
     assert sum(e["kind"] == "ladder" for e in played) > 0
+
+
+def _hold_out(extra: SimMap, stock: SimMap, **changes: Any) -> tuple[Region, ...]:
+    from mapgen.sim.regions import sample_regions  # noqa: PLC0415
+
+    sources = {EXTRA: RegionSource(extra, None), "stock_map": RegionSource(stock, None)}
+    return sample_regions(sources, 24, 3, holdout=True, held_out={"stock_map"}, split_maps={EXTRA}, **changes)
+
+
+def test_held_out_regions_of_a_one_way_ladder_keep_the_ladder_partner() -> None:
+    clear_memory()
+    regions = _hold_out(_line(EXTRA, True, one_way=True), _line("stock_map", False))
+    extra = [r for r in regions if r.map_name == EXTRA]
+    assert extra
+    for r in extra:
+        at = r.area_ids.index(r.anchor)
+        assert any(
+            kind == "ladder"
+            and at in (i, j)
+            and ladder_edge_held_out(EXTRA, min(r.area_ids[i], r.area_ids[j]), max(r.area_ids[i], r.area_ids[j]))
+            for (i, j), kind in r.edge_kinds.items()
+        )
+
+
+def test_a_split_map_with_no_usable_held_out_anchor_is_left_out_with_a_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clear_memory()
+    # Only the stock map rises 64 units within a region; the extra map is flat, so no held-out region of it can.
+    with caplog.at_level("WARNING"):
+        regions = _hold_out(_line(EXTRA, True, rise=0.0), _line("stock_map", False), min_height_span=64.0)
+    assert regions
+    assert {r.map_name for r in regions} == {"stock_map"}
+    assert any(EXTRA in rec.getMessage() for rec in caplog.records)
+
+
+def test_a_held_out_region_keeps_the_end_of_a_ladder_longer_than_the_region_radius() -> None:
+    clear_memory()
+    regions = _hold_out(_line(EXTRA, True, ladder_length=800.0), _line("stock_map", False))
+    extra = [r for r in regions if r.map_name == EXTRA]
+    assert extra
+    for r in extra:
+        assert any(
+            kind == "ladder"
+            and ladder_edge_held_out(EXTRA, min(r.area_ids[i], r.area_ids[j]), max(r.area_ids[i], r.area_ids[j]))
+            for (i, j), kind in r.edge_kinds.items()
+        )
