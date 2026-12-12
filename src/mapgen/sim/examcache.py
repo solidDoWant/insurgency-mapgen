@@ -5,9 +5,10 @@ never change. An exam computes them once for each split and reuses them.
 
 The scores are also kept for the whole process, keyed by a digest of everything that decides them: the function
 that computes them, the split, its arguments and the caller's `context` (the run's whole configuration and the
-environment configuration it plays). So a stage built again with the same setup (a resumed run, a second test of
-the same run) reuses them, and a setup that differs in any field computes its own. A context the digest cannot
+environment configuration it plays). So a stage built again with the same setup in one process (a run stopped at a
+checkpoint and resumed) reuses them, and a setup that differs in any field computes its own. A context the digest cannot
 read (an object of an unknown type) is never shared: those scores stay on the one cache object.
+`clear_shared_scores` forgets them all.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from pydantic import BaseModel
 # splits per stage (and per exam urgency), so this holds many runs.
 SHARED_LIMIT = 256
 
-_shared: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_memo: OrderedDict[str, dict[str, Any]] = OrderedDict()
 
 
 class _Unreadable(TypeError):
@@ -47,7 +48,11 @@ def _feed(h: Any, value: Any) -> None:  # noqa: PLR0912 - one branch per kind of
         h.update(value.model_dump_json().encode())
     elif dataclasses.is_dataclass(value) and not isinstance(value, type):
         h.update(type(value).__qualname__.encode())
+        # A field the constructor does not take is derived state (`Level0Config._regions`, sampled lazily from the
+        # other fields): the key must not depend on whether it was filled yet.
         for f in dataclasses.fields(value):
+            if not f.init:
+                continue
             h.update(f.name.encode())
             _feed(h, getattr(value, f.name))
     elif hasattr(value, "digest") and isinstance(getattr(value, "digest", None), str):
@@ -110,25 +115,30 @@ class ScriptedReference:
         With a `context`, scores computed by another cache object for the same function, split, arguments and
         context are reused."""
         if split not in self._scores:
-            self._scores[split] = self._shared(split, compute, args, context)
+            self._scores[split] = self._from_memo(split, compute, args, context)
         return dict(self._scores[split])
 
     @staticmethod
-    def _shared(
+    def _from_memo(
         split: str, compute: Callable[..., dict[str, Any]], args: tuple[Any, ...], context: tuple[Any, ...] | None
     ) -> dict[str, Any]:
         name = f"{compute.__module__}.{compute.__qualname__}"
         key = None if context is None else context_digest(name, split, args, context)
         if key is None:
             return compute(*args)
-        if key in _shared:
-            _shared.move_to_end(key)
-            return dict(_shared[key])
+        if key in _memo:
+            _memo.move_to_end(key)
+            return dict(_memo[key])
         scores = compute(*args)
-        _shared[key] = dict(scores)
-        while len(_shared) > SHARED_LIMIT:
-            _shared.popitem(last=False)
+        _memo[key] = dict(scores)
+        while len(_memo) > SHARED_LIMIT:
+            _memo.popitem(last=False)
         return scores
+
+
+def clear_shared_scores() -> None:
+    """Forget every scripted score kept for the process, so the next exam of any setup plays its reference again."""
+    _memo.clear()
 
 
 def stage_context(env: Any) -> tuple[Any, ...]:
@@ -138,4 +148,4 @@ def stage_context(env: Any) -> tuple[Any, ...]:
     return (env.config, env.train_config, trainer.config, trainer.env, trainer.exam_urgency)
 
 
-__all__ = ["SHARED_LIMIT", "ScriptedReference", "context_digest", "stage_context"]
+__all__ = ["SHARED_LIMIT", "ScriptedReference", "clear_shared_scores", "context_digest", "stage_context"]

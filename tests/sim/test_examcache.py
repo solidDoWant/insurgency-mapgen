@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 
-from mapgen.sim.examcache import SHARED_LIMIT, ScriptedReference, context_digest
+from mapgen.sim import movementstage
+from mapgen.sim.examcache import SHARED_LIMIT, ScriptedReference, clear_shared_scores, context_digest
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.micromaps import MicroMap
-from mapgen.sim.trainer import TrainConfig
+from mapgen.sim.trainer import TrainConfig, Trainer
 
 
 def test_scripted_scores_are_computed_once_per_split() -> None:
@@ -123,3 +127,74 @@ def test_the_shared_scores_hold_at_most_the_limit() -> None:
     assert len(calls) == SHARED_LIMIT + 1
     ScriptedReference().get("training", compute, context=("bound", 0))
     assert len(calls) == SHARED_LIMIT + 2
+
+
+def test_clearing_the_memo_makes_the_next_exam_play_again() -> None:
+    calls, compute = _counting()
+    context = (TrainConfig(seed=908),)
+    ScriptedReference().get("training", compute, context=context)
+    clear_shared_scores()
+    ScriptedReference().get("training", compute, context=context)
+    assert calls == [1, 1]
+
+
+_LEFT_BY_AN_EARLIER_TEST = (TrainConfig(seed=909),)
+
+
+# The pair stays on one worker and in file order: the first fills the memo, the second must not see it.
+@pytest.mark.xdist_group("examcache_memo")
+def test_a_test_leaves_scores_in_the_memo() -> None:
+    calls, compute = _counting()
+    ScriptedReference().get("training", compute, context=_LEFT_BY_AN_EARLIER_TEST)
+    assert calls == [1]
+
+
+@pytest.mark.xdist_group("examcache_memo")
+def test_the_next_test_does_not_see_an_earlier_tests_scores() -> None:
+    calls, compute = _counting()
+    ScriptedReference().get("training", compute, context=_LEFT_BY_AN_EARLIER_TEST)
+    assert calls == [1]
+
+
+def test_regions_sampled_or_not_give_the_same_key() -> None:
+    config = Level0Config(region_seed=910)
+    before = context_digest(config)
+    config._regions[False] = ()
+    assert before is not None
+    assert context_digest(config) == before
+
+
+_STAGE = TrainConfig(
+    hidden=8, rollout_episodes=4, exam_episodes=2, episode_seconds=1.0, bc_steps=1, ppo_iterations=2, ppo_epochs=1
+)
+
+
+def _scripted_bytes(env: movementstage.MovementEnvironment, state: Any) -> bytes:
+    # A fresh per-environment cache, as a stage built again starts with: only the process memo can skip the play.
+    env.trainer._scripted = ScriptedReference()
+    entry, _replay = env.trainer._exam(state, [])
+    return json.dumps({split: entry[split]["scripted"] for split in ("training", "holdout")}, sort_keys=True).encode()
+
+
+def test_a_real_stage_gives_the_same_scripted_bytes_from_the_memo_and_from_two_plays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plays: list[bool] = []
+    original = Trainer._scripted_scores
+
+    def counted(self: Trainer, holdout: bool) -> dict[str, Any]:
+        plays.append(holdout)
+        return original(self, holdout)
+
+    monkeypatch.setattr(Trainer, "_scripted_scores", counted)
+    env = movementstage.MovementEnvironment(_STAGE, tmp_path)
+    state = env.start(None)
+    played = _scripted_bytes(env, state)
+    assert plays == [False, True]
+    from_memo = _scripted_bytes(env, state)
+    assert plays == [False, True]
+    clear_shared_scores()
+    played_again = _scripted_bytes(env, state)
+    assert plays == [False, True, False, True]
+    assert from_memo == played
+    assert played_again == played
