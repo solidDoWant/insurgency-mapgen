@@ -827,3 +827,19 @@ def test_a_locked_door_or_one_a_script_opens_stays_a_wall_to_the_hull_walk() -> 
         assert cut_off_stages(with_hull_links(sim, mesh)) == [0]
     sim, mesh = _walled_pair()
     assert cut_off_stages(with_hull_links(sim, mesh)) == [0]
+
+
+def test_a_link_across_an_openable_door_stays_blocked_when_it_also_climbs_too_high() -> None:
+    # Beyond the door the floor is 40 units higher: more than a stair step, with or without the door.
+    sim, _ = _walled_pair(_door_box("door"))
+    sim = replace(sim, areas=(sim.areas[0], _area(1, 160.0, 0.0, 40.0)))
+    mesh = _box_mesh(
+        [
+            (-200.0, -200.0, -20.0, 80.0, 200.0, 0.0),
+            (76.0, -200.0, 0.0, 84.0, 200.0, 120.0),
+            (84.0, -200.0, -20.0, 400.0, 200.0, 40.0),
+        ]
+    )
+    checked = with_hull_links(sim, mesh)
+    assert (0, 1) in checked.blocked_links
+    assert cut_off_stages(checked) == [0]

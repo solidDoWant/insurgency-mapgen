@@ -45,8 +45,10 @@ from mapgen.sim.map import SimArea, SimMap, SimMapError
 logger = logging.getLogger(__name__)
 
 SCHEMA_NAME: Final = "mapgen.sim.hull-links"
-SCHEMA_VERSION: Final = 6
+SCHEMA_VERSION: Final = 7
 _SUFFIX: Final = ".simhull.json"
+# How far outside a door's box a face may reach and still count as the door's own (units).
+_DOOR_BOX_SLACK: Final = 0.5
 # Environment variable that caps the pool's process count.
 WORKERS_CAP_ENV: Final = "MAPGEN_HULL_LINK_WORKERS"
 # Memory (bytes) one process that builds a map's links is allowed, to size the pool by free memory: the
@@ -524,7 +526,8 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh, *, honour_no_hull: bool = Fa
     # Routes on a whole map are shortest walks to a target, so a walk enters a part it cannot leave only when
     # its target is there: an objective down a drop the hull cannot climb back up stays reachable. So no
     # strongly connected rule here.
-    return frozenset(pair for pair, good in zip(pairs, passes, strict=True) if not good)
+    blocked = frozenset(pair for pair, good in zip(pairs, passes, strict=True) if not good)
+    return _passable_through_doors(sim, mesh, blocked, honour_no_hull)
 
 
 def _stored_links(
@@ -578,8 +581,40 @@ def _door_links(sim: SimMap) -> frozenset[tuple[int, int]]:
     )
 
 
+def _without_doors(sim: SimMap, mesh: CollisionMesh) -> CollisionMesh:
+    """`mesh` without the faces that lie wholly inside the box of a door a player opens or of a breakable."""
+    boxes = [(d.mins, d.maxs) for d in sim.doors if d.kind != "door" or player_can_open(d)]
+    corners = mesh.vertices[mesh.faces]
+    inside = np.zeros(len(mesh.faces), np.bool_)
+    for low, high in boxes:
+        inside |= ((corners >= np.array(low) - _DOOR_BOX_SLACK) & (corners <= np.array(high) + _DOOR_BOX_SLACK)).all(
+            axis=(1, 2)
+        )
+    keep = ~inside
+    return CollisionMesh(
+        mesh.vertices,
+        mesh.faces[keep],
+        mesh.prop_faces[keep],
+        mesh.clip_faces[keep],
+        mesh.sheet_faces[keep],
+        no_floor_faces=mesh.no_floor_faces[keep],
+    )
+
+
+def _passable_through_doors(
+    sim: SimMap, mesh: CollisionMesh, blocked: frozenset[tuple[int, int]], honour_no_hull: bool
+) -> frozenset[tuple[int, int]]:
+    """`blocked` less the links that fail only because of an openable door or a breakable: those links are walked
+    again on `mesh` without them, and stay blocked when they still fail."""
+    doored = blocked & _door_links(sim)
+    if not doored:
+        return blocked
+    edges = tuple(e for e in sim.edges if (e.source, e.target) in doored)
+    still = blocked_links(replace(sim, edges=edges, doors=()), _without_doors(sim, mesh), honour_no_hull=honour_no_hull)
+    return (blocked - doored) | still
+
+
 def _apply_links(sim: SimMap, blocked: frozenset[tuple[int, int]]) -> SimMap:
-    blocked = blocked - _door_links(sim)
     total = len({(e.source, e.target) for e in sim.edges})
     logger.info("route links of %s: %d of %d left out (the hull cannot pass them)", sim.map_name, len(blocked), total)
     checked = replace(sim, blocked_links=blocked)
