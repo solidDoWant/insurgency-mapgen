@@ -476,6 +476,12 @@ class CurriculumTrainer:
         with (self.run_dir / TIMING_NAME).open("a", encoding="utf-8") as out:
             out.write(json.dumps(line, sort_keys=True) + "\n")
 
+    def _log_after_first_step(self, decl: StageDeclaration, step: int) -> None:
+        """The first step compiles the stage's programs; the compiler's freed memory stays in the allocator until it
+        is trimmed. Trims, then writes the `after_first_step` memory line."""
+        trim_heap()
+        self._log_memory(decl, step, "after_first_step")
+
     def _log_between(self, decl: StageDeclaration, env: StageEnvironment, step: int, local: int) -> None:
         """The log line of a step that is no checkpoint: the logged steps write their own `step` memory line, and
         a step of `memory_every` that is not logged writes only that."""
@@ -612,9 +618,7 @@ class CurriculumTrainer:
             advanced = time.monotonic()
             state, count = self._advance(decl, env, state, step, local)
             if first_step:
-                # The first step compiles the stage's programs; the compiler's freed memory stays in the allocator.
-                trim_heap()
-                self._log_memory(decl, step + count, "after_first_step")
+                self._log_after_first_step(decl, step + count)
                 first_step = False
             if after_checkpoint:
                 self._log_timing(
