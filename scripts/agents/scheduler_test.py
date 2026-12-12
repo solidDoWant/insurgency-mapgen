@@ -631,6 +631,30 @@ LOCKED = s.deep_merge(CFG, {"locks": {"migrations": {"title_regex": r"^feat\(db\
 LOCKED_REVIEWED = s.deep_merge(LOCKED, {"reviews": True})
 
 
+class PlannerRaceTest(unittest.TestCase):
+    RUNNING = {"running": {"p": {"key": "planner", "planner_reasons": [
+        "/pm instruction https://github.com/o/r/issues/5#issuecomment-1: make it a tracker"]}}}
+
+    def test_worker_waits_for_planner_that_names_its_issue(self):
+        plan = plan_for(snap([issue(5), issue(6)]), self.RUNNING)
+        self.assertEqual(keys(plan), ["worker:6"])
+        self.assertTrue(any(t == "worker:5" and "planner" in why for t, why in plan.skipped))
+
+    def test_worker_launches_after_planner_exits(self):
+        self.assertEqual(keys(plan_for(snap([issue(5)]))), ["worker:5"])
+
+    def test_tracker_is_skipped_after_planner_exits(self):
+        self.assertEqual(keys(plan_for(snap([issue(5, sub_issues=4)]))), [])
+
+    def test_hash_reference_in_reason_names_issue(self):
+        state = {"running": {"p": {"key": "planner", "planner_reasons": ["triage #5: feat(x): issue 5"]}}}
+        self.assertEqual(keys(plan_for(snap([issue(5)]), state)), [])
+
+    def test_issue_number_is_matched_whole(self):
+        state = {"running": {"p": {"key": "planner", "planner_reasons": ["triage #55: t"]}}}
+        self.assertEqual(keys(plan_for(snap([issue(5)]), state)), ["worker:5"])
+
+
 class SelectTest(unittest.TestCase):
     def test_no_title_locks_by_default(self):
         self.assertEqual(set(CFG["locks"]), {"release"})
