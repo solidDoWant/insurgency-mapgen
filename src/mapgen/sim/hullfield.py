@@ -831,9 +831,8 @@ def fall_step(z: Any, speed: Any, floor: Any, dt: Any) -> tuple[jax.Array, jax.A
 
     A hull whose floor is at most a step below stands on it. A lower floor is a fall: gravity (`GRAVITY`) adds to
     the speed each tick, the hull drops by the distance that covers (exact for constant gravity), and it lands on
-    the tick that distance reaches the floor. As in the engine, which steps the velocity once a tick and reads the
-    fall speed after the tick's gravity, the landing speed is the speed at the end of that tick: up to
-    `GRAVITY * dt` over the speed at the moment of contact."""
+    the tick that distance reaches the floor. The landing speed is the speed at contact, `sqrt(speed**2 + 2 *
+    GRAVITY * gap)`, so it does not depend on the length of the tick."""
     gap = z - floor
     falling = (speed > 0.0) | (gap > STEP_HEIGHT)
     after = speed + GRAVITY * dt
@@ -841,7 +840,8 @@ def fall_step(z: Any, speed: Any, floor: Any, dt: Any) -> tuple[jax.Array, jax.A
     lands = falling & (drop >= gap)
     height = jnp.where(falling & ~lands, z - drop, floor)
     new_speed = jnp.where(falling & ~lands, after, 0.0)
-    return height, new_speed, jnp.where(lands, after, 0.0)
+    contact = jnp.sqrt(speed * speed + 2.0 * GRAVITY * jnp.maximum(gap, 0.0))
+    return height, new_speed, jnp.where(lands, contact, 0.0)
 
 
 # Length of one stride (units) when a hull is walked along a nav link to test it: half a cell, so no wall

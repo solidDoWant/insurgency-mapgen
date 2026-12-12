@@ -59,17 +59,26 @@ def test_fall_damage_is_the_engines_share_of_a_full_health_above_the_safe_speed(
     assert float(fall_damage(jnp.float32(speed))) == pytest.approx(expected, abs=1e-3)
 
 
-def test_a_fall_of_the_fatal_drop_lands_within_a_tick_of_gravity_over_the_fatal_speed() -> None:
-    # Fallen in ticks of `DT`, the landing speed is read at the end of the landing tick: at least the speed of
-    # contact (720) and at most a tick's gravity over it.
-    z, speed = jnp.float32(FATAL_DROP), jnp.float32(0.0)
+@pytest.mark.parametrize("dt", [1.0 / 32.0, 0.1])
+@pytest.mark.parametrize("height", [100.0, 256.0, 300.0, FATAL_DROP])
+def test_a_fall_lands_at_the_speed_of_contact_whatever_the_step(dt: float, height: float) -> None:
+    z, speed = jnp.float32(height), jnp.float32(0.0)
     landed = jnp.float32(0.0)
     for _ in range(100):
-        z, speed, landed = fall_step(z, speed, jnp.float32(0.0), DT)
+        z, speed, landed = fall_step(z, speed, jnp.float32(0.0), dt)
         if float(landed) > 0.0:
             break
-    assert 720.0 <= float(landed) <= 720.0 + GRAVITY * DT
-    assert float(fall_damage(landed)) >= 100.0
+    assert float(landed) == pytest.approx(math.sqrt(2.0 * GRAVITY * height), abs=0.5)
+
+
+def test_a_drop_just_under_the_fatal_drop_is_not_fatal_at_a_long_step() -> None:
+    z, speed = jnp.float32(FATAL_DROP - 10.0), jnp.float32(0.0)
+    landed = jnp.float32(0.0)
+    for _ in range(100):
+        z, speed, landed = fall_step(z, speed, jnp.float32(0.0), 0.1)
+        if float(landed) > 0.0:
+            break
+    assert float(fall_damage(landed)) < 100.0
 
 
 def test_a_drop_of_a_step_is_walked_without_falling() -> None:
@@ -180,8 +189,8 @@ def test_a_learner_that_walks_off_a_ledge_falls_over_ticks_and_pays_the_engines_
     assert heights[landed] == pytest.approx(0.0, abs=1e-3)
     assert speeds[landed] == 0.0
     assert lost[landed - 1] == 0.0
-    # The engine reads the fall speed after the landing tick's gravity: `ticks` ticks of gravity.
-    landing = GRAVITY * dt * ticks
+    # The landing speed is the speed at contact, whatever the step.
+    landing = math.sqrt(2.0 * GRAVITY * PLATEAU)
     assert landing > 560.0
     assert lost[landed] == pytest.approx(100.0 * (landing - 560.0) / (720.0 - 560.0), rel=1e-4)
     assert lost[-1] == lost[landed]
