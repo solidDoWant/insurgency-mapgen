@@ -66,6 +66,9 @@ _PARTS: Final = (0.5, 0.25, 0.125)
 _SAME: Final = 1.0
 # A face whose normal is this near horizontal is a wall: a vertical line only grazes it.
 _WALL_NZ: Final = 1e-2
+# A face whose shadow on the ground is narrower than this (units) is a wall too: the export's rounding leaves
+# the faces of a vertical riser a few thousandths of a unit off the plumb, with a normal that points up or down.
+_SLIVER_SPAN: Final = 0.01
 # A face this near horizontal is flat: a thin one is widened to a cell (`_vertical_hits`).
 _FLAT_NZ: Final = 0.999
 
@@ -133,6 +136,15 @@ class TileHits:
     heights: npt.NDArray[np.float64]
 
 
+def _is_wall(tri: npt.NDArray[np.float64], nz: npt.NDArray[np.float64]) -> npt.NDArray[np.bool_]:
+    """Which triangles a vertical line only grazes: a normal near horizontal, or a shadow thinner than
+    `_SLIVER_SPAN`. A lone crossing of such a face would count as entering or leaving a solid and hide every
+    floor below it."""
+    shadow = tri[:, :, :2].max(axis=1) - tri[:, :, :2].min(axis=1)
+    walls: npt.NDArray[np.bool_] = (np.abs(nz) < _WALL_NZ) | (shadow.min(axis=1) < _SLIVER_SPAN)
+    return walls
+
+
 def _grid(box: npt.NDArray[np.float64], cell: float) -> tuple[npt.NDArray[np.float64], int, int]:
     corner = np.floor(np.asarray(box[:2], np.float64)) - 0.5
     return corner, int(np.ceil((box[2] - corner[0]) / cell)) + 1, int(np.ceil((box[3] - corner[1]) / cell)) + 1
@@ -149,7 +161,7 @@ def tile_hits(mesh: CollisionMesh | MeshTriangles, box: npt.NDArray[np.float64],
     grid_box = np.array([corner[0], corner[1], box[2], box[3]], np.float64)
     normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
     nz = normals[:, 2] / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
-    upright = np.abs(nz) < _WALL_NZ
+    upright = _is_wall(tri, nz)
     ids, tri, nz = ids[~upright], tri[~upright], nz[~upright]
     if len(tri):
         rays, faces, heights = _vertical_hits(tri, grid_box, cell, nx, ny, flat=np.abs(nz) > _FLAT_NZ)
@@ -244,7 +256,7 @@ def field_hits(
     nz = normals[:, 2] / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
     # A wall a fraction of a degree off vertical is still crossed by a line through its edge or its thin
     # shadow, and that lone crossing would count as entering a solid and hide every floor below it.
-    upright = np.abs(nz) < _WALL_NZ
+    upright = _is_wall(tri, nz)
     tri, sheet, nz = tri[~upright], sheet[~upright], nz[~upright]
     if len(tri) == 0:
         return _no_hits(origin, nx, ny)
