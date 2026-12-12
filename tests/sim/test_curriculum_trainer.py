@@ -489,7 +489,7 @@ def _retention_run(tmp_path: Path, retained: float) -> tuple[Any, Retaining, dic
 
 
 def test_a_later_stage_that_keeps_an_earlier_stage_inside_its_noise_band_passes(tmp_path: Path) -> None:
-    result, one, status = _retention_run(tmp_path, 0.75)
+    result, one, status = _retention_run(tmp_path, 0.79)
     assert result.stopped is None
     assert checkpoint_path(tmp_path, result.results[1].best or 0).read_bytes() in one.examined
     kept = status["two"]["retention"]
@@ -522,7 +522,7 @@ def test_a_later_stage_that_still_passes_an_earlier_stage_passes_even_with_a_big
 
 def test_retention_is_written_the_same_bytes_twice(tmp_path: Path) -> None:
     for run in ("a", "b"):
-        _retention_run(tmp_path / run, 0.75)
+        _retention_run(tmp_path / run, 0.79)
     assert (tmp_path / "a" / "stages.json").read_bytes() == (tmp_path / "b" / "stages.json").read_bytes()
 
 
@@ -1131,3 +1131,41 @@ def test_keeping_every_rule_retains_the_stage_with_one_verdict_per_rule(tmp_path
     assert entry["retained"] is True
     assert [r["metric"] for r in entry["rules"]] == ["score", "other"]
     assert status["two"]["passed"] is True
+
+
+def _movement_exam(step: int, *, reach: float, time: float, fall: float, ret: float) -> dict[str, Any]:
+    kinds = ("flat", "slope", "stairs", "drop")
+    policy: dict[str, float] = {"return": ret}
+    scripted: dict[str, float] = {"return": 0.0}
+    for kind in kinds:
+        policy |= {f"reach_rate_{kind}": reach, f"time_{kind}": time, f"fall_rate_{kind}": fall, f"episodes_{kind}": 20}
+        scripted |= {f"reach_rate_{kind}": 0.9, f"time_{kind}": 4.0, f"fall_rate_{kind}": 0.05, f"episodes_{kind}": 20}
+    spread = dict.fromkeys(policy, 0.0)
+    split = {"policy": policy, "scripted": scripted, "spread": spread}
+    return {"training": split, "holdout": split, "step": step}
+
+
+def _movement_retention(now: dict[str, Any]) -> dict[str, Any]:
+    decl = LEVEL0_MOVEMENT
+    warm = _movement_exam(0, reach=0.2, time=9.0, fall=0.3, ret=-9.0)
+    best = _movement_exam(10, reach=0.95, time=5.0, fall=0.02, ret=-2.0)
+    return curriculum_trainer.retention_entry(decl, now, [warm, best])
+
+
+def test_a_policy_with_zeroed_movement_weights_fails_movement_retention() -> None:
+    zeroed = _movement_exam(20, reach=0.0, time=0.0, fall=1.0, ret=-9.0)
+    entry = _movement_retention(zeroed)
+    assert entry["retained"] is False
+    failed = {r["metric"] for r in entry["rules"] if not r["retained"]}
+    assert {"reach_rate_flat", "fall_rate_flat"} <= failed
+
+
+def test_a_movement_time_inside_ten_percent_of_its_own_best_is_retained() -> None:
+    assert _movement_retention(_movement_exam(20, reach=0.95, time=5.49, fall=0.02, ret=-2.0))["retained"] is True
+    assert _movement_retention(_movement_exam(20, reach=0.95, time=5.51, fall=0.02, ret=-2.0))["retained"] is False
+
+
+def test_a_return_that_moved_between_stages_does_not_fail_retention() -> None:
+    entry = _movement_retention(_movement_exam(20, reach=0.95, time=5.0, fall=0.02, ret=-50.0))
+    assert entry["retained"] is True
+    assert all(r["metric"] != "return" for r in entry["rules"])

@@ -334,12 +334,19 @@ def _collapsed(decl: StageDeclaration, exams: list[dict[str, Any]], best: dict[s
     return True
 
 
+# How far a retained rule's value may fall from the stage's own best, as a share of that value.
+RETENTION_TOLERANCE: Final = 0.10
+RETENTION_SKIPPED_SPLIT: Final = "training"  # rules on this split are not part of retention
+
+
 def retention_entry(decl: StageDeclaration, exam: dict[str, Any], exams: list[dict[str, Any]]) -> dict[str, Any]:
     """How an earlier stage's exam of a later checkpoint compares with the stage's own result, rule by rule.
 
     `exams` are the earlier stage's own exams: the first is its warm start, the best is its own passing result.
     Every measured gating rule of the stage is re-judged on the checkpoint. A rule is retained when it still meets
-    its line or its value sits within the noise band (from the stage's own best exam) of the stage's own value.
+    its line or its value sits within `RETENTION_TOLERANCE` of the stage's own best value (a share of that value, so a
+    missing or zero exam spread cannot widen or collapse it). Rules on the training split (the return, which moves
+    between stages for reasons other than forgetting) are not re-judged.
     The stage is retained only when every such rule is, so one metric cannot hide a loss on another."""
     own = best_exam(decl, exams)
     passes = decl.passes(exam, exams[0])
@@ -348,12 +355,12 @@ def retention_entry(decl: StageDeclaration, exam: dict[str, Any], exams: list[di
     rules: list[dict[str, Any]] = []
     for rule in decl.rules:
         result = checked[(rule.metric, rule.split)]
-        if not rule.gate or result["status"] != "measured":
+        if not rule.gate or result["status"] != "measured" or rule.split == RETENTION_SKIPPED_SPLIT:
             continue
         kind = by_key[rule.metric]
         value = exam_score(exam, rule.split, "policy", rule.metric)
         reference = exam_score(own, rule.split, "policy", rule.metric)
-        band = None if reference is None else noise_band(own or {}, rule.split, rule.metric, reference)
+        band = None if reference is None else RETENTION_TOLERANCE * abs(reference)
         sign = 1.0 if kind.better == "higher" else -1.0
         within = value is not None and reference is not None and band is not None and sign * (reference - value) <= band
         rules.append(
@@ -376,7 +383,7 @@ def retention_entry(decl: StageDeclaration, exam: dict[str, Any], exams: list[di
             value = exam_score(exam, "holdout", "policy", mm.key)
             reference = exam_score(own, "holdout", "policy", mm.key)
             if reference is not None:
-                band = noise_band(own, "holdout", mm.key, reference)
+                band = RETENTION_TOLERANCE * abs(reference)
     else:
         value, reference, band = main["value"], main["own_best"], main["band"]
     retained = all(r["retained"] for r in rules) if rules else passes
