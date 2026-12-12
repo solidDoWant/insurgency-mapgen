@@ -113,6 +113,8 @@ class ExamRule:
     unused: bool = False
     # The fewest episodes the exam needs for the rule to be judged (at least one).
     min_count: int = 1
+    # True: a rule with too few episodes keeps the stage from passing (it is still reported as not measured).
+    required: bool = False
 
     def measured(self, exam: Mapping[str, Any]) -> bool:
         """False when the rule has a `count_key` and the exam's policy entry has too few such episodes."""
@@ -309,6 +311,10 @@ class StageDeclaration:
         """The metric keys of the rules the exam has no episodes for, sorted: these rules are not judged."""
         return sorted(rule.metric for rule in self.rules if not rule.unused and not rule.measured(exam))
 
+    def unmeasured_required(self, exam: Mapping[str, Any]) -> list[str]:
+        """The metric keys of the required rules the exam has too few episodes for, sorted: the stage cannot pass."""
+        return sorted(r.metric for r in self.rules if r.required and not r.unused and not r.measured(exam))
+
     def not_used(self) -> list[str]:
         """The metric keys of the rules no map of the stage can judge, sorted."""
         return sorted(rule.metric for rule in self.rules if rule.unused)
@@ -344,7 +350,13 @@ class StageDeclaration:
         An exam that was judged at fixed urgencies must also meet every pass rule at each of them."""
         margin = self.margin(exam, warm)
         at_each = all(m is not None and m >= -PASS_TOLERANCE for m in self.urgency_margins(exam, warm).values())
-        return margin is not None and margin >= -PASS_TOLERANCE and at_each and self.learned(exam, warm)
+        return (
+            margin is not None
+            and margin >= -PASS_TOLERANCE
+            and at_each
+            and not self.unmeasured_required(exam)
+            and self.learned(exam, warm)
+        )
 
     def rule_results(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> list[dict[str, Any]]:
         """The verdict of each rule on the exam, in the declared order: what `passes` decides, rule by rule.
@@ -361,6 +373,7 @@ class StageDeclaration:
                 entry["status"] = "not_used"
             elif not rule.measured(exam):
                 entry["status"] = "not_measured"
+                entry["required"] = rule.required
             else:
                 achieved, tie = rule.assess(by_key, exam, warm)
                 flaw = rule.benchmark_flaw(by_key, exam) if rule.gate else None
@@ -488,11 +501,6 @@ MIN_EPISODES: Final = 4  # a kind with fewer episodes cannot be judged
 LADDER_MIN_EPISODES: Final = 64  # the same for a ladder kind, which the exam samples on purpose (`movementexam`)
 
 
-def min_episodes(kind: str) -> int:
-    """The fewest episodes of terrain `kind` an exam needs to judge its rules."""
-    return LADDER_MIN_EPISODES if kind in UNUSED_TERRAIN_KINDS else MIN_EPISODES
-
-
 def _movement_rules(ladder_training: bool) -> tuple[ExamRule, ...]:
     def unused(kind: str) -> bool:
         return kind in UNUSED_TERRAIN_KINDS and not ladder_training
@@ -506,6 +514,7 @@ def _movement_rules(ladder_training: bool) -> tuple[ExamRule, ...]:
             gate=not unused(kind),
             unused=unused(kind),
             min_count=LADDER_MIN_EPISODES if kind in UNUSED_TERRAIN_KINDS else 1,
+            required=kind in UNUSED_TERRAIN_KINDS,
         )
         for kind in TERRAIN_KINDS
         for name, margin in (("reach_rate", -REACH_MARGIN), ("time", -TIME_MARGIN), ("fall_rate", -FALL_MARGIN))

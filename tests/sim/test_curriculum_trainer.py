@@ -13,7 +13,7 @@ import pytest
 
 from mapgen.cli import main
 from mapgen.report import live, site
-from mapgen.sim import aimexam, curriculum_trainer, movementexam
+from mapgen.sim import aimexam, curriculum_trainer
 from mapgen.sim.curriculum import (
     CURRICULUM,
     LEVEL0_AIM,
@@ -1084,6 +1084,12 @@ def test_ladder_training_passes_a_policy_at_parity_on_ladders() -> None:
     assert stage.passes(_ladder_exam({}), _LADDER_WARM)
 
 
+def test_ladder_rules_with_too_few_episodes_do_not_block_the_stage_without_ladder_training() -> None:
+    stage = movement_stage()
+    assert stage.unmeasured_required(_ladder_exam({}, episodes=3.0)) == []
+    assert stage.passes(_ladder_exam({"reach_rate_ladder": 0.0}, episodes=3.0), _LADDER_WARM)
+
+
 def test_ladder_training_leaves_a_ladder_with_too_few_episodes_not_measured() -> None:
     stage = movement_stage(ladder_training=True)
     bad = {"reach_rate_ladder": 0.0}
@@ -1092,25 +1098,13 @@ def test_ladder_training_leaves_a_ladder_with_too_few_episodes_not_measured() ->
         "reach_rate_ladder",
         "time_ladder",
     ]
-    assert stage.passes(_ladder_exam(bad, episodes=63.0), _LADDER_WARM)
+    assert stage.unmeasured_required(_ladder_exam(bad, episodes=63.0)) == stage.not_measured(
+        _ladder_exam(bad, episodes=63.0)
+    )
+    assert not stage.passes(_ladder_exam({}, episodes=63.0), _LADDER_WARM)
+    assert stage.passes(_ladder_exam({}, episodes=64.0), _LADDER_WARM)
     assert stage.not_measured(_ladder_exam(bad, episodes=64.0)) == []
     assert not stage.passes(_ladder_exam(bad, episodes=64.0), _LADDER_WARM)
-
-
-def test_ladder_pass_verdict_needs_the_ladder_floor_of_episodes() -> None:
-    exam = _ladder_exam({"reach_rate_ladder": 0.9}, episodes=63.0)
-    policy, scripted = exam["holdout"]["policy"], exam["holdout"]["scripted"]
-    assert movementexam.passes(policy, scripted, ladder_training=True)["ladder"] is False
-    policy["episodes_ladder"] = 64.0
-    assert movementexam.passes(policy, scripted, ladder_training=True)["ladder"] is True
-
-
-def test_ladder_pass_verdict_follows_the_switch() -> None:
-    exam = _ladder_exam({"reach_rate_ladder": 0.0})
-    policy, scripted = exam["holdout"]["policy"], exam["holdout"]["scripted"]
-    assert "ladder" not in movementexam.passes(policy, scripted)
-    assert movementexam.passes(policy, scripted, ladder_training=True)["ladder"] is False
-    assert movementexam.passes(scripted, scripted, ladder_training=True)["ladder"] is True
 
 
 @dataclass

@@ -20,7 +20,7 @@ of the policy, the maps and the seed.
 from __future__ import annotations
 
 import itertools
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any, Final
 
@@ -35,8 +35,6 @@ from mapgen.sim.curriculum import (
     REACH_MARGIN,
     TERRAIN_KINDS,
     TIME_MARGIN,
-    UNUSED_TERRAIN_KINDS,
-    min_episodes,
 )
 from mapgen.sim.hullfield import HULL_HALF_WIDTH
 from mapgen.sim.level0env import FALL_DEPTH, GOAL_FRACTION, LEARNER, REACH_RADIUS, Level0Config, Policy, within_reach
@@ -247,31 +245,6 @@ def sit(
     return scores(play(policy, exam_config(training, maps, training.batch, holdout=holdout), seed))
 
 
-def passes(
-    policy: Mapping[str, float], scripted: Mapping[str, float], *, ladder_training: bool = False
-) -> dict[str, bool]:
-    """For each terrain kind, whether the policy meets the pass rule against the scripted mover: the reach
-    rate at most `REACH_MARGIN` lower, the mean time at most `TIME_MARGIN` seconds longer and the fall rate
-    at most `FALL_MARGIN` higher.
-    The kinds in `UNUSED_TERRAIN_KINDS` have no entry unless `ladder_training` is on.
-    A kind with fewer than `MIN_EPISODES` episodes in either is not passed; a ladder needs
-    `LADDER_MIN_EPISODES`."""
-    verdict: dict[str, bool] = {}
-    for kind in (k for k in TERRAIN_KINDS if ladder_training or k not in UNUSED_TERRAIN_KINDS):
-        p, s = policy.get(f"episodes_{kind}", 0.0), scripted.get(f"episodes_{kind}", 0.0)
-        verdict[kind] = bool(
-            min(p, s) >= min_episodes(kind)
-            and policy[f"reach_rate_{kind}"] >= scripted[f"reach_rate_{kind}"] - REACH_MARGIN
-            and policy[f"time_{kind}"] <= scripted[f"time_{kind}"] + TIME_MARGIN
-            and policy[f"fall_rate_{kind}"] <= scripted[f"fall_rate_{kind}"] + FALL_MARGIN
-        )
-    return verdict
-
-
-def verdict_all(policy: Mapping[str, float], scripted: Mapping[str, float], *, ladder_training: bool = False) -> bool:
-    return all(passes(policy, scripted, ladder_training=ladder_training).values())
-
-
 __all__ = [
     "FALL_MARGIN",
     "LADDER_EXAM_SHARE",
@@ -283,11 +256,8 @@ __all__ = [
     "TIME_MARGIN",
     "edge_terrain",
     "exam_config",
-    "min_episodes",
-    "passes",
     "play",
     "route_terrain",
     "scores",
     "sit",
-    "verdict_all",
 ]
