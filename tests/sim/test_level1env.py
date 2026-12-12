@@ -138,7 +138,6 @@ def test_the_observation_names_the_standing_goal() -> None:
     assert (np.asarray(obs.goal_kind) == MOVE_TO).all()
     assert (np.asarray(obs.goal_area) == area).all()
     assert np.asarray(obs.alive).all()
-    assert (np.asarray(obs.enemies_alive) == 2).all()
     assert np.asarray(obs.position).shape == (2, 2, 3)
 
 

@@ -31,6 +31,7 @@ from mapgen.sim.level1env import (
 )
 from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.settings import ROUND_SERVER, Concealment, HealthNoise, PositionNoise
+from mapgen.sim.teamchannels import CHANNELS
 from tests.sim.test_level1env import _region_map, _tables
 
 # The three biggest files of their stage (2 to 3.5 GiB each) share one group, so no two run on the workers at once.
@@ -160,9 +161,10 @@ def test_the_ammo_a_learner_sees_is_its_own_estimate_not_the_true_count() -> Non
     assert (seen != np.asarray(state["gun_clip"])[:, : seen.shape[1]]).any()
 
 
-def test_a_learner_sees_where_its_teammates_are_and_what_they_are_doing() -> None:
+def test_a_learner_hears_where_its_teammates_were_called_out_with_noise() -> None:
     env = _env(MANY)
-    env.step(None)
+    while env.time < 2.6:  # the callout of second 2 has arrived by 2.5
+        env.step(None)
     obs = env.observation()
     rounds, learners = np.asarray(obs.alive).shape
     assert np.asarray(obs.ally_position).shape == (rounds, learners, learners, 3)
@@ -170,10 +172,17 @@ def test_a_learner_sees_where_its_teammates_are_and_what_they_are_doing() -> Non
     assert not mask[:, np.arange(learners), np.arange(learners)].any()  # never itself
     assert mask.sum() == rounds * learners * (learners - 1)
     position = np.asarray(obs.position)
-    expected = position[:, 1, :] - position[:, 0, :]
-    assert np.allclose(np.asarray(obs.ally_position)[:, 0, 1], expected)  # relative to the viewer
-    assert np.array_equal(np.asarray(obs.ally_goal_kind)[:, 0, 1], np.asarray(obs.goal_kind)[:, 1])
-    assert np.array_equal(np.asarray(obs.ally_sees_enemy)[:, 0, 1], np.asarray(obs.sees_enemy)[:, 1])
+    exact = position[:, 1, :] - position[:, 0, :]
+    heard = np.asarray(obs.ally_position)[:, 0, 1]
+    assert not np.allclose(heard, exact)  # noisy and old, never the live state
+    assert np.abs(heard - exact).max() < 6 * CHANNELS.position_sigma + 200.0
+    assert not hasattr(obs, "ally_goal_kind")
+
+
+def test_a_callout_has_not_arrived_in_the_first_moments() -> None:
+    env = _env(MANY)
+    env.step(None)
+    assert not np.asarray(env.observation().ally_position).any()
 
 
 def test_a_dead_teammate_is_marked_dead_and_does_not_report_a_sighting() -> None:
