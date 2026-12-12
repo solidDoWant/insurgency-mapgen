@@ -129,3 +129,20 @@ def test_enemies_that_start_overlapping_can_walk_apart() -> None:
     gaps = _gaps(frames, 0, 1)
     assert gaps[0] < WIDTH
     assert gaps[-1] > 4 * WIDTH
+
+
+def _dead_defender_partway(batch: JaxBatch) -> None:
+    state = dict(batch.state)
+    state["progress"] = np.array([[0.0, 0.2]], dtype=np.float32)
+    alive = np.array(state["alive"])
+    alive[0, 1] = False
+    state["alive"] = alive
+    batch.state = batch._host(batch._jit_place(state))
+
+
+def test_a_corpse_stays_where_it_fell_while_an_enemy_walks_into_it() -> None:
+    # The corpse's own edge leads away from the attacker, so it could slide out of the way if it were moved.
+    routes = [(ATTACK, 0, (8, 1)), (DEFEND, 0, (6, 1))]
+    frames = _walk(routes, block=True, steps=60, start=_dead_defender_partway)
+    assert (frames[:, 1] == frames[0, 1]).all()
+    assert frames[-1, 0, 0] < frames[0, 1, 0]

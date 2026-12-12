@@ -501,6 +501,7 @@ class Level1Env:
         explosive_tables: ExplosiveTables | None = None,
         level0: Callable[[IntentArrays], TeamOrders] | None = None,
         episode: Level1Episode | None = None,
+        block_enemies: bool = False,
     ) -> None:
         features = config.stage.features
         if not sim_map.areas:
@@ -562,6 +563,9 @@ class Level1Env:
             hooks=tuple(hooks),
             ends_on_arrival=False,
             start_separation=MIN_START_SEPARATION,
+            block_enemies=block_enemies,
+            # Every area is a spawn zone here (bots respawn anywhere), so no zone exempts a player.
+            spawn_exemption=False,
         )
         self._ticks = max(1, round(DECISION_STEP / TICK))
         self._players = np.flatnonzero(self.batch.team == LEARNER_TEAM)

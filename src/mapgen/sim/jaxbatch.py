@@ -378,13 +378,15 @@ class JaxBatch:
         bucket: Callable[[int], int] | None = None,
         start_separation: float = 0.0,
         block_enemies: bool = False,
+        spawn_exemption: bool = True,
     ) -> None:
         """`start_separation`: when above 0, agents that choose among several routes start at least this far
         (units, centre to centre) from each earlier agent's start where some route allows it, so no two bots
         spawn on top of each other. 0 keeps the independent draws.
 
         `block_enemies`: when True, enemy players block each other (`_block_enemies`). Off by default, which
-        leaves every output as it was."""
+        leaves every output as it was. With `spawn_exemption` a player in its own team's spawn zone (the map's
+        stage zones) blocks no one; a map whose zones only mark where players may respawn turns it off."""
         _check_settings(seed, rounds, first_round, time_limit, agents)
         if sim_map.ray_visibility is None:
             raise SimCoreError(f"simulator map {sim_map.map_name!r} has no ray visibility matrix")
@@ -425,7 +427,7 @@ class JaxBatch:
 
         self._tables(sim_map)
         self._enemies = jnp.asarray(self.team[:, None] != self.team[None, :])
-        self._spawn_zones, self._side = self._spawn_zone_tables(sim_map)
+        self._spawn_zones, self._side = self._spawn_zone_tables(sim_map, spawn_exemption)
 
         longest = self.size(max([len(p) - 1 for row in self.paths for p in row] + [1]))
         route_edges = np.zeros((rounds, count, longest), dtype=np.int32)
@@ -498,11 +500,11 @@ class JaxBatch:
         self._jit_finish = self._tick_fn("finish", lambda: self._finish, (0, None))
         self.state = self._host(self._jit_place(self.state))
 
-    def _spawn_zone_tables(self, sim_map: SimMap) -> tuple[Any, Any]:
+    def _spawn_zone_tables(self, sim_map: SimMap, exempting: bool) -> tuple[Any, Any]:
         """Stage x side (attackers, defenders) x area: where each side's spawn zone is, and each agent's side."""
         g = self.geometry
         zones = np.zeros((max(1, len(sim_map.stages)), 2, len(g.ids)), dtype=bool)
-        for i, stage in enumerate(sim_map.stages):
+        for i, stage in enumerate(sim_map.stages if exempting else ()):
             for j, zone in enumerate((stage.attacker_spawn, stage.defender_spawn)):
                 for area in zone.nav_areas if zone is not None else ():
                     zones[i, j, g.index[area]] = True
@@ -829,6 +831,8 @@ class JaxBatch:
         _, duration = self._current(before)
         fields = ("step_index", "progress", "arrived_tick", "arrived_rest", "walk_from")
         stage = jnp.minimum(before["stage"], self._spawn_zones.shape[0] - 1)
+        # Only a living player that was moving is pushed back: a corpse stays where it fell.
+        walking = ~before["round_over"] & before["alive"] & (before["step_index"] < before["route_length"])
 
         def place_one(s: State, i: Any, values: Mapping[str, Any]) -> tuple[Any, Any]:
             """Position and area of agent `i` alone, with `values` in place of its movement fields."""
@@ -847,6 +851,7 @@ class JaxBatch:
                 return self._hits(i, point, others, gaps[i], exempt), point, where
 
             blocked, here, here_area = blocked_at({k: cur[k][i] for k in fields})
+            blocked &= walking[i]
             low, high = jnp.zeros(()), jnp.ones(())
             for _ in range(CONTACT_STEPS):
                 middle = (low + high) / 2
