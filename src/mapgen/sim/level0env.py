@@ -310,6 +310,14 @@ class Level0Config:
         if self.batch < 1 or not (self.dt > 0.0) or not (self.episode_seconds >= self.dt):
             raise Level0EnvError("batch must be at least 1 and episode_seconds at least one step of dt > 0")
 
+    def _exam_ladder_maps(self) -> tuple[MicroMap, ...]:
+        """With `ladder_training`, the held-out `ladder` micro-maps join an exam on regions, since the held-out stock
+        maps have no ladder. Training plays only regions (and the ladders those hold)."""
+        if not (self.ladder_training and self.holdout):
+            return ()
+        held = split(micro_maps({"ladder": LADDER_SIZES}, self.map_seeds))[1]
+        return tuple(held)
+
     def _check_gun(self) -> None:
         if self.guns not in level0guns.GUN_MODES:
             raise Level0EnvError(f"guns must be one of {list(level0guns.GUN_MODES)}, not {self.guns!r}")
@@ -345,7 +353,7 @@ class Level0Config:
                     min_height_span=self.min_height_span,
                     cache=self.region_cache,
                 )
-            return self._regions[self.holdout]
+            return self._regions[self.holdout] + self._exam_ladder_maps()
         sizes = dict(self.map_sizes)
         if self.ladder_training:
             sizes.setdefault("ladder", LADDER_SIZES)

@@ -373,6 +373,11 @@ class TrainConfig(BaseModel):
     # Set at most one of the two.
     region_files: str | None = None
     region_count: int = Field(default=64, ge=1)
+    # A folder `mapgen sim export-regions` wrote for maps outside the corpus, and their names. With `ladder_training`
+    # on, the movement stage also samples training regions from them (never hold-out ones: the split is by map name,
+    # and these maps are not in it). Needs `corpus` or `region_files`. Nothing from these maps is committed.
+    extra_region_files: str | None = None
+    extra_region_maps: tuple[str, ...] = ()
     # Judge the ladder rules of the movement stage like the other terrain kinds.
     ladder_training: bool = False
     # A folder that keeps the sampled regions between starts (the curriculum run sets it to `regions/` in the run
@@ -432,6 +437,12 @@ class TrainConfig(BaseModel):
     def _one_region_folder(self) -> TrainConfig:
         if self.corpus is not None and self.region_files is not None:
             raise ValueError("set corpus or region_files, not both")
+        if (self.extra_region_files is None) != (not self.extra_region_maps):
+            raise ValueError("set extra_region_files and extra_region_maps together")
+        if self.extra_region_files is not None and not (self.ladder_training and (self.corpus or self.region_files)):
+            raise ValueError("extra regions need ladder_training and a corpus or region_files")
+        if set(self.extra_region_maps) & set(STOCK_MAPS):
+            raise ValueError("extra_region_maps must name maps outside the stock maps")
         if max(self.level2_attackers, self.level2_defenders) > self.max_team_bots:
             raise ValueError(f"level2_attackers and level2_defenders are at most max_team_bots ({self.max_team_bots})")
         if self.rollout_episodes % self.ppo_minibatches:
@@ -937,6 +948,11 @@ class Trainer:
                 if c.region_files is None
                 else shared_sources(Path(c.region_files), exported=True)
             )
+            if c.extra_region_files is not None and c.stage == "movement" and self.sources is not None:
+                self.sources = {
+                    **self.sources,
+                    **shared_sources(Path(c.extra_region_files), c.extra_region_maps, exported=True),
+                }
         self.env = self._env(c.rollout_episodes)
         self.stop = threading.Event()
         self._ppo_step = jax.jit(self._ppo, static_argnames=("steps", "parts", "own_episodes"))
