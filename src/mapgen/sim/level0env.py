@@ -295,6 +295,8 @@ class Level0Config:
     # observation also holds the learner's own ammo (`own_ammo`) and its glance at the target's armour class
     # (`armour_read`), which misreads more often with range.
     episode_loadout: bool = False
+    # The hit group the learner's view line is taken to aim at (a scripted bot aims at the chest centre).
+    aim_group: str = "chest"
     # A folder that keeps the sampled regions between runs (see `sample_regions`).
     region_cache: Path | None = field(default=None, compare=False, repr=False)
     _regions: dict[bool, tuple[Region, ...]] = field(default_factory=dict, init=False, compare=False, repr=False)
@@ -568,6 +570,11 @@ class StepInfo(NamedTuple):
     # step when it began empty and no reload was begun.
     shots: Any = None
     bad_reload: Any = None
+    # With `target_health` (else None): the health the learner's rounds removed this step (at most what the target
+    # had left), the target is dead at the end of the step, and the rounds the learner fired this step.
+    damage: Any = None
+    killed: Any = None
+    rounds: Any = None
 
 
 class StepResult(NamedTuple):
@@ -826,6 +833,7 @@ def _reset_one(  # noqa: PLR0917
     pool = jnp.where(held, in_range, spread)
     gap_ok = pool & (gap >= VERTICAL_GAP)
     allowed = jnp.where(vertical & jnp.any(gap_ok), gap_ok, pool)
+    k_distance = jax.random.fold_in(k_tstart, 1)
     target_start = jax.random.categorical(k_tstart, jnp.where(allowed, 0.0, -jnp.inf))
     plain = _walk(k_route, start, neighbors[map_id], route_points)
     first = neighbors[map_id][start, f_slot]
@@ -841,7 +849,7 @@ def _reset_one(  # noqa: PLR0917
     goal_fell = jnp.bool_(False)
     if candidates > 1:
         route, steps, goal_fell = _goal_by_range(
-            route, route_of, k_route, k_tstart, bucket, edges, goal_step, max_steps, candidates
+            route, route_of, k_route, k_distance, bucket, edges, goal_step, max_steps, candidates
         )
         fallback = goal_fell
     target_route = centers[map_id][_walk(k_troute, target_start, neighbors[map_id], route_points)]
@@ -1249,9 +1257,17 @@ def _health_fields(config: Level0Config, key: jax.Array) -> dict[str, Any]:
         return {}
     fields: dict[str, Any] = {"target_health": jnp.full(config.batch, bullet_damage.FULL_HEALTH, jnp.float32)}
     if not config.episode_loadout:
-        return {"hit_model": hit_model(config.weapon, armour=config.target_armour), **fields}
+        return {
+            "hit_model": hit_model(config.weapon, aim_group=config.aim_group, armour=config.target_armour),
+            **fields,
+        }
     ammo, armour = level0loadout.draw(key, config.batch, len(level0loadout.ammo_types()))
-    model = hit_model(config.weapon, weapons=level0loadout.ammo_types(), armours=level0loadout.ARMOUR_ITEMS)
+    model = hit_model(
+        config.weapon,
+        aim_group=config.aim_group,
+        weapons=level0loadout.ammo_types(),
+        armours=level0loadout.ARMOUR_ITEMS,
+    )
     return {
         **fields,
         "hit_model": model,
@@ -1552,6 +1568,16 @@ def _bad_gun_seconds(state: Level0State, gun: dict[str, Any], reload: Any, befor
     return jnp.where(tactical, before_clip * state.gun_table.cycle[gun["kit"][0]], 0.0) + jnp.where(dry, state.dt, 0.0)
 
 
+def _after_hits(state: Level0State, hit: Any, landing: Any) -> tuple[Any, Any, Any]:
+    """The target's health, whether it is still there and the health removed this step, after the learner's rounds
+    that `hit` it with the damage in `landing`; all three are unchanged (and the last None) without target health."""
+    health = state.target_health
+    if health is None:
+        return None, state.has_target, None
+    taken = jnp.where(hit, landing[1], 0.0)
+    return health - taken, state.has_target & (health - taken > 0.0), jnp.minimum(taken, jnp.maximum(health, 0.0))
+
+
 def _play_step(
     state: Level0State, motion: _Motion, positions: jax.Array, seen: jax.Array
 ) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
@@ -1599,10 +1625,7 @@ def _play_step(
         )
         wasted = _bad_gun_seconds(state, gun, applied.reload, before_clip, before_kind)
     hit = learner.fired & visible & state.has_target
-    target_health, has_target = state.target_health, state.has_target
-    if target_health is not None:
-        target_health = target_health - jnp.where(hit, learner.landing[1], 0.0)
-        has_target = has_target & (target_health > 0.0)
+    target_health, has_target, removed = _after_hits(state, hit, learner.landing)
     counted = now >= learner.reaction_time
     # The walk counts each route point passed within REACH_RADIUS, not within a waypoint's exact radius: a learner
     # that follows the route by its pace point (or cuts a corner) walks it as much as one that lands on each point.
@@ -1623,9 +1646,11 @@ def _play_step(
     exposed = exposed & (
         sight_clear(grid, target.position + up * EYE_HEIGHT, head + up * eye_height(learner)) | ~state.has_hull
     )
+    # The hit term pays the hit count; with target health it pays the health removed, as a share of a full health.
+    paid = hit.astype(jnp.float32) if target_health is None else removed / bullet_damage.FULL_HEALTH
     reward = (
         -state.weights[0] * path_error
-        + state.weights[1] * hit.astype(jnp.float32)
+        + state.weights[1] * paid
         + state.weights[2] * reached_now.astype(jnp.float32)
         - state.weights[3] * state.dt * (~state.reached).astype(jnp.float32)
         - state.weights[4] * fell.astype(jnp.float32)
@@ -1672,6 +1697,9 @@ def _play_step(
             jnp.bool_(False),
             shots,
             None if shots is None else jnp.where(seen, wasted, 0.0).astype(jnp.float32),
+            None if target_health is None else removed,
+            None if target_health is None else target_health <= 0.0,
+            None if target_health is None else (applied.fire if shots is None else shots).astype(jnp.float32),
         ),
     )
 
@@ -2274,6 +2302,24 @@ def sight_scores(info: StepInfo, dt: float) -> dict[str, float]:
     }
 
 
+def kill_scores(played: Rollout, dt: float) -> dict[str, float]:
+    """The measures of a target that can die (`Level0Config.target_health`); empty without it.
+
+    `time_to_kill` is the mean seconds until the target is dead (the episode length for an episode that does not
+    kill it); lower is better. `damage_per_round` is the health removed over the rounds fired, summed over the
+    episodes (0 with no round fired); higher is better."""
+    info = played.info
+    if info.damage is None:
+        return {}
+    killed = np.asarray(info.killed)
+    steps = killed.shape[0]
+    first = np.where(killed.any(axis=0), (killed.argmax(axis=0) + 1) * dt, steps * dt)
+    return {
+        "time_to_kill": float(first.mean()),
+        "damage_per_round": float(np.asarray(info.damage).sum() / max(float(np.asarray(info.rounds).sum()), 1.0)),
+    }
+
+
 def scores(played: Rollout, dt: float = 0.1) -> dict[str, float]:
     """The mean path-following error (units), the hit rate over the counted steps of a rollout and the hit
     measures of the steps in sight (`sight_scores`)."""
@@ -2284,6 +2330,7 @@ def scores(played: Rollout, dt: float = 0.1) -> dict[str, float]:
         "path_error": float(np.mean(np.asarray(info.path_error))),
         "hit_rate": float(hits.sum() / max(int(counted.sum()), 1)),
         **sight_scores(info, dt),
+        **kill_scores(played, dt),
     }
 
 
@@ -2304,6 +2351,7 @@ __all__ = [
     "Setups",
     "StepInfo",
     "StepResult",
+    "kill_scores",
     "map_tables",
     "peek_line_point",
     "placed",

@@ -66,3 +66,13 @@ def test_a_flawed_benchmark_fails_in_rank_margin_and_rule_results_alike() -> Non
     assert flawed_rule["flaw"]
     assert sound_rule["ok"] is True
     assert sound_rule["flaw"] is None
+
+
+def test_rank_and_margin_agree_on_a_flawed_benchmark_with_no_policy_value() -> None:
+    stage = _stage()
+    exam = {"holdout": {"policy": {}, "scripted": {"hit_rate": 0.01}, "spread": {}}}
+    assert stage.benchmark_flaws(exam)
+    assert stage.margin(exam, None) == FLAWED_BENCHMARK_MARGIN
+    rank = stage.rank(exam, None)
+    assert rank is not None
+    assert rank < 0.0

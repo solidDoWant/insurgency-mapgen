@@ -5,9 +5,11 @@ is noticed with a probability (`notice_chance`), drawn from a seeded stream, so 
 here keeps only when each event last happened (and how many rounds the latest burst had); it never keeps a health or
 an ammunition value.
 
-* **Hit landed.** The observer fired while that enemy was in its sight and the enemy lost health or died that tick.
+* **Hit landed.** A round of the observer's reached that enemy while it was in
+  sight and the enemy lost health or died that tick.
   The shooter learns when, never which body part.
-* **Shots seen.** The enemy fired while the observer saw it. Heard shots stay in the heard-fire fields
+* **Shots seen.** The enemy fired while the observer saw it, noticed on its own, higher curve. Heard shots stay in the
+  heard-fire fields
   (`mapgen.sim.fireperception`), which never name the shooter, so they are not attached to an enemy here.
 * **Reload seen.** The enemy started a reload while the observer saw it, noticed like a hit.
 * **Death seen.** The enemy died while the observer saw it: always noticed.
@@ -24,6 +26,9 @@ import numpy as np
 from mapgen.sim.core import TICK
 from mapgen.sim.teamchannels import CHANNELS
 
+# The first entry of the random stream of every tracker's draws; no other stream of the simulator starts with it.
+TRACKER_STREAM: Final = 8
+
 # Event kinds, the last axis of `EnemyEvents.ago`.
 HIT, SHOT, RELOAD, DEATH = 0, 1, 2, 3
 KINDS: Final = 4
@@ -37,12 +42,16 @@ SHOT_COUNT_CAP: Final = 30
 SHOT_COUNT_STEP: Final = 5
 
 
-def notice_chance(distance: Any, covered: Any) -> Any:
-    """The chance that a player notices a hit or a reload at `distance` (Hammer units); `covered` (bool) halves it."""
+def notice_chance(distance: Any, covered: Any, *, shot: bool = False) -> Any:
+    """The chance that a player notices a hit or a reload (a seen `shot` has its own, higher curve) at `distance`
+    (Hammer units); `covered` (bool) halves it."""
     c = CHANNELS
+    near, far = (
+        (c.notice_shot_near_chance, c.notice_shot_far_chance) if shot else (c.notice_near_chance, c.notice_far_chance)
+    )
     metres = np.asarray(distance, np.float64) * METRES_PER_UNIT
     ramp = (metres - c.notice_near_metres) / (c.notice_far_metres - c.notice_near_metres)
-    chance = c.notice_near_chance + (c.notice_far_chance - c.notice_near_chance) * np.clip(ramp, 0.0, 1.0)
+    chance = near + (far - near) * np.clip(ramp, 0.0, 1.0)
     return np.where(covered, chance * c.notice_cover_factor, chance)
 
 
@@ -56,9 +65,11 @@ def roughly(count: Any) -> Any:
 class EnemyEvents:
     """The events each of `observers` has noticed of each of `targets` (agent numbers), for every round."""
 
-    def __init__(self, rounds: int, observers: Any, targets: Any, seed: int) -> None:
+    def __init__(self, rounds: int, observers: Any, targets: Any, seed: int, stream: int = 0) -> None:
+        """`stream` tells this tracker's draws from another tracker's of the same seed."""
         self.observers, self.targets = np.asarray(observers), np.asarray(targets)
         self.seed = seed
+        self.stream = stream
         shape = (rounds, len(self.observers), len(self.targets))
         # The tick of each event, -1 for none.
         self.at = np.full((*shape, KINDS), -1, np.int64)
@@ -76,20 +87,25 @@ class EnemyEvents:
         sight: Any,
         positions: Any,
         covered: Any,
+        reached: Any = None,
     ) -> None:
         """Take in one tick. `shots` (R x A) are the rounds each agent fired, `reloading` (R x A) who is reloading,
         `hurt` and `died` (R x A) who lost health and who died, `sight` (R x P x E) who sees whom, `positions`
-        (R x A x 3) and `covered` (R x P x E, or None) whether cover is between the pair."""
+        (R x A x 3) and `covered` (R x P x E, or None) whether cover is between the pair. `reached` (R x A x A, or
+        None for any shot of the observer's) is which agent's rounds reached which."""
         own, foes = self.observers, self.targets
         distance = np.linalg.norm(positions[:, own][:, :, None, :] - positions[:, foes][:, None, :, :], axis=-1)
-        chance = notice_chance(distance, False if covered is None else covered)
-        rng = np.random.default_rng(np.random.SeedSequence([self.seed, 3, tick]))
-        draws = rng.random((*sight.shape, 2))
+        cover = False if covered is None else covered
+        chance = notice_chance(distance, cover)
+        rng = np.random.default_rng(np.random.SeedSequence([self.seed, TRACKER_STREAM, self.stream, tick]))
+        draws = rng.random((*sight.shape, 3))
         fired = (np.asarray(shots)[:, own] > 0)[:, :, None]
+        if reached is not None:
+            fired = fired & np.asarray(reached)[:, own][:, :, foes]
         landed = fired & sight & np.asarray(hurt)[:, foes][:, None, :] & (draws[..., 0] < chance)
         self.at[..., HIT] = np.where(landed, tick, self.at[..., HIT])
         theirs = np.asarray(shots)[:, foes][:, None, :]
-        seen_fire = sight & (theirs > 0)
+        seen_fire = sight & (theirs > 0) & (draws[..., 2] < notice_chance(distance, cover, shot=True))
         fresh = (tick - self.at[..., SHOT]) * TICK > BURST_GAP
         self.rounds_in_burst = np.where(
             seen_fire, np.where(fresh, 0, self.rounds_in_burst) + theirs, self.rounds_in_burst
