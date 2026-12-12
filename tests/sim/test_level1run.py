@@ -365,6 +365,17 @@ def test_a_resumed_run_writes_its_resumed_step_before_the_first_update(
         real_write(run, stage, state, step)
 
     monkeypatch.setattr(level1run, "_write_stage_state", record)
+    seen: list[tuple[str, int]] = []
+    real_phase = heartbeat.Heartbeat.set_phase
+
+    def phase(self: heartbeat.Heartbeat, stage: str, name: str, step: int, part: str | None = None) -> None:
+        real_phase(self, stage, name, step, part)
+        if not seen:
+            document = json.loads((tmp_path / "phase.json").read_text())
+            seen.append((document["phase"], document["step"]))
+
+    monkeypatch.setattr(heartbeat.Heartbeat, "set_phase", phase)
     level1run.train_level1(tmp_path, config=config)
+    assert seen == [("setup", 1)]  # before the first update
     assert written[0] == 1
     assert 0 not in written

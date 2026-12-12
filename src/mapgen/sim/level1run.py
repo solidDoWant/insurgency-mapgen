@@ -61,9 +61,29 @@ STAGES_SCHEMA: Final = 1
 
 def _write_stage_state(run_dir: Path, stage: str, state: str, step: int) -> None:
     """`stages.json` for the run's one stage, which the site and the live page read: `training` while it runs (the
-    site shows `paused` when the heartbeat stops), then `passed` when the run finished or `failed` when it raised."""
+    site shows `paused` when the heartbeat stops), then `passed` when the run finished or `failed` when its
+    warm start did not pass its check."""
     document = {"schema": STAGES_SCHEMA, "current": stage, "step": step, "stages": {stage: {"state": state}}}
     write_bytes_atomic(run_dir / STAGES_FILE, dumps(document))
+
+
+def _recorded_step(run_dir: Path) -> int:
+    """The step `stages.json` of an earlier run holds, or 0 when it has none."""
+    try:
+        step = json.loads((run_dir / STAGES_FILE).read_text(encoding="utf-8")).get("step", 0)
+    except (OSError, ValueError, AttributeError):
+        return 0
+    return step if isinstance(step, int) else 0
+
+
+def _begin(run_dir: Path, stage: str, beat: Heartbeat, resuming: bool) -> None:
+    """Mark the stage as setting up. A resumed run keeps the step its stopped run reached, and `stages.json` already
+    holds it."""
+    if resuming:
+        beat.set_phase(stage, "setup", _recorded_step(run_dir))
+    else:
+        _write_stage_state(run_dir, stage, "training", 0)
+        beat.set_phase(stage, "setup", 0)
 
 
 # The environment fields a config may set; the rest of `Level1Config` stays at the stage's default.
@@ -198,9 +218,7 @@ def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.E
         try:
             with beat:
                 resuming = (run_dir / RESUME_FILE).is_file()
-                if not resuming:  # a resumed run knows its step once the warm start is skipped
-                    _write_stage_state(run_dir, stage, "training", 0)
-                    beat.set_phase(stage, "setup", 0)
+                _begin(run_dir, stage, beat, resuming)
 
                 def training(done: int) -> None:
                     _write_stage_state(run_dir, stage, "training", done)
