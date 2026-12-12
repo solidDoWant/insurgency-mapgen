@@ -55,6 +55,7 @@ from mapgen.sim.jaxmotor import (
     NO_PRIMITIVE,
     PEEK,
     PIE_CORNER,
+    SLACK,
     IntentArrays,
     MotorState,
     hit_model,
@@ -237,6 +238,14 @@ class Level0Config:
     # changes nothing. On: the target's view of the learner and the learner's shots and sight start from the leaned
     # head and shot start (`mapgen.sim.jaxmotor.lean_shot_offset`).
     lean: bool = False
+    # Model the game's forced weapon lowering for the learner: a sprint, a slide or a wall near the eye lowers
+    # the weapon and it fires again `jaxmotor.RAISE_SECONDS` after the cause ends. Off: the motor, its outputs and its
+    # compiled programs are as they were without the model.
+    weapon_lowering: bool = False
+    # With `weapon_lowering`: the length of the sweep from the eye along the view, `barrel_length` plus the lengths of
+    # the fitted upgrades (a suppressor adds 8 or 12; no stock gun has a barrel length), and the box half width on
+    # top of it (`WEAPON_HALF_WIDTH`).
+    weapon_reach: float = 0.0
     # Let the learner crouch by choice (`IntentArrays.crouch` from the policy). On: the learner has an eye height
     # that follows its stance, which its sight, its exposure and the target's sight of its head use. Off: its eye
     # is always the standing one.
@@ -423,6 +432,8 @@ class Level0State(NamedTuple):
     # With `target_health` (else None): the hit model of the learner's rounds (shared) and the target's health.
     hit_model: Any = None
     target_health: Any = None
+    # With the weapon-lowering switch (else None): how far from the eye a wall lowers the learner's weapon, units.
+    wall_reach: Any = None
 
 
 # The fields of `Level0State` that hold one table per map, shared by every episode of the batch: an episode reads
@@ -850,9 +861,8 @@ def _exposure(state: Level0State) -> jax.Array:
     eye = jnp.array([0.0, 0.0, 1.0]) * eye_height(mine)
     heights = jnp.asarray(EXPOSURE_HEIGHTS, jnp.float32) * hullfield.STANCE_HEIGHTS[0]
     grid = (state.hull_heights, None, state.hull_origin, state.map_id)
-    clear = jax.vmap(lambda h: hullfield.hull_sight(grid, learner + eye, target + jnp.array([0.0, 0.0, 1.0]) * h))(
-        heights
-    )
+    # The body points stand on one vertical, so their lines cross the same cells: one read serves them all.
+    clear = hullfield.hull_sights(grid, learner + eye, target + jnp.array([0.0, 0.0, 1.0]) * heights[:, None])
     share = jnp.where(state.has_hull, clear.mean(), 1.0)
     result: jax.Array = jnp.where(state.has_target & by_area, share, 0.0).astype(jnp.float32)
     return result
@@ -962,6 +972,35 @@ def _with_lean(motors: MotorState, lean: bool) -> MotorState:
         return motors
     upright = jnp.zeros(motors.yaw.shape, jnp.float32)
     return motors._replace(lean=upright, lean_offsets=jnp.zeros((*motors.yaw.shape, 3), jnp.float32))
+
+
+# The half width of the box the game sweeps from the eye along the view, units.
+WEAPON_HALF_WIDTH: Final = 2.0
+
+
+def _with_weapon_lowering(motors: MotorState, lowering: bool) -> MotorState:
+    """The bots' motor states with a ready weapon when the weapon-lowering switch is on, else unchanged."""
+    if not lowering:
+        return motors
+    return motors._replace(
+        weapon_ready_at=jnp.zeros(motors.yaw.shape, jnp.float32),
+        wall_blocked=jnp.zeros(motors.yaw.shape, jnp.bool_),
+        wall_check_at=jnp.zeros(motors.yaw.shape, jnp.float32),
+    )
+
+
+def _wall_ahead(state: Level0State, motor: MotorState) -> jax.Array:
+    """Whether a wall of the hull field is within the weapon's reach of the bot's eye along its view."""
+    yaw, pitch = jnp.radians(motor.yaw), jnp.radians(motor.pitch)
+    direction = jnp.stack([jnp.cos(pitch) * jnp.cos(yaw), jnp.cos(pitch) * jnp.sin(yaw), jnp.sin(pitch)])
+    eye = motor.position + jnp.array([0.0, 0.0, 1.0]) * eye_height(motor)
+    clear = sight_clear(
+        (state.hull_heights, None, state.hull_origin, state.map_id),
+        eye,
+        eye + direction * (state.wall_reach + WEAPON_HALF_WIDTH),
+    )
+    result: jax.Array = state.has_hull & ~clear
+    return result
 
 
 def _with_crouch(motors: MotorState, crouch: bool) -> MotorState:
@@ -1135,6 +1174,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
                 jnp.linalg.norm(state.velocity),
             )
         )
+    lowering: dict[str, Any] = {} if held.weapon_ready_at is None else {"wall_ahead": _wall_ahead(state, before)}
     learner = motor_step(
         held,
         applied,
@@ -1146,6 +1186,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         no_walk,
         k_learner,
         hits=state.hit_model,
+        **lowering,
     )._replace(tracking_lag=before.tracking_lag)
     target = motor_step(target, target_intent, now, state.dt, agents, present, nowhere, no_walk, k_target)
     return _Motion(key, history, applied, lag, before, learner, target, crouch, style)
@@ -1209,6 +1250,8 @@ def _play_step(
     area = area_of(state, shot)
     visible = state.visible[state.map_id, area, area_of(state, target.position)]
     gun = state.gun
+    # A lowered weapon fires no round: the gun reads the same ready time as the motor (None without the switch).
+    ready_at = learner.weapon_ready_at
     shots: Any = None
     bad_reload_start: Any = None
     clip_empty: Any = None
@@ -1219,7 +1262,7 @@ def _play_step(
             state.gun_table,
             gun,
             unlimited=state.gun_unlimited,
-            firing=applied.fire,
+            firing=applied.fire if ready_at is None else applied.fire & (ready_at <= now + state.dt + SLACK),
             reload=applied.reload,
             sees=visible & state.has_target,
             key=k_gun,
@@ -1671,10 +1714,14 @@ def _draw(
         reached=jnp.zeros(batch, jnp.bool_),
         primitives=jnp.full(batch, config.primitives, jnp.bool_),
         slides=jnp.full(batch, config.stage.features.slide, jnp.bool_),
+        wall_reach=jnp.full(batch, config.weapon_reach, jnp.float32) if config.weapon_lowering else None,
         map_id=map_id,
         motors=_with_crouch(
             _with_lean(
-                motors if config.guns == "off" else motors._replace(punch=jnp.zeros((batch, 2, 2), jnp.float32)),
+                _with_weapon_lowering(
+                    motors if config.guns == "off" else motors._replace(punch=jnp.zeros((batch, 2, 2), jnp.float32)),
+                    config.weapon_lowering,
+                ),
                 config.lean,
             ),
             config.crouch,
