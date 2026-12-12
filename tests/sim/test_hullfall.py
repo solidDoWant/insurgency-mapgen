@@ -201,21 +201,34 @@ def test_a_learner_that_walks_off_a_ledge_lands_in_one_tick_when_falling_is_off(
     assert set(np.round(heights, 3)) == {PLATEAU, 0.0}
 
 
-def test_a_learner_held_by_an_enemy_while_it_falls_keeps_falling_and_lands_on_the_floor() -> None:
-    # The enemy walks to a place on the ground in the learner's way (it ends at about x 258, y 4): the learner is
-    # held as it falls to his height.
-    walk = _walk(True, enemy=(211.0, -142.0, 0.0), steps=40)
-    first = int(np.argmax(walk.heights < PLATEAU - 1e-3))
-    airborne = walk.speeds[first:] > 0.0
-    landed = first + int(np.argmin(airborne))
-    assert walk.heights[landed] == pytest.approx(0.0, abs=1e-3)
-    # It was in the air until the landing, at every tick a larger speed.
-    assert np.all(np.diff(walk.speeds[first:landed]) > 0.0)
-    assert np.all(walk.heights[first:landed] > 0.0)
+AWAY = (300.0, 300.0, 0.0)
+ENEMY_BELOW = (211.0, -142.0, 0.0)  # the enemy walks to about x 246, y 4 on the ground, in the learner's way
+
+
+def test_an_enemy_far_below_does_not_hold_a_falling_learner() -> None:
+    free = _walk(True, enemy=AWAY, steps=40)
+    below = _walk(True, enemy=ENEMY_BELOW, steps=40)
+    first = int(np.argmax(free.heights < PLATEAU - 1e-3))
+    landed = first + int(np.argmin(free.speeds[first:] > 0.0))
+    # Through the whole fall the learner moves as it does with no enemy near, over the enemy's head.
+    np.testing.assert_allclose(below.xs[: landed - 1], free.xs[: landed - 1], atol=1e-3)
+    np.testing.assert_allclose(below.heights[:landed], free.heights[:landed], atol=1e-3)
+    assert np.all(below.heights[first:landed] > 0.0)
+
+
+def test_an_enemy_at_the_learners_height_holds_it_after_it_lands() -> None:
+    free = _walk(True, enemy=AWAY, steps=40)
+    held = _walk(True, enemy=ENEMY_BELOW, steps=40)
+    first = int(np.argmax(free.heights < PLATEAU - 1e-3))
+    landed = first + int(np.argmin(free.speeds[first:] > 0.0))
+    assert held.heights[landed] == pytest.approx(0.0, abs=1e-3)
+    # On the ground the enemy blocks it for some ticks, and it ends behind where the free learner is.
+    assert np.any(np.diff(held.xs[landed + 1 : landed + 6]) == 0.0)
+    assert held.xs[landed + 3] < free.xs[landed + 3] - 1.0
 
 
 def test_a_learner_that_climbs_down_a_ladder_takes_no_fall_damage() -> None:
-    walk = _walk(True, goal=(192.0, 0.0, 0.0), ladder=True, steps=80)
+    walk = _walk(True, goal=(192.0, 0.0, 0.0), enemy=AWAY, ladder=True, steps=80)
     on_ladder = walk.links >= 0
     assert on_ladder.any()
     assert np.any((walk.heights > 20.0) & (walk.heights < PLATEAU - 20.0))

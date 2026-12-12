@@ -961,6 +961,7 @@ def players_move(
     solid: Any,
     *,
     world: Callable[[jax.Array, jax.Array], jax.Array],
+    airborne: bool = False,
 ) -> jax.Array:
     """Where the bots of a batch of episodes (batch x bots x 3) end a step when they block their enemies, as the
     engine's players do. Bot i moves from `starts` toward `ends` with a hull of `heights` (batch x bots);
@@ -972,16 +973,25 @@ def players_move(
     into an enemy is cut first, as a wall cuts it: the whole move, else the slide along x, then along y, then a
     part of the move, else none. The world then moves the cut move, and a bot whose world move would still end in
     an enemy (a wall turned its slide into him) stays where it was. So bots that start apart never overlap.
+    With `airborne`, a bot whose world move ends more than a stair step below its start is in the air, and the
+    last pass tests it at its start height, not at the floor under it, so an enemy far below does not hold it
+    (boxes more than a player's height apart do not touch). The place returned is still the world's.
     The cost is two box tests per pair of bots and try: O(bots squared) per episode, vectorised over the batch."""
     bots = starts.shape[1]
     enemy = (teams[:, :, None] != teams[:, None, :]) & solid[:, :, None] & solid[:, None, :]
 
-    def sequential(targets: Any, tries_of: Callable[[int, Any], Any]) -> jax.Array:
+    def sequential(targets: Any, tries_of: Callable[[int, Any], Any], *, in_air: bool = False) -> jax.Array:
         placed: jax.Array = starts
+        shown: jax.Array = starts  # where the others are tested: the air height of a bot that falls
         for i in range(bots):
             tries = tries_of(i, targets)
-            ok = _clear_of(tries, starts[:, i], heights[:, i], placed, heights, enemy=enemy[:, i])
+            seen = tries
+            if in_air:
+                above = starts[:, i, None, 2] - tries[..., 2] > STEP_HEIGHT
+                seen = tries.at[..., 2].set(jnp.where(above, starts[:, i, None, 2], tries[..., 2]))
+            ok = _clear_of(seen, starts[:, i], heights[:, i], shown, heights, enemy=enemy[:, i])
             placed = placed.at[:, i].set(_first_clear(tries, ok))
+            shown = shown.at[:, i].set(_first_clear(seen, ok))
         return placed
 
     def cut(i: int, targets: Any) -> jax.Array:
@@ -996,4 +1006,4 @@ def players_move(
         return jnp.stack([targets[:, i], starts[:, i]], axis=1)
 
     moved = world(starts, sequential(ends, cut))
-    return sequential(moved, kept)
+    return sequential(moved, kept, in_air=airborne)

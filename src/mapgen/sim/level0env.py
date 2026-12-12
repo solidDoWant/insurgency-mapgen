@@ -1627,6 +1627,7 @@ def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> 
             jnp.broadcast_to(jnp.arange(bots), (batch, bots)),
             jnp.stack([state.bot_collision, state.has_target & state.bot_collision], axis=1),
             world=world,
+            airborne=state.fall_speed is not None,
         )
     else:
         result = world(starts.reshape(batch, bots, 3), ends.reshape(batch, bots, 3))
