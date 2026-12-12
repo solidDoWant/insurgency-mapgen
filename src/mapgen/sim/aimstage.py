@@ -28,7 +28,7 @@ import numpy as np
 from mapgen.sim import aimexam, level0env, ranges
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.jaxmotor import IntentArrays
-from mapgen.sim.level0env import Level0Config, Level0State, Observation
+from mapgen.sim.level0env import Level0Config, Level0State, Observation, scripted_policy
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.rehearsal import Rehearsing, ppo_on_mix
 from mapgen.sim.trainer import (
@@ -205,6 +205,10 @@ class AimEnvironment(Rehearsing):
         params = self.trainer.params_from_bytes(level0_checkpoint(checkpoint))
         return self.exam(_State(params, self.trainer.ppo_optimizer.init(params), self.trainer.config.bc_steps + 1))
 
+    def _benchmark(self, holdout: bool, seed: int) -> dict[str, float]:
+        stopping = self._score(aimexam.stop_and_aim_policy, holdout, seed)
+        return aimexam.hit_rate_benchmark(stopping, self._score(scripted_policy, holdout, seed))
+
     def exam(self, state: _State) -> dict[str, Any]:
         trainer = self.trainer
 
@@ -219,7 +223,7 @@ class AimEnvironment(Rehearsing):
             second = self._score(policy, holdout, seed + 1)
             out[split] = {
                 "policy": first,
-                "scripted": self._scripted.get(split, self._score, aimexam.stop_and_aim_policy, holdout, seed),
+                "scripted": self._scripted.get(split, self._benchmark, holdout, seed),
                 "spread": {k: round(abs(first[k] - second[k]), 4) for k in first if k in second},
             }
         return out
