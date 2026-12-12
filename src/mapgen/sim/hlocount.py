@@ -167,6 +167,18 @@ def count_launches(fn: Callable[..., Any], *args: Any) -> dict[str, int]:
     return counts
 
 
+def count_ops(fn: Callable[..., Any], *args: Any) -> dict[str, int]:
+    """How many times each HLO op (`gather`, `scatter`, `convolution`...) appears in the compiled `fn(*args)`,
+    inside fusions too, sorted by op name."""
+    text = jax.jit(fn).lower(*args).compile().as_text() or ""
+    counts: dict[str, int] = {}
+    for line in text.splitlines():
+        define = _DEFINE.match(line)
+        if define:
+            counts[define.group(3)] = counts.get(define.group(3), 0) + 1
+    return dict(sorted(counts.items()))
+
+
 def ray_cast_launches(rays_count: int = 32, *, crouch: bool = True, size: int = 64) -> dict[str, int]:
     """The counts of one level-0 ray cast over an empty `size` by `size` field (the default 24 samples). The
     field is larger than a ray's reach, so a fusion that reads the whole field shows in `bytes`."""

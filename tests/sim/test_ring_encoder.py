@@ -11,7 +11,7 @@ import optax
 import pytest
 from flax import linen
 
-from mapgen.sim import level0env, rays, trainer
+from mapgen.sim import hlocount, level0env, rays, trainer
 from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.trainer import Level0Net, RingEncoder, TrainConfig
 
@@ -83,17 +83,54 @@ def test_the_encoder_starts_from_the_same_weights_as_the_convolution() -> None:
         assert np.asarray(x).tobytes() == np.asarray(y).tobytes()
 
 
-def test_the_encoders_update_compiles_without_a_convolution() -> None:
+class _GatherLayer(linen.Module):
+    """A ring layer whose window is a gather of each slot's neighbours: the form the rolls must match."""
+
+    features: int
+
+    @linen.compact
+    def __call__(self, ring: Any) -> Any:
+        rays_in_ring, channels = ring.shape[-2:]
+        kernel = self.param("kernel", linen.initializers.lecun_normal(), (3, channels, self.features), jnp.float32)
+        bias = self.param("bias", linen.initializers.zeros_init(), (self.features,), jnp.float32)
+        slots = np.arange(rays_in_ring)
+        neighbours = np.stack([(slots - 1) % rays_in_ring, slots, (slots + 1) % rays_in_ring], axis=-1)
+        window = jnp.take(ring, jnp.asarray(neighbours), axis=-2).reshape(*ring.shape[:-1], 3 * channels)
+        return window @ kernel.reshape(3 * channels, self.features) + bias
+
+
+class _GatherRing(linen.Module):
+    @linen.compact
+    def __call__(self, ring: Any) -> Any:
+        for layer in range(2):
+            ring = linen.tanh(_GatherLayer(trainer.RING_CHANNELS, name=f"Conv_{layer}")(ring))
+        return ring
+
+
+@pytest.mark.parametrize("rays_in_ring", [4, 32])
+def test_the_encoder_gives_the_bytes_of_a_neighbour_gather(rays_in_ring: int) -> None:
+    ring = jnp.asarray(np.random.default_rng(rays_in_ring).normal(size=(4, 9, rays_in_ring, 3)).astype(np.float32))
+    reference: Any = _GatherRing()
+    params = jax.tree_util.tree_map(
+        lambda p: p + 0.1, reference.init(jax.random.key(rays_in_ring), ring)
+    )  # a bias that is not zero
+    encoder: Any = RingEncoder()
+    assert np.asarray(encoder.apply(params, ring)).tobytes() == np.asarray(reference.apply(params, ring)).tobytes()
+
+
+def test_the_encoders_update_compiles_without_a_convolution_gather_or_scatter() -> None:
     net: Any = Level0Net(hidden=8, rays=RAYS, ring_encoder="conv")
-    x = jnp.asarray(_input())
+    x = jnp.zeros((4, FLAT + 3 * RAYS), jnp.float32)
     params = net.init(jax.random.key(0), x)
 
-    def loss(p: Any) -> jax.Array:
+    def loss(p: Any, x: Any) -> jax.Array:
         mean, logits, _, value = net.apply(p, x)
         return jnp.sum(mean**2) + jnp.sum(logits**2) + jnp.sum(value**2)
 
-    hlo = jax.jit(jax.grad(loss)).lower(params).compile().as_text() or ""
-    assert "convolution(" not in hlo
+    ops = hlocount.count_ops(jax.value_and_grad(loss), params, x)
+    assert ops.get("dot", 0) > 0
+    for op in ("convolution", "gather", "scatter"):
+        assert op not in ops
 
 
 def test_conv_net_trains_one_step() -> None:
