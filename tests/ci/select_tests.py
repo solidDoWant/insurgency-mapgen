@@ -228,9 +228,10 @@ def master_selection(stage: str, changed: list[str]) -> list[str] | None:
 SPLIT_STAGES = ("sim", "sim-2", "sim-3", "sim-4", "sim-5", "sim-slow", "sim-slow-2", "sim-pipeline", "solve")
 # A pull request spends about this long on its split-stage test files (the target of the pull request run).
 PR_SECONDS = 480
-# An estimate, not a measurement: the CI keeps no per-file times a later run can read, so a file costs
-# its number of test functions times this.
-SECONDS_PER_TEST = 4
+# An estimate: the CI keeps no per-file times a later run can read, so a file costs its number of test
+# functions times this. Measured on a pull request run: 6.1 to 6.6 s per test function (a few
+# JAX-compile tests of 13 to 29 s dominate each file).
+SECONDS_PER_TEST = 6.5
 
 
 def _direct_imports(path: Path) -> set[str]:
@@ -261,7 +262,7 @@ def pull_request_plan(changed: list[str], seconds: int = PR_SECONDS) -> tuple[li
     picked = [f for f in _direct_tests(changed) if any(_in_stage(f, s) for s in SPLIT_STAGES)]
     run: list[str] = []
     skipped: list[str] = []
-    used = 0
+    used = 0.0
     for f in picked:
         cost = max(1, count_tests([f])) * SECONDS_PER_TEST
         if used + cost <= seconds or not run:
