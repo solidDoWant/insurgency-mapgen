@@ -19,7 +19,8 @@
 #
 # It also prints one `::: stage-table:` line (name, wall seconds, CPU seconds, peak
 # memory), so a run stopped by a timeout still shows the finished stages' lines in their logs. When
-# STAGE_TABLE_FILE is set, the line is also appended to that file.
+# STAGE_TABLE_FILE is set, the line is also appended to that file. The wall time includes the seconds
+# the stage queued at the memory gate (`queued`): a stage that waited is not a slower stage.
 #
 # No stage may use more than MEMORY_STAGE_BUDGET_MIB (default 6144) of the pod's memory. The sampler
 # notes the first sample over it and the test pytest had last started (tests/conftest.py writes it to
@@ -89,8 +90,12 @@ fi
 # No pipe: the command's output goes straight to the log, as it always did.
 failed_file=$(mktemp)
 rm -f "$failed_file"
-MAPGEN_STAGE_LABEL=$label MAPGEN_FAILED_TESTS_FILE=$failed_file "$(dirname "$0")/memory-gate.sh" "$label" "$@"
+waited_file=$(mktemp)
+MEMORY_GATE_WAITED_FILE=$waited_file MAPGEN_STAGE_LABEL=$label MAPGEN_FAILED_TESTS_FILE=$failed_file "$(dirname "$0")/memory-gate.sh" "$label" "$@"
 status=$?
+waited_s=$(cat "$waited_file" 2>/dev/null || true)
+rm -f "$waited_file"
+case $waited_s in '' | *[!0-9]*) waited_s=0 ;; esac
 
 if [ -n "$sampler" ]; then
 	kill "$sampler" 2>/dev/null
@@ -105,7 +110,7 @@ fi
 if [ -r "$cgroup/memory.peak" ]; then
 	peak_mib=$(($(cat "$cgroup/memory.peak") / 1048576))
 fi
-table_line=$(printf '::: stage-table: %s wall %s s, cpu %s s, peak %s MiB' "$label" "$((SECONDS - wall_start))" "$cpu_s" "$peak_mib")
+table_line=$(printf '::: stage-table: %s wall %s s, cpu %s s, peak %s MiB, queued %s s' "$label" "$((SECONDS - wall_start))" "$cpu_s" "$peak_mib" "$waited_s")
 if [ "$cpu_s" != - ] || [ "$peak_mib" != - ]; then
 	printf '%s\n' "$table_line"
 fi
