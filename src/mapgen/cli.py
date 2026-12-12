@@ -3,6 +3,7 @@
 import argparse
 import io
 import json
+import logging
 import os
 import sys
 from collections.abc import Sequence
@@ -1494,18 +1495,34 @@ def _sim_thresholds(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _export_jobs(requested: int | None) -> int:
+    """`requested`, or by default a quarter of the cores (each map's export holds a few GB)."""
+    return requested if requested is not None else max(1, (os.cpu_count() or 1) // 4)
+
+
 def _sim_export_regions(arguments: argparse.Namespace) -> int:
     corpus = arguments.corpus if arguments.corpus is not None else default_corpus_dir()
     outside = arguments.map or []
     # Maps given by path alone export only themselves; the stock maps are the default without either option.
     names = arguments.maps if arguments.maps else ([] if outside else sim_regions.STOCK_MAPS)
+    export_log = logging.getLogger("mapgen.export")
+    export_log.setLevel(logging.INFO)
+    handler = logging.StreamHandler(sys.stderr)
+    export_log.addHandler(handler)
     try:
         written = sim_regions.export_sources(
-            corpus, arguments.out, names, maps=outside, hull_links=not arguments.no_hull_links
+            corpus,
+            arguments.out,
+            names,
+            maps=outside,
+            hull_links=not arguments.no_hull_links,
+            jobs=_export_jobs(arguments.jobs),
         )
     except (sim_regions.RegionError, SimMapError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
+    finally:
+        export_log.removeHandler(handler)
     for path in written:
         print(path)
     return 0
@@ -1541,6 +1558,14 @@ def _add_export_regions_parser(sim_commands: "argparse._SubParsersAction[argpars
         action="store_true",
         help="do not write the hull links (<map>.simhull.json): building them on the CPU takes minutes for each "
         "map. The first training run builds them (on the GPU) and keeps them in the folder",
+    )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=None,
+        metavar="N",
+        help="export N maps at once, one process each (default: a quarter of the cores). The files are the same "
+        "as with 1. Each process needs a few GB of memory",
     )
     parser.set_defaults(handler=_sim_export_regions)
 

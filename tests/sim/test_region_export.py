@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from pathlib import Path
 
@@ -113,3 +114,28 @@ def test_export_writes_hull_links_by_default(tmp_path: Path, corpus: Path) -> No
     written = export_sources(corpus, tmp_path / "out", [NAME])
     assert (tmp_path / "out" / f"{NAME}.simhull.json") in written
     assert not [p for p in export_sources(corpus, tmp_path / "out2", [NAME], hull_links=False) if "simhull" in p.name]
+
+
+def test_parallel_export_writes_the_same_bytes_as_a_serial_one(
+    tmp_path: Path, corpus: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    second = "fixture_copy"
+    shutil.copytree(corpus / NAME, tmp_path / "extra" / second)
+    for path in (tmp_path / "extra" / second).iterdir():
+        path.rename(path.with_name(path.name.replace(NAME, second)))
+    outside = [tmp_path / "extra" / second / f"{second}.bsp"]
+    serial = export_sources(corpus, tmp_path / "serial", [NAME], maps=outside)
+    parallel = export_sources(corpus, tmp_path / "parallel", [NAME], maps=outside, jobs=2)
+    assert [p.name for p in parallel] == [p.name for p in serial]
+    assert any(second in p.name for p in parallel)
+    assert [p.read_bytes() for p in parallel] == [p.read_bytes() for p in serial]
+
+
+def test_export_log_gives_the_seconds_of_each_part_of_each_map(
+    tmp_path: Path, corpus: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "out"
+    assert main(["sim", "export-regions", "--corpus", str(corpus), "--out", str(out), "--maps", NAME]) == 0
+    err = capsys.readouterr().err
+    for part in ("read map", "export check", "write map files", "hull links"):
+        assert re.search(rf"export {NAME}: {part} \d+\.\d s", err)
