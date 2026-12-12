@@ -497,6 +497,9 @@ class Level0State(NamedTuple):
     # target's armour class (an index into `level0loadout.ARMOUR_CLASSES`).
     loadout_ammo: Any = None
     loadout_armour: Any = None
+    # With `episode_loadout`: the armour class the learner reads off the target now (-1: not in sight), kept over one
+    # sighting.
+    armour_read: Any = None
     # With the weapon-lowering switch (else None): how far from the eye a wall lowers the learner's weapon, units.
     wall_reach: Any = None
     # The foot and far end of each ladder link of each map (M x A x D x 2 x 3, NaN off ladders; shared; a one-value
@@ -982,7 +985,20 @@ def _remember(state: Level0State, seen: jax.Array | None = None, ring: bool | No
         seen_times=jnp.where(seen, times, state.seen_times),
         seen_points=jnp.where(seen, points, state.seen_points),
     )
+    if state.armour_read is not None:
+        state = state._replace(armour_read=_armour_read(state, seen))
     return state if ring is None else _sweep(state, ring)
+
+
+def _armour_read(state: Level0State, seen: jax.Array) -> jax.Array:
+    """The armour class the learner reads off the target after this step. The glance is drawn once, when the target
+    comes into sight after being out of it, at that range; it is kept while the target stays in sight, and the
+    learner reads nothing (`level0loadout.NOT_SEEN`) while it is out of sight."""
+    distance = jnp.linalg.norm(state.motors.position[TARGET] - state.motors.position[LEARNER])
+    key = jax.random.fold_in(jax.random.fold_in(state.key, 11), state.step)
+    fresh = level0loadout.glance(key, state.loadout_armour, distance, seen)
+    kept = jnp.where(state.armour_read != level0loadout.NOT_SEEN, state.armour_read, fresh)
+    return jnp.where(seen, kept, level0loadout.NOT_SEEN).astype(jnp.int32)
 
 
 def _sweep(state: Level0State, whole_ring: bool = False) -> Level0State:
@@ -1130,7 +1146,7 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
             ray_floor=state.ray_floor,
             ray_low=state.ray_low,
             exposure=_exposure(state) if exposed else jnp.zeros((), jnp.float32),
-            armour_class=_armour_glance(state),
+            armour_class=state.armour_read,
         ),
         memory=Memory(seen_times=state.seen_times, seen_points=state.seen_points),
         map=MapKnowledge(
@@ -1196,18 +1212,6 @@ def _observe(state: Level0State, exposed: bool = True) -> Observation:
     return observe(knowledge(state, exposed), host_view(state))
 
 
-def _armour_glance(state: Level0State) -> Any:
-    """The armour class the learner reads off the target now (None without `episode_loadout`)."""
-    if state.loadout_armour is None:
-        return None
-    learner_area = area_of(state, state.motors.position[LEARNER])
-    target_area = area_of(state, state.motors.position[TARGET])
-    in_sight = state.has_target & state.visible[state.map_id, learner_area, target_area]
-    distance = jnp.linalg.norm(state.motors.position[TARGET] - state.motors.position[LEARNER])
-    key = jax.random.fold_in(jax.random.fold_in(state.key, 11), state.step)
-    return level0loadout.glance(key, state.loadout_armour, distance, in_sight)
-
-
 def _gun_observation(state: Level0State) -> dict[str, Any]:
     if state.gun is None:
         return {}
@@ -1248,7 +1252,13 @@ def _health_fields(config: Level0Config, key: jax.Array) -> dict[str, Any]:
         return {"hit_model": hit_model(config.weapon, armour=config.target_armour), **fields}
     ammo, armour = level0loadout.draw(key, config.batch, len(level0loadout.ammo_types()))
     model = hit_model(config.weapon, weapons=level0loadout.ammo_types(), armours=level0loadout.ARMOUR_ITEMS)
-    return {**fields, "hit_model": model, "loadout_ammo": ammo, "loadout_armour": armour}
+    return {
+        **fields,
+        "hit_model": model,
+        "loadout_ammo": ammo,
+        "loadout_armour": armour,
+        "armour_read": jnp.full(config.batch, level0loadout.NOT_SEEN, jnp.int32),
+    }
 
 
 def _episode_hits(state: Level0State) -> Any:

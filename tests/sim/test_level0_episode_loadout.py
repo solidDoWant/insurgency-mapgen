@@ -152,3 +152,68 @@ def test_the_network_input_grows_by_the_loadout_features_only_with_the_switch_on
     assert trainer.features(off).shape[-1] == trainer.feature_count()
     own = trainer.features(obs)[:, trainer.FEATURES : trainer.FEATURES + len(level0loadout.ammo_types())]
     assert np.asarray(own.argmax(axis=-1)).tolist() == np.asarray(obs.own_ammo).tolist()
+
+
+def _open_corridor_config() -> Level0Config:
+    from dataclasses import replace  # noqa: PLC0415
+
+    from tests.sim.test_sight_episodes import _region  # noqa: PLC0415
+
+    return replace(_config(), batch=32, fixed_maps=(_region("open", True),))
+
+
+def _remembered(state: Any) -> Any:
+    from mapgen.sim.level0env import _remember, map_episodes  # noqa: PLC0415
+
+    return map_episodes(lambda s: _remember(s, None, None).armour_read, state)
+
+
+def _with_wall(state: Any, wall: bool) -> Any:
+    """`state` over a hull field of the corridor: open ground, and with `wall` a wall across it at x = 100."""
+    from mapgen.sim.hullfield import CELL, pack_fields  # noqa: PLC0415
+
+    nx, ny = 130, 12
+    floors = np.full((1, nx, ny, 4), -np.inf, np.float32)
+    floors[..., 0] = 0.0
+    free = np.zeros_like(floors)
+    free[..., 0] = 1e4
+    if wall:
+        free[0, int((100 + 40) / CELL), :, 0] = 10.0
+    heights, corners = pack_fields(floors, free, np.array([[-40.0, -40.0]], np.float32))
+    batch = state.time.shape[0]
+    return state._replace(
+        hull_heights=jnp.asarray(heights),
+        hull_origin=jnp.tile(jnp.asarray(corners[0]), (batch, 1)),
+        has_hull=jnp.ones(batch, jnp.bool_),
+    )
+
+
+def test_the_armour_is_not_read_through_a_hull_wall_that_the_area_table_misses() -> None:
+    state, _ = reset(jax.random.key(4), _open_corridor_config())
+    # Put the bot and the target on either side of the wall, in areas that see each other.
+    motors = state.motors
+    position = motors.position.at[:, 0, :].set(jnp.array([0.0, 0.0, 0.0])).at[:, 1, :].set(jnp.array([300.0, 0.0, 0.0]))
+    state = state._replace(motors=motors._replace(position=position), has_target=jnp.ones_like(state.has_target))
+    clear = np.asarray(_remembered(_with_wall(state, False)))
+    walled = np.asarray(_remembered(_with_wall(state, True)))
+    assert (clear != level0loadout.NOT_SEEN).all()
+    assert (walled == level0loadout.NOT_SEEN).all()
+
+
+def test_the_armour_read_does_not_change_over_one_sighting() -> None:
+    state, _ = reset(jax.random.key(4), _open_corridor_config())
+    # Far apart, where a glance misreads often, so a fresh draw each step would soon differ.
+    motors = state.motors
+    position = motors.position.at[:, 0, :].set(jnp.array([0.0, 0.0, 0.0])).at[:, 1, :].set(jnp.array([880.0, 0.0, 0.0]))
+    state = state._replace(motors=motors._replace(position=position), has_target=jnp.ones_like(state.has_target))
+    reads = []
+    for _ in range(40):
+        state = state._replace(step=state.step + 1)
+        state = state._replace(armour_read=_remembered(state))
+        reads.append(np.asarray(state.armour_read))
+    reads_array = np.stack(reads)
+    assert (reads_array != level0loadout.NOT_SEEN).all()
+    assert (reads_array == reads_array[0]).all()
+    # A new sighting after a gap is drawn anew: out of sight reads nothing.
+    gone = state._replace(has_target=jnp.zeros_like(state.has_target))
+    assert (np.asarray(_remembered(gone)) == level0loadout.NOT_SEEN).all()
