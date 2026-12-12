@@ -27,7 +27,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import aimexam, level0env, ranges
-from mapgen.sim.examcache import ScriptedReference
+from mapgen.sim.examcache import ScriptedReference, stage_context
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Level0State, Observation, scripted_policy
 from mapgen.sim.level0exam import exam_config
@@ -220,7 +220,7 @@ class AimEnvironment(Rehearsing):
             second = self._score(policy, holdout, seed + 1)
             out[split] = {
                 "policy": first,
-                "scripted": self._scripted.get(split, self._benchmark, holdout, seed),
+                "scripted": self._scripted.get(split, self._benchmark, holdout, seed, context=stage_context(self)),
                 "spread": {k: round(abs(first[k] - second[k]), 4) for k in first if k in second},
             }
         return out
