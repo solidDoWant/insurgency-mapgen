@@ -100,6 +100,7 @@ from mapgen.sim.explosive_use import (
     turned_view,
 )
 from mapgen.sim.guns import Gun
+from mapgen.sim.hullfield import HULL_HALF_WIDTH, STANCE_HEIGHTS
 from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxguns import (
     BODY_RADIUS,
@@ -156,6 +157,10 @@ _traces = collections.Counter[str]()
 # key and shapes, the most recently used last. Each holds its first batch's objects alive.
 _STEP_CACHE_SIZE: Final = 64
 _steps: collections.OrderedDict[Hashable, Callable[..., Any]] = collections.OrderedDict()
+
+
+# Halvings of a tick's progress when an agent is cut back to the contact point (a tick is under 3 units of walk).
+CONTACT_STEPS: Final = 6
 
 
 def loop_traces() -> int:
@@ -371,10 +376,14 @@ class JaxBatch:
         first_round: int = 0,
         bucket: Callable[[int], int] | None = None,
         start_separation: float = 0.0,
+        block_enemies: bool = False,
     ) -> None:
         """`start_separation`: when above 0, agents that choose among several routes start at least this far
         (units, centre to centre) from each earlier agent's start where some route allows it, so no two bots
-        spawn on top of each other. 0 keeps the independent draws."""
+        spawn on top of each other. 0 keeps the independent draws.
+
+        `block_enemies`: when True, enemy players block each other (`_block_enemies`). Off by default, which
+        leaves every output as it was."""
         _check_settings(seed, rounds, first_round, time_limit, agents)
         if sim_map.ray_visibility is None:
             raise SimCoreError(f"simulator map {sim_map.map_name!r} has no ray visibility matrix")
@@ -388,6 +397,7 @@ class JaxBatch:
         self.hooks = tuple(hooks)
         # The rule that pads the map's axes and tables to bucket lengths (`size`), or None to pad nothing.
         self.ends_on_arrival, self.bucket = ends_on_arrival, bucket
+        self.block_enemies = block_enemies
         self.geometry = g = _Geometry(sim_map)
         self.tick = 0
         # Seconds the last `run` spent tracing and compiling its loop; 0 when a kept loop was used.
@@ -734,6 +744,7 @@ class JaxBatch:
         With `passes` None the edges are followed in a loop until none is finished, and the flag is False.
         Otherwise exactly `passes` steps are taken, with no loop: a step where no edge is finished changes
         nothing, so the result is the loop's whenever the flag is False."""
+        before = s
         live = ~s["round_over"]
         active = live & s["alive"] & (s["step_index"] < s["route_length"])
         progress = jnp.where(active, s["progress"] + TICK, s["progress"])
@@ -774,7 +785,63 @@ class JaxBatch:
             "arrived_rest": rest,
             "walk_from": start,
         }
-        return self._place(s), left
+        placed = self._place(s)
+        if self.block_enemies:
+            placed = self._block_enemies(before, placed)
+        return placed, left
+
+    def _hits(self, agent: Any, point: Any, others: Any, apart: Any, alive: Any) -> Any:
+        """Whether an agent at `point` touches an enemy of `others` (N x 3) that it was not already touching.
+
+        Two players touch when their centres are closer than a hull's width in 2D and less than a standing
+        hull's height apart, so players on different floors do not block each other."""
+        flat = jnp.sum((others[:, :2] - point[:2]) ** 2, axis=-1)
+        near = (flat < (2 * HULL_HALF_WIDTH) ** 2) & (jnp.abs(others[:, 2] - point[2]) < STANCE_HEIGHTS[0])
+        return jnp.any(near & self._enemies[agent] & alive & apart[agent])
+
+    def _block_enemies(self, before: State, moved: State) -> State:
+        """Cut back each agent that moved into an enemy to the point of contact on its own edge.
+
+        Agents are settled in index order: an agent is checked against the lower-index agents where they now
+        stand and the higher-index ones where they stood before the tick, so the result does not depend on the
+        backend. A cut agent keeps its edge and loses the part of the tick's progress past the contact point,
+        found by halving. A pair already touching before the move blocks neither, so no agent is stuck.
+        Teammates never block, and a dead agent is no body."""
+        count = len(self.agents)
+        alive = moved["alive"]
+        old = before["positions"]
+        flat = jnp.sum((old[:, None, :2] - old[None, :, :2]) ** 2, axis=-1)
+        touching = (flat < (2 * HULL_HALF_WIDTH) ** 2) & (
+            jnp.abs(old[:, None, 2] - old[None, :, 2]) < STANCE_HEIGHTS[0]
+        )
+        apart = ~touching
+        indices = jnp.arange(count)
+        _, duration = self._current(before)
+        fields = ("step_index", "progress", "arrived_tick", "arrived_rest", "walk_from")
+
+        def settle(i: Any, cur: State) -> State:
+            mine = indices == i
+            placed = cur["positions"]
+
+            def others(s: State) -> Any:
+                return jnp.where((indices < i)[:, None], s["positions"], old)
+
+            def at(fraction: Any) -> State:
+                slide = jnp.minimum(before["progress"] + fraction * TICK, duration)
+                back = {k: jnp.where(mine, before[k], cur[k]) for k in fields}
+                back["progress"] = jnp.where(mine, slide, back["progress"])
+                return self._place({**cur, **back})
+
+            blocked = self._hits(i, placed[i], others(cur), apart, alive)
+            low, high = jnp.zeros(()), jnp.ones(())
+            for _ in range(CONTACT_STEPS):
+                middle = (low + high) / 2
+                hit = self._hits(i, at(middle)["positions"][i], others(cur), apart, alive)
+                low, high = jnp.where(hit, low, middle), jnp.where(hit, middle, high)
+            cut = at(low)
+            return {k: jnp.where(blocked, cut[k], cur[k]) for k in cur}
+
+        return cast(State, jax.lax.fori_loop(0, count, settle, moved))
 
     def _refine_sight(self, s: State, candidates: Any) -> Any:
         """The pairs that really see each other. Sight is the ray matrix alone; a check of each
@@ -962,6 +1029,7 @@ class JaxBatch:
         return (
             type(self),
             self.ends_on_arrival,
+            self.block_enemies,
             tuple(statics),
             recorded,
             chunked,
