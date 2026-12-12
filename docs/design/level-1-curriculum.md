@@ -30,6 +30,8 @@ Standing owner rule: a level-1 or level-2 policy sees only what its bots know, o
 
 Not allowed: an enemy's position, health, ammo, armour or intent that the bot did not perceive; the exact state of an unseen teammate; the simulator's internal fields; future events.
 
+A player never sees an enemy's health or ammo, so no observation carries them, not even as a noisy estimate. The policy gets the observable events instead and infers for itself: hits it landed on that enemy (when, which body part, if the game shows a hit), that enemy's shots it saw or heard, a reload it saw start, and deaths and respawns it saw.
+
 The sources are in code, in `mapgen.sim.observation_sources`. `tests/sim/test_observation_sources.py` fails when an observation field has no source, and a leak test changes world state that the bot cannot see and checks that the observation does not change. The fields that still read ground truth are listed there as `UNMODELLED`. That list may only shrink.
 
 ## What level 1 builds on

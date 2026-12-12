@@ -55,3 +55,11 @@ def test_the_leak_test_sees_a_changed_enemy_count() -> None:
     alive[:, 3] = False
     state["alive"] = type(state["alive"])(alive) if not isinstance(state["alive"], np.ndarray) else alive
     assert _bytes(changed.observation())["enemies_alive"] != _bytes(plain.observation())["enemies_alive"]
+
+
+@pytest.mark.parametrize("name", sorted(REGISTRIES))
+def test_no_observation_field_carries_an_enemys_health_or_ammo(name: str) -> None:
+    observation, _ = REGISTRIES[name]
+    for field in observation._fields:
+        if field.startswith(("enemy", "target", "ally")):
+            assert not any(word in field for word in ("health", "ammo", "armour", "armor", "magazine")), field
