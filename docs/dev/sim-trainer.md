@@ -474,3 +474,7 @@ The baseline is the cast that the 4090 profiles found fastest. The table also sh
 | windows read before the march (reverted) | 252 | 3,665,486 | 40,272 | 91,584 |
 
 Both tries made the heaviest kernel heavier. On the GPU, the ray kernels took more device time, and the rollout got slower.
+
+## Host memory budget
+
+`uv run python scripts/sim/memory-budget.py RUN_DIR CONFIG.yaml` runs the level-0 curriculum and stops after the aim stage's first checkpoint. At the movement stage's first checkpoint, the aim stage's first step and the aim stage's first checkpoint it writes the process's anonymous resident memory, the live numpy and JAX arrays by dtype and shape, and the compiles so far with the memory each one added. At the last point it drops every compiled program and reports how much memory that returned. Add `--micro` (from the repository root) to run on the test micro-maps without a corpus.
