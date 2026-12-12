@@ -6,8 +6,12 @@ way. The benchmark is the scripted level-1 policy (`mapgen.sim.level1policy`) at
 goal's area, so the exam adds no tactic. The exam plays hold-out regions only, with the feature switches of the
 stage's training.
 
-An episode is one pair of goals on one area X, one for each side (the learner's first): take X against hold X,
-move to X against hold X, and leave X against take X, each with the learner on either side. A goal is done by an
+A setup is one pair of goals on one area X, one for each seat (the learner's first), with the region, the starts,
+the kits and the seed: take X against hold X, move to X against hold X, and leave X against take X, each with the
+learner on either seat. Every setup is played twice with the two policies swapping seats and goals (a policy keeps
+its own bots' skill), and the
+pair counts as two games: a lopsided setup gives each policy the same advantage once, so it cancels, and a policy
+that plays like its opponent scores exactly half. A goal is done by an
 outcome of the round (`goal_done`). A side wins when its goal is done and the other's is not; both or neither
 done is a draw, worth half a win. Damage is not in the cores yet, so the exchange ratio counts kills taken over
 kills lost.
@@ -62,7 +66,7 @@ from mapgen.sim.map import SimMap
 from mapgen.sim.settings import SETTING_RANGES, GameSettings, Level0Knobs
 
 SCHEMA_NAME: Final = "level1_exam"
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
 RESULTS_NAME: Final = "level1_exam.json"
 EXAM_SEED: Final = 20261
 WARM_START_NAME: Final = "warm_start"
@@ -248,14 +252,22 @@ def play_group(  # noqa: PLR0917
     seed: int,
     tables: ExplosiveTables | None = None,
     observed: Counts | None = None,
+    swapped: bool = False,
 ) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]:
     """One group of rounds: the learner's score, kills and deaths of each round. With `observed`, the rounds
-    are also counted into it for the exam observations; that only reads the rounds."""
+    are also counted into it for the exam observations; that only reads the rounds.
+
+    `tasks` are the goals of the first and the second seat. The learner sits in the first seat; with `swapped` the
+    two policies change seats, so the learner has the second seat's goal and team."""
     config = replace(config, opponents="goals")
     env = Level1Env(sim_map, config, seed, episode=episode, explosive_tables=tables)
-    own, enemy = learner(env, tasks[0]), other(env, tasks[1])
+    first, second = (other, learner) if swapped else (learner, other)
+    own, enemy = first(env, tasks[0]), second(env, tasks[1])
     outcome = Outcome(env, *tasks)
-    recorder = Recorder(env, LEARNER_TEAM, tasks[0].kind, tasks[0].area) if observed is not None else None
+    mine = tasks[1] if swapped else tasks[0]
+    recorder = None
+    if observed is not None:
+        recorder = Recorder(env, OPPONENT_TEAM if swapped else LEARNER_TEAM, mine.kind, mine.area)
     while not env.done:
         a: Action = own(env.observation())
         b: Action = enemy(env.observation(OPPONENT_TEAM))
@@ -266,7 +278,10 @@ def play_group(  # noqa: PLR0917
     if observed is not None and recorder is not None:
         for recording in recorder.recordings():
             count_round(observed, recording)
-    return outcome.scores()
+    score, kills, deaths = outcome.scores()
+    if swapped:
+        return 1.0 - score, deaths, kills
+    return score, kills, deaths
 
 
 def group_inputs(
@@ -292,31 +307,39 @@ def play_cell(
     tables_for: TablesFor = _no_tables,
     observed: Counts | None = None,
 ) -> dict[str, float]:
-    """`games` games of `learner` against `other` at a skill setting: win points, games, kills and deaths.
+    """At least `games` games of `learner` against `other` at a skill setting: win points, games, kills and deaths.
+    Each setup is played as a pair, once with each seating, so the games come in twos of `rounds` rounds.
     `observed` collects the exam observations of the learner's rounds."""
     rounds = config.rounds
     points = kills = deaths = 0.0
     played = 0
-    for group in range(math.ceil(games / rounds)):
+    for group in range(math.ceil(games / (2 * rounds))):
         sim_map, tasks, group_seed = group_inputs(regions, config, group, seed)
         learners, opponents = config.team_sizes()
-        knobs = (*skill_knobs(skill, learners, group_seed), *skill_knobs("mid", opponents, group_seed + 1))
         extra = {} if observed is None else {"observed": observed}
-        score, k, d = play_group(
-            sim_map,
-            config,
-            learner,
-            other,
-            tasks,
-            Level1Episode(knobs, settings),
-            group_seed,
-            tables_for(sim_map),
-            **extra,
-        )
-        points += float(score.sum())
-        kills += float(k.sum())
-        deaths += float(d.sum())
-        played += rounds
+        for swapped in (False, True):
+            # The knobs are those of the seats in order; the skill setting is the learner's, whichever seat it has.
+            mine, theirs = (
+                skill_knobs(skill, opponents if swapped else learners, group_seed),
+                skill_knobs("mid", learners if swapped else opponents, group_seed + 1),
+            )
+            knobs = (*theirs, *mine) if swapped else (*mine, *theirs)
+            score, k, d = play_group(
+                sim_map,
+                config,
+                learner,
+                other,
+                tasks,
+                Level1Episode(knobs, settings),
+                group_seed,
+                tables_for(sim_map),
+                swapped=swapped,
+                **extra,
+            )
+            points += float(score.sum())
+            kills += float(k.sum())
+            deaths += float(d.sum())
+            played += rounds
     return {
         "games": float(played),
         "points": points,
@@ -357,7 +380,7 @@ def elo_ratings(
             seed=game,
             tables_for=tables_for,
         )
-        return cell["points"]
+        return cell["win_rate"]
 
     elo.play_round(play, games)
     return elo.ratings()
