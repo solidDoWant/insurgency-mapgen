@@ -35,7 +35,7 @@ from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock
 from optuna.trial import FrozenTrial, Trial, TrialState
 
 from mapgen.sim.curriculum_run import environments as level0_environments
-from mapgen.sim.curriculum_trainer import EXAMS_NAME, STAGES_NAME, best_exam
+from mapgen.sim.curriculum_trainer import EXAMS_NAME, STAGES_NAME, best_exam, read_exams_file
 from mapgen.sim.sweep import (
     EnvironmentFactory,
     Setting,
@@ -458,7 +458,7 @@ class SweepDriver:
         path = folder / EXAMS_NAME
         if not path.exists():
             return []
-        exams = json.loads(path.read_text(encoding="utf-8"))["exams"]
+        exams = read_exams_file(path)["exams"]
         return [e for e in exams if e.get("stage") == self.config.stage]
 
     # -- the status file
