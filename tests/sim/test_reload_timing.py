@@ -27,7 +27,7 @@ def _learner(reload: bool, fire: bool) -> Any:
 
 
 def _bad_seconds(policy: Any) -> float:
-    return shootexam.reload_scores(rollout(jax.random.key(1), CONFIG, policy), CONFIG.dt)["reload_at_a_good_time"]
+    return shootexam.reload_scores(rollout(jax.random.key(1), CONFIG, policy), CONFIG.dt)["bad_reload_seconds"]
 
 
 def test_a_learner_that_reloads_with_rounds_left_and_the_enemy_in_sight_is_timed_badly() -> None:
@@ -73,24 +73,24 @@ def test_a_learner_that_reloads_when_dry_is_timed_well_and_one_that_stays_dry_in
 
 def test_the_reload_timing_rule_fails_a_policy_that_is_worse_than_the_scripted_value() -> None:
     def results(value: float) -> dict[str, Any]:
-        return {s: {"reload_at_a_good_time": value, "hit_rate_in_sight": 1.0} for s in SETTINGS}
+        return {s: {"bad_reload_seconds": value, "hit_rate_in_sight": 1.0} for s in SETTINGS}
 
     def rule(policy: float, bench: float) -> dict[str, bool]:
         both = {"policy": results(policy), "benchmark": results(bench), "warm_start": results(0.0)}
         for side in both.values():
             for cell in side.values():
                 cell.update({"path_error": 0.0, "return": 0.0})
-        return shootexam._rules(both)["reload_at_a_good_time"]  # type: ignore[no-any-return]
+        return shootexam._rules(both)["bad_reload_seconds"]  # type: ignore[no-any-return]
 
     assert all(rule(1.0, 1.0).values())
     assert not any(rule(1.1, 1.0).values())
 
 
 def test_the_stage_reports_the_reload_timing_rule_against_the_scripted_controller() -> None:
-    rule = next(r for r in LEVEL0_MOVE_AND_SHOOT.as_json()["rules"] if r["metric"] == "reload_at_a_good_time")  # type: ignore[attr-defined]
+    rule = next(r for r in LEVEL0_MOVE_AND_SHOOT.as_json()["rules"] if r["metric"] == "bad_reload_seconds")  # type: ignore[attr-defined]
     assert rule["reference"] == "scripted"
     assert rule["gate"] is True
-    assert "reload_at_a_good_time" not in [r["metric"] for r in LEVEL0_AIM.as_json()["rules"]]  # type: ignore[attr-defined]
+    assert "bad_reload_seconds" not in [r["metric"] for r in LEVEL0_AIM.as_json()["rules"]]  # type: ignore[attr-defined]
 
 
 def test_the_shots_the_aim_exam_counts_are_rounds_actually_fired() -> None:
@@ -120,7 +120,7 @@ SHARP = replace(
 
 
 def _seconds(config: Level0Config, policy: Any) -> float:
-    return shootexam.reload_scores(rollout(jax.random.key(1), config, policy), config.dt)["reload_at_a_good_time"]
+    return shootexam.reload_scores(rollout(jax.random.key(1), config, policy), config.dt)["bad_reload_seconds"]
 
 
 def _sharp_shooter(obs: Observation, key: jax.Array) -> IntentArrays:
