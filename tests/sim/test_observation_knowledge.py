@@ -109,7 +109,6 @@ def _moved(host: level0env.HostView) -> level0env.HostView:
     return level0env.HostView(
         target_position=host.target_position + jnp.array([123.0, -45.0, 6.0]),
         target_visible=~host.target_visible,
-        exposure=host.exposure + 0.5,
     )
 
 
@@ -138,11 +137,5 @@ def test_the_level0_policy_never_reads_the_target_position_or_visibility(senses:
     known, host, _ = _level0()
     known = known if seen else _forgotten(known)
     before = level0env.observe(known, host)
-    after = level0env.observe(known, _moved(host)._replace(exposure=host.exposure))
+    after = level0env.observe(known, _moved(host))
     assert np.asarray(features(before, senses)).tobytes() == np.asarray(features(after, senses)).tobytes()
-
-
-def test_the_level0_policy_without_senses_never_reads_the_exposure() -> None:
-    known, host, before = _level0()
-    after = level0env.observe(known, host._replace(exposure=host.exposure + 0.5))
-    assert np.asarray(features(before)).tobytes() == np.asarray(features(after)).tobytes()

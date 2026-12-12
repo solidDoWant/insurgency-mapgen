@@ -891,11 +891,12 @@ class OwnState(NamedTuple):
 
 
 class Perception(NamedTuple):
-    """What the learner senses now: the ring of rays."""
+    """What the learner senses now: the ring of rays and the share of the target in sight (`exposure`)."""
 
     ray_dist: Any
     ray_floor: Any
     ray_low: Any
+    exposure: Any
 
 
 class Memory(NamedTuple):
@@ -929,11 +930,11 @@ class HostView(NamedTuple):
 
     target_position: Any
     target_visible: Any
-    exposure: Any
 
 
-def knowledge(state: Level0State) -> Knowledge:
-    """What the learner of `state` knows now: the one place that reads the world for its observation."""
+def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
+    """What the learner of `state` knows now: the one place that reads the world for its observation. With
+    `exposed` false the exposure is left 0, for a caller that fills it in for the whole batch at once."""
     learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
     return Knowledge(
         own=OwnState(
@@ -954,7 +955,12 @@ def knowledge(state: Level0State) -> Knowledge:
             ).astype(jnp.float32),
             gun=_gun_observation(state),
         ),
-        perception=Perception(ray_dist=state.ray_dist, ray_floor=state.ray_floor, ray_low=state.ray_low),
+        perception=Perception(
+            ray_dist=state.ray_dist,
+            ray_floor=state.ray_floor,
+            ray_low=state.ray_low,
+            exposure=_exposure(state) if exposed else jnp.zeros((), jnp.float32),
+        ),
         memory=Memory(seen_times=state.seen_times, seen_points=state.seen_points),
         map=MapKnowledge(
             time=state.time,
@@ -966,16 +972,14 @@ def knowledge(state: Level0State) -> Knowledge:
     )
 
 
-def host_view(state: Level0State, exposed: bool = True) -> HostView:
-    """The host-only fields of `state`'s observation. With `exposed` false the exposure is left 0, for a caller
-    that fills it in for the whole batch at once."""
+def host_view(state: Level0State) -> HostView:
+    """The host-only fields of `state`'s observation."""
     learner_area = area_of(state, state.motors.position[LEARNER])
     target = state.motors.position[TARGET]
     target_area = area_of(state, target)
     return HostView(
         target_position=target,
         target_visible=state.has_target & state.visible[state.map_id, learner_area, target_area],
-        exposure=_exposure(state) if exposed else jnp.zeros((), jnp.float32),
     )
 
 
@@ -1004,7 +1008,7 @@ def observe(known: Knowledge, host: HostView) -> Observation:
         speed=jnp.linalg.norm(own.velocity[:2]),
         # A fall of more than a stair step in one step is the air: a descent of stairs stays within it.
         on_ground=own.velocity[2] * ground.dt > -hullfield.STEP_HEIGHT,
-        exposure=host.exposure,
+        exposure=seen.exposure,
         last_choices=own.last_choices,
         ray_dist=seen.ray_dist,
         ray_floor=seen.ray_floor,
@@ -1015,7 +1019,7 @@ def observe(known: Knowledge, host: HostView) -> Observation:
 
 def _observe(state: Level0State, exposed: bool = True) -> Observation:
     """What the agent sees: its knowledge, and the host's fields (`host_view`)."""
-    return observe(knowledge(state), host_view(state, exposed))
+    return observe(knowledge(state, exposed), host_view(state))
 
 
 def _gun_observation(state: Level0State) -> dict[str, Any]:
