@@ -1,9 +1,10 @@
-"""A gating rule against a degenerate scripted benchmark is flagged and fails."""
+"""A gating rule against a degenerate scripted benchmark is flagged and judged against the floor or ceiling."""
+
+import pytest
 
 from mapgen.sim.curriculum import (
     BENCHMARK_CEILING,
     BENCHMARK_FLOOR,
-    FLAWED_BENCHMARK_MARGIN,
     LEVEL0_STAGE,
     ExamRule,
     StageDeclaration,
@@ -53,26 +54,59 @@ def _full(policy: float, scripted: float) -> dict[str, dict[str, dict[str, float
     return {"holdout": {"policy": {"hit_rate": policy}, "scripted": {"hit_rate": scripted}, "spread": {}}}
 
 
-def test_a_flawed_benchmark_fails_in_rank_margin_and_rule_results_alike() -> None:
+def _lower_stage() -> StageDeclaration:
+    return StageDeclaration(
+        CurriculumStage(name="s", features=LEVEL0_STAGE.features),
+        0,
+        (StageMetric("fall_rate", "Fall rate", "lower"),),
+        (ExamRule("fall_rate", "scripted", 0.0),),
+        (),
+    )
+
+
+def _lower(policy: float, scripted: float) -> dict[str, dict[str, dict[str, float]]]:
+    return {"holdout": {"policy": {"fall_rate": policy}, "scripted": {"fall_rate": scripted}, "spread": {}}}
+
+
+def test_a_higher_rule_with_a_flawed_benchmark_is_judged_against_the_floor() -> None:
     stage = _stage()
-    flawed, sound = _full(0.9, 0.01), _full(0.9, 0.5)
-    assert stage.benchmark_flaws(flawed)
-    assert not stage.benchmark_flaws(sound)
-    assert stage.margin(flawed, None) == FLAWED_BENCHMARK_MARGIN
-    assert (stage.rank(flawed, None) or 0.0) < 0.0 <= (stage.rank(sound, None) or -1.0)
-    (flawed_rule,) = stage.rule_results(flawed, None)
-    (sound_rule,) = stage.rule_results(sound, None)
-    assert flawed_rule["ok"] is False
-    assert flawed_rule["flaw"]
-    assert sound_rule["ok"] is True
-    assert sound_rule["flaw"] is None
+    clears, short = _full(BENCHMARK_FLOOR + 0.01, 0.01), _full(BENCHMARK_FLOOR - 0.01, 0.01)
+    assert stage.benchmark_flaws(clears)
+    assert stage.passes(clears, None)
+    assert not stage.passes(short, None)
+    assert stage.margin(clears, None) == pytest.approx(0.01)
+    assert stage.margin(short, None) == pytest.approx(-0.01)
+    (ok_rule,) = stage.rule_results(clears, None)
+    (bad_rule,) = stage.rule_results(short, None)
+    assert ok_rule["ok"] is True
+    assert ok_rule["flaw"]
+    assert bad_rule["ok"] is False
+    assert bad_rule["flaw"]
+    assert (stage.rank(clears, None) or 0.0) > 0.0 > (stage.rank(short, None) or 0.0)
 
 
-def test_rank_and_margin_agree_on_a_flawed_benchmark_with_no_policy_value() -> None:
+def test_a_lower_rule_with_a_flawed_benchmark_is_judged_against_the_ceiling() -> None:
+    stage = _lower_stage()
+    clears, short = _lower(BENCHMARK_CEILING - 0.01, 0.99), _lower(BENCHMARK_CEILING + 0.01, 0.99)
+    assert stage.benchmark_flaws(clears)
+    assert stage.passes(clears, None)
+    assert not stage.passes(short, None)
+    assert stage.margin(clears, None) == pytest.approx(0.01)
+    assert stage.margin(short, None) == pytest.approx(-0.01)
+    (ok_rule,) = stage.rule_results(clears, None)
+    assert ok_rule["ok"] is True
+    assert ok_rule["flaw"]
+
+
+def test_a_sound_benchmark_is_used_as_it_is() -> None:
+    stage = _stage()
+    assert stage.margin(_full(0.9, 0.5), None) == pytest.approx(0.4)
+    assert not stage.benchmark_flaws(_full(0.9, 0.5))
+
+
+def test_a_flawed_benchmark_with_no_policy_value_has_no_margin() -> None:
     stage = _stage()
     exam = {"holdout": {"policy": {}, "scripted": {"hit_rate": 0.01}, "spread": {}}}
     assert stage.benchmark_flaws(exam)
-    assert stage.margin(exam, None) == FLAWED_BENCHMARK_MARGIN
-    rank = stage.rank(exam, None)
-    assert rank is not None
-    assert rank < 0.0
+    assert stage.margin(exam, None) is None
+    assert stage.rank(exam, None) is None

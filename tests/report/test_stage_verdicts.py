@@ -100,5 +100,5 @@ def test_a_flawed_rule_inside_the_noise_band_shows_the_flaw_not_a_tie(tmp_path: 
     drop["flaw"] = "benchmark below the floor"
     drop["ok"] = False
     text = _page(tmp_path, {"state": "training", "passed": False, "rule_results": results}, exam)
-    assert "✘ fails: flawed benchmark (benchmark below the floor)" in text
+    assert "✘ fails: flawed benchmark, judged against its floor (benchmark below the floor)" in text
     assert "tie within noise" not in text

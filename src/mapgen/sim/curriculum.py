@@ -43,11 +43,10 @@ COLLAPSE_DROP: Final = 0.1  # how far below the best exam's margin each of those
 LEVEL0_MIN_EXAMS: Final = 10  # hold-out exams a level-0 stage takes before it may plateau
 STEP_CAP: Final = 1000  # training steps a stage may take, by default
 # A rule against a scripted rate below the floor (or, for a rule that wants a lower rate, above the ceiling)
-# tests nothing: the exam flags it and the rule fails until the benchmark is fixed.
+# tests nothing as it stands. The exam flags it and judges the rule against the floor (or the ceiling) instead,
+# so a weak benchmark stays visible but cannot block the stage.
 BENCHMARK_FLOOR: Final = 0.05
 BENCHMARK_CEILING: Final = 0.95
-# The margin of an exam whose gating rule has a degenerate benchmark: below every pass.
-FLAWED_BENCHMARK_MARGIN: Final = -1.0
 NOISE_SHARE: Final = 0.05  # a value this share of the best one is never counted as a real change
 NOISE_SIGMAS: Final = 2.0  # how many standard errors (or seed spreads) a drop must exceed to be more than noise
 PASS_TOLERANCE: Final = 1e-9  # a margin this close to 0 passes (float rounding of the exam values)
@@ -167,6 +166,9 @@ class ExamRule:
             return sign * (got - self.margin), False
         if self.reference == "scripted":
             ref = exam_score(exam, self.split, "scripted", self.metric)
+            # A degenerate benchmark is replaced by the floor (or the ceiling): the learner must clear that.
+            if ref is not None and self.benchmark_flaw(metrics, exam):
+                ref = max(ref, BENCHMARK_FLOOR) if sign > 0 else min(ref, BENCHMARK_CEILING)
         else:
             ref = exam_score(warm, self.split, "policy", self.metric) if warm is not None else None
         if ref is None:
@@ -245,15 +247,14 @@ class StageDeclaration:
         """The smallest margin over the stage's rules: at least 0 when the exam passes. None: no rule, or no value."""
         by_key = {m.key: m for m in self.metrics}
         gating = [rule for rule in self.rules if rule.gate and rule.measured(exam)]
-        if any(rule.benchmark_flaw(by_key, exam) for rule in gating):
-            return FLAWED_BENCHMARK_MARGIN
         found = [rule.achieved(by_key, exam, warm) for rule in gating]
         if not found or any(value is None for value in found):
             return None
         return min(value for value in found if value is not None)
 
     def benchmark_flaws(self, exam: Mapping[str, Any]) -> list[str]:
-        """The gating rules whose scripted benchmark is degenerate (see `ExamRule.benchmark_flaw`), sorted."""
+        """The gating rules whose scripted benchmark is degenerate (see `ExamRule.benchmark_flaw`), sorted.
+        Such a rule is judged against the floor or ceiling; the flaw is only reported."""
         by_key = {m.key: m for m in self.metrics}
         found = (rule.benchmark_flaw(by_key, exam) for rule in self.rules if rule.gate and rule.measured(exam))
         return sorted(flaw for flaw in found if flaw)
@@ -278,8 +279,6 @@ class StageDeclaration:
             for v in (rule.achieved(by_key, exam, warm) for rule in self.rules if rule.gate and rule.measured(exam))
             if v is not None
         ]
-        if self.benchmark_flaws(exam):
-            found.append(FLAWED_BENCHMARK_MARGIN)
         # An exam judged at fixed urgencies ranks by its worst urgency too.
         found += [m for m in self.urgency_margins(exam, warm).values() if m is not None]
         if not found:
@@ -394,7 +393,7 @@ class StageDeclaration:
                     "status": "measured",
                     "achieved": None if achieved is None else round(achieved, 9),
                     "tie": tie,
-                    "ok": flaw is None and achieved is not None and achieved >= -PASS_TOLERANCE,
+                    "ok": achieved is not None and achieved >= -PASS_TOLERANCE,
                     "learner": exam_score(exam, rule.split, "policy", rule.metric),
                     "benchmark": exam_score(exam, rule.split, "scripted", rule.metric)
                     if rule.reference == "scripted"
