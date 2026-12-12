@@ -109,7 +109,7 @@ def _walk_links(
 
 
 @functools.partial(jax.jit, static_argnames=("ticks",))
-def _mover_walk_links(
+def _mover_walk_links(  # noqa: PLR0917
     floors: jax.Array,
     free: jax.Array,
     origin: jax.Array,
