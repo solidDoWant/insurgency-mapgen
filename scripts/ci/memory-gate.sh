@@ -116,6 +116,8 @@ while true; do
 	rmdir "$lock"
 	sleep "$poll"
 done
+# The seconds spent waiting, for the stage's table line (MEMORY_GATE_WAITED_FILE), so a slow stage can be told from a queued one.
+[ -z "${MEMORY_GATE_WAITED_FILE:-}" ] || echo "$((SECONDS - started))" >"$MEMORY_GATE_WAITED_FILE" 2>/dev/null || true
 echo "::: memory plan of $label: expected $mine MiB, budget $budget MiB, running $running MiB, waited $((SECONDS - started)) s" >&2
 
 (

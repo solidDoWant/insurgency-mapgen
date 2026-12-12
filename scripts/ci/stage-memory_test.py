@@ -6,18 +6,20 @@ import pathlib
 import re
 import subprocess
 import tempfile
+import threading
 import unittest
 
 SCRIPT = pathlib.Path(__file__).resolve().parent / "stage-memory.sh"
 
 
-def run(cgroup: pathlib.Path, *command: str) -> subprocess.CompletedProcess[str]:
+def run(cgroup: pathlib.Path, *command: str, poll: str = "2") -> subprocess.CompletedProcess[str]:
     env = {
         **os.environ,
         "MEMORY_CGROUP_DIR": str(cgroup),
         "MEMORY_SAMPLE_AFTER": "0",
         "MEMORY_SAMPLE_EVERY": "0",
         "MEMORY_GATE_SETTLE": "0",
+        "MEMORY_GATE_POLL": poll,
         "MEMORY_GATE_DIR": str(cgroup / "gate"),
         # A real stage's file, inherited from the CI pod, must never receive these runs' lines.
         "STAGE_TABLE_FILE": str(cgroup / "table.txt"),
@@ -49,10 +51,25 @@ class StageMemory(unittest.TestCase):
         table = self.cgroup / "table.txt"
         result = run(self.cgroup, "true")
         # The wall seconds depend on how busy the machine is, so any whole number passes.
-        pattern = re.compile(r"^::: stage-table: unit wall \d+ s, cpu 0 s, peak 2 MiB$", re.MULTILINE)
+        pattern = re.compile(r"^::: stage-table: unit wall \d+ s, cpu 0 s, peak 2 MiB, queued 0 s$", re.MULTILINE)
         self.assertRegex(result.stdout, pattern)
         self.assertRegex(table.read_text(), pattern)
         self.assertEqual(len(table.read_text().splitlines()), 1)
+
+    def test_table_line_counts_the_seconds_the_stage_queued_at_the_memory_gate(self) -> None:
+        (self.cgroup / "memory.peak").write_text("1048576\n")
+        gate = self.cgroup / "gate"
+        gate.mkdir()
+        other = gate / "run.other"
+        other.write_text("999999\n")
+        timer = threading.Timer(3.0, other.unlink)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        result = run(self.cgroup, "true", poll="1")
+        match = re.search(r"stage-table: unit wall (\d+) s, .* queued (\d+) s", result.stdout)
+        assert match is not None, result.stdout
+        self.assertGreaterEqual(int(match.group(2)), 2)
+        self.assertGreaterEqual(int(match.group(1)), int(match.group(2)))
 
     def test_a_run_never_writes_to_the_table_file_of_the_environment_it_started_in(self) -> None:
         real = self.cgroup / "real-stage.table"
