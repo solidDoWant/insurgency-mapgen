@@ -159,7 +159,8 @@ _STEP_CACHE_SIZE: Final = 64
 _steps: collections.OrderedDict[Hashable, Callable[..., Any]] = collections.OrderedDict()
 
 
-# Halvings of a tick's progress when an agent is cut back to the contact point (a tick is under 3 units of walk).
+# Halvings of a tick's progress when an agent is cut back to the contact point: a tick is about 22 units of
+# walk, so six halvings find it to within half a unit.
 CONTACT_STEPS: Final = 6
 
 
@@ -424,6 +425,7 @@ class JaxBatch:
 
         self._tables(sim_map)
         self._enemies = jnp.asarray(self.team[:, None] != self.team[None, :])
+        self._spawn_zones, self._side = self._spawn_zone_tables(sim_map)
 
         longest = self.size(max([len(p) - 1 for row in self.paths for p in row] + [1]))
         route_edges = np.zeros((rounds, count, longest), dtype=np.int32)
@@ -495,6 +497,17 @@ class JaxBatch:
         }
         self._jit_finish = self._tick_fn("finish", lambda: self._finish, (0, None))
         self.state = self._host(self._jit_place(self.state))
+
+    def _spawn_zone_tables(self, sim_map: SimMap) -> tuple[Any, Any]:
+        """Stage x side (attackers, defenders) x area: where each side's spawn zone is, and each agent's side."""
+        g = self.geometry
+        zones = np.zeros((max(1, len(sim_map.stages)), 2, len(g.ids)), dtype=bool)
+        for i, stage in enumerate(sim_map.stages):
+            for j, zone in enumerate((stage.attacker_spawn, stage.defender_spawn)):
+                for area in zone.nav_areas if zone is not None else ():
+                    zones[i, j, g.index[area]] = True
+        side = np.where(self.team == sim_map.attacking_team, 0, 1)
+        return jnp.asarray(self.padded(zones, False, (2,))), jnp.asarray(side)
 
     def _chosen(self, options: Sequence[Sequence[Sequence[int]]], separation: float) -> Any:
         """Each round's route index per agent: independent draws from the round's key, then `_apart`."""
@@ -790,14 +803,16 @@ class JaxBatch:
             placed = self._block_enemies(before, placed)
         return placed, left
 
-    def _hits(self, agent: Any, point: Any, others: Any, apart: Any, alive: Any) -> Any:
-        """Whether an agent at `point` touches an enemy of `others` (N x 3) that it was not already touching.
+    def _hits(self, agent: Any, point: Any, others: Any, gap: Any, exempt: Any) -> Any:
+        """Whether an agent at `point` is blocked by an enemy of `others` (N x 3).
 
         Two players touch when their centres are closer than a hull's width in 2D and less than a standing
-        hull's height apart, so players on different floors do not block each other."""
+        hull's height apart, so players on different floors do not block each other. Enemies that already
+        touch may still move apart: a point that does not come closer than `gap` (N, the squared 2D distances
+        before the move) is free. `exempt` (N) marks the players that block no one."""
         flat = jnp.sum((others[:, :2] - point[:2]) ** 2, axis=-1)
         near = (flat < (2 * HULL_HALF_WIDTH) ** 2) & (jnp.abs(others[:, 2] - point[2]) < STANCE_HEIGHTS[0])
-        return jnp.any(near & self._enemies[agent] & alive & apart[agent])
+        return jnp.any(near & (flat < gap) & self._enemies[agent] & ~exempt)
 
     def _block_enemies(self, before: State, moved: State) -> State:
         """Cut back each agent that moved into an enemy to the point of contact on its own edge.
@@ -805,43 +820,53 @@ class JaxBatch:
         Agents are settled in index order: an agent is checked against the lower-index agents where they now
         stand and the higher-index ones where they stood before the tick, so the result does not depend on the
         backend. A cut agent keeps its edge and loses the part of the tick's progress past the contact point,
-        found by halving. A pair already touching before the move blocks neither, so no agent is stuck.
-        Teammates never block, and a dead agent is no body."""
+        found by halving. Enemies that already touch may only move apart. Teammates never block, a dead agent
+        is no body, and an agent inside its own team's spawn zone blocks no one."""
         count = len(self.agents)
-        alive = moved["alive"]
-        old = before["positions"]
-        flat = jnp.sum((old[:, None, :2] - old[None, :, :2]) ** 2, axis=-1)
-        touching = (flat < (2 * HULL_HALF_WIDTH) ** 2) & (
-            jnp.abs(old[:, None, 2] - old[None, :, 2]) < STANCE_HEIGHTS[0]
-        )
-        apart = ~touching
+        old, old_area = before["positions"], before["area_index"]
+        gaps = jnp.sum((old[:, None, :2] - old[None, :, :2]) ** 2, axis=-1)
         indices = jnp.arange(count)
         _, duration = self._current(before)
         fields = ("step_index", "progress", "arrived_tick", "arrived_rest", "walk_from")
+        stage = jnp.minimum(before["stage"], self._spawn_zones.shape[0] - 1)
 
-        def settle(i: Any, cur: State) -> State:
-            mine = indices == i
-            placed = cur["positions"]
+        def place_one(s: State, i: Any, values: Mapping[str, Any]) -> tuple[Any, Any]:
+            """Position and area of agent `i` alone, with `values` in place of its movement fields."""
+            single = {k: v[i][None] if v.ndim and v.shape[0] == count else v for k, v in s.items()}
+            placed = self._place({**single, **{k: jnp.asarray(v)[None] for k, v in values.items()}})
+            return placed["positions"][0], placed["area_index"][0]
 
-            def others(s: State) -> Any:
-                return jnp.where((indices < i)[:, None], s["positions"], old)
+        def settle(i: Any, carry: tuple[State, Any, Any]) -> tuple[State, Any, Any]:
+            cur, pos, area = carry
+            others = jnp.where((indices < i)[:, None], pos, old)
+            standing = jnp.where(indices < i, area, old_area)
+            exempt = ~before["alive"] | self._spawn_zones[stage, self._side, standing]
 
-            def at(fraction: Any) -> State:
-                slide = jnp.minimum(before["progress"] + fraction * TICK, duration)
-                back = {k: jnp.where(mine, before[k], cur[k]) for k in fields}
-                back["progress"] = jnp.where(mine, slide, back["progress"])
-                return self._place({**cur, **back})
+            def blocked_at(values: Mapping[str, Any]) -> tuple[Any, Any, Any]:
+                point, where = place_one(before, i, values)
+                return self._hits(i, point, others, gaps[i], exempt), point, where
 
-            blocked = self._hits(i, placed[i], others(cur), apart, alive)
+            blocked, here, here_area = blocked_at({k: cur[k][i] for k in fields})
             low, high = jnp.zeros(()), jnp.ones(())
             for _ in range(CONTACT_STEPS):
                 middle = (low + high) / 2
-                hit = self._hits(i, at(middle)["positions"][i], others(cur), apart, alive)
+                hit = blocked_at({**{k: before[k][i] for k in fields}, "progress": slide(i, middle)})[0]
                 low, high = jnp.where(hit, low, middle), jnp.where(hit, middle, high)
-            cut = at(low)
-            return {k: jnp.where(blocked, cut[k], cur[k]) for k in cur}
+            cut = {**{k: before[k][i] for k in fields}, "progress": slide(i, low)}
+            _, point, where = blocked_at(cut)
+            for k in fields:
+                cur = {**cur, k: jnp.where(blocked & (indices == i), cut[k], cur[k])}
+            return (
+                cur,
+                pos.at[i].set(jnp.where(blocked, point, here)),
+                area.at[i].set(jnp.where(blocked, where, here_area)),
+            )
 
-        return cast(State, jax.lax.fori_loop(0, count, settle, moved))
+        def slide(i: Any, fraction: Any) -> Any:
+            return jnp.minimum(before["progress"][i] + fraction * TICK, duration[i])
+
+        cur, _, _ = jax.lax.fori_loop(0, count, settle, (moved, moved["positions"], moved["area_index"]))
+        return self._place(cur)
 
     def _refine_sight(self, s: State, candidates: Any) -> Any:
         """The pairs that really see each other. Sight is the ray matrix alone; a check of each

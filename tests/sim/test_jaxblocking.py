@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -18,13 +18,19 @@ STEPS = 400
 
 
 def _walk(
-    routes: Sequence[tuple[int, int, tuple[int, ...]]], *, block: bool, steps: int = STEPS
+    routes: Sequence[tuple[int, int, tuple[int, ...]]],
+    *,
+    block: bool,
+    steps: int = STEPS,
+    start: Callable[[JaxBatch], None] | None = None,
 ) -> np.ndarray[tuple[int, ...], np.dtype[np.float32]]:
     """The positions (steps x agents x 3) of agents `(team, _, route)` walking their routes in one round."""
     agents = [AgentSpec(team, (route,)) for team, _, route in routes]
     batch = JaxBatch(
         corridor_map(), agents, seed=3, rounds=1, time_limit=120.0, ends_on_arrival=False, block_enemies=block
     )
+    if start is not None:
+        start(batch)
     frames = []
     for _ in range(steps):
         batch.step()
@@ -64,7 +70,7 @@ def test_teammates_pass_through_each_other() -> None:
     assert frames[-1, 0, 0] > frames[-1, 1, 0]
 
 
-def test_a_third_agent_on_the_far_side_does_not_let_an_enemy_through() -> None:
+def test_a_teammate_behind_an_enemy_does_not_let_the_other_enemy_through() -> None:
     frames = _walk([(ATTACK, 0, (1, 10)), (DEFEND, 0, (10, 1)), (ATTACK, 0, (1, 10))], block=True)
     assert (frames[:, 0, 0] < frames[:, 1, 0]).all()
     assert _gaps(frames, 0, 1).min() >= WIDTH
@@ -78,3 +84,48 @@ def test_enemies_far_apart_move_exactly_as_with_the_switch_off() -> None:
 @pytest.mark.parametrize("block", [True, False])
 def test_the_same_seed_gives_the_same_bytes_twice(block: bool) -> None:
     assert _walk(HEAD_ON, block=block, steps=150).tobytes() == _walk(HEAD_ON, block=block, steps=150).tobytes()
+
+
+def _partway(*seconds: float) -> Callable[[JaxBatch], None]:
+    """Put each agent that many seconds along its first edge."""
+
+    def start(batch: JaxBatch) -> None:
+        state = dict(batch.state)
+        state["progress"] = np.array([seconds], dtype=np.float32)
+        batch.state = batch._host(batch._jit_place(state))
+
+    return start
+
+
+# The attacker 10 units west of the defender, on edges that lead through each other.
+_stand_close = _partway(0.0909, 0.318)
+
+
+def test_enemies_that_start_overlapping_cannot_swap_sides() -> None:
+    routes = [(ATTACK, 0, (5, 10)), (DEFEND, 0, (6, 1))]
+    frames = _walk(routes, block=True, steps=80, start=_stand_close)
+    assert _gaps(frames, 0, 1)[0] < WIDTH
+    assert (frames[:, 0, 0] < frames[:, 1, 0]).all()
+    assert (np.diff(_gaps(frames, 0, 1)) >= -1e-4).all()
+    swapped = _walk(routes, block=False, steps=80, start=_stand_close)
+    assert swapped[-1, 0, 0] > swapped[-1, 1, 0]
+
+
+def test_an_enemy_walks_through_a_player_standing_in_its_own_spawn_zone() -> None:
+    # Area 10 is the defenders' spawn zone on every stage of the corridor map.
+    frames = _walk([(ATTACK, 0, (8, 10)), (DEFEND, 0, (10,))], block=True, steps=150)
+    assert _gaps(frames, 0, 1).min() < 1.0
+
+
+def test_an_enemy_is_stopped_by_the_same_player_standing_outside_its_spawn_zone() -> None:
+    frames = _walk([(ATTACK, 0, (3, 7)), (DEFEND, 0, (5,))], block=True, steps=200)
+    assert _gaps(frames, 0, 1).min() >= WIDTH
+    assert frames[-1, 0, 0] < frames[-1, 1, 0]
+
+
+def test_enemies_that_start_overlapping_can_walk_apart() -> None:
+    routes = [(ATTACK, 0, (5, 10)), (DEFEND, 0, (5,))]
+    frames = _walk(routes, block=True, steps=80, start=_partway(0.02, 0.0))
+    gaps = _gaps(frames, 0, 1)
+    assert gaps[0] < WIDTH
+    assert gaps[-1] > 4 * WIDTH
