@@ -83,7 +83,7 @@ from mapgen.sim.curriculum import (
 )
 from mapgen.sim.heartbeat import Heartbeat, write_bytes_atomic
 from mapgen.sim.jaxcache import compiles_so_far
-from mapgen.sim.trainer import TIMING_NAME, device_usage, release_compiled_memory, write_log_line
+from mapgen.sim.trainer import TIMING_NAME, device_usage, release_compiled_memory, trim_heap, write_log_line
 
 CURRICULUM_NAME: Final = "curriculum.json"
 STAGES_NAME: Final = "stages.json"
@@ -354,6 +354,13 @@ def retention_entry(decl: StageDeclaration, exam: dict[str, Any], exams: list[di
     }
 
 
+def _trim_after_first(exams: list[dict[str, Any]]) -> None:
+    """After a stage's first checkpoint: its exam and retention checks compiled programs, and the compiler's freed
+    memory stays in the allocator until it is trimmed."""
+    if len(exams) == 1:
+        trim_heap()
+
+
 class CurriculumTrainer:
     """One curriculum run in one folder."""
 
@@ -369,6 +376,7 @@ class CurriculumTrainer:
         run_to_cap: bool = False,
         stop_after_checkpoints: int | None = None,
         log_every: int | None = None,
+        memory_every: int = 0,
         rehearsal_share: float = 0.0,
         force_pass: bool = False,
         retest_every: int = 4,
@@ -398,6 +406,8 @@ class CurriculumTrainer:
         # Write a `metrics.jsonl` and `timing.jsonl` line every this many steps (None: the environments log
         # themselves). The line holds what the environment kept of its last step in `logged`, if anything.
         self.log_every = log_every
+        # Every this many steps (0: off) a `memory` line is written; the steps run in calls that end there.
+        self.memory_every = memory_every
         # The share of each training batch that comes from the earlier stages that passed (see `_rehearse`).
         if not 0.0 <= rehearsal_share < 1.0:
             raise CurriculumError("rehearsal_share must be at least 0 and below 1")
@@ -466,6 +476,22 @@ class CurriculumTrainer:
         with (self.run_dir / TIMING_NAME).open("a", encoding="utf-8") as out:
             out.write(json.dumps(line, sort_keys=True) + "\n")
 
+    def _log_after_first_step(self, decl: StageDeclaration, step: int) -> None:
+        """The first step compiles the stage's programs; the compiler's freed memory stays in the allocator until it
+        is trimmed. Trims, then writes the `after_first_step` memory line."""
+        trim_heap()
+        self._log_memory(decl, step, "after_first_step")
+
+    def _log_between(self, decl: StageDeclaration, env: StageEnvironment, step: int, local: int) -> None:
+        """The log line of a step that is no checkpoint: the logged steps write their own `step` memory line, and
+        a step of `memory_every` that is not logged writes only that."""
+        if self.log_every is None:
+            return
+        if local % self.log_every == 0:
+            self._log(decl, env, step, local)
+        elif self.memory_every and local % self.memory_every == 0:
+            self._log_memory(decl, step, "step")
+
     def _log_memory(self, decl: StageDeclaration, step: int, part: str) -> None:
         """Append the process's resident memory at `part` of a stage (one `memory` line of `timing.jsonl`) with the
         compiles so far and the device's memory counters, when the run logs steps. Part `step` is written at every
@@ -509,6 +535,8 @@ class CurriculumTrainer:
             ahead = [self.checkpoint_every - local % self.checkpoint_every, decl.step_cap - local]
             if self.log_every is not None:
                 ahead.append(self.log_every - local % self.log_every)
+            if self.log_every is not None and self.memory_every:
+                ahead.append(self.memory_every - local % self.memory_every)
             count = max(1, min(ahead))
             state = env.steps(state, step, count)
         else:
@@ -590,7 +618,7 @@ class CurriculumTrainer:
             advanced = time.monotonic()
             state, count = self._advance(decl, env, state, step, local)
             if first_step:
-                self._log_memory(decl, step + count, "after_first_step")
+                self._log_after_first_step(decl, step + count)
                 first_step = False
             if after_checkpoint:
                 self._log_timing(
@@ -601,9 +629,8 @@ class CurriculumTrainer:
             local += count
             capped = local >= decl.step_cap
             checkpoint = local % self.checkpoint_every == 0 or capped
-            if self.log_every is not None and not checkpoint and local % self.log_every == 0:
-                self._log(decl, env, step, local)
             if not checkpoint:
+                self._log_between(decl, env, step, local)
                 continue
             parts: dict[str, float] = {}
             exam = self._checkpoint(decl, env, state, step, local, parts=parts)
@@ -623,6 +650,7 @@ class CurriculumTrainer:
             with _timed(parts, "write_seconds"):
                 self._write(decl.name, step)
             self._log_timing(decl, step, "checkpoint", **parts)
+            _trim_after_first(exams)
             if done:
                 return result, step
             self._after_checkpoint = True
