@@ -96,3 +96,33 @@ def test_a_fixed_seed_run_with_urgency_gives_the_same_bytes_twice() -> None:
 def test_an_action_without_urgency_has_four_leaves() -> None:
     assert len(jax.tree.leaves(Action(*no_action(2)))) == 4
     assert len(jax.tree.leaves(no_action(2, urgency=True))) == 5
+
+
+def _urgency_in_state(env: Level1Env) -> np.ndarray:
+    return np.asarray(env.batch.hook_state[0][f"state.2.{Action._fields.index('urgency')}"])
+
+
+def test_an_urgency_outside_zero_to_one_is_clipped() -> None:
+    env = _env(True)
+    shape = (env.config.rounds, env.learners)
+    wild = np.full(shape, 7.0, np.float32)
+    wild[:, 0] = -3.0
+    env.set_action(_goto(env, 0)._replace(urgency=jnp.asarray(wild)))
+    stored = _urgency_in_state(env)
+    assert (stored[:, 0] == 0.0).all()
+    assert (stored[:, 1:] == 1.0).all()
+
+
+def test_an_urgency_in_range_is_kept_as_it_is() -> None:
+    env = _env(True)
+    chosen = np.full((env.config.rounds, env.learners), 0.25, np.float32)
+    env.set_action(_goto(env, 0)._replace(urgency=jnp.asarray(chosen)))
+    assert np.array_equal(_urgency_in_state(env), chosen)
+
+
+def test_a_nan_urgency_is_refused() -> None:
+    env = _env(True)
+    bad = np.full((env.config.rounds, env.learners), 0.5, np.float32)
+    bad[0, 0] = np.nan
+    with pytest.raises(Level1EnvError, match="NaN"):
+        env.set_action(_goto(env, 0)._replace(urgency=jnp.asarray(bad)))

@@ -993,6 +993,10 @@ class Level1Env:
             new = np.asarray(value)
             if new.shape != leaf.shape:
                 raise Level1EnvError(f"action.{name} must have shape {leaf.shape}, not {new.shape}")
+            if name == "urgency":
+                if np.isnan(new).any():
+                    raise Level1EnvError("action.urgency must not hold NaN")
+                new = np.clip(new, 0.0, 1.0)
             own[f"state.{team}.{k}"] = new.astype(leaf.dtype)
 
     def step(self, action: Action | None = None, opponent_action: Action | None = None) -> StepInfo:
