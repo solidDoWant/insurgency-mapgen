@@ -109,6 +109,7 @@ def _unit(v: jax.Array) -> jax.Array:
 
 def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0State:
     """`state` with each episode made a scenario of its kind (`kinds`: an index of `KINDS` per episode)."""
+    axes = level0env.EPISODE_AXES
     centers = state.centers[state.map_id]  # batch x A x 3
     batch = centers.shape[0]
     k_pairs, k_side = jax.random.split(key)
@@ -145,11 +146,21 @@ def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0St
     sees = sight(b, n_c)
     start_sees = sight(b, starts)
     far = jnp.linalg.norm((n_c - b_c)[..., :2], axis=-1) >= MIN_RANGE
-    score = jnp.where(sees & far, 1.0, 0.0) + jnp.where(sees & far & ~start_sees, 2.0, 0.0)
+    # A start the mover can stand on at the opening's height; one over a drop or on another floor is passed over.
+    floor_z = jax.vmap(lambda one, pts: jax.vmap(lambda p: level0env.on_ground(one, p)[2])(pts), in_axes=(axes, 0))(
+        state, starts
+    )
+    standable = jnp.abs(floor_z - starts[..., 2]) <= level0env.STEP_HEIGHT
+    score = jnp.where(sees & far & standable, 1.0, 0.0) + jnp.where(sees & far & standable & ~start_sees, 2.0, 0.0)
     best = jnp.argmax(score, axis=1)[:, None]
     n_center = jnp.take_along_axis(n_c, best[:, :, None], axis=1)[:, 0]
     b_center = jnp.take_along_axis(b_c, best[:, :, None], axis=1)[:, 0]
     start = start_of(n_center, b_center, corner, side)
+    # Whatever was drawn ends on the ground the mover stands on, so the first step does not move it vertically.
+    ground = jax.vmap(lambda one, at, to: level0env.grounded(one, at, to, jnp.bool_(False)), in_axes=(axes, 0, 0))(
+        state, n_center, start
+    )
+    start = start.at[:, 2].set(ground[:, 2])
     held_target = jnp.broadcast_to(b_center[:, None, :], state.target_route.shape)
     at_opening = jnp.broadcast_to(n_center[:, None, :], state.route.shape)
     return level0env.placed(

@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import positionalexam, positionalstage, trainer
+from mapgen.sim import level0env, positionalexam, positionalstage, trainer
 from mapgen.sim.jaxmotor import PEEK, IntentArrays
 from mapgen.sim.kinematics import CORNER_RADIUS, PEEK_HOLD, PEEK_OFFSET
 from mapgen.sim.level0env import Level0Config, Observation, Policy
@@ -35,13 +35,15 @@ def _area(i: int, x: float, y: float, z: float = 0.0) -> SimArea:
     return SimArea(i, (x, y, z), 0, corners, None)
 
 
-def _map(name: str) -> SimMap:
+def _map(name: str, cover_z: float = 0.0) -> SimMap:
     """A corridor along x with a cover area on each side of every column. A cover area sees its own column
     of the corridor only; the corridor sees all of itself."""
     # The last column is a floor higher, so that regions span some height as the exam asks.
     corridor = [_area(k, k * SPACING, 0.0, 80.0 if k == COLUMNS - 1 else 0.0) for k in range(COLUMNS)]
     covers = [
-        _area(COLUMNS + 2 * k + s, k * SPACING, 40.0 * (1 if s == 0 else -1)) for k in range(COLUMNS) for s in (0, 1)
+        _area(COLUMNS + 2 * k + s, k * SPACING, 40.0 * (1 if s == 0 else -1), cover_z)
+        for k in range(COLUMNS)
+        for s in (0, 1)
     ]
     areas = tuple(corridor + covers)
     edges = tuple(
@@ -77,11 +79,11 @@ NAMES = ("a_coop", "b_coop", "c_coop", "d_coop")
 HELD = ("b_coop", "d_coop")
 
 
-def _training(**changes: object) -> Level0Config:
+def _training(cover_z: float = 0.0, **changes: object) -> Level0Config:
     config = Level0Config(
         batch=16,
         episode_seconds=3.0,
-        region_sources={n: RegionSource(_map(n), None) for n in NAMES},
+        region_sources={n: RegionSource(_map(n, cover_z), None) for n in NAMES},
         region_count=4,
         held_out=HELD,
     )
@@ -256,3 +258,13 @@ def test_a_learned_peek_before_the_first_sighting_has_a_fixed_line_toward_the_op
     assert np.allclose(
         np.asarray(first.primitive_point)[peeking], np.asarray(scripted.primitive_point)[peeking], atol=1e-3
     )
+
+
+@pytest.mark.parametrize("kind", positionalexam.KINDS)
+def test_a_start_stands_on_the_ground_so_the_first_step_does_not_move_it_vertically(kind: str) -> None:
+    # The covers sit 200 units below the corridor, where a peek or a pie corner starts.
+    config = positionalexam.positional_config(_training(cover_z=-200.0, batch=32, holdout=True))
+    kinds = jnp.full(32, positionalexam.KINDS.index(kind), jnp.int32)
+    state, _ = positionalexam.reset_kinds(jax.random.key(5), config, kinds)
+    stand = jax.vmap(level0env.on_ground, in_axes=(level0env.EPISODE_AXES, 0))(state, state.motors.position[:, 0])
+    assert np.abs(np.asarray(stand[:, 2] - state.motors.position[:, 0, 2])).max() <= 18.0
