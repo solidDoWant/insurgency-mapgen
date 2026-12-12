@@ -1555,34 +1555,49 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
 
 def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> jax.Array:
     """Where the bots of every episode (batch x 2 x 3: learner, target) end the step: `grounded` for each, with
-    the hull's split move run only for the bots a wall blocked (`hullfield.hull_moves`). Without `targets` (no
-    episode of the batch has one), only the learners move and every parked target stays where it is."""
+    the hull's split move run only for the bots a wall blocked (`hullfield.hull_moves`), and the learner and the
+    target, enemies, blocking each other (`hullfield.players_move`). Without `targets` (no episode of the batch
+    has one), only the learners move and every parked target stays where it is."""
     batch = motion.learner.position.shape[0]
     bots = 2 if targets else 1
     starts = jnp.stack([motion.before.position, state.motors.position[:, TARGET]][:bots], axis=1).reshape(-1, 3)
     ends = jnp.stack([motion.learner.position, motion.target.position][:bots], axis=1).reshape(-1, 3)
     crouched = jnp.stack([motion.applied.crouch, motion.crouch][:bots], axis=1).reshape(-1)
     heights = jnp.where(crouched, hullfield.STANCE_HEIGHTS[1], hullfield.STANCE_HEIGHTS[0])
-    hull = hullfield.hull_moves(
-        state.hull_heights,
-        None,
-        jnp.repeat(state.map_id, bots),
-        jnp.repeat(state.hull_origin, bots, axis=0),
-        starts,
-        ends,
-        heights,
-        jnp.repeat(state.has_hull & ~_over(state), bots),
-    ).reshape(batch, bots, 3)
 
-    def with_nav() -> jax.Array:
-        nav = jax.vmap(lambda s, e: jax.vmap(lambda p: on_ground(s, p))(e), in_axes=(EPISODE_AXES, 0))(
-            state, ends.reshape(batch, bots, 3)
+    def world(starts: jax.Array, ends: jax.Array) -> jax.Array:
+        hull = hullfield.hull_moves(
+            state.hull_heights,
+            None,
+            jnp.repeat(state.map_id, bots),
+            jnp.repeat(state.hull_origin, bots, axis=0),
+            starts.reshape(-1, 3),
+            ends.reshape(-1, 3),
+            heights,
+            jnp.repeat(state.has_hull & ~_over(state), bots),
+        ).reshape(batch, bots, 3)
+
+        def with_nav() -> jax.Array:
+            nav = jax.vmap(lambda s, e: jax.vmap(lambda p: on_ground(s, p))(e), in_axes=(EPISODE_AXES, 0))(state, ends)
+            return jnp.where(state.has_hull[:, None, None], hull, nav)
+
+        # The nav ground reads every link of the episode's map for each bot, the largest part of a step's memory
+        # traffic, and a batch on regions with a mesh throws all of it away: run it only when an episode needs it.
+        moved: jax.Array = jax.lax.cond(jnp.all(state.has_hull), lambda: hull, with_nav)
+        return moved
+
+    if targets:
+        # The learner and the target are enemies, so each blocks the other while the target is there.
+        result = hullfield.players_move(
+            starts.reshape(batch, bots, 3),
+            ends.reshape(batch, bots, 3),
+            heights.reshape(batch, bots),
+            jnp.broadcast_to(jnp.arange(bots), (batch, bots)),
+            jnp.stack([jnp.ones_like(state.has_target), state.has_target], axis=1),
+            world=world,
         )
-        return jnp.where(state.has_hull[:, None, None], hull, nav)
-
-    # The nav ground reads every link of the episode's map for each bot, the largest part of a step's memory
-    # traffic, and a batch on regions with a mesh throws all of it away: run it only when an episode needs it.
-    result: jax.Array = jax.lax.cond(jnp.all(state.has_hull), lambda: hull, with_nav)
+    else:
+        result = world(starts.reshape(batch, bots, 3), ends.reshape(batch, bots, 3))
     if not targets:
         result = jnp.concatenate([result, state.motors.position[:, TARGET][:, None]], axis=1)
     return result
