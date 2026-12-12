@@ -35,7 +35,15 @@ from mapgen.report.site_charts import HLine, Series, bar_chart, line_chart, numb
 from mapgen.report.site_league import league_section
 from mapgen.report.site_observations import balance_section, observations_section
 from mapgen.sim import heartbeat
-from mapgen.sim.curriculum import CURRICULUM, NOISE_SHARE, PASS_TOLERANCE, TERRAIN_KINDS, curriculum_json, noise_band
+from mapgen.sim.curriculum import (
+    CURRICULUM,
+    NOISE_SHARE,
+    PASS_TOLERANCE,
+    TERRAIN_KINDS,
+    current_names,
+    curriculum_json,
+    noise_band,
+)
 from mapgen.sim.curriculum_trainer import best_exam
 from mapgen.sim.metric_help import ARROW, RANGE_SPANS, help_for
 from mapgen.sim.ranges import RANGE_NAMES
@@ -145,25 +153,6 @@ class Run:
 
 def slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "stage"
-
-
-# Metric keys that older run files carry, by the name they have now.
-RENAMED_METRICS: Final = {"reload_at_a_good_time": "bad_reload_seconds"}
-
-
-def current_names(value: Any) -> Any:
-    """`value` with every old metric key (as a dict key, or as a `metric` or `key` value) replaced by its current
-    name."""
-    if isinstance(value, dict):
-        return {
-            RENAMED_METRICS.get(k, k): (
-                RENAMED_METRICS.get(v, v) if k in {"metric", "key"} and isinstance(v, str) else current_names(v)
-            )
-            for k, v in value.items()
-        }
-    if isinstance(value, list):
-        return [current_names(v) for v in value]
-    return value
 
 
 def _json(path: Path, default: Any) -> Any:

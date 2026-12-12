@@ -77,6 +77,7 @@ from mapgen.sim.curriculum import (
     CURRICULUM,
     PLATEAU_RELATIVE,
     StageDeclaration,
+    current_names,
     curriculum_json,
     exam_score,
     noise_band,
@@ -299,6 +300,12 @@ def _learning(
         "scripted": exam_score(best, "holdout", "scripted", key),
     }
     return {"metric": key, **{k: None if v is None else round(v, 6) for k, v in values.items()}}
+
+
+def read_exams_file(path: Path) -> dict[str, Any]:
+    """The exams document at `path`, with the metric names of older runs replaced by the current ones."""
+    document: dict[str, Any] = current_names(json.loads(path.read_text(encoding="utf-8")))
+    return document
 
 
 def best_exam(
@@ -1048,7 +1055,7 @@ class CurriculumTrainer:
         """The finished stages, the last step and the stage to resume, read from the run folder; None: a new run."""
         try:
             saved = json.loads((self.run_dir / STAGES_NAME).read_text(encoding="utf-8"))
-            exams = json.loads((self.run_dir / EXAMS_NAME).read_text(encoding="utf-8"))
+            exams = read_exams_file(self.run_dir / EXAMS_NAME)
         except (OSError, ValueError):
             return None
         self.status = saved["stages"]

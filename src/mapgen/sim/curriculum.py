@@ -207,6 +207,25 @@ class ExamRule:
         return gap, False
 
 
+# Metric keys that older run files carry, by the name they have now.
+RENAMED_METRICS: Final = {"reload_at_a_good_time": "bad_reload_seconds"}
+
+
+def current_names(value: Any) -> Any:
+    """`value` with every old metric key (as a dict key, or as a `metric` or `key` value) replaced by its current
+    name."""
+    if isinstance(value, dict):
+        return {
+            RENAMED_METRICS.get(k, k): (
+                RENAMED_METRICS.get(v, v) if k in {"metric", "key"} and isinstance(v, str) else current_names(v)
+            )
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [current_names(v) for v in value]
+    return value
+
+
 def exam_score(exam: Mapping[str, Any] | None, split: str, who: str, key: str) -> float | None:
     """One value of an exam entry (`exam[split][who][key]`), or None when it is missing or not a number."""
     value = ((exam or {}).get(split) or {}).get(who, {}).get(key)
