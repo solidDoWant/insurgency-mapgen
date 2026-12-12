@@ -31,7 +31,13 @@ def _config(guns: str, gun: Gun | None = FIVE, **extra: Any) -> Level0Config:
     )
 
 
-def _play(config: Level0Config, policy: Any = scripted_policy) -> list[Any]:
+def _fire_every_step(obs: Any, key: Any) -> Any:
+    # The scripted reference waits for its aim punch to settle; these tests need a round every step.
+    action = scripted_policy(obs, key)
+    return action._replace(fire=jnp.ones_like(action.fire))
+
+
+def _play(config: Level0Config, policy: Any = _fire_every_step) -> list[Any]:
     """The state before each step and the result of each step."""
     state, obs = reset(jax.random.key(3), config)
     played = []
@@ -91,7 +97,7 @@ def test_a_reload_the_bot_asks_for_fills_the_gun_after_the_reload_time() -> None
     state, obs = reset(jax.random.key(3), config)
     kinds, clips = [], []
     for k in range(25):
-        base = scripted_policy(obs, jax.random.key(k))
+        base = _fire_every_step(obs, jax.random.key(k))
         firing = k < 2
         action = base._replace(fire=base.fire & firing, reload=base.reload | (k >= 2))
         result = step(state, action)

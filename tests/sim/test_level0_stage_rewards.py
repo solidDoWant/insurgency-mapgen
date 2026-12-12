@@ -180,7 +180,10 @@ def test_the_aim_stage_weights_charge_only_rounds_fired_out_of_sight(tmp_path: P
 
 
 def _never_reload(obs: Observation, key: jax.Array) -> object:
-    return scripted_policy(obs, key)._replace(reload=jnp.zeros(obs.time.shape[0], jnp.bool_))
+    # Fires every step: the scripted reference waits for its aim punch to settle and would not empty the clip.
+    return scripted_policy(obs, key)._replace(
+        fire=jnp.ones(obs.time.shape[0], jnp.bool_), reload=jnp.zeros(obs.time.shape[0], jnp.bool_)
+    )
 
 
 def test_each_badly_timed_gun_step_costs_the_bad_reload_weight() -> None:

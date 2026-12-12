@@ -27,9 +27,10 @@ def _train(folder: Path, config: TrainConfig) -> tuple[MovementEnvironment, dict
     env = MovementEnvironment(config, folder)
     run = CurriculumTrainer(folder, {STAGE.name: env}, stages=(STAGE,), checkpoint_every=3).run()
     assert run.step == 6
-    return env, {p.name: p.read_bytes() for p in sorted(folder.iterdir()) if p.is_file()} | {
-        f"checkpoints/{p.name}": p.read_bytes() for p in sorted((folder / "checkpoints").iterdir())
-    }
+    # timing.jsonl holds wall times and memory use, which differ between runs.
+    return env, {
+        p.name: p.read_bytes() for p in sorted(folder.iterdir()) if p.is_file() and p.name != "timing.jsonl"
+    } | {f"checkpoints/{p.name}": p.read_bytes() for p in sorted((folder / "checkpoints").iterdir())}
 
 
 def _run(folder: Path, config: TrainConfig) -> dict[str, bytes]:
