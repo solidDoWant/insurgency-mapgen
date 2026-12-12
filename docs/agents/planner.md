@@ -96,6 +96,14 @@ CI time is a cost on every change (`SPEC.md`, "CI time"): longer runs mean slowe
 - **When it can't reasonably go lower,** post the evidence on the `pm:status` issue with the measured floor and close the investigation. Only the owner sets a hard limit or accepts a new baseline; never set either yourself.
 - Workers report a noticeable change in CI time in their PR body. Question an unexplained increase on the PR.
 
+## Diagnose by reading the code first
+
+When a bug or cost has a suspected cause (a memory or time figure far off what the model needs, a crash with a named shape, a slowdown after a change), the first step is a **code read**, not a run: open the code path the evidence points at and name the line. It takes minutes; a profiling run, CPU measurement or operator GPU request takes an hour or more.
+
+- Write an issue's first task as "read X and name the cause", with the files to open, not as "measure first".
+- File a measurement (a local run, a CI experiment, a `needs-human` operator run) only to confirm a cause the read found or to choose between candidates it found. Say in the issue what the read found and why it couldn't decide.
+- A code read changes no code, so it is never `status:blocked` behind other work: schedule it now.
+
 ## Judgment calls
 
 You may make judgment calls without waiting for the human: ambiguous acceptance criteria, library choices the spec leaves open, sequencing, scope splits, whether a bug-hunt finding must be fixed before the phase closes. Record each one **before** acting on it: product-level and top-level architecture decisions on the `pm:decisions` issue (format above); everything else as a short comment on the affected issue or PR. Prefer reversible choices. Never resolve a judgment call by weakening a `SPEC.md` principle: that requires the human.
