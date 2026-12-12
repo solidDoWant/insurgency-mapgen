@@ -25,7 +25,18 @@ while [[ $1 != -- ]]; do
 	shift
 done
 shift
-exec env -i "${pairs[@]}" "$@"
+# Like the real sudo: run the command as a child and pass TERM on to it.
+[[ -n ${FAKE_SUDO_DELAY:-} ]] && sleep "$FAKE_SUDO_DELAY"
+env -i "${pairs[@]}" "$@" &
+child=$!
+trap 'kill -TERM "$child" 2>/dev/null' TERM INT HUP
+wait "$child"
+status=$?
+while kill -0 "$child" 2>/dev/null; do
+	wait "$child"
+	status=$?
+done
+exit "$status"
 INNER
 cat >"$work/bin/uv" <<'INNER'
 #!/usr/bin/env bash
@@ -132,3 +143,38 @@ if kill -0 "$uv_pid" 2>/dev/null; then
 	fail "pytest still running after the run was killed"
 fi
 [[ -z $(ls -A "$work/tmp") ]] || fail "environment file left behind after a kill"
+
+# A TERM right after the start, before the child exists, still stops the run.
+# The windows are short, so try several delays.
+for delay in 0 0.005 0.01 0.02 0.04 0.08; do
+	rm -f "$work/uv.pid"
+	FAKE_HANG=1 TMPDIR="$work/tmp" FAKE_SUDO_LOG="$work/sudo.log" FAKE_UV_LOG="$work/uv.log" \
+		FAKE_UV_PID="$work/uv.pid" FAKE_UV_ENV="$work/uv.env" PATH="$work/bin:$PATH" \
+		"$script" tests/a_test.py >"$work/out" 2>&1 &
+	script_pid=$!
+	sleep "$delay"
+	kill -TERM "$script_pid"
+	wait "$script_pid" || true
+	sleep 0.3
+	if [[ -s $work/uv.pid ]] && kill -0 "$(cat "$work/uv.pid")" 2>/dev/null; then
+		kill -KILL "$(cat "$work/uv.pid")"
+		fail "pytest still running after an early TERM (delay $delay)"
+	fi
+	[[ -z $(ls -A "$work/tmp") ]] || fail "environment file left behind after an early TERM (delay $delay)"
+done
+
+# With a terminal on stdin the child stays in the foreground process group;
+# without one it gets its own group.
+inner="$(dirname "$script")/pytest-capped-inner.sh"
+: >"$work/envfile"
+# shellcheck disable=SC2016 # the probe runs in another shell
+probe='[ "$(ps -o pgid= -p $$)" = "$(ps -o pgid= -p $PPID)" ] && echo same || echo own'
+if command -v script >/dev/null; then
+	PYTEST_CAPPED_ENVFILE="$work/envfile" PYTEST_CAPPED_EVENTS="$work/events-clean" \
+		timeout 20 script -qec "bash $inner bash -c '$probe'" /dev/null </dev/null >"$work/out" 2>&1 || true
+	grep -q same "$work/out" || fail "child left the foreground group on a terminal"
+fi
+: >"$work/envfile"
+PYTEST_CAPPED_ENVFILE="$work/envfile" PYTEST_CAPPED_EVENTS="$work/events-clean" \
+	bash "$inner" bash -c "$probe" </dev/null >"$work/out" 2>&1
+grep -q own "$work/out" || fail "child shares the group without a terminal"

@@ -23,6 +23,15 @@ fi
 # show in `ps` and in sudo's log, a file does not. `env -0` keeps values that
 # contain newlines in one piece. The wrapper deletes the file once it has read
 # it; the trap here covers a run that never gets that far.
+envfile=
+trap 'rm -f "$envfile"' EXIT
+# A signal that arrives before sudo has started is remembered and passed on
+# once it has; after that the trap passes it on at once. sudo hands TERM to its
+# child, the wrapper below.
+sudo_pid=
+pending=
+trap 'pending=TERM; [[ -n $sudo_pid ]] && kill -TERM "$sudo_pid" 2>/dev/null' TERM INT HUP
+
 envfile=$(mktemp "${TMPDIR:-/tmp}/pytest-capped-env.XXXXXX")
 env -0 >"$envfile"
 
@@ -34,9 +43,7 @@ sudo -n systemd-run --scope -q --unit="pytest-capped-$$" \
 	-E "PYTEST_CAPPED_CAP=$cap" -E "PYTEST_CAPPED_ENVFILE=$envfile" -- \
 	bash "$here/pytest-capped-inner.sh" "${pytest_cmd[@]}" "$@" &
 sudo_pid=$!
-# sudo hands TERM to its child, the wrapper above; pass ours on to sudo.
-trap 'kill -TERM "$sudo_pid" 2>/dev/null' TERM INT HUP
-trap 'rm -f "$envfile"' EXIT
+[[ -n $pending ]] && kill -TERM "$sudo_pid" 2>/dev/null
 wait "$sudo_pid"
 status=$?
 while kill -0 "$sudo_pid" 2>/dev/null; do

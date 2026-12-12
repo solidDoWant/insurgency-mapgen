@@ -20,10 +20,23 @@ while IFS= read -r -d '' entry; do
 	[[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && export "$entry"
 done <"$PYTEST_CAPPED_ENVFILE"
 rm -f "$PYTEST_CAPPED_ENVFILE"
-set -m
+# A signal that arrives before the child exists is remembered and passed on as
+# soon as it does.
+child=
+pending=
+group=
+# Without a terminal the child gets its own process group, so the kill reaches
+# everything it started. With a terminal (interactive use) it stays in the
+# foreground group, so a debugger can read stdin; then only the child is killed.
+if [ ! -t 0 ]; then
+	set -m
+	group=-
+fi
+relay() { kill -TERM -- "${group}$child" 2>/dev/null; }
+trap 'pending=TERM; [[ -n $child ]] && relay' TERM INT HUP
 nice -n 19 "$@" &
 child=$!
-trap 'kill -TERM -- "-$child" 2>/dev/null' TERM INT HUP
+[[ -n $pending ]] && relay
 wait "$child"
 status=$?
 # wait returns early when a trapped signal arrives; wait for the real exit.
