@@ -377,23 +377,22 @@ def setup_balance(
             sim_map, tasks, group_seed = group_inputs([region], config, group, seed)
             first, second = tasks[0].kind, tasks[1].kind
             cell = counts[next(k for k in counts if {first, second} == set(k.split(" vs ")))]
-            # The same setup is played twice with the two policies in each other's seats, so the teams' own
-            # advantage (not the area or the seed) is what tells the goals apart.
-            for swapped in (False, True):
+            # The same setup (map, area, seed) is played twice, with the goals on the other seats the second
+            # time: the goal follows the team, so a team's own advantage shows apart from the goal's.
+            for goals in (tasks, (tasks[1], tasks[0])):
                 knobs = (*skill_knobs("mid", learners, group_seed), *skill_knobs("mid", opponents, group_seed + 1))
                 score, _, _ = play_group(
                     sim_map,
                     config,
                     benchmark,
                     benchmark,
-                    tasks,
+                    goals,
                     Level1Episode(knobs, settings),
                     group_seed,
                     tables_for(sim_map),
-                    swapped=swapped,
                 )
-                # `score` is the learner's: the first goal's side when not swapped, the second's when swapped.
-                won, lost = (second, first) if swapped else (first, second)
+                # `score` is the first seat's: a win counts for the goal that seat has in this game.
+                won, lost = goals[0].kind, goals[1].kind
                 cell[won] += float((score == 1.0).sum())
                 cell[lost] += float((score == 0.0).sum())
                 cell["draw"] += float((score == 0.5).sum())

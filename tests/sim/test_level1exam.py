@@ -247,12 +247,14 @@ def test_the_setup_balance_counts_the_side_that_won(monkeypatch: pytest.MonkeyPa
     assert cell["draw"] == 0.0
 
 
-def test_the_setup_balance_plays_each_setup_as_a_seat_swapped_pair(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: list[tuple[Any, Any, int, bool]] = []
+def test_the_setup_balance_plays_each_setup_again_with_the_goals_on_the_other_seats(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[tuple[Any, Any, int]] = []
 
     def record(*args: Any, **kwargs: Any) -> Any:
         sim_map, config, _, _, tasks, _, seed = args[:7]
-        seen.append((sim_map.map_name, tasks, seed, bool(kwargs.get("swapped", False))))
+        seen.append((sim_map.map_name, tasks, seed))
         zeros = np.zeros(config.rounds)
         return np.full(config.rounds, 0.5), zeros, zeros
 
@@ -262,10 +264,11 @@ def test_the_setup_balance_plays_each_setup_as_a_seat_swapped_pair(monkeypatch: 
     # The exam's own cells are in `seen` too; the balance calls are the last ones.
     balance_calls = seen[-12:]
     assert len(balance_calls) == 12
-    for plain, swapped in zip(balance_calls[0::2], balance_calls[1::2], strict=True):
-        assert plain[3] is False
-        assert swapped[3] is True
-        assert plain[:3] == swapped[:3]
+    for first, second in zip(balance_calls[0::2], balance_calls[1::2], strict=True):
+        assert first[0] == second[0]
+        assert first[2] == second[2]
+        assert first[1][0] != first[1][1]
+        assert second[1] == (first[1][1], first[1][0])
 
 
 def _lopsided_games(  # noqa: PLR0917
