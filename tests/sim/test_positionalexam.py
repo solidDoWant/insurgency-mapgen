@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -103,7 +104,9 @@ def _never_fires(obs: Observation, key: jax.Array) -> IntentArrays:
     return scripted_positional(obs, key)._replace(fire=jnp.zeros(obs.time.shape[0], jnp.bool_))
 
 
+@functools.cache
 def _exam(policy: Policy, benchmark: Policy) -> dict[str, Any]:
+    """Plays the exam once per controller pair; the report is read-only for the tests."""
     return positionalexam.run(policy, benchmark=benchmark, warm_start=_never_fires, training=_training(), batch=64)
 
 
@@ -168,7 +171,7 @@ def test_the_exam_is_the_same_bytes_twice() -> None:
 
 
 def test_the_exam_results_carry_the_schema_and_both_kinds() -> None:
-    report = _exam(scripted_positional, _walker)
+    report = _exam(scripted_positional, _dawdler)
     assert report["schema"] == positionalexam.SCHEMA_NAME
     assert report["schema_version"] == positionalexam.SCHEMA_VERSION
     assert set(report["results"]["policy"]) == {"peek", "corner"}
