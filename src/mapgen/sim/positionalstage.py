@@ -32,7 +32,6 @@ from mapgen.sim.level0exam import exam_config
 from mapgen.sim.positionalexam import scripted_positional
 from mapgen.sim.rehearsal import Rehearsing, ppo_on_mix
 from mapgen.sim.trainer import (
-    REPLAY_DIR,
     TrainConfig,
     Trainer,
     _returns,
@@ -166,12 +165,8 @@ class PositionalEnvironment(Rehearsing):
 
         env = replace(self.train_config, batch=self.config.exam_episodes, holdout=False)
         kinds = jnp.arange(env.batch) % len(positionalexam.kinds_for(self.train_config))
-        played = positionalexam.rollout(jax.random.key(self.config.exam_seed), env, policy, kinds)
-        at = _State(state.params, state.opt_state, step)
-        trainer.run_dir = run_dir
-        (run_dir / REPLAY_DIR).mkdir(exist_ok=True)
-        trainer._write_replay(at, played)
-        trainer._write_light(at, played)
+        seed = self.config.exam_seed
+        trainer.write_records(run_dir, step, lambda: positionalexam.rollout(jax.random.key(seed), env, policy, kinds))
 
     def _score(self, policy: Any, holdout: bool, seed: int) -> dict[str, float]:
         c = self.config

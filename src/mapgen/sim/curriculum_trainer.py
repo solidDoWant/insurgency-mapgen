@@ -571,10 +571,12 @@ class CurriculumTrainer:
         with (self.run_dir / TIMING_NAME).open("a", encoding="utf-8") as out:
             out.write(json.dumps(line, sort_keys=True) + "\n")
 
-    def _free_after_checkpoint(self, exams: list[dict[str, Any]]) -> None:
+    def _free_after_checkpoint(self, env: StageEnvironment, exams: list[dict[str, Any]]) -> None:
         """Return memory after a checkpoint. After a stage's first one the compiler's freed memory (from the exam
         and retention programs) is trimmed; with `free_exam_programs` the exams' programs are dropped at each."""
         if self.free_exam_programs:
+            # A record rollout on the writer thread may be reading the programs about to be dropped.
+            self._flush_replays(env)
             release_exam_programs()
         elif len(exams) == 1:
             trim_heap()
@@ -736,6 +738,23 @@ class CurriculumTrainer:
         *,
         begun: int | None = None,
     ) -> tuple[StageResult, int]:
+        """Train a stage (`_train_stage`); whatever ends it (done, a stop, an error), its last record is on disk
+        before the run goes on."""
+        try:
+            return self._train_stage(decl, env, start, step, origin, begun=begun)
+        finally:
+            self._flush_replays(env)
+
+    def _train_stage(
+        self,
+        decl: StageDeclaration,
+        env: StageEnvironment,
+        start: bytes | None,
+        step: int,
+        origin: int | None,
+        *,
+        begun: int | None = None,
+    ) -> tuple[StageResult, int]:
         """Train a stage from `start`; `begun` is the step the stage began at when this call resumes it."""
         began = time.monotonic()
         self._log_memory(decl, step, "stage_start")
@@ -782,7 +801,7 @@ class CurriculumTrainer:
                 self._write(decl.name, step)
             self._log_timing(decl, step, "checkpoint", **parts)
             self._phase(decl, "training", step)
-            self._free_after_checkpoint(exams)
+            self._free_after_checkpoint(env, exams)
             if done:
                 return self._ended(env, result, step)
             self._after_checkpoint = True
@@ -809,11 +828,15 @@ class CurriculumTrainer:
         return True
 
     @staticmethod
-    def _ended(env: StageEnvironment, result: StageResult, step: int) -> tuple[StageResult, int]:
-        """The end of a stage, once the replay files it still writes are on disk."""
+    def _flush_replays(env: StageEnvironment) -> None:
+        """Wait for the record rollout and replay files the stage's writer thread still has; its error is raised."""
         trainer = getattr(env, "trainer", None)
         if isinstance(trainer, Trainer):
             trainer.flush_writes()
+
+    def _ended(self, env: StageEnvironment, result: StageResult, step: int) -> tuple[StageResult, int]:
+        """The end of a stage, once the replay files it still writes are on disk."""
+        self._flush_replays(env)
         return result, step
 
     def _decide(
@@ -913,7 +936,8 @@ class CurriculumTrainer:
             trainer = getattr(env, "trainer", None)
             with _timed(parts, "record_seconds"):
                 if isinstance(trainer, Trainer):
-                    # The files of the last checkpoint are done before this one queues its own.
+                    # The files of the last checkpoint are done before this one queues its own: at most one record
+                    # rollout is pending, so the device holds at most one next to training.
                     trainer.flush_writes()
                     trainer.background_writes = True
                 env.record(state, step, self.run_dir)

@@ -33,7 +33,6 @@ from mapgen.sim.level0env import Level0Config, Level0State, Observation, scripte
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.rehearsal import Rehearsing, ppo_on_mix
 from mapgen.sim.trainer import (
-    REPLAY_DIR,
     TrainConfig,
     Trainer,
     _State,
@@ -150,12 +149,8 @@ class AimEnvironment(Rehearsing):
 
         env = replace(self.train_config, batch=self.config.exam_episodes, holdout=False)
         kinds = jnp.arange(env.batch) % len(aimexam.KINDS)
-        played = aimexam.rollout(jax.random.key(self.config.exam_seed), env, policy, kinds)
-        at = _State(state.params, state.opt_state, step)
-        trainer.run_dir = run_dir
-        (run_dir / REPLAY_DIR).mkdir(exist_ok=True)
-        trainer._write_replay(at, played)
-        trainer._write_light(at, played)
+        seed = self.config.exam_seed
+        trainer.write_records(run_dir, step, lambda: aimexam.rollout(jax.random.key(seed), env, policy, kinds))
 
     def _moving_scores(
         self, policy: Any, env: Any, seed: int, result: dict[str, float], pool: list[ranges.RangeEpisode]

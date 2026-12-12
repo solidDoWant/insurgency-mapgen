@@ -226,6 +226,9 @@ def trim_heap() -> None:
         ctypes.CDLL("libc.so.6").malloc_trim(0)
 
 
+WRITER_THREAD: Final = "replay-writer"
+
+
 def _write_document(path: Path, document: dict[str, Any]) -> None:
     path.write_bytes(dumps(document))
 
@@ -1832,12 +1835,32 @@ class Trainer:
 
     def _put(self, path: Path, document: dict[str, Any]) -> None:
         """Write `document` to `path`: at once, or on the writer thread (the document is not touched again)."""
-        if not self.background_writes:
+        if not self.background_writes or threading.current_thread().name.startswith(WRITER_THREAD):
             path.write_bytes(dumps(document))
             return
         if self._writer is None:
-            self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="replay-writer")
+            self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix=WRITER_THREAD)
         self._pending.append(self._writer.submit(_write_document, path, document))
+
+    def write_records(self, run_dir: Path, step: int, play: Callable[[], level0env.Rollout]) -> None:
+        """The replay and light records of the rollout `play` makes, named by `step`. In a training run the rollout
+        (a loop of device calls) and the files run on the writer thread, so the training thread goes on at once;
+        `play` must read only values that stay as they are (the parameters of the checkpoint)."""
+        self.run_dir = run_dir
+        (run_dir / REPLAY_DIR).mkdir(exist_ok=True)
+        at = _State(None, None, step)
+
+        def job() -> None:
+            played = play()
+            self._write_replay(at, played)
+            self._write_light(at, played)
+
+        if not self.background_writes:
+            job()
+            return
+        if self._writer is None:
+            self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix=WRITER_THREAD)
+        self._pending.append(self._writer.submit(job))
 
     def flush_writes(self) -> None:
         """Wait for the queued replay files; the first write error is raised here."""
