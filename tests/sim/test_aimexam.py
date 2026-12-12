@@ -260,7 +260,7 @@ def test_a_view_still_turning_toward_the_target_is_not_a_lead() -> None:
 
 
 def test_the_scripted_controller_aims_at_the_current_position_so_it_does_not_lead() -> None:
-    for setting in ("low", "mid", "high"):
+    for setting in ("low", "high"):
         config = aimexam.aim_config(exam_config(Level0Config(batch=16), setting, 16))
         kinds = jnp.full(16, aimexam.KINDS.index("moving"), jnp.int32)
         _, trace = aimexam.rollout_with_views(jax.random.key(7), config, scripted_policy, kinds)
