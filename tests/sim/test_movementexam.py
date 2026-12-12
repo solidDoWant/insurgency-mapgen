@@ -78,6 +78,7 @@ def test_a_route_takes_the_hardest_kind_on_it() -> None:
     assert movementexam.route_terrain(region, [2, 3]) == "slope"
 
 
+@pytest.mark.xdist_group("movementexam_sit")
 def test_the_exam_has_episodes_of_every_terrain_kind() -> None:
     scores = _sit(scripted_policy)
     for kind in movementexam.TERRAIN_KINDS:
@@ -89,6 +90,7 @@ def test_the_exam_is_the_same_bytes_for_a_seed() -> None:
     assert movementexam.sit(scripted_policy, TRAINING, SEED, _maps()) == first
 
 
+@pytest.mark.xdist_group("movementexam_sit")
 def test_a_mover_that_follows_the_route_passes_against_the_scripted_mover() -> None:
     def follows(obs: Observation, key: jax.Array) -> IntentArrays:
         return scripted_policy(obs, key)._replace(move_point=obs.waypoint)
@@ -96,6 +98,7 @@ def test_a_mover_that_follows_the_route_passes_against_the_scripted_mover() -> N
     assert movementexam.verdict_all(_sit(follows), _sit(scripted_policy))
 
 
+@pytest.mark.xdist_group("movementexam_sit")
 def test_a_mover_that_never_climbs_fails_on_the_climbing_kinds() -> None:
     verdict = movementexam.passes(_sit(_never_climbs), _sit(scripted_policy))
     assert verdict["flat"]
@@ -103,6 +106,7 @@ def test_a_mover_that_never_climbs_fails_on_the_climbing_kinds() -> None:
     assert not movementexam.verdict_all(_sit(_never_climbs), _sit(scripted_policy))
 
 
+@pytest.mark.xdist_group("movementexam_sit")
 def test_a_mover_that_stands_still_fails_every_kind() -> None:
     scripted = _sit(scripted_policy)
     assert scripted["reach_rate_flat"] > 0.5
