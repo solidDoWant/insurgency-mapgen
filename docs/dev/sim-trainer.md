@@ -435,7 +435,7 @@ It writes no file. The peak memory is the peak of the whole process, so the comm
 
 ## The level-1 trainer
 
-`mapgen.sim.level1trainer.train(regions, level1_config, Level1TrainConfig, run_dir)` trains the level-1 `AreaNet` on the regions. It is not wired to `mapgen sim train` yet. It needs `Level1Config.area_rows` of at least 1, and the urgency switch off (the trainer has no urgency head yet).
+`mapgen.sim.level1trainer.train(regions, level1_config, Level1TrainConfig, run_dir)` trains the level-1 `AreaNet` on the regions. It needs `Level1Config.area_rows` of at least 1, and the urgency switch off (the trainer has no urgency head yet).
 
 1. **Warm start.** The scripted policy plays both sides of `bc_groups` groups. Each step of each learner is an example: its observation, and the row of the area that the scripted policy sends it to. The score head learns it by cross-entropy and the value head the discounted return, for `bc_epochs` passes.
 2. **PPO.** `run_league_training` plays `iterations` x `episodes_per_iteration` groups, and the league names each opponent (self-play, the warm start, a past checkpoint or the scripted benchmark). The learner samples its rows, and one PPO update (`ppo_epochs` passes, clip, value and entropy terms) runs after each iteration. Level 0 is the scripted one and is not trained.
@@ -449,6 +449,26 @@ The run folder holds `metrics.jsonl` (one line per warm-start pass and per PPO u
 **Restart.** `resume.msgpack` holds the weights, the optimiser state, the league (pool and win rates), the weights of the pool's checkpoints, the update count, how many lines of `metrics.jsonl` belong to it, the last finished iteration and the warm-start flag. The run writes it every `checkpoint_every` iterations, and when it stops. A file is written to a temporary name and then renamed, so a kill during the write leaves the old file whole. The checkpoints of the weights are written the same way.
 
 `train(..., resume=True)` reads it and goes on. If the flag says the warm start is over, it does not clone again: it loads `checkpoints/warm_start.msgpack` for the league. If not, it plays the same seeded scripted rounds again and goes on from the epoch it saved. `metrics.jsonl` keeps the lines up to the saved state. Pass a `threading.Event` as `stop`: the run checks it before each warm-start epoch and before each iteration, saves the state and returns with `TrainResult.stopped` true. A resumed run gives the same bytes as one with no stop.
+
+### Running it from a config
+
+`mapgen sim train --config CONFIG` runs it when the config has `curriculum: level1` (`mapgen.sim.level1run`). The `level1:` mapping sets the fields of `Level1Config` (`learners`, `opponents_count`, `rounds`, `episode_seconds`, `opponents`, `combat`, `weapon_spread`, `area_rows`, `bullet_damage`, `urgency`) and of `Level1TrainConfig` (`rewards` and `league` are nested mappings). An unknown key is an error, and `area_rows` must be at least 1. The regions come from `corpus` or `region_files` as at level 0: the training maps only, never the held-out ones. Each map's explosive tables are built from the collision mesh of the same source. `memory_every` writes a `memory` line to `timing.jsonl` every that many iterations (0: none).
+
+```yaml
+curriculum: level1
+region_files: /path/to/exported-regions
+memory_every: 1
+level1:
+  rounds: 4
+  episode_seconds: 30
+  area_rows: 6
+  iterations: 20
+  episodes_per_iteration: 4
+  checkpoint_every: 5
+  league: {pool_size: 8}
+```
+
+The run folder gets the files `train` writes, plus `config.yaml`, `train.pid` and the heartbeat files. `peak_memory.json` holds the device and process memory counters, read after the PPO update of each iteration, so the last reading covers the warm start, the rollouts, the pool and the update. Run the command again to continue from `resume.msgpack`. SIGTERM stops after the running iteration, with the state saved. The dashboard does not show level-1 runs yet.
 
 ## The level-1 exam
 

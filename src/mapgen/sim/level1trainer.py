@@ -18,7 +18,6 @@ ends the life's stream: nothing bootstraps across it. No term reads a position, 
 order of each round (the goal of the task) is scripted: it is the task, not a tactic, never an example.
 
 Everything is seeded: the same config, regions and seed give the same checkpoint bytes on one machine.
-The trainer is not wired to the `mapgen sim train` command or a config file yet; call `train`.
 """
 
 from __future__ import annotations
@@ -694,6 +693,18 @@ def _check_inputs(regions: Sequence[SimMap], level1: Level1Config, run_dir: Path
         raise Level1TrainError("a run can resume only from a run folder")
 
 
+def _finish(
+    trainer: _Trainer,
+    league: League,
+    iteration: int,
+    held: Mapping[str, Any],
+    after_update: Callable[[int], None] | None,
+) -> None:
+    trainer.finish_iteration(league, iteration, held)
+    if after_update is not None:
+        after_update(iteration)
+
+
 def train(
     regions: Sequence[SimMap],
     level1: Level1Config,
@@ -705,6 +716,7 @@ def train(
     tables_for: TablesFor = _no_tables,
     resume: bool = False,
     stop: threading.Event | None = None,
+    after_update: Callable[[int], None] | None = None,
 ) -> TrainResult:
     """Warm-start from the scripted policy, then train with PPO against the league, on `regions`.
 
@@ -717,7 +729,8 @@ def train(
     writes `resume.msgpack` (weights, optimiser state, league and pool). `resume=True` continues from it: the warm
     start is not played again, `metrics.jsonl` keeps its lines up to the saved iteration and grows from there, and the
     run ends in the same state as an unbroken one (`TrainResult.episodes` then holds only the iterations played now).
-    Without `resume` the run starts fresh and empties `metrics.jsonl`."""
+    Without `resume` the run starts fresh and empties `metrics.jsonl`. `after_update(iteration)` is called when an
+    iteration's PPO update and checkpoint are done (the run's memory line is read there)."""
     _check_inputs(regions, level1, run_dir, resume)
     if run_dir is not None:
         (run_dir / CHECKPOINT_DIR).mkdir(parents=True, exist_ok=True)
@@ -755,7 +768,7 @@ def train(
         play=trainer.play,
         start=start,
         checkpoint_params=trainer.pool,
-        after_iteration=lambda iteration, held: trainer.finish_iteration(league, iteration, held),
+        after_iteration=lambda iteration, held: _finish(trainer, league, iteration, held, after_update),
         stop=stop,
     )
     if trainer.done < config.iterations - 1:

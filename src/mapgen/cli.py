@@ -1654,8 +1654,24 @@ def _sim_infer_bench(arguments: argparse.Namespace) -> int:
     return 0 if report["within_budget"] else 1
 
 
+def _train_curriculum(config: Path, run_dir: Path) -> str | None:
+    """Run the curriculum or level-1 training that the config names and say how it ended; None for the plain stage."""
+    from mapgen.sim import curriculum_run, trainer  # noqa: PLC0415
+
+    curriculum = trainer.read_config(config).curriculum
+    if curriculum == "level1":
+        from mapgen.sim import level1run  # noqa: PLC0415
+
+        result = level1run.train_level1(run_dir, config=config)
+        return f"{'stopped' if result.stopped else 'trained'} in {run_dir}"
+    if curriculum is None:
+        return None
+    run = curriculum_run.train_curriculum(run_dir, config=config)
+    return f"{run.stopped or 'every stage ran'}; step {run.step} in {run_dir}"
+
+
 def _sim_train(arguments: argparse.Namespace) -> int:
-    from mapgen.sim import curriculum_run, curriculum_trainer, trainer  # noqa: PLC0415
+    from mapgen.sim import curriculum_trainer, trainer  # noqa: PLC0415
 
     if arguments.action == "end-stage":
         if arguments.run_dir is None or not arguments.run_dir.is_dir():
@@ -1669,9 +1685,9 @@ def _sim_train(arguments: argparse.Namespace) -> int:
         return USAGE_ERROR
     run_dir = arguments.run_dir if arguments.run_dir is not None else arguments.config.parent
     try:
-        if trainer.read_config(arguments.config).curriculum is not None:
-            run = curriculum_run.train_curriculum(run_dir, config=arguments.config)
-            print(f"{run.stopped or 'every stage ran'}; step {run.step} in {run_dir}")
+        message = _train_curriculum(arguments.config, run_dir)
+        if message is not None:
+            print(message)
             return 0
         step = trainer.train(run_dir, config=arguments.config)
     except (trainer.TrainerError, *INPUT_ERRORS, OSError) as error:
@@ -1685,7 +1701,7 @@ def _sim_train(arguments: argparse.Namespace) -> int:
 def _add_train_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     parser = sim_commands.add_parser(
         "train",
-        help="train the level-0 policy, or the level-0 curriculum when the config names it, into a run folder",
+        help="train the policy or curriculum that the config names (level 0, 1 or 2) into a run folder",
         description=(
             "Train from config.yaml. The run folder (default: the folder of the config) gets the config, "
             "checkpoints, metrics.jsonl, exams.json and replays, and nothing outside it is written. Run it again "

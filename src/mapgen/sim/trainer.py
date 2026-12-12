@@ -431,7 +431,7 @@ class TrainConfig(BaseModel):
     # movement takes `bc_steps + ppo_iterations` steps at most, aim takes `aim_iterations` and move-and-shoot
     # takes `shoot_iterations`, positional `positional_iterations` and grenades `grenade_iterations`.
     # `continue_after_cap` lets a stage that hit its step cap without passing hand its best checkpoint to the next.
-    curriculum: Literal["level0", "level2"] | None = None
+    curriculum: Literal["level0", "level1", "level2"] | None = None
     aim_iterations: int = Field(default=100, ge=1)
     grenade_iterations: int = Field(default=100, ge=1)
     shoot_iterations: int = Field(default=100, ge=1)
@@ -471,6 +471,9 @@ class TrainConfig(BaseModel):
     level2_iterations: int = Field(default=100, ge=1)
     # The warm start must reach this share of the scripted commander's result on the training maps.
     level2_warm_start_floor: float = Field(default=0.9, ge=0)
+    # The level-1 run (`curriculum: level1`): the fields of `Level1Config` and `Level1TrainConfig` that a config may
+    # set (`mapgen.sim.level1run`); the regions come from `corpus` or `region_files` as at level 0.
+    level1: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _one_region_folder(self) -> TrainConfig:
@@ -484,6 +487,12 @@ class TrainConfig(BaseModel):
             raise ValueError("extra_region_maps must name maps outside the stock maps")
         if max(self.level2_attackers, self.level2_defenders) > self.max_team_bots:
             raise ValueError(f"level2_attackers and level2_defenders are at most max_team_bots ({self.max_team_bots})")
+        if self.curriculum == "level1" or self.level1:
+            if self.curriculum != "level1":
+                raise ValueError("the level1 settings need curriculum: level1")
+            from mapgen.sim.level1run import settings_of  # noqa: PLC0415 - imports the level-1 trainer
+
+            settings_of(self.level1)
         if self.rollout_episodes % self.ppo_minibatches:
             raise ValueError(f"ppo_minibatches ({self.ppo_minibatches}) must divide rollout_episodes")
         return self
