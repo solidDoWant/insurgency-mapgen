@@ -2355,6 +2355,14 @@ def scripted_policy(obs: Observation, key: jax.Array) -> IntentArrays:
     )
 
 
+def walking_policy(obs: Observation, key: jax.Array) -> IntentArrays:
+    """The scripted controller of the movement stage: walk to the route's next waypoint and look nowhere in
+    particular, so a target on the map never pulls the view and nothing is fired."""
+    return scripted_policy(obs, key)._replace(
+        aim_at=jnp.full(obs.time.shape[0], -1, jnp.int32), fire=jnp.zeros(obs.time.shape[0], jnp.bool_)
+    )
+
+
 class Rollout(NamedTuple):
     """Every step of a batch of episodes: leading axes steps, then batch."""
 

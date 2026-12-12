@@ -1074,8 +1074,10 @@ class Trainer:
             # Movement's whole task is the goal; a stage with a target plays on after it, so that arriving never
             # costs the hits the rest of the episode could pay.
             end_at_goal=c.stage == "movement",
-            # Walking the route is the whole movement task: no target to look at, hit or be blocked by.
-            with_target=c.stage != "movement",
+            # Walking the route is the whole movement task. The target joins it only as an obstacle that blocks the
+            # bot (`bot_collision`): the movement reward has no hit, exposure or shot term and its teacher never
+            # looks at it.
+            with_target=c.stage != "movement" or c.bot_collision,
             goal_ranges=c.stage == "movement",
             rays=c.rays,
             ray_refresh=c.ray_refresh,
@@ -1117,7 +1119,7 @@ class Trainer:
         env = Level0Config(
             batch=c.bc_episodes,
             episode_seconds=c.seconds,
-            with_target=c.stage != "movement",
+            with_target=c.stage != "movement" or c.bot_collision,
             goal_ranges=c.stage == "movement",
             rays=c.rays,
             ray_refresh=c.ray_refresh,
@@ -1139,7 +1141,7 @@ class Trainer:
         ends = state.steps
         observations, labels, rewards = [], [], []
         for k in jax.random.split(k_play, env.steps):
-            teacher = level0env.scripted_policy(obs, k)
+            teacher = self._teacher(obs, k)
             observations.append(obs)
             labels.append(teacher_actions(state, obs, teacher))
             result = level0env.step(state, to_intent(obs, self._act(params, obs)))
@@ -1199,7 +1201,7 @@ class Trainer:
         return Level0Config(
             batch=c.bc_episodes,
             episode_seconds=c.seconds,
-            with_target=c.stage != "movement",
+            with_target=c.stage != "movement" or c.bot_collision,
             goal_ranges=c.stage == "movement",
             rays=c.rays,
             ray_refresh=c.ray_refresh,
@@ -1224,7 +1226,7 @@ class Trainer:
             env = self._bc_env()
             key = jax.random.key(c.seed + 2)
             start = level0env.reset(jax.random.split(key)[0], env)
-            obs, actions, rewards = teacher_rollout(key, env, start=start)
+            obs, actions, rewards = teacher_rollout(key, env, self._teacher, start=start)
             # An episode ends at its own step count: the steps after it earn nothing and are not samples.
             valid = (jnp.arange(rewards.shape[0])[:, None] < start[0].steps[None, :]).reshape(-1)
             returns = _returns(jnp.where(valid.reshape(rewards.shape), rewards, 0.0), c.gamma)
@@ -1783,12 +1785,19 @@ class Trainer:
         assert replay is not None
         return entry, replay
 
+    @property
+    def _teacher(self) -> Policy:
+        """The scripted controller of the stage. With a target that only blocks the bot (the movement stage with
+        `bot_collision`) it never looks at or fires at the target."""
+        obstacle = self.config.stage == "movement" and self.config.bot_collision
+        return level0env.walking_policy if obstacle else level0env.scripted_policy
+
     def _scripted_scores(self, holdout: bool) -> dict[str, float]:
         """The scripted controller's exam scores; they do not depend on the policy, so an exam computes them once."""
-        scores = self._score(self._play(level0env.scripted_policy, holdout))
+        scores = self._score(self._play(self._teacher, holdout))
         if self.config.stage == "movement":
             env = replace(self._env(self.config.exam_episodes), holdout=holdout)
-            scores.update(movementexam.sit(level0env.scripted_policy, env, self.config.exam_seed, holdout=holdout))
+            scores.update(movementexam.sit(self._teacher, env, self.config.exam_seed, holdout=holdout))
         return scores
 
     def _stage_name(self) -> str:
@@ -1853,6 +1862,8 @@ class Trainer:
             "version": REPLAY_VERSION,
             "step": state.step,
             "stage": self._stage_name(),
+            # Set only when the movement stage's target is an obstacle, so the player draws it.
+            **({"target_obstacle": True} if self.config.stage == "movement" and self.config.bot_collision else {}),
             "area_maps": [
                 {
                     "areas": np.round(np.asarray(m.centers, np.float64), 1).tolist(),

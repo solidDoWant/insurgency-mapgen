@@ -641,3 +641,12 @@ def test_every_target_control_and_legend_mark_can_be_hidden_when_there_is_no_tar
     assert "node.hidden = !any" in script
     assert "if (hasTarget && v.ep.aim[i])" in script
     assert 'layer.key !== "target" || targetShown' in script
+
+
+def test_a_movement_episode_with_an_obstacle_target_draws_it(run: Path) -> None:
+    path = run / "replays" / "step-00004000.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["target_obstacle"] = True
+    path.write_text(json.dumps(document), encoding="utf-8")
+    checkpoint = _movement_run(run, "level0-1-movement")
+    assert [e["has_target"] for e in checkpoint["episodes"]] == [True, True]

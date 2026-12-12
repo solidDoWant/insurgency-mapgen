@@ -515,7 +515,9 @@ def player_data(folder: Path) -> dict[str, Any]:
             entry["map_name"] = source.get("map_name")
             entry["anchor"] = source.get("anchor")
             _fill_heights(entry, source.get("areas", []))
-            entry["has_target"] = kind != "movement" and not _parked_target(entry)
+            # A movement stage has no target unless it was spawned as an obstacle (the replay says so).
+            obstacle = bool(document.get("target_obstacle"))
+            entry["has_target"] = (kind != "movement" or obstacle) and not _parked_target(entry)
             if kind == "movement":
                 entry["hits"] = [0] * len(entry["bot"])
             entry["score"] = _scores(entry, kind)

@@ -20,9 +20,9 @@ of the policy, the maps and the seed.
 from __future__ import annotations
 
 import itertools
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
-from typing import Any
+from typing import Any, Final
 
 import jax
 import numpy as np
@@ -36,11 +36,32 @@ from mapgen.sim.curriculum import (
     TIME_MARGIN,
     UNUSED_TERRAIN_KINDS,
 )
+from mapgen.sim.hullfield import HULL_HALF_WIDTH
 from mapgen.sim.level0env import FALL_DEPTH, GOAL_FRACTION, LEARNER, REACH_RADIUS, Level0Config, Policy, within_reach
 from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.terrain import edge_terrain
 
-# The pass rule, against the scripted mover, for each terrain kind.
+# Version of the exam's numbers. 2 added the target-blocking numbers (`blocked_rate`, `blocked_time`).
+SCHEMA_VERSION: Final = 2
+# The target blocks the bot on a step when, within one full step of touching its hull, the bot moved less than this
+# share of a full step: a blocked move is cut short, and the bot stands just off the target's hull.
+BLOCKED_STEP_SHARE: Final = 0.5
+# The target's floor: within a stair step of the bot's.
+TOUCH_HEIGHT: Final = 18.0
+
+
+def target_blocks(
+    before: np.ndarray, after: np.ndarray, target: np.ndarray, alive: np.ndarray, *, dt: float
+) -> np.ndarray:
+    """For each episode (rows of positions, n x 3), whether a living target blocked the learner's step from `before`
+    to `after`: the learner ends within one full step of touching the target's hull (`2 * HULL_HALF_WIDTH` apart) on
+    the same floor, and moved less than `BLOCKED_STEP_SHARE` of a full step."""
+    full = MAX_SPEED * dt
+    gap = np.linalg.norm((after - target)[:, :2], axis=-1)
+    near = (gap <= 2 * HULL_HALF_WIDTH + full) & (np.abs(after[:, 2] - target[:, 2]) <= TOUCH_HEIGHT)
+    moved = np.linalg.norm((after - before)[:, :2], axis=-1)
+    blocked: np.ndarray = alive & near & (moved < BLOCKED_STEP_SHARE * full)
+    return blocked
 
 
 def route_terrain(region: Any, areas: list[int]) -> str:
@@ -66,11 +87,21 @@ def stopping_distances(distances: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return distances[last, np.arange(distances.shape[1])], np.nanmin(distances, axis=0)
 
 
-def play(policy: Policy, config: Level0Config, seed: int) -> list[dict[str, Any]]:
+def play(
+    policy: Policy,
+    config: Level0Config,
+    seed: int,
+    arrange: Callable[[level0env.Level0State], level0env.Level0State] | None = None,
+) -> list[dict[str, Any]]:
     """One record per episode: terrain `kind`, `reached`, `time`, `fell`, and the distance to the goal at the end
-    of the episode (`final_distance`) and at its closest (`closest_distance`)."""
+    of the episode (`final_distance`) and at its closest (`closest_distance`). With `bot_collision` it also has the
+    steps the target blocked the bot (`blocked_steps`, of the episode's `steps`) and the least horizontal gap
+    between the two hulls' centres while the target lived (`target_gap`, None when it never did). `arrange` changes
+    the freshly drawn state before the first step (a test puts the target on the route with it)."""
     k_reset, k_policy = jax.random.split(jax.random.key(seed))
     state, obs = level0env.reset(k_reset, config)
+    if arrange is not None:
+        state = arrange(state)
     lengths = np.asarray(state.steps)
     goal_distances = MAX_SPEED * lengths * config.dt * GOAL_FRACTION
     route = np.asarray(state.route)
@@ -91,6 +122,9 @@ def play(policy: Policy, config: Level0Config, seed: int) -> list[dict[str, Any]
     distances = []
     time = lengths * config.dt
     fell = np.zeros(batch, bool)
+    blocked_steps = np.zeros(batch, int)
+    gaps = np.full(batch, np.inf)
+    before = np.asarray(state.motors.position)[:, LEARNER]
     for index, k in enumerate(jax.random.split(k_policy, config.steps)):
         result = level0env.step(state, policy(obs, k))
         state, obs = result.state, result.observation
@@ -103,6 +137,16 @@ def play(policy: Policy, config: Level0Config, seed: int) -> list[dict[str, Any]
         time[first] = now
         reached |= near
         due = np.asarray(obs.route_point)
+        if config.bot_collision:
+            # A step counts while the bot has not arrived and a living target stands against it.
+            target = np.asarray(state.motors.position)[:, 1]
+            alive = np.asarray(state.has_target)
+            touching = target_blocks(before, position, target, alive, dt=config.dt)
+            gaps = np.where(
+                alive & playing, np.minimum(gaps, np.linalg.norm((position - target)[:, :2], axis=-1)), gaps
+            )
+            blocked_steps += touching & playing & ~reached
+        before = position
         fell |= (position[:, 2] < due[:, 2] - FALL_DEPTH) & playing
     final, closest = stopping_distances(np.stack(distances))
     return [
@@ -114,6 +158,15 @@ def play(policy: Policy, config: Level0Config, seed: int) -> list[dict[str, Any]
             "fell": bool(fell[i]),
             "final_distance": float(final[i]),
             "closest_distance": float(closest[i]),
+            **(
+                {
+                    "blocked_steps": int(blocked_steps[i]),
+                    "steps": int(lengths[i]),
+                    "target_gap": None if not np.isfinite(gaps[i]) else float(gaps[i]),
+                }
+                if config.bot_collision
+                else {}
+            ),
         }
         for i in range(batch)
     ]
@@ -123,9 +176,14 @@ def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
     """Per terrain kind, `reach_rate_<kind>`, `time_<kind>`, `fall_rate_<kind>`, `episodes_<kind>`, the 90th percentile
     of the straight distance from the start to the goal (`start_distance_p90_<kind>`; the route length to the goal
     is the same for every episode, so it says nothing) and the median
-    and 90th percentile of the final distance to the goal and the median closest distance, and the same over
-    all episodes with no suffix. A kind with no episode has no entry. `reach_radius` is the radius in force."""
+    and 90th percentile of the final distance to the goal and the median closest distance, the share of episodes
+    in which a target stood against the bot (`blocked_rate`) and the share of their steps (`blocked_time`; both only for
+    episodes played with `bot_collision`, with `schema_version`), and the
+    same over all episodes with no suffix. A kind with no episode has no entry. `reach_radius` is the radius in
+    force."""
     out: dict[str, float] = {}
+    # Only episodes played with `bot_collision` record the target's blocking; without it the numbers are as they were.
+    with_blocks = any("blocked_steps" in e for e in episodes)
     for name, chosen in [("", episodes), *[(f"_{k}", [e for e in episodes if e["kind"] == k]) for k in TERRAIN_KINDS]]:
         if not chosen:
             continue
@@ -139,7 +197,14 @@ def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
         out[f"final_distance{name}"] = round(float(np.median(final)), 2)
         out[f"final_distance_p90{name}"] = round(float(np.percentile(final, 90)), 2)
         out[f"closest_distance{name}"] = round(float(np.median([e["closest_distance"] for e in chosen])), 2)
+        if with_blocks:
+            out[f"blocked_rate{name}"] = round(sum(e["blocked_steps"] > 0 for e in chosen) / n, 4)
+            out[f"blocked_time{name}"] = round(
+                sum(e["blocked_steps"] for e in chosen) / max(sum(e["steps"] for e in chosen), 1), 4
+            )
     out["reach_radius"] = REACH_RADIUS
+    if with_blocks:
+        out["schema_version"] = float(SCHEMA_VERSION)
     ranged = ranges.summarise(
         [ranges.RangeEpisode(e["start_distance"], reached=e["reached"]) for e in episodes if "start_distance" in e],
         0.0,
@@ -201,6 +266,7 @@ __all__ = [
     "FALL_MARGIN",
     "MIN_EPISODES",
     "REACH_MARGIN",
+    "SCHEMA_VERSION",
     "TERRAIN_KINDS",
     "TIME_MARGIN",
     "edge_terrain",
