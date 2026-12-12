@@ -260,14 +260,14 @@ Each bot gets a reward at each decision step. Every term is an outcome.
 | Term | Weight at the start | Meaning |
 |---|---|---|
 | Damage dealt to enemies | +1.0 per 100 health | A kill counts 100 while the cores have no health below 100. |
-| Damage taken | -1.0 per 100 health | A death counts 100. |
+| Damage taken | -1.0 per 100 health | A death counts the health the bot had left, so a bot hit for 60 and then killed loses 100 in all. |
 | Goal done | +2.0, once | The goal table above. A hold pays at the episode end. |
 | Time | -0.01 per game second | Until the goal is done. |
 | Damage to teammates | -1.0 per 100 health | The same as damage taken by the own team. |
 
 The weights are values in the run configuration. A change of weight is logged with the run. Friendly fire is a cost in the reward, the same as other damage. It is not a zero target, and no exam sets a limit on it.
 
-In the many-v-many stages, each bot gets its own terms plus a share of its team's terms. The share is a fixed configuration value, 0.5 at the start. The OpenAI Five "team spirit" ramp of Part 10 is for level 2, so level 1 does not ramp it.
+In the many-v-many stages, each bot gets its own terms plus a share of its team's damage terms. The share is a fixed configuration value, 0.5 at the start. It is the mean of the damage terms of the bot's living teammates (not the bot itself, not dead teammates). The time term and the goal bonus are the same for every bot and are not shared. The OpenAI Five "team spirit" ramp of Part 10 is for level 2, so level 1 does not ramp it.
 
 In the respawn stage, each life is a part of the episode. A death ends the life's terms, and the respawned bot starts a new life with the same goal.
 
