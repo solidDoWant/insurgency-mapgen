@@ -549,3 +549,19 @@ def test_a_floor_under_hair_thin_faces_that_export_rounding_left_of_a_riser_is_s
     ix = round((0.0 - float(field.origin[0])) / CELL)
     for iy in range(round((-8.0 - float(field.origin[1])) / CELL), round((8.0 - float(field.origin[1])) / CELL)):
         assert 10.0 in floors[ix, iy].tolist()
+
+
+def _lone_face_kept_as_floor(corners: list[list[float]]) -> bool:
+    mesh = CollisionMesh(np.array(corners, np.float64), np.array([[0, 1, 2]]))
+    return len(tile_hits(mesh, BOX).ids) == 1
+
+
+@pytest.mark.parametrize(("width", "kept"), [(0.009, False), (0.011, True)])
+def test_a_flat_face_counts_as_floor_only_when_wider_than_the_sliver_limit(width: float, kept: bool) -> None:
+    assert _lone_face_kept_as_floor([[0.0, 0.0, 5.0], [100.0, 0.0, 5.0], [100.0, width, 5.0]]) is kept
+
+
+def test_a_sliver_turned_across_the_axes_is_a_wall() -> None:
+    # A 0.003-wide strip along the diagonal: its box on the axes is 70 units each way.
+    diagonal = [[0.0, 0.0, 5.0], [70.0, 70.0, 5.0], [70.0 + 0.0021, 70.0 - 0.0021, 5.0]]
+    assert _lone_face_kept_as_floor(diagonal) is False

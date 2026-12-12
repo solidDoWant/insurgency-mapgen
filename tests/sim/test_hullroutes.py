@@ -948,3 +948,26 @@ def test_a_cut_off_stage_names_the_blocked_links_its_shortest_walk_needs(caplog:
     assert len(named) == len(gaps)
     assert named[-1].startswith("yard_coop stage 0: the shortest walk to the objective needs the blocked link")
     assert hullroutes.cut_off_gaps(sim, 0) == []
+
+
+def test_stored_links_name_the_blocked_links_of_a_cut_off_stage_without_a_rebuild(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _yard("yard_coop")
+    assert source.mesh is not None
+    spawn = SimZone("spawn", 2, (), (0,))
+    objective = SimObjective("cache", (0.0, 0.0, 0.0), (5,))
+    sim = replace(source.sim, stages=(SimStage(0, objective, spawn, None),))
+    with caplog.at_level("WARNING", logger="mapgen.sim.hullroutes"):
+        with_hull_links(sim, source.mesh, tmp_path)
+    built = [r.getMessage() for r in caplog.records if "needs the blocked link" in r.getMessage()]
+    assert built
+    caplog.clear()
+
+    def refuse(*args: object, **kwargs: object) -> frozenset[tuple[int, int]]:
+        raise AssertionError("the links were built again")
+
+    monkeypatch.setattr(hullroutes, "blocked_links", refuse)
+    with caplog.at_level("WARNING", logger="mapgen.sim.hullroutes"):
+        with_hull_links(sim, source.mesh, tmp_path)
+    assert [r.getMessage() for r in caplog.records if "needs the blocked link" in r.getMessage()] == built

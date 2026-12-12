@@ -46,7 +46,7 @@ from mapgen.sim.map import SimArea, SimMap, SimMapError
 logger = logging.getLogger(__name__)
 
 SCHEMA_NAME: Final = "mapgen.sim.hull-links"
-SCHEMA_VERSION: Final = 8
+SCHEMA_VERSION: Final = 9
 _SUFFIX: Final = ".simhull.json"
 # How far outside a door's box a face may reach and still count as the door's own (units).
 _DOOR_BOX_SLACK: Final = 0.5

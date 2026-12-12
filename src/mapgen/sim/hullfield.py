@@ -66,8 +66,9 @@ _PARTS: Final = (0.5, 0.25, 0.125)
 _SAME: Final = 1.0
 # A face whose normal is this near horizontal is a wall: a vertical line only grazes it.
 _WALL_NZ: Final = 1e-2
-# A face whose shadow on the ground is narrower than this (units) is a wall too: the export's rounding leaves
-# the faces of a vertical riser a few thousandths of a unit off the plumb, with a normal that points up or down.
+# A face whose shadow on the ground is narrower than this (units), in its narrowest direction, is a wall too:
+# the export's rounding leaves the faces of a vertical riser a few thousandths of a unit off the plumb, with a
+# normal that points up or down.
 _SLIVER_SPAN: Final = 0.01
 # A face this near horizontal is flat: a thin one is widened to a cell (`_vertical_hits`).
 _FLAT_NZ: Final = 0.999
@@ -136,12 +137,22 @@ class TileHits:
     heights: npt.NDArray[np.float64]
 
 
+def _shadow_width(tri: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    """The narrowest width of each triangle seen from above: its smallest altitude in the x-y plane, twice the
+    shadow's area over its longest edge. Unlike the extent along the axes, it does not grow when the face is
+    turned about the vertical axis."""
+    flat = tri[:, :, :2]
+    edges = flat[:, [1, 2, 0]] - flat
+    twice_area = np.abs(edges[:, 0, 0] * edges[:, 1, 1] - edges[:, 0, 1] * edges[:, 1, 0])
+    longest = np.linalg.norm(edges, axis=2).max(axis=1)
+    return twice_area / np.maximum(longest, 1e-12)
+
+
 def _is_wall(tri: npt.NDArray[np.float64], nz: npt.NDArray[np.float64]) -> npt.NDArray[np.bool_]:
     """Which triangles a vertical line only grazes: a normal near horizontal, or a shadow thinner than
     `_SLIVER_SPAN`. A lone crossing of such a face would count as entering or leaving a solid and hide every
     floor below it."""
-    shadow = tri[:, :, :2].max(axis=1) - tri[:, :, :2].min(axis=1)
-    walls: npt.NDArray[np.bool_] = (np.abs(nz) < _WALL_NZ) | (shadow.min(axis=1) < _SLIVER_SPAN)
+    walls: npt.NDArray[np.bool_] = (np.abs(nz) < _WALL_NZ) | (_shadow_width(tri) < _SLIVER_SPAN)
     return walls
 
 
