@@ -1,9 +1,11 @@
 """`mapgen sim train` for a config with `curriculum: level1`: the level-1 trainer in a run folder.
 
 The `level1:` mapping of the config sets fields of `Level1Config` (the environment) and `Level1TrainConfig` (the
-trainer, with `rewards` and `league` as nested mappings); an unknown key is an error. The regions are the training
-maps (not the held-out ones) of `corpus` or `region_files`, as at level 0, and each map's explosive tables are built
-from the collision mesh of the same source. The run folder gets what `level1trainer.train` writes, plus `config.yaml`,
+trainer, with `rewards` and `league` as nested mappings); an unknown key is an error. The regions are sampled from the
+training maps (not the held-out ones) of `corpus` or `region_files` as the level-1 environment does, with
+`region_count` and `region_cache` as at level 0. A stage with explosives on gets each region's explosive tables, built
+from the collision mesh of its map; otherwise none are built. The run folder gets what `level1trainer.train`
+writes, plus `config.yaml`,
 `train.pid`, the heartbeat files, `timing.jsonl` memory lines and `peak_memory.json`: the device's and the process's
 memory counters, read after each iteration's PPO update, so the peak covers the warm start, the rollouts, the pool
 and the update. A run folder with `resume.msgpack` continues from it; SIGTERM stops after the running iteration,
@@ -20,6 +22,7 @@ import sys
 import threading
 import time
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -32,9 +35,11 @@ from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.heartbeat import FINISHED, Heartbeat
 from mapgen.sim.league import LeagueConfig
 from mapgen.sim.level1env import Level1Config
+from mapgen.sim.level1exam import TablesFor, _no_tables
 from mapgen.sim.level1trainer import RESUME_FILE, Level1TrainConfig, Level1TrainError, Rewards, TrainResult, train
 from mapgen.sim.map import SimMap
-from mapgen.sim.regions import STOCK_MAPS, held_out_maps, shared_sources
+from mapgen.sim.regionmap import region_sim_map
+from mapgen.sim.regions import STOCK_MAPS, RegionSource, sample_regions, shared_sources
 from mapgen.sim.trainer import TIMING_NAME, TrainConfig, TrainerError, prepare_run, read_config
 
 PID_NAME: Final = "train.pid"
@@ -85,19 +90,47 @@ def settings_of(level1: Mapping[str, Any]) -> tuple[Level1Config, Level1TrainCon
     return _build(Level1Config, environment), _build(Level1TrainConfig, rest)
 
 
-def training_sources(config: TrainConfig) -> dict[str, Any]:
-    """The training maps of the config's `corpus` or `region_files`, by name (never the held-out maps)."""
+def training_sources(config: TrainConfig) -> dict[str, RegionSource]:
+    """The maps of the config's `corpus` or `region_files`, by name (the regions are sampled from them)."""
     if config.corpus is not None:
-        sources = shared_sources(Path(config.corpus), config.region_maps or STOCK_MAPS)
-    elif config.region_files is not None:
-        sources = shared_sources(Path(config.region_files), exported=True)
-    else:
-        raise TrainerError("a level-1 run needs corpus or region_files")
-    held = held_out_maps()
-    training = {name: sources[name] for name in sorted(sources) if name not in held}
-    if not training:
-        raise TrainerError("every map of the run is held out: a level-1 run needs at least one training map")
-    return training
+        return shared_sources(Path(config.corpus), config.region_maps or STOCK_MAPS)
+    if config.region_files is not None:
+        return shared_sources(Path(config.region_files), exported=True)
+    raise TrainerError("a level-1 run needs corpus or region_files")
+
+
+def training_regions(config: TrainConfig, seed: int) -> list[tuple[SimMap, RegionSource]]:
+    """The regions to train on, as the level-1 environment plays them (`level1_envs`): `region_count` regions of
+    the training maps (never the held-out ones), sampled with `seed` and kept in `region_cache` when it is set. Each
+    comes with the source of its map, which holds the collision mesh."""
+    sources = training_sources(config)
+    regions = sample_regions(
+        sources,
+        config.region_count,
+        seed,
+        holdout=False,
+        cache=None if config.region_cache is None else Path(config.region_cache),
+    )
+    if not regions:
+        raise TrainerError("the maps of the run give no training region")
+    return [(region_sim_map(sources[r.map_name].sim, r), sources[r.map_name]) for r in regions]
+
+
+def explosive_tables_for(level1: Level1Config, regions: list[tuple[SimMap, RegionSource]]) -> TablesFor:
+    """The tables of each region map, built when first asked. The throw ray cast is costly, so a stage with explosives
+    off gets none and builds none."""
+    features = level1.stage.features
+    if not any(replace(features.explosives, flash=features.flash).enabled()):
+        return _no_tables
+    meshes = {id(sim): source.mesh for sim, source in regions}
+    tables: dict[int, ExplosiveTables] = {}
+
+    def tables_for(sim: SimMap) -> ExplosiveTables:
+        if id(sim) not in tables:
+            tables[id(sim)] = build_tables(sim, meshes[id(sim)] or _NO_MESH)
+        return tables[id(sim)]
+
+    return tables_for
 
 
 class _MemoryLog:
@@ -130,15 +163,8 @@ def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.E
         raise TrainerError("the config does not name curriculum: level1")
     try:
         level1, trainer_config = settings_of(settings.level1)
-        sources = training_sources(settings)
-        tables: dict[str, ExplosiveTables] = {}
-
-        def tables_for(sim: SimMap) -> ExplosiveTables:
-            key = str(sim.nav_sha256)
-            if key not in tables:
-                mesh = next(s.mesh for s in sources.values() if s.sim is sim)
-                tables[key] = build_tables(sim, mesh or _NO_MESH)
-            return tables[key]
+        regions = training_regions(settings, trainer_config.seed)
+        tables_for = explosive_tables_for(level1, regions)
 
         stop = stop if stop is not None else threading.Event()
         (run_dir / PID_NAME).write_text(f"{os.getpid()}\n", encoding="utf-8")
@@ -153,7 +179,7 @@ def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.E
         try:
             with beat:
                 result = train(
-                    [s.sim for s in sources.values()],
+                    [sim for sim, _ in regions],
                     level1,
                     trainer_config,
                     run_dir,
@@ -170,4 +196,12 @@ def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.E
         raise TrainerError(str(error)) from error
 
 
-__all__ = ["PEAK_MEMORY_FILE", "PID_NAME", "settings_of", "train_level1", "training_sources"]
+__all__ = [
+    "PEAK_MEMORY_FILE",
+    "PID_NAME",
+    "explosive_tables_for",
+    "settings_of",
+    "train_level1",
+    "training_regions",
+    "training_sources",
+]

@@ -452,7 +452,7 @@ The run folder holds `metrics.jsonl` (one line per warm-start pass and per PPO u
 
 ### Running it from a config
 
-`mapgen sim train --config CONFIG` runs it when the config has `curriculum: level1` (`mapgen.sim.level1run`). The `level1:` mapping sets the fields of `Level1Config` (`learners`, `opponents_count`, `rounds`, `episode_seconds`, `opponents`, `combat`, `weapon_spread`, `area_rows`, `bullet_damage`, `urgency`) and of `Level1TrainConfig` (`rewards` and `league` are nested mappings). An unknown key is an error, and `area_rows` must be at least 1. The regions come from `corpus` or `region_files` as at level 0: the training maps only, never the held-out ones. Each map's explosive tables are built from the collision mesh of the same source. `memory_every` writes a `memory` line to `timing.jsonl` every that many iterations (0: none).
+`mapgen sim train --config CONFIG` runs it when the config has `curriculum: level1` (`mapgen.sim.level1run`). The `level1:` mapping sets the fields of `Level1Config` (`learners`, `opponents_count`, `rounds`, `episode_seconds`, `opponents`, `combat`, `weapon_spread`, `area_rows`, `bullet_damage`, `urgency`) and of `Level1TrainConfig` (`rewards` and `league` are nested mappings). An unknown key is an error, and `area_rows` must be at least 1. The regions are sampled as the level-1 environment samples them, from `corpus` or `region_files`: `region_count` regions of the training maps only, never the held-out ones, kept in `region_cache` when it is set. A stage with explosives on gets each region's explosive tables, built from the collision mesh of its map; with explosives off none are built. `memory_every` writes a `memory` line to `timing.jsonl` every that many iterations (0: none).
 
 ```yaml
 curriculum: level1

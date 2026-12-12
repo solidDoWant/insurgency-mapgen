@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import functools
 import json
+import os
+import signal
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +18,7 @@ from mapgen.cli import main
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives, level1run, level1trainer
 from mapgen.sim.curriculum import LEVEL1_1V1
+from mapgen.sim.explosive_use import ExplosiveFeatures
 from mapgen.sim.league import LeagueConfig
 from mapgen.sim.level1env import Level1Config
 from mapgen.sim.level1trainer import RESUME_FILE, Level1TrainConfig, train
@@ -57,7 +61,13 @@ def _sources(monkeypatch: pytest.MonkeyPatch) -> None:
 def _config(folder: Path, **extra: Any) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "config.yaml"
-    document = {"curriculum": "level1", "region_files": str(folder), "level1": {**LEVEL1, **TRAINER}, **extra}
+    document = {
+        "curriculum": "level1",
+        "region_files": str(folder),
+        "region_count": 2,
+        "level1": {**LEVEL1, **TRAINER},
+        **extra,
+    }
     path.write_text(json.dumps(document), encoding="utf-8")
     return path
 
@@ -71,8 +81,9 @@ def _files(run: Path) -> dict[str, bytes]:
     }
 
 
-def _direct(run: Path) -> None:
-    tables = explosives.build_tables(_sim(), MESH)
+def _direct(run: Path, config_path: Path) -> None:
+    regions = level1run.training_regions(read_config(config_path), 5)
+    tables = {id(sim): explosives.build_tables(sim, MESH) for sim, _ in regions}
     level1 = Level1Config(stage=LEVEL1_1V1.stage, rounds=2, episode_seconds=1.0, area_rows=6)
     config = Level1TrainConfig(
         seed=5,
@@ -83,13 +94,13 @@ def _direct(run: Path) -> None:
         checkpoint_every=1,
         league=LeagueConfig(pool_size=2),
     )
-    train([_sim()], level1, config, run, tables_for=lambda _m: tables)
+    train([sim for sim, _ in regions], level1, config, run, tables_for=lambda sim: tables[id(sim)])
 
 
 def test_the_command_writes_the_files_of_a_direct_run(tmp_path: Path) -> None:
     config = _config(tmp_path / "cli")
     assert main(["sim", "train", "--config", str(config)]) == 0
-    _direct(tmp_path / "direct")
+    _direct(tmp_path / "direct", config)
     cli, direct = _files(tmp_path / "cli"), _files(tmp_path / "direct")
     assert sorted(cli) == sorted(direct)
     assert "checkpoints/level1-00002.msgpack" in cli
@@ -171,3 +182,57 @@ def test_level1_settings_need_the_level1_curriculum(tmp_path: Path) -> None:
     path = _config(tmp_path, curriculum="level0")
     with pytest.raises(TrainerError, match="curriculum: level1"):
         read_config(path)
+
+
+def test_the_trainer_plays_sampled_regions_not_whole_maps(tmp_path: Path) -> None:
+    config = read_config(_config(tmp_path, region_count=3))
+    regions = level1run.training_regions(config, 5)
+    assert len(regions) == 3
+    for sim, source in regions:
+        assert source is _source()
+        assert sim.map_name.startswith(f"{_sim().map_name}@")  # a region of the map, named by its anchor
+        assert {a.id for a in sim.areas} <= {a.id for a in _sim().areas}
+
+
+def test_a_region_cache_keeps_the_sampled_regions(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    config = read_config(_config(tmp_path, region_cache=str(cache)))
+    level1run.training_regions(config, 11)
+    assert len(list(cache.glob("regions-*.json"))) == 1
+
+
+def test_a_stage_without_explosives_builds_no_tables(monkeypatch: pytest.MonkeyPatch) -> None:
+    built: list[SimMap] = []
+    real = explosives.build_tables
+
+    def counting(sim: SimMap, mesh: CollisionMesh) -> explosives.ExplosiveTables:
+        built.append(sim)
+        return real(sim, mesh)
+
+    monkeypatch.setattr(level1run, "build_tables", counting)
+    regions = [(_sim(), _source())]
+    features = replace(LEVEL1_1V1.stage.features, explosives=ExplosiveFeatures(), flash=False)
+    off = Level1Config(stage=replace(LEVEL1_1V1.stage, features=features), area_rows=6)
+    assert level1run.explosive_tables_for(off, regions)(_sim()) is None
+    assert built == []
+    on = Level1Config(stage=LEVEL1_1V1.stage, area_rows=6)
+    tables = level1run.explosive_tables_for(on, regions)
+    assert tables(_sim()) is tables(_sim())
+    assert built == [_sim()]  # built once for the region, on the first ask
+
+
+def test_sigterm_stops_the_run_and_the_heartbeat_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = level1trainer._update
+
+    def update(net: Any, loss: Any, *args: Any) -> Any:
+        if loss is level1trainer._ppo_loss:
+            os.kill(os.getpid(), signal.SIGTERM)
+        return real(net, loss, *args)
+
+    monkeypatch.setattr(level1trainer, "_update", update)
+    result = level1run.train_level1(tmp_path, config=_config(tmp_path))
+    assert result.stopped
+    assert (tmp_path / RESUME_FILE).is_file()
+    beat = json.loads((tmp_path / "heartbeat.json").read_text())
+    assert beat["state"] == "stopped"
+    assert beat["reason"] == level1run.STOPPED
