@@ -363,6 +363,7 @@ class Level0State(NamedTuple):
     route: Any  # R x 3
     route_arc: Any  # R: route length up to each point
     progress: Any  # the learner's next waypoint
+    followed: Any  # the next route point the learner has not passed within REACH_RADIUS (it counts the goal's walk)
     target_route: Any  # R x 3
     target_next: Any
     decision_noise: Any
@@ -1187,8 +1188,8 @@ def teacher_view(state: Level0State, action: IntentArrays) -> jax.Array:
 
 
 def _followed_to_goal(state: Level0State, progress: jax.Array) -> jax.Array:
-    """Whether the learner, whose next waypoint is `progress`, has walked the route up to the goal: being near the
-    goal point is not enough when the route comes back to its start."""
+    """Whether the learner, whose route points are passed up to `progress` (`Level0State.followed`), has walked
+    the route up to the goal: being near the goal point is not enough when the route comes back to its start."""
     distance = MAX_SPEED * state.steps * state.dt * GOAL_FRACTION
     last = state.route.shape[0] - 1
     needed = jnp.minimum(jnp.searchsorted(state.route_arc, distance - 1e-3, side="left", method="compare_all"), last)
@@ -1386,7 +1387,14 @@ def _play_step(
         clip_empty = before_clip == 0
     hit = learner.fired & visible & state.has_target
     counted = now >= learner.reaction_time
-    near = within_reach(learner.position, state.goal) & _followed_to_goal(state, progress)
+    # The walk counts each route point passed within REACH_RADIUS, not within a waypoint's exact radius: a learner
+    # that follows the route by its pace point (or cuts a corner) walks it as much as one that lands on each point.
+    followed = jnp.where(
+        within_reach(learner.position, state.route[state.followed]),
+        jnp.minimum(state.followed + 1, last),
+        state.followed,
+    )
+    near = within_reach(learner.position, state.goal) & _followed_to_goal(state, followed)
     reached_now = near & ~state.reached
     route_now = _route_point(state.route, state.route_arc, MAX_SPEED * time)
     fell = learner.position[2] < route_now[2] - FALL_DEPTH
@@ -1412,6 +1420,7 @@ def _play_step(
         time=time,
         motors=jax.tree.map(lambda a, b: jnp.stack([a, b]), learner, target),
         progress=progress,
+        followed=followed,
         target_next=target_next,
         history=history,
         lag=lag,
@@ -1805,6 +1814,7 @@ def _draw(
         route=route,
         route_arc=arc,
         progress=jnp.zeros(batch, jnp.int32),
+        followed=jnp.zeros(batch, jnp.int32),
         target_route=target_route,
         target_next=jnp.zeros(batch, jnp.int32),
         decision_noise=noise,

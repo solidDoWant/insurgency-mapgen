@@ -181,7 +181,7 @@ def test_standing_at_a_goal_near_the_route_start_does_not_end_the_episode() -> N
     idle = scripted_policy(obs, jax.random.key(0))._replace(has_move_point=jnp.zeros(8, jnp.bool_))
     assert not np.asarray(step(looped, idle).state.reached).any()
     # Once the learner has walked to the last waypoint, the same position counts.
-    walked = looped._replace(progress=jnp.full(8, looped.route.shape[1] - 1, jnp.int32))
+    walked = looped._replace(followed=jnp.full(8, looped.route.shape[1] - 1, jnp.int32))
     assert np.asarray(step(walked, idle).state.reached).all()
 
 
@@ -238,3 +238,18 @@ def test_the_observation_reports_speed_ground_exposure_and_the_last_choices() ->
     # The first observation has no fire, peek or pie bit; later ones repeat the step before.
     assert (choices[0, ..., :3] == 0.0).all()
     assert (choices[1:, ..., 0] == np.asarray(played.actions.fire)[:-1].astype(np.float32)).all()
+
+
+def _route_tracker(obs: Any, key: jax.Array) -> Any:
+    """A learner that walks to the point the route has reached by now and never aims for a waypoint, so it does
+    not land within a waypoint's exact radius."""
+    return scripted_policy(obs, key)._replace(move_point=obs.route_point)
+
+
+def test_a_learner_that_follows_the_route_by_its_pace_point_has_reached_the_goal() -> None:
+    config = replace(GOAL_CONFIG, batch=32, episode_seconds=4.0, map_seeds=2)
+    played = rollout(jax.random.key(3), config, _route_tracker)
+    reached = np.asarray(played.info.reached).any(axis=0)
+    scripted = np.asarray(rollout(jax.random.key(3), config, scripted_policy).info.reached).any(axis=0)
+    assert scripted.mean() > 0.3
+    assert reached.mean() >= 0.5 * scripted.mean()

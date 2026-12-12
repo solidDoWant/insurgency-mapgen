@@ -452,3 +452,31 @@ def test_the_aim_exam_fails_a_policy_that_never_arrives_where_the_benchmark_does
 
     assert all(aimexam._reaches_goal(results(0.9), results(0.9)).values())
     assert not any(aimexam._reaches_goal(results(0.0), results(0.9)).values())
+
+
+def _played(policy: Policy, kind: str) -> tuple[Any, Any]:
+    config = aimexam.aim_config(_training(batch=32, episode_seconds=4.0))
+    kinds = jnp.full(config.batch, aimexam.KINDS.index(kind), jnp.int32)
+    played = aimexam.rollout(jax.random.key(5), config, policy, kinds)
+    return played, config
+
+
+@pytest.mark.parametrize("kind", ["static", "moving"])
+def test_the_stop_and_aim_benchmark_hits_more_in_sight_than_walking_and_firing(kind: str) -> None:
+    walking, config = _played(scripted_policy, kind)
+    stopping, _ = _played(aimexam.stop_and_aim_policy, kind)
+    assert (
+        aimexam.aim_scores(stopping, config)["hit_rate_in_sight"]
+        > aimexam.aim_scores(walking, config)["hit_rate_in_sight"]
+    )
+
+
+def test_the_stop_and_aim_benchmark_stops_and_fires_only_with_the_target_in_sight() -> None:
+    played, _ = _played(aimexam.stop_and_aim_policy, "static")
+    seen = np.asarray(played.observations.target_visible)
+    fire = np.asarray(played.actions.fire)
+    walks = np.asarray(played.actions.has_move_point)
+    assert fire.any()
+    assert not (fire & ~seen).any()
+    assert not (walks & seen).any()
+    assert (walks == ~seen).all()

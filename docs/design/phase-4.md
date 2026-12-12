@@ -206,6 +206,7 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
 
        - **Inference budget.** Every stage's exam runs the inference benchmark (`mapgen sim infer-bench`) on the stage's checkpoint, on 2 CPU threads. The stage fails when the batched 16-bot team is over the budget of Part 9 (p99 under 2 ms per tick).
        - **L0:** the hit rate on moving targets within the human reaction and aim limits, and the path-following error.
+       - **Aim exam (level 0).** The aim stage's hit-rate rules compare the learner with a scripted aim benchmark: the bot walks its route while the target is out of sight; with the target in sight, it stops, aims, and fires only when its aim error is inside the angle the hit box covers at that distance. The benchmark is the bar a competent player sets for aiming, not a tactic the policy must copy. The same noise band as before applies to the comparison. The reach and path-error rules stay in the aim exam. A learner counts as having reached the goal when it has passed every route point up to the goal within the reach radius and ends within the reach radius of the goal; it does not have to land on each waypoint.
        - **L1:** the win rate against the scripted benchmark, and Elo against frozen past checkpoints.
        - **L2:** the objective success against fixed defender benchmarks.
 
