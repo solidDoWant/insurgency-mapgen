@@ -27,19 +27,22 @@ label=$1
 shift
 
 # Expected peak of each stage in MiB: the highest peak of the last two master runs that ran
-# every stage, rounded up. Lower values let stages start together whose real peaks add up past
+# every stage, rounded up (a stage measured on one run only gets 10% more). Lower values let stages start together whose real peaks add up past
 # the dind limit; the sidecar then stalls and every stage runs into its hang guard.
 expected_mib() {
 	case $1 in
 	sim-pipeline) echo 4736 ;;
-	sim-4) echo 5376 ;;
+	sim-4) echo 6336 ;;
 	sim) echo 2816 ;;
 	sim-5) echo 2624 ;;
+	# Measured on one master run with its own files (1,727 MiB), plus 10% until a second run confirms it. The 4,736 MiB copied from
+	# sim-pipeline held that much budget idle and kept the stages behind it waiting.
+	sim-10) echo 1920 ;;
+	sim-3) echo 3136 ;;
+	sim-7) echo 4224 ;;
 	# A stage that was split off another, or took files from one, plans the highest peak of the stages its
 	# files came from until a master run measures its own.
-	sim-10) echo 4736 ;;
 	sim-6) echo 2816 ;;
-	sim-3 | sim-7) echo 3136 ;;
 	sim-8) echo 3072 ;;
 	sim-9) echo 2688 ;;
 	sim-slow-3) echo 3008 ;;
