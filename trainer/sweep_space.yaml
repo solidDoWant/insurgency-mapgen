@@ -28,6 +28,8 @@ settings:
   # (the floor now spares the view head, but the aim values stay low until the floor is understood); both write `min_log_std`.
   min_log_std: {target: config, kind: choice, values: [null, -3.0, -2.75, -2.5, -2.25, -2.0], stages: [level0-1-movement, level0-3-move-and-shoot, level0-4-positional-primitives, level0-5-grenades]}
   min_log_std_aim: {target: config, key: min_log_std, kind: choice, values: [null, -3.0, -2.75], stages: [level0-2-aim]}
+  # The floor on the log-std of the view-angle heads (yaw and pitch) in every stage; null is off.
+  min_log_std_view: {target: config, kind: choice, values: [null, -4.0, -3.5, -3.0, -2.5], stages: all}
   gamma: {target: config, kind: float, low: 0.9, high: 0.999, stages: all}
   gae_lambda: {target: config, kind: float, low: 0.8, high: 0.99, stages: all}
   # The network's shape. A start checkpoint holds weights of one `hidden`, `depth` and `layer_norm`, so a sweep that

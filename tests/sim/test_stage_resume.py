@@ -85,3 +85,12 @@ def test_the_log_std_floor_leaves_the_view_angle_head_alone() -> None:
     _, _, log_std, _ = env.trainer._apply(state.params, np.zeros((1, FEATURES), np.float32))
     assert np.allclose(np.asarray(log_std)[..., :MOVE], -0.5)
     assert np.allclose(np.asarray(log_std)[..., MOVE:], -3.0)
+
+
+def test_the_view_floor_holds_only_the_view_noise_up() -> None:
+    env = aimstage.AimEnvironment(_config(min_log_std_view=-1.0, initial_log_std=-3.0))
+    state = env.start(None)
+
+    _, _, log_std, _ = env.trainer._apply(state.params, np.zeros((1, FEATURES), np.float32))
+    assert np.allclose(np.asarray(log_std)[..., MOVE:], -1.0)
+    assert np.allclose(np.asarray(log_std)[..., :MOVE], -3.0)

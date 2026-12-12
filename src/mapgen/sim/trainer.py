@@ -289,8 +289,11 @@ class TrainConfig(BaseModel):
     aim_bc_steps: int | None = Field(default=None, ge=0)
     initial_log_std: float = -1.5
     # A floor on the move noise's log standard deviation, so the policy keeps exploring (None: no floor).
-    # It never applies to the view-angle head.
+    # It never applies to the view-angle heads (`min_log_std_view`).
     min_log_std: float | None = None
+    # A floor on the view-angle heads' (yaw and pitch) log standard deviation in every stage, with a range of its
+    # own (None: no floor). Without a floor or an `entropy_coef` the view noise can shrink until exploring stops.
+    min_log_std_view: float | None = None
     # The level-0 reward weights (outcomes only; `docs/dev/sim-trainer.md`). Movement uses goal, fall, path_error
     # and time; the aim, move-and-shoot and positional stages use hit. The defaults are the weights of the stages.
     reward_goal: float = Field(default=MOVEMENT_REWARD["goal"], gt=0)
@@ -937,12 +940,16 @@ class Trainer:
 
     def _apply(self, params: Any, x: Any) -> tuple[Any, Any, Any, Any]:
         mean, logits, log_std, value = self.net.apply(params, x)  # type: ignore[misc]
-        if self.config.min_log_std is not None:
-            # The floor is for the move heads. The view-angle head's range is its own: a floor sized for the move noise
-            # would keep the aim too noisy to hit.
-            log_std = jnp.concatenate(
-                [jnp.maximum(log_std[..., :MOVE], self.config.min_log_std), log_std[..., MOVE:]], -1
-            )
+        move_floor, view_floor = self.config.min_log_std, self.config.min_log_std_view
+        if move_floor is not None or view_floor is not None:
+            # The move and view heads have floors of their own: a floor sized for the move noise would keep the aim
+            # too noisy to hit.
+            move, view = log_std[..., :MOVE], log_std[..., MOVE:]
+            if move_floor is not None:
+                move = jnp.maximum(move, move_floor)
+            if view_floor is not None:
+                view = jnp.maximum(view, view_floor)
+            log_std = jnp.concatenate([move, view], -1)
         return mean, logits, log_std, value
 
     # Behaviour cloning.
