@@ -63,7 +63,8 @@ expected_mib() {
 # Expected run time of each stage in seconds, not counting its wait at this gate: it orders the
 # queue only. Measured on a master run where one was (wall minus queued seconds); sim, sim-2, sim-5,
 # sim-6, sim-8, sim-9 and unit had not finished there and use the sum of their files' test times
-# from an earlier run. sim-slow-2 takes off the hand-over tests' shared play.
+# from an earlier run. sim-slow-2 takes off the hand-over tests' shared play and the curriculum run
+# the command test now reads from sim-pipeline (about 586 s).
 expected_seconds() {
 	case $1 in
 	sim-5) echo 1750 ;;
@@ -74,10 +75,10 @@ expected_seconds() {
 	sim-2) echo 1230 ;;
 	sim-7) echo 1220 ;;
 	sim-6) echo 1200 ;;
-	sim-slow-2) echo 1180 ;;
 	sim-slow-3) echo 1130 ;;
 	sim-3) echo 990 ;;
 	sim-10) echo 920 ;;
+	sim-slow-2) echo 600 ;;
 	sim-pipeline) echo 910 ;;
 	sim-slow) echo 720 ;;
 	unit) echo 360 ;;

@@ -8,10 +8,12 @@ import json
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import jax
 import pytest
 
+from mapgen.cli import main
 from mapgen.report import live
 from mapgen.sim import curriculum_run
 from mapgen.sim.curriculum import (
@@ -102,10 +104,24 @@ def _files(folder: Path) -> dict[str, bytes]:
 
 
 @functools.cache
-def _whole_run(root: Path) -> tuple[Path, CurriculumRun]:
-    """The uninterrupted run that three tests compare against, played once per process."""
+def _whole_run(root: Path) -> tuple[Path, CurriculumRun, int]:
+    """The uninterrupted run that several tests read, played once per process through `mapgen sim train`, so the
+    command's test reads the same run: its folder, the run the command played, and the command's exit code."""
     folder = _folder(root / "whole")
-    return folder, train_curriculum(folder, config=folder / "source.yaml")
+    played: list[CurriculumRun] = []
+    original = curriculum_run.train_curriculum
+
+    def train(*args: Any, **kwargs: Any) -> CurriculumRun:
+        played.append(original(*args, **kwargs))
+        return played[-1]
+
+    curriculum_run.train_curriculum = train
+    try:
+        code = main(["sim", "train", "--config", str(folder / "source.yaml"), "--run-dir", str(folder)])
+    finally:
+        curriculum_run.train_curriculum = original
+    assert len(played) == 1, "the command plays the curriculum once"
+    return folder, played[0], code
 
 
 @functools.cache
@@ -137,7 +153,7 @@ def _resumed_run(root: Path) -> tuple[Path, CurriculumRun, list[bytes | None]]:
 def test_the_curriculum_runs_all_five_stages_and_writes_the_run_folder(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
-    folder, run = _whole_run(tmp_path_factory.getbasetemp())
+    folder, run, _code = _whole_run(tmp_path_factory.getbasetemp())
     names = [LEVEL0_MOVEMENT.name, LEVEL0_AIM.name, LEVEL0_MOVE_AND_SHOOT.name]
     names += [LEVEL0_POSITIONAL.name, LEVEL0_GRENADES.name]
     assert [r.name for r in run.results] == names
@@ -160,7 +176,7 @@ def test_the_curriculum_runs_all_five_stages_and_writes_the_run_folder(
 
 @pytest.mark.xdist_group("curriculum_run")
 def test_two_runs_give_the_same_bytes(tmp_path_factory: pytest.TempPathFactory) -> None:
-    first, _run = _whole_run(tmp_path_factory.getbasetemp())
+    first, _run, _code = _whole_run(tmp_path_factory.getbasetemp())
     second, _stopped, _starts = _resumed_run(tmp_path_factory.getbasetemp())
     assert _files(first) == _files(second)
 
@@ -169,7 +185,7 @@ def test_two_runs_give_the_same_bytes(tmp_path_factory: pytest.TempPathFactory) 
 def test_a_run_stopped_after_the_first_checkpoint_resumes_to_the_same_bytes(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
-    whole, _run = _whole_run(tmp_path_factory.getbasetemp())
+    whole, _run, _code = _whole_run(tmp_path_factory.getbasetemp())
     split, stopped, starts = _resumed_run(tmp_path_factory.getbasetemp())
     assert stopped.stopped is not None
     assert "stopped at a checkpoint" in stopped.stopped
@@ -180,7 +196,7 @@ def test_a_run_stopped_after_the_first_checkpoint_resumes_to_the_same_bytes(
 
 @pytest.mark.xdist_group("curriculum_run")
 def test_the_run_folder_has_the_files_the_dashboard_reads(tmp_path_factory: pytest.TempPathFactory) -> None:
-    folder, _run = _whole_run(tmp_path_factory.getbasetemp())
+    folder, _run, _code = _whole_run(tmp_path_factory.getbasetemp())
     rows = [json.loads(line) for line in (folder / "metrics.jsonl").read_text().splitlines()]
     assert {r["stage"] for r in rows} == {s.name for s in (LEVEL0_MOVEMENT, LEVEL0_AIM, LEVEL0_MOVE_AND_SHOOT)} | {
         LEVEL0_POSITIONAL.name,
@@ -208,7 +224,7 @@ def test_the_run_folder_has_the_files_the_dashboard_reads(tmp_path_factory: pyte
 
 @pytest.mark.xdist_group("curriculum_run")
 def test_no_stage_compiles_again_after_its_first_checkpoint(tmp_path_factory: pytest.TempPathFactory) -> None:
-    folder, _run = _whole_run(tmp_path_factory.getbasetemp())
+    folder, _run, _code = _whole_run(tmp_path_factory.getbasetemp())
     stages = json.loads((folder / "stages.json").read_text())["stages"]
     rows = {int(r["step"]): r for r in map(json.loads, (folder / "metrics.jsonl").read_text().splitlines())}
     stage_of = {step: r["stage"] for step, r in rows.items()}
@@ -230,3 +246,10 @@ def test_no_stage_compiles_again_after_its_first_checkpoint(tmp_path_factory: py
         for stage in stages
     }
     assert {stage: names for stage, names in again.items() if names} == {}
+
+
+@pytest.mark.xdist_group("curriculum_run")
+def test_the_command_runs_the_curriculum_config(tmp_path_factory: pytest.TempPathFactory) -> None:
+    folder, _run, code = _whole_run(tmp_path_factory.getbasetemp())
+    assert code == 0
+    assert (folder / "stages.json").exists()
