@@ -36,7 +36,6 @@ def _obs() -> CommanderObs:
         zeros(rounds),
         zeros(rounds, bool),
         zeros((rounds, players)),
-        zeros((rounds, players)),
         zeros(rounds, jnp.int32),
         jnp.ones((rounds, len(KNOB_NAMES))),
         zeros((rounds, len(SETTING_NAMES))),
