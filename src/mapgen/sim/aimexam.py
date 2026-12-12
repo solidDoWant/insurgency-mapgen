@@ -115,7 +115,9 @@ def stop_and_aim_policy(obs: Observation, key: jax.Array) -> IntentArrays:
     error = jnp.hypot(yaw_error * jnp.cos(jnp.radians(wanted_pitch)), wanted_pitch - obs.pitch)
     cone = jnp.degrees(jnp.arctan2(HIT_BOX_RADIUS, jnp.maximum(jnp.hypot(flat, delta[:, 2]), 1.0)))
     stop = seen & (behind <= MAX_SPEED * STOP_SLACK)
-    return base._replace(has_move_point=~stop, fire=seen & (error <= cone))
+    # With the gun's recoil, it also waits for its aim punch to settle, as the scripted controller does.
+    settled = jnp.ones_like(seen) if obs.recoil_settled is None else obs.recoil_settled
+    return base._replace(has_move_point=~stop, fire=seen & (error <= cone) & settled)
 
 
 def hit_rate_benchmark(stopping: dict[str, Any], walking: dict[str, Any]) -> dict[str, Any]:
@@ -448,6 +450,17 @@ def range_setup_counts(seed: int, config: Level0Config) -> dict[str, float]:
         for key, value in counts.items():
             if key.startswith(("range_episodes_drawn_", "range_fallbacks_")):
                 total[key] = total.get(key, 0.0) + value
+    return dict(sorted(total.items()))
+
+
+def map_fallback_counts(seed: int, config: Level0Config) -> dict[str, float]:
+    """`map_fallbacks_<map>_<bucket>` summed over the target kinds the exam plays (`level0env.fallbacks_by_map`)."""
+    total: dict[str, float] = {}
+    for name in KINDS:
+        kinds = jnp.full(config.batch, KINDS.index(name), jnp.int32)
+        key = jax.random.split(jax.random.key(seed))[0]
+        for k, v in level0env.fallbacks_by_map(reset_counted(key, config, kinds)[2], config).items():
+            total[k] = total.get(k, 0.0) + v
     return dict(sorted(total.items()))
 
 

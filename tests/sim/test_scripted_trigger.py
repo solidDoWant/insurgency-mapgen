@@ -5,6 +5,7 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from mapgen.sim import level0recoil, ranges, shootexam
 from mapgen.sim.jaxmotor import IntentArrays
@@ -64,11 +65,24 @@ def test_settled_means_the_punch_is_within_the_base_spread() -> None:
 
 
 def test_a_fallback_episode_is_not_counted_in_any_range_bucket() -> None:
-    config = _all_long_on_a_short_map()
-    setups = reset_counted(jax.random.key(3), config)[2]
-    played = rollout(jax.random.key(3), config, scripted_policy)
+    # Areas 150 apart: only the far pairs hold a long start, so some episodes fall back and some do not.
+    config = Level0Config(
+        batch=64,
+        episode_seconds=1.0,
+        range_shares={"close": 0.0, "mid": 0.0, "long": 1.0},
+        terrain_shares={},
+        fixed_maps=(_line(8, 150.0),),
+    )
+    key = jax.random.key(3)
+    played = rollout(key, config, scripted_policy)
+    fell = np.asarray(reset_counted(jax.random.split(key)[0], config)[2].fell)
+    assert 0 < fell.sum() < config.batch
+    start = np.linalg.norm(
+        np.asarray(played.observations.target_position)[0] - np.asarray(played.observations.position)[0], axis=-1
+    )
+    kept = ranges.from_rollout(played, config.dt, fell)
+    assert [e.distance for e in kept] == pytest.approx(start[~fell].tolist())
     assert len(ranges.from_rollout(played, config.dt)) == config.batch
-    assert ranges.from_rollout(played, config.dt, setups.fell) == []
 
 
 def test_the_exam_reports_fallbacks_by_map_and_no_long_episode() -> None:
