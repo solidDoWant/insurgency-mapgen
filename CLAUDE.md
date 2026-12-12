@@ -56,7 +56,7 @@ Provisioned through `flake.nix`; Python packages come from uv into `.venv`, neve
 ## Shell Hygiene (agents)
 
 - Run one simple command per Bash call, from inside your worktree. Don't chain git commands with pipes, loops or `bash -c`. Put multi-step logic in a script file and run that.
-- The dev shell is already loaded into every Bash call. Run `make`, `uv`, `ruff`, `python3` directly (`uv run pytest ...` for the locked tools); don't wrap them in `nix develop -c`.
+- The dev shell is already loaded into every Bash call. Run `make`, `uv`, `ruff`, `python3` directly (`./scripts/agents/pytest-capped.sh <pytest arguments>` for every local pytest run: it caps memory at 4G; `uv run` for the other locked tools); don't wrap them in `nix develop -c`.
 - **Never block a tool call for more than about 4 minutes.** Subagent prompt caches expire after 5 minutes. Start long runs (a corpus check on several maps) in the background with output to a log, then poll with `./scripts/agents/wait-for.sh <log> '<regex>'`. Wait for CI with `./scripts/agents/wait-ci.sh <PR>`, never `gh pr checks --watch`.
 - **Hangs:** bound every test command (`timeout 15m ...`). If a log hasn't grown for 5 minutes, kill the run, file a `bug` issue with its last output, and move on.
 - A branch can be checked out in only one worktree. If git says it is in use, check it out detached or hand back `HANDOFF: blocked`.

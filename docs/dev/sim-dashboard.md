@@ -118,7 +118,7 @@ The command builds the site, opens each page with JavaScript running, and writes
 Tests that need a browser carry the `browser` marker and use `Browser` from `mapgen.report.headless_browser`: it opens a page, runs its script, clicks an element and reads the DOM (`tests/report/test_dashboard_in_browser.py` is the example). They skip with a message when there is no browser, and CI has none. To run them:
 
 ```
-MAPGEN_BROWSER="$(scripts/dashboard-browser.sh)" uv run pytest -m browser
+MAPGEN_BROWSER="$(scripts/dashboard-browser.sh)" ./scripts/agents/pytest-capped.sh -m browser
 ```
 
 ## The live server
