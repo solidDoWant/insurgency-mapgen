@@ -1817,7 +1817,9 @@ class Trainer:
             replay = played if split == "training" else replay
             entry[split] = {
                 "policy": self._score(played),
-                "scripted": self._scripted.get(split, self._scripted_scores, split == "holdout"),
+                "scripted": self._scripted.get(
+                    split, self._scripted_scores, split == "holdout", context=(self.config, self.env, self.exam_urgency)
+                ),
             }
             if self.config.stage == "movement":
                 env = replace(self._env(self.config.exam_episodes), holdout=split == "holdout")

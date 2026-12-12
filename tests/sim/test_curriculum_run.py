@@ -23,6 +23,7 @@ from mapgen.sim.curriculum import (
 )
 from mapgen.sim.curriculum_run import train_curriculum
 from mapgen.sim.curriculum_trainer import CurriculumRun
+from mapgen.sim.examcache import clear_shared_scores
 from mapgen.sim.grenadestage import GrenadeEnvironment
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.trainer import TrainConfig
@@ -113,6 +114,8 @@ def _resumed_run(root: Path) -> tuple[Path, CurriculumRun, list[bytes | None]]:
     resumed run started from are recorded. It is also the second run that the determinism check compares with
     the whole one."""
     folder = _folder(root / "split")
+    # Play the scripted exams again rather than read the whole run's scores, so the comparison is of two real runs.
+    clear_shared_scores()
     stopped = train_curriculum(folder, config=folder / "source.yaml", stop_after_checkpoints=1)
     starts: list[bytes | None] = []
     original = MovementEnvironment.start

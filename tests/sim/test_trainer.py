@@ -16,6 +16,7 @@ import pytest
 
 from mapgen.report.dashboard import dashboard_html
 from mapgen.sim import exam_replays, level0env, regions, trainer
+from mapgen.sim.examcache import clear_shared_scores
 
 # The three biggest files of their stage (2 to 3.5 GiB each) share one group, so no two run on the workers at once.
 pytestmark = pytest.mark.xdist_group("heavy-sim-files")
@@ -164,6 +165,8 @@ def test_two_runs_give_the_same_bytes(tmp_path: Path) -> None:
     first = _run_dir(tmp_path, "a")
     second = _run_dir(tmp_path, "b")
     trainer.train(first)
+    # The second run plays its scripted exams again rather than reading the first run's scores.
+    clear_shared_scores()
     trainer.train(second)
     assert _files(first, machine=False) == _files(second, machine=False)
 

@@ -35,7 +35,7 @@ from flax import linen, serialization
 
 from mapgen.sim import grenadeenv, grenadeexam, rays
 from mapgen.sim.curriculum import THROW_KINDS
-from mapgen.sim.examcache import ScriptedReference
+from mapgen.sim.examcache import ScriptedReference, stage_context
 from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, Action, Episode, scripted_policy
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.trainer import TrainConfig, Trainer, _State, activation_function, feature_count, restore_checked
@@ -269,7 +269,9 @@ class GrenadeEnvironment:
             second = self._scores(policy, holdout, seed + 1)
             out[split] = {
                 "policy": first,
-                "scripted": self._scripted.get(split, self._scores, scripted_policy, holdout, seed),
+                "scripted": self._scripted.get(
+                    split, self._scores, scripted_policy, holdout, seed, context=stage_context(self)
+                ),
                 "spread": {k: round(abs(first[k] - second[k]), 4) for k in first},
             }
         return out

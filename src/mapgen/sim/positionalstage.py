@@ -25,7 +25,7 @@ import numpy as np
 
 from mapgen.sim import level0env, positionalexam, ranges
 from mapgen.sim.curriculum import LEVEL0_POSITIONAL
-from mapgen.sim.examcache import ScriptedReference
+from mapgen.sim.examcache import ScriptedReference, stage_context
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Level0State, Observation
 from mapgen.sim.level0exam import exam_config
@@ -207,7 +207,9 @@ class PositionalEnvironment(Rehearsing):
             second = self._score(policy, holdout, seed + 1)
             out[split] = {
                 "policy": first,
-                "scripted": self._scripted.get(split, self._score, scripted_positional, holdout, seed),
+                "scripted": self._scripted.get(
+                    split, self._score, scripted_positional, holdout, seed, context=stage_context(self)
+                ),
                 "spread": {k: round(abs(first[k] - second[k]), 4) for k in first if k in second},
             }
         return out
