@@ -966,7 +966,13 @@ Not read yet: what the engine's curve lookup does when the imported weapon and t
 
 #### What moves a puppet's bullets
 
-The plugin builds each command of a puppet. It writes the aim direction and leaves the free-aim angles (offset `0x64`), the muzzle angles (`0x70`) and the muzzle position (`0x7c`) at zero. The game's free aim, weapon sway and weapon bob are computed by the client and reach the server only through these fields. A puppet has no client, so none of them moves its bullets. The server computes a sway angle too, but no shot uses it (see "How sway moves a shot" below). These three effects explain why a person who fires from the hip while moving misses more. They apply to persons, not to puppets. Whether puppets copy them is a design question for the owner.
+The plugin builds each command of a puppet. In each game frame it writes the view that the puppet holds into the aim direction and into the muzzle angles (offset `0x70`). It leaves the free-aim angles (`0x64`) and the muzzle position (`0x7c`) at zero (see [Fire direction](../dev/puppet-protocol.md#fire-direction)). So the bullets of a puppet leave along its own view, from its eye: a zero muzzle position is too far from the eye, and `FindMuzzle` then uses the eye position (`0x2f81d9` to `0x2f8254`).
+
+- **Read:** the free-aim angles reach only the player. `CPlayerMove::RunCommand` copies them from the command to the player (`0x564748`). The server reads them back with `CINSPlayer::GetFreeaimAngles` only in `ThrowGrenade` and `CheckWeaponCollision`, not for bullets. The `freeaim_*` keys feed only `IsFreeAimEnabled` on the server.
+- **Read:** no shot uses the server's sway angle. `SimulateBreathing` writes it to the player (`0x1be8`), and only `GetBreathingAdjust` reads it (see "How sway moves a shot" below). Whether a puppet's impacts follow the sway is not measured yet.
+- **Not verified:** that the client computes the free aim, the weapon sway and the weapon bob, and sends them in the muzzle angles. The client library was not read (the Windows library has no symbols). It is the only path left for them, because the server does not compute them for a shot.
+
+A puppet has no client, and the plugin fills the muzzle angles with the plain view. So none of these three effects moves its bullets. They would explain why a person who fires from the hip while moving misses more. They apply to persons, not to puppets. Whether puppets copy them is a design question for the owner.
 
 On the server, these paths change the bullets of every shooter, puppets included:
 
