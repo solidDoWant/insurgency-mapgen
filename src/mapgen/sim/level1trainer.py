@@ -15,7 +15,7 @@ the health of teammates it took, the time spent, and a bonus at the end of a rou
 while the other side did not (a win; the same for every bot, outside the team share). In the many-v-many stages each
 bot also gets a fixed share of the mean damage terms of its living teammates (`Rewards.team_share`). A death
 ends the life's stream: nothing bootstraps across it. No term reads a position, a stance or a manoeuvre. The first
-order of each round (the goal of the task) is scripted: it is the task, not a tactic, and it is never a training example.
+order of each round (the goal of the task) is scripted: it is the task, not a tactic, never an example.
 
 Everything is seeded: the same config, regions and seed give the same checkpoint bytes on one machine.
 The trainer is not wired to the `mapgen sim train` command or a config file yet; call `train`.
