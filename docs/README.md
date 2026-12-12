@@ -49,6 +49,7 @@ docs/admin/
   engine-check-theater.md   Run the engine check with a theater that is installed on the server.
   trace-ingest.md           The ingest of human traces from the trace bucket: variables, schedule, metrics.
   trainer-restarts.md       Run the trainer unattended: exit codes and restart limits of trainer/run.sh.
+  level1-training.md        Level-1 training configuration and the GPU memory check command.
 
 docs/dev/
   README.md                The layout, the commands, the test tiers and how to add an analyzer.
