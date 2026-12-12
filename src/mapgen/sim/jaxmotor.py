@@ -179,7 +179,8 @@ class IntentArrays(NamedTuple):
     # only matters with the bullet-damage switch on.
     aim_group: Any = None
     # The weight of time against risk the order carries, in [0, 1] (`mapgen.sim.level1env.URGENCIES`); `None` (no
-    # leaves): no urgency, the same compiled code as before. A learned level 0 reads it as an observation input.
+    # leaves): no urgency, the same compiled code as before. Only the scripted level 0 receives it for now:
+    # nothing builds a learned level 0's `obs.urgency` from it.
     urgency: Any = None
 
 
