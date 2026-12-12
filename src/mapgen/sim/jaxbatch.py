@@ -1744,6 +1744,7 @@ class JaxEngagement:
         bullet_weapons: Sequence[str] | None = None,
         theater: str = "stock",
         suppression: bool = False,
+        team_kill_credit: bool = False,
     ) -> None:
         known = {name for name, _ in params.base_rate}
         for weapon in weapons:
@@ -1760,6 +1761,11 @@ class JaxEngagement:
         ):
             if values is not None and len(values) != len(weapons):
                 raise ValueError(f"the engagement model needs one of {name} for each agent")
+        if team_kill_credit and guns is None:
+            raise ValueError("crediting teammate kills needs guns")
+        # With it, the hook state counts the teammates each agent's stray rounds killed (``team_kills``). Off, the
+        # state and the step function are those without the count.
+        self.team_kill_credit = team_kill_credit
         self.weapons = tuple(weapons)
         self.params = params
         self.reactions = None if reactions is None else tuple(float(v) for v in reactions)
@@ -1821,9 +1827,9 @@ class JaxEngagement:
             "visible_for": np.zeros((rounds, count, count), dtype=np.float32),
             # The enemies each agent's gunfire has killed, so a commander can credit a group for its members' kills.
             "kills": np.zeros((rounds, count), dtype=np.int32),
-            # The teammates each agent's stray rounds have killed.
-            "team_kills": np.zeros((rounds, count), dtype=np.int32),
         }
+        if self.team_kill_credit:
+            own["team_kills"] = np.zeros((rounds, count), dtype=np.int32)
         if self.guns is not None and self._guns is not None:
             own.update({_GUN + k: v for k, v in gun_state(self.guns, self._guns, rounds, racking=self.racking).items()})
         if self._bullets is not None:
@@ -1961,9 +1967,7 @@ class JaxEngagement:
                 core = {**core, "suppression": level}
         if self._guns is None:
             alive = core["alive"] & ~hits
-            after.update(
-                kills=own["kills"] + self._kills_of(direct, core["alive"], alive), team_kills=own["team_kills"]
-            )
+            after["kills"] = own["kills"] + self._kills_of(direct, core["alive"], alive)
             return {**core, "alive": alive, "reached": direct}, after
         fired = has & ~core["round_over"]
         stray, mates = self._stray(
@@ -1980,14 +1984,14 @@ class JaxEngagement:
         )
         strays = fired[:, None] & stray
         stray = strays.any(axis=0)
-        mates, mate_hits = self._mate_kills(fired, mates, core["alive"])
+        reached, mates = fired[:, None] & mates, (fired[:, None] & mates).any(axis=0)
         killed = (mates & core["alive"]).sum().astype(jnp.int32)
         alive = core["alive"] & ~hits & ~stray & ~mates
         if self._bullets is not None:
             core = {**self._publish_hits(core, stray | mates), "health": jnp.where(alive, core["health"], 0.0)}
         after.update(
             kills=own["kills"] + self._kills_of(direct | (fired[:, None] & strays), core["alive"], alive),
-            team_kills=own["team_kills"] + mate_hits,
+            **self._mate_credit(own, reached, core["alive"]),
         )
         return {
             **core,
@@ -2044,12 +2048,15 @@ class JaxEngagement:
         others = {name: value for name, value in core.items() if name != "wounded"}
         return {**others, "hit": core["alive"] & (core["wounded"] | struck) & ~core["round_over"]}
 
-    @staticmethod
-    def _mate_kills(fired: Any, mates: Any, alive: Any) -> tuple[Any, Any]:
-        """From `mates` (A x A, whom each shooter's stray rounds reach): the teammates hit by any firing shooter (A)
-        and the living teammates each shooter hit (A)."""
-        reached = fired[:, None] & mates
-        return reached.any(axis=0), (reached & alive[None, :]).sum(axis=1).astype(jnp.int32)
+    def _mate_credit(self, own: State, reached: Any, alive: Any) -> State:
+        """The new ``team_kills`` (A) when the count is on, else nothing: `reached` (S x J) is which teammates each
+        shooter's stray rounds hit. A teammate hit by several shooters counts for the lowest-numbered one."""
+        if not self.team_kill_credit:
+            return {}
+        victims = reached & alive[None, :]
+        killer = jnp.argmax(victims, axis=0)
+        mine = (killer[None, :] == jnp.arange(reached.shape[0])[:, None]) & victims.any(axis=0)[None, :]
+        return {"team_kills": own["team_kills"] + mine.sum(axis=1).astype(jnp.int32)}
 
     def _kills_of(self, reached: Any, before: Any, after: Any) -> Any:
         """The enemies each shooter killed this tick (A): `reached` (S x J) is who each shooter's rounds hit. An
@@ -2105,6 +2112,7 @@ class JaxEngagement:
             self.armour,
             self.aimed_zoom,
             self.suppression,
+            self.team_kill_credit,
             *(() if self.health_noise is None else (self.health_noise,)),
         )
 

@@ -13,9 +13,9 @@ area of the chosen row. Level 0 is the scripted one and stays frozen: no gradien
 The reward counts outcomes only, per bot and decision step: the health it took from enemies, the health it lost,
 the health of teammates it took, the time spent, and a bonus at the end of a round whose goal the learner reached
 while the other side did not (a win; the same for every bot, outside the team share). In the many-v-many stages each
-bot also gets a fixed share of its team's mean of the other terms (`Rewards.team_share`). A death ends the life's
-stream: nothing bootstraps across it. No term reads a position, a stance or a manoeuvre. The first order of each
-round (the goal of the task) is scripted: it is the task, not a tactic, and it is never a training example.
+bot also gets a fixed share of the mean damage terms of its living teammates (`Rewards.team_share`). A death
+ends the life's stream: nothing bootstraps across it. No term reads a position, a stance or a manoeuvre. The first
+order of each round (the goal of the task) is scripted: it is the task, not a tactic, and it is never a training example.
 
 Everything is seeded: the same config, regions and seed give the same checkpoint bytes on one machine.
 The trainer is not wired to the `mapgen sim train` command or a config file yet; call `train`.
@@ -245,16 +245,22 @@ class Demonstrator(_Recorder):
 
 
 def bot_rewards(info: Any, rewards: Rewards, *, many: bool) -> np.ndarray[Any, Any]:
-    """R x L: each learner's reward terms of one step (without the goal bonus). With `many`, each bot's own terms
-    are mixed with the team's mean of them: own + `team_share` x mean."""
-    own = (
+    """R x L: each learner's reward terms of one step (without the goal bonus). The damage terms are each bot's own;
+    with `many`, each bot also gets `team_share` of the mean damage terms of its living teammates (not itself).
+    The time term is the same for every bot and is never shared."""
+    damage = (
         rewards.dealt * np.asarray(info.dealt)
         + rewards.taken * np.asarray(info.taken)
         + rewards.teammates * np.asarray(info.to_teammates)
-    ) / FULL_HEALTH + rewards.time * DECISION_STEP
+    ) / FULL_HEALTH
+    own = damage
     if many:
-        own = own + rewards.team_share * own.mean(axis=1, keepdims=True)
-    result: np.ndarray[Any, Any] = own.astype(np.float32)
+        living = np.asarray(info.alive, bool)
+        others = living[:, None, :] & ~np.eye(damage.shape[1], dtype=bool)[None]
+        total = (damage[:, None, :] * others).sum(axis=2)
+        count = others.sum(axis=2)
+        own = damage + rewards.team_share * np.where(count > 0, total / np.maximum(count, 1), 0.0)
+    result: np.ndarray[Any, Any] = (own + rewards.time * DECISION_STEP).astype(np.float32)
     return result
 
 
