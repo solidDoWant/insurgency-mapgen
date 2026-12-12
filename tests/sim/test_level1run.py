@@ -294,3 +294,77 @@ def test_the_live_stage_list_shows_what_a_real_level1_run_does(tmp_path: Path, m
     document = json.loads((tmp_path / "phase.json").read_text())
     assert (document["stage"], document["phase"], document["step"]) == (name, "training", 2)
     assert json.loads((tmp_path / "stages.json").read_text())["stages"] == {name: {"state": "passed"}}
+
+
+def _stage_state(run: Path) -> dict[str, Any]:
+    stages: dict[str, dict[str, Any]] = json.loads((run / "stages.json").read_text())["stages"]
+    return stages[LEVEL1_1V1.name]
+
+
+def test_a_warm_start_that_fails_its_check_marks_the_stage_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(level1trainer._Trainer, "warm_win_rate", lambda *_a, **_k: (0.0, 4))
+    path = _config(tmp_path)
+    document = json.loads(path.read_text())
+    document["level1"].update(warm_band=0.01, bc_max_epochs=document["level1"]["bc_epochs"])
+    path.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(TrainerError, match="PPO was not started"):
+        level1run.train_level1(tmp_path, config=path)
+    assert _stage_state(tmp_path) == {"state": "failed"}
+
+
+def test_a_refused_configuration_does_not_mark_the_stage_failed(tmp_path: Path) -> None:
+    path = _config(tmp_path)
+    document = json.loads(path.read_text())
+    document["level1"]["area_rows"] = 0
+    path.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(TrainerError, match="area_rows"):
+        level1run.train_level1(tmp_path, config=path)
+    assert _stage_state(tmp_path) == {"state": "training"}
+
+
+def test_a_stopped_run_keeps_its_stage_training_at_the_step_it_reached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stop = threading.Event()
+    real = level1trainer._update
+
+    def update(net: Any, loss: Any, *args: Any) -> Any:
+        if loss is level1trainer._ppo_loss:
+            stop.set()
+        return real(net, loss, *args)
+
+    monkeypatch.setattr(level1trainer, "_update", update)
+    assert level1run.train_level1(tmp_path, config=_config(tmp_path), stop=stop).stopped
+    assert _stage_state(tmp_path) == {"state": "training"}
+    document = json.loads((tmp_path / "stages.json").read_text())
+    assert document["step"] == 1
+    assert json.loads((tmp_path / "phase.json").read_text())["step"] == 1
+
+
+def test_a_resumed_run_writes_its_resumed_step_before_the_first_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stop = threading.Event()
+    real = level1trainer._update
+
+    def update(net: Any, loss: Any, *args: Any) -> Any:
+        if loss is level1trainer._ppo_loss:
+            stop.set()
+        return real(net, loss, *args)
+
+    monkeypatch.setattr(level1trainer, "_update", update)
+    config = _config(tmp_path)
+    assert level1run.train_level1(tmp_path, config=config, stop=stop).stopped
+    written: list[int] = []
+    real_write = level1run._write_stage_state
+
+    def record(run: Path, stage: str, state: str, step: int) -> None:
+        written.append(step)
+        real_write(run, stage, state, step)
+
+    monkeypatch.setattr(level1run, "_write_stage_state", record)
+    level1run.train_level1(tmp_path, config=config)
+    assert written[0] == 1
+    assert 0 not in written

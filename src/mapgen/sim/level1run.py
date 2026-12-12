@@ -36,7 +36,15 @@ from mapgen.sim.heartbeat import FINISHED, Heartbeat, write_bytes_atomic
 from mapgen.sim.league import LeagueConfig
 from mapgen.sim.level1env import Level1Config
 from mapgen.sim.level1exam import TablesFor, _no_tables
-from mapgen.sim.level1trainer import RESUME_FILE, Level1TrainConfig, Level1TrainError, Rewards, TrainResult, train
+from mapgen.sim.level1trainer import (
+    RESUME_FILE,
+    Level1InputError,
+    Level1TrainConfig,
+    Level1TrainError,
+    Rewards,
+    TrainResult,
+    train,
+)
 from mapgen.sim.map import SimMap
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import STOCK_MAPS, RegionSource, sample_regions, shared_sources
@@ -189,11 +197,14 @@ def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.E
         previous = signal.signal(signal.SIGTERM, stop_requested)
         try:
             with beat:
-                _write_stage_state(run_dir, stage, "training", 0)
-                beat.set_phase(stage, "setup", 0)
+                resuming = (run_dir / RESUME_FILE).is_file()
+                if not resuming:  # a resumed run knows its step once the warm start is skipped
+                    _write_stage_state(run_dir, stage, "training", 0)
+                    beat.set_phase(stage, "setup", 0)
 
-                def training() -> None:
-                    beat.set_phase(stage, "training", 0)
+                def training(done: int) -> None:
+                    _write_stage_state(run_dir, stage, "training", done)
+                    beat.set_phase(stage, "training", done)
 
                 def updated(iteration: int) -> None:
                     memory(iteration)
@@ -209,7 +220,7 @@ def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.E
                         trainer_config,
                         run_dir,
                         tables_for=tables_for,
-                        resume=(run_dir / RESUME_FILE).is_file(),
+                        resume=resuming,
                         stop=stop,
                         after_update=updated,
                         on_training=training,
@@ -218,6 +229,8 @@ def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.E
                     if not result.stopped:
                         _write_stage_state(run_dir, stage, "passed", trainer_config.iterations)
                     return result
+                except Level1InputError:
+                    raise
                 except Level1TrainError:
                     _write_stage_state(run_dir, stage, "failed", 0)
                     raise
