@@ -46,7 +46,9 @@ expected_mib() {
 	sim-2) echo 2688 ;;
 	sim-slow) echo 3136 ;;
 	unit) echo 2304 ;;
-	sim-slow-2) echo 3008 ;;
+	# The curriculum command test peaked at 2,988 MiB in one process with the CI malloc and thread settings; plus
+	# the pytest controller.
+	sim-slow-2) echo 3328 ;;
 	solve) echo 768 ;;
 	*) echo 0 ;;
 	esac

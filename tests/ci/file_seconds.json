@@ -7,6 +7,7 @@
   "tests/sim/test_calibrate.py": 127.39,
   "tests/sim/test_calibrate_fit.py": 144.95,
   "tests/sim/test_crouch.py": 58.4,
+  "tests/sim/test_curriculum_command.py": 205.0,
   "tests/sim/test_curriculum_run.py": 974.0,
   "tests/sim/test_curriculum_trainer.py": 87.88,
   "tests/sim/test_exam_compiled_reset.py": 23.63,
