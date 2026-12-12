@@ -20,11 +20,14 @@ class MemoryGate(unittest.TestCase):
         self.dir = pathlib.Path(tmp.name)
         self.log = self.dir / "log"
 
-    def launch(self, label: str, expected: int, limit: int = 1000, settle: str = "1") -> subprocess.Popen[str]:
+    def launch(
+        self, label: str, expected: int, limit: int = 1000, settle: str = "1", seconds: int = 100
+    ) -> subprocess.Popen[str]:
         env = {
             **os.environ,
             "MEMORY_GATE_DIR": str(self.dir / "gate"),
             "MEMORY_EXPECTED_MIB": str(expected),
+            "MEMORY_EXPECTED_SECONDS": str(seconds),
             "MEMORY_POD_LIMIT_MIB": str(limit),
             "MEMORY_CGROUP_DIR": str(self.dir),
             "MEMORY_GATE_SETTLE": settle,
@@ -46,6 +49,22 @@ class MemoryGate(unittest.TestCase):
         for p in (small, big):
             p.communicate(timeout=60)
         self.assertEqual(self.events(), ["start big", "end big", "start small", "end small"])
+
+    def test_the_longest_stage_goes_first_even_when_smaller(self) -> None:
+        # Budget is 800 MiB: 500 and 400 together do not fit; the smaller one is expected to run longer.
+        big = self.launch("big", 500, seconds=100)
+        long = self.launch("long", 400, seconds=900)
+        for p in (big, long):
+            p.communicate(timeout=60)
+        self.assertEqual(self.events(), ["start long", "end long", "start big", "end big"])
+
+    def test_unit_goes_before_a_longer_waiting_stage(self) -> None:
+        # Budget is 800 MiB: unit (300) and long (600) do not fit together; long runs longer but unit goes first.
+        long = self.launch("long", 600, seconds=900)
+        unit = self.launch("unit", 300, seconds=10)
+        for p in (long, unit):
+            p.communicate(timeout=60)
+        self.assertEqual(self.events(), ["start unit", "end unit", "start long", "end long"])
 
     def test_unit_goes_before_a_bigger_waiting_stage(self) -> None:
         # Budget is 800 MiB: unit (300) and big (600) do not fit together; big is bigger but unit goes first.
