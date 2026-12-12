@@ -51,6 +51,7 @@ from mapgen.sim import (
     bullet_damage,
     hullfield,
     jaxcache,
+    kit_values,
     ladders,
     level0guns,
     level0loadout,
@@ -268,6 +269,10 @@ class Level0Config:
     # With `guns` full: the share of episodes (0 to 1) whose gun starts with a clip drawn uniformly from 1 to the
     # magazine size (the bot's estimate starts right), so a bot meets an empty gun early in an episode.
     start_rounds: float = 0.0
+    # With `guns` aim or full: scale each round's kick by the weapon's `Recoil*FracByWeight` curves at the carried
+    # weight of the first stock class with `weapon` as its primary (`level0recoil.recoil_scale`: the base, movement,
+    # stance and max curves). Off: every recoil factor is 1 and the compiled programs are as they were.
+    recoil_by_weight: bool = False
     # Let the hull walk through a displacement flagged "no hull collision" (a player falls through it), as the game
     # does. Off: such a displacement counts as solid ground, as it always did. The default follows
     # `hullfield.HONOUR_NO_HULL_ENV`, so the training fields and the route links switch together.
@@ -1338,7 +1343,9 @@ def _gun_fields(config: Level0Config, key: jax.Array) -> dict[str, Any]:
         "gun_unlimited": jnp.full(config.batch, config.guns == "aim", jnp.bool_),
         "recoil": level0recoil.initial(config.batch),
         "recoil_table": level0recoil.table_of(
-            config.weapon, cycle=level0guns.learner_gun(config.weapon, config.gun).cycle
+            config.weapon,
+            cycle=level0guns.learner_gun(config.weapon, config.gun).cycle,
+            weight=kit_values.weapon_kit_weight(kit_values.load(), config.weapon) if config.recoil_by_weight else None,
         ),
     }
 
@@ -1753,7 +1760,13 @@ def _play_step(
             key=k_gun,
         )
         recoil, kick = level0recoil.after_shots(
-            state.recoil_table, state.recoil, shots, jax.random.fold_in(k_gun, 7), state.dt
+            state.recoil_table,
+            state.recoil,
+            shots,
+            jax.random.fold_in(k_gun, 7),
+            state.dt,
+            crouched=applied.crouch,
+            speed=jnp.linalg.norm(state.velocity),
         )
         learner = learner._replace(
             yaw=learner.yaw + kick[0], pitch=learner.pitch + kick[1], fired=learner.fired & (shots > 0)

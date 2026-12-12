@@ -1167,7 +1167,194 @@
       "team_key": "theater/player_templates/template_support_security/team"
     }
   },
-  "schema_version": 1,
+  "item_weights": {
+    "ins_chest_carrier": {
+      "file": "default_gear.theater",
+      "key": "theater/player_gear/ins_chest_carrier/gear_weight",
+      "value": 128
+    },
+    "ins_chest_rig": {
+      "file": "default_gear.theater",
+      "key": "theater/player_gear/ins_chest_rig/gear_weight",
+      "value": 64
+    },
+    "ins_heavy_armor": {
+      "file": "default_gear.theater",
+      "key": "theater/player_gear/ins_heavy_armor/gear_weight",
+      "value": 128
+    },
+    "ins_light_armor": {
+      "file": "default_gear.theater",
+      "key": "theater/player_gear/ins_light_armor/gear_weight",
+      "value": 64
+    },
+    "sec_chest_carrier": {
+      "file": "default_gear.theater",
+      "key": "theater/player_gear/sec_chest_carrier/gear_weight",
+      "value": 128
+    },
+    "sec_chest_rig": {
+      "file": "default_gear.theater",
+      "key": "theater/player_gear/sec_chest_rig/gear_weight",
+      "value": 64
+    },
+    "sec_heavy_armor": {
+      "file": "default_gear.theater",
+      "key": "theater/player_gear/sec_heavy_armor/gear_weight",
+      "value": 128
+    },
+    "sec_light_armor": {
+      "file": "default_gear.theater",
+      "key": "theater/player_gear/sec_light_armor/gear_weight",
+      "value": 64
+    },
+    "weapon_akm": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_akm/weapon_weight",
+      "value": 200
+    },
+    "weapon_aks74u": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_aks74u/weapon_weight",
+      "value": 128
+    },
+    "weapon_c4_clicker": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_c4_clicker/weapon_weight",
+      "value": 64
+    },
+    "weapon_c4_ied": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_c4_ied/weapon_weight",
+      "value": 64
+    },
+    "weapon_f1": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_f1/weapon_weight",
+      "value": 27
+    },
+    "weapon_fal": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_fal/weapon_weight",
+      "value": 220
+    },
+    "weapon_gurkha": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_gurkha/weapon_weight",
+      "value": 1
+    },
+    "weapon_kabar": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_kabar/weapon_weight",
+      "value": 1
+    },
+    "weapon_m14": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_m14/weapon_weight",
+      "value": 256
+    },
+    "weapon_m16a4": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_m16a4/weapon_weight",
+      "value": 160
+    },
+    "weapon_m18": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_m18/weapon_weight",
+      "value": 12
+    },
+    "weapon_m1a1": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_m1a1/weapon_weight",
+      "value": 128
+    },
+    "weapon_m249": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_m249/weapon_weight",
+      "value": 320
+    },
+    "weapon_m40a1": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_m40a1/weapon_weight",
+      "value": 320
+    },
+    "weapon_m4a1": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_m4a1/weapon_weight",
+      "value": 130
+    },
+    "weapon_m590": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_m590/weapon_weight",
+      "value": 160
+    },
+    "weapon_m67": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_m67/weapon_weight",
+      "value": 19
+    },
+    "weapon_m9": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_m9/weapon_weight",
+      "value": 64
+    },
+    "weapon_makarov": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_makarov/weapon_weight",
+      "value": 51
+    },
+    "weapon_mk18": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_mk18/weapon_weight",
+      "value": 130
+    },
+    "weapon_molotov": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_molotov/weapon_weight",
+      "value": 20
+    },
+    "weapon_mosin": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_mosin/weapon_weight",
+      "value": 320
+    },
+    "weapon_mp40": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_mp40/weapon_weight",
+      "value": 128
+    },
+    "weapon_mp5": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_mp5/weapon_weight",
+      "value": 128
+    },
+    "weapon_rpg7": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_rpg7/weapon_weight",
+      "value": 320
+    },
+    "weapon_rpk": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_rpk/weapon_weight",
+      "value": 320
+    },
+    "weapon_sks": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_sks/weapon_weight",
+      "value": 160
+    },
+    "weapon_toz": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_toz/weapon_weight",
+      "value": 160
+    },
+    "weapon_ump45": {
+      "file": "default_weapon.theater",
+      "key": "theater/weapons/weapon_ump45/weapon_weight",
+      "value": 128
+    }
+  },
+  "schema_version": 2,
   "theater_sha256": "20a058fcc09f7033589525757a34b98bfab0c15985c7161df79ee6dda6db2749",
   "weapons": {
     "weapon_akm": {
@@ -1311,6 +1498,81 @@
           2.775,
           3.225
         ]
+      },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbipodfracbyweight/0",
+        "value": 0.3
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.75
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+        "value": 1
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
       },
       "rounds_per_minute": {
         "file": "default_weapon.theater",
@@ -1460,6 +1722,81 @@
           2.325
         ]
       },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbipodfracbyweight/0",
+        "value": 0.3
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.75
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+        "value": 1
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
+      },
       "rounds_per_minute": {
         "file": "default_weapon.theater",
         "key": "theater/weapons/weapon_aks74u/rounds_per_minute",
@@ -1536,6 +1873,81 @@
         "file": "base_weapon.theater",
         "key": "theater/weapons/weapon_base/recoil/recoil_shot_reset_time",
         "value": 0.3
+      },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbipodfracbyweight/0",
+        "value": 0.3
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.75
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+        "value": 1
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
       }
     },
     "weapon_c4_ied": {
@@ -1608,6 +2020,81 @@
         "file": "base_weapon.theater",
         "key": "theater/weapons/weapon_base/recoil/recoil_shot_reset_time",
         "value": 0.3
+      },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbipodfracbyweight/0",
+        "value": 0.3
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.75
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+        "value": 1
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
       }
     },
     "weapon_f1": {
@@ -1680,6 +2167,81 @@
         "file": "base_weapon.theater",
         "key": "theater/weapons/weapon_base/recoil/recoil_shot_reset_time",
         "value": 0.3
+      },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbipodfracbyweight/0",
+        "value": 0.3
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.75
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+        "value": 1
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
       }
     },
     "weapon_fal": {
@@ -1823,6 +2385,81 @@
           3.225,
           3.6
         ]
+      },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_fal/recoil/recoilbipodfracbyweight/0",
+        "value": 0.36
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.75
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+        "value": 1
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
       },
       "rounds_per_minute": {
         "file": "default_weapon.theater",
@@ -1972,6 +2609,81 @@
           4.4
         ]
       },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m14/recoil/recoilbipodfracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.75
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+        "value": 1
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
+      },
       "rounds_per_minute": {
         "file": "default_weapon.theater",
         "key": "theater/weapons/weapon_m14/rounds_per_minute",
@@ -2120,6 +2832,81 @@
           2.175
         ]
       },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbipodfracbyweight/0",
+        "value": 0.3
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.75
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+        "value": 1
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
+      },
       "rounds_per_minute": {
         "file": "default_weapon.theater",
         "key": "theater/weapons/weapon_m16a4/rounds_per_minute",
@@ -2196,6 +2983,81 @@
         "file": "base_weapon.theater",
         "key": "theater/weapons/weapon_base/recoil/recoil_shot_reset_time",
         "value": 0.3
+      },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbipodfracbyweight/0",
+        "value": 0.3
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.75
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+        "value": 1
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
       }
     },
     "weapon_m1a1": {
@@ -2339,6 +3201,81 @@
           2.325,
           2.625
         ]
+      },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbipodfracbyweight/0",
+        "value": 0.3
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.75
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+        "value": 1
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
       },
       "rounds_per_minute": {
         "file": "default_weapon.theater",
@@ -2488,6 +3425,81 @@
           4.2
         ]
       },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m249/recoil/recoilbipodfracbyweight/0",
+        "value": 0.2
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m249/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.9
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_m249/recoil/recoilironsightfracbyweight/0",
+        "value": 0.8
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
+      },
       "rounds_per_minute": {
         "file": "default_weapon.theater",
         "key": "theater/weapons/weapon_m249/rounds_per_minute",
@@ -2625,6 +3637,81 @@
           5.5,
           6.4
         ]
+      },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbipodfracbyweight/0",
+        "value": 0.3
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.75
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+        "value": 1
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
       }
     },
     "weapon_m4a1": {
@@ -2768,6 +3855,81 @@
           2.55,
           2.85
         ]
+      },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbipodfracbyweight/0",
+        "value": 0.3
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.75
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+        "value": 1
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
       },
       "rounds_per_minute": {
         "file": "default_weapon.theater",
@@ -2916,6 +4078,81 @@
           9.75,
           10.5
         ]
+      },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbipodfracbyweight/0",
+        "value": 0.3
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.75
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+        "value": 1
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
       }
     },
     "weapon_m67": {
@@ -2988,6 +4225,81 @@
         "file": "base_weapon.theater",
         "key": "theater/weapons/weapon_base/recoil/recoil_shot_reset_time",
         "value": 0.3
+      },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbipodfracbyweight/0",
+        "value": 0.3
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.75
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+        "value": 1
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
       }
     },
     "weapon_mk18": {
@@ -3132,6 +4444,81 @@
           2.85
         ]
       },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbipodfracbyweight/0",
+        "value": 0.3
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.75
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+        "value": 1
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
+      },
       "rounds_per_minute": {
         "file": "default_weapon.theater",
         "key": "theater/weapons/weapon_mk18/rounds_per_minute",
@@ -3208,6 +4595,81 @@
         "file": "base_weapon.theater",
         "key": "theater/weapons/weapon_base/recoil/recoil_shot_reset_time",
         "value": 0.3
+      },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbipodfracbyweight/0",
+        "value": 0.3
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.75
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+        "value": 1
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
       }
     },
     "weapon_mosin": {
@@ -3341,6 +4803,81 @@
           5.5,
           6.4
         ]
+      },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbipodfracbyweight/0",
+        "value": 0.3
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.75
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+        "value": 1
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
       }
     },
     "weapon_mp40": {
@@ -3484,6 +5021,81 @@
           1.675,
           2.275
         ]
+      },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbipodfracbyweight/0",
+        "value": 0.3
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.75
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+        "value": 1
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
       },
       "rounds_per_minute": {
         "file": "default_weapon.theater",
@@ -3633,6 +5245,81 @@
           1.95
         ]
       },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbipodfracbyweight/0",
+        "value": 0.3
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.75
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+        "value": 1
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
+      },
       "rounds_per_minute": {
         "file": "default_weapon.theater",
         "key": "theater/weapons/weapon_mp5/rounds_per_minute",
@@ -3743,6 +5430,81 @@
           4,
           6
         ]
+      },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbipodfracbyweight/0",
+        "value": 0.3
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.75
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+        "value": 1
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
       }
     },
     "weapon_rpk": {
@@ -3886,6 +5648,81 @@
           2.925,
           3.375
         ]
+      },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpk/recoil/recoilbipodfracbyweight/0",
+        "value": 0.35
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpk/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.8
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "default_weapon.theater",
+        "key": "theater/weapons/weapon_rpk/recoil/recoilironsightfracbyweight/0",
+        "value": 1
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
       },
       "rounds_per_minute": {
         "file": "default_weapon.theater",
@@ -4035,6 +5872,81 @@
           3.45
         ]
       },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbipodfracbyweight/0",
+        "value": 0.3
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.75
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+        "value": 1
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
+      },
       "rounds_per_minute": {
         "file": "default_weapon.theater",
         "key": "theater/weapons/weapon_sks/rounds_per_minute",
@@ -4182,6 +6094,81 @@
           9.75,
           10.5
         ]
+      },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbipodfracbyweight/0",
+        "value": 0.3
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.75
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+        "value": 1
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
       }
     },
     "weapon_ump45": {
@@ -4325,6 +6312,81 @@
           1.725,
           2.175
         ]
+      },
+      "recoil/recoilbasefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/60",
+        "value": 1.01
+      },
+      "recoil/recoilbasefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbasefracbyweight/640",
+        "value": 0.97
+      },
+      "recoil/recoilbipodfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilbipodfracbyweight/0",
+        "value": 0.3
+      },
+      "recoil/recoilcrouchfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "value": 0.75
+      },
+      "recoil/recoilironsightfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+        "value": 1
+      },
+      "recoil/recoilleanfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/60",
+        "value": 1.2
+      },
+      "recoil/recoilleanfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilleanfracbyweight/640",
+        "value": 1.8
+      },
+      "recoil/recoillowstaminafracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/60",
+        "value": 1.4
+      },
+      "recoil/recoillowstaminafracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoillowstaminafracbyweight/640",
+        "value": 1.2
+      },
+      "recoil/recoilmaxfracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/60",
+        "value": 2
+      },
+      "recoil/recoilmaxfracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmaxfracbyweight/640",
+        "value": 2
+      },
+      "recoil/recoilmovefracbyweight/60": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/60",
+        "value": 1.6
+      },
+      "recoil/recoilmovefracbyweight/640": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilmovefracbyweight/640",
+        "value": 1.4
+      },
+      "recoil/recoilpronefracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilpronefracbyweight/0",
+        "value": 0.4
+      },
+      "recoil/recoilstandfracbyweight/0": {
+        "file": "base_weapon.theater",
+        "key": "theater/weapons/weapon_base/recoil/recoilstandfracbyweight/0",
+        "value": 1
       },
       "rounds_per_minute": {
         "file": "default_weapon.theater",
