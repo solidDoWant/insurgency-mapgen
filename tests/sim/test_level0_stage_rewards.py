@@ -166,3 +166,13 @@ def test_the_stop_and_aim_benchmark_reaches_its_goal_about_as_often_as_the_walke
     aimer = np.asarray(rollout(jax.random.key(6), config, aimexam.stop_and_aim_policy).info.reached[-1]).mean()
     assert walker > 0.5
     assert aimer >= walker - 0.15
+
+
+def test_the_trainer_scores_the_time_measures_with_the_step_length_of_its_env(tmp_path: Path) -> None:
+    trainer = _trainer(tmp_path / "dt")
+    played = rollout(jax.random.key(5), SMALL, scripted_policy)
+    base = trainer._score(played)
+    assert base["hits_per_visible_second"] > 0.0
+    trainer.env = replace(trainer.env, dt=trainer.env.dt * 2.0)
+    slower = trainer._score(played)
+    assert slower["hits_per_visible_second"] == pytest.approx(base["hits_per_visible_second"] / 2.0, rel=1e-3)

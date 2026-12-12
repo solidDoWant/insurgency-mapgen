@@ -1707,9 +1707,8 @@ class Trainer:
             env = exam_config(env, "mixed", c.exam_episodes)
         return level0env.rollout(jax.random.key(c.exam_seed), env, policy)
 
-    @staticmethod
-    def _score(played: level0env.Rollout) -> dict[str, float]:
-        result = level0env.scores(played)
+    def _score(self, played: level0env.Rollout) -> dict[str, float]:
+        result = level0env.scores(played, self.env.dt)
         result["return"] = float(np.mean(episode_returns(played)))
         return {name: round(value, 4) for name, value in sorted(result.items())}
 
