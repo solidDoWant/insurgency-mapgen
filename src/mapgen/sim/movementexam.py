@@ -31,7 +31,6 @@ from mapgen.sim import level0env, ranges
 from mapgen.sim.curriculum import (
     FALL_MARGIN,
     LADDER_MIN_EPISODES,
-    MIN_EPISODES,
     REACH_MARGIN,
     TERRAIN_KINDS,
     TIME_MARGIN,
@@ -249,7 +248,6 @@ __all__ = [
     "FALL_MARGIN",
     "LADDER_EXAM_SHARE",
     "LADDER_MIN_EPISODES",
-    "MIN_EPISODES",
     "REACH_MARGIN",
     "SCHEMA_VERSION",
     "TERRAIN_KINDS",

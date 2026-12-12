@@ -147,6 +147,32 @@ def test_a_stage_that_passes_and_stays_inside_the_spread_advances_from_its_best_
     assert two.starts == [checkpoint_path(tmp_path, 8).read_bytes()]
 
 
+@dataclass
+class FewEpisodes(Synthetic):
+    """A stage that scores well but plays 3 episodes of a kind its required rule needs 5 of."""
+
+    def exam(self, state: Any) -> dict[str, Any]:
+        exam = super().exam(state)
+        exam["holdout"]["policy"]["episodes_rare"] = 3.0
+        return exam
+
+
+def test_a_stage_blocked_by_too_few_episodes_of_a_required_rule_says_so(tmp_path: Path) -> None:
+    stage = replace(
+        _stage("one"),
+        rules=(
+            ExamRule("score", "value", THRESHOLD),
+            ExamRule("score", "value", THRESHOLD, count_key="episodes_rare", min_count=5, required=True),
+        ),
+    )
+    CurriculumTrainer(
+        tmp_path, {"one": FewEpisodes([0.9, 0.9, 0.9, 0.9, 0.9])}, stages=(stage,), checkpoint_every=EVERY
+    ).run()
+    entry = _status(tmp_path)["one"]
+    assert entry["state"] == "failed"
+    assert entry["result"].endswith("not enough rare episodes (3 of 5)")
+
+
 def test_a_spread_one_step_too_wide_is_not_a_plateau(tmp_path: Path) -> None:
     wide = tmp_path / "wide"
     one = Synthetic([1.0, 1.25] * 6, spread=0.249)
@@ -1088,6 +1114,30 @@ def test_ladder_rules_with_too_few_episodes_do_not_block_the_stage_without_ladde
     stage = movement_stage()
     assert stage.unmeasured_required(_ladder_exam({}, episodes=3.0)) == []
     assert stage.passes(_ladder_exam({"reach_rate_ladder": 0.0}, episodes=3.0), _LADDER_WARM)
+
+
+def _rule_json(stage: StageDeclaration) -> list[dict[str, Any]]:
+    rules: Any = stage.as_json()["rules"]
+    return list(rules)
+
+
+def test_a_stage_without_ladder_training_writes_no_ladder_floor_keys() -> None:
+    stage = movement_stage()
+    exam = _ladder_exam({}, episodes=0.0)
+    exam["holdout"]["policy"]["episodes_stairs"] = 0.0
+    for entry in stage.rule_results(exam, _LADDER_WARM):
+        assert "required" not in entry
+    assert all("min_count" not in r and "required" not in r for r in _rule_json(stage))
+
+
+def test_ladder_training_names_the_missing_ladder_episodes() -> None:
+    stage = movement_stage(ladder_training=True)
+    exam = _ladder_exam({}, episodes=11.0)
+    assert stage.unmeasured_required_reasons(exam) == ["not enough ladder episodes (11 of 64)"]
+    assert stage.unmeasured_required_reasons(_ladder_exam({}, episodes=64.0)) == []
+    results = stage.rule_results(exam, _LADDER_WARM)
+    assert [r["required"] for r in results if r["status"] == "not_measured"] == [True] * 3
+    assert {r["min_count"] for r in _rule_json(stage) if "min_count" in r} == {64}
 
 
 def test_ladder_training_leaves_a_ladder_with_too_few_episodes_not_measured() -> None:

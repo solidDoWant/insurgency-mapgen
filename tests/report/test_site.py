@@ -555,6 +555,20 @@ def test_headline_counts_unmeasured_rules_and_is_not_green() -> None:
     assert "not measured: time_ladder" in _movement_rows(html)["ladder rule"]
 
 
+def test_a_required_rule_below_its_episode_floor_reads_blocking_on_the_page() -> None:
+    decl = _movement_decl()
+    decl["rules"][-1] |= {"min_count": 64, "required": True}
+    exam = _movement_exam()
+    exam["holdout"]["policy"]["episodes_ladder"] = 63.0
+    html = site._rules_table(site._check(decl, exam, None), 1)
+    assert "blocks the pass, not measured: time_ladder" in _movement_rows(html)["ladder rule"]
+    assert 'class="score no"' in html
+    exam["holdout"]["policy"]["episodes_ladder"] = 64.0
+    exam["holdout"]["policy"]["time_ladder"] = 1.0
+    exam["holdout"]["scripted"]["time_ladder"] = 1.0
+    assert "not measured: time_ladder" not in site._rules_table(site._check(decl, exam, None), 1)
+
+
 def test_stage_charts_mark_where_cloning_hands_over_to_ppo(tmp_path: Path) -> None:
     rows = [
         {"stage": "level0-1-movement", "step": s, "phase": "bc" if s <= 4 else "ppo", "return": float(s)}

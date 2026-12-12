@@ -315,6 +315,17 @@ class StageDeclaration:
         """The metric keys of the required rules the exam has too few episodes for, sorted: the stage cannot pass."""
         return sorted(r.metric for r in self.rules if r.required and not r.unused and not r.measured(exam))
 
+    def unmeasured_required_reasons(self, exam: Mapping[str, Any]) -> list[str]:
+        """Why the stage cannot pass for want of episodes, one text per kind, such as
+        `not enough ladder episodes (11 of 64)`; empty when no required rule lacks episodes."""
+        reasons: dict[str, str] = {}
+        for rule in self.rules:
+            if rule.required and not rule.unused and not rule.measured(exam) and rule.count_key:
+                kind = rule.count_key.removeprefix("episodes_")
+                have = exam_score(exam, rule.split, "policy", rule.count_key) or 0
+                reasons[kind] = f"not enough {kind} episodes ({int(have)} of {rule.min_count})"
+        return [reasons[k] for k in sorted(reasons)]
+
     def not_used(self) -> list[str]:
         """The metric keys of the rules no map of the stage can judge, sorted."""
         return sorted(rule.metric for rule in self.rules if rule.unused)
@@ -373,7 +384,8 @@ class StageDeclaration:
                 entry["status"] = "not_used"
             elif not rule.measured(exam):
                 entry["status"] = "not_measured"
-                entry["required"] = rule.required
+                if rule.required:
+                    entry["required"] = True
             else:
                 achieved, tie = rule.assess(by_key, exam, warm)
                 flaw = rule.benchmark_flaw(by_key, exam) if rule.gate else None
@@ -410,6 +422,9 @@ class StageDeclaration:
                     "gate": r.gate,
                     "unused": r.unused,
                     "text": r.describe(by_key),
+                    # Only a rule with a floor above one episode, or one that blocks the pass, writes these keys.
+                    **({"min_count": r.min_count} if r.min_count > 1 else {}),
+                    **({"required": True} if r.required else {}),
                 }
                 for r in self.rules
             ],
@@ -497,7 +512,6 @@ _MOVEMENT_METRICS: Final = tuple(
 # ladder training is on (`Level0Config.ladder_training`); then they are ordinary rules that need
 # `LADDER_MIN_EPISODES` episodes of the kind: a ladder rate on a handful of episodes is inside the noise band.
 UNUSED_TERRAIN_KINDS: Final = ("ladder",)
-MIN_EPISODES: Final = 4  # a kind with fewer episodes cannot be judged
 LADDER_MIN_EPISODES: Final = 64  # the same for a ladder kind, which the exam samples on purpose (`movementexam`)
 
 
@@ -513,8 +527,8 @@ def _movement_rules(ladder_training: bool) -> tuple[ExamRule, ...]:
             count_key=f"episodes_{kind}",
             gate=not unused(kind),
             unused=unused(kind),
-            min_count=LADDER_MIN_EPISODES if kind in UNUSED_TERRAIN_KINDS else 1,
-            required=kind in UNUSED_TERRAIN_KINDS,
+            min_count=LADDER_MIN_EPISODES if kind in UNUSED_TERRAIN_KINDS and ladder_training else 1,
+            required=kind in UNUSED_TERRAIN_KINDS and ladder_training,
         )
         for kind in TERRAIN_KINDS
         for name, margin in (("reach_rate", -REACH_MARGIN), ("time", -TIME_MARGIN), ("fall_rate", -FALL_MARGIN))
