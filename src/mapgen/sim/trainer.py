@@ -757,6 +757,15 @@ def _episode_ends(lengths: Any, rewards: Any, gamma: float, steps: int | None) -
     return valid, jnp.where(valid, rewards, 0.0), jnp.where(at == lengths[None, :] - 1, 0.0, gamma)
 
 
+def add_counts(total: Any, more: Any) -> Any:
+    """`total + more` where either may be a device array; a host zero is skipped so the sum makes no transfer."""
+    if isinstance(total, int) and total == 0:
+        return more
+    if isinstance(more, int) and more == 0:
+        return total
+    return total + more
+
+
 def episode_returns(played: level0env.Rollout, dtype: Any = None) -> Any:
     """The summed reward of each episode over its own steps only (the steps after its limit earn nothing)."""
     rewards = np.asarray(played.rewards, dtype)
@@ -1563,7 +1572,7 @@ class Trainer:
                     self._ppo_compiled = True
                     trim_heap()  # the compile above has just finished: its garbage is the largest free block
                 played += n * self.env.batch
-                self.samples_played += int(logged.pop("samples"))
+                self.samples_played = add_counts(self.samples_played, logged["samples"])  # stays on the device
             state = _State(params, opt_state, state.step + n)
             count -= n
         return state, logged, played
@@ -1876,7 +1885,7 @@ class Trainer:
         self._write_replay(state, played)
         self._write_light(state, played)
 
-    def _log(self, state: _State, logged: dict[str, Any], rate: tuple[float, int] | None = None) -> None:
+    def _log(self, state: _State, logged: dict[str, Any], rate: tuple[float, Any] | None = None) -> None:
         """Append the logged numbers of `state`; `rate` is the wall time and the samples since the last line."""
         c = self.config
         usage = device_usage()  # read while the device still runs the queued steps
@@ -1885,14 +1894,14 @@ class Trainer:
             "stage": self._stage_name(),
             "phase": "bc" if state.step <= c.bc_steps else "ppo",
         }
-        line.update({name: round(float(value), 6) for name, value in logged.items()})
+        line.update({name: round(float(value), 6) for name, value in logged.items() if name != "samples"})
         if state.step > c.bc_steps:
             iterations = state.step - c.bc_steps
             line["episodes"] = iterations * c.rollout_episodes
             line["env_steps"] = iterations * c.rollout_episodes * self.env.steps
         timing: dict[str, Any] = dict(usage)
-        if rate is not None and rate[1] > 0:
-            timing["samples_per_second"] = round(rate[1] / max(rate[0], 1e-9), 1)
+        if rate is not None and (counted := int(rate[1])) > 0:  # the one host read of the samples
+            timing["samples_per_second"] = round(counted / max(rate[0], 1e-9), 1)
         write_log_line(self.run_dir, line, timing)
 
     def _write_run_info(self) -> None:
@@ -1928,7 +1937,7 @@ class Trainer:
             state, logged, played = self.train_steps(state, base, count)
             done += count
             episodes += played
-            samples += self.samples_played
+            samples = add_counts(samples, self.samples_played)
             if state.step % c.log_every == 0 or state.step in {c.bc_steps, steps}:
                 self._log(state, logged, (time.monotonic() - last, samples))
                 last, samples = time.monotonic(), 0

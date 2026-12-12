@@ -156,7 +156,7 @@ def profile(config: TrainConfig, steps: int, *, one_call_per_step: bool = False)
     with _phase("timing: checkpoint bytes"):
         parts["checkpoint_bytes"] = _seconds(lambda: trainer.state_bytes(state), max(1, steps // 10))
     parts["advantages_and_updates"] = max(parts.pop("iteration") - parts["rollout"], 0.0)
-    samples = config.rollout_episodes * trainer.env.steps
+    samples = int(logged["samples"])  # the steps inside each episode's own limit, not the padded ones
     return {
         "rollout_episodes": config.rollout_episodes,
         "seconds_per_part": {name: round(value, 6) for name, value in sorted(parts.items())},

@@ -83,7 +83,15 @@ from mapgen.sim.curriculum import (
 )
 from mapgen.sim.heartbeat import Heartbeat, write_bytes_atomic
 from mapgen.sim.jaxcache import compiles_so_far
-from mapgen.sim.trainer import TIMING_NAME, Trainer, device_usage, release_compiled_memory, trim_heap, write_log_line
+from mapgen.sim.trainer import (
+    TIMING_NAME,
+    Trainer,
+    add_counts,
+    device_usage,
+    release_compiled_memory,
+    trim_heap,
+    write_log_line,
+)
 
 CURRICULUM_NAME: Final = "curriculum.json"
 STAGES_NAME: Final = "stages.json"
@@ -510,7 +518,7 @@ class CurriculumTrainer:
         line: dict[str, Any] = {"step": step, "stage": decl.name, "phase": phase}
         if self._episodes:
             line["episodes"] = self._episodes
-        line.update({name: round(float(value), 6) for name, value in logged.items()})
+        line.update({name: round(float(value), 6) for name, value in logged.items() if name != "samples"})
         # The exam's training-split scores of the declared metrics, so the stage page can draw them. They get their
         # own keys: the exam plays the greedy policy, so its numbers must never replace the training rollout's.
         for metric in decl.metrics:
@@ -624,7 +632,7 @@ class CurriculumTrainer:
             self._log_timing(decl, step + count, "after_checkpoint", seconds=time.monotonic() - began, steps=count)
             self._after_checkpoint = False
         self._episodes += getattr(env, "episodes", 0)
-        self._samples += getattr(env, "samples", 0)
+        self._samples = add_counts(self._samples, getattr(env, "samples", 0))
         return state, count
 
     def _begin(
