@@ -471,6 +471,9 @@ class JaxBatch:
             # Published by the engagement model for the policies' fire perception: the agent each agent fired
             # at this tick, or -1.
             "fired_at": np.full((rounds, count), -1, dtype=np.int32),
+            # Published by the engagement model: row s, column j is true when a round of agent s reached agent j
+            # this tick.
+            "reached": np.zeros((rounds, count, count), dtype=bool),
         }
         self.hook_state: list[State] = [h.setup(self) if isinstance(h, JaxHook) else {} for h in self.hooks]
         self._jit_place = self._tick_fn("place", lambda: self._place, 0)
@@ -1859,7 +1862,7 @@ class JaxEngagement:
         if self._guns is None:
             alive = core["alive"] & ~hits
             after["kills"] = own["kills"] + self._kills_of(direct, core["alive"], alive)
-            return {**core, "alive": alive}, after
+            return {**core, "alive": alive, "reached": direct}, after
         fired = has & ~core["round_over"]
         stray, mates = self._stray(
             core,
@@ -1885,6 +1888,7 @@ class JaxEngagement:
             **core,
             "alive": alive,
             "friendly_kills": core["friendly_kills"] + killed,
+            "reached": direct | strays,
         }, after
 
     def _bullet_hits(

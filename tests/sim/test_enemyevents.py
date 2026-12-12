@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim.core import TICK
-from mapgen.sim.enemyevents import DEATH, HIT, RELOAD, SHOT, EnemyEvents, notice_chance, roughly
+from mapgen.sim.enemyevents import DEATH, HIT, RELOAD, SHOT, TRACKER_STREAM, EnemyEvents, notice_chance, roughly
 from mapgen.sim.level1env import LEARNER_TEAM
 from tests.sim.test_level1_combat import _env
 from tests.sim.test_observation_sources import _bytes, _hide_changes
@@ -112,15 +112,19 @@ def test_the_same_seed_notices_the_same_hits() -> None:
 
 
 def test_the_enemys_shots_in_sight_make_a_burst_that_a_pause_ends() -> None:
-    events = _events()
-    for tick in (10, 11, 12):
-        _tick(events, tick, shots=_shots(1, 2))
-    ago, known, count = events.reading(13)
-    assert known[:, 0, 0, SHOT].all()
-    assert np.allclose(ago[:, 0, 0, SHOT], TICK)
-    assert (count == 5).all()
-    _tick(events, 40, shots=_shots(1, 1))
-    assert (events.reading(40)[2] == 1).all()
+    first_burst = after_pause = 0
+    for seed in range(30):
+        events = _events(seed)
+        for tick in (10, 11, 12):
+            _tick(events, tick, shots=_shots(1, 2))
+        first_burst += int(events.reading(13)[1][0, 0, 0, SHOT])
+        _tick(events, 40, shots=_shots(1, 1))
+        if events.at[0, 0, 0, SHOT] == 40:
+            # The pause ended the burst, so only the round of this tick is counted.
+            assert events.reading(40)[2][0, 0, 0] == 1
+            after_pause += 1
+    assert first_burst > 0
+    assert after_pause > 0
 
 
 def test_an_enemys_shots_out_of_sight_are_not_attached_to_it() -> None:
@@ -168,6 +172,63 @@ def test_what_a_player_noticed_does_not_change_when_the_enemys_hidden_health_and
     plain, changed = _env(1), _env(1)
     for env in (plain, changed):
         env._events[LEARNER_TEAM].at[:, 0, 0, HIT] = 0
+    for env in (plain, changed):
+        env.step(None)
     before = _bytes(plain.observation())
     _hide_changes(changed)
     assert _bytes(changed.observation()) == before
+
+
+def test_a_seen_shot_is_noticed_by_chance_that_falls_with_range_and_halves_behind_cover() -> None:
+    def rate(metres: float, covered: bool) -> float:
+        total = 0
+        for seed in range(600):
+            events = EnemyEvents(2, [0], [1], seed)
+            positions = np.zeros((2, 2, 3))
+            positions[:, 1, 0] = metres * UNITS_PER_METRE
+            events.update(
+                3,
+                shots=_shots(1),
+                reloading=np.zeros((2, 2), bool),
+                hurt=np.zeros((2, 2), bool),
+                died=np.zeros((2, 2), bool),
+                sight=np.ones((2, 1, 1), bool),
+                positions=positions,
+                covered=np.full((2, 1, 1), covered),
+            )
+            total += int(events.reading(3)[1][..., SHOT].sum())
+        return total / (600 * 2)
+
+    assert rate(5.0, False) == pytest.approx(0.95, abs=0.04)
+    assert rate(60.0, False) == pytest.approx(0.6, abs=0.04)
+    assert rate(5.0, True) == pytest.approx(0.475, abs=0.04)
+
+
+def test_a_teammates_hit_on_a_tick_the_observer_also_fired_is_not_the_observers_hit() -> None:
+    reached = np.zeros((2, 2, 2), bool)  # agent 0 (the observer) missed; nobody else of its team is in the batch
+    events = _events()
+    _tick(events, 10, shots=_shots(0), hurt=np.ones((2, 2), bool), reached=reached)
+    assert not events.reading(10)[1][..., HIT].any()
+    reached[:, 0, 1] = True
+    noticed = 0
+    for seed in range(20):
+        events = EnemyEvents(2, [0], [1], seed)
+        _tick(events, 10, shots=_shots(0), hurt=np.ones((2, 2), bool), reached=reached)
+        noticed += int(events.reading(10)[1][..., HIT].sum())
+    assert noticed > 0
+
+
+def test_the_trackers_and_the_team_channel_draw_from_different_streams_for_one_seed_and_tick() -> None:
+    def draw(entropy: list[int]) -> Any:
+        return np.random.default_rng(np.random.SeedSequence(entropy)).random(8)
+
+    seed, tick = 5, 7
+    team_channel = draw([seed, 3, LEARNER_TEAM, tick])
+    first, second = draw([seed, TRACKER_STREAM, 0, tick]), draw([seed, TRACKER_STREAM, 1, tick])
+    assert not np.allclose(team_channel, first)
+    assert not np.allclose(first, second)
+    a, b = EnemyEvents(2, [0], [1], 5, stream=0), EnemyEvents(2, [0], [1], 5, stream=1)
+    for events in (a, b):
+        for tick in range(40):
+            _tick(events, tick, metres=40.0, shots=_shots(0), hurt=np.ones((2, 2), bool))
+    assert a.at.tobytes() != b.at.tobytes()
