@@ -132,10 +132,16 @@ class Level1Config:
     # The rows of the area set in the observation (`Observation.area_features`); 0 gives none. The static columns
     # come from a cache built once per map, the dynamic ones are computed at each observation.
     area_rows: int = 0
+    # The bullet-damage switch: rounds hit by hit group and take read health, and a learned agent aims at the hit
+    # group its level-0 output names (`mapgen.sim.jaxmotor.IntentArrays.aim_group`); a scripted bot keeps the chest.
+    # Needs `combat`. Off, the engagement is the calibrated kill chance.
+    bullet_damage: bool = False
 
     def __post_init__(self) -> None:
         if self.learners < 1 or self.opponents_count < 1 or self.rounds < 1:
             raise Level1EnvError("learners, opponents_count and rounds must each be at least 1")
+        if self.bullet_damage and not self.combat:
+            raise Level1EnvError("bullet damage needs combat")
         if self.area_rows < 0:
             raise Level1EnvError("area_rows must be at least 0")
         if not self.episode_seconds >= DECISION_STEP:
@@ -380,6 +386,7 @@ class Level1Env:
             reactions=reactions,
             guns=kit_guns(weapons, weapon_spread=config.weapon_spread) if config.combat else None,
             health_noise=config.health_noise,
+            bullet_weapons=weapons if config.bullet_damage else None,
         )
         hooks.append(self._engagement)
         self._areas = area_features(self.sim_map) if config.area_rows > 0 else None

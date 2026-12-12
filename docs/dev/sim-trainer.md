@@ -496,3 +496,7 @@ The landing point is the view, plus the target's aim error (for a bot that turns
 ## Target health (level 0)
 
 `Level0Config.target_health` (default `False`) gives the level-0 target health. Off, the state, the steps and every output are as before. On, the learner's motor runs with `jaxmotor.hit_model(config.weapon, armour=config.target_armour)`, and the target starts each episode with `bullet_damage.FULL_HEALTH`. Each step the learner's round hits (the existing hit test), the target loses the motor's damage for that round. At 0 or less the target is dead: `has_target` turns false, so it is not in sight, not exposed, not shot at and not counted, and a gun no longer sees an enemy (a reload then is not a reload in sight). The health lives in `Level0State.target_health` and never enters the observation. The reward and the exams are unchanged.
+
+## Learned aim on the bullet-damage path (level 1)
+
+`Level1Config.bullet_damage` (off by default, needs `combat`) builds the level-1 engagement with the bullet-damage switch. Off, level 1 is as before. On, a round is a hit test on a hit group and takes read health. A learned agent says which group it aims at with the level-0 output `IntentArrays.aim_group` (an index into `bullet_damage.HIT_GROUPS`). `jaxmotor.command` passes it to `TeamOrders.aim_group`, and `JaxPolicies` keeps it until the next decision as the core state `aim_request`. `JaxEngagement` aims each round at that group. An agent whose orders carry no `aim_group` (every scripted bot) keeps the chest.
