@@ -103,9 +103,11 @@ class Level1TrainConfig:
     bc_learning_rate: float = 1e-3
     # The warm start is good enough when its win rate against the scripted policy is within `warm_band` of
     # `warm_target`. It is checked after every `bc_epochs` epochs, over `warm_games` games; cloning goes on until
-    # `bc_max_epochs`, and the run stops there if the band was not reached.
+    # `bc_max_epochs` (a multiple of `bc_epochs`), and the run stops there if the band was not reached. 400 games
+    # give a standard error of 0.025 at a win rate of 0.5, so the default band of 0.05 is two standard errors wide;
+    # a policy at exactly 0.5 fails a check about 4% of the time.
     bc_max_epochs: int = 100
-    warm_games: int = 32
+    warm_games: int = 400
     warm_target: float = 0.5
     warm_band: float = 0.05
     # PPO: `iterations` rounds of `episodes_per_iteration` groups against the league, one update after each.
@@ -128,8 +130,10 @@ class Level1TrainConfig:
             raise Level1TrainError("bc_groups, bc_epochs and ppo_epochs must each be at least 1")
         if not 0.0 <= self.gamma <= 1.0 or not 0.0 <= self.gae_lambda <= 1.0:
             raise Level1TrainError("gamma and gae_lambda must be in [0, 1]")
-        if self.bc_max_epochs < self.bc_epochs or self.warm_games < 1:
-            raise Level1TrainError("bc_max_epochs must be at least bc_epochs and warm_games at least 1")
+        if self.bc_max_epochs < self.bc_epochs or self.bc_max_epochs % self.bc_epochs or self.warm_games < 1:
+            raise Level1TrainError(
+                "bc_max_epochs must be a multiple of bc_epochs (at least one) and warm_games at least 1"
+            )
         if not 0.0 <= self.warm_target <= 1.0 or self.warm_band < 0.0:
             raise Level1TrainError("warm_target must be in [0, 1] and warm_band at least 0")
 
@@ -636,11 +640,9 @@ class _Trainer:
                 self.params, state, logged = _update(self.net, _bc_loss, optimizer, cfg, self.params, state, jb)
                 self.record({"phase": "bc", "step": epoch, **{k: float(v) for k, v in logged.items()}})
             begin = epoch = (begin // cfg.bc_epochs + 1) * cfg.bc_epochs
-            rate = self.warm_win_rate(regions, tables_for, settings)
+            rate, games = self.warm_win_rate(regions, tables_for, settings)
             ready = warm_start_ready(rate, cfg.warm_target, cfg.warm_band)
-            self.record(
-                {"phase": "warm_check", "step": epoch, "win_rate": rate, "games": cfg.warm_games, "ready": ready}
-            )
+            self.record({"phase": "warm_check", "step": epoch, "win_rate": rate, "games": games, "ready": ready})
             if ready:
                 break
             if epoch >= cfg.bc_max_epochs:
@@ -652,8 +654,11 @@ class _Trainer:
         self.bc_epoch, self.warm_started = 0, True
         return True
 
-    def warm_win_rate(self, regions: Sequence[SimMap], tables_for: TablesFor, settings: GameSettings) -> float:
-        """The win rate of the warm start against the scripted policy on the training regions."""
+    def warm_win_rate(
+        self, regions: Sequence[SimMap], tables_for: TablesFor, settings: GameSettings
+    ) -> tuple[float, int]:
+        """The win rate of the warm start against the scripted policy on the training regions, and the games
+        played (whole groups of rounds, so possibly more than `warm_games`)."""
         cell = play_cell(
             regions,
             self.level1,
@@ -665,7 +670,7 @@ class _Trainer:
             seed=self.cfg.seed + 4,
             tables_for=tables_for,
         )
-        return float(cell["win_rate"])
+        return float(cell["win_rate"]), int(cell["games"])
 
     def warm_summary(self) -> dict[str, Any]:
         """The last warm-start check, from the metrics: the win rate, its games and the epochs cloned."""

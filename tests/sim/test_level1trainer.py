@@ -52,7 +52,7 @@ CONFIG = Level1TrainConfig(
     bc_groups=2,
     bc_epochs=30,
     bc_max_epochs=60,
-    warm_games=2,
+    warm_games=3,
     warm_band=0.5,
     iterations=2,
     episodes_per_iteration=2,
@@ -326,9 +326,9 @@ def test_the_warm_start_is_ready_only_inside_the_band(rate: float, ready: bool) 
 def _rates(monkeypatch: pytest.MonkeyPatch, rates: list[float]) -> list[int]:
     asked: list[int] = []
 
-    def fake(self: _Trainer, *_args: Any) -> float:
+    def fake(self: _Trainer, *_args: Any) -> tuple[float, int]:
         asked.append(len(asked))
-        return rates[len(asked) - 1]
+        return rates[len(asked) - 1], 4
 
     monkeypatch.setattr(_Trainer, "warm_win_rate", fake)
     return asked
@@ -344,7 +344,7 @@ def test_cloning_goes_on_until_the_win_rate_is_inside_the_band(tmp_path: Path, m
     checks = [x for x in lines if x["phase"] == "warm_check"]
     assert [(x["step"], x["win_rate"], x["ready"]) for x in checks] == [(30, 0.9, False), (60, 0.52, True)]
     summary = json.loads((tmp_path / "level1_train.json").read_text())
-    assert summary["warm_start"] == {"bc_epochs": 60, "games": 2, "win_rate": 0.52}
+    assert summary["warm_start"] == {"bc_epochs": 60, "games": 4, "win_rate": 0.52}
     assert any(x["phase"] == "ppo" for x in lines)
 
 
@@ -362,7 +362,38 @@ def test_a_warm_start_that_never_reaches_the_band_stops_the_run(
 def test_a_short_run_records_the_warm_start_win_rate(runs: tuple[Path, Path]) -> None:
     checks = [x for x in _lines(runs[0]) if x["phase"] == "warm_check"]
     assert len(checks) == 1
-    assert checks[0]["games"] == CONFIG.warm_games
+    # 3 games round up to two whole groups of 2 rounds
+    assert checks[0]["games"] == 4
     assert 0.0 <= checks[0]["win_rate"] <= 1.0
     summary = json.loads((runs[0] / "level1_train.json").read_text())
     assert summary["warm_start"]["win_rate"] == checks[0]["win_rate"]
+
+
+def test_a_cloning_limit_that_is_not_a_multiple_of_the_check_interval_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(Level1TrainError, match="multiple"):
+        _train(LEVEL1, replace(CONFIG, bc_epochs=20, bc_max_epochs=50), tmp_path)
+
+
+def test_the_default_band_is_at_least_two_standard_errors_wide() -> None:
+    config = Level1TrainConfig()
+    error = (config.warm_target * (1 - config.warm_target) / config.warm_games) ** 0.5
+    assert config.warm_band >= 2 * error - 1e-9
+
+
+def test_a_run_resumed_after_a_failed_check_ends_in_the_state_of_an_unbroken_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = replace(CONFIG, warm_band=0.05, bc_max_epochs=90, iterations=1)
+    _rates(monkeypatch, [0.9, 0.52])
+    whole = tmp_path / "whole"
+    _train(LEVEL1, config, whole)
+    _rates(monkeypatch, [0.9])
+    broken = tmp_path / "broken"
+    # Stop just after the first check failed (30 epochs cloned, then the check, then 5 more epochs).
+    stopped = train([_sim()], LEVEL1, config, broken, tables_for=lambda _m: _tables(), stop=_StopAfter(35))
+    assert stopped.stopped
+    assert [x["ready"] for x in _lines(broken) if x["phase"] == "warm_check"] == [False]
+    _rates(monkeypatch, [0.52])
+    train([_sim()], LEVEL1, config, broken, tables_for=lambda _m: _tables(), resume=True)
+    for name in ("checkpoints/warm_start.msgpack", "metrics.jsonl", "resume.msgpack", "level1_train.json"):
+        assert (broken / name).read_bytes() == (whole / name).read_bytes(), name
