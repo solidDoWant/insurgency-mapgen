@@ -920,7 +920,7 @@ def _learning(run: Run, state: str, metrics: dict[str, Any], rows: list[dict[str
     for key, metric in metrics.items():
         info = help_for(key)
         name_ = info.variant_label if info else str(metric["label"])
-        points = tuple((float(r["step"]), float(r[key])) for r in rows if base._is_number(r.get(key)))
+        points = _train_points(rows, key)
         exam_points = tuple(
             (float(e["step"]), v)
             for e in _exams_of(run, stage)
@@ -930,6 +930,12 @@ def _learning(run: Run, state: str, metrics: dict[str, Any], rows: list[dict[str
             unfilled.append((name_, _no_training_reason(run, state, rows)))
             continue
         title = f"{name_} {_trend([p[1] for p in (points or exam_points)], metric['better'])}"
+        if key == "return" and points:
+            title += (
+                " (training: own-stage episodes, sampled actions)"
+                if _has_own_return(rows)
+                else " (training: whole batch, older run)"
+            )
         chart = line_chart(
             title,
             [Series("train", points, bad=_bad(_marks(run, stage, key))), Series("exam", exam_points)],
@@ -951,6 +957,17 @@ def _learning(run: Run, state: str, metrics: dict[str, Any], rows: list[dict[str
         learn.append(f'<div class="metric-group">{head}<div class="charts">{"".join(charts_)}</div></div>')
     learn.append(_empty_group(unfilled))
     return "".join(learn)
+
+
+def _has_own_return(rows: list[dict[str, Any]]) -> bool:
+    return any(base._is_number(r.get("own_return")) for r in rows)
+
+
+def _train_points(rows: list[dict[str, Any]], key: str) -> tuple[tuple[float, float], ...]:
+    """The training curve of `key`. The training return is drawn from `own_return` (the stage's own episodes, the
+    exam's reward); a run that has none draws the whole-batch `return`."""
+    column = "own_return" if key == "return" and _has_own_return(rows) else key
+    return tuple((float(r["step"]), float(r[column])) for r in rows if base._is_number(r.get(column)))
 
 
 def _regression_list(run: Run, name: str) -> str:
