@@ -30,6 +30,10 @@ export TMPDIR=$lock_dir RUST_LOG=${RUST_LOG:-uv=info}
 # and the install are printed on their own lines, so a log shows which one is slow.
 install_lock="$(uv cache dir)/ci-sync.lock"
 mkdir -p "$(dirname "$install_lock")"
+# The compile caches of every stage live beside uv's cache, so the log names the file system that holds it:
+# a tmpfs would count them against the pod's memory.
+cache_fs=$(stat -f -c %T "$(uv cache dir)" 2>/dev/null || echo unknown)
+echo "uv-sync: cache $(uv cache dir) is on a $cache_fs file system: $(df -Pk "$(uv cache dir)" 2>/dev/null | awk 'NR == 2 { printf "%.1f GiB, %.1f GiB used", $2 / 1048576, $3 / 1048576 }')" >&2
 python3 -c '
 import fcntl, subprocess, sys, time
 start = time.monotonic()
