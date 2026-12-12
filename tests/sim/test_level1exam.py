@@ -227,48 +227,36 @@ def test_the_exam_reports_each_sides_win_share_per_region_and_goal_pair() -> Non
     for pair, cell in balance.items():
         goals = pair.split(" vs ")
         assert sorted(cell) == sorted([*goals, "draw", "rounds"])
-        assert cell["rounds"] == 24
+        assert cell["rounds"] == 12
         assert abs(cell[goals[0]] + cell[goals[1]] + cell["draw"] - 1.0) < 1e-9
 
 
-def test_the_setup_balance_counts_the_side_that_won(monkeypatch: pytest.MonkeyPatch) -> None:
-    def first_goal_wins(*args: Any, **kwargs: Any) -> Any:
-        config = args[1]
-        ones = np.ones(config.rounds)
-        return ones, ones, ones
-
-    monkeypatch.setattr(level1exam, "play_group", first_goal_wins)
-    scripted = level1exam.scripted_benchmark
-    report = _load(_run(scripted, scripted, scripted, 6, 6))
-    cell = report["setup_balance"][_sim().map_name]["take vs hold"]
-    # Each pair is played with either goal first, so a win for whoever is first is an even split.
-    assert cell["take"] == 0.5
-    assert cell["hold"] == 0.5
-    assert cell["draw"] == 0.0
-
-
-def test_the_setup_balance_plays_each_setup_again_with_the_goals_on_the_other_seats(
+def test_the_setup_balance_simulates_each_setup_once_and_credits_the_goal_that_won(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    seen: list[tuple[Any, Any, int]] = []
+    calls: list[tuple[Any, ...]] = []
 
-    def record(*args: Any, **kwargs: Any) -> Any:
-        sim_map, config, _, _, tasks, _, seed = args[:7]
-        seen.append((sim_map.map_name, tasks, seed))
-        zeros = np.zeros(config.rounds)
-        return np.full(config.rounds, 0.5), zeros, zeros
+    def stub(sim_map: Any, config: Level1Config, policy: Any, tasks: Any, *rest: Any) -> Any:
+        calls.append((sim_map.map_name, tasks, rest[1]))
 
-    monkeypatch.setattr(level1exam, "play_group", record)
+        def seat_zero_score(order: Any) -> Any:
+            # Seat 0 wins only when its goal is "take".
+            return np.full(config.rounds, 1.0 if order[0].kind == "take" else 0.0)
+
+        return seat_zero_score(tasks), seat_zero_score((tasks[1], tasks[0]))
+
+    monkeypatch.setattr(level1exam, "play_group", _lopsided_games)
+    monkeypatch.setattr(level1exam, "play_setup", stub)
     scripted = level1exam.scripted_benchmark
-    _run(scripted, scripted, scripted, 6, 6)
-    # The exam's own cells are in `seen` too; the balance calls are the last ones.
-    balance_calls = seen[-12:]
-    assert len(balance_calls) == 12
-    for first, second in zip(balance_calls[0::2], balance_calls[1::2], strict=True):
-        assert first[0] == second[0]
-        assert first[2] == second[2]
-        assert first[1][0] != first[1][1]
-        assert second[1] == (first[1][1], first[1][0])
+    report = _load(_run(scripted, scripted, scripted, 6, 6))
+    balance = report["setup_balance"][_sim().map_name]
+    assert balance["take vs hold"]["take"] == 1.0
+    assert balance["leave vs take"]["take"] == 1.0
+    assert balance["move vs hold"]["hold"] == 0.5
+    # Six groups of six rounds, each simulated once, however many ways it is scored.
+    assert len(calls) == 6
+    assert len({c[2] for c in calls}) == 6
+    assert sum(cell["rounds"] for cell in balance.values()) == 36
 
 
 def _lopsided_games(  # noqa: PLR0917

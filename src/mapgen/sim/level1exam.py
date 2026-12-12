@@ -225,13 +225,16 @@ class Outcome:
         for side, mask in enumerate((mine, ~mine)):
             self.took[side] |= goal_done("take", area, ids, alive, mask)
 
-    def scores(self) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]:
-        """The learner's score of each round (1, 0.5, 0), and its kills and deaths."""
+    def scores(
+        self, tasks: tuple[Task, Task] | None = None
+    ) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+        """The learner's score of each round (1, 0.5, 0), and its kills and deaths. `tasks` scores the same rounds
+        with other goals on the two teams (the first team's goal first); the default is the goals of the game."""
         batch = self.env.batch
         mine = batch.team == LEARNER_TEAM
         ids, alive = np.asarray(batch.area_ids), np.asarray(batch.state["alive"])
         done = []
-        for side, (task, mask) in enumerate(zip(self.tasks, (mine, ~mine), strict=True)):
+        for side, (task, mask) in enumerate(zip(tasks or self.tasks, (mine, ~mine), strict=True)):
             if task.kind == "hold":
                 done.append(~self.took[1 - side] & (alive & mask).any(axis=1))
             else:
@@ -259,6 +262,42 @@ def play_group(  # noqa: PLR0917
 
     `tasks` are the goals of the first and the second seat. The learner sits in the first seat; with `swapped` the
     two policies change seats, so the learner has the second seat's goal and team."""
+    outcome = _simulate(sim_map, config, learner, other, tasks, episode, seed, tables, observed, swapped)
+    score, kills, deaths = outcome.scores()
+    if swapped:
+        return 1.0 - score, deaths, kills
+    return score, kills, deaths
+
+
+def play_setup(  # noqa: PLR0917
+    sim_map: SimMap,
+    config: Level1Config,
+    policy: PolicyFactory,
+    tasks: tuple[Task, Task],
+    episode: Level1Episode,
+    seed: int,
+    tables: ExplosiveTables | None = None,
+) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+    """One simulated group of `policy` on both seats, scored twice: the first seat's score of each round with
+    `tasks` as the goals, and with the goals on the other teams. The teams keep their seats and moves; only the
+    goals change sides."""
+    outcome = _simulate(sim_map, config, policy, policy, tasks, episode, seed, tables, None, False)
+    return outcome.scores(tasks)[0], outcome.scores((tasks[1], tasks[0]))[0]
+
+
+def _simulate(  # noqa: PLR0917
+    sim_map: SimMap,
+    config: Level1Config,
+    learner: PolicyFactory,
+    other: PolicyFactory,
+    tasks: tuple[Task, Task],
+    episode: Level1Episode,
+    seed: int,
+    tables: ExplosiveTables | None,
+    observed: Counts | None,
+    swapped: bool,
+) -> Outcome:
+    """Play the rounds of one group and return what happened, ready to be scored."""
     config = replace(config, opponents="goals")
     env = Level1Env(sim_map, config, seed, episode=episode, explosive_tables=tables)
     first, second = (other, learner) if swapped else (learner, other)
@@ -278,10 +317,7 @@ def play_group(  # noqa: PLR0917
     if observed is not None and recorder is not None:
         for recording in recorder.recordings():
             count_round(observed, recording)
-    score, kills, deaths = outcome.scores()
-    if swapped:
-        return 1.0 - score, deaths, kills
-    return score, kills, deaths
+    return outcome
 
 
 def group_inputs(
@@ -368,7 +404,7 @@ def setup_balance(
     either team, at least `games` rounds in all. Nothing is filtered: a lopsided setup is only shown.
     """
     rounds = config.rounds
-    groups = len(GOALS) * max(1, math.ceil(games / (2 * rounds * len(GOALS))))
+    groups = len(GOALS) * max(1, math.ceil(games / (rounds * len(GOALS))))
     learners, opponents = config.team_sizes()
     balance: dict[str, dict[str, dict[str, float]]] = {}
     for region in sorted(regions, key=lambda m: m.map_name):
@@ -377,27 +413,19 @@ def setup_balance(
             sim_map, tasks, group_seed = group_inputs([region], config, group, seed)
             first, second = tasks[0].kind, tasks[1].kind
             cell = counts[next(k for k in counts if {first, second} == set(k.split(" vs ")))]
-            # The same setup (map, area, seed) is played twice, with the goals on the other seats the second
-            # time: the goal follows the team, so a team's own advantage shows apart from the goal's.
-            for goals in (tasks, (tasks[1], tasks[0])):
-                knobs = (*skill_knobs("mid", learners, group_seed), *skill_knobs("mid", opponents, group_seed + 1))
-                score, _, _ = play_group(
-                    sim_map,
-                    config,
-                    benchmark,
-                    benchmark,
-                    goals,
-                    Level1Episode(knobs, settings),
-                    group_seed,
-                    tables_for(sim_map),
-                )
-                # `score` is the first seat's: a win counts for the goal that seat has in this game.
-                won, lost = goals[0].kind, goals[1].kind
-                cell[won] += float((score == 1.0).sum())
-                cell[lost] += float((score == 0.0).sum())
+            knobs = (*skill_knobs("mid", learners, group_seed), *skill_knobs("mid", opponents, group_seed + 1))
+            # One simulated group, scored under both goal orders: the teams keep their seats and the goals change
+            # sides, so a team's own advantage shows apart from the goal's.
+            scores = play_setup(
+                sim_map, config, benchmark, tasks, Level1Episode(knobs, settings), group_seed, tables_for(sim_map)
+            )
+            for goals, score in zip((tasks, (tasks[1], tasks[0])), scores, strict=True):
+                # `score` is the first seat's: a win counts for the goal that seat has in this order.
+                cell[goals[0].kind] += float((score == 1.0).sum())
+                cell[goals[1].kind] += float((score == 0.0).sum())
                 cell["draw"] += float((score == 0.5).sum())
         balance[region.map_name] = {
-            pair: {**{k: v / sum(cell.values()) for k, v in cell.items()}, "rounds": sum(cell.values())}
+            pair: {**{k: v / sum(cell.values()) for k, v in cell.items()}, "rounds": sum(cell.values()) / 2}
             for pair, cell in counts.items()
         }
     return balance
