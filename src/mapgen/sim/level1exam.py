@@ -66,7 +66,7 @@ from mapgen.sim.map import SimMap
 from mapgen.sim.settings import SETTING_RANGES, GameSettings, Level0Knobs
 
 SCHEMA_NAME: Final = "level1_exam"
-SCHEMA_VERSION: Final = 3
+SCHEMA_VERSION: Final = 4
 RESULTS_NAME: Final = "level1_exam.json"
 EXAM_SEED: Final = 20261
 WARM_START_NAME: Final = "warm_start"
@@ -368,29 +368,35 @@ def setup_balance(
     either team, at least `games` rounds in all. Nothing is filtered: a lopsided setup is only shown.
     """
     rounds = config.rounds
-    groups = len(GOALS) * max(1, math.ceil(games / (rounds * len(GOALS))))
+    groups = len(GOALS) * max(1, math.ceil(games / (2 * rounds * len(GOALS))))
     learners, opponents = config.team_sizes()
     balance: dict[str, dict[str, dict[str, float]]] = {}
     for region in sorted(regions, key=lambda m: m.map_name):
         counts: dict[str, dict[str, float]] = {f"{a} vs {b}": {a: 0.0, b: 0.0, "draw": 0.0} for a, b in GOAL_PAIRS}
         for group in range(groups):
             sim_map, tasks, group_seed = group_inputs([region], config, group, seed)
-            knobs = (*skill_knobs("mid", learners, group_seed), *skill_knobs("mid", opponents, group_seed + 1))
-            score, _, _ = play_group(
-                sim_map,
-                config,
-                benchmark,
-                benchmark,
-                tasks,
-                Level1Episode(knobs, settings),
-                group_seed,
-                tables_for(sim_map),
-            )
             first, second = tasks[0].kind, tasks[1].kind
             cell = counts[next(k for k in counts if {first, second} == set(k.split(" vs ")))]
-            cell[first] += float((score == 1.0).sum())
-            cell[second] += float((score == 0.0).sum())
-            cell["draw"] += float((score == 0.5).sum())
+            # The same setup is played twice with the two policies in each other's seats, so the teams' own
+            # advantage (not the area or the seed) is what tells the goals apart.
+            for swapped in (False, True):
+                knobs = (*skill_knobs("mid", learners, group_seed), *skill_knobs("mid", opponents, group_seed + 1))
+                score, _, _ = play_group(
+                    sim_map,
+                    config,
+                    benchmark,
+                    benchmark,
+                    tasks,
+                    Level1Episode(knobs, settings),
+                    group_seed,
+                    tables_for(sim_map),
+                    swapped=swapped,
+                )
+                # `score` is the learner's: the first goal's side when not swapped, the second's when swapped.
+                won, lost = (second, first) if swapped else (first, second)
+                cell[won] += float((score == 1.0).sum())
+                cell[lost] += float((score == 0.0).sum())
+                cell["draw"] += float((score == 0.5).sum())
         balance[region.map_name] = {
             pair: {**{k: v / sum(cell.values()) for k, v in cell.items()}, "rounds": sum(cell.values())}
             for pair, cell in counts.items()

@@ -201,7 +201,7 @@ def test_a_win_rate_over_the_floor_with_a_wide_interval_does_not_beat_the_benchm
 @pytest.mark.xdist_group("level1_self_exam")
 def test_the_exam_reports_observations_without_changing_the_pass_result() -> None:
     report = _load(_self_exam())
-    assert report["schema_version"] == 3
+    assert report["schema_version"] == 4
     assert sorted(report["observations"]) == sorted(level1exam.SETTINGS_SKILLS)
     mid = report["observations"]["mid"]
     assert mid["take_cover"]["not_measured"]
@@ -227,7 +227,7 @@ def test_the_exam_reports_each_sides_win_share_per_region_and_goal_pair() -> Non
     for pair, cell in balance.items():
         goals = pair.split(" vs ")
         assert sorted(cell) == sorted([*goals, "draw", "rounds"])
-        assert cell["rounds"] == 12
+        assert cell["rounds"] == 24
         assert abs(cell[goals[0]] + cell[goals[1]] + cell["draw"] - 1.0) < 1e-9
 
 
@@ -245,6 +245,27 @@ def test_the_setup_balance_counts_the_side_that_won(monkeypatch: pytest.MonkeyPa
     assert cell["take"] == 0.5
     assert cell["hold"] == 0.5
     assert cell["draw"] == 0.0
+
+
+def test_the_setup_balance_plays_each_setup_as_a_seat_swapped_pair(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[Any, Any, int, bool]] = []
+
+    def record(*args: Any, **kwargs: Any) -> Any:
+        sim_map, config, _, _, tasks, _, seed = args[:7]
+        seen.append((sim_map.map_name, tasks, seed, bool(kwargs.get("swapped", False))))
+        zeros = np.zeros(config.rounds)
+        return np.full(config.rounds, 0.5), zeros, zeros
+
+    monkeypatch.setattr(level1exam, "play_group", record)
+    scripted = level1exam.scripted_benchmark
+    _run(scripted, scripted, scripted, 6, 6)
+    # The exam's own cells are in `seen` too; the balance calls are the last ones.
+    balance_calls = seen[-12:]
+    assert len(balance_calls) == 12
+    for plain, swapped in zip(balance_calls[0::2], balance_calls[1::2], strict=True):
+        assert plain[3] is False
+        assert swapped[3] is True
+        assert plain[:3] == swapped[:3]
 
 
 def _lopsided_games(  # noqa: PLR0917
