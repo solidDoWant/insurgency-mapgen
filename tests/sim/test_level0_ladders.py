@@ -146,10 +146,9 @@ def test_a_climb_takes_the_area_level_simulators_time() -> None:
 def test_without_the_switch_no_bot_has_a_ladder_state() -> None:
     config = _config(False)
     state, _ = level0env.reset(jax.random.key(SEED), config)
-    assert state.ladder_ends is None
     assert state.climb_link is None
     assert state.climb_time is None
-    assert level0tables.map_tables(config).ladder_ends is None
+    assert np.isnan(np.asarray(level0tables.map_tables(config).ladder_ends)).all()
 
 
 def test_a_route_keeps_a_ladder_link_the_hull_cannot_walk_only_with_the_switch() -> None:

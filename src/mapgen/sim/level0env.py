@@ -445,9 +445,9 @@ class Level0State(NamedTuple):
     target_health: Any = None
     # With the weapon-lowering switch (else None): how far from the eye a wall lowers the learner's weapon, units.
     wall_reach: Any = None
-    # With `ladder_training` (None without): the foot and far end of each ladder link of each map (M x A x D x 2 x 3,
-    # NaN off ladders; shared), and for each bot (learner, target) the flat index (area x D + slot) of the ladder
-    # link it is on (-1: none) and the seconds it has been on it.
+    # The foot and far end of each ladder link of each map (M x A x D x 2 x 3, NaN off ladders; shared; a one-value
+    # placeholder without `ladder_training`). With `ladder_training` (None without): for each bot (learner, target)
+    # the flat index (area x D + slot) of the ladder link it is on (-1: none) and the seconds it has been on it.
     ladder_ends: Any = None
     climb_link: Any = None
     climb_time: Any = None
@@ -579,7 +579,7 @@ def on_ground(state: Level0State, point: jax.Array) -> jax.Array:
     length = jnp.maximum((along**2).sum(-1), 1e-6)
     t = jnp.clip(((point[:2] - start) * along).sum(-1) / length, 0.0, 1.0)
     ladder = None
-    if state.ladder_ends is not None:
+    if state.climb_link is not None:
         # A ladder is climbed (`climb_ladders`), not walked: its strip ends halfway, where a map without area
         # rectangles has the ladder's foot (`level0tables.ladder_ends`), on the floor of the area it starts from.
         ladder = ~jnp.isnan(state.ladder_ends[state.map_id][..., 0, 0])
@@ -1524,7 +1524,7 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
         return result
 
     climbs: tuple[jax.Array, jax.Array] | None = None
-    if state.ladder_ends is not None:
+    if state.climb_link is not None:
         # The learner heads for its move point; the target for its route's next point.
         heading = jnp.stack(
             [motion.applied.move_point, state.target_route[jnp.arange(positions.shape[0]), state.target_next]], axis=1
@@ -1942,9 +1942,10 @@ def _draw(
 
 
 def _climb_fields(config: Level0Config, tables: MapTables) -> dict[str, Any]:
-    """The ladder fields of a new batch: none without `ladder_training`, else no bot on a ladder."""
+    """The ladder fields of a new batch: only the shared ladder table without `ladder_training`, else also no bot
+    on a ladder."""
     if not config.ladder_training:
-        return {}
+        return {"ladder_ends": tables.ladder_ends}
     return {
         "ladder_ends": tables.ladder_ends,
         "climb_link": jnp.full((config.batch, 2), -1, jnp.int32),

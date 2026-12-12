@@ -300,10 +300,14 @@ class MapTables(NamedTuple):
     routes: Any  # M x A x D: `links` with only the links a route may take (`route_links`)
     edge_table: Any  # the links of each terrain kind (`_edge_table`)
     edge_counts: Any
-    # M x A x D x 2 x 3: the foot and the far end of each ladder link (`ladder_ends`), NaN off ladders; None
-    # without `Level0Config.ladder_training`.
-    ladder_ends: Any = None
+    # M x A x D x 2 x 3: the foot and the far end of each ladder link (`ladder_ends`), NaN off ladders. Without
+    # `Level0Config.ladder_training` it is `NO_LADDER_ENDS`, so every table stays an array.
+    ladder_ends: Any
 
+
+# The ladder table of maps built without ladder training: one unused value, never read (the climb is gated on
+# `Level0State.climb_link`).
+NO_LADDER_ENDS: Final = np.full((1,), np.nan, np.float32)
 
 # The tables built in this process, by the contents of the maps and the settings that shape them.
 _TABLES: dict[tuple[Any, ...], MapTables] = {}
@@ -351,7 +355,7 @@ def map_tables(config: Level0Config) -> MapTables:
             routes=routes,
             edge_table=table,
             edge_counts=count_of,
-            ladder_ends=ladder_ends(maps, *shape) if config.ladder_training else None,
+            ladder_ends=ladder_ends(maps, *shape) if config.ladder_training else NO_LADDER_ENDS,
         )
         # Only the device copy is kept: the host arrays are dropped when this returns.
         tables = MapTables._make(None if a is None else jax.device_put(np.asarray(a)) for a in host)
