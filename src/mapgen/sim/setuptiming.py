@@ -75,8 +75,8 @@ class Marks:
         self._prefix = prefix
         self._last = time.monotonic()
 
-    def __call__(self, name: str) -> None:
+    def __call__(self, name: str, **extra: Any) -> None:
         now = time.monotonic()
         memory: dict[str, Any] = dict(process_memory_bytes())
-        record(f"{self._prefix}_{name}", now - self._last, **memory)
+        record(f"{self._prefix}_{name}", now - self._last, **memory, **extra)
         self._last = time.monotonic()

@@ -392,3 +392,10 @@ def test_progress_ignores_memory_lines_in_the_timing_log(folder: Path) -> None:
     doc = live.progress(folder, now=1105.0)
     assert doc["wall_seconds"] == 100
     assert doc["eta_seconds"] == 800
+
+
+def test_first_exam_lines_in_the_timing_log_are_not_step_timings(folder: Path) -> None:
+    log = folder / "timing.jsonl"
+    mark = json.dumps({"phase": "first_exam", "part": "first_exam_reset", "step": 20, "time": 3000.0}) + "\n"
+    log.write_text(log.read_text(encoding="utf-8") + mark, encoding="utf-8")
+    assert site.timing(folder) == {10: 1000.0, 20: 1100.0}
