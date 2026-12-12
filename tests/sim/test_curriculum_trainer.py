@@ -10,10 +10,17 @@ from typing import Any
 
 import pytest
 
+from mapgen.cli import main
 from mapgen.report import live, site
 from mapgen.sim import aimexam, curriculum_trainer
 from mapgen.sim.curriculum import CURRICULUM, LEVEL0_AIM, LEVEL0_MOVEMENT, ExamRule, StageDeclaration, StageMetric
-from mapgen.sim.curriculum_trainer import CurriculumError, CurriculumTrainer, checkpoint_path
+from mapgen.sim.curriculum_trainer import (
+    END_STAGE_NAME,
+    CurriculumError,
+    CurriculumTrainer,
+    checkpoint_path,
+    request_end_stage,
+)
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.heartbeat import write_bytes_atomic
 
@@ -953,3 +960,62 @@ def test_a_stage_that_started_but_has_no_checkpoint_shows_as_training(tmp_path: 
     site.write_site(run, out)
     page = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", (out / "index.html").read_text(encoding="utf-8")))
     assert f"{site.stage_title('one')} ○ not started" not in page
+
+
+@dataclass
+class Requesting(Synthetic):
+    """A stage that files an end-stage request while it trains its `at`-th step."""
+
+    run: Path | None = None
+    at: int = 3
+    stage: str | None = None
+
+    def step(self, state: Any, step: int) -> Any:
+        if state["steps"] + 1 == self.at and self.run is not None:
+            request_end_stage(self.run, self.stage)
+        return super().step(state, step)
+
+
+def test_an_end_stage_request_ends_the_stage_at_its_next_checkpoint_and_hands_on_its_best(tmp_path: Path) -> None:
+    scores = [0.81 + 0.05 * k for k in range(10)]
+    one = Requesting(scores, run=tmp_path)
+    two = Synthetic([0.9])
+    stages = (_stage("one", cap=20), _stage("two", "one"))
+    CurriculumTrainer(tmp_path, {"one": one, "two": two}, stages=stages, checkpoint_every=EVERY).run()
+    entry = _status(tmp_path)["one"]
+    assert entry["checkpoints"] == [2, 4]
+    assert entry["ended_by_request"] is True
+    assert entry["state"] == "passed"
+    assert entry["result"] == "capped, not plateaued, ended by request"
+    assert entry["best_checkpoint"] == 4
+    assert two.starts == [checkpoint_path(tmp_path, 4).read_bytes()]
+    assert not (tmp_path / END_STAGE_NAME).exists()
+    assert "ended_by_request" not in _status(tmp_path)["two"]
+
+
+def test_an_end_stage_request_for_another_stage_is_left_alone(tmp_path: Path) -> None:
+    scores = [0.81 + 0.05 * k for k in range(10)]
+    one = Requesting(scores, run=tmp_path, stage="two")
+    stages = (_stage("one", cap=8), _stage("two", "one"))
+    CurriculumTrainer(tmp_path, {"one": one, "two": Synthetic([0.9])}, stages=stages, checkpoint_every=EVERY).run()
+    entry = _status(tmp_path)["one"]
+    assert entry["checkpoints"] == [2, 4, 6, 8]
+    assert "ended_by_request" not in entry
+
+
+def test_the_stage_page_says_ended_by_request(tmp_path: Path) -> None:
+    scores = [0.81 + 0.05 * k for k in range(10)]
+    stages = (_stage("one", cap=20), _stage("two", "one"))
+    run = tmp_path / "run"
+    CurriculumTrainer(
+        run, {"one": Requesting(scores, run=run), "two": Synthetic([0.9])}, stages=stages, checkpoint_every=EVERY
+    ).run()
+    out = tmp_path / "site"
+    site.write_site(run, out)
+    text = (out / f"stage-{site.slug('one')}.html").read_text(encoding="utf-8")
+    assert "ended by request" in text
+
+
+def test_the_end_stage_command_writes_the_request_file(tmp_path: Path) -> None:
+    assert main(["sim", "train", "end-stage", "--run-dir", str(tmp_path), "--stage", "aim"]) == 0
+    assert json.loads((tmp_path / END_STAGE_NAME).read_text(encoding="utf-8")) == {"stage": "aim"}

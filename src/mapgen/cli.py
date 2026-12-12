@@ -1647,8 +1647,18 @@ def _sim_infer_bench(arguments: argparse.Namespace) -> int:
 
 
 def _sim_train(arguments: argparse.Namespace) -> int:
-    from mapgen.sim import curriculum_run, trainer  # noqa: PLC0415
+    from mapgen.sim import curriculum_run, curriculum_trainer, trainer  # noqa: PLC0415
 
+    if arguments.action == "end-stage":
+        if arguments.run_dir is None or not arguments.run_dir.is_dir():
+            print("mapgen: end-stage needs --run-dir, the run folder", file=sys.stderr)
+            return 1
+        path = curriculum_trainer.request_end_stage(arguments.run_dir, arguments.stage)
+        print(f"requested: {path}; the stage ends at its next checkpoint")
+        return 0
+    if arguments.config is None:
+        print("mapgen: train needs --config", file=sys.stderr)
+        return 1
     run_dir = arguments.run_dir if arguments.run_dir is not None else arguments.config.parent
     try:
         if trainer.read_config(arguments.config).curriculum is not None:
@@ -1673,8 +1683,15 @@ def _add_train_parser(sim_commands: "argparse._SubParsersAction[argparse.Argumen
             "to continue from the last checkpoint. SIGTERM stops with a checkpoint. The device is the one JAX picks."
         ),
     )
-    parser.add_argument("--config", type=Path, required=True, help="the run settings (config.yaml)")
+    parser.add_argument(
+        "action",
+        nargs="?",
+        choices=("end-stage",),
+        help="end-stage: end the stage the trainer is on at its next checkpoint, and go on to the next stage",
+    )
+    parser.add_argument("--config", type=Path, default=None, help="the run settings (config.yaml)")
     parser.add_argument("--run-dir", type=Path, default=None, help="the run folder (default: the folder of the config)")
+    parser.add_argument("--stage", default=None, help="end-stage: only when this is the stage being trained")
     parser.set_defaults(handler=_sim_train)
 
 

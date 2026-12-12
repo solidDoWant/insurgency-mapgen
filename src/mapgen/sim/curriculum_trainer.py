@@ -92,6 +92,7 @@ EXAMS_NAME: Final = "exams.json"
 EXAMS_SCHEMA: Final = "trainer_exams"
 EXAMS_VERSION: Final = 2
 CHECKPOINT_DIR: Final = "checkpoints"
+END_STAGE_NAME: Final = "end_stage.json"
 
 
 EXAM_KEY_PREFIX: Final = "exam_"
@@ -215,6 +216,14 @@ def _timed(parts: dict[str, float], name: str) -> Iterator[None]:
         yield
     finally:
         parts[name] = parts.get(name, 0.0) + time.monotonic() - began
+
+
+def request_end_stage(run_dir: Path, stage: str | None = None) -> Path:
+    """Ask the trainer of `run_dir` to end the current stage (or `stage`, when it is the current one) at its next
+    checkpoint, as if it reached its cap."""
+    path = run_dir / END_STAGE_NAME
+    write_bytes_atomic(path, dumps({"stage": stage}))
+    return path
 
 
 def checkpoint_path(run_dir: Path, step: int) -> Path:
@@ -642,7 +651,7 @@ class CurriculumTrainer:
                 after_checkpoint = False
             step += count
             local += count
-            capped = local >= decl.step_cap
+            capped = self._at_cap(decl, entry, local)
             checkpoint = local % self.checkpoint_every == 0 or capped
             if not checkpoint:
                 self._log_between(decl, env, step, local)
@@ -673,6 +682,25 @@ class CurriculumTrainer:
             limit = self.stop_after_checkpoints
             if self.stop.is_set() or (limit is not None and self._saved >= limit):
                 raise _Stopped
+
+    def _at_cap(self, decl: StageDeclaration, entry: dict[str, Any], local: int) -> bool:
+        """Whether the stage is at its cap, or a request to end it is waiting and this step is a checkpoint."""
+        return local >= decl.step_cap or (local % self.checkpoint_every == 0 and self._take_end_request(decl, entry))
+
+    def _take_end_request(self, decl: StageDeclaration, entry: dict[str, Any]) -> bool:
+        """Whether a request file asks to end this stage now; the file is removed when it does.
+
+        A request that names another stage stays for that stage."""
+        path = self.run_dir / END_STAGE_NAME
+        try:
+            wanted = json.loads(path.read_text(encoding="utf-8")).get("stage")
+        except (OSError, ValueError, AttributeError):
+            return False
+        if wanted is not None and wanted != decl.name:
+            return False
+        path.unlink(missing_ok=True)
+        entry["ended_by_request"] = True
+        return True
 
     @staticmethod
     def _ended(env: StageEnvironment, result: StageResult, step: int) -> tuple[StageResult, int]:
@@ -789,6 +817,7 @@ class CurriculumTrainer:
     @staticmethod
     def _label(entry: dict[str, Any], result: StageResult, collapsed: bool) -> None:
         """Set the final state and the result text of a stage that has ended."""
+        by_request = ", ended by request" if entry.get("ended_by_request") else ""
         if entry.get("forgot"):
             entry["state"] = "failed"
             entry["result"] = "failed, forgot " + ", ".join(entry["forgot"])
@@ -799,7 +828,7 @@ class CurriculumTrainer:
                 if result.plateaued
                 else "passed, stopped at best checkpoint after collapse"
                 if collapsed
-                else "capped, not plateaued"
+                else "capped, not plateaued" + by_request
             )
         else:
             entry["state"] = "failed"
@@ -808,7 +837,7 @@ class CurriculumTrainer:
                 if collapsed
                 else "failed, plateaued"
                 if result.plateaued
-                else "failed, capped, not plateaued"
+                else "failed, capped, not plateaued" + by_request
             )
 
     def _forget(self, decl: StageDeclaration, result: StageResult, entry: dict[str, Any]) -> StageResult:
