@@ -314,7 +314,10 @@ _play_step = jax.jit(step)  # compiled once: run eagerly, every step of every ro
 # a reset dispatches every draw op by op from the host, and each op compiles on its own in every process.
 _RESETS: dict[
     str,
-    Callable[[jax.Array, jax.Array, level0env.MapTables | None], tuple[Level0State, Observation, level0env.Setups]],
+    Callable[
+        [jax.Array, jax.Array, level0env.MapTables | None, jax.Array | None],
+        tuple[Level0State, Observation, level0env.Setups],
+    ],
 ] = {}
 
 
@@ -328,33 +331,50 @@ def reset_counted(
     if isinstance(key, jax.core.Tracer):
         return _reset(config, key, kinds, tables)
     tables = level0env.map_tables(config) if tables is None else tables
-    state, obs, setups = compiled_reset(config)(key, kinds, tables)
+    state, obs, setups = compiled_reset(config)(key, kinds, tables, level0env.knob_range_array(config))
     return level0env.with_tables(state, tables), obs, setups
 
 
 def _reset(
-    config: Level0Config, k: jax.Array, kind_of: jax.Array, tables: level0env.MapTables | None
+    config: Level0Config,
+    k: jax.Array,
+    kind_of: jax.Array,
+    tables: level0env.MapTables | None,
+    ranges: jax.Array | None = None,
 ) -> tuple[Level0State, Observation, level0env.Setups]:
     state, _, setups = level0env.reset_counted(
-        k, config, lambda s, key_: with_kinds(s, kind_of, key_), lambda s: acceptable(s, kind_of), tables=tables
+        k,
+        config,
+        lambda s, key_: with_kinds(s, kind_of, key_),
+        lambda s: acceptable(s, kind_of),
+        tables=tables,
+        knob_ranges=ranges,
     )
     return state, _observe(state), setups
 
 
 def _stripped_reset(
-    config: Level0Config, k: jax.Array, kind_of: jax.Array, tables: level0env.MapTables | None
+    config: Level0Config,
+    k: jax.Array,
+    kind_of: jax.Array,
+    tables: level0env.MapTables | None,
+    ranges: jax.Array | None,
 ) -> tuple[Level0State, Observation, level0env.Setups]:
-    state, obs, setups = _reset(config, k, kind_of, tables)
+    state, obs, setups = _reset(config, k, kind_of, tables, ranges)
     return level0env.without_tables(state), obs, setups
 
 
 def compiled_reset(
     config: Level0Config,
-) -> Callable[[jax.Array, jax.Array, level0env.MapTables | None], tuple[Level0State, Observation, level0env.Setups]]:
-    """`reset_counted` for `config` as one compiled program taking the key, the scenarios and the maps' tables
-    (`level0env.map_tables`): an argument, so the program holds no copy of them and the config text is key
-    enough. The state comes back without them (`level0env.without_tables`)."""
-    cache_key = repr(config)
+) -> Callable[
+    [jax.Array, jax.Array, level0env.MapTables | None, jax.Array | None],
+    tuple[Level0State, Observation, level0env.Setups],
+]:
+    """`reset_counted` for `config` as one compiled program taking the key, the scenarios, the maps' tables
+    (`level0env.map_tables`) and the knob ranges (`level0env.knob_range_array`): arguments, so the program holds
+    no copy of the tables and the skill settings, which differ only in their ranges, share it. The state comes
+    back without the tables (`level0env.without_tables`)."""
+    cache_key = level0env.program_key(config)
     if cache_key not in _RESETS:
         _RESETS[cache_key] = jax.jit(functools.partial(_stripped_reset, config))
     return _RESETS[cache_key]
