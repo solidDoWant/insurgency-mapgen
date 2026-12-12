@@ -18,28 +18,41 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.elo import BENCHMARK_NAME
+from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.league import SELF_PLAY, WARM_START_NAME, League, LeagueError, write_league
 from mapgen.sim.level1env import Level1Config, Level1Episode
-from mapgen.sim.level1exam import PolicyFactory, TablesFor, _no_tables, group_inputs, play_group, skill_knobs
+from mapgen.sim.level1exam import PolicyFactory, TablesFor, Task, _no_tables, group_inputs, play_group, skill_knobs
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import ROUND_SERVER, GameSettings
 
 LEAGUE_FILE: Final = Path("exams") / "league.json"
 
+
 # Plays one group of rounds: (map, config, learner, opponent, tasks, episode, seed, tables, swapped=False) to the
 # learner's score, kills and deaths of each round. `play_group` is the default; a trainer passes one that also records
 # the rounds.
-PlayGroup = Callable[
-    ...,
-    tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]],
-]
+class PlayGroup(Protocol):
+    def __call__(  # noqa: PLR0917
+        self,
+        sim_map: SimMap,
+        config: Level1Config,
+        learner: PolicyFactory,
+        other: PolicyFactory,
+        tasks: tuple[Task, Task],
+        episode: Level1Episode,
+        seed: int,
+        tables: ExplosiveTables | None,
+        /,
+        *,
+        swapped: bool = False,
+    ) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]: ...
 
 
 @dataclass(frozen=True)

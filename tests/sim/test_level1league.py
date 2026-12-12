@@ -169,9 +169,12 @@ def test_an_odd_number_of_games_per_iteration_is_refused() -> None:
 
 def test_both_games_of_a_pair_reach_the_trainers_play() -> None:
     seen: list[bool] = []
+    setups: list[tuple[Any, ...]] = []
 
     def play(*args: Any, **kwargs: Any) -> Any:
         seen.append(bool(kwargs.get("swapped", False)))
+        # The map, learner's and opponent's tasks, episode knobs and seed; the policies differ by game.
+        setups.append((args[0], args[4], args[5], args[6]))
         return play_group(*args, **kwargs)
 
     league = League(LeagueConfig(pool_size=2), seed=SEED)
@@ -192,6 +195,9 @@ def test_both_games_of_a_pair_reach_the_trainers_play() -> None:
     # Four games per iteration, two setups each played with both seatings.
     assert len(results) == 4
     assert seen == [False, True] * 4
+    for first, second in zip(setups[::2], setups[1::2], strict=True):
+        assert first == second
+    assert len({(s[1], s[3]) for s in setups}) == 4
 
 
 def ScriptedFactory(env: Level1Env, task: Task) -> Level1Policy:
