@@ -299,10 +299,12 @@ def _simulate(  # noqa: PLR0917
     tables: ExplosiveTables | None,
     observed: Counts | None,
     swapped: bool,
+    play_seed: int | None = None,
 ) -> Outcome:
-    """Play the rounds of one group and return what happened, ready to be scored."""
+    """Play the rounds of one group and return what happened, ready to be scored. With `play_seed` the starts stay
+    those of `seed` and the rest of the randomness of the rounds comes from `play_seed` (`Level1Env`)."""
     config = replace(config, opponents="goals")
-    env = Level1Env(sim_map, config, seed, episode=episode, explosive_tables=tables)
+    env = Level1Env(sim_map, config, seed, episode=episode, explosive_tables=tables, play_seed=play_seed)
     first, second = (other, learner) if swapped else (learner, other)
     own, enemy = first(env, tasks[0]), second(env, tasks[1])
     outcome = Outcome(env, *tasks)

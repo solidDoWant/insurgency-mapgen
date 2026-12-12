@@ -76,3 +76,33 @@ Return these values:
 If the trainer exits with code 2 and `peak_memory.json` is missing, the warm-start gate stopped the run. Make sure that the config has `warm_band: 0.5`.
 
 If `device` is empty, JAX ran on the CPU. Make sure that the GPU is visible to JAX, then run the command again in a new run folder.
+
+## Measure the step-0 value of a checkpoint
+
+A level-1 setup can favour one seat: the start, the goal or the map can be easier for one side. The exam plays each setup twice with the seats swapped, so the advantage cancels in the score. This command asks a different question: does the critic of the checkpoint see the advantage at step 0, before anyone moves? The critic is the value head of the network. It reads only the bot's own observation, and that includes the bot's own goal.
+
+Run it from a checkout of `master` on the GPU host, in the run folder of a finished level-1 run. Replace `RUN` with the run folder.
+
+```
+uv run mapgen sim setup-value RUN --out RUN/setup_value.json
+```
+
+The command reads `RUN/config.yaml` and the last `RUN/checkpoints/level1-N.msgpack`. It plays the first 8 regions of the run (`--regions`), 6 setups on each (`--setups-per-region`, at least 3), and each seat of each setup 2 times (`--replicates`). The replicates keep the starts of the setup and change only what happens during the rounds. Each region plays each of the 6 goal orders once. That is 48 setups and 192 games against the scripted benchmark. Use `--checkpoint level1-00012` for a different checkpoint. The default regions are the training regions, as in the exam. `--holdout` plays hold-out regions instead. `--kit frag=1,smoke=1` (more than once for more kits) adds a breakdown by kit; both seats get the same kit. The same inputs give the same bytes.
+
+Time: on a shared CPU VM, a game of 2 rounds and 3 game seconds took about 3 seconds. A game costs about in proportion to `rounds` times `episode_seconds`. At the config of the example above (4 rounds of 30 seconds: 2 times the rounds and 10 times the seconds of that test game, so about 20 times the work), one game takes about a minute on that CPU, and the 192 games take about 3 hours. Nobody has timed it on the GPU host, and it should be faster. Report the real time. Lower `--replicates` or `--regions` to shorten it.
+
+Return these items:
+
+- `RUN/setup_value.json`.
+- The commit of `master` that you ran (`git rev-parse HEAD`).
+- The minutes the run took.
+
+How to read the file:
+
+- A pair's `value` and `result` are the first-seat game minus the second-seat game, over two. A setup that favours the first seat gives a positive `result`.
+- `r_squared` is the share of the variance of the mean result difference that the step-0 value follows. That variance includes game noise (what differs between replicates of one setup), so a high noise level caps `r_squared`. `r_interval` and `r_squared_interval` are 95% bootstrap intervals over the setups.
+- `variance` splits the result variance into `setup` and `noise` (the spread between replicates of the same setup). `setup_share` is the share that is setup. `r_squared_of_setup_variance` is `r_squared` divided by `reliability`, the share of the variance of the setup means that is setup and not noise, capped at 1. It estimates how much of the real setup advantage the value follows.
+- `by_goals` gives the numbers inside each goal pair. The critic sees its own goal, so a high overall `r_squared` with low values in `by_goals` means the critic reads the goal and not the setup.
+- `within_goals` is the number to read first: `r` and `r_squared` after the mean of each goal pair is taken out of the value and the result. It cannot come from the critic reading the goal.
+- `by_region` gives the numbers for each region. Every region has at least 3 setups.
+- Any value is `null` when a group has too few setups or no spread.
