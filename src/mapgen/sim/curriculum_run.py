@@ -26,6 +26,7 @@ from mapgen.sim.curriculum import (
     LEVEL0_MOVEMENT,
     LEVEL0_POSITIONAL,
     StageDeclaration,
+    movement_stage,
 )
 from mapgen.sim.curriculum_trainer import CurriculumRun, CurriculumTrainer, StageEnvironment
 from mapgen.sim.grenadestage import GrenadeEnvironment
@@ -53,7 +54,9 @@ def stages_for(config: TrainConfig) -> tuple[StageDeclaration, ...]:
     cloning = {LEVEL0_MOVEMENT.name, LEVEL0_POSITIONAL.name, LEVEL0_GRENADES.name}
     return tuple(
         replace(s, step_cap=caps.get(s.name, s.step_cap), collapse_after=config.bc_steps if s.name in cloning else 0)
-        for s in CURRICULUM
+        for s in (
+            movement_stage(True) if s.name == LEVEL0_MOVEMENT.name and config.ladder_training else s for s in CURRICULUM
+        )
     )
 
 

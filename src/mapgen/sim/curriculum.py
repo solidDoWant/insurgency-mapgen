@@ -105,13 +105,15 @@ class ExamRule:
     # True: no map the stage plays has what the rule judges (the stock maps have no ladder). The rule is reported
     # as "not used on these maps", which is not "not measured": it is left out of the pass test and the rule count.
     unused: bool = False
+    # The fewest episodes the exam needs for the rule to be judged (at least one).
+    min_count: int = 1
 
     def measured(self, exam: Mapping[str, Any]) -> bool:
-        """False when the rule has a `count_key` and the exam's policy entry has no such episode."""
+        """False when the rule has a `count_key` and the exam's policy entry has too few such episodes."""
         if self.count_key is None:
             return True
         count = exam_score(exam, self.split, "policy", self.count_key)
-        return count is not None and count > 0
+        return count is not None and count > 0 and count >= self.min_count
 
     def describe(self, metrics: dict[str, StageMetric]) -> str:
         metric = metrics[self.metric]
@@ -434,28 +436,45 @@ _MOVEMENT_METRICS: Final = tuple(
         StageMetric(f"fall_rate_{kind}", f"Fall rate on {kind}", "lower"),
     )
 )
-# The stock maps have no ladder and the generator places none, so the ladder rules do not gate level 0.
+# The stock maps have no ladder and the generator places none, so the ladder rules do not gate level 0 unless
+# ladder training is on (`Level0Config.ladder_training`); then they are ordinary rules that need `MIN_EPISODES`
+# episodes of the kind.
 UNUSED_TERRAIN_KINDS: Final = ("ladder",)
-_MOVEMENT_RULES: Final = tuple(
-    ExamRule(
-        f"{name}_{kind}",
-        "scripted",
-        margin,
-        count_key=f"episodes_{kind}",
-        gate=kind not in UNUSED_TERRAIN_KINDS,
-        unused=kind in UNUSED_TERRAIN_KINDS,
+MIN_EPISODES: Final = 4  # a kind with fewer episodes cannot be judged
+
+
+def _movement_rules(ladder_training: bool) -> tuple[ExamRule, ...]:
+    def unused(kind: str) -> bool:
+        return kind in UNUSED_TERRAIN_KINDS and not ladder_training
+
+    return tuple(
+        ExamRule(
+            f"{name}_{kind}",
+            "scripted",
+            margin,
+            count_key=f"episodes_{kind}",
+            gate=not unused(kind),
+            unused=unused(kind),
+            min_count=MIN_EPISODES if kind in UNUSED_TERRAIN_KINDS else 1,
+        )
+        for kind in TERRAIN_KINDS
+        for name, margin in (("reach_rate", -REACH_MARGIN), ("time", -TIME_MARGIN), ("fall_rate", -FALL_MARGIN))
     )
-    for kind in TERRAIN_KINDS
-    for name, margin in (("reach_rate", -REACH_MARGIN), ("time", -TIME_MARGIN), ("fall_rate", -FALL_MARGIN))
-)
-LEVEL0_MOVEMENT: Final = _level0(
-    "level0-1-movement",
-    None,
-    (*_MOVEMENT_METRICS, _RETURN),
-    (*_MOVEMENT_RULES, _RETURN_RULE),
-    ("position",),
-    main_metric="time_flat",
-)
+
+
+def movement_stage(ladder_training: bool = False) -> StageDeclaration:
+    """The movement stage; with `ladder_training` the ladder rules gate it like the other terrain kinds."""
+    return _level0(
+        "level0-1-movement",
+        None,
+        (*_MOVEMENT_METRICS, _RETURN),
+        (*_movement_rules(ladder_training), _RETURN_RULE),
+        ("position",),
+        main_metric="time_flat",
+    )
+
+
+LEVEL0_MOVEMENT: Final = movement_stage()
 # The aim sub-stage is examined by target kind (`mapgen.sim.aimexam`). Its pass rule: on the hold-out maps the hit
 # rate of each kind (static, moving, above, below) is at least the scripted benchmark's (a shortfall inside the
 # exam's spread is a tie), the moving-target hit rate is better than the warm start's, and the training return beats

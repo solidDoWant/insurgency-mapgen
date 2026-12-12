@@ -200,6 +200,8 @@ class Level0Config:
     ray_crouch: bool = False
     # Place the target at least `VERTICAL_GAP` above or below the bot when the region has such an area.
     vertical_targets: bool = False
+    # Judge the ladder rules of the movement stage like the other terrain kinds (`curriculum.movement_stage`).
+    ladder_training: bool = False
     # Refuse the aim exam when a range bucket with a share has no setup on the maps (see `unmet_range_shares`).
     require_ranges: bool = False
     # Play exactly these maps instead of the configured ones (an exam on given regions).
