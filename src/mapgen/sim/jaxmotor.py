@@ -274,6 +274,74 @@ class MotorState(NamedTuple):
     weapon_ready_at: Any = None
     wall_blocked: Any = None
     wall_check_at: Any = None
+    # 2: the hit group (an index into `bullet_damage.HIT_GROUPS`, `bullet_hits.MISS` for none) and the health points
+    # that the round of the step takes, 0 when no round left; None for a bot without a hit model.
+    landing: Any = None
+
+
+class HitModel(NamedTuple):
+    """What the motor needs to turn a landing point into a hit group and damage (the arrays of a
+    `bullet_hits.HitGroupMap` and of a one-weapon `bullet_hits.DamageTable`, as device arrays), for a target in one
+    stance wearing one armour."""
+
+    cells: Any  # S x H x W hit group indices
+    left: float
+    bottom: float
+    step: float
+    distances: Any  # 1 x P
+    damages: Any  # 1 x P
+    factors: Any  # 1 x G
+    stance: Any  # the target's stance index in `bullet_hits.STANCES`
+    aim_height: Any  # units above the target's origin that the bot aims at
+    armour: Any  # G: the armour's damage factor of each hit group (1 for none)
+
+
+def hit_model(
+    weapon: str, *, theater: str = "stock", stance: str = "stand", aim_group: str = "chest", armour: str = "none"
+) -> HitModel:
+    """The `HitModel` of `weapon` against a target in `stance` that wears `armour`, aimed at the middle of
+    `aim_group`, from the committed hit-group map and theater values."""
+    from mapgen.sim import armour as armour_values  # noqa: PLC0415
+    from mapgen.sim import bullet_damage, bullet_hits  # noqa: PLC0415
+
+    hit_map = bullet_hits.committed_map(theater)
+    table = bullet_hits.damage_table([weapon], theater)
+    return HitModel(
+        jnp.asarray(hit_map.cells),
+        hit_map.left,
+        hit_map.bottom,
+        hit_map.step,
+        jnp.asarray(table.distances, jnp.float32),
+        jnp.asarray(table.damages, jnp.float32),
+        jnp.asarray(table.factors, jnp.float32),
+        jnp.int32(bullet_hits.STANCES.index(stance)),
+        jnp.float32(hit_map.middle(stance, aim_group)),
+        jnp.asarray([armour_values.group_factor(armour, g) for g in bullet_damage.HIT_GROUPS], jnp.float32),
+    )
+
+
+def landing_damage(model: HitModel, yaw_offset: Any, pitch_offset: Any, distance: Any) -> jax.Array:
+    """The hit group and damage (2 floats) of a round that lands `yaw_offset` and `pitch_offset` degrees off the
+    bot's aim point on a target `distance` away: the group of the front-view map cell, and its health lost times
+    the armour factor."""
+    from mapgen.sim import bullet_hits  # noqa: PLC0415
+
+    group, lost = bullet_hits.jax_round_damage(
+        model.cells,
+        left=model.left,
+        bottom=model.bottom,
+        step=model.step,
+        distances=model.distances,
+        damages=model.damages,
+        factors=model.factors,
+        shooter=jnp.zeros(1, jnp.int32),
+        stance=model.stance[None],
+        distance=jnp.asarray(distance, jnp.float32)[None],
+        aim_height=model.aim_height[None],
+        yaw_error=jnp.radians(jnp.asarray(yaw_offset, jnp.float32))[None],
+        pitch_error=jnp.radians(jnp.asarray(pitch_offset, jnp.float32))[None],
+    )
+    return jnp.stack([group[0].astype(jnp.float32), lost[0] * model.armour[jnp.maximum(group[0], 0)]])
 
 
 def next_eye(eye: Any, crouched: Any, dt: Any) -> jax.Array:
@@ -471,8 +539,11 @@ def motor_step(  # noqa: PLR0915, PLR0917
     key: jax.Array,
     wall_ahead: Any = False,
     sprint_shoot: Any = False,
+    hits: HitModel | None = None,
 ) -> MotorState:
     """Move and turn one bot for the step that ends at `now + dt`.
+
+    With a `hits` model, the state's `landing` holds the hit group and damage of the round of the step.
 
     `agents` (A x 3) and `present` (A) give every agent's position and whether it can be aimed at;
     `walk_to` is the point of the intent's `move_to` area when `has_walk_to`. A bot whose state has
@@ -579,6 +650,15 @@ def motor_step(  # noqa: PLR0915, PLR0917
             )
             <= 1.0
         )
+    landing = None
+    if hits is not None:
+        # Where the round lands, relative to the aim point: the view, the target's aim error and the bullets' turn.
+        shot_error = error if intent.view_change is not None else jnp.zeros(2, jnp.float32)
+        yaw_off = _wrap(yaw + shot_error[0] + bullets[0] - yaw_t)
+        pitch_off = pitch + shot_error[1] + bullets[1] - pitch_t
+        landed = landing_damage(hits, yaw_off, pitch_off, distance)
+        shooting = intent.fire & ~sliding & (kind != AIM_NONE)
+        landing = jnp.where(shooting, landed, jnp.array([float(-1), 0.0]))
     lean, lean_offsets = None, None
     if state.lean is not None:
         lean = next_lean(state.lean, intent.lean, dt)
@@ -628,6 +708,7 @@ def motor_step(  # noqa: PLR0915, PLR0917
         weapon_ready_at=ready_at,
         wall_blocked=wall_blocked,
         wall_check_at=wall_check_at,
+        landing=landing,
     )
 
 

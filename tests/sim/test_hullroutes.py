@@ -21,6 +21,7 @@ from mapgen.model.objectives import ObjectiveGraph
 from mapgen.sim import hullfield, hullroutes
 from mapgen.sim.hullroutes import cut_off_stages, hull_links_path, with_hull_links
 from mapgen.sim.map import (
+    BUILD_REVISION,
     SimArea,
     SimDoor,
     SimEdge,
@@ -30,6 +31,7 @@ from mapgen.sim.map import (
     SimStage,
     SimZone,
     sim_map_from_parts,
+    source_stamp,
     visibility_matrix,
     write_sim_map,
 )
@@ -887,3 +889,14 @@ def test_a_ladder_is_the_way_down_where_the_nav_joins_the_areas_by_a_deadly_drop
     kinds = {(e.source, e.target): e.kind for e in sim.edges}
     assert kinds[(2, 1)] == "ladder"
     assert kinds[(1, 2)] == "ladder"
+
+
+def test_a_kept_simulator_map_from_an_older_build_does_not_match_the_stamp(tmp_path: Path) -> None:
+    bsp = tmp_path / "kept.bsp"
+    bsp.write_bytes(b"bsp")
+    bsp.with_suffix(".nav").write_bytes(b"nav")
+    stamp = source_stamp(bsp)
+    # The stamp an older build wrote: the same hashes and heights label, and no build revision.
+    older = {k: v for k, v in stamp.items() if k != "build"}
+    assert stamp != older
+    assert stamp["build"] == BUILD_REVISION

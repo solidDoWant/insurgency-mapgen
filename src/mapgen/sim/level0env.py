@@ -1153,7 +1153,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
                 jnp.linalg.norm(state.velocity),
             )
         )
-    lowering = {} if held.weapon_ready_at is None else {"wall_ahead": _wall_ahead(state, before)}
+    lowering: dict[str, Any] = {} if held.weapon_ready_at is None else {"wall_ahead": _wall_ahead(state, before)}
     learner = motor_step(
         held,
         applied,

@@ -1,0 +1,113 @@
+"""The level-0 motor's hit model: where a round lands becomes a hit group and the health it takes."""
+
+from __future__ import annotations
+
+import math
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.sim import armour, bullet_damage, bullet_hits, theater_values
+from mapgen.sim.jaxmotor import MotorState, hit_model, idle_intents, motor_state, motor_step
+from mapgen.sim.settings import Level0Knobs
+
+DT = 1 / 16
+WEAPON = "weapon_m4a1"
+DISTANCE = 400.0
+HEAVY = "ins_heavy_armor"
+_motor_step = jax.jit(motor_step, static_argnames="dt")
+
+
+def _step(model: object, punch: tuple[float, float], *, fire: bool = True) -> MotorState:
+    state = motor_state((0.0, 0.0, 0.0), knobs=Level0Knobs(reaction_time=0.0, aim_spread=0.0, tracking_lag=0.0))
+    state = state._replace(punch=jnp.asarray(punch, jnp.float32))
+    one = jax.tree.map(lambda x: x[0], idle_intents(1))
+    one = one._replace(aim_at=jnp.int32(1), fire=jnp.bool_(fire), view_change=jnp.zeros(2, jnp.float32))
+    agents = np.array([[0.0, 0.0, 0.0], [DISTANCE, 0.0, 0.0]], np.float32)
+    present = np.ones(2, bool)
+    key = jax.random.key(3)
+    out: MotorState = _motor_step(
+        state, one, 0.0, DT, agents, present, jnp.zeros(3, jnp.float32), False, key, hits=model
+    )
+    return out
+
+
+def _pitch_to(up: float, aim: float) -> float:
+    return math.degrees(math.atan2(up - aim, DISTANCE))
+
+
+def _expected(group: str, armour_name: str) -> float:
+    lost = bullet_damage.health_lost(theater_values.load(), WEAPON, group, DISTANCE)
+    return lost * armour.group_factor(armour_name, group)
+
+
+@pytest.mark.parametrize("group", ["head", "chest", "stomach"])
+@pytest.mark.parametrize("armour_name", ["none", HEAVY])
+def test_damage_of_a_landing_point_is_health_lost_times_the_armour_factor(group: str, armour_name: str) -> None:
+    hit_map = bullet_hits.committed_map()
+    model = hit_model(WEAPON, armour=armour_name)
+    punch = (0.0, _pitch_to(hit_map.middle("stand", group), hit_map.middle("stand", "chest")))
+    landing = np.asarray(_step(model, punch).landing)
+    assert int(landing[0]) == bullet_damage.HIT_GROUPS.index(group)
+    assert landing[1] == pytest.approx(_expected(group, armour_name), abs=1e-3)
+
+
+def test_the_motor_agrees_with_the_numpy_round_damage() -> None:
+    hit_map = bullet_hits.committed_map()
+    aim = hit_map.middle("stand", "chest")
+    for pitch in (-12.0, -3.0, 0.0, 2.0, 5.0, 9.0):
+        landing = np.asarray(_step(hit_model(WEAPON), (0.0, pitch)).landing)
+        group, lost = bullet_hits.round_damage(
+            hit_map,
+            bullet_hits.damage_table([WEAPON]),
+            shooter=np.array([0]),
+            stance=np.array([0]),
+            distance=np.array([DISTANCE]),
+            aim_height=np.array([aim]),
+            yaw_error=np.array([0.0]),
+            pitch_error=np.array([math.radians(pitch)]),
+        )
+        assert int(landing[0]) == int(group[0])
+        assert landing[1] == pytest.approx(float(lost[0]), abs=1e-3)
+
+
+def test_a_head_aim_does_more_damage_than_a_chest_aim_against_heavy_chest_armour() -> None:
+    hit_map = bullet_hits.committed_map()
+    chest = hit_map.middle("stand", "chest")
+    head = hit_map.middle("stand", "head")
+    model = hit_model(WEAPON, armour=HEAVY)
+    at_head = np.asarray(_step(model, (0.0, _pitch_to(head, chest))).landing)
+    at_chest = np.asarray(_step(model, (0.0, 0.0)).landing)
+    assert at_head[1] > at_chest[1] > 0.0
+
+
+def test_a_round_that_leaves_the_body_takes_nothing_and_no_round_has_no_landing() -> None:
+    model = hit_model(WEAPON)
+    wide = np.asarray(_step(model, (45.0, 0.0)).landing)
+    assert int(wide[0]) == bullet_hits.MISS
+    assert wide[1] == 0.0
+    idle = np.asarray(_step(model, (0.0, 0.0), fire=False).landing)
+    assert idle[1] == 0.0
+
+
+def test_without_a_hit_model_the_motor_state_has_the_same_structure_as_before() -> None:
+    start = motor_state((0.0, 0.0, 0.0))
+    one = jax.tree.map(lambda x: x[0], idle_intents(1))
+    args = (
+        one,
+        0.0,
+        DT,
+        np.zeros((2, 3), np.float32),
+        np.ones(2, bool),
+        jnp.zeros(3, jnp.float32),
+        False,
+        jax.random.key(0),
+    )
+    after = jax.jit(motor_step, static_argnames="dt")(start, *args)
+    assert after.landing is None
+    assert str(jax.tree.structure(after)) == str(jax.tree.structure(start))
+    lowered = jax.jit(motor_step, static_argnames="dt").lower(start, *args).as_text()
+    with_model = jax.jit(motor_step, static_argnames="dt").lower(start, *args, hits=hit_model(WEAPON)).as_text()
+    assert len(with_model) > len(lowered)
