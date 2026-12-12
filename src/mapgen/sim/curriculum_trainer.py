@@ -576,6 +576,8 @@ class CurriculumTrainer:
             entry: dict[str, Any] = {"state": "training", "starts_from_checkpoint": origin}
             state = env.start(start)
             self.status[decl.name] = entry
+            # The stage shows as training from its start, not from its first checkpoint.
+            self._write(decl.name, step)
             return state, [], entry, 0
         exams = [e for e in self.exams if e["stage"] == decl.name]
         state = env.start(checkpoint_path(self.run_dir, step).read_bytes())

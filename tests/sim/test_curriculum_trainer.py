@@ -926,3 +926,30 @@ def test_the_exams_compiled_programs_are_dropped_after_a_checkpoint_only_when_as
         free_exam_programs=free,
     ).run()
     assert (len(kept) == 0) is free
+
+
+class _Interrupted(Exception):
+    pass
+
+
+@dataclass
+class _DiesBeforeFirstCheckpoint(Synthetic):
+    def step(self, state: Any, step: int) -> Any:
+        raise _Interrupted
+
+
+def test_a_stage_that_started_but_has_no_checkpoint_shows_as_training(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    trainer = CurriculumTrainer(
+        run, {"one": _DiesBeforeFirstCheckpoint([0.5])}, stages=(_stage("one"),), checkpoint_every=EVERY
+    )
+    with pytest.raises(_Interrupted):
+        trainer.run()
+    assert _status(run)["one"]["state"] == "training"
+    assert json.loads((run / "stages.json").read_text())["current"] == "one"
+    records = {s["stage"]: s for s in live.stages_document(run)["stages"]}
+    assert records["one"]["state"] == "training"
+    out = tmp_path / "site"
+    site.write_site(run, out)
+    page = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", (out / "index.html").read_text(encoding="utf-8")))
+    assert f"{site.stage_title('one')} ○ not started" not in page
