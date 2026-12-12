@@ -103,23 +103,47 @@ def _never_fire(obs: Observation, key: jax.Array) -> object:
     return scripted_policy(obs, key)._replace(fire=jnp.zeros(obs.time.shape[0], jnp.bool_))
 
 
-def test_each_shot_costs_the_shot_weight() -> None:
-    config = replace(SMALL, reward_weights={"path_error": 0.0, "hit": 0.0, "shot": 0.5})
-    firing = rollout(jax.random.key(3), config, scripted_policy)
-    # Without a gun every step costs the weight once the bot fires, so the return is a multiple of it.
-    paid = -float(np.asarray(firing.rewards).sum()) / 0.5
-    assert paid > 0
-    assert np.isclose(paid, round(paid), atol=1e-3)
+def _always_fire(obs: Observation, key: jax.Array) -> object:
+    return scripted_policy(obs, key)._replace(fire=jnp.ones(obs.time.shape[0], jnp.bool_))
+
+
+def test_each_shot_with_no_target_in_sight_costs_the_shot_weight() -> None:
+    config = replace(SMALL, with_target=False, reward_weights={"path_error": 0.0, "hit": 0.0, "shot": 0.5})
+    played = rollout(jax.random.key(3), config, _always_fire)  # type: ignore[arg-type]
+    # The reaction time holds the trigger for the first steps, so only some steps fire; each firing one pays once.
+    rewards = np.asarray(played.rewards, np.float32)
+    assert np.isin(rewards, (0.0, -0.5)).all()
+    assert (rewards < 0).sum() >= rewards.size // 2
     quiet = rollout(jax.random.key(3), config, _never_fire)  # type: ignore[arg-type]
     assert float(np.asarray(quiet.rewards).sum()) == 0.0
 
 
-def test_each_round_of_the_gun_costs_the_shot_weight() -> None:
-    config = replace(SMALL, guns="full", reward_weights={"path_error": 0.0, "hit": 0.0, "shot": 0.5})
-    played = rollout(jax.random.key(3), config, scripted_policy)
+def test_a_shot_at_a_target_in_sight_costs_nothing() -> None:
+    config = replace(SMALL, reward_weights={"path_error": 0.0, "hit": 0.0, "shot": 0.5})
+    played = rollout(jax.random.key(3), config, _always_fire)  # type: ignore[arg-type]
+    in_sight = np.asarray(played.info.in_sight, bool)
+    assert in_sight.any()
+    expected = -0.5 * float((~in_sight).sum())
+    assert np.isclose(float(np.asarray(played.rewards).sum()), expected, rtol=1e-5)
+    assert (~in_sight).any() or expected == 0.0
+
+
+def test_each_round_of_the_gun_with_no_target_in_sight_costs_the_shot_weight() -> None:
+    config = replace(SMALL, guns="full", with_target=False, reward_weights={"path_error": 0.0, "hit": 0.0, "shot": 0.5})
+    played = rollout(jax.random.key(3), config, _always_fire)  # type: ignore[arg-type]
     shots = np.asarray(played.info.shots, np.float32).sum()
     assert shots > 0
     assert np.isclose(float(np.asarray(played.rewards).sum()), -0.5 * shots, rtol=1e-5)
+
+
+def test_a_round_of_the_gun_at_a_target_in_sight_costs_nothing() -> None:
+    config = replace(SMALL, guns="full", reward_weights={"path_error": 0.0, "hit": 0.0, "shot": 0.5})
+    played = rollout(jax.random.key(3), config, _always_fire)  # type: ignore[arg-type]
+    shots = np.asarray(played.info.shots, np.float32)
+    in_sight = np.asarray(played.info.in_sight, bool)
+    assert (shots[in_sight] > 0).any()
+    expected = -0.5 * float(shots[~in_sight].sum())
+    assert np.isclose(float(np.asarray(played.rewards).sum()), expected, rtol=1e-5)
 
 
 def _never_reload(obs: Observation, key: jax.Array) -> object:
