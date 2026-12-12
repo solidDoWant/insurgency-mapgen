@@ -74,7 +74,7 @@ Kit = tuple[tuple[str, int], ...]
 class Pair:
     """The games of one setup: what the learner's critic said at step 0 and how each game ended.
 
-    Each seat is played once for each replicate (the same setup and knobs, a different game seed)."""
+    Each seat is played once for each replicate (the same setup, starts and knobs; only the play seed changes)."""
 
     region: str
     kit: Kit
@@ -153,7 +153,7 @@ def play_pairs(  # noqa: PLR0917
     tables_for: TablesFor = _no_tables,
 ) -> list[Pair]:
     """`setups` setups of the learner against `other` with every bot in `kit`; setup `g` is on region `g` modulo the
-    number of regions. Each setup is played with the seats both ways, `replicates` times with different game seeds."""
+    number of regions. Each setup is played with the seats both ways, `replicates` times with the same starts and a different play seed."""
     config = replace(config, kit=kit)
     learners, opponents = config.team_sizes()
     pairs = []

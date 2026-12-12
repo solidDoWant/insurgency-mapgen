@@ -595,7 +595,7 @@ class Level1Env:
                 config.rounds,
                 np.flatnonzero(self.batch.team == team),
                 np.flatnonzero(self.batch.team == (OPPONENT_TEAM if team == LEARNER_TEAM else LEARNER_TEAM)),
-                seed,
+                self.seed,
                 stream=team,
             )
             for team in (LEARNER_TEAM, OPPONENT_TEAM)
