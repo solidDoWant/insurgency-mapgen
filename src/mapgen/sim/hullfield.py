@@ -931,12 +931,28 @@ def hull_penetration(a: Any, b: Any, height_a: Any, height_b: Any) -> jax.Array:
     return result
 
 
-def _clear_of(tries: Any, start: Any, height: Any, others: Any, other_heights: Any, *, enemy: Any) -> jax.Array:
+def head_floor(at: Any, start_z: Any, others: Any, other_heights: Any, enemy: Any) -> jax.Array:
+    """The height a falling hull at `at` (feet, (..., 3)) lands on when it ends the step over an `enemy` hull at
+    `others` (same shape; `other_heights` and `enemy` drop the last axis): the top of his box, when the boxes
+    overlap on the ground and the top is no higher than the height `start_z` the faller started the step at.
+    `-inf` when there is no such enemy. A hull that started above an enemy's head lands on it, never in it."""
+    near = jnp.all(jnp.abs(at[..., :2] - others[..., :2]) < 2 * HULL_HALF_WIDTH, axis=-1)
+    top = others[..., 2] + other_heights
+    result: jax.Array = jnp.where(enemy & near & (top <= start_z + 1e-3), top, -jnp.inf)
+    return result
+
+
+def _clear_of(
+    tries: Any, start: Any, height: Any, others: Any, other_heights: Any, *, enemy: Any, swept: Any = None
+) -> jax.Array:
     """Whether each of `tries` (batch x tries x 3) for bots that stand at `start` (batch x 3) keeps clear of the
     `enemy` bots among `others` (batch x bots x 3): it reaches no deeper into any of them than the start does, so
     a bot that overlaps an enemy (a spawn on top of him) may walk out but never further in. Nor may it pass
-    through him: its offset from his centre along the line between the two (in x and y) keeps its sign."""
-    deep = hull_penetration(tries[:, :, None], others[:, None], height[:, None, None], other_heights[:, None])
+    through him: its offset from his centre along the line between the two (in x and y) keeps its sign. With
+    `swept` (batch x tries), the box of a try is that tall from its feet, so it covers the height range a fall
+    sweeps through."""
+    reach = height[:, None, None] if swept is None else swept[:, :, None]
+    deep = hull_penetration(tries[:, :, None], others[:, None], reach, other_heights[:, None])
     now = hull_penetration(start[:, None], others, height[:, None], other_heights)
     line = start[:, None, :2] - others[..., :2]
     along = jnp.sum((tries[:, :, None, :2] - others[:, None, ..., :2]) * line[:, None], axis=-1)
@@ -973,30 +989,36 @@ def players_move(
     into an enemy is cut first, as a wall cuts it: the whole move, else the slide along x, then along y, then a
     part of the move, else none. The world then moves the cut move, and a bot whose world move would still end in
     an enemy (a wall turned its slide into him) stays where it was. So bots that start apart never overlap.
-    With `air_height`, a bot whose world move ends more than a stair step below its start is in the air, and the
-    last pass tests it at its start height, not at the floor under it, so an enemy far below does not hold it
-    (boxes more than a player's height apart do not touch). It is tested at the height it would end the step at
-    too, so a fast fall cannot end inside an enemy it started over. `air_height(i, z, floor)` gives the feet
-    height bot i ends the step at: it starts at `z` (batch x 1), and the world's move ends at `floor` (batch x
-    tries). The place returned is still the world's.
+    With `air_height(i, z, floor)`, a bot whose world move ends more than a stair step below its start is in the
+    air, and the last pass does not test it at the floor under it. `air_height` gives the feet height bot i
+    ends the step at: it starts at `z` (batch x 1), and the world's move ends at `floor` (batch x tries) or, if
+    higher, on the head of an enemy it falls onto (`head_floor`). The bot is tested over the whole height it
+    sweeps, from that end height up to its start height plus its own height: an enemy far below does not hold
+    it (boxes more than a player's height apart do not touch), one at its height does, and one it falls onto
+    is landed on, not entered. Later bots are tested against its end height. The place returned is still the
+    world's: the caller applies the fall, with the same `head_floor`.
     The cost is two box tests per pair of bots and try: O(bots squared) per episode, vectorised over the batch."""
     bots = starts.shape[1]
     enemy = (teams[:, :, None] != teams[:, None, :]) & solid[:, :, None] & solid[:, None, :]
 
     def sequential(targets: Any, tries_of: Callable[[int, Any], Any], *, in_air: bool = False) -> jax.Array:
         placed: jax.Array = starts
-        shown: jax.Array = starts  # where the others are tested: the air height of a bot that falls
+        shown: jax.Array = starts  # where the others are tested: the end height of a bot that falls
         for i in range(bots):
             tries = tries_of(i, targets)
-            seen = tries
-            if in_air:
-                above = starts[:, i, None, 2] - tries[..., 2] > STEP_HEIGHT
-                seen = tries.at[..., 2].set(jnp.where(above, starts[:, i, None, 2], tries[..., 2]))
-            ok = _clear_of(seen, starts[:, i], heights[:, i], shown, heights, enemy=enemy[:, i])
+            seen, reach = tries, None
             if in_air and air_height is not None:
-                # A fast fall must not end the step inside an enemy: test the height it ends at as well.
-                fallen = tries.at[..., 2].set(air_height(i, starts[:, i, None, 2], tries[..., 2]))
-                ok &= _clear_of(fallen, starts[:, i], heights[:, i], shown, heights, enemy=enemy[:, i])
+                # The bot ends the step where its fall takes it, on an enemy's head if it falls onto him. It
+                # must not touch an enemy anywhere in the height range it sweeps: from there up to its start.
+                z0 = starts[:, i, None, 2]
+                head = jnp.max(
+                    head_floor(tries[:, :, None], z0[..., None], shown[:, None], heights[:, None], enemy[:, i, None]),
+                    axis=-1,
+                )
+                end = air_height(i, z0, jnp.maximum(tries[..., 2], head))
+                seen = tries.at[..., 2].set(end)
+                reach = heights[:, i, None] + jnp.maximum(z0 - end, 0.0)
+            ok = _clear_of(seen, starts[:, i], heights[:, i], shown, heights, enemy=enemy[:, i], swept=reach)
             placed = placed.at[:, i].set(_first_clear(tries, ok))
             shown = shown.at[:, i].set(_first_clear(seen, ok))
         return placed

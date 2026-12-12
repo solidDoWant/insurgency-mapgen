@@ -1850,6 +1850,13 @@ def _falls(
             heights,
             jnp.zeros(there.shape[0], jnp.bool_),
         ).reshape(batch, 2, 3)[..., 2]
+        # A bot that falls onto an enemy lands on his head: the top of his box is its floor, as it is in the move.
+        solid = jnp.stack([state.bot_collision, state.has_target & state.bot_collision], axis=1)
+        stand = heights.reshape(batch, 2)
+        floor = jnp.maximum(
+            floor,
+            hullfield.head_floor(positions, before[..., 2], positions[:, ::-1], stand[:, ::-1], solid & solid[:, ::-1]),
+        )
     height, speed, landed = hullfield.fall_step(before[..., 2], state.fall_speed, floor, state.dt[:, None])
     grounded = ~state.has_hull[:, None] | ~jnp.stack([jnp.ones_like(state.has_target), state.has_target], axis=1)
     grounded = grounded | _over(state)[:, None]
