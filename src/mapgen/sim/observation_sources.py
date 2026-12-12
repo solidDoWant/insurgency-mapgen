@@ -105,6 +105,9 @@ LEVEL1: Final[dict[str, Source]] = {
     "hit_direction": P,
     "hit_ago": P,
     "enemy_uncertainty": M,
+    "enemy_event_ago": M,
+    "enemy_event_known": M,
+    "enemy_shot_count": M,
 }
 
 LEVEL2: Final[dict[str, Source]] = {
