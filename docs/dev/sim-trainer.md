@@ -88,13 +88,14 @@ An episode lasts `episode_seconds` (5 by default). It has two bots on a micro-ma
 
 Both bots move and aim through `jaxmotor.motor_step`. The played rounds do not change.
 
-`mapgen.sim.micromaps` makes the micro-maps in memory. A micro-map is a small graph of areas in the shape of a corridor, a corner or three rooms in a row. The shape, the size and the seed name the map, for example `rooms-3-5`. A hash of the name puts one map in five in the hold-out set. Training never plays a hold-out map. An exam sets `holdout: True` in the configuration.
+`mapgen.sim.micromaps` makes the micro-maps in memory. A micro-map is a small graph of areas in the shape of a corridor, a corner or three rooms in a row. The shape, the size and the seed name the map, for example `rooms-3-5`. A hash of the name puts one map in five in the hold-out set. Training never plays a hold-out map. With `ladder_training` on, the set also holds `ladder` maps: a lower leg and an upper leg 192 units higher (the height of the ladder the engine measurements climb), joined by one `ladder` edge in both directions. They are split by the same name hash, so the exam plays some. Routes over the area graph cross the ladder edge and the movement stage counts those episodes as the `ladder` terrain kind. The hull routes and the level-0 motor do not climb a ladder yet. An exam sets `holdout: True` in the configuration.
 
 `Level0Config` holds every value of the stage:
 
 | Field | Default | Meaning |
 |---|---|---|
 | `episode_seconds`, `dt` | 5.0, 0.1 | Episode length and step, in game seconds. |
+| `ladder_training` | off | Add the `ladder` micro-maps (sizes 2 and 4) to the maps played. Off, the map set is as before. |
 | `map_sizes`, `map_seeds` | corridor and corner 4, 8, 16; rooms 2, 3; 4 seeds | The micro-maps. |
 | `knob_ranges` | reaction time 0.15 to 0.6 s; aim spread 0.5 to 4 degrees; tracking lag 0.05 to 0.3 s; decision noise 0 to 0.2 s | The ranges of the knobs, sampled per episode. |
 | `reward_weights` | `path_error` 0.01, `hit` 1.0 | Reward per step: minus the weight times the path error, plus the weight for a hit. It may also name `goal` (plus, on the step the bot first reaches the goal), `time` (minus, per second before it has) and `fall` (minus, per step the bot is far below the route). They default to 0. |
@@ -154,7 +155,7 @@ The exam and training are not part of it yet.
 
 ## Regions of the stock maps
 
-A micro-map has no height, no stairs, no ladders and no cover. `mapgen.sim.regions` samples regions of the stock maps instead. A region is the nav areas within 600 units of walking from one anchor area (at most 24 areas, nearest first), taken from the simulator map as played. `sample_long_regions` draws a second set for the long range: 3000 units of walking and at most 256 areas, so the farthest two areas of a region can be over 3000 units apart. It keeps:
+A micro-map has no stairs and no cover, and no height or ladder unless the `ladder` shape is on (see below). `mapgen.sim.regions` samples regions of the stock maps instead. A region is the nav areas within 600 units of walking from one anchor area (at most 24 areas, nearest first), taken from the simulator map as played. `sample_long_regions` draws a second set for the long range: 3000 units of walking and at most 256 areas, so the farthest two areas of a region can be over 3000 units apart. It keeps:
 
 The simulator map takes heights from the collision mesh, not the nav: `mapgen.sim.ground.snap_to_ground` moves each area's centre and corners to the first mesh surface below, when that surface is more than 4 units away and within 128 units. The nav file can come from another compile of the map and sit tens of units off the floor the game uses, so the nav only supplies the links. An area with no surface within 128 units below it keeps its place but loses every edge, so nobody walks there. Changing this changes eye heights and so the sight tables: rebuild them after a change.
 

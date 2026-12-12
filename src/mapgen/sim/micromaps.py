@@ -7,16 +7,24 @@ always gives the same map. They have no BSP, VMF or nav file.
 
 `split` puts each map in the training set or the hold-out set by a hash of its name, so a map stays on
 its side whatever other maps are in the set. Hold-out maps are for exams only.
+
+The `ladder` shape is a lower leg and an upper leg joined by one ladder edge, in the way the simulator map
+models a ladder: an edge of kind `ladder` between two areas at different heights, in both directions. The
+rise is `LADDER_RISE`, the height of the ladder the engine measurements climb. A level-0 configuration
+plays the shape only with `Level0Config.ladder_training`; `micro_maps` makes it for any `sizes` that name it.
 """
 
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
-from typing import Final
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Final
 
 import networkx as nx
 import numpy as np
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 # Units between the centres of two neighbouring areas.
 SPACING: Final = 128.0
@@ -25,7 +33,12 @@ JITTER: Final = 16.0
 # One map in this many is held out (by the hash of its name).
 HOLDOUT_EVERY: Final = 5
 
-SHAPES: Final = ("corridor", "corner", "rooms")
+SHAPES: Final = ("corridor", "corner", "rooms", "ladder")
+
+# The height a ladder edge climbs, in units: the ladder of the engine measurements.
+LADDER_RISE: Final = 192.0
+# The sizes of the ladder maps a level-0 configuration with ladder training adds to its map sizes.
+LADDER_SIZES: Final = (2, 4)
 
 
 class MicroMapError(ValueError):
@@ -41,6 +54,8 @@ class MicroMap:
     seed: int
     centers: np.ndarray
     neighbors: tuple[tuple[int, ...], ...]
+    # The movement kind of each edge that is not a walk, by pair of area indices, both orders.
+    edge_kinds: Mapping[tuple[int, int], str] = field(default_factory=dict)
 
     @property
     def name(self) -> str:
@@ -75,6 +90,13 @@ def _graph(shape: str, size: int) -> nx.Graph[tuple[int, int]]:
                 graph.add_edge((left - 2, door_row), door)
                 graph.add_edge(door, (left, door_row))
         return graph
+    if shape == "ladder":
+        if size < 2:
+            raise MicroMapError(f"a ladder map needs at least 2 areas on each leg, not {size}")
+        # The lower leg runs along the first row; the upper leg turns away from its end, one ladder above it.
+        cells = [(i, 0) for i in range(size)] + [(size - 1, j) for j in range(1, size + 1)]
+        ladder: nx.Graph[tuple[int, int]] = nx.path_graph(cells)
+        return ladder
     raise MicroMapError(f"shape must be one of {list(SHAPES)}, not {shape!r}")
 
 
@@ -90,7 +112,13 @@ def micro_map(shape: str, size: int, seed: int) -> MicroMap:
     centers = np.zeros((len(cells), 3), np.float32)
     centers[:, :2] = grid + jitter
     neighbors = tuple(tuple(sorted(index[n] for n in graph.neighbors(cell))) for cell in cells)
-    return MicroMap(shape=shape, size=size, seed=seed, centers=centers, neighbors=neighbors)
+    kinds: dict[tuple[int, int], str] = {}
+    if shape == "ladder":
+        # The upper leg is every cell past the lower one's end; its first area is the top of the ladder.
+        foot, top = index[(size - 1, 0)], index[(size - 1, 1)]
+        centers[[index[c] for c in cells if c[1] >= 1], 2] = LADDER_RISE
+        kinds = {(foot, top): "ladder", (top, foot): "ladder"}
+    return MicroMap(shape=shape, size=size, seed=seed, centers=centers, neighbors=neighbors, edge_kinds=kinds)
 
 
 def is_holdout(name: str) -> bool:
@@ -113,6 +141,8 @@ def split(maps: tuple[MicroMap, ...]) -> tuple[tuple[MicroMap, ...], tuple[Micro
 __all__ = [
     "HOLDOUT_EVERY",
     "JITTER",
+    "LADDER_RISE",
+    "LADDER_SIZES",
     "SHAPES",
     "SPACING",
     "MicroMap",
