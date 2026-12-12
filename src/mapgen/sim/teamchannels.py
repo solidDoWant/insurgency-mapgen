@@ -20,6 +20,14 @@ class TeamChannels:
     position_delay: float  # and reaches the others this long after
     position_sigma: float  # standard deviation (units) of the error on each coordinate of a called-out place
     sighting_delay: float  # a teammate's sighting reaches the others this long after
+    # What a player notices of an enemy (`mapgen.sim.enemyevents`): a hit it landed or a reload it saw is noticed
+    # with `notice_near_chance` up to `notice_near_metres`, falling linearly to `notice_far_chance` at
+    # `notice_far_metres` and held beyond, times `notice_cover_factor` behind partial cover.
+    notice_near_metres: float
+    notice_far_metres: float
+    notice_near_chance: float
+    notice_far_chance: float
+    notice_cover_factor: float
 
 
 CHANNELS: Final = TeamChannels(
@@ -27,4 +35,9 @@ CHANNELS: Final = TeamChannels(
     position_delay=SHARE_DELAY,
     position_sigma=128.0,
     sighting_delay=SHARE_DELAY,
+    notice_near_metres=10.0,
+    notice_far_metres=60.0,
+    notice_near_chance=0.9,
+    notice_far_chance=0.3,
+    notice_cover_factor=0.5,
 )

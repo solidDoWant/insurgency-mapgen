@@ -12,7 +12,7 @@ an ammunition value.
 * **Reload seen.** The enemy started a reload while the observer saw it, noticed like a hit.
 * **Death seen.** The enemy died while the observer saw it: always noticed.
 
-The chances are interim values from the operator's decision; a later in-game measurement replaces them.
+The chances are interim values in `mapgen.sim.teamchannels.CHANNELS`; a later in-game measurement replaces them.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from typing import Any, Final
 import numpy as np
 
 from mapgen.sim.core import TICK
+from mapgen.sim.teamchannels import CHANNELS
 
 # Event kinds, the last axis of `EnemyEvents.ago`.
 HIT, SHOT, RELOAD, DEATH = 0, 1, 2, 3
@@ -29,11 +30,6 @@ KINDS: Final = 4
 
 # Hammer units to metres (16 units are one foot).
 METRES_PER_UNIT: Final = 0.01905
-# Interim: a hit is noticed with 0.9 up to 10 m, falling linearly to 0.3 at 60 m and held at 0.3 beyond; partial
-# cover halves it. A reload is noticed like a hit; a death in sight is always noticed.
-NEAR_METRES, FAR_METRES = 10.0, 60.0
-NEAR_CHANCE, FAR_CHANCE = 0.9, 0.3
-COVER_FACTOR: Final = 0.5
 # Shots of one enemy more than this many game seconds apart are different bursts.
 BURST_GAP: Final = 1.0
 # The most rounds of a burst reported, and the step above which the count is rounded to a multiple of it.
@@ -43,10 +39,11 @@ SHOT_COUNT_STEP: Final = 5
 
 def notice_chance(distance: Any, covered: Any) -> Any:
     """The chance that a player notices a hit or a reload at `distance` (Hammer units); `covered` (bool) halves it."""
+    c = CHANNELS
     metres = np.asarray(distance, np.float64) * METRES_PER_UNIT
-    ramp = (metres - NEAR_METRES) / (FAR_METRES - NEAR_METRES)
-    chance = NEAR_CHANCE + (FAR_CHANCE - NEAR_CHANCE) * np.clip(ramp, 0.0, 1.0)
-    return np.where(covered, chance * COVER_FACTOR, chance)
+    ramp = (metres - c.notice_near_metres) / (c.notice_far_metres - c.notice_near_metres)
+    chance = c.notice_near_chance + (c.notice_far_chance - c.notice_near_chance) * np.clip(ramp, 0.0, 1.0)
+    return np.where(covered, chance * c.notice_cover_factor, chance)
 
 
 def roughly(count: Any) -> Any:
