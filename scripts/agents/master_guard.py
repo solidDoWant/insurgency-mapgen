@@ -59,8 +59,11 @@ PYTEST_FAIL_SUMMARY_RE = re.compile(r"^(?:=+ )?\d+ (?:failed|errors?)\b[^\n]* in
 # The run's own time limit prints `ci-stages: stopped after its limit: the run's time limit`, with no `stage`
 # before `stopped`, and stops every stage still running or waiting to start.
 TIME_LIMIT_RE = re.compile(r"\bstopped after its (?:hang guard|limit)\b|\b(?:hang guard|limit) of \d+ s\s*\Z")
-# A stage killed by the kernel or a signal (exit 137, OOM) did not stop at a time limit, even in a stopped run.
-CRASH_RE = re.compile(r"\bexit(?:ed)?(?: with)?(?: code)? 137\b|\bKilled\b|\bSIGKILL\b")
+# The line a stage prints when the stage, its container or the docker client was killed or crashed (a signal such
+# as 9 or 11, exit 137 or 139). Such a stage did not stop at a time limit, even in a stopped run.
+CRASH_RE = re.compile(r"ended with status 13[4-9]\b")
+# Output pytest prints once it has started: a progress line or the session header.
+PYTEST_STARTED_RE = re.compile(r"^[.sxEF]{3,}|\[\s*\d+%\]|test session starts", re.M)
 SLOW_STAGES_TITLE = "ci: master stages stopped at their time limit"
 REVERT_WAIT_SECONDS = 6 * 3600
 REVERT_BUG_TITLE = "ci: automatic revert of a red master commit failed"
@@ -220,19 +223,28 @@ def classify(runs: list[dict]) -> dict:
     # and was not stopped at its time limit. It does not matter that other stages failed at the same time: an
     # import error fails many stages within seconds. A stage killed without a result says nothing about the code.
     run_stopped = any(TIME_LIMIT_RE.search(report_text(r)) for r in [push, *latest.values()])
+
+    def time_stopped(r: dict) -> bool:
+        """True when a time limit stopped the stage: its own report says so or shows the interrupt, or the run
+        was stopped and the stage never started or was cut while pytest ran. A stage that finished on its own
+        keeps its test result, and so does a stage that failed without pytest (lint)."""
+        text = report_text(r)
+        if TIME_LIMIT_RE.search(text) or "KeyboardInterrupt" in text:
+            return True
+        return run_stopped and (not text.strip() or bool(PYTEST_STARTED_RE.search(text)))
+
     failed_stages = stages
     stages = [
         r
         for r in stages
-        if stage_failing_tests(report_text(r), run_stopped)
-        or (has_test_result(report_text(r)) and not run_stopped and not TIME_LIMIT_RE.search(report_text(r)))
+        if stage_failing_tests(report_text(r), run_stopped) or (has_test_result(report_text(r)) and not time_stopped(r))
     ]
     if not stages:
         if cancelled:
             return {"kind": "cancelled", **base}
         if any(CRASH_RE.search(report_text(r)) and not TIME_LIMIT_RE.search(report_text(r)) for r in failed_stages):
             return {"kind": "infra", "reason": "a stage was killed or crashed", **base}
-        stopped = [r for r in failed_stages if run_stopped or TIME_LIMIT_RE.search(report_text(r))]
+        stopped = [r for r in failed_stages if time_stopped(r)]
         if stopped:
             return {
                 "kind": "slow",

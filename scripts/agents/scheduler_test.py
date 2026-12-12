@@ -2238,13 +2238,28 @@ class MasterGuardTest(unittest.TestCase):
         self.assertNotIn("`unit`", gh.writes[0][2])
         self.assertIn(run, gh.writes[0][2])
 
-    def test_a_summary_only_failure_in_a_stopped_run_is_not_a_test_failure(self):
+    def test_a_summary_printed_by_a_stage_cut_by_the_run_stop_is_not_a_test_failure(self):
         run = "insurgency-mapgen-push-66hfj"
-        text = "====== 2 failed, 40 passed in 9.00s ======\n"
+        text = "...\n====== 2 failed, 40 passed in 9.00s ======\n"
         stopped = "ci-stages: stopped after its limit: the run's time limit\n"
         runs = [push_run(1, "failure", run), stage_run(2, "sim", "failure", text, run),
                 stage_run(3, "sim-pipeline", "failure", stopped, run)]
         self.assertEqual(s.master_guard.classify(runs)["kind"], "slow")
+
+    def test_a_summary_only_failure_in_a_stage_that_finished_is_a_test_failure_in_a_stopped_run(self):
+        run = "insurgency-mapgen-push-66hfj"
+        finished = "====== 2 failed, 40 passed in 9.00s ======\nmake: *** [test-unit-py] Error 1\n"
+        runs = [push_run(1, "failure", run), stage_run(2, "unit", "failure", finished, run),
+                stage_run(3, "sim", "failure", "....\nsim stage stopped after its hang guard of 1800 s\n", run)]
+        verdict = s.master_guard.classify(runs)
+        self.assertEqual(verdict["kind"], "test")
+        self.assertEqual([st["name"] for st in verdict["stages"]], ["unit"])
+
+    def test_a_stage_that_failed_without_pytest_output_is_infrastructure_in_a_stopped_run(self):
+        run = "insurgency-mapgen-push-66hfj"
+        runs = [push_run(1, "failure", run, text="ci-stages: stopped after its limit: the run's time limit\n"),
+                stage_run(2, "lint", "failure", "ruff: 3 errors\n", run)]
+        self.assertEqual(s.master_guard.classify(runs)["kind"], "infra")
 
     STOP_LINE = "ci-stages: stopped after its limit: the run's time limit\n"
 
@@ -2256,10 +2271,11 @@ class MasterGuardTest(unittest.TestCase):
                 stage_run(3, "sim-3", "failure", "....", run)]
         self.assertEqual(s.master_guard.classify(runs)["kind"], "slow")
 
-    def test_a_stage_killed_with_exit_137_in_a_stopped_run_is_infrastructure(self):
+    def test_a_stage_the_docker_client_reports_killed_in_a_stopped_run_is_infrastructure(self):
         run = "insurgency-mapgen-push-66hfj"
         runs = [push_run(1, "failure", run, text=self.STOP_LINE),
-                stage_run(2, "sim", "failure", "....\nmake: *** [test-sim-py] Killed\n", run),
+                stage_run(2, "sim", "failure", "....\nci-stages: docker run ended with status 137 (signal 9): the stage, its container or "
+                          "the docker client was killed or crashed\n", run),
                 stage_run(3, "sim-pipeline", "failure", "", run)]
         self.assertEqual(s.master_guard.classify(runs)["kind"], "infra")
 
