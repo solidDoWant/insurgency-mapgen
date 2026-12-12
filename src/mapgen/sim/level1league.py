@@ -68,6 +68,9 @@ def run_league_training(  # noqa: PLR0917
     settings: GameSettings = ROUND_SERVER,
     tables_for: TablesFor = _no_tables,
     play: PlayGroup = play_group,
+    start: int = 0,
+    checkpoint_params: Mapping[str, Any] | None = None,
+    after_iteration: Callable[[int, Mapping[str, Any]], None] | None = None,
 ) -> list[EpisodeResult]:
     """Play the training episodes of `iterations` iterations against the league; write `exams/league.json`.
 
@@ -75,12 +78,18 @@ def run_league_training(  # noqa: PLR0917
     checkpoint added every `checkpoint_every` iterations is named `ckpt-<iteration>`. `learner(iteration)` gives the
     parameters of the current policy and `build(params)` the factory that plays them. A checkpoint is built from a copy
     of the parameters, so a trainer that updates them in place does not move it. `play` replaces `play_group` for a
-    caller that also records the rounds (the trainer's rollouts)."""
+    caller that also records the rounds (the trainer's rollouts).
+
+    A run that restarts passes the `league` it saved, the first iteration still to play (`start`) and the parameters of
+    the checkpoints in its pool (`checkpoint_params`). `after_iteration(iteration, checkpoint_params)` runs at the end
+    of every iteration, once the league is up to date, so a caller can save what it needs to restart."""
     if iterations < 1 or episodes_per_iteration < 1 or checkpoint_every < 1:
         raise LeagueError("iterations, episodes_per_iteration and checkpoint_every must each be at least 1")
     frozen: dict[str, PolicyFactory] = dict(members)
+    pool: dict[str, Any] = dict(checkpoint_params or {})
+    frozen.update({name: build(p) for name, p in pool.items()})
     results: list[EpisodeResult] = []
-    for iteration in range(iterations):
+    for iteration in range(start, iterations):
         params = learner(iteration)
         current = build(params)
         points: dict[str, float] = {}
@@ -107,9 +116,13 @@ def run_league_training(  # noqa: PLR0917
             league.record(iteration, {n: (points[n], games[n]) for n in sorted(points)})
         if (iteration + 1) % checkpoint_every == 0:
             name = f"ckpt-{iteration}"
-            frozen[name] = build(jax.tree.map(jnp.copy, params))
+            pool[name] = jax.tree.map(jnp.copy, params)
+            frozen[name] = build(pool[name])
             league.add_checkpoint(name)
             frozen = {n: f for n, f in frozen.items() if n in (WARM_START_NAME, BENCHMARK_NAME, *league.checkpoints)}
+            pool = {n: p for n, p in pool.items() if n in league.checkpoints}
+        if after_iteration is not None:
+            after_iteration(iteration, pool)
     if run_dir is not None:
         write_league(run_dir / LEAGUE_FILE, league)
     return results

@@ -24,7 +24,8 @@ from __future__ import annotations
 
 import functools
 import json
-from collections.abc import Callable, Sequence
+import math
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final, NamedTuple
@@ -70,6 +71,7 @@ SCHEMA_VERSION: Final = 1
 CHECKPOINT_DIR: Final = "checkpoints"
 CHECKPOINT_SUFFIX: Final = ".msgpack"
 METRICS_FILE: Final = "metrics.jsonl"
+RESUME_FILE: Final = "resume.msgpack"
 SUMMARY_FILE: Final = "level1_train.json"
 
 
@@ -297,11 +299,12 @@ def _advantages(
 
 
 def _returns(steps: Sequence[Step], reward: np.ndarray[Any, Any], gamma: float) -> np.ndarray[Any, Any]:
-    """The discounted return after each step (T x R x L)."""
+    """The discounted return after each step (T x R x L); a learner's stream ends at its last valid step, as in
+    `_advantages`."""
     out = np.zeros((len(steps), *steps[0].row.shape), np.float32)
     total = np.zeros(steps[0].row.shape, np.float32)
     for t in range(len(steps) - 1, -1, -1):
-        total = reward[t][:, None] + gamma * total
+        total = np.where(steps[t].valid, reward[t][:, None] + gamma * total, 0.0).astype(np.float32)
         out[t] = total
     return out
 
@@ -321,6 +324,19 @@ def _stack(steps: Sequence[Step], adv: np.ndarray[Any, Any], target: np.ndarray[
 
 def _concat(batches: Sequence[Batch]) -> Batch:
     return Batch(*(np.concatenate(parts) for parts in zip(*batches, strict=True)))
+
+
+def _pad(batch: Batch, size: int) -> Batch:
+    """Fill the first axis up to `size` rows with copies of the first row, marked invalid so that no loss term reads
+    them. A batch that is already larger is rounded up to a multiple of `size`."""
+    n = batch.valid.shape[0]
+    target = size * math.ceil(n / size)
+    if target == n:
+        return batch
+    padded = Batch(*(np.concatenate([x, np.repeat(x[:1], target - n, axis=0)]) for x in batch))
+    return padded._replace(
+        valid=np.concatenate([batch.valid, np.zeros((target - n, *batch.valid.shape[1:]), np.bool_)])
+    )
 
 
 def _flatten(batch: Batch) -> Batch:
@@ -419,12 +435,60 @@ class _Trainer:
         self.pending: list[Batch] = []
         self.updates = 0
         self.log: list[dict[str, Any]] = []
+        # Every PPO update sees this many rows, so `_update` compiles once: a round has at most one step per
+        # decision step of the episode, plus the scripted first order and a margin for rounding.
+        steps = math.ceil(level1.episode_seconds / DECISION_STEP) + 2
+        self.update_rows = config.episodes_per_iteration * level1.rounds * steps
 
     def record(self, line: dict[str, Any]) -> None:
         self.log.append(line)
         if self.run_dir is not None:
             with (self.run_dir / METRICS_FILE).open("a", encoding="utf-8") as out:
                 out.write(json.dumps(line, sort_keys=True) + "\n")
+
+    def start_metrics(self) -> None:
+        """A fresh run starts an empty `metrics.jsonl`."""
+        if self.run_dir is not None:
+            (self.run_dir / METRICS_FILE).write_text("", encoding="utf-8")
+            (self.run_dir / RESUME_FILE).unlink(missing_ok=True)
+
+    # --- restarting ---
+    def save_resume(self, iteration: int, league: League, pool: Mapping[str, Any]) -> None:
+        """Write what a restart needs after `iteration`: weights, optimiser, league, pool and update count."""
+        if self.run_dir is None:
+            return
+        state = {
+            "iteration": iteration,
+            "updates": self.updates,
+            "log_lines": len(self.log),
+            "params": jax.tree.map(np.asarray, self.params),
+            "optimizer": jax.tree.map(np.asarray, flax.serialization.to_state_dict(self.state)),
+            "pool": jax.tree.map(np.asarray, dict(pool)),
+            "league": json.dumps(league.state(), sort_keys=True),
+        }
+        (self.run_dir / RESUME_FILE).write_bytes(bytes(flax.serialization.msgpack_serialize(state)))
+
+    def load_resume(self, league: League) -> tuple[int, dict[str, Any]]:
+        """Restore a run from `RESUME_FILE`. Returns the first iteration to play and the pool's parameters."""
+        if self.run_dir is None or not (self.run_dir / RESUME_FILE).is_file():
+            raise Level1TrainError("there is nothing to resume: the run folder has no resume file")
+        state = flax.serialization.msgpack_restore((self.run_dir / RESUME_FILE).read_bytes())
+        self.params = jax.tree.map(jnp.asarray, state["params"])
+        self.state = jax.tree.map(
+            jnp.asarray, flax.serialization.from_state_dict(self.optimizer.init(self.params), state["optimizer"])
+        )
+        self.updates = int(state["updates"])
+        league.restore(json.loads(state["league"]))
+        path = self.run_dir / METRICS_FILE
+        kept = path.read_text(encoding="utf-8").splitlines()[: int(state["log_lines"])]
+        path.write_text("".join(f"{x}\n" for x in kept), encoding="utf-8")
+        self.log = [json.loads(x) for x in kept]
+        return int(state["iteration"]) + 1, {n: jax.tree.map(jnp.asarray, p) for n, p in state["pool"].items()}
+
+    def finish_iteration(self, league: League, iteration: int, pool: Mapping[str, Any]) -> None:
+        if self.pending:
+            self.update()
+        self.save_resume(iteration, league, pool)
 
     # --- the warm start ---
     def warm_start(self, regions: Sequence[SimMap], tables_for: TablesFor, settings: GameSettings) -> None:
@@ -487,12 +551,10 @@ class _Trainer:
         return score, kills, deaths
 
     def learner(self, _iteration: int) -> Any:
-        if self.pending:
-            self.update()
         return self.params
 
     def update(self) -> None:
-        data = _flatten(_concat(self.pending))
+        data = _pad(_flatten(_concat(self.pending)), self.update_rows)
         self.pending = []
         jb = Batch(*(jnp.asarray(x) for x in data))
         logged: dict[str, Any] = {}
@@ -530,28 +592,44 @@ def train(
     net: AreaNet | None = None,
     settings: GameSettings = ROUND_SERVER,
     tables_for: TablesFor = _no_tables,
+    resume: bool = False,
 ) -> TrainResult:
     """Warm-start from the scripted policy, then train with PPO against the league, on `regions`.
 
     With a `run_dir` the run writes `metrics.jsonl` (one line per warm-start epoch and PPO update), the weights of
     the warm start (`checkpoints/warm_start.msgpack`) and of each update (`checkpoints/level1-<n>.msgpack`),
     `exams/league.json` and `level1_train.json`. A checkpoint is the network weights; `load_params` reads it and
-    `policy_factory` makes the exam's policy from it."""
+    `policy_factory` makes the exam's policy from it.
+
+    Each PPO update is padded to a fixed number of rows, so it compiles once. After every iteration the run also
+    writes `resume.msgpack` (weights, optimiser state, league and pool). `resume=True` continues from it: the warm
+    start is not played again, `metrics.jsonl` keeps its lines up to the saved iteration and grows from there, and the
+    run ends in the same state as an unbroken one (`TrainResult.episodes` then holds only the iterations played now).
+    Without `resume` the run starts fresh and empties `metrics.jsonl`."""
     if level1.area_rows < 1:
         raise Level1TrainError("the level-1 policy reads the area set: Level1Config.area_rows must be at least 1")
     if level1.urgency:
         raise Level1TrainError("the trainer has no urgency head yet: Level1Config.urgency must be off")
     if not regions:
         raise Level1TrainError("training needs at least one region")
+    if resume and run_dir is None:
+        raise Level1TrainError("a run can resume only from a run folder")
     if run_dir is not None:
         (run_dir / CHECKPOINT_DIR).mkdir(parents=True, exist_ok=True)
     trainer = _Trainer(config, level1, run_dir, net or AreaNet())
-    trainer.warm_start(regions, tables_for, settings)
-    warm = jax.tree.map(jnp.copy, trainer.params)
-    if run_dir is not None:
-        save_params(run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}", warm)
-    members = {WARM_START_NAME: policy_factory(warm, trainer.net), BENCHMARK_NAME: scripted_benchmark}
     league = League(config.league, seed=config.seed)
+    start, pool = 0, dict[str, Any]()
+    if resume:
+        start, pool = trainer.load_resume(league)
+        assert run_dir is not None
+        warm = load_params(run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}")
+    else:
+        trainer.start_metrics()
+        trainer.warm_start(regions, tables_for, settings)
+        warm = jax.tree.map(jnp.copy, trainer.params)
+        if run_dir is not None:
+            save_params(run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}", warm)
+    members = {WARM_START_NAME: policy_factory(warm, trainer.net), BENCHMARK_NAME: scripted_benchmark}
     episodes = run_league_training(
         league,
         regions,
@@ -567,9 +645,10 @@ def train(
         settings=settings,
         tables_for=tables_for,
         play=trainer.play,
+        start=start,
+        checkpoint_params=pool,
+        after_iteration=lambda iteration, held: trainer.finish_iteration(league, iteration, held),
     )
-    if trainer.pending:
-        trainer.update()
     if run_dir is not None:
         document = {
             "schema": SCHEMA_NAME,

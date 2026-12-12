@@ -138,6 +138,20 @@ class League:
         """How many of `episodes` episodes, from number `first`, each opponent plays."""
         return Counter(self.opponent(first + i) for i in range(episodes))
 
+    def state(self) -> dict[str, Any]:
+        """The pool and the record, as plain data that `restore` reads back."""
+        return {
+            "checkpoints": list(self._checkpoints),
+            "stats": {name: [score, games] for name, (score, games) in sorted(self._stats.items())},
+            "history": self._history,
+        }
+
+    def restore(self, state: Mapping[str, Any]) -> None:
+        """Replace the pool and the record with those of `state` (from `state()`)."""
+        self._checkpoints = [str(n) for n in state["checkpoints"]]
+        self._stats = {str(n): (float(v[0]), int(v[1])) for n, v in state["stats"].items()}
+        self._history = [dict(row) for row in state["history"]]
+
     def document(self) -> dict[str, Any]:
         cfg = self.config
         return {
