@@ -11,7 +11,7 @@ from pathlib import Path
 import jax
 import pytest
 
-from mapgen.sim import curriculum_run, level0env
+from mapgen.sim import curriculum_run, level0tables
 from mapgen.sim.aimstage import AimEnvironment
 from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVEMENT
 from mapgen.sim.curriculum_run import train_curriculum
@@ -131,7 +131,7 @@ def test_stages_whose_regions_have_hull_fields_of_different_sizes_stack_in_one_m
         )
 
     own, movement = stage(AIM_WEIGHTS, 4), stage(MOVEMENT_WEIGHTS, 20)
-    assert level0env.hull_cells(own.config) != level0env.hull_cells(movement.config)
+    assert level0tables.hull_cells(own.config) != level0tables.hull_cells(movement.config)
     for first, second in ((own, movement), (movement, own)):
         state, obs, _ = mix_episodes(first, [second], 0.25, jax.random.key(3))
         assert state.step.shape[0] == obs.time.shape[0] == 8

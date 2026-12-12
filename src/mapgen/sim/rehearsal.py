@@ -19,7 +19,7 @@ from typing import Any, Protocol
 import jax
 import jax.numpy as jnp
 
-from mapgen.sim import level0env
+from mapgen.sim import level0env, level0tables
 from mapgen.sim.level0env import Level0Config, Level0State, Observation
 
 
@@ -84,9 +84,9 @@ def mix_episodes(
     sizes = [config.batch - sum(counts), *counts]
     points = max(level0env.route_points(c) for c in configs)
     steps = max(c.steps for c in configs)
-    tables = [level0env.table_shape(c) for c in configs]
+    tables = [level0tables.table_shape(c) for c in configs]
     areas, degree = max(a for a, _ in tables), max(d for _, d in tables)
-    cells = [level0env.hull_cells(c) for c in configs]
+    cells = [level0tables.hull_cells(c) for c in configs]
     cells_x, cells_y = max(x for x, _ in cells), max(y for _, y in cells)
     keys = jax.random.split(key, len(sources))
     # Every part is drawn with the mixing stage's gun mode, so the parts have the same gun fields and stack.

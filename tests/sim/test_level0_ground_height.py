@@ -11,7 +11,8 @@ import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.hullfield import HullField, build_field, pack_fields
-from mapgen.sim.level0env import grounded, on_ground, route_links, route_whole, waypoint_reached
+from mapgen.sim.level0env import grounded, on_ground, route_whole, waypoint_reached
+from mapgen.sim.level0tables import route_links
 from mapgen.sim.regions import LINK_SAMPLES
 
 

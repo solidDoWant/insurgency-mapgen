@@ -1,0 +1,303 @@
+"""The tables of the maps a level-0 configuration plays: area centres, links, sight, floors and hull fields,
+padded to one shape and built once per set of maps as device arrays (`map_tables`). Compiled programs take
+them as an argument, so every program shares one copy."""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
+
+import jax
+import numpy as np
+
+from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import hullfield, hullroutes
+from mapgen.sim.curriculum import TERRAIN_KINDS
+from mapgen.sim.micromaps import MicroMap
+from mapgen.sim.regions import LINK_SAMPLES, SIGHT_GRID, Region, RegionSource
+from mapgen.sim.terrain import edge_terrain
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from mapgen.sim.level0env import Level0Config
+
+logger = logging.getLogger(__name__)
+
+# The walkable ground is the strip along each link and the disc at each centre, this share of the median
+# link length wide on each side: the same ground the replay player draws.
+GROUND_HALF_WIDTH: Final = 0.275
+
+
+def _half_width(m: MicroMap | Region) -> float:
+    spans = sorted(
+        float(np.linalg.norm(m.centers[a][:2] - m.centers[b][:2])) for a, near in enumerate(m.neighbors) for b in near
+    )
+    return GROUND_HALF_WIDTH * (spans[len(spans) // 2] if spans else 100.0)
+
+
+def _terrain_array(maps: tuple[MicroMap | Region, ...], degree: int, areas: int) -> np.ndarray:
+    """For each map, area and neighbour slot, the index in `TERRAIN_KINDS` of the edge there; -1 where no edge."""
+    out = np.full((len(maps), areas, degree), -1, np.int8)
+    for i, m in enumerate(maps):
+        kinds = getattr(m, "edge_kinds", {})
+        for a, near in enumerate(m.neighbors):
+            for slot, b in enumerate(near):
+                delta = np.asarray(m.centers[b], float) - np.asarray(m.centers[a], float)
+                kind = edge_terrain(kinds.get((a, b), "walk"), float(delta[2]), float(np.hypot(delta[0], delta[1])))
+                out[i, a, slot] = TERRAIN_KINDS.index(kind)
+    return out
+
+
+def _edge_table(terrain: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """For each terrain kind, the flat indices (into `terrain`) of its edges, padded with 0, and how many there
+    are: drawing an edge of a kind is then one random index, not a scan of every edge of every map."""
+    kinds = len(TERRAIN_KINDS)
+    flat = terrain.reshape(-1)
+    counts = np.asarray([int((flat == k).sum()) for k in range(kinds)], np.int32)
+    table = np.zeros((kinds, max(1, int(counts.max()))), np.int32)
+    for k in range(kinds):
+        table[k, : counts[k]] = np.flatnonzero(flat == k)
+    return table, counts
+
+
+def table_shape(config: Level0Config) -> tuple[int, int]:
+    """The areas and neighbour slots each map's table of the configuration is padded to."""
+    maps = config.maps()
+    areas = max(*(len(m.centers) for m in maps), config.min_areas or 0)
+    degree = max(*(len(n) for m in maps for n in m.neighbors), config.min_degree or 0)
+    return areas, degree
+
+
+def hull_cells(config: Level0Config) -> tuple[int, int]:
+    """The cells along x and y each map's hull field of the configuration is padded to."""
+    floors = _hull_arrays(config.maps(), config.region_sources, config.honour_no_hull, config.min_hull_cells)[0]
+    return floors.shape[1], floors.shape[2]
+
+
+def _map_arrays(maps: tuple[MicroMap | Region, ...], areas: int, degree: int) -> tuple[np.ndarray, ...]:
+    centers = np.zeros((len(maps), areas, 3), np.float32)
+    neighbors = np.full((len(maps), areas, degree), -1, np.int32)
+    counts = np.zeros(len(maps), np.int32)
+    # A micro-map is open ground: every area sees every other.
+    visible = np.ones((len(maps), areas, areas), np.bool_)
+    bounds = np.zeros((len(maps), areas, 4), np.float32)
+    sight = np.ones((len(maps), areas, areas, SIGHT_GRID, SIGHT_GRID), np.bool_)
+    floors = np.zeros((len(maps), areas, SIGHT_GRID, SIGHT_GRID), np.float32)
+    link_floors = np.zeros((len(maps), areas, degree, LINK_SAMPLES), np.float32)
+    along = np.linspace(0.0, 1.0, LINK_SAMPLES, dtype=np.float32)
+    for i, m in enumerate(maps):
+        centers[i, : len(m.centers)] = m.centers
+        # Without a mesh the floor of a link runs straight from one centre height to the other.
+        heights = np.asarray(m.centers, np.float32)[:, 2]
+        for a, near in enumerate(m.neighbors):
+            for j, b in enumerate(near):
+                link_floors[i, a, j] = heights[a] + (heights[b] - heights[a]) * along
+        floors[i, : len(m.centers)] = np.asarray(m.centers, np.float32)[:, 2, None, None]
+        counts[i] = len(m.centers)
+        for a, near in enumerate(m.neighbors):
+            neighbors[i, a, : len(near)] = near
+        if isinstance(m, Region):
+            n = len(m.centers)
+            visible[i, :n, :n] = m.visible
+            if m.sight is None or m.bounds is None:
+                sight[i, :n, :n] = m.visible[:, :, None, None]
+            else:
+                sight[i, :n, :n] = m.sight
+                bounds[i, :n] = m.bounds
+                if m.floors is not None:
+                    floors[i, :n] = m.floors
+            if m.link_floors is not None:
+                for a, near in enumerate(m.neighbors):
+                    link_floors[i, a, : len(near)] = m.link_floors[a, : len(near)]
+    half_width = np.asarray([_half_width(m) for m in maps], np.float32)
+    terrain = _terrain_array(maps, degree, areas)
+    return centers, neighbors, counts, visible, bounds, sight, half_width, terrain, floors, link_floors
+
+
+# The hull fields built in this process, by region name: a field depends only on the region and its mesh.
+_FIELDS: dict[tuple[str, tuple[int, ...], bool], hullfield.HullField] = {}
+# The gathered triangles of the last mesh of each stock map, with the mesh they were gathered from.
+_TRIANGLES: dict[tuple[str, bool], tuple[object, hullfield.MeshTriangles]] = {}
+
+
+def _triangles(map_name: str, mesh: CollisionMesh, honour_no_hull: bool = False) -> hullfield.MeshTriangles:
+    """The triangles of `mesh`, gathered once for all the regions cut from its map."""
+    key = (map_name, honour_no_hull)
+    kept = _TRIANGLES.get(key)
+    if kept is None or kept[0] is not mesh:
+        kept = (mesh, hullfield.mesh_triangles(mesh, honour_no_hull=honour_no_hull))
+        _TRIANGLES[key] = kept
+    return kept[1]
+
+
+def _hull_arrays(
+    maps: tuple[MicroMap | Region, ...],
+    sources: Mapping[str, RegionSource] | None,
+    honour_no_hull: bool = False,
+    min_cells: tuple[int, int] | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """For each map, its hull field padded to the largest (floors -inf past its end), its corner, and whether
+    it has one: a region whose source has a collision mesh does, a micro-map does not."""
+    fields: list[hullfield.HullField | None] = []
+    for m in maps:
+        mesh = None if sources is None or not isinstance(m, Region) else sources[m.map_name].mesh
+        if mesh is None or not isinstance(m, Region) or m.bounds is None:
+            fields.append(None)
+            continue
+        if (m.name, m.area_ids, honour_no_hull) not in _FIELDS:
+            box = np.concatenate([m.bounds[:, :2].min(axis=0), m.bounds[:, 2:].max(axis=0)]).astype(np.float64)
+            box += np.array([-1.0, -1.0, 1.0, 1.0]) * hullfield.PAD
+            span = (float(m.centers[:, 2].min()) - hullfield.PAD * 4, float(m.centers[:, 2].max()) + hullfield.PAD * 4)
+            # The field depends only on the region and its mesh, so it is built on the host even when the
+            # caller is being traced.
+            with jax.ensure_compile_time_eval():
+                triangles = _triangles(m.map_name, mesh, honour_no_hull)
+                _FIELDS[m.name, m.area_ids, honour_no_hull] = hullfield.build_field(triangles, box, span)
+        fields.append(_FIELDS[m.name, m.area_ids, honour_no_hull])
+    nx = max([f.floors.shape[0] for f in fields if f is not None], default=1)
+    ny = max([f.floors.shape[1] for f in fields if f is not None], default=1)
+    if min_cells is not None:
+        nx, ny = max(nx, min_cells[0]), max(ny, min_cells[1])
+    floors = np.full((len(maps), nx, ny, hullfield.LAYERS), -np.inf, np.float32)
+    free = np.zeros((len(maps), nx, ny, hullfield.LAYERS), np.float32)
+    origin = np.zeros((len(maps), 2), np.float32)
+    has = np.zeros(len(maps), np.bool_)
+    for i, f in enumerate(fields):
+        if f is not None:
+            floors[i, : f.floors.shape[0], : f.floors.shape[1]] = f.floors
+            free[i, : f.free.shape[0], : f.free.shape[1]] = f.free
+            origin[i], has[i] = f.origin, True
+    return floors, free, origin, has
+
+
+# The nav links a standing hull passes on each region's field, by region name and its areas (area x neighbour slot).
+_PASSABLE: dict[tuple[str, tuple[int, ...]], np.ndarray] = {}
+
+
+def route_links(
+    maps: tuple[MicroMap | Region, ...], neighbors: np.ndarray, hulls: tuple[np.ndarray, ...]
+) -> np.ndarray:
+    """`neighbors` with the links a route may take: on a map with a hull field (`hulls`, from `_hull_arrays`),
+    only the links `hullroutes.passable_links` keeps; the others become -1. A route needs the motor to follow it, and
+    the motor cannot jump or climb a ladder."""
+    floors, free, origin, has = hulls
+    out = neighbors.copy()
+    for i, m in enumerate(maps):
+        if not has[i]:
+            continue
+        key = (m.name, tuple(getattr(m, "area_ids", ())))
+        if key not in _PASSABLE:
+            # The table depends only on the region and its field, so it is computed on the host even when
+            # the caller is being traced.
+            with jax.ensure_compile_time_eval():
+                _PASSABLE[key] = _passable(m, (floors[i], free[i], origin[i]))
+            total = sum(len(near) for near in m.neighbors)
+            removed = total - int(_PASSABLE[key].sum())
+            logger.info("route links of %s: %d of %d removed (the hull cannot pass them)", m.name, removed, total)
+        ok = _PASSABLE[key]
+        part = out[i, : ok.shape[0], : ok.shape[1]]
+        out[i, : ok.shape[0], : ok.shape[1]] = np.where(ok, part, -1)
+    return out
+
+
+def _passable(m: MicroMap | Region, grid: tuple[np.ndarray, ...]) -> np.ndarray:
+    degree = max((len(near) for near in m.neighbors), default=0)
+    ok = np.zeros((len(m.centers), degree), np.bool_)
+    slots = [(a, slot, b) for a, near in enumerate(m.neighbors) for slot, b in enumerate(near)]
+    passes = hullroutes.passable_links(grid, np.asarray(m.centers, np.float32), [(a, b) for a, _, b in slots])
+    for (a, slot, _), good in zip(slots, passes, strict=True):
+        ok[a, slot] = good
+    return ok
+
+
+class MapTables(NamedTuple):
+    """The tables of the maps a configuration plays, padded to one shape, as device arrays. `map_tables` builds
+    them once for each set of maps; a compiled program takes them as an argument, so all programs share one copy
+    instead of each holding its own as constants."""
+
+    centers: Any  # M x A x 3
+    links: Any  # M x A x D: the areas next to each area, -1 where none
+    counts: Any  # M: the areas of each map
+    visible: Any  # M x A x A
+    bounds: Any  # M x A x 4
+    sight: Any  # M x A x A x G x G
+    half_width: Any  # M
+    terrain: Any  # M x A x D: the terrain kind of each link a route may take, -1 elsewhere
+    floors: Any  # M x A x G x G
+    link_floors: Any  # M x A x D x LINK_SAMPLES
+    hull_heights: Any  # M x X x Y x L x 2: the packed hull fields (`hullfield.pack_fields`)
+    hull_origin: Any  # M x 3
+    has_hull: Any  # M
+    routes: Any  # M x A x D: `links` with only the links a route may take (`route_links`)
+    edge_table: Any  # the links of each terrain kind (`_edge_table`)
+    edge_counts: Any
+
+
+# The tables built in this process, by the contents of the maps and the settings that shape them.
+_TABLES: dict[tuple[Any, ...], MapTables] = {}
+
+
+def map_tables(config: Level0Config) -> MapTables:
+    """The tables of `config`'s maps on the device, built once for equal maps and settings even when the configs
+    are new objects, and even when the caller is being traced."""
+    maps = tuple(config.maps())
+    shape = table_shape(config)
+    cache_key = (
+        _maps_fingerprint(maps),
+        shape,
+        config.region_sources is None,
+        config.honour_no_hull,
+        config.min_hull_cells,
+    )
+    kept = _TABLES.get(cache_key)
+    if kept is not None:
+        return kept
+    with jax.ensure_compile_time_eval():
+        arrays = _map_arrays(maps, *shape)
+        hulls = _hull_arrays(maps, config.region_sources, config.honour_no_hull, config.min_hull_cells)
+        hull_heights, hull_origin = hullfield.pack_fields(*hulls[:3])
+        routes = route_links(maps, arrays[1], hulls)
+        # A route starts on a drawn terrain kind only along a link it may take.
+        terrain = np.where(routes >= 0, arrays[7], -1).astype(arrays[7].dtype)
+        table, count_of = _edge_table(terrain)
+        centers, neighbors, counts, visible, bounds, sight, half_width, _, floors, link_floors = arrays
+        host = MapTables(
+            centers=centers,
+            links=neighbors,
+            counts=counts,
+            visible=visible,
+            bounds=bounds,
+            sight=sight,
+            half_width=half_width,
+            terrain=terrain,
+            floors=floors,
+            link_floors=link_floors,
+            hull_heights=hull_heights,
+            hull_origin=hull_origin,
+            has_hull=hulls[3],
+            routes=routes,
+            edge_table=table,
+            edge_counts=count_of,
+        )
+        # Only the device copy is kept: the host arrays are dropped when this returns.
+        tables = MapTables._make(jax.device_put(np.asarray(a)) for a in host)
+    _TABLES[cache_key] = tables
+    return tables
+
+
+def _maps_fingerprint(maps: tuple[MicroMap | Region, ...]) -> bytes:
+    """A digest of the maps' contents: equal maps give equal bytes even when the objects are new."""
+    digest = hashlib.sha256()
+    for m in maps:
+        digest.update(repr((type(m).__name__, getattr(m, "name", None), m.neighbors)).encode())
+        digest.update(np.ascontiguousarray(m.centers).tobytes())
+        for name in ("visible", "sight", "bounds", "floors", "link_floors"):
+            table = getattr(m, name, None)
+            if table is not None:
+                digest.update(name.encode())
+                digest.update(np.ascontiguousarray(table).tobytes())
+        digest.update(repr(getattr(m, "area_ids", None)).encode())
+        digest.update(repr(getattr(m, "edge_kinds", None)).encode())
+    return digest.digest()
