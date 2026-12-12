@@ -849,9 +849,8 @@ def _exposure(state: Level0State) -> jax.Array:
     eye = jnp.array([0.0, 0.0, 1.0]) * eye_height(mine)
     heights = jnp.asarray(EXPOSURE_HEIGHTS, jnp.float32) * hullfield.STANCE_HEIGHTS[0]
     grid = (state.hull_heights, None, state.hull_origin, state.map_id)
-    clear = jax.vmap(lambda h: hullfield.hull_sight(grid, learner + eye, target + jnp.array([0.0, 0.0, 1.0]) * h))(
-        heights
-    )
+    # The body points stand on one vertical, so their lines cross the same cells: one read serves them all.
+    clear = hullfield.hull_sights(grid, learner + eye, target + jnp.array([0.0, 0.0, 1.0]) * heights[:, None])
     share = jnp.where(state.has_hull, clear.mean(), 1.0)
     result: jax.Array = jnp.where(state.has_target & by_area, share, 0.0).astype(jnp.float32)
     return result

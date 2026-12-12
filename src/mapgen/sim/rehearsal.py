@@ -8,6 +8,10 @@ batch size does not change, and no second rollout pass is added.
 Episodes of stages with different lengths stack because every part gets the longest part's route length, and the
 rollout runs the longest part's steps (`mix_episodes` returns that count; `Trainer._ppo` counts only the first
 steps of each episode). When every part has the same length, the batch is the same as an ordinary one.
+
+With the trainer's `rehearsal_own_lengths` switch, each run of parts of one length is rolled out on its own, for
+its own steps (`rollout_parts`), so a short stage's episodes do not play the long stage's extra steps. The update
+still sees one batch of the longest part's steps, with the steps after each episode's end counting for nothing.
 """
 
 from __future__ import annotations
@@ -56,6 +60,51 @@ def rehearsal_counts(batch: int, share: float, stages: int) -> list[int]:
         return []
     each = min(int(share * batch / stages), (batch - 1) // stages)
     return [each] * stages if each > 0 else []
+
+
+def rollout_parts(
+    own: EpisodeSource, earlier: Sequence[EpisodeSource], share: float
+) -> tuple[tuple[int, int], ...] | None:
+    """The runs of `mix_episodes`'s batch that have one length: (episodes, steps) for each, in the batch's order,
+    with neighbouring parts of the same length joined. None when every episode has the same length."""
+    config = own.episode_config()
+    counts = rehearsal_counts(config.batch, share, len(earlier))
+    if not counts:
+        return None
+    sizes = [config.batch - sum(counts), *counts]
+    lengths = [config.steps, *(s.episode_config().steps for s in earlier)]
+    if len(set(lengths)) == 1:
+        return None
+    runs: list[tuple[int, int]] = []
+    for size, steps in zip(sizes, lengths, strict=True):
+        if runs and runs[-1][1] == steps:
+            runs[-1] = (runs[-1][0] + size, steps)
+        else:
+            runs.append((size, steps))
+    return tuple(runs)
+
+
+class _PPOTrainer(Protocol):
+    config: Any
+
+    def _ppo_step(self, *args: Any, **kwargs: Any) -> Any: ...
+
+
+def ppo_on_mix(
+    stage: Any, trainer: _PPOTrainer, params: Any, opt_state: Any, key: jax.Array, *, iteration: int
+) -> tuple[Any, Any, Any]:
+    """One PPO iteration of `trainer` on a batch that `mix_episodes` draws for `stage` (a `Rehearsing`
+    `EpisodeSource`) with its rehearsal: the new parameters, optimiser state and logged values. `key` is the
+    stage's key of this iteration, and `iteration` counts the stage's PPO iterations."""
+    k_reset, k_play = jax.random.split(key)
+    env_state, obs, steps = mix_episodes(stage, stage.rehearsed, stage.rehearsal_share, k_reset)
+    parts = None
+    if steps is not None and trainer.config.rehearsal_own_lengths:
+        parts = rollout_parts(stage, stage.rehearsed, stage.rehearsal_share)
+    result: tuple[Any, Any, Any] = trainer._ppo_step(
+        params, opt_state, env_state, obs, k_play, iteration=iteration, steps=steps, parts=parts
+    )
+    return result
 
 
 def _stack(parts: Sequence[Any]) -> Any:

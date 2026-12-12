@@ -26,8 +26,10 @@ from mapgen.sim.hullfield import (
     hull_move_substeps,
     hull_moves,
     hull_sight,
+    hull_sights,
     link_passable,
     mesh_triangles,
+    pack_fields,
     tile_hits,
 )
 
@@ -371,6 +373,35 @@ def test_eye_line_over_a_low_wall_and_in_the_open_is_clear() -> None:
 def test_a_one_cell_wall_across_the_longest_line_of_the_field_is_blocked() -> None:
     field = _field((-4.0, -200.0, 0.0, 4.0, 200.0, 200.0))
     assert not _sight(field, [-199, 199, 64], [199, -199, 64])
+
+
+@settings(max_examples=25, deadline=None)
+@given(
+    wall=st.tuples(st.floats(-150, 100), st.floats(-150, 100), st.floats(5, 60), st.floats(5, 60), st.floats(1, 120)),
+    eye=st.tuples(st.floats(-190, 190), st.floats(-190, 190), st.floats(20, 80)),
+    end=st.tuples(st.floats(-190, 190), st.floats(-190, 190)),
+    heights=st.lists(st.floats(-10, 120), min_size=1, max_size=6),
+)
+def test_lines_to_one_vertical_see_what_each_line_sees_on_its_own(
+    wall: tuple[float, float, float, float, float],
+    eye: tuple[float, float, float],
+    end: tuple[float, float],
+    heights: list[float],
+) -> None:
+    x, y, w, d, h = wall
+    field = _field((x, y, 0.0, x + w, y + d, h), (x - 40.0, y, 0.0, x - 30.0, y + d, h / 2))
+    floors, free, origin = field.floors, field.free, field.origin
+    table, corners = pack_fields(floors[None], free[None], origin[None])
+    grids = [
+        (jnp.asarray(floors), jnp.asarray(free), jnp.asarray(origin)),
+        (jnp.asarray(table), None, jnp.asarray(corners[0]), jnp.int32(0)),
+    ]
+    start = jnp.asarray(eye, jnp.float32)
+    ends = jnp.asarray([[end[0], end[1], z] for z in heights], jnp.float32)
+    for grid in grids:
+        together = np.asarray(hull_sights(grid, start, ends))
+        alone = np.array([bool(hull_sight(grid, start, e)) for e in ends])
+        assert together.tolist() == alone.tolist()
 
 
 def test_a_hull_beside_a_low_ledge_stands_on_the_highest_floor_under_its_footprint() -> None:

@@ -26,7 +26,7 @@ from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Level0State, Observation, scripted_policy
 from mapgen.sim.level0exam import exam_config
-from mapgen.sim.rehearsal import Rehearsing, mix_episodes
+from mapgen.sim.rehearsal import Rehearsing, ppo_on_mix
 from mapgen.sim.trainer import (
     REPLAY_DIR,
     TrainConfig,
@@ -127,10 +127,8 @@ class MoveAndShootEnvironment(Rehearsing):
 
     def step(self, state: _State, step: int) -> _State:
         key = jax.random.fold_in(self.base, step)
-        k_reset, k_play = jax.random.split(key)
-        env_state, obs, steps = mix_episodes(self, self.rehearsed, self.rehearsal_share, k_reset)
-        params, opt_state, self.logged = self.trainer._ppo_step(
-            state.params, state.opt_state, env_state, obs, k_play, iteration=state.step, steps=steps
+        params, opt_state, self.logged = ppo_on_mix(
+            self, self.trainer, state.params, state.opt_state, key, iteration=state.step
         )
         self.episodes = self.train_config.batch
         return _State(params, opt_state, state.step + 1)

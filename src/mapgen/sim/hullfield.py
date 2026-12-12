@@ -842,20 +842,27 @@ def hull_sight(grid: tuple[Any, ...], eye: Any, other: Any) -> jax.Array:
     (floors, free heights and origin, as `hull_move` takes them): at each sample point, in the nearest cell,
     the height is between a floor and the roof over it. A cell with no floor at all is not read as a wall:
     nothing is known there. Without a wall in the field every line is clear."""
+    result: jax.Array = hull_sights(grid, eye, other[None])[0]
+    return result
+
+
+def hull_sights(grid: tuple[Any, ...], eye: Any, ends: Any) -> jax.Array:
+    """`hull_sight` from `eye` to each of `ends` (points, (k, 3)) that share one ground position and differ in
+    height only. The lines then cross the same cells, so the cells are read once for all of them."""
     floors, free, origin = grid[:3]
     nx, ny = _extent(floors)
     # No line inside the field is longer than its diagonal, so that many samples put one in every cell it
     # crosses, as the field has no finer detail: a thin wall of the field is never stepped over.
     samples = math.ceil(math.hypot(nx, ny)) + 1
     t = (jnp.arange(samples, dtype=jnp.float32) + 1.0) / (samples + 1.0)
-    points = eye + (other - eye) * t[:, None]
-    cell = jnp.round((points[:, :2] - origin[:2]) / CELL).astype(jnp.int32)
+    points = eye[:2] + (ends[0, :2] - eye[:2]) * t[:, None]
+    cell = jnp.round((points - origin[:2]) / CELL).astype(jnp.int32)
     inside = (cell[:, 0] >= 0) & (cell[:, 0] < nx) & (cell[:, 1] >= 0) & (cell[:, 1] < ny)
     i, j = jnp.clip(cell[:, 0], 0, nx - 1), jnp.clip(cell[:, 1], 0, ny - 1)
     at = (i, j) if len(grid) == 3 else (grid[3], i, j)
     f, room = _heights(floors, free, at, origin)
-    z = points[:, 2:3]
+    z = (eye[2] + (ends[:, 2:3] - eye[2]) * t[None, :])[..., None]
     open_here = jnp.any((f <= z) & (z <= f + room), axis=-1)
     known = jnp.any(jnp.isfinite(f), axis=-1)
-    clear: jax.Array = jnp.all(open_here | ~known | ~inside)
+    clear: jax.Array = jnp.all(open_here | ~known | ~inside, axis=-1)
     return clear
