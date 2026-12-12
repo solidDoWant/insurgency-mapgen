@@ -647,6 +647,6 @@ def test_samples_played_counts_only_the_last_call_and_adds_up_across_calls(tmp_p
     run.train_steps(start, base, 6)
     together = int(run.samples_played)
 
+    assert first_samples + second_samples == together  # a running total would give more
     assert 0 < first_samples <= most
     assert 0 < second_samples <= most
-    assert first_samples + second_samples == together  # a running total would give more
