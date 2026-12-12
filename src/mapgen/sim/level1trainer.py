@@ -25,7 +25,6 @@ from __future__ import annotations
 import functools
 import json
 import math
-import os
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
@@ -398,7 +397,7 @@ def write_atomic(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f"{path.name}.tmp")
     temp.write_bytes(data)
-    os.replace(temp, path)
+    temp.replace(path)
 
 
 def save_params(path: Path, params: Any) -> None:
@@ -471,7 +470,8 @@ class _Trainer:
     # --- restarting ---
     def save_resume(self, league: League, state: Any = None) -> None:
         """Write what a restart needs after `self.done`: weights, optimiser, league, pool, update count and where
-        the warm start stands. `state` is the optimiser's state when it is not the PPO one (a stop in the warm start)."""
+        the warm start stands. `state` is the optimiser's state when it is not the PPO one (a stop in the warm
+        start)."""
         if self.run_dir is None:
             return
         data = {
@@ -630,6 +630,17 @@ class TrainResult:
     stopped: bool = False
 
 
+def _check_inputs(regions: Sequence[SimMap], level1: Level1Config, run_dir: Path | None, resume: bool) -> None:
+    if level1.area_rows < 1:
+        raise Level1TrainError("the level-1 policy reads the area set: Level1Config.area_rows must be at least 1")
+    if level1.urgency:
+        raise Level1TrainError("the trainer has no urgency head yet: Level1Config.urgency must be off")
+    if not regions:
+        raise Level1TrainError("training needs at least one region")
+    if resume and run_dir is None:
+        raise Level1TrainError("a run can resume only from a run folder")
+
+
 def train(
     regions: Sequence[SimMap],
     level1: Level1Config,
@@ -654,14 +665,7 @@ def train(
     start is not played again, `metrics.jsonl` keeps its lines up to the saved iteration and grows from there, and the
     run ends in the same state as an unbroken one (`TrainResult.episodes` then holds only the iterations played now).
     Without `resume` the run starts fresh and empties `metrics.jsonl`."""
-    if level1.area_rows < 1:
-        raise Level1TrainError("the level-1 policy reads the area set: Level1Config.area_rows must be at least 1")
-    if level1.urgency:
-        raise Level1TrainError("the trainer has no urgency head yet: Level1Config.urgency must be off")
-    if not regions:
-        raise Level1TrainError("training needs at least one region")
-    if resume and run_dir is None:
-        raise Level1TrainError("a run can resume only from a run folder")
+    _check_inputs(regions, level1, run_dir, resume)
     if run_dir is not None:
         (run_dir / CHECKPOINT_DIR).mkdir(parents=True, exist_ok=True)
     trainer = _Trainer(config, level1, run_dir, net or AreaNet())
