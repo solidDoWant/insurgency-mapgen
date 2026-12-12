@@ -32,9 +32,10 @@ import logging
 import multiprocessing
 import os
 import re
+import time
 import warnings
 from collections.abc import Collection, Mapping
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final
@@ -46,7 +47,14 @@ import numpy.typing as npt
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import setuptiming
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs
-from mapgen.sim.hullroutes import hull_links_path, with_hull_links, with_hull_links_many
+from mapgen.sim.hullroutes import (
+    export_pool,
+    hull_links_path,
+    is_device_out_of_memory,
+    pool_environment,
+    with_hull_links,
+    with_hull_links_many,
+)
 from mapgen.sim.map import (
     SimArea,
     SimMap,
@@ -812,6 +820,103 @@ def write_mesh(path: Path, mesh: CollisionMesh) -> None:
     )
 
 
+_EXPORT_LOG = logging.getLogger("mapgen.export")
+
+
+def _export_one(
+    corpus: Path, out: Path, name: str, bsp: Path, *, is_outside: bool, hull_links: bool
+) -> tuple[str, list[Path], list[str], list[tuple[str, float]]]:
+    """Export one map: the files written, the export check's failures and the seconds each part took."""
+    from mapgen.geometry.collision import unknown_brush_classes  # noqa: PLC0415 - only the export reads the BSP
+    from mapgen.model.bsp_file import open_bsp  # noqa: PLC0415
+    from mapgen.sim.export_check import check_export, failures  # noqa: PLC0415 - it imports this module
+
+    seconds: list[tuple[str, float]] = []
+    began = time.monotonic()
+
+    def lap(part: str) -> None:
+        nonlocal began
+        now = time.monotonic()
+        seconds.append((part, now - began))
+        began = now
+
+    mesh_path = _map_file(out, name, MESH_SUFFIX)
+    check_path = _map_file(out, name, CHECK_SUFFIX)
+    sim, mesh = _outside_source(bsp, corpus) if is_outside else _corpus_source(corpus, name)
+    lap("read map")
+    if sim.map_name != name:
+        raise RegionError(f"the simulator map of {name!r} is named {sim.map_name!r}")
+    report = check_export(sim, mesh, unknown_brush_classes(open_bsp(bsp)))
+    lap("export check")
+    out.mkdir(parents=True, exist_ok=True)
+    map_path = write_sim_map(sim, out)
+    write_mesh(mesh_path, mesh)
+    check_path.write_text(json.dumps(report, sort_keys=True, indent=1) + "\n", encoding="utf-8")
+    written = [map_path, visibility_path(map_path), mesh_path, check_path]
+    lap("write map files")
+    if hull_links:
+        with_hull_links(apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh, out)
+        written.append(hull_links_path(out, name))
+        lap("hull links")
+    if sim.ray_visibility is not None:
+        written.append(ray_visibility_path(map_path))
+    return name, written, failures(report), seconds
+
+
+def _run_exports(
+    work: Mapping[str, tuple[Path, Path, str, Path, bool, bool]], processes: int, device: int | None
+) -> tuple[dict[str, tuple[list[Path], list[str]]], dict[str, BaseException]]:
+    """Export every map in `work`, `processes` at a time: the files and check failures of each map that ended, and
+    the error of each map that did not."""
+    results: dict[str, tuple[list[Path], list[str]]] = {}
+    broken: dict[str, BaseException] = {}
+
+    def keep(name: str, result: tuple[str, list[Path], list[str], list[tuple[str, float]]]) -> None:
+        # Each map's times are logged as it finishes, so a long run shows its progress.
+        results[name] = (result[1], result[2])
+        for part, taken in result[3]:
+            _EXPORT_LOG.info("export %s: %s %.1f s", name, part, taken)
+
+    if processes == 1:
+        for name, item in work.items():
+            try:
+                keep(name, _export_one(*item[:4], is_outside=item[4], hull_links=item[5]))
+            except Exception as error:
+                raise RegionError(f"the export failed for {name} ({error})") from error
+    else:
+        out_of_memory: list[str] = []
+        # Workers start fresh (a forked process would carry the parent's device state) and share the device.
+        # A fresh worker for each map, so what one map leaves in a worker's memory never adds to the next.
+        with (
+            pool_environment(device),
+            ProcessPoolExecutor(
+                processes, mp_context=multiprocessing.get_context("spawn"), max_tasks_per_child=1
+            ) as pool,
+        ):
+            futures = {
+                pool.submit(_export_one, *item[:4], is_outside=item[4], hull_links=item[5]): name
+                for name, item in work.items()
+            }
+            for future in as_completed(futures):
+                name = futures[future]
+                try:
+                    keep(name, future.result())
+                except Exception as error:
+                    if is_device_out_of_memory(error):
+                        out_of_memory.append(name)
+                    else:
+                        broken[name] = error
+        # A map too big for its worker's share of the device is exported here, where it has the whole device.
+        for name in sorted(out_of_memory):
+            _EXPORT_LOG.warning("the worker for %s ran out of device memory; exporting it in this process", name)
+            item = work[name]
+            try:
+                keep(name, _export_one(*item[:4], is_outside=item[4], hull_links=item[5]))
+            except Exception as error:
+                broken[name] = error
+    return results, broken
+
+
 def export_sources(
     corpus: Path,
     out: Path,
@@ -819,6 +924,7 @@ def export_sources(
     *,
     maps: Collection[Path] = (),
     hull_links: bool = True,
+    jobs: int | None = None,
 ) -> list[Path]:
     """Write, for each corpus map in `names` and each map outside the corpus in `maps`, what
     `load_exported_sources` reads into `out`: the simulator map files
@@ -831,12 +937,12 @@ def export_sources(
     folder; its name is the BSP's file stem, and its static props take their models from the corpus's `models/`.
     A name given twice is refused before anything is written. With `hull_links` false, no
     `<map>.simhull.json` is written (the CPU build is slow); `load_exported_sources` builds it when it is missing.
+    With `jobs` above 1, that many processes export one map each (by default as many as the cores, the free
+    memory and, on an accelerator, its memory allow); the files are the same as with one. A map whose worker
+    runs out of device memory is exported again alone. The seconds each part took are logged per map as it ends
+    (`mapgen.export`).
 
     Raises `RegionError`, after writing every map, when the check fails on any map, naming each reason."""
-    from mapgen.geometry.collision import unknown_brush_classes  # noqa: PLC0415 - only the export reads the BSP
-    from mapgen.model.bsp_file import open_bsp  # noqa: PLC0415
-    from mapgen.sim.export_check import check_export, failures  # noqa: PLC0415 - it imports this module
-
     bsps = {name: _map_file(corpus / name, name, ".bsp") for name in names}
     outside = {}
     for bsp in maps:
@@ -846,26 +952,20 @@ def export_sources(
             raise RegionError(f"map {name!r} is given twice")
         outside[name] = bsp
     bsps.update(outside)
+    names_sorted = sorted(bsps)
+    processes, device = export_pool(len(names_sorted), jobs, uses_device=hull_links)
+    work = {name: (corpus, out, name, bsps[name], name in outside, hull_links) for name in names_sorted}
+    results, broken = _run_exports(work, processes, device)
     written: list[Path] = []
     reasons: list[str] = []
-    for name in sorted(bsps):
-        mesh_path = _map_file(out, name, MESH_SUFFIX)
-        check_path = _map_file(out, name, CHECK_SUFFIX)
-        sim, mesh = _outside_source(bsps[name], corpus) if name in outside else _corpus_source(corpus, name)
-        if sim.map_name != name:
-            raise RegionError(f"the simulator map of {name!r} is named {sim.map_name!r}")
-        report = check_export(sim, mesh, unknown_brush_classes(open_bsp(bsps[name])))
-        out.mkdir(parents=True, exist_ok=True)
-        map_path = write_sim_map(sim, out)
-        write_mesh(mesh_path, mesh)
-        check_path.write_text(json.dumps(report, sort_keys=True, indent=1) + "\n", encoding="utf-8")
-        written += [map_path, visibility_path(map_path), mesh_path, check_path]
-        if hull_links:
-            with_hull_links(apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh, out)
-            written.append(hull_links_path(out, name))
-        if sim.ray_visibility is not None:
-            written.append(ray_visibility_path(map_path))
-        reasons += failures(report)
+    for name in sorted(results):
+        written += results[name][0]
+        reasons += results[name][1]
+    if broken:
+        first = sorted(broken)[0]
+        raise RegionError(
+            "the export failed for " + ", ".join(f"{name} ({error})" for name, error in sorted(broken.items()))
+        ) from broken[first]
     if reasons:
         raise RegionError("the export check failed; do not train on these files:\n" + "\n".join(reasons))
     return sorted(written)

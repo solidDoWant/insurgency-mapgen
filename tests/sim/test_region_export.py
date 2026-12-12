@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from pathlib import Path
 
+import jax
 import pytest
 
 from mapgen.cli import main
+from mapgen.sim import hullroutes
 from mapgen.sim.regions import Region, RegionError, export_sources, load_exported_sources, load_sources, sample_regions
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
@@ -113,3 +116,99 @@ def test_export_writes_hull_links_by_default(tmp_path: Path, corpus: Path) -> No
     written = export_sources(corpus, tmp_path / "out", [NAME])
     assert (tmp_path / "out" / f"{NAME}.simhull.json") in written
     assert not [p for p in export_sources(corpus, tmp_path / "out2", [NAME], hull_links=False) if "simhull" in p.name]
+
+
+def test_parallel_export_writes_the_same_bytes_as_a_serial_one(
+    tmp_path: Path, corpus: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    second = "fixture_copy"
+    shutil.copytree(corpus / NAME, tmp_path / "extra" / second)
+    for path in (tmp_path / "extra" / second).iterdir():
+        path.rename(path.with_name(path.name.replace(NAME, second)))
+    outside = [tmp_path / "extra" / second / f"{second}.bsp"]
+    serial = export_sources(corpus, tmp_path / "serial", [NAME], maps=outside, jobs=1)
+    parallel = export_sources(corpus, tmp_path / "parallel", [NAME], maps=outside, jobs=2)
+    assert [p.name for p in parallel] == [p.name for p in serial]
+    assert any(second in p.name for p in parallel)
+    assert [p.read_bytes() for p in parallel] == [p.read_bytes() for p in serial]
+
+
+def test_export_log_gives_the_seconds_of_each_part_of_each_map(
+    tmp_path: Path, corpus: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "out"
+    assert main(["sim", "export-regions", "--corpus", str(corpus), "--out", str(out), "--maps", NAME]) == 0
+    err = capsys.readouterr().err
+    for part in ("read map", "export check", "write map files", "hull links"):
+        assert re.search(rf"export {NAME}: {part} \d+\.\d s", err)
+
+
+def test_a_failed_worker_names_its_map_and_the_finished_maps_still_log(
+    tmp_path: Path, corpus: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger="mapgen.export")
+    missing = tmp_path / "gone" / "no_such_map.bsp"
+    with pytest.raises(RegionError, match="no_such_map"):
+        export_sources(corpus, tmp_path / "out", [NAME], maps=[missing], jobs=2)
+    assert any(f"export {NAME}: hull links" in message for message in caplog.messages)
+
+
+@pytest.mark.parametrize(("jobs", "device", "expected"), [(8, 24 * 1024**3, 4), (2, 24 * 1024**3, 2), (8, None, 1)])
+def test_export_workers_share_the_device_memory_budget(
+    monkeypatch: pytest.MonkeyPatch, jobs: int, device: int | None, expected: int
+) -> None:
+    monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
+    monkeypatch.setattr(hullroutes, "device_bytes", lambda: device)
+    assert hullroutes.export_pool(13, jobs) == (expected, device)
+
+
+def test_export_workers_on_the_cpu_follow_the_job_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(jax, "default_backend", lambda: "cpu")
+    assert hullroutes.export_pool(13, 8) == (8, None)
+    assert hullroutes.export_pool(3, 8) == (3, None)
+
+
+def test_a_serial_failure_names_its_map(tmp_path: Path, corpus: Path) -> None:
+    with pytest.raises(RegionError, match="no_such_map"):
+        export_sources(corpus, tmp_path / "out", [], maps=[tmp_path / "gone" / "no_such_map.bsp"], jobs=1)
+
+
+def test_workers_that_do_not_use_the_device_set_no_device_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
+    monkeypatch.setattr(hullroutes, "device_bytes", lambda: 24 * 1024**3)
+    assert hullroutes.export_pool(13, 8, uses_device=False) == (8, None)
+
+
+def test_a_map_whose_worker_ran_out_of_device_memory_is_exported_again_alone(
+    tmp_path: Path, corpus: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from concurrent.futures import Future  # noqa: PLC0415
+
+    from mapgen.sim import regions  # noqa: PLC0415
+
+    class FullDevicePool:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> FullDevicePool:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def submit(self, *args: object, **kwargs: object) -> Future[object]:
+            future: Future[object] = Future()
+            future.set_exception(RuntimeError("RESOURCE_EXHAUSTED: Out of memory"))
+            return future
+
+    monkeypatch.setattr(regions, "ProcessPoolExecutor", FullDevicePool)
+    caplog.set_level("INFO", logger="mapgen.export")
+    other = "fixture_copy"
+    shutil.copytree(corpus / NAME, tmp_path / "extra" / other)
+    for path in (tmp_path / "extra" / other).iterdir():
+        path.rename(path.with_name(path.name.replace(NAME, other)))
+    outside = [tmp_path / "extra" / other / f"{other}.bsp"]
+    written = export_sources(corpus, tmp_path / "out", [NAME], maps=outside, jobs=2)
+    for name in (NAME, other):
+        assert tmp_path / "out" / f"{name}.simhull.json" in written
+    assert any("ran out of device memory" in message for message in caplog.messages)
