@@ -25,7 +25,8 @@ from mapgen.sim.regions import RegionSource
 from mapgen.sim.trainer import TrainConfig
 
 # Each test compiles its own loops; kept until the module ends they pile up.
-pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
+# The cached plays are shared within this file: keep its tests on one worker under `--dist loadgroup`.
+pytestmark = [pytest.mark.usefixtures("free_compiled_loops_each_test"), pytest.mark.xdist_group("positionalexam")]
 
 COLUMNS = 8
 SPACING = 96.0

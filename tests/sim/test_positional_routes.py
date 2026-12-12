@@ -18,7 +18,8 @@ from mapgen.sim.level0env import Level0Config, Level0State, Observation, Policy
 from mapgen.sim.positionalexam import fast_controller, scripted_positional
 from tests.sim.test_positionalexam import _fast_knobs, _training
 
-pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
+# The cached plays are shared within this file: keep its tests on one worker under `--dist loadgroup`.
+pytestmark = [pytest.mark.usefixtures("free_compiled_loops_each_test"), pytest.mark.xdist_group("positional_routes")]
 
 BATCH = 48
 HIDDEN = positionalexam.ROUTE_KINDS.index("route_hidden") + len(positionalexam.KINDS)
