@@ -4,8 +4,10 @@
 #
 # Exit codes of the trainer:
 #   0          finished or stopped on request: the script exits 0.
-#   2          a bad config or input: running again fails the same way, so the script exits 2 and does not restart.
+#   2, 126, 127  a bad config or input, or a command that cannot run: running again fails the same way, so the script
+#              exits with the code and does not restart.
 #   130, 143   the trainer was stopped by SIGINT or SIGTERM: a deliberate stop, the script exits 0 and does not restart.
+#              After a stop request, any other code is kept as the exit code, without a restart.
 #   other      a crash (for example a GPU out-of-memory): the trainer is started again and resumes from its last
 #              checkpoint, unless a limit below is reached. Then the script prints why and exits with the trainer's code.
 # Limits (whole numbers): MAPGEN_RESTART_LIMIT restarts within MAPGEN_RESTART_WINDOW seconds (default 3 in 3600), and
@@ -43,16 +45,19 @@ while [ "$stopping" -eq 0 ]; do
   child=$!
   # A stop that came before the trainer started reaches it now.
   if [ "$stopping" -eq 1 ]; then kill -TERM "$child" 2>/dev/null; fi
-  wait "$child"
-  status=$?
-  # `wait` returns early (128 + signal) when a trapped signal arrives; wait again until the trainer is gone.
-  while kill -0 "$child" 2>/dev/null; do
+  # `wait` returns early (128 + signal) when a trapped signal arrives, with the trainer still there: wait again.
+  # The code of the last wait, the one after which the trainer is gone, is the trainer's own.
+  while true; do
     wait "$child"
-    status=$?
+    code=$?
+    if ! kill -0 "$child" 2>/dev/null; then break; fi
   done
+  status=$code
   child=0
-  if [ "$stopping" -eq 1 ] || [ "$status" -eq 130 ] || [ "$status" -eq 143 ]; then exit 0; fi
-  if [ "$status" -eq 0 ] || [ "$status" -eq 2 ]; then exit "$status"; fi
+  if [ "$status" -eq 0 ] || [ "$status" -eq 130 ] || [ "$status" -eq 143 ]; then exit 0; fi
+  # A stop keeps the trainer's code when it is a failure. Codes 2 (bad input), 126 and 127 (the command is not
+  # runnable) fail the same way again, so they never restart.
+  if [ "$stopping" -eq 1 ] || [ "$status" -eq 2 ] || [ "$status" -eq 126 ] || [ "$status" -eq 127 ]; then exit "$status"; fi
   now=$(date +%s)
   recent=()
   for t in "${restarts[@]+"${restarts[@]}"}"; do

@@ -131,3 +131,19 @@ def test_a_limit_that_is_not_a_whole_number_is_an_error(tmp_path: Path) -> None:
     assert done.returncode == 2
     assert not (tmp_path / "calls").exists()
     assert "MAPGEN_RESTART_WINDOW" in done.stderr
+
+
+def test_a_trainer_that_fails_after_a_stop_request_keeps_its_exit_code_and_is_not_restarted(tmp_path: Path) -> None:
+    env = _fake_uv(tmp_path, 'trap "exit 1" TERM\nwhile true; do sleep 0.1; done')
+    process = subprocess.Popen(["bash", str(SCRIPT), "c.yaml"], env=env, stderr=subprocess.PIPE, text=True)
+    _wait_for(tmp_path / "calls", "started")
+    time.sleep(0.5)
+    process.send_signal(signal.SIGTERM)
+    assert process.wait(timeout=30) == 1
+    assert (tmp_path / "calls").read_text(encoding="utf-8").count("started") == 1
+
+
+def test_a_command_that_cannot_run_is_not_restarted(tmp_path: Path) -> None:
+    done, calls = _run(tmp_path, [127, 0])
+    assert done.returncode == 127
+    assert len(calls) == 1
