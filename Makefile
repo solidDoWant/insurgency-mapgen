@@ -57,17 +57,24 @@ TEST_TIMEOUT ?= 900
 SIM_TESTS := tests/sim tests/build/test_puppet_brain.py tests/generate/test_sim_screen.py tests/generate/test_exploit_shadow.py
 # The slowest of them (about half the time) run in a second stage (`sim-slow`), in parallel with `sim`,
 # so that a loaded CI machine does not push one stage past its limit.
-SIM_SLOW_TESTS = $(SIM_SLOW_1_TESTS) $(SIM_SLOW_2_TESTS)
+SIM_SLOW_TESTS = $(SIM_SLOW_1_TESTS) $(SIM_SLOW_2_TESTS) $(SIM_SLOW_3_TESTS)
 # `sim-slow` runs the first of the slow files and `sim-slow-2` the second.
 SIM_SLOW_1_TESTS := tests/sim/test_calibrate.py tests/sim/test_bc_aim_warm_start.py tests/sim/test_level0exam.py tests/sim/test_shootexam.py tests/sim/test_ppo_guards.py tests/sim/test_stage_resume.py
-SIM_SLOW_2_TESTS := tests/sim/test_calibrate_fit.py tests/sim/test_slide.py tests/sim/test_resim.py tests/sim/test_movementstage.py tests/sim/test_network_shape.py tests/sim/test_rehearsed_hand_over.py
+SIM_SLOW_2_TESTS := tests/sim/test_rehearsed_hand_over.py
 # Half of the other simulator files run in a fourth stage (`sim-2`), so that each stage ends well before its limit.
 SIM_2_TESTS := tests/sim/test_play.py tests/sim/test_play_loop.py tests/sim/test_checkpoint.py tests/sim/test_jax_cache.py tests/sim/test_jax_scripted.py tests/sim/test_jax_layered.py tests/sim/test_bench_explosives.py tests/sim/test_trainprofile.py tests/sim/test_stage_step_cost.py tests/sim/test_jaxcore.py
 # Two more groups leave `sim` (stages `sim-3` and `sim-4`). Each extra stage adds a pytest pool to the one pod, and a fifth sim stage ran its sidecar out of memory, so the files are spread over these.
-SIM_3_TESTS := tests/sim/test_render.py tests/generate/test_exploit_shadow.py tests/sim/test_screen.py tests/sim/test_aimexam.py tests/sim/test_movementexam.py tests/sim/test_walks.py tests/sim/test_climbs.py tests/sim/test_doors.py tests/sim/test_jax_event_history.py tests/sim/test_jax_guns.py tests/sim/test_jax_policies.py tests/sim/test_jax_racking.py tests/sim/test_jax_resupply.py tests/sim/test_jax_spread.py tests/sim/test_jaxplay.py tests/sim/test_positionalexam.py
+SIM_3_TESTS := tests/generate/test_exploit_shadow.py tests/sim/test_aimexam.py tests/sim/test_jax_event_history.py tests/sim/test_jax_guns.py tests/sim/test_jax_racking.py tests/sim/test_jaxplay.py tests/sim/test_render.py tests/sim/test_screen.py tests/sim/test_walks.py
 SIM_4_TESTS := tests/sim/test_level0env.py tests/sim/test_jax_stock.py tests/sim/test_policy_levels.py tests/sim/test_jaxbatch.py tests/build/test_puppet_brain.py tests/sim/test_exploit.py tests/sim/test_sanity.py tests/sim/test_jax_ammo_estimate.py tests/sim/test_level2env.py tests/sim/test_level2_sides.py tests/sim/test_level2_utility.py tests/sim/test_curriculum_trainer.py tests/sim/test_trainer.py tests/sim/test_level0_knobs.py tests/sim/test_level1_combat.py tests/sim/test_level1_stages.py tests/sim/test_level1env.py tests/sim/test_level1policy.py tests/sim/test_level_skills.py tests/sim/test_grenadeexam.py tests/sim/test_explosive_use.py tests/sim/test_explosives.py tests/sim/test_batch_policy.py tests/sim/test_batch_reload_throw.py tests/sim/test_stage_lr_schedule.py
 # Half of the files that were left in `sim` run in `sim-5`, one worker each, so each part has a smaller peak than `sim` had and the memory gate can start it beside bigger stages. Files not listed here stay in `sim`.
-SIM_5_TESTS := tests/generate/test_sim_screen.py tests/sim/test_aim_range.py tests/sim/test_aot.py tests/sim/test_batch_fire_perception.py tests/sim/test_bullet_hits.py tests/sim/test_calibrate_memory.py tests/sim/test_calibrate_stages.py tests/sim/test_class_choice.py tests/sim/test_crouch_areas.py tests/sim/test_drop_link_floor.py tests/sim/test_drops.py tests/sim/test_elo.py tests/sim/test_episode_end.py tests/sim/test_exam_compiled_reset.py tests/sim/test_export_check.py tests/sim/test_grenade_fuse_timing.py tests/sim/test_health.py tests/sim/test_heartbeat.py tests/sim/test_hull_clip.py tests/sim/test_hull_packed_field.py tests/sim/test_hull_stage_walks.py tests/sim/test_hullfield.py tests/sim/test_hullfield_layers.py tests/sim/test_ladder_values.py tests/sim/test_level0_branch_outputs.py tests/sim/test_level0_checkpoint.py tests/sim/test_level0_ground_cost.py tests/sim/test_level0_ground_height.py tests/sim/test_level0_step_loops.py tests/sim/test_level0_view_action.py tests/sim/test_level1observations.py tests/sim/test_loadout_engagement.py tests/sim/test_map.py tests/sim/test_movement.py tests/sim/test_movement_class.py tests/sim/test_netlatency.py tests/sim/test_observed_explosives.py tests/sim/test_observed_loadout.py tests/sim/test_policy.py tests/sim/test_ray_filter.py tests/sim/test_ray_sight.py tests/sim/test_region_map.py tests/sim/test_reload_throw_intents.py tests/sim/test_settings_ranges.py tests/sim/test_sight_episodes.py tests/sim/test_stage_guards.py tests/sim/test_stage_walks.py tests/sim/test_sweep_driver.py tests/sim/test_target_separation_stock_regions.py tests/sim/test_target_styles.py tests/sim/test_trace.py tests/sim/test_trace_package.py tests/sim/test_trace_parquet.py tests/sim/test_trace_v2.py tests/sim/test_walls.py tests/sim/test_level0_stage_guns.py tests/sim/test_level0_rays.py tests/sim/test_range_buckets.py tests/sim/test_hullroutes.py
+SIM_5_TESTS := tests/sim/test_aim_range.py tests/sim/test_bullet_hits.py tests/sim/test_calibrate_memory.py tests/sim/test_calibrate_stages.py tests/sim/test_crouch_areas.py tests/sim/test_elo.py tests/sim/test_exam_compiled_reset.py tests/sim/test_health.py tests/sim/test_heartbeat.py tests/sim/test_hull_clip.py tests/sim/test_hull_packed_field.py tests/sim/test_hullfield.py tests/sim/test_hullfield_layers.py tests/sim/test_level0_ground_height.py tests/sim/test_level0_rays.py tests/sim/test_level0_stage_guns.py tests/sim/test_level1observations.py tests/sim/test_movement_class.py tests/sim/test_netlatency.py tests/sim/test_ray_filter.py tests/sim/test_region_map.py tests/sim/test_reload_throw_intents.py tests/sim/test_sight_episodes.py tests/sim/test_stage_guards.py tests/sim/test_sweep_driver.py tests/sim/test_target_separation_stock_regions.py tests/sim/test_trace.py tests/sim/test_trace_package.py tests/sim/test_walls.py
+# More groups split off `sim`, `sim-3`, `sim-5` and `sim-slow-2` so that each stage runs well under its 1800 s hang guard:
+# `sim-6` and `sim-7` from `sim`, `sim-8` from `sim-3`, `sim-9` from `sim-5`, `sim-slow-3` from `sim-slow-2`.
+SIM_6_TESTS := tests/sim/test_advance_on_fail.py tests/sim/test_aim_warm_start.py tests/sim/test_aimed_zoom.py tests/sim/test_benchmark_floor.py tests/sim/test_breaks.py tests/sim/test_bullet_damage.py tests/sim/test_crouch.py tests/sim/test_enemyevents.py tests/sim/test_exposure_eye_line.py tests/sim/test_flash.py tests/sim/test_hull_mover_cost.py tests/sim/test_hull_players.py tests/sim/test_inferbench.py tests/sim/test_kits.py tests/sim/test_lean.py tests/sim/test_learned_aim_group.py tests/sim/test_level0_damage_exams.py tests/sim/test_level0_target_health.py tests/sim/test_level1_urgency.py tests/sim/test_level1learned.py tests/sim/test_micromap_ladders.py tests/sim/test_movement_extra_regions.py tests/sim/test_movement_stop_distance.py tests/sim/test_positional_routes.py tests/sim/test_program_constants.py tests/sim/test_recent_fire_summary.py tests/sim/test_region_export.py tests/sim/test_reload_timing.py tests/sim/test_sight_memory_walls.py tests/sim/test_stage_compare.py tests/sim/test_sweep.py tests/sim/test_sweep_stats.py tests/sim/test_turning.py tests/sim/test_weighted_pick.py
+SIM_7_TESTS := tests/sim/test_areafeatures.py tests/sim/test_armour.py tests/sim/test_background_replay_writes.py tests/sim/test_batch_view_turn.py tests/sim/test_class_limits.py tests/sim/test_engagement.py tests/sim/test_env_state_memory.py tests/sim/test_exam_replays.py tests/sim/test_examcache.py tests/sim/test_features.py tests/sim/test_fire_perception.py tests/sim/test_flash_blind.py tests/sim/test_hullfield_device.py tests/sim/test_inferlinks.py tests/sim/test_jaxblocking.py tests/sim/test_league.py tests/sim/test_level0_guns.py tests/sim/test_level0_unseen_target.py tests/sim/test_level0_urgency.py tests/sim/test_level1_blocking.py tests/sim/test_lighting.py tests/sim/test_loadout.py tests/sim/test_low_cover.py tests/sim/test_motor_hit_damage.py tests/sim/test_observation_sources.py tests/sim/test_position_noise.py tests/sim/test_ray_launch_count.py tests/sim/test_reach.py tests/sim/test_regions.py tests/sim/test_sweep_choice.py tests/sim/test_team_cap.py tests/sim/test_teammates_under_fire.py tests/sim/test_weapon_lowered_input.py
+SIM_8_TESTS := tests/sim/test_climbs.py tests/sim/test_doors.py tests/sim/test_jax_policies.py tests/sim/test_jax_resupply.py tests/sim/test_jax_spread.py tests/sim/test_movementexam.py tests/sim/test_positionalexam.py
+SIM_9_TESTS := tests/generate/test_sim_screen.py tests/sim/test_aot.py tests/sim/test_batch_fire_perception.py tests/sim/test_class_choice.py tests/sim/test_drop_link_floor.py tests/sim/test_drops.py tests/sim/test_episode_end.py tests/sim/test_export_check.py tests/sim/test_grenade_fuse_timing.py tests/sim/test_hull_stage_walks.py tests/sim/test_hullroutes.py tests/sim/test_ladder_values.py tests/sim/test_level0_branch_outputs.py tests/sim/test_level0_checkpoint.py tests/sim/test_level0_ground_cost.py tests/sim/test_level0_step_loops.py tests/sim/test_level0_view_action.py tests/sim/test_loadout_engagement.py tests/sim/test_map.py tests/sim/test_movement.py tests/sim/test_observed_explosives.py tests/sim/test_observed_loadout.py tests/sim/test_policy.py tests/sim/test_range_buckets.py tests/sim/test_ray_sight.py tests/sim/test_settings_ranges.py tests/sim/test_stage_walks.py tests/sim/test_target_styles.py tests/sim/test_trace_parquet.py tests/sim/test_trace_v2.py
+SIM_SLOW_3_TESTS := tests/sim/test_calibrate_fit.py tests/sim/test_movementstage.py tests/sim/test_network_shape.py tests/sim/test_resim.py tests/sim/test_slide.py
 # The slow solver property tests run in their own stage (`solve`), in parallel with `unit`.
 SOLVE_TESTS := tests/generate/test_solvers.py tests/generate/test_held_territory.py
 # The whole-pipeline tests, the heaviest level-2 and curriculum tests (they only need spare workers: the stage runs alone, last) and the calibration smoke test run in a master-only stage (`sim-pipeline`).
@@ -77,7 +84,7 @@ SIM_PIPELINE_TESTS := tests/sim/test_calibrate_grouped.py tests/sim/test_calibra
 # Light tests that sit in a split directory but run in `unit`, so a failure shows on the pull request (the fast lane never runs the `sim` stages).
 UNIT_TESTS_IN_SPLIT_DIRS := tests/sim/test_metric_help.py
 SPLIT_IGNORE := $(foreach t,$(SIM_TESTS) $(SOLVE_TESTS) $(SMOKE_TESTS),--ignore=$(t))
-SIM_FAST_IGNORE := $(foreach t,$(UNIT_TESTS_IN_SPLIT_DIRS) $(SIM_SLOW_TESTS) $(SIM_2_TESTS) $(SIM_3_TESTS) $(SIM_4_TESTS) $(SIM_5_TESTS) $(SIM_PIPELINE_TESTS),--ignore=$(t))
+SIM_FAST_IGNORE := $(foreach t,$(UNIT_TESTS_IN_SPLIT_DIRS) $(SIM_SLOW_TESTS) $(SIM_2_TESTS) $(SIM_3_TESTS) $(SIM_4_TESTS) $(SIM_5_TESTS) $(SIM_6_TESTS) $(SIM_7_TESTS) $(SIM_8_TESTS) $(SIM_9_TESTS) $(SIM_PIPELINE_TESTS),--ignore=$(t))
 PYTEST_DIST ?= worksteal
 PYTEST_ARGS = -n $(PYTEST_WORKERS) --dist $(PYTEST_DIST) --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run" --durations=40
 
@@ -141,6 +148,31 @@ test-sim-slow-py: ## Run the first of the slowest JAX simulator test files (the 
 test-sim-slow-2-py: ## Run the second of the slowest JAX simulator test files (the CI `sim-slow-2` stage).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_SLOW_2_TESTS)
+
+.PHONY: test-sim-6-py
+test-sim-6-py: ## Run the sixth group of JAX simulator test files (the CI `sim-6` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_6_TESTS)
+
+.PHONY: test-sim-7-py
+test-sim-7-py: ## Run the seventh group of JAX simulator test files (the CI `sim-7` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_7_TESTS)
+
+.PHONY: test-sim-8-py
+test-sim-8-py: ## Run the eighth group of JAX simulator test files (the CI `sim-8` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_8_TESTS)
+
+.PHONY: test-sim-9-py
+test-sim-9-py: ## Run the ninth group of JAX simulator test files (the CI `sim-9` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_9_TESTS)
+
+.PHONY: test-sim-slow-3-py
+test-sim-slow-3-py: ## Run the third of the slowest JAX simulator test files (the CI `sim-slow-3` stage).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_SLOW_3_TESTS)
 
 .PHONY: test-solve-py
 test-solve-py: ## Run only the slow solver property tests (the CI `solve` stage).
