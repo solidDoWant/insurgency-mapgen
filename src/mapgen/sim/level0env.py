@@ -169,7 +169,7 @@ class Level0Config:
     # (seconds until it has), - fall x (1 for each step it is fallen).
     # `exposed`: - exposed x (1 for each step the target's area sees the agent's). `shot`: - shot x (each round
     # fired; without a gun, each step the bot holds the trigger, on target or not). `bad_reload`: - bad_reload x
-    # (1 for each step that is badly timed for the gun, `StepInfo.bad_reload`; 0 without the full gun).
+    # (the seconds of avoidable bad gun timing in sight, `StepInfo.bad_reload`; 0 without the full gun).
     reward_weights: Mapping[str, float] = field(default_factory=lambda: {"path_error": 0.01, "hit": 1.0})
     # Let the intents carry a primitive (pie corner or peek); the stages before the positional one take them out.
     primitives: bool = False
@@ -501,9 +501,9 @@ class StepInfo(NamedTuple):
     style: Any  # the target's movement style this step (index of `target_styles.STYLES`)
     in_sight: Any  # the agent's eye sees the target at the end of the step (what its hit needs)
     goal_done: Any = False  # the episode has ended on its goal reward: the bots are frozen from the next step on
-    # With a gun (else None): the rounds the gun fired this step, and whether the step is a badly timed one for the
-    # gun: the enemy is in sight and the bot began a reload with rounds still in the clip, or the clip began the
-    # step empty.
+    # With a gun (else None): the rounds the gun fired this step, and the seconds of avoidable bad gun timing with
+    # the enemy in sight: the firing time of the rounds a reload begun with rounds in the clip threw away, or the
+    # step when it began empty and no reload was begun.
     shots: Any = None
     bad_reload: Any = None
 
@@ -1392,8 +1392,7 @@ def _play_step(
     # A lowered weapon fires no round: the gun reads the same ready time as the motor (None without the switch).
     ready_at = learner.weapon_ready_at
     shots: Any = None
-    bad_reload_start: Any = None
-    clip_empty: Any = None
+    wasted: Any = None
     if gun is not None:
         before_clip, before_kind = gun["clip"][0], gun["kind"][0]
         key, k_gun = jax.random.split(key)
@@ -1412,10 +1411,16 @@ def _play_step(
         learner = learner._replace(
             yaw=learner.yaw + kick[0], pitch=learner.pitch + kick[1], fired=learner.fired & (shots > 0)
         )
-        bad_reload_start = (
+        tactical = (
             applied.reload & (before_kind == 0) & (before_clip > 0) & (gun["kind"][0] != 0) & (gun["clip"][0] > 0)
         )
-        clip_empty = before_clip == 0
+        # The avoidable bad timing, in seconds: a reload begun with rounds in the clip throws away the firing time
+        # of those rounds; a step that starts empty with no reload begun is dry. The reload that follows a clip
+        # emptied by firing is not counted: a bot that keeps hitting a target that does not die must make it.
+        dry = (before_clip == 0) & (gun["kind"][0] == 0)
+        wasted = jnp.where(tactical, before_clip * state.gun_table.cycle[gun["kit"][0]], 0.0) + jnp.where(
+            dry, state.dt, 0.0
+        )
     hit = learner.fired & visible & state.has_target
     target_health, has_target = state.target_health, state.has_target
     if target_health is not None:
@@ -1451,7 +1456,7 @@ def _play_step(
         - state.weights[6] * (applied.fire if shots is None else shots).astype(jnp.float32)
     )
     if shots is not None:
-        reward = reward - state.weights[7] * (seen & (bad_reload_start | clip_empty)).astype(jnp.float32)
+        reward = reward - state.weights[7] * jnp.where(seen, wasted, 0.0).astype(jnp.float32)
     new = state._replace(
         key=key,
         step=state.step + 1,
@@ -1489,7 +1494,7 @@ def _play_step(
             seen,
             jnp.bool_(False),
             shots,
-            None if shots is None else seen & (bad_reload_start | clip_empty),
+            None if shots is None else jnp.where(seen, wasted, 0.0).astype(jnp.float32),
         ),
     )
 

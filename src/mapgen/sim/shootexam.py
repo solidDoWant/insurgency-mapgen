@@ -45,13 +45,14 @@ PATH_MARGIN: Final = 5.0
 
 
 def reload_scores(played: Any, dt: float) -> dict[str, float]:
-    """`reload_at_a_good_time`: the seconds per episode of steps with the enemy in sight and the gun badly timed
-    (a reload begun with rounds in the clip, or a clip empty at the start of the step). Lower is better. Empty
-    without a gun model."""
+    """`reload_at_a_good_time`: the seconds per episode of avoidable bad gun timing with the enemy in line of sight
+    (`StepInfo.bad_reload`: the firing time of the rounds a reload begun with rounds in the clip threw away, and the
+    steps that began empty with no reload begun). The reload after a clip emptied by firing is not counted. Lower is
+    better. Empty without a gun model."""
     bad = played.info.bad_reload
     if bad is None:
         return {}
-    return {"reload_at_a_good_time": float(np.asarray(bad).sum(axis=0).mean() * dt)}
+    return {"reload_at_a_good_time": float(np.asarray(bad).sum(axis=0).mean())}
 
 
 def play_scores(policy: Policy, config: Level0Config, seed: int) -> dict[str, Any]:

@@ -86,6 +86,7 @@ from mapgen.sim.curriculum import (
     EXPOSED_COST,
     LEVEL0_AIM,
     LEVEL0_MOVEMENT,
+    LEVEL0_POSITIONAL,
     MOVEMENT_REWARD,
     SHOT_COST,
     STAGE_REWARD_TERMS,
@@ -213,7 +214,7 @@ def _write_document(path: Path, document: dict[str, Any]) -> None:
 def stage_reward_weights(config: TrainConfig, stage: str) -> dict[str, float]:
     """The reward weights (`Level0Config.reward_weights`) of the level-0 sub-stage named `stage`: the config's
     weight for each term the stage trains with (`curriculum.STAGE_REWARD_TERMS`), 0 for the required terms it
-    does not."""
+    does not. With `exam_rewards` off the shooting stages keep the earlier reward."""
     weights = {
         "path_error": config.reward_path_error,
         "hit": config.reward_hit,
@@ -225,6 +226,9 @@ def stage_reward_weights(config: TrainConfig, stage: str) -> dict[str, float]:
         "bad_reload": config.reward_bad_reload,
     }
     terms = STAGE_REWARD_TERMS[stage]
+    if not config.exam_rewards and stage != LEVEL0_MOVEMENT.name:
+        terms = ("hit", "exposed") if stage == LEVEL0_POSITIONAL.name else ("path_error", "hit")
+        weights["exposed"] = EXPOSED_COST
     return {"path_error": 0.0, "hit": 0.0} | {term: weights[term] for term in terms}
 
 
@@ -330,6 +334,9 @@ class TrainConfig(BaseModel):
     reward_shot: float = Field(default=SHOT_COST, gt=0)
     reward_bad_reload: float = Field(default=BAD_RELOAD_COST, gt=0)
     reward_exposed: float = Field(default=EXPOSED_COST, gt=0)
+    # Train the aim, move-and-shoot and positional stages on every term their exam checks (on), or on the earlier
+    # reward (off): hits and the path term for aim and move-and-shoot, hits and a fixed exposure cost for positional.
+    exam_rewards: bool = False
     # The episode length in seconds. Unset: the movement stage plays `MOVEMENT_EPISODE_SECONDS` (its goal is a
     # point of the route, so the route must be long enough to be worth following), the other stages 5.
     episode_seconds: float | None = Field(default=None, gt=0)

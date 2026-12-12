@@ -47,7 +47,7 @@ def _metric_name(key: str) -> str:
 
 @pytest.mark.parametrize("decl", STAGES, ids=lambda d: d.name)
 def test_every_exam_rule_of_a_level0_stage_has_a_reward_term(decl: object) -> None:
-    weights = stage_reward_weights(TrainConfig(), decl.name)  # type: ignore[attr-defined]
+    weights = stage_reward_weights(TrainConfig(exam_rewards=True), decl.name)  # type: ignore[attr-defined]
     for rule in decl.rules:  # type: ignore[attr-defined]
         if rule.metric in EXEMPT or not rule.gate:
             continue
@@ -57,7 +57,7 @@ def test_every_exam_rule_of_a_level0_stage_has_a_reward_term(decl: object) -> No
 
 def _trainer(folder: Path, **update: object) -> Trainer:
     folder.mkdir()
-    return Trainer(folder, TrainConfig(hidden=8, rollout_episodes=4, **update))  # type: ignore[arg-type]
+    return Trainer(folder, TrainConfig(hidden=8, rollout_episodes=4, exam_rewards=True, **update))  # type: ignore[arg-type]
 
 
 def test_the_aim_stage_trains_with_goal_time_and_a_shot_cost(tmp_path: Path) -> None:
@@ -70,7 +70,7 @@ def test_the_aim_stage_trains_with_goal_time_and_a_shot_cost(tmp_path: Path) -> 
 
 
 def test_the_positional_stage_charges_exposure_and_shots_from_the_config(tmp_path: Path) -> None:
-    config = TrainConfig(hidden=8, rollout_episodes=4, reward_exposed=0.4, reward_shot=0.3)
+    config = TrainConfig(hidden=8, rollout_episodes=4, reward_exposed=0.4, reward_shot=0.3, exam_rewards=True)
     trainer = _trainer(tmp_path / "a", reward_exposed=0.4, reward_shot=0.3)
     given = replace(trainer.env, reward_weights=stage_reward_weights(config, LEVEL0_POSITIONAL.name))
     weights = positionalexam.positional_config(given).reward_weights
@@ -79,10 +79,21 @@ def test_the_positional_stage_charges_exposure_and_shots_from_the_config(tmp_pat
 
 
 def test_the_move_and_shoot_stage_trains_reload_timing() -> None:
-    weights = stage_reward_weights(TrainConfig(reward_bad_reload=0.6), LEVEL0_MOVE_AND_SHOOT.name)
+    weights = stage_reward_weights(TrainConfig(reward_bad_reload=0.6, exam_rewards=True), LEVEL0_MOVE_AND_SHOOT.name)
     assert weights["bad_reload"] == 0.6
     assert weights["goal"] > 0.0
     assert weights["time"] > 0.0
+
+
+@pytest.mark.parametrize("decl", STAGES, ids=lambda d: d.name)
+def test_with_exam_rewards_off_every_stage_keeps_the_earlier_reward(decl: object) -> None:
+    earlier = {
+        LEVEL0_MOVEMENT.name: {"path_error": 0.01, "hit": 0.0, "goal": 5.0, "time": 0.5, "fall": 2.0},
+        LEVEL0_AIM.name: {"path_error": 0.01, "hit": 1.0},
+        LEVEL0_MOVE_AND_SHOOT.name: {"path_error": 0.01, "hit": 1.0},
+        LEVEL0_POSITIONAL.name: {"path_error": 0.0, "hit": 1.0, "exposed": 0.2},
+    }
+    assert stage_reward_weights(TrainConfig(), decl.name) == earlier[decl.name]  # type: ignore[attr-defined]
 
 
 SMALL = Level0Config(batch=8, episode_seconds=1.0, map_seeds=2)
