@@ -547,12 +547,16 @@ def build_sim_map(
     nav_path: Path | None = None,
     script_path: Path | None = None,
     infer_walk_links: bool | None = None,
+    *,
+    models_root: Path | None = None,
 ) -> SimMap:
     """Build the simulator map of the compiled map at `bsp_path`.
 
     The nav (`<name>.nav`) and the map script (`<name>.txt`) sit next to the BSP unless
-    `nav_path` or `script_path` names them. `infer_walk_links` adds walk links between touching areas the nav
-    leaves unlinked (`mapgen.sim.inferlinks`); None follows `MAPGEN_INFER_WALK_LINKS`, which is off by default."""
+    `nav_path` or `script_path` names them. `models_root` is the folder that holds the static props' `models/`
+    tree; without it the BSP's grandparent folder is used when it holds `models/` (the corpus layout).
+    `infer_walk_links` adds walk links between touching areas the nav leaves unlinked
+    (`mapgen.sim.inferlinks`); None follows `MAPGEN_INFER_WALK_LINKS`, which is off by default."""
     name = bsp_path.stem
     nav_bytes = (bsp_path.with_suffix(".nav") if nav_path is None else nav_path).read_bytes()
     nav = read_nav(nav_bytes)
@@ -560,7 +564,7 @@ def build_sim_map(
     entities = merge_script_entities(read_bsp_entities(bsp_path, name), script)
     objectives = build_objective_graph(entities, script, nav)
     # The corpus folder: it holds the `models/` tree, and the props' model names start with `models/`.
-    corpus = bsp_path.parent.parent
+    corpus = bsp_path.parent.parent if models_root is None else models_root
     from mapgen.sim.ground import snap_to_ground  # noqa: PLC0415 - ground builds on this module
 
     grounded, _ = snap_to_ground(
@@ -1051,11 +1055,15 @@ def _source_stamp_path(target: Path) -> Path:
     return target.with_suffix(".simsrc.json")
 
 
-def cached_sim_map(bsp_path: Path, cache: Path, build: Callable[[Path], SimMap]) -> tuple[SimMap, bool]:
+def cached_sim_map(
+    bsp_path: Path, cache: Path, build: Callable[[Path], SimMap], *, models_root: Path | None = None
+) -> tuple[SimMap, bool]:
     """The simulator map of `bsp_path` with its ray visibility, and whether it came from `cache`.
 
     A cached map is used only when its stamp holds the sha256 of the BSP and of the `.nav` now on disk;
-    otherwise `build` makes it, the rays are added, the files are written to `cache` and read back."""
+    otherwise `build` makes it, the rays are added, the files are written to `cache` and read back.
+    `models_root`, when the caller's `build` uses one other than the BSP's corpus folder, goes into the stamp,
+    so a map built with other models is not reused."""
     target = cache / f"{bsp_path.stem}{_MAP_SUFFIX}"
     stamp = _source_stamp_path(target)
     sources = {
@@ -1063,6 +1071,8 @@ def cached_sim_map(bsp_path: Path, cache: Path, build: Callable[[Path], SimMap])
         "nav_sha256": _file_sha256(bsp_path.with_suffix(".nav")),
         "heights": "mesh-ground-props-clip-lod-bbox",
     }
+    if models_root is not None:
+        sources["models_root"] = str(models_root.resolve())
     if os.environ.get("MAPGEN_INFER_WALK_LINKS") == "1":
         # A map built with inferred links must not be read as one built without them, nor the reverse.
         sources["inferred_walk_links"] = "on"
