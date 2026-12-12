@@ -101,8 +101,11 @@ def ppo_on_mix(
     parts = None
     if steps is not None and trainer.config.rehearsal_own_lengths:
         parts = rollout_parts(stage, stage.rehearsed, stage.rehearsal_share)
+    own = stage.episode_config().batch - sum(
+        rehearsal_counts(stage.episode_config().batch, stage.rehearsal_share, len(stage.rehearsed))
+    )
     result: tuple[Any, Any, Any] = trainer._ppo_step(
-        params, opt_state, env_state, obs, k_play, iteration=iteration, steps=steps, parts=parts
+        params, opt_state, env_state, obs, k_play, iteration=iteration, steps=steps, parts=parts, own_episodes=own
     )
     return result
 

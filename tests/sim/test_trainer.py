@@ -104,6 +104,7 @@ def test_ppo_steps_log_the_training_curve(tmp_path: Path) -> None:
         "stage",
         "phase",
         "return",
+        "own_return",
         "policy_loss",
         "value_loss",
         "entropy",

@@ -885,7 +885,7 @@ class Trainer:
             )
         self.env = self._env(c.rollout_episodes)
         self.stop = threading.Event()
-        self._ppo_step = jax.jit(self._ppo, static_argnames=("steps", "parts"))
+        self._ppo_step = jax.jit(self._ppo, static_argnames=("steps", "parts", "own_episodes"))
         self._bc_steps = jax.jit(self._bc_loop)
         self._ppo_steps = jax.jit(self._ppo_loop)
         self._act = jax.jit(lambda params, obs: _greedy(*self._apply(params, features(obs, self.config.senses))[:2]))
@@ -1132,13 +1132,16 @@ class Trainer:
         iteration: Any = 0,
         steps: int | None = None,
         parts: tuple[tuple[int, int], ...] | None = None,
+        own_episodes: int | None = None,
     ) -> tuple[Any, Any, Any]:
         """One PPO iteration; `iteration` counts the stage's PPO iterations from 0 and sets the learning rate.
 
         `steps` is set for a batch that mixes episodes of different lengths: the rollout runs that many steps, and
         each episode counts only its own `env_state.steps` first ones (nothing after its end is rewarded,
         bootstrapped or trained on). `parts` ((episodes, steps) runs, as `rehearsal.rollout_parts` gives) rolls
-        out each run for its own steps only (`_collect_parts`)."""
+        out each run for its own steps only (`_collect_parts`). `own_episodes` is how many of the batch's first
+        episodes are the stage's own (the rest are rehearsed from earlier stages); the logged `own_return` is
+        their mean return."""
         x, actions, old_logp, values, rewards = self._collect(params, env_state, obs, key, steps, parts=parts)
         return self._update(
             params,
@@ -1148,6 +1151,7 @@ class Trainer:
             iteration=iteration,
             steps=steps,
             shuffle_key=jax.random.fold_in(key, SHUFFLE_STREAM) if self.config.ppo_minibatches > 1 else None,
+            own_episodes=own_episodes,
         )
 
     def _update(
@@ -1160,6 +1164,7 @@ class Trainer:
         iteration: Any,
         steps: int | None,
         shuffle_key: Any = None,
+        own_episodes: int | None = None,
     ) -> tuple[Any, Any, Any]:
         """The PPO epochs on a collected `rollout` (features, actions, log-probs, values and rewards, each with
         the step axis first and the episode axis second); `lengths` is each episode's step count."""
@@ -1195,6 +1200,8 @@ class Trainer:
         logged |= {
             "epochs": jnp.sum(terms["updated"]),
             "return": jnp.mean(jnp.sum(rewards, axis=0)),
+            # The stage's own episodes only: the exam's reward, without the rehearsed episodes' other rewards.
+            "own_return": jnp.mean(jnp.sum(rewards[:, :own_episodes], axis=0)),
             "learning_rate": jnp.asarray(learning_rate),
             "episode_length": jnp.asarray(float(self.env.steps)),
         }

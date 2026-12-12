@@ -169,7 +169,7 @@ def test_the_own_lengths_switch_rolls_out_the_parts_on_their_own(
     stage.rehearse_with(0.25, [Source(_config(MOVEMENT_WEIGHTS, seconds=3.0))])
     trainer = _Recorder(TrainConfig(rehearsal_own_lengths=own_lengths))
     ppo_on_mix(stage, trainer, None, None, jax.random.key(0), iteration=4)
-    assert trainer.calls == [{"iteration": 4, "steps": 30, "parts": expected}]
+    assert trainer.calls == [{"iteration": 4, "steps": 30, "parts": expected, "own_episodes": 6}]
 
 
 @dataclass
@@ -277,3 +277,29 @@ def test_stages_that_play_different_gun_tables_do_not_mix() -> None:
     other = Source(_config(MOVEMENT_WEIGHTS, guns="aim", weapon="weapon_m249"))
     with pytest.raises(ValueError, match="gun_table"):
         mix_episodes(own, [other], 0.25, jax.random.key(3))
+
+
+def test_own_return_scores_only_the_stage_own_episodes_of_a_mixed_batch(tmp_path: Path) -> None:
+    config = TrainConfig(hidden=8, rollout_episodes=8, episode_seconds=2.0, ppo_epochs=1)
+    trainer = Trainer(tmp_path, config)
+    state = trainer._initial()
+    own = Source(trainer.env)
+    silent = Source(replace(trainer.env, reward_weights={"path_error": 0.0, "hit": 0.0}))
+    env_state, obs, steps = mix_episodes(own, [silent], 0.25, jax.random.key(1))
+    assert steps is None
+    # Two of the eight episodes are rehearsed and earn nothing, so the batch mean is three quarters of the own mean.
+    _, _, logged = trainer._ppo_step(
+        state.params,
+        trainer.ppo_optimizer.init(state.params),
+        env_state,
+        obs,
+        jax.random.key(2),
+        own_episodes=6,
+    )
+    assert float(logged["own_return"]) != 0.0
+    assert float(logged["return"]) == pytest.approx(0.75 * float(logged["own_return"]), rel=1e-4)
+    # With no split given, every episode counts as the stage's own.
+    _, _, whole = trainer._ppo_step(
+        state.params, trainer.ppo_optimizer.init(state.params), env_state, obs, jax.random.key(2)
+    )
+    assert float(whole["own_return"]) == pytest.approx(float(whole["return"]))
