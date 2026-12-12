@@ -7,8 +7,10 @@ from typing import Any
 import numpy as np
 import pytest
 
+from mapgen.sim.level2env import Level2Env
 from mapgen.sim.observation_sources import REGISTRIES, UNMODELLED, Source
 from tests.sim.test_level1env import _env
+from tests.sim.test_level2env import CONFIG, _sim
 
 
 @pytest.mark.parametrize("name", sorted(REGISTRIES))
@@ -54,12 +56,12 @@ def _set(env: Any, key: str, leaf: Any) -> None:
 
 
 def _team_view(env: Any) -> dict[str, bytes]:
-    """What learner 0 hears of its team and the scoreboard."""
+    """What learner 0 hears of its team."""
     obs = env.observation()
     return {
         f: np.asarray(v)[:, 0].tobytes() if f.startswith("ally_") else np.asarray(v).tobytes()
         for f, v in zip(obs._fields, obs, strict=True)
-        if f.startswith("ally_") or f == "enemies_alive"
+        if f.startswith("ally_")
     }
 
 
@@ -82,7 +84,7 @@ def test_a_teammate_out_of_contact_changes_no_observed_field() -> None:
     assert channels(moved) == channels(plain)
 
 
-def test_the_leak_test_sees_a_changed_enemy_count_once_the_scoreboard_catches_up() -> None:
+def test_the_level1_observation_has_no_enemy_count_and_a_dead_enemy_moves_no_callout() -> None:
     plain, changed = _env(1), _env(1)
     alive = np.array(changed.batch.state["alive"])
     alive[:, 3] = False
@@ -90,4 +92,23 @@ def test_the_leak_test_sees_a_changed_enemy_count_once_the_scoreboard_catches_up
     for env in (plain, changed):
         for _ in range(8):
             env.step(None)
-    assert _bytes(changed.observation())["enemies_alive"] != _bytes(plain.observation())["enemies_alive"]
+    assert not any("enemies" in f for f in changed.observation()._fields)
+    assert _team_view(changed)["ally_position"] == _team_view(plain)["ally_position"]  # no count leaks into a callout
+
+
+@pytest.mark.parametrize("name", sorted(REGISTRIES))
+def test_no_observation_field_carries_an_enemys_health_or_ammo(name: str) -> None:
+    observation, _ = REGISTRIES[name]
+    for field in observation._fields:
+        if field.startswith(("enemy", "target", "ally")):
+            assert not any(word in field for word in ("health", "ammo", "armour", "armor", "magazine")), field
+
+
+def test_an_unseen_defenders_state_and_skill_change_no_commander_field() -> None:
+    plain, changed = Level2Env(_sim(), CONFIG, 3), Level2Env(_sim(), CONFIG, 3)
+    state = changed.batch.state
+    for key, value in (("health", 1.0), ("magazines", 0), ("ammo_estimate", 0.0)):
+        leaf = np.array(state[key])
+        leaf[:, 3:] = value
+        state[key] = type(state[key])(leaf) if not isinstance(state[key], np.ndarray) else leaf
+    assert _bytes(changed.observation()._replace(key=None)) == _bytes(plain.observation()._replace(key=None))

@@ -46,7 +46,6 @@ def flat_input(obs: Observation) -> Any:
     mate = jnp.asarray(obs.ally_mask, f)
     parts = [
         per_round(obs.time_left / 300.0),
-        per_round(obs.enemies_alive / 8.0),
         per_round(obs.objective_status),
         per_round(obs.capture_progress),
         own(obs.alive),

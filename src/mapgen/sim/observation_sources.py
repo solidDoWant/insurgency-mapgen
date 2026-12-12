@@ -78,7 +78,6 @@ LEVEL1: Final[dict[str, Source]] = {
     "area": OWN,
     "position": OWN,
     "sees_enemy": P,
-    "enemies_alive": T,
     "goal_kind": OWN,
     "goal_area": OWN,
     "ammo": OWN,
