@@ -29,6 +29,7 @@ exposed seconds. The stage passes when all of these hold:
 
 from __future__ import annotations
 
+import functools
 import itertools
 from collections.abc import Callable
 from dataclasses import replace
@@ -163,35 +164,62 @@ def _observe(state: Level0State) -> Observation:
 _play_step = jax.jit(step)  # compiled once: run eagerly, every step of every rollout dispatches its operations alone
 
 
-# One compiled reset for each configuration and its maps' contents, kept for the life of the process: run eagerly,
+# One compiled reset for each configuration, kept for the life of the process: run eagerly,
 # a reset dispatches every draw op by op from the host, and each op compiles on its own in every process.
 _RESETS: dict[
-    tuple[str, bytes], Callable[[jax.Array, jax.Array], tuple[Level0State, Observation, level0env.Setups]]
+    str,
+    Callable[[jax.Array, jax.Array, level0env.MapTables | None], tuple[Level0State, Observation, level0env.Setups]],
 ] = {}
 
 
 def reset_counted(
-    key: jax.Array, config: Level0Config, kinds: jax.Array
+    key: jax.Array, config: Level0Config, kinds: jax.Array, tables: level0env.MapTables | None = None
 ) -> tuple[Level0State, Observation, level0env.Setups]:
     """`config.batch` new episodes of the scenarios `kinds`, and the setups kept and rejected for each map.
 
     A setup whose target cannot be shown by a peek at the opening (`peekable`) is drawn again."""
 
-    def reset(k: jax.Array, kind_of: jax.Array) -> tuple[Level0State, Observation, level0env.Setups]:
-        state, _, setups = level0env.reset_counted(k, config, lambda s, key_: with_kinds(s, kind_of, key_), peekable)
-        return state, _observe(state), setups
-
     if isinstance(key, jax.core.Tracer):
-        return reset(key, kinds)
-    cache_key = (repr(config), level0env._maps_fingerprint(tuple(config.maps())))
+        return _reset(config, key, kinds, tables)
+    tables = level0env.map_tables(config) if tables is None else tables
+    state, obs, setups = compiled_reset(config)(key, kinds, tables)
+    return level0env.with_tables(state, tables), obs, setups
+
+
+def _reset(
+    config: Level0Config, k: jax.Array, kind_of: jax.Array, tables: level0env.MapTables | None
+) -> tuple[Level0State, Observation, level0env.Setups]:
+    state, _, setups = level0env.reset_counted(
+        k, config, lambda s, key_: with_kinds(s, kind_of, key_), peekable, tables=tables
+    )
+    return state, _observe(state), setups
+
+
+def _stripped_reset(
+    config: Level0Config, k: jax.Array, kind_of: jax.Array, tables: level0env.MapTables | None
+) -> tuple[Level0State, Observation, level0env.Setups]:
+    state, obs, setups = _reset(config, k, kind_of, tables)
+    return level0env.without_tables(state), obs, setups
+
+
+def compiled_reset(
+    config: Level0Config,
+) -> Callable[[jax.Array, jax.Array, level0env.MapTables | None], tuple[Level0State, Observation, level0env.Setups]]:
+    """`reset_counted` for `config` as one compiled program taking the key, the scenarios and the maps' tables
+    (`level0env.map_tables`): an argument, so the program holds no copy of them and the config text is key
+    enough. The state comes back without them (`level0env.without_tables`)."""
+    cache_key = repr(config)
     if cache_key not in _RESETS:
-        _RESETS[cache_key] = jax.jit(reset)
-    return _RESETS[cache_key](key, kinds)
+        _RESETS[cache_key] = jax.jit(functools.partial(_stripped_reset, config))
+    return _RESETS[cache_key]
 
 
-def reset_kinds(key: jax.Array, config: Level0Config, kinds: jax.Array) -> tuple[Level0State, Observation]:
-    """`config.batch` new episodes of the scenarios `kinds`."""
-    state, obs, _ = reset_counted(key, config, kinds)
+def reset_kinds(
+    key: jax.Array, config: Level0Config, kinds: jax.Array, tables: level0env.MapTables | None = None
+) -> tuple[Level0State, Observation]:
+    """`config.batch` new episodes of the scenarios `kinds`. A compiled caller passes `tables`
+    (`level0env.map_tables(config)`) as one of its arguments, so its program holds no copy of them."""
+    state, obs, _ = reset_counted(key, config, kinds, tables)
     return state, obs
 
 

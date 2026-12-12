@@ -174,29 +174,49 @@ def _observe(state: Level0State) -> Observation:
 # One compiled reset for each distinct configuration, kept for the life of the process: an exam plays the same
 # few configurations at every checkpoint, so it compiles them once. Run eagerly, a reset dispatches every draw op
 # by op from the host and costs far more than the episodes it sets up.
-_RESETS: dict[str, Callable[[jax.Array, jax.Array], tuple[Level0State, Observation, level0env.Setups]]] = {}
+_RESETS: dict[
+    str, Callable[[jax.Array, jax.Array, level0env.MapTables], tuple[Level0State, Observation, level0env.Setups]]
+] = {}
 
 
 def reset_counted(
-    key: jax.Array, config: Level0Config, kinds: jax.Array
+    key: jax.Array, config: Level0Config, kinds: jax.Array, tables: level0env.MapTables | None = None
 ) -> tuple[Level0State, Observation, level0env.Setups]:
     """`config.batch` new episodes whose targets are of `kinds`, and the setups kept and rejected for each map.
 
     A setup whose target is out of sight for most of the episode (`Level0Config.min_sight_share`) is drawn again."""
+    tables = level0env.map_tables(config) if tables is None else tables
+    state, obs, setups = compiled_reset(config)(key, kinds, tables)
+    return level0env.with_tables(state, tables), obs, setups
+
+
+def compiled_reset(
+    config: Level0Config,
+) -> Callable[[jax.Array, jax.Array, level0env.MapTables], tuple[Level0State, Observation, level0env.Setups]]:
+    """`reset_counted` for `config` as one compiled program taking the key, the kinds and the maps' tables
+    (`level0env.map_tables`): an argument, so the program holds no copy of them. The state comes back without
+    them (`level0env.without_tables`)."""
     name = repr(config)
     if name not in _RESETS:
 
-        def reset(k: jax.Array, kind_of: jax.Array) -> tuple[Level0State, Observation, level0env.Setups]:
-            state, _, setups = level0env.reset_counted(k, config, lambda s, key_: with_kinds(s, kind_of, key_))
-            return state, _observe(state), setups
+        def reset(
+            k: jax.Array, kind_of: jax.Array, tables: level0env.MapTables
+        ) -> tuple[Level0State, Observation, level0env.Setups]:
+            state, _, setups = level0env.reset_counted(
+                k, config, lambda s, key_: with_kinds(s, kind_of, key_), tables=tables
+            )
+            return level0env.without_tables(state), _observe(state), setups
 
         _RESETS[name] = jax.jit(reset)
-    return _RESETS[name](key, kinds)
+    return _RESETS[name]
 
 
-def reset_kinds(key: jax.Array, config: Level0Config, kinds: jax.Array) -> tuple[Level0State, Observation]:
-    """`config.batch` new episodes whose targets are of `kinds`."""
-    state, obs, _ = reset_counted(key, config, kinds)
+def reset_kinds(
+    key: jax.Array, config: Level0Config, kinds: jax.Array, tables: level0env.MapTables | None = None
+) -> tuple[Level0State, Observation]:
+    """`config.batch` new episodes whose targets are of `kinds`. A compiled caller passes `tables`
+    (`level0env.map_tables(config)`) as one of its arguments, so its program holds no copy of them."""
+    state, obs, _ = reset_counted(key, config, kinds, tables)
     return state, obs
 
 

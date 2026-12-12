@@ -23,7 +23,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import positionalexam, ranges
+from mapgen.sim import level0env, positionalexam, ranges
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Level0State, Observation
@@ -56,14 +56,15 @@ class PositionalEnvironment(Rehearsing):
             self.trainer = Trainer(Path(folder), lr_decay=config.positional_lr_decay_iterations)
         self.train_config = positionalexam.positional_config(self.trainer.env)
         # One compiled reset per iteration: run eagerly, the setup's draws dispatch op by op on the host.
-        self._reset = jax.jit(self._draw, static_argnums=(1, 2, 3, 4), static_argnames=("guns", "cells"))
+        self._reset = jax.jit(self._draw, static_argnums=(2, 3, 4, 5), static_argnames=("guns", "cells"))
         self.base = jax.random.key(config.seed + 1)
         # Compiled once: run eagerly, each of the `bc_steps` steps dispatches its operations one by one.
         self._clone_step = jax.jit(self.trainer._bc)
 
-    def _draw(
+    def _draw(  # noqa: PLR0917 - positional, so `jax.jit` can mark them static or traced
         self,
         key: jax.Array,
+        tables: level0env.MapTables,
         count: int,
         points: int | None,
         areas: int | None,
@@ -81,14 +82,28 @@ class PositionalEnvironment(Rehearsing):
             min_hull_cells=cells,
             guns=guns,
         )
-        return positionalexam.reset_kinds(key, config, jnp.arange(count) % len(positionalexam.KINDS))
+        state, obs = positionalexam.reset_kinds(key, config, jnp.arange(count) % len(positionalexam.KINDS), tables)
+        return level0env.without_tables(state), obs
 
     def episode_config(self) -> Level0Config:
         return self.train_config
 
     def draw_episodes(self, key: jax.Array, config: Level0Config) -> tuple[Level0State, Observation]:
+        # The maps' tables are an argument of the compiled reset, so it holds no copy of them.
+        tables = level0env.map_tables(
+            replace(
+                self.train_config,
+                batch=config.batch,
+                min_route_points=config.min_route_points,
+                min_areas=config.min_areas,
+                min_degree=config.min_degree,
+                min_hull_cells=config.min_hull_cells,
+                guns=config.guns,
+            )
+        )
         drawn: tuple[Level0State, Observation] = self._reset(
             key,
+            tables,
             config.batch,
             config.min_route_points,
             config.min_areas,
@@ -96,7 +111,7 @@ class PositionalEnvironment(Rehearsing):
             guns=config.guns,
             cells=config.min_hull_cells,
         )
-        return drawn
+        return level0env.with_tables(drawn[0], tables), drawn[1]
 
     def _kinds(self) -> jax.Array:
         return jnp.arange(self.train_config.batch) % len(positionalexam.KINDS)
