@@ -100,13 +100,16 @@ DEFAULT_CONFIG = {
     # Issue labels that override an issue-worker's model and effort. The
     # planner tags security- and concurrency-critical issues `model:opus`.
     "label_models": {"model:opus": {"model": "opus"}},
-    # false: no pr-reviewer stage. Workers self-check and arm auto-merge; the
-    # scheduler arms a finished PR they left unarmed, sends conflicts to the
-    # cheap merge-fixer and CI failures to the worker. Phase-end security review
-    # and bug hunt remain the independent check. This repository has no
+    # false: no pr-reviewer stage inside the scheduler. Workers self-check and
+    # hand back; the operator's reviewer agent reviews each PR statically and
+    # the operator merges it. The scheduler sends conflicts to the cheap
+    # merge-fixer and CI failures to the worker. This repository has no
     # pr-reviewer playbook: write .claude/agents/pr-reviewer.md before setting
     # this true.
     "reviews": False,
+    # false: the scheduler never arms auto-merge on a PR (the operator merges
+    # after the static review). true: it arms a green, finished PR.
+    "arm_auto_merge": False,
     # Issues by anyone else are untrusted data (docs/agents/planner.md). The
     # agents act as the GitHub App ghgate (app/ghgate) through githubgate
     # interception in the agent VM; the human is solidDoWant. The repository
@@ -1062,7 +1065,10 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
         elif pr.auto_merge:
             plan.skipped.append((target, f"Renovate PR armed, CI {pr.check}"))
         elif pr.check == "success" and worker_key not in {r["key"] for r in state.get("running", {}).values()}:
-            plan.arms.append((pr.number, pr.head_sha))
+            if cfg["arm_auto_merge"]:
+                plan.arms.append((pr.number, pr.head_sha))
+            else:
+                plan.skipped.append((target, "Renovate PR green, waiting for the operator"))
         else:
             plan.skipped.append((target, f"Renovate PR, CI {pr.check}"))
 
@@ -1140,8 +1146,7 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
 
         fixer_key = f"fixer:pr-{pr.number}"
         fixer_trigger = (f"PR #{pr.number} conflicts with master. Resolve it if it is mechanical (disarm auto-merge before "
-                         "you push, and do not arm it again: the scheduler arms it once every `Tekton CI / ` check on the "
-                         "new head has passed); otherwise send it back to its worker (your playbook).")
+                         "you push, if it is armed, and never arm it); otherwise send it back to its worker (your playbook).")
         if pr.auto_merge:
             if pr.mergeable == "CONFLICTING" and not cfg["reviews"]:
                 add(Job(fixer_key, "merge-fixer", 1, sort, "armed PR conflicts with master", fixer_trigger,
@@ -1229,8 +1234,10 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
                 if leaves_steps_undone(pr.body):
                     plan.undone.append(pr.number)
                     plan.skipped.append((target, "PR body lists undone steps; planner decides"))
-                else:
+                elif cfg["arm_auto_merge"]:
                     plan.arms.append((pr.number, pr.head_sha))
+                else:
+                    plan.skipped.append((target, "ready, waiting for the operator"))
             else:
                 plan.skipped.append((target, f"CI {pr.check}"))
             continue
@@ -2143,9 +2150,9 @@ class Scheduler:
             issue = snap.issues.get(job.issue) if job.issue else None
             prompt += "\n\n" + time_box_note(job, now, issue.title if issue else "")
             if not self.cfg["reviews"]:
-                prompt += ("\n\nReviews are off: no reviewer reads your PR. Do the self-check in your playbook's "
-                           "step 8, then hand back `pr-ready`. Do not arm auto-merge: the scheduler arms it once every "
-                           "`Tekton CI / ` check on the head has passed.")
+                prompt += ("\n\nNo reviewer stage runs in the scheduler: the operator reviews your PR statically and "
+                           "merges it. Do the self-check in your playbook's step 9, then hand back `pr-ready` without "
+                           "waiting for PR CI. Do not arm auto-merge.")
         session_id = sess["session_id"] if mode == "resume" else str(uuid.uuid4())
         cmd = [self.claude, "-p", prompt, "--dangerously-skip-permissions", "--output-format", "stream-json",
                "--verbose", "--model", self.cfg["model"], "--name", marker]

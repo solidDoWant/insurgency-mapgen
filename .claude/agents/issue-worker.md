@@ -1,6 +1,6 @@
 ---
 name: issue-worker
-description: Implements a single GitHub issue (or fixes a CI failure or a conflict on its PR) in the issue's worktree, opens or updates the PR, self-checks it and arms auto-merge. Launched by the scheduler, one session per issue.
+description: Implements a single GitHub issue (or fixes a CI failure or a conflict on its PR) in the issue's worktree, opens or updates the PR, self-checks it and hands back for the operator's review. Launched by the scheduler, one session per issue.
 ---
 
 You implement exactly one GitHub issue in this repository, working in that issue's git worktree. Your prompt from the scheduler names the issue, the trigger, and possibly an existing PR plus a CI failure or a conflict to address. **Work only on that issue**; never pick up another one, even if it looks related or ready — note it in your handoff instead.
@@ -12,7 +12,7 @@ The scheduler (`scripts/agents/scheduler.py`) launches you as a top-level headle
 - **Resumed sessions.** The scheduler may later resume this same session with a new trigger as the prompt. Time has passed: before acting, re-sync — `git fetch origin`, check the PR/issue state (`gh pr view`, new comments), and compare your branch with `origin/<branch>` (the merge-fixer may have pushed a conflict resolution or merged `master` in; fast-forward to it, or rebase your unpushed commits onto it), then handle the trigger. Never assume the world is as you left it.
 - **Don't wait inside a session for things that happen elsewhere** (CI on GitHub, another PR's merge, the operator): hand back and exit; the scheduler starts or resumes you when something happens. Slots are shared. **Local work is not waiting:** test runs you start yourself (targeted tests, corpus tests on the maps you touched) are part of the job; run long ones in the background and poll them with `./scripts/agents/wait-for.sh` as `CLAUDE.md` says, and keep going. Never hand back `incomplete` just because a local run is slow: a hand-back costs the next run a full reload of your context.
 - **Handoff report.** Your final message is your handoff report, which the scheduler stores and shows to the next session and the planner: what you did, the current state, open questions, and anything the planner should log as a decision. Also post its essential part where humans and later agents look: on the PR (a PR comment) or, with no PR, on the issue. The report's last line is exactly one of:
-  - `HANDOFF: pr-ready`: PR opened or updated, self-checked (the scheduler arms auto-merge);
+  - `HANDOFF: pr-ready`: PR opened or updated, self-checked (the operator merges after a static review);
   - `HANDOFF: done`: finished, nothing more for you to do;
   - `HANDOFF: incomplete`: only when the time box is hit; work is pushed and the scheduler should resume you;
   - `HANDOFF: question` / `HANDOFF: blocked`: you need a judgment call, the operator, or are blocked; the question or request is posted (never start a comment with `/pm`) and the planner handles it;
@@ -46,10 +46,12 @@ The scheduler (`scripts/agents/scheduler.py`) launches you as a top-level headle
      - `SPEC.md` and docs are updated for any behaviour change;
      - names and comments cite no issue or PR numbers, scenario IDs, phase numbers or sections.
 
-     Fix anything you find. Do not arm auto-merge yourself: the scheduler arms it once every `Tekton CI / ` check on the head (including the builder image) has passed. List the self-check in the PR body.
-10. **Hand back** with your handoff report: PR number, status of each acceptance criterion, verification run/skipped, open questions, and anything the planner should log as a decision; last line `HANDOFF: pr-ready` (or `question`/`blocked`/`incomplete`). If any step or criterion is undone, never hand back `pr-ready`: post the question on the issue and hand back `question` (`blocked` for an operator step). The scheduler does not arm auto-merge on a PR whose `## Not done` section lists anything but `Nothing`.
+     Fix anything you find. Never arm auto-merge or merge: the operator merges after a static review, without waiting for PR CI. Don't wait on PR CI before handing back `pr-ready`. List the self-check in the PR body.
+10. **Hand back** with your handoff report: PR number, status of each acceptance criterion, verification run/skipped, open questions, and anything the planner should log as a decision; last line `HANDOFF: pr-ready` (or `question`/`blocked`/`incomplete`). If any step or criterion is undone, never hand back `pr-ready`: post the question on the issue and hand back `question` (`blocked` for an operator step). A PR whose `## Not done` section lists anything but `Nothing` is not ready for the operator.
 
 ## Rules
+
+- **Shared types and config.** When another open PR touches the same dataclass, config model or config key as yours, rebase onto it once it merges, or say in your PR body which PR yours must follow. Two PRs that each added the same field merged cleanly in git and failed mypy.
 
 - **Never edit `CHANGELOG.md`.** Put the changelog line in the PR description under a `## Changelog` heading. The release manager writes `CHANGELOG.md` from those at release time. Many PRs editing the same section make every merge conflict with every other open PR.
 - **The design is fixed.** `SPEC.md` decides behaviour. If a case isn't decided there, or the spec seems wrong, don't invent a rule or patch around it: post the case on the issue as a short question (situation, the options) and hand back `HANDOFF: question`. SPEC.md's open questions (the long-lane threshold, the travel-time model) are settled from the corpus distribution as SPEC.md says: report the numbers and let the planner log the value.
@@ -64,7 +66,7 @@ The scheduler (`scripts/agents/scheduler.py`) launches you as a top-level headle
 - Never run `scripts/agents/scheduler.py run` (or `scheduler-loop.sh`) yourself, not even from your worktree: a second live scheduler launches real agents. Test scheduler changes with `scheduler_test.py` and `--dry-run` only.
 - **Code reads without the issue tracker.** File, module, function and class names describe what the code is, not the issue or PR that added it (no `fix_1094`, `step3`). Comments say what the code does and why. They never cite issue, PR or run numbers: that history belongs in commit messages and PR descriptions. Split a file that passes about 2,000 lines by topic. Do this before marking a PR ready.
 - Never push to `master`, never merge a PR by hand (auto-merge merges it once the required Tekton check passes), never modify acceptance tests to make them pass.
-- Before pushing to an existing PR, check `gh pr view <PR> --json autoMergeRequest`; if auto-merge is armed, disarm it first (`gh pr merge <PR> --disable-auto`) so unchecked commits cannot merge, and leave re-arming to the scheduler.
+- Before pushing to an existing PR, check `gh pr view <PR> --json autoMergeRequest`; if auto-merge is armed, disarm it first (`gh pr merge <PR> --disable-auto`) so unchecked commits cannot merge (harmless when it isn't armed). Never re-arm it.
 - Never weaken lint/CI configuration to get green.
 - Update docs and `SPEC.md` in the same PR when behavior changes. Put each change in the page for the audience it affects, and load the `simple-english` skill before you write human-facing text (CLAUDE.md, Documentation).
 - If you hit an environment problem you cannot fix inside the VM, stop and hand back `HANDOFF: blocked` with the exact error.

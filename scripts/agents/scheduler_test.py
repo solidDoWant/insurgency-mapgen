@@ -343,7 +343,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(keys(plan_for(snap([issue(1)], [pr(10, 1, check="pending")]), {"sessions": sessions})), [])
 
     def test_ci_failure_skips_a_worker_waiting_on_an_open_pr(self):
-        cfg = s.deep_merge(CFG, {"reviews": False})
+        cfg = s.deep_merge(CFG, {"reviews": False, "arm_auto_merge": True})
         for auto in (False, True):
             failed = pr(10, 1, check="failure", auto=auto)
             wait = lambda n: {"sessions": {"worker:1": {"role": "issue-worker", "issue": 1,
@@ -357,7 +357,7 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(keys(plan), ["worker:1"])
 
     def test_ci_failure_resumes_a_worker_waiting_on_its_own_pr(self):
-        cfg = s.deep_merge(CFG, {"reviews": False})
+        cfg = s.deep_merge(CFG, {"reviews": False, "arm_auto_merge": True})
         sessions = {"worker:1": {"role": "issue-worker", "issue": 1, "handoff": {"state": "wait-pr", "pr": 10}}}
         for auto in (False, True):
             sn = snap([issue(1, status="status:in-review")], [pr(10, 1, check="failure", auto=auto)])
@@ -365,7 +365,7 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(keys(plan), ["worker:1"])
 
     def test_failure_already_waited_on_is_not_relaunched_until_it_changes(self):
-        cfg = s.deep_merge(CFG, {"reviews": False})
+        cfg = s.deep_merge(CFG, {"reviews": False, "arm_auto_merge": True})
         run = lambda n: {"name": "stage: unit", "url": f"u{n}", "run": "r", "check_id": n, "conclusion": "FAILURE"}
         for auto in (False, True):
             first = pr(10, 1, check="failure", auto=auto, failed=[run(1)])
@@ -386,7 +386,7 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(keys(plan_for(snap(issues, [first]), {"sessions": old}, cfg=cfg)), ["worker:1"])
 
     def test_wait_on_an_open_issue_number_holds_the_worker_while_its_pr_is_red(self):
-        cfg = s.deep_merge(CFG, {"reviews": False})
+        cfg = s.deep_merge(CFG, {"reviews": False, "arm_auto_merge": True})
         run = lambda n: {"name": "stage: unit", "url": f"u{n}", "run": "r", "check_id": n, "conclusion": "FAILURE"}
         first = pr(10, 1, check="failure", failed=[run(1)])
         seen = {"fp": s.ci_failure_fingerprint(first), "at": s.iso(NOW - dt.timedelta(seconds=60))}
@@ -403,7 +403,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(keys(plan_for(snap(issues[:1], [first]), {"sessions": sessions}, cfg=cfg)), ["worker:1"])
 
     def test_blocked_or_question_hand_back_is_not_resumed_on_the_same_failure(self):
-        cfg = s.deep_merge(CFG, {"reviews": False})
+        cfg = s.deep_merge(CFG, {"reviews": False, "arm_auto_merge": True})
         run = lambda n: {"name": "stage: unit", "url": f"u{n}", "run": "r", "check_id": n, "conclusion": "FAILURE"}
         for auto in (False, True):
             for state in ("blocked", "question"):
@@ -423,19 +423,26 @@ class PlanTest(unittest.TestCase):
                     self.assertEqual(keys(plan_for(snap([other], [first]), {"sessions": sessions}, cfg=cfg)), ["worker:1"])
 
     def test_pr_listing_undone_steps_is_not_armed_and_goes_to_the_planner(self):
-        cfg = s.deep_merge(CFG, {"reviews": False})
+        cfg = s.deep_merge(CFG, {"reviews": False, "arm_auto_merge": True})
         body = "Refs #1\n\n## Not done\n- the integration test\n\n## Changelog\nx"
         plan = plan_for(snap([issue(1, status="status:in-review")], [pr(10, 1, body=body)]), cfg=cfg)
         self.assertEqual((plan.arms, plan.undone), ([], [10]))
 
+    def test_green_ready_pr_is_armed_only_when_arm_auto_merge_is_on(self):
+        snapshot = snap([issue(1, status="status:in-review")], [pr(10, 1, body="## Not done\nNothing\n")])
+        self.assertFalse(CFG["arm_auto_merge"])
+        self.assertEqual(plan_for(snapshot, cfg=CFG).arms, [])
+        on = s.deep_merge(CFG, {"arm_auto_merge": True})
+        self.assertEqual(plan_for(snapshot, cfg=on).arms, [(10, "h" * 40)])
+
     def test_pr_with_nothing_not_done_or_no_section_is_armed(self):
-        cfg = s.deep_merge(CFG, {"reviews": False})
+        cfg = s.deep_merge(CFG, {"reviews": False, "arm_auto_merge": True})
         for body in ("## Not done\nNothing\n", "## Not done\n\nNothing.\n\n## Changelog\nx", "## Summary\nx", ""):
             plan = plan_for(snap([issue(1, status="status:in-review")], [pr(10, 1, body=body)]), cfg=cfg)
             self.assertEqual((plan.arms, plan.undone), ([(10, "h" * 40)], []), body)
 
     def test_nothing_followed_by_a_note_is_armed_but_nothing_in_code_is_held(self):
-        cfg = s.deep_merge(CFG, {"reviews": False})
+        cfg = s.deep_merge(CFG, {"reviews": False, "arm_auto_merge": True})
         armed = (
             "## Not done\nNothing. Director baselines are not re-run, by the planner's decision on the issue.\n",
             "## Not done\nNothing\n\nThe builder Makefile has no IMAGE_REVISION.\n\n## Changelog\nx",
@@ -453,7 +460,7 @@ class PlanTest(unittest.TestCase):
             self.assertEqual((plan.arms, plan.undone), expect, body)
 
     def test_operator_step_pr_is_armed_only_when_it_closes_no_issue(self):
-        cfg = s.deep_merge(CFG, {"reviews": False})
+        cfg = s.deep_merge(CFG, {"reviews": False, "arm_auto_merge": True})
         tail = "\n\n## Not done\nNothing\n\n## After merge (operator)\nRun the aim check.\n\n## Changelog\nx"
         for body, closing, want_armed in (
             ("Refs #1" + tail, [], True),
@@ -469,7 +476,7 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(keys(plan), [] if want_armed else ["worker:1"], (body, closing))
 
     def test_pr_ready_exit_on_an_unchanged_pr_is_not_relaunched(self):
-        cfg = s.deep_merge(CFG, {"reviews": False})
+        cfg = s.deep_merge(CFG, {"reviews": False, "arm_auto_merge": True})
         body = "Refs #1\n\n## Not done\nNothing\n\n## After merge (operator)\nRun it.\n"
 
         def planned(head_body, state_extra):
@@ -490,20 +497,20 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(keys(plan), ["worker:1"])
 
     def test_merge_fixer_push_is_armed_only_after_every_check_passes(self):
-        cfg = s.deep_merge(CFG, {"reviews": False})
+        cfg = s.deep_merge(CFG, {"reviews": False, "arm_auto_merge": True})
         iss = [issue(1, status="status:in-review")]
         # The conflict job tells the merge-fixer to disarm and not to arm.
         plan = plan_for(snap(iss, [pr(10, 1, mergeable="CONFLICTING", auto=True)]), cfg=cfg)
         trigger = plan.jobs[0].trigger
         self.assertNotIn("arm auto-merge on", trigger)
-        self.assertIn("do not arm it again", trigger)
+        self.assertIn("never arm it", trigger)
         # After the push the PR is unarmed: not armed while checks run, armed once they pass.
         for check in ("pending", "failure"):
             self.assertEqual(plan_for(snap(iss, [pr(10, 1, check=check)]), cfg=cfg).arms, [])
         self.assertEqual(plan_for(snap(iss, [pr(10, 1, check="success")]), cfg=cfg).arms, [(10, "h" * 40)])
 
     def test_reviews_off_routes_prs_without_a_reviewer(self):
-        cfg = s.deep_merge(CFG, {"reviews": False})
+        cfg = s.deep_merge(CFG, {"reviews": False, "arm_auto_merge": True})
         # A finished PR with green CI is armed by the scheduler, with no reviewer job.
         plan = plan_for(snap([issue(1, status="status:in-review")], [pr(10, 1)]), cfg=cfg)
         self.assertEqual(keys(plan), [])
@@ -537,7 +544,7 @@ class PlanTest(unittest.TestCase):
         off = s.deep_merge(CFG, {"renovate_prs": False})
         plan = plan_for(snap([], [pr(20, None, check="failure", **bot)]), cfg=off)
         self.assertEqual((keys(plan), plan.arms), ([], []))
-        cfg = s.deep_merge(CFG, {"renovate_prs": True})
+        cfg = s.deep_merge(CFG, {"renovate_prs": True, "arm_auto_merge": True})
         # Green: armed by the scheduler.
         self.assertEqual(plan_for(snap([], [pr(20, None, **bot)]), cfg=cfg).arms, [(20, "h" * 40)])
         # CI failure: a worker on the PR, with no issue.
