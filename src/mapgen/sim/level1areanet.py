@@ -5,7 +5,8 @@ layer, 64 wide with 4 heads, lets each area read the others; the rows hold the p
 the goal and the relative centre, so the layer can follow the map. The pooled rows and the flat part of the input
 go through a two-layer MLP of 128 units. The Move head is a score for each row, so the policy picks a slot, never an
 area id; the host turns the slot back into an area with `Observation.area_ids`. A masked row gets a score of
-`MASKED`. The value head gives one value per learner.
+`MASKED`. The value head gives one value per learner. With `urgency` on, a head of three logits (no mask) chooses the
+urgency of the order.
 
 The layer is permutation-equivariant: the scores follow the rows when they are reordered, because nothing in the
 input names an area.
@@ -22,6 +23,7 @@ WIDTH: Final = 64
 HEADS: Final = 4
 HIDDEN: Final = 128
 MASKED: Final = -1e9
+URGENCY_CHOICES: Final = 3  # the length of `level1env.URGENCIES`
 
 
 class AreaNet(nn.Module):
@@ -30,9 +32,11 @@ class AreaNet(nn.Module):
     width: int = WIDTH
     heads: int = HEADS
     hidden: int = HIDDEN
+    # Adds the Urgency head: logits over `level1env.URGENCIES` (no mask), returned as a third output.
+    urgency: bool = False
 
     @nn.compact
-    def __call__(self, areas: Any, mask: Any, flat: Any) -> tuple[Any, Any]:
+    def __call__(self, areas: Any, mask: Any, flat: Any) -> tuple[Any, ...]:
         """`areas` is R x L x rows x features, `mask` R x L x rows (true for a real row), `flat` R x L x D."""
         x = nn.relu(nn.Dense(self.width)(areas))
         keep = (mask[..., None, :] & mask[..., :, None])[..., None, :, :]  # R x L x 1 x rows x rows
@@ -46,7 +50,10 @@ class AreaNet(nn.Module):
         row = nn.Dense(self.width)(h)[..., None, :] + x
         scores = nn.Dense(1, name="slot")(nn.relu(row))[..., 0]
         value = nn.Dense(1, name="value")(h)[..., 0]
-        return jnp.where(mask, scores, MASKED), value
+        scored = jnp.where(mask, scores, MASKED)
+        if self.urgency:
+            return scored, value, nn.Dense(URGENCY_CHOICES, name="urgency")(h)
+        return scored, value
 
 
-__all__ = ["HEADS", "HIDDEN", "MASKED", "WIDTH", "AreaNet"]
+__all__ = ["HEADS", "HIDDEN", "MASKED", "URGENCY_CHOICES", "WIDTH", "AreaNet"]

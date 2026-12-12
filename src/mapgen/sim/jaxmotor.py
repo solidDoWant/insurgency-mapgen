@@ -178,6 +178,9 @@ class IntentArrays(NamedTuple):
     # The hit group the bot aims at (an index into `bullet_damage.HIT_GROUPS`); `None` (no leaves): the chest. It
     # only matters with the bullet-damage switch on.
     aim_group: Any = None
+    # The weight of time against risk the order carries, in [0, 1] (`mapgen.sim.level1env.URGENCIES`); `None` (no
+    # leaves): no urgency, the same compiled code as before. A learned level 0 reads it as an observation input.
+    urgency: Any = None
 
 
 def idle_intents(players: int) -> IntentArrays:

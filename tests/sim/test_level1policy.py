@@ -40,7 +40,7 @@ def test_a_learned_policy_replaces_the_scripted_one_without_other_changes() -> N
         rounds, learners = np.asarray(obs.alive).shape
         base = no_action(learners)
         kind = jnp.full((rounds, learners), HOLD_ANGLE, jnp.int32)
-        return Action(kind, *(jnp.broadcast_to(x, (rounds, *x.shape)) for x in base[1:]))
+        return Action(kind, *(jnp.broadcast_to(x, (rounds, *x.shape)) for x in base[1:] if x is not None))
 
     for index in range(len(LEVEL1)):
         scripted_env, learned_env = _env(index), _env(index)

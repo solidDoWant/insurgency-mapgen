@@ -15,7 +15,7 @@ import jax.numpy as jnp
 
 from mapgen.sim.jaxskills import MOVE_TO, NO_GOAL
 from mapgen.sim.level1areanet import AreaNet
-from mapgen.sim.level1env import KNOB_NAMES, KNOB_RANGES, ROUTE_WIDTH, Action, Observation
+from mapgen.sim.level1env import KNOB_NAMES, KNOB_RANGES, ROUTE_WIDTH, URGENCIES, Action, Observation
 
 UNITS: Final = 4096.0  # game units that scale a position or a distance to about 1
 KINDS: Final = 8  # width of the one-hot of a goal kind
@@ -91,18 +91,20 @@ class LearnedLevel1Policy:
         return self.net.init(key, obs.area_features, obs.area_mask, flat_input(obs))
 
     def __call__(self, obs: Observation) -> Action:
-        scores, _ = self.net.apply(self.params, obs.area_features, obs.area_mask, flat_input(obs))
+        scores, _, *extra = self.net.apply(self.params, obs.area_features, obs.area_mask, flat_input(obs))
         row = jnp.argmax(scores, axis=-1)
         area = jnp.take_along_axis(jnp.asarray(obs.area_ids), row[..., None], axis=-1)[..., 0]
         chosen = (
             jnp.asarray(obs.alive) & jnp.take_along_axis(jnp.asarray(obs.area_mask), row[..., None], axis=-1)[..., 0]
         )
         shape = area.shape
+        urgency = jnp.asarray(URGENCIES, jnp.float32)[jnp.argmax(extra[0], axis=-1)] if extra else None
         return Action(
             jnp.where(chosen, MOVE_TO, NO_GOAL).astype(jnp.int32),
             jnp.where(chosen, area, -1).astype(jnp.int32),
             jnp.zeros((*shape, 3), jnp.float32),
             jnp.full((*shape, ROUTE_WIDTH), -1, jnp.int32),
+            urgency,
         )
 
 

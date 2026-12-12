@@ -102,6 +102,9 @@ SETTING_NAMES: Final = (
     "wave_dpr_attackers",
     "wave_dpr_defenders",
 )
+# The urgencies level 1 may choose for an order (the settings the level-0 exams judge): take no risk, balance, go fast.
+URGENCIES: Final = (0.0, 0.5, 1.0)
+SCRIPTED_URGENCY: Final = 0.5
 Opponents = Literal["passive", "shooting", "goals"]
 # Level 0: the intents of a team in, its orders out. The first argument is the level-0 parameters.
 Level0 = Callable[[Any, IntentArrays], TeamOrders]
@@ -138,6 +141,9 @@ class Level1Config:
     # group its level-0 output names (`mapgen.sim.jaxmotor.IntentArrays.aim_group`); a scripted bot keeps the chest.
     # Needs `combat`. Off, the engagement is the calibrated kill chance.
     bullet_damage: bool = False
+    # The urgency switch (the level-1 side of `Level0Config.urgency`): each `Action` carries an urgency for its
+    # order and it reaches level 0 in `IntentArrays.urgency`. Off: `Action.urgency` is None and nothing changes.
+    urgency: bool = False
 
     def __post_init__(self) -> None:
         if self.learners < 1 or self.opponents_count < 1 or self.rounds < 1:
@@ -189,14 +195,17 @@ class Action(NamedTuple):
     area: Any
     point: Any
     waypoints: Any
+    # With `Level1Config.urgency` (else None): the urgency of the order, one of `URGENCIES`, sent to level 0.
+    urgency: Any = None
 
 
-def no_action(players: int) -> Action:
+def no_action(players: int, urgency: bool = False) -> Action:
     return Action(
         jnp.full(players, NO_GOAL, jnp.int32),
         jnp.full(players, -1, jnp.int32),
         jnp.zeros((players, 3), jnp.float32),
         jnp.full((players, ROUTE_WIDTH), -1, jnp.int32),
+        jnp.full(players, SCRIPTED_URGENCY, jnp.float32) if urgency else None,
     )
 
 
@@ -431,6 +440,7 @@ class GoalState(NamedTuple):
     area: Any
     point: Any
     waypoints: Any
+    urgency: Any = None
 
 
 class LearnerState(NamedTuple):
@@ -463,6 +473,8 @@ def _learners(
         centers=_area_center(ids, centers, g.waypoints),
     )
     intents, skill = skills(obs, goals, state.skills, params, key)
+    if g.urgency is not None:
+        intents = intents._replace(urgency=g.urgency)
     return level0(intents), LearnerState(g, skill)
 
 
@@ -587,7 +599,7 @@ class Level1Env:
         shoot = self.config.opponents == "shooting"
 
         def learner_init(players: int) -> LearnerState:
-            action = no_action(players)
+            action = no_action(players, self.config.urgency)
             return LearnerState(GoalState(*action), skill_state(players, agents, ROUTE_WIDTH))
 
         def opponent_init(players: int) -> SkillState:
@@ -972,7 +984,11 @@ class Level1Env:
         if team != LEARNER_TEAM and self.config.opponents != "goals":
             raise Level1EnvError("only opponents of the 'goals' kind take goals")
         own = self.batch.hook_state[0]
+        if (action.urgency is not None) != self.config.urgency:
+            raise Level1EnvError("action.urgency is set exactly when Level1Config.urgency is on")
         for k, (name, value) in enumerate(zip(Action._fields, action, strict=True)):
+            if value is None:
+                continue
             leaf = own[f"state.{team}.{k}"]
             new = np.asarray(value)
             if new.shape != leaf.shape:
@@ -1033,7 +1049,9 @@ __all__ = [
     "LEARNER_TEAM",
     "OPPONENT_TEAM",
     "ROUTE_WIDTH",
+    "SCRIPTED_URGENCY",
     "SETTING_NAMES",
+    "URGENCIES",
     "Action",
     "Knowledge",
     "Level0",
