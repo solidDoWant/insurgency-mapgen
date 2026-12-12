@@ -264,7 +264,9 @@ def _panel(doc: dict[str, Any]) -> str:
         ("Wall time", "wall"),
         ("Device", "device"),
     ]
-    cells = "".join(f'<dt>{label}</dt><dd data-field="{key}">{escape(doc["text"][key])}</dd>' for label, key in rows)
+    cells = "".join(
+        f'<dt>{label}</dt><dd data-field="{key}" data-when>{escape(doc["text"][key])}</dd>' for label, key in rows
+    )
     return (
         f'<section class="panel" id="live-progress"><h2>Training progress</h2>'
         f'<dl>{cells}</dl><p><a href="metrics.html">Every metric as a curve</a></p></section>'

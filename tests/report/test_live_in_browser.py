@@ -103,3 +103,21 @@ def test_charts_stay_drawn_when_a_refresh_returns_a_page_without_them(
         )
         assert _wait(page, "document.getElementById('live-failed') !== null")
         assert page.evaluate("document.querySelectorAll('main svg').length") == drawn
+
+
+def test_times_show_in_the_browser_time_zone_with_utc_in_the_tooltip(
+    browser: Browser, served: tuple[Path, str]
+) -> None:
+    run, url = served
+    # 2023-01-15 12:00 UTC is 21:00 in Tokyo and 07:00 in New York.
+    stamp = 1673784000.0
+    (run / "heartbeat.json").write_text(
+        json.dumps({"schema": 1, "time": stamp, "state": "stopped", "reason": "stopped by hand"}), encoding="utf-8"
+    )
+    for zone, hour in (("Asia/Tokyo", "9:00 PM"), ("America/New_York", "7:00 AM")):
+        with browser.open(f"{url}/", 1280, 800, timezone=zone) as page:
+            shown = page.text('[data-field="state"]')
+            assert hour in shown
+            assert "UTC" not in shown
+            title = page.evaluate("document.querySelector('[data-field=state]').title")
+            assert "2023-01-15 12:00 UTC" in title
