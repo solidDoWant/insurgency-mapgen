@@ -927,7 +927,9 @@ class Level1Env:
         cover = self.config.position_noise.concealment if self.config.position_noise else None
         for team, events in self._events.items():
             sight = sight_before[team] | self._sight(team)
-            covered = None if cover is None else self._covered(events, cover, tick) > 0.0
+            # Cover decides only the chance of noticing a hit or a reload, so it is measured only when one may happen.
+            chance_needed = bool((hurt | died | reloading).any() and sight.any())
+            covered = self._covered(events, cover, tick) > 0.0 if cover is not None and chance_needed else None
             events.update(
                 tick,
                 shots=shots,
