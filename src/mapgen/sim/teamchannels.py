@@ -28,6 +28,9 @@ class TeamChannels:
     notice_near_chance: float
     notice_far_chance: float
     notice_cover_factor: float
+    # A seen enemy shot is noticed on its own curve over the same distances, higher than the hit curve.
+    notice_shot_near_chance: float
+    notice_shot_far_chance: float
 
 
 CHANNELS: Final = TeamChannels(
@@ -40,4 +43,6 @@ CHANNELS: Final = TeamChannels(
     notice_near_chance=0.9,
     notice_far_chance=0.3,
     notice_cover_factor=0.5,
+    notice_shot_near_chance=0.95,
+    notice_shot_far_chance=0.6,
 )

@@ -263,7 +263,7 @@ class Observation(NamedTuple):
     # `near + per_range * range + per_second_unseen * seconds since seen`, plus the cover's share. None unless
     # `Level1Config.position_noise` is set, so the observation keeps its fields with the switch off.
     enemy_uncertainty: Any = None
-    # R x L x E (x `enemy_events.KINDS`): what the learner noticed of each enemy slot, as events. `enemy_event_ago`
+    # R x L x E (x `enemyevents.KINDS`): what the learner noticed of each enemy slot, as events. `enemy_event_ago`
     # is the seconds since the learner's hit on that enemy, the enemy's shot it saw, a reload it saw start and a
     # death it saw (that order; 0 when `enemy_event_known` is false). `enemy_shot_count` is roughly how many rounds
     # the latest seen burst had. Each is noticed with a chance (`mapgen.sim.enemyevents`); there is no body part, and
@@ -562,6 +562,7 @@ class Level1Env:
                 np.flatnonzero(self.batch.team == team),
                 np.flatnonzero(self.batch.team == (OPPONENT_TEAM if team == LEARNER_TEAM else LEARNER_TEAM)),
                 seed,
+                stream=team,
             )
             for team in (LEARNER_TEAM, OPPONENT_TEAM)
         }
@@ -916,10 +917,12 @@ class Level1Env:
         state = self.batch.state
         alive, health = np.asarray(state["alive"]), np.asarray(state["health"])
         shots = np.zeros(alive.shape, np.int32)
+        reached = None
         reloading = np.zeros(alive.shape, bool)
         if self.config.combat:
             gun = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
             shots, reloading = np.asarray(gun["gun_shots"]), np.asarray(gun["gun_kind"]) != 0
+            reached = np.asarray(state["reached"])
         hurt = alive_before & (health < health_before)
         died = alive_before & ~alive
         positions = np.asarray(state["positions"])
@@ -927,8 +930,9 @@ class Level1Env:
         cover = self.config.position_noise.concealment if self.config.position_noise else None
         for team, events in self._events.items():
             sight = sight_before[team] | self._sight(team)
-            # Cover decides only the chance of noticing a hit or a reload, so it is measured only when one may happen.
-            chance_needed = bool((hurt | died | reloading).any() and sight.any())
+            # Cover decides only the chance of noticing a hit, a reload or a shot, so it is measured only when one
+            # may happen.
+            chance_needed = bool((hurt | died | reloading | (shots > 0)).any() and sight.any())
             covered = self._covered(events, cover, tick) > 0.0 if cover is not None and chance_needed else None
             events.update(
                 tick,
@@ -939,6 +943,7 @@ class Level1Env:
                 sight=sight,
                 positions=positions,
                 covered=covered,
+                reached=reached,
             )
 
     def _covered(self, events: EnemyEvents, cover: Concealment, tick: int) -> Any:
