@@ -980,6 +980,9 @@ class _State:
 class Trainer:
     """One run in one folder. `run` trains from the last checkpoint (or the start) up to `config.steps`."""
 
+    # While an exam judges the policy at one urgency (`mapgen.sim.urgencyexam`), the urgency of every episode.
+    exam_urgency: float | None = None
+
     def __init__(self, run_dir: Path, config: TrainConfig | None = None, *, lr_decay: int | None = None) -> None:
         """`lr_decay`: the stage's own learning-rate decay length in PPO iterations (None: the config's shared one)."""
         self.run_dir = run_dir
@@ -1081,6 +1084,7 @@ class Trainer:
             episode_loadout=c.episode_loadout,
             target_health=c.episode_loadout,
             urgency=c.urgency,
+            urgency_value=self.exam_urgency,
             crouch=c.crouch,
             low_cover=c.low_cover,
             start_rounds=c.start_rounds,

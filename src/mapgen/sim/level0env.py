@@ -307,6 +307,9 @@ class Level0Config:
     # and the `time` reward term is multiplied by it, so the choice between moving fast and pieing is learned, not
     # set by a rule. Off: no episode has an urgency and the state, the steps and the observation are as before.
     urgency: bool = False
+    # With `urgency` on: give every episode this urgency instead of a drawn one (the exams judge a policy at fixed
+    # urgencies). None draws it.
+    urgency_value: float | None = None
     # A folder that keeps the sampled regions between runs (see `sample_regions`).
     region_cache: Path | None = field(default=None, compare=False, repr=False)
     _regions: dict[bool, tuple[Region, ...]] = field(default_factory=dict, init=False, compare=False, repr=False)
@@ -2195,14 +2198,21 @@ def _draw(
         **_gun_fields(config, jax.random.fold_in(key, 9)),
         **_health_fields(config, jax.random.fold_in(key, 10)),
         **_climb_fields(config, t),
-        urgency=jax.random.uniform(jax.random.fold_in(key, URGENCY_STREAM), (batch,), jnp.float32)
-        if config.urgency
-        else None,
+        urgency=_episode_urgency(config, key, batch),
     )
     result: Level0State = jax.vmap(
         lambda s: _remember(s, None, True if whole_ring else None), in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES
     )(state)
     return result, fell_back
+
+
+def _episode_urgency(config: Level0Config, key: jax.Array, batch: int) -> Any:
+    """Each episode's urgency: none without the switch, the fixed value when the config has one, else a draw."""
+    if not config.urgency:
+        return None
+    if config.urgency_value is not None:
+        return jnp.full((batch,), config.urgency_value, jnp.float32)
+    return jax.random.uniform(jax.random.fold_in(key, URGENCY_STREAM), (batch,), jnp.float32)
 
 
 def _climb_fields(config: Level0Config, tables: MapTables) -> dict[str, Any]:

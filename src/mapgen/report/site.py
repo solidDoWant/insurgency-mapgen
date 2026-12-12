@@ -34,7 +34,7 @@ from mapgen.report.icons import ICON_LINKS, write_icons
 from mapgen.report.site_charts import HLine, Series, bar_chart, line_chart, number
 from mapgen.report.site_observations import observations_section
 from mapgen.sim import heartbeat
-from mapgen.sim.curriculum import CURRICULUM, NOISE_SHARE, TERRAIN_KINDS, curriculum_json, noise_band
+from mapgen.sim.curriculum import CURRICULUM, NOISE_SHARE, PASS_TOLERANCE, TERRAIN_KINDS, curriculum_json, noise_band
 from mapgen.sim.curriculum_trainer import best_exam
 from mapgen.sim.metric_help import ARROW, RANGE_SPANS, help_for
 from mapgen.sim.ranges import RANGE_NAMES
@@ -771,6 +771,27 @@ def _verdict_text(c: dict[str, Any]) -> str:
     return "✔ holds" if c["ok"] else "✘ fails"
 
 
+def _urgency_sections(st: dict[str, Any]) -> list[str]:
+    margins = st.get("urgency_margins")
+    return [_section("03", "Does it pass at every urgency?", _urgency_table(margins))] if margins else []
+
+
+def _urgency_table(margins: dict[str, float | None]) -> str:
+    """One row for each fixed urgency the exam judged: the smallest margin over the stage's rules and the verdict."""
+    rows = []
+    for name, margin in margins.items():
+        ok = margin is not None and margin >= -PASS_TOLERANCE
+        shown = "" if margin is None else number(margin)
+        rows.append(
+            f'<tr><td>urgency {escape(name)}</td><td class="num">{shown}</td>'
+            f"<td>{'passes' if ok else 'does not pass'}</td></tr>"
+        )
+    return (
+        "<table><thead><tr><th>Urgency</th><th>Smallest margin</th><th>Verdict</th></tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody></table>"
+    )
+
+
 def _rules_table(checks: list[dict[str, Any]], step: int) -> str:
     counted = [c for c in checks if not c.get("not_used")]
     unmeasured = sum(1 for c in counted if c.get("not_measured"))
@@ -1214,7 +1235,7 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
                 + _empty_group(empty_exam),
             )
         )
-        body.extend(_extra_sections(exams, decl))
+        body.extend([*_urgency_sections(st), *_extra_sections(exams, decl)])
     body.extend(
         [
             _section("05", "Replays", _replay_links(run, exams, name)),
