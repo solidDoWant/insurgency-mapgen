@@ -105,9 +105,15 @@ def train_curriculum(
     # The PID is written to the run folder so that the run can be stopped by PID (never by a command-line pattern).
     (run_dir / PID_NAME).write_text(f"{os.getpid()}\n", encoding="utf-8")
     print(f"mapgen: curriculum run, process {os.getpid()} (stop it with kill {os.getpid()})", file=sys.stderr)
-    previous = signal.signal(signal.SIGTERM, lambda *_: trainer.stop.set())
+    beat = Heartbeat(run_dir)
+
+    def stop_requested(*_: object) -> None:
+        trainer.stop.set()
+        beat.stopping()
+
+    previous = signal.signal(signal.SIGTERM, stop_requested)
     try:
-        with Heartbeat(run_dir) as beat:
+        with beat:
             trainer.heartbeat = beat
             result = trainer.run()
             beat.stop_reason(FINISHED if result.stopped is None else result.stopped)

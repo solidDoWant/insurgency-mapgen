@@ -171,8 +171,19 @@ def _light_records(folder: Path) -> dict[int, list[str]]:
 
 def paused_status(folder: Path, status: dict[str, Any]) -> dict[str, Any]:
     """`status` (stages.json) with a stage that says `training` shown as `paused` while the trainer is not running."""
-    state = heartbeat.run_state(folder, time.time())
+    now = time.time()
+    state = heartbeat.run_state(folder, now)
     stages = status.get("stages")
+    if state is not None and state["state"] == "training" and isinstance(stages, dict):
+        # A running stage says what it does now: setting up, training or an exam.
+        doing = heartbeat.current_phase(folder, now)
+        entry = stages.get(doing["stage"]) if doing else None
+        if doing and isinstance(entry, dict) and entry.get("state") == "training":
+            return {
+                **status,
+                "stages": {**stages, doing["stage"]: {**entry, "activity": heartbeat.phase_text(doing, now)}},
+            }
+        return status
     if state is None or state["state"] != "paused" or not isinstance(stages, dict):
         return status
     return {
@@ -481,9 +492,11 @@ def _section(tag: str, title: str, inner: str) -> str:
     )
 
 
-def _badge(state: str, continued: bool = False) -> str:
+def _badge(state: str, continued: bool = False, activity: object = None) -> str:
     kind = "pending" if state == "exam pending" else slug(state)
     mark = f"{STATE_MARK[state]} (continued)" if continued and state == "failed" else STATE_MARK[state]
+    if state == "training" and isinstance(activity, str):
+        mark = f"{mark}: {escape(activity)}"
     return f'<span class="badge {kind}">{mark}</span>'
 
 
@@ -541,13 +554,14 @@ def _timeline(run: Run) -> str:
                 if listing
                 else '<div class="muted small">Waiting for the stages before it.</div>'
             )
+            badge = _badge(state, st.get("continued") is True, st.get("activity"))
             cards.append(
                 f'<li class="tstage {TRACK_CLASS[state]}"><div class="rail"><span class="node" aria-hidden="true">'
                 f'{NODE[state]}</span></div><div class="tcard"><div class="tcard-top">'
                 f'<span class="eyebrow">Stage {number_}</span></div>'
                 f'<a class="tname" href="stage-{slug(decl["name"])}.html" title="{escape(decl["name"], quote=True)}">'
                 f"{escape(stage_title(decl['name']))}</a>"
-                f"{_badge(state, st.get('continued') is True)}{_started_note(run, decl['name'])}{facts_html}</div></li>"
+                f"{badge}{_started_note(run, decl['name'])}{facts_html}</div></li>"
             )
         title = escape(LEVEL_NAMES.get(level, f"Level {level}"))
         parts.append(
@@ -1044,6 +1058,8 @@ def _state_text(run: Run, name: str, entry: dict[str, Any], state: str) -> str:
 
 def _state_words(entry: dict[str, Any], state: str) -> str:
     """The state of a stage in words; a stage that passed but has not plateaued says it still trains."""
+    if state == "training" and isinstance(entry.get("activity"), str):
+        return f"{STATE_MARK[state]}: {entry['activity']}"
     if state == "training" and entry.get("passed") is True and entry.get("plateaued") is False:
         flat, window = entry.get("plateau_flat"), entry.get("plateau_window")
         if isinstance(flat, int) and isinstance(window, int) and not isinstance(flat, bool):
@@ -1087,7 +1103,8 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
     number_ = [d["name"] for d in run.stages].index(name) + 1
     body = [
         f'<div class="page-head">{_strip_of_stages(run, name)}<span class="eyebrow">Stage {number_} · {escape(level)}'
-        f'</span><div class="title-row"><h1>{escape(stage_title(name))}</h1>{_badge(state)}</div>'
+        f'</span><div class="title-row"><h1>{escape(stage_title(name))}</h1>'
+        f"{_badge(state, activity=st.get('activity'))}</div>"
         f'<p class="muted"><code>{escape(name)}</code> · {escape(level)} · '
         f"{escape(_state_text(run, name, st, state))}</p></div>",
         _end_stage_command(run, name, state),

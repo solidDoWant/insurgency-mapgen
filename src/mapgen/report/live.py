@@ -182,7 +182,15 @@ def _texts(doc: dict[str, Any]) -> dict[str, str]:
 def _revision(folder: Path) -> str:
     """A short hash of the sizes and times of the files the pages come from: it changes when the pages do."""
     digest = hashlib.sha256()
-    for name in ("config.yaml", "metrics.jsonl", "timing.jsonl", "stages.json", "exams.json", "run.json"):
+    for name in (
+        "config.yaml",
+        "metrics.jsonl",
+        "timing.jsonl",
+        "stages.json",
+        "exams.json",
+        "run.json",
+        heartbeat.PHASE_NAME,
+    ):
         path = folder / name
         stat = path.stat() if path.is_file() else None
         digest.update(f"{name}:{stat.st_size}:{stat.st_mtime_ns}\n".encode() if stat else f"{name}:-\n".encode())

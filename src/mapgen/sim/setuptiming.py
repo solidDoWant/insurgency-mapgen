@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -14,10 +14,14 @@ from typing import Any
 _PARTS: list[dict[str, Any]] = []
 # The file and the fields each record is written with, while `written_to` is in effect.
 _SINKS: list[tuple[Path, dict[str, Any]]] = []
+# Told the name of each part as it ends, while the trainer shows the setup's progress.
+listeners: list[Callable[[str], None]] = []
 
 
 def record(part: str, seconds: float, map_name: str | None = None, **extra: Any) -> None:
     """Note that `part` took `seconds` (for `map_name`, when it is about one map)."""
+    for listener in listeners:
+        listener(part)
     line: dict[str, Any] = {"part": part, "seconds": round(seconds, 3), **extra}
     if map_name is not None:
         line["map"] = map_name

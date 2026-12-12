@@ -2,6 +2,7 @@
 
 import json
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -139,3 +140,55 @@ def test_times_show_in_the_browser_time_zone_with_utc_in_the_tooltip(
             assert "UTC" not in shown
             title = page.evaluate("document.querySelector('[data-field=state]').title")
             assert "2023-01-15 12:00 UTC" in title
+
+
+@pytest.mark.parametrize(
+    ("phase", "part", "step", "label"),
+    [
+        ("setup", "hull links", 0, "setting up (after hull links), 0 s"),
+        ("training", None, 10, "training"),
+        ("stopping", None, 10, "stopping"),
+        ("exam", None, 20, "exam at checkpoint 20"),
+        ("retention", None, 20, "retention exam"),
+    ],
+)
+@pytest.mark.parametrize("name", ["index.html", f"stage-{NAME}.html"])
+def test_a_running_stage_shows_what_it_is_doing(
+    browser: Browser, served: tuple[Path, str], *, name: str, phase: str, part: str | None, step: int, label: str
+) -> None:
+    run, url = served
+    now = time.time()
+    with browser.open(f"{url}/{name}", 1280, 800) as page:
+        (run / "stages.json").write_text(json.dumps({"stages": {NAME: {"state": "training"}}}), encoding="utf-8")
+        beat = {"schema": 1, "state": "running", "time": now, "pid": 1, "phase": "ppo", "step": step, "reason": None}
+        (run / "heartbeat.json").write_text(json.dumps(beat), encoding="utf-8")
+        document = {"schema": 1, "stage": NAME, "phase": phase, "part": part, "step": step, "started_at": now}
+        (run / "phase.json").write_text(json.dumps(document), encoding="utf-8")
+        shown = "((document.querySelector('.badge.training') || {}).textContent || '')"
+        assert _wait(page, f"{shown}.replace(/^(.*, )\\d+ s$/, '$10 s') === '▶ training: {label}'")
+
+
+def test_a_phase_with_no_running_trainer_shows_no_phase(browser: Browser, served: tuple[Path, str]) -> None:
+    run, url = served
+    old = time.time() - 600
+    with browser.open(f"{url}/stage-{NAME}.html", 1280, 800) as page:
+        (run / "stages.json").write_text(json.dumps({"stages": {NAME: {"state": "training"}}}), encoding="utf-8")
+        beat = {"schema": 1, "state": "running", "time": old, "pid": 1, "phase": "ppo", "step": 5, "reason": None}
+        (run / "heartbeat.json").write_text(json.dumps(beat), encoding="utf-8")
+        document = {"schema": 1, "stage": NAME, "phase": "training", "part": None, "step": 5, "started_at": old}
+        (run / "phase.json").write_text(json.dumps(document), encoding="utf-8")
+        assert _wait(page, "document.querySelector('.badge').textContent.includes('paused')")
+        assert "training:" not in page.evaluate("document.querySelector('.badge').textContent")
+
+
+def test_a_setting_up_stage_shows_the_time_since_it_began(browser: Browser, served: tuple[Path, str]) -> None:
+    run, url = served
+    now = time.time()
+    with browser.open(f"{url}/stage-{NAME}.html", 1280, 800) as page:
+        (run / "stages.json").write_text(json.dumps({"stages": {NAME: {"state": "training"}}}), encoding="utf-8")
+        beat = {"schema": 1, "state": "running", "time": now, "pid": 1, "phase": "ppo", "step": 0, "reason": None}
+        (run / "heartbeat.json").write_text(json.dumps(beat), encoding="utf-8")
+        document = {"schema": 1, "stage": NAME, "phase": "setup", "part": None, "step": 0, "started_at": now - 125}
+        (run / "phase.json").write_text(json.dumps(document), encoding="utf-8")
+        shown = "((document.querySelector('.badge.training') || {}).textContent || '')"
+        assert _wait(page, f"/^▶ training: setting up, 2 min \\d\\d s$/.test({shown})")
