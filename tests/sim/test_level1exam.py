@@ -271,3 +271,37 @@ def test_each_setup_is_played_twice_with_the_policies_in_each_others_seats() -> 
     level1exam.play_group(sim, CONFIG, named("a"), named("b"), tasks, episode, 5, _tables())
     level1exam.play_group(sim, CONFIG, named("a"), named("b"), tasks, episode, 5, _tables(), swapped=True)
     assert seen == [("a", tasks[0]), ("b", tasks[1]), ("b", tasks[0]), ("a", tasks[1])]
+
+
+def test_a_swapped_group_returns_the_score_flipped_and_kills_and_deaths_swapped_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rounds = CONFIG.rounds
+    score = np.resize(np.array([1.0, 0.0, 0.5]), rounds)
+    kills = np.arange(rounds, dtype=np.float64) + 2.0
+    deaths = np.arange(rounds, dtype=np.float64) * 3.0
+    monkeypatch.setattr(level1exam.Outcome, "scores", lambda _self: (score, kills, deaths))
+    sim = _sim()
+    area = min(a.id for a in sim.areas)
+    tasks = (Task("take", area), Task("hold", area))
+    episode = Level1Episode(level1exam.skill_knobs("mid", 2, 0), CONFIG.settings)
+    plain = level1exam.play_group(
+        sim, CONFIG, level1exam.scripted_benchmark, level1exam.scripted_benchmark, tasks, episode, 5, _tables()
+    )
+    swapped = level1exam.play_group(
+        sim,
+        CONFIG,
+        level1exam.scripted_benchmark,
+        level1exam.scripted_benchmark,
+        tasks,
+        episode,
+        5,
+        _tables(),
+        swapped=True,
+    )
+    np.testing.assert_array_equal(plain[0], score)
+    np.testing.assert_array_equal(plain[1], kills)
+    np.testing.assert_array_equal(plain[2], deaths)
+    np.testing.assert_array_equal(swapped[0], 1.0 - score)
+    np.testing.assert_array_equal(swapped[1], deaths)
+    np.testing.assert_array_equal(swapped[2], kills)
