@@ -2336,6 +2336,17 @@ class MasterGuardTest(unittest.TestCase):
         self.guard(together)[0].step()
         self.assertEqual(together.writes[0][:2], ("revert", self.C))
 
+    def test_a_pytest_summary_without_a_named_test_is_reverted_also_when_another_stage_was_time_stopped(self):
+        summary = "....F.. [100%]\n====== 3 failed, 90 passed in 12.34s ======\nmake: *** Error 1\n"
+        runs = red(10, "run-c", text=summary)
+        runs.append(stage_run(14, "sim", "failure", "....\nsim stage stopped after its hang guard of 1800 s\n", "run-c"))
+        for r in runs[1:]:
+            r["completed_at"] = "2026-12-05T03:26:46Z" if r["conclusion"] == "failure" else "2026-12-05T03:20:00Z"
+        runs[3]["completed_at"] = "2026-12-05T03:26:50Z"
+        slow_sibling = FakeGuardGitHub([self.C], {self.C: runs})
+        self.guard(slow_sibling)[0].step()
+        self.assertEqual(slow_sibling.writes[0][:2], ("revert", self.C))
+
     def test_failing_tests_finds_a_long_node_id_in_the_last_230_characters_of_a_stage_report(self):
         node = "tests/sim/test_server.py::test_" + "x" * 59
         self.assertEqual(len(node), 90)
