@@ -1,6 +1,7 @@
 """The trainer's run folder: its files, resuming, and reading it without anything else."""
 
 import gc
+import hashlib
 import json
 import os
 import shutil
@@ -421,3 +422,122 @@ def test_a_run_with_senses_trains_and_a_config_without_them_still_loads(tmp_path
     assert not trainer.read_config(_run_dir(tmp_path, "plain") / "config.yaml").senses
     trainer.Trainer(folder).run()
     assert (folder / "metrics.jsonl").exists()
+
+
+@pytest.mark.parametrize("episodes", [2, 3])
+def test_a_chunked_ppo_update_gives_the_full_batch_update(tmp_path: Path, episodes: int) -> None:
+    folder = _run_dir(tmp_path, "run")
+    base = trainer.read_config(folder / "config.yaml").model_copy(update={"bc_steps": 0, "value_clip": 0.5})
+    results = []
+    for size in (0, episodes):  # 4 episodes: chunks of 2 divide the batch, chunks of 3 need padding
+        run = trainer.Trainer(folder, base.model_copy(update={"ppo_chunk_episodes": size}))
+        state = run._initial()
+        k_reset, k_play = jax.random.split(jax.random.key(3))
+        env_state, obs = level0env.reset(k_reset, run.env)
+        results.append(run._ppo_step(state.params, state.opt_state, env_state, obs, k_play))
+    (params, _, logged), (chunk_params, _, chunk_logged) = results
+    for got, want in zip(jax.tree.leaves(chunk_params), jax.tree.leaves(params), strict=True):
+        np.testing.assert_allclose(np.asarray(got), np.asarray(want), rtol=1e-3, atol=1e-6)
+    for name, want in logged.items():
+        np.testing.assert_allclose(float(chunk_logged[name]), float(want), rtol=1e-3, atol=1e-5, err_msg=name)
+
+
+def _update_temp_bytes(folder: Path, episodes: int, chunk_episodes: int) -> int:
+    """The compiled PPO update's scratch memory for a rollout of `episodes`, from abstract inputs."""
+    config = trainer.read_config(folder / "config.yaml").model_copy(
+        update={"rollout_episodes": episodes, "ppo_chunk_episodes": chunk_episodes}
+    )
+    run = trainer.Trainer(folder, config)
+    params, opt_state = jax.eval_shape(lambda: (run._initial().params, run._initial().opt_state))
+    key = jax.eval_shape(lambda: jax.random.key(0))
+    env_state, obs = jax.eval_shape(lambda k: level0env.reset(k, run.env), key)
+    rollout = jax.eval_shape(run._collect, params, env_state, obs, key)
+    update = jax.jit(lambda p, o, lengths, r: run._update(p, o, lengths=lengths, rollout=r, iteration=0, steps=None))
+    compiled = update.lower(params, opt_state, env_state.steps, rollout).compile()
+    analysis = compiled.memory_analysis()
+    assert analysis is not None
+    return int(analysis.temp_size_in_bytes)
+
+
+def test_the_update_scratch_memory_at_a_chunk_size_does_not_grow_with_the_episodes(tmp_path: Path) -> None:
+    folder = _run_dir(tmp_path, "run")
+    small, large = (_update_temp_bytes(folder, episodes, 8) for episodes in (32, 128))
+    assert large <= 1.25 * small
+    # Without chunks the scratch memory grows with the batch.
+    whole_small, whole_large = (_update_temp_bytes(folder, episodes, 0) for episodes in (32, 128))
+    assert whole_large > 2 * whole_small
+
+
+def _one_update(folder: Path, **update: Any) -> tuple[Any, Any]:
+    base = trainer.read_config(folder / "config.yaml").model_copy(
+        update={"bc_steps": 0, "value_clip": 0.5, "target_kl": 0.5, "rollout_episodes": 4, **update}
+    )
+    run = trainer.Trainer(folder, base)
+    state = run._initial()
+    k_reset, k_play = jax.random.split(jax.random.key(3))
+    env_state, obs = level0env.reset(k_reset, run.env)
+    params, _, logged = run._ppo_step(state.params, state.opt_state, env_state, obs, k_play)
+    return params, logged
+
+
+def _digest(params: Any, logged: dict[str, Any]) -> str:
+    h = hashlib.sha256()
+    for leaf in jax.tree.leaves(params):
+        h.update(np.asarray(leaf).tobytes())
+    for name in sorted(logged):
+        h.update(np.asarray(logged[name]).tobytes())
+    return h.hexdigest()
+
+
+def _update_program(folder: Path, minibatches: int) -> str:
+    """The traced PPO update (its jaxpr as text) for a small rollout."""
+    config = trainer.read_config(folder / "config.yaml").model_copy(update={"ppo_minibatches": minibatches})
+    run = trainer.Trainer(folder, config)
+    params, opt_state = jax.eval_shape(lambda: (run._initial().params, run._initial().opt_state))
+    key = jax.eval_shape(lambda: jax.random.key(0))
+    env_state, obs = jax.eval_shape(lambda k: level0env.reset(k, run.env), key)
+    rollout = jax.eval_shape(run._collect, params, env_state, obs, key)
+
+    def update(p: Any, o: Any, lengths: Any, r: Any, k: Any) -> Any:
+        return run._update(p, o, lengths=lengths, rollout=r, iteration=0, steps=None, shuffle_key=k)
+
+    return str(jax.make_jaxpr(update)(params, opt_state, env_state.steps, rollout, key))
+
+
+def test_one_minibatch_runs_the_full_batch_update_without_a_shuffle(tmp_path: Path) -> None:
+    # Bytes of the old update differ between machines, so the check is on the program: the default has no
+    # shuffle (random numbers, a permutation, a gather of episodes), and two minibatches have.
+    folder = _run_dir(tmp_path, "run")
+    shuffle = ("random_bits", "threefry2x32", "gather")
+    default = _update_program(folder, 1)
+    assert not [name for name in shuffle if name in default]
+    assert [name for name in shuffle if name in _update_program(folder, 2)]
+
+
+def test_minibatches_are_deterministic_and_differ_from_the_full_batch(tmp_path: Path) -> None:
+    folder = _run_dir(tmp_path, "run")
+    first = _digest(*_one_update(folder, ppo_minibatches=2))
+    assert first == _digest(*_one_update(folder, ppo_minibatches=2))
+    assert first != _digest(*_one_update(folder))
+
+
+def test_minibatch_updates_take_one_step_per_minibatch(tmp_path: Path) -> None:
+    folder = _run_dir(tmp_path, "run")
+    full = _one_update(folder, ppo_epochs=1, target_kl=None)[1]
+    split = _one_update(folder, ppo_epochs=1, target_kl=None, ppo_minibatches=4)[1]
+    assert float(full["epochs"]) == float(split["epochs"]) == 1.0
+    # Four steps from the same start move the parameters further than one: the grad norms differ.
+    assert float(full["grad_norm"]) != float(split["grad_norm"])
+
+
+def test_chunks_inside_minibatches_give_the_same_update(tmp_path: Path) -> None:
+    folder = _run_dir(tmp_path, "run")
+    whole, _ = _one_update(folder, ppo_minibatches=2)
+    chunked, _ = _one_update(folder, ppo_minibatches=2, ppo_chunk_episodes=1)
+    for got, want in zip(jax.tree.leaves(chunked), jax.tree.leaves(whole), strict=True):
+        np.testing.assert_allclose(np.asarray(got), np.asarray(want), rtol=1e-3, atol=1e-6)
+
+
+def test_minibatches_that_do_not_divide_the_episodes_are_refused() -> None:
+    with pytest.raises(ValueError, match="ppo_minibatches"):
+        trainer.TrainConfig(rollout_episodes=6, ppo_minibatches=4)
