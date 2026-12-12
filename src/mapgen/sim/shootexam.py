@@ -17,7 +17,7 @@ these hold:
 - the hit rate never falls from low to mid to high skill;
 - with the gun model, the time the bot spends badly timed with its gun is no more than the benchmark's: a reload
   begun with an enemy in sight while the clip still held rounds, or a step spent dry with an enemy in sight
-  (`reload_at_a_good_time`);
+  (`bad_reload_seconds`);
 - with a target that can die, at every setting the time to kill is no more than `KILL_TIME_MARGIN` seconds above
   the benchmark's and the damage per round no more than `DAMAGE_MARGIN` health below it.
 """
@@ -51,14 +51,14 @@ DAMAGE_MARGIN: Final = 2.0
 
 
 def reload_scores(played: Any, dt: float) -> dict[str, float]:
-    """`reload_at_a_good_time`: the seconds per episode of avoidable bad gun timing with the enemy in line of sight
+    """`bad_reload_seconds`: the seconds per episode of avoidable bad gun timing with the enemy in line of sight
     (`StepInfo.bad_reload`: the firing time of the rounds a reload begun with rounds in the clip threw away, and the
     steps that began empty with no reload begun). The reload after a clip emptied by firing is not counted. Lower is
     better. Empty without a gun model."""
     bad = played.info.bad_reload
     if bad is None:
         return {}
-    return {"reload_at_a_good_time": float(np.asarray(bad).sum(axis=0).mean())}
+    return {"bad_reload_seconds": float(np.asarray(bad).sum(axis=0).mean())}
 
 
 def play_scores(policy: Policy, config: Level0Config, seed: int) -> dict[str, Any]:
@@ -97,9 +97,9 @@ def _rules(results: dict[str, Any]) -> dict[str, Any]:
     }
     # Only an exam on the gun model measures it: the rule is left out (and not failed) without one.
     reload_rule = {
-        s: policy[s]["reload_at_a_good_time"] <= bench[s]["reload_at_a_good_time"]
+        s: policy[s]["bad_reload_seconds"] <= bench[s]["bad_reload_seconds"]
         for s in SETTINGS
-        if "reload_at_a_good_time" in policy[s] and "reload_at_a_good_time" in bench[s]
+        if "bad_reload_seconds" in policy[s] and "bad_reload_seconds" in bench[s]
     }
     # With a target that can die: the time to kill is at most the benchmark's (plus a margin) and the damage per
     # round at least its (less a margin) at every setting.
@@ -114,7 +114,7 @@ def _rules(results: dict[str, Any]) -> dict[str, Any]:
         if "damage_per_round" in policy[s] and "damage_per_round" in bench[s]
     }
     return {
-        **({"reload_at_a_good_time": reload_rule} if reload_rule else {}),
+        **({"bad_reload_seconds": reload_rule} if reload_rule else {}),
         **({"kills_fast": killing, "damage_per_round": damage} if killing else {}),
         "reaches_goal": reaches_goal,
         "near_benchmark": near_benchmark,
@@ -156,7 +156,7 @@ def run(
         and all(rules["reaches_goal"].values())
         and rules["beats_warm_start"]
         and rules["monotone"]
-        and all(rules.get("reload_at_a_good_time", {}).values())
+        and all(rules.get("bad_reload_seconds", {}).values())
         and all(rules.get("kills_fast", {}).values())
         and all(rules.get("damage_per_round", {}).values()),
     }

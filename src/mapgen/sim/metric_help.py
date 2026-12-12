@@ -113,7 +113,7 @@ FAMILIES: Final[tuple[Family, ...]] = (
         "higher",
     ),
     Family(
-        "reload_at_a_good_time",
+        "bad_reload_seconds",
         "Badly timed gun seconds in sight",
         "Mean seconds per episode of avoidable bad gun timing with the enemy in sight: the firing time of the rounds"
         " a reload begun with rounds still in the clip threw away, and the time empty with no reload begun{scope}",

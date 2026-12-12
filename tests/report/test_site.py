@@ -651,3 +651,25 @@ def test_level1_stage_page_shows_the_league_win_rates_and_escapes_names(tmp_path
     assert "ckpt-&lt;b&gt;" in html
     level0 = [d["name"] for d in _curriculum() if d.get("level") == 0]
     assert "win rate against each pool member" not in _text(out / f"stage-{site.slug(level0[0])}.html")
+
+
+def test_old_metric_key_in_run_files_reads_as_the_current_name(tmp_path: Path) -> None:
+    old = "reload_at_a_good_time"
+    path = tmp_path / "exams.json"
+    path.write_text(
+        json.dumps(
+            {
+                "exams": [
+                    {
+                        "step": 1,
+                        "train": {"policy": {old: 0.5}},
+                        "rules": [{"metric": old, "who": "scripted"}],
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    exam = site._json(path, {})["exams"][0]
+    assert exam["train"]["policy"] == {"bad_reload_seconds": 0.5}
+    assert exam["rules"] == [{"metric": "bad_reload_seconds", "who": "scripted"}]

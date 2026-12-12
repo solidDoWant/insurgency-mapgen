@@ -147,11 +147,29 @@ def slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "stage"
 
 
+# Metric keys that older run files carry, by the name they have now.
+RENAMED_METRICS: Final = {"reload_at_a_good_time": "bad_reload_seconds"}
+
+
+def current_names(value: Any) -> Any:
+    """`value` with every old metric key (as a dict key or as a `metric` value) replaced by its current name."""
+    if isinstance(value, dict):
+        return {
+            RENAMED_METRICS.get(k, k): (
+                RENAMED_METRICS.get(v, v) if k == "metric" and isinstance(v, str) else current_names(v)
+            )
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [current_names(v) for v in value]
+    return value
+
+
 def _json(path: Path, default: Any) -> Any:
     if not path.is_file():
         return default
     try:
-        return json.loads(base._read_text(path))
+        return current_names(json.loads(base._read_text(path)))
     except (ValueError, UnicodeDecodeError) as error:
         raise base.DashboardError(f"{path}: {error}") from error
 

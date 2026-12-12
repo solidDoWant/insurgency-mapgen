@@ -595,8 +595,8 @@ LEVEL0_AIM: Final = _level0(
 # begins a reload with rounds still in the clip, or it starts a step with the clip empty. The scripted controller
 # reloads at its own count of rounds; the policy must spend no more such time than it does (a tie within the exam's
 # spread).
-_RELOAD_TIMING: Final = StageMetric("reload_at_a_good_time", "Badly timed gun seconds in sight", "lower", " s")
-_RELOAD_RULE: Final = ExamRule("reload_at_a_good_time", "scripted", 0.0)
+_RELOAD_TIMING: Final = StageMetric("bad_reload_seconds", "Badly timed gun seconds in sight", "lower", " s")
+_RELOAD_RULE: Final = ExamRule("bad_reload_seconds", "scripted", 0.0)
 LEVEL0_MOVE_AND_SHOOT: Final = _level0(
     "level0-3-move-and-shoot",
     LEVEL0_AIM.name,

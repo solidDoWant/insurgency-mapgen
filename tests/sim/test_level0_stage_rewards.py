@@ -28,7 +28,7 @@ RULE_TERMS = {
     "fall_rate": ("fall",),
     "path_error": ("path_error",),
     "fire_on_target": ("shot",),
-    "reload_at_a_good_time": ("bad_reload",),
+    "bad_reload_seconds": ("bad_reload",),
     "exposed_seconds": ("exposed",),
 }
 # The training-return rule compares the reward itself with the warm start's: no single term trains it.
