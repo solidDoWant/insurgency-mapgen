@@ -17,7 +17,9 @@ these hold:
 - the hit rate never falls from low to mid to high skill;
 - with the gun model, the time the bot spends badly timed with its gun is no more than the benchmark's: a reload
   begun with an enemy in sight while the clip still held rounds, or a step spent dry with an enemy in sight
-  (`reload_at_a_good_time`).
+  (`reload_at_a_good_time`);
+- with a target that can die, at every setting the time to kill is no more than `KILL_TIME_MARGIN` seconds above
+  the benchmark's and the damage per round no more than `DAMAGE_MARGIN` health below it.
 """
 
 from __future__ import annotations
@@ -42,6 +44,10 @@ DEFAULT_BATCH: Final = 64
 # The most a hit rate may fall below the benchmark's, and the most a path error may exceed it (units).
 HIT_MARGIN: Final = 0.05
 PATH_MARGIN: Final = 5.0
+# With a target that can die: the most a time to kill may exceed the benchmark's (seconds) and the most a damage
+# per round may fall below it (health).
+KILL_TIME_MARGIN: Final = 0.5
+DAMAGE_MARGIN: Final = 2.0
 
 
 def reload_scores(played: Any, dt: float) -> dict[str, float]:
@@ -94,8 +100,21 @@ def _rules(results: dict[str, Any]) -> dict[str, Any]:
         for s in SETTINGS
         if "reload_at_a_good_time" in policy[s] and "reload_at_a_good_time" in bench[s]
     }
+    # With a target that can die: the time to kill is at most the benchmark's (plus a margin) and the damage per
+    # round at least its (less a margin) at every setting.
+    killing = {
+        s: policy[s]["time_to_kill"] <= bench[s]["time_to_kill"] + KILL_TIME_MARGIN
+        for s in SETTINGS
+        if "time_to_kill" in policy[s] and "time_to_kill" in bench[s]
+    }
+    damage = {
+        s: policy[s]["damage_per_round"] >= bench[s]["damage_per_round"] - DAMAGE_MARGIN
+        for s in SETTINGS
+        if "damage_per_round" in policy[s] and "damage_per_round" in bench[s]
+    }
     return {
         **({"reload_at_a_good_time": reload_rule} if reload_rule else {}),
+        **({"kills_fast": killing, "damage_per_round": damage} if killing else {}),
         "reaches_goal": reaches_goal,
         "near_benchmark": near_benchmark,
         "beats_warm_start": policy["mixed"]["return"] > warm["mixed"]["return"],
@@ -136,7 +155,9 @@ def run(
         and all(rules["reaches_goal"].values())
         and rules["beats_warm_start"]
         and rules["monotone"]
-        and all(rules.get("reload_at_a_good_time", {}).values()),
+        and all(rules.get("reload_at_a_good_time", {}).values())
+        and all(rules.get("kills_fast", {}).values())
+        and all(rules.get("damage_per_round", {}).values()),
     }
 
 

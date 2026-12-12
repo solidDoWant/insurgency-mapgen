@@ -73,6 +73,10 @@ DEFAULT_BATCH: Final = 64
 # The most a hit rate may fall below the benchmark's, and the most a time to first hit may exceed it (seconds).
 HIT_MARGIN: Final = 0.05
 TIME_MARGIN: Final = 0.5
+# With a target that can die: the most a time to kill may exceed the benchmark's (seconds), and the most a damage
+# per round may fall below it (health).
+KILL_TIME_MARGIN: Final = 0.5
+DAMAGE_MARGIN: Final = 2.0
 # The most the mean path error (units) may exceed the benchmark's.
 PATH_MARGIN: Final = 5.0
 # A target whose bearing changes by less than this per step (degrees) is not moving across the view.
@@ -384,6 +388,7 @@ def aim_scores(played: Rollout, config: Level0Config) -> dict[str, float]:
         "hit_rate": float(hits.sum() / max(int(counted.sum()), 1)),
         **sight_scores(played.info, config.dt),
         "time_to_first_hit": float(first.mean()),
+        **level0env.kill_scores(played, config.dt),
         "return": float(np.mean(np.asarray(played.rewards).sum(axis=0))),
     }
 
@@ -482,6 +487,26 @@ def _reaches_goal(policy: dict[str, Any], bench: dict[str, Any]) -> dict[str, bo
     }
 
 
+def kill_rules(policy: dict[str, Any], bench: dict[str, Any], kinds: tuple[str, ...]) -> dict[str, Any]:
+    """The rules of a target that can die: for each kind, at every setting the time to kill is at most
+    `KILL_TIME_MARGIN` above the benchmark's (`kills_fast`) and the damage per round at least `DAMAGE_MARGIN`
+    below it (`damage_per_round`). Left out (not failed) when the exam did not measure them."""
+    out: dict[str, Any] = {}
+    measured = all("time_to_kill" in policy[k][s] and "time_to_kill" in bench[k][s] for k in kinds for s in SETTINGS)
+    if measured:
+        out["kills_fast"] = {
+            k: all(policy[k][s]["time_to_kill"] <= bench[k][s]["time_to_kill"] + KILL_TIME_MARGIN for s in SETTINGS)
+            for k in kinds
+        }
+        out["damage_per_round"] = {
+            k: all(
+                policy[k][s]["damage_per_round"] >= bench[k][s]["damage_per_round"] - DAMAGE_MARGIN for s in SETTINGS
+            )
+            for k in kinds
+        }
+    return out
+
+
 def _rules(results: dict[str, Any]) -> dict[str, Any]:
     policy, bench, warm = results["policy"], results["benchmark"], results["warm_start"]
     near_benchmark = {
@@ -503,6 +528,7 @@ def _rules(results: dict[str, Any]) -> dict[str, Any]:
         k: all(policy[k][s]["path_error"] <= bench[k][s]["path_error"] + PATH_MARGIN for s in SETTINGS) for k in KINDS
     }
     return {
+        **kill_rules(policy, bench, KINDS),
         "near_benchmark": near_benchmark,
         "beats_warm_start": beats_warm_start,
         "monotone": monotone,
