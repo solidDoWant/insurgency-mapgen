@@ -48,30 +48,48 @@ from mapgen.sim.level1policy import Level1Policy
 SCHEMA_NAME: Final = "level1_setup_value"
 SCHEMA_VERSION: Final = 1
 MIN_PAIRS: Final = 3  # fewer pairs than this give no correlation
+DEFAULT_SETUPS_PER_REGION: Final = 6
+DEFAULT_REPLICATES: Final = 2
+DEFAULT_REGIONS: Final = 8
 DIGITS: Final = 6
+REPLICATE_STRIDE: Final = 7919  # added to a setup's game seed for each replicate
+SEED_LIMIT: Final = 2**31 - 1
+BOOTSTRAPS: Final = 1000
+BOOTSTRAP_SEED: Final = 17
 
 Kit = tuple[tuple[str, int], ...]
 
 
 @dataclass(frozen=True)
 class Pair:
-    """The two games of one setup: what the learner's critic said at step 0 and how the game ended."""
+    """The games of one setup: what the learner's critic said at step 0 and how each game ended.
+
+    Each seat is played once for each replicate (the same setup and knobs, a different game seed)."""
 
     region: str
     kit: Kit
     goals: tuple[str, str]
-    value_first: float  # the learner has the first seat
-    value_second: float  # the learner has the second seat
-    score_first: float
-    score_second: float
+    values_first: tuple[float, ...]  # the learner has the first seat
+    values_second: tuple[float, ...]  # the learner has the second seat
+    scores_first: tuple[float, ...]
+    scores_second: tuple[float, ...]
 
     @property
     def value(self) -> float:
-        return (self.value_first - self.value_second) / 2.0
+        return (float(np.mean(self.values_first)) - float(np.mean(self.values_second))) / 2.0
+
+    @property
+    def results(self) -> tuple[float, ...]:
+        """The result of each replicate: the first seat's score minus the second seat's, over two."""
+        return tuple((f - s) / 2.0 for f, s in zip(self.scores_first, self.scores_second, strict=True))
 
     @property
     def result(self) -> float:
-        return (self.score_first - self.score_second) / 2.0
+        return float(np.mean(self.results))
+
+    @property
+    def goal_name(self) -> str:
+        return f"{self.goals[0]} vs {self.goals[1]}"
 
 
 def step_zero_value(net: AreaNet, params: Any, obs: Observation) -> float:
@@ -109,51 +127,57 @@ def play_pairs(  # noqa: PLR0917
     kit: Kit,
     setups: int,
     seed: int,
+    replicates: int = 1,
     skill: str = "mid",
     tables_for: TablesFor = _no_tables,
 ) -> list[Pair]:
-    """`setups` seat-swapped pairs of the learner against `other` with every bot in `kit`."""
+    """`setups` setups of the learner against `other` with every bot in `kit`; setup `g` is on region `g` modulo the
+    number of regions. Each setup is played with the seats both ways, `replicates` times with different game seeds."""
     config = replace(config, kit=kit)
     learners, opponents = config.team_sizes()
     pairs = []
     for group in range(setups):
         sim_map, tasks, group_seed = group_inputs(regions, config, group, seed)
-        values: dict[bool, list[float]] = {}
-        scores: dict[bool, float] = {}
+        values: dict[bool, list[float]] = {False: [], True: []}
+        scores: dict[bool, list[float]] = {False: [], True: []}
         for swapped in (False, True):
             mine = skill_knobs(skill, opponents if swapped else learners, group_seed)
             theirs = skill_knobs("mid", learners if swapped else opponents, group_seed + 1)
             knobs = (*theirs, *mine) if swapped else (*mine, *theirs)
-            seen: list[float] = []
-            score, _, _ = play_group(
-                sim_map,
-                config,
-                _watching(learner, seen, net, params),
-                other,
-                tasks,
-                Level1Episode(knobs, config.settings),
-                group_seed,
-                tables_for(sim_map),
-                swapped=swapped,
-            )
-            values[swapped], scores[swapped] = seen, float(np.mean(score))
-        if not values[False] or not values[True]:
-            raise ExamError("the learner's policy was never asked for a decision")
+            for replicate in range(replicates):
+                seen: list[float] = []
+                score, _, _ = play_group(
+                    sim_map,
+                    config,
+                    _watching(learner, seen, net, params),
+                    other,
+                    tasks,
+                    Level1Episode(knobs, config.settings),
+                    (group_seed + replicate * REPLICATE_STRIDE) % SEED_LIMIT,
+                    tables_for(sim_map),
+                    swapped=swapped,
+                )
+                if not seen:
+                    raise ExamError("the learner's policy was never asked for a decision")
+                values[swapped].append(seen[0])
+                scores[swapped].append(float(np.mean(score)))
         pairs.append(
             Pair(
                 sim_map.map_name,
                 kit,
                 (tasks[0].kind, tasks[1].kind),
-                values[False][0],
-                values[True][0],
-                scores[False],
-                scores[True],
+                tuple(values[False]),
+                tuple(values[True]),
+                tuple(scores[False]),
+                tuple(scores[True]),
             )
         )
     return pairs
 
 
-def correlation(values: Sequence[float], results: Sequence[float]) -> tuple[float | None, float | None]:
+def correlation(
+    values: Sequence[float] | np.ndarray[Any, Any], results: Sequence[float] | np.ndarray[Any, Any]
+) -> tuple[float | None, float | None]:
     """Pearson `r` and `r` squared; `None` for both with too few pairs or no spread."""
     if len(values) < MIN_PAIRS:
         return None, None
@@ -166,17 +190,76 @@ def correlation(values: Sequence[float], results: Sequence[float]) -> tuple[floa
     return round(r, DIGITS), round(r * r, DIGITS)
 
 
-def summarise(pairs: Sequence[Pair]) -> dict[str, Any]:
-    r, r_squared = correlation([p.value for p in pairs], [p.result for p in pairs])
-    n = len(pairs)
+def _bootstrap(pairs: Sequence[Pair], seed: int) -> dict[str, list[float | None]]:
+    """The 95% percentile interval of `r` and `r` squared over resamples of the setups (null with too few)."""
+    values = np.asarray([p.value for p in pairs], np.float64)
+    results = np.asarray([p.result for p in pairs], np.float64)
+    rng = np.random.default_rng(np.random.SeedSequence([seed, BOOTSTRAP_SEED, len(pairs)]))
+    rs = []
+    for _ in range(BOOTSTRAPS):
+        pick = rng.integers(0, len(pairs), len(pairs))
+        r, _ = correlation(values[pick], results[pick])
+        if r is not None:
+            rs.append(r)
+    if len(rs) < BOOTSTRAPS // 2:
+        return {"r_interval": [None, None], "r_squared_interval": [None, None]}
+    r_low, r_high = np.percentile(rs, [2.5, 97.5])
+    squares = np.asarray(rs) ** 2
+    q_low, q_high = np.percentile(squares, [2.5, 97.5])
     return {
-        "pairs": n,
-        "mean_value": round(float(np.mean([(p.value_first + p.value_second) / 2 for p in pairs])), DIGITS),
+        "r_interval": [round(float(r_low), DIGITS), round(float(r_high), DIGITS)],
+        "r_squared_interval": [round(float(q_low), DIGITS), round(float(q_high), DIGITS)],
+    }
+
+
+def variance_split(pairs: Sequence[Pair]) -> dict[str, Any]:
+    """Splits the variance of the replicate results into the setups' and the game noise (one-way analysis of
+    variance over setups). `noise` is the mean variance of a setup's replicates; `setup` is the variance of the setup
+    means minus the noise left in them (at least 0). `setup_share` is `setup / (setup + noise)`. It is null with
+    fewer than two replicates or fewer than two setups."""
+    k = min(len(p.results) for p in pairs)
+    if k < 2 or len(pairs) < 2:
+        return {"replicates": k, "noise": None, "setup": None, "setup_share": None, "reliability": None}
+    results = np.asarray([p.results[:k] for p in pairs], np.float64)
+    noise = float(results.var(axis=1, ddof=1).mean())
+    means = results.mean(axis=1)
+    total_of_means = float(means.var(ddof=1))
+    setup = max(total_of_means - noise / k, 0.0)
+    total = setup + noise
+    return {
+        "replicates": k,
+        "noise": round(noise, DIGITS),
+        "setup": round(setup, DIGITS),
+        "setup_share": round(setup / total, DIGITS) if total > 1e-12 else None,
+        # The share of the variance of the setup means that is setup and not noise.
+        "reliability": round(setup / total_of_means, DIGITS) if total_of_means > 1e-12 else None,
+    }
+
+
+def summarise(pairs: Sequence[Pair], seed: int = 0) -> dict[str, Any]:
+    r, r_squared = correlation([p.value for p in pairs], [p.result for p in pairs])
+    split = variance_split(pairs)
+    # r squared is of the mean result, whose variance holds game noise; dividing by the reliability asks how much of
+    # the setup part alone the value follows (capped at 1).
+    reliability = split["reliability"]
+    of_setup = None if r_squared is None or not reliability else round(min(r_squared / reliability, 1.0), DIGITS)
+    return {
+        "pairs": len(pairs),
+        "mean_value": round(
+            float(np.mean([(np.mean(p.values_first) + np.mean(p.values_second)) / 2 for p in pairs])), DIGITS
+        ),
         "mean_value_difference": round(float(np.mean([p.value for p in pairs])), DIGITS),
         "mean_result": round(float(np.mean([p.result for p in pairs])), DIGITS),
         "mean_abs_result": round(float(np.mean([abs(p.result) for p in pairs])), DIGITS),
         "r": r,
         "r_squared": r_squared,
+        "r_squared_of_setup_variance": of_setup,
+        **(
+            _bootstrap(pairs, seed)
+            if r is not None
+            else {"r_interval": [None, None], "r_squared_interval": [None, None]}
+        ),
+        "variance": split,
     }
 
 
@@ -185,45 +268,52 @@ def kit_name(kit: Kit) -> str:
 
 
 def report(
-    pairs: Sequence[Pair], *, seed: int, setups: int, checkpoint: str, config: Level1Config, skill: str
+    pairs: Sequence[Pair],
+    *,
+    seed: int,
+    setups_per_region: int,
+    replicates: int,
+    checkpoint: str,
+    config: Level1Config,
+    skill: str,
 ) -> dict[str, Any]:
-    """The JSON document: the summary of all pairs, of each region and of each kit pair (both seats hold the kit)."""
+    """The JSON document: the summary of all pairs, of each region, of each goal pair (the seats' goals, which the
+    critic sees) and, with more than one kit, of each kit (both seats hold the kit)."""
     if not pairs:
         raise ExamError("there are no pairs to report")
     regions = sorted({p.region for p in pairs})
+    goals = sorted({p.goal_name for p in pairs})
     kits = sorted({kit_name(p.kit) for p in pairs})
-    return {
+    document: dict[str, Any] = {
         "schema": SCHEMA_NAME,
         "schema_version": SCHEMA_VERSION,
         "checkpoint": checkpoint,
         "stage": config.stage.name,
         "seed": seed,
-        "setups_per_kit": setups,
+        "setups_per_region": setups_per_region,
+        "replicates": replicates,
         "rounds": config.rounds,
         "seconds": config.episode_seconds,
         "skill": skill,
-        "all": summarise(pairs),
-        "by_region": {r: summarise([p for p in pairs if p.region == r]) for r in regions},
-        "by_kit_pair": {k: summarise([p for p in pairs if kit_name(p.kit) == k]) for k in kits},
-        "by_region_and_kit_pair": {
-            f"{r} | {k}": summarise([p for p in pairs if p.region == r and kit_name(p.kit) == k])
-            for r in regions
-            for k in kits
-            if any(p.region == r and kit_name(p.kit) == k for p in pairs)
-        },
+        "all": summarise(pairs, seed),
+        "by_region": {r: summarise([p for p in pairs if p.region == r], seed) for r in regions},
+        "by_goals": {g: summarise([p for p in pairs if p.goal_name == g], seed) for g in goals},
         "pairs": [
             {
                 "region": p.region,
-                "kit_pair": kit_name(p.kit),
+                "kit": kit_name(p.kit),
                 "goals": list(p.goals),
-                "value_first_seat": round(p.value_first, DIGITS),
-                "value_second_seat": round(p.value_second, DIGITS),
-                "score_first_seat": p.score_first,
-                "score_second_seat": p.score_second,
+                "values_first_seat": [round(v, DIGITS) for v in p.values_first],
+                "values_second_seat": [round(v, DIGITS) for v in p.values_second],
+                "scores_first_seat": list(p.scores_first),
+                "scores_second_seat": list(p.scores_second),
             }
             for p in pairs
         ],
     }
+    if len(kits) > 1:
+        document["by_kit"] = {k: summarise([p for p in pairs if kit_name(p.kit) == k], seed) for k in kits}
+    return document
 
 
 def measure(
@@ -233,22 +323,26 @@ def measure(
     *,
     net: AreaNet | None = None,
     kits: Sequence[Kit] | None = None,
-    setups: int = 24,
+    setups_per_region: int = DEFAULT_SETUPS_PER_REGION,
+    replicates: int = DEFAULT_REPLICATES,
     seed: int = EXAM_SEED,
     skill: str = "mid",
     checkpoint: str = "checkpoint",
     benchmark: PolicyFactory | None = None,
     tables_for: TablesFor = _no_tables,
 ) -> dict[str, Any]:
-    """Play `setups` seeded seat-swapped pairs for each kit with the checkpoint `params` against the benchmark and
-    report how well the step-0 value follows the setup's advantage."""
+    """Play `setups_per_region` seeded setups on each region, with the seats both ways and `replicates` games for
+    each seat, for each kit, with the checkpoint `params` against the benchmark, and report how well the step-0 value
+    follows the setup's advantage. Each region gets at least `MIN_PAIRS` setups, so each has a correlation."""
     from mapgen.sim.level1exam import scripted_benchmark  # noqa: PLC0415
     from mapgen.sim.level1trainer import policy_factory  # noqa: PLC0415
 
     if not regions:
         raise ExamError("the measurement needs at least one region")
-    if setups < 1:
-        raise ExamError("setups must be at least 1")
+    if setups_per_region < MIN_PAIRS:
+        raise ExamError(f"setups_per_region must be at least {MIN_PAIRS}, or a region has no correlation")
+    if replicates < 1:
+        raise ExamError("replicates must be at least 1")
     net = net or AreaNet(urgency=config.urgency)
     kits = list(kits) if kits else [config.kit]
     factory = policy_factory(params, net)
@@ -262,12 +356,21 @@ def measure(
             net,
             params,
             kit=kit,
-            setups=setups,
+            setups=setups_per_region * len(regions),
             seed=seed,
+            replicates=replicates,
             skill=skill,
             tables_for=tables_for,
         )
-    return report(pairs, seed=seed, setups=setups, checkpoint=checkpoint, config=config, skill=skill)
+    return report(
+        pairs,
+        seed=seed,
+        setups_per_region=setups_per_region,
+        replicates=replicates,
+        checkpoint=checkpoint,
+        config=config,
+        skill=skill,
+    )
 
 
 def parse_kit(text: str) -> Kit:
@@ -285,13 +388,16 @@ def measure_run(
     run_dir: Path,
     *,
     checkpoint: str | None = None,
-    setups: int = 24,
+    region_count: int = DEFAULT_REGIONS,
+    setups_per_region: int = DEFAULT_SETUPS_PER_REGION,
+    replicates: int = DEFAULT_REPLICATES,
     kits: Sequence[Kit] | None = None,
-    holdout: bool = True,
+    holdout: bool = False,
     skill: str = "mid",
 ) -> dict[str, Any]:
     """Measure a checkpoint of the level-1 run folder `run_dir` (the last `level1-N` when `checkpoint` is None) on
-    the regions that its `config.yaml` names: hold-out maps by default, or the training maps."""
+    the first `region_count` regions that its `config.yaml` names. The default is the training regions, which the
+    level-1 exam plays too; `holdout` plays the hold-out maps instead."""
     from mapgen.sim.level1run import explosive_tables_for, settings_of, training_regions, training_sources  # noqa: PLC0415
     from mapgen.sim.level1trainer import CHECKPOINT_DIR, CHECKPOINT_SUFFIX, load_params  # noqa: PLC0415
     from mapgen.sim.regionmap import region_sim_map  # noqa: PLC0415
@@ -315,14 +421,16 @@ def measure_run(
         regions = [(region_sim_map(sources[r.map_name].sim, r), sources[r.map_name]) for r in drawn]
     else:
         regions = training_regions(settings, trainer.seed)
-    if not regions:
-        raise ExamError("the maps of the run give no region")
+    if not regions or region_count < 1:
+        raise ExamError("the run gives no region, or region_count is below 1")
+    regions = regions[:region_count]
     return measure(
         [sim for sim, _ in regions],
         level1,
         load_params(path),
         kits=kits,
-        setups=setups,
+        setups_per_region=setups_per_region,
+        replicates=replicates,
         skill=skill,
         checkpoint=checkpoint,
         tables_for=explosive_tables_for(level1, regions),

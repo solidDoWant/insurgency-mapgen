@@ -79,20 +79,29 @@ If `device` is empty, JAX ran on the CPU. Make sure that the GPU is visible to J
 
 ## Measure the step-0 value of a checkpoint
 
-A level-1 setup can favour one seat: the start, the goal or the map can be easier for one side. The exam plays each setup twice with the seats swapped, so the advantage cancels in the score. This command asks a different question: does the critic of the checkpoint see the advantage at step 0, before anyone moves? The critic is the value head of the network. It reads only the bot's own observation.
+A level-1 setup can favour one seat: the start, the goal or the map can be easier for one side. The exam plays each setup twice with the seats swapped, so the advantage cancels in the score. This command asks a different question: does the critic of the checkpoint see the advantage at step 0, before anyone moves? The critic is the value head of the network. It reads only the bot's own observation, and that includes the bot's own goal.
 
 Run it from a checkout of `master` on the GPU host, in the run folder of a finished level-1 run. Replace `RUN` with the run folder.
 
 ```
-uv run mapgen sim setup-value RUN --setups 48 --out RUN/setup_value.json
+uv run mapgen sim setup-value RUN --out RUN/setup_value.json
 ```
 
-The command reads `RUN/config.yaml` and the last `RUN/checkpoints/level1-N.msgpack`. It plays seeded seat-swapped pairs against the scripted benchmark on hold-out regions. Use `--checkpoint level1-00012` for a different checkpoint. Use `--kit frag=1,smoke=1` (more than once for more kits) to measure other kits. Both seats get the same kit. Use `--training-maps` to play the training regions instead. The same inputs give the same bytes.
+The command reads `RUN/config.yaml` and the last `RUN/checkpoints/level1-N.msgpack`. It plays the first 8 regions of the run (`--regions`), 6 setups on each (`--setups-per-region`, at least 3), and each seat of each setup 2 times with different game seeds (`--replicates`). That is 48 setups and 192 games against the scripted benchmark. Use `--checkpoint level1-00012` for a different checkpoint. The default regions are the training regions, as in the exam. `--holdout` plays hold-out regions instead. `--kit frag=1,smoke=1` (more than once for more kits) adds a breakdown by kit; both seats get the same kit. The same inputs give the same bytes.
+
+Time: on a shared CPU VM, a game of 2 rounds and 3 game seconds took about 3 seconds. The default run plays 192 games, so it takes about 10 minutes at that size. A game costs about in proportion to `rounds` times `episode_seconds` of the run config (the exam default is 4 rounds of 30 seconds, about 20 times more), and a GPU host should be faster than a CPU. Nobody has timed it on the GPU host: expect between 10 minutes and a few hours, and report the real time. Lower `--replicates` or `--regions` to shorten it.
 
 Return these items:
 
 - `RUN/setup_value.json`.
 - The commit of `master` that you ran (`git rev-parse HEAD`).
-- The number of GPU or CPU minutes the run took.
+- The minutes the run took.
 
-In the file, `r_squared` is the share of the setup advantage that the step-0 value explains, for all pairs (`all`), for each region (`by_region`) and for each kit (`by_kit_pair`). The value is `null` when a group has fewer than 3 pairs or no spread.
+How to read the file:
+
+- A pair's `value` and `result` are the first-seat game minus the second-seat game, over two. A setup that favours the first seat gives a positive `result`.
+- `r_squared` is the share of the variance of the mean result difference that the step-0 value follows. That variance includes game noise, so a high noise level caps `r_squared`. `r_interval` and `r_squared_interval` are 95% bootstrap intervals over the setups.
+- `variance` splits the result variance into `setup` and `noise` (the spread between replicates of the same setup). `setup_share` is the share that is setup. `r_squared_of_setup_variance` is `r_squared` divided by `reliability`, the share of the variance of the setup means that is setup and not noise, capped at 1. It estimates how much of the real setup advantage the value follows.
+- `by_goals` gives the numbers inside each goal pair. The critic sees its own goal, so a high overall `r_squared` with low values in `by_goals` means the critic reads the goal and not the setup.
+- `by_region` gives the numbers for each region. Every region has at least 3 setups.
+- Any value is `null` when a group has too few setups or no spread.

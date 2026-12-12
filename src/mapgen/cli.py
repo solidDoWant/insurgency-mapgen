@@ -2057,9 +2057,11 @@ def _sim_setup_value(arguments: argparse.Namespace) -> int:
         document = level1setupvalue.measure_run(
             arguments.run_dir,
             checkpoint=arguments.checkpoint,
-            setups=arguments.setups,
+            region_count=arguments.regions,
+            setups_per_region=arguments.setups_per_region,
+            replicates=arguments.replicates,
             kits=kits,
-            holdout=not arguments.training_maps,
+            holdout=arguments.holdout,
             skill=arguments.skill,
         )
         data = level1setupvalue.report_bytes(document)
@@ -2085,12 +2087,20 @@ def _add_setup_value_parser(sim_commands: "argparse._SubParsersAction[argparse.A
     )
     parser.add_argument("run_dir", type=Path, help="the level-1 run folder (config.yaml and checkpoints/)")
     parser.add_argument("--checkpoint", default=None, help="checkpoint name, for example level1-00012 (default: last)")
-    parser.add_argument("--setups", type=int, default=24, help="seat-swapped pairs for each kit (default: 24)")
+    parser.add_argument("--regions", type=int, default=8, help="how many regions of the run to play (default: 8)")
+    parser.add_argument(
+        "--setups-per-region", type=int, default=6, help="setups on each region, at least 3 (default: 6)"
+    )
+    parser.add_argument(
+        "--replicates", type=int, default=2, help="games for each seat of a setup, with other seeds (default: 2)"
+    )
     parser.add_argument(
         "--kit", action="append", default=[], help="a kit such as frag=1,smoke=1 for every bot; repeat for more"
     )
     parser.add_argument("--skill", default="mid", choices=["low", "mid", "high"], help="the learner's skill setting")
-    parser.add_argument("--training-maps", action="store_true", help="use training regions instead of hold-out ones")
+    parser.add_argument(
+        "--holdout", action="store_true", help="play hold-out regions (default: the training regions, as the exam does)"
+    )
     parser.add_argument("--out", type=Path, default=None, help="write the JSON here (default: standard output)")
     parser.set_defaults(handler=_sim_setup_value)
 
