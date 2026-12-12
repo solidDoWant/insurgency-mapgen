@@ -142,13 +142,11 @@ class MemoryGate(unittest.TestCase):
         return result.stderr
 
     def test_a_pull_request_plans_a_measured_stage_at_its_pull_request_peak(self) -> None:
-        self.assertIn("expected 460 MiB", self.plan_of("sim-9", "pull-request"))
+        self.assertIn("expected 1333 MiB", self.plan_of("sim-9", "pull-request"))
 
-    def test_a_pull_request_caps_a_stage_without_a_measured_peak(self) -> None:
-        self.assertIn("expected 1784 MiB", self.plan_of("sim-4", "pull-request"))
-
-    def test_a_pull_request_never_plans_above_the_master_plan(self) -> None:
+    def test_a_pull_request_keeps_the_master_plan_of_a_stage_without_a_measured_peak(self) -> None:
         self.assertIn("expected 768 MiB", self.plan_of("solve", "pull-request"))
+        self.assertIn("expected 2304 MiB", self.plan_of("unit", "pull-request"))
 
     def test_master_keeps_its_plan(self) -> None:
         self.assertIn("expected 2688 MiB", self.plan_of("sim-9", ""))

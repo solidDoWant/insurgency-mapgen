@@ -87,24 +87,32 @@ expected_seconds() {
 	esac
 }
 
-# A pull request run (MEMORY_GATE_PLAN=pull-request) runs only a few files of a stage, one at a time, so its peak is far
-# below the master peak above. Stages measured on a pull request run plan that peak plus 10%; the others plan the master
-# peak, but never more than the highest measured pull request peak plus 10% (1,621 MiB, from sim-slow). A stage
-# that needs more still fails by name at the stage budget in stage-memory.sh.
+# A pull request run (MEMORY_GATE_PLAN=pull-request) runs only a few files of a stage, one at a time, so its peak is
+# far below the master peak above. A stage that ran in the pull request runs below plans the highest peak its
+# `::: stage-table` line showed there, plus 10% (rounded up); any other stage keeps its master plan. `unit` is left
+# out: it goes first and its pull request peak includes the stages that start beside it. The runs: 2026-12-12 17:00Z
+# to 20:55Z, 36 pull request runs. docs/dev/ci-fast-lane.md says how to refresh this table.
 pull_request_mib() {
 	case $1 in
-	sim-9) echo 460 ;;
-	sim-10) echo 1214 ;;
-	sim-6) echo 1666 ;;
-	sim-slow) echo 1784 ;;
-	*) echo 1784 ;;
+	sim) echo 3474 ;;
+	sim-4) echo 4151 ;;
+	sim-5) echo 1582 ;;
+	sim-6) echo 2078 ;;
+	sim-7) echo 4011 ;;
+	sim-8) echo 3161 ;;
+	sim-9) echo 1333 ;;
+	sim-10) echo 2477 ;;
+	sim-pipeline) echo 2775 ;;
+	sim-slow) echo 1931 ;;
+	sim-slow-2) echo 4152 ;;
+	*) echo 0 ;;
 	esac
 }
 
 mine=${MEMORY_EXPECTED_MIB:-$(expected_mib "$label")}
 if [ -z "${MEMORY_EXPECTED_MIB:-}" ] && [ "${MEMORY_GATE_PLAN:-}" = pull-request ] && [ "$mine" -gt 0 ]; then
 	pr=$(pull_request_mib "$label")
-	[ "$pr" -ge "$mine" ] || mine=$pr
+	[ "$pr" -le 0 ] || mine=$pr
 fi
 mysecs=${MEMORY_EXPECTED_SECONDS:-$(expected_seconds "$label")}
 dir=${MEMORY_GATE_DIR:-.ci-memory-gate}
