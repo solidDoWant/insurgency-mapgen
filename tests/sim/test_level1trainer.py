@@ -138,7 +138,8 @@ def test_the_exam_plays_a_written_checkpoint(runs: tuple[Path, Path]) -> None:
         seed=1,
         tables_for=lambda _m: _tables(),
     )
-    assert cell["games"] == 2.0
+    # A setup is played once with each seating, so the games come in pairs of rounds: two games ask for one pair.
+    assert cell["games"] == 2.0 * LEVEL1.rounds
     assert 0.0 <= cell["win_rate"] <= 1.0
 
 

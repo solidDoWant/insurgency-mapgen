@@ -76,6 +76,7 @@ def test_a_bot_on_the_strip_of_a_drop_stands_on_the_floor_below_not_in_the_air()
         links=jnp.asarray(links)[None],
         link_floors=jnp.asarray(region.link_floors)[None],
         half_width=jnp.float32(20.0),
+        climb_link=None,
     )
     # Between the two areas' rectangles, past the ledge: the straight line between the centres is 200 units up.
     for x in (200.0, 250.0, 300.0):

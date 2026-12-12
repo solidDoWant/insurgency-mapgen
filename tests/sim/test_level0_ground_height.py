@@ -38,6 +38,7 @@ def _ground(
         area_count=jnp.int32(len(centers)),
         links=jnp.asarray(links, jnp.int32)[None],
         half_width=jnp.float32(half_width),
+        climb_link=None,
     )
 
 
