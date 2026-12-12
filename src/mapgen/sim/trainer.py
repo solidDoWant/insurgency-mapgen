@@ -54,6 +54,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import gc
+import hashlib
 import json
 import math
 import shutil
@@ -80,7 +81,7 @@ from ruamel.yaml.error import YAMLError
 
 from mapgen.analyze.output import dumps
 from mapgen.report.episode_schema import LIGHT_SCHEMA
-from mapgen.sim import episode_record, level0env, level0loadout, movementexam, rays, setuptiming
+from mapgen.sim import episode_record, level0env, level0loadout, level0tables, movementexam, rays, setuptiming
 from mapgen.sim.curriculum import (
     BAD_RELOAD_COST,
     EXPOSED_COST,
@@ -983,6 +984,11 @@ class _State:
     step: int
 
 
+def first_exam_program(env: Level0Config) -> str:
+    """A short name of the compiled reset program of `env`, to tell the splits' programs apart in the log."""
+    return hashlib.sha256(level0env.program_key(env).encode()).hexdigest()[:12]
+
+
 class Trainer:
     """One run in one folder. `run` trains from the last checkpoint (or the start) up to `config.steps`."""
 
@@ -998,6 +1004,7 @@ class Trainer:
         self._writer: ThreadPoolExecutor | None = None
         self._pending: list[Future[None]] = []
         self._scripted = ScriptedReference()
+        self._first_exam_done = False
         self.config = config if config is not None else read_config(run_dir / CONFIG_NAME)
         c = self.config
         self.net = Level0Net(
@@ -1749,10 +1756,40 @@ class Trainer:
 
     def _play(self, policy: level0env.Policy, holdout: bool) -> level0env.Rollout:
         c = self.config
-        env = replace(self._env(c.exam_episodes), holdout=holdout)
-        if holdout:
-            env = exam_config(env, "mixed", c.exam_episodes)
+        env = self._split_env(holdout=holdout)
         return level0env.rollout(jax.random.key(c.exam_seed), env, policy)
+
+    def _split_env(self, *, holdout: bool) -> Level0Config:
+        """The configuration `_play` rolls out on one split."""
+        env = replace(self._env(self.config.exam_episodes), holdout=holdout)
+        return exam_config(env, "mixed", self.config.exam_episodes) if holdout else env
+
+    def _first_exam_marks(self, policy: level0env.Policy, step: int) -> Callable[[str], None]:
+        """Walk the one-time work of the exam's first rollout, which plays the training split (the training maps,
+        their tables, one reset, one step), timing each part and the memory after it in `timing.jsonl`, and return
+        the marker for the caller to note the end of that rollout. The reset records the digest of the program it
+        compiled (`first_exam_program`). The programs and tables it builds are the ones the rollout then reuses."""
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        sink = setuptiming.written_to(self.run_dir / TIMING_NAME, phase="first_exam", step=step)
+        with sink:
+            marks = setuptiming.Marks("first_exam")
+            c = self.config
+            env = self._split_env(holdout=False)
+            env.maps()
+            marks("maps")
+            level0tables.map_tables(env)
+            marks("tables")
+            state, obs = level0env.reset(jax.random.key(c.exam_seed), env)
+            np.asarray(state.time)
+            marks("reset", program=first_exam_program(env))
+            np.asarray(level0env.step(state, policy(obs, jax.random.key(0))).reward)
+            marks("step")
+
+        def after_rollout(name: str) -> None:
+            with setuptiming.written_to(self.run_dir / TIMING_NAME, phase="first_exam", step=step):
+                marks(name)
+
+        return after_rollout
 
     def _score(self, played: level0env.Rollout) -> dict[str, float]:
         result = level0env.scores(played, self.env.dt)
@@ -1767,8 +1804,16 @@ class Trainer:
 
         entry: dict[str, Any] = {"step": state.step, "phase": "bc" if state.step <= self.config.bc_steps else "ppo"}
         replay = None
+        marks = None
+        if not self._first_exam_done:
+            self._first_exam_done = True
+            marks = self._first_exam_marks(policy, state.step)
         for split in ("training", "holdout"):
             played = self._play(policy, split == "holdout")
+            if marks is not None:
+                jax.tree.map(lambda a: a.block_until_ready(), played)
+                marks("rollout")
+                marks = None
             replay = played if split == "training" else replay
             entry[split] = {
                 "policy": self._score(played),
