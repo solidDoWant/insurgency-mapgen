@@ -1300,3 +1300,41 @@ def test_samples_per_second_counts_training_steps_since_the_last_line(
     assert [line["step"] for line in timing] == [2, 4, 6, 8]
     # 10 samples per 2 s step: 5 per second, whatever the setup, exam and the lines before took.
     assert [line["samples_per_second"] for line in timing] == [5.0, 5.0, 5.0, 5.0]
+
+
+@dataclass
+class SlowRetention(Retaining):
+    """An earlier stage whose exam of a later stage's checkpoint takes 1000 s on the fake clock."""
+
+    clock: _Clock = field(default_factory=_Clock)
+
+    def examine(self, checkpoint: bytes) -> dict[str, Any]:
+        self.clock.now += 1000.0
+        return super().examine(checkpoint)
+
+
+def test_samples_per_second_leaves_out_the_exams_of_earlier_stages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = _Clock()
+    one = SlowRetention([0.5, 0.9, 0.9, 0.9], retained=0.9, clock=clock)
+    two = Timed([0.5, 0.5, 0.5, 0.5, 0.5, 0.5], clock=clock)
+    monkeypatch.setattr(time, "monotonic", clock)
+    stages = (_scored("one"), _scored("two", "one"))
+    CurriculumTrainer(
+        tmp_path,
+        {"one": one, "two": two},
+        stages=stages,
+        checkpoint_every=EVERY,
+        log_every=1,
+        retest_every=1,
+    ).run()
+    lines = [json.loads(line) for line in (tmp_path / "timing.jsonl").read_text().splitlines()]
+    rates = [
+        line["samples_per_second"]
+        for line in lines
+        if "phase" not in line and line["step"] > 0 and "samples_per_second" in line
+    ]
+    # 10 samples per 2 s step: 5 per second, with no retention exam time in any window.
+    assert len(rates) > 2
+    assert set(rates) == {5.0}

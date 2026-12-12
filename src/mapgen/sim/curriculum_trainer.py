@@ -810,6 +810,9 @@ class CurriculumTrainer:
             self._log_timing(decl, step, "checkpoint", **parts)
             self._phase(decl, "training", step)
             self._free_after_checkpoint(env, exams)
+            # The next window starts after everything the checkpoint ran (save, exam, record, retention exams,
+            # decision and writes), so only training steps count.
+            self._since = time.monotonic()
             if done:
                 return self._ended(env, result, step)
             self._after_checkpoint = True
@@ -952,8 +955,6 @@ class CurriculumTrainer:
                 env.record(state, step, self.run_dir)
         if self.log_every is not None:
             self._log(decl, env, step, local, exam, rate=rate)
-        # The next window starts after the save, exam and record.
-        self._since = time.monotonic()
         return exam
 
     @staticmethod
