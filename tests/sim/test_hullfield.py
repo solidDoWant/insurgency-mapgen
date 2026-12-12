@@ -525,3 +525,27 @@ def test_building_a_field_compiles_no_program_to_move_its_inputs_to_the_device()
     assert isinstance(compiled, dict)
     assert "jit(stage)" not in compiled
     assert compiled  # the hit and layer kernels did compile, so the census was running
+
+
+def test_a_floor_under_hair_thin_faces_that_export_rounding_left_of_a_riser_is_still_a_floor() -> None:
+    # The ground top is at 10. Rounding left two slivers of a vertical riser: one facing up a hair under the
+    # ground top, one facing down a hair over it, each 0.003 wide. Seen from above they are walls.
+    ground = _boxes((-300.0, -300.0, -20.0, 300.0, 300.0, 10.0))
+    sliver = np.array(
+        [
+            [-100.0, 0.0, 10.0],
+            [100.0, 0.0, 10.0],
+            [100.0, 0.003, 10.0],
+            [-100.0, 0.0, 10.0011],
+            [100.0, 0.0, 10.0011],
+            [100.0, 0.003, 10.0011],
+        ]
+    )
+    vertices = np.concatenate([ground.vertices, sliver])
+    n = len(ground.vertices)
+    faces = np.concatenate([ground.faces, [[n, n + 1, n + 2], [n + 3, n + 5, n + 4]]])
+    field = build_field(CollisionMesh(vertices, faces), BOX, (-100.0, 300.0))
+    floors = np.asarray(field.floors)
+    ix = round((0.0 - float(field.origin[0])) / CELL)
+    for iy in range(round((-8.0 - float(field.origin[1])) / CELL), round((8.0 - float(field.origin[1])) / CELL)):
+        assert 10.0 in floors[ix, iy].tolist()
