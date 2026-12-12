@@ -811,6 +811,38 @@ def hull_moves(  # noqa: PLR0917
 FATAL_FALL_SPEED: Final = 720.0
 GRAVITY: Final = 800.0
 FATAL_DROP: Final = FATAL_FALL_SPEED**2 / (2 * GRAVITY)
+# The engine's fall damage (`CINSRules::FlPlayerFallDamage` at 0x239130 and `FallingDamageForSpeed` at 0x239090 of
+# the same library): the health lost on landing at speed v is `FULL_HEALTH * (v - SAFE) / (FATAL - SAFE)`, none at or
+# below the safe speed. The ConVar defaults are `mp_fall_speed_safe` "560" and `mp_fall_speed_fatal` "720"
+# (`mp_fall_damage_threshold` "0" drops no damage). A landing at the fatal speed costs a full health.
+SAFE_FALL_SPEED: Final = 560.0
+FALL_FULL_HEALTH: Final = 100.0
+
+
+def fall_damage(speed: Any) -> jax.Array:
+    """The health a player loses landing at downward `speed` (units a second), by the engine's rule."""
+    return jnp.maximum(speed - SAFE_FALL_SPEED, 0.0) * (FALL_FULL_HEALTH / (FATAL_FALL_SPEED - SAFE_FALL_SPEED))
+
+
+def fall_step(z: Any, speed: Any, floor: Any, dt: Any) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """One tick of a hull's fall: its feet at height `z`, falling at `speed` (downward, units a second, 0 on the
+    ground), with the ground `floor` under the place the move ended (the mover's height). Returns the feet height,
+    the downward speed after the tick and the speed it landed at this tick (0 if it did not land).
+
+    A hull whose floor is at most a step below stands on it. A lower floor is a fall: gravity (`GRAVITY`) adds to
+    the speed each tick, the hull drops by the distance that covers (exact for constant gravity), and it lands on
+    the tick that distance reaches the floor, at the speed `sqrt(speed**2 + 2 * GRAVITY * gap)`."""
+    gap = z - floor
+    falling = (speed > 0.0) | (gap > STEP_HEIGHT)
+    after = speed + GRAVITY * dt
+    drop = (speed + after) / 2.0 * dt
+    lands = falling & (drop >= gap)
+    landing = jnp.sqrt(speed**2 + 2.0 * GRAVITY * jnp.maximum(gap, 0.0))
+    height = jnp.where(falling & ~lands, z - drop, floor)
+    new_speed = jnp.where(falling & ~lands, after, 0.0)
+    return height, new_speed, jnp.where(lands, landing, 0.0)
+
+
 # Length of one stride (units) when a hull is walked along a nav link to test it: half a cell, so no wall
 # thinner than a cell is stepped over.
 STRIDE: Final = CELL / 2
