@@ -49,7 +49,7 @@ from srctools.vpk import VPK
 
 from mapgen.analyze.output import dumps
 
-SCHEMA_VERSION: Final = 3
+SCHEMA_VERSION: Final = 4
 VPK_NAME: Final = "insurgency_misc_dir.vpk"
 THEATER_DIR: Final = "scripts/theaters/"
 MAX_BASE_DEPTH: Final = 8
@@ -268,6 +268,20 @@ WEAPON_FIELDS: Final = (
     "ammo_clip/clip_default",
     "ballistics/spread",
     "ballistics/spread_frac_lean",
+    "ballistics/spread_frac_jump",
+    "ballistics/spread_frac_bipod",
+    "ballistics/spray_frac_stand",
+    "ballistics/spray_frac_crouch",
+    "ballistics/spray_frac_prone",
+    "ballistics/spray_frac_ironsight",
+    "ballistics/spray_frac_lean",
+    "ballistics/spray_frac_bipod",
+    "ballistics/SpreadStandFracBySpeed/*",
+    "ballistics/SpreadCrouchFracBySpeed/*",
+    "ballistics/SpreadProneFracBySpeed/*",
+    "ballistics/SpreadIronSightFracBySpeed/*",
+    "ballistics/SprayFracByRecoilShots/*",
+    "ballistics/SprayFracByRecoilPercent/*",
     "ballistics/bulletcount",
     "ballistics/maxrange",
     "ballistics/firemodes/*",

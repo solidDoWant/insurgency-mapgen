@@ -22,7 +22,12 @@ BASE = """
             "rounds_per_minute" "600"
             "weapon_weight" "4"
             "recoil" { "recoil_vertical_range" "1.5" "recoil_lateral_range" "0.5" "recoil_curve" "models/never/a" }
-            "ballistics" { "spread" "0.2" "bulletcount" "1" "FireModes" { "single" "1" "auto" "1" } }
+            "ballistics"
+            {
+                "spread" "0.2" "bulletcount" "1" "spray_frac_stand" "1.5"
+                "FireModes" { "single" "1" "auto" "1" }
+                "SpreadStandFracBySpeed" { "0" "1" "150" "3.5" }
+            }
         }
         "weapon_rifle"
         {
@@ -563,3 +568,11 @@ def test_ammo_hit_group_factors_still_merge_key_by_key_through_imports() -> None
     values = _ammo("9x19mm_smg")
     assert values["damagehitgroups/hitgroup_chest"] == 0.6
     assert values["damagehitgroups/hitgroup_head"] == 1
+
+
+def test_the_weapon_record_holds_the_spread_keys_and_speed_curves() -> None:
+    rifle = by_name(th.records(loaded())["weapons"], "weapon_rifle")
+    assert rifle.values["ballistics/spray_frac_stand"].value == 1.5
+    assert rifle.values["ballistics/SpreadStandFracBySpeed/0"].value == 1
+    assert rifle.values["ballistics/SpreadStandFracBySpeed/150"].value == 3.5
+    assert "ballistics/spray_frac_crouch" in rifle.missing
