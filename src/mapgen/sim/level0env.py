@@ -47,7 +47,17 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.model.navgraph import LADDER_SPEED
-from mapgen.sim import bullet_damage, hullfield, jaxcache, ladders, level0guns, level0recoil, rays, target_styles
+from mapgen.sim import (
+    bullet_damage,
+    hullfield,
+    jaxcache,
+    ladders,
+    level0guns,
+    level0loadout,
+    level0recoil,
+    rays,
+    target_styles,
+)
 from mapgen.sim.core import TICK
 from mapgen.sim.curriculum import LEVEL0_MOVEMENT, LEVEL0_STAGE, TERRAIN_KINDS
 from mapgen.sim.features import CurriculumStage
@@ -279,6 +289,12 @@ class Level0Config:
     # the observation.
     target_health: bool = False
     target_armour: str = "none"
+    # Draw the shooter's ammo and the target's armour class for each episode from the episode's key
+    # (`mapgen.sim.level0loadout`), in place of the fixed `weapon` ammo and `target_armour`. Needs `target_health`.
+    # Off: no episode has a loadout and the state, the steps and the observation are as before. On: the
+    # observation also holds the learner's own ammo (`own_ammo`) and its glance at the target's armour class
+    # (`armour_read`), which misreads more often with range.
+    episode_loadout: bool = False
     # The hit group the learner's view line is taken to aim at (a scripted bot aims at the chest centre).
     aim_group: str = "chest"
     # A folder that keeps the sampled regions between runs (see `sample_regions`).
@@ -286,6 +302,8 @@ class Level0Config:
     _regions: dict[bool, tuple[Region, ...]] = field(default_factory=dict, init=False, compare=False, repr=False)
 
     def __post_init__(self) -> None:
+        if self.episode_loadout and not self.target_health:
+            raise Level0EnvError("episode_loadout needs target_health")
         if sorted(self.knob_ranges) != sorted(KNOBS):
             raise Level0EnvError(f"knob_ranges must name exactly {list(KNOBS)}")
         for name, (low, high) in self.knob_ranges.items():
@@ -400,6 +418,11 @@ class Observation(NamedTuple):
     # With `Level0Config.weapon_lowering` (else None): seconds until the weapon can fire again, 0 when it is ready. A
     # positive value is a lowered weapon: the bot sees its own view model down, as a player does.
     weapon_wait: Any = None
+    # With `episode_loadout` (else None):
+    own_ammo: Any = None  # the index of the learner's own ammo in `level0loadout.ammo_types()`, known exactly
+    # The armour class the learner reads off the target now, an index of `level0loadout.ARMOUR_CLASSES` (-1: the
+    # target is not in sight). A wrong reading becomes likelier with range; the target's ammo is never given.
+    armour_read: Any = None
 
 
 class Level0State(NamedTuple):
@@ -472,6 +495,13 @@ class Level0State(NamedTuple):
     # With `target_health` (else None): the hit model of the learner's rounds (shared) and the target's health.
     hit_model: Any = None
     target_health: Any = None
+    # With `episode_loadout` (else None): each episode's ammo (an index into `level0loadout.ammo_types()`) and its
+    # target's armour class (an index into `level0loadout.ARMOUR_CLASSES`).
+    loadout_ammo: Any = None
+    loadout_armour: Any = None
+    # With `episode_loadout`: the armour class the learner reads off the target now (-1: not in sight), kept over one
+    # sighting.
+    armour_read: Any = None
     # With the weapon-lowering switch (else None): how far from the eye a wall lowers the learner's weapon, units.
     wall_reach: Any = None
     # The foot and far end of each ladder link of each map (M x A x D x 2 x 3, NaN off ladders; shared; a one-value
@@ -963,7 +993,20 @@ def _remember(state: Level0State, seen: jax.Array | None = None, ring: bool | No
         seen_times=jnp.where(seen, times, state.seen_times),
         seen_points=jnp.where(seen, points, state.seen_points),
     )
+    if state.armour_read is not None:
+        state = state._replace(armour_read=_armour_read(state, seen))
     return state if ring is None else _sweep(state, ring)
+
+
+def _armour_read(state: Level0State, seen: jax.Array) -> jax.Array:
+    """The armour class the learner reads off the target after this step. The glance is drawn once, when the target
+    comes into sight after being out of it, at that range; it is kept while the target stays in sight, and the
+    learner reads nothing (`level0loadout.NOT_SEEN`) while it is out of sight."""
+    distance = jnp.linalg.norm(state.motors.position[TARGET] - state.motors.position[LEARNER])
+    key = jax.random.fold_in(jax.random.fold_in(state.key, 11), state.step)
+    fresh = level0loadout.glance(key, state.loadout_armour, distance, seen)
+    kept = jnp.where(state.armour_read != level0loadout.NOT_SEEN, state.armour_read, fresh)
+    return jnp.where(seen, kept, level0loadout.NOT_SEEN).astype(jnp.int32)
 
 
 def _sweep(state: Level0State, whole_ring: bool = False) -> Level0State:
@@ -1033,6 +1076,7 @@ class OwnState(NamedTuple):
     last_choices: Any
     gun: dict[str, Any]
     weapon_wait: Any = None
+    ammo: Any = None  # the index of its own ammo (None without `episode_loadout`)
 
 
 class Perception(NamedTuple):
@@ -1042,6 +1086,7 @@ class Perception(NamedTuple):
     ray_floor: Any
     ray_low: Any
     exposure: Any
+    armour_class: Any = None  # the armour class read off the target now (None without `episode_loadout`)
 
 
 class Memory(NamedTuple):
@@ -1102,12 +1147,14 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
             weapon_wait=None
             if learner.weapon_ready_at is None
             else jnp.maximum(learner.weapon_ready_at - state.time, 0.0).astype(jnp.float32),
+            ammo=state.loadout_ammo,
         ),
         perception=Perception(
             ray_dist=state.ray_dist,
             ray_floor=state.ray_floor,
             ray_low=state.ray_low,
             exposure=_exposure(state) if exposed else jnp.zeros((), jnp.float32),
+            armour_class=state.armour_read,
         ),
         memory=Memory(seen_times=state.seen_times, seen_points=state.seen_points),
         map=MapKnowledge(
@@ -1161,6 +1208,8 @@ def observe(known: Knowledge, host: HostView) -> Observation:
         ray_dist=seen.ray_dist,
         ray_floor=seen.ray_floor,
         ray_low=seen.ray_low,
+        own_ammo=own.ammo,
+        armour_read=seen.armour_class,
         **own.gun,
         weapon_wait=own.weapon_wait,
     )
@@ -1201,14 +1250,39 @@ def _gun_fields(config: Level0Config, key: jax.Array) -> dict[str, Any]:
     }
 
 
-def _health_fields(config: Level0Config) -> dict[str, Any]:
-    """The target's health fields of a new batch: none with `target_health` off."""
+def _health_fields(config: Level0Config, key: jax.Array) -> dict[str, Any]:
+    """The target's health fields of a new batch: none with `target_health` off. With `episode_loadout` the model
+    holds every ammo and armour an episode may draw, and each episode gets its draw from `key`."""
     if not config.target_health:
         return {}
+    fields: dict[str, Any] = {"target_health": jnp.full(config.batch, bullet_damage.FULL_HEALTH, jnp.float32)}
+    if not config.episode_loadout:
+        return {
+            "hit_model": hit_model(config.weapon, aim_group=config.aim_group, armour=config.target_armour),
+            **fields,
+        }
+    ammo, armour = level0loadout.draw(key, config.batch, len(level0loadout.ammo_types()))
+    model = hit_model(
+        config.weapon,
+        aim_group=config.aim_group,
+        weapons=level0loadout.ammo_types(),
+        armours=level0loadout.ARMOUR_ITEMS,
+    )
     return {
-        "hit_model": hit_model(config.weapon, aim_group=config.aim_group, armour=config.target_armour),
-        "target_health": jnp.full(config.batch, bullet_damage.FULL_HEALTH, jnp.float32),
+        **fields,
+        "hit_model": model,
+        "loadout_ammo": ammo,
+        "loadout_armour": armour,
+        "armour_read": jnp.full(config.batch, level0loadout.NOT_SEEN, jnp.int32),
     }
+
+
+def _episode_hits(state: Level0State) -> Any:
+    """The hit model of one episode: the shared model, with the episode's ammo and armour picked from it."""
+    model = state.hit_model
+    if state.loadout_ammo is None or model is None:
+        return model
+    return model._replace(shooter=state.loadout_ammo, armour=model.armours[state.loadout_armour])
 
 
 def _taught(intent: IntentArrays, primitives: jax.Array, slides: jax.Array) -> IntentArrays:
@@ -1443,7 +1517,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         nowhere,
         no_walk,
         k_learner,
-        hits=state.hit_model,
+        hits=_episode_hits(state),
         **lowering,
     )._replace(tracking_lag=before.tracking_lag)
     target = motor_step(target, target_intent, now, state.dt, agents, present, nowhere, no_walk, k_target)
@@ -2088,7 +2162,7 @@ def _draw(
         ray_reach=rays.reach_samples(config.ray_step),
         ray_heights=rays.stance_heights(config.ray_crouch),
         **_gun_fields(config, jax.random.fold_in(key, 9)),
-        **_health_fields(config),
+        **_health_fields(config, jax.random.fold_in(key, 10)),
         **_climb_fields(config, t),
     )
     result: Level0State = jax.vmap(

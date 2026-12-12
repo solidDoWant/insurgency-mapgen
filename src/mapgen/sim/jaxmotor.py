@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Sequence
 from typing import Any, Final, NamedTuple
 
 import jax
@@ -298,18 +299,30 @@ class HitModel(NamedTuple):
     stance: Any  # the target's stance index in `bullet_hits.STANCES`
     aim_height: Any  # units above the target's origin that the bot aims at
     armour: Any  # G: the armour's damage factor of each hit group (1 for none)
+    # With a per-episode loadout (else None): the row of `distances`, `damages` and `factors` that the episode's
+    # shooter fires, as an int, and the armour factors of every armour the episode may draw (N x G).
+    shooter: Any = None
+    armours: Any = None
 
 
 def hit_model(
-    weapon: str, *, theater: str = "stock", stance: str = "stand", aim_group: str = "chest", armour: str = "none"
+    weapon: str,
+    *,
+    theater: str = "stock",
+    stance: str = "stand",
+    aim_group: str = "chest",
+    armour: str = "none",
+    weapons: Sequence[str] | None = None,
+    armours: Sequence[str] | None = None,
 ) -> HitModel:
     """The `HitModel` of `weapon` against a target in `stance` that wears `armour`, aimed at the middle of
-    `aim_group`, from the committed hit-group map and theater values."""
+    `aim_group`, from the committed hit-group map and theater values. With `weapons` and `armours` the model holds
+    a row for each, for an episode to pick one of each (`HitModel.shooter`, `HitModel.armour`)."""
     from mapgen.sim import armour as armour_values  # noqa: PLC0415
     from mapgen.sim import bullet_damage, bullet_hits  # noqa: PLC0415
 
     hit_map = bullet_hits.committed_map(theater)
-    table = bullet_hits.damage_table([weapon], theater)
+    table = bullet_hits.damage_table([weapon] if weapons is None else list(weapons), theater)
     return HitModel(
         jnp.asarray(hit_map.cells),
         hit_map.left,
@@ -321,6 +334,11 @@ def hit_model(
         jnp.int32(bullet_hits.STANCES.index(stance)),
         jnp.float32(hit_map.middle(stance, aim_group)),
         jnp.asarray([armour_values.group_factor(armour, g) for g in bullet_damage.HIT_GROUPS], jnp.float32),
+        armours=None
+        if armours is None
+        else jnp.asarray(
+            [[armour_values.group_factor(a, g) for g in bullet_damage.HIT_GROUPS] for a in armours], jnp.float32
+        ),
     )
 
 
@@ -338,7 +356,7 @@ def landing_damage(model: HitModel, yaw_offset: Any, pitch_offset: Any, distance
         distances=model.distances,
         damages=model.damages,
         factors=model.factors,
-        shooter=jnp.zeros(1, jnp.int32),
+        shooter=jnp.zeros(1, jnp.int32) if model.shooter is None else model.shooter[None],
         stance=model.stance[None],
         distance=jnp.asarray(distance, jnp.float32)[None],
         aim_height=model.aim_height[None],

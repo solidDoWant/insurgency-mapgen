@@ -68,6 +68,10 @@ LEVEL0: Final[dict[str, Source]] = {
     "shot_wait": OWN,
     "magazines": OWN,
     "weapon_wait": OWN,
+    "own_ammo": OWN,
+    # A glance at the target's model: the armour class, misread more often with range, and never the target's ammo.
+    # The misread curve is interim (`level0loadout.MISREAD_CURVE`).
+    "armour_read": P,
 }
 
 LEVEL1: Final[dict[str, Source]] = {

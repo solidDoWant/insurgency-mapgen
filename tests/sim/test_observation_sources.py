@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim.level2env import Level2Env
-from mapgen.sim.observation_sources import REGISTRIES, UNMODELLED, Source
+from mapgen.sim.observation_sources import LEVEL0, REGISTRIES, UNMODELLED, Source
 from tests.sim.test_level1env import _env
 from tests.sim.test_level2env import CONFIG, _sim
 
@@ -102,6 +102,12 @@ def test_no_observation_field_carries_an_enemys_health_or_ammo(name: str) -> Non
     for field in observation._fields:
         if field.startswith(("enemy", "target", "ally")):
             assert not any(word in field for word in ("health", "ammo", "armour", "armor", "magazine")), field
+
+
+def test_the_only_ammo_a_level0_policy_sees_is_its_own() -> None:
+    ammo_fields = {f for f in LEVEL0 if "ammo" in f}
+    assert ammo_fields == {"ammo_estimate", "own_ammo"}
+    assert all(LEVEL0[f] is Source.OWN_STATE for f in ammo_fields)
 
 
 def test_an_unseen_defenders_state_and_skill_change_no_commander_field() -> None:

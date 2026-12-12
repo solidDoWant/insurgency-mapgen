@@ -80,7 +80,7 @@ from ruamel.yaml.error import YAMLError
 
 from mapgen.analyze.output import dumps
 from mapgen.report.episode_schema import LIGHT_SCHEMA
-from mapgen.sim import episode_record, level0env, movementexam, rays, setuptiming
+from mapgen.sim import episode_record, level0env, level0loadout, movementexam, rays, setuptiming
 from mapgen.sim.curriculum import (
     BAD_RELOAD_COST,
     EXPOSED_COST,
@@ -149,6 +149,9 @@ FEATURES: Final = 3 * 3 + 5 + len(level0env.KNOBS) + 3 + 2 + 3 + 2
 SENSE_FEATURES: Final = 1 + 1 + 1 + 4 + 4
 # The extra inputs of `TrainConfig.weapon_lowering`: the weapon is lowered, and the seconds until it is ready.
 WEAPON_FEATURES: Final = 2
+# The extra inputs of `TrainConfig.episode_loadout`: the one-hot of the bot's own ammo, and the one-hot of the armour
+# class it reads off the target (all zero when the target is not in sight).
+LOADOUT_FEATURES: Final = len(level0loadout.ammo_types()) + len(level0loadout.ARMOUR_CLASSES)
 # The gun inputs' scales: rounds, spare magazines and seconds of wait (a longer wait reads the same).
 AMMO_SCALE: Final = 30.0
 MAGAZINE_SCALE: Final = 8.0
@@ -159,9 +162,15 @@ SHOT_WAIT_CAP: Final = 4.0
 SHUFFLE_STREAM = 1
 
 
-def feature_count(senses: bool = False, weapon_lowering: bool = False) -> int:
-    """The width of `features(obs, senses)` of an observation with the weapon inputs when `weapon_lowering`."""
-    return FEATURES + (SENSE_FEATURES if senses else 0) + (WEAPON_FEATURES if weapon_lowering else 0)
+def feature_count(senses: bool = False, weapon_lowering: bool = False, episode_loadout: bool = False) -> int:
+    """The width of `features(obs, senses)` of an observation with the weapon inputs when `weapon_lowering` and the
+    ammo and armour inputs when `episode_loadout`."""
+    return (
+        FEATURES
+        + (SENSE_FEATURES if senses else 0)
+        + (WEAPON_FEATURES if weapon_lowering else 0)
+        + (LOADOUT_FEATURES if episode_loadout else 0)
+    )
 
 
 MOVE: Final = 3
@@ -353,6 +362,10 @@ class TrainConfig(BaseModel):
     # and the seconds until it is ready: the input grows by `WEAPON_FEATURES`, so a run with it does not load a
     # checkpoint without. Off by default.
     weapon_lowering: bool = False
+    # Draw each episode's ammo and the target's armour (`Level0Config.episode_loadout`, which needs the target's
+    # health, so this turns that on too) and show the bot its own ammo and its read of the target's armour: the input
+    # grows by `LOADOUT_FEATURES`, so a run with it does not load a checkpoint without. Off by default.
+    episode_loadout: bool = False
     # Let the bot crouch (`Level0Config.crouch`): the network gets the `LEAN_CHOICES` and `CROUCH_CHOICES` more
     # choices. Off by default.
     crouch: bool = False
@@ -505,6 +518,17 @@ def _weapon_features(obs: Observation) -> list[Any]:
     ]
 
 
+def _loadout_features(obs: Observation) -> list[Any]:
+    """The ammo and armour inputs: the one-hot of the own ammo and of the armour class read. Nothing when the
+    observation has none; a target out of sight (class -1) is all zero."""
+    if obs.own_ammo is None:
+        return []
+    return [
+        jax.nn.one_hot(obs.own_ammo, len(level0loadout.ammo_types()), dtype=jnp.float32),
+        jax.nn.one_hot(obs.armour_read, len(level0loadout.ARMOUR_CLASSES), dtype=jnp.float32),
+    ]
+
+
 def _gun_features(obs: Observation) -> list[Any]:
     """The bot's own gun as inputs: its estimate of the rounds, whether it reloads, the magazines it carries and the
     time to the next shot. All zero where the stage plays no gun."""
@@ -552,6 +576,7 @@ def features(obs: Observation, senses: bool = False) -> Any:
             *_gun_features(obs),
         ]
     parts += _weapon_features(obs)
+    parts += _loadout_features(obs)
     return jnp.concatenate(parts, axis=-1).astype(jnp.float32)
 
 
@@ -953,7 +978,9 @@ class Trainer:
             activation=c.activation,
             layer_norm=c.layer_norm,
             rays=c.rays,
-            after_rays=(SENSE_FEATURES if c.senses else 0) + (WEAPON_FEATURES if c.weapon_lowering else 0),
+            after_rays=(SENSE_FEATURES if c.senses else 0)
+            + (WEAPON_FEATURES if c.weapon_lowering else 0)
+            + (LOADOUT_FEATURES if c.episode_loadout else 0),
             ring_encoder=c.ring_encoder,
             extra_choices=extra_choices(c),
         )
@@ -1030,6 +1057,8 @@ class Trainer:
             guns=c.guns,
             lean=c.lean,
             weapon_lowering=c.weapon_lowering,
+            episode_loadout=c.episode_loadout,
+            target_health=c.episode_loadout,
             crouch=c.crouch,
             start_rounds=c.start_rounds,
         )
@@ -1066,6 +1095,8 @@ class Trainer:
             guns=c.guns,
             lean=c.lean,
             weapon_lowering=c.weapon_lowering,
+            episode_loadout=c.episode_loadout,
+            target_health=c.episode_loadout,
             crouch=c.crouch,
             start_rounds=c.start_rounds,
         )
@@ -1143,6 +1174,8 @@ class Trainer:
             guns=c.guns,
             lean=c.lean,
             weapon_lowering=c.weapon_lowering,
+            episode_loadout=c.episode_loadout,
+            target_health=c.episode_loadout,
             crouch=c.crouch,
             start_rounds=c.start_rounds,
         )
@@ -1585,7 +1618,7 @@ class Trainer:
             jnp.zeros(
                 (
                     1,
-                    feature_count(self.config.senses, self.config.weapon_lowering)
+                    feature_count(self.config.senses, self.config.weapon_lowering, self.config.episode_loadout)
                     + rays.ray_features(self.config.rays),
                 )
             ),
