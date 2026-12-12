@@ -43,6 +43,20 @@ def _run_dir(base: Path, name: str) -> Path:
     return folder
 
 
+@pytest.fixture(scope="module")
+def shared_run(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, int]:
+    """One run of the default config, played once for the tests that only read its folder: the folder (alone in
+    its parent folder) and the step that `trainer.train` returned. A test that writes to a run copies it first."""
+    outer = tmp_path_factory.mktemp("outer")
+    folder = _run_dir(outer, "run")
+    return folder, trainer.train(folder)
+
+
+def _copy(folder: Path, to: Path) -> Path:
+    shutil.copytree(folder, to)
+    return to
+
+
 def _files(folder: Path, *, machine: bool = True) -> dict[str, bytes]:
     """Every file of the folder; `machine=False` leaves out the wall clock and the device."""
     skip = set() if machine else {"timing.jsonl", "run.json"}
@@ -53,12 +67,10 @@ def _files(folder: Path, *, machine: bool = True) -> dict[str, bytes]:
     }
 
 
-def test_run_writes_every_item_and_nothing_outside_the_folder(tmp_path: Path) -> None:
-    outer = tmp_path / "outer"
-    outer.mkdir()
-    folder = _run_dir(outer, "run")
-    assert trainer.train(folder) == 20
-    assert list(outer.iterdir()) == [folder]
+def test_run_writes_every_item_and_nothing_outside_the_folder(shared_run: tuple[Path, int]) -> None:
+    folder, step = shared_run
+    assert step == 20
+    assert list(folder.parent.iterdir()) == [folder]
     names = set(_files(folder))
     assert names == {
         "config.yaml",
@@ -95,9 +107,8 @@ def test_training_improves_the_exam_over_the_start(tmp_path: Path) -> None:
     assert warm["improved_over_warm_start"] is None
 
 
-def test_ppo_steps_log_the_training_curve(tmp_path: Path) -> None:
-    folder = _run_dir(tmp_path, "run")
-    trainer.train(folder)
+def test_ppo_steps_log_the_training_curve(shared_run: tuple[Path, int]) -> None:
+    folder, _step = shared_run
     lines = [json.loads(line) for line in (folder / "metrics.jsonl").read_text().splitlines()]
     assert set(lines[0]) == {"step", "stage", "phase", "bc_loss", "grad_norm", "learning_rate"}
     assert set(lines[-1]) == {
@@ -123,10 +134,9 @@ def test_ppo_steps_log_the_training_curve(tmp_path: Path) -> None:
     assert lines[-1]["env_steps"] == 10 * 4 * 10
 
 
-def test_a_stopped_and_resumed_run_equals_an_uninterrupted_one(tmp_path: Path) -> None:
-    whole = _run_dir(tmp_path, "whole")
+def test_a_stopped_and_resumed_run_equals_an_uninterrupted_one(tmp_path: Path, shared_run: tuple[Path, int]) -> None:
+    whole, _step = shared_run
     split = _run_dir(tmp_path, "split")
-    trainer.train(whole)
     stopped = trainer.Trainer(split)
     assert stopped.run(stop_after_steps=7) == 7  # off the checkpoint schedule
     assert trainer.Trainer(split).run(stop_after_steps=3) == 10  # continues from step 7, not from the start
@@ -138,9 +148,8 @@ def test_a_stopped_and_resumed_run_equals_an_uninterrupted_one(tmp_path: Path) -
     assert {k: v for k, v in resumed.items() if k not in ("timing.jsonl", "run.json")} == _files(whole, machine=False)
 
 
-def test_the_folder_alone_is_enough_to_read_the_run(tmp_path: Path) -> None:
-    folder = _run_dir(tmp_path, "run")
-    trainer.train(folder)
+def test_the_folder_alone_is_enough_to_read_the_run(tmp_path: Path, shared_run: tuple[Path, int]) -> None:
+    folder = _copy(shared_run[0], tmp_path / "run")
     moved = tmp_path / "elsewhere" / "copy"
     shutil.copytree(folder, moved)
     shutil.rmtree(folder)
@@ -153,18 +162,16 @@ def test_the_folder_alone_is_enough_to_read_the_run(tmp_path: Path) -> None:
     assert set(exams["exams"][-1]["training"]) == {"policy", "scripted"}
 
 
-def test_the_exam_replays_of_a_run_draw_as_videos(tmp_path: Path) -> None:
-    folder = _run_dir(tmp_path, "run")
-    trainer.train(folder)
+def test_the_exam_replays_of_a_run_draw_as_videos(tmp_path: Path, shared_run: tuple[Path, int]) -> None:
+    folder = _copy(shared_run[0], tmp_path / "run")
     videos = exam_replays.render_run(folder)
     assert [v.name for v in videos] == ["step-00000000.gif", "step-00000010.gif", "step-00000020.gif"]
     assert all(v.stat().st_size > 0 for v in videos)
 
 
-def test_two_runs_give_the_same_bytes(tmp_path: Path) -> None:
-    first = _run_dir(tmp_path, "a")
+def test_two_runs_give_the_same_bytes(tmp_path: Path, shared_run: tuple[Path, int]) -> None:
+    first, _step = shared_run
     second = _run_dir(tmp_path, "b")
-    trainer.train(first)
     # The second run plays its scripted exams again rather than reading the first run's scores.
     clear_shared_scores()
     trainer.train(second)
@@ -213,9 +220,8 @@ def test_run_sh_starts_the_trainer_with_the_given_configuration(tmp_path: Path) 
     assert result.stdout.split() == ["run", "mapgen", "sim", "train", "--config", str(config)]
 
 
-def test_the_dashboard_lists_the_exams_of_a_trainer_run(tmp_path: Path) -> None:
-    folder = _run_dir(tmp_path, "run")
-    trainer.train(folder)
+def test_the_dashboard_lists_the_exams_of_a_trainer_run(shared_run: tuple[Path, int]) -> None:
+    folder, _step = shared_run
     page = dashboard_html(folder)
     assert "No exam results yet." not in page
     for step in (0, 10, 20):
@@ -280,9 +286,8 @@ def test_steps_run_together_equal_the_same_steps_run_one_at_a_time(tmp_path: Pat
     np.testing.assert_allclose(float(logged["return"]), float(expected["return"]), rtol=1e-4)
 
 
-def test_the_timing_lines_give_the_samples_per_second_of_the_ppo_steps(tmp_path: Path) -> None:
-    folder = _run_dir(tmp_path, "run")
-    trainer.train(folder)
+def test_the_timing_lines_give_the_samples_per_second_of_the_ppo_steps(shared_run: tuple[Path, int]) -> None:
+    folder, _step = shared_run
     lines = [json.loads(line) for line in (folder / "timing.jsonl").read_text().splitlines()]
     ppo = [line for line in lines if line["step"] > 10]
     assert [line["step"] for line in ppo] == [15, 20]
@@ -290,9 +295,8 @@ def test_the_timing_lines_give_the_samples_per_second_of_the_ppo_steps(tmp_path:
     assert all("samples_per_second" not in line for line in lines if line["step"] <= 10)  # no episodes played
 
 
-def test_the_recorded_trajectories_carry_one_return_per_episode(tmp_path: Path) -> None:
-    folder = _run_dir(tmp_path, "run")
-    trainer.train(folder)
+def test_the_recorded_trajectories_carry_one_return_per_episode(shared_run: tuple[Path, int]) -> None:
+    folder, _step = shared_run
     exams = json.loads((folder / "exams.json").read_text(encoding="utf-8"))
     exams = exams["exams"] if isinstance(exams, dict) else exams
     for exam in exams:
@@ -302,9 +306,8 @@ def test_the_recorded_trajectories_carry_one_return_per_episode(tmp_path: Path) 
         assert abs(float(np.mean(returns)) - exam["training"]["policy"]["return"]) < 1e-3
 
 
-def test_a_light_record_holds_every_ticks_height_as_the_replay_track_has_it(tmp_path: Path) -> None:
-    folder = _run_dir(tmp_path, "run")
-    trainer.train(folder)
+def test_a_light_record_holds_every_ticks_height_as_the_replay_track_has_it(shared_run: tuple[Path, int]) -> None:
+    folder, _step = shared_run
     replay = json.loads((folder / "replays/step-00000020.json").read_text())
     light = json.loads((folder / "replays/step-00000020.episode-1.light.json").read_text())
     assert len(light["heights"]) == len(light["actions"]) == len(replay["bot"][1])
@@ -313,10 +316,9 @@ def test_a_light_record_holds_every_ticks_height_as_the_replay_track_has_it(tmp_
 
 
 def test_a_light_record_says_where_each_episode_ended_and_the_bots_are_frozen_after_a_goal_end(
-    tmp_path: Path,
+    shared_run: tuple[Path, int],
 ) -> None:
-    folder = _run_dir(tmp_path, "run")
-    trainer.train(folder)
+    folder, _step = shared_run
     for k in range(4):
         replay = json.loads((folder / "replays/step-00000020.json").read_text())
         light = json.loads((folder / f"replays/step-00000020.episode-{k}.light.json").read_text())
