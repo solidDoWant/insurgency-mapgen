@@ -108,15 +108,27 @@ def standing(state: Level0State, points: jax.Array) -> jax.Array:
     (the hull against the mesh, or the nav ground) puts it within one step of the point's height. A point over a
     drop or inside a wall is not."""
 
-    def one_point(episode: Level0State, point: jax.Array) -> jax.Array:
-        grid = (episode.hull_heights, None, episode.hull_origin, episode.map_id)
-        on_mesh = hullfield.stands_at(grid, point, hullfield.STANCE_HEIGHTS[0])
-        level = jnp.abs(level0env.on_ground(episode, point)[2] - point[2]) <= level0env.STEP_HEIGHT
-        return jnp.where(episode.has_hull, on_mesh, level)
-
     axes = level0env.EPISODE_AXES
     flat = points.reshape(points.shape[0], -1, 3)
-    ok = jax.vmap(lambda ep, pts: jax.vmap(lambda p: one_point(ep, p))(pts), in_axes=(axes, 0))(state, flat)
+
+    def on_mesh(episode: Level0State, point: jax.Array) -> jax.Array:
+        grid = (episode.hull_heights, None, episode.hull_origin, episode.map_id)
+        return hullfield.stands_at(grid, point, hullfield.STANCE_HEIGHTS[0])
+
+    def on_nav(episode: Level0State, point: jax.Array) -> jax.Array:
+        return jnp.abs(level0env.on_ground(episode, point)[2] - point[2]) <= level0env.STEP_HEIGHT
+
+    def over(fn: Callable[[Level0State, jax.Array], jax.Array]) -> jax.Array:
+        result: jax.Array = jax.vmap(lambda ep, pts: jax.vmap(lambda p: fn(ep, p))(pts), in_axes=(axes, 0))(state, flat)
+        return result
+
+    mesh = over(on_mesh)
+
+    def with_nav() -> jax.Array:
+        return jnp.where(state.has_hull[:, None], mesh, over(on_nav))
+
+    # The nav ground reads every link of the map for each point; a batch of mesh maps throws it all away.
+    ok: jax.Array = jax.lax.cond(jnp.all(state.has_hull), lambda: mesh, with_nav)
     result: jax.Array = ok.reshape(points.shape[:-1])
     return result
 
