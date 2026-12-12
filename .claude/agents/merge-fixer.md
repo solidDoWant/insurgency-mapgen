@@ -19,4 +19,4 @@ You resolve one PR's conflict with `master`. You did not write the PR, and you d
    - Set its issue to `status:todo`. The scheduler then resumes the issue's worker on the draft.
 4. **Hand back** with a short report: resolved or sent back, the head you pushed, and the checks you ran. The last line is `HANDOFF: done`.
 
-Never change behaviour, tests or design to make a conflict go away. Never push anything except a mechanical resolution. Never force-push.
+Never change behaviour, tests or design to make a conflict go away. Never push anything except a mechanical resolution. Never force-push. Never use `pkill -f`, `killall` or a broad `pgrep | kill`: other agents share this VM. Kill only a PID you saved from `$!`.
