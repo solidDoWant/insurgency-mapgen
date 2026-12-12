@@ -518,10 +518,18 @@ def kill_rules(policy: dict[str, Any], bench: dict[str, Any], kinds: tuple[str, 
 
 
 def _rules(results: dict[str, Any]) -> dict[str, Any]:
+    """The pass rules. The hit-rate bar of `near_benchmark` is the higher of the benchmark's hit rate and the
+    walker's (`results["walker"]`, when present) at each kind and setting; the other rules use the benchmark."""
     policy, bench, warm = results["policy"], results["benchmark"], results["warm_start"]
+    walker = results.get("walker")
+
+    def bar(k: str, s: str) -> float:
+        rate: float = bench[k][s]["hit_rate_in_sight"]
+        return max(rate, walker[k][s]["hit_rate_in_sight"]) if walker else rate
+
     near_benchmark = {
         k: all(
-            policy[k][s]["hit_rate_in_sight"] >= bench[k][s]["hit_rate_in_sight"] - HIT_MARGIN
+            policy[k][s]["hit_rate_in_sight"] >= bar(k, s) - HIT_MARGIN
             and policy[k][s]["time_to_first_hit"] <= bench[k][s]["time_to_first_hit"] + TIME_MARGIN
             for s in SETTINGS
         )
@@ -552,11 +560,16 @@ def run(
     *,
     benchmark: Policy,
     warm_start: Policy,
+    walker: Policy = scripted_policy,
     training: Level0Config | None = None,
     batch: int = DEFAULT_BATCH,
     seed: int = EXAM_SEED,
 ) -> dict[str, Any]:
-    """Sit `policy` at every kind and skill setting against the frozen `benchmark` and the `warm_start` policy."""
+    """Sit `policy` at every kind and skill setting against the frozen `benchmark` and the `warm_start` policy.
+
+    The hit-rate bar is the higher of the `benchmark`'s hit rate in sight and the `walker`'s (the walk-and-fire
+    controller, which can hit more than a benchmark that stops to aim). Reach and the other rules use the
+    benchmark alone."""
     if batch < 1:
         raise ExamError("batch must be at least 1")
     training = training or Level0Config()
@@ -565,6 +578,7 @@ def run(
         "policy": _scores(policy, training, batch, seed),
         "benchmark": _scores(benchmark, training, batch, seed),
         "warm_start": _scores(warm_start, training, batch, seed),
+        **({} if walker is benchmark else {"walker": _scores(walker, training, batch, seed)}),
         "style_hit_rates": {
             "policy": _style_scores(policy, training, batch, seed),
             "benchmark": _style_scores(benchmark, training, batch, seed),
