@@ -117,7 +117,7 @@ Cover is geometry in the collision mesh (`mapgen.geometry.collision`). It stops 
 
 ## Ladders and surfaces outside the nav
 
-The `doors` analyzer lists every `func_ladder` and `func_simpleladder` brush with its top, bottom and length. A ladder is joined by the nav when a nav ladder has its top or bottom within 32 units of the brush.
+The `doors` analyzer lists every `func_ladder` and `func_simpleladder` brush with its top, bottom and length. It also lists each brush with ladder contents in the world and in the solid brush entities, with the class `ladder_brush`. Such a brush has the next free id after the entity indices. If a ladder brush overlaps a ladder entity, the analyzer lists only the entity. A ladder is joined by the nav when a nav ladder has its top or bottom within 32 units of the brush.
 
 It also lists flat, upward-facing tops in the collision mesh (brushes, and static props that have a physics model) that the nav does not cover. A top is listed when all of these are true:
 

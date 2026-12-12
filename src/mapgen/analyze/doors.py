@@ -13,8 +13,14 @@ from pathlib import Path
 from typing import Any
 
 from mapgen.analyze import MapFiles, register
-from mapgen.analyze.climbs import LADDER_CLASSES, describe_ladder, match_nav_ladders, reachable_surfaces
-from mapgen.geometry.collision import load_collision_mesh
+from mapgen.analyze.climbs import (
+    BRUSH_LADDER_CLASS,
+    LADDER_CLASSES,
+    describe_ladder,
+    match_nav_ladders,
+    reachable_surfaces,
+)
+from mapgen.geometry.collision import ladder_brush_boxes, load_collision_mesh
 from mapgen.model.bsp_file import open_bsp
 from mapgen.model.nav import NavArea, NavMesh, load_nav
 
@@ -254,11 +260,20 @@ def attach_context(
         ]
 
 
+def _overlaps(low: Sequence[float], high: Sequence[float], bounds: Mapping[str, Sequence[float]]) -> bool:
+    return all(low[i] <= bounds["maxs"][i] and bounds["mins"][i] <= high[i] for i in range(3))
+
+
 def read_ladders(bsp_path: Path) -> list[dict[str, Any]]:
-    """The brush ladders of the BSP with their boxes."""
+    """The ladders of the BSP with their boxes: the ladder entities (`LADDER_CLASSES`), then the brushes with
+    ladder contents in the world and the solid brush entities.
+
+    A ladder entity has the entity's index as its id. A ladder brush has the class ``ladder_brush`` and ids that
+    follow the last entity index, in the order of their boxes. A ladder brush that overlaps a ladder entity is the
+    same ladder and is left out."""
     bsp = open_bsp(bsp_path)
     bsp.read()
-    found = []
+    found: list[dict[str, Any]] = []
     for i, ent in enumerate(bsp.ents.entities):
         if ent["classname"] not in LADDER_CLASSES:
             continue
@@ -269,6 +284,13 @@ def read_ladders(bsp_path: Path) -> list[dict[str, Any]]:
         mins = [bmodel.mins.x + origin[0], bmodel.mins.y + origin[1], bmodel.mins.z + origin[2]]
         maxs = [bmodel.maxes.x + origin[0], bmodel.maxes.y + origin[1], bmodel.maxes.z + origin[2]]
         found.append(describe_ladder(i, ent["classname"], mins, maxs))
+    entity_bounds = [ladder["bounds"] for ladder in found]
+    next_id = len(bsp.ents.entities)
+    for low, high in ladder_brush_boxes(bsp):
+        if any(_overlaps(low, high, bounds) for bounds in entity_bounds):
+            continue
+        found.append(describe_ladder(next_id, BRUSH_LADDER_CLASS, low, high))
+        next_id += 1
     return found
 
 

@@ -9,9 +9,18 @@ from typing import Any
 
 import numpy as np
 import pytest
+from srctools.bsp import BSP
+from srctools.const import BSPContents
 
 from mapgen.analyze import registered, write
-from mapgen.analyze.doors import attach_context, crossing_connections, describe_breakable, describe_door, nav_areas_near
+from mapgen.analyze.doors import (
+    attach_context,
+    crossing_connections,
+    describe_breakable,
+    describe_door,
+    nav_areas_near,
+    read_ladders,
+)
 from mapgen.model.nav import VISIBLE_AREA_DTYPE, NavArea, NavMesh
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
@@ -169,3 +178,44 @@ def test_doors_analyzer_on_a_fixture_is_byte_identical_across_runs(tmp_path: Pat
     document = json.loads(first)
     assert document["results"].keys() == {"doors", "breakables", "ladders", "surfaces_outside_nav"}
     assert document["schema"] == {"name": "doors", "version": 3}
+
+
+def _ladder_brush_in_the_world(tmp_path: Path, keep_entity: bool) -> Path:
+    """`fixture_ladder` with its ladder brush also placed in the world, and its ladder entity removed unless
+    `keep_entity`."""
+    bsp = BSP(FIXTURES / "fixture_ladder" / "fixture_ladder.bsp")
+    (entity,) = bsp.ents.by_class["func_simpleladder"]
+    brushes = [brush for leaf in bsp.bmodels[entity].node.iter_leafs() for brush in leaf.brushes]
+    assert brushes
+    assert all(brush.contents & BSPContents.LADDER for brush in brushes)
+    if not keep_entity:
+        del bsp.bmodels[entity]
+        bsp.ents.remove_ent(entity)
+    world = next(model for ent, model in bsp.bmodels.items() if ent["classname"] == "worldspawn")
+    next(world.node.iter_leafs()).brushes.extend(brushes)
+    path = tmp_path / "ladder_brush.bsp"
+    bsp.save(str(path))
+    return path
+
+
+def test_a_world_brush_with_ladder_contents_is_read_as_a_ladder(tmp_path: Path) -> None:
+    path = _ladder_brush_in_the_world(tmp_path, keep_entity=False)
+    assert not BSP(path).ents.by_class["func_simpleladder"]
+    (ladder,) = read_ladders(path)
+    # The ladder brush of fixture_ladder.vmf spans x 112..128, y -32..32, z 0..128.
+    assert ladder["classname"] == "ladder_brush"
+    assert ladder["bounds"] == {"mins": [112.0, -32.0, 0.0], "maxs": [128.0, 32.0, 128.0]}
+    assert ladder["bottom"] == [120.0, 0.0, 0.0]
+    assert ladder["top"] == [120.0, 0.0, 128.0]
+    assert ladder["length"] == 128.0
+
+
+def test_a_ladder_brush_inside_a_ladder_entity_is_one_ladder(tmp_path: Path) -> None:
+    (ladder,) = read_ladders(_ladder_brush_in_the_world(tmp_path, keep_entity=True))
+    assert ladder["classname"] == "func_simpleladder"
+
+
+def test_ladder_brush_ids_follow_the_entity_indices(tmp_path: Path) -> None:
+    path = _ladder_brush_in_the_world(tmp_path, keep_entity=False)
+    (ladder,) = read_ladders(path)
+    assert ladder["id"] == len(BSP(path).ents.entities)

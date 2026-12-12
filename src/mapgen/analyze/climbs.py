@@ -1,7 +1,8 @@
 """Ladders, and standable surfaces a player can jump onto that the nav does not cover.
 
-Ladders come from the BSP entity lump (brush ladder classes) and are matched to
-the nav file's ladders by position. Surfaces come from the collision mesh
+Ladders come from the BSP: the ladder entities (brush ladder classes) and the
+brushes with ladder contents. They are matched to the nav file's ladders by
+position. Surfaces come from the collision mesh
 (``mapgen.geometry.collision``): the flat, upward-facing faces of brushes (and
 of static props that have a physics model), grouped into coplanar patches with
 trimesh. A patch is listed when all of these hold:
@@ -33,6 +34,8 @@ from mapgen.model.nav import NavLadder, NavMesh
 Vec3 = tuple[float, float, float]
 
 LADDER_CLASSES = ("func_ladder", "func_simpleladder")
+# The class of a ladder read from a brush with ladder contents rather than from a ladder entity.
+BRUSH_LADDER_CLASS = "ladder_brush"
 
 # Highest ledge a standing or crouch jump clears, measured in the engine
 # (docs/design/game-mechanics.md).
