@@ -2081,8 +2081,9 @@ def _add_setup_value_parser(sim_commands: "argparse._SubParsersAction[argparse.A
         help="measure how much setup advantage the level-1 critic's value at step 0 explains",
         description=(
             "Play seeded seat-swapped pairs of a level-1 checkpoint against the scripted benchmark, record the "
-            "critic's value at step 0 of each game and the result, and write the correlation per region and kit "
-            "pair as deterministic JSON (level1_setup_value). Reads the run folder; writes only --out."
+            "critic's value at step 0 of each game and the result, and write the correlation for all setups, "
+            "per region and per goal pair as deterministic JSON (level1_setup_value). Reads the run folder; writes "
+            "only --out."
         ),
     )
     parser.add_argument("run_dir", type=Path, help="the level-1 run folder (config.yaml and checkpoints/)")

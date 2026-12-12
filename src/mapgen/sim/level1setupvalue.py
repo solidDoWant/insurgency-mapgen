@@ -1,6 +1,6 @@
 """How much of a setup's built-in advantage the level-1 critic's value at step 0 explains.
 
-A setup is a region, the starts, the goals and the seed (`level1exam.group_inputs`). It may favour the first seat
+A setup is a region, the starts, the goals and the seed (`setup_inputs`). It may favour the first seat
 or the second. The exam plays each setup twice with the two policies swapping seats, so the advantage cancels in the
 score. This module keeps what the exam throws away: for the learner of a checkpoint it records the critic's value at
 the first decision step of each game and the game's result, then asks whether the value tells the two games of a pair
@@ -10,7 +10,16 @@ For a pair, `value` is the learner's mean value over its live bots and rounds at
 the first seat minus the same in the game where it has the second, over two. `result` is the learner's score in the
 first-seat game minus its score in the second-seat game, over two. Both are positive when the setup favours the
 first seat. A critic that reads the setup's advantage gives a `value` that follows `result`: the report gives the
-Pearson correlation `r` and `r_squared` of the two over the pairs of a group (all pairs, each region, each kit).
+Pearson correlation `r` and `r_squared` of the two over the pairs of a group (all pairs, each region, each goal
+pair, and each kit when there are several), and over all pairs after the mean of each goal pair is taken out of
+both series (`within_goals`).
+The critic sees its own goal and the goal pairs differ in difficulty, so every region plays every goal pair in turn
+(`setup_inputs`), and the goal breakdown and `within_goals` show what is left when the goal alone is taken out.
+
+Each seat of a setup is played `replicates` times. The replicates keep the setup's starts and change only what
+happens during the rounds (`Level1Env` `play_seed`), so the spread between them is game noise and the variance split
+reports the setup's share of the rest. Start advantage belongs to the setup.
+
 A group with fewer than 3 pairs, or with no spread in either series, has `null` for both. The value head reads only
 the bot's own observation; nothing here changes the network.
 
@@ -33,13 +42,14 @@ from mapgen.sim.level1areanet import AreaNet
 from mapgen.sim.level1env import Level1Config, Level1Env, Level1Episode, Observation
 from mapgen.sim.level1exam import (
     EXAM_SEED,
+    GOALS,
     ExamError,
     PolicyFactory,
     TablesFor,
     Task,
     _no_tables,
+    _simulate,
     group_inputs,
-    play_group,
     skill_knobs,
 )
 from mapgen.sim.level1learned import flat_input
@@ -52,7 +62,7 @@ DEFAULT_SETUPS_PER_REGION: Final = 6
 DEFAULT_REPLICATES: Final = 2
 DEFAULT_REGIONS: Final = 8
 DIGITS: Final = 6
-REPLICATE_STRIDE: Final = 7919  # added to a setup's game seed for each replicate
+REPLICATE_STRIDE: Final = 7919  # added to a setup's game seed for the play seed of each replicate after the first
 SEED_LIMIT: Final = 2**31 - 1
 BOOTSTRAPS: Final = 1000
 BOOTSTRAP_SEED: Final = 17
@@ -116,6 +126,17 @@ def _watching(factory: PolicyFactory, seen: list[float], net: AreaNet, params: A
     return make
 
 
+def setup_inputs(
+    regions: Sequence[Any], config: Level1Config, group: int, seed: int
+) -> tuple[Any, tuple[Task, Task], int]:
+    """Setup `group`: region `group` modulo the region count, and the goal order `group` divided by the region
+    count, modulo the goal orders, so each region plays every goal order in turn. The area and the seed are those
+    of `level1exam.group_inputs`."""
+    sim_map, tasks, game_seed = group_inputs(regions, config, group, seed)
+    first, second = GOALS[(group // len(regions)) % len(GOALS)]
+    return sim_map, (Task(first, tasks[0].area), Task(second, tasks[0].area)), game_seed
+
+
 def play_pairs(  # noqa: PLR0917
     regions: Sequence[Any],
     config: Level1Config,
@@ -137,7 +158,7 @@ def play_pairs(  # noqa: PLR0917
     learners, opponents = config.team_sizes()
     pairs = []
     for group in range(setups):
-        sim_map, tasks, group_seed = group_inputs(regions, config, group, seed)
+        sim_map, tasks, group_seed = setup_inputs(regions, config, group, seed)
         values: dict[bool, list[float]] = {False: [], True: []}
         scores: dict[bool, list[float]] = {False: [], True: []}
         for swapped in (False, True):
@@ -146,17 +167,21 @@ def play_pairs(  # noqa: PLR0917
             knobs = (*theirs, *mine) if swapped else (*mine, *theirs)
             for replicate in range(replicates):
                 seen: list[float] = []
-                score, _, _ = play_group(
+                outcome = _simulate(
                     sim_map,
                     config,
                     _watching(learner, seen, net, params),
                     other,
                     tasks,
                     Level1Episode(knobs, config.settings),
-                    (group_seed + replicate * REPLICATE_STRIDE) % SEED_LIMIT,
+                    group_seed,
                     tables_for(sim_map),
-                    swapped=swapped,
+                    None,
+                    swapped,
+                    play_seed=None if replicate == 0 else (group_seed + replicate * REPLICATE_STRIDE) % SEED_LIMIT,
                 )
+                score = outcome.scores()[0]
+                score = 1.0 - score if swapped else score
                 if not seen:
                     raise ExamError("the learner's policy was never asked for a decision")
                 values[swapped].append(seen[0])
@@ -214,9 +239,10 @@ def _bootstrap(pairs: Sequence[Pair], seed: int) -> dict[str, list[float | None]
 
 def variance_split(pairs: Sequence[Pair]) -> dict[str, Any]:
     """Splits the variance of the replicate results into the setups' and the game noise (one-way analysis of
-    variance over setups). `noise` is the mean variance of a setup's replicates; `setup` is the variance of the setup
-    means minus the noise left in them (at least 0). `setup_share` is `setup / (setup + noise)`. It is null with
-    fewer than two replicates or fewer than two setups."""
+    variance over setups; replicates of a setup share its starts, so only the play differs). `noise` is the mean
+    variance of a setup's replicates; `setup` is the variance of the setup means minus the noise left in them (at
+    least 0). `setup_share` is `setup / (setup + noise)`. It is null with fewer than two replicates or fewer than
+    two setups."""
     k = min(len(p.results) for p in pairs)
     if k < 2 or len(pairs) < 2:
         return {"replicates": k, "noise": None, "setup": None, "setup_share": None, "reliability": None}
@@ -263,6 +289,19 @@ def summarise(pairs: Sequence[Pair], seed: int = 0) -> dict[str, Any]:
     }
 
 
+def within_goals(pairs: Sequence[Pair]) -> dict[str, Any]:
+    """`r` and `r` squared over all pairs after the mean of each goal pair is taken out of the value and the result."""
+    values, results = [], []
+    for goal in sorted({p.goal_name for p in pairs}):
+        group = [p for p in pairs if p.goal_name == goal]
+        v_mean = float(np.mean([p.value for p in group]))
+        r_mean = float(np.mean([p.result for p in group]))
+        values += [p.value - v_mean for p in group]
+        results += [p.result - r_mean for p in group]
+    r, r_squared = correlation(values, results)
+    return {"pairs": len(pairs), "r": r, "r_squared": r_squared}
+
+
 def kit_name(kit: Kit) -> str:
     return ",".join(f"{name}={count}" for name, count in kit)
 
@@ -297,6 +336,7 @@ def report(
         "skill": skill,
         "all": summarise(pairs, seed),
         "by_region": {r: summarise([p for p in pairs if p.region == r], seed) for r in regions},
+        "within_goals": within_goals(pairs),
         "by_goals": {g: summarise([p for p in pairs if p.goal_name == g], seed) for g in goals},
         "pairs": [
             {

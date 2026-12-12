@@ -20,8 +20,9 @@ from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.level1areanet import AreaNet
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env, Level1Episode
-from mapgen.sim.level1exam import ExamError, group_inputs, skill_knobs
+from mapgen.sim.level1exam import ExamError, scripted_benchmark, skill_knobs
 from mapgen.sim.level1learned import flat_input
+from mapgen.sim.level1trainer import policy_factory
 from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
 
@@ -59,7 +60,8 @@ def _regions() -> list[SimMap]:
 
 @functools.cache
 def _cached(per_region: int, seed: int) -> dict[str, Any]:
-    return _measure(per_region, seed=seed)
+    """One game for each seat of each setup: the run that most tests read."""
+    return _measure(per_region, seed=seed, replicates=1)
 
 
 def _measure(
@@ -109,17 +111,59 @@ def test_the_pair_value_and_result_are_the_first_seat_minus_the_second_over_two(
     assert pair.result == pytest.approx(0.125)
 
 
-def test_every_region_gets_the_setups_asked_for_and_a_correlation() -> None:
-    document = _cached(3, 5)
+def test_every_region_gets_the_setups_asked_for_and_a_correlation(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sv, "GOALS", (("take", "hold"),))  # one goal pair, so the breakdown has 3 or more pairs
+    document = _measure(3, seed=5, replicates=1)
     assert document["schema"] == "level1_setup_value"
     assert document["schema_version"] == 1
     assert document["all"]["pairs"] == 6
     assert sorted(document["by_region"]) == ["north", "south"]
     assert all(v["pairs"] == 3 for v in document["by_region"].values())
-    assert sum(v["pairs"] for v in document["by_goals"].values()) == 6
+    assert list(document["by_goals"]) == ["take vs hold"]
+    assert document["by_goals"]["take vs hold"]["pairs"] == 6
+    assert document["within_goals"]["pairs"] == 6
     assert len(document["pairs"]) == 6
-    assert all(len(p["scores_first_seat"]) == 2 for p in document["pairs"])
     assert "by_kit" not in document
+
+
+def test_every_region_plays_every_goal_order_in_turn() -> None:
+    regions = [replace(_sim(), map_name=f"r{i}") for i in range(8)]
+    seen: dict[str, set[tuple[str, str]]] = {}
+    for group in range(8 * 6):
+        sim_map, tasks, _ = sv.setup_inputs(regions, CONFIG, group, 5)
+        assert sim_map.map_name == f"r{group % 8}"
+        seen.setdefault(sim_map.map_name, set()).add((tasks[0].kind, tasks[1].kind))
+    assert all(len(orders) == 6 for orders in seen.values())
+    assert len(seen) == 8
+
+
+def test_replicates_keep_the_starts_and_change_the_play() -> None:
+    config = replace(CONFIG, opponents="goals", rounds=4)
+    episode = Level1Episode(skill_knobs("mid", 2, 3), config.settings)
+    a = Level1Env(_sim(), config, 11, episode=episode, explosive_tables=_tables())
+    b = Level1Env(_sim(), config, 11, episode=episode, explosive_tables=_tables(), play_seed=99)
+    assert a.batch.paths == b.batch.paths
+    assert not np.array_equal(a.batch.keys, b.batch.keys)
+    c = Level1Env(_sim(), config, 12, episode=episode, explosive_tables=_tables())
+    assert not np.array_equal(a.batch.keys, c.batch.keys)
+
+
+def test_each_seat_is_played_once_for_each_replicate() -> None:
+    pairs = sv.play_pairs(
+        _regions(),
+        CONFIG,
+        policy_factory(_params(), AreaNet()),
+        scripted_benchmark,
+        AreaNet(),
+        _params(),
+        kit=CONFIG.kit,
+        setups=1,
+        seed=5,
+        replicates=2,
+        tables_for=lambda _m: _tables(),
+    )
+    (pair,) = pairs
+    assert len(pair.values_first) == len(pair.values_second) == len(pair.scores_first) == len(pair.scores_second) == 2
 
 
 def test_a_region_with_fewer_than_three_setups_is_refused() -> None:
@@ -128,9 +172,15 @@ def test_a_region_with_fewer_than_three_setups_is_refused() -> None:
 
 
 def test_more_than_one_kit_adds_a_breakdown_by_kit() -> None:
-    document = _measure(3, kits=[sv.parse_kit("frag=1"), sv.parse_kit("frag=1,smoke=1")], replicates=1)
-    assert sorted(document["by_kit"]) == ["frag=1", "frag=1,smoke=1"]
-    assert all(v["pairs"] == 6 for v in document["by_kit"].values())
+    def pair(kit: str, v: float) -> sv.Pair:
+        return sv.Pair("r", sv.parse_kit(kit), ("take", "hold"), (v,), (-v,), (0.5 + v,), (0.5 - v,))
+
+    pairs = [pair("frag=1", v) for v in (0.1, 0.2, 0.3)] + [pair("frag=1,smoke=1", v) for v in (0.1, 0.2)]
+    document = sv.report(pairs, seed=1, setups_per_region=5, replicates=1, checkpoint="c", config=CONFIG, skill="mid")
+    assert {k: v["pairs"] for k, v in document["by_kit"].items()} == {"frag=1": 3, "frag=1,smoke=1": 2}
+    assert "by_kit" not in sv.report(
+        pairs[:3], seed=1, setups_per_region=3, replicates=1, checkpoint="c", config=CONFIG, skill="mid"
+    )
 
 
 def _pair(goals: tuple[str, str], value: float, results: tuple[float, ...]) -> sv.Pair:
@@ -181,6 +231,8 @@ def test_a_value_that_only_reads_the_goal_shows_in_the_goal_breakdown() -> None:
     low, high = document["all"]["r_interval"]
     assert low < document["all"]["r"] < high
     assert high - low > 0.01
+    # With the goal pairs' means taken out, the value says nothing about the result.
+    assert document["within_goals"]["r_squared"] < 0.2
     inside = document["by_goals"]["take vs hold"]["r_squared"]
     assert inside is not None
     assert inside < 0.2
@@ -188,7 +240,7 @@ def test_a_value_that_only_reads_the_goal_shows_in_the_goal_breakdown() -> None:
 
 def test_the_same_inputs_give_the_same_bytes() -> None:
     first = sv.report_bytes(_cached(3, 5))
-    assert first == sv.report_bytes(_measure(3, seed=5))
+    assert first == sv.report_bytes(_measure(3, seed=5, replicates=1))
     json.loads(first)
 
 
@@ -200,7 +252,7 @@ def test_the_value_is_read_from_the_learner_seat_in_each_game() -> None:
     """Different weights give different step-0 values, so the report reads the network, not a constant."""
     other = jax.tree.map(lambda x: x + 0.5, _params())
     a = _cached(3, 5)["pairs"]
-    b = _measure(3, seed=5, params=other)["pairs"]
+    b = _measure(3, seed=5, replicates=1, params=other)["pairs"]
     assert [p["values_first_seat"] for p in a] != [p["values_first_seat"] for p in b]
 
 
@@ -213,7 +265,7 @@ def test_a_bad_kit_is_refused() -> None:
 
 def test_each_games_value_is_the_critic_on_the_learners_own_first_observation() -> None:
     config = replace(CONFIG, opponents="goals")
-    sim_map, _, seed = group_inputs(_regions(), config, 0, 5)
+    sim_map, _, seed = sv.setup_inputs(_regions(), config, 0, 5)
     learners, opponents = config.team_sizes()
     net = AreaNet()
     expected = []

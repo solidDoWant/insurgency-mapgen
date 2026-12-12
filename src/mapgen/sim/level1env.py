@@ -51,7 +51,7 @@ from mapgen.sim.enemyevents import EnemyEvents
 from mapgen.sim.explosive_use import EYE_HEIGHT
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage
-from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam
+from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam, round_keys
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxmotor import IntentArrays, command, idle_intents
 from mapgen.sim.jaxsightmemory import NEVER, JaxSightMemory
@@ -511,7 +511,11 @@ class Level1Env:
         level0: Callable[[IntentArrays], TeamOrders] | None = None,
         episode: Level1Episode | None = None,
         block_enemies: bool = False,
+        play_seed: int | None = None,
     ) -> None:
+        """`play_seed` replaces the seed of what happens during the rounds (the round keys of the level-1 and
+        level-0 skills, the enemy-event draws), while `seed` still decides the starts. Two envs with the same
+        `seed` and `episode` and different `play_seed` begin from the same starts."""
         features = config.stage.features
         if not sim_map.areas:
             raise Level1EnvError(f"map {sim_map.map_name!r} has no areas")
@@ -578,6 +582,9 @@ class Level1Env:
             # Every area is a spawn zone here (bots respawn anywhere), so no zone exempts a player.
             spawn_exemption=False,
         )
+        if play_seed is not None:
+            self.batch.keys = round_keys(play_seed, first_round, config.rounds)
+            self.seed = play_seed
         self._ticks = max(1, round(DECISION_STEP / TICK))
         self._players = np.flatnonzero(self.batch.team == LEARNER_TEAM)
         self._history: list[_Snapshot] = []
