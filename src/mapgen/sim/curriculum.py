@@ -113,6 +113,8 @@ class ExamRule:
     unused: bool = False
     # The fewest episodes the exam needs for the rule to be judged (at least one).
     min_count: int = 1
+    # True: a rule with too few episodes keeps the stage from passing (it is still reported as not measured).
+    required: bool = False
 
     def measured(self, exam: Mapping[str, Any]) -> bool:
         """False when the rule has a `count_key` and the exam's policy entry has too few such episodes."""
@@ -309,6 +311,21 @@ class StageDeclaration:
         """The metric keys of the rules the exam has no episodes for, sorted: these rules are not judged."""
         return sorted(rule.metric for rule in self.rules if not rule.unused and not rule.measured(exam))
 
+    def unmeasured_required(self, exam: Mapping[str, Any]) -> list[str]:
+        """The metric keys of the required rules the exam has too few episodes for, sorted: the stage cannot pass."""
+        return sorted(r.metric for r in self.rules if r.required and not r.unused and not r.measured(exam))
+
+    def unmeasured_required_reasons(self, exam: Mapping[str, Any]) -> list[str]:
+        """Why the stage cannot pass for want of episodes, one text per kind, such as
+        `not enough ladder episodes (11 of 64)`; empty when no required rule lacks episodes."""
+        reasons: dict[str, str] = {}
+        for rule in self.rules:
+            if rule.required and not rule.unused and not rule.measured(exam) and rule.count_key:
+                kind = rule.count_key.removeprefix("episodes_")
+                have = exam_score(exam, rule.split, "policy", rule.count_key) or 0
+                reasons[kind] = f"not enough {kind} episodes ({int(have)} of {rule.min_count})"
+        return [reasons[k] for k in sorted(reasons)]
+
     def not_used(self) -> list[str]:
         """The metric keys of the rules no map of the stage can judge, sorted."""
         return sorted(rule.metric for rule in self.rules if rule.unused)
@@ -344,7 +361,13 @@ class StageDeclaration:
         An exam that was judged at fixed urgencies must also meet every pass rule at each of them."""
         margin = self.margin(exam, warm)
         at_each = all(m is not None and m >= -PASS_TOLERANCE for m in self.urgency_margins(exam, warm).values())
-        return margin is not None and margin >= -PASS_TOLERANCE and at_each and self.learned(exam, warm)
+        return (
+            margin is not None
+            and margin >= -PASS_TOLERANCE
+            and at_each
+            and not self.unmeasured_required(exam)
+            and self.learned(exam, warm)
+        )
 
     def rule_results(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> list[dict[str, Any]]:
         """The verdict of each rule on the exam, in the declared order: what `passes` decides, rule by rule.
@@ -361,6 +384,8 @@ class StageDeclaration:
                 entry["status"] = "not_used"
             elif not rule.measured(exam):
                 entry["status"] = "not_measured"
+                if rule.required:
+                    entry["required"] = True
             else:
                 achieved, tie = rule.assess(by_key, exam, warm)
                 flaw = rule.benchmark_flaw(by_key, exam) if rule.gate else None
@@ -397,6 +422,9 @@ class StageDeclaration:
                     "gate": r.gate,
                     "unused": r.unused,
                     "text": r.describe(by_key),
+                    # Only a rule with a floor above one episode, or one that blocks the pass, writes these keys.
+                    **({"min_count": r.min_count} if r.min_count > 1 else {}),
+                    **({"required": True} if r.required else {}),
                 }
                 for r in self.rules
             ],
@@ -481,10 +509,10 @@ _MOVEMENT_METRICS: Final = tuple(
     )
 )
 # The stock maps have no ladder and the generator places none, so the ladder rules do not gate level 0 unless
-# ladder training is on (`Level0Config.ladder_training`); then they are ordinary rules that need `MIN_EPISODES`
-# episodes of the kind.
+# ladder training is on (`Level0Config.ladder_training`); then they are ordinary rules that need
+# `LADDER_MIN_EPISODES` episodes of the kind: a ladder rate on a handful of episodes is inside the noise band.
 UNUSED_TERRAIN_KINDS: Final = ("ladder",)
-MIN_EPISODES: Final = 4  # a kind with fewer episodes cannot be judged
+LADDER_MIN_EPISODES: Final = 64  # the same for a ladder kind, which the exam samples on purpose (`movementexam`)
 
 
 def _movement_rules(ladder_training: bool) -> tuple[ExamRule, ...]:
@@ -499,7 +527,8 @@ def _movement_rules(ladder_training: bool) -> tuple[ExamRule, ...]:
             count_key=f"episodes_{kind}",
             gate=not unused(kind),
             unused=unused(kind),
-            min_count=MIN_EPISODES if kind in UNUSED_TERRAIN_KINDS else 1,
+            min_count=LADDER_MIN_EPISODES if kind in UNUSED_TERRAIN_KINDS and ladder_training else 1,
+            required=kind in UNUSED_TERRAIN_KINDS and ladder_training,
         )
         for kind in TERRAIN_KINDS
         for name, margin in (("reach_rate", -REACH_MARGIN), ("time", -TIME_MARGIN), ("fall_rate", -FALL_MARGIN))

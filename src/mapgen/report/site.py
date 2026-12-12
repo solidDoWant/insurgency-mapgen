@@ -281,8 +281,18 @@ def _check(
         if rule.get("unused"):
             results.append({"rule": rule, "got": None, "ref": None, "achieved": None, "ok": True, "not_used": key})
             continue
-        if count_key is not None and not (_score(exam, split, "policy", count_key) or 0) > 0:
-            results.append({"rule": rule, "got": None, "ref": None, "achieved": None, "ok": True, "not_measured": key})
+        floor = max(1, int(rule.get("min_count", 1)))
+        if count_key is not None and not (_score(exam, split, "policy", count_key) or 0) >= floor:
+            results.append(
+                {
+                    "rule": rule,
+                    "got": None,
+                    "ref": None,
+                    "achieved": None,
+                    "ok": not rule.get("required"),
+                    "not_measured": key,
+                }
+            )
             continue
         got = _score(exam, split, "policy", key)
         if rule["reference"] == "scripted":
@@ -805,8 +815,8 @@ def _rules_table(checks: list[dict[str, Any]], step: int) -> str:
         if c.get("not_measured"):
             rows.append(
                 f'<tr><td class="rule">{escape(c["rule"]["text"])}</td><td class="num"></td><td class="num"></td>'
-                '<td class="mcell"></td><td><span class="pill">'
-                f"not measured: {escape(c['not_measured'])}</span></td></tr>"
+                f'<td class="mcell"></td><td><span class="pill{"" if c["ok"] else " no"}">'
+                f"{'' if c['ok'] else '✘ blocks the pass, '}not measured: {escape(c['not_measured'])}</span></td></tr>"
             )
             continue
         # A rule against a fixed value has no reference measurement: its reference is the value itself.
@@ -840,7 +850,8 @@ def _rules_table(checks: list[dict[str, Any]], step: int) -> str:
             '<div class="unused"><p>Not used at level 0 (no ladders on the stock maps). '
             f"These rules are not counted above.</p><ul>{items}</ul></div>"
         )
-    state = "no" if holds + unmeasured < total else ("warn" if unmeasured else "ok")
+    blocked = any(c.get("not_measured") and not c["ok"] for c in counted)
+    state = "no" if holds + unmeasured < total or blocked else ("warn" if unmeasured else "ok")
     return (
         f'<div class="panel"><div class="verdict"><span class="score {state}">'
         f"{summary}</span><span>{tail}</span>"

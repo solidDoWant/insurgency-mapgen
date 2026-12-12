@@ -13,7 +13,7 @@ import pytest
 
 from mapgen.cli import main
 from mapgen.report import live, site
-from mapgen.sim import aimexam, curriculum_trainer, movementexam
+from mapgen.sim import aimexam, curriculum_trainer
 from mapgen.sim.curriculum import (
     CURRICULUM,
     LEVEL0_AIM,
@@ -145,6 +145,32 @@ def test_a_stage_that_passes_and_stays_inside_the_spread_advances_from_its_best_
     assert entry["result"] == "passed, plateaued"
     assert entry["best_checkpoint"] == 8
     assert two.starts == [checkpoint_path(tmp_path, 8).read_bytes()]
+
+
+@dataclass
+class FewEpisodes(Synthetic):
+    """A stage that scores well but plays 3 episodes of a kind its required rule needs 5 of."""
+
+    def exam(self, state: Any) -> dict[str, Any]:
+        exam = super().exam(state)
+        exam["holdout"]["policy"]["episodes_rare"] = 3.0
+        return exam
+
+
+def test_a_stage_blocked_by_too_few_episodes_of_a_required_rule_says_so(tmp_path: Path) -> None:
+    stage = replace(
+        _stage("one"),
+        rules=(
+            ExamRule("score", "value", THRESHOLD),
+            ExamRule("score", "value", THRESHOLD, count_key="episodes_rare", min_count=5, required=True),
+        ),
+    )
+    CurriculumTrainer(
+        tmp_path, {"one": FewEpisodes([0.9, 0.9, 0.9, 0.9, 0.9])}, stages=(stage,), checkpoint_every=EVERY
+    ).run()
+    entry = _status(tmp_path)["one"]
+    assert entry["state"] == "failed"
+    assert entry["result"].endswith("not enough rare episodes (3 of 5)")
 
 
 def test_a_spread_one_step_too_wide_is_not_a_plateau(tmp_path: Path) -> None:
@@ -309,7 +335,7 @@ def test_movement_rules_for_a_terrain_kind_without_episodes_are_not_measured_rat
 def test_ladder_rules_are_not_used_on_the_stock_maps_and_never_gate_the_movement_stage() -> None:
     kinds = ("flat", "slope", "stairs", "drop", "ladder")
     good = {f"{n}_{k}": v for k in kinds for n, v in (("reach_rate", 0.9), ("time", 3.0), ("fall_rate", 0.0))}
-    good.update({f"episodes_{k}": 10.0 for k in kinds})
+    good.update({f"episodes_{k}": 64.0 for k in kinds})
     bad = {**good, "reach_rate_ladder": 0.0, "time_ladder": 9.0, "fall_rate_ladder": 1.0}
     exam = {
         "holdout": {"policy": bad, "scripted": dict(good)},
@@ -1058,10 +1084,10 @@ def test_the_end_stage_command_writes_the_request_file(tmp_path: Path) -> None:
     assert json.loads((tmp_path / END_STAGE_NAME).read_text(encoding="utf-8")) == {"stage": "aim"}
 
 
-def _ladder_exam(ladder: dict[str, float], episodes: float = 10.0) -> dict[str, Any]:
+def _ladder_exam(ladder: dict[str, float], episodes: float = 64.0) -> dict[str, Any]:
     kinds = ("flat", "slope", "stairs", "drop", "ladder")
     good = {f"{n}_{k}": v for k in kinds for n, v in (("reach_rate", 0.9), ("time", 3.0), ("fall_rate", 0.0))}
-    good.update({f"episodes_{k}": 10.0 for k in kinds})
+    good.update({f"episodes_{k}": 64.0 for k in kinds})
     policy = {**good, **ladder, "episodes_ladder": episodes}
     return {
         "holdout": {"policy": policy, "scripted": dict(good)},
@@ -1084,25 +1110,51 @@ def test_ladder_training_passes_a_policy_at_parity_on_ladders() -> None:
     assert stage.passes(_ladder_exam({}), _LADDER_WARM)
 
 
+def test_ladder_rules_with_too_few_episodes_do_not_block_the_stage_without_ladder_training() -> None:
+    stage = movement_stage()
+    assert stage.unmeasured_required(_ladder_exam({}, episodes=3.0)) == []
+    assert stage.passes(_ladder_exam({"reach_rate_ladder": 0.0}, episodes=3.0), _LADDER_WARM)
+
+
+def _rule_json(stage: StageDeclaration) -> list[dict[str, Any]]:
+    rules: Any = stage.as_json()["rules"]
+    return list(rules)
+
+
+def test_a_stage_without_ladder_training_writes_no_ladder_floor_keys() -> None:
+    stage = movement_stage()
+    exam = _ladder_exam({}, episodes=0.0)
+    exam["holdout"]["policy"]["episodes_stairs"] = 0.0
+    for entry in stage.rule_results(exam, _LADDER_WARM):
+        assert "required" not in entry
+    assert all("min_count" not in r and "required" not in r for r in _rule_json(stage))
+
+
+def test_ladder_training_names_the_missing_ladder_episodes() -> None:
+    stage = movement_stage(ladder_training=True)
+    exam = _ladder_exam({}, episodes=11.0)
+    assert stage.unmeasured_required_reasons(exam) == ["not enough ladder episodes (11 of 64)"]
+    assert stage.unmeasured_required_reasons(_ladder_exam({}, episodes=64.0)) == []
+    results = stage.rule_results(exam, _LADDER_WARM)
+    assert [r["required"] for r in results if r["status"] == "not_measured"] == [True] * 3
+    assert {r["min_count"] for r in _rule_json(stage) if "min_count" in r} == {64}
+
+
 def test_ladder_training_leaves_a_ladder_with_too_few_episodes_not_measured() -> None:
     stage = movement_stage(ladder_training=True)
     bad = {"reach_rate_ladder": 0.0}
-    assert stage.not_measured(_ladder_exam(bad, episodes=3.0)) == [
+    assert stage.not_measured(_ladder_exam(bad, episodes=63.0)) == [
         "fall_rate_ladder",
         "reach_rate_ladder",
         "time_ladder",
     ]
-    assert stage.passes(_ladder_exam(bad, episodes=3.0), _LADDER_WARM)
-    assert stage.not_measured(_ladder_exam(bad, episodes=4.0)) == []
-    assert not stage.passes(_ladder_exam(bad, episodes=4.0), _LADDER_WARM)
-
-
-def test_ladder_pass_verdict_follows_the_switch() -> None:
-    exam = _ladder_exam({"reach_rate_ladder": 0.0})
-    policy, scripted = exam["holdout"]["policy"], exam["holdout"]["scripted"]
-    assert "ladder" not in movementexam.passes(policy, scripted)
-    assert movementexam.passes(policy, scripted, ladder_training=True)["ladder"] is False
-    assert movementexam.passes(scripted, scripted, ladder_training=True)["ladder"] is True
+    assert stage.unmeasured_required(_ladder_exam(bad, episodes=63.0)) == stage.not_measured(
+        _ladder_exam(bad, episodes=63.0)
+    )
+    assert not stage.passes(_ladder_exam({}, episodes=63.0), _LADDER_WARM)
+    assert stage.passes(_ladder_exam({}, episodes=64.0), _LADDER_WARM)
+    assert stage.not_measured(_ladder_exam(bad, episodes=64.0)) == []
+    assert not stage.passes(_ladder_exam(bad, episodes=64.0), _LADDER_WARM)
 
 
 @dataclass

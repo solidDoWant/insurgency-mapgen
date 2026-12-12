@@ -884,6 +884,11 @@ class CurriculumTrainer:
         elif self.advance_on_fail and result.best is not None:
             entry["retention"] = self._retention(decl, result.best)
         self._label(entry, result, result.collapsed)
+        if not result.advances and result.best is not None:
+            best_exam_at = next((e for e in exams if int(e["step"]) == result.best), None)
+            reasons = [] if best_exam_at is None else decl.unmeasured_required_reasons(best_exam_at)
+            if reasons:
+                entry["result"] += ", " + ", ".join(reasons)
         return result
 
     def _judge(
