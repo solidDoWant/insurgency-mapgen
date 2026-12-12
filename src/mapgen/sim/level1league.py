@@ -12,6 +12,7 @@ its own frozen benchmark and pool.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -71,6 +72,7 @@ def run_league_training(  # noqa: PLR0917
     start: int = 0,
     checkpoint_params: Mapping[str, Any] | None = None,
     after_iteration: Callable[[int, Mapping[str, Any]], None] | None = None,
+    stop: threading.Event | None = None,
 ) -> list[EpisodeResult]:
     """Play the training episodes of `iterations` iterations against the league; write `exams/league.json`.
 
@@ -82,7 +84,8 @@ def run_league_training(  # noqa: PLR0917
 
     A run that restarts passes the `league` it saved, the first iteration still to play (`start`) and the parameters of
     the checkpoints in its pool (`checkpoint_params`). `after_iteration(iteration, checkpoint_params)` runs at the end
-    of every iteration, once the league is up to date, so a caller can save what it needs to restart."""
+    of every iteration, once the league is up to date, so a caller can save what it needs to restart. `stop` is checked before each iteration: once set, the run
+    returns with the iterations played so far."""
     if iterations < 1 or episodes_per_iteration < 1 or checkpoint_every < 1:
         raise LeagueError("iterations, episodes_per_iteration and checkpoint_every must each be at least 1")
     frozen: dict[str, PolicyFactory] = dict(members)
@@ -90,6 +93,8 @@ def run_league_training(  # noqa: PLR0917
     frozen.update({name: build(p) for name, p in pool.items()})
     results: list[EpisodeResult] = []
     for iteration in range(start, iterations):
+        if stop is not None and stop.is_set():
+            break
         params = learner(iteration)
         current = build(params)
         points: dict[str, float] = {}

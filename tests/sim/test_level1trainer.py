@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import functools
 import json
+import os
+import threading
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -24,6 +27,9 @@ from mapgen.sim.level1trainer import (
     Level1TrainConfig,
     Level1TrainError,
     Step,
+    _flatten,
+    _pad,
+    _ppo_loss,
     _returns,
     _Trainer,
     _update,
@@ -31,6 +37,7 @@ from mapgen.sim.level1trainer import (
     param_bytes,
     policy_factory,
     train,
+    write_atomic,
 )
 from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
@@ -206,3 +213,100 @@ def test_a_stream_of_returns_ends_where_the_learner_dies() -> None:
     reward = np.array([[1.0], [1.0], [5.0], [5.0]], np.float32)
     got = _returns(steps, reward, 0.5)[:, 0, 0]
     np.testing.assert_allclose(got, [1.5, 1.0, 0.0, 0.0])
+
+
+class _StopAfter(threading.Event):
+    """A stop event that reads as set from its `after`-th check on, so a test stops a run at a chosen point."""
+
+    def __init__(self, after: int) -> None:
+        super().__init__()
+        self.after, self.checks = after, 0
+
+    def is_set(self) -> bool:
+        self.checks += 1
+        return self.checks > self.after
+
+
+RUN_FILES = [
+    "checkpoints/warm_start.msgpack",
+    "checkpoints/level1-00001.msgpack",
+    "checkpoints/level1-00002.msgpack",
+    "exams/league.json",
+    "metrics.jsonl",
+    "resume.msgpack",
+    "level1_train.json",
+]
+
+
+def _stop_then_resume(tmp_path: Path, after: int) -> None:
+    stopped = train([_sim()], LEVEL1, CONFIG, tmp_path, tables_for=lambda _m: _tables(), stop=_StopAfter(after))
+    assert stopped.stopped
+    done = train([_sim()], LEVEL1, CONFIG, tmp_path, tables_for=lambda _m: _tables(), resume=True)
+    assert not done.stopped
+
+
+@pytest.mark.parametrize(
+    "after", [0, 12, CONFIG.bc_epochs + 1], ids=["warm-start-start", "warm-start-mid", "between-iterations"]
+)
+def test_a_run_stopped_and_resumed_ends_in_the_state_of_an_unbroken_run(
+    runs: tuple[Path, Path], tmp_path: Path, after: int
+) -> None:
+    _stop_then_resume(tmp_path, after)
+    for name in RUN_FILES:
+        assert (tmp_path / name).read_bytes() == (runs[0] / name).read_bytes(), name
+
+
+def test_a_resume_after_the_warm_start_does_not_clone_again(
+    runs: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    train([_sim()], LEVEL1, CONFIG, tmp_path, tables_for=lambda _m: _tables(), stop=_StopAfter(CONFIG.bc_epochs + 1))
+
+    def refuse(*_args: Any, **_kwargs: Any) -> bool:
+        raise AssertionError("the warm start was played again")
+
+    monkeypatch.setattr(_Trainer, "warm_start", refuse)
+    train([_sim()], LEVEL1, CONFIG, tmp_path, tables_for=lambda _m: _tables(), resume=True)
+    assert (tmp_path / "resume.msgpack").read_bytes() == (runs[0] / "resume.msgpack").read_bytes()
+
+
+def test_the_resume_file_is_written_only_every_checkpoint_interval(tmp_path: Path) -> None:
+    config = replace(CONFIG, iterations=3, checkpoint_every=2)
+    seen: list[bool] = []
+    real = _Trainer.finish_iteration
+
+    def watch(self: _Trainer, league: Any, iteration: int, pool: Any) -> None:
+        real(self, league, iteration, pool)
+        seen.append((tmp_path / "resume.msgpack").exists())
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(_Trainer, "finish_iteration", watch)
+        train([_sim()], LEVEL1, config, tmp_path, tables_for=lambda _m: _tables())
+    assert seen == [False, True, True]
+
+
+def test_a_write_that_fails_leaves_the_old_file_whole(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    target = tmp_path / "checkpoints" / "x.msgpack"
+    write_atomic(target, b"old")
+
+    def broken(*_args: Any) -> None:
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(os, "replace", broken)
+    with pytest.raises(OSError, match="disk gone"):
+        write_atomic(target, b"new content")
+    assert target.read_bytes() == b"old"
+
+
+def test_padding_rows_change_neither_the_loss_nor_the_gradients() -> None:
+    trainer = _Trainer(CONFIG, LEVEL1, None, AreaNet())
+    raw = _flatten(_synthetic_batch(5))
+    params = trainer.net.init(jax.random.PRNGKey(0), raw.areas[:1], raw.mask[:1], raw.flat[:1])
+    optimizer = trainer.optimizer
+    outs = []
+    for batch in (raw, _pad(raw, 64)):
+        assert batch.valid.shape[0] == (10 if batch is raw else 64)
+        jb = Batch(*(jnp.asarray(x) for x in batch))
+        _, _, logged = _update(trainer.net, _ppo_loss, optimizer, CONFIG, params, optimizer.init(params), jb)
+        outs.append(logged)
+    for key in ("loss", "grad_norm", "policy_loss", "value_loss", "entropy"):
+        np.testing.assert_allclose(outs[0][key], outs[1][key], rtol=1e-5, atol=1e-6, err_msg=key)
