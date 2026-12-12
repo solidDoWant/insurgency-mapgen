@@ -930,3 +930,21 @@ def test_a_kept_simulator_map_from_an_older_build_does_not_match_the_stamp(tmp_p
     older = {k: v for k, v in stamp.items() if k != "build"}
     assert stamp != older
     assert stamp["build"] == BUILD_REVISION
+
+
+def test_a_cut_off_stage_names_the_blocked_links_its_shortest_walk_needs(caplog: pytest.LogCaptureFixture) -> None:
+    source = _yard("yard_coop")
+    assert source.mesh is not None
+    spawn = SimZone("spawn", 2, (), (0,))
+    objective = SimObjective("cache", (0.0, 0.0, 0.0), (5,))
+    sim = replace(source.sim, stages=(SimStage(0, objective, spawn, None),))
+    with caplog.at_level("WARNING", logger="mapgen.sim.hullroutes"):
+        checked = with_hull_links(sim, source.mesh)
+    gaps = hullroutes.cut_off_gaps(checked, 0)
+    assert gaps
+    assert all(link in checked.blocked_links for link in gaps)
+    assert gaps[-1][1] == 5
+    named = [r.getMessage() for r in caplog.records if "needs the blocked link" in r.getMessage()]
+    assert len(named) == len(gaps)
+    assert named[-1].startswith("yard_coop stage 0: the shortest walk to the objective needs the blocked link")
+    assert hullroutes.cut_off_gaps(sim, 0) == []
