@@ -461,14 +461,14 @@ def _played(policy: Policy, kind: str) -> tuple[Any, Any]:
     return played, config
 
 
-@pytest.mark.parametrize("kind", ["static", "moving"])
-def test_the_stop_and_aim_benchmark_hits_more_in_sight_than_walking_and_firing(kind: str) -> None:
-    walking, config = _played(scripted_policy, kind)
-    stopping, _ = _played(aimexam.stop_and_aim_policy, kind)
-    assert (
-        aimexam.aim_scores(stopping, config)["hit_rate_in_sight"]
-        > aimexam.aim_scores(walking, config)["hit_rate_in_sight"]
-    )
+def test_the_hit_rate_bar_is_the_better_of_stop_and_aim_and_walk_and_fire() -> None:
+    stopping = {"hit_rate_in_sight_static": 0.40, "hit_rate_in_sight_moving": 0.50, "reach_rate_close": 0.9}
+    walking = {"hit_rate_in_sight_static": 0.45, "hit_rate_in_sight_moving": 0.30, "reach_rate_close": 0.1}
+    assert aimexam.hit_rate_benchmark(stopping, walking) == {
+        "hit_rate_in_sight_static": 0.45,
+        "hit_rate_in_sight_moving": 0.50,
+        "reach_rate_close": 0.9,
+    }
 
 
 def test_the_stop_and_aim_benchmark_stops_only_in_sight_and_within_the_slack() -> None:

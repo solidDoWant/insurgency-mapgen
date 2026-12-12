@@ -118,6 +118,16 @@ def stop_and_aim_policy(obs: Observation, key: jax.Array) -> IntentArrays:
     return base._replace(has_move_point=~stop, fire=seen & (error <= cone))
 
 
+def hit_rate_benchmark(stopping: dict[str, Any], walking: dict[str, Any]) -> dict[str, Any]:
+    """The scores of the stop-and-aim benchmark, with each hit rate in sight (`hit_rate_in_sight*`) raised to the
+    walk-and-fire controller's when that is higher. The benchmark stops only within its slack, so the plain walker
+    that fires every step can hit more; a bar below it would be no bar. Reach and the other rules keep the
+    stop-and-aim scores."""
+    return {
+        k: max(v, walking[k]) if k.startswith("hit_rate_in_sight") and k in walking else v for k, v in stopping.items()
+    }
+
+
 def aim_config(training: Level0Config) -> Level0Config:
     """The training configuration with the reward of the aim stage (the training weights of its terms,
     `curriculum.STAGE_REWARD_TERMS`; the path term at least the movement stage's default when they name none) and
