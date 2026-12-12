@@ -369,6 +369,8 @@ class TrainConfig(BaseModel):
     # Let the bot crouch (`Level0Config.crouch`): the network gets the `LEAN_CHOICES` and `CROUCH_CHOICES` more
     # choices. Off by default.
     crouch: bool = False
+    # Put low cover on the stock-map regions (`Level0Config.low_cover`). Off by default.
+    low_cover: bool = False
     start_rounds: float = Field(default=0.0, ge=0.0, le=1.0)
     checkpoint_every: int = Field(default=50, ge=1)
     log_every: int = Field(default=10, ge=1)
@@ -1060,6 +1062,7 @@ class Trainer:
             episode_loadout=c.episode_loadout,
             target_health=c.episode_loadout,
             crouch=c.crouch,
+            low_cover=c.low_cover,
             start_rounds=c.start_rounds,
         )
 
@@ -1098,6 +1101,7 @@ class Trainer:
             episode_loadout=c.episode_loadout,
             target_health=c.episode_loadout,
             crouch=c.crouch,
+            low_cover=c.low_cover,
             start_rounds=c.start_rounds,
         )
         k_reset, k_play = jax.random.split(jax.random.fold_in(jax.random.key(c.seed + 3), round_))
@@ -1177,6 +1181,7 @@ class Trainer:
             episode_loadout=c.episode_loadout,
             target_health=c.episode_loadout,
             crouch=c.crouch,
+            low_cover=c.low_cover,
             start_rounds=c.start_rounds,
         )
 
