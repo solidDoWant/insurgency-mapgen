@@ -1907,13 +1907,16 @@ class JaxEngagement:
         fired = has & ~core["round_over"]
         crouched = self._crouch_only[core["area_index"]]
         stance = jnp.where(crouched & (self._stance == 0), 1, self._stance)
+        # A learned agent's own aim output wins over the default chest.
+        asked = core.get("aim_request")
+        aim_group = own["aim_group"] if asked is None else jnp.where(asked >= 0, asked, own["aim_group"])
         lost, landed, gained = self._bullets.tick(
             key=key,
             shots=jnp.where(fired, guns["shots"], 0),
             target=target,
             distance=distance,
             stance=stance,
-            aim_group=own["aim_group"],
+            aim_group=aim_group,
             spread_tan=tables.spread_tan,
             blind=blind,
         )
@@ -2154,7 +2157,7 @@ class JaxPolicies:
         stage_rows = (stage_block * rows).astype(np.int32)
         return first, hops, toward[1], toward[2], stage_rows, np.int32(rows), np.int32(start)
 
-    def setup(self, batch: JaxBatch) -> State:
+    def setup(self, batch: JaxBatch) -> State:  # noqa: PLR0915
         g = batch.geometry
         rounds = batch.alive.shape[0]
         self._players = {team: np.flatnonzero(batch.team == team).astype(np.int32) for team in self.teams}
@@ -2212,6 +2215,7 @@ class JaxPolicies:
             own[f"aim_agent.{team}"] = np.full((rounds, p), -1, dtype=np.int32)
             own[f"fire.{team}"] = np.zeros((rounds, p), dtype=bool)
             own[f"reload.{team}"] = np.zeros((rounds, p), dtype=bool)
+            own[f"aim_group.{team}"] = np.full((rounds, p), -1, dtype=np.int32)
             own.update({f"{name}.{team}": np.full((rounds, p), -1, dtype=np.int32) for name in _THROW_FIELDS})
             own[f"event_kind.{team}"] = np.full((rounds, p, EVENT_HISTORY), -1, dtype=np.int32)
             own[f"event_time.{team}"] = np.zeros((rounds, p, EVENT_HISTORY), dtype=np.float32)
@@ -2261,6 +2265,9 @@ class JaxPolicies:
         batch.state["auto_reload"] = np.ones((rounds, agents), dtype=bool)
         batch.state["throw_request_kind"] = np.full((rounds, agents), -1, dtype=np.int32)
         batch.state["throw_request_area"] = np.full((rounds, agents), -1, dtype=np.int32)
+        if any(isinstance(h, JaxEngagement) and h._bullets is not None for h in batch.hooks):
+            # The hit group each learned agent aims at, -1 for a scripted one (the engagement keeps its own).
+            batch.state["aim_request"] = np.full((rounds, agents), -1, dtype=np.int32)
 
     def _events(self, core: State, own: State, tick: Any, team: int) -> State:
         """The team's event histories with this tick's events pushed on the front, as the one-round
@@ -2530,7 +2537,7 @@ class JaxPolicies:
             out.update({f"{_FIRE}{name}.{team}": value for name, value in updated._asdict().items()})
         return out
 
-    def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
+    def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:  # noqa: PLR0915
         decide = tick % self._every == 0
         # Fire is perceived every tick, not only at a decision step, so a burst between two decisions counts.
         fire = self._perceive_fire(batch, core, own, sight=sight, key=key, tick=tick) if self.fire_perception else {}
@@ -2545,6 +2552,7 @@ class JaxPolicies:
         auto = jnp.ones(agents, jnp.bool_)
         throw_kinds = jnp.full(agents, -1, jnp.int32)
         throw_areas = jnp.full(agents, -1, jnp.int32)
+        aims = jnp.full(agents, -1, jnp.int32)
         squared = agent_squared_distances(core["positions"])
         team_keys = jax.random.split(key, len(self.teams))
         for t, team in enumerate(self.teams):
@@ -2583,6 +2591,8 @@ class JaxPolicies:
             if orders.throw_kind is not None and orders.throw_area is not None:
                 throw_kinds = throw_kinds.at[players].set(orders.throw_kind.astype(jnp.int32))
                 throw_areas = throw_areas.at[players].set(orders.throw_area.astype(jnp.int32))
+            if orders.aim_group is not None:
+                aims = aims.at[players].set(orders.aim_group.astype(jnp.int32))
             moves.append(orders.move_area.astype(jnp.int32))
             stays.append((orders.move_area == observed.nav_area) & observed.alive)
         # The teams' orders in agent order, gathered once rather than scattered team by team; an agent of no
@@ -2600,6 +2610,9 @@ class JaxPolicies:
             "throw_request_kind": jnp.where(decide, throw_kinds, -1),
             "throw_request_area": jnp.where(decide, throw_areas, -1),
         }
+        if "aim_request" in core:
+            # An aim stays until the next decision.
+            new_core["aim_request"] = jnp.where(decide, aims, core["aim_request"])
         new_own = jax.tree_util.tree_map(lambda new, old: jnp.where(decide, new, old), new_own, own)
         kept = {name: value for name, value in mates.items() if name.startswith(_MATES)}
         if self.fire_perception and self.position_noise is not None:
