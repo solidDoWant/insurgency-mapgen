@@ -31,6 +31,8 @@ Before a full calibration run, run the smoke test. See [the calibration smoke te
 
 To run the trainer without watching it, see [the unattended trainer page](trainer-restarts.md).
 
+To train level 1 and check its GPU memory, see [the level-1 training page](level1-training.md).
+
 ## The corpus
 
 The corpus is the 13 official checkpoint maps. It is in `/workspace/corpus` on the persistent disk of the VM. The agents can only read it. Set `MAPGEN_CORPUS` to use another directory.
