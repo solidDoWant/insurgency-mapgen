@@ -78,6 +78,7 @@ from mapgen.sim.settings import (
     sample_settings,
 )
 from mapgen.sim.skill_params import SkillParams
+from mapgen.sim.teamchannels import CHANNELS
 
 LEARNER_TEAM, OPPONENT_TEAM = 2, 3
 # The most areas of a route or a room in one goal.
@@ -216,7 +217,7 @@ class Observation(NamedTuple):
     area: Any  # R x L: the nav area id of each learner
     position: Any  # R x L x 3
     sees_enemy: Any  # R x L: the learner sees an enemy now
-    enemies_alive: Any  # R: opponents alive
+    enemies_alive: Any  # R: opponents alive as the scoreboard showed `CHANNELS.count_delay` ago
     goal_kind: Any  # R x L: the standing goal's kind
     goal_area: Any  # R x L: the standing goal's area
     ammo: Any  # R x L: the rounds each learner believes are in its gun, a noisy estimate (0 without combat)
@@ -224,11 +225,11 @@ class Observation(NamedTuple):
     knobs: Any  # L x len(KNOB_NAMES): each learner's level-0 knobs, sampled for the episode
     settings: Any  # len(SETTING_NAMES): the episode's server settings
     # R x L x L: what learner i knows of teammate j, as the HUD and callouts give it; row i = j is the learner
-    # itself and is masked off. The position is relative to learner i.
+    # itself and is masked off. The position is relative to learner i: the place j called out (every
+    # `CHANNELS.position_period`, after `CHANNELS.position_delay`, with noise), 0 before the first callout.
     ally_position: Any  # x 3
     ally_alive: Any
-    ally_goal_kind: Any
-    ally_sees_enemy: Any  # false for a dead teammate
+    ally_sees_enemy: Any  # a sighting that reached the learner `CHANNELS.sighting_delay` ago; false for a dead teammate
     ally_mask: Any
     # R x L x E (E opponents): what learner i last saw of the enemies, newest sighting first. The position is
     # relative to learner i and zero in an empty slot; `enemy_seen_ago` is game seconds and 0 in an empty slot.
@@ -262,6 +263,15 @@ class Observation(NamedTuple):
     # `near + per_range * range + per_second_unseen * seconds since seen`, plus the cover's share. None unless
     # `Level1Config.position_noise` is set, so the observation keeps its fields with the switch off.
     enemy_uncertainty: Any = None
+
+
+class _Snapshot(NamedTuple):
+    """The world at one tick, kept for the team channels: who is alive, where, and who sees an enemy."""
+
+    tick: int
+    alive: Any
+    positions: Any
+    sees: Any
 
 
 class OwnState(NamedTuple):
@@ -309,7 +319,6 @@ class TeamChannels(NamedTuple):
     enemies_alive: Any
     ally_position: Any
     ally_alive: Any
-    ally_goal_kind: Any
     ally_sees_enemy: Any
 
 
@@ -362,7 +371,6 @@ def observe(knowledge: Knowledge) -> Observation:
         settings=known.settings,
         ally_position=team.ally_position,
         ally_alive=team.ally_alive,
-        ally_goal_kind=team.ally_goal_kind,
         ally_sees_enemy=team.ally_sees_enemy,
         ally_mask=known.ally_mask,
         enemy_position=memory.enemy_position,
@@ -533,6 +541,8 @@ class Level1Env:
         )
         self._ticks = max(1, round(DECISION_STEP / TICK))
         self._players = np.flatnonzero(self.batch.team == LEARNER_TEAM)
+        self._history: list[_Snapshot] = []
+        self._record()
 
     @staticmethod
     def _with_spawn_zones(sim: SimMap) -> SimMap:
@@ -599,11 +609,9 @@ class Level1Env:
             magazines = (np.asarray(gun["gun_mags"])[:, players] > 0).sum(axis=-1).astype(np.int32)
         alive = np.asarray(state["alive"])[:, players]
         position = np.asarray(state["positions"])[:, players]
-        goal_kind = np.asarray(own[f"state.{team}.0"])
         count = len(players)
         ally = np.broadcast_to(~np.eye(count, dtype=bool), (rounds, count, count))
         remembered = self._remembered(players, opponents)
-        sees = np.asarray(remembered["enemy_in_sight"]).any(axis=-1) & alive
         rows = self._area_rows(players, alive, remembered)
         return Knowledge(
             own=OwnState(
@@ -635,11 +643,7 @@ class Level1Env:
                 objective_status=jnp.zeros(rounds, jnp.int32),
                 capture_progress=jnp.zeros(rounds, jnp.float32),
                 ally_alive=jnp.asarray(np.broadcast_to(alive[:, None, :], ally.shape) & ally),
-                # Still the teammates' and the enemies' true state, with no channel in between.
-                enemies_alive=jnp.asarray(np.asarray(state["alive"])[:, opponents].sum(axis=1).astype(np.int32)),
-                ally_position=jnp.asarray((position[:, None, :, :] - position[:, :, None, :]) * ally[..., None]),
-                ally_goal_kind=jnp.asarray(np.where(ally, goal_kind[:, None, :], 0)),
-                ally_sees_enemy=jnp.asarray(np.broadcast_to(sees[:, None, :], ally.shape) & ally),
+                **self._team_reading(team, players, alive, position, ally),
             ),
             map=MapKnowledge(
                 time=jnp.full(rounds, self.time, jnp.float32),
@@ -650,6 +654,59 @@ class Level1Env:
             ),
             area_ids=rows["area_ids"],
         )
+
+    def _record(self) -> None:
+        """Keep what the world looked like now, so a team channel can report it later. Old snapshots are dropped
+        once no channel can ask for them."""
+        state, tick = self.batch.state, int(self.batch.tick)
+        memory = self.batch.hook_state[self.batch.hooks.index(self._memory)]
+        team = np.asarray(self.batch.team)
+        seen = np.asarray(memory["last_tick"]) == tick  # R x P x P: player i sees player j now
+        sees = (seen & (team[:, None] != team[None, :])[None]).any(axis=-1)
+        self._history.append(
+            _Snapshot(tick, np.asarray(state["alive"]).copy(), np.asarray(state["positions"]).copy(), sees)
+        )
+        keep = tick - round((CHANNELS.position_period + CHANNELS.position_delay + 1.0) / TICK)
+        self._history = [h for h in self._history if h.tick >= keep or h is self._history[-1]]
+
+    def _snapshot_at(self, tick: int) -> _Snapshot | None:
+        """The newest snapshot taken at or before `tick`; None before the first."""
+        older = [h for h in self._history if h.tick <= tick]
+        return older[-1] if older else None
+
+    def _team_reading(
+        self,
+        team: int,
+        players: np.ndarray[Any, Any],
+        alive: np.ndarray[Any, Any],
+        position: np.ndarray[Any, Any],
+        ally: np.ndarray[Any, Any],
+    ) -> dict[str, Any]:
+        """The teammate and scoreboard channels of `team`'s players, from delayed snapshots, never the live state."""
+        now = int(self.batch.tick)
+        rounds, count = alive.shape
+        # The scoreboard count of the other side, as it stood `count_delay` ago (the first snapshot before any).
+        old = self._snapshot_at(now - round(CHANNELS.count_delay / TICK)) or self._history[0]
+        others = np.asarray(self.batch.team) != self.batch.team[players[0]]
+        enemies = old.alive[:, others].sum(axis=1).astype(np.int32)
+        # A teammate's sighting, as it stood `sighting_delay` ago.
+        told = self._snapshot_at(now - round(CHANNELS.sighting_delay / TICK)) or self._history[0]
+        sees = told.sees[:, players] & told.alive[:, players]
+        sees_enemy = np.broadcast_to(sees[:, None, :], ally.shape) & ally & alive[:, None, :]
+        # The place each teammate called out last: sampled every `position_period`, there after `position_delay`.
+        call = int(np.floor((now * TICK - CHANNELS.position_delay) / CHANNELS.position_period + 1e-9))
+        relative = np.zeros((rounds, count, count, 3), np.float32)
+        sample = self._snapshot_at(round(call * CHANNELS.position_period / TICK)) if call >= 0 else None
+        if sample is not None:
+            rng = np.random.default_rng(np.random.SeedSequence([self.seed, 3, team, call]))
+            noise = CHANNELS.position_sigma * rng.standard_normal(relative.shape)
+            called = sample.positions[:, players][:, None, :, :] + noise
+            relative = ((called - position[:, :, None, :]) * ally[..., None]).astype(np.float32)
+        return {
+            "enemies_alive": jnp.asarray(enemies),
+            "ally_position": jnp.asarray(relative),
+            "ally_sees_enemy": jnp.asarray(sees_enemy),
+        }
 
     def _hit_reading(self, players: np.ndarray[Any, Any]) -> dict[str, Any]:
         """Which side of its view the last blast that struck each of `players` came from, and how long ago."""
@@ -834,6 +891,7 @@ class Level1Env:
             if self.done:
                 break
             self.batch.step()
+        self._record()
         died = alive & ~np.asarray(self.batch.state["alive"])
         mine = self.batch.team == LEARNER_TEAM
         return StepInfo(

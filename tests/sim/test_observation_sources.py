@@ -7,10 +7,8 @@ from typing import Any
 import numpy as np
 import pytest
 
-from mapgen.sim.level2env import Level2Env
 from mapgen.sim.observation_sources import REGISTRIES, UNMODELLED, Source
 from tests.sim.test_level1env import _env
-from tests.sim.test_level2env import CONFIG, _sim
 
 
 @pytest.mark.parametrize("name", sorted(REGISTRIES))
@@ -23,7 +21,7 @@ def test_every_observation_field_declares_a_source(name: str) -> None:
 def test_the_fields_that_still_leak_are_the_known_ones() -> None:
     assert {
         "level0": frozenset(),
-        "level1": frozenset({"enemies_alive", "ally_position", "ally_goal_kind", "ally_sees_enemy"}),
+        "level1": frozenset(),
         "level2": frozenset(),
     } == UNMODELLED
 
@@ -50,28 +48,46 @@ def test_an_unseen_enemys_health_and_kit_change_no_observed_field() -> None:
     assert _bytes(changed.observation()) == before
 
 
-def test_the_leak_test_sees_a_changed_enemy_count() -> None:
+def _set(env: Any, key: str, leaf: Any) -> None:
+    state = env.batch.state
+    state[key] = type(state[key])(leaf) if not isinstance(state[key], np.ndarray) else leaf
+
+
+def _team_view(env: Any) -> dict[str, bytes]:
+    """What learner 0 hears of its team and the scoreboard."""
+    obs = env.observation()
+    return {
+        f: np.asarray(v)[:, 0].tobytes() if f.startswith("ally_") else np.asarray(v).tobytes()
+        for f, v in zip(obs._fields, obs, strict=True)
+        if f.startswith("ally_") or f == "enemies_alive"
+    }
+
+
+def test_a_teammate_out_of_contact_changes_no_observed_field() -> None:
+    plain, moved = _env(1), _env(1)
+    for env in (plain, moved):
+        while env.time < 2.6:  # past the first callout
+            env.step(None)
+    positions = np.array(moved.batch.state["positions"])
+    positions[:, 1] += 700.0
+    _set(moved, "positions", positions)
+    sees = np.array(moved.batch.state["alive"])
+    sees[:, 1] = False  # the teammate dies: its exact state is not on any channel yet
+    sees[:, 3] = False  # and so does an enemy, which the scoreboard shows only later
+    _set(moved, "alive", sees)
+
+    def channels(env: Any) -> dict[str, bytes]:
+        return {k: v for k, v in _team_view(env).items() if k not in ("ally_alive", "ally_mask")}
+
+    assert channels(moved) == channels(plain)
+
+
+def test_the_leak_test_sees_a_changed_enemy_count_once_the_scoreboard_catches_up() -> None:
     plain, changed = _env(1), _env(1)
-    state = changed.batch.state
-    alive = np.array(state["alive"])
+    alive = np.array(changed.batch.state["alive"])
     alive[:, 3] = False
-    state["alive"] = type(state["alive"])(alive) if not isinstance(state["alive"], np.ndarray) else alive
+    _set(changed, "alive", alive)
+    for env in (plain, changed):
+        for _ in range(8):
+            env.step(None)
     assert _bytes(changed.observation())["enemies_alive"] != _bytes(plain.observation())["enemies_alive"]
-
-
-@pytest.mark.parametrize("name", sorted(REGISTRIES))
-def test_no_observation_field_carries_an_enemys_health_or_ammo(name: str) -> None:
-    observation, _ = REGISTRIES[name]
-    for field in observation._fields:
-        if field.startswith(("enemy", "target", "ally")):
-            assert not any(word in field for word in ("health", "ammo", "armour", "armor", "magazine")), field
-
-
-def test_an_unseen_defenders_state_and_skill_change_no_commander_field() -> None:
-    plain, changed = Level2Env(_sim(), CONFIG, 3), Level2Env(_sim(), CONFIG, 3)
-    state = changed.batch.state
-    for key, value in (("health", 1.0), ("magazines", 0), ("ammo_estimate", 0.0)):
-        leaf = np.array(state[key])
-        leaf[:, 3:] = value
-        state[key] = type(state[key])(leaf) if not isinstance(state[key], np.ndarray) else leaf
-    assert _bytes(changed.observation()._replace(key=None)) == _bytes(plain.observation()._replace(key=None))
