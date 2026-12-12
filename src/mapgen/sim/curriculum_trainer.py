@@ -83,7 +83,7 @@ from mapgen.sim.curriculum import (
 )
 from mapgen.sim.heartbeat import Heartbeat, write_bytes_atomic
 from mapgen.sim.jaxcache import compiles_so_far
-from mapgen.sim.trainer import TIMING_NAME, device_usage, release_compiled_memory, trim_heap, write_log_line
+from mapgen.sim.trainer import TIMING_NAME, Trainer, device_usage, release_compiled_memory, trim_heap, write_log_line
 
 CURRICULUM_NAME: Final = "curriculum.json"
 STAGES_NAME: Final = "stages.json"
@@ -665,12 +665,20 @@ class CurriculumTrainer:
             self._log_timing(decl, step, "checkpoint", **parts)
             self._free_after_checkpoint(exams)
             if done:
-                return result, step
+                return self._ended(env, result, step)
             self._after_checkpoint = True
             self._saved += 1
             limit = self.stop_after_checkpoints
             if self.stop.is_set() or (limit is not None and self._saved >= limit):
                 raise _Stopped
+
+    @staticmethod
+    def _ended(env: StageEnvironment, result: StageResult, step: int) -> tuple[StageResult, int]:
+        """The end of a stage, once the replay files it still writes are on disk."""
+        trainer = getattr(env, "trainer", None)
+        if isinstance(trainer, Trainer):
+            trainer.flush_writes()
+        return result, step
 
     def _decide(
         self, decl: StageDeclaration, exams: list[dict[str, Any]], capped: bool, local: int
@@ -765,7 +773,12 @@ class CurriculumTrainer:
         # The record plays the exam again and compiles; it goes before the log line, so the line holds the
         # compiles of its own checkpoint.
         if hasattr(env, "record"):
+            trainer = getattr(env, "trainer", None)
             with _timed(parts, "record_seconds"):
+                if isinstance(trainer, Trainer):
+                    # The files of the last checkpoint are done before this one queues its own.
+                    trainer.flush_writes()
+                    trainer.background_writes = True
                 env.record(state, step, self.run_dir)
         if self.log_every is not None:
             self._log(decl, env, step, local, exam)

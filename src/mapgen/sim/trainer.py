@@ -63,6 +63,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -195,6 +196,10 @@ def trim_heap() -> None:
     gc.collect()
     with contextlib.suppress(OSError, AttributeError):  # not glibc: nothing to return
         ctypes.CDLL("libc.so.6").malloc_trim(0)
+
+
+def _write_document(path: Path, document: dict[str, Any]) -> None:
+    path.write_bytes(dumps(document))
 
 
 class TrainerError(Exception):
@@ -832,6 +837,11 @@ class Trainer:
     def __init__(self, run_dir: Path, config: TrainConfig | None = None, *, lr_decay: int | None = None) -> None:
         """`lr_decay`: the stage's own learning-rate decay length in PPO iterations (None: the config's shared one)."""
         self.run_dir = run_dir
+        # Replay files are encoded and written here when `background_writes` is set (a training run), so the device
+        # keeps training meanwhile; `flush_writes` waits for them.
+        self.background_writes = False
+        self._writer: ThreadPoolExecutor | None = None
+        self._pending: list[Future[None]] = []
         self._scripted = ScriptedReference()
         self.config = config if config is not None else read_config(run_dir / CONFIG_NAME)
         c = self.config
@@ -1549,6 +1559,21 @@ class Trainer:
             "area_ids": sorted(map(int, region.area_ids)),
         }
 
+    def _put(self, path: Path, document: dict[str, Any]) -> None:
+        """Write `document` to `path`: at once, or on the writer thread (the document is not touched again)."""
+        if not self.background_writes:
+            path.write_bytes(dumps(document))
+            return
+        if self._writer is None:
+            self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="replay-writer")
+        self._pending.append(self._writer.submit(_write_document, path, document))
+
+    def flush_writes(self) -> None:
+        """Wait for the queued replay files; the first write error is raised here."""
+        pending, self._pending = self._pending, []
+        for future in pending:
+            future.result()
+
     def _write_replay(self, state: _State, played: level0env.Rollout) -> None:
         folder = self.run_dir / REPLAY_DIR
         folder.mkdir(exist_ok=True)
@@ -1589,7 +1614,7 @@ class Trainer:
             # The summed reward of each episode, the number the player header shows.
             "returns": np.round(np.asarray(played.rewards, np.float64).sum(axis=0), 4).tolist(),
         }
-        (folder / f"step-{state.step:08d}.json").write_bytes(dumps(document))
+        self._put(folder / f"step-{state.step:08d}.json", document)
 
     def _write_light(self, state: _State, played: level0env.Rollout) -> None:
         """One light record per exam episode: the seed, the action code of each bot at each tick and the
@@ -1639,7 +1664,7 @@ class Trainer:
                 **{k: v for k, v in source.items() if k != "area_ids"},
             }
             name = f"step-{state.step:08d}.episode-{episode}{LIGHT_SUFFIX}"
-            (folder / name).write_bytes(dumps(document))
+            self._put(folder / name, document)
 
     def load_params(self, step: int) -> Any:
         """The network parameters of the checkpoint at `step`; `TrainerError` when it is missing or unusable."""
