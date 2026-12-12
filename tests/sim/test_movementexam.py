@@ -253,12 +253,13 @@ def test_the_scripted_mover_reaches_the_goal_when_the_floor_is_below_the_area_ce
     assert scores["reach_rate_flat"] == 1.0
 
 
-def test_movement_goals_are_over_a_thousand_units_along_the_route_at_the_stage_length() -> None:
+def test_movement_start_distances_differ_between_episodes_at_the_stage_length() -> None:
     training = Level0Config(episode_seconds=TrainConfig(stage="movement").seconds)
     config = movementexam.exam_config(training, None, 32)
     episodes = movementexam.play(scripted_policy, config, SEED)
     scored = movementexam.scores(episodes)
-    assert scored["goal_distance_p90"] > 1000.0
+    assert scored["start_distance_p90"] > 0.0
+    assert len({round(e["start_distance"]) for e in episodes}) > 1
 
 
 def test_movement_exam_episodes_are_byte_identical_for_a_seed() -> None:

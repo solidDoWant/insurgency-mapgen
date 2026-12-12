@@ -42,6 +42,10 @@ COLLAPSE_WINDOW: Final = 3  # consecutive exams that must all sit below the best
 COLLAPSE_DROP: Final = 0.1  # how far below the best exam's margin each of those exams must be
 LEVEL0_MIN_EXAMS: Final = 10  # hold-out exams a level-0 stage takes before it may plateau
 STEP_CAP: Final = 1000  # training steps a stage may take, by default
+# A rule against a scripted rate below the floor (or, for a rule that wants a lower rate, above the ceiling)
+# tests nothing: the exam flags it and the rule fails until the benchmark is fixed.
+BENCHMARK_FLOOR: Final = 0.05
+BENCHMARK_CEILING: Final = 0.95
 NOISE_SHARE: Final = 0.05  # a value this share of the best one is never counted as a real change
 NOISE_SIGMAS: Final = 2.0  # how many standard errors (or seed spreads) a drop must exceed to be more than noise
 PASS_TOLERANCE: Final = 1e-9  # a margin this close to 0 passes (float rounding of the exam values)
@@ -114,6 +118,20 @@ class ExamRule:
             return True
         count = exam_score(exam, self.split, "policy", self.count_key)
         return count is not None and count > 0 and count >= self.min_count
+
+    def benchmark_flaw(self, metrics: dict[str, StageMetric], exam: Mapping[str, Any]) -> str | None:
+        """Why the scripted benchmark of a rate rule tests nothing, or None. A rule to beat a rate of almost 0
+        (`higher`) or to stay under a rate of almost 1 (`lower`) is passed by any policy."""
+        if self.reference != "scripted" or "rate" not in self.metric or self.metric not in metrics:
+            return None
+        ref = exam_score(exam, self.split, "scripted", self.metric)
+        if ref is None:
+            return None
+        if metrics[self.metric].better == "higher" and ref < BENCHMARK_FLOOR:
+            return f"{self.metric}: the scripted benchmark {ref:g} is below the floor {BENCHMARK_FLOOR:g}"
+        if metrics[self.metric].better == "lower" and ref > BENCHMARK_CEILING:
+            return f"{self.metric}: the scripted benchmark {ref:g} is above the ceiling {BENCHMARK_CEILING:g}"
+        return None
 
     def describe(self, metrics: dict[str, StageMetric]) -> str:
         metric = metrics[self.metric]
@@ -222,10 +240,19 @@ class StageDeclaration:
     def margin(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> float | None:
         """The smallest margin over the stage's rules: at least 0 when the exam passes. None: no rule, or no value."""
         by_key = {m.key: m for m in self.metrics}
-        found = [rule.achieved(by_key, exam, warm) for rule in self.rules if rule.gate and rule.measured(exam)]
+        gating = [rule for rule in self.rules if rule.gate and rule.measured(exam)]
+        if any(rule.benchmark_flaw(by_key, exam) for rule in gating):
+            return -1.0
+        found = [rule.achieved(by_key, exam, warm) for rule in gating]
         if not found or any(value is None for value in found):
             return None
         return min(value for value in found if value is not None)
+
+    def benchmark_flaws(self, exam: Mapping[str, Any]) -> list[str]:
+        """The gating rules whose scripted benchmark is degenerate (see `ExamRule.benchmark_flaw`), sorted."""
+        by_key = {m.key: m for m in self.metrics}
+        found = (rule.benchmark_flaw(by_key, exam) for rule in self.rules if rule.gate and rule.measured(exam))
+        return sorted(flaw for flaw in found if flaw)
 
     def rank(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> float | None:
         """The exam's score for picking the best checkpoint (the sweep scores a trial with the same number).
