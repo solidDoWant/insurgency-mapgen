@@ -46,7 +46,9 @@ env -0 >"$envfile"
 
 # OOMPolicy=continue: by default systemd stops the whole scope after the first
 # kill, taking this wrapper with it before it can report.
-sudo -n systemd-run --scope -q --unit="$name-$$" \
+# --expand-environment=no: systemd-run would otherwise expand ${...} in the
+# command's own arguments (awk '{print $1}', python -c '...${x}...').
+sudo -n systemd-run --scope -q --expand-environment=no --unit="$name-$$" \
 	-p "MemoryMax=$cap" -p MemorySwapMax=0 -p OOMPolicy=continue \
 	--uid="$(id -u)" --gid="$(id -g)" \
 	-E "RUN_CAPPED_CAP=$cap" -E "RUN_CAPPED_NAME=$name" -E "RUN_CAPPED_ENVFILE=$envfile" -- \

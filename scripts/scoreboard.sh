@@ -35,8 +35,9 @@ for file in docs/acceptance/phase-*.md; do checklist_args+=(--checklist "$file")
 mapfile -t ids < <(./scripts/acceptance-scoreboard.py --pytest-ids "${checklist_args[@]}") || exit 1
 if ((${#ids[@]} > 0)); then
 	echo "scoreboard: running ${#ids[@]} acceptance tests (log: $out/pytest.log)" >&2
-	# -p no:cacheprovider keeps the run from writing .pytest_cache.
-	timeout "${SCOREBOARD_TIMEOUT:-90m}" uv run --locked pytest -m "" -p no:cacheprovider --junitxml="$results/pytest.xml" "${ids[@]}" \
+	# -p no:cacheprovider keeps the run from writing .pytest_cache. The run is memory-capped
+	# (pytest-capped.sh), like every heavy command on the agents' VM.
+	timeout "${SCOREBOARD_TIMEOUT:-90m}" ./scripts/agents/pytest-capped.sh -m "" -p no:cacheprovider --junitxml="$results/pytest.xml" "${ids[@]}" \
 		>"$out/pytest.log" 2>&1
 	status=$?
 	if ((status == 124 || status == 137)); then
