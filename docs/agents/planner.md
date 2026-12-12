@@ -103,6 +103,7 @@ When a bug or cost has a suspected cause (a memory or time figure far off what t
 - Write an issue's first task as "read X and name the cause", with the files to open, not as "measure first".
 - File a measurement (a local run, a CI experiment, a `needs-human` operator run) only to confirm a cause the read found or to choose between candidates it found. Say in the issue what the read found and why it couldn't decide.
 - A code read changes no code, so it is never `status:blocked` behind other work: schedule it now.
+- **Memory cap.** Every Python or benchmark run on the VM goes through `./scripts/agents/pytest-capped.sh` (pytest) or `./scripts/agents/run-capped.sh <command…>` (anything else); never bare `uv run python` or `python` for anything that imports the sim, JAX or the trainer. An uncapped run takes the VM down with every worker.
 
 ## Judgment calls
 
