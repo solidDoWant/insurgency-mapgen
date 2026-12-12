@@ -200,7 +200,7 @@ def test_a_win_rate_over_the_floor_with_a_wide_interval_does_not_beat_the_benchm
 @pytest.mark.xdist_group("level1_self_exam")
 def test_the_exam_reports_observations_without_changing_the_pass_result() -> None:
     report = _load(_self_exam())
-    assert report["schema_version"] == 2
+    assert report["schema_version"] == 3
     assert sorted(report["observations"]) == sorted(level1exam.SETTINGS_SKILLS)
     mid = report["observations"]["mid"]
     assert mid["take_cover"]["not_measured"]
@@ -216,3 +216,31 @@ def test_the_observations_give_the_same_bytes_twice() -> None:
     first = _run(scripted, scripted, scripted, 6, 2)
     assert _load(first)["observations"]
     assert _run(scripted, scripted, scripted, 6, 2) == first
+
+
+def test_the_exam_reports_each_sides_win_share_per_region_and_goal_pair() -> None:
+    scripted = level1exam.scripted_benchmark
+    report = _load(_run(scripted, scripted, scripted, 6, 6))
+    balance = report["setup_balance"][_sim().map_name]
+    assert sorted(balance) == ["leave vs take", "move vs hold", "take vs hold"]
+    for pair, cell in balance.items():
+        goals = pair.split(" vs ")
+        assert sorted(cell) == sorted([*goals, "draw", "rounds"])
+        assert cell["rounds"] == 12
+        assert abs(cell[goals[0]] + cell[goals[1]] + cell["draw"] - 1.0) < 1e-9
+
+
+def test_the_setup_balance_counts_the_side_that_won(monkeypatch: pytest.MonkeyPatch) -> None:
+    def first_goal_wins(*args: Any, **kwargs: Any) -> Any:
+        config = args[1]
+        ones = np.ones(config.rounds)
+        return ones, ones, ones
+
+    monkeypatch.setattr(level1exam, "play_group", first_goal_wins)
+    scripted = level1exam.scripted_benchmark
+    report = _load(_run(scripted, scripted, scripted, 6, 6))
+    cell = report["setup_balance"][_sim().map_name]["take vs hold"]
+    # Each pair is played with either goal first, so a win for whoever is first is an even split.
+    assert cell["take"] == 0.5
+    assert cell["hold"] == 0.5
+    assert cell["draw"] == 0.0

@@ -62,7 +62,7 @@ from mapgen.sim.map import SimMap
 from mapgen.sim.settings import SETTING_RANGES, GameSettings, Level0Knobs
 
 SCHEMA_NAME: Final = "level1_exam"
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
 RESULTS_NAME: Final = "level1_exam.json"
 EXAM_SEED: Final = 20261
 WARM_START_NAME: Final = "warm_start"
@@ -328,6 +328,53 @@ def play_cell(
     }
 
 
+def setup_balance(
+    benchmark: PolicyFactory,
+    regions: Sequence[SimMap],
+    config: Level1Config,
+    *,
+    settings: GameSettings,
+    games: int,
+    seed: int,
+    tables_for: TablesFor = _no_tables,
+) -> dict[str, dict[str, dict[str, float]]]:
+    """How lopsided each setup is: the scripted benchmark on both sides, per region and goal pair.
+
+    The result maps region name to the pair's name (`take vs hold`) to the share of rounds each goal's side won
+    (by goal name) and the share nobody won (`draw`), with the rounds played. Each pair is played with the goals on
+    either team, at least `games` rounds in all. Nothing is filtered: a lopsided setup is only shown.
+    """
+    rounds = config.rounds
+    groups = len(GOALS) * max(1, math.ceil(games / (rounds * len(GOALS))))
+    learners, opponents = config.team_sizes()
+    balance: dict[str, dict[str, dict[str, float]]] = {}
+    for region in sorted(regions, key=lambda m: m.map_name):
+        counts: dict[str, dict[str, float]] = {f"{a} vs {b}": {a: 0.0, b: 0.0, "draw": 0.0} for a, b in GOAL_PAIRS}
+        for group in range(groups):
+            sim_map, tasks, group_seed = group_inputs([region], config, group, seed)
+            knobs = (*skill_knobs("mid", learners, group_seed), *skill_knobs("mid", opponents, group_seed + 1))
+            score, _, _ = play_group(
+                sim_map,
+                config,
+                benchmark,
+                benchmark,
+                tasks,
+                Level1Episode(knobs, settings),
+                group_seed,
+                tables_for(sim_map),
+            )
+            first, second = tasks[0].kind, tasks[1].kind
+            cell = counts[next(k for k in counts if {first, second} == set(k.split(" vs ")))]
+            cell[first] += float((score == 1.0).sum())
+            cell[second] += float((score == 0.0).sum())
+            cell["draw"] += float((score == 0.5).sum())
+        balance[region.map_name] = {
+            pair: {**{k: v / sum(cell.values()) for k, v in cell.items()}, "rounds": sum(cell.values())}
+            for pair, cell in counts.items()
+        }
+    return balance
+
+
 def elo_ratings(
     pool: Mapping[str, PolicyFactory],
     regions: Sequence[SimMap],
@@ -481,6 +528,9 @@ def run(
             CHECKPOINT_NAME: policy,
         }
         ratings = elo_ratings(pool, regions, config, games=elo_games, settings=centre, seed=seed, tables_for=tables_for)
+        balance = setup_balance(
+            benchmark, regions, config, settings=centre, games=elo_games, seed=seed, tables_for=tables_for
+        )
     except Level1EnvError as error:
         raise ExamError(str(error)) from error
     report: dict[str, Any] = {
@@ -495,6 +545,7 @@ def run(
         "cells": cells,
         # Information only: no pass rule reads them.
         "observations": {s: observations(counted[s]) for s in SETTINGS_SKILLS},
+        "setup_balance": balance,
         "sweeps": {
             "points": points,
             "not_swept": dict(sorted(not_swept.items())),
@@ -535,6 +586,7 @@ __all__ = [
     "report_bytes",
     "run",
     "scripted_benchmark",
+    "setup_balance",
     "skill_knobs",
     "sweep_plan",
     "sweep_points",
