@@ -631,3 +631,22 @@ def test_the_exam_return_sums_each_episode_over_its_own_steps_only() -> None:
     np.testing.assert_allclose(trainer.episode_returns(played), [3.0, 70.0])
     whole = level0env.Rollout(None, None, rewards, None)  # type: ignore[arg-type]
     np.testing.assert_allclose(trainer.episode_returns(whole), [15.0, 150.0])
+
+
+def test_samples_played_counts_only_the_last_call_and_adds_up_across_calls(tmp_path: Path) -> None:
+    run = trainer.Trainer(_run_dir(tmp_path, "run"))
+    c = run.config
+    base = jax.random.key(c.seed + 1)
+    start, _, _ = run.train_steps(run._initial(), base, c.bc_steps + 1)  # past cloning, so every step is PPO
+    most = 3 * c.rollout_episodes * run.env.steps
+
+    first, _, _ = run.train_steps(start, base, 3)
+    first_samples = int(run.samples_played)
+    _, _, _ = run.train_steps(first, base, 3)
+    second_samples = int(run.samples_played)
+    run.train_steps(start, base, 6)
+    together = int(run.samples_played)
+
+    assert first_samples + second_samples == together  # a running total would give more
+    assert 0 < first_samples <= most
+    assert 0 < second_samples <= most
