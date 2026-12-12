@@ -12,8 +12,16 @@ import pytest
 
 from mapgen.cli import main
 from mapgen.report import live, site
-from mapgen.sim import aimexam, curriculum_trainer
-from mapgen.sim.curriculum import CURRICULUM, LEVEL0_AIM, LEVEL0_MOVEMENT, ExamRule, StageDeclaration, StageMetric
+from mapgen.sim import aimexam, curriculum_trainer, movementexam
+from mapgen.sim.curriculum import (
+    CURRICULUM,
+    LEVEL0_AIM,
+    LEVEL0_MOVEMENT,
+    ExamRule,
+    StageDeclaration,
+    StageMetric,
+    movement_stage,
+)
 from mapgen.sim.curriculum_trainer import (
     END_STAGE_NAME,
     CurriculumError,
@@ -1019,3 +1027,50 @@ def test_the_stage_page_says_ended_by_request(tmp_path: Path) -> None:
 def test_the_end_stage_command_writes_the_request_file(tmp_path: Path) -> None:
     assert main(["sim", "train", "end-stage", "--run-dir", str(tmp_path), "--stage", "aim"]) == 0
     assert json.loads((tmp_path / END_STAGE_NAME).read_text(encoding="utf-8")) == {"stage": "aim"}
+
+
+def _ladder_exam(ladder: dict[str, float], episodes: float = 10.0) -> dict[str, Any]:
+    kinds = ("flat", "slope", "stairs", "drop", "ladder")
+    good = {f"{n}_{k}": v for k in kinds for n, v in (("reach_rate", 0.9), ("time", 3.0), ("fall_rate", 0.0))}
+    good.update({f"episodes_{k}": 10.0 for k in kinds})
+    policy = {**good, **ladder, "episodes_ladder": episodes}
+    return {
+        "holdout": {"policy": policy, "scripted": dict(good)},
+        "training": {"policy": {"return": -5.0}, "scripted": {}},
+    }
+
+
+_LADDER_WARM = {"training": {"policy": {"return": -9.0}}, "holdout": {"policy": {"time_flat": 4.0}}}
+
+
+def test_ladder_training_fails_a_policy_below_the_scripted_mover_on_ladders() -> None:
+    stage = movement_stage(ladder_training=True)
+    assert stage.not_used() == []
+    for worse in ({"reach_rate_ladder": 0.5}, {"time_ladder": 3.5}, {"fall_rate_ladder": 0.2}):
+        assert not stage.passes(_ladder_exam(worse), _LADDER_WARM)
+
+
+def test_ladder_training_passes_a_policy_at_parity_on_ladders() -> None:
+    stage = movement_stage(ladder_training=True)
+    assert stage.passes(_ladder_exam({}), _LADDER_WARM)
+
+
+def test_ladder_training_leaves_a_ladder_with_too_few_episodes_not_measured() -> None:
+    stage = movement_stage(ladder_training=True)
+    bad = {"reach_rate_ladder": 0.0}
+    assert stage.not_measured(_ladder_exam(bad, episodes=3.0)) == [
+        "fall_rate_ladder",
+        "reach_rate_ladder",
+        "time_ladder",
+    ]
+    assert stage.passes(_ladder_exam(bad, episodes=3.0), _LADDER_WARM)
+    assert stage.not_measured(_ladder_exam(bad, episodes=4.0)) == []
+    assert not stage.passes(_ladder_exam(bad, episodes=4.0), _LADDER_WARM)
+
+
+def test_ladder_pass_verdict_follows_the_switch() -> None:
+    exam = _ladder_exam({"reach_rate_ladder": 0.0})
+    policy, scripted = exam["holdout"]["policy"], exam["holdout"]["scripted"]
+    assert "ladder" not in movementexam.passes(policy, scripted)
+    assert movementexam.passes(policy, scripted, ladder_training=True)["ladder"] is False
+    assert movementexam.passes(scripted, scripted, ladder_training=True)["ladder"] is True

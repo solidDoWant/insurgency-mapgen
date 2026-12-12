@@ -327,6 +327,8 @@ class TrainConfig(BaseModel):
     # Set at most one of the two.
     region_files: str | None = None
     region_count: int = Field(default=64, ge=1)
+    # Judge the ladder rules of the movement stage like the other terrain kinds.
+    ladder_training: bool = False
     # A folder that keeps the sampled regions between starts (the curriculum run sets it to `regions/` in the run
     # folder); a changed source, count, seed or split samples again.
     region_cache: str | None = None
@@ -913,6 +915,7 @@ class Trainer:
             episode_seconds=c.seconds,
             region_sources=self.sources,
             region_count=c.region_count,
+            ladder_training=c.ladder_training,
             region_seed=c.seed,
             # The aim stage trains and examines long range, which the default regions are too small to hold.
             region_radius=LONG_RADIUS if c.stage == "aim" else RADIUS,
