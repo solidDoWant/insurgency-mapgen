@@ -5,11 +5,15 @@ import itertools
 import networkx as nx
 import numpy as np
 
-from mapgen.sim.curriculum import TERRAIN_KINDS
+from mapgen.sim.curriculum import LEVEL0_MOVEMENT, LEVEL0_STAGE, TERRAIN_KINDS
+from mapgen.sim.features import CurriculumStage
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.level0tables import map_tables
 from mapgen.sim.micromaps import LADDER_RISE, is_holdout, micro_map, micro_maps, split
+from mapgen.sim.regions import RegionSource
 from mapgen.sim.terrain import edge_terrain
+from mapgen.sim.trainer import TrainConfig, Trainer
+from tests.sim.test_regions import _line
 
 SIZES = {"corridor": (4, 8, 16), "corner": (4, 8, 16), "rooms": (2, 3)}
 
@@ -59,3 +63,38 @@ def test_the_tables_of_a_ladder_map_keep_the_ladder_as_a_terrain_kind() -> None:
     tables = map_tables(config)
     kinds = {int(k) for k in np.asarray(tables.terrain).ravel() if k >= 0}
     assert TERRAIN_KINDS.index("ladder") in kinds
+
+
+def _region_exam(stage: CurriculumStage, ladder_training: bool) -> list[str]:
+    names = ("a_coop", "b_coop", "c_coop")
+    sources = {n: RegionSource(_line(n), None) for n in names}
+    config = Level0Config(
+        stage=stage,
+        holdout=True,
+        ladder_training=ladder_training,
+        region_sources=sources,
+        region_count=2,
+        held_out=("b_coop",),
+    )
+    return [m.name for m in config.maps()]
+
+
+def test_an_aim_exam_on_regions_gets_no_ladder_maps_with_ladder_training() -> None:
+    assert _region_exam(LEVEL0_STAGE, True) == _region_exam(LEVEL0_STAGE, False)
+    assert not any(n.startswith("ladder") for n in _region_exam(LEVEL0_STAGE, True))
+
+
+def test_the_movement_exam_on_regions_keeps_the_ladder_maps_with_ladder_training() -> None:
+    assert any(n.startswith("ladder") for n in _region_exam(LEVEL0_MOVEMENT.stage, True))
+    assert not any(n.startswith("ladder") for n in _region_exam(LEVEL0_MOVEMENT.stage, False))
+
+
+def test_the_trainer_exam_environment_of_each_stage_names_its_stage() -> None:
+    def env_stage(stage: str) -> str:
+        trainer = object.__new__(Trainer)
+        trainer.config = TrainConfig(stage=stage)  # type: ignore[arg-type]
+        trainer.sources = None
+        return trainer._env(4).stage.name
+
+    assert env_stage("movement") == LEVEL0_MOVEMENT.name
+    assert env_stage("aim") != LEVEL0_MOVEMENT.name
