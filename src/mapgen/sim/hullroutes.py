@@ -802,6 +802,12 @@ def _worker_environment(device: int | None = None) -> Iterator[None]:
                 os.environ[key] = value
 
 
+def _is_device_out_of_memory(error: BaseException) -> bool:
+    """Whether a worker's failure is the accelerator running out of memory (XLA reports `RESOURCE_EXHAUSTED`)."""
+    text = str(error)
+    return "RESOURCE_EXHAUSTED" in text or "Out of memory" in text
+
+
 def with_hull_links_many(
     sources: Mapping[str, tuple[SimMap, CollisionMesh]],
     cache: Path | None = None,
@@ -852,18 +858,28 @@ def with_hull_links_many(
                 pool.submit(functools.partial(_build_links, honour_no_hull=honour), *_job(name)): name for name in order
             }
             failure: BaseException | None = None
+            out_of_memory: list[str] = []
             # Each map is kept as soon as it is built, so a run that fails or is stopped keeps the finished ones.
             for future in as_completed(futures):
                 name = futures[future]
                 try:
                     blocked[name], seconds = future.result()
                 except Exception as error:
-                    failure = failure or error
+                    if _is_device_out_of_memory(error):
+                        out_of_memory.append(name)
+                    else:
+                        failure = failure or error
                     continue
                 setuptiming.record("hull_links_build", seconds, name, process=True)
                 _store_links(sources[name][0], paths[name], stamps[name], blocked[name])
-            if failure is not None:
-                raise failure
+        if failure is not None:
+            raise failure
+        # A map too big for its worker's share of the device is built here, where it has the whole device.
+        for name in sorted(out_of_memory):
+            logger.warning("the worker for %s ran out of device memory; building it in this process", name)
+            with setuptiming.timed("hull_links_build", name):
+                blocked[name] = _blocked_links_and_clear(*sources[name], honour)
+            _store_links(sources[name][0], paths[name], stamps[name], blocked[name])
     else:
         for name in missing:
             with setuptiming.timed("hull_links_build", name):
