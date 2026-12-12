@@ -2786,6 +2786,26 @@ class StagePeakWatchTest(unittest.TestCase):
         self.assertIn(f"{1:040x}"[:10], self.filed[0][1])
 
 
+class SchedulerCodeChangeTest(unittest.TestCase):
+    setUp = SchedulerTest.setUp
+    tearDown = SchedulerTest.tearDown
+
+    def test_change_to_any_helper_module_triggers_restart_check(self):
+        code = self.repo / "code"
+        code.mkdir()
+        (code / "scheduler.py").write_text("a = 1\n")
+        (code / "run_cancel.py").write_text("b = 1\n")
+        self.sched.code_dir = code
+        self.sched.code_hash = self.sched.dir_hash(code)
+        self.assertFalse(self.sched.code_changed())
+        (code / "run_cancel.py").write_text("b = 2\n")
+        self.assertTrue(self.sched.code_changed())
+        (code / "run_cancel.py").write_text("b = 1\n")
+        self.assertFalse(self.sched.code_changed())
+        (code / "new_helper.py").write_text("c = 1\n")
+        self.assertTrue(self.sched.code_changed())
+
+
 class SchedulerMasterGuardTest(unittest.TestCase):
     setUp = SchedulerTest.setUp
     tearDown = SchedulerTest.tearDown

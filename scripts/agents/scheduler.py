@@ -1711,9 +1711,8 @@ class Scheduler:
         self.claude = claude_bin or os.environ.get("SCHED_CLAUDE_BIN") or "claude"
         self.procs: dict = {}  # job id -> Popen (children of this process)
         self.state = self.load_state()
-        self.script_hash = self.file_hash(SCRIPT)
-        self.guard_hash = self.file_hash(GUARD_SCRIPT)
-        self.watch_hash = self.file_hash(WATCH_SCRIPT)
+        self.code_dir = SCRIPT.parent
+        self.code_hash = self.dir_hash(self.code_dir)
         self.once = False
         self.last_plan: Plan | None = None
         self.last_queue: list = []
@@ -1756,6 +1755,18 @@ class Scheduler:
             return hashlib.sha256(path.read_bytes()).hexdigest()
         except OSError:
             return ""
+
+    @classmethod
+    def dir_hash(cls, directory: Path) -> str:
+        """One hash over every module in the directory, so a change to any helper the
+        scheduler imports (not only a named few) is noticed."""
+        digest = hashlib.sha256()
+        for path in sorted(directory.glob("*.py")):
+            digest.update(path.name.encode() + b"\0" + cls.file_hash(path).encode() + b"\0")
+        return digest.hexdigest()
+
+    def code_changed(self) -> bool:
+        return self.dir_hash(self.code_dir) != self.code_hash
 
     def holds(self) -> dict:
         path = self.pm / "holds.json"
@@ -2811,9 +2822,8 @@ class Scheduler:
             if (self.pm / "STOP").exists() and not self.state["running"]:
                 self.event("stop")
                 return 0
-            if self.file_hash(SCRIPT) != self.script_hash or self.file_hash(GUARD_SCRIPT) != self.guard_hash \
-                    or self.file_hash(WATCH_SCRIPT) != self.watch_hash:
-                self.event("restart", why="scheduler.py or master_guard.py changed")
+            if self.code_changed():
+                self.event("restart", why="a scripts/agents module changed")
                 return EXIT_RESTART
             deadline = time.time() + self.cfg["poll_interval_s"]
             while time.time() < deadline and not stop["flag"]:
