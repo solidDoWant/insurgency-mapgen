@@ -152,11 +152,12 @@ RENAMED_METRICS: Final = {"reload_at_a_good_time": "bad_reload_seconds"}
 
 
 def current_names(value: Any) -> Any:
-    """`value` with every old metric key (as a dict key or as a `metric` value) replaced by its current name."""
+    """`value` with every old metric key (as a dict key, or as a `metric` or `key` value) replaced by its current
+    name."""
     if isinstance(value, dict):
         return {
             RENAMED_METRICS.get(k, k): (
-                RENAMED_METRICS.get(v, v) if k == "metric" and isinstance(v, str) else current_names(v)
+                RENAMED_METRICS.get(v, v) if k in {"metric", "key"} and isinstance(v, str) else current_names(v)
             )
             for k, v in value.items()
         }

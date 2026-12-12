@@ -665,11 +665,14 @@ def test_old_metric_key_in_run_files_reads_as_the_current_name(tmp_path: Path) -
                         "train": {"policy": {old: 0.5}},
                         "rules": [{"metric": old, "who": "scripted"}],
                     }
-                ]
+                ],
+                "metrics": [{"key": old, "better": "lower"}],
             }
         ),
         encoding="utf-8",
     )
-    exam = site._json(path, {})["exams"][0]
+    read = site._json(path, {})
+    assert read["metrics"] == [{"key": "bad_reload_seconds", "better": "lower"}]
+    exam = read["exams"][0]
     assert exam["train"]["policy"] == {"bad_reload_seconds": 0.5}
     assert exam["rules"] == [{"metric": "bad_reload_seconds", "who": "scripted"}]
