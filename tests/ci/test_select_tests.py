@@ -185,8 +185,9 @@ def test_a_page_no_test_reads_stays_not_code() -> None:
 
 
 def test_a_pull_request_runs_the_split_stage_test_that_imports_a_changed_module() -> None:
-    # tests/sim/test_grenadeexam.py runs in sim-4 and imports the level-0 environment itself.
-    picked = st.pull_request_selection("sim-4", ["src/mapgen/sim/level0env.py"])
+    # tests/sim/test_grenadeexam.py runs in sim-4 and imports the grenade exam itself. Few tests import that
+    # module, so the pull request time budget keeps the file.
+    picked = st.pull_request_selection("sim-4", ["src/mapgen/sim/grenadeexam.py"])
     assert "tests/sim/test_grenadeexam.py" in picked
     assert all(st._in_stage(f, "sim-4") for f in picked)
 
