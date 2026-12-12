@@ -16,6 +16,8 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.model.nav import NavLadder
+from mapgen.model.objectives import ObjectiveGraph
 from mapgen.sim import hullfield, hullroutes
 from mapgen.sim.hullroutes import cut_off_stages, hull_links_path, with_hull_links
 from mapgen.sim.map import (
@@ -27,11 +29,14 @@ from mapgen.sim.map import (
     SimObjective,
     SimStage,
     SimZone,
+    sim_map_from_parts,
     visibility_matrix,
     write_sim_map,
 )
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, load_exported_sources, write_mesh
+from tests.model.test_navgraph import area as nav_area
+from tests.model.test_navgraph import mesh as nav_mesh
 from tests.sim.test_hull_clip import _box_mesh, _yard
 from tests.sim.test_hullfield import _field
 
@@ -870,3 +875,15 @@ def test_a_ladder_that_is_the_only_way_up_is_in_the_routes() -> None:
     assert not {(1, 2), (2, 1)} & checked.blocked_links
     assert _walk(checked, 2, 0) == [(2, 1), (1, 0)]
     assert cut_off_stages(checked) == []
+
+
+def test_a_ladder_is_the_way_down_where_the_nav_joins_the_areas_by_a_deadly_drop_too() -> None:
+
+    # Area 2 is 400 units above area 1 and joined to it by a connection, so the nav graph holds a drop down from 2;
+    # a ladder joins the same two areas. The drop kills a player, so the way down is the ladder.
+    ladder = NavLadder(1, 32.0, (150.0, 50.0, 400.0), (50.0, 50.0, 0.0), 400.0, 0, 2, 0, 0, 0, 1)
+    nav = nav_mesh([nav_area(1, 0.0, east=(2,)), nav_area(2, 100.0, 400.0, west=(1,))], (ladder,))
+    sim = sim_map_from_parts("ladder_coop", nav, ObjectiveGraph("ladder_coop", None, (), ()))
+    kinds = {(e.source, e.target): e.kind for e in sim.edges}
+    assert kinds[(2, 1)] == "ladder"
+    assert kinds[(1, 2)] == "ladder"

@@ -140,6 +140,16 @@ def build_nav_graph(mesh: NavMesh, speed: Callable[[NavArea], float] = area_spee
                 if edge is not None:
                     _add_edge(graph, area_id, other_id, edge)
 
+    for ladder, bottom, top in _ladder_ends(mesh):
+        _add_ladder_edges(graph, ladder, bottom, top, speed)
+    return graph
+
+
+def _ladder_ends(mesh: NavMesh) -> list[tuple[NavLadder, NavArea, NavArea]]:
+    """Each ladder with its bottom area and one of its top areas, in ladder id order. A ladder whose bottom area is
+    not in the mesh has none. Raises ValueError when a ladder names a top area that is not in the mesh."""
+    areas = {area.id: area for area in mesh.areas}
+    found = []
     for ladder in sorted(mesh.ladders, key=lambda ladder: ladder.id):
         bottom = areas.get(ladder.bottom_area_id)
         tops = (
@@ -152,10 +162,25 @@ def build_nav_graph(mesh: NavMesh, speed: Callable[[NavArea], float] = area_spee
             top = areas.get(top_id)
             if top is None:
                 raise ValueError(f"ladder {ladder.id} leads to missing area {top_id}")
-            if bottom is None:
-                continue
-            _add_ladder_edges(graph, ladder, bottom, top, speed)
-    return graph
+            if bottom is not None:
+                found.append((ladder, bottom, top))
+    return found
+
+
+def nav_ladder_edges(
+    mesh: NavMesh, speed: Callable[[NavArea], float] = area_speed
+) -> dict[tuple[int, int], tuple[float, float, str]]:
+    """The edge (distance, seconds, `ladder`) that each nav ladder gives, down and up, by (source, target) area ids.
+    `build_nav_graph` keeps only the quicker of a ladder and a connection between the same two areas."""
+    out: dict[tuple[int, int], tuple[float, float, str]] = {}
+    for ladder, bottom, top in _ladder_ends(mesh):
+        scratch: nx.DiGraph[int] = nx.DiGraph()
+        _add_ladder_edges(scratch, ladder, bottom, top, speed)
+        for src, dst, data in scratch.edges(data=True):
+            edge = (data["distance"], data["time"], "ladder")
+            if (src, dst) not in out or edge[1] < out[(src, dst)][1]:
+                out[(src, dst)] = edge
+    return out
 
 
 def _add_ladder_edges(
