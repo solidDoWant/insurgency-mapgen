@@ -1485,6 +1485,13 @@ HANDOFF_HELP = (
 )
 
 
+PROCESS_RULES = (
+    "Never use `pkill -f`, `killall` or a broad `pgrep | kill`: other agents' processes run on this VM. "
+    "Start a long command in the background, save `$!`, and kill only that PID. Before pushing, run only "
+    "the tests you added or changed and those that touch your diff directly."
+)
+
+
 def fresh_prompt(job: Job, wt: Path, branch_note: str, sess: dict | None, why: str) -> str:
     target = {
         "issue-worker": f"issue #{job.issue}" + (f" (PR #{job.pr})" if job.pr else "") if job.issue else f"PR #{job.pr}",
@@ -1520,7 +1527,7 @@ def fresh_prompt(job: Job, wt: Path, branch_note: str, sess: dict | None, why: s
             "(for example `gh issue list --state all --search \"created:>=<its start time>\"`) and read the "
             "log's last turns. Do not repeat its work or file duplicates.",
         ]
-    lines += ["", HANDOFF_HELP]
+    lines += ["", PROCESS_RULES, "", HANDOFF_HELP]
     return "\n".join(lines)
 
 
@@ -1568,6 +1575,8 @@ def resume_prompt(job: Job, sess: dict, comments: list = ()) -> str:
         "Time has passed since your last turn and others may have pushed, reviewed or merged. Re-sync before "
         "acting: `git fetch origin`, check the PR/issue state and any new reviews or comments, and rebase if "
         "needed. Then follow your playbook.",
+        "",
+        PROCESS_RULES,
         "",
         HANDOFF_HELP,
     ]

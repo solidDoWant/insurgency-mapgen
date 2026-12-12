@@ -471,12 +471,16 @@ def test_the_stop_and_aim_benchmark_hits_more_in_sight_than_walking_and_firing(k
     )
 
 
-def test_the_stop_and_aim_benchmark_stops_and_fires_only_with_the_target_in_sight() -> None:
+def test_the_stop_and_aim_benchmark_stops_only_in_sight_and_within_the_slack() -> None:
     played, _ = _played(aimexam.stop_and_aim_policy, "static")
-    seen = np.asarray(played.observations.target_visible)
+    obs = played.observations
+    seen = np.asarray(obs.target_visible)
     fire = np.asarray(played.actions.fire)
     walks = np.asarray(played.actions.has_move_point)
+    behind = np.linalg.norm(np.asarray(obs.route_point - obs.position)[..., :2], axis=-1)
+    within_slack = behind <= MAX_SPEED * aimexam.STOP_SLACK
     assert fire.any()
     assert not (fire & ~seen).any()
-    assert not (walks & seen).any()
-    assert (walks == ~seen).all()
+    assert (walks == ~(seen & within_slack)).all()
+    assert (seen & within_slack).any()
+    assert (seen & ~within_slack).any()

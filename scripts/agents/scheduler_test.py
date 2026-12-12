@@ -750,6 +750,8 @@ class SessionTest(unittest.TestCase):
         self.assertIn("> did A", text)
         self.assertIn("Work only on issue #5", text)
         self.assertIn("issue #5 (PR #9)", text)
+        self.assertIn("Never use `pkill -f`", text)
+        self.assertIn("kill only that PID", text)
 
 
 class ParseTest(unittest.TestCase):
@@ -1270,6 +1272,11 @@ class SchedulerTest(unittest.TestCase):
         text = self.resumed_prompt()
         self.assertNotIn("old comment", text)
         self.assertNotIn("Comments posted since", text)
+
+    def test_resume_prompt_forbids_broad_process_kills(self):
+        text = self.resumed_prompt()
+        self.assertIn("Never use `pkill -f`", text)
+        self.assertIn("kill only that PID", text)
 
     def test_large_context_starts_fresh_seeded_with_report(self):
         self.disable_planner()

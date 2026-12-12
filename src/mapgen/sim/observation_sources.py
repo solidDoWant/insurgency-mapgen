@@ -67,6 +67,7 @@ LEVEL0: Final[dict[str, Source]] = {
     "reloading": OWN,
     "shot_wait": OWN,
     "magazines": OWN,
+    "weapon_wait": OWN,
 }
 
 LEVEL1: Final[dict[str, Source]] = {
@@ -78,17 +79,15 @@ LEVEL1: Final[dict[str, Source]] = {
     "area": OWN,
     "position": OWN,
     "sees_enemy": P,
-    "enemies_alive": U,
     "goal_kind": OWN,
     "goal_area": OWN,
     "ammo": OWN,
     "magazines": OWN,
     "knobs": OWN,
     "settings": K,
-    "ally_position": U,
+    "ally_position": T,
     "ally_alive": T,
-    "ally_goal_kind": U,
-    "ally_sees_enemy": U,
+    "ally_sees_enemy": T,
     "ally_mask": K,
     "enemy_position": M,
     "enemy_seen_ago": M,
