@@ -50,8 +50,20 @@ class JaxExplosives(ExplosiveSettings):
     last throw is still in the air. The throw then follows the rules of any command. A request the agent
     cannot make (`mapgen.sim.jaxmotor.allowed_throws`) does nothing and uses nothing."""
 
-    def __init__(self, *args: Any, policy_throws: bool = False, view_turns: bool = False, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        *args: Any,
+        policy_throws: bool = False,
+        view_turns: bool = False,
+        record_victims: bool = False,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(*args, **kwargs)
+        # With `record_victims`, the state holds ``command_victims`` (commands x agents): who each command's blast
+        # killed in the last tick, so a host can credit the thrower. Off, the state and the program are unchanged.
+        if record_victims and not policy_throws:
+            raise ValueError("recording blast victims needs policy throws")
+        self.record_victims = record_victims
         self.policy_throws = policy_throws
         # With `view_turns`, the view the flash uses turns at the level-0 motor's standing turn limit toward the
         # nearest enemy in sight, else where an enemy was last seen or fire was heard (`VIEW_MEMORY` seconds), else
@@ -59,7 +71,7 @@ class JaxExplosives(ExplosiveSettings):
         self.view_turns = view_turns
 
     def trace_key(self) -> Hashable:
-        return (self.features, self.smoke_radius, self.policy_throws, self.view_turns)
+        return (self.features, self.smoke_radius, self.policy_throws, self.view_turns, self.record_victims)
 
     def setup(self, batch: JaxBatch) -> State:
         rounds, agents = batch.alive.shape
@@ -68,7 +80,7 @@ class JaxExplosives(ExplosiveSettings):
         table = self.command_table(rounds, agents, g.index)
         width = table["command_tick"].shape[1]
         if self.policy_throws:
-            table = self._with_policy_slots(table, agents)
+            table = self._with_victims(self._with_policy_slots(table, agents), agents)
             ids = g.ids.astype(np.int64)
             lookup = np.full(int(ids.max()) + 1, -1, dtype=np.int32)
             for area, i in g.index.items():
@@ -120,6 +132,12 @@ class JaxExplosives(ExplosiveSettings):
         self._start = jnp.asarray(table["count"][0], jnp.int32)
         batch.state["explosive_count"] = np.array(table["count"], dtype=np.int32)
         return table
+
+    def _with_victims(self, table: State, agents: int) -> State:
+        """The command table with the blast-victim record added when `record_victims` is on."""
+        if not self.record_victims:
+            return table
+        return {**table, "command_victims": np.zeros((*table["command_tick"].shape, agents), dtype=bool)}
 
     @staticmethod
     def _with_policy_slots(table: State, agents: int) -> State:
@@ -176,6 +194,7 @@ class JaxExplosives(ExplosiveSettings):
             hit = jnp.full_like(hit, -1)
         smoke_center, smoke_until = core.get("smoke_center"), core.get("smoke_until")
         kills = own["blast_kills"]
+        victims = own.get("command_victims")
         blast_from, blast_hit_tick = core["blast_from"], core["blast_hit_tick"]
         flash = self.features.flash
         if flash:
@@ -255,6 +274,8 @@ class JaxExplosives(ExplosiveSettings):
             blast_hit_tick = jnp.where(struck, tick, blast_hit_tick)
             killed = struck & (health <= 0.0)
             kills = kills + killed.sum().astype(jnp.int32)
+            if victims is not None:
+                victims = victims.at[i].set(killed)
             alive = alive & ~killed
             if hit is not None:
                 hit = jnp.where(off & (kind == LAUNCHER) & self._attacks[agent], target, hit)
@@ -286,6 +307,8 @@ class JaxExplosives(ExplosiveSettings):
         own = {**own, "count": count, "command_state": state, "blast_tick": blast_tick, "blast_kills": kills}
         if local is not None and release is not None:
             own["local"], own["release"] = local, release
+        if victims is not None:
+            own["command_victims"] = victims
         return core, own
 
 

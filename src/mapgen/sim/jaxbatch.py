@@ -1991,7 +1991,7 @@ class JaxEngagement:
             core = {**self._publish_hits(core, stray | mates), "health": jnp.where(alive, core["health"], 0.0)}
         after.update(
             kills=own["kills"] + self._kills_of(direct | (fired[:, None] & strays), core["alive"], alive),
-            **self._mate_credit(own, reached, core["alive"]),
+            **self._mate_credit(own, reached, core["alive"] & ~(direct | strays).any(axis=0)),
         )
         return {
             **core,
@@ -2050,7 +2050,8 @@ class JaxEngagement:
 
     def _mate_credit(self, own: State, reached: Any, alive: Any) -> State:
         """The new ``team_kills`` (A) when the count is on, else nothing: `reached` (S x J) is which teammates each
-        shooter's stray rounds hit. A teammate hit by several shooters counts for the lowest-numbered one."""
+        shooter's stray rounds hit. A teammate hit by several shooters counts for the lowest-numbered one, and `alive`
+        leaves out the agents an enemy's rounds hit too: they count as an enemy kill only."""
         if not self.team_kill_credit:
             return {}
         victims = reached & alive[None, :]

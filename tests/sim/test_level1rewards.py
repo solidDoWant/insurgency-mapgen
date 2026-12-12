@@ -10,9 +10,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim.curriculum import LEVEL1
-from mapgen.sim.explosive_use import GONE_OFF
 from mapgen.sim.jaxbatch import JaxEngagement
-from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.kits import attacker_weapons, kit_guns
 from mapgen.sim.level1env import Level1Config, Level1Env
 from mapgen.sim.level1trainer import Level1TrainConfig, Rewards, Step, _advantages, _returns, bot_rewards
@@ -108,6 +106,7 @@ def test_the_per_bot_terms_of_a_scripted_round_add_up_to_the_round_totals() -> N
     dealt = np.zeros(3)
     taken = np.zeros(3)
     lost = np.zeros(3)
+    mates = np.zeros(3)
     for _ in range(150):
         if env.done:
             break
@@ -117,31 +116,78 @@ def test_the_per_bot_terms_of_a_scripted_round_add_up_to_the_round_totals() -> N
         dealt += info.dealt.sum(axis=1)
         taken += info.taken.sum(axis=1)
         lost += info.died.sum(axis=1)
+        mates += info.to_teammates.sum(axis=1)
     assert info.dealt.shape == (3, 4)
     np.testing.assert_allclose(dealt, 100.0 * kills)
     np.testing.assert_allclose(taken, 100.0 * deaths)
     np.testing.assert_array_equal(lost, deaths)
+    # A learner's teammate kills are among the learners' deaths and never more.
+    assert (mates <= 100.0 * deaths).all()
+    assert (mates % 100.0 == 0).all()
     assert deaths.sum() > 0
 
 
-def test_a_blast_death_is_credited_to_the_thrower() -> None:
+def _blasts(env: Level1Env, victims: dict[int, list[int]], throwers: dict[int, int]) -> None:
+    """Put the blast victims of explosive commands (slot -> agents) and their throwers (slot -> agent) in round 0."""
+    hook = next(h for h in env.batch.hook_state if "command_victims" in h)
+    record = np.zeros_like(np.asarray(hook["command_victims"]))
+    agents = np.asarray(hook["command_agent"]).copy()
+    for slot, who in victims.items():
+        record[0, slot, who] = True
+    for slot, agent in throwers.items():
+        agents[0, slot] = agent
+    hook["command_victims"], hook["command_agent"] = record, agents
+
+
+def _credit(env: Level1Env) -> np.ndarray[Any, Any]:
+    credit = np.zeros((2, *np.asarray(env.batch.state["alive"]).shape), np.int64)
+    zeros = np.zeros(credit.shape[1:], np.int64)
+    env._credit_tick(credit, zeros, zeros)
+    return credit
+
+
+def test_each_blast_kill_is_credited_to_the_thrower_of_its_own_command() -> None:
     env = _env()
-    hook = next(i for i, h in enumerate(env.batch.hooks) if isinstance(h, JaxExplosives))
-    state = env.batch.hook_state[hook]
-    waiting = np.asarray(state["command_state"]).copy()
-    before = (waiting.copy(), np.asarray(state["command_agent"]))
-    alive_before = np.asarray(env.batch.state["alive"]).copy()
-    # Learner 1 (agent 1) throws in round 0: the command goes off and an enemy and a teammate die.
-    waiting[0, -3] = GONE_OFF
-    state["command_state"] = waiting
-    state["command_agent"] = np.asarray(state["command_agent"]).copy()
-    state["command_agent"][0, -3] = 1
-    alive = alive_before.copy()
-    alive[0, [4, 2]] = False
-    env.batch.state["alive"] = alive
-    credit = np.zeros((2, *alive.shape), np.int64)
-    zeros = np.zeros(alive.shape, np.int64)
-    env._credit_tick(credit, alive_before, zeros, zeros, (before[0], np.asarray(state["command_agent"])))
-    assert credit[0, 0].tolist() == [0, 1, 0, 0, 0, 0]
+    # Agents 0 to 3 are learners and 4 and 5 enemies. Two frags go off in one tick: agent 1's kills enemy 4 and
+    # teammate 2 (and itself); agent 3's kills enemy 5.
+    _blasts(env, {0: [4, 2, 1], 1: [5]}, {0: 1, 1: 3})
+    credit = _credit(env)
+    assert credit[0, 0].tolist() == [0, 1, 0, 1, 0, 0]
     assert credit[1, 0].tolist() == [0, 1, 0, 0, 0, 0]
     assert credit[:, 1:].sum() == 0
+
+
+def test_a_smoke_going_off_beside_an_enemy_gun_kill_credits_the_thrower_nothing() -> None:
+    env = _env()
+    _blasts(env, {}, {0: 1})
+    gun = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
+    kills = np.zeros(np.asarray(gun["kills"]).shape, np.int32)
+    kills[0, 4] = 1  # the enemy shot a learner
+    gun["kills"] = kills
+    credit = _credit(env)
+    assert credit[0, 0].tolist() == [0, 0, 0, 0, 1, 0]
+    assert credit[1].sum() == 0
+
+
+def test_a_bot_hit_for_sixty_and_then_killed_loses_a_hundred_in_all() -> None:
+    env = _env()
+    env._ticks = 1
+    phase = {"now": "hit"}
+
+    def fake_tick() -> None:
+        h = np.asarray(env.batch.state["health"]).copy()
+        alive = np.asarray(env.batch.state["alive"]).copy()
+        if phase["now"] == "hit":
+            h[0, 0] = 40.0
+        else:
+            h[0, 0], alive[0, 0] = 0.0, False
+        env.batch.state["health"], env.batch.state["alive"] = h, alive
+
+    env.batch.step = fake_tick  # type: ignore[method-assign]
+    first = env.step(None)
+    phase["now"] = "kill"
+    second = env.step(None)
+    assert first.taken[0, 0] == 60.0
+    assert second.taken[0, 0] == 40.0
+    assert first.taken[0, 0] + second.taken[0, 0] == 100.0
+    assert second.died[0].tolist() == [True, False, False, False]

@@ -87,7 +87,7 @@ class Rewards:
     """The weights of the reward terms (the starting values of the design; a run records them)."""
 
     dealt: float = 1.0  # per 100 health taken from enemies
-    taken: float = -1.0  # per 100 health lost (a death counts 100)
+    taken: float = -1.0  # per 100 health lost (a death takes the health the bot had left)
     teammates: float = -1.0  # per 100 health taken from teammates
     goal: float = 2.0
     time: float = -0.01  # per game second until the round ends
