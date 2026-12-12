@@ -79,7 +79,11 @@ SUMMARY_FILE: Final = "level1_train.json"
 
 
 class Level1TrainError(ValueError):
-    """A training run that cannot start as configured."""
+    """A training run that failed: the warm start did not pass its check."""
+
+
+class Level1InputError(Level1TrainError):
+    """A configuration, region set or resume request the trainer refuses before it plays; the run did not fail."""
 
 
 @dataclass(frozen=True)
@@ -127,15 +131,15 @@ class Level1TrainConfig:
 
     def __post_init__(self) -> None:
         if min(self.bc_groups, self.bc_epochs, self.ppo_epochs) < 1:
-            raise Level1TrainError("bc_groups, bc_epochs and ppo_epochs must each be at least 1")
+            raise Level1InputError("bc_groups, bc_epochs and ppo_epochs must each be at least 1")
         if not 0.0 <= self.gamma <= 1.0 or not 0.0 <= self.gae_lambda <= 1.0:
-            raise Level1TrainError("gamma and gae_lambda must be in [0, 1]")
+            raise Level1InputError("gamma and gae_lambda must be in [0, 1]")
         if self.bc_max_epochs < self.bc_epochs or self.bc_max_epochs % self.bc_epochs or self.warm_games < 1:
-            raise Level1TrainError(
+            raise Level1InputError(
                 "bc_max_epochs must be a multiple of bc_epochs (at least one) and warm_games at least 1"
             )
         if not 0.0 <= self.warm_target <= 1.0 or self.warm_band < 0.0:
-            raise Level1TrainError("warm_target must be in [0, 1] and warm_band at least 0")
+            raise Level1InputError("warm_target must be in [0, 1] and warm_band at least 0")
 
 
 def warm_start_ready(win_rate: float, target: float, band: float) -> bool:
@@ -564,7 +568,7 @@ class _Trainer:
         """Restore a run from `RESUME_FILE`. Returns the first iteration to play; the warm start's flag and epoch and
         the pool are set on the trainer."""
         if self.run_dir is None or not (self.run_dir / RESUME_FILE).is_file():
-            raise Level1TrainError("there is nothing to resume: the run folder has no resume file")
+            raise Level1InputError("there is nothing to resume: the run folder has no resume file")
         state = flax.serialization.msgpack_restore((self.run_dir / RESUME_FILE).read_bytes())
         self.params = jax.tree.map(jnp.asarray, state["params"])
         self.state = jax.tree.map(
@@ -742,13 +746,13 @@ class TrainResult:
 
 def _check_inputs(regions: Sequence[SimMap], level1: Level1Config, run_dir: Path | None, resume: bool) -> None:
     if level1.area_rows < 1:
-        raise Level1TrainError("the level-1 policy reads the area set: Level1Config.area_rows must be at least 1")
+        raise Level1InputError("the level-1 policy reads the area set: Level1Config.area_rows must be at least 1")
     if level1.urgency:
-        raise Level1TrainError("the trainer has no urgency head yet: Level1Config.urgency must be off")
+        raise Level1InputError("the trainer has no urgency head yet: Level1Config.urgency must be off")
     if not regions:
-        raise Level1TrainError("training needs at least one region")
+        raise Level1InputError("training needs at least one region")
     if resume and run_dir is None:
-        raise Level1TrainError("a run can resume only from a run folder")
+        raise Level1InputError("a run can resume only from a run folder")
 
 
 def _finish(
@@ -775,7 +779,7 @@ def train(
     resume: bool = False,
     stop: threading.Event | None = None,
     after_update: Callable[[int], None] | None = None,
-    on_training: Callable[[], None] | None = None,
+    on_training: Callable[[int], None] | None = None,
 ) -> TrainResult:
     """Warm-start from the scripted policy, then train with PPO against the league, on `regions`.
 
@@ -789,8 +793,9 @@ def train(
     start is not played again, `metrics.jsonl` keeps its lines up to the saved iteration and grows from there, and the
     run ends in the same state as an unbroken one (`TrainResult.episodes` then holds only the iterations played now).
     Without `resume` the run starts fresh and empties `metrics.jsonl`. `after_update(iteration)` is called when an
-    iteration's PPO update and checkpoint are done (the run's memory line is read there). `on_training()` is called
-    once the warm start is over, before the PPO iterations."""
+    iteration's PPO update and checkpoint are done (the run's memory line is read there). `on_training(start)` is called
+    once the warm start is over, before the PPO iterations, with the number of updates already done (non-zero when
+    resuming)."""
     _check_inputs(regions, level1, run_dir, resume)
     if run_dir is not None:
         (run_dir / CHECKPOINT_DIR).mkdir(parents=True, exist_ok=True)
@@ -812,7 +817,7 @@ def train(
         warm = load_params(run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}")
     members = {WARM_START_NAME: policy_factory(warm, trainer.net), BENCHMARK_NAME: scripted_benchmark}
     if on_training is not None:
-        on_training()
+        on_training(start)
     episodes = run_league_training(
         league,
         regions,
@@ -850,6 +855,7 @@ def train(
 
 
 __all__ = [
+    "Level1InputError",
     "Level1TrainConfig",
     "Level1TrainError",
     "Rewards",

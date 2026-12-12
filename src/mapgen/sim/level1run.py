@@ -36,7 +36,15 @@ from mapgen.sim.heartbeat import FINISHED, Heartbeat, write_bytes_atomic
 from mapgen.sim.league import LeagueConfig
 from mapgen.sim.level1env import Level1Config
 from mapgen.sim.level1exam import TablesFor, _no_tables
-from mapgen.sim.level1trainer import RESUME_FILE, Level1TrainConfig, Level1TrainError, Rewards, TrainResult, train
+from mapgen.sim.level1trainer import (
+    RESUME_FILE,
+    Level1InputError,
+    Level1TrainConfig,
+    Level1TrainError,
+    Rewards,
+    TrainResult,
+    train,
+)
 from mapgen.sim.map import SimMap
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import STOCK_MAPS, RegionSource, sample_regions, shared_sources
@@ -53,9 +61,29 @@ STAGES_SCHEMA: Final = 1
 
 def _write_stage_state(run_dir: Path, stage: str, state: str, step: int) -> None:
     """`stages.json` for the run's one stage, which the site and the live page read: `training` while it runs (the
-    site shows `paused` when the heartbeat stops), then `passed` when the run finished or `failed` when it raised."""
+    site shows `paused` when the heartbeat stops), then `passed` when the run finished or `failed` when its
+    warm start did not pass its check."""
     document = {"schema": STAGES_SCHEMA, "current": stage, "step": step, "stages": {stage: {"state": state}}}
     write_bytes_atomic(run_dir / STAGES_FILE, dumps(document))
+
+
+def _recorded_step(run_dir: Path) -> int:
+    """The step `stages.json` of an earlier run holds, or 0 when it has none."""
+    try:
+        step = json.loads((run_dir / STAGES_FILE).read_text(encoding="utf-8")).get("step", 0)
+    except (OSError, ValueError, AttributeError):
+        return 0
+    return step if isinstance(step, int) else 0
+
+
+def _begin(run_dir: Path, stage: str, beat: Heartbeat, resuming: bool) -> None:
+    """Mark the stage as setting up. A resumed run keeps the step its stopped run reached, and `stages.json` already
+    holds it."""
+    if resuming:
+        beat.set_phase(stage, "setup", _recorded_step(run_dir))
+    else:
+        _write_stage_state(run_dir, stage, "training", 0)
+        beat.set_phase(stage, "setup", 0)
 
 
 # The environment fields a config may set; the rest of `Level1Config` stays at the stage's default.
@@ -189,11 +217,12 @@ def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.E
         previous = signal.signal(signal.SIGTERM, stop_requested)
         try:
             with beat:
-                _write_stage_state(run_dir, stage, "training", 0)
-                beat.set_phase(stage, "setup", 0)
+                resuming = (run_dir / RESUME_FILE).is_file()
+                _begin(run_dir, stage, beat, resuming)
 
-                def training() -> None:
-                    beat.set_phase(stage, "training", 0)
+                def training(done: int) -> None:
+                    _write_stage_state(run_dir, stage, "training", done)
+                    beat.set_phase(stage, "training", done)
 
                 def updated(iteration: int) -> None:
                     memory(iteration)
@@ -209,7 +238,7 @@ def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.E
                         trainer_config,
                         run_dir,
                         tables_for=tables_for,
-                        resume=(run_dir / RESUME_FILE).is_file(),
+                        resume=resuming,
                         stop=stop,
                         after_update=updated,
                         on_training=training,
@@ -218,6 +247,8 @@ def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.E
                     if not result.stopped:
                         _write_stage_state(run_dir, stage, "passed", trainer_config.iterations)
                     return result
+                except Level1InputError:
+                    raise
                 except Level1TrainError:
                     _write_stage_state(run_dir, stage, "failed", 0)
                     raise
