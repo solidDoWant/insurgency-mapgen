@@ -50,6 +50,7 @@ from mapgen.sim.climbs import ClimbFeatures, apply_climbs
 from mapgen.sim.hullroutes import (
     export_pool,
     hull_links_path,
+    is_device_out_of_memory,
     pool_environment,
     with_hull_links,
     with_hull_links_many,
@@ -862,6 +863,60 @@ def _export_one(
     return name, written, failures(report), seconds
 
 
+def _run_exports(
+    work: Mapping[str, tuple[Path, Path, str, Path, bool, bool]], processes: int, device: int | None
+) -> tuple[dict[str, tuple[list[Path], list[str]]], dict[str, BaseException]]:
+    """Export every map in `work`, `processes` at a time: the files and check failures of each map that ended, and
+    the error of each map that did not."""
+    results: dict[str, tuple[list[Path], list[str]]] = {}
+    broken: dict[str, BaseException] = {}
+
+    def keep(name: str, result: tuple[str, list[Path], list[str], list[tuple[str, float]]]) -> None:
+        # Each map's times are logged as it finishes, so a long run shows its progress.
+        results[name] = (result[1], result[2])
+        for part, taken in result[3]:
+            _EXPORT_LOG.info("export %s: %s %.1f s", name, part, taken)
+
+    if processes == 1:
+        for name, item in work.items():
+            try:
+                keep(name, _export_one(*item[:4], is_outside=item[4], hull_links=item[5]))
+            except Exception as error:
+                raise RegionError(f"the export failed for {name} ({error})") from error
+    else:
+        out_of_memory: list[str] = []
+        # Workers start fresh (a forked process would carry the parent's device state) and share the device.
+        # A fresh worker for each map, so what one map leaves in a worker's memory never adds to the next.
+        with (
+            pool_environment(device),
+            ProcessPoolExecutor(
+                processes, mp_context=multiprocessing.get_context("spawn"), max_tasks_per_child=1
+            ) as pool,
+        ):
+            futures = {
+                pool.submit(_export_one, *item[:4], is_outside=item[4], hull_links=item[5]): name
+                for name, item in work.items()
+            }
+            for future in as_completed(futures):
+                name = futures[future]
+                try:
+                    keep(name, future.result())
+                except Exception as error:
+                    if is_device_out_of_memory(error):
+                        out_of_memory.append(name)
+                    else:
+                        broken[name] = error
+        # A map too big for its worker's share of the device is exported here, where it has the whole device.
+        for name in sorted(out_of_memory):
+            _EXPORT_LOG.warning("the worker for %s ran out of device memory; exporting it in this process", name)
+            item = work[name]
+            try:
+                keep(name, _export_one(*item[:4], is_outside=item[4], hull_links=item[5]))
+            except Exception as error:
+                broken[name] = error
+    return results, broken
+
+
 def export_sources(
     corpus: Path,
     out: Path,
@@ -883,8 +938,9 @@ def export_sources(
     A name given twice is refused before anything is written. With `hull_links` false, no
     `<map>.simhull.json` is written (the CPU build is slow); `load_exported_sources` builds it when it is missing.
     With `jobs` above 1, that many processes export one map each (by default as many as the cores, the free
-        memory and, on an accelerator, its memory allow); the files are the same as with one. The
-    seconds each part took are logged per map (`mapgen.export`).
+    memory and, on an accelerator, its memory allow); the files are the same as with one. A map whose worker
+    runs out of device memory is exported again alone. The seconds each part took are logged per map as it ends
+    (`mapgen.export`).
 
     Raises `RegionError`, after writing every map, when the check fails on any map, naming each reason."""
     bsps = {name: _map_file(corpus / name, name, ".bsp") for name in names}
@@ -897,37 +953,14 @@ def export_sources(
         outside[name] = bsp
     bsps.update(outside)
     names_sorted = sorted(bsps)
-    processes, device = export_pool(len(names_sorted), jobs)
+    processes, device = export_pool(len(names_sorted), jobs, uses_device=hull_links)
     work = {name: (corpus, out, name, bsps[name], name in outside, hull_links) for name in names_sorted}
-    results: dict[str, tuple[list[Path], list[str], list[tuple[str, float]]]] = {}
-    broken: dict[str, BaseException] = {}
-    if processes == 1:
-        for name, item in work.items():
-            results[name] = _export_one(*item[:4], is_outside=item[4], hull_links=item[5])[1:]
-    else:
-        # Workers start fresh (a forked process would carry the parent's device state) and share the device.
-        with (
-            pool_environment(device),
-            ProcessPoolExecutor(processes, mp_context=multiprocessing.get_context("spawn")) as pool,
-        ):
-            futures = {
-                pool.submit(_export_one, *item[:4], is_outside=item[4], hull_links=item[5]): name
-                for name, item in work.items()
-            }
-            for future in as_completed(futures):
-                name = futures[future]
-                try:
-                    results[name] = future.result()[1:]
-                except Exception as error:
-                    broken[name] = error
+    results, broken = _run_exports(work, processes, device)
     written: list[Path] = []
     reasons: list[str] = []
     for name in sorted(results):
-        files, failed, seconds = results[name]
-        written += files
-        reasons += failed
-        for part, taken in seconds:
-            _EXPORT_LOG.info("export %s: %s %.1f s", name, part, taken)
+        written += results[name][0]
+        reasons += results[name][1]
     if broken:
         first = sorted(broken)[0]
         raise RegionError(

@@ -820,13 +820,38 @@ def _is_device_out_of_memory(error: BaseException) -> bool:
     return "RESOURCE_EXHAUSTED" in text or "Out of memory" in text
 
 
-def export_pool(maps: int, jobs: int | None = None) -> tuple[int, int | None]:
+def is_device_out_of_memory(error: BaseException) -> bool:
+    """Whether a worker's failure is the accelerator running out of memory."""
+    return _is_device_out_of_memory(error)
+
+
+@contextlib.contextmanager
+def _no_preallocation() -> Iterator[None]:
+    """JAX allocates on demand while the block runs, if it has not started its backend yet."""
+    saved = os.environ.get("XLA_PYTHON_CLIENT_PREALLOCATE")
+    os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
+    try:
+        yield
+    finally:
+        if saved is None:
+            os.environ.pop("XLA_PYTHON_CLIENT_PREALLOCATE", None)
+        else:
+            os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] = saved
+
+
+def export_pool(maps: int, jobs: int | None = None, *, uses_device: bool = True) -> tuple[int, int | None]:
     """The processes that export `maps` maps at once and the accelerator memory (bytes) their workers share, or
     None on the CPU. `jobs` sets the count; by default `worker_count` does. On an accelerator the count never
-    exceeds what the device's budget holds, and one process does it all when the device does not tell its memory."""
-    device = device_bytes()
+    exceeds what the device's budget holds, and one process does it all when the device does not tell its memory.
+    With `uses_device` false the workers never touch the device, so it is not asked and sets no cap. The device is
+    asked without a preallocation, so this process does not hold most of it while the workers run."""
+    if uses_device:
+        with _no_preallocation():
+            device = device_bytes()
+    else:
+        device = None
     count = worker_count(maps) if jobs is None else max(1, jobs)
-    if jax.default_backend() != "cpu":
+    if uses_device and jax.default_backend() != "cpu":
         count = 1 if device is None else min(count, max(1, min(_DEVICE_BUILD_BYTES, device) // _DEVICE_PROCESS_BYTES))
     return max(1, min(count, maps)), device
 

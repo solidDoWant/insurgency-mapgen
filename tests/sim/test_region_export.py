@@ -126,7 +126,7 @@ def test_parallel_export_writes_the_same_bytes_as_a_serial_one(
     for path in (tmp_path / "extra" / second).iterdir():
         path.rename(path.with_name(path.name.replace(NAME, second)))
     outside = [tmp_path / "extra" / second / f"{second}.bsp"]
-    serial = export_sources(corpus, tmp_path / "serial", [NAME], maps=outside)
+    serial = export_sources(corpus, tmp_path / "serial", [NAME], maps=outside, jobs=1)
     parallel = export_sources(corpus, tmp_path / "parallel", [NAME], maps=outside, jobs=2)
     assert [p.name for p in parallel] == [p.name for p in serial]
     assert any(second in p.name for p in parallel)
@@ -166,3 +166,49 @@ def test_export_workers_on_the_cpu_follow_the_job_count(monkeypatch: pytest.Monk
     monkeypatch.setattr(jax, "default_backend", lambda: "cpu")
     assert hullroutes.export_pool(13, 8) == (8, None)
     assert hullroutes.export_pool(3, 8) == (3, None)
+
+
+def test_a_serial_failure_names_its_map(tmp_path: Path, corpus: Path) -> None:
+    with pytest.raises(RegionError, match="no_such_map"):
+        export_sources(corpus, tmp_path / "out", [], maps=[tmp_path / "gone" / "no_such_map.bsp"], jobs=1)
+
+
+def test_workers_that_do_not_use_the_device_set_no_device_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
+    monkeypatch.setattr(hullroutes, "device_bytes", lambda: 24 * 1024**3)
+    assert hullroutes.export_pool(13, 8, uses_device=False) == (8, None)
+
+
+def test_a_map_whose_worker_ran_out_of_device_memory_is_exported_again_alone(
+    tmp_path: Path, corpus: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from concurrent.futures import Future  # noqa: PLC0415
+
+    from mapgen.sim import regions  # noqa: PLC0415
+
+    class FullDevicePool:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> FullDevicePool:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def submit(self, *args: object, **kwargs: object) -> Future[object]:
+            future: Future[object] = Future()
+            future.set_exception(RuntimeError("RESOURCE_EXHAUSTED: Out of memory"))
+            return future
+
+    monkeypatch.setattr(regions, "ProcessPoolExecutor", FullDevicePool)
+    caplog.set_level("INFO", logger="mapgen.export")
+    other = "fixture_copy"
+    shutil.copytree(corpus / NAME, tmp_path / "extra" / other)
+    for path in (tmp_path / "extra" / other).iterdir():
+        path.rename(path.with_name(path.name.replace(NAME, other)))
+    outside = [tmp_path / "extra" / other / f"{other}.bsp"]
+    written = export_sources(corpus, tmp_path / "out", [NAME], maps=outside, jobs=2)
+    for name in (NAME, other):
+        assert tmp_path / "out" / f"{name}.simhull.json" in written
+    assert any("ran out of device memory" in message for message in caplog.messages)
