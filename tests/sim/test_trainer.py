@@ -560,6 +560,17 @@ def test_behaviour_cloning_data_stops_each_episode_at_its_own_step_limit(tmp_pat
     assert features.shape[0] == actions.shape[0] == returns.shape[0] == int(limits.sum())
 
 
+def test_policy_played_cloning_data_stops_each_episode_at_its_own_step_limit(tmp_path: Path) -> None:
+    run = _movement_run(tmp_path)
+    c = run.config
+    k_reset, _ = jax.random.split(jax.random.fold_in(jax.random.key(c.seed + 3), 1))
+    env_state, _ = level0env.reset(k_reset, run._bc_env())
+    limits = np.asarray(env_state.steps)
+    assert limits.sum() < limits.size * run.env.steps
+    features, actions, returns = run._policy_data(run._initial().params, 1)
+    assert features.shape[0] == actions.shape[0] == returns.shape[0] == int(limits.sum())
+
+
 def test_ppo_counts_only_each_episodes_own_steps_without_rehearsal(tmp_path: Path) -> None:
     run = _movement_run(tmp_path)
     state = run._initial()

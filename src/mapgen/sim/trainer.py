@@ -1042,6 +1042,7 @@ class Trainer:
         )
         k_reset, k_play = jax.random.split(jax.random.fold_in(jax.random.key(c.seed + 3), round_))
         state, obs = level0env.reset(k_reset, env)
+        ends = state.steps
         observations, labels, rewards = [], [], []
         for k in jax.random.split(k_play, env.steps):
             teacher = level0env.scripted_policy(obs, k)
@@ -1051,12 +1052,15 @@ class Trainer:
             rewards.append(result.reward)
             state, obs = result.state, result.observation
         stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *observations)
-        returns = _returns(jnp.stack(rewards), c.gamma)
+        reward = jnp.stack(rewards)
+        # An episode ends at its own step count, as in `_bc_data`: later steps earn nothing and are not samples.
+        valid = (jnp.arange(reward.shape[0])[:, None] < ends[None, :]).reshape(-1)
+        returns = _returns(jnp.where(valid.reshape(reward.shape), reward, 0.0), c.gamma)
         flat = jax.vmap(lambda o: features(o, self.config.senses))(stacked)
         return (
-            flat.reshape(-1, flat.shape[-1]),
-            jnp.stack(labels).reshape(-1, labels[0].shape[-1]),
-            returns.reshape(-1),
+            flat.reshape(-1, flat.shape[-1])[valid],
+            jnp.stack(labels).reshape(-1, labels[0].shape[-1])[valid],
+            returns.reshape(-1)[valid],
         )
 
     def _add_policy_data(self, params: Any, step: int, base: Any) -> None:
