@@ -92,6 +92,8 @@ from mapgen.sim.trainer import (
     trim_heap,
     write_log_line,
 )
+from mapgen.sim.urgencyexam import EXAMS_KEY as URGENCIES_KEY
+from mapgen.sim.urgencyexam import exam_at_urgencies
 
 CURRICULUM_NAME: Final = "curriculum.json"
 STAGES_NAME: Final = "stages.json"
@@ -99,6 +101,8 @@ STAGES_SCHEMA: Final = 1
 EXAMS_NAME: Final = "exams.json"
 EXAMS_SCHEMA: Final = "trainer_exams"
 EXAMS_VERSION: Final = 2
+# The version of a run whose exams also judge each urgency (`mapgen.sim.urgencyexam`).
+EXAMS_URGENCY_VERSION: Final = 3
 CHECKPOINT_DIR: Final = "checkpoints"
 END_STAGE_NAME: Final = "end_stage.json"
 
@@ -204,6 +208,11 @@ def _progress(
         "plateau_flat": _plateau_flat(decl, exams),
         "plateau_window": decl.plateau_window,
         "rule_results": [] if best is None else decl.rule_results(best, exams[0]),
+        **(
+            {}
+            if best is None or URGENCIES_KEY not in best
+            else {"urgency_margins": decl.urgency_margins(best, exams[0])}
+        ),
         "benchmark_flaws": [] if best is None else decl.benchmark_flaws(best),
         "capped": result.capped,
         "collapsed": result.collapsed,
@@ -493,7 +502,12 @@ class CurriculumTrainer:
         if unbuilt is not None:
             stages["stopped_unbuilt"] = unbuilt
         write_bytes_atomic(self.run_dir / STAGES_NAME, dumps(stages))
-        exams = {"schema": EXAMS_SCHEMA, "version": EXAMS_VERSION, "exams": self.exams}
+        judged = any(URGENCIES_KEY in e for e in self.exams)
+        exams = {
+            "schema": EXAMS_SCHEMA,
+            "version": EXAMS_URGENCY_VERSION if judged else EXAMS_VERSION,
+            "exams": self.exams,
+        }
         if self.retention:
             exams["retention"] = self.retention
         write_bytes_atomic(self.run_dir / EXAMS_NAME, dumps(exams))
@@ -889,7 +903,7 @@ class CurriculumTrainer:
         with _timed(parts, "save_seconds"):
             self._save(env, state, step)
         with _timed(parts, "exam_seconds"):
-            exam = {**env.exam(state), "stage": decl.name, "step": step}
+            exam = {**exam_at_urgencies(env, env.exam, state), "stage": decl.name, "step": step}
             exam["benchmark_flaws"] = decl.benchmark_flaws(exam)
         # The record plays the exam again and compiles; it goes before the log line, so the line holds the
         # compiles of its own checkpoint.

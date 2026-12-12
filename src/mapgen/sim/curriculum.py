@@ -278,6 +278,8 @@ class StageDeclaration:
         ]
         if self.benchmark_flaws(exam):
             found.append(FLAWED_BENCHMARK_MARGIN)
+        # An exam judged at fixed urgencies ranks by its worst urgency too.
+        found += [m for m in self.urgency_margins(exam, warm).values() if m is not None]
         if not found:
             return None
         lowest = min(found)
@@ -330,10 +332,19 @@ class StageDeclaration:
         )
         return sign * (got - start) > band + PASS_TOLERANCE
 
+    def urgency_margins(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> dict[str, float | None]:
+        """The `margin` of the exam at each fixed urgency it was judged at (`mapgen.sim.urgencyexam`), by urgency."""
+        judged: Mapping[str, Mapping[str, Any]] = exam.get("urgencies") or {}
+        started: Mapping[str, Mapping[str, Any]] = (warm or {}).get("urgencies") or {}
+        return {name: self.margin(sub, started.get(name, warm)) for name, sub in sorted(judged.items())}
+
     def passes(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> bool:
-        """Whether the exam meets every pass rule and learned something (a stage with no rule never passes)."""
+        """Whether the exam meets every pass rule and learned something (a stage with no rule never passes).
+
+        An exam that was judged at fixed urgencies must also meet every pass rule at each of them."""
         margin = self.margin(exam, warm)
-        return margin is not None and margin >= -PASS_TOLERANCE and self.learned(exam, warm)
+        at_each = all(m is not None and m >= -PASS_TOLERANCE for m in self.urgency_margins(exam, warm).values())
+        return margin is not None and margin >= -PASS_TOLERANCE and at_each and self.learned(exam, warm)
 
     def rule_results(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> list[dict[str, Any]]:
         """The verdict of each rule on the exam, in the declared order: what `passes` decides, rule by rule.
