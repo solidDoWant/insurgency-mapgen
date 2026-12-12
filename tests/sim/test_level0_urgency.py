@@ -65,9 +65,10 @@ def test_the_same_key_draws_the_same_urgencies_and_they_cover_zero_to_one() -> N
     b, _ = reset(jax.random.key(5), config)
     c, _ = reset(jax.random.key(6), config)
     urgency = np.asarray(a.urgency)
-    assert urgency.tobytes() == np.asarray(b.urgency).tobytes()
-    assert urgency.tobytes() != np.asarray(c.urgency).tobytes()
-    assert np.asarray(obs.urgency).tobytes() == urgency.tobytes()
+    # Two separate compilations may differ in the last bits on another XLA build.
+    np.testing.assert_allclose(urgency, np.asarray(b.urgency), rtol=1e-6, atol=1e-7)
+    assert not np.allclose(urgency, np.asarray(c.urgency), rtol=1e-6, atol=1e-7)
+    np.testing.assert_allclose(np.asarray(obs.urgency), urgency, rtol=1e-6, atol=1e-7)
     assert urgency.min() >= 0.0
     assert urgency.max() <= 1.0
     assert urgency.min() < 0.05
