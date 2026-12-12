@@ -1305,7 +1305,7 @@ class Trainer:
             return self._collect_slices(params, env_state, obs, key, steps, size)
         return self._collect_whole(params, env_state, obs, key, steps)
 
-    def _collect_slices(
+    def _collect_slices(  # noqa: PLR0917 - the arguments of `_collect_whole` and the slice size
         self, params: Any, env_state: Any, obs: Observation, key: Any, steps: int | None, size: int
     ) -> tuple[Any, ...]:
         """`_collect_whole` of slices of `size` episodes, one after the other, joined along the episode axis. The

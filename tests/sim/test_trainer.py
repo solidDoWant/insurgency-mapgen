@@ -687,7 +687,7 @@ def _ppo_temp_bytes(folder: Path, episodes: int, chunk_episodes: int, **config: 
     params, opt_state = jax.eval_shape(lambda: (run._initial().params, run._initial().opt_state))
     key = jax.eval_shape(lambda: jax.random.key(0))
     env_state, obs = jax.eval_shape(lambda k: level0env.reset(k, run.env), key)
-    step = jax.jit(lambda p, o, e, ob, k: run._ppo(p, o, e, ob, k))
+    step = jax.jit(run._ppo)
     analysis = step.lower(params, opt_state, env_state, obs, key).compile().memory_analysis()
     assert analysis is not None
     return int(analysis.temp_size_in_bytes)
