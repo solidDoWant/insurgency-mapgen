@@ -525,11 +525,15 @@ class _CountingNet(AreaNet):
         return super().apply(*args, **kwargs)
 
 
-def test_the_learner_traces_its_network_once_for_all_the_steps_of_a_shape(runs: tuple[Path, Path]) -> None:
+def test_the_learner_traces_its_network_once_across_steps_and_policy_objects(runs: tuple[Path, Path]) -> None:
     params = load_params(runs[0] / "checkpoints" / "level1-00002.msgpack")
     env = Level1Env(_sim(), replace(LEVEL1, opponents="goals"), 1, explosive_tables=_tables())
-    policy = policy_factory(params, _CountingNet())(env, Task("move", min(a.id for a in _sim().areas)))
+    make = policy_factory(params, _CountingNet())
+    task = Task("move", min(a.id for a in _sim().areas))
     _CountingNet.calls.clear()
-    for _ in range(4):
-        policy(env.observation())
+    # The first call of a policy is its scripted opening, so each policy needs four calls for three learned steps.
+    for _ in range(2):
+        policy = make(env, task)
+        for _ in range(4):
+            env.step(policy(env.observation()))
     assert len(_CountingNet.calls) == 1
