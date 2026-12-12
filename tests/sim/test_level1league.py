@@ -23,6 +23,10 @@ from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
 
+# The tests share one module fixture: keep them on one worker under `--dist loadgroup`.
+pytestmark = pytest.mark.xdist_group("level1league")
+
+
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 CONFIG = Level1Config(stage=LEVEL1_1V1.stage, rounds=1, episode_seconds=1.0)
 SEED = 3
