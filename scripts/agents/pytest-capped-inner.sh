@@ -24,15 +24,11 @@ rm -f "$PYTEST_CAPPED_ENVFILE"
 # soon as it does.
 child=
 pending=
-group=
-# Without a terminal the child gets its own process group, so the kill reaches
-# everything it started. With a terminal (interactive use) it stays in the
-# foreground group, so a debugger can read stdin; then only the child is killed.
-if [ ! -t 0 ]; then
-	set -m
-	group=-
-fi
-relay() { kill -TERM -- "${group}$child" 2>/dev/null; }
+# The child gets its own process group, so the kill reaches everything it
+# started. Interactive runs (--pdb) need plain `uv run pytest` instead: a
+# background job has no terminal input.
+set -m
+relay() { kill -TERM -- "-$child" 2>/dev/null; }
 trap 'pending=TERM; [[ -n $child ]] && relay' TERM INT HUP
 nice -n 19 "$@" &
 child=$!

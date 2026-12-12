@@ -6,7 +6,8 @@
 # or 6G). Swap is off for the run, the run is niced, and xdist is off. When the
 # kernel kills any process of the run for memory, the script prints one line
 # that says so and exits non-zero. When `sudo -n` does not work (CI, a laptop),
-# it warns and runs pytest without a cap.
+# it warns and runs pytest without a cap. Interactive runs (--pdb, input from a
+# terminal) are not supported: use plain `uv run pytest` for those.
 set -uo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
