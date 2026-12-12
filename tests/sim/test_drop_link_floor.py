@@ -66,13 +66,15 @@ def test_a_bot_on_the_strip_of_a_drop_stands_on_the_floor_below_not_in_the_air()
     links = np.full((len(region.area_ids), degree), -1, np.int32)
     for a, near in enumerate(region.neighbors):
         links[a, : len(near)] = near
+    # The tables are shared by the maps: a leading map axis, and the episode's map is the only one.
     ground: Any = SimpleNamespace(
-        bounds=jnp.asarray(region.bounds),
-        floors=jnp.asarray(region.floors),
-        centers=jnp.asarray(region.centers),
+        map_id=jnp.int32(0),
+        bounds=jnp.asarray(region.bounds)[None],
+        floors=jnp.asarray(region.floors)[None],
+        centers=jnp.asarray(region.centers)[None],
         area_count=jnp.int32(len(region.area_ids)),
-        links=jnp.asarray(links),
-        link_floors=jnp.asarray(region.link_floors),
+        links=jnp.asarray(links)[None],
+        link_floors=jnp.asarray(region.link_floors)[None],
         half_width=jnp.float32(20.0),
     )
     # Between the two areas' rectangles, past the ledge: the straight line between the centres is 200 units up.
