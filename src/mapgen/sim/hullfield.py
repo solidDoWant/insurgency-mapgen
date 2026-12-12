@@ -901,17 +901,21 @@ def hull_penetration(a: Any, b: Any, height_a: Any, height_b: Any) -> jax.Array:
 def _clear_of(tries: Any, start: Any, height: Any, others: Any, other_heights: Any, *, enemy: Any) -> jax.Array:
     """Whether each of `tries` (batch x tries x 3) for bots that stand at `start` (batch x 3) keeps clear of the
     `enemy` bots among `others` (batch x bots x 3): it reaches no deeper into any of them than the start does, so
-    a bot that overlaps an enemy (a spawn on top of him) may walk out but never further in."""
+    a bot that overlaps an enemy (a spawn on top of him) may walk out but never further in. Nor may it pass
+    through him: its offset from his centre along the line between the two (in x and y) keeps its sign."""
     deep = hull_penetration(tries[:, :, None], others[:, None], height[:, None, None], other_heights[:, None])
     now = hull_penetration(start[:, None], others, height[:, None], other_heights)
-    ok = (deep <= now[:, None]) | ~enemy[:, None]
+    line = start[:, None, :2] - others[..., :2]
+    along = jnp.sum((tries[:, :, None, :2] - others[:, None, ..., :2]) * line[:, None], axis=-1)
+    same_side = (now[:, None] <= 0.0) | (along > 0.0) | jnp.all(line == 0.0, axis=-1)[:, None]
+    ok = ((deep <= now[:, None]) & same_side) | ~enemy[:, None]
     result: jax.Array = jnp.all(ok, axis=-1)
     return result
 
 
 def _first_clear(tries: Any, ok: Any) -> jax.Array:
     """The first of `tries` (batch x tries x 3) that `ok` allows; the last try is the bot's start, always allowed."""
-    pick = jnp.argmax(ok, axis=-1)
+    pick = jnp.argmax(ok.at[:, -1].set(True), axis=-1)
     result: jax.Array = jnp.take_along_axis(tries, pick[:, None, None], axis=1)[:, 0]
     return result
 

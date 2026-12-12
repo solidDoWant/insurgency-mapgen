@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable
 
 import jax
@@ -125,7 +126,9 @@ def test_an_enemy_one_floor_up_does_not_block() -> None:
 def test_the_scripted_learner_and_its_target_never_overlap_in_the_level0_env() -> None:
     # The learner walks at the target it hunts, and the target walks its own route: both go through the
     # environment's one mover, so neither ends a step inside the other.
-    state, obs = level0env.reset(jax.random.key(1), level0env.Level0Config(batch=64, episode_seconds=6.0, map_seeds=2))
+    state, obs = level0env.reset(
+        jax.random.key(1), level0env.Level0Config(batch=64, episode_seconds=6.0, map_seeds=2, bot_collision=True)
+    )
     closest = np.inf
     for k in range(40):
         state, obs = level0env.step(state, level0env.scripted_policy(obs, jax.random.key(k)))[:2]
@@ -149,3 +152,25 @@ def test_a_bot_whose_world_move_turns_into_an_enemy_stays_where_it_was() -> None
         here, ends, jnp.full((1, 2), STAND, jnp.float32), jnp.array([[2, 3]]), jnp.ones((1, 2), jnp.bool_), world=world
     )
     np.testing.assert_allclose(np.asarray(moved[0, 0]), [0.0, 0.0, 0.0])
+
+
+def test_enemies_overlapping_almost_centre_to_centre_do_not_walk_through_each_other() -> None:
+    path = _walk(2.0, (2, 3), 10)
+    assert np.all(path[:, 0, 0] < path[:, 1, 0])
+    assert np.all(np.diff(_overlap(path)) <= 0.0)
+
+
+# The digest of the bots' places (rounded to a thousandth of a unit) over 20 steps of the scripted policy, in
+# episodes whose learner walks into its target, taken on the mover before bots blocked each other.
+PLACES_WITHOUT_BOT_COLLISION = "19f216b008279af43da4d88caf6bfd7a89a5ff519e027d71581fc96740001a2e"
+
+
+def test_with_bot_collision_off_a_target_batch_moves_as_before() -> None:
+    config = level0env.Level0Config(batch=64, episode_seconds=6.0, map_seeds=2)
+    assert not config.bot_collision
+    state, obs = level0env.reset(jax.random.key(1), config)
+    digest = hashlib.sha256()
+    for k in range(20):
+        state, obs = level0env.step(state, level0env.scripted_policy(obs, jax.random.key(k)))[:2]
+        digest.update(np.round(np.asarray(state.motors.position), 3).tobytes())
+    assert digest.hexdigest() == PLACES_WITHOUT_BOT_COLLISION

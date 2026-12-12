@@ -310,6 +310,9 @@ class Level0Config:
     # With `urgency` on: give every episode this urgency instead of a drawn one (the exams judge a policy at fixed
     # urgencies). None draws it.
     urgency_value: float | None = None
+    # Let the learner and the target block each other as enemy players do (`hullfield.players_move`): neither ends a
+    # step inside the other's hull. Off: they move as before, through each other, and the step is the same program.
+    bot_collision: bool = False
     # A folder that keeps the sampled regions between runs (see `sample_regions`).
     region_cache: Path | None = field(default=None, compare=False, repr=False)
     _regions: dict[bool, tuple[Region, ...]] = field(default_factory=dict, init=False, compare=False, repr=False)
@@ -529,6 +532,8 @@ class Level0State(NamedTuple):
     climb_time: Any = None
     # With `urgency` (else None): each episode's urgency in [0, 1], which weights its `time` reward term.
     urgency: Any = None
+    # With `bot_collision` (else None): for each episode, whether its learner and target block each other.
+    bot_collision: Any = None
 
 
 # The fields of `Level0State` that hold one table per map, shared by every episode of the batch: an episode reads
@@ -1556,8 +1561,8 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
 def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> jax.Array:
     """Where the bots of every episode (batch x 2 x 3: learner, target) end the step: `grounded` for each, with
     the hull's split move run only for the bots a wall blocked (`hullfield.hull_moves`), and the learner and the
-    target, enemies, blocking each other (`hullfield.players_move`). Without `targets` (no episode of the batch
-    has one), only the learners move and every parked target stays where it is."""
+    target, enemies, blocking each other with `Level0Config.bot_collision` (`hullfield.players_move`). Without
+    `targets` (no episode of the batch has one), only the learners move and every parked target stays where it is."""
     batch = motion.learner.position.shape[0]
     bots = 2 if targets else 1
     starts = jnp.stack([motion.before.position, state.motors.position[:, TARGET]][:bots], axis=1).reshape(-1, 3)
@@ -1586,14 +1591,14 @@ def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> 
         moved: jax.Array = jax.lax.cond(jnp.all(state.has_hull), lambda: hull, with_nav)
         return moved
 
-    if targets:
+    if targets and state.bot_collision is not None:
         # The learner and the target are enemies, so each blocks the other while the target is there.
         result = hullfield.players_move(
             starts.reshape(batch, bots, 3),
             ends.reshape(batch, bots, 3),
             heights.reshape(batch, bots),
             jnp.broadcast_to(jnp.arange(bots), (batch, bots)),
-            jnp.stack([jnp.ones_like(state.has_target), state.has_target], axis=1),
+            jnp.stack([state.bot_collision, state.has_target & state.bot_collision], axis=1),
             world=world,
         )
     else:
@@ -2219,6 +2224,7 @@ def _draw(
         **_health_fields(config, jax.random.fold_in(key, 10)),
         **_climb_fields(config, t),
         urgency=_episode_urgency(config, key, batch),
+        bot_collision=jnp.ones(batch, jnp.bool_) if config.bot_collision else None,
     )
     result: Level0State = jax.vmap(
         lambda s: _remember(s, None, True if whole_ring else None), in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES

@@ -382,6 +382,9 @@ class TrainConfig(BaseModel):
     # multiplied by it, and the positional stage gets a time term (`reward_positional_time`). The input grows by
     # `URGENCY_FEATURES`, so a run with it does not load a checkpoint without. Off by default.
     urgency: bool = False
+    # Let the learner and the target block each other as enemy players do (`Level0Config.bot_collision`). Off by
+    # default.
+    bot_collision: bool = False
     # Let the bot crouch (`Level0Config.crouch`): the network gets the `LEAN_CHOICES` and `CROUCH_CHOICES` more
     # choices. Off by default.
     crouch: bool = False
@@ -1084,6 +1087,7 @@ class Trainer:
             episode_loadout=c.episode_loadout,
             target_health=c.episode_loadout,
             urgency=c.urgency,
+            bot_collision=c.bot_collision,
             urgency_value=self.exam_urgency,
             crouch=c.crouch,
             low_cover=c.low_cover,
@@ -1125,6 +1129,7 @@ class Trainer:
             episode_loadout=c.episode_loadout,
             target_health=c.episode_loadout,
             urgency=c.urgency,
+            bot_collision=c.bot_collision,
             crouch=c.crouch,
             low_cover=c.low_cover,
             start_rounds=c.start_rounds,
@@ -1206,6 +1211,7 @@ class Trainer:
             episode_loadout=c.episode_loadout,
             target_health=c.episode_loadout,
             urgency=c.urgency,
+            bot_collision=c.bot_collision,
             crouch=c.crouch,
             low_cover=c.low_cover,
             start_rounds=c.start_rounds,
