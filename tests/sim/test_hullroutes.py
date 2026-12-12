@@ -754,3 +754,46 @@ def test_the_device_memory_is_its_limit_over_the_share_this_process_takes(
     else:
         monkeypatch.setenv("XLA_PYTHON_CLIENT_MEM_FRACTION", fraction)
     assert hullroutes.device_bytes() == expected
+
+
+def _yard_of_no_hull_crates(name: str) -> tuple[SimMap, CollisionMesh]:
+    """The yard with every crate flagged as a surface a player falls through (the ground is a box of 12 faces)."""
+    source = _yard(name)
+    assert source.mesh is not None
+    mesh = source.mesh
+    flagged = np.arange(len(mesh.faces)) >= 12
+    return source.sim, CollisionMesh(mesh.vertices, mesh.faces, no_floor_faces=flagged)
+
+
+def test_links_through_no_hull_crates_are_blocked_unless_the_switch_is_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    sim, mesh = _yard_of_no_hull_crates("yard_coop")
+    monkeypatch.delenv(hullfield.HONOUR_NO_HULL_ENV, raising=False)
+    assert set(THROUGH_CRATE) <= with_hull_links(sim, mesh).blocked_links
+    assert not set(THROUGH_CRATE) & with_hull_links(sim, mesh, honour_no_hull=True).blocked_links
+    monkeypatch.setenv(hullfield.HONOUR_NO_HULL_ENV, "1")
+    assert not set(THROUGH_CRATE) & with_hull_links(sim, mesh).blocked_links
+
+
+def test_stored_links_of_the_two_settings_are_not_read_for_each_other(tmp_path: Path) -> None:
+    sim, mesh = _yard_of_no_hull_crates("yard_coop")
+    off = with_hull_links(sim, mesh, tmp_path, honour_no_hull=False).blocked_links
+    on = with_hull_links(sim, mesh, tmp_path, honour_no_hull=True).blocked_links
+    assert set(THROUGH_CRATE) <= off
+    assert not set(THROUGH_CRATE) & on
+    assert with_hull_links(sim, mesh, tmp_path, honour_no_hull=False).blocked_links == off
+
+
+def test_the_stamp_of_the_default_setting_is_as_it_was_without_the_switch() -> None:
+    sim, mesh = _yard_of_no_hull_crates("yard_coop")
+    stamp = hullroutes._stamp(sim, mesh)
+    assert set(stamp) == {"schema", "version", "map", "nav_sha256", "edges_sha256", "mesh_sha256"}
+    assert hullroutes._stamp(sim, mesh, True)["mesh_sha256"] != stamp["mesh_sha256"]
+
+
+def test_the_default_level_config_follows_the_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    from mapgen.sim.level0env import Level0Config  # noqa: PLC0415 - heavy import, one test needs it
+
+    monkeypatch.delenv(hullfield.HONOUR_NO_HULL_ENV, raising=False)
+    assert Level0Config().honour_no_hull is False
+    monkeypatch.setenv(hullfield.HONOUR_NO_HULL_ENV, "1")
+    assert Level0Config().honour_no_hull is True

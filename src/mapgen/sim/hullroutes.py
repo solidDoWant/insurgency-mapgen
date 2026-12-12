@@ -283,7 +283,7 @@ def hull_links_path(folder: Path, map_name: str) -> Path:
     return folder / f"{map_name}{_SUFFIX}"
 
 
-def _stamp(sim: SimMap, mesh: CollisionMesh) -> dict[str, object]:
+def _stamp(sim: SimMap, mesh: CollisionMesh, honour_no_hull: bool = False) -> dict[str, object]:
     edges = hashlib.sha256()
     for area in sim.areas:
         edges.update(repr((area.id, [float(x) for x in area.center])).encode())
@@ -293,7 +293,7 @@ def _stamp(sim: SimMap, mesh: CollisionMesh) -> dict[str, object]:
     faces.update(np.ascontiguousarray(mesh.vertices, dtype="<f8").tobytes())
     faces.update(np.ascontiguousarray(mesh.faces, dtype="<i8").tobytes())
     faces.update(np.ascontiguousarray(mesh.sheet_faces, dtype=np.bool_).tobytes())
-    return {
+    stamp: dict[str, object] = {
         "schema": SCHEMA_NAME,
         "version": SCHEMA_VERSION,
         "map": sim.map_name,
@@ -301,6 +301,11 @@ def _stamp(sim: SimMap, mesh: CollisionMesh) -> dict[str, object]:
         "edges_sha256": edges.hexdigest(),
         "mesh_sha256": faces.hexdigest(),
     }
+    if honour_no_hull:  # only when on, so the stamp (and every stored file) of the default is as it was
+        stamp["honour_no_hull"] = True
+        faces.update(np.ascontiguousarray(mesh.no_floor_faces, dtype=np.bool_).tobytes())
+        stamp["mesh_sha256"] = faces.hexdigest()
+    return stamp
 
 
 # Shifts of the field grid (units) a failed link is walked on again.
@@ -572,23 +577,30 @@ def _apply_links(sim: SimMap, blocked: frozenset[tuple[int, int]]) -> SimMap:
     return checked
 
 
-def with_hull_links(sim: SimMap, mesh: CollisionMesh, cache: Path | None = None) -> SimMap:
+def with_hull_links(
+    sim: SimMap, mesh: CollisionMesh, cache: Path | None = None, honour_no_hull: bool | None = None
+) -> SimMap:
     """`sim` with the links its hull cannot pass left out of every route (`SimMap.blocked_links`).
 
     With `cache`, the links are read from `hull_links_path` when its stamp matches the map and the mesh, and
     otherwise built and written there (a folder that cannot be written is only logged). A stamp that does not
-    match is logged as one line naming what differs."""
-    stamp = _stamp(sim, mesh)
+    match is logged as one line naming what differs. `honour_no_hull` (default: `hullfield.honour_no_hull_setting`)
+    lets the hull through displacements a player falls through; links built that way are kept apart (the stamp
+    differs)."""
+    honour = hullfield.honour_no_hull_setting() if honour_no_hull is None else honour_no_hull
+    stamp = _stamp(sim, mesh, honour)
     path = None if cache is None else hull_links_path(cache, sim.map_name)
     blocked = _stored_links(sim, mesh, path, stamp)
     if blocked is None:
-        blocked = blocked_links(sim, mesh)
+        blocked = blocked_links(sim, mesh, honour_no_hull=honour)
         _store_links(sim, path, stamp, blocked)
     return _apply_links(sim, blocked)
 
 
 def _build_links(
-    sim: SimMap | tuple[Callable[..., tuple[SimMap, CollisionMesh]], Path, Path], mesh: CollisionMesh | None = None
+    sim: SimMap | tuple[Callable[..., tuple[SimMap, CollisionMesh]], Path, Path],
+    mesh: CollisionMesh | None = None,
+    honour_no_hull: bool = False,
 ) -> tuple[frozenset[tuple[int, int]], float]:
     """`blocked_links` in a worker process, and the seconds it took there. A worker given a loader and two file
     paths reads its own map and mesh, so no parsed map is pickled across."""
@@ -597,14 +609,16 @@ def _build_links(
         load, map_path, mesh_path = sim
         sim, mesh = load(map_path, mesh_path)
     assert mesh is not None
-    return _blocked_links_and_clear(sim, mesh), time.monotonic() - began
+    return _blocked_links_and_clear(sim, mesh, honour_no_hull), time.monotonic() - began
 
 
-def _blocked_links_and_clear(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]]:
+def _blocked_links_and_clear(
+    sim: SimMap, mesh: CollisionMesh, honour_no_hull: bool = False
+) -> frozenset[tuple[int, int]]:
     """`blocked_links`, then JAX's compiled functions dropped: each map's tiles give new block shapes, and the
     programs compiled for one map would otherwise stay in memory while the next map is built."""
     try:
-        return blocked_links(sim, mesh)
+        return blocked_links(sim, mesh, honour_no_hull=honour_no_hull)
     finally:
         jax.clear_caches()  # type: ignore[no-untyped-call]
 
@@ -747,7 +761,8 @@ def with_hull_links_many(
     """`with_hull_links` of every map in `sources` (name -> (map, mesh)): the maps whose stored links are stale
     or missing are built in separate processes (`processes`, default `worker_count`, and on an accelerator no more
     than `_DEVICE_BUILD_BYTES` of its memory holds), the rest are read."""
-    stamps = {name: _stamp(sim, mesh) for name, (sim, mesh) in sources.items()}
+    honour = hullfield.honour_no_hull_setting()
+    stamps = {name: _stamp(sim, mesh, honour) for name, (sim, mesh) in sources.items()}
     paths = {
         name: None if cache is None else hull_links_path(cache, sim.map_name) for name, (sim, _) in sources.items()
     }
@@ -782,7 +797,9 @@ def with_hull_links_many(
         ):
             # The biggest meshes first, so one big map does not start last and set the total.
             order = sorted(missing, key=lambda n: (-len(sources[n][1].faces), n))
-            futures = {pool.submit(_build_links, *_job(name)): name for name in order}
+            futures = {
+                pool.submit(functools.partial(_build_links, honour_no_hull=honour), *_job(name)): name for name in order
+            }
             failure: BaseException | None = None
             # Each map is kept as soon as it is built, so a run that fails or is stopped keeps the finished ones.
             for future in as_completed(futures):
@@ -799,7 +816,7 @@ def with_hull_links_many(
     else:
         for name in missing:
             with setuptiming.timed("hull_links_build", name):
-                blocked[name] = _blocked_links_and_clear(*sources[name])
+                blocked[name] = _blocked_links_and_clear(*sources[name], honour)
             _store_links(sources[name][0], paths[name], stamps[name], blocked[name])
     return {name: _apply_links(sources[name][0], blocked[name]) for name in sorted(sources)}
 

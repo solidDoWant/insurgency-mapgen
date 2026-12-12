@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import functools
 import math
+import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final
@@ -67,6 +68,17 @@ _SAME: Final = 1.0
 _WALL_NZ: Final = 1e-2
 # A face this near horizontal is flat: a thin one is widened to a cell (`_vertical_hits`).
 _FLAT_NZ: Final = 0.999
+
+
+# The environment variable that turns on honouring no-hull displacements everywhere a hull walk is built (the
+# training fields and the route links, which a worker process inherits): "1" is on, anything else or unset is off.
+HONOUR_NO_HULL_ENV: Final = "MAPGEN_HONOUR_NO_HULL"
+
+
+def honour_no_hull_setting() -> bool:
+    """Whether the hull walk lets a player through displacements flagged "no hull collision" (the switch is off
+    unless `HONOUR_NO_HULL_ENV` is "1")."""
+    return os.environ.get(HONOUR_NO_HULL_ENV, "") == "1"
 
 
 @dataclass(frozen=True)
