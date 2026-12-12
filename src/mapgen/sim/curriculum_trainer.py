@@ -607,6 +607,8 @@ class CurriculumTrainer:
                 continue
             parts: dict[str, float] = {}
             exam = self._checkpoint(decl, env, state, step, local, parts=parts)
+            # Which rule an exam fails, with the learner's value, the benchmark's and the noise band.
+            exam["rule_results"] = decl.rule_results(exam, exams[0] if exams else exam)
             exams.append(exam)
             self.exams.append(exam)
             if len(exams) % self.retest_every == 0:

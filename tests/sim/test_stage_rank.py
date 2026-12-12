@@ -84,3 +84,19 @@ def test_sweep_trial_rank_follows_the_same_order(tmp_path: Any) -> None:
     exams = [_exam(9.0, 0.0), _exam(5.0, 0.0)]
     assert _rank(decl, exams) == _r(decl, exams[1], exams[0]) > 0
     assert _rank(decl, [_exam(12.0, 0.0)]) < _rank(decl, exams)
+
+
+def test_failed_exams_rank_by_the_main_metric_when_the_stage_has_one() -> None:
+    decl = _decl(main_metric="error")
+    first = _exam(12.0, 0.9)  # fails by a small margin on one rule
+    later = _exam(11.0, 0.0, scripted_error=2.0)  # better main metric, fails by a far larger margin
+    assert _r(decl, first, first) < 0
+    assert _r(decl, later, first) < 0
+    assert _r(decl, later, first) > _r(decl, first, first)
+    assert _r(decl, _exam(9.0, 0.0), first) > _r(decl, later, first)
+
+
+def test_best_exam_of_a_stage_that_never_passes_is_the_best_main_metric() -> None:
+    decl = _decl(main_metric="error")
+    exams = [_exam(12.0, 0.9), _exam(11.5, 0.0, scripted_error=2.0), _exam(11.0, 0.0, scripted_error=2.0)]
+    assert best_exam(decl, exams) is exams[2]
