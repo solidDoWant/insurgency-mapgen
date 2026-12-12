@@ -86,6 +86,13 @@ SLIDE_EYE_HEIGHT = 44.0
 # shortest pause between slides is taken as 1.5 s. A slide never goes up a slope; the motor keeps the
 # bot's height, so the micro-maps (flat) and the slopes down are the cases it covers.
 SLIDE_MIN_SPRINT = 1.5
+
+# Forced weapon lowering (the weapon-lowering switch of the level-0 environment). The game lowers a weapon while its
+# bearer sprints or slides, or while a wall is within the weapon's reach of the eye; the weapon fires again the
+# view model's fade-in time after the cause ends (0.2 s for every weapon the simulator uses). A wall block is
+# read every `WALL_CHECK_SECONDS`, so it clears up to that long after the wall leaves the sweep.
+RAISE_SECONDS: Final = 0.2
+WALL_CHECK_SECONDS: Final = 0.1
 SLIDE_MIN_PAUSE = 1.5
 NEVER = -1e9
 # Lean, measured in the engine with a puppet that leans fully, standing and crouched (prone has no lean), in
@@ -261,6 +268,12 @@ class MotorState(NamedTuple):
     # crouched height over `CROUCH_SECONDS` (down) or `STAND_UP_SECONDS` (up); None for a bot whose eye is always
     # the standing one (the crouch switch is off).
     eye: Any = None
+    # With the weapon-lowering switch (None without it, so the motor is as before): when the weapon can fire next
+    # (it is lowered while this is later than the end of the step), the wall block as of the last check, and when the
+    # next check is due.
+    weapon_ready_at: Any = None
+    wall_blocked: Any = None
+    wall_check_at: Any = None
 
 
 def next_eye(eye: Any, crouched: Any, dt: Any) -> jax.Array:
@@ -456,11 +469,16 @@ def motor_step(  # noqa: PLR0915, PLR0917
     walk_to: Any,
     has_walk_to: Any,
     key: jax.Array,
+    wall_ahead: Any = False,
+    sprint_shoot: Any = False,
 ) -> MotorState:
     """Move and turn one bot for the step that ends at `now + dt`.
 
     `agents` (A x 3) and `present` (A) give every agent's position and whether it can be aimed at;
-    `walk_to` is the point of the intent's `move_to` area when `has_walk_to`.
+    `walk_to` is the point of the intent's `move_to` area when `has_walk_to`. A bot whose state has
+    `weapon_ready_at` has its weapon lowered while it sprints (unless `sprint_shoot`: the weapon can fire in a
+    sprint), slides, or while `wall_ahead` (a wall within the weapon's reach, read every `WALL_CHECK_SECONDS`),
+    and cannot fire until `RAISE_SECONDS` after the cause ends.
     """
     pos = state.position
     same_primitive = (
@@ -568,6 +586,15 @@ def motor_step(  # noqa: PLR0915, PLR0917
             [lean_shot_offset(lean, intent.crouch), lean_head_offset(lean, intent.crouch)[None]]
         ).astype(jnp.float32)
     eye = None if state.eye is None else next_eye(state.eye, intent.crouch | sliding, dt)
+    ready_at, wall_blocked, wall_check_at = state.weapon_ready_at, state.wall_blocked, state.wall_check_at
+    can_fire: Any = True
+    if ready_at is not None:
+        due = now >= wall_check_at - SLACK
+        wall_blocked = jnp.where(due, jnp.asarray(wall_ahead, jnp.bool_), wall_blocked)
+        wall_check_at = jnp.where(due, now + WALL_CHECK_SECONDS, wall_check_at).astype(jnp.float32)
+        lowered = (sprinting & ~jnp.asarray(sprint_shoot, jnp.bool_)) | sliding | wall_blocked
+        ready_at = jnp.where(lowered, now + dt + RAISE_SECONDS, ready_at).astype(jnp.float32)
+        can_fire = ~lowered & (now + dt >= ready_at - SLACK)
     return MotorState(
         position=new,
         yaw=yaw,
@@ -582,7 +609,7 @@ def motor_step(  # noqa: PLR0915, PLR0917
         primitive_side=intent.primitive_side.astype(jnp.int32),
         primitive_since=since,
         origin=origin,
-        fired=intent.fire & on_target & ~sliding,
+        fired=intent.fire & on_target & ~sliding & can_fire,
         track_times=track_times,
         track_points=track_points,
         reaction_time=state.reaction_time,
@@ -598,6 +625,9 @@ def motor_step(  # noqa: PLR0915, PLR0917
         lean=lean,
         lean_offsets=lean_offsets,
         eye=eye,
+        weapon_ready_at=ready_at,
+        wall_blocked=wall_blocked,
+        wall_check_at=wall_check_at,
     )
 
 
@@ -638,6 +668,7 @@ __all__ = [
     "NO_PRIMITIVE",
     "PEEK",
     "PIE_CORNER",
+    "RAISE_SECONDS",
     "SLACK",
     "SLIDE_DISTANCE",
     "SLIDE_EYE_HEIGHT",
@@ -648,6 +679,7 @@ __all__ = [
     "STAND_UP_SECONDS",
     "STRAFE_SHOOT",
     "TURN_LIMITS",
+    "WALL_CHECK_SECONDS",
     "IntentArrays",
     "MotorState",
     "command",
