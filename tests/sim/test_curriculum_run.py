@@ -261,3 +261,7 @@ def test_no_stage_compiles_again_after_its_first_checkpoint(tmp_path_factory: py
 def test_runs_in_one_parent_folder_share_the_default_region_cache(tmp_path: Path) -> None:
     assert shared_region_cache(tmp_path / "runs" / "a") == shared_region_cache(tmp_path / "runs" / "b")
     assert shared_region_cache(tmp_path / "runs" / "a") == (tmp_path / "runs" / "regions").resolve()
+
+
+def test_the_command_exits_with_two_on_a_missing_config_so_the_launcher_never_retries(tmp_path: Path) -> None:
+    assert main(["sim", "train", "--run-dir", str(tmp_path)]) == 2

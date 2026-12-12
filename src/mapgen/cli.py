@@ -1658,7 +1658,7 @@ def _sim_train(arguments: argparse.Namespace) -> int:
         return 0
     if arguments.config is None:
         print("mapgen: train needs --config", file=sys.stderr)
-        return 1
+        return USAGE_ERROR
     run_dir = arguments.run_dir if arguments.run_dir is not None else arguments.config.parent
     try:
         if trainer.read_config(arguments.config).curriculum is not None:
@@ -1668,7 +1668,8 @@ def _sim_train(arguments: argparse.Namespace) -> int:
         step = trainer.train(run_dir, config=arguments.config)
     except (trainer.TrainerError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
-        return 1
+        # trainer/run.sh never restarts on the input code: running again fails the same way.
+        return 1 if isinstance(error, OSError) else USAGE_ERROR
     print(f"trained to step {step} in {run_dir}")
     return 0
 
