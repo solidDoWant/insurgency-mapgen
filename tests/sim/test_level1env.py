@@ -121,7 +121,7 @@ def test_one_step_is_one_decision_step() -> None:
 
 def no_action_batch(env: Level1Env) -> Action:
     base = no_action(env.learners)
-    return Action(*(jnp.broadcast_to(x, (env.config.rounds, *x.shape)) for x in base))
+    return Action(*(jnp.broadcast_to(x, (env.config.rounds, *x.shape)) for x in base if x is not None))
 
 
 def test_a_bad_action_shape_is_refused() -> None:

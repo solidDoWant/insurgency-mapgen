@@ -3,7 +3,9 @@
 A level-1 policy is a function `Observation -> Action` (`mapgen.sim.level1env`): the goals of the learners now.
 `ScriptedLevel1Policy` gives every learner the same standing goal, a move to one area, and the scripted skills
 (`mapgen.sim.jaxskills`: the route walk, the engagement, the reaction time) play it. It adds no tactic: the goal
-is the area nearest the middle of the region unless one is given. It is the warm-start source and the
+is the area nearest the middle of the region unless one is given. With the urgency switch on, every order
+carries the urgency 0.5 (level 0's scripted controllers ignore it, so the play is unchanged).
+It is the warm-start source and the
 benchmark opponent of a learned policy, and either can be passed to `Level1Env.play` or `Level1Env.step` in
 place of the other.
 """
@@ -16,7 +18,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.jaxskills import MOVE_TO
-from mapgen.sim.level1env import ROUTE_WIDTH, Action, Level1Env, Level1EnvError, Observation
+from mapgen.sim.level1env import ROUTE_WIDTH, SCRIPTED_URGENCY, Action, Level1Env, Level1EnvError, Observation
 
 Level1Policy = Callable[[Observation], Action]
 
@@ -34,6 +36,7 @@ class ScriptedLevel1Policy:
 
     def __init__(self, env: Level1Env, target: int | None = None) -> None:
         ids = {int(a.id) for a in env.sim_map.areas}
+        self.urgency = env.config.urgency
         self.target = middle_area(env) if target is None else target
         if self.target not in ids:
             raise Level1EnvError(f"area {self.target} is not in the region")
@@ -45,6 +48,7 @@ class ScriptedLevel1Policy:
             jnp.full((rounds, learners), self.target, jnp.int32),
             jnp.zeros((rounds, learners, 3), jnp.float32),
             jnp.full((rounds, learners, ROUTE_WIDTH), -1, jnp.int32),
+            jnp.full((rounds, learners), SCRIPTED_URGENCY, jnp.float32) if self.urgency else None,
         )
 
 
