@@ -136,6 +136,24 @@ class ExamRule:
             return f"{self.metric}: the scripted benchmark {ref:g} is above the ceiling {BENCHMARK_CEILING:g}"
         return None
 
+    def reference_used(
+        self, metrics: dict[str, StageMetric], exam: Mapping[str, Any], warm: Mapping[str, Any] | None
+    ) -> float | None:
+        """The value the learner is compared with: the floor (ceiling) of a flawed benchmark, else the benchmark.
+        None for a rule against a fixed value or without the value."""
+        if self.reference == "scripted":
+            ref = exam_score(exam, self.split, "scripted", self.metric)
+            if ref is not None and self.benchmark_flaw(metrics, exam):
+                return (
+                    max(ref, BENCHMARK_FLOOR)
+                    if metrics[self.metric].better == "higher"
+                    else min(ref, BENCHMARK_CEILING)
+                )
+            return ref
+        if self.reference == "warm_start" and warm is not None:
+            return exam_score(warm, self.split, "policy", self.metric)
+        return None
+
     def describe(self, metrics: dict[str, StageMetric]) -> str:
         metric = metrics[self.metric]
         sign = "at least" if metric.better == "higher" else "at most"
@@ -160,6 +178,7 @@ class ExamRule:
         """`achieved`, and whether it is a tie: a shortfall inside the exam's spread that counts as no shortfall."""
         sign = 1.0 if metrics[self.metric].better == "higher" else -1.0
         got = exam_score(exam, self.split, "policy", self.metric)
+        flawed = False
         if got is None:
             return None, False
         if self.reference == "value":
@@ -169,13 +188,14 @@ class ExamRule:
             # A degenerate benchmark is replaced by the floor (or the ceiling): the learner must clear that.
             if ref is not None and self.benchmark_flaw(metrics, exam):
                 ref = max(ref, BENCHMARK_FLOOR) if sign > 0 else min(ref, BENCHMARK_CEILING)
+                flawed = True
         else:
             ref = exam_score(warm, self.split, "policy", self.metric) if warm is not None else None
         if ref is None:
             return None, False
         gap = sign * (got - ref) - self.margin
-        if self.reference == "scripted" and gap < 0:
-            # A shortfall inside the exam's own run-to-run spread is a tie, not a failure.
+        if self.reference == "scripted" and gap < 0 and not flawed:
+            # A shortfall inside the exam's own run-to-run spread is a tie, not a failure. The floor is strict.
             band = exam_score(exam, self.split, "spread", self.metric) or 0.0
             if self.count_key is not None and "rate" in self.metric:
                 # A rate over n episodes moves in steps of 1/n: one episode's difference is never a real one.
@@ -400,6 +420,7 @@ class StageDeclaration:
                     else exam_score(warm, rule.split, "policy", rule.metric)
                     if rule.reference == "warm_start" and warm is not None
                     else None,
+                    "reference": rule.reference_used(by_key, exam, warm),
                     "band": exam_score(exam, rule.split, "spread", rule.metric),
                 }
             results.append(entry)

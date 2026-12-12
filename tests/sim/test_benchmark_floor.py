@@ -110,3 +110,35 @@ def test_a_flawed_benchmark_with_no_policy_value_has_no_margin() -> None:
     assert stage.benchmark_flaws(exam)
     assert stage.margin(exam, None) is None
     assert stage.rank(exam, None) is None
+
+
+def test_a_flawed_benchmark_is_strict_even_with_a_wide_band() -> None:
+    stage = StageDeclaration(
+        CurriculumStage(name="s", features=LEVEL0_STAGE.features),
+        0,
+        (StageMetric("hit_rate", "Hit rate", "higher"),),
+        (ExamRule("hit_rate", "scripted", 0.0, count_key="episodes"),),
+        (),
+    )
+    exam = {
+        "holdout": {
+            "policy": {"hit_rate": BENCHMARK_FLOOR - 0.01, "episodes": 20.0},
+            "scripted": {"hit_rate": 0.01},
+            "spread": {"hit_rate": 0.2},
+        }
+    }
+    (result,) = stage.rule_results(exam, None)
+    assert result["tie"] is False
+    assert result["ok"] is False
+    assert not stage.passes(exam, None)
+
+
+def test_the_rule_result_records_the_reference_used() -> None:
+    stage = _stage()
+    (flawed,) = stage.rule_results(_full(0.9, 0.01), None)
+    (sound,) = stage.rule_results(_full(0.9, 0.5), None)
+    assert flawed["reference"] == BENCHMARK_FLOOR
+    assert flawed["benchmark"] == 0.01
+    assert sound["reference"] == 0.5
+    (ceiling,) = _lower_stage().rule_results(_lower(0.5, 0.99), None)
+    assert ceiling["reference"] == BENCHMARK_CEILING
