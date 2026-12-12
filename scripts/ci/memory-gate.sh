@@ -12,8 +12,7 @@
 # MEMORY_GATE_STALE seconds (default 60) belongs to a dead stage and is ignored.
 # The stage named by MEMORY_GATE_FIRST, when set, goes before all others; then the biggest waiting stage goes first; ties go to the label that sorts first. A smaller stage
 # that fits beside the running stages does not wait for a bigger one that does not: the pod
-# would sit idle. Once a bigger stage has waited MEMORY_GATE_PATIENCE seconds (default 600), smaller
-# stages wait behind it too, so a stream of small stages cannot hold it back until the run ends. While a stage waits it logs one line a minute (MEMORY_GATE_LOG_EVERY seconds)
+# would sit idle. While a stage waits it logs one line a minute (MEMORY_GATE_LOG_EVERY seconds)
 # with the budget and what runs now.
 # A stage with no expected peak in the table below, or with no usable gate
 # directory, runs at once.
@@ -36,12 +35,14 @@ expected_mib() {
 	sim-4) echo 5376 ;;
 	sim) echo 2816 ;;
 	sim-5) echo 2624 ;;
-	# Split off sim, sim-3, sim-5 and sim-slow-2: their parent's peak until a master run measures their own.
-	sim-6 | sim-7) echo 2816 ;;
+	# A stage that was split off another, or took files from one, plans the highest peak of the stages its
+	# files came from until a master run measures its own.
+	sim-10) echo 4736 ;;
+	sim-6) echo 2816 ;;
+	sim-3 | sim-7) echo 3136 ;;
 	sim-8) echo 3072 ;;
-	sim-9) echo 2624 ;;
+	sim-9) echo 2688 ;;
 	sim-slow-3) echo 3008 ;;
-	sim-3) echo 3072 ;;
 	sim-2) echo 2688 ;;
 	sim-slow) echo 3136 ;;
 	unit) echo 2304 ;;
@@ -77,7 +78,6 @@ live() {
 		if [ "$(($(date +%s) - $(stat -c %Y "$f")))" -gt "$stale" ]; then
 			continue
 		fi
-		# A run file holds the stage's MiB; a wait file its MiB and the time it started waiting.
 		printf '%s %s\n' "$(cat "$f")" "${f#"$dir/$1."}"
 	done
 }
@@ -97,8 +97,7 @@ take_lock() {
 sleep "${MEMORY_GATE_SETTLE:-3}"
 mykey=$mine
 [ "$label" != "$first" ] || mykey=$((mine + 1000000))
-echo "$mine $(date +%s)" >"$dir/wait.$label"
-patience=${MEMORY_GATE_PATIENCE:-600}
+echo "$mine" >"$dir/wait.$label"
 started=$SECONDS
 last_log=$SECONDS
 log_every=${MEMORY_GATE_LOG_EVERY:-60}
@@ -106,9 +105,8 @@ while true; do
 	take_lock
 	running_list=$(live run)
 	running=$(printf '%s\n' "$running_list" | awk '{ s += $1 } END { print s + 0 }')
-	# Waiting stages that go before this one and are about to start (they fit now, or the pod is empty),
-	# or that have waited past the patience (fields: MiB, start time, label).
-	ahead=$(live wait | awk -v mk="$mykey" -v l="$label" -v r="$running" -v b="$budget" -v first="$first" -v now="$(date +%s)" -v patience="$patience" '{ k = $1 + ($3 == first ? 1000000 : 0) } (k > mk || (k == mk && $3 < l)) && (r == 0 || r + $1 <= b || now - $2 >= patience) { n++ } END { print n + 0 }')
+	# Waiting stages that go before this one and are about to start (they fit now, or the pod is empty).
+	ahead=$(live wait | awk -v mk="$mykey" -v l="$label" -v r="$running" -v b="$budget" -v first="$first" '{ k = $1 + ($2 == first ? 1000000 : 0) } (k > mk || (k == mk && $2 < l)) && (r == 0 || r + $1 <= b) { n++ } END { print n + 0 }')
 	# An empty pod admits the first stage even when it is over the budget; otherwise any stage
 	# that fits beside the running ones starts.
 	if [ "$ahead" -eq 0 ] && { [ "$running" -eq 0 ] || [ "$((running + mine))" -le "$budget" ]; }; then

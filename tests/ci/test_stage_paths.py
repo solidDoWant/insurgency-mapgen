@@ -17,6 +17,7 @@ STAGES = [
     "sim-7",
     "sim-8",
     "sim-9",
+    "sim-10",
     "sim-slow",
     "sim-slow-2",
     "sim-slow-3",
