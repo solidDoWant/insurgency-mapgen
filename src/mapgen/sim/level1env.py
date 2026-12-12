@@ -46,6 +46,7 @@ from mapgen.sim.areafeatures import FEATURES, Situation, area_features
 from mapgen.sim.concealment import cover_volumes, depth_through
 from mapgen.sim.core import TICK, AgentSpec
 from mapgen.sim.curriculum import LEVEL1_1V1
+from mapgen.sim.enemyevents import EnemyEvents
 from mapgen.sim.explosive_use import EYE_HEIGHT
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage
@@ -262,6 +263,14 @@ class Observation(NamedTuple):
     # `near + per_range * range + per_second_unseen * seconds since seen`, plus the cover's share. None unless
     # `Level1Config.position_noise` is set, so the observation keeps its fields with the switch off.
     enemy_uncertainty: Any = None
+    # R x L x E (x `enemy_events.KINDS`): what the learner noticed of each enemy slot, as events. `enemy_event_ago`
+    # is the seconds since the learner's hit on that enemy, the enemy's shot it saw, a reload it saw start and a
+    # death it saw (that order; 0 when `enemy_event_known` is false). `enemy_shot_count` is roughly how many rounds
+    # the latest seen burst had. Each is noticed with a chance (`mapgen.sim.enemyevents`); there is no body part, and
+    # no health or ammunition of the enemy, not even as an estimate.
+    enemy_event_ago: Any = None
+    enemy_event_known: Any = None
+    enemy_shot_count: Any = None
 
 
 class _Snapshot(NamedTuple):
@@ -308,6 +317,9 @@ class Memory(NamedTuple):
     enemy_known: Any
     enemy_uncertainty: Any
     area_features: Any
+    enemy_event_ago: Any
+    enemy_event_known: Any
+    enemy_shot_count: Any
 
 
 class TeamChannels(NamedTuple):
@@ -386,6 +398,9 @@ def observe(knowledge: Knowledge) -> Observation:
         hit_direction=seen.hit_direction,
         hit_ago=seen.hit_ago,
         enemy_uncertainty=memory.enemy_uncertainty,
+        enemy_event_ago=memory.enemy_event_ago,
+        enemy_event_known=memory.enemy_event_known,
+        enemy_shot_count=memory.enemy_shot_count,
     )
 
 
@@ -540,6 +555,16 @@ class Level1Env:
         self._players = np.flatnonzero(self.batch.team == LEARNER_TEAM)
         self._history: list[_Snapshot] = []
         self._record()
+        # The events each team's players notice of the other team's.
+        self._events = {
+            team: EnemyEvents(
+                config.rounds,
+                np.flatnonzero(self.batch.team == team),
+                np.flatnonzero(self.batch.team == (OPPONENT_TEAM if team == LEARNER_TEAM else LEARNER_TEAM)),
+                seed,
+            )
+            for team in (LEARNER_TEAM, OPPONENT_TEAM)
+        }
 
     @staticmethod
     def _with_spawn_zones(sim: SimMap) -> SimMap:
@@ -635,6 +660,7 @@ class Level1Env:
                 enemy_known=remembered["enemy_known"],
                 enemy_uncertainty=remembered.get("enemy_uncertainty"),
                 area_features=rows["area_features"],
+                **self._event_reading(team, remembered["order"]),
             ),
             team=TeamChannels(
                 objective_status=jnp.zeros(rounds, jnp.int32),
@@ -699,6 +725,16 @@ class Level1Env:
         return {
             "ally_position": jnp.asarray(relative),
             "ally_sees_enemy": jnp.asarray(sees_enemy),
+        }
+
+    def _event_reading(self, team: int, order: Any) -> dict[str, Any]:
+        """The events `team`'s players noticed of each enemy slot, in the slot order of the sightings."""
+        ago, known, count = self._events[team].reading(int(self.batch.tick))
+        slots = order[..., None]
+        return {
+            "enemy_event_ago": jnp.asarray(np.take_along_axis(ago, slots, axis=2)),
+            "enemy_event_known": jnp.asarray(np.take_along_axis(known, slots, axis=2)),
+            "enemy_shot_count": jnp.asarray(np.take_along_axis(count, order, axis=2).astype(np.float32)),
         }
 
     def _hit_reading(self, players: np.ndarray[Any, Any]) -> dict[str, Any]:
@@ -832,6 +868,7 @@ class Level1Env:
             uncertainty = {"enemy_uncertainty": jnp.asarray(np.where(known, sd, 0.0).astype(np.float32))}
         return {
             **uncertainty,
+            "order": order,
             "enemy_position": jnp.asarray(relative.astype(np.float32)),
             "enemy_seen_ago": jnp.asarray(ago.astype(np.float32)),
             "enemy_known": jnp.asarray(known),
@@ -860,6 +897,69 @@ class Level1Env:
             depth[r] = grid.reshape(count, count, slots)[owner, owner]
         return depth
 
+    def _sight(self, team: int) -> Any:
+        """R x P x E: which of `team`'s players sees which enemy at the batch's tick."""
+        memory = self.batch.hook_state[self.batch.hooks.index(self._memory)]
+        events = self._events[team]
+        seen = np.asarray(memory["last_tick"])[:, events.observers][:, :, events.targets]
+        return seen == int(self.batch.tick)
+
+    def _before_tick(self) -> tuple[Any, Any, Any]:
+        """The state a tick's events are read against: who lived, their health and who saw whom."""
+        state = self.batch.state
+        sight = {team: self._sight(team) for team in self._events}
+        return np.asarray(state["alive"]).copy(), np.asarray(state["health"]).copy(), sight
+
+    def _notice(self, before: tuple[Any, Any, Any]) -> None:
+        """Feed one tick's shots, reloads, hits and deaths to the event trackers (`mapgen.sim.enemyevents`)."""
+        alive_before, health_before, sight_before = before
+        state = self.batch.state
+        alive, health = np.asarray(state["alive"]), np.asarray(state["health"])
+        shots = np.zeros(alive.shape, np.int32)
+        reloading = np.zeros(alive.shape, bool)
+        if self.config.combat:
+            gun = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
+            shots, reloading = np.asarray(gun["gun_shots"]), np.asarray(gun["gun_kind"]) != 0
+        hurt = alive_before & (health < health_before)
+        died = alive_before & ~alive
+        positions = np.asarray(state["positions"])
+        tick = int(self.batch.tick)
+        cover = self.config.position_noise.concealment if self.config.position_noise else None
+        for team, events in self._events.items():
+            sight = sight_before[team] | self._sight(team)
+            covered = None if cover is None else self._covered(events, cover, tick) > 0.0
+            events.update(
+                tick,
+                shots=shots,
+                reloading=reloading,
+                hurt=hurt | died,
+                died=died,
+                sight=sight,
+                positions=positions,
+                covered=covered,
+            )
+
+    def _covered(self, events: EnemyEvents, cover: Concealment, tick: int) -> Any:
+        """R x P x E: the depth of cover between each observer's eye and each of its enemies."""
+        state = self.batch.state
+        eye = np.array([0.0, 0.0, EYE_HEIGHT])
+        positions = np.asarray(state["positions"])
+        smoke, until = state.get("smoke_center"), state.get("smoke_until")
+        depth = np.zeros((positions.shape[0], len(events.observers), len(events.targets)))
+        for r in range(positions.shape[0]):
+            volumes = cover_volumes(
+                np,
+                cover.foliage,
+                smoke_center=None if smoke is None else np.asarray(smoke)[r],
+                smoke_until=None if until is None else np.asarray(until)[r],
+                smoke_radius=self.batch.smoke_radius,
+                tick=tick,
+            )
+            depth[r] = depth_through(
+                np, positions[r][events.observers] + eye, positions[r][events.targets] + eye, **volumes
+            )
+        return depth
+
     def set_action(self, action: Action, team: int = LEARNER_TEAM) -> None:
         """Give the learners these goals (R x L arrays) from the next tick (`team` the opponents' team: theirs)."""
         if team != LEARNER_TEAM and self.config.opponents != "goals":
@@ -883,7 +983,9 @@ class Level1Env:
         for _ in range(self._ticks):
             if self.done:
                 break
+            before = self._before_tick()
             self.batch.step()
+            self._notice(before)
         self._record()
         died = alive & ~np.asarray(self.batch.state["alive"])
         mine = self.batch.team == LEARNER_TEAM
