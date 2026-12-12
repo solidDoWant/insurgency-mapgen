@@ -280,7 +280,10 @@ def play_setup(  # noqa: PLR0917
 ) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
     """One simulated group of `policy` on both seats, scored twice: the first seat's score of each round with
     `tasks` as the goals, and with the goals on the other teams. The teams keep their seats and moves; only the
-    goals change sides."""
+    goals change sides.
+
+    Scoring one round under both goal orders is valid only because the scripted benchmark ignores `task.kind`
+    and reads only `task.area`. If the benchmark ever reads the goal, simulate the setup once per goal order."""
     outcome = _simulate(sim_map, config, policy, policy, tasks, episode, seed, tables, None, False)
     return outcome.scores(tasks)[0], outcome.scores((tasks[1], tasks[0]))[0]
 
