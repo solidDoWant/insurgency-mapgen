@@ -55,12 +55,14 @@ TEST_TIMEOUT ?= 900
 # The tests that compile the JAX simulator loop. CI runs them in their own stage
 # (`sim`) so a cold compile cache cannot use up the `unit` stage's time limit.
 SIM_TESTS := tests/sim tests/build/test_puppet_brain.py tests/generate/test_sim_screen.py tests/generate/test_exploit_shadow.py
-# The slowest of them (about half the time) run in a second stage (`sim-slow`), in parallel with `sim`,
+# The slowest of them run in three more stages (`sim-slow`, `sim-slow-2` and `sim-slow-3`), in parallel with `sim`,
 # so that a loaded CI machine does not push one stage past its limit.
 SIM_SLOW_TESTS = $(SIM_SLOW_1_TESTS) $(SIM_SLOW_2_TESTS) $(SIM_SLOW_3_TESTS)
-# `sim-slow` runs the first of the slow files and `sim-slow-2` the second.
+# `sim-slow` runs the first group of slow files, `sim-slow-2` the second and `sim-slow-3` (below) the third.
+# `sim-slow-2` also runs the curriculum command tests, which play their own short runs and so need no worker of
+# `sim-pipeline`, where the shared curriculum runs of `test_curriculum_run.py` fill one worker.
 SIM_SLOW_1_TESTS := tests/sim/test_calibrate.py tests/sim/test_bc_aim_warm_start.py tests/sim/test_level0exam.py tests/sim/test_ppo_guards.py
-SIM_SLOW_2_TESTS := tests/sim/test_rehearsed_hand_over.py
+SIM_SLOW_2_TESTS := tests/sim/test_rehearsed_hand_over.py tests/sim/test_curriculum_command.py
 # Half of the other simulator files run in a fourth stage (`sim-2`), so that each stage ends well before its limit.
 SIM_2_TESTS := tests/sim/test_play.py tests/sim/test_checkpoint.py tests/sim/test_jax_cache.py tests/sim/test_jax_scripted.py tests/sim/test_jax_layered.py tests/sim/test_bench_explosives.py tests/sim/test_trainprofile.py tests/sim/test_jaxcore.py
 # Two more groups leave `sim` (stages `sim-3` and `sim-4`). Each extra stage adds a pytest pool to the one pod, and a fifth sim stage ran its sidecar out of memory, so the files are spread over these.
