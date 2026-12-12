@@ -228,3 +228,22 @@ def test_a_pull_request_that_changes_the_trainer_runs_no_more_than_the_measured_
     measured_seconds_per_test = 6.5
     assert st.count_tests(run) * measured_seconds_per_test <= st.PR_SECONDS
     assert skipped
+
+
+def test_a_pull_request_that_changes_only_the_live_report_leaves_the_slow_curriculum_run_to_master() -> None:
+    run, skipped = st.pull_request_plan(["src/mapgen/report/live.py"])
+    assert "tests/sim/test_curriculum_run.py" not in run
+    assert "tests/sim/test_curriculum_run.py" in skipped
+
+
+def test_the_plan_adds_up_a_measured_file_time_not_the_test_count() -> None:
+    assert st.file_cost("tests/sim/test_curriculum_run.py", {"tests/sim/test_curriculum_run.py": 123.0}) == 123.0
+    assert (
+        st.file_cost("tests/sim/test_curriculum_run.py", {})
+        == max(1, st.count_tests(["tests/sim/test_curriculum_run.py"])) * st.SECONDS_PER_TEST
+    )
+
+
+def test_file_times_are_read_from_a_ci_log() -> None:
+    log = "===== test file times =====\n  974.10s tests/sim/test_a.py\n    3.00s tests/x/test_b.py\nother line\n"
+    assert st.parse_file_times(log) == {"tests/sim/test_a.py": 974.1, "tests/x/test_b.py": 3.0}

@@ -14,6 +14,7 @@ runs the ones that reach a change (`--stage`). The tests in tests/ci always run.
 
 import fnmatch
 import functools
+import json
 import re
 import subprocess
 import sys
@@ -228,10 +229,40 @@ def master_selection(stage: str, changed: list[str]) -> list[str] | None:
 SPLIT_STAGES = ("sim", "sim-2", "sim-3", "sim-4", "sim-5", "sim-slow", "sim-slow-2", "sim-pipeline", "solve")
 # A pull request spends about this long on its split-stage test files (the target of the pull request run).
 PR_SECONDS = 480
-# An estimate: the CI keeps no per-file times a later run can read, so a file costs its number of test
-# functions times this. Measured on a pull request run: 6.1 to 6.6 s per test function (a few
-# JAX-compile tests of 13 to 29 s dominate each file).
+# The cost of a file with no measured time: its number of test functions times this. A heavy JAX file
+# costs far more (one compile can take minutes), so a measured time in `FILE_SECONDS_TABLE` wins.
 SECONDS_PER_TEST = 6.5
+# Measured seconds per test file, from the "test file times" lines of CI logs; refresh with `--record LOG`.
+FILE_SECONDS_TABLE = Path(__file__).with_name("file_seconds.json")
+_TIME_LINE = re.compile(r"^\s*(\d+(?:\.\d+)?)s (tests/\S+\.py)\s*$")
+
+
+def measured_seconds() -> dict[str, float]:
+    """The measured seconds of each test file in the table (empty when there is none)."""
+    if not FILE_SECONDS_TABLE.is_file():
+        return {}
+    return {k: float(v) for k, v in json.loads(FILE_SECONDS_TABLE.read_text()).items()}
+
+
+def parse_file_times(log: str) -> dict[str, float]:
+    """The per-file seconds a CI log prints under "test file times"."""
+    return {m.group(2): float(m.group(1)) for line in log.splitlines() if (m := _TIME_LINE.match(line))}
+
+
+def record_file_times(log: str) -> None:
+    """Merge the file times of a CI log into the table; the slower of an old and a new time is kept."""
+    table = measured_seconds()
+    for path, value in parse_file_times(log).items():
+        table[path] = max(value, table.get(path, 0.0))
+    FILE_SECONDS_TABLE.write_text(json.dumps(dict(sorted(table.items())), indent=2) + "\n")
+
+
+def file_cost(file: str, measured: dict[str, float] | None = None) -> float:
+    """Seconds a file costs a pull request: its measured time, else the per-test estimate."""
+    table = measured_seconds() if measured is None else measured
+    if file in table:
+        return table[file]
+    return max(1, count_tests([file])) * SECONDS_PER_TEST
 
 
 def _direct_imports(path: Path) -> set[str]:
@@ -256,16 +287,18 @@ def _direct_tests(changed: list[str]) -> list[str]:
 def pull_request_plan(changed: list[str], seconds: int = PR_SECONDS) -> tuple[list[str], list[str]]:
     """(run, skipped) split-stage test files of a pull request.
 
-    A file is run when it changed or imports a changed file itself. Its cost is estimated; files run
+    A file is run when it changed or imports a changed file itself. Its cost is its measured time, else an
+    estimate; files run
     in that order (changed test files first) until the time is used, and the rest are left to master.
     """
     picked = [f for f in _direct_tests(changed) if any(_in_stage(f, s) for s in SPLIT_STAGES)]
     run: list[str] = []
     skipped: list[str] = []
     used = 0.0
+    table = measured_seconds()
     for f in picked:
-        cost = max(1, count_tests([f])) * SECONDS_PER_TEST
-        if used + cost <= seconds or not run:
+        cost = file_cost(f, table)
+        if used + cost <= seconds or (not run and f in changed):
             run.append(f)
             used += cost
         else:
@@ -318,6 +351,10 @@ if __name__ == "__main__":
         # --master STAGE BASE: `full`, or `selective` and then one test file per line.
         picked = master_selection(args[1], changed_files_since(args[2]))
         print("full" if picked is None else "\n".join(["selective", *picked]))
+        raise SystemExit(0)
+    if args[:1] == ["--record"]:
+        # --record LOG: merge the "test file times" of a CI log into tests/ci/file_seconds.json.
+        record_file_times(Path(args[1]).read_text())
         raise SystemExit(0)
     if args[:1] == ["--stage"]:
         # --stage STAGE [BASE]: the test files of a split stage that a pull request reaches, one per line.
