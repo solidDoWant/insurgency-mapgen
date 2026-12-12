@@ -276,10 +276,10 @@ class StageDeclaration:
             for v in (rule.achieved(by_key, exam, warm) for rule in self.rules if rule.gate and rule.measured(exam))
             if v is not None
         ]
-        if not found:
-            return None
         if self.benchmark_flaws(exam):
             found.append(FLAWED_BENCHMARK_MARGIN)
+        if not found:
+            return None
         lowest = min(found)
         main = next((m for m in self.metrics if m.key == self.main_metric), None)
         if lowest < -PASS_TOLERANCE:

@@ -796,6 +796,7 @@ def _reset_one(  # noqa: PLR0917
     pool = jnp.where(held, in_range, spread)
     gap_ok = pool & (gap >= VERTICAL_GAP)
     allowed = jnp.where(vertical & jnp.any(gap_ok), gap_ok, pool)
+    k_distance = jax.random.fold_in(k_tstart, 1)
     target_start = jax.random.categorical(k_tstart, jnp.where(allowed, 0.0, -jnp.inf))
     plain = _walk(k_route, start, neighbors[map_id], route_points)
     first = neighbors[map_id][start, f_slot]
@@ -811,7 +812,7 @@ def _reset_one(  # noqa: PLR0917
     goal_fell = jnp.bool_(False)
     if candidates > 1:
         route, steps, goal_fell = _goal_by_range(
-            route, route_of, k_route, k_tstart, bucket, edges, goal_step, max_steps, candidates
+            route, route_of, k_route, k_distance, bucket, edges, goal_step, max_steps, candidates
         )
         fallback = goal_fell
     target_route = centers[map_id][_walk(k_troute, target_start, neighbors[map_id], route_points)]
