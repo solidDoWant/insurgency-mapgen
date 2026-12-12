@@ -506,6 +506,18 @@ def water_volumes(bsp: BSP) -> list[WaterVolume]:
     return sorted(set(found), key=lambda v: (v.kind, v.low, v.high))
 
 
+def ladder_brush_boxes(bsp: BSP) -> list[tuple[tuple[float, float, float], tuple[float, float, float]]]:
+    """The boxes of the brushes with ladder contents in the world (outside the 3D skybox) and in the solid brush
+    entities, sorted and without repeats. The brushes of ``func_ladder`` and ``func_simpleladder`` entities are not
+    among them: those entities are read as ladders on their own."""
+    found = set()
+    for brush in collision_brushes(bsp, BSPContents.LADDER):
+        box = _brush_box(brush)
+        if box is not None:
+            found.add((_round3(box[0]), _round3(box[1])))
+    return sorted(found)
+
+
 def unknown_brush_classes(bsp: BSP) -> dict[str, int]:
     """The brush entity classes of a map (lower case) that are neither kept as solid nor known to be left out,
     with how many entities each has: solid geometry the exporter would drop without knowing it."""

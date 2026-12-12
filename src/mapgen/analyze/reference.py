@@ -228,7 +228,10 @@ def _climbs_section() -> str:
     return (
         "\n## Ladders and surfaces outside the nav\n\n"
         "The `doors` analyzer lists every `func_ladder` and `func_simpleladder` brush with its top, bottom and "
-        f"length. A ladder is joined by the nav when a nav ladder has its top or bottom within "
+        "length. It also lists each brush with ladder contents in the world and in the solid brush entities, "
+        f"with the class `{climbs.BRUSH_LADDER_CLASS}`. Such a brush has the next free id after the entity "
+        "indices. If a ladder brush overlaps a ladder entity, the analyzer lists only the entity. "
+        f"A ladder is joined by the nav when a nav ladder has its top or bottom within "
         f"{climbs.LADDER_MARGIN:g} "
         "units of the brush.\n\n"
         "It also lists flat, upward-facing tops in the collision mesh (brushes, and static props that have a "
