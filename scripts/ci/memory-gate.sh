@@ -45,13 +45,12 @@ expected_mib() {
 	sim-6) echo 2816 ;;
 	sim-8) echo 3072 ;;
 	sim-9) echo 2688 ;;
-	sim-slow-3) echo 3008 ;;
 	sim-2) echo 2688 ;;
-	sim-slow) echo 3136 ;;
+	sim-slow) echo 3200 ;;
 	unit) echo 2304 ;;
-	# Took the curriculum command tests from sim-pipeline: plans sim-pipeline's peak until a master run measures it
-	# (one local peak of 2,988 MiB left too little headroom).
-	sim-slow-2) echo 4736 ;;
+	# Measured on one master run with their own files (4,109 and 3,795 MiB), plus 10% until a second run confirms them.
+	sim-slow-2) echo 4544 ;;
+	sim-slow-3) echo 4224 ;;
 	solve) echo 768 ;;
 	*) echo 0 ;;
 	esac
