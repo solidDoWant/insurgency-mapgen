@@ -60,7 +60,7 @@ SIM_TESTS := tests/sim tests/build/test_puppet_brain.py tests/generate/test_sim_
 SIM_SLOW_TESTS = $(SIM_SLOW_1_TESTS) $(SIM_SLOW_2_TESTS)
 # `sim-slow` runs the first of the slow files and `sim-slow-2` the second.
 SIM_SLOW_1_TESTS := tests/sim/test_calibrate.py tests/sim/test_bc_aim_warm_start.py tests/sim/test_level0exam.py tests/sim/test_shootexam.py tests/sim/test_ppo_guards.py tests/sim/test_stage_resume.py
-SIM_SLOW_2_TESTS := tests/sim/test_calibrate_fit.py tests/sim/test_slide.py tests/sim/test_resim.py tests/sim/test_movementstage.py tests/sim/test_network_shape.py
+SIM_SLOW_2_TESTS := tests/sim/test_calibrate_fit.py tests/sim/test_slide.py tests/sim/test_resim.py tests/sim/test_movementstage.py tests/sim/test_network_shape.py tests/sim/test_rehearsed_hand_over.py
 # Half of the other simulator files run in a fourth stage (`sim-2`), so that each stage ends well before its limit.
 SIM_2_TESTS := tests/sim/test_play.py tests/sim/test_play_loop.py tests/sim/test_checkpoint.py tests/sim/test_jax_cache.py tests/sim/test_jax_scripted.py tests/sim/test_jax_layered.py tests/sim/test_bench_explosives.py tests/sim/test_trainprofile.py tests/sim/test_stage_step_cost.py tests/sim/test_jaxcore.py
 # Two more groups leave `sim` (stages `sim-3` and `sim-4`). Each extra stage adds a pytest pool to the one pod, and a fifth sim stage ran its sidecar out of memory, so the files are spread over these.

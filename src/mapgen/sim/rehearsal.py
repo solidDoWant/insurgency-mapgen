@@ -86,11 +86,22 @@ def mix_episodes(
     steps = max(c.steps for c in configs)
     tables = [level0env.table_shape(c) for c in configs]
     areas, degree = max(a for a, _ in tables), max(d for _, d in tables)
+    cells = [level0env.hull_cells(c) for c in configs]
+    cells_x, cells_y = max(x for x, _ in cells), max(y for _, y in cells)
     keys = jax.random.split(key, len(sources))
     # Every part is drawn with the mixing stage's gun mode, so the parts have the same gun fields and stack.
     parts = [
         source.draw_episodes(
-            k, replace(c, batch=n, min_route_points=points, min_areas=areas, min_degree=degree, guns=config.guns)
+            k,
+            replace(
+                c,
+                batch=n,
+                min_route_points=points,
+                min_areas=areas,
+                min_degree=degree,
+                min_hull_cells=(cells_x, cells_y),
+                guns=config.guns,
+            ),
         )
         for source, c, n, k in zip(sources, configs, sizes, keys, strict=True)
     ]
