@@ -43,6 +43,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.areafeatures import FEATURES, Situation, area_features
+from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.concealment import cover_volumes, depth_through
 from mapgen.sim.core import TICK, AgentSpec
 from mapgen.sim.curriculum import LEVEL1_1V1
@@ -414,11 +415,17 @@ def observe(knowledge: Knowledge) -> Observation:
 
 
 class StepInfo(NamedTuple):
-    """What happened in one step, per round (R): enemy lives taken, own lives lost and whether the round is over."""
+    """What happened in one step. Per round (R): enemy lives taken, own lives lost and whether the round is over.
+    Per learner (R x L): the health it took from enemies, the health it lost, the health of teammates it took, and
+    whether it died. A kill or a death counts a full health (`FULL_HEALTH`) while the cores have no health below it."""
 
     kills: Any
     deaths: Any
     done: Any
+    dealt: Any = None
+    taken: Any = None
+    to_teammates: Any = None
+    died: Any = None
 
 
 def scripted_level0(params: Any, intents: IntentArrays) -> TeamOrders:
@@ -1011,6 +1018,8 @@ class Level1Env:
             self.set_action(opponent_action, OPPONENT_TEAM)
         state = self.batch.state
         alive = np.asarray(state["alive"]).copy()
+        health = np.asarray(state["health"]).copy()
+        enemy_kills, mate_kills = self._credit_counts()
         for _ in range(self._ticks):
             if self.done:
                 break
@@ -1020,11 +1029,26 @@ class Level1Env:
         self._record()
         died = alive & ~np.asarray(self.batch.state["alive"])
         mine = self.batch.team == LEARNER_TEAM
+        now_kills, now_mates = self._credit_counts()
+        learner_died = died[:, self._players]
+        drop = np.maximum(health - np.asarray(self.batch.state["health"]), 0.0)[:, self._players]
         return StepInfo(
+            dealt=((now_kills - enemy_kills)[:, self._players] * FULL_HEALTH).astype(np.float32),
+            taken=np.where(learner_died, FULL_HEALTH, drop).astype(np.float32),
+            to_teammates=((now_mates - mate_kills)[:, self._players] * FULL_HEALTH).astype(np.float32),
+            died=learner_died,
             kills=died[:, ~mine].sum(axis=1).astype(np.int32),
             deaths=died[:, mine].sum(axis=1).astype(np.int32),
             done=np.asarray(self.batch.round_over).copy(),
         )
+
+    def _credit_counts(self) -> tuple[Any, Any]:
+        """R x P: the enemies and the teammates each player's gunfire has killed so far (zeros without combat)."""
+        zeros = np.zeros(np.asarray(self.batch.state["alive"]).shape, np.int64)
+        if not self.config.combat:
+            return zeros, zeros
+        gun = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
+        return np.asarray(gun["kills"], np.int64), np.asarray(gun.get("team_kills", zeros), np.int64)
 
     def play(self, policy: Callable[[Observation], Action] | None, seconds: float | None = None) -> None:
         """Step until the rounds end or `seconds` of game time have passed."""

@@ -10,11 +10,12 @@ area of the chosen row. Level 0 is the scripted one and stays frozen: no gradien
    the warm start, a past checkpoint or the scripted benchmark). The learner samples its rows (`Sampler`), the
    rounds are recorded, and one PPO update runs between iterations.
 
-The reward counts outcomes only, per decision step: enemy lives taken, own lives lost, the time spent, and a bonus
-at the end of a round whose goal the learner reached while the other side did not (a win). The cores report kills
-and deaths per round, not per bot, so every learner of a round gets the round's terms. No term reads a position,
-a stance or a manoeuvre. The first order of each round (the goal of the task) is scripted: it is the task, not a
-tactic, and it is never a training example.
+The reward counts outcomes only, per bot and decision step: the health it took from enemies, the health it lost,
+the health of teammates it took, the time spent, and a bonus at the end of a round whose goal the learner reached
+while the other side did not (a win; the same for every bot, outside the team share). In the many-v-many stages each
+bot also gets a fixed share of its team's mean of the other terms (`Rewards.team_share`). A death ends the life's
+stream: nothing bootstraps across it. No term reads a position, a stance or a manoeuvre. The first order of each
+round (the goal of the task) is scripted: it is the task, not a tactic, and it is never a training example.
 
 Everything is seeded: the same config, regions and seed give the same checkpoint bytes on one machine.
 The trainer is not wired to the `mapgen sim train` command or a config file yet; call `train`.
@@ -38,6 +39,7 @@ import numpy as np
 import optax
 
 from mapgen.analyze.output import dumps
+from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.elo import BENCHMARK_NAME
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.league import WARM_START_NAME, League, LeagueConfig
@@ -84,10 +86,12 @@ class Level1TrainError(ValueError):
 class Rewards:
     """The weights of the reward terms (the starting values of the design; a run records them)."""
 
-    kill: float = 1.0
-    death: float = -1.0
+    dealt: float = 1.0  # per 100 health taken from enemies
+    taken: float = -1.0  # per 100 health lost (a death counts 100)
+    teammates: float = -1.0  # per 100 health taken from teammates
     goal: float = 2.0
     time: float = -0.01  # per game second until the round ends
+    team_share: float = 0.5  # the fraction of the team's mean terms each bot also gets, with many v many
 
 
 @dataclass(frozen=True)
@@ -240,6 +244,20 @@ class Demonstrator(_Recorder):
         return action
 
 
+def bot_rewards(info: Any, rewards: Rewards, *, many: bool) -> np.ndarray[Any, Any]:
+    """R x L: each learner's reward terms of one step (without the goal bonus). With `many`, each bot's own terms
+    are mixed with the team's mean of them: own + `team_share` x mean."""
+    own = (
+        rewards.dealt * np.asarray(info.dealt)
+        + rewards.taken * np.asarray(info.taken)
+        + rewards.teammates * np.asarray(info.to_teammates)
+    ) / FULL_HEALTH + rewards.time * DECISION_STEP
+    if many:
+        own = own + rewards.team_share * own.mean(axis=1, keepdims=True)
+    result: np.ndarray[Any, Any] = own.astype(np.float32)
+    return result
+
+
 def play_recorded(  # noqa: PLR0917
     sim_map: SimMap,
     config: Level1Config,
@@ -250,15 +268,24 @@ def play_recorded(  # noqa: PLR0917
     seed: int,
     tables: ExplosiveTables | None,
     rewards: Rewards,
-) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any], list[Step], np.ndarray[Any, Any]]:
+) -> tuple[
+    np.ndarray[Any, Any],
+    np.ndarray[Any, Any],
+    np.ndarray[Any, Any],
+    list[Step],
+    np.ndarray[Any, Any],
+    np.ndarray[Any, Any],
+]:
     """Play one group as `play_group` does, with the learner recording. Returns the score, kills and deaths of each
-    round, the learner's steps and the reward of each step and round (T x R)."""
+    round, the learner's steps, the reward of each step, round and learner (T x R x L) and where a learner's life
+    ended (T x R x L)."""
     config = replace(config, opponents="goals")
     env = Level1Env(sim_map, config, seed, episode=episode, explosive_tables=tables)
     own, enemy = learner(env, tasks[0]), other(env, tasks[1])
     outcome = Outcome(env, *tasks)
     reward: list[np.ndarray[Any, Any]] = []
     live: list[np.ndarray[Any, Any]] = []
+    lives: list[np.ndarray[Any, Any]] = []
     ended = np.zeros(config.rounds, np.bool_)
     last = np.zeros(config.rounds, np.int64)
     while not env.done:
@@ -267,8 +294,9 @@ def play_recorded(  # noqa: PLR0917
         info = env.step(a, b)
         outcome.watch()
         # A round that ended before this step pays and learns nothing more.
-        step = rewards.kill * info.kills + rewards.death * info.deaths + rewards.time * DECISION_STEP
-        reward.append(np.where(ended, 0.0, step).astype(np.float32))
+        step = bot_rewards(info, rewards, many=config.learners > 1 and config.opponents_count > 1)
+        reward.append(np.where(ended[:, None], 0.0, step).astype(np.float32))
+        lives.append(np.asarray(info.died) & ~ended[:, None])
         live.append(~ended)
         last = np.where(ended, last, len(reward) - 1)
         ended = ended | np.asarray(info.done)
@@ -277,35 +305,52 @@ def play_recorded(  # noqa: PLR0917
     for r in range(config.rounds):
         if score[r] == 1.0:
             table[last[r], r] += rewards.goal
+    deaths_table = np.stack(lives)
     steps = [s._replace(valid=s.valid & live[t][:, None]) for t, s in enumerate(own.steps)]
-    return score, kills, deaths, steps, table
+    return score, kills, deaths, steps, table, deaths_table
+
+
+def _per_learner(reward: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+    """The reward as T x R x L (a round's reward T x R is every learner's)."""
+    return reward if reward.ndim == 3 else reward[:, :, None]
 
 
 def _advantages(
-    steps: Sequence[Step], reward: np.ndarray[Any, Any], cfg: Level1TrainConfig
+    steps: Sequence[Step],
+    reward: np.ndarray[Any, Any],
+    cfg: Level1TrainConfig,
+    ends: np.ndarray[Any, Any] | None = None,
 ) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
     """Generalised advantage estimates and the return targets (T x R x L). `reward[t]` is paid after step t; a
     learner's stream ends at its last valid step."""
     values = np.stack([s.value for s in steps])
     valid = np.stack([s.valid for s in steps])
+    reward = _per_learner(reward)
+    ends = np.zeros(values.shape, bool) if ends is None else ends
     adv = np.zeros_like(values)
     carry = np.zeros(values.shape[1:], np.float32)
     following = np.zeros(values.shape[1:], np.float32)
     for t in range(len(steps) - 1, -1, -1):
-        delta = reward[t][:, None] + cfg.gamma * following - values[t]
-        carry = np.where(valid[t], delta + cfg.gamma * cfg.gae_lambda * carry, 0.0)
+        # A death ends the life: the value and the advantage of the next life do not flow back into it.
+        cut = np.where(ends[t], 0.0, 1.0)
+        delta = reward[t] + cfg.gamma * cut * following - values[t]
+        carry = np.where(valid[t], delta + cfg.gamma * cfg.gae_lambda * cut * carry, 0.0)
         adv[t] = carry
         following = np.where(valid[t], values[t], 0.0)
     return adv, adv + values
 
 
-def _returns(steps: Sequence[Step], reward: np.ndarray[Any, Any], gamma: float) -> np.ndarray[Any, Any]:
+def _returns(
+    steps: Sequence[Step], reward: np.ndarray[Any, Any], gamma: float, ends: np.ndarray[Any, Any] | None = None
+) -> np.ndarray[Any, Any]:
     """The discounted return after each step (T x R x L); a learner's stream ends at its last valid step, as in
     `_advantages`."""
+    reward = _per_learner(reward)
+    ends = np.zeros(reward.shape, bool) if ends is None else ends
     out = np.zeros((len(steps), *steps[0].row.shape), np.float32)
     total = np.zeros(steps[0].row.shape, np.float32)
     for t in range(len(steps) - 1, -1, -1):
-        total = np.where(steps[t].valid, reward[t][:, None] + gamma * total, 0.0).astype(np.float32)
+        total = np.where(steps[t].valid, reward[t] + gamma * np.where(ends[t], 0.0, total), 0.0).astype(np.float32)
         out[t] = total
     return out
 
@@ -533,7 +578,7 @@ class _Trainer:
         batches: list[Batch] = []
         for group in range(cfg.bc_groups):
             sim_map, tasks, gseed = group_inputs(regions, self.level1, group, cfg.seed + 1)
-            *_, steps, reward = play_recorded(
+            *_, steps, reward, ends = play_recorded(
                 sim_map,
                 self.level1,
                 Demonstrator,
@@ -545,7 +590,9 @@ class _Trainer:
                 cfg.rewards,
             )
             batches.append(
-                _stack(steps, np.zeros_like(np.stack([x.value for x in steps])), _returns(steps, reward, cfg.gamma))
+                _stack(
+                    steps, np.zeros_like(np.stack([x.value for x in steps])), _returns(steps, reward, cfg.gamma, ends)
+                )
             )
         data = _flatten(_concat(batches))
         first = data
@@ -589,10 +636,10 @@ class _Trainer:
         def make(env: Level1Env, task: Task) -> _Recorder:
             return Sampler(env, task, self.net, params, key)
 
-        score, kills, deaths, steps, reward = play_recorded(
+        score, kills, deaths, steps, reward, ends = play_recorded(
             sim_map, config, make, other, tasks, episode, seed, tables, self.cfg.rewards
         )
-        adv, target = _advantages(steps, reward, self.cfg)
+        adv, target = _advantages(steps, reward, self.cfg, ends)
         self.pending.append(_stack(steps, adv, target))
         return score, kills, deaths
 
@@ -725,6 +772,7 @@ __all__ = [
     "Level1TrainError",
     "Rewards",
     "TrainResult",
+    "bot_rewards",
     "load_params",
     "param_bytes",
     "policy_factory",

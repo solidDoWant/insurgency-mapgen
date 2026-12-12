@@ -1821,6 +1821,8 @@ class JaxEngagement:
             "visible_for": np.zeros((rounds, count, count), dtype=np.float32),
             # The enemies each agent's gunfire has killed, so a commander can credit a group for its members' kills.
             "kills": np.zeros((rounds, count), dtype=np.int32),
+            # The teammates each agent's stray rounds have killed.
+            "team_kills": np.zeros((rounds, count), dtype=np.int32),
         }
         if self.guns is not None and self._guns is not None:
             own.update({_GUN + k: v for k, v in gun_state(self.guns, self._guns, rounds, racking=self.racking).items()})
@@ -1959,7 +1961,9 @@ class JaxEngagement:
                 core = {**core, "suppression": level}
         if self._guns is None:
             alive = core["alive"] & ~hits
-            after["kills"] = own["kills"] + self._kills_of(direct, core["alive"], alive)
+            after.update(
+                kills=own["kills"] + self._kills_of(direct, core["alive"], alive), team_kills=own["team_kills"]
+            )
             return {**core, "alive": alive, "reached": direct}, after
         fired = has & ~core["round_over"]
         stray, mates = self._stray(
@@ -1976,12 +1980,15 @@ class JaxEngagement:
         )
         strays = fired[:, None] & stray
         stray = strays.any(axis=0)
-        mates = (fired[:, None] & mates).any(axis=0)
+        mates, mate_hits = self._mate_kills(fired, mates, core["alive"])
         killed = (mates & core["alive"]).sum().astype(jnp.int32)
         alive = core["alive"] & ~hits & ~stray & ~mates
         if self._bullets is not None:
             core = {**self._publish_hits(core, stray | mates), "health": jnp.where(alive, core["health"], 0.0)}
-        after["kills"] = own["kills"] + self._kills_of(direct | (fired[:, None] & strays), core["alive"], alive)
+        after.update(
+            kills=own["kills"] + self._kills_of(direct | (fired[:, None] & strays), core["alive"], alive),
+            team_kills=own["team_kills"] + mate_hits,
+        )
         return {
             **core,
             "alive": alive,
@@ -2036,6 +2043,13 @@ class JaxEngagement:
             return core
         others = {name: value for name, value in core.items() if name != "wounded"}
         return {**others, "hit": core["alive"] & (core["wounded"] | struck) & ~core["round_over"]}
+
+    @staticmethod
+    def _mate_kills(fired: Any, mates: Any, alive: Any) -> tuple[Any, Any]:
+        """From `mates` (A x A, whom each shooter's stray rounds reach): the teammates hit by any firing shooter (A)
+        and the living teammates each shooter hit (A)."""
+        reached = fired[:, None] & mates
+        return reached.any(axis=0), (reached & alive[None, :]).sum(axis=1).astype(jnp.int32)
 
     def _kills_of(self, reached: Any, before: Any, after: Any) -> Any:
         """The enemies each shooter killed this tick (A): `reached` (S x J) is who each shooter's rounds hit. An
