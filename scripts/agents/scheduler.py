@@ -1280,7 +1280,7 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
             add(Job(key, sess["role"], 4, issue_sort(issue), f"continue ({why})",
                     "Continue where you stopped: your previous run " +
                     ("was interrupted (usage limit or crash)." if sess.get("interrupted")
-                     else "handed back as incomplete (time box).") +
+                     else "handed back as incomplete (time box), or a comment landed during your session.") +
                     (f" Its trigger was: {sess['last_trigger']}" if sess.get("last_trigger") else "") +
                     " Your ~45-minute time box starts now: time spent in earlier runs does not count.",
                     issue, sess.get("pr"), tuple(x for x in (f"issue:{issue}" if issue else None,
@@ -1900,10 +1900,16 @@ class Scheduler:
             handoff = parse_handoff(info["result"])
             sess["handoff"] = handoff
             sess.pop("stalled_on", None)  # recorded by the next poll, from a fresh snapshot
-            if handoff and handoff["state"] == "pr-ready" and run.get("fingerprint"):
+            sess.pop("pr_ready", None)
+            sess.pop("comments_since", None)
+            if handoff and handoff["state"] == "pr-ready" and run["role"] == "issue-worker" \
+                    and self.review_landed_mid_session(run):
+                # The hand-back never saw the review: resume the worker, with it in the prompt.
+                handoff["state"] = "incomplete"
+                sess["comments_since"] = run["started"]
+                self.event("review_mid_session", key=key, pr=run.get("pr"), issue=run.get("issue"))
+            elif handoff and handoff["state"] == "pr-ready" and run.get("fingerprint"):
                 sess["pr_ready"] = run["fingerprint"]
-            else:
-                sess.pop("pr_ready", None)
             if handoff and handoff["state"] == "wait-pr" and run.get("ci_fp"):
                 sess["wait_own"] = {"fp": run["ci_fp"], "at": iso(now)}
             else:
@@ -2132,14 +2138,28 @@ class Scheduler:
         if removed:
             self.event("cleanup", what="stale scratch removed", count=len(removed), names=removed[:50])
 
+    def review_landed_mid_session(self, run: dict) -> bool:
+        """True when the human commented on the run's issue or PR after the run started. A GitHub failure
+        counts as no comment: the planner still sees a stale `pr-ready`."""
+        numbers = sorted({n for n in (run.get("issue"), run.get("pr")) if n})
+        if not numbers or not hasattr(self.github, "new_comments"):
+            return False
+        try:
+            found = self.github.new_comments(numbers, run["started"])
+        except Exception as err:  # noqa: BLE001
+            self.event("github_error", op="new_comments", error=str(err))
+            return False
+        return any(c["author"] == self.cfg["human"] for c in found)
+
     def new_comments_for(self, job: Job, sess: dict) -> list:
         """Comments on the job's issue and PR since the session last ran. A
         GitHub failure must not stop the launch."""
         numbers = sorted({n for n in (job.issue, job.pr) if n})
-        if not numbers or not sess.get("updated") or not hasattr(self.github, "new_comments"):
+        since = sess.get("comments_since") or sess.get("updated")
+        if not numbers or not since or not hasattr(self.github, "new_comments"):
             return []
         try:
-            return self.github.new_comments(numbers, sess["updated"])
+            return self.github.new_comments(numbers, since)
         except Exception as err:  # noqa: BLE001
             self.event("github_error", op="new_comments", error=str(err))
             return []

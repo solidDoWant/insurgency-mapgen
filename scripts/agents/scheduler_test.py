@@ -1273,6 +1273,36 @@ class SchedulerTest(unittest.TestCase):
         self.assertNotIn("old comment", text)
         self.assertNotIn("Comments posted since", text)
 
+    def finish_pr_ready_run(self, comments):
+        """Ends a worker run that hands back pr-ready, with `comments` posted on its issue since it started."""
+        self.disable_planner()
+        started = s.iso(s.now_utc())
+        log = Path(self.tmp.name) / "mid.jsonl"
+        log.write_text(json.dumps({"type": "result", "result": "x\nHANDOFF: pr-ready", "is_error": False,
+                                   "session_id": "M"}) + "\n")
+        self.gh.new_issue_comments = comments
+        self.sched.state["running"]["mid"] = {
+            "key": "worker:1", "role": "issue-worker", "started": started, "mode": "fresh", "claims": [],
+            "locks": [], "trigger": "t", "issue": 1, "pr": 10, "log": str(log), "fingerprint": "fp"}
+        self.sched.finish("mid", 0)
+        return self.sched.state["sessions"]["worker:1"]
+
+    def test_pr_ready_with_an_operator_comment_from_the_session_resumes_the_worker(self):
+        sess = self.finish_pr_ready_run([
+            {"number": 10, "author": "app/ghgate", "created_at": "2999-01-01T00:00:00Z", "body": "my own note"},
+            {"number": 10, "author": "solidDoWant", "created_at": "2999-01-01T00:00:01Z", "body": "/pm review failed"}])
+        self.assertNotIn("pr_ready", sess)
+        self.assertEqual(sess["handoff"]["state"], "incomplete")
+        prompt = s.resume_prompt(s.Job("worker:1", "issue-worker", 4, 1, "r", "t", 1, 10, ()),
+                                 sess, self.sched.new_comments_for(s.Job("worker:1", "issue-worker", 4, 1, "r", "t", 1, 10, ()), sess))
+        self.assertIn("/pm review failed", prompt)
+
+    def test_pr_ready_without_an_operator_comment_stays_ready(self):
+        sess = self.finish_pr_ready_run([
+            {"number": 10, "author": "app/ghgate", "created_at": "2999-01-01T00:00:00Z", "body": "my own note"}])
+        self.assertEqual(sess["pr_ready"], "fp")
+        self.assertEqual(sess["handoff"]["state"], "pr-ready")
+
     def test_resume_prompt_forbids_broad_process_kills(self):
         text = self.resumed_prompt()
         self.assertIn("Never use `pkill -f`", text)
