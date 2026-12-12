@@ -555,6 +555,36 @@ def test_on_an_accelerator_the_maps_are_built_by_as_many_processes_as_its_memory
     assert all(hull_links_path(tmp_path, name).is_file() for name in names)
 
 
+class _ExhaustedPool(_Pool):
+    """A pool whose worker for the map named in `broken` fails the way an accelerator out of memory does."""
+
+    broken: ClassVar[str] = ""
+
+    def submit(self, job: Any, *args: Any) -> Any:
+        from concurrent.futures import Future  # noqa: PLC0415
+
+        if args[0].map_name == _ExhaustedPool.broken:
+            done: Future[Any] = Future()
+            done.set_exception(RuntimeError("RESOURCE_EXHAUSTED: Out of memory while trying to allocate 289.00MiB"))
+            return done
+        return super().submit(job, *args)
+
+
+def test_a_map_whose_worker_runs_out_of_device_memory_is_built_in_this_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    yard, court = _yard("yard_coop"), _yard("court_coop")
+    assert yard.mesh is not None
+    assert court.mesh is not None
+    sources = {"yard_coop": (yard.sim, yard.mesh), "court_coop": (court.sim, court.mesh)}
+    _ExhaustedPool.broken = "court_coop"
+    monkeypatch.setattr(hullroutes, "ProcessPoolExecutor", _ExhaustedPool)
+    built = hullroutes.with_hull_links_many(sources, tmp_path, processes=2)
+    assert sorted(built) == ["court_coop", "yard_coop"]
+    assert built["court_coop"].blocked_links == with_hull_links(court.sim, court.mesh).blocked_links
+    assert hull_links_path(tmp_path, "court_coop").is_file()
+
+
 def test_a_failed_map_leaves_the_files_of_the_maps_that_finished_and_a_second_call_reads_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
