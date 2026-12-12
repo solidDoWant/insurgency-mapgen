@@ -1,15 +1,16 @@
 """The training opponents of a level-1 stage: a league of the current policy, past checkpoints and the benchmark.
 
-Each training episode draws one opponent. `self_play` of the episodes play the current policy, `past` play one of
-the last `pool_size` checkpoints of the stage, and `scripted` play the frozen scripted benchmark. A past
-checkpoint is drawn with a weight that grows as the current policy beats it less (prioritised fictitious
-self-play): `(1 - win_rate) ** pfsp_power`, plus a small floor so none is ever dropped. A checkpoint that has not
-been played yet counts as an even match. With no checkpoint yet, the `past` share goes to self-play.
+Each training episode draws one opponent. `self_play` of the episodes play the current policy, `past` play the warm
+start or one of the last `pool_size` checkpoints of the stage, and `scripted` play the frozen scripted benchmark. The
+warm start and the benchmark stay in the pool for the whole stage. A past opponent is drawn with a weight that grows
+as the current policy beats it less (prioritised fictitious self-play): `(1 - win_rate) ** pfsp_power`, plus a small
+floor so none is ever dropped. A checkpoint that has not been played yet counts as an even match. With no checkpoint
+yet, the `past` share plays the warm start.
 
-The league only picks who plays. Every side learns from its own outcomes, and the exam (`mapgen.sim.level1exam`)
-does not read the league. Draws are a function of the seed and the episode number only, so a rerun repeats them.
-`League.document` is the run-folder record of the win rate against each pool member over time, which shows
-cycling.
+The league only picks who plays. Every side learns from its own outcomes, and the exam (`mapgen.sim.level1exam`) does
+not read the league. A draw is a function of the seed, the episode number and the results recorded so far (they set
+the weights), so a rerun that records the same results repeats the draws. `League.document` is the run-folder record
+of the win rate against each pool member over time, which shows cycling.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from mapgen.analyze.output import dumps
 from mapgen.sim.elo import BENCHMARK_NAME
 
 SELF_PLAY: Final = "latest"
+WARM_START_NAME: Final = "warm_start"
 SCHEMA_VERSION: Final = 1
 FLOOR: Final = 0.05
 # The 4090 has 24 GiB; the league may use at most this much of it for the parameters of the pool.
@@ -44,18 +46,19 @@ class LeagueConfig:
     scripted: float = 0.2
     pool_size: int = 8
     pfsp_power: float = 2.0
+    history_rows: int = 200
 
     def __post_init__(self) -> None:
         shares = (self.self_play, self.past, self.scripted)
         if any(s < 0.0 for s in shares) or abs(sum(shares) - 1.0) > 1e-9:
             raise LeagueError(f"the shares must be 0 or more and sum to 1, not {shares}")
-        if self.pool_size < 1 or self.pfsp_power < 0.0:
-            raise LeagueError("pool_size must be at least 1 and pfsp_power 0 or more")
+        if self.pool_size < 1 or self.pfsp_power < 0.0 or self.history_rows < 1:
+            raise LeagueError("pool_size and history_rows must be at least 1 and pfsp_power 0 or more")
 
 
 def pool_memory_bytes(param_bytes: int, config: LeagueConfig) -> int:
-    """The GPU bytes the pool's parameters take: the checkpoints of the pool, the latest and the learner's copy."""
-    return param_bytes * (config.pool_size + 2)
+    """The GPU bytes of the pool's parameters: warm start, checkpoints, the latest and the learner's copy."""
+    return param_bytes * (config.pool_size + 3)
 
 
 def fits_budget(param_bytes: int, config: LeagueConfig, budget: int = GPU_POOL_BUDGET_BYTES) -> bool:
@@ -76,13 +79,22 @@ class League:
     def checkpoints(self) -> tuple[str, ...]:
         return tuple(self._checkpoints)
 
+    @property
+    def past_members(self) -> tuple[str, ...]:
+        """The warm start (fixed) and the checkpoints."""
+        return (WARM_START_NAME, *self._checkpoints)
+
     def add_checkpoint(self, name: str) -> None:
         """Add a checkpoint; the oldest leaves when the pool is full."""
-        if name in (SELF_PLAY, BENCHMARK_NAME) or name in self._checkpoints:
+        if name in (SELF_PLAY, BENCHMARK_NAME, WARM_START_NAME) or name in self._checkpoints:
             raise LeagueError(f"{name!r} cannot join the pool")
         self._checkpoints.append(name)
         while len(self._checkpoints) > self.config.pool_size:
-            self._stats.pop(self._checkpoints.pop(0), None)
+            dropped = self._checkpoints.pop(0)
+            self._stats.pop(dropped, None)
+            for row in self._history:
+                row["win_rate"].pop(dropped, None)
+        self._history = [row for row in self._history if row["win_rate"]]
 
     def win_rate(self, member: str) -> float:
         """The current policy's win rate against a member; 0.5 before any game."""
@@ -93,7 +105,7 @@ class League:
         """Record `(score, games)` of the current policy against each member at a training step."""
         row: dict[str, float] = {}
         for member, (score, games) in sorted(results.items()):
-            if member != BENCHMARK_NAME and member not in self._checkpoints:
+            if member not in (BENCHMARK_NAME, WARM_START_NAME) and member not in self._checkpoints:
                 raise LeagueError(f"{member!r} is not in the pool")
             if games < 1 or not 0.0 <= score <= games:
                 raise LeagueError(f"score {score} is not possible in {games} games")
@@ -101,10 +113,11 @@ class League:
             self._stats[member] = (old_score + score, old_games + games)
             row[member] = round(score / games, 6)
         self._history.append({"step": step, "win_rate": row})
+        del self._history[: -self.config.history_rows]
 
     def weights(self) -> dict[str, float]:
-        """The chance of each past checkpoint, given that a past opponent is drawn."""
-        raw = {c: (1.0 - self.win_rate(c)) ** self.config.pfsp_power + FLOOR for c in self._checkpoints}
+        """The chance of the warm start and each checkpoint, given that a past opponent is drawn."""
+        raw = {c: (1.0 - self.win_rate(c)) ** self.config.pfsp_power + FLOOR for c in self.past_members}
         total = sum(raw.values())
         return {c: v / total for c, v in raw.items()}
 
@@ -112,11 +125,10 @@ class League:
         """The opponent of an episode: `latest`, a checkpoint name or the benchmark name."""
         rng = random.Random(f"{self.seed}:{episode}")
         cfg = self.config
-        past = cfg.past if self._checkpoints else 0.0
-        draw = rng.random() * (cfg.self_play + past + cfg.scripted)
-        if draw < cfg.self_play or (draw >= cfg.self_play + past and cfg.scripted == 0.0):
+        draw = rng.random()
+        if draw < cfg.self_play:
             return SELF_PLAY
-        if draw < cfg.self_play + past:
+        if draw < cfg.self_play + cfg.past or cfg.scripted == 0.0:
             weights = self.weights()
             names = sorted(weights)
             return rng.choices(names, [weights[n] for n in names])[0]
@@ -132,7 +144,7 @@ class League:
             "schema": {"name": "league", "version": SCHEMA_VERSION},
             "shares": {"self_play": cfg.self_play, "past": cfg.past, "scripted": cfg.scripted},
             "pool_size": cfg.pool_size,
-            "pool": [BENCHMARK_NAME, *self._checkpoints],
+            "pool": [BENCHMARK_NAME, *self.past_members],
             "history": self._history,
         }
 

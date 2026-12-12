@@ -11,6 +11,7 @@ import pytest
 from mapgen.sim.elo import BENCHMARK_NAME
 from mapgen.sim.league import (
     SELF_PLAY,
+    WARM_START_NAME,
     League,
     LeagueConfig,
     LeagueError,
@@ -31,16 +32,35 @@ def _league(checkpoints: int = 3, **config: float) -> League:
 
 def test_opponent_shares_follow_the_config() -> None:
     counts = _league().assign(N)
-    past = sum(v for k, v in counts.items() if k.startswith("c"))
+    past = sum(v for k, v in counts.items() if k.startswith("c") or k == WARM_START_NAME)
     assert counts[SELF_PLAY] / N == pytest.approx(0.5, abs=0.02)
     assert past / N == pytest.approx(0.3, abs=0.02)
     assert counts[BENCHMARK_NAME] / N == pytest.approx(0.2, abs=0.02)
 
 
-def test_past_share_goes_to_self_play_without_checkpoints() -> None:
+def test_past_share_plays_the_warm_start_without_checkpoints() -> None:
     counts = _league(checkpoints=0).assign(N)
-    assert set(counts) == {SELF_PLAY, BENCHMARK_NAME}
-    assert counts[SELF_PLAY] / N == pytest.approx(0.5 / 0.7, abs=0.02)
+    assert set(counts) == {SELF_PLAY, WARM_START_NAME, BENCHMARK_NAME}
+    assert counts[WARM_START_NAME] / N == pytest.approx(0.3, abs=0.02)
+
+
+def test_warm_start_stays_in_the_pool_after_the_checkpoints_roll_over() -> None:
+    league = _league(checkpoints=20)
+    assert WARM_START_NAME in league.past_members
+    assert league.assign(N)[WARM_START_NAME] > 0
+    assert len(league.past_members) == 9
+
+
+def test_history_stays_pool_sized() -> None:
+    league = _league(checkpoints=1, history_rows=5)
+    for step in range(30):
+        league.add_checkpoint(f"n{step}")
+        league.record(step, {BENCHMARK_NAME: (1.0, 2), f"n{step}": (1.0, 2)})
+    document = league.document()
+    assert len(document["history"]) == 5
+    members = {m for h in document["history"] for m in h["win_rate"]}
+    assert members <= set(document["pool"])
+    assert len(document["pool"]) == 10
 
 
 def test_checkpoints_that_beat_the_policy_are_drawn_more() -> None:
@@ -52,7 +72,7 @@ def test_checkpoints_that_beat_the_policy_are_drawn_more() -> None:
 
 def test_equal_win_rates_give_equal_weights() -> None:
     weights = _league().weights()
-    assert list(weights.values()) == [pytest.approx(1 / 3)] * 3
+    assert list(weights.values()) == [pytest.approx(1 / 4)] * 4
 
 
 def test_pool_keeps_the_last_checkpoints_only() -> None:
@@ -84,9 +104,9 @@ def test_record_rejects_impossible_scores() -> None:
 
 def test_memory_budget_counts_the_pool_and_both_live_copies() -> None:
     config = LeagueConfig()
-    assert pool_memory_bytes(1000, config) == 10_000
-    assert fits_budget(1000, config, budget=10_000)
-    assert not fits_budget(1000, config, budget=9_999)
+    assert pool_memory_bytes(1000, config) == 11_000
+    assert fits_budget(1000, config, budget=11_000)
+    assert not fits_budget(1000, config, budget=10_999)
 
 
 def test_document_is_the_same_bytes_and_keeps_the_history(tmp_path: Path) -> None:
@@ -103,3 +123,11 @@ def test_document_is_the_same_bytes_and_keeps_the_history(tmp_path: Path) -> Non
     assert document["schema"] == {"name": "league", "version": 1}
     assert [h["step"] for h in document["history"]] == [100, 200]
     assert document["history"][0]["win_rate"] == {"c1": 0.5, BENCHMARK_NAME: 0.3}
+
+
+def test_a_checkpoint_that_leaves_the_pool_leaves_the_record() -> None:
+    league = _league(checkpoints=8)
+    league.record(1, {"c0": (1.0, 2), "c7": (1.0, 2)})
+    league.add_checkpoint("c8")
+    rates = league.document()["history"][0]["win_rate"]
+    assert rates == {"c7": 0.5}

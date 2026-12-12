@@ -347,7 +347,7 @@ The exam above never changes. Training uses the same pool as the exam's Elo (the
 | A past checkpoint of the stage | 30% |
 | The scripted benchmark | 20% |
 
-A past checkpoint is drawn with a weight of `(1 - win rate)` squared, plus a small floor: the checkpoints that the current policy beats least play most (prioritised fictitious self-play). With no checkpoint yet, the past share goes to self-play. Both sides of a self-play episode learn only from their own outcomes: damage, deaths, the goal's result and time. The league adds no reward term and no tactic reward. A bot that avoids fire does so because being hit costs it.
+A past checkpoint is drawn with a weight of `(1 - win rate)` squared, plus a small floor: the checkpoints that the current policy beats least play most (prioritised fictitious self-play). The warm start stays in the pool for the whole stage and is a past opponent like the checkpoints; with no checkpoint yet, it takes the whole past share. Both sides of a self-play episode learn only from their own outcomes: damage, deaths, the goal's result and time. The league adds no reward term and no tactic reward. A bot that avoids fire does so because being hit costs it.
 
 The league cannot move the goalposts: a stage passes only on the exam rules, against the frozen scripted benchmark and the Elo rule "not more than 25 under the best earlier checkpoint". The dashboard shows the win rate of the current policy against each pool member over time, so cycling is visible.
 

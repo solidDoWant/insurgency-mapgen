@@ -1241,12 +1241,12 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
         [
             _section("05", "Replays", _replay_links(run, exams, name)),
             _observations_section(run, decl),
-            _league_section(run, decl),
             *(
                 [_section("07", "How does it do at each range?", table)]
                 if exams and (table := _ranges(exams[-1]))
                 else []
             ),
+            _league_section(run, decl),
         ]
     )
     return _page(run, name, "index.html", "".join(body))
