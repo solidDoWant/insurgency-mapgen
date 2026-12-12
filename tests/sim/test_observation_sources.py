@@ -7,8 +7,10 @@ from typing import Any
 import numpy as np
 import pytest
 
+from mapgen.sim.level2env import Level2Env
 from mapgen.sim.observation_sources import REGISTRIES, UNMODELLED, Source
 from tests.sim.test_level1env import _env
+from tests.sim.test_level2env import CONFIG, _sim
 
 
 @pytest.mark.parametrize("name", sorted(REGISTRIES))
@@ -22,7 +24,7 @@ def test_the_fields_that_still_leak_are_the_known_ones() -> None:
     assert {
         "level0": frozenset(),
         "level1": frozenset({"enemies_alive", "ally_position", "ally_goal_kind", "ally_sees_enemy"}),
-        "level2": frozenset({"area", "position", "enemy_skill"}),
+        "level2": frozenset(),
     } == UNMODELLED
 
 
@@ -63,3 +65,13 @@ def test_no_observation_field_carries_an_enemys_health_or_ammo(name: str) -> Non
     for field in observation._fields:
         if field.startswith(("enemy", "target", "ally")):
             assert not any(word in field for word in ("health", "ammo", "armour", "armor", "magazine")), field
+
+
+def test_an_unseen_defenders_state_and_skill_change_no_commander_field() -> None:
+    plain, changed = Level2Env(_sim(), CONFIG, 3), Level2Env(_sim(), CONFIG, 3)
+    state = changed.batch.state
+    for key, value in (("health", 1.0), ("magazines", 0), ("ammo_estimate", 0.0)):
+        leaf = np.array(state[key])
+        leaf[:, 3:] = value
+        state[key] = type(state[key])(leaf) if not isinstance(state[key], np.ndarray) else leaf
+    assert _bytes(changed.observation()._replace(key=None)) == _bytes(plain.observation()._replace(key=None))

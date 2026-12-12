@@ -515,13 +515,12 @@ class CommanderObs(NamedTuple):
     stage: Any  # R: the objective's index
     stage_time: Any  # R: seconds since the stage began
     alive: Any  # R x P
-    area: Any  # R x P: the nav area id of each attacker
-    position: Any  # R x P x 3
+    area: Any  # R x P: the nav area id each bot last reported (-1: none yet)
+    position: Any  # R x P x 3: the position each bot last reported (zeros: none yet)
     sees_enemy: Any  # R x P
     objective_progress: Any  # R
     counterattack: Any  # R
     skill: Any  # R x P: each attacker's skill, 0 to 1
-    enemy_skill: Any  # R x D: each defender's skill
     side: Any  # R: 0 when the commander leads the attackers, 1 the defenders
     knobs: Any  # R x len(KNOB_NAMES)
     settings: Any  # R x len(SETTING_NAMES)
@@ -625,7 +624,11 @@ class RoundState:
         return RoundState(head["meta"], arrays)
 
 
-STATE_MAGIC: Final = b"L2RS1\n"
+STATE_MAGIC: Final = b"L2RS2\n"
+
+# What a commander's bots report (each R x P, position R x P x 3): alive, sees an enemy, nav area, position.
+REPORT_FIELDS: Final = ("alive", "sees", "area", "position")
+Report = tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]
 
 
 @dataclass
@@ -639,9 +642,9 @@ class _SideState:
     next_replan: float = 0.0
     # Orders waiting out the latency: (due time, orders, decision index), oldest first.
     pending: list[tuple[float, Orders, int]] = field(default_factory=list)
-    # What the bots' reports said at each tick: (time, alive, sees_enemy), and what the commander last got.
-    snapshots: list[tuple[float, np.ndarray[Any, Any], np.ndarray[Any, Any]]] = field(default_factory=list)
-    reported: tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]] | None = None
+    # What the bots' reports said at each tick, and what the commander last got.
+    snapshots: list[tuple[float, Report]] = field(default_factory=list)
+    reported: Report | None = None
 
 
 class Level2Env:
@@ -733,33 +736,42 @@ class Level2Env:
     def _snapshot(self) -> None:
         """Remember what the commanded sides' reports say now, for `report_delay`."""
         state = self.batch.state
+        batch_area = self.batch.area_ids
         for side in self._sides.values():
             if not side.commanded:
                 continue
             alive = np.asarray(state["alive"])[:, side.players]
             sees = np.asarray(state["seen_enemy"])[:, side.players] >= 0
-            side.snapshots.append((self.time, alive.copy(), sees.copy()))
+            area = batch_area[:, side.players].astype(np.int32)
+            position = np.asarray(state["positions"])[:, side.players]
+            side.snapshots.append((self.time, (alive.copy(), sees.copy(), area.copy(), position.copy())))
             # Nothing older than the longest delay a report can have is read again.
             horizon = self.time - max(KNOB_RANGES["report_delay"][1], self.episode.knobs.report_delay) - 1.0
             while len(side.snapshots) > 2 and side.snapshots[1][0] <= horizon:
                 side.snapshots.pop(0)
 
-    def _reports(self, side: Side = "attack") -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
-        """The commander's picture of its bots' losses and sightings (R x P each): the reports as they were
+    def _reports(self, side: Side = "attack") -> Report:
+        """The commander's picture of its bots (R x P each): losses, sightings, nav area and position, as they were
         `report_delay` seconds ago, where each report is lost with the chance `report_drop` (the commander
         then keeps the last one it got)."""
         knobs, mine = self.episode.knobs, self._sides[side]
         if knobs.report_delay <= 0.0 and knobs.report_drop <= 0.0:
-            return mine.snapshots[-1][1], mine.snapshots[-1][2]
+            return mine.snapshots[-1][1]
         wanted = self.time - knobs.report_delay
         old = next((snap for snap in reversed(mine.snapshots) if snap[0] <= wanted + 1e-6), mine.snapshots[0])
-        alive, sees = old[1], old[2]
+        alive, sees, area, position = old[1]
         if mine.reported is None:
-            mine.reported = (np.ones_like(alive), np.zeros_like(sees))
+            mine.reported = (np.ones_like(alive), np.zeros_like(sees), np.full_like(area, -1), np.zeros_like(position))
         entropy = [self.seed, 4, self._decisions] + ([1] if side == "defend" else [])
         rng = np.random.default_rng(np.random.SeedSequence(entropy))
         lost = rng.random(alive.shape) < knobs.report_drop
-        mine.reported = (np.where(lost, mine.reported[0], alive), np.where(lost, mine.reported[1], sees))
+        last = mine.reported
+        mine.reported = (
+            np.where(lost, last[0], alive),
+            np.where(lost, last[1], sees),
+            np.where(lost, last[2], area),
+            np.where(np.expand_dims(lost, -1), last[3], position),
+        )
         return mine.reported
 
     def _explosive_hooks(self, tables: ExplosiveTables | None, agents: int) -> tuple[JaxExplosives, ...]:
@@ -830,13 +842,12 @@ class Level2Env:
         batch, rounds = self.batch, self.config.rounds
         state = batch.state
         players = self._players(side)
-        others = self._players("defend" if side == "attack" else "attack")
         stage = np.asarray(state["stage"], np.int32)
         changed = stage != self._last_stage
         self._stage_began = np.where(changed, np.float32(self.time), self._stage_began)
         self._last_stage = stage
         skill = np.asarray(self.episode.skill, np.float32)
-        alive, sees = self._reports(side)
+        alive, sees, area, position = self._reports(side)
         keys = jax.vmap(lambda k: jax.random.fold_in(k, self._decisions))(self._keys)
         if side == "defend":
             keys = jax.vmap(lambda k: jax.random.fold_in(k, 1))(keys)
@@ -845,13 +856,12 @@ class Level2Env:
             stage=jnp.asarray(stage),
             stage_time=jnp.asarray(np.float32(self.time) - self._stage_began),
             alive=jnp.asarray(alive),
-            area=jnp.asarray(batch.area_ids[:, players].astype(np.int32)),
-            position=jnp.asarray(np.asarray(state["positions"])[:, players]),
+            area=jnp.asarray(area),
+            position=jnp.asarray(position),
             sees_enemy=jnp.asarray(sees),
             objective_progress=jnp.asarray(np.asarray(state["objective_progress"], np.float32)),
             counterattack=jnp.asarray(np.asarray(state["counterattack"])),
             skill=jnp.broadcast_to(skill[players], (rounds, len(players))),
-            enemy_skill=jnp.broadcast_to(skill[others], (rounds, len(others))),
             side=jnp.full(rounds, float(side == "defend"), jnp.float32),
             knobs=jnp.broadcast_to(jnp.asarray(self.episode.knobs.vector(), jnp.float32), (rounds, len(KNOB_NAMES))),
             settings=jnp.broadcast_to(
@@ -1102,15 +1112,17 @@ class Level2Env:
         sides: dict[str, Any] = {}
         for name, side in self._sides.items():
             arrays[f"side.{name}.ordered_stage"] = side.ordered_stage.copy()
-            for i, (_, alive, sees) in enumerate(side.snapshots):
-                arrays[f"side.{name}.snapshot.{i}.alive"], arrays[f"side.{name}.snapshot.{i}.sees"] = alive, sees
+            for i, (_, report) in enumerate(side.snapshots):
+                for field_name, value in zip(REPORT_FIELDS, report, strict=True):
+                    arrays[f"side.{name}.snapshot.{i}.{field_name}"] = value
             if side.reported is not None:
-                arrays[f"side.{name}.reported.alive"], arrays[f"side.{name}.reported.sees"] = side.reported
+                for field_name, value in zip(REPORT_FIELDS, side.reported, strict=True):
+                    arrays[f"side.{name}.reported.{field_name}"] = value
             for i, (_, orders, _decision) in enumerate(side.pending):
                 arrays.update(self._orders_arrays(f"side.{name}.pending.{i}", orders))
             sides[name] = {
                 "next_replan": side.next_replan,
-                "snapshot_times": [t for t, _, _ in side.snapshots],
+                "snapshot_times": [t for t, _ in side.snapshots],
                 "pending": [[due, decision] for due, _, decision in side.pending],
                 "reported": side.reported is not None,
             }
@@ -1162,18 +1174,10 @@ class Level2Env:
             side.ordered_stage = arrays[f"side.{name}.ordered_stage"].copy()
             side.next_replan = float(info["next_replan"])
             side.snapshots = [
-                (
-                    float(t),
-                    arrays[f"side.{name}.snapshot.{i}.alive"].copy(),
-                    arrays[f"side.{name}.snapshot.{i}.sees"].copy(),
-                )
+                (float(t), self._load_report(arrays, f"side.{name}.snapshot.{i}"))
                 for i, t in enumerate(info["snapshot_times"])
             ]
-            side.reported = (
-                (arrays[f"side.{name}.reported.alive"].copy(), arrays[f"side.{name}.reported.sees"].copy())
-                if info["reported"]
-                else None
-            )
+            side.reported = self._load_report(arrays, f"side.{name}.reported") if info["reported"] else None
             side.pending = [
                 (
                     float(due),
@@ -1184,6 +1188,11 @@ class Level2Env:
             ]
         self._reward[:] = 0.0
         self._credit[:] = 0.0
+
+    @staticmethod
+    def _load_report(arrays: dict[str, np.ndarray[Any, Any]], prefix: str) -> Report:
+        a, b, c, d = (arrays[f"{prefix}.{f}"].copy() for f in REPORT_FIELDS)
+        return a, b, c, d
 
     @classmethod
     def from_state(
