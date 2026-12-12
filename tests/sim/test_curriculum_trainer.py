@@ -550,6 +550,18 @@ def test_the_record_holds_the_verdict_of_each_rule_on_the_best_checkpoint(tmp_pa
     assert rule["achieved"] == pytest.approx(0.1)
 
 
+def test_every_exam_records_each_rule_with_the_learner_and_benchmark_values(tmp_path: Path) -> None:
+    one = Synthetic([0.5, 0.9], spread=0.0)
+    CurriculumTrainer(
+        tmp_path, {"one": one}, stages=(_stage("one", cap=4),), checkpoint_every=EVERY, run_to_cap=True
+    ).run()
+    exams = json.loads((tmp_path / "exams.json").read_text(encoding="utf-8"))["exams"]
+    (rule,) = exams[1]["rule_results"]
+    assert rule["ok"] is True
+    assert rule["learner"] == pytest.approx(0.9)
+    assert rule["band"] == 0.0
+
+
 def _drop_exam(policy_falls: float, count: float) -> dict[str, Any]:
     values = {"fall_rate_drop": policy_falls, "episodes_drop": count}
     return {

@@ -231,7 +231,8 @@ class StageDeclaration:
         A rule with no value (no episode of a terrain kind reached the goal, say) does not hide the exam: it is
         ranked on the rules that were measured. None only when no rule has a value.
 
-        An exam that fails a rule ranks by its smallest margin (below 0), so it ranks below every passed exam. On a
+        An exam that fails a rule ranks below every passed exam: by its smallest margin (below 0), or, when the stage
+        has a main metric, by that metric squeezed into (-1, 0). On a
         passed exam a rule whose margin is exactly 0 (a tie with the benchmark, a rate stuck at its best value,
         a shortfall inside the exam's spread) measures no distance past its line: it is a constraint and stays out of
         the minimum. The rank is the smallest margin over the rules that have a distance. When none has, it is the
@@ -247,16 +248,26 @@ class StageDeclaration:
         if not found:
             return None
         lowest = min(found)
+        main = next((m for m in self.metrics if m.key == self.main_metric), None)
         if lowest < -PASS_TOLERANCE:
-            return lowest
+            # Margins of different rules come in different units, so the smallest one says little about which failed
+            # exam is the better policy: a stage with a main metric ranks its failed exams by that metric instead.
+            value = None if main is None else exam_score(exam, "holdout", "policy", main.key)
+            if main is None or value is None:
+                return lowest
+            return self._squeezed(main, value) - 1.0
         distances = [v for v in found if v > PASS_TOLERANCE]
         if distances:
             return min(distances)
-        main = next((m for m in self.metrics if m.key == self.main_metric), None)
         value = None if main is None else exam_score(exam, "holdout", "policy", main.key)
-        if value is None:
+        if main is None or value is None:
             return PASS_TOLERANCE
-        signed = value if main is not None and main.better == "higher" else -value
+        return self._squeezed(main, value)
+
+    @staticmethod
+    def _squeezed(main: StageMetric, value: float) -> float:
+        """The main metric's value, signed so higher is better and squeezed into (0, 1)."""
+        signed = value if main.better == "higher" else -value
         return 0.5 + math.atan(signed) / math.pi
 
     def not_measured(self, exam: Mapping[str, Any]) -> list[str]:
@@ -313,6 +324,13 @@ class StageDeclaration:
                     "achieved": None if achieved is None else round(achieved, 9),
                     "tie": tie,
                     "ok": achieved is not None and achieved >= -PASS_TOLERANCE,
+                    "learner": exam_score(exam, rule.split, "policy", rule.metric),
+                    "benchmark": exam_score(exam, rule.split, "scripted", rule.metric)
+                    if rule.reference == "scripted"
+                    else exam_score(warm, rule.split, "policy", rule.metric)
+                    if rule.reference == "warm_start" and warm is not None
+                    else None,
+                    "band": exam_score(exam, rule.split, "spread", rule.metric),
                 }
             results.append(entry)
         return results
