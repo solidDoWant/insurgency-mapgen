@@ -25,6 +25,7 @@ from __future__ import annotations
 import functools
 import json
 import math
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -390,10 +391,18 @@ def params_bytes(params: Any) -> bytes:
     return bytes(flax.serialization.to_bytes(jax.tree.map(np.asarray, params)))
 
 
+def write_atomic(path: Path, data: bytes) -> None:
+    """Write `data` to a temporary file beside `path`, then rename it over `path`: a reader (or a run that is killed
+    mid-write) sees the old file or the new one, never half of it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f"{path.name}.tmp")
+    temp.write_bytes(data)
+    temp.replace(path)
+
+
 def save_params(path: Path, params: Any) -> None:
     """Write the network weights (a checkpoint holds nothing else)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(params_bytes(params))
+    write_atomic(path, params_bytes(params))
 
 
 def load_params(path: Path) -> Any:
@@ -434,6 +443,12 @@ class _Trainer:
         self.state: Any = None
         self.pending: list[Batch] = []
         self.updates = 0
+        # The last finished iteration and the pool after it: what a stop saves.
+        self.done = -1
+        self.pool: Mapping[str, Any] = {}
+        # Where the warm start stands: the epochs played and whether it is over.
+        self.bc_epoch = 0
+        self.warm_started = False
         self.log: list[dict[str, Any]] = []
         # Every PPO update sees this many rows, so `_update` compiles once: a round has at most one step per
         # decision step of the episode, plus the scripted first order and a margin for rounding.
@@ -453,23 +468,30 @@ class _Trainer:
             (self.run_dir / RESUME_FILE).unlink(missing_ok=True)
 
     # --- restarting ---
-    def save_resume(self, iteration: int, league: League, pool: Mapping[str, Any]) -> None:
-        """Write what a restart needs after `iteration`: weights, optimiser, league, pool and update count."""
+    def save_resume(self, league: League, state: Any = None) -> None:
+        """Write what a restart needs after `self.done`: weights, optimiser, league, pool, update count and where
+        the warm start stands. `state` is the optimiser's state when it is not the PPO one (a stop in the warm
+        start)."""
         if self.run_dir is None:
             return
-        state = {
-            "iteration": iteration,
+        data = {
+            "iteration": self.done,
+            "warm_started": self.warm_started,
+            "bc_epoch": self.bc_epoch,
             "updates": self.updates,
             "log_lines": len(self.log),
             "params": jax.tree.map(np.asarray, self.params),
-            "optimizer": jax.tree.map(np.asarray, flax.serialization.to_state_dict(self.state)),
-            "pool": jax.tree.map(np.asarray, dict(pool)),
+            "optimizer": jax.tree.map(
+                np.asarray, flax.serialization.to_state_dict(self.state if state is None else state)
+            ),
+            "pool": jax.tree.map(np.asarray, dict(self.pool)),
             "league": json.dumps(league.state(), sort_keys=True),
         }
-        (self.run_dir / RESUME_FILE).write_bytes(bytes(flax.serialization.msgpack_serialize(state)))
+        write_atomic(self.run_dir / RESUME_FILE, bytes(flax.serialization.msgpack_serialize(data)))
 
-    def load_resume(self, league: League) -> tuple[int, dict[str, Any]]:
-        """Restore a run from `RESUME_FILE`. Returns the first iteration to play and the pool's parameters."""
+    def load_resume(self, league: League) -> int:
+        """Restore a run from `RESUME_FILE`. Returns the first iteration to play; the warm start's flag and epoch and
+        the pool are set on the trainer."""
         if self.run_dir is None or not (self.run_dir / RESUME_FILE).is_file():
             raise Level1TrainError("there is nothing to resume: the run folder has no resume file")
         state = flax.serialization.msgpack_restore((self.run_dir / RESUME_FILE).read_bytes())
@@ -478,20 +500,35 @@ class _Trainer:
             jnp.asarray, flax.serialization.from_state_dict(self.optimizer.init(self.params), state["optimizer"])
         )
         self.updates = int(state["updates"])
+        self.warm_started = bool(state["warm_started"])
+        self.bc_epoch = int(state["bc_epoch"])
         league.restore(json.loads(state["league"]))
         path = self.run_dir / METRICS_FILE
         kept = path.read_text(encoding="utf-8").splitlines()[: int(state["log_lines"])]
         path.write_text("".join(f"{x}\n" for x in kept), encoding="utf-8")
         self.log = [json.loads(x) for x in kept]
-        return int(state["iteration"]) + 1, {n: jax.tree.map(jnp.asarray, p) for n, p in state["pool"].items()}
+        self.done = int(state["iteration"])
+        self.pool = {n: jax.tree.map(jnp.asarray, p) for n, p in state["pool"].items()}
+        return self.done + 1
 
     def finish_iteration(self, league: League, iteration: int, pool: Mapping[str, Any]) -> None:
         if self.pending:
             self.update()
-        self.save_resume(iteration, league, pool)
+        self.done, self.pool = iteration, pool
+        if (iteration + 1) % self.cfg.checkpoint_every == 0:
+            self.save_resume(league)
 
     # --- the warm start ---
-    def warm_start(self, regions: Sequence[SimMap], tables_for: TablesFor, settings: GameSettings) -> None:
+    def warm_start(
+        self,
+        regions: Sequence[SimMap],
+        tables_for: TablesFor,
+        settings: GameSettings,
+        league: League,
+        stop: threading.Event | None = None,
+    ) -> bool:
+        """Play the scripted rounds and clone them. A restart plays the same rounds again (they are seeded) and
+        goes on from the epoch it saved. Returns False when `stop` ended it: the state is saved."""
         cfg = self.cfg
         batches: list[Batch] = []
         for group in range(cfg.bc_groups):
@@ -512,14 +549,23 @@ class _Trainer:
             )
         data = _flatten(_concat(batches))
         first = data
-        self.params = self.net.init(jax.random.PRNGKey(cfg.seed), first.areas[:1], first.mask[:1], first.flat[:1])
         optimizer = _optimizer(cfg, cfg.bc_learning_rate)
-        state = optimizer.init(self.params)
+        if self.params is None:
+            self.params = self.net.init(jax.random.PRNGKey(cfg.seed), first.areas[:1], first.mask[:1], first.flat[:1])
+            state = optimizer.init(self.params)
+        else:
+            state = self.state
         jb = Batch(*(jnp.asarray(x) for x in data))
-        for epoch in range(cfg.bc_epochs):
+        for epoch in range(self.bc_epoch, cfg.bc_epochs):
+            if stop is not None and stop.is_set():
+                self.bc_epoch = epoch
+                self.save_resume(league, state)
+                return False
             self.params, state, logged = _update(self.net, _bc_loss, optimizer, cfg, self.params, state, jb)
             self.record({"phase": "bc", "step": epoch, **{k: float(v) for k, v in logged.items()}})
         self.state = self.optimizer.init(self.params)
+        self.bc_epoch, self.warm_started = 0, True
+        return True
 
     def _knobs(self, seed: int) -> tuple[Any, ...]:
         learners, opponents = self.level1.team_sizes()
@@ -581,6 +627,18 @@ class TrainResult:
     warm_start: Any
     episodes: list[EpisodeResult]
     metrics: list[dict[str, Any]]
+    stopped: bool = False
+
+
+def _check_inputs(regions: Sequence[SimMap], level1: Level1Config, run_dir: Path | None, resume: bool) -> None:
+    if level1.area_rows < 1:
+        raise Level1TrainError("the level-1 policy reads the area set: Level1Config.area_rows must be at least 1")
+    if level1.urgency:
+        raise Level1TrainError("the trainer has no urgency head yet: Level1Config.urgency must be off")
+    if not regions:
+        raise Level1TrainError("training needs at least one region")
+    if resume and run_dir is None:
+        raise Level1TrainError("a run can resume only from a run folder")
 
 
 def train(
@@ -593,6 +651,7 @@ def train(
     settings: GameSettings = ROUND_SERVER,
     tables_for: TablesFor = _no_tables,
     resume: bool = False,
+    stop: threading.Event | None = None,
 ) -> TrainResult:
     """Warm-start from the scripted policy, then train with PPO against the league, on `regions`.
 
@@ -606,29 +665,25 @@ def train(
     start is not played again, `metrics.jsonl` keeps its lines up to the saved iteration and grows from there, and the
     run ends in the same state as an unbroken one (`TrainResult.episodes` then holds only the iterations played now).
     Without `resume` the run starts fresh and empties `metrics.jsonl`."""
-    if level1.area_rows < 1:
-        raise Level1TrainError("the level-1 policy reads the area set: Level1Config.area_rows must be at least 1")
-    if level1.urgency:
-        raise Level1TrainError("the trainer has no urgency head yet: Level1Config.urgency must be off")
-    if not regions:
-        raise Level1TrainError("training needs at least one region")
-    if resume and run_dir is None:
-        raise Level1TrainError("a run can resume only from a run folder")
+    _check_inputs(regions, level1, run_dir, resume)
     if run_dir is not None:
         (run_dir / CHECKPOINT_DIR).mkdir(parents=True, exist_ok=True)
     trainer = _Trainer(config, level1, run_dir, net or AreaNet())
     league = League(config.league, seed=config.seed)
-    start, pool = 0, dict[str, Any]()
+    start = 0
     if resume:
-        start, pool = trainer.load_resume(league)
-        assert run_dir is not None
-        warm = load_params(run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}")
+        start = trainer.load_resume(league)
     else:
         trainer.start_metrics()
-        trainer.warm_start(regions, tables_for, settings)
+    if not trainer.warm_started:
+        if not trainer.warm_start(regions, tables_for, settings, league, stop):
+            return TrainResult(trainer.params, trainer.params, [], trainer.log, stopped=True)
         warm = jax.tree.map(jnp.copy, trainer.params)
         if run_dir is not None:
             save_params(run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}", warm)
+    else:
+        assert run_dir is not None
+        warm = load_params(run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}")
     members = {WARM_START_NAME: policy_factory(warm, trainer.net), BENCHMARK_NAME: scripted_benchmark}
     episodes = run_league_training(
         league,
@@ -646,9 +701,13 @@ def train(
         tables_for=tables_for,
         play=trainer.play,
         start=start,
-        checkpoint_params=pool,
+        checkpoint_params=trainer.pool,
         after_iteration=lambda iteration, held: trainer.finish_iteration(league, iteration, held),
+        stop=stop,
     )
+    if trainer.done < config.iterations - 1:
+        trainer.save_resume(league)
+        return TrainResult(trainer.params, warm, episodes, trainer.log, stopped=True)
     if run_dir is not None:
         document = {
             "schema": SCHEMA_NAME,
