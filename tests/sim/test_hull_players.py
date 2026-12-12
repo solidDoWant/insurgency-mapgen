@@ -11,6 +11,7 @@ import numpy as np
 
 from mapgen.sim import level0env
 from mapgen.sim.hullfield import HULL_HALF_WIDTH, STANCE_HEIGHTS, build_field, hull_moves, players_move
+from mapgen.sim.jaxmotor import idle_intents
 from tests.sim.test_hullfield import GROUND, _boxes
 
 STAND = STANCE_HEIGHTS[0]
@@ -174,3 +175,41 @@ def test_with_bot_collision_off_a_target_batch_moves_as_before() -> None:
         state, obs = level0env.step(state, level0env.scripted_policy(obs, jax.random.key(k)))[:2]
         digest.update(np.round(np.asarray(state.motors.position), 3).tobytes())
     assert digest.hexdigest() == PLACES_WITHOUT_BOT_COLLISION
+
+
+def _gaps_after_walking_into_the_target() -> tuple[np.ndarray, np.ndarray]:
+    """The x gaps from the learner to a target standing still 40 units ahead of it, after 12 steps of the learner
+    walking at the target's place, with bot collision on: the episodes with a living target, then those whose
+    target is dead from the start (every second episode)."""
+    config = level0env.Level0Config(
+        batch=16, episode_seconds=6.0, map_seeds=2, bot_collision=True, target_health=True, min_sight_share=0.0
+    )
+    state, _obs = level0env.reset(jax.random.key(1), config)
+    dead = jnp.arange(16) % 2 == 1
+    here = state.motors.position[:, 0]
+    there = here + jnp.array([40.0, 0.0, 0.0], jnp.float32)
+    position = state.motors.position.at[:, 1].set(there)
+    route = jnp.broadcast_to(there[:, None, :], state.target_route.shape)
+    state = state._replace(
+        motors=state.motors._replace(position=position),
+        target_route=route,
+        target_next=jnp.zeros_like(state.target_next),
+        has_target=~dead,
+        target_health=jnp.where(dead, 0.0, state.target_health),
+    )
+    intent = idle_intents(16)._replace(has_move_point=jnp.ones(16, jnp.bool_), move_point=there)
+    for _ in range(12):
+        state = level0env.step(state, intent)[0]
+    at = np.asarray(state.motors.position)
+    gap = at[:, 1, 0] - at[:, 0, 0]
+    return gap[::2], gap[1::2]
+
+
+def test_a_living_target_blocks_the_learner() -> None:
+    alive, _ = _gaps_after_walking_into_the_target()
+    assert np.all(alive >= 2 * HULL_HALF_WIDTH - 1e-3)
+
+
+def test_a_dead_target_does_not_block_the_learner() -> None:
+    _, dead = _gaps_after_walking_into_the_target()
+    assert np.all(dead < 2 * HULL_HALF_WIDTH - 1.0)
