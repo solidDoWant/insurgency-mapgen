@@ -4,8 +4,10 @@ keeps the memory of the test small."""
 
 from __future__ import annotations
 
+import gc
 import itertools
 import json
+from collections.abc import Iterator
 from pathlib import Path
 
 import jax
@@ -20,6 +22,7 @@ from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.regions import RegionSource
 from mapgen.sim.rehearsal import mix_episodes
 from mapgen.sim.trainer import TrainConfig
+from tests.conftest import trim_heap
 from tests.sim.test_curriculum_run import CONFIG, _release_compiled_programs  # noqa: F401  (autouse fixture)
 from tests.sim.test_rehearsal import AIM_WEIGHTS, MOVEMENT_WEIGHTS, Source, _config
 
@@ -37,20 +40,6 @@ SMALL = (
     .replace("checkpoint_every: 3", "checkpoint_every: 1")
     + "aim_bc_steps: 0\nforce_pass: true\nrehearsal_share: 0.5\n"
 )
-
-
-def test_aim_rehearses_movement_with_the_gun_tables_of_its_own_gun_mode(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def two_stages(config: TrainConfig, run_dir: Path) -> dict[str, object]:
-        return {LEVEL0_MOVEMENT.name: MovementEnvironment(config, run_dir), LEVEL0_AIM.name: AimEnvironment(config)}
-
-    monkeypatch.setattr(curriculum_run, "environments", two_stages)
-    (tmp_path / "source.yaml").write_text(SMALL, encoding="utf-8")
-    train_curriculum(tmp_path, config=tmp_path / "source.yaml")
-    stages = json.loads((tmp_path / "stages.json").read_text())["stages"]
-    assert stages[LEVEL0_AIM.name]["rehearsal"]["stages"] == [LEVEL0_MOVEMENT.name]
-    assert stages[LEVEL0_AIM.name]["checkpoints"]
 
 
 def _stepped_yard(name: str) -> RegionSource:
@@ -87,36 +76,53 @@ def _stepped_yard(name: str) -> RegionSource:
     return RegionSource(nav, _box_mesh(floor))
 
 
-def test_aim_rehearses_movement_on_regions_loaded_as_a_run_loads_them(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Movement and aim each build their own hull fields for their own regions, which differ in their areas
-    while they share a name; the mixed batch must still stack. The regions come from exported region files
-    through the loading and cache code of a run."""
+def _two_stages(config: TrainConfig, run_dir: Path) -> dict[str, object]:
+    return {LEVEL0_MOVEMENT.name: MovementEnvironment(config, run_dir), LEVEL0_AIM.name: AimEnvironment(config)}
+
+
+@pytest.fixture(scope="module")
+def hand_over_run(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    """One movement-then-aim run with rehearsal on the real gun model, shared by the tests of this file: each
+    play compiles both stages and takes minutes, and every test here reads the same finished run. Movement and
+    aim each build their own hull fields for their own regions, which differ in their areas while they share a
+    name, and aim runs in its own gun mode; the mixed batch must still stack. The regions come from exported
+    region files through the loading and cache code of a run."""
     from mapgen.sim.map import write_sim_map  # noqa: PLC0415
     from mapgen.sim.regions import STOCK_MAPS, write_mesh  # noqa: PLC0415
 
-    def two_stages(config: TrainConfig, run_dir: Path) -> dict[str, object]:
-        return {LEVEL0_MOVEMENT.name: MovementEnvironment(config, run_dir), LEVEL0_AIM.name: AimEnvironment(config)}
-
+    tmp_path = tmp_path_factory.mktemp("hand_over")
     files = tmp_path / "regions"
     for name in STOCK_MAPS:
         source = _stepped_yard(name)
         assert source.mesh is not None
         write_sim_map(source.sim, files)
         write_mesh(files / f"{name}.simmesh.npz", source.mesh)
-    monkeypatch.setattr(curriculum_run, "environments", two_stages)
     run = tmp_path / "run"
     run.mkdir()
     (run / "source.yaml").write_text(
         SMALL.replace("aim_iterations: 1", "aim_iterations: 2") + f"region_files: {files}\nregion_count: 2\nrays: 0\n",
         encoding="utf-8",
     )
-    train_curriculum(run, config=run / "source.yaml")
-    stages = json.loads((run / "stages.json").read_text())["stages"]
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(curriculum_run, "environments", _two_stages)
+        train_curriculum(run, config=run / "source.yaml")
+    yield run
+    jax.clear_caches()  # type: ignore[no-untyped-call]
+    gc.collect()
+    trim_heap()
+
+
+def test_aim_rehearses_movement_with_the_gun_tables_of_its_own_gun_mode(hand_over_run: Path) -> None:
+    stages = json.loads((hand_over_run / "stages.json").read_text())["stages"]
+    assert stages[LEVEL0_AIM.name]["rehearsal"]["stages"] == [LEVEL0_MOVEMENT.name]
+    assert stages[LEVEL0_AIM.name]["checkpoints"]
+
+
+def test_aim_rehearses_movement_on_regions_loaded_as_a_run_loads_them(hand_over_run: Path) -> None:
+    stages = json.loads((hand_over_run / "stages.json").read_text())["stages"]
     assert stages[LEVEL0_AIM.name]["rehearsal"]["stages"] == [LEVEL0_MOVEMENT.name]
     assert max(stages[LEVEL0_AIM.name]["checkpoints"]) >= 2  # aim took two training steps
-    exams = json.loads((run / "exams.json").read_text())
+    exams = json.loads((hand_over_run / "exams.json").read_text())
     assert any(r["stage"] == LEVEL0_MOVEMENT.name and r["during"] == LEVEL0_AIM.name for r in exams["retention"])
 
 
