@@ -78,9 +78,11 @@ def summarise(
     return dict(sorted(out.items()))
 
 
-def from_rollout(played: Any, dt: float) -> list[RangeEpisode]:
+def from_rollout(played: Any, dt: float, fell: Any = None) -> list[RangeEpisode]:
     """The episodes of a played batch (`level0env.Rollout`): the bot to target distance at the first step, the
-    hits over the counted steps, the time of the first counted hit and whether the goal was reached."""
+    hits over the counted steps, the time of the first counted hit and whether the goal was reached. An episode
+    flagged in `fell` (the batch's bool array: its drawn range bucket was not held, so its start is a shorter
+    or longer distance than the bucket it was drawn for) is left out: it is no sample of any bucket."""
     obs = played.observations
     start = np.linalg.norm(np.asarray(obs.target_position)[0] - np.asarray(obs.position)[0], axis=-1)
     counted = np.asarray(played.info.counted)
@@ -99,6 +101,7 @@ def from_rollout(played: Any, dt: float) -> list[RangeEpisode]:
             int(seen_hit[:, i].sum()),
         )
         for i in range(start.shape[0])
+        if fell is None or not bool(np.asarray(fell)[i])
     ]
 
 

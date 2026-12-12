@@ -12,7 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import aimexam, aimstage
+from mapgen.sim import aimexam, aimstage, ranges
 from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVE_AND_SHOOT
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import (
@@ -367,6 +367,27 @@ def test_the_stage_exam_reports_the_share_of_shots_on_target_for_both_players(st
             assert ("fire_on_target" in entry) == (entry["fire_measured"] == 1.0)
             assert 0.0 <= entry.get("fire_on_target", 0.0) <= 1.0
     assert any("fire_on_target" in exam[s]["scripted"] for s in ("training", "holdout"))
+
+
+def test_the_stage_exam_reports_the_range_fallbacks_of_each_map_for_both_players(stage_exam: dict[str, Any]) -> None:
+    for split in ("training", "holdout"):
+        for who in ("policy", "scripted"):
+            entry = stage_exam[split][who]
+            keys = [k for k in entry if k.startswith("map_fallbacks_")]
+            assert keys
+            for bucket in ranges.RANGE_NAMES:
+                assert sum(entry[k] for k in keys if k.endswith(f"_{bucket}")) == entry[f"range_fallbacks_{bucket}"]
+
+
+def test_the_stop_and_aim_benchmark_never_fires_with_an_unsettled_punch() -> None:
+    config = aimexam.aim_config(Level0Config(batch=16, episode_seconds=6.0, guns="full"))
+    kinds = jnp.full(config.batch, aimexam.KINDS.index("static"), jnp.int32)
+    played = aimexam.rollout(jax.random.key(2), config, aimexam.stop_and_aim_policy, kinds)
+    settled = np.asarray(played.observations.recoil_settled)
+    fire = np.asarray(played.actions.fire)
+    assert fire.any()
+    assert (~settled).any()
+    assert not (fire & ~settled).any()
 
 
 def _scripted_lead(decision_noise: float) -> float:

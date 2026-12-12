@@ -161,7 +161,8 @@ class AimEnvironment(Rehearsing):
         One rollout gives all of them, so they cost no extra episodes."""
         kinds = jnp.full(env.batch, aimexam.KINDS.index("moving"), jnp.int32)
         played, trace = aimexam.rollout_with_views(jax.random.key(seed), env, policy, kinds)
-        pool.extend(ranges.from_rollout(played, env.dt))
+        fell = aimexam.reset_counted(jax.random.split(jax.random.key(seed))[0], env, kinds)[2].fell
+        pool.extend(ranges.from_rollout(played, env.dt, fell))
         lead = aimexam.lead_angle(trace)
         result["lead_measured"] = 0.0 if lead is None else 1.0
         if lead is not None:
@@ -194,6 +195,7 @@ class AimEnvironment(Rehearsing):
         result["return"] = round(float(np.mean(returns)), 4)
         result["path_error"] = round(float(np.mean(path_errors)), 4)
         result.update(aimexam.range_setup_counts(seed, env))
+        result.update(aimexam.map_fallback_counts(seed, env))
         measured = ranges.summarise(pool, env.steps * env.dt, reach=True)
         return {**result, **{k: v for k, v in measured.items() if v is not None}}
 

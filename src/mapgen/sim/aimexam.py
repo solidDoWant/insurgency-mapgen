@@ -65,7 +65,7 @@ from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.target_styles import STYLES
 
 SCHEMA_NAME: Final = "aim_exam"
-SCHEMA_VERSION: Final = 5
+SCHEMA_VERSION: Final = 6
 RESULTS_NAME: Final = "aim_exam.json"
 KINDS: Final = AIM_KINDS
 EXAM_SEED: Final = 20262
@@ -115,7 +115,9 @@ def stop_and_aim_policy(obs: Observation, key: jax.Array) -> IntentArrays:
     error = jnp.hypot(yaw_error * jnp.cos(jnp.radians(wanted_pitch)), wanted_pitch - obs.pitch)
     cone = jnp.degrees(jnp.arctan2(HIT_BOX_RADIUS, jnp.maximum(jnp.hypot(flat, delta[:, 2]), 1.0)))
     stop = seen & (behind <= MAX_SPEED * STOP_SLACK)
-    return base._replace(has_move_point=~stop, fire=seen & (error <= cone))
+    # With the gun's recoil, it also waits for its aim punch to settle, as the scripted controller does.
+    settled = jnp.ones_like(seen) if obs.recoil_settled is None else obs.recoil_settled
+    return base._replace(has_move_point=~stop, fire=seen & (error <= cone) & settled)
 
 
 def hit_rate_benchmark(stopping: dict[str, Any], walking: dict[str, Any]) -> dict[str, Any]:
@@ -451,6 +453,17 @@ def range_setup_counts(seed: int, config: Level0Config) -> dict[str, float]:
     return dict(sorted(total.items()))
 
 
+def map_fallback_counts(seed: int, config: Level0Config) -> dict[str, float]:
+    """`map_fallbacks_<map>_<bucket>` summed over the target kinds the exam plays (`level0env.fallbacks_by_map`)."""
+    total: dict[str, float] = {}
+    for name in KINDS:
+        kinds = jnp.full(config.batch, KINDS.index(name), jnp.int32)
+        key = jax.random.split(jax.random.key(seed))[0]
+        for k, v in level0env.fallbacks_by_map(reset_counted(key, config, kinds)[2], config).items():
+            total[k] = total.get(k, 0.0) + v
+    return dict(sorted(total.items()))
+
+
 def kind_scores(
     policy: Policy,
     config: Level0Config,
@@ -461,13 +474,21 @@ def kind_scores(
     """`aim_scores` of one kind, or of every kind in turn when `kind` is None (the mean over kinds)."""
     names = KINDS if kind is None else (kind,)
     each, pooled = [], episodes if episodes is not None else []
+    by_map: dict[str, float] = {}
     for name in names:
         kinds = jnp.full(config.batch, KINDS.index(name), jnp.int32)
         played = rollout(jax.random.key(seed), config, policy, kinds)
-        pooled.extend(ranges.from_rollout(played, config.dt))
-        each.append({**aim_scores(played, config), **setup_counts(seed, config, kinds)})
+        setups = reset_counted(jax.random.split(jax.random.key(seed))[0], config, kinds)[2]
+        pooled.extend(ranges.from_rollout(played, config.dt, setups.fell))
+        each.append({**aim_scores(played, config), **level0env.setup_totals(setups)})
+        for key, count in level0env.fallbacks_by_map(setups, config).items():
+            by_map[key] = by_map.get(key, 0.0) + count
     mean = {key: float(np.mean([e[key] for e in each])) for key in each[0]}
-    return {**mean, **ranges.summarise(pooled, config.steps * config.dt, reach=True)}
+    return {
+        **mean,
+        **dict(sorted(by_map.items())),
+        **ranges.summarise(pooled, config.steps * config.dt, reach=True),
+    }
 
 
 def _scores(policy: Policy, training: Level0Config, batch: int, seed: int) -> dict[str, dict[str, dict[str, float]]]:

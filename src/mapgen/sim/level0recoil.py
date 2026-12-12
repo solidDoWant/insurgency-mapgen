@@ -157,6 +157,11 @@ def spread_offset(table: RecoilTable, key: Any, factor: Any) -> Any:
     return jnp.stack([r * jnp.cos(angle), r * jnp.sin(angle)]).astype(jnp.float32)
 
 
+def settled(table: RecoilTable, st: RecoilState) -> Any:
+    """The aim punch has recovered to at most the weapon's base spread (`RecoilTable.spread`)."""
+    return jnp.abs(st.pitch) <= table.spread
+
+
 def bullets_off(table: RecoilTable, st: RecoilState, key: Any, crouched: Any, speed: Any) -> Any:
     """The yaw and pitch that this step's bullets leave off the view: the aim punch plus the spread."""
     offset = spread_offset(table, key, spread_factor(crouched, speed, st.shots))
@@ -200,6 +205,7 @@ __all__ = [
     "bullets_off",
     "initial",
     "replaced_turn",
+    "settled",
     "spread_factor",
     "spread_offset",
     "table_of",
