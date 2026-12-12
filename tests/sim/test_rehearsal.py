@@ -213,20 +213,3 @@ def test_stages_that_play_different_gun_tables_do_not_mix() -> None:
     other = Source(_config(MOVEMENT_WEIGHTS, guns="aim", weapon="weapon_m249"))
     with pytest.raises(ValueError, match="gun_table"):
         mix_episodes(own, [other], 0.25, jax.random.key(3))
-
-
-def test_stages_whose_regions_have_hull_fields_of_different_sizes_stack_in_one_mixed_batch() -> None:
-    from tests.sim.test_hull_clip import _yard  # noqa: PLC0415 - a test map this project wrote
-
-    sources = {"yard_coop": _yard("yard_coop")}
-
-    def stage(weights: dict[str, float], areas: int) -> Source:
-        return Source(
-            _config(weights, region_sources=sources, region_count=1, held_out=(), region_max_areas=areas, rays=0)
-        )
-
-    own, movement = stage(AIM_WEIGHTS, 4), stage(MOVEMENT_WEIGHTS, 20)
-    assert level0env.hull_cells(own.config) != level0env.hull_cells(movement.config)
-    for first, second in ((own, movement), (movement, own)):
-        state, obs, _ = mix_episodes(first, [second], 0.25, jax.random.key(3))
-        assert state.step.shape[0] == obs.time.shape[0] == 8

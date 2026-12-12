@@ -8,17 +8,20 @@ import itertools
 import json
 from pathlib import Path
 
+import jax
 import pytest
 
-from mapgen.sim import curriculum_run
+from mapgen.sim import curriculum_run, level0env
 from mapgen.sim.aimstage import AimEnvironment
 from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVEMENT
 from mapgen.sim.curriculum_run import train_curriculum
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.regions import RegionSource
+from mapgen.sim.rehearsal import mix_episodes
 from mapgen.sim.trainer import TrainConfig
 from tests.sim.test_curriculum_run import CONFIG, _release_compiled_programs  # noqa: F401  (autouse fixture)
+from tests.sim.test_rehearsal import AIM_WEIGHTS, MOVEMENT_WEIGHTS, Source, _config
 
 # Nav area centres along each axis of the yard: close together near one corner and far apart at the other, so a
 # region holds a setup of every range bucket.
@@ -115,3 +118,20 @@ def test_aim_rehearses_movement_on_regions_loaded_as_a_run_loads_them(
     assert max(stages[LEVEL0_AIM.name]["checkpoints"]) >= 2  # aim took two training steps
     exams = json.loads((run / "exams.json").read_text())
     assert any(r["stage"] == LEVEL0_MOVEMENT.name and r["during"] == LEVEL0_AIM.name for r in exams["retention"])
+
+
+def test_stages_whose_regions_have_hull_fields_of_different_sizes_stack_in_one_mixed_batch() -> None:
+    from tests.sim.test_hull_clip import _yard  # noqa: PLC0415 - a test map this project wrote
+
+    sources = {"yard_coop": _yard("yard_coop")}
+
+    def stage(weights: dict[str, float], areas: int) -> Source:
+        return Source(
+            _config(weights, region_sources=sources, region_count=1, held_out=(), region_max_areas=areas, rays=0)
+        )
+
+    own, movement = stage(AIM_WEIGHTS, 4), stage(MOVEMENT_WEIGHTS, 20)
+    assert level0env.hull_cells(own.config) != level0env.hull_cells(movement.config)
+    for first, second in ((own, movement), (movement, own)):
+        state, obs, _ = mix_episodes(first, [second], 0.25, jax.random.key(3))
+        assert state.step.shape[0] == obs.time.shape[0] == 8
