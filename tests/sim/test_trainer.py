@@ -717,7 +717,10 @@ def test_a_sliced_rollout_plays_each_slice_with_its_own_key(tmp_path: Path, epis
         pick = np.minimum(np.arange(index * 3, index * 3 + 3), episodes - 1)
         state = level0env.episode_leaves(lambda a, pick=pick: a[pick], env_state)
         seen = jax.tree.map(lambda a, pick=pick: a[pick], obs)
-        want = run._collect_whole(params, state, seen, jax.random.fold_in(key, index), None)
+        slice_key = jax.random.fold_in(jax.random.fold_in(key, trainer.SLICE_STREAM), index)
+        shuffle_key = jax.random.fold_in(key, trainer.SHUFFLE_STREAM)
+        assert not np.array_equal(jax.random.key_data(slice_key), jax.random.key_data(shuffle_key))
+        want = run._collect_whole(params, state, seen, slice_key, None)
         valid = min(3, episodes - index * 3)
         for have, expected in zip(got, want, strict=True):
             np.testing.assert_allclose(

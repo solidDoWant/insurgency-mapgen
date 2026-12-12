@@ -164,6 +164,8 @@ SHOT_WAIT_CAP: Final = 4.0
 
 # The stream of the run's key the minibatch shuffles come from.
 SHUFFLE_STREAM = 1
+# The stream of the rollout key that a sliced rollout's slice keys come from (apart from the shuffle's).
+SLICE_STREAM = 2
 
 
 def feature_count(
@@ -1304,18 +1306,19 @@ class Trainer:
         """`_collect_whole` of slices of `size` episodes (the last one filled up), one after the other, joined
         along the episode axis. The step reads the maps' tables per episode, and a whole batch's copies of them
         (the compiler keeps them for the whole rollout) grow with the batch times the tables' size; a slice's do
-        not. Each slice draws from its own stream of `key`."""
+        not. Each slice draws from its own stream of `key`, apart from the minibatch shuffle's."""
         episodes = env_state.steps.shape[0]
         count = -(-episodes // size)
         # The last slice is filled up with copies of the batch's last episode; its results are dropped.
         pick = jnp.minimum(jnp.arange(count * size), episodes - 1)
         stacked_state = level0env.episode_leaves(lambda a: a[pick].reshape(count, size, *a.shape[1:]), env_state)
         stacked_obs = jax.tree.map(lambda a: a[pick].reshape(count, size, *a.shape[1:]), obs)
+        slice_keys = jax.random.fold_in(key, SLICE_STREAM)
 
         def one(_: Any, index: Any) -> tuple[None, Any]:
             state = level0env.episode_leaves(lambda a: a[index], stacked_state)
             seen = jax.tree.map(lambda a: a[index], stacked_obs)
-            return None, self._collect_whole(params, state, seen, jax.random.fold_in(key, index), steps)
+            return None, self._collect_whole(params, state, seen, jax.random.fold_in(slice_keys, index), steps)
 
         _, slices = jax.lax.scan(one, None, jnp.arange(count))
         # (slices, steps, size, ...) -> (steps, episodes, ...)
