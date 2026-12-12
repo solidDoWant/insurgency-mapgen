@@ -1,8 +1,8 @@
 """Cancels superseded master push runs that wait or hang. The rules are in docs/dev/ci-guard.md:
 
 - A master push run is superseded when a newer master commit has a push run of its own.
-- A superseded run that has not started (its push check run is `queued`, and no stage check run is
-  running) is cancelled.
+- A superseded run that has not started (its push check run is `queued` or `in_progress`, and its commit
+  has no `stage: ` check run) is cancelled.
 - A superseded run that has started is cancelled only when a stage has run longer than STAGE_LIMIT_S plus
   HANG_MARGIN_S. A long run whose stages are all within that time is left alone.
 - The run of the newest commit that has a push run is never cancelled.
@@ -62,12 +62,12 @@ def to_cancel(commits: list[tuple[str, list[dict]]], now: datetime) -> list[dict
         if newest is None:
             newest = sha
             continue
-        stage_running = any(
-            (r.get("name") or "").startswith(STAGE_PREFIX) and r.get("status") == "in_progress" for r in runs
-        )
+        # A stage check run appears only once the pod runs, so none means the run waits for a node or is in
+        # setup, whatever status the push check run shows.
+        has_stage = any((r.get("name") or "").startswith(STAGE_PREFIX) for r in runs)
         for push in sorted(pushes, key=lambda r: r.get("id") or 0):
             status = push.get("status")
-            if status == "queued" and not stage_running:
+            if status in ("queued", "in_progress") and not has_stage:
                 reason = "not started"
             elif status in ("queued", "in_progress") and (stage := hung_stage(runs, now)):
                 reason = f"stage hung: {stage}"

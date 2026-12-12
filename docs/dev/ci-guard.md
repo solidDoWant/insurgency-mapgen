@@ -90,7 +90,7 @@ Each stage prints one line when it finishes, from `scripts/ci/stage-memory.sh`: 
 
 Merges arrive faster than a master run ends, so old runs can pile up behind the CI pod's anti-affinity. The scheduler (`scripts/agents/run_cancel.py`, every 300 s) cancels them. A run is superseded when a newer master commit has a push run of its own. The scheduler cancels a superseded run in two cases:
 
-- It has not started: its push check run is `queued` and no stage check run is running.
+- It has not started: its push check run is `queued` or `in_progress` and its commit has no `stage: ` check run. A run that waits for a node already shows `in_progress`, and a stage check run appears only once the pod runs.
 - It is hung: a stage has run longer than the stage time limit (1,800 s) plus 10 minutes (2,400 s).
 
 It never cancels the run of the newest commit that has a push run. It never cancels a started run whose stages are all within the limit, however long the whole run takes. It cancels by posting the comment `/cancel <run> branch:master` on the run's commit, like the `/retest` comment, and logs `cancelled <run>: superseded by <sha>, <reason>`. It asks once for each run. The guard counts a cancelled run as finished and judges the next finished run. `.tekton/push.yaml` does not use `cancel-in-progress`, because that would cancel every started run and master would never finish one.
