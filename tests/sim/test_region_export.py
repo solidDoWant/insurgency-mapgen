@@ -66,3 +66,33 @@ def test_a_map_name_that_leaves_the_folder_is_refused(tmp_path: Path, name: str)
     with pytest.raises(RegionError):
         load_exported_sources(tmp_path / "out", [name])
     assert not (tmp_path / "out").exists()
+
+
+def test_a_map_outside_the_corpus_exports_from_its_own_folder(tmp_path: Path, corpus: Path) -> None:
+    elsewhere = tmp_path / "anywhere" / "deep"
+    shutil.copytree(FIXTURES / NAME, elsewhere)
+    empty_corpus = tmp_path / "empty_corpus"
+    empty_corpus.mkdir()
+    bsp = elsewhere / f"{NAME}.bsp"
+    out = tmp_path / "export"
+    args = ["sim", "export-regions", "--corpus", str(empty_corpus), "--out", str(out), "--map", str(bsp)]
+    assert main(args) == 0
+    expected = export_sources(corpus, tmp_path / "from_corpus", [NAME])
+    written = sorted(p for p in out.rglob("*") if p.is_file())
+    assert [p.name for p in written] == [p.name for p in expected]
+    assert [p.read_bytes() for p in written] == [p.read_bytes() for p in expected]
+    assert sorted(p.name for p in elsewhere.iterdir()) == sorted(p.name for p in (FIXTURES / NAME).iterdir())
+    assert not [p for p in written if p.suffix.lower() in GAME_SUFFIXES]
+
+
+def test_a_map_given_by_path_and_by_name_is_refused(tmp_path: Path, corpus: Path) -> None:
+    with pytest.raises(RegionError):
+        export_sources(corpus, tmp_path / "out", [NAME], maps=[corpus / NAME / f"{NAME}.bsp"])
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("stem", ["..", ".hidden"])
+def test_a_map_path_whose_name_would_leave_the_output_folder_is_refused(tmp_path: Path, stem: str) -> None:
+    with pytest.raises(RegionError):
+        export_sources(tmp_path / "corpus", tmp_path / "out", [], maps=[tmp_path / f"{stem}.bsp"])
+    assert not (tmp_path / "out").exists()

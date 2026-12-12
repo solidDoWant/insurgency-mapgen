@@ -646,6 +646,14 @@ def _corpus_source(corpus: Path, name: str) -> tuple[SimMap, CollisionMesh]:
     return sim, sim.collision_mesh(corpus, player_clip=True)
 
 
+def _outside_source(bsp: Path, corpus: Path) -> tuple[SimMap, CollisionMesh]:
+    """`_corpus_source` of a map whose BSP, nav and map script sit anywhere, with the corpus's static-prop models."""
+    sim, _ = cached_sim_map(
+        bsp, sim_cache_dir(), lambda path: build_sim_map(path, models_root=corpus), models_root=corpus
+    )
+    return sim, sim.collision_mesh(corpus, player_clip=True)
+
+
 def load_sources(corpus: Path, names: Collection[str] = STOCK_MAPS) -> dict[str, RegionSource]:
     """The region sources of the corpus maps in `names`: the simulator map and the collision mesh with the
     collision models of the static props from the corpus's `models/` folder."""
@@ -687,27 +695,43 @@ def write_mesh(path: Path, mesh: CollisionMesh) -> None:
     )
 
 
-def export_sources(corpus: Path, out: Path, names: Collection[str] = STOCK_MAPS) -> list[Path]:
-    """Write, for each corpus map in `names`, what `load_exported_sources` reads into `out`: the simulator map
-    files (`<map>.simmap.json`, `<map>.simvis.npy`, `<map>.simray.npy`) and the collision mesh with the static
+def export_sources(
+    corpus: Path, out: Path, names: Collection[str] = STOCK_MAPS, *, maps: Collection[Path] = ()
+) -> list[Path]:
+    """Write, for each corpus map in `names` and each map outside the corpus in `maps`, what
+    `load_exported_sources` reads into `out`: the simulator map files
+    (`<map>.simmap.json`, `<map>.simvis.npy`, `<map>.simray.npy`) and the collision mesh with the static
     props applied (`<map>.simmesh.npz`, with a mark on each face that comes from a prop), the links the hull
     cannot pass (`<map>.simhull.json`), and the export check's report (`<map>.simcheck.json`,
-    `mapgen.sim.export_check`). Copies no file of the corpus. Returns the files written, sorted.
+    `mapgen.sim.export_check`). Copies no file of the corpus or of the maps. Returns the files written, sorted.
+
+    Each path in `maps` is a BSP with its nav (`<name>.nav`) and map script (`<name>.txt`) next to it, in any
+    folder; its name is the BSP's file stem, and its static props take their models from the corpus's `models/`.
+    A name given twice is refused before anything is written.
 
     Raises `RegionError`, after writing every map, when the check fails on any map, naming each reason."""
     from mapgen.geometry.collision import unknown_brush_classes  # noqa: PLC0415 - only the export reads the BSP
     from mapgen.model.bsp_file import open_bsp  # noqa: PLC0415
     from mapgen.sim.export_check import check_export, failures  # noqa: PLC0415 - it imports this module
 
+    bsps = {name: _map_file(corpus / name, name, ".bsp") for name in names}
+    outside = {}
+    for bsp in maps:
+        name = bsp.stem
+        _map_file(out, name, MESH_SUFFIX)
+        if name in bsps or name in outside:
+            raise RegionError(f"map {name!r} is given twice")
+        outside[name] = bsp
+    bsps.update(outside)
     written: list[Path] = []
     reasons: list[str] = []
-    for name in sorted(names):
+    for name in sorted(bsps):
         mesh_path = _map_file(out, name, MESH_SUFFIX)
         check_path = _map_file(out, name, CHECK_SUFFIX)
-        sim, mesh = _corpus_source(corpus, name)
+        sim, mesh = _outside_source(bsps[name], corpus) if name in outside else _corpus_source(corpus, name)
         if sim.map_name != name:
             raise RegionError(f"the simulator map of {name!r} is named {sim.map_name!r}")
-        report = check_export(sim, mesh, unknown_brush_classes(open_bsp(_map_file(corpus / name, name, ".bsp"))))
+        report = check_export(sim, mesh, unknown_brush_classes(open_bsp(bsps[name])))
         out.mkdir(parents=True, exist_ok=True)
         map_path = write_sim_map(sim, out)
         write_mesh(mesh_path, mesh)

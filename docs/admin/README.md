@@ -46,6 +46,14 @@ The command reads the corpus (`--corpus` names another one) and writes the simul
 
 Do not commit or publish this folder. Its files come from game content.
 
+To export a map that is not in the corpus (for example a community map), give the path of its BSP with `--map`:
+
+```
+mapgen sim export-regions --out /workspace/sim-regions --map /workspace/ops-logs/cs_assault/cs_assault.bsp
+```
+
+Put the map's NAV file (`cs_assault.nav`) and its map script (`cs_assault.txt`) in the same folder as the BSP. The files stay in that folder. The command copies none of them. The map's name is the BSP file name without `.bsp`, and the output files take that name. The models of the static props come from the `models/` folder of the corpus (`--corpus` names another corpus). Repeat `--map` to export more maps. With `--map` and without `--maps`, the command exports only the maps that you give with `--map`. A map name that you give two times stops the command before it writes a file. The export check and its exit status are the same as for a stock map.
+
 The simulator keeps its compiled programs in `~/.cache/mapgen/jax`. Set `MAPGEN_JAX_CACHE` to use another directory. When you time the simulator, run it once before the timed run, or report the first run's compile time apart.
 
 Each map has a directory with its BSP, its NAV file (when the game ships one), its map script and its overview. The `models/` directory holds the model of each static prop in the maps, and its physics model (`.phy`) when the game has one. The analyzers use the physics models to find the props that block sight. `MANIFEST.json` lists every file with its size and its SHA-256 digest, and the game build the files came from. contact_coop and verticality_coop ship no NAV file of their own. The game loads the NAV file of the base map (`contact.nav`, `verticality.nav`). The corpus holds that file under the coop name, and the `navs` object in the manifest says so.

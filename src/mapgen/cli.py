@@ -1496,9 +1496,11 @@ def _sim_thresholds(arguments: argparse.Namespace) -> int:
 
 def _sim_export_regions(arguments: argparse.Namespace) -> int:
     corpus = arguments.corpus if arguments.corpus is not None else default_corpus_dir()
-    names = arguments.maps if arguments.maps else sim_regions.STOCK_MAPS
+    outside = arguments.map or []
+    # Maps given by path alone export only themselves; the stock maps are the default without either option.
+    names = arguments.maps if arguments.maps else ([] if outside else sim_regions.STOCK_MAPS)
     try:
-        written = sim_regions.export_sources(corpus, arguments.out, names)
+        written = sim_regions.export_sources(corpus, arguments.out, names, maps=outside)
     except (sim_regions.RegionError, SimMapError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
@@ -1520,7 +1522,18 @@ def _add_export_regions_parser(sim_commands: "argparse._SubParsersAction[argpars
     )
     parser.add_argument("--corpus", type=Path, default=None, help="the corpus folder (default: the usual corpus)")
     parser.add_argument("--out", type=Path, required=True, help="the folder to write")
-    parser.add_argument("--maps", nargs="+", default=None, help="the maps to export (default: the stock maps)")
+    parser.add_argument(
+        "--maps", nargs="+", default=None, help="the corpus maps to export (default: the stock maps, unless --map)"
+    )
+    parser.add_argument(
+        "--map",
+        type=Path,
+        action="append",
+        default=None,
+        metavar="BSP",
+        help="a map that is not in the corpus: its .bsp, with its .nav and .txt next to it; the props' models "
+        "come from --corpus. Its name is the file name without .bsp. Repeat for more maps",
+    )
     parser.set_defaults(handler=_sim_export_regions)
 
 
