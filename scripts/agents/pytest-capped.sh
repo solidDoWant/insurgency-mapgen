@@ -9,6 +9,7 @@
 # it warns and runs pytest without a cap.
 set -uo pipefail
 
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 cap=${PYTEST_MEMORY_MAX:-4G}
 pytest_cmd=(uv run --locked pytest -p no:xdist)
 
@@ -17,35 +18,29 @@ if ! sudo -n true 2>/dev/null; then
 	exec nice -n 19 "${pytest_cmd[@]}" "$@"
 fi
 
-# `sudo` empties the environment, so forward all of ours (UV_*, LD_LIBRARY_PATH,
-# TMPDIR, JAX_*, ...) as explicit -E arguments. `env -0` keeps values that
-# contain newlines in one piece. SUDO_* is sudo's own; skip names that are not
-# plain variable names (exported shell functions).
-env_args=()
-while IFS= read -r -d '' entry; do
-	name=${entry%%=*}
-	[[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && [[ $name != SUDO_* ]] && env_args+=(-E "$entry")
-done < <(env -0)
-
-# Runs inside the scope. It reads the scope's own memory.events before the scope
-# goes away: oom_kill counts kills of any process in the cgroup, including the
-# children of pytest. PYTEST_CAPPED_EVENTS names the file in the shell test.
-# shellcheck disable=SC2016 # the script is meant to expand inside the scope
-inner='
-nice -n 19 "$@"
-status=$?
-events=${PYTEST_CAPPED_EVENTS:-/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.events}
-kills=$(awk "\$1 == \"oom_kill\" {print \$2}" "$events" 2>/dev/null)
-if [ "${kills:-0}" -gt 0 ]; then
-	echo "pytest-capped: the run was killed for memory (cap $PYTEST_CAPPED_CAP). Run fewer files or tests (use -k), or ask on the issue." >&2
-	[ "$status" -eq 0 ] && status=1
-fi
-exit "$status"
-'
+# `sudo` empties the environment, so hand ours (UV_*, LD_LIBRARY_PATH, TMPDIR,
+# JAX_*, tokens, ...) to the wrapper in a mode-0600 file: command-line arguments
+# show in `ps` and in sudo's log, a file does not. `env -0` keeps values that
+# contain newlines in one piece. The wrapper deletes the file once it has read
+# it; the trap here covers a run that never gets that far.
+envfile=$(mktemp "${TMPDIR:-/tmp}/pytest-capped-env.XXXXXX")
+env -0 >"$envfile"
 
 # OOMPolicy=continue: by default systemd stops the whole scope after the first
 # kill, taking this wrapper with it before it can report.
-exec sudo -n systemd-run --scope -q --unit="pytest-capped-$$" \
+sudo -n systemd-run --scope -q --unit="pytest-capped-$$" \
 	-p "MemoryMax=$cap" -p MemorySwapMax=0 -p OOMPolicy=continue \
-	--uid="$(id -u)" --gid="$(id -g)" "${env_args[@]}" -E "PYTEST_CAPPED_CAP=$cap" -- \
-	bash -c "$inner" pytest-capped "${pytest_cmd[@]}" "$@"
+	--uid="$(id -u)" --gid="$(id -g)" \
+	-E "PYTEST_CAPPED_CAP=$cap" -E "PYTEST_CAPPED_ENVFILE=$envfile" -- \
+	bash "$here/pytest-capped-inner.sh" "${pytest_cmd[@]}" "$@" &
+sudo_pid=$!
+# sudo hands TERM to its child, the wrapper above; pass ours on to sudo.
+trap 'kill -TERM "$sudo_pid" 2>/dev/null' TERM INT HUP
+trap 'rm -f "$envfile"' EXIT
+wait "$sudo_pid"
+status=$?
+while kill -0 "$sudo_pid" 2>/dev/null; do
+	wait "$sudo_pid"
+	status=$?
+done
+exit "$status"
