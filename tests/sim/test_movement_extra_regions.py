@@ -11,7 +11,7 @@ import pytest
 
 from mapgen.sim import trainer as trainer_module
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
-from mapgen.sim.regions import STOCK_MAPS, Region, RegionSource
+from mapgen.sim.regions import STOCK_MAPS, Region, RegionSource, anchor_held_out, clear_memory
 from mapgen.sim.trainer import TrainConfig, Trainer
 
 EXTRA = "extra_map"
@@ -71,16 +71,74 @@ def _ladder_share(trainer: Trainer, holdout: bool) -> tuple[int, int]:
     return sum("ladder" in m.edge_kinds.values() for m in maps), len(maps)
 
 
-def test_extra_regions_train_the_movement_stage_with_ladders_and_never_enter_the_holdout(
+def _extra_anchors(trainer: Trainer, holdout: bool) -> set[int]:
+    maps = replace(trainer.env, holdout=holdout).maps()
+    return {m.anchor for m in maps if isinstance(m, Region) and m.map_name == EXTRA}
+
+
+def test_extra_map_regions_are_split_by_region_between_training_and_the_exam(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _fake_sources(monkeypatch)
-    run = Trainer(tmp_path / "run", _config())
+    run = Trainer(tmp_path / "run", _config(region_count=24))
     training, total = _ladder_share(run, holdout=False)
     held, _ = _ladder_share(run, holdout=True)
     assert training > 0
-    assert total == 12
-    assert held == 0
+    assert total == 24
+    assert held > 0
+    train_anchors, held_anchors = _extra_anchors(run, False), _extra_anchors(run, True)
+    assert train_anchors
+    assert held_anchors
+    assert not train_anchors & held_anchors
+    assert all(anchor_held_out(EXTRA, a) for a in held_anchors)
+    assert not any(anchor_held_out(EXTRA, a) for a in train_anchors)
+
+
+def test_the_region_split_is_the_same_in_every_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_sources(monkeypatch)
+    first = Trainer(tmp_path / "a", _config(region_count=24))
+    clear_memory()
+    second = Trainer(tmp_path / "b", _config(region_count=24))
+    assert _extra_anchors(first, True) == _extra_anchors(second, True)
+    assert _extra_anchors(first, False) == _extra_anchors(second, False)
+
+
+def test_the_exam_reports_ladder_reach_on_real_regions_apart_from_micro_maps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mapgen.sim import level0env, movementexam  # noqa: PLC0415
+
+    _fake_sources(monkeypatch)
+    run = Trainer(tmp_path / "run", _config(region_count=24, exam_episodes=64))
+    env = replace(run.env, holdout=True, batch=64)
+    played = movementexam.play(level0env.scripted_policy, movementexam.exam_config(env, batch=64), 3)
+    ladders = [e for e in played if e["kind"] == "ladder"]
+    real = [e for e in ladders if e.get("real_map")]
+    assert real
+    assert len(real) < len(ladders)
+    out = movementexam.scores(played)
+    assert out["episodes_ladder_real"] == len(real)
+    assert out["episodes_ladder_micro"] == len(ladders) - len(real)
+    assert out["episodes_ladder"] == len(ladders)
+    assert "reach_rate_ladder_real" in out
+    assert "reach_rate_ladder_micro" in out
+
+
+def test_without_extra_maps_the_exam_scores_have_no_real_ladder_entries() -> None:
+    from mapgen.sim import movementexam  # noqa: PLC0415
+
+    played = [
+        {
+            "kind": "ladder",
+            "reached": True,
+            "time": 1.0,
+            "fell": False,
+            "start_distance": 5.0,
+            "final_distance": 1.0,
+            "closest_distance": 1.0,
+        }
+    ]
+    assert not [k for k in movementexam.scores(played) if k.endswith(("_real", "_micro"))]
 
 
 def test_without_the_switch_the_extra_map_is_not_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

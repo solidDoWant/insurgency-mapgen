@@ -401,6 +401,17 @@ def region_around(
     return None if shape is None else _complete(source, shape)
 
 
+# The share of a split map's anchors (the areas a region is cut around) that belong to the hold-out side.
+SPLIT_HOLDOUT_SHARE: Final = 0.25
+
+
+def anchor_held_out(map_name: str, anchor: int) -> bool:
+    """Whether regions of `map_name` around `anchor` are on the hold-out side of a by-region split: a fixed hash of
+    the map name and the anchor, so the split is the same in every process and run."""
+    digest = hashlib.sha256(f"{map_name}@{anchor}".encode()).digest()
+    return int.from_bytes(digest[:8], "big") < SPLIT_HOLDOUT_SHARE * 2**64
+
+
 def _sample(
     sources: Mapping[str, RegionSource],
     count: int,
@@ -411,16 +422,27 @@ def _sample(
     radius: float = RADIUS,
     max_areas: int = MAX_AREAS,
     min_height_span: float = 0.0,
+    split_maps: Collection[str] = (),
 ) -> tuple[Region, ...]:
     """`count` regions, drawn with `seed`: from the maps outside the held-out set for training, from the
     held-out maps alone when `holdout` is true. `held_out` defaults to the calibration's held-out maps.
 
     Each region has at least `min_height_span` units between its lowest and highest area centre.
+    The maps in `split_maps` are split by region instead: each of their anchors is on one side only
+    (`anchor_held_out`), so such a map gives regions to both sides and no region is in both.
     Raises `RegionError` when no region of the side of the split can be found."""
     if count < 1:
         raise RegionError("count must be at least 1")
     held = held_out_maps() if held_out is None else frozenset(held_out)
-    names = sorted(n for n in sources if (n in held) == holdout)
+    split = frozenset(split_maps)
+    # The areas of a split map that are on this side; None for a map taken whole.
+    side_areas = {
+        n: [a.id for a in sources[n].sim.areas if anchor_held_out(n, a.id) == holdout]
+        for n in sorted(split & set(sources))
+    }
+    names = sorted(
+        [n for n in sources if n not in split and (n in held) == holdout] + [n for n, ids in side_areas.items() if ids]
+    )
     if not names:
         raise RegionError(f"no {'held-out' if holdout else 'training'} map among {sorted(sources)}")
     rng = np.random.default_rng(seed)
@@ -428,6 +450,9 @@ def _sample(
     for index in range(count):
         stratum = STRATA.get(index % STRATUM_PERIOD)
         starts = {n: _edge_starts(sources[n], stratum) for n in names} if stratum else {}
+        starts = {
+            n: [a for a in ids if anchor_held_out(n, a) == holdout] if n in split else ids for n, ids in starts.items()
+        }
         with_edges = [n for n in names if starts.get(n)]
         for _try in range(TRIES):
             if with_edges:
@@ -435,7 +460,10 @@ def _sample(
                 anchor = starts[name][int(rng.integers(len(starts[name])))]
             else:
                 name = names[int(rng.integers(len(names)))]
-                anchor = sources[name].sim.areas[int(rng.integers(len(sources[name].sim.areas)))].id
+                if name in side_areas:
+                    anchor = side_areas[name][int(rng.integers(len(side_areas[name])))]
+                else:
+                    anchor = sources[name].sim.areas[int(rng.integers(len(sources[name].sim.areas)))].id
             source = sources[name]
             region = _region(source, name, anchor, radius, max_areas)
             if region is not None and region.height_span >= min_height_span:
@@ -565,6 +593,7 @@ def sample_regions(
     max_areas: int = MAX_AREAS,
     min_height_span: float = 0.0,
     cache: Path | None = None,
+    split_maps: Collection[str] = (),
 ) -> tuple[Region, ...]:
     """`_sample` with a memory of what it drew: the same inputs return the regions already drawn in this
     process, or those saved in the `cache` folder, and a changed source, count, seed, split or limit draws
@@ -573,6 +602,8 @@ def sample_regions(
     held = held_out_maps() if held_out is None else frozenset(held_out)
     names = sorted(sources)
     inputs = [names, [sources[n].digest for n in names], count, seed, holdout, sorted(held), radius, max_areas]
+    if split_maps:
+        inputs.append([sorted(split_maps), SPLIT_HOLDOUT_SHARE])
     key = hashlib.sha256(json.dumps([*inputs, min_height_span, CACHE_VERSION]).encode()).hexdigest()
     if key in _MEMO:
         return _MEMO[key]
@@ -592,6 +623,7 @@ def sample_regions(
                 radius=radius,
                 max_areas=max_areas,
                 min_height_span=min_height_span,
+                split_maps=split_maps,
             )
         if path is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -837,6 +869,7 @@ __all__ = [
     "Region",
     "RegionError",
     "RegionSource",
+    "anchor_held_out",
     "clear_memory",
     "export_sources",
     "held_out_maps",
