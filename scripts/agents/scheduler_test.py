@@ -2240,15 +2240,15 @@ class MasterGuardTest(unittest.TestCase):
 
     def test_a_summary_printed_by_a_stage_cut_by_the_run_stop_is_not_a_test_failure(self):
         run = "insurgency-mapgen-push-66hfj"
-        text = "...\n====== 2 failed, 40 passed in 9.00s ======\n"
         stopped = "ci-stages: stopped after its limit: the run's time limit\n"
+        text = "...\n====== 2 failed, 40 passed in 9.00s ======\n" + stopped
         runs = [push_run(1, "failure", run), stage_run(2, "sim", "failure", text, run),
-                stage_run(3, "sim-pipeline", "failure", stopped, run)]
+                stage_run(3, "sim-pipeline", "failure", stopped.replace("limit:", "limit (not started):"), run)]
         self.assertEqual(s.master_guard.classify(runs)["kind"], "slow")
 
     def test_a_summary_only_failure_in_a_stage_that_finished_is_a_test_failure_in_a_stopped_run(self):
         run = "insurgency-mapgen-push-66hfj"
-        finished = "====== 2 failed, 40 passed in 9.00s ======\nmake: *** [test-unit-py] Error 1\n"
+        finished = "....F.. [100%]\n====== 2 failed, 40 passed in 9.00s ======\nmake: *** [test-unit-py] Error 1\n"
         runs = [push_run(1, "failure", run), stage_run(2, "unit", "failure", finished, run),
                 stage_run(3, "sim", "failure", "....\nsim stage stopped after its hang guard of 1800 s\n", run)]
         verdict = s.master_guard.classify(runs)
@@ -2263,12 +2263,12 @@ class MasterGuardTest(unittest.TestCase):
 
     STOP_LINE = "ci-stages: stopped after its limit: the run's time limit\n"
 
-    def test_a_test_interrupted_by_a_run_stop_is_not_a_failing_test_when_only_the_run_report_shows_the_stop(self):
+    def test_a_test_interrupted_by_a_run_stop_is_not_a_failing_test(self):
         run = "insurgency-mapgen-push-66hfj"
         interrupted = "tests/sim/test_calibrate_fit.py::test_the_report_is_identical_for_any_report_chunk_size"
-        text = f"E   KeyboardInterrupt\nFAILED {interrupted}\n"
+        text = f"E   KeyboardInterrupt\nFAILED {interrupted}\n" + self.STOP_LINE
         runs = [push_run(1, "failure", run, text=self.STOP_LINE), stage_run(2, "sim", "failure", text, run),
-                stage_run(3, "sim-3", "failure", "....", run)]
+                stage_run(3, "sim-3", "failure", "....\n" + self.STOP_LINE.replace("limit:", "limit (not started):"), run)]
         self.assertEqual(s.master_guard.classify(runs)["kind"], "slow")
 
     def test_a_stage_the_docker_client_reports_killed_in_a_stopped_run_is_infrastructure(self):
@@ -2284,7 +2284,8 @@ class MasterGuardTest(unittest.TestCase):
         runs = [push_run(1, "failure", run, text=self.STOP_LINE),
                 stage_run(2, "unit", "failure", UNIT_FAILED, run),
                 stage_run(3, "sim", "failure", "..." + self.STOP_LINE, run),
-                stage_run(4, "sim-pipeline", "failure", "", run)]
+                stage_run(4, "sim-2", "failure", "....\nsim-2 stage stopped after its hang guard of 1800 s\n", run),
+                stage_run(5, "sim-pipeline", "failure", "", run)]
         gh = FakeGuardGitHub([self.C], {self.C: runs})
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.C))
