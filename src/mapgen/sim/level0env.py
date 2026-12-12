@@ -368,6 +368,9 @@ class Observation(NamedTuple):
     reloading: Any = None  # a reload is under way
     shot_wait: Any = None  # seconds until the gun can fire its next round (0: ready)
     magazines: Any = None  # the carried magazines that hold rounds (the loose rounds of a round-by-round weapon)
+    # With `Level0Config.weapon_lowering` (else None): seconds until the weapon can fire again, 0 when it is ready. A
+    # positive value is a lowered weapon: the bot sees its own view model down, as a player does.
+    weapon_wait: Any = None
 
 
 class Level0State(NamedTuple):
@@ -912,6 +915,7 @@ class OwnState(NamedTuple):
     tracking_lag: Any
     last_choices: Any
     gun: dict[str, Any]
+    weapon_wait: Any = None
 
 
 class Perception(NamedTuple):
@@ -978,6 +982,9 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
                 ]
             ).astype(jnp.float32),
             gun=_gun_observation(state),
+            weapon_wait=None
+            if learner.weapon_ready_at is None
+            else jnp.maximum(learner.weapon_ready_at - state.time, 0.0).astype(jnp.float32),
         ),
         perception=Perception(
             ray_dist=state.ray_dist,
@@ -1038,6 +1045,7 @@ def observe(known: Knowledge, host: HostView) -> Observation:
         ray_floor=seen.ray_floor,
         ray_low=seen.ray_low,
         **own.gun,
+        weapon_wait=own.weapon_wait,
     )
 
 

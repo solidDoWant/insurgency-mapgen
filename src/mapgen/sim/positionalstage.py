@@ -125,7 +125,7 @@ class PositionalEnvironment(Rehearsing):
         returns = _returns(rewards, c.gamma)
         data = (
             jax.vmap(lambda o: features(o, c.senses))(obs).reshape(
-                -1, obs.ray_dist.shape[-1] * 3 + feature_count(c.senses)
+                -1, obs.ray_dist.shape[-1] * 3 + feature_count(c.senses, c.weapon_lowering)
             ),
             actions.reshape(-1, actions.shape[-1]),
             returns.reshape(-1),
