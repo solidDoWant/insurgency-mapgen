@@ -1,6 +1,7 @@
-"""`mapgen sim train` with the level-0 curriculum config: the command, the shipped configs and the overview page.
-Each test plays its own short run or none, so they need no worker that holds the shared runs of
-`test_curriculum_run.py` and run in a different stage from it."""
+"""`mapgen sim train` with the level-0 curriculum config: the shipped configs, the overview page and the command's
+errors. Each test plays its own short run or none, so they need no worker that holds the shared runs of
+`test_curriculum_run.py` and run in a different stage from it. The command's full run is tested there, on the shared
+run."""
 
 from __future__ import annotations
 
@@ -20,16 +21,6 @@ from tests.sim.test_curriculum_run import (  # noqa: F401  (autouse fixtures)
 )
 
 REPO = Path(__file__).resolve().parents[2]
-
-
-def test_the_command_runs_the_curriculum_config(tmp_path: Path) -> None:
-    folder = _folder(tmp_path / "command")
-    # Wiring only: one iteration per stage, no learning to check.
-    tiny = CONFIG.replace("ppo_iterations: 2", "ppo_iterations: 1").replace("_iterations: 4", "_iterations: 1")
-    (folder / "source.yaml").write_text(tiny.replace("checkpoint_every: 3", "checkpoint_every: 1"), encoding="utf-8")
-    code = main(["sim", "train", "--config", str(folder / "source.yaml"), "--run-dir", str(folder)])
-    assert code == 0
-    assert (folder / "stages.json").exists()
 
 
 @pytest.mark.parametrize("name", ["gpu-smoke.yaml", "config.yaml"])
