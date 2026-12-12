@@ -41,8 +41,9 @@ from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.regions import Region
 from mapgen.sim.terrain import edge_terrain
 
-# Version of the exam's numbers. 2 added the target-blocking numbers (`blocked_rate`, `blocked_time`).
-SCHEMA_VERSION: Final = 2
+# Version of the exam's numbers. 2 added the target-blocking numbers (`blocked_rate`, `blocked_time`). 3: a setup drawn
+# again keeps its terrain kind, so the ladder share of the exam is the one asked for.
+SCHEMA_VERSION: Final = 3
 # The target blocks the bot on a step when, within one full step of touching its hull, the bot moved less than this
 # share of a full step: a blocked move is cut short, and the bot stands just off the target's hull.
 BLOCKED_STEP_SHARE: Final = 0.5

@@ -888,14 +888,16 @@ def _reset_one(  # noqa: PLR0917
     candidates: int,
     ends: jax.Array,
     laddered: bool,
+    kind_draw: jax.Array,
 ) -> tuple[Any, ...]:
     k_map, k_start, k_route, k_tstart, k_troute, k_knobs, k_yaw, k_next = jax.random.split(key, 8)
     map_id = jax.random.randint(k_map, (), 0, centers.shape[0])
     start = jax.random.randint(k_start, (), 0, counts[map_id])
     # Stratify by terrain: a share of the episodes starts on an edge of a drawn kind, picked among all such edges
     # of all maps. The kind flat (or one no map has) leaves the map and start as drawn above.
-    k_kind, k_edge = jax.random.split(jax.random.fold_in(key, 1))
-    kind = jax.random.uniform(k_kind, ()) < jnp.cumsum(shares)
+    # `kind_draw` is the episode's own uniform draw (`_kind_draws`), so the kind survives a redraw of the setup.
+    _, k_edge = jax.random.split(jax.random.fold_in(key, 1))
+    kind = kind_draw < jnp.cumsum(shares)
     wanted = jnp.argmax(kind)
     available = edge_count[wanted]
     forced = jnp.any(kind) & (available > 0)
@@ -1985,8 +1987,9 @@ def _reset_batch(  # noqa: PLR0917
     candidates: int,
     ends: jax.Array,
     laddered: bool,
+    kind_draws: jax.Array,
 ) -> tuple[Any, ...]:
-    def one(k: jax.Array, bucket: jax.Array) -> tuple[Any, ...]:
+    def one(k: jax.Array, bucket: jax.Array, kind_draw: jax.Array) -> tuple[Any, ...]:
         return _reset_one(
             k,
             centers,
@@ -2008,9 +2011,10 @@ def _reset_batch(  # noqa: PLR0917
             candidates,
             ends,
             laddered,
+            kind_draw,
         )
 
-    result: tuple[Any, ...] = jax.vmap(one)(keys, buckets)
+    result: tuple[Any, ...] = jax.vmap(one)(keys, buckets, kind_draws)
     return result
 
 
@@ -2203,6 +2207,7 @@ def reset_counted(
     state: Level0State | None = None
     fell = jnp.zeros(config.batch, jnp.bool_)
     buckets = _buckets(key, config)
+    kind_draws = _kind_draws(key, config.batch)
     ok = jnp.zeros(config.batch, jnp.bool_)
     kept = jnp.zeros(maps, jnp.int32)
     rejected = jnp.zeros(maps, jnp.int32)
@@ -2210,7 +2215,9 @@ def reset_counted(
     for attempt, split_key in enumerate(jax.random.split(key, draws)):
         # The first draw uses `key` itself, so an episode that is valid at once is the one a single draw gives.
         k = key if attempt == 0 else split_key
-        drawn, drawn_fell = _draw(k, config, buckets, whole_ring=not defer_ring, tables=tables, knob_ranges=knob_ranges)
+        drawn, drawn_fell = _draw(
+            k, config, buckets, whole_ring=not defer_ring, tables=tables, kind_draws=kind_draws, knob_ranges=knob_ranges
+        )
         # The route check judges the drawn walk: a setup may hold a bot or target still on purpose.
         walks = route_whole(drawn) & ~within_reach(drawn.route[:, 0], drawn.goal)
         apart = _apart(drawn)
@@ -2277,6 +2284,13 @@ def _buckets(key: jax.Array, config: Level0Config) -> jax.Array:
     return jnp.where(below.any(axis=1), jnp.argmax(below, axis=1), -1).astype(jnp.int32)
 
 
+def _kind_draws(key: jax.Array, batch: int) -> jax.Array:
+    """The uniform draw of each episode that picks its terrain kind, from `key` alone: the draw a first setup of the
+    episode makes, kept when the setup is drawn again (a rejected ladder setup stays a ladder setup)."""
+    keys = jax.random.split(key, batch)
+    return jax.vmap(lambda k: jax.random.uniform(jax.random.split(jax.random.fold_in(k, 1))[0], ()))(keys)
+
+
 def _draw(
     key: jax.Array,
     config: Level0Config,
@@ -2284,6 +2298,7 @@ def _draw(
     whole_ring: bool = True,
     tables: MapTables | None = None,
     *,
+    kind_draws: jax.Array | None = None,
     knob_ranges: jax.Array | None = None,
 ) -> tuple[Level0State, jax.Array]:
     """`config.batch` new episodes from `key` with the range bucket of each, and which of them found no area in
@@ -2333,6 +2348,7 @@ def _draw(
         GOAL_CANDIDATES if config.goal_ranges else 1,
         t.ladder_ends,
         config.ladder_training,
+        _kind_draws(key, config.batch) if kind_draws is None else kind_draws,
     )
     batch = config.batch
     styles, timing = target_styles.draw(jax.random.fold_in(key, STYLE_STREAM), batch)
