@@ -269,7 +269,7 @@ def play_group(  # noqa: PLR0917
     return outcome.scores()
 
 
-def _group_inputs(
+def group_inputs(
     regions: Sequence[SimMap], config: Level1Config, group: int, seed: int
 ) -> tuple[SimMap, tuple[Task, Task], int]:
     sim_map = regions[group % len(regions)]
@@ -298,7 +298,7 @@ def play_cell(
     points = kills = deaths = 0.0
     played = 0
     for group in range(math.ceil(games / rounds)):
-        sim_map, tasks, group_seed = _group_inputs(regions, config, group, seed)
+        sim_map, tasks, group_seed = group_inputs(regions, config, group, seed)
         learners, opponents = config.team_sizes()
         knobs = (*skill_knobs(skill, learners, group_seed), *skill_knobs("mid", opponents, group_seed + 1))
         extra = {} if observed is None else {"observed": observed}
