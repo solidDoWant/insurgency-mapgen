@@ -95,6 +95,7 @@ def train_curriculum(
         run_to_cap=settings.run_to_cap,
         stop_after_checkpoints=stop_after_checkpoints,
         log_every=settings.log_every if settings.curriculum == "level0" else None,
+        memory_every=settings.memory_every if settings.curriculum == "level0" else 0,
         rehearsal_share=settings.rehearsal_share if settings.curriculum == "level0" else 0.0,
         force_pass=settings.force_pass,
     )

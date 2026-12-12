@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from mapgen.report import live, site
+from mapgen.sim import curriculum_trainer
 from mapgen.sim.curriculum import CURRICULUM, LEVEL0_AIM, LEVEL0_MOVEMENT, ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.curriculum_trainer import CurriculumError, CurriculumTrainer, checkpoint_path
 from mapgen.sim.features import CurriculumStage
@@ -875,3 +876,37 @@ def test_a_forced_pass_counts_a_failing_stage_as_passed(tmp_path: Path) -> None:
     ).run()
     assert result.results[0].passed
     assert _status(tmp_path)["one"]["passed"] is True
+
+
+def test_memory_every_writes_a_memory_line_at_every_that_many_steps(tmp_path: Path) -> None:
+    CurriculumTrainer(
+        tmp_path,
+        {"one": Synthetic([0.9, 0.9, 0.9])},
+        stages=(_stage("one"),),
+        checkpoint_every=EVERY,
+        log_every=3,
+        memory_every=1,
+    ).run()
+    lines = [json.loads(x) for x in (tmp_path / "timing.jsonl").read_text(encoding="utf-8").splitlines()]
+    stepped = [x["step"] for x in lines if x.get("phase") == "memory" and x["part"] == "step"]
+    logged = [json.loads(x)["step"] for x in (tmp_path / "metrics.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert {1, 2, 3, 4, 5} <= set(stepped)
+    assert stepped == sorted(stepped)
+    assert len(stepped) == len(set(stepped))  # never twice for one step
+    assert set(logged) <= set(stepped)
+
+
+def test_the_heap_is_trimmed_after_the_first_step_and_after_the_first_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[int] = []
+    monkeypatch.setattr(curriculum_trainer, "trim_heap", lambda: seen.append(len(list(tmp_path.glob("checkpoints/*")))))
+    CurriculumTrainer(
+        tmp_path,
+        {"one": Synthetic([0.1, 0.1, 0.1, 0.1])},
+        stages=(_stage("one", cap=3 * EVERY),),
+        checkpoint_every=EVERY,
+    ).run()
+    assert seen[0] == 0
+    assert seen[1] >= 1  # first step: before any checkpoint; second: after the first one
+    assert len(seen) == 2  # not at every later checkpoint
