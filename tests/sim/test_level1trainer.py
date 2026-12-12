@@ -16,11 +16,17 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.league import LeagueConfig
+from mapgen.sim.level1areanet import AreaNet
 from mapgen.sim.level1env import Level1Config
 from mapgen.sim.level1exam import play_cell, scripted_benchmark
 from mapgen.sim.level1trainer import (
+    Batch,
     Level1TrainConfig,
     Level1TrainError,
+    Step,
+    _returns,
+    _Trainer,
+    _update,
     load_params,
     param_bytes,
     policy_factory,
@@ -134,3 +140,69 @@ def test_the_pool_memory_is_the_parameter_bytes_of_each_member(runs: tuple[Path,
 def test_a_configuration_the_trainer_cannot_run_is_refused(level1: Level1Config, tmp_path: Path) -> None:
     with pytest.raises(Level1TrainError):
         _train(level1, CONFIG, tmp_path)
+
+
+def _synthetic_batch(steps: int) -> Batch:
+    rng = np.random.default_rng(steps)
+    shape = (steps, 2, 1)
+    return Batch(
+        rng.random((*shape, 6, 3), dtype=np.float32),
+        np.ones((*shape, 6), np.bool_),
+        rng.random((*shape, 4), dtype=np.float32),
+        rng.integers(0, 6, shape).astype(np.int32),
+        np.full(shape, -1.8, np.float32),
+        rng.standard_normal(shape).astype(np.float32),
+        rng.standard_normal(shape).astype(np.float32),
+        np.ones(shape, np.bool_),
+    )
+
+
+def test_updates_of_different_rollout_lengths_compile_once() -> None:
+    trainer = _Trainer(CONFIG, LEVEL1, None, AreaNet())
+    first = _synthetic_batch(5)
+    trainer.params = trainer.net.init(
+        jax.random.PRNGKey(0),
+        first.areas.reshape(-1, 1, 6, 3)[:1],
+        first.mask.reshape(-1, 1, 6)[:1],
+        first.flat.reshape(-1, 1, 4)[:1],
+    )
+    trainer.state = trainer.optimizer.init(trainer.params)
+    trainer.pending = [first]
+    trainer.update()
+    compiled = _update._cache_size()  # type: ignore[attr-defined]
+    trainer.pending = [_synthetic_batch(9)]
+    trainer.update()
+    assert _update._cache_size() == compiled  # type: ignore[attr-defined]
+
+
+def test_the_losses_and_the_updated_weights_are_finite(runs: tuple[Path, Path]) -> None:
+    for line in _lines(runs[0]):
+        assert all(np.isfinite(v) for k, v in line.items() if k not in ("phase", "step")), line
+    final = load_params(runs[0] / "checkpoints" / "level1-00002.msgpack")
+    assert all(np.isfinite(x).all() for x in jax.tree.leaves(final))
+
+
+def test_a_resumed_run_ends_in_the_state_of_an_unbroken_run(runs: tuple[Path, Path], tmp_path: Path) -> None:
+    _train(LEVEL1, replace(CONFIG, iterations=1), tmp_path)
+    train([_sim()], LEVEL1, CONFIG, tmp_path, tables_for=lambda _m: _tables(), resume=True)
+    names = ["checkpoints/level1-00001.msgpack", "checkpoints/level1-00002.msgpack", "exams/league.json"]
+    names += ["metrics.jsonl", "resume.msgpack"]
+    for name in names:
+        assert (tmp_path / name).read_bytes() == (runs[0] / name).read_bytes(), name
+
+
+def test_a_fresh_start_empties_the_metrics_of_an_earlier_run(runs: tuple[Path, Path], tmp_path: Path) -> None:
+    _train(LEVEL1, CONFIG, tmp_path)
+    _train(LEVEL1, CONFIG, tmp_path)
+    assert (tmp_path / "metrics.jsonl").read_bytes() == (runs[0] / "metrics.jsonl").read_bytes()
+
+
+def test_a_stream_of_returns_ends_where_the_learner_dies() -> None:
+    def step(valid: list[bool]) -> Step:
+        z = np.zeros((1, 1), np.float32)
+        return Step(z, z, z, z.astype(np.int32), z, z, np.array([[v] for v in valid]))
+
+    steps = [step([True]), step([True]), step([False]), step([False])]
+    reward = np.array([[1.0], [1.0], [5.0], [5.0]], np.float32)
+    got = _returns(steps, reward, 0.5)[:, 0, 0]
+    np.testing.assert_allclose(got, [1.5, 1.0, 0.0, 0.0])
