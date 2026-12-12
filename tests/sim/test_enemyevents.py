@@ -13,6 +13,9 @@ from mapgen.sim.level1env import LEARNER_TEAM
 from tests.sim.test_level1_combat import _env
 from tests.sim.test_observation_sources import _bytes, _hide_changes
 
+# It builds the heavy level-1 combat environment, like test_level1_combat.
+pytestmark = pytest.mark.xdist_group("heavy-sim-files")
+
 UNITS_PER_METRE = 1 / 0.01905
 
 
