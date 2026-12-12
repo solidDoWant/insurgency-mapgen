@@ -2171,12 +2171,15 @@ class Rollout(NamedTuple):
     actions: IntentArrays
     rewards: Any
     info: StepInfo
+    # Each episode's own step limit (None: every episode runs the whole rollout).
+    lengths: Any = None
 
 
 def rollout(key: jax.Array, config: Level0Config, policy: Policy) -> Rollout:
     """Play `config.batch` whole episodes with `policy`. The observations are those the actions saw."""
     k_reset, k_policy = jax.random.split(key)
     state, obs = reset(k_reset, config)
+    lengths = state.steps
     observations, actions, rewards, infos = [], [], [], []
     for k in jax.random.split(k_policy, config.steps):
         action = policy(obs, k)
@@ -2190,7 +2193,7 @@ def rollout(key: jax.Array, config: Level0Config, policy: Policy) -> Rollout:
     def stack(items: list[Any]) -> Any:
         return jax.tree.map(lambda *xs: jnp.stack(xs), *items)
 
-    return Rollout(stack(observations), stack(actions), jnp.stack(rewards), stack(infos))
+    return Rollout(stack(observations), stack(actions), jnp.stack(rewards), stack(infos), lengths)
 
 
 def sight_scores(info: StepInfo, dt: float) -> dict[str, float]:

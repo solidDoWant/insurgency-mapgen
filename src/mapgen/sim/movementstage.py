@@ -103,7 +103,7 @@ class MovementEnvironment:
     def steps(self, state: Any, step: int, count: int) -> Any:
         """The state after `count` steps, in one device call per part (the same as `count` single steps)."""
         new, self.logged, self.episodes = self.trainer.train_steps(state, self.base, count)
-        self.samples = self.episodes * self.trainer.env.steps
+        self.samples = self.trainer.samples_played
         return new
 
     def save(self, state: Any) -> bytes:

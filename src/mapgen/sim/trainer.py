@@ -757,6 +757,15 @@ def _episode_ends(lengths: Any, rewards: Any, gamma: float, steps: int | None) -
     return valid, jnp.where(valid, rewards, 0.0), jnp.where(at == lengths[None, :] - 1, 0.0, gamma)
 
 
+def episode_returns(played: level0env.Rollout, dtype: Any = None) -> Any:
+    """The summed reward of each episode over its own steps only (the steps after its limit earn nothing)."""
+    rewards = np.asarray(played.rewards, dtype)
+    if played.lengths is not None:
+        at = np.arange(rewards.shape[0])[:, None]
+        rewards = np.where(at < np.asarray(played.lengths)[None, :], rewards, 0)
+    return rewards.sum(axis=0)
+
+
 def _standardise(values: Any, weight: Any | None) -> Any:
     """`values` with mean 0 and deviation 1 (over the samples whose `weight` is 1 when given)."""
     if weight is None:
@@ -790,10 +799,18 @@ def _weighted_mean(weight: Any) -> Any:
     return lambda values: jnp.sum(weight * values) / total
 
 
-def _entropy(logits: Any, log_std: Any) -> Any:
+def _entropy(logits: Any, log_std: Any, weight: Any | None = None) -> Any:
+    """The policy's entropy; with `weight` (a 0/1 mask), the choices' part averages over the counted samples."""
     p = jax.nn.sigmoid(logits)
-    bernoulli = -(p * jax.nn.log_sigmoid(logits) + (1 - p) * jax.nn.log_sigmoid(-logits))
-    return jnp.sum(log_std + 0.5 * LOG_2PI_E) + jnp.mean(jnp.sum(bernoulli, axis=-1))
+    bernoulli = jnp.sum(-(p * jax.nn.log_sigmoid(logits) + (1 - p) * jax.nn.log_sigmoid(-logits)), axis=-1)
+    choices = jnp.mean(bernoulli) if weight is None else _weighted_mean(weight)(bernoulli)
+    return jnp.sum(log_std + 0.5 * LOG_2PI_E) + choices
+
+
+def _weighted_variance(values: Any, weight: Any) -> Any:
+    """The variance of `values` over the samples whose `weight` is 1."""
+    average = _weighted_mean(weight)
+    return average((values - average(values)) ** 2)
 
 
 def _greedy(mean: Any, logits: Any) -> Any:
@@ -1294,7 +1311,11 @@ class Trainer:
             # The stage's own episodes only: the exam's reward, without the rehearsed episodes' other rewards.
             "own_return": jnp.mean(jnp.sum(rewards[:, :own_episodes], axis=0)),
             "learning_rate": jnp.asarray(learning_rate),
-            "episode_length": jnp.asarray(float(self.env.steps)),
+            # The episodes' own lengths, not the rollout's padded length.
+            "episode_length": jnp.asarray(float(self.env.steps))
+            if steps is None
+            else jnp.mean(lengths.astype(jnp.float32)),
+            "samples": jnp.sum(valid).astype(jnp.int32),
         }
         return params, opt_state, logged
 
@@ -1373,7 +1394,13 @@ class Trainer:
             if c.value_clip is not None:
                 clipped = old_values + jnp.clip(value - old_values, -c.value_clip, c.value_clip)
                 value_loss = mean_of(jnp.maximum((value - targets) ** 2, (clipped - targets) ** 2))
-            entropy = _entropy(logits, log_std)
+            entropy = _entropy(logits, log_std, None if steps is None else weight)
+            if steps is None:
+                explained = 1.0 - jnp.var(targets - value) / (jnp.var(targets) + 1e-8)
+            else:
+                explained = 1.0 - _weighted_variance(targets - value, weight) / (
+                    _weighted_variance(targets, weight) + 1e-8
+                )
             total = policy + c.value_coef * value_loss - c.entropy_coef * entropy
             terms = {
                 "policy_loss": policy,
@@ -1381,7 +1408,7 @@ class Trainer:
                 "entropy": entropy,
                 "kl": mean_of(ratio - 1.0 - log_ratio),
                 "clip_fraction": mean_of(jnp.abs(ratio - 1.0) > c.clip_epsilon),
-                "explained_variance": 1.0 - jnp.var(targets - value) / (jnp.var(targets) + 1e-8),
+                "explained_variance": explained,
             }
             return total, terms
 
@@ -1408,14 +1435,13 @@ class Trainer:
             a = jnp.concatenate([a, jnp.zeros((pad, *a.shape[1:]), a.dtype)]) if pad else a
             return a.reshape(chunks, size, *a.shape[1:])
 
-        real = split(jnp.ones(n, jnp.float32))
         counted = split(jnp.ones(n, jnp.float32) if steps is None else weight)
         total = jnp.sum(counted)
         pieces = (split(x), split(actions), split(old_logp), split(targets), split(advantage), split(old_values))
-        target_variance = jnp.var(targets)
+        target_variance = jnp.var(targets) if steps is None else _weighted_variance(targets, weight)
 
         def grad_terms(params: Any) -> tuple[Any, Any]:
-            def slice_loss(p: Any, piece: Any, real_: Any, w: Any) -> tuple[Any, Any]:
+            def slice_loss(p: Any, piece: Any, w: Any) -> tuple[Any, Any]:
                 xs, acts, old, tgt, adv, old_v = piece
                 mean, logits, log_std, value = self._apply(p, xs)
                 log_ratio = _log_prob(mean, logits, log_std, acts) - old
@@ -1429,11 +1455,9 @@ class Trainer:
                 value_loss = jnp.sum(w * error) / total
                 p_bit = jax.nn.sigmoid(logits)
                 bernoulli = -(p_bit * jax.nn.log_sigmoid(logits) + (1 - p_bit) * jax.nn.log_sigmoid(-logits))
-                entropy = jnp.sum(log_std + 0.5 * LOG_2PI_E) / chunks + jnp.sum(
-                    real_ * jnp.sum(bernoulli, axis=-1)
-                ) / jnp.sum(real)
+                entropy = jnp.sum(log_std + 0.5 * LOG_2PI_E) / chunks + jnp.sum(w * jnp.sum(bernoulli, axis=-1)) / total
                 loss = policy + c.value_coef * value_loss - c.entropy_coef * entropy
-                difference = (tgt - value) * real_
+                difference = (tgt - value) * w
                 terms = {
                     "policy_loss": policy,
                     "value_loss": value_loss,
@@ -1448,9 +1472,7 @@ class Trainer:
             def one(carry: Any, index: Any) -> tuple[Any, Any]:
                 grads, terms = carry
                 piece = jax.tree.map(lambda a: a[index], pieces)
-                (_, new_terms), g = jax.value_and_grad(slice_loss, has_aux=True)(
-                    params, piece, real[index], counted[index]
-                )
+                (_, new_terms), g = jax.value_and_grad(slice_loss, has_aux=True)(params, piece, counted[index])
                 return (jax.tree.map(jnp.add, grads, g), jax.tree.map(jnp.add, terms, new_terms)), None
 
             zero_terms = {
@@ -1467,8 +1489,8 @@ class Trainer:
             }
             start = (jax.tree.map(jnp.zeros_like, params), zero_terms)
             (grads, terms), _ = jax.lax.scan(one, start, jnp.arange(chunks))
-            mean_difference = terms.pop("difference_sum") / n
-            variance = terms.pop("difference_squares") / n - mean_difference**2
+            mean_difference = terms.pop("difference_sum") / total
+            variance = terms.pop("difference_squares") / total - mean_difference**2
             terms["explained_variance"] = 1.0 - variance / (target_variance + 1e-8)
             return terms, grads
 
@@ -1500,8 +1522,10 @@ class Trainer:
             return self._ppo(p, s, env_state, obs, k_play, iteration=step - self.config.bc_steps)
 
         def one(i: Any, carry: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
-            p, s, _ = carry
-            return iteration(p, s, first + i)
+            p, s, before = carry
+            params_, opt_, logged_ = iteration(p, s, first + i)
+            # `samples` adds up over the call's iterations; every other number is the last iteration's.
+            return params_, opt_, {**logged_, "samples": logged_["samples"] + before["samples"]}
 
         done: tuple[Any, ...] = jax.lax.fori_loop(1, count, one, iteration(params, opt_state, first))
         return done
@@ -1515,6 +1539,7 @@ class Trainer:
         c = self.config
         logged: dict[str, Any] = {}
         played = 0
+        self.samples_played = 0
         while count > 0:
             if state.step < c.bc_steps:
                 part = max(c.bc_steps // (c.bc_policy_rounds + 1), 1)
@@ -1538,6 +1563,7 @@ class Trainer:
                     self._ppo_compiled = True
                     trim_heap()  # the compile above has just finished: its garbage is the largest free block
                 played += n * self.env.batch
+                self.samples_played += int(logged.pop("samples"))
             state = _State(params, opt_state, state.step + n)
             count -= n
         return state, logged, played
@@ -1642,7 +1668,7 @@ class Trainer:
     @staticmethod
     def _score(played: level0env.Rollout) -> dict[str, float]:
         result = level0env.scores(played)
-        result["return"] = float(np.mean(np.asarray(played.rewards).sum(axis=0)))
+        result["return"] = float(np.mean(episode_returns(played)))
         return {name: round(value, 4) for name, value in sorted(result.items())}
 
     def _exam(self, state: _State, exams: list[dict[str, Any]]) -> tuple[dict[str, Any], level0env.Rollout]:
@@ -1765,7 +1791,7 @@ class Trainer:
             "target_track": np.round(target, 2).tolist(),
             "hits": np.asarray(played.info.hit).T.astype(int).tolist(),
             # The summed reward of each episode, the number the player header shows.
-            "returns": np.round(np.asarray(played.rewards, np.float64).sum(axis=0), 4).tolist(),
+            "returns": np.round(episode_returns(played, np.float64), 4).tolist(),
         }
         self._put(folder / f"step-{state.step:08d}.json", document)
 
@@ -1902,7 +1928,7 @@ class Trainer:
             state, logged, played = self.train_steps(state, base, count)
             done += count
             episodes += played
-            samples += played * self.env.steps
+            samples += self.samples_played
             if state.step % c.log_every == 0 or state.step in {c.bc_steps, steps}:
                 self._log(state, logged, (time.monotonic() - last, samples))
                 last, samples = time.monotonic(), 0
