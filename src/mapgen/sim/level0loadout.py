@@ -21,11 +21,10 @@ ARMOUR_CLASSES: Final = ("none", "light", "heavy")
 ARMOUR_ITEMS: Final = ("none", "ins_light_armor", "ins_heavy_armor")
 # The class index the observation holds when the target is not in sight.
 NOT_SEEN: Final = -1
-# The chance of reading the wrong class is 0 up to `MISREAD_NEAR` units, `MISREAD_MAX` from `MISREAD_FAR` units, and
-# rises in a straight line between them. A wrong reading is one of the two other classes, with equal chance.
-MISREAD_NEAR: Final = 300.0
-MISREAD_FAR: Final = 2000.0
-MISREAD_MAX: Final = 0.5
+# INTERIM value, to be replaced by a measurement: the chance of reading the target's armour class wrong is 0 up to
+# the first number (units), rises in a straight line to the last number at the second, and stays there. A wrong
+# reading is one of the two other classes, with equal chance.
+MISREAD_CURVE: Final = (300.0, 2000.0, 0.5)
 # Streams of an episode's key.
 _AMMO_STREAM: Final = 1
 _ARMOUR_STREAM: Final = 2
@@ -46,8 +45,8 @@ def draw(key: jax.Array, batch: int, ammo_count: int) -> tuple[jax.Array, jax.Ar
 
 def misread_chance(distance: Any) -> Any:
     """The chance of reading the target's armour class wrong at `distance` units."""
-    share = jnp.clip((distance - MISREAD_NEAR) / (MISREAD_FAR - MISREAD_NEAR), 0.0, 1.0)
-    return MISREAD_MAX * share
+    near, far, most = MISREAD_CURVE
+    return most * jnp.clip((distance - near) / (far - near), 0.0, 1.0)
 
 
 def glance(key: jax.Array, armour: Any, distance: Any, in_sight: Any) -> Any:

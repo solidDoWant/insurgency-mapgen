@@ -133,3 +133,22 @@ def test_the_misreading_rate_grows_with_range() -> None:
 def test_a_target_out_of_sight_reads_as_not_seen() -> None:
     read: Any = level0loadout.glance(jax.random.key(0), jnp.int32(1), jnp.float32(100.0), jnp.bool_(False))
     assert int(read) == level0loadout.NOT_SEEN
+
+
+def test_the_network_input_grows_by_the_loadout_features_only_with_the_switch_on() -> None:
+    from dataclasses import replace  # noqa: PLC0415
+
+    from mapgen.sim import trainer  # noqa: PLC0415
+    from mapgen.sim.level0env import _observe as observe_one  # noqa: PLC0415
+    from mapgen.sim.level0env import map_episodes  # noqa: PLC0415
+
+    state, _ = reset(jax.random.key(2), replace(_config(), batch=2))
+    obs = map_episodes(observe_one, state)
+    assert trainer.features(obs).shape[-1] == trainer.feature_count(False, False, True)
+    assert trainer.feature_count(False, False, True) == trainer.FEATURES + trainer.LOADOUT_FEATURES
+    assert trainer.feature_count(True, True, True) == trainer.feature_count(True, True) + trainer.LOADOUT_FEATURES
+    plain, _ = reset(jax.random.key(2), replace(_config(loadout=False), batch=2))
+    off = map_episodes(observe_one, plain)
+    assert trainer.features(off).shape[-1] == trainer.feature_count()
+    own = trainer.features(obs)[:, trainer.FEATURES : trainer.FEATURES + len(level0loadout.ammo_types())]
+    assert np.asarray(own.argmax(axis=-1)).tolist() == np.asarray(obs.own_ammo).tolist()
