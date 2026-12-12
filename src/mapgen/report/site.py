@@ -32,6 +32,7 @@ from mapgen.report import dashboard as base
 from mapgen.report import map3d, player
 from mapgen.report.icons import ICON_LINKS, write_icons
 from mapgen.report.site_charts import HLine, Series, bar_chart, line_chart, number
+from mapgen.report.site_league import league_section
 from mapgen.report.site_observations import observations_section
 from mapgen.sim import heartbeat
 from mapgen.sim.curriculum import CURRICULUM, NOISE_SHARE, PASS_TOLERANCE, TERRAIN_KINDS, curriculum_json, noise_band
@@ -1245,6 +1246,7 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
                 if exams and (table := _ranges(exams[-1]))
                 else []
             ),
+            _league_section(run, decl),
         ]
     )
     return _page(run, name, "index.html", "".join(body))
@@ -1354,6 +1356,12 @@ def _observations_section(run: Run, decl: dict[str, Any]) -> str:
     """The exam observations of a level-1 stage, when the run folder holds them."""
     table = observations_section(run.folder) if int(decl.get("level", 0)) == 1 else ""
     return _section("06", "What did the bots do? (exam observations)", table) if table else ""
+
+
+def _league_section(run: Run, decl: dict[str, Any]) -> str:
+    """The win rate against each league member of a level-1 stage, when the run folder holds it."""
+    table = league_section(run.folder) if int(decl.get("level", 0)) == 1 else ""
+    return _section("08", "Does the league cycle? (win rate against each pool member)", table) if table else ""
 
 
 def _skills(exam: dict[str, Any], decl: dict[str, Any]) -> str:
