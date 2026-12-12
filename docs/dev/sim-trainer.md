@@ -127,6 +127,12 @@ The `crouch` switch (`Level0Config.crouch` and `TrainConfig.crouch`, off by defa
 
 If it is on, the network gets the `LEAN_CHOICES` and then `CROUCH_CHOICES` more choices after the `ACTION` columns (the environment still ignores lean unless its `lean` switch is on). The bot's eye moves between the standing and the crouched height over the times the engine measured: `jaxmotor.CROUCH_SECONDS` to crouch and `jaxmotor.STAND_UP_SECONDS` to stand up. The learner's sight and exposure start from that eye, and the target's sight of the learner's head ends at it, over the cover of the hull field. Nothing in the reward is for a crouch.
 
+### The weapon-lowering switch
+
+The `weapon_lowering` switch (`Level0Config.weapon_lowering`, off by default) models the game's forced weapon lowering for the learner. With it off, the motor states have no lowering fields, so the motor, its outputs and its compiled programs are as they were before, and a run gives the same bytes. Do not turn it on for training until the training-changing work is allowed.
+
+With it on, the weapon is lowered while the learner sprints, while it slides, and while a wall is within the weapon's reach of its eye along the view. A lowered weapon cannot fire, and a gun fires no round. The weapon fires again `jaxmotor.RAISE_SECONDS` (0.2 s, the fade-in time of the view model of every weapon the simulator uses) after the cause ends. The wall is read from the hull field every `jaxmotor.WALL_CHECK_SECONDS` (0.1 s), so a block clears up to 0.1 s after the wall leaves the sweep, and then the raise time runs. The reach is `Level0Config.weapon_reach` (the barrel length plus the upgrades, 0 for the stock guns) plus the 2-unit half width of the sweep box (`level0env.WEAPON_HALF_WIDTH`). `jaxmotor.motor_step` takes `sprint_shoot` for a weapon that can fire in a sprint; none of the simulator's weapons can. The scripted controllers use the same motor, so they obey the same rule. Prone and crawl lowering, and the restricted zones, are not modelled: the motor has no prone stance. Facts: [game mechanics](../design/game-mechanics.md).
+
 ### The slide switch
 
 The `slide` feature switch (`mapgen.sim.features.Features`, off by default) gives a level-0 bot the slide. With it off, the stage drops every slide intent, and the action and observation layout does not change, so existing checkpoints load and a run gives the same bytes as before. The level-0 stages and the GPU run keep it off.
