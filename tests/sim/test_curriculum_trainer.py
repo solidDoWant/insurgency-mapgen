@@ -628,6 +628,33 @@ def test_cloning_steps_of_a_stage_log_the_cloning_phase(tmp_path: Path) -> None:
     ]
 
 
+def test_rl_steps_inside_the_collapse_window_log_the_ppo_phase(tmp_path: Path) -> None:
+    class Updating(Batched):
+        @property
+        def logged(self) -> dict[str, float]:
+            return {"policy_loss": 0.5}
+
+    env = Updating([0.5, 0.75, 0.9375, 0.875, 0.90625])
+    stage = replace(_stage("one", cap=11), collapse_after=4)
+    CurriculumTrainer(tmp_path, {"one": env}, stages=(stage,), checkpoint_every=4, log_every=3, run_to_cap=True).run()
+    rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
+    assert {r["phase"] for r in rows} == {"ppo"}
+
+
+def test_cloning_updates_log_the_cloning_phase_after_the_collapse_window(tmp_path: Path) -> None:
+    class Cloning(Batched):
+        @property
+        def logged(self) -> dict[str, float]:
+            return {"bc_loss": 0.5}
+
+    env = Cloning([0.5, 0.75, 0.9375, 0.875, 0.90625])
+    CurriculumTrainer(
+        tmp_path, {"one": env}, stages=(_stage("one", cap=11),), checkpoint_every=4, log_every=3, run_to_cap=True
+    ).run()
+    rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
+    assert {r["phase"] for r in rows} == {"bc"}
+
+
 def test_a_stage_that_does_not_clone_logs_only_ppo(tmp_path: Path) -> None:
     env = Batched([0.5, 0.75, 0.9375, 0.875, 0.90625])
     CurriculumTrainer(
@@ -1150,6 +1177,15 @@ def _movement_retention(now: dict[str, Any]) -> dict[str, Any]:
     warm = _movement_exam(0, reach=0.2, time=9.0, fall=0.3, ret=-9.0)
     best = _movement_exam(10, reach=0.95, time=5.0, fall=0.02, ret=-2.0)
     return curriculum_trainer.retention_entry(decl, now, [warm, best])
+
+
+def test_a_retention_entry_carries_the_benchmark_flaws_of_its_exam() -> None:
+    now = _movement_exam(20, reach=0.95, time=5.0, fall=0.02, ret=-2.0)
+    for kind in ("flat", "slope", "stairs", "drop"):
+        now["holdout"]["scripted"][f"fall_rate_{kind}"] = 0.99
+    flaws = LEVEL0_MOVEMENT.benchmark_flaws(now)
+    assert flaws
+    assert _movement_retention(now)["benchmark_flaws"] == flaws
 
 
 def test_a_policy_with_zeroed_movement_weights_fails_movement_retention() -> None:

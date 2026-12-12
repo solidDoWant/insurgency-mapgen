@@ -391,6 +391,7 @@ def retention_entry(decl: StageDeclaration, exam: dict[str, Any], exams: list[di
     return {
         "stage": decl.name,
         "passes": passes,
+        "benchmark_flaws": decl.benchmark_flaws(exam),
         "within_noise_band": retained and not all(r["ok"] for r in rules) if rules else False,
         "retained": retained,
         "metric": metric,
@@ -497,10 +498,16 @@ class CurriculumTrainer:
         local: int,
         exam: dict[str, Any] | None = None,
     ) -> None:
-        # The first `collapse_after` steps of a stage that clones the scripted controller are cloning.
-        phase = "bc" if local <= decl.collapse_after else "ppo"
-        line: dict[str, Any] = {"step": step, "stage": decl.name, "phase": phase}
         logged = getattr(env, "logged", None) or {}
+        # The update the step was: the loss it logged says it. An environment that logs neither falls back to the
+        # first `collapse_after` steps of a stage that clones the scripted controller.
+        if "bc_loss" in logged:
+            phase = "bc"
+        elif "policy_loss" in logged:
+            phase = "ppo"
+        else:
+            phase = "bc" if local <= decl.collapse_after else "ppo"
+        line: dict[str, Any] = {"step": step, "stage": decl.name, "phase": phase}
         if self._episodes:
             line["episodes"] = self._episodes
         line.update({name: round(float(value), 6) for name, value in logged.items()})
