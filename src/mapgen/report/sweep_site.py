@@ -264,7 +264,7 @@ def _overview(status: dict[str, Any], up: str | None, ended: str = "") -> str:
         )
     tiles += site._stat("Elapsed", _seconds(status.get("elapsed_seconds")))
     if _is_finished(status):
-        tiles += site._stat("Status", "finished", escape(f"ended {ended}" if ended else ""))
+        tiles += site._stat("Status", "finished", f"<span data-when>{escape(f'ended {ended}')}</span>" if ended else "")
     else:
         tiles += site._stat("Left", _seconds(status.get("remaining_seconds")), "an estimate")
     raw_gpu = status.get("gpu")

@@ -181,7 +181,7 @@ class Browser:
         self._events.clear()
 
     @contextmanager
-    def open(self, url: str, width: int, height: int) -> Iterator[Page]:
+    def open(self, url: str, width: int, height: int, timezone: str | None = None) -> Iterator[Page]:
         """Open `url` in a window of this size, wait for its load event and scripts, and yield the page."""
         target = self.call("Target.createTarget", {"url": "about:blank"})["targetId"]
         session = self.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
@@ -192,6 +192,8 @@ class Browser:
                 {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False},
                 session,
             )
+            if timezone is not None:
+                self.call("Emulation.setTimezoneOverride", {"timezoneId": timezone}, session)
             self._events.clear()
             self.call("Page.navigate", {"url": url}, session)
             self._wait_event("Page.loadEventFired")
