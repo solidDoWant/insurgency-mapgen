@@ -58,6 +58,7 @@ from mapgen.sim.level1exam import (
     Task,
     _no_tables,
     group_inputs,
+    play_cell,
     scripted_benchmark,
     skill_knobs,
 )
@@ -69,7 +70,7 @@ from mapgen.sim.policy import DECISION_STEP
 from mapgen.sim.settings import ROUND_SERVER, GameSettings
 
 SCHEMA_NAME: Final = "level1_train"
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 CHECKPOINT_DIR: Final = "checkpoints"
 CHECKPOINT_SUFFIX: Final = ".msgpack"
 METRICS_FILE: Final = "metrics.jsonl"
@@ -100,6 +101,13 @@ class Level1TrainConfig:
     bc_groups: int = 4
     bc_epochs: int = 20
     bc_learning_rate: float = 1e-3
+    # The warm start is good enough when its win rate against the scripted policy is within `warm_band` of
+    # `warm_target`. It is checked after every `bc_epochs` epochs, over `warm_games` games; cloning goes on until
+    # `bc_max_epochs`, and the run stops there if the band was not reached.
+    bc_max_epochs: int = 100
+    warm_games: int = 32
+    warm_target: float = 0.5
+    warm_band: float = 0.05
     # PPO: `iterations` rounds of `episodes_per_iteration` groups against the league, one update after each.
     iterations: int = 4
     episodes_per_iteration: int = 2
@@ -120,6 +128,15 @@ class Level1TrainConfig:
             raise Level1TrainError("bc_groups, bc_epochs and ppo_epochs must each be at least 1")
         if not 0.0 <= self.gamma <= 1.0 or not 0.0 <= self.gae_lambda <= 1.0:
             raise Level1TrainError("gamma and gae_lambda must be in [0, 1]")
+        if self.bc_max_epochs < self.bc_epochs or self.warm_games < 1:
+            raise Level1TrainError("bc_max_epochs must be at least bc_epochs and warm_games at least 1")
+        if not 0.0 <= self.warm_target <= 1.0 or self.warm_band < 0.0:
+            raise Level1TrainError("warm_target must be in [0, 1] and warm_band at least 0")
+
+
+def warm_start_ready(win_rate: float, target: float, band: float) -> bool:
+    """Whether a warm start's win rate is within `band` of `target` (the edge counts)."""
+    return abs(win_rate - target) <= band + 1e-9
 
 
 class Step(NamedTuple):
@@ -608,16 +625,52 @@ class _Trainer:
         else:
             state = self.state
         jb = Batch(*(jnp.asarray(x) for x in data))
-        for epoch in range(self.bc_epoch, cfg.bc_epochs):
-            if stop is not None and stop.is_set():
-                self.bc_epoch = epoch
-                self.save_resume(league, state)
-                return False
-            self.params, state, logged = _update(self.net, _bc_loss, optimizer, cfg, self.params, state, jb)
-            self.record({"phase": "bc", "step": epoch, **{k: float(v) for k, v in logged.items()}})
+        begin = self.bc_epoch
+        while True:
+            # Clone up to the next check, then play the warm start against the scripted policy.
+            for epoch in range(begin, (begin // cfg.bc_epochs + 1) * cfg.bc_epochs):
+                if stop is not None and stop.is_set():
+                    self.bc_epoch = epoch
+                    self.save_resume(league, state)
+                    return False
+                self.params, state, logged = _update(self.net, _bc_loss, optimizer, cfg, self.params, state, jb)
+                self.record({"phase": "bc", "step": epoch, **{k: float(v) for k, v in logged.items()}})
+            begin = epoch = (begin // cfg.bc_epochs + 1) * cfg.bc_epochs
+            rate = self.warm_win_rate(regions, tables_for, settings)
+            ready = warm_start_ready(rate, cfg.warm_target, cfg.warm_band)
+            self.record(
+                {"phase": "warm_check", "step": epoch, "win_rate": rate, "games": cfg.warm_games, "ready": ready}
+            )
+            if ready:
+                break
+            if epoch >= cfg.bc_max_epochs:
+                raise Level1TrainError(
+                    f"the warm start won {rate:.3f} of its games against the scripted policy after {epoch} epochs, "
+                    f"not within {cfg.warm_band} of {cfg.warm_target}; PPO was not started"
+                )
         self.state = self.optimizer.init(self.params)
         self.bc_epoch, self.warm_started = 0, True
         return True
+
+    def warm_win_rate(self, regions: Sequence[SimMap], tables_for: TablesFor, settings: GameSettings) -> float:
+        """The win rate of the warm start against the scripted policy on the training regions."""
+        cell = play_cell(
+            regions,
+            self.level1,
+            policy_factory(self.params, self.net),
+            scripted_benchmark,
+            skill="mid",
+            settings=settings,
+            games=self.cfg.warm_games,
+            seed=self.cfg.seed + 4,
+            tables_for=tables_for,
+        )
+        return float(cell["win_rate"])
+
+    def warm_summary(self) -> dict[str, Any]:
+        """The last warm-start check, from the metrics: the win rate, its games and the epochs cloned."""
+        last = [x for x in self.log if x["phase"] == "warm_check"][-1]
+        return {"win_rate": last["win_rate"], "games": last["games"], "bc_epochs": last["step"]}
 
     def _knobs(self, seed: int) -> tuple[Any, ...]:
         learners, opponents = self.level1.team_sizes()
@@ -781,6 +834,7 @@ def train(
             "config": asdict(config),
             "param_bytes": param_bytes(trainer.params),
             "ppo_updates": trainer.updates,
+            "warm_start": trainer.warm_summary(),
         }
         (run_dir / SUMMARY_FILE).write_bytes(dumps(document))
     return TrainResult(trainer.params, warm, episodes, trainer.log)
@@ -797,4 +851,5 @@ __all__ = [
     "policy_factory",
     "save_params",
     "train",
+    "warm_start_ready",
 ]

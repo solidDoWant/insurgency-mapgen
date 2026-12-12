@@ -36,6 +36,7 @@ from mapgen.sim.level1trainer import (
     param_bytes,
     policy_factory,
     train,
+    warm_start_ready,
     write_atomic,
 )
 from mapgen.sim.map import SimMap
@@ -50,6 +51,9 @@ CONFIG = Level1TrainConfig(
     seed=5,
     bc_groups=2,
     bc_epochs=30,
+    bc_max_epochs=60,
+    warm_games=2,
+    warm_band=0.5,
     iterations=2,
     episodes_per_iteration=2,
     checkpoint_every=1,
@@ -309,3 +313,56 @@ def test_padding_rows_change_neither_the_loss_nor_the_gradients() -> None:
         outs.append(logged)
     for key in ("loss", "grad_norm", "policy_loss", "value_loss", "entropy"):
         np.testing.assert_allclose(outs[0][key], outs[1][key], rtol=1e-5, atol=1e-6, err_msg=key)
+
+
+@pytest.mark.parametrize(
+    ("rate", "ready"),
+    [(0.5, True), (0.45, True), (0.55, True), (0.44, False), (0.56, False), (0.0, False), (1.0, False)],
+)
+def test_the_warm_start_is_ready_only_inside_the_band(rate: float, ready: bool) -> None:
+    assert warm_start_ready(rate, 0.5, 0.05) is ready
+
+
+def _rates(monkeypatch: pytest.MonkeyPatch, rates: list[float]) -> list[int]:
+    asked: list[int] = []
+
+    def fake(self: _Trainer, *_args: Any) -> float:
+        asked.append(len(asked))
+        return rates[len(asked) - 1]
+
+    monkeypatch.setattr(_Trainer, "warm_win_rate", fake)
+    return asked
+
+
+def test_cloning_goes_on_until_the_win_rate_is_inside_the_band(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = _rates(monkeypatch, [0.9, 0.52])
+    config = replace(CONFIG, warm_band=0.05, bc_max_epochs=90, iterations=1)
+    _train(LEVEL1, config, tmp_path)
+    assert len(asked) == 2
+    lines = _lines(tmp_path)
+    assert [x["step"] for x in lines if x["phase"] == "bc"] == list(range(60))
+    checks = [x for x in lines if x["phase"] == "warm_check"]
+    assert [(x["step"], x["win_rate"], x["ready"]) for x in checks] == [(30, 0.9, False), (60, 0.52, True)]
+    summary = json.loads((tmp_path / "level1_train.json").read_text())
+    assert summary["warm_start"] == {"bc_epochs": 60, "games": 2, "win_rate": 0.52}
+    assert any(x["phase"] == "ppo" for x in lines)
+
+
+def test_a_warm_start_that_never_reaches_the_band_stops_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = _rates(monkeypatch, [0.9, 0.8, 0.7])
+    config = replace(CONFIG, warm_band=0.05, bc_max_epochs=60)
+    with pytest.raises(Level1TrainError, match=r"not within 0\.05 of 0\.5"):
+        _train(LEVEL1, config, tmp_path)
+    assert len(asked) == 2
+    assert not any(x["phase"] == "ppo" for x in _lines(tmp_path))
+
+
+def test_a_short_run_records_the_warm_start_win_rate(runs: tuple[Path, Path]) -> None:
+    checks = [x for x in _lines(runs[0]) if x["phase"] == "warm_check"]
+    assert len(checks) == 1
+    assert checks[0]["games"] == CONFIG.warm_games
+    assert 0.0 <= checks[0]["win_rate"] <= 1.0
+    summary = json.loads((runs[0] / "level1_train.json").read_text())
+    assert summary["warm_start"]["win_rate"] == checks[0]["win_rate"]
