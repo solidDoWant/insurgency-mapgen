@@ -1078,6 +1078,28 @@ def _source_stamp_path(target: Path) -> Path:
     return target.with_suffix(".simsrc.json")
 
 
+# Changes with every change to how `build_sim_map` makes a map (its edges, areas, doors), so a map kept by an
+# older build is built again instead of read.
+BUILD_REVISION: Final = "ladders-over-deadly-drops"
+
+
+def source_stamp(bsp_path: Path, models_root: Path | None = None) -> dict[str, str]:
+    """What a kept simulator map must match to be read back: the hashes of the BSP and the nav now on disk, the
+    build revision, and the models folder and the inferred-link switch when they apply."""
+    sources = {
+        "bsp_sha256": _file_sha256(bsp_path),
+        "nav_sha256": _file_sha256(bsp_path.with_suffix(".nav")),
+        "heights": "mesh-ground-props-clip-lod-bbox",
+        "build": BUILD_REVISION,
+    }
+    if models_root is not None:
+        sources["models_root"] = str(models_root.resolve())
+    if os.environ.get("MAPGEN_INFER_WALK_LINKS") == "1":
+        # A map built with inferred links must not be read as one built without them, nor the reverse.
+        sources["inferred_walk_links"] = "on"
+    return sources
+
+
 def cached_sim_map(
     bsp_path: Path, cache: Path, build: Callable[[Path], SimMap], *, models_root: Path | None = None
 ) -> tuple[SimMap, bool]:
@@ -1089,16 +1111,7 @@ def cached_sim_map(
     so a map built with other models is not reused."""
     target = cache / f"{bsp_path.stem}{_MAP_SUFFIX}"
     stamp = _source_stamp_path(target)
-    sources = {
-        "bsp_sha256": _file_sha256(bsp_path),
-        "nav_sha256": _file_sha256(bsp_path.with_suffix(".nav")),
-        "heights": "mesh-ground-props-clip-lod-bbox",
-    }
-    if models_root is not None:
-        sources["models_root"] = str(models_root.resolve())
-    if os.environ.get("MAPGEN_INFER_WALK_LINKS") == "1":
-        # A map built with inferred links must not be read as one built without them, nor the reverse.
-        sources["inferred_walk_links"] = "on"
+    sources = source_stamp(bsp_path, models_root)
     try:
         if json.loads(stamp.read_text(encoding="utf-8")) == sources:
             sim = read_sim_map(target, bsp_path)
