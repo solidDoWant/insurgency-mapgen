@@ -189,7 +189,8 @@ class Level0Config:
     # Optional terms (0 when absent): + goal x (1 on the step the bot first reaches the goal), - time x
     # (seconds until it has), - fall x (1 for each step it is fallen).
     # `exposed`: - exposed x (1 for each step the target's eye has a clear line to the agent's eye). `shot`: - shot x
-    # (each round fired; without a gun, each step the bot holds the trigger, on target or not). `bad_reload`:
+    # (each round fired with the target out of sight; without a gun, each step the bot holds the trigger with it
+    # out of sight; a round at a target in sight costs nothing). `bad_reload`:
     # - bad_reload x (the seconds of avoidable bad gun timing in sight, `StepInfo.bad_reload`; 0 without the full gun).
     reward_weights: Mapping[str, float] = field(default_factory=lambda: {"path_error": 0.01, "hit": 1.0})
     # Let the intents carry a primitive (pie corner or peek); the stages before the positional one take them out.
@@ -607,6 +608,10 @@ class StepInfo(NamedTuple):
     damage: Any = None
     killed: Any = None
     rounds: Any = None
+    # What the shot cost reads (for tests and checks): the rounds fired this step (the applied trigger without a gun,
+    # 0 once the episode is over) and whether the target is in sight by the hit rule (the area table only).
+    fired: Any = None
+    hit_sight: Any = None
 
 
 class StepResult(NamedTuple):
@@ -1522,7 +1527,7 @@ def _step_one(
     new = new._replace(**kept)
     obs = jax.tree.map(lambda frozen, moved: jnp.where(over, frozen, moved), _observe(new, False), obs)
     ended = new.reached & new.ends_at_goal
-    info = info._replace(reached=new.reached, goal_done=ended)
+    info = info._replace(reached=new.reached, goal_done=ended, fired=jnp.where(over, 0.0, info.fired))
     if info.damage is not None:
         # An episode that is over records no more damage, rounds or kills: the frozen health says if the target died.
         info = info._replace(
@@ -1747,7 +1752,8 @@ def _play_step(
             yaw=learner.yaw + kick[0], pitch=learner.pitch + kick[1], fired=learner.fired & (shots > 0)
         )
         wasted = _bad_gun_seconds(state, gun, applied.reload, before_clip, before_kind)
-    hit = learner.fired & visible & state.has_target
+    in_sight = visible & state.has_target
+    hit = learner.fired & in_sight
     target_health, has_target, removed = _after_hits(state, hit, learner.landing)
     counted = now >= learner.reaction_time
     # The walk counts each route point passed within REACH_RADIUS, not within a waypoint's exact radius: a learner
@@ -1783,7 +1789,9 @@ def _play_step(
         - state.weights[3] * _time_weight(state) * state.dt * (~state.reached).astype(jnp.float32)
         - state.weights[4] * fell.astype(jnp.float32)
         - state.weights[5] * exposed.astype(jnp.float32)
-        - state.weights[6] * (applied.fire if shots is None else shots).astype(jnp.float32)
+        - state.weights[6]
+        * (applied.fire if shots is None else shots).astype(jnp.float32)
+        * (~in_sight).astype(jnp.float32)
     )
     if shots is not None:
         reward = reward - state.weights[7] * jnp.where(seen, wasted, 0.0).astype(jnp.float32)
@@ -1828,6 +1836,8 @@ def _play_step(
             None if target_health is None else removed,
             None if target_health is None else target_health <= 0.0,
             None if target_health is None else (applied.fire if shots is None else shots).astype(jnp.float32),
+            (applied.fire if shots is None else shots).astype(jnp.float32),
+            in_sight,
         ),
     )
 

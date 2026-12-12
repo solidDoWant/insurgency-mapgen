@@ -648,7 +648,8 @@ STAGE_REWARD_TERMS: Final = {
     LEVEL0_MOVE_AND_SHOOT.name: ("path_error", "hit", "goal", "time", "shot", "bad_reload"),
     LEVEL0_POSITIONAL.name: ("hit", "exposed", "shot"),
 }
-# The default weights of the costs the shooting stages add: per round fired, per badly timed gun step and per step
+# The default weights of the costs the shooting stages add: per round fired with no target in sight (a round at a
+# target in sight is free: the hit pays it), per badly timed gun step and per step
 # in the target's sight (each against 1 per hit).
 SHOT_COST: Final = 0.1
 BAD_RELOAD_COST: Final = 0.2
