@@ -1,0 +1,137 @@
+"""Where every field of a level-0, level-1 and level-2 observation comes from.
+
+A policy of level 1 or 2 sees only what its bot knows or remembers, as a player does. Every observation field
+therefore states one source (`Source`). The registries below are checked against the observation types by
+`tests/sim/test_observation_sources.py`: a field with no source, or a stale entry, fails the test, so a new field
+cannot be added without saying where it comes from.
+
+`Source.UNMODELLED` marks a field that still reads the simulator's world state (or a team member's raw state)
+without a perception, memory or channel model in between. Such a field is a known leak of the design rule. It
+is listed in `UNMODELLED` with the way to fix it, and the test pins that list, so it can only shrink: a new field
+can never be added as unmodelled without editing the test.
+"""
+
+from __future__ import annotations
+
+from enum import Enum
+from typing import Final, NamedTuple
+
+from mapgen.sim import level0env, level1env, level2env
+
+
+class Source(Enum):
+    OWN_STATE = "the bot's own health, ammo, weapon, stance, position or knobs"
+    PERCEPTION = "its current sight, hearing and noise, as level 0 models them"
+    MEMORY = "its memory of earlier perception, aged, with noise that grows with time"
+    TEAM_CHANNEL = "information a player gets from the team, with its own delay and noise"
+    MAP_KNOWLEDGE = "what a player knows before the round: layout, objectives, spawns, server settings"
+    HOST_ONLY = "read by the host (replays, scores, indexing), never fed to a policy"
+    UNMODELLED = "reads the simulator's state with no model in between: a leak to remove"
+
+
+OWN, P, M, T, K, H, U = (
+    Source.OWN_STATE,
+    Source.PERCEPTION,
+    Source.MEMORY,
+    Source.TEAM_CHANNEL,
+    Source.MAP_KNOWLEDGE,
+    Source.HOST_ONLY,
+    Source.UNMODELLED,
+)
+
+LEVEL0: Final[dict[str, Source]] = {
+    "time": K,
+    "position": OWN,
+    "yaw": OWN,
+    "pitch": OWN,
+    "knobs": OWN,
+    "waypoint": K,
+    "route_point": K,
+    "target_position": H,
+    "target_visible": H,
+    "target_seen": M,
+    "target_velocity": M,
+    "target_age": M,
+    "target_never_seen": M,
+    "view_rate": OWN,
+    "speed": OWN,
+    "on_ground": OWN,
+    "exposure": H,
+    "last_choices": OWN,
+    "ray_dist": P,
+    "ray_floor": P,
+    "ray_low": P,
+    "ammo_estimate": OWN,
+    "reloading": OWN,
+    "shot_wait": OWN,
+    "magazines": OWN,
+}
+
+LEVEL1: Final[dict[str, Source]] = {
+    "time": K,
+    "time_left": K,
+    "objective_status": T,
+    "capture_progress": T,
+    "alive": OWN,
+    "area": OWN,
+    "position": OWN,
+    "sees_enemy": P,
+    "enemies_alive": U,
+    "goal_kind": OWN,
+    "goal_area": OWN,
+    "ammo": OWN,
+    "magazines": OWN,
+    "knobs": OWN,
+    "settings": K,
+    "ally_position": U,
+    "ally_alive": T,
+    "ally_goal_kind": U,
+    "ally_sees_enemy": U,
+    "ally_mask": K,
+    "enemy_position": M,
+    "enemy_seen_ago": M,
+    "enemy_known": M,
+    "enemy_in_sight": P,
+    "health": OWN,
+    "health_age": OWN,
+    "area_ids": H,
+    "area_features": M,
+    "area_mask": K,
+    "heard_ago": P,
+    "heard_bearing": P,
+    "heard_distance": P,
+    "heard_known": P,
+    "hit_direction": P,
+    "hit_ago": P,
+    "enemy_uncertainty": M,
+}
+
+LEVEL2: Final[dict[str, Source]] = {
+    "time": K,
+    "stage": T,
+    "stage_time": T,
+    "alive": T,
+    "area": U,
+    "position": U,
+    "sees_enemy": T,
+    "objective_progress": T,
+    "counterattack": T,
+    "skill": OWN,
+    "enemy_skill": U,
+    "side": K,
+    "knobs": OWN,
+    "settings": K,
+    "key": H,
+    "recent_fire": P,
+}
+
+REGISTRIES: Final[dict[str, tuple[type[NamedTuple], dict[str, Source]]]] = {
+    "level0": (level0env.Observation, LEVEL0),
+    "level1": (level1env.Observation, LEVEL1),
+    "level2": (level2env.CommanderObs, LEVEL2),
+}
+
+# The fields that still leak, by observation. This list may only shrink.
+UNMODELLED: Final[dict[str, frozenset[str]]] = {
+    name: frozenset(f for f, s in fields.items() if s is Source.UNMODELLED) for name, (_, fields) in REGISTRIES.items()
+}

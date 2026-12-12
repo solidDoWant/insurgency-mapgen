@@ -18,6 +18,20 @@ Only primitives are programmed. How a bot reaches its goal, and the coordination
 
 Names such as "engage", "take cover", "reload timing", "grenades", "suppression response", "clear a room" and "hold an angle" appear only as exam observations on the dashboard (below). They are information. None of them is stage content, a goal, an action, a reward term or a pass rule. Whether a bot waits, flanks, clears or throws its way into an area is up to training.
 
+## What a policy may observe
+
+Standing owner rule: a level-1 or level-2 policy sees only what its bots know, or knew. It never sees ground truth. Every observation field names one source:
+
+- the bot's own state (health, ammo, weapon, stance, position);
+- its current perception, through the same sight, hearing and noise model as level 0;
+- its memory of earlier perception: last-seen position and time, last heard, aged, with noise that grows with time;
+- team information a player really gets (callouts, markers, the objective on the HUD, the scoreboard). Each one is a modelled channel with its own delay and noise, never a teammate's raw state;
+- map knowledge a player has before the round: the layout, objectives, spawns and server settings.
+
+Not allowed: an enemy's position, health, ammo, armour or intent that the bot did not perceive; the exact state of an unseen teammate; the simulator's internal fields; future events.
+
+The sources are in code, in `mapgen.sim.observation_sources`. `tests/sim/test_observation_sources.py` fails when an observation field has no source, and a leak test changes world state that the bot cannot see and checks that the observation does not change. The fields that still read ground truth are listed there as `UNMODELLED`. That list may only shrink.
+
 ## What level 1 builds on
 
 | Part | State on `master` | Used for |

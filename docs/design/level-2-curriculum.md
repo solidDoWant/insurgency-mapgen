@@ -72,6 +72,20 @@ The goals are those of the level-1 design. If the review of that design names th
 
 **Masks.** The knobs limit what the commander can say. A commander with `max_groups` 1 and no `sync` cannot split the team, so it cannot flank. "Fewer tactics" at a low tier follows from these limits, as item 10 says.
 
+## What a policy may observe
+
+Standing owner rule: a level-1 or level-2 policy sees only what its bots know, or knew. It never sees ground truth. Every observation field names one source:
+
+- the bot's own state (health, ammo, weapon, stance, position);
+- its current perception, through the same sight, hearing and noise model as level 0;
+- its memory of earlier perception: last-seen position and time, last heard, aged, with noise that grows with time;
+- team information a player really gets (callouts, markers, the objective on the HUD, the scoreboard). Each one is a modelled channel with its own delay and noise, never a teammate's raw state;
+- map knowledge a player has before the round: the layout, objectives, spawns and server settings.
+
+Not allowed: an enemy's position, health, ammo, armour or intent that the bot did not perceive; the exact state of an unseen teammate; the simulator's internal fields; future events.
+
+The sources are in code, in `mapgen.sim.observation_sources`. `tests/sim/test_observation_sources.py` fails when an observation field has no source, and a leak test changes world state that the bot cannot see and checks that the observation does not change. The fields that still read ground truth are listed there as `UNMODELLED`. That list may only shrink.
+
 ## The observation
 
 The commander sees only what its bots report (item 10, information knobs). One decision reads:
