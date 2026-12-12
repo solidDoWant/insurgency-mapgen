@@ -216,10 +216,10 @@ def test_a_dead_target_does_not_block_the_learner() -> None:
 
 
 def test_a_falling_bot_just_over_an_enemys_head_is_held_when_its_step_would_end_inside_him() -> None:
-    # The bot walks off a ledge 5 units over the enemy's head; the world drops it 80 units in the step, so its
-    # box would end inside his.
+    # The bot walks off a ledge 5 units over the enemy's head; the world drops it to a floor far below, and the
+    # fall of the step takes it 80 units, so its box would end inside his.
     def world(starts: jax.Array, ends: jax.Array) -> jax.Array:
-        return ends.at[:, 0, 2].add(-80.0)
+        return ends.at[:, 0, 2].set(-200.0)
 
     here = jnp.array([[[10.0, 0.0, STAND + 5.0], [0.0, 0.0, 0.0]]], jnp.float32)
     ends = here
@@ -230,6 +230,6 @@ def test_a_falling_bot_just_over_an_enemys_head_is_held_when_its_step_would_end_
         jnp.array([[2, 3]]),
         jnp.ones((1, 2), jnp.bool_),
         world=world,
-        airborne=True,
+        air_height=lambda i, z, floor: z - 80.0,
     )
     np.testing.assert_allclose(np.asarray(moved[0, 0]), [10.0, 0.0, STAND + 5.0])

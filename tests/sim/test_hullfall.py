@@ -209,11 +209,14 @@ def test_an_enemy_far_below_does_not_hold_a_falling_learner() -> None:
     free = _walk(True, enemy=AWAY, steps=40)
     below = _walk(True, enemy=ENEMY_BELOW, steps=40)
     first = int(np.argmax(free.heights < PLATEAU - 1e-3))
-    landed = first + int(np.argmin(free.speeds[first:] > 0.0))
-    # Through the whole fall the learner moves as it does with no enemy near, over the enemy's head.
-    np.testing.assert_allclose(below.xs[: landed - 1], free.xs[: landed - 1], atol=1e-3)
-    np.testing.assert_allclose(below.heights[:landed], free.heights[:landed], atol=1e-3)
-    assert np.all(below.heights[first:landed] > 0.0)
+    # While the learner's box is clear of the enemy's at the start and the end of the step, it moves as it does
+    # with no enemy near, over the enemy's head.
+    clear = int(np.argmax(free.heights < STANCE_HEIGHTS[0]))
+    assert clear > first
+    np.testing.assert_allclose(below.xs[:clear], free.xs[:clear], atol=1e-3)
+    np.testing.assert_allclose(below.heights[:clear], free.heights[:clear], atol=1e-3)
+    # The step that would drop it into his box is held: it does not move on toward him.
+    assert below.xs[clear] == pytest.approx(below.xs[clear - 1], abs=1e-3)
 
 
 def test_an_enemy_at_the_learners_height_holds_it_after_it_lands() -> None:
