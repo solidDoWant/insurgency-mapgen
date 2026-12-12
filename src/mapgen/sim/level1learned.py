@@ -91,9 +91,19 @@ class LearnedLevel1Policy:
         return self.net.init(key, obs.area_features, obs.area_mask, flat_input(obs))
 
     def __call__(self, obs: Observation) -> Action:
-        scores, _, *extra = self.net.apply(self.params, obs.area_features, obs.area_mask, flat_input(obs))
-        urgency = jnp.asarray(URGENCIES, jnp.float32)[jnp.argmax(extra[0], axis=-1)] if extra else None
-        return action_for_rows(obs, jnp.argmax(scores, axis=-1), urgency)
+        action: Action = _act(self.net, self.params, obs)
+        return action
+
+
+def _act_eagerly(net: AreaNet, params: Any, obs: Observation) -> Action:
+    scores, _, *extra = net.apply(params, obs.area_features, obs.area_mask, flat_input(obs))
+    urgency = jnp.asarray(URGENCIES, jnp.float32)[jnp.argmax(extra[0], axis=-1)] if extra else None
+    return action_for_rows(obs, jnp.argmax(scores, axis=-1), urgency)
+
+
+# One compiled step per net and observation shape, shared by every policy object, so a game loop pays the
+# per-op dispatch of the network once instead of at every decision step.
+_act = jax.jit(_act_eagerly, static_argnums=0)
 
 
 def action_for_rows(obs: Observation, row: Any, urgency: Any = None) -> Action:

@@ -397,3 +397,26 @@ def test_a_run_resumed_after_a_failed_check_ends_in_the_state_of_an_unbroken_run
     train([_sim()], LEVEL1, config, broken, tables_for=lambda _m: _tables(), resume=True)
     for name in ("checkpoints/warm_start.msgpack", "metrics.jsonl", "resume.msgpack", "level1_train.json"):
         assert (broken / name).read_bytes() == (whole / name).read_bytes(), name
+
+
+def test_the_jitted_learner_plays_the_same_games_as_the_eager_one(runs: tuple[Path, Path]) -> None:
+    params = load_params(runs[0] / "checkpoints" / "level1-00002.msgpack")
+
+    def cell() -> dict[str, float]:
+        return play_cell(
+            [_sim()],
+            LEVEL1,
+            policy_factory(params),
+            scripted_benchmark,
+            skill="mid",
+            settings=ROUND_SERVER,
+            games=4,
+            seed=3,
+            tables_for=lambda _m: _tables(),
+        )
+
+    jitted = cell()
+    with jax.disable_jit():
+        eager = cell()
+    assert jitted["games"] == 4.0
+    assert jitted == eager
