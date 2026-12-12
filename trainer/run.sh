@@ -52,6 +52,13 @@ while [ "$stopping" -eq 0 ]; do
     code=$?
     if ! kill -0 "$child" 2>/dev/null; then break; fi
   done
+  # A signal can cut the last wait short (128 + signal) after the trainer exited but before `kill -0` ran: the
+  # trainer is already reaped, and a final wait returns its real code (127 when there is nothing left to wait for).
+  if [ "$stopping" -eq 1 ] && [ "$code" -gt 128 ]; then
+    wait "$child"
+    again=$?
+    if [ "$again" -ne 127 ]; then code=$again; fi
+  fi
   status=$code
   child=0
   if [ "$status" -eq 0 ] || [ "$status" -eq 130 ] || [ "$status" -eq 143 ]; then exit 0; fi
