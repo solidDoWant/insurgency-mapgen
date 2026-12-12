@@ -5,6 +5,9 @@
 set -euo pipefail
 
 script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pytest-capped.sh"
+# The real env, found before the fake one is on PATH; the fakes call it by path.
+FAKE_REAL_ENV=$(command -v env)
+export FAKE_REAL_ENV
 work=$(mktemp -d)
 trap '[[ -s $work/uv.pid ]] && kill -KILL "$(cat "$work/uv.pid")" 2>/dev/null; rm -rf "$work"' EXIT
 mkdir "$work/bin" "$work/tmp"
@@ -30,12 +33,7 @@ shift
 child=
 pending=
 trap 'pending=1; [[ -n $child ]] && kill -TERM "$child" 2>/dev/null' TERM INT HUP
-if [[ -n ${FAKE_SUDO_READY:-} ]]; then
-	: >"$FAKE_SUDO_READY"
-	sleep 0.5 &
-	wait $!
-fi
-env -i "${pairs[@]}" "$@" &
+"$FAKE_REAL_ENV" -i "${pairs[@]}" "$@" &
 child=$!
 [[ -n $pending ]] && kill -TERM "$child" 2>/dev/null
 wait "$child"
@@ -56,6 +54,21 @@ if [[ -n ${FAKE_HANG:-} ]]; then
 fi
 exit "${FAKE_STATUS:-0}"
 INNER
+# With FAKE_ENV_READY set, `env -0` (the script's environment dump) writes that
+# file and then waits for FAKE_ENV_RELEASE, so a test can signal the script
+# before it has started sudo. An exported function stands in for env, because
+# a file named env on PATH breaks the `#!/usr/bin/env` lines of the scripts.
+env() {
+	if [[ -n ${FAKE_ENV_READY:-} && ${1:-} == -0 ]]; then
+		: >"$FAKE_ENV_READY"
+		for _ in $(seq 200); do
+			[[ -e $FAKE_ENV_RELEASE ]] && break
+			sleep 0.05
+		done
+	fi
+	"$FAKE_REAL_ENV" "$@"
+}
+export -f env
 chmod +x "$work/bin/sudo" "$work/bin/uv"
 printf 'low 0\noom_kill 0\n' >"$work/events-clean"
 printf 'low 0\noom_kill 2\n' >"$work/events-killed"
@@ -152,22 +165,28 @@ if kill -0 "$uv_pid" 2>/dev/null; then
 fi
 [[ -z $(ls -A "$work/tmp") ]] || fail "environment file left behind after a kill"
 
-# A TERM that arrives while sudo has started but its child does not exist yet
-# still stops the run. The fake sudo writes a ready file, then waits before it
-# starts the child.
-rm -f "$work/uv.pid" "$work/ready"
-FAKE_SUDO_READY="$work/ready" FAKE_HANG=1 TMPDIR="$work/tmp" FAKE_SUDO_LOG="$work/sudo.log" \
-	FAKE_UV_LOG="$work/uv.log" FAKE_UV_PID="$work/uv.pid" FAKE_UV_ENV="$work/uv.env" PATH="$work/bin:$PATH" \
+# A TERM that arrives before the script has started sudo (while it dumps its
+# environment) still stops the run. The fake env writes a ready file and waits
+# for a release file; the TERM is sent in between.
+rm -f "$work/uv.pid" "$work/ready" "$work/release"
+FAKE_ENV_READY="$work/ready" FAKE_ENV_RELEASE="$work/release" FAKE_HANG=1 TMPDIR="$work/tmp" \
+	FAKE_SUDO_LOG="$work/sudo.log" FAKE_UV_LOG="$work/uv.log" FAKE_UV_PID="$work/uv.pid" \
+	FAKE_UV_ENV="$work/uv.env" PATH="$work/bin:$PATH" \
 	"$script" tests/a_test.py >"$work/out" 2>&1 &
 script_pid=$!
 for _ in $(seq 100); do
 	[[ -e $work/ready ]] && break
 	sleep 0.05
 done
-[[ -e $work/ready ]] || fail "fake sudo never started"
+if [[ ! -e $work/ready ]]; then
+	kill -KILL "$script_pid" 2>/dev/null || true
+	fail "the environment dump never started"
+fi
 kill -TERM "$script_pid"
+: >"$work/release"
 wait "$script_pid" || true
-[[ -z $(ls -A "$work/tmp") ]] || fail "environment file left behind after an early TERM"
 if [[ -s $work/uv.pid ]] && kill -0 "$(cat "$work/uv.pid")" 2>/dev/null; then
+	kill -KILL "$(cat "$work/uv.pid")" 2>/dev/null || true
 	fail "pytest still running after an early TERM"
 fi
+[[ -z $(ls -A "$work/tmp") ]] || fail "environment file left behind after an early TERM"
