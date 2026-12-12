@@ -112,3 +112,26 @@ def test_a_stale_phase_is_not_reported(tmp_path: Path) -> None:
     with Heartbeat(tmp_path, interval=60) as beat:
         beat.set_phase("stage-a", "training", 5)
         assert current_phase(tmp_path, time.time() + 61) is None
+
+
+def test_a_setup_says_how_long_it_has_run(tmp_path: Path) -> None:
+    with Heartbeat(tmp_path, interval=60) as beat:
+        beat.set_phase("stage-a", "setup", 0, "regions")
+        found = current_phase(tmp_path, time.time())
+        assert found is not None
+        assert phase_text(found, found["started_at"] + 59) == "setting up (after regions), 59 s"
+        assert phase_text(found, found["started_at"] + 125) == "setting up (after regions), 2 min 05 s"
+        beat.set_phase("stage-a", "training", 0)
+        later = current_phase(tmp_path, time.time())
+        assert later is not None
+        assert phase_text(later, later["started_at"] + 500) == "training"
+
+
+def test_a_stop_request_stays_shown_until_the_trainer_exits(tmp_path: Path) -> None:
+    with Heartbeat(tmp_path, interval=60) as beat:
+        beat.set_phase("stage-a", "training", 30)
+        beat.stopping()
+        beat.set_phase("stage-a", "exam", 40)
+        found = current_phase(tmp_path, time.time())
+        assert found is not None
+        assert (found["phase"], found["stage"], found["step"]) == ("stopping", "stage-a", 30)

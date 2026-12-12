@@ -179,7 +179,10 @@ def paused_status(folder: Path, status: dict[str, Any]) -> dict[str, Any]:
         doing = heartbeat.current_phase(folder, now)
         entry = stages.get(doing["stage"]) if doing else None
         if doing and isinstance(entry, dict) and entry.get("state") == "training":
-            return {**status, "stages": {**stages, doing["stage"]: {**entry, "activity": heartbeat.phase_text(doing)}}}
+            return {
+                **status,
+                "stages": {**stages, doing["stage"]: {**entry, "activity": heartbeat.phase_text(doing, now)}},
+            }
         return status
     if state is None or state["state"] != "paused" or not isinstance(stages, dict):
         return status

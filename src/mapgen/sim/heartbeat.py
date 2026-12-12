@@ -26,7 +26,13 @@ SCHEMA: Final = 1
 INTERVAL_SECONDS: Final = 5.0
 FRESH_SECONDS: Final = 60.0  # a heartbeat older than this means the trainer is not running
 FINISHED: Final = "finished"
-PHASE_WORDS: Final = {"setup": "setting up", "training": "training", "exam": "exam", "retention": "retention exam"}
+PHASE_WORDS: Final = {
+    "setup": "setting up",
+    "training": "training",
+    "exam": "exam",
+    "retention": "retention exam",
+    "stopping": "stopping",
+}
 
 
 def write_bytes_atomic(path: Path, data: bytes) -> None:
@@ -65,8 +71,9 @@ class Heartbeat:
         self.step = 0
         self.reason: str | None = None
         self._phase_key: tuple[str, str, float] = ("", "", 0.0)
+        self.step_of_phase = 0
         self._done = threading.Event()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()  # a stop signal can arrive while the main thread holds it
         self._thread = threading.Thread(target=self._loop, name="heartbeat", daemon=True)
 
     def update(self, phase: str | None = None, step: int | None = None) -> None:
@@ -81,14 +88,23 @@ class Heartbeat:
         """Write what the trainer does now to `phase.json` at once (`setup`, `training`, `exam` or `retention`);
         `part` is the last finished part of a setup. The file changes only when the phase does."""
         with self._lock:
+            if self._phase_key[0] == "stopping" and phase != "stopping":
+                return  # a stop request stays shown until the trainer exits
             started = self.clock()
             if phase == self._phase_key[0] and stage == self._phase_key[1]:
                 started = self._phase_key[2]
             self._phase_key = (phase, stage, started)
+            self.step_of_phase = step
             _write(
                 self.folder / PHASE_NAME,
                 {"schema": SCHEMA, "stage": stage, "phase": phase, "part": part, "step": step, "started_at": started},
             )
+
+    def stopping(self) -> None:
+        """Show that the trainer got a stop request and ends at its next checkpoint (keeps the stage and step)."""
+        with self._lock:
+            if self._phase_key[1]:
+                self.set_phase(self._phase_key[1], "stopping", self.step_of_phase)
 
     def stop_reason(self, reason: str) -> None:
         """Set why the trainer stops; `finished` means the curriculum ended."""
@@ -166,11 +182,18 @@ def current_phase(folder: Path, now: float) -> dict[str, Any] | None:
     }
 
 
-def phase_text(phase: dict[str, Any]) -> str:
-    """The phase in words, for a stage's page header and the overview."""
+def _elapsed(seconds: float) -> str:
+    whole = max(int(seconds), 0)
+    return f"{whole} s" if whole < 60 else f"{whole // 60} min {whole % 60:02d} s"
+
+
+def phase_text(phase: dict[str, Any], now: float | None = None) -> str:
+    """The phase in words, for a stage's page header and the overview. A setup also says how long it has run,
+    counted from `now` (the time the page is made)."""
     kind = phase["phase"]
     if kind == "setup":
-        return f"setting up (after {phase['part']})" if phase["part"] else "setting up"
+        text = f"setting up (after {phase['part']})" if phase["part"] else "setting up"
+        return text if now is None else f"{text}, {_elapsed(now - phase['started_at'])}"
     if kind == "exam":
         return f"exam at checkpoint {phase['step']}"
     return PHASE_WORDS[kind]

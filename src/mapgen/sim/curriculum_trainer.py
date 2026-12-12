@@ -484,6 +484,13 @@ class CurriculumTrainer:
         if self.heartbeat is not None:
             self.heartbeat.set_phase(decl.name, phase, step, part)
 
+    def _stop_if_asked(self, decl: StageDeclaration, step: int) -> None:
+        """End the run at this checkpoint when a stop was requested or the checkpoint limit is reached."""
+        limit = self.stop_after_checkpoints
+        if self.stop.is_set() or (limit is not None and self._saved >= limit):
+            self._phase(decl, "stopping", step)
+            raise _Stopped
+
     def _log_timing(self, decl: StageDeclaration, step: int, phase: str, **parts: float | str) -> None:
         """Append the seconds of each part of a checkpoint (`phase` "checkpoint") or of the steps right after it
         (`after_checkpoint`) to `timing.jsonl`, when the run logs steps. The readers of the logged steps skip them."""
@@ -710,9 +717,7 @@ class CurriculumTrainer:
                 return self._ended(env, result, step)
             self._after_checkpoint = True
             self._saved += 1
-            limit = self.stop_after_checkpoints
-            if self.stop.is_set() or (limit is not None and self._saved >= limit):
-                raise _Stopped
+            self._stop_if_asked(decl, step)
 
     def _at_cap(self, decl: StageDeclaration, entry: dict[str, Any], local: int) -> bool:
         """Whether the stage is at its cap, or a request to end it is waiting and this step is a checkpoint."""
