@@ -964,9 +964,24 @@ Not read yet: what the engine's curve lookup does when the imported weapon and t
 
 `CINSWeapon::FindMuzzle` (`0x2f8120`) gives the start and the direction of the bullets. It asks `CINSPlayer::ShouldUseEyeDataForMuzzleData` (`0x288bb0`). That function is true when a virtual function of the player at `0x7b0` is true, or when the player has no active weapon. Then the bullets start at the eye and go along the eye angles, with the lean and the aim punch (`CINSPlayer::CalculateMuzzleEyeData`, `0x290ab0`). Otherwise the bullets use `CINSPlayer::GetMuzzle` (`0x288bf0`). It returns a position and angles that `CPlayerMove::RunCommand` copies from the user command at each command (`0x56440b` to `0x564438`, user command offsets `0x70` to `0x84`). So the client of a person chooses the direction of the bullets. The spread of the server comes on top of that direction. The server uses `CINSPlayer::GetFreeaimAngles` only to throw grenades and to find a blocked weapon. It does not use it for bullets.
 
+#### What moves a puppet's bullets
+
+The plugin builds each command of a puppet. In each game frame it writes the view that the puppet holds into the aim direction and into the muzzle angles (offset `0x70`). It leaves the free-aim angles (`0x64`) and the muzzle position (`0x7c`) at zero (see [Fire direction](../dev/puppet-protocol.md#fire-direction)). So the bullets of a puppet leave along its own view, from its eye: a zero muzzle position is too far from the eye, and `FindMuzzle` then uses the eye position (`0x2f81d9` to `0x2f8254`).
+
+- **Read:** the free-aim angles reach only the player. `CPlayerMove::RunCommand` copies them from the command to the player (`0x564748`). The server reads them back with `CINSPlayer::GetFreeaimAngles` only in `ThrowGrenade` and `CheckWeaponCollision`, not for bullets. The `freeaim_*` keys feed only `IsFreeAimEnabled` on the server.
+- **Read:** no shot uses the server's sway angle. `SimulateBreathing` writes it to the player (`0x1be8`), and only `GetBreathingAdjust` reads it (see "How sway moves a shot" below). Whether a puppet's impacts follow the sway is not measured yet.
+- **Not verified:** that the client computes the free aim, the weapon sway and the weapon bob, and sends them in the muzzle angles. The client library was not read (the Windows library has no symbols). It is the only path left for them, because the server does not compute them for a shot.
+
+A puppet has no client, and the plugin fills the muzzle angles with the plain view. So none of these three effects moves its bullets. They would explain why a person who fires from the hip while moving misses more. They apply to persons, not to puppets. Whether puppets copy them is a design question for the owner.
+
+On the server, these paths change the bullets of every shooter, puppets included:
+
+- The spread factor: 1 in stock play (see above).
+- The recoil scale factors of `CINSWeapon::CreateRecoil` (see [The scale factors](#the-scale-factors)). They scale the kick, and so the aim punch, which moves the next rounds. `recoil_ironsight_frac` is 0.6 for `weapon_m4a1` in stock play (from `base_weapon.theater`, in the kit values). It applies only in iron sights, and a puppet never raises its sights. The ten `Recoil*FracByWeight` curves are in the weapon's `recoil` block (`weaponDefinition_t::InitFromKV`, `0x2d323d` to `0x2d330c`). The theater report reads them from schema 6. Their stock values are not known yet. `RecoilMoveFracByWeight` scales the recoil by speed, and the stance curves scale it by stance.
+
 #### What the read did not settle
 
-- The stock theater sets none of the spread or spray keys and none of the six curves. The operator read the stock report of schema 4, which reads them. So in stock play every factor is 1. The spread does not change with stance, speed, iron sights, lean, bipod, jump or recoil. The TUG 3.9 theater (`theaters/vendor/tug-scripts-3.9` in the tug2 repository) also sets none of them.
+- The stock theater sets none of the spread or spray keys and none of the six curves. The operator read the stock report of schema 4, which reads them. So in stock play the spread factors are 1. Accuracy can still change with stance, speed and iron sights in other ways: see [What moves a puppet's bullets](#what-moves-a-puppets-bullets). The TUG 3.9 theater (`theaters/vendor/tug-scripts-3.9` in the tug2 repository) also sets none of them.
 - Whether a bot (a puppet) counts as first person for step 7. `InFirstPerson` reads a flag of the player at offset `0xf98` and `CINSPlayer::OverrideThirdPersonView`. With the default third-person keys (1), this does not change the result.
 - The two weapon fields that give the first seed of the pellet draws.
 

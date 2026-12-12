@@ -49,7 +49,7 @@ from srctools.vpk import VPK
 
 from mapgen.analyze.output import dumps
 
-SCHEMA_VERSION: Final = 5
+SCHEMA_VERSION: Final = 6
 VPK_NAME: Final = "insurgency_misc_dir.vpk"
 THEATER_DIR: Final = "scripts/theaters/"
 MAX_BASE_DEPTH: Final = 8
@@ -286,6 +286,16 @@ WEAPON_FIELDS: Final = (
     "ballistics/maxrange",
     "ballistics/firemodes/*",
     "recoil/*",
+    "recoil/recoilbasefracbyweight/*",
+    "recoil/recoilironsightfracbyweight/*",
+    "recoil/recoilbipodfracbyweight/*",
+    "recoil/recoilleanfracbyweight/*",
+    "recoil/recoilmovefracbyweight/*",
+    "recoil/recoilstandfracbyweight/*",
+    "recoil/recoilcrouchfracbyweight/*",
+    "recoil/recoilpronefracbyweight/*",
+    "recoil/recoillowstaminafracbyweight/*",
+    "recoil/recoilmaxfracbyweight/*",
     "sway/*",
     "optics/*",
     "optics_fov_override/*",
