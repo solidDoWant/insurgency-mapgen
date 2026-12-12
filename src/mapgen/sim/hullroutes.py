@@ -27,6 +27,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, replace
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Final
 
@@ -625,6 +626,17 @@ def _apply_links(sim: SimMap, blocked: frozenset[tuple[int, int]]) -> SimMap:
         logger.warning(
             "%s stage %d: no walk the hull passes leads from the attacker spawn to the objective", sim.map_name, stage
         )
+        areas = {a.id: a for a in sim.areas}
+        for source, target in cut_off_gaps(checked, stage):
+            logger.warning(
+                "%s stage %d: the shortest walk to the objective needs the blocked link %d %s -> %d %s",
+                sim.map_name,
+                stage,
+                source,
+                tuple(round(c, 1) for c in areas[source].center),
+                target,
+                tuple(round(c, 1) for c in areas[target].center),
+            )
     return checked
 
 
@@ -906,10 +918,39 @@ def cut_off_stages(sim: SimMap) -> list[int]:
     return out
 
 
+def cut_off_gaps(sim: SimMap, stage: int) -> list[tuple[int, int]]:
+    """The links the hull blocks that the shortest walk from a spawn area of `stage` to an objective area crosses,
+    in walk order, where a blocked link costs a whole unit and any other link almost nothing: the fewest gaps to
+    close to give the stage a walk. Empty when the stage has no spawn or objective, or no walk over the nav
+    links at all."""
+    spec = sim.stages[stage]
+    if spec.attacker_spawn is None:
+        return []
+    full = replace(sim, blocked_links=frozenset()).graph("human")
+    spawns = [a for a in spec.attacker_spawn.nav_areas if a in full]
+    goals = [a for a in spec.objective_areas if a in full]
+    if not spawns or not goals:
+        return []
+    source, sink = -1, -2  # area ids are never negative
+    for a in spawns:
+        full.add_edge(source, a, weight=0.0)
+    for a in goals:
+        full.add_edge(a, sink, weight=0.0)
+    for a, b in full.edges:
+        if "weight" not in full.edges[a, b]:
+            full.edges[a, b]["weight"] = 1.0 if (a, b) in sim.blocked_links else 1e-3
+    try:
+        path = nx.dijkstra_path(full, source, sink, weight="weight")
+    except nx.NetworkXNoPath:
+        return []
+    return [(a, b) for a, b in pairwise(path) if (a, b) in sim.blocked_links]
+
+
 __all__ = [
     "SCHEMA_NAME",
     "SCHEMA_VERSION",
     "blocked_links",
+    "cut_off_gaps",
     "cut_off_stages",
     "hull_links_path",
     "passable_links",
