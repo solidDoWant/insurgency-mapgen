@@ -84,8 +84,8 @@ def run_league_training(  # noqa: PLR0917
 
     A run that restarts passes the `league` it saved, the first iteration still to play (`start`) and the parameters of
     the checkpoints in its pool (`checkpoint_params`). `after_iteration(iteration, checkpoint_params)` runs at the end
-    of every iteration, once the league is up to date, so a caller can save what it needs to restart. `stop` is checked before each iteration: once set, the run
-    returns with the iterations played so far."""
+    of every iteration, once the league is up to date, so a caller can save what it needs to restart.
+    `stop` is checked before each iteration: once set, the run returns with the iterations played so far."""
     if iterations < 1 or episodes_per_iteration < 1 or checkpoint_every < 1:
         raise LeagueError("iterations, episodes_per_iteration and checkpoint_every must each be at least 1")
     frozen: dict[str, PolicyFactory] = dict(members)

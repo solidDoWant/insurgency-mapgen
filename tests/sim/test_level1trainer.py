@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import functools
 import json
-import os
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -288,10 +287,10 @@ def test_a_write_that_fails_leaves_the_old_file_whole(tmp_path: Path, monkeypatc
     target = tmp_path / "checkpoints" / "x.msgpack"
     write_atomic(target, b"old")
 
-    def broken(*_args: Any) -> None:
+    def broken(*_args: Any, **_kwargs: Any) -> None:
         raise OSError("disk gone")
 
-    monkeypatch.setattr(os, "replace", broken)
+    monkeypatch.setattr(Path, "replace", broken)
     with pytest.raises(OSError, match="disk gone"):
         write_atomic(target, b"new content")
     assert target.read_bytes() == b"old"
