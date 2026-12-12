@@ -343,6 +343,8 @@ class Level0Config:
         return tuple(held)
 
     def _check_gun(self) -> None:
+        if self.aim_group not in bullet_damage.HIT_GROUPS:
+            raise Level0EnvError(f"aim_group must be one of {list(bullet_damage.HIT_GROUPS)}, not {self.aim_group!r}")
         if self.guns not in level0guns.GUN_MODES:
             raise Level0EnvError(f"guns must be one of {list(level0guns.GUN_MODES)}, not {self.guns!r}")
         if not 0.0 <= self.start_rounds <= 1.0:
@@ -1445,6 +1447,13 @@ def _step_one(
     obs = jax.tree.map(lambda frozen, moved: jnp.where(over, frozen, moved), _observe(new, False), obs)
     ended = new.reached & new.ends_at_goal
     info = info._replace(reached=new.reached, goal_done=ended)
+    if info.damage is not None:
+        # An episode that is over records no more damage, rounds or kills: the frozen health says if the target died.
+        info = info._replace(
+            damage=jnp.where(over, 0.0, info.damage),
+            rounds=jnp.where(over, 0.0, info.rounds),
+            killed=new.target_health <= 0.0,
+        )
     return new, obs, jnp.where(over, 0.0, reward), done | ended, info
 
 

@@ -7,10 +7,20 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from mapgen.sim import aimexam, bullet_damage, shootexam
 from mapgen.sim.jaxmotor import IntentArrays
-from mapgen.sim.level0env import Level0Config, Observation, kill_scores, reset, rollout, scripted_policy, step
+from mapgen.sim.level0env import (
+    Level0Config,
+    Level0EnvError,
+    Observation,
+    kill_scores,
+    reset,
+    rollout,
+    scripted_policy,
+    step,
+)
 from mapgen.sim.level0exam import SETTINGS
 from tests.sim.test_level0_target_health import GUN, NO_ERROR, STEPS
 
@@ -126,8 +136,36 @@ def test_the_aim_exam_kill_rules_pass_a_faster_more_efficient_policy_and_fail_a_
         per_kind(2.0 + aimexam.KILL_TIME_MARGIN, 30.0 - aimexam.DAMAGE_MARGIN), bench, aimexam.KINDS
     )
     assert all(exactly["kills_fast"].values())
+    assert all(exactly["damage_per_round"].values())
     assert aimexam.kill_rules(bench_without_kill(), bench_without_kill(), aimexam.KINDS) == {}
 
 
 def bench_without_kill() -> dict[str, Any]:
     return {k: {s: {"time_to_first_hit": 1.0} for s in SETTINGS} for k in aimexam.KINDS}
+
+
+def test_an_unknown_aim_group_is_a_config_error() -> None:
+    with pytest.raises(Level0EnvError, match="aim_group"):
+        _config(aim_group="elbow")
+
+
+def _always_fires(obs: Observation, key: jax.Array) -> IntentArrays:
+    return scripted_policy(obs, key)._replace(fire=jnp.ones(obs.time.shape[0], jnp.bool_))
+
+
+def test_a_goal_frozen_episode_records_no_more_damage_rounds_or_kills() -> None:
+    config = _config(
+        episode_seconds=4.0, reward_weights={"path_error": 0.0, "hit": 1.0, "goal": 1.0}, aim_group="head", guns="aim"
+    )
+    info = rollout(jax.random.key(3), config, _always_fires).info
+    done = np.asarray(info.goal_done)
+    after = np.cumsum(done, axis=0) > 0
+    after[np.argmax(done, axis=0), np.arange(done.shape[1])] = False
+    after &= done.any(axis=0)
+    assert after.any()
+    assert np.asarray(info.rounds)[after].sum() == 0.0
+    assert np.asarray(info.damage)[after].sum() == 0.0
+    killed = np.asarray(info.killed)
+    for episode in np.nonzero(done.any(axis=0))[0]:
+        end = int(np.argmax(done[:, episode]))
+        assert (killed[end:, episode] == killed[end, episode]).all()
