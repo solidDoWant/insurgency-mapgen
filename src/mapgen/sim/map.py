@@ -67,6 +67,7 @@ from mapgen.model.navgraph import (
     LADDER_SPEED,
     area_center,
     build_nav_graph,
+    nav_ladder_edges,
 )
 from mapgen.model.objectives import VERTICAL_TOLERANCE, ObjectiveGraph, SpawnZone, build_objective_graph
 from mapgen.sim import walks
@@ -747,6 +748,24 @@ def visibility_matrix(area_ids: Iterable[int], sees: Mapping[int, Iterable[int]]
     return np.packbits(rows, axis=1) if order else np.zeros((0, 0), dtype=np.uint8)
 
 
+def _ladders_over_deadly_drops(
+    edges: tuple[SimEdge, ...], areas: Sequence[SimArea], ladders: Mapping[tuple[int, int], tuple[float, float, str]]
+) -> tuple[SimEdge, ...]:
+    """`edges`, with the nav ladder's edge in place of a drop between the same two areas that kills a player.
+
+    The nav graph keeps the quicker of a ladder and a connection, and a fall is quicker than the climb down; but a
+    fall of `FATAL_DROP` or more is no route (the hull rule leaves it out), so the ladder is the way down."""
+    from mapgen.sim.hullfield import FATAL_DROP  # noqa: PLC0415 - hullfield builds on JAX
+
+    height = {a.id: a.center[2] for a in areas}
+    out = []
+    for e in edges:
+        ladder = ladders.get((e.source, e.target))
+        deadly = e.kind == "drop" and height[e.source] - height[e.target] >= FATAL_DROP
+        out.append(SimEdge(e.source, e.target, ladder[0], ladder[1], "ladder") if ladder and deadly else e)
+    return tuple(out)
+
+
 def sim_map_from_parts(
     name: str, nav: NavMesh, objectives: ObjectiveGraph, bsp_path: Path | None = None, nav_sha256: str | None = None
 ) -> SimMap:
@@ -756,9 +775,13 @@ def sim_map_from_parts(
         SimArea(a.id, area_center(a), a.attributes, a.corners, nav.place_name(a))
         for a in sorted(nav.areas, key=lambda a: a.id)
     )
-    edges = tuple(
-        SimEdge(s, t, data["distance"], data["time"], data["kind"])
-        for s, t, data in sorted(graph.edges(data=True), key=lambda e: (e[0], e[1]))
+    edges = _ladders_over_deadly_drops(
+        tuple(
+            SimEdge(s, t, data["distance"], data["time"], data["kind"])
+            for s, t, data in sorted(graph.edges(data=True), key=lambda e: (e[0], e[1]))
+        ),
+        areas,
+        nav_ladder_edges(nav, area_speed),
     )
     stages = tuple(
         SimStage(
