@@ -1985,11 +1985,11 @@ class Trainer:
     @staticmethod
     def _reached_by_limit(played: level0env.Rollout) -> np.ndarray:
         """Whether each episode reached its goal by its own last scored step (its step limit, when it has one)."""
-        reached = np.asarray(played.info.reached).astype(bool)  # steps x episodes
+        reached: np.ndarray = np.asarray(played.info.reached, dtype=bool)  # steps x episodes
         if played.lengths is None:
-            return reached[-1]
+            return np.asarray(reached[-1], dtype=bool)
         last = np.clip(np.asarray(played.lengths, np.int64) - 1, 0, reached.shape[0] - 1)
-        return reached[last, np.arange(reached.shape[1])]
+        return np.asarray(reached[last, np.arange(reached.shape[1])], dtype=bool)
 
     def _write_light(self, state: _State, played: level0env.Rollout) -> None:
         """One light record per exam episode: the seed, the action code of each bot at each tick and the
