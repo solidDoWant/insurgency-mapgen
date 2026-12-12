@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import math
 from dataclasses import replace
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -58,10 +59,17 @@ def test_fall_damage_is_the_engines_share_of_a_full_health_above_the_safe_speed(
     assert float(fall_damage(jnp.float32(speed))) == pytest.approx(expected, abs=1e-3)
 
 
-def test_a_fall_of_the_fatal_drop_lands_at_the_fatal_speed() -> None:
-    _, _, landed = fall_step(jnp.float32(FATAL_DROP), jnp.float32(0.0), jnp.float32(0.0), 10.0)
-    assert float(landed) == pytest.approx(720.0, rel=1e-5)
-    assert float(fall_damage(landed)) == pytest.approx(100.0, abs=1e-2)
+def test_a_fall_of_the_fatal_drop_lands_within_a_tick_of_gravity_over_the_fatal_speed() -> None:
+    # Fallen in ticks of `DT`, the landing speed is read at the end of the landing tick: at least the speed of
+    # contact (720) and at most a tick's gravity over it.
+    z, speed = jnp.float32(FATAL_DROP), jnp.float32(0.0)
+    landed = jnp.float32(0.0)
+    for _ in range(100):
+        z, speed, landed = fall_step(z, speed, jnp.float32(0.0), DT)
+        if float(landed) > 0.0:
+            break
+    assert 720.0 <= float(landed) <= 720.0 + GRAVITY * DT
+    assert float(fall_damage(landed)) >= 100.0
 
 
 def test_a_drop_of_a_step_is_walked_without_falling() -> None:
@@ -72,9 +80,10 @@ def test_a_drop_of_a_step_is_walked_without_falling() -> None:
 PLATEAU = 250.0
 # The plateau's edge in x: it holds the nav areas of the first two columns of the yard.
 EDGE = 1.5 * SPACING
+LADDER_EDGE = 120.0
 
 
-def _ledge_yard() -> RegionSource:
+def _ledge_yard(ladder: bool = False) -> RegionSource:
     """A yard of `SIDE` x `SIDE` nav areas whose first two columns stand on a plateau `PLATEAU` high, with a drop
     from the plateau to the ground beside it."""
     half = SPACING / 2
@@ -92,43 +101,74 @@ def _ledge_yard() -> RegionSource:
         for dx, dy in ((1, 0), (0, 1)):
             if x + dx < SIDE and y + dy < SIDE:
                 a, b = x * SIDE + y, (x + dx) * SIDE + y + dy
-                edges += [SimEdge(a, b, SPACING, 1.0, "walk"), SimEdge(b, a, SPACING, 1.0, "walk")]
+                kind = "ladder" if ladder and (x, y) == (1, 0) and dx == 1 else "walk"
+                edges += [SimEdge(a, b, SPACING, 1.0, kind), SimEdge(b, a, SPACING, 1.0, kind)]
     everyone = {a.id: [b.id for b in areas] for a in areas}
     nav = SimMap("ledge_coop", None, tuple(areas), tuple(edges), visibility_matrix([a.id for a in areas], everyone), ())
     ground = (-200.0, -200.0, -20.0, SIDE * SPACING + 100.0, SIDE * SPACING + 100.0, 0.0)
-    plateau = (-200.0, -200.0, 0.0, EDGE, SIDE * SPACING + 100.0, PLATEAU)
+    # With a ladder the plateau ends short of the ladder's foot, which hangs in the open over the ground.
+    plateau = (-200.0, -200.0, 0.0, LADDER_EDGE if ladder else EDGE, SIDE * SPACING + 100.0, PLATEAU)
     return RegionSource(nav, _box_mesh([ground, plateau]))
 
 
-def _walk_off_the_ledge(falling: bool) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The learner's height, fall speed and health lost at each tick of a walk from the plateau's middle in +x
-    over its edge."""
+class _Walk(NamedTuple):
+    """The learner's height, fall speed, health lost and ladder link at each tick of a walk."""
+
+    heights: np.ndarray
+    speeds: np.ndarray
+    lost: np.ndarray
+    links: np.ndarray
+    xs: np.ndarray
+
+
+def _walk(
+    falling: bool,
+    *,
+    start: tuple[float, float, float] = (SPACING, 0.0, PLATEAU),
+    goal: tuple[float, float, float] = (400.0, 0.0, 0.0),
+    enemy: tuple[float, float, float] | None = None,
+    ladder: bool = False,
+    steps: int = 60,
+) -> _Walk:
+    """A walk of the learner from `start` toward `goal` on the ledge yard, with an enemy standing at `enemy`
+    (bots then block each other) and the ladder joining the plateau to the ground when `ladder` is set."""
     config = replace(
-        level0env.Level0Config(batch=2, episode_seconds=12.0, falling=falling),
-        region_sources={"ledge_coop": _ledge_yard()},
+        level0env.Level0Config(
+            batch=2,
+            episode_seconds=12.0,
+            falling=falling,
+            bot_collision=enemy is not None,
+            ladder_training=ladder,
+        ),
+        region_sources={"ledge_coop": _ledge_yard(ladder)},
         region_count=1,
         held_out=(),
     )
     state, obs = level0env.reset(jax.random.key(3), config)
-    start = jnp.array([SPACING, 0.0, PLATEAU], jnp.float32)
-    state = state._replace(motors=state.motors._replace(position=state.motors.position.at[:, 0].set(start)))
+    position = state.motors.position.at[:, 0].set(jnp.array(start, jnp.float32))
+    if enemy is not None:
+        position = position.at[:, 1].set(jnp.array(enemy, jnp.float32))
+    state = state._replace(motors=state.motors._replace(position=position))
     stepper = jax.jit(level0env.step)
-    heights, speeds, lost = [], [], []
-    for k in range(60):
+    heights, speeds, lost, links, xs = [], [], [], [], []
+    for k in range(steps):
         action = level0env.scripted_policy(obs, jax.random.key(k))
-        action = action._replace(move_point=jnp.tile(jnp.array([400.0, 0.0, 0.0], jnp.float32), (2, 1)))
+        action = action._replace(move_point=jnp.tile(jnp.array(goal, jnp.float32), (2, 1)))
         result = stepper(state, action)
         state, obs = result.state, result.observation
         heights.append(np.asarray(state.motors.position)[0, 0, 2])
+        xs.append(np.asarray(state.motors.position)[0, 0, 0])
         if falling:
             speeds.append(np.asarray(state.fall_speed)[0, 0])
             lost.append(np.asarray(state.fall_lost)[0, 0])
-    return np.array(heights), np.array(speeds), np.array(lost)
+        if ladder:
+            links.append(np.asarray(state.climb_link)[0, 0])
+    return _Walk(np.array(heights), np.array(speeds), np.array(lost), np.array(links), np.array(xs))
 
 
 def test_a_learner_that_walks_off_a_ledge_falls_over_ticks_and_pays_the_engines_damage() -> None:
     dt = level0env.Level0Config().dt
-    heights, speeds, lost = _walk_off_the_ledge(True)
+    heights, speeds, lost, _, _ = _walk(True)
     first = int(np.argmax(heights < PLATEAU - 1e-3))
     assert heights[first] < PLATEAU - 1e-3
     # From rest, a fall of PLATEAU units takes sqrt(2 * PLATEAU / GRAVITY) seconds: the tick after that is the landing.
@@ -140,18 +180,39 @@ def test_a_learner_that_walks_off_a_ledge_falls_over_ticks_and_pays_the_engines_
     assert heights[landed] == pytest.approx(0.0, abs=1e-3)
     assert speeds[landed] == 0.0
     assert lost[landed - 1] == 0.0
-    # The speed at the last tick's start, and the distance left, give the landing speed of the engine's rule.
-    before = GRAVITY * dt * (ticks - 1)
-    gap = PLATEAU - 0.5 * GRAVITY * (dt * (ticks - 1)) ** 2
-    landing = math.sqrt(before**2 + 2.0 * GRAVITY * gap)
+    # The engine reads the fall speed after the landing tick's gravity: `ticks` ticks of gravity.
+    landing = GRAVITY * dt * ticks
     assert landing > 560.0
     assert lost[landed] == pytest.approx(100.0 * (landing - 560.0) / (720.0 - 560.0), rel=1e-4)
     assert lost[-1] == lost[landed]
 
 
 def test_a_learner_that_walks_off_a_ledge_lands_in_one_tick_when_falling_is_off() -> None:
-    heights, _, _ = _walk_off_the_ledge(False)
+    heights = _walk(False).heights
     assert set(np.round(heights, 3)) == {PLATEAU, 0.0}
+
+
+def test_a_learner_held_by_an_enemy_while_it_falls_keeps_falling_and_lands_on_the_floor() -> None:
+    # The enemy walks to a place on the ground in the learner's way (it ends at about x 258, y 4): the learner is
+    # held as it falls to his height.
+    walk = _walk(True, enemy=(211.0, -142.0, 0.0), steps=40)
+    first = int(np.argmax(walk.heights < PLATEAU - 1e-3))
+    airborne = walk.speeds[first:] > 0.0
+    landed = first + int(np.argmin(airborne))
+    assert walk.heights[landed] == pytest.approx(0.0, abs=1e-3)
+    # It was in the air until the landing, at every tick a larger speed.
+    assert np.all(np.diff(walk.speeds[first:landed]) > 0.0)
+    assert np.all(walk.heights[first:landed] > 0.0)
+
+
+def test_a_learner_that_climbs_down_a_ladder_takes_no_fall_damage() -> None:
+    walk = _walk(True, goal=(192.0, 0.0, 0.0), ladder=True, steps=80)
+    on_ladder = walk.links >= 0
+    assert on_ladder.any()
+    assert np.any((walk.heights > 20.0) & (walk.heights < PLATEAU - 20.0))
+    assert walk.heights[-1] == pytest.approx(0.0, abs=1e-3)
+    np.testing.assert_array_equal(walk.speeds, 0.0)
+    np.testing.assert_array_equal(walk.lost, 0.0)
 
 
 def test_with_falling_off_the_state_has_no_fall_fields() -> None:

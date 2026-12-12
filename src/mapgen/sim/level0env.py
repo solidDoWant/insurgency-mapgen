@@ -1790,6 +1790,45 @@ def _play_step(
     )
 
 
+def _falls(
+    state: Level0State, motion: _Motion, positions: jax.Array, climbs: tuple[jax.Array, jax.Array] | None
+) -> tuple[jax.Array, tuple[jax.Array, jax.Array]]:
+    """`positions` (batch x 2 x 3, where the mover and the ladders put the bots) with the bots that walked off a
+    ledge in the air (`hullfield.fall_step`), and the new fall speed and health lost of each bot.
+
+    A bot with no hull field, a parked target, a bot of an ended episode and a bot on a ladder (this step or the
+    last) is not in the air. With `bot_collision` a bot held by an enemy comes back at its start, and in the
+    air that start is not the floor: the floor is read again under the bot's place, so it keeps falling."""
+    before = jnp.stack([motion.before.position, state.motors.position[:, TARGET]], axis=1)
+    floor = positions[..., 2]
+    if state.bot_collision is not None:
+        crouched = jnp.stack([motion.applied.crouch, motion.crouch], axis=1).reshape(-1)
+        heights = jnp.where(crouched, hullfield.STANCE_HEIGHTS[1], hullfield.STANCE_HEIGHTS[0])
+        batch = positions.shape[0]
+        there = positions.reshape(-1, 3)
+        floor = hullfield.hull_moves(
+            state.hull_heights,
+            None,
+            jnp.repeat(state.map_id, 2),
+            jnp.repeat(state.hull_origin, 2, axis=0),
+            there,
+            there,
+            heights,
+            jnp.zeros(there.shape[0], jnp.bool_),
+        ).reshape(batch, 2, 3)[..., 2]
+    height, speed, landed = hullfield.fall_step(before[..., 2], state.fall_speed, floor, state.dt[:, None])
+    grounded = ~state.has_hull[:, None] | ~jnp.stack([jnp.ones_like(state.has_target), state.has_target], axis=1)
+    grounded = grounded | _over(state)[:, None]
+    if state.climb_link is not None:
+        grounded = grounded | (state.climb_link >= 0)
+        if climbs is not None:
+            grounded = grounded | (climbs[0] >= 0)
+    held = jnp.where(grounded, positions[..., 2], height)
+    speed = jnp.where(grounded, 0.0, speed)
+    landed = jnp.where(grounded, 0.0, landed)
+    return positions.at[..., 2].set(held), (speed, state.fall_lost + hullfield.fall_damage(landed))
+
+
 @jax.jit
 def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
     motion = jax.vmap(_motor_phase, in_axes=(EPISODE_AXES, 0))(state, action)
@@ -1802,20 +1841,6 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
     positions = jax.lax.cond(
         targets, lambda: _ground_batch(state, motion, True), lambda: _ground_batch(state, motion, False)
     )
-
-    fall: tuple[jax.Array, jax.Array] | None = None
-    if state.fall_speed is not None:
-        before = jnp.stack([motion.before.position, state.motors.position[:, TARGET]], axis=1)
-        height, speed, landed = hullfield.fall_step(
-            before[..., 2], state.fall_speed, positions[..., 2], state.dt[:, None]
-        )
-        # A bot with no hull field, a parked target or an ended episode is not in the air.
-        on_ground_bot = ~state.has_hull[:, None] | ~jnp.stack([jnp.ones_like(state.has_target), state.has_target], 1)
-        on_ground_bot = on_ground_bot | _over(state)[:, None]
-        positions = positions.at[..., 2].set(jnp.where(on_ground_bot, positions[..., 2], height))
-        speed = jnp.where(on_ground_bot, 0.0, speed)
-        landed = jnp.where(on_ground_bot, 0.0, landed)
-        fall = (speed, state.fall_lost + hullfield.fall_damage(landed))
 
     def sight() -> jax.Array:
         def one(s: Level0State, at: jax.Array) -> jax.Array:
@@ -1835,6 +1860,9 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
             state, positions, heading, going
         )
         climbs = (link, time)
+    fall: tuple[jax.Array, jax.Array] | None = None
+    if state.fall_speed is not None:
+        positions, fall = _falls(state, motion, positions, climbs)
     seen = jax.lax.cond(targets, sight, lambda: jnp.zeros(positions.shape[0], jnp.bool_))
     new, obs, reward, done, info = jax.vmap(
         _step_one, in_axes=(EPISODE_AXES, 0, 0, 0, None), out_axes=(EPISODE_AXES, 0, 0, 0, 0)
