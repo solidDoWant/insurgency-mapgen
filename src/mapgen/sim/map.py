@@ -316,14 +316,14 @@ class SimMap:
 
     def usable_edges(self, movement: Movement) -> list[tuple[int, SimEdge]]:
         """The edges a player of the movement class uses, with their index into `edges`: none of the
-        `blocked_links`."""
+        `blocked_links`; a ladder edge is never blocked, as the hull does not walk it)."""
         if movement not in MOVEMENT_CLASSES:
             raise SimMapError(f"movement class {movement!r} is not one of {list(MOVEMENT_CLASSES)}")
         blocked = self.blocked_links
         return [
             (i, e)
             for i, e in enumerate(self.edges)
-            if (movement == "human" or e.stock_bots) and (e.source, e.target) not in blocked
+            if (movement == "human" or e.stock_bots) and (e.kind == "ladder" or (e.source, e.target) not in blocked)
         ]
 
     def graph(self, movement: Movement = "human") -> nx.DiGraph[int]:
