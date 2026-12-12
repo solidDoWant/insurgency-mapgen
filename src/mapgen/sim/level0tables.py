@@ -12,7 +12,7 @@ import jax
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import hullfield, hullroutes
+from mapgen.sim import hullfield, hullroutes, lowcover
 from mapgen.sim.curriculum import TERRAIN_KINDS
 from mapgen.sim.micromaps import MicroMap
 from mapgen.sim.regions import LINK_SAMPLES, SIGHT_GRID, Region, RegionSource
@@ -72,7 +72,9 @@ def table_shape(config: Level0Config) -> tuple[int, int]:
 
 def hull_cells(config: Level0Config) -> tuple[int, int]:
     """The cells along x and y each map's hull field of the configuration is padded to."""
-    floors = _hull_arrays(config.maps(), config.region_sources, config.honour_no_hull, config.min_hull_cells)[0]
+    floors = _hull_arrays(
+        config.maps(), config.region_sources, config.honour_no_hull, config.min_hull_cells, config.low_cover
+    )[0]
     return floors.shape[1], floors.shape[2]
 
 
@@ -117,7 +119,7 @@ def _map_arrays(maps: tuple[MicroMap | Region, ...], areas: int, degree: int) ->
 
 
 # The hull fields built in this process, by region name: a field depends only on the region and its mesh.
-_FIELDS: dict[tuple[str, tuple[int, ...], bool], hullfield.HullField] = {}
+_FIELDS: dict[tuple[Any, ...], hullfield.HullField] = {}
 # The gathered triangles of the last mesh of each stock map, with the mesh they were gathered from.
 _TRIANGLES: dict[tuple[str, bool], tuple[object, hullfield.MeshTriangles]] = {}
 
@@ -137,6 +139,7 @@ def _hull_arrays(
     sources: Mapping[str, RegionSource] | None,
     honour_no_hull: bool = False,
     min_cells: tuple[int, int] | None = None,
+    low_cover: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """For each map, its hull field padded to the largest (floors -inf past its end), its corner, and whether
     it has one: a region whose source has a collision mesh does, a micro-map does not."""
@@ -146,7 +149,8 @@ def _hull_arrays(
         if mesh is None or not isinstance(m, Region) or m.bounds is None:
             fields.append(None)
             continue
-        if (m.name, m.area_ids, honour_no_hull) not in _FIELDS:
+        key = (m.name, m.area_ids, honour_no_hull) if not low_cover else (m.name, m.area_ids, honour_no_hull, "cover")
+        if key not in _FIELDS:
             box = np.concatenate([m.bounds[:, :2].min(axis=0), m.bounds[:, 2:].max(axis=0)]).astype(np.float64)
             box += np.array([-1.0, -1.0, 1.0, 1.0]) * hullfield.PAD
             span = (float(m.centers[:, 2].min()) - hullfield.PAD * 4, float(m.centers[:, 2].max()) + hullfield.PAD * 4)
@@ -154,8 +158,10 @@ def _hull_arrays(
             # caller is being traced.
             with jax.ensure_compile_time_eval():
                 triangles = _triangles(m.map_name, mesh, honour_no_hull)
-                _FIELDS[m.name, m.area_ids, honour_no_hull] = hullfield.build_field(triangles, box, span)
-        fields.append(_FIELDS[m.name, m.area_ids, honour_no_hull])
+                if low_cover:
+                    triangles = lowcover.with_cover(triangles, lowcover.cover_boxes(m))
+                _FIELDS[key] = hullfield.build_field(triangles, box, span)
+        fields.append(_FIELDS[key])
     nx = max([f.floors.shape[0] for f in fields if f is not None], default=1)
     ny = max([f.floors.shape[1] for f in fields if f is not None], default=1)
     if min_cells is not None:
@@ -173,7 +179,7 @@ def _hull_arrays(
 
 
 # The nav links a standing hull passes on each region's field, by region name and its areas (area x neighbour slot).
-_PASSABLE: dict[tuple[str, tuple[int, ...]], np.ndarray] = {}
+_PASSABLE: dict[tuple[str, tuple[int, ...], bool], np.ndarray] = {}
 
 
 def route_links(
@@ -182,6 +188,7 @@ def route_links(
     hulls: tuple[np.ndarray, ...],
     *,
     ladders: bool = False,
+    low_cover: bool = False,
 ) -> np.ndarray:
     """`neighbors` with the links a route may take: on a map with a hull field (`hulls`, from `_hull_arrays`),
     only the links `hullroutes.passable_links` keeps; the others become -1. A route needs the motor to follow it, and
@@ -193,7 +200,7 @@ def route_links(
         if not has[i]:
             continue
         ladder = _ladder_slots(m, out.shape[2]) if ladders else None
-        key = (m.name, tuple(getattr(m, "area_ids", ())))
+        key = (m.name, tuple(getattr(m, "area_ids", ())), low_cover)
         if key not in _PASSABLE:
             # The table depends only on the region and its field, so it is computed on the host even when
             # the caller is being traced.
@@ -325,15 +332,18 @@ def map_tables(config: Level0Config) -> MapTables:
         config.honour_no_hull,
         config.min_hull_cells,
         config.ladder_training,
+        config.low_cover,
     )
     kept = _TABLES.get(cache_key)
     if kept is not None:
         return kept
     with jax.ensure_compile_time_eval():
         arrays = _map_arrays(maps, *shape)
-        hulls = _hull_arrays(maps, config.region_sources, config.honour_no_hull, config.min_hull_cells)
+        hulls = _hull_arrays(
+            maps, config.region_sources, config.honour_no_hull, config.min_hull_cells, config.low_cover
+        )
         hull_heights, hull_origin = hullfield.pack_fields(*hulls[:3])
-        routes = route_links(maps, arrays[1], hulls, ladders=config.ladder_training)
+        routes = route_links(maps, arrays[1], hulls, ladders=config.ladder_training, low_cover=config.low_cover)
         # A route starts on a drawn terrain kind only along a link it may take.
         terrain = np.where(routes >= 0, arrays[7], -1).astype(arrays[7].dtype)
         table, count_of = _edge_table(terrain)

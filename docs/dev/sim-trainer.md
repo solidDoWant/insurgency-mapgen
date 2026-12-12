@@ -137,6 +137,10 @@ With it on, the weapon is lowered while the learner sprints, while it slides, an
 
 With the switch on, the level-0 observation also has `weapon_wait`: the seconds until the weapon can fire again, 0 when it is ready (the bot's own state, source `OWN`). The network input then ends with two more numbers (`trainer.WEAPON_FEATURES`): whether the weapon is lowered, and the wait in raise times. `TrainConfig.weapon_lowering` turns on the switch and the two inputs together. With it off, the observation has no `weapon_wait`, the input width is as before and old checkpoints load. With it on, the input is wider, so a run starts from a new checkpoint; old checkpoints are not converted. The level-1 observation has no such field: its players have no motor state with a lowered weapon.
 
+### The low-cover switch
+
+The `low_cover` switch (`Level0Config.low_cover` and `TrainConfig.low_cover`, off by default) adds a low wall to every area of the stock-map regions (`mapgen.sim.lowcover`). The wall is 58 units high: above a crouched eye (44) and below a standing one (64). It is added to the hull field, so moves, routes and sight lines see it, and it sits in the corner of the area away from its links. A crouched bot behind it is out of a standing eye's sight, and a standing bot is exposed. Micro-maps have no hull field and get no wall. If the switch is off, the tables and every exam output are as they were. Turn it on together with `crouch`.
+
 ### The slide switch
 
 The `slide` feature switch (`mapgen.sim.features.Features`, off by default) gives a level-0 bot the slide. With it off, the stage drops every slide intent, and the action and observation layout does not change, so existing checkpoints load and a run gives the same bytes as before. The level-0 stages and the GPU run keep it off.

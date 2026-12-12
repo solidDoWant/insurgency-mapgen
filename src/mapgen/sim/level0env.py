@@ -282,6 +282,9 @@ class Level0Config:
     # that follows its stance, which its sight, its exposure and the target's sight of its head use. Off: its eye
     # is always the standing one.
     crouch: bool = False
+    # Put a low wall (`mapgen.sim.lowcover`) in a corner of every area of the stock-map regions, in the hull
+    # field the moves, routes and sight lines read. Off: the maps are as they are. Micro-maps have no field.
+    low_cover: bool = False
     # Give the target health and let it die. Off: the target is never hurt and every state, step and output is as
     # before. On: the learner's rounds that hit the target take the motor's damage (`mapgen.sim.jaxmotor.hit_model`
     # of `weapon` against the target wearing `target_armour`) from the health a player starts with; at 0 or less
