@@ -23,6 +23,9 @@ What this model does not settle, with the value used (the design lists them as n
   bipod, iron sights, prone stance, stance change or stamina, so those parts are 1.
 * The speed, stance and spray curves and `spray_frac_*` keys of the spread factor are not in the theater values: the
   spread factor is 1 (`spread_factor` is where the curves go).
+* A lean does not turn the kick. The engine turns a leaning player's kick in the plane of the screen by the lean
+  amount times the maximum lean roll (`CINSPlayer::GetMaxLeanRollOffset`), but the theater report does not read the
+  player's lean keys, so the angle has no value here.
 * The learner turns like a player with a mouse: the view kick has no bot factor and the view does not return.
 * A step is one tick of 0.1 s. A kick lasts 0.1 s, so the whole turn of a round (1.8496 times its view kick, or
   `replaced_turn` of the weapon's fire cycle, 1.7285 for 6 ticks, when another round of the same step replaces it)
