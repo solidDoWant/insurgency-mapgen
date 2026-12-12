@@ -312,7 +312,8 @@ class TrainConfig(BaseModel):
     # Each update sums the gradient over slices of this many episodes of the rollout, one slice at a time: the
     # update's memory then does not grow with the episode count, and the result is the full-batch gradient up to
     # float rounding (the sums run in another order). 0: the whole batch at once. The rollout plays slices of this
-    # size too (the largest divisor of the batch not above it), each slice with its own random stream.
+    # size too, each slice with its own random stream: so the chunk size changes the random numbers a rollout
+    # draws (not the update's result for a given rollout).
     ppo_chunk_episodes: int = Field(default=0, ge=0)
     # PPO minibatches: each epoch shuffles the episodes and splits them into this many equal groups, one optimiser
     # step per group (1: one step per epoch on the whole batch). Chunks apply inside each group.
@@ -854,14 +855,6 @@ def _policy_loss(ratio: Any, advantage: Any, epsilon: float, weight: Any | None)
     return -_weighted_mean(weight)(jnp.minimum(ratio * advantage, clipped * advantage))
 
 
-def _rollout_slice(chunk_episodes: int, episodes: int) -> int:
-    """The episodes of each slice a rollout of `episodes` plays at a time: the largest divisor of `episodes` that is
-    at most `chunk_episodes` (`episodes` itself when the setting is 0 or covers the batch)."""
-    if not 0 < chunk_episodes < episodes:
-        return episodes
-    return next(d for d in range(chunk_episodes, 0, -1) if episodes % d == 0)
-
-
 def _full_batch_grad(loss_fn: Callable[[Any], tuple[Any, Any]]) -> Callable[[Any], tuple[Any, Any]]:
     """`loss_fn`'s terms and gradient, from the whole batch at once."""
 
@@ -1300,21 +1293,24 @@ class Trainer:
     ) -> tuple[Any, ...]:
         if parts is not None:
             return self._collect_parts(params, env_state, obs, key, parts)
-        size = _rollout_slice(self.config.ppo_chunk_episodes, env_state.steps.shape[0])
-        if size < env_state.steps.shape[0]:
+        size, episodes = self.config.ppo_chunk_episodes, env_state.steps.shape[0]
+        if 0 < size < episodes:
             return self._collect_slices(params, env_state, obs, key, steps, size)
         return self._collect_whole(params, env_state, obs, key, steps)
 
     def _collect_slices(  # noqa: PLR0917 - the arguments of `_collect_whole` and the slice size
         self, params: Any, env_state: Any, obs: Observation, key: Any, steps: int | None, size: int
     ) -> tuple[Any, ...]:
-        """`_collect_whole` of slices of `size` episodes, one after the other, joined along the episode axis. The
-        step reads the maps' tables per episode, and a whole batch's copies of them (the compiler keeps them
-        for the whole rollout) grow with the batch times the tables' size; a slice's do not. Each slice draws
-        from its own stream of `key`."""
-        count = env_state.steps.shape[0] // size
-        stacked_state = level0env.episode_leaves(lambda a: a.reshape(count, size, *a.shape[1:]), env_state)
-        stacked_obs = jax.tree.map(lambda a: a.reshape(count, size, *a.shape[1:]), obs)
+        """`_collect_whole` of slices of `size` episodes (the last one filled up), one after the other, joined
+        along the episode axis. The step reads the maps' tables per episode, and a whole batch's copies of them
+        (the compiler keeps them for the whole rollout) grow with the batch times the tables' size; a slice's do
+        not. Each slice draws from its own stream of `key`."""
+        episodes = env_state.steps.shape[0]
+        count = -(-episodes // size)
+        # The last slice is filled up with copies of the batch's last episode; its results are dropped.
+        pick = jnp.minimum(jnp.arange(count * size), episodes - 1)
+        stacked_state = level0env.episode_leaves(lambda a: a[pick].reshape(count, size, *a.shape[1:]), env_state)
+        stacked_obs = jax.tree.map(lambda a: a[pick].reshape(count, size, *a.shape[1:]), obs)
 
         def one(_: Any, index: Any) -> tuple[None, Any]:
             state = level0env.episode_leaves(lambda a: a[index], stacked_state)
@@ -1322,8 +1318,10 @@ class Trainer:
             return None, self._collect_whole(params, state, seen, jax.random.fold_in(key, index), steps)
 
         _, slices = jax.lax.scan(one, None, jnp.arange(count))
-        # (slices, steps, size, ...) -> (steps, slices * size, ...)
-        return tuple(jnp.moveaxis(a, 0, 1).reshape(a.shape[1], count * size, *a.shape[3:]) for a in slices)
+        # (slices, steps, size, ...) -> (steps, episodes, ...)
+        return tuple(
+            jnp.moveaxis(a, 0, 1).reshape(a.shape[1], count * size, *a.shape[3:])[:, :episodes] for a in slices
+        )
 
     def _collect_whole(
         self, params: Any, env_state: Any, obs: Observation, key: Any, steps: int | None

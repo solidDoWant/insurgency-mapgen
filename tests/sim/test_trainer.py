@@ -703,14 +703,26 @@ def test_a_ppo_iteration_scratch_memory_does_not_grow_with_the_episodes_at_a_chu
     assert whole_large > 3 * whole_small
 
 
-def test_a_sliced_rollout_has_the_shape_of_a_whole_one(tmp_path: Path) -> None:
+@pytest.mark.parametrize("episodes", [6, 7])  # 7 is prime: slices of 3 with the last one filled up
+def test_a_sliced_rollout_plays_each_slice_with_its_own_key(tmp_path: Path, episodes: int) -> None:
     folder = _run_dir(tmp_path, "run")
-    base = trainer.read_config(folder / "config.yaml").model_copy(update={"bc_steps": 0, "rollout_episodes": 6})
-    shapes = []
-    for size in (0, 3, 4):  # 4 does not divide 6: slices of 3
-        run = trainer.Trainer(folder, base.model_copy(update={"ppo_chunk_episodes": size}))
-        state = run._initial()
-        env_state, obs = level0env.reset(jax.random.key(1), run.env)
-        shapes.append([a.shape for a in run._collect(state.params, env_state, obs, jax.random.key(2))])
-    assert shapes[0] == shapes[1] == shapes[2]
-    assert shapes[0][0][1] == 6
+    base = trainer.read_config(folder / "config.yaml").model_copy(update={"bc_steps": 0, "rollout_episodes": episodes})
+    run = trainer.Trainer(folder, base.model_copy(update={"ppo_chunk_episodes": 3}))
+    params = run._initial().params
+    env_state, obs = level0env.reset(jax.random.key(1), run.env)
+    key = jax.random.key(2)
+    got = run._collect(params, env_state, obs, key)
+    assert got[0].shape[1] == episodes
+    for index in range(-(-episodes // 3)):
+        pick = np.minimum(np.arange(index * 3, index * 3 + 3), episodes - 1)
+        state = level0env.episode_leaves(lambda a, pick=pick: a[pick], env_state)
+        seen = jax.tree.map(lambda a, pick=pick: a[pick], obs)
+        want = run._collect_whole(params, state, seen, jax.random.fold_in(key, index), None)
+        valid = min(3, episodes - index * 3)
+        for have, expected in zip(got, want, strict=True):
+            np.testing.assert_allclose(
+                np.asarray(have[:, index * 3 : index * 3 + valid]),
+                np.asarray(expected[:, :valid]),
+                rtol=1e-5,
+                atol=1e-5,
+            )
