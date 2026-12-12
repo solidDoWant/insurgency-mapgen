@@ -176,9 +176,9 @@ class Level0Config:
     # Reward per step: -path_error x (units from the route's point) + hit x (1 on a hit).
     # Optional terms (0 when absent): + goal x (1 on the step the bot first reaches the goal), - time x
     # (seconds until it has), - fall x (1 for each step it is fallen).
-    # `exposed`: - exposed x (1 for each step the target's area sees the agent's). `shot`: - shot x (each round
-    # fired; without a gun, each step the bot holds the trigger, on target or not). `bad_reload`: - bad_reload x
-    # (the seconds of avoidable bad gun timing in sight, `StepInfo.bad_reload`; 0 without the full gun).
+    # `exposed`: - exposed x (1 for each step the target's eye has a clear line to the agent's eye). `shot`: - shot x
+    # (each round fired; without a gun, each step the bot holds the trigger, on target or not). `bad_reload`:
+    # - bad_reload x (the seconds of avoidable bad gun timing in sight, `StepInfo.bad_reload`; 0 without the full gun).
     reward_weights: Mapping[str, float] = field(default_factory=lambda: {"path_error": 0.01, "hit": 1.0})
     # Let the intents carry a primitive (pie corner or peek); the stages before the positional one take them out.
     primitives: bool = False
@@ -1549,13 +1549,13 @@ def _play_step(
     route_now = _route_point(state.route, state.route_arc, MAX_SPEED * time)
     fell = learner.position[2] < route_now[2] - FALL_DEPTH
     exposed = state.has_target & seen_from(state, area_of(state, target.position), head)
-    if learner.eye is not None:
-        # The target's eye must also see the learner's own eye over the cover of the hull field.
-        up = jnp.array([0.0, 0.0, 1.0])
-        grid = (state.hull_heights, None, state.hull_origin, state.map_id)
-        exposed = exposed & (
-            sight_clear(grid, target.position + up * EYE_HEIGHT, head + up * learner.eye) | ~state.has_hull
-        )
+    # The area table is coarser than the walls: the target's eye must also have a clear line to the learner's eye
+    # in the hull field, whatever the stance switches, so a bot behind cover in a seen area is not exposed.
+    up = jnp.array([0.0, 0.0, 1.0])
+    grid = (state.hull_heights, None, state.hull_origin, state.map_id)
+    exposed = exposed & (
+        sight_clear(grid, target.position + up * EYE_HEIGHT, head + up * eye_height(learner)) | ~state.has_hull
+    )
     reward = (
         -state.weights[0] * path_error
         + state.weights[1] * hit.astype(jnp.float32)
