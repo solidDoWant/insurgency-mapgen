@@ -107,6 +107,11 @@ VERTICAL_GAP: Final = 48.0
 MIN_START_SEPARATION: Final = 100.0
 # The goal of an episode is the route's point that the scripted mover reaches after this share of the episode.
 GOAL_FRACTION: Final = 0.8
+# With goals drawn by range, an episode lasts its route to the goal at full speed over this share (the
+# inverse of the slack): the same share as the fixed-length goal.
+GOAL_ROUTE_SHARE: Final = GOAL_FRACTION
+# Candidate routes tried for each episode's drawn goal range before it falls back to the fixed-length goal.
+GOAL_CANDIDATES: Final = 8
 # The bot has reached the goal within this distance of it.
 REACH_RADIUS: Final = 48.0
 
@@ -197,6 +202,10 @@ class Level0Config:
     range_shares: Mapping[str, float] = field(
         default_factory=lambda: {name: 1 / len(RANGE_NAMES) for name in RANGE_NAMES}
     )
+    # Draw each episode's goal by range (`range_shares`, measured as the straight distance from the bot's start to
+    # the goal) and give the episode the time its route to that goal needs, instead of a goal a fixed time along
+    # the route. A bucket no candidate route reaches falls back to the fixed-length goal (counted as a fallback).
+    goal_ranges: bool = False
     # The ring of local perception rays (`mapgen.sim.rays`): how many (0 gives the policy none) and how many decisions
     # a full sweep of the ring takes (each decision refreshes 1/`ray_refresh` of it; the rest keep their values).
     # The defaults (with rays on) are the in-game setting: 2,560 traces a second for 32 rays.
@@ -734,6 +743,9 @@ def _reset_one(  # noqa: PLR0917
     edge_count: jax.Array,
     bucket: jax.Array,
     edges: jax.Array,
+    goal_step: jax.Array,
+    max_steps: jax.Array,
+    candidates: int,
 ) -> tuple[Any, ...]:
     k_map, k_start, k_route, k_tstart, k_troute, k_knobs, k_yaw, k_next = jax.random.split(key, 8)
     map_id = jax.random.randint(k_map, (), 0, centers.shape[0])
@@ -770,7 +782,20 @@ def _reset_one(  # noqa: PLR0917
     plain = _walk(k_route, start, neighbors[map_id], route_points)
     first = neighbors[map_id][start, f_slot]
     onward = _walk(k_route, first, neighbors[map_id], route_points - 1, start)
+
+    def route_of(k: jax.Array) -> jax.Array:
+        walk = _walk(k, start, neighbors[map_id], route_points)
+        onward_walk = _walk(k, first, neighbors[map_id], route_points - 1, start)
+        return centers[map_id][jnp.where(forced, jnp.concatenate([start[None], onward_walk]), walk)]
+
     route = centers[map_id][jnp.where(forced, jnp.concatenate([start[None], onward]), plain)]
+    steps = max_steps
+    goal_fell = jnp.bool_(False)
+    if candidates > 1:
+        route, steps, goal_fell = _goal_by_range(
+            route, route_of, k_route, k_tstart, bucket, edges, goal_step, max_steps, candidates
+        )
+        fallback = goal_fell
     target_route = centers[map_id][_walk(k_troute, target_start, neighbors[map_id], route_points)]
     knobs = ranges[:, 0] + jax.random.uniform(k_knobs, (len(KNOBS),)) * (ranges[:, 1] - ranges[:, 0])
     learner = motor_state(route[0], jax.random.uniform(k_yaw, (), minval=-180.0, maxval=180.0))
@@ -782,7 +807,57 @@ def _reset_one(  # noqa: PLR0917
     # The history always holds a view change, so intents with one and intents without one step alike.
     idle = jax.tree.map(lambda a: a[0], idle_intents(1)._replace(view_change=jnp.zeros((1, 2), jnp.float32)))
     past = jax.tree.map(lambda a: jnp.stack([a] * history), idle)
-    return k_next, map_id, motors, route, _arc(route), target_route, knobs[3], past, centers[map_id], count, fallback
+    return (
+        k_next,
+        map_id,
+        motors,
+        route,
+        _arc(route),
+        target_route,
+        knobs[3],
+        past,
+        centers[map_id],
+        count,
+        fallback,
+        steps,
+    )
+
+
+def _goal_by_range(  # noqa: PLR0917
+    first_route: jax.Array,
+    route_of: Callable[[jax.Array], jax.Array],
+    k_route: jax.Array,
+    k_distance: jax.Array,
+    bucket: jax.Array,
+    edges: jax.Array,
+    goal_step: jax.Array,
+    max_steps: jax.Array,
+    candidates: int,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """The route, the episode's step count and whether the bucket was missed, for an episode whose goal is drawn
+    by range. A straight distance is drawn inside the bucket; the first candidate route that reaches it within
+    the episode's longest goal is used, and the episode lasts `GOAL_ROUTE_SHARE` of the time its route to that
+    point takes at full speed. No candidate: the first route and the longest episode."""
+    low, high = edges[jnp.maximum(bucket, 0), 0], edges[jnp.maximum(bucket, 0), 1]
+    longest = goal_step * max_steps
+    low = jnp.maximum(low, 2.0 * REACH_RADIUS)
+    wanted = low + jax.random.uniform(k_distance, ()) * jnp.maximum(jnp.minimum(high, longest) - low, 0.0)
+    keys = jnp.concatenate([k_route[None], jax.random.split(k_route, candidates)[1:]])
+    routes = jnp.concatenate([first_route[None], jax.vmap(route_of)(keys[1:])])
+
+    def reach(route: jax.Array) -> tuple[jax.Array, jax.Array]:
+        arc = _arc(route)
+        straight = jnp.linalg.norm(route - route[0], axis=-1)
+        index = jnp.argmax(straight >= wanted)
+        return arc[index], (straight[index] >= wanted) & (arc[index] <= longest)
+
+    lengths, found = jax.vmap(reach)(routes)
+    pick = jnp.argmax(found)
+    hit = jnp.any(found) & (bucket >= 0) & (wanted < longest)
+    chosen = jnp.where(hit, pick, 0)
+    steps = jnp.where(hit, jnp.ceil(lengths[chosen] / goal_step), max_steps)
+    steps = jnp.clip(steps, 1, max_steps).astype(jnp.int32)
+    return routes[chosen], steps, (bucket >= 0) & ~hit
 
 
 def placed(state: Level0State) -> Level0State:
@@ -1555,7 +1630,7 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
     return StepResult(new, obs._replace(exposure=exposure), reward, done, info)
 
 
-@functools.partial(jax.jit, static_argnums=(8, 9))
+@functools.partial(jax.jit, static_argnums=(8, 9, 17))
 def _reset_batch(  # noqa: PLR0917
     keys: jax.Array,
     buckets: jax.Array,
@@ -1572,6 +1647,9 @@ def _reset_batch(  # noqa: PLR0917
     shares: jax.Array,
     edge_table: jax.Array,
     edge_count: jax.Array,
+    goal_step: jax.Array,
+    max_steps: jax.Array,
+    candidates: int,
 ) -> tuple[Any, ...]:
     def one(k: jax.Array, bucket: jax.Array) -> tuple[Any, ...]:
         return _reset_one(
@@ -1590,6 +1668,9 @@ def _reset_batch(  # noqa: PLR0917
             edge_count,
             bucket,
             edges,
+            goal_step,
+            max_steps,
+            candidates,
         )
 
     result: tuple[Any, ...] = jax.vmap(one)(keys, buckets)
@@ -1847,7 +1928,20 @@ def _draw(
     seen = _seen_length(config)
 
     keys = jax.random.split(key, config.batch)
-    k_next, map_id, motors, route, arc, target_route, noise, past, _, episode_count, fell_back = _reset_batch(
+    (
+        k_next,
+        map_id,
+        motors,
+        route,
+        arc,
+        target_route,
+        noise,
+        past,
+        _,
+        episode_count,
+        fell_back,
+        episode_steps,
+    ) = _reset_batch(
         keys,
         buckets,
         jnp.asarray([(low, high) for _, low, high in RANGE_BUCKETS], jnp.float32),
@@ -1863,6 +1957,9 @@ def _draw(
         shares,
         t.edge_table,
         t.edge_counts,
+        jnp.float32(MAX_SPEED * config.dt * GOAL_ROUTE_SHARE),
+        jnp.int32(config.steps),
+        GOAL_CANDIDATES if config.goal_ranges else 1,
     )
     batch = config.batch
     styles, timing = target_styles.draw(jax.random.fold_in(key, STYLE_STREAM), batch)
@@ -1875,12 +1972,18 @@ def _draw(
         key=k_next,
         step=jnp.zeros(batch, jnp.int32),
         time=jnp.zeros(batch, jnp.float32),
-        steps=jnp.full(batch, config.steps, jnp.int32),
+        steps=episode_steps,
         dt=jnp.full(batch, config.dt, jnp.float32),
         weights=jnp.tile(
             jnp.asarray([config.reward_weights.get(t, 0.0) for t in REWARD_TERMS], jnp.float32), (batch, 1)
         ),
-        goal=jax.vmap(_route_point, in_axes=(0, 0, None))(route, arc, jnp.float32(_goal_distance(config))),
+        goal=jax.vmap(_route_point)(
+            route,
+            arc,
+            episode_steps.astype(jnp.float32) * jnp.float32(MAX_SPEED * config.dt * GOAL_FRACTION)
+            if config.goal_ranges
+            else jnp.full(batch, _goal_distance(config), jnp.float32),
+        ),
         reached=jnp.zeros(batch, jnp.bool_),
         primitives=jnp.full(batch, config.primitives, jnp.bool_),
         slides=jnp.full(batch, config.stage.features.slide, jnp.bool_),
