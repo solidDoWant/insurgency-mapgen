@@ -151,6 +151,7 @@ class Level0Config:
     map_seeds: int = 4
     # Add the micro-maps with a ladder (`mapgen.sim.micromaps.LADDER_SIZES`) to the maps played, unless
     # `map_sizes` names that shape itself. Off: the maps are exactly as `map_sizes` and `map_seeds` give them.
+    # On also judges the movement stage's ladder rules like the other terrain kinds (`curriculum.movement_stage`).
     ladder_training: bool = False
     # name -> (lowest, highest), sampled uniformly per agent and episode; lower is better for each.
     knob_ranges: Mapping[str, tuple[float, float]] = field(
@@ -203,8 +204,6 @@ class Level0Config:
     ray_crouch: bool = False
     # Place the target at least `VERTICAL_GAP` above or below the bot when the region has such an area.
     vertical_targets: bool = False
-    # Judge the ladder rules of the movement stage like the other terrain kinds (`curriculum.movement_stage`).
-    ladder_training: bool = False
     # Refuse the aim exam when a range bucket with a share has no setup on the maps (see `unmet_range_shares`).
     require_ranges: bool = False
     # Play exactly these maps instead of the configured ones (an exam on given regions).
