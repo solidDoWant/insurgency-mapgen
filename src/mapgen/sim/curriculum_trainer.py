@@ -531,7 +531,7 @@ class CurriculumTrainer:
             phase = "bc" if local <= decl.collapse_after else "ppo"
         line: dict[str, Any] = {"step": step, "stage": decl.name, "phase": phase}
         if self._episodes:
-            line["episodes"] = self._episodes
+            line["episodes"] = int(self._episodes)
         line.update({name: round(float(value), 6) for name, value in logged.items() if name != "samples"})
         # The exam's training-split scores of the declared metrics, so the stage page can draw them. They get their
         # own keys: the exam plays the greedy policy, so its numbers must never replace the training rollout's.
@@ -540,8 +540,10 @@ class CurriculumTrainer:
             if score is not None:
                 line[EXAM_KEY_PREFIX + metric.key] = round(score, 6)
         timing = device_usage()
-        if self._samples:
-            timing["samples_per_second"] = round(self._samples / max(time.monotonic() - self._since, 1e-9), 1)
+        # The sample count may be a device array (`add_counts` skips the transfer while it adds); the log line is JSON.
+        samples = float(self._samples)
+        if samples:
+            timing["samples_per_second"] = round(samples / max(time.monotonic() - self._since, 1e-9), 1)
         write_log_line(self.run_dir, line, timing)
         self._log_memory(decl, step, "step")
         if self.heartbeat is not None:
