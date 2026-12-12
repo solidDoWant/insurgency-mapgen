@@ -1787,15 +1787,17 @@ class Trainer:
 
     @property
     def _teacher(self) -> Policy:
-        """The scripted controller of the stage: the movement stage's never looks at or fires at the target."""
-        return level0env.walking_policy if self.config.stage == "movement" else level0env.scripted_policy
+        """The scripted controller of the stage. With a target that only blocks the bot (the movement stage with
+        `bot_collision`) it never looks at or fires at the target."""
+        obstacle = self.config.stage == "movement" and self.config.bot_collision
+        return level0env.walking_policy if obstacle else level0env.scripted_policy
 
     def _scripted_scores(self, holdout: bool) -> dict[str, float]:
         """The scripted controller's exam scores; they do not depend on the policy, so an exam computes them once."""
         scores = self._score(self._play(self._teacher, holdout))
         if self.config.stage == "movement":
             env = replace(self._env(self.config.exam_episodes), holdout=holdout)
-            scores.update(movementexam.sit(level0env.walking_policy, env, self.config.exam_seed, holdout=holdout))
+            scores.update(movementexam.sit(self._teacher, env, self.config.exam_seed, holdout=holdout))
         return scores
 
     def _stage_name(self) -> str:
@@ -1860,6 +1862,8 @@ class Trainer:
             "version": REPLAY_VERSION,
             "step": state.step,
             "stage": self._stage_name(),
+            # Set only when the movement stage's target is an obstacle, so the player draws it.
+            **({"target_obstacle": True} if self.config.stage == "movement" and self.config.bot_collision else {}),
             "area_maps": [
                 {
                     "areas": np.round(np.asarray(m.centers, np.float64), 1).tolist(),

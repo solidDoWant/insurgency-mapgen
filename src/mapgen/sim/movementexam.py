@@ -158,9 +158,15 @@ def play(
             "fell": bool(fell[i]),
             "final_distance": float(final[i]),
             "closest_distance": float(closest[i]),
-            "blocked_steps": int(blocked_steps[i]),
-            "steps": int(lengths[i]),
-            "target_gap": None if not np.isfinite(gaps[i]) else float(gaps[i]),
+            **(
+                {
+                    "blocked_steps": int(blocked_steps[i]),
+                    "steps": int(lengths[i]),
+                    "target_gap": None if not np.isfinite(gaps[i]) else float(gaps[i]),
+                }
+                if config.bot_collision
+                else {}
+            ),
         }
         for i in range(batch)
     ]
@@ -171,10 +177,13 @@ def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
     of the straight distance from the start to the goal (`start_distance_p90_<kind>`; the route length to the goal
     is the same for every episode, so it says nothing) and the median
     and 90th percentile of the final distance to the goal and the median closest distance, the share of episodes
-    in which a target stood against the bot (`blocked_rate`) and the share of their steps (`blocked_time`), and the
+    in which a target stood against the bot (`blocked_rate`) and the share of their steps (`blocked_time`; both only for
+    episodes played with `bot_collision`, with `schema_version`), and the
     same over all episodes with no suffix. A kind with no episode has no entry. `reach_radius` is the radius in
     force."""
     out: dict[str, float] = {}
+    # Only episodes played with `bot_collision` record the target's blocking; without it the numbers are as they were.
+    with_blocks = any("blocked_steps" in e for e in episodes)
     for name, chosen in [("", episodes), *[(f"_{k}", [e for e in episodes if e["kind"] == k]) for k in TERRAIN_KINDS]]:
         if not chosen:
             continue
@@ -188,12 +197,14 @@ def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
         out[f"final_distance{name}"] = round(float(np.median(final)), 2)
         out[f"final_distance_p90{name}"] = round(float(np.percentile(final, 90)), 2)
         out[f"closest_distance{name}"] = round(float(np.median([e["closest_distance"] for e in chosen])), 2)
-        out[f"blocked_rate{name}"] = round(sum(e.get("blocked_steps", 0) > 0 for e in chosen) / n, 4)
-        out[f"blocked_time{name}"] = round(
-            sum(e.get("blocked_steps", 0) for e in chosen) / max(sum(e.get("steps", 0) for e in chosen), 1), 4
-        )
+        if with_blocks:
+            out[f"blocked_rate{name}"] = round(sum(e["blocked_steps"] > 0 for e in chosen) / n, 4)
+            out[f"blocked_time{name}"] = round(
+                sum(e["blocked_steps"] for e in chosen) / max(sum(e["steps"] for e in chosen), 1), 4
+            )
     out["reach_radius"] = REACH_RADIUS
-    out["schema_version"] = float(SCHEMA_VERSION)
+    if with_blocks:
+        out["schema_version"] = float(SCHEMA_VERSION)
     ranged = ranges.summarise(
         [ranges.RangeEpisode(e["start_distance"], reached=e["reached"]) for e in episodes if "start_distance" in e],
         0.0,

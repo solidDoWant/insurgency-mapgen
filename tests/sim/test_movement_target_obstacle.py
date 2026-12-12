@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+from pathlib import Path
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -15,7 +18,7 @@ from mapgen.sim.hullfield import HULL_HALF_WIDTH
 from mapgen.sim.level0env import Level0Config, Level0State
 from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.regions import Region
-from mapgen.sim.trainer import TrainConfig, Trainer, stage_reward_weights
+from mapgen.sim.trainer import TrainConfig, Trainer, stage_reward_weights, teacher_rollout
 
 pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
 
@@ -70,9 +73,10 @@ def test_a_target_off_the_route_never_blocks_the_bot() -> None:
     assert scores["blocked_time"] == 0.0
 
 
-def test_without_bot_collision_nothing_is_counted_as_blocked() -> None:
+def test_without_bot_collision_the_exam_reports_no_blocking_numbers() -> None:
     scores = movementexam.scores(movementexam.play(level0env.walking_policy, _config(False), SEED, _target_at(60.0)))
-    assert scores["blocked_rate"] == 0.0
+    assert not [k for k in scores if k.startswith("blocked_")]
+    assert "schema_version" not in scores
 
 
 def test_the_exam_numbers_are_byte_identical_for_a_seed() -> None:
@@ -93,6 +97,8 @@ def test_the_movement_exam_carries_its_schema_version() -> None:
             "start_distance": 1.0,
             "final_distance": 0.0,
             "closest_distance": 0.0,
+            "blocked_steps": 0,
+            "steps": 10,
         }
     ]
     assert movementexam.scores(episodes)["schema_version"] == 2.0
@@ -110,11 +116,25 @@ def test_the_movement_reward_has_no_term_for_the_target() -> None:
     assert all(weights.get(term, 0.0) == 0.0 for term in ("hit", "exposed", "shot", "bad_reload"))
 
 
-def test_the_movement_stage_spawns_the_target_only_with_bot_collision() -> None:
+def test_the_movement_stage_spawns_the_target_only_with_bot_collision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     for collision in (True, False):
-        trainer = Trainer.__new__(Trainer)
-        trainer.config = TrainConfig(stage="movement", bot_collision=collision)
+        trainer = _movement_trainer(tmp_path / str(collision), collision)
         assert trainer._bc_env().with_target is collision
+        assert trainer._env(8).with_target is collision
+        # The cloning episodes of the policy's own states build their configuration inside `_policy_data`.
+        spawned: list[bool] = []
+        real_reset = level0env.reset
+
+        def reset(key: Any, config: Level0Config, *args: Any, _real: Any = real_reset, _seen: Any = spawned) -> Any:
+            _seen.append(config.with_target)
+            return _real(key, config, *args)
+
+        monkeypatch.setattr(level0env, "reset", reset)
+        trainer._policy_data(trainer._initial().params, 1)
+        monkeypatch.undo()
+        assert spawned == [collision]
 
 
 def _blocked(moved: float, gap: float, *, alive: bool = True, rise: float = 0.0) -> bool:
@@ -143,3 +163,53 @@ def test_a_dead_target_or_one_on_another_floor_does_not_block() -> None:
     assert _blocked(0.0, 30.0, alive=False) is False
     assert _blocked(0.0, 30.0, rise=movementexam.TOUCH_HEIGHT) is True
     assert _blocked(0.0, 30.0, rise=movementexam.TOUCH_HEIGHT + 1.0) is False
+
+
+# Taken from the code before the target came back: with `bot_collision` off, the movement stage's cloning labels
+# (the teacher's fire bit among them), the labels of the policy's own states and the exam's JSON are these bytes.
+MOVEMENT_STAGE_WITHOUT_COLLISION = "1f4e3e8ffdeff34a02a105e259e0cce7309dc74051fdd3eca234e78599c98211"
+
+
+def _movement_trainer(tmp_path: Path, collision: bool) -> Trainer:
+    return Trainer(
+        tmp_path,
+        TrainConfig(stage="movement", bc_episodes=8, exam_episodes=8, episode_seconds=4.0, bot_collision=collision),
+    )
+
+
+def test_with_bot_collision_off_the_movement_stage_is_as_it_was(tmp_path: Path) -> None:
+    trainer = _movement_trainer(tmp_path, False)
+    digest = hashlib.sha256()
+
+    def feed(a: Any) -> None:
+        digest.update(np.round(np.asarray(a, np.float64), 4).tobytes())
+
+    _, actions, rewards = teacher_rollout(jax.random.key(5), trainer._bc_env(), trainer._teacher)
+    feed(actions)
+    feed(rewards)
+    _, labels, returns = trainer._policy_data(trainer._initial().params, 1)
+    feed(labels)
+    feed(returns)
+    exam = movementexam.sit(trainer._teacher, trainer._env(8), 7)
+    assert "schema_version" not in exam
+    assert not [k for k in exam if k.startswith("blocked_")]
+    digest.update(json.dumps(exam, sort_keys=True).encode())
+    assert digest.hexdigest() == MOVEMENT_STAGE_WITHOUT_COLLISION
+
+
+def test_the_movement_teacher_keeps_firing_unless_the_target_is_only_an_obstacle(tmp_path: Path) -> None:
+    obs = level0env.reset(jax.random.key(0), _config())[1]
+    off = _movement_trainer(tmp_path / "off", False)._teacher(obs, jax.random.key(1))
+    on = _movement_trainer(tmp_path / "on", True)._teacher(obs, jax.random.key(1))
+    assert bool(jnp.all(off.fire))
+    assert not bool(jnp.any(on.fire))
+
+
+def test_the_movement_replay_flags_an_obstacle_target_only_with_bot_collision(tmp_path: Path) -> None:
+    for collision in (True, False):
+        trainer = _movement_trainer(tmp_path / str(collision), collision)
+        trainer.run_dir.mkdir(parents=True, exist_ok=True)
+        played = level0env.rollout(jax.random.key(2), trainer._env(8), level0env.walking_policy)
+        trainer._write_replay(trainer._initial(), played)
+        document = json.loads(next((trainer.run_dir / "replays").glob("step-*.json")).read_text())
+        assert ("target_obstacle" in document) is collision
