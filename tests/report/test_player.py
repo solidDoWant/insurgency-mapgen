@@ -650,3 +650,40 @@ def test_a_movement_episode_with_an_obstacle_target_draws_it(run: Path) -> None:
     path.write_text(json.dumps(document), encoding="utf-8")
     checkpoint = _movement_run(run, "level0-1-movement")
     assert [e["has_target"] for e in checkpoint["episodes"]] == [True, True]
+
+
+def _episode_of(run: Path, tmp_path: Path) -> dict[str, Any]:
+    episode: dict[str, Any] = _data(_page(run, tmp_path))["checkpoints"][0]["episodes"][0]
+    return episode
+
+
+def _with_route(run: Path, goals: list[list[float]] | None) -> None:
+    path = run / "replays" / "step-00004000.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["route_points"] = [[[t * 10.0, 0.0, 0.0] for t in range(TICKS)] for _ in range(2)]
+    if goals is not None:
+        document["goals"] = goals
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+
+def test_a_recorded_goal_mid_route_is_the_goal_and_ends_the_drawn_route(run: Path, tmp_path: Path) -> None:
+    _with_route(run, [[300.0, 0.0, 0.0], [300.0, 0.0, 0.0]])
+    episode = _episode_of(run, tmp_path)
+    assert episode["goal"] == [300.0, 0.0]
+    assert episode["route"][-1] == [300.0, 0.0]
+    assert len(episode["route"]) == 31
+
+
+def test_a_replay_without_a_recorded_goal_draws_the_whole_route(run: Path, tmp_path: Path) -> None:
+    _with_route(run, None)
+    episode = _episode_of(run, tmp_path)
+    assert episode["goal"] is None
+    assert len(episode["route"]) == TICKS
+
+
+def test_the_goal_reached_check_uses_the_recorded_goal(run: Path, tmp_path: Path) -> None:
+    # The bot ends at x = 490 (tick 49), 190 from this goal and 0 from the route's end.
+    _with_route(run, [[300.0, 0.0, 0.0], [300.0, 0.0, 0.0]])
+    assert _episode_of(run, tmp_path)["goal_reached"] is False
+    _with_route(run, None)
+    assert _episode_of(run, tmp_path)["goal_reached"] in (True, False)

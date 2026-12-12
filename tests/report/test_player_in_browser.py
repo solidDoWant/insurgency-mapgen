@@ -370,6 +370,8 @@ def test_the_2d_view_draws_outside_areas_the_region_outline_and_walls_with_a_leg
         assert "Walkable, outside this episode's region" in legend
         assert "Region outline" in legend
         assert "Wall" in legend
+        assert "the goal the bot is to reach" in legend
+        assert "up to the goal" in legend
         page.screenshot(1920, 1080, tmp_path / "player-ground.png")
 
 

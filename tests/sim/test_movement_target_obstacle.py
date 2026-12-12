@@ -213,3 +213,17 @@ def test_the_movement_replay_flags_an_obstacle_target_only_with_bot_collision(tm
         trainer._write_replay(trainer._initial(), played)
         document = json.loads(next((trainer.run_dir / "replays").glob("step-*.json")).read_text())
         assert ("target_obstacle" in document) is collision
+
+
+def test_the_replay_records_each_goal_on_the_route_before_its_end(tmp_path: Path) -> None:
+    trainer = _movement_trainer(tmp_path, False)
+    trainer.run_dir.mkdir(parents=True, exist_ok=True)
+    played = level0env.rollout(jax.random.key(2), trainer._env(8), level0env.walking_policy)
+    trainer._write_replay(trainer._initial(), played)
+    document = json.loads(next((trainer.run_dir / "replays").glob("step-*.json")).read_text())
+    assert len(document["goals"]) == len(document["route_points"])
+    for goal, route in zip(document["goals"], document["route_points"], strict=True):
+        distances = np.hypot(*(np.asarray(route)[:, :2] - np.asarray(goal)[:2]).T)
+        nearest = int(np.argmin(distances))
+        assert distances[nearest] <= MAX_SPEED * 0.1
+        assert nearest < len(route) - 1

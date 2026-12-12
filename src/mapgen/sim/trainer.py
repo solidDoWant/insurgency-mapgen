@@ -1961,6 +1961,8 @@ class Trainer:
             # The whole episode in Hammer units.
             "bot": np.round(bot, 2).tolist(),
             "route_points": np.round(track(obs.route_point), 2).tolist(),
+            # The point each episode's bot is to reach: the route goes on past it. Left out when not known.
+            **({"goals": np.round(np.asarray(played.goal, np.float64), 2).tolist()} if played.goal is not None else {}),
             "target_track": np.round(target, 2).tolist(),
             "hits": np.asarray(played.info.hit).T.astype(int).tolist(),
             # The summed reward of each episode, the number the player header shows.
