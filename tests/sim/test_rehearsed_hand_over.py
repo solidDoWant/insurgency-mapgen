@@ -105,7 +105,13 @@ def test_aim_rehearses_movement_on_regions_loaded_as_a_run_loads_them(
     monkeypatch.setattr(curriculum_run, "environments", two_stages)
     run = tmp_path / "run"
     run.mkdir()
-    (run / "source.yaml").write_text(SMALL + f"region_files: {files}\nregion_count: 2\nrays: 0\n", encoding="utf-8")
+    (run / "source.yaml").write_text(
+        SMALL.replace("aim_iterations: 1", "aim_iterations: 2") + f"region_files: {files}\nregion_count: 2\nrays: 0\n",
+        encoding="utf-8",
+    )
     train_curriculum(run, config=run / "source.yaml")
     stages = json.loads((run / "stages.json").read_text())["stages"]
     assert stages[LEVEL0_AIM.name]["rehearsal"]["stages"] == [LEVEL0_MOVEMENT.name]
+    assert max(stages[LEVEL0_AIM.name]["checkpoints"]) >= 2  # aim took two training steps
+    exams = json.loads((run / "exams.json").read_text())
+    assert any(r["stage"] == LEVEL0_MOVEMENT.name and r["during"] == LEVEL0_AIM.name for r in exams["retention"])
