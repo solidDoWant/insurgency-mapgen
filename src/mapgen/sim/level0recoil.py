@@ -18,8 +18,9 @@ What this model does not settle, with the value used (the design lists them as n
 
 * The `Recoil*FracByWeight` curves scale each round's kick only with `table_of(weight=...)` (the level-0 switch
   `recoil_by_weight`); without it every recoil factor is 1. With it, the factor is the base curve times the movement
-  part (by speed) times the stance curve, capped by the max curve, all at the carried weight (`recoil_scale`). The
-  learner has no lean, bipod, iron sights, prone stance, stance change or stamina, so those parts are 1.
+  part (by speed) times the stance curve times the lean part, capped by the max curve, all at the carried weight
+  (`recoil_scale`). The engine reads the lean part from the base curve, not from the lean curve. The learner has no
+  bipod, iron sights, prone stance, stance change or stamina, so those parts are 1.
 * The speed, stance and spray curves and `spray_frac_*` keys of the spread factor are not in the theater values: the
   spread factor is 1 (`spread_factor` is where the curves go).
 * The learner turns like a player with a mouse: the view kick has no bot factor and the view does not return.
@@ -73,6 +74,9 @@ PUNCH_LIMIT: Final = 89.0
 MAX_SHOTS: Final = 4
 # The speed, in units a second, at and above which the movement curve applies in full.
 MOVE_FULL_SPEED: Final = 180.0
+# The engine's lean amount: clamp01((|lean| - LEAN_DEAD) * LEAN_GAIN), so a lean below 1% counts as upright.
+LEAN_DEAD: Final = 0.01
+LEAN_GAIN: Final = 1.0101
 
 
 class WeightFactors(NamedTuple):
@@ -178,11 +182,16 @@ def table_of(
     )
 
 
-def recoil_scale(factors: WeightFactors, crouched: Any, speed: Any) -> Any:
+def recoil_scale(factors: WeightFactors, crouched: Any, speed: Any, lean: Any = 0.0) -> Any:
     """What a round's vertical and lateral kick are multiplied by: the base curve, times 1 + (move - 1) times the
-    speed share of `MOVE_FULL_SPEED` (at most 1), times the stance curve, kept between 0 and the max curve."""
+    speed share of `MOVE_FULL_SPEED` (at most 1), times the stance curve, times the lean part 1 + (base - 1) times
+    the lean amount, kept between 0 and the max curve. `speed` is the length of the 3D velocity, as the engine reads
+    it; `lean` runs from -1 (full left) to 1 (full right). The engine takes the lean part's curve value from the base
+    curve, not from `RecoilLeanFracByWeight`."""
     moving = jnp.clip(jnp.asarray(speed, jnp.float32) / MOVE_FULL_SPEED, 0.0, 1.0)
+    leaning = jnp.clip((jnp.abs(jnp.asarray(lean, jnp.float32)) - LEAN_DEAD) * LEAN_GAIN, 0.0, 1.0)
     scale = factors.base * (1.0 + (factors.move - 1.0) * moving) * jnp.where(crouched, factors.crouch, factors.stand)
+    scale = scale * (1.0 + (factors.base - 1.0) * leaning)
     return jnp.clip(scale, 0.0, factors.cap)
 
 
@@ -218,12 +227,21 @@ def bullets_off(table: RecoilTable, st: RecoilState, key: Any, crouched: Any, sp
 
 
 def after_shots(
-    table: RecoilTable, st: RecoilState, shots: Any, key: Any, dt: Any, *, crouched: Any = False, speed: Any = 0.0
+    table: RecoilTable,
+    st: RecoilState,
+    shots: Any,
+    key: Any,
+    dt: Any,
+    *,
+    crouched: Any = False,
+    speed: Any = 0.0,
+    lean: Any = 0.0,
 ) -> tuple[RecoilState, Any]:
     """The recoil after a step in which the gun fired `shots` rounds, and the yaw and pitch change of the view.
-    `crouched` and `speed` (units a second) are the shooter's in that step; they count only with `table.by_weight`."""
+    `crouched`, `speed` (units a second) and `lean` are the shooter's in that step; they count only with
+    `table.by_weight`."""
     pitch, count = st.pitch, st.shots
-    scale = None if table.by_weight is None else recoil_scale(table.by_weight, crouched, speed)
+    scale = None if table.by_weight is None else recoil_scale(table.by_weight, crouched, speed, lean)
     kick = jnp.zeros(2, jnp.float32)
     shots = jnp.minimum(shots, MAX_SHOTS)
     for j in range(MAX_SHOTS):

@@ -1768,7 +1768,9 @@ def _play_step(
             jax.random.fold_in(k_gun, 7),
             state.dt,
             crouched=applied.crouch,
-            speed=jnp.linalg.norm(state.velocity),
+            # The engine reads the length of the 3D velocity the player has when the round leaves.
+            speed=jnp.linalg.norm(velocity, axis=-1),
+            lean=0.0 if learner.lean is None else learner.lean,
         )
         learner = learner._replace(
             yaw=learner.yaw + kick[0], pitch=learner.pitch + kick[1], fired=learner.fired & (shots > 0)
