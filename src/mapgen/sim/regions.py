@@ -28,6 +28,7 @@ import base64
 import hashlib
 import itertools
 import json
+import logging
 import multiprocessing
 import os
 import re
@@ -401,6 +402,8 @@ def region_around(
     return None if shape is None else _complete(source, shape)
 
 
+_LOG = logging.getLogger(__name__)
+
 # The share of a split map's ladder edges that belong to the hold-out side.
 SPLIT_HOLDOUT_SHARE: Final = 0.25
 
@@ -435,6 +438,16 @@ def split_anchors(source: RegionSource, name: str, radius: float, *, holdout: bo
     return sorted(a.id for a in source.sim.areas if a.id not in near)
 
 
+def _held_out_partners(source: RegionSource, name: str) -> dict[int, set[int]]:
+    """For each end of a held-out ladder edge of a split map, the areas at the other end of its held-out ladders."""
+    partners: dict[int, set[int]] = {}
+    for a, b, data in source._graph.edges(data=True):
+        if data.get("kind") == "ladder" and ladder_edge_held_out(name, min(a, b), max(a, b)):
+            partners.setdefault(a, set()).add(b)
+            partners.setdefault(b, set()).add(a)
+    return partners
+
+
 def _sample(
     sources: Mapping[str, RegionSource],
     count: int,
@@ -460,6 +473,9 @@ def _sample(
     split = frozenset(split_maps)
     # The anchors of a split map on this side.
     side_areas = {n: split_anchors(sources[n], n, radius, holdout=holdout) for n in sorted(split & set(sources))}
+    partners = {n: _held_out_partners(sources[n], n) for n in side_areas} if holdout else {}
+    for n, ids in side_areas.items():
+        _LOG.info("split map %s: %d %s anchors", n, len(ids), "held-out" if holdout else "training")
     names = sorted(
         [n for n in sources if n not in split and (n in held) == holdout] + [n for n, ids in side_areas.items() if ids]
     )
@@ -484,6 +500,8 @@ def _sample(
                     anchor = sources[name].sim.areas[int(rng.integers(len(sources[name].sim.areas)))].id
             source = sources[name]
             region = _region(source, name, anchor, radius, max_areas)
+            if region is not None and name in partners and not partners[name].get(anchor, set()) & set(region.area_ids):
+                region = None  # a held-out region must keep its anchor's ladder
             if region is not None and region.height_span >= min_height_span:
                 regions.append(region)
                 break

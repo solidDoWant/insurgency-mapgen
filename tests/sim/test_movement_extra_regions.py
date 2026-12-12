@@ -87,7 +87,7 @@ def _ladder_edges(regions: list[Region]) -> set[tuple[int, int]]:
     }
 
 
-def test_extra_map_regions_are_split_by_region_between_training_and_the_exam(
+def test_extra_map_regions_are_split_by_ladder_between_training_and_the_exam(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _fake_sources(monkeypatch)
@@ -115,8 +115,14 @@ def test_a_held_out_ladder_region_holds_both_ends_of_its_ladder(
     assert all(ladder_edge_held_out(EXTRA, low, high) for low, high in ladders)
     for r in held_regions:
         assert r.anchor in r.area_ids
-        if "ladder" in r.edge_kinds.values():
-            assert any(low in r.area_ids and high in r.area_ids for low, high in ladders)
+        at = r.area_ids.index(r.anchor)
+        # The region keeps a held-out ladder of its own anchor, with both its ends.
+        assert any(
+            kind == "ladder"
+            and at in (i, j)
+            and ladder_edge_held_out(EXTRA, min(r.area_ids[i], r.area_ids[j]), max(r.area_ids[i], r.area_ids[j]))
+            for (i, j), kind in r.edge_kinds.items()
+        )
 
 
 def test_the_region_split_is_the_same_in_every_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
