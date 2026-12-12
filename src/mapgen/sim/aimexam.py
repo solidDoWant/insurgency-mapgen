@@ -204,7 +204,8 @@ def _observe(state: Level0State) -> Observation:
 # few configurations at every checkpoint, so it compiles them once. Run eagerly, a reset dispatches every draw op
 # by op from the host and costs far more than the episodes it sets up.
 _RESETS: dict[
-    str, Callable[[jax.Array, jax.Array, level0env.MapTables], tuple[Level0State, Observation, level0env.Setups]]
+    str,
+    Callable[[jax.Array, jax.Array, level0env.MapTables, jax.Array], tuple[Level0State, Observation, level0env.Setups]],
 ] = {}
 
 
@@ -215,24 +216,27 @@ def reset_counted(
 
     A setup whose target is out of sight for most of the episode (`Level0Config.min_sight_share`) is drawn again."""
     tables = level0env.map_tables(config) if tables is None else tables
-    state, obs, setups = compiled_reset(config)(key, kinds, tables)
+    state, obs, setups = compiled_reset(config)(key, kinds, tables, level0env.knob_range_array(config))
     return level0env.with_tables(state, tables), obs, setups
 
 
 def compiled_reset(
     config: Level0Config,
-) -> Callable[[jax.Array, jax.Array, level0env.MapTables], tuple[Level0State, Observation, level0env.Setups]]:
+) -> Callable[
+    [jax.Array, jax.Array, level0env.MapTables, jax.Array], tuple[Level0State, Observation, level0env.Setups]
+]:
     """`reset_counted` for `config` as one compiled program taking the key, the kinds and the maps' tables
     (`level0env.map_tables`): an argument, so the program holds no copy of them. The state comes back without
-    them (`level0env.without_tables`)."""
-    name = repr(config)
+    them (`level0env.without_tables`). The knob ranges (`level0env.knob_range_array`) are its last argument, so
+    configurations that differ only in them, such as the skill settings, share it."""
+    name = level0env.program_key(config)
     if name not in _RESETS:
 
         def reset(
-            k: jax.Array, kind_of: jax.Array, tables: level0env.MapTables
+            k: jax.Array, kind_of: jax.Array, tables: level0env.MapTables, ranges: jax.Array
         ) -> tuple[Level0State, Observation, level0env.Setups]:
             state, _, setups = level0env.reset_counted(
-                k, config, lambda s, key_: with_kinds(s, kind_of, key_), tables=tables
+                k, config, lambda s, key_: with_kinds(s, kind_of, key_), tables=tables, knob_ranges=ranges
             )
             return level0env.without_tables(state), _observe(state), setups
 

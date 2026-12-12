@@ -1,5 +1,6 @@
 """The compiled reset, training and exam programs take the maps' tables as an argument: none of them holds its own
-copy of a table as a constant, so one device copy serves every program."""
+copy of a table as a constant, so one device copy serves every program. The exam resets take the knob ranges as an
+argument too, so the skill settings share one program."""
 
 from __future__ import annotations
 
@@ -8,9 +9,10 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 
-from mapgen.sim import aimexam, level0env, positionalexam
+from mapgen.sim import aimexam, jaxcache, level0env, level0exam, positionalexam
 from mapgen.sim.aimstage import AimEnvironment
 from mapgen.sim.level0env import Level0Config, MapTables
 from mapgen.sim.movementstage import MovementEnvironment
@@ -55,7 +57,7 @@ def test_the_compiled_reset_holds_no_map_table() -> None:
     config = _config()
     tables = level0env.map_tables(config)
     program: Any = level0env._compiled_reset(config)
-    _assert_holds_no_table(program.trace(jax.random.key(0), tables), tables)
+    _assert_holds_no_table(program.trace(jax.random.key(0), tables, level0env.knob_range_array(config)), tables)
 
 
 def test_a_reset_closing_over_its_config_would_hold_the_tables() -> None:
@@ -73,7 +75,8 @@ def test_the_exam_resets_hold_no_map_table(module: Any) -> None:
     config = _config(guns="aim")
     tables = level0env.map_tables(config)
     kinds = jnp.zeros(config.batch, jnp.int32)
-    _assert_holds_no_table(module.compiled_reset(config).trace(jax.random.key(0), kinds, tables), tables)
+    ranges = level0env.knob_range_array(config)
+    _assert_holds_no_table(module.compiled_reset(config).trace(jax.random.key(0), kinds, tables, ranges), tables)
 
 
 def test_the_ppo_loop_holds_no_map_table(tmp_path: Path) -> None:
@@ -135,3 +138,29 @@ def test_a_stage_draw_returns_the_one_copy_of_the_tables() -> None:
     config = env.episode_config()
     state = env.draw_episodes(jax.random.key(0), config)[0]
     assert _shares_the_tables(state, level0env.map_tables(config))
+
+
+def _exam_configs(module: Any) -> list[Level0Config]:
+    training = _config(guns="aim")
+    configs = [level0exam.exam_config(training, s, training.batch) for s in level0exam.SETTINGS]
+    return [positionalexam.positional_config(c) for c in configs] if module is positionalexam else configs
+
+
+@pytest.mark.parametrize("module", [aimexam, positionalexam])
+def test_the_skill_settings_of_an_exam_share_one_compiled_reset_and_draw_their_own_knobs(module: Any) -> None:
+    jaxcache.count_compiles()
+    configs = _exam_configs(module)
+    kinds = jnp.zeros(configs[0].batch, jnp.int32)
+    key = jax.random.key(3)
+    noise = {}
+    for setting, config in zip(level0exam.SETTINGS, configs, strict=True):
+        before = jaxcache.compiles_so_far()
+        state = module.reset_counted(key, config, kinds)[0]
+        if setting != level0exam.SETTINGS[0]:
+            assert jaxcache.compiles_so_far() == before, f"the {setting} setting compiled its own reset"
+        noise[setting] = np.asarray(state.decision_noise)
+    # Each skill setting pins the knob to one value, and the episodes drawn under it carry that value.
+    pinned = {s: c.knob_ranges["decision_noise"][0] for s, c in zip(level0exam.SETTINGS, configs, strict=True)}
+    assert pinned["low"] != pinned["high"]
+    for setting in level0exam.ORDERED_SETTINGS:
+        assert np.allclose(noise[setting], pinned[setting]), setting

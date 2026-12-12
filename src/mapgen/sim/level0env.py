@@ -38,7 +38,7 @@ import functools
 import logging
 import math
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
@@ -102,6 +102,13 @@ jaxcache.configure()
 LEARNER, TARGET = 0, 1
 # The knobs the stage samples, in the order of `Observation.knobs`.
 KNOBS: Final = ("reaction_time", "aim_spread", "tracking_lag", "decision_noise")
+# The knob ranges of the training configuration: name -> (lowest, highest), sampled uniformly per agent and episode.
+DEFAULT_KNOB_RANGES: Final[Mapping[str, tuple[float, float]]] = {
+    "reaction_time": (0.15, 0.6),
+    "aim_spread": (0.5, 4.0),
+    "tracking_lag": (0.05, 0.3),
+    "decision_noise": (0.0, 0.2),
+}
 # A bot this close to a waypoint, measured along the ground, has reached it: the ground sets the bot's height,
 # which need not equal the height of the area centre the waypoint is at.
 REACHED: Final = 1.0
@@ -176,14 +183,7 @@ class Level0Config:
     # ladder link is a strip like any other.
     ladder_training: bool = False
     # name -> (lowest, highest), sampled uniformly per agent and episode; lower is better for each.
-    knob_ranges: Mapping[str, tuple[float, float]] = field(
-        default_factory=lambda: {
-            "reaction_time": (0.15, 0.6),
-            "aim_spread": (0.5, 4.0),
-            "tracking_lag": (0.05, 0.3),
-            "decision_noise": (0.0, 0.2),
-        }
-    )
+    knob_ranges: Mapping[str, tuple[float, float]] = field(default_factory=lambda: dict(DEFAULT_KNOB_RANGES))
     turn_rate: float = DEFAULT_KNOBS.turn_rate
     # Reward per step: -path_error x (units from the route's point) + hit x (1 on a hit).
     # Optional terms (0 when absent): + goal x (1 on the step the bot first reaches the goal), - time x
@@ -624,13 +624,32 @@ def _goal_distance(config: Level0Config) -> float:
     return MAX_SPEED * config.episode_seconds * GOAL_FRACTION
 
 
+def _buffer_high(config: Level0Config, name: str) -> float:
+    """The highest value of knob `name` the state's buffers are sized for: the configured one, and at least the
+    default's. Every range inside the default range (an exam's skill settings) then gives the same shapes, so they
+    share compiled programs; a longer buffer never changes what is read from it."""
+    return max(config.knob_ranges[name][1], DEFAULT_KNOB_RANGES[name][1])
+
+
 def _history_length(config: Level0Config) -> int:
-    return math.floor(config.knob_ranges["decision_noise"][1] / config.dt + 1e-6) + 1
+    return math.floor(_buffer_high(config, "decision_noise") / config.dt + 1e-6) + 1
 
 
 def _seen_length(config: Level0Config) -> int:
     """Target positions enough to look back the longest tracking lag and one step before it."""
-    return math.ceil(config.knob_ranges["tracking_lag"][1] / config.dt - 1e-6) + 3
+    return math.ceil(_buffer_high(config, "tracking_lag") / config.dt - 1e-6) + 3
+
+
+def knob_range_array(config: Level0Config) -> jax.Array:
+    """`config.knob_ranges` as a `len(KNOBS)` x 2 array (lowest, highest), the order of `KNOBS`."""
+    return jnp.asarray([config.knob_ranges[name] for name in KNOBS], jnp.float32)
+
+
+def program_key(config: Level0Config) -> str:
+    """The text that names the compiled reset of `config` when its knob ranges are passed as an argument
+    (`knob_ranges` of `reset_counted`): the configuration with only the buffer sizes left of its ranges."""
+    sizes = {name: (0.0, _buffer_high(config, name)) for name in KNOBS}
+    return repr(replace(config, knob_ranges=sizes))
 
 
 def _wrap(degrees: Any) -> Any:
@@ -1897,29 +1916,32 @@ def reset(key: jax.Array, config: Level0Config, tables: MapTables | None = None)
         state, obs, _ = reset_counted(key, config, tables=tables)
         return state, obs
     tables = map_tables(config) if tables is None else tables
-    state, obs, _ = _compiled_reset(config)(key, tables)
+    state, obs, _ = _compiled_reset(config)(key, tables, knob_range_array(config))
     return with_tables(state, tables), obs
 
 
-_RESETS: dict[str, Callable[[jax.Array, MapTables], tuple[Level0State, Observation, Setups]]] = {}
+_RESETS: dict[str, Callable[[jax.Array, MapTables, jax.Array], tuple[Level0State, Observation, Setups]]] = {}
 
 
 def reset_setups(key: jax.Array, config: Level0Config) -> Setups:
     """How many setups `reset(key, config)` kept and rejected for each map, from the same compiled program."""
-    return _compiled_reset(config)(key, map_tables(config))[2]
+    return _compiled_reset(config)(key, map_tables(config), knob_range_array(config))[2]
 
 
-def _compiled_reset(config: Level0Config) -> Callable[[jax.Array, MapTables], tuple[Level0State, Observation, Setups]]:
+def _compiled_reset(
+    config: Level0Config,
+) -> Callable[[jax.Array, MapTables, jax.Array], tuple[Level0State, Observation, Setups]]:
     """`reset` for `config` as one compiled program taking the key and the maps' tables and returning the state
     without them (`without_tables`), kept by the config text: called eagerly, the draw dispatches a few hundred
-    small programs, each compiled on first use. A new key gives the same episodes as the eager draw."""
-    cache_key = repr(config)
+    small programs, each compiled on first use. A new key gives the same episodes as the eager draw. The knob
+    ranges (`knob_range_array`) are its last argument, so configurations that differ only in them share it."""
+    cache_key = program_key(config)
     kept = _RESETS.get(cache_key)
     if kept is not None:
         return kept
 
-    def draw(k: jax.Array, tables: MapTables) -> tuple[Level0State, Observation, Setups]:
-        state, obs, setups = reset_counted(k, config, tables=tables)
+    def draw(k: jax.Array, tables: MapTables, ranges: jax.Array) -> tuple[Level0State, Observation, Setups]:
+        state, obs, setups = reset_counted(k, config, tables=tables, knob_ranges=ranges)
         return without_tables(state), obs, setups
 
     fn = jax.jit(draw)
@@ -1999,9 +2021,13 @@ def reset_counted(
     setup: Callable[[Level0State, jax.Array], Level0State] | None = None,
     valid: Callable[[Level0State], jax.Array] | None = None,
     tables: MapTables | None = None,
+    *,
+    knob_ranges: jax.Array | None = None,
 ) -> tuple[Level0State, Observation, Setups]:
     """`reset`, with the number of setups kept and rejected per map. `tables` are the maps' tables (default:
     `map_tables(config)`); a compiled caller passes them as an argument, so its program holds no copy of them.
+    `knob_ranges` (default: `knob_range_array(config)`) likewise, so configurations that differ only in their
+    ranges share one program (`program_key`).
 
     `setup` changes each drawn state (an exam's scenario) before it is judged. `valid` says which episodes are
     playable (default: the target is in sight for `config.min_sight_share` of the steps, or all when that is 0).
@@ -2033,7 +2059,7 @@ def reset_counted(
     for attempt, split_key in enumerate(jax.random.split(key, draws)):
         # The first draw uses `key` itself, so an episode that is valid at once is the one a single draw gives.
         k = key if attempt == 0 else split_key
-        drawn, drawn_fell = _draw(k, config, buckets, whole_ring=not defer_ring, tables=tables)
+        drawn, drawn_fell = _draw(k, config, buckets, whole_ring=not defer_ring, tables=tables, knob_ranges=knob_ranges)
         # The route check judges the drawn walk: a setup may hold a bot or target still on purpose.
         walks = route_whole(drawn) & ~within_reach(drawn.route[:, 0], drawn.goal)
         apart = _apart(drawn)
@@ -2099,6 +2125,8 @@ def _draw(
     buckets: jax.Array,
     whole_ring: bool = True,
     tables: MapTables | None = None,
+    *,
+    knob_ranges: jax.Array | None = None,
 ) -> tuple[Level0State, jax.Array]:
     """`config.batch` new episodes from `key` with the range bucket of each, and which of them found no area in
     their bucket. No validity rule. Without `whole_ring` the ring is left empty for the caller to cast. `tables`
@@ -2108,7 +2136,7 @@ def _draw(
     half_width, terrain, floors, link_floors = t.half_width, t.terrain, t.floors, t.link_floors
     hull_heights, hull_origin, has_hull = t.hull_heights, t.hull_origin, t.has_hull
     shares = jnp.asarray([config.terrain_shares.get(k, 0.0) for k in TERRAIN_KINDS], jnp.float32)
-    ranges = jnp.asarray([config.knob_ranges[name] for name in KNOBS], jnp.float32)
+    ranges = knob_range_array(config) if knob_ranges is None else knob_ranges
     route_points, history = _route_points(config), _history_length(config)
     seen = _seen_length(config)
 

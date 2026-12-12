@@ -3,6 +3,7 @@ earns in each at an urgency of 0 and of 1."""
 
 from __future__ import annotations
 
+import functools
 import hashlib
 from dataclasses import replace
 from typing import Any
@@ -17,7 +18,8 @@ from mapgen.sim.level0env import Level0Config, Level0State, Observation, Policy
 from mapgen.sim.positionalexam import fast_controller, scripted_positional
 from tests.sim.test_positionalexam import _fast_knobs, _training
 
-pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
+# The cached plays are shared within this file: keep its tests on one worker under `--dist loadgroup`.
+pytestmark = [pytest.mark.usefixtures("free_compiled_loops_each_test"), pytest.mark.xdist_group("positional_routes")]
 
 BATCH = 48
 HIDDEN = positionalexam.ROUTE_KINDS.index("route_hidden") + len(positionalexam.KINDS)
@@ -62,9 +64,11 @@ def _config(**changes: object) -> Level0Config:
     return positionalexam.positional_config(replace(base, **changes))  # type: ignore[arg-type]
 
 
-def _mean_return(policy: Policy, kind: int, urgency: float, config: Level0Config | None = None) -> float:
-    """The mean return of `policy` in route scenarios of `kind`, every episode at `urgency`."""
-    config = config or _config()
+@functools.cache
+def _mean_return(policy: Policy, kind: int, urgency: float) -> float:
+    """The mean return of `policy` in route scenarios of `kind`, every episode at `urgency`; played once for each
+    argument set, because each test frees its compiled loops and a second play would compile them again."""
+    config = _config()
     kinds = jnp.full(config.batch, kind, jnp.int32)
     state, obs = positionalexam.reset_kinds(jax.random.key(11), config, kinds)
     state = state._replace(urgency=jnp.full(config.batch, urgency, jnp.float32))
@@ -74,6 +78,17 @@ def _mean_return(policy: Policy, kind: int, urgency: float, config: Level0Config
         total += np.asarray(result.reward)
         state, obs = result.state, result.observation
     return float(total.mean())
+
+
+@functools.cache
+def _fast_on_hidden_routes() -> tuple[np.ndarray, Any]:
+    """Which setups of the hidden route fit, and the fast controller's play of them."""
+    config = _config()
+    kinds = jnp.full(config.batch, HIDDEN, jnp.int32)
+    k_reset, _ = jax.random.split(jax.random.key(11))
+    state, _ = positionalexam.reset_kinds(k_reset, config, kinds)
+    fitting = np.asarray(positionalexam.acceptable(state, kinds))
+    return fitting, positionalexam.rollout(jax.random.key(11), config, fast_controller, kinds)
 
 
 def _exposed_seconds(policy: Policy, kind: int) -> float:
@@ -92,12 +107,7 @@ def test_the_urgency_switch_adds_the_two_route_kinds() -> None:
 def test_a_hidden_route_is_never_in_the_targets_sight_and_a_seen_route_is() -> None:
     # Hiddenness is sampled at a few points, and a setup that found no fitting triple falls back to one that does
     # not fit: only the setups that fit are held to zero exposure, and at least nine in ten setups must fit.
-    config = _config()
-    kinds = jnp.full(config.batch, HIDDEN, jnp.int32)
-    k_reset, _ = jax.random.split(jax.random.key(11))
-    state, _ = positionalexam.reset_kinds(k_reset, config, kinds)
-    fitting = np.asarray(positionalexam.acceptable(state, kinds))
-    played = positionalexam.rollout(jax.random.key(11), config, fast_controller, kinds)
+    fitting, played = _fast_on_hidden_routes()
     exposed = np.asarray(played.info.exposed).sum(axis=0)
     assert fitting.mean() >= 0.9
     assert (exposed[fitting] == 0).all()
@@ -105,9 +115,7 @@ def test_a_hidden_route_is_never_in_the_targets_sight_and_a_seen_route_is() -> N
 
 
 def test_the_fast_controller_reaches_the_goal_of_the_route() -> None:
-    config = _config()
-    kinds = jnp.full(config.batch, HIDDEN, jnp.int32)
-    played = positionalexam.rollout(jax.random.key(11), config, fast_controller, kinds)
+    _, played = _fast_on_hidden_routes()
     assert np.asarray(played.info.reached)[-1].all()
 
 
