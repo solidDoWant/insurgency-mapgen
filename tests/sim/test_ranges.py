@@ -83,3 +83,11 @@ def test_the_hit_rate_in_sight_counts_only_the_steps_in_sight() -> None:
     assert out["hit_rate_in_sight_long"] == 0.25
     assert out["hit_rate_long"] == 0.1
     assert out["hit_rate_in_sight_mid"] is None
+
+
+def test_the_in_sight_hit_rate_counts_only_the_hits_among_the_steps_in_sight() -> None:
+    # Three hits in all, one of them on a step the target was not in sight: 1 hit over 2 steps in sight.
+    episodes = [RangeEpisode(100.0, hits=3, counted=10, seen=2, seen_hits=1)]
+    out = summarise(episodes, 6.0)
+    assert out["hit_rate_in_sight_close"] == 0.5
+    assert out["hit_rate_close"] == 0.3

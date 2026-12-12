@@ -13,8 +13,8 @@ import numpy as np
 import pytest
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import positionalexam, positionalstage
-from mapgen.sim.jaxmotor import IntentArrays
+from mapgen.sim import positionalexam, positionalstage, trainer
+from mapgen.sim.jaxmotor import PEEK, IntentArrays
 from mapgen.sim.kinematics import CORNER_RADIUS, PEEK_HOLD, PEEK_OFFSET
 from mapgen.sim.level0env import Level0Config, Observation, Policy
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
@@ -234,3 +234,25 @@ def test_a_scenario_reset_draws_the_same_episodes_and_compiles_once_per_configur
         eager, eager_obs = positionalexam.reset_kinds(jax.random.key(2), config, kinds)
     assert np.array_equal(np.asarray(state.motors.position), np.asarray(eager.motors.position))
     assert np.array_equal(np.asarray(obs.waypoint), np.asarray(eager_obs.waypoint))
+
+
+def test_a_learned_peek_before_the_first_sighting_has_a_fixed_line_toward_the_opening() -> None:
+    config = positionalexam.positional_config(_training(batch=32, holdout=True))
+    kinds = jnp.full(32, positionalexam.KINDS.index("peek"), jnp.int32)
+    _, obs = positionalexam.reset_kinds(jax.random.key(5), config, kinds)
+    assert np.asarray(obs.target_never_seen).all()
+    action = jnp.zeros((32, trainer.ACTION), jnp.float32).at[:, trainer.GAUSSIAN + 1].set(1.0)
+    first = trainer.to_intent(obs, action)
+    # The bot walks on, and its remembered "target" place (its own) walks with it: the line must not.
+    # (The line is snapped to a few directions, so a small step leaves it as it is.)
+    moved = obs._replace(position=obs.position + 0.01, target_seen=obs.target_seen + 0.01)
+    second = trainer.to_intent(moved, action)
+    assert np.array_equal(np.asarray(first.primitive_point), np.asarray(second.primitive_point))
+    assert (np.asarray(first.primitive) == PEEK).all()
+    # The scripted controller peeks along the same line.
+    scripted = scripted_positional(obs, jax.random.key(0))
+    peeking = np.asarray(scripted.primitive) == PEEK
+    assert peeking.any()
+    assert np.allclose(
+        np.asarray(first.primitive_point)[peeking], np.asarray(scripted.primitive_point)[peeking], atol=1e-3
+    )

@@ -35,6 +35,7 @@ class RangeEpisode:
     first_hit: float | None = None
     reached: bool = False
     seen: int = 0  # the counted steps with the target in sight
+    seen_hits: int | None = None  # the hits among those steps (all of `hits` when None)
 
 
 def bucket_of(distance: float) -> str | None:
@@ -64,7 +65,9 @@ def summarise(
             counted = sum(e.counted for e in group)
             out[f"hit_rate_{name}"] = round(sum(e.hits for e in group) / counted, 4) if counted else None
             seen = sum(e.seen for e in group)
-            out[f"hit_rate_in_sight_{name}"] = round(sum(e.hits for e in group) / seen, 4) if seen else None
+            out[f"hit_rate_in_sight_{name}"] = (
+                round(sum(e.hits if e.seen_hits is None else e.seen_hits for e in group) / seen, 4) if seen else None
+            )
             out[f"time_to_first_hit_{name}"] = (
                 round(sum(episode_seconds if e.first_hit is None else e.first_hit for e in group) / len(group), 4)
                 if group
@@ -83,6 +86,7 @@ def from_rollout(played: Any, dt: float) -> list[RangeEpisode]:
     counted = np.asarray(played.info.counted)
     hit = np.asarray(played.info.hit) & counted
     seen = counted & np.asarray(played.info.in_sight)
+    seen_hit = hit & seen
     reached = np.asarray(played.info.reached).any(axis=0)
     return [
         RangeEpisode(
@@ -92,6 +96,7 @@ def from_rollout(played: Any, dt: float) -> list[RangeEpisode]:
             float(hit[:, i].argmax() * dt) if hit[:, i].any() else None,
             bool(reached[i]),
             int(seen[:, i].sum()),
+            int(seen_hit[:, i].sum()),
         )
         for i in range(start.shape[0])
     ]

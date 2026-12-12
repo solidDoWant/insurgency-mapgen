@@ -789,6 +789,30 @@ def sight_clear(grid: tuple[Any, ...], from_eye: jax.Array, to_eye: jax.Array) -
     return hullfield.hull_sight(grid, from_eye, to_eye)
 
 
+# The peek's line is snapped to this many directions in half a turn. A primitive restarts when its point changes,
+# so the point may not move with the bot or when the target is first seen.
+LINE_DIRECTIONS: Final = 8
+# How far past the opening the point that gives a peek its direction is, units.
+LINE_RANGE: Final = 400.0
+
+
+def peek_line_point(obs: Observation) -> jax.Array:
+    """The point that gives a peek its direction, for a batch of observations: on the line from the opening (the
+    waypoint) to where the target was last in sight, snapped to `LINE_DIRECTIONS` directions. Before the target
+    has been seen, the line across the way to the opening (the cover lies to one side of it), which moves a peek
+    toward the opening."""
+    to_open = (obs.waypoint - obs.position)[:, :2]
+    seen_line = (obs.target_seen - obs.waypoint)[:, :2]
+    across = jnp.stack([-to_open[:, 1], to_open[:, 0]], axis=-1)
+    line = jnp.where(obs.target_never_seen[:, None], across, seen_line)
+    step = jnp.pi / LINE_DIRECTIONS
+    index = jnp.round(jnp.arctan2(line[:, 1], line[:, 0]) / step).astype(jnp.int32) % LINE_DIRECTIONS
+    angle = index * step
+    direction = jnp.stack([jnp.cos(angle), jnp.sin(angle)], axis=-1)
+    point: jax.Array = obs.waypoint.at[:, :2].add(LINE_RANGE * direction)
+    return point
+
+
 def _in_sight(state: Level0State) -> jax.Array:
     """Whether the learner's eye sees the target now. A leaning learner looks from where its shots start, and a
     crouched one from its lower eye."""
@@ -1962,6 +1986,8 @@ __all__ = [
     "KNOBS",
     "LEARNER",
     "LEVEL0_STAGE",
+    "LINE_DIRECTIONS",
+    "LINE_RANGE",
     "TARGET",
     "Level0Config",
     "Level0EnvError",
@@ -1974,6 +2000,7 @@ __all__ = [
     "StepInfo",
     "StepResult",
     "map_tables",
+    "peek_line_point",
     "placed",
     "reset",
     "reset_counted",
