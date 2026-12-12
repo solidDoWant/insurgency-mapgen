@@ -99,6 +99,32 @@ def test_a_flawed_rule_inside_the_noise_band_shows_the_flaw_not_a_tie(tmp_path: 
     assert drop["tie"]
     drop["flaw"] = "benchmark below the floor"
     drop["ok"] = False
+    del drop["reference"]  # an older run did not record it, and its flawed rule failed outright
     text = _page(tmp_path, {"state": "training", "passed": False, "rule_results": results}, exam)
     assert "✘ fails: flawed benchmark (benchmark below the floor)" in text
     assert "tie within noise" not in text
+
+
+def _flawed_page(root: Path, ok: bool) -> str:
+    exam = _tie_exam()
+    results = _recorded(exam)
+    drop = next(r for r in results if r["metric"] == "reach_rate_drop")
+    drop["flaw"] = "benchmark flawed"
+    drop["ok"] = ok
+    drop["reference"] = 0.05
+    root.mkdir()
+    entry = {"state": "training", "passed": False, "rule_results": results}
+    return _page(root, entry, exam)
+
+
+def test_a_flawed_rule_judged_against_the_floor_says_so_when_it_holds_and_when_it_fails(tmp_path: Path) -> None:
+    held = _flawed_page(tmp_path / "a", True)
+    assert "✔ holds: flawed benchmark, judged against its floor 0.05 (benchmark flawed)" in held
+    assert 'data-label="Reference">0.05' in held
+    failed = _flawed_page(tmp_path / "b", False)
+    assert "✘ fails: flawed benchmark, judged against its floor 0.05 (benchmark flawed)" in failed
+
+
+def test_a_flawed_rule_that_wants_a_lower_rate_says_ceiling() -> None:
+    check = {"flaw": "x", "judged_at": 0.95, "ok": True, "better": "lower"}
+    assert "judged against its ceiling 0.95" in site._verdict_text(check)

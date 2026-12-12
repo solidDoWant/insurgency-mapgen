@@ -318,6 +318,8 @@ def _check(
         if said is not None and said.get("status") == "measured" and said.get("achieved") is not None:
             own, ok, tie = float(said["achieved"]), bool(said["ok"]), bool(said.get("tie"))
         flaw = said.get("flaw") if said is not None else None
+        # Older runs did not record the reference used: their flawed rules failed outright.
+        judged_at = said.get("reference") if said is not None and flaw else None
         results.append(
             {
                 "rule": rule,
@@ -326,6 +328,7 @@ def _check(
                 "achieved": own,
                 "ok": ok,
                 "flaw": flaw,
+                "judged_at": judged_at,
                 "tie": tie,
                 "tie_band": _score(exam, split, "spread", key) or 0.0,
                 "needed": needed,
@@ -774,8 +777,13 @@ def _margin_text(c: dict[str, Any]) -> str:
 
 
 def _verdict_text(c: dict[str, Any]) -> str:
-    if c.get("flaw"):
+    if c.get("flaw") and c.get("judged_at") is None:
         return f"✘ fails: flawed benchmark ({escape(c['flaw'])})"
+    if c.get("flaw"):
+        # The rule is judged against the floor (or ceiling); the flaw stays visible so a weak benchmark is noticed.
+        verdict = "✔ holds" if c["ok"] else "✘ fails"
+        line = "ceiling" if c.get("better") == "lower" else "floor"
+        return f"{verdict}: flawed benchmark, judged against its {line} {number(c['judged_at'])} ({escape(c['flaw'])})"
     if c.get("tie"):
         gap = c["got"] - c["ref"]
         return f"✓ tie within noise ({gap:+.3f}, band ±{number(c['tie_band'])})".replace("-", "\u2212")
@@ -821,6 +829,8 @@ def _rules_table(checks: list[dict[str, Any]], step: int) -> str:
             continue
         # A rule against a fixed value has no reference measurement: its reference is the value itself.
         ref = c["rule"]["margin"] if c["rule"]["reference"] == "value" else c["ref"]
+        if c.get("judged_at") is not None:
+            ref = c["judged_at"]
         achieved = "" if c["achieved"] is None else _margin_text(c)
         width = 1.0 if c.get("ideal") else _margin_width(c)
         notes = []
