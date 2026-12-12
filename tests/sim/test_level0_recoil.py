@@ -268,3 +268,73 @@ def test_the_level0_switch_gives_the_table_the_curves_at_the_kit_weight() -> Non
     assert float(on.recoil_table.by_weight.move) == pytest.approx(1.6 - 0.2 * 327 / 580)
     plain, kicked = _hits(None), _hits(on.recoil_table)
     assert plain[1].tobytes() != kicked[1].tobytes()
+
+
+@pytest.mark.parametrize(
+    ("lean", "expected"),
+    [
+        (0.0, 0.5),  # upright: the base curve alone
+        (0.01, 0.5),  # a lean of 1% still counts as upright
+        (-1.0, 0.25),  # full left: base x (1 + (base - 1) x 1)
+        (1.0, 0.25),  # full right, the same
+        (0.505, 0.375),  # half of the lean past the dead part: base x (1 + (base - 1) x 0.5)
+    ],
+)
+def test_the_lean_scales_the_recoil_by_the_base_curve(lean: float, expected: float) -> None:
+    factors = _factors(base=0.5, move=1.0, stand=1.0)
+    assert float(lr.recoil_scale(factors, False, 0.0, lean)) == pytest.approx(expected, abs=1e-3)
+
+
+def _env_pitches(config: Level0Config, table: lr.RecoilTable, crouch: bool = False, lean: int = 0) -> Any:
+    """The aim punch of each episode after each step of the scripted shooter, which crouches or leans as asked."""
+    state, obs = reset(jax.random.key(3), config)
+    state = state._replace(recoil_table=table)
+    pitches = []
+    for k in range(40):
+        action = scripted_policy(obs, jax.random.key(k))
+        action = action._replace(crouch=jnp.full(action.crouch.shape, crouch))
+        if config.lean:
+            action = action._replace(lean=jnp.full(action.fire.shape, lean, jnp.int32))
+        result = step(state, action)
+        state, obs = result.state, result.observation
+        pitches.append(np.asarray(state.recoil.pitch))
+    return np.stack(pitches)
+
+
+def _weighted(**factors: float) -> lr.RecoilTable:
+    return lr.table_of("weapon_m4a1")._replace(spread=F(0.0), by_weight=_factors(**factors))
+
+
+def test_the_env_gives_the_recoil_the_shooters_stance() -> None:
+    config = replace(CONFIG, crouch=True)
+    same, softer = _weighted(crouch=1.0, move=1.0), _weighted(crouch=0.5, move=1.0)
+    assert _env_pitches(config, same).tobytes() == _env_pitches(config, softer).tobytes()
+    crouched = _env_pitches(config, same, crouch=True), _env_pitches(config, softer, crouch=True)
+    assert np.abs(crouched[0]).max() > 0
+    assert crouched[0].tobytes() != crouched[1].tobytes()
+
+
+def test_the_env_gives_the_recoil_the_shooters_speed_this_step() -> None:
+    still, moving = _weighted(move=1.0), _weighted(move=0.0)
+    first_still, first_moving = _env_pitches(CONFIG, still), _env_pitches(CONFIG, moving)
+    assert np.abs(first_still).max() > 0
+    assert first_still.tobytes() != first_moving.tobytes()
+    # The speed is this step's: a stale speed of 1000 units a second left in the state changes nothing.
+    state, obs = reset(jax.random.key(3), CONFIG)
+    state = state._replace(recoil_table=moving)
+    fresh = step(state, scripted_policy(obs, jax.random.key(0))).state.recoil.pitch
+    stale = step(
+        state._replace(velocity=jnp.full_like(state.velocity, 1000.0)), scripted_policy(obs, jax.random.key(0))
+    )
+    assert np.abs(np.asarray(fresh)).max() > 0
+    assert np.asarray(fresh).tobytes() == np.asarray(stale.state.recoil.pitch).tobytes()
+
+
+def test_the_env_gives_the_recoil_the_shooters_lean() -> None:
+    config = replace(CONFIG, lean=True)
+    # Base 0.5 and stand 2 give the same scale as 1 and 1 while upright; only a lean tells them apart.
+    plain, based = _weighted(move=1.0), _weighted(base=0.5, stand=2.0, move=1.0)
+    assert _env_pitches(config, plain).tobytes() == _env_pitches(config, based).tobytes()
+    leaning = _env_pitches(config, plain, lean=1), _env_pitches(config, based, lean=1)
+    assert np.abs(leaning[0]).max() > 0
+    assert leaning[0].tobytes() != leaning[1].tobytes()
