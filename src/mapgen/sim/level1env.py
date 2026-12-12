@@ -264,6 +264,126 @@ class Observation(NamedTuple):
     enemy_uncertainty: Any = None
 
 
+class OwnState(NamedTuple):
+    """The learners' own state (R x L, `knobs` L x len(KNOB_NAMES)); the fields mean what `Observation`'s do."""
+
+    alive: Any
+    area: Any
+    position: Any
+    goal_kind: Any
+    goal_area: Any
+    ammo: Any
+    magazines: Any
+    knobs: Any
+    health: Any
+    health_age: Any
+
+
+class Perception(NamedTuple):
+    """What each learner senses now, through the sight, hearing and blast models."""
+
+    enemy_in_sight: Any
+    heard_ago: Any
+    heard_bearing: Any
+    heard_distance: Any
+    heard_known: Any
+    hit_direction: Any
+    hit_ago: Any
+
+
+class Memory(NamedTuple):
+    """What each learner remembers of earlier sightings: its own and those its teammates passed on."""
+
+    enemy_position: Any
+    enemy_seen_ago: Any
+    enemy_known: Any
+    enemy_uncertainty: Any
+    area_features: Any
+
+
+class TeamChannels(NamedTuple):
+    """What each learner hears from its team and reads from the HUD."""
+
+    objective_status: Any
+    capture_progress: Any
+    enemies_alive: Any
+    ally_position: Any
+    ally_alive: Any
+    ally_goal_kind: Any
+    ally_sees_enemy: Any
+
+
+class MapKnowledge(NamedTuple):
+    """What a player knows before the round, and the clock."""
+
+    time: Any
+    time_left: Any
+    settings: Any
+    ally_mask: Any
+    area_mask: Any
+
+
+class Knowledge(NamedTuple):
+    """Everything a team's learners know or remember. `observe` builds the observation from this alone, so no
+    world field reaches a policy without passing through one of these parts. `area_ids` is for the host only."""
+
+    own: OwnState
+    perception: Perception
+    memory: Memory
+    team: TeamChannels
+    map: MapKnowledge
+    area_ids: Any
+
+
+def observe(knowledge: Knowledge) -> Observation:
+    """The observation of `knowledge`. It reads nothing else: the world never reaches it."""
+    own, seen, memory, team, known = (
+        knowledge.own,
+        knowledge.perception,
+        knowledge.memory,
+        knowledge.team,
+        knowledge.map,
+    )
+    return Observation(
+        time=known.time,
+        time_left=known.time_left,
+        objective_status=team.objective_status,
+        capture_progress=team.capture_progress,
+        alive=own.alive,
+        area=own.area,
+        position=own.position,
+        sees_enemy=jnp.asarray(np.asarray(seen.enemy_in_sight).any(axis=-1) & np.asarray(own.alive)),
+        enemies_alive=team.enemies_alive,
+        goal_kind=own.goal_kind,
+        goal_area=own.goal_area,
+        ammo=own.ammo,
+        magazines=own.magazines,
+        knobs=own.knobs,
+        settings=known.settings,
+        ally_position=team.ally_position,
+        ally_alive=team.ally_alive,
+        ally_goal_kind=team.ally_goal_kind,
+        ally_sees_enemy=team.ally_sees_enemy,
+        ally_mask=known.ally_mask,
+        enemy_position=memory.enemy_position,
+        enemy_seen_ago=memory.enemy_seen_ago,
+        enemy_known=memory.enemy_known,
+        enemy_in_sight=seen.enemy_in_sight,
+        health=own.health,
+        health_age=own.health_age,
+        area_ids=knowledge.area_ids,
+        area_features=memory.area_features,
+        area_mask=known.area_mask,
+        heard_ago=seen.heard_ago,
+        heard_bearing=seen.heard_bearing,
+        heard_distance=seen.heard_distance,
+        heard_known=seen.heard_known,
+        hit_direction=seen.hit_direction,
+        hit_ago=seen.hit_ago,
+        enemy_uncertainty=memory.enemy_uncertainty,
+    )
+
+
 class StepInfo(NamedTuple):
     """What happened in one step, per round (R): enemy lives taken, own lives lost and whether the round is over."""
 
@@ -462,6 +582,10 @@ class Level1Env:
 
     def observation(self, team: int = LEARNER_TEAM) -> Observation:
         """What the learner sees now (with `team` the opponents' team, what the opponents see)."""
+        return observe(self.knowledge(team))
+
+    def knowledge(self, team: int = LEARNER_TEAM) -> Knowledge:
+        """What the players of `team` know now: the one place that reads the world for their observation."""
         batch, state = self.batch, self.batch.state
         players = self._players if team == LEARNER_TEAM else np.flatnonzero(batch.team == OPPONENT_TEAM)
         own = batch.hook_state[0]
@@ -480,40 +604,51 @@ class Level1Env:
         ally = np.broadcast_to(~np.eye(count, dtype=bool), (rounds, count, count))
         remembered = self._remembered(players, opponents)
         sees = np.asarray(remembered["enemy_in_sight"]).any(axis=-1) & alive
-        return Observation(
-            time=jnp.full(rounds, self.time, jnp.float32),
-            time_left=jnp.full(rounds, max(self.config.episode_seconds - self.time, 0.0), jnp.float32),
-            objective_status=jnp.zeros(rounds, jnp.int32),
-            capture_progress=jnp.zeros(rounds, jnp.float32),
-            alive=jnp.asarray(alive),
-            area=jnp.asarray(batch.area_ids[:, players].astype(np.int32)),
-            position=jnp.asarray(np.asarray(state["positions"])[:, players]),
-            sees_enemy=jnp.asarray(sees),
-            enemies_alive=jnp.asarray(np.asarray(state["alive"])[:, opponents].sum(axis=1).astype(np.int32)),
-            goal_kind=jnp.asarray(own[f"state.{team}.0"]),
-            goal_area=jnp.asarray(own[f"state.{team}.1"]),
-            ammo=jnp.asarray(ammo),
-            magazines=jnp.asarray(magazines),
-            knobs=jnp.asarray(
-                self.episode.knob_matrix(self.learners)
-                if team == LEARNER_TEAM
-                else self.episode.knob_matrix(len(self.episode.knobs))[self.learners :]
+        rows = self._area_rows(players, alive, remembered)
+        return Knowledge(
+            own=OwnState(
+                alive=jnp.asarray(alive),
+                area=jnp.asarray(batch.area_ids[:, players].astype(np.int32)),
+                position=jnp.asarray(position),
+                goal_kind=jnp.asarray(own[f"state.{team}.0"]),
+                goal_area=jnp.asarray(own[f"state.{team}.1"]),
+                ammo=jnp.asarray(ammo),
+                magazines=jnp.asarray(magazines),
+                knobs=jnp.asarray(
+                    self.episode.knob_matrix(self.learners)
+                    if team == LEARNER_TEAM
+                    else self.episode.knob_matrix(len(self.episode.knobs))[self.learners :]
+                ),
+                **self._health_reading(players, alive),
             ),
-            settings=jnp.asarray(self.episode.settings_vector()),
-            ally_position=jnp.asarray((position[:, None, :, :] - position[:, :, None, :]) * ally[..., None]),
-            ally_alive=jnp.asarray(np.broadcast_to(alive[:, None, :], ally.shape) & ally),
-            ally_goal_kind=jnp.asarray(np.where(ally, goal_kind[:, None, :], 0)),
-            ally_sees_enemy=jnp.asarray(np.broadcast_to(sees[:, None, :], ally.shape) & ally),
-            ally_mask=jnp.asarray(ally),
-            enemy_position=remembered["enemy_position"],
-            enemy_seen_ago=remembered["enemy_seen_ago"],
-            enemy_known=remembered["enemy_known"],
-            enemy_in_sight=remembered["enemy_in_sight"],
-            **self._health_reading(players, alive),
-            **self._area_rows(players, alive, remembered),
-            **self._heard_fire(team),
-            **self._hit_reading(players),
-            enemy_uncertainty=remembered.get("enemy_uncertainty"),
+            perception=Perception(
+                enemy_in_sight=remembered["enemy_in_sight"], **self._heard_fire(team), **self._hit_reading(players)
+            ),
+            memory=Memory(
+                enemy_position=remembered["enemy_position"],
+                enemy_seen_ago=remembered["enemy_seen_ago"],
+                enemy_known=remembered["enemy_known"],
+                enemy_uncertainty=remembered.get("enemy_uncertainty"),
+                area_features=rows["area_features"],
+            ),
+            team=TeamChannels(
+                objective_status=jnp.zeros(rounds, jnp.int32),
+                capture_progress=jnp.zeros(rounds, jnp.float32),
+                ally_alive=jnp.asarray(np.broadcast_to(alive[:, None, :], ally.shape) & ally),
+                # Still the teammates' and the enemies' true state, with no channel in between.
+                enemies_alive=jnp.asarray(np.asarray(state["alive"])[:, opponents].sum(axis=1).astype(np.int32)),
+                ally_position=jnp.asarray((position[:, None, :, :] - position[:, :, None, :]) * ally[..., None]),
+                ally_goal_kind=jnp.asarray(np.where(ally, goal_kind[:, None, :], 0)),
+                ally_sees_enemy=jnp.asarray(np.broadcast_to(sees[:, None, :], ally.shape) & ally),
+            ),
+            map=MapKnowledge(
+                time=jnp.full(rounds, self.time, jnp.float32),
+                time_left=jnp.full(rounds, max(self.config.episode_seconds - self.time, 0.0), jnp.float32),
+                settings=jnp.asarray(self.episode.settings_vector()),
+                ally_mask=jnp.asarray(ally),
+                area_mask=rows["area_mask"],
+            ),
+            area_ids=rows["area_ids"],
         )
 
     def _hit_reading(self, players: np.ndarray[Any, Any]) -> dict[str, Any]:
@@ -740,16 +875,23 @@ __all__ = [
     "ROUTE_WIDTH",
     "SETTING_NAMES",
     "Action",
+    "Knowledge",
     "Level0",
     "Level1Config",
     "Level1Env",
     "Level1EnvError",
     "Level1Episode",
+    "MapKnowledge",
+    "Memory",
     "Observation",
+    "OwnState",
+    "Perception",
     "StepInfo",
+    "TeamChannels",
     "frozen_level0",
     "level1_envs",
     "no_action",
+    "observe",
     "sample_episode",
     "scripted_level0",
 ]

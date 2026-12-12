@@ -46,7 +46,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import hullfield, jaxcache, level0guns, level0recoil, rays, target_styles
+from mapgen.sim import bullet_damage, hullfield, jaxcache, level0guns, level0recoil, rays, target_styles
 from mapgen.sim.core import TICK
 from mapgen.sim.curriculum import LEVEL0_STAGE, TERRAIN_KINDS
 from mapgen.sim.features import CurriculumStage
@@ -58,6 +58,7 @@ from mapgen.sim.jaxmotor import (
     SLACK,
     IntentArrays,
     MotorState,
+    hit_model,
     idle_intents,
     lagged_point,
     motor_state,
@@ -151,6 +152,7 @@ class Level0Config:
     map_seeds: int = 4
     # Add the micro-maps with a ladder (`mapgen.sim.micromaps.LADDER_SIZES`) to the maps played, unless
     # `map_sizes` names that shape itself. Off: the maps are exactly as `map_sizes` and `map_seeds` give them.
+    # On also judges the movement stage's ladder rules like the other terrain kinds (`curriculum.movement_stage`).
     ladder_training: bool = False
     # name -> (lowest, highest), sampled uniformly per agent and episode; lower is better for each.
     knob_ranges: Mapping[str, tuple[float, float]] = field(
@@ -252,6 +254,13 @@ class Level0Config:
     # that follows its stance, which its sight, its exposure and the target's sight of its head use. Off: its eye
     # is always the standing one.
     crouch: bool = False
+    # Give the target health and let it die. Off: the target is never hurt and every state, step and output is as
+    # before. On: the learner's rounds that hit the target take the motor's damage (`mapgen.sim.jaxmotor.hit_model`
+    # of `weapon` against the target wearing `target_armour`) from the health a player starts with; at 0 or less
+    # the target is dead, and from then on it is not in sight, not shot at and not counted. The health stays out of
+    # the observation.
+    target_health: bool = False
+    target_armour: str = "none"
     # A folder that keeps the sampled regions between runs (see `sample_regions`).
     region_cache: Path | None = field(default=None, compare=False, repr=False)
     _regions: dict[bool, tuple[Region, ...]] = field(default_factory=dict, init=False, compare=False, repr=False)
@@ -427,6 +436,9 @@ class Level0State(NamedTuple):
     # shared, so their counts are shapes).
     ray_reach: Any = None
     ray_heights: Any = None
+    # With `target_health` (else None): the hit model of the learner's rounds (shared) and the target's health.
+    hit_model: Any = None
+    target_health: Any = None
     # With the weapon-lowering switch (else None): how far from the eye a wall lowers the learner's weapon, units.
     wall_reach: Any = None
 
@@ -448,6 +460,7 @@ SHARED_FIELDS: Final = (
     "ray_stride",
     "ray_reach",
     "ray_heights",
+    "hit_model",
 )
 # The `in_axes` / `out_axes` of a `jax.vmap` over the episodes of a `Level0State`.
 EPISODE_AXES: Final[Any] = Level0State._make(None if name in SHARED_FIELDS else 0 for name in Level0State._fields)
@@ -862,50 +875,151 @@ def _exposure(state: Level0State) -> jax.Array:
     return result
 
 
-def _observe(state: Level0State, exposed: bool = True) -> Observation:
-    """What the agent sees. With `exposed` false the exposure is left 0, for a caller that fills it in for the
-    whole batch at once."""
+class OwnState(NamedTuple):
+    """The learner's own state; the fields mean what `Observation`'s do. `velocity` is its velocity over the last
+    step, `tracking_lag` its own lag, and `gun` its gun's fields (empty with no gun)."""
+
+    position: Any
+    yaw: Any
+    pitch: Any
+    knobs: Any
+    view_rate: Any
+    velocity: Any
+    tracking_lag: Any
+    last_choices: Any
+    gun: dict[str, Any]
+
+
+class Perception(NamedTuple):
+    """What the learner senses now: the ring of rays and the share of the target in sight (`exposure`)."""
+
+    ray_dist: Any
+    ray_floor: Any
+    ray_low: Any
+    exposure: Any
+
+
+class Memory(NamedTuple):
+    """The target's places in sight, newest first (`Level0State.seen_times`, `seen_points`)."""
+
+    seen_times: Any
+    seen_points: Any
+
+
+class MapKnowledge(NamedTuple):
+    """What the learner knows before the episode, and the clock: its route and whether there is a target."""
+
+    time: Any
+    dt: Any
+    waypoint: Any
+    route_point: Any
+    has_target: Any
+
+
+class Knowledge(NamedTuple):
+    """Everything the learner knows or remembers. `observe` builds the policy's fields from this alone."""
+
+    own: OwnState
+    perception: Perception
+    memory: Memory
+    map: MapKnowledge
+
+
+class HostView(NamedTuple):
+    """The observation fields only the host reads (replays, scores); no policy input comes from them."""
+
+    target_position: Any
+    target_visible: Any
+
+
+def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
+    """What the learner of `state` knows now: the one place that reads the world for its observation. With
+    `exposed` false the exposure is left 0, for a caller that fills it in for the whole batch at once."""
     learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
-    target = jax.tree.map(lambda a: a[TARGET], state.motors)
-    knobs = jnp.stack([learner.reaction_time, learner.aim_spread, learner.tracking_lag, state.decision_noise])
-    learner_area = area_of(state, learner.position)
-    target_area = area_of(state, target.position)
-    when = state.time - learner.tracking_lag
-    never = ~jnp.isfinite(state.seen_times[0])
-    seen = jnp.where(never, learner.position, lagged_point(state.seen_times, state.seen_points, when))
-    before = jnp.where(never, learner.position, lagged_point(state.seen_times, state.seen_points, when - state.dt))
-    return Observation(
-        time=state.time,
-        position=learner.position,
-        yaw=learner.yaw,
-        pitch=learner.pitch,
-        knobs=knobs,
-        waypoint=state.route[state.progress],
-        route_point=_route_point(state.route, state.route_arc, MAX_SPEED * state.time),
-        target_position=target.position,
-        target_visible=state.has_target & state.visible[state.map_id, learner_area, target_area],
-        target_seen=seen,
-        target_velocity=jnp.where(state.has_target, (seen - before) / state.dt - state.velocity, 0.0),
-        target_age=jnp.where(never, 0.0, state.time - state.seen_times[0]).astype(jnp.float32),
-        target_never_seen=never,
-        view_rate=state.view_rate,
-        speed=jnp.linalg.norm(state.velocity[:2]),
-        # A fall of more than a stair step in one step is the air: a descent of stairs stays within it.
-        on_ground=state.velocity[2] * state.dt > -hullfield.STEP_HEIGHT,
-        exposure=_exposure(state) if exposed else jnp.zeros((), jnp.float32),
-        last_choices=jnp.stack(
-            [
-                state.history.fire[0],
-                state.history.primitive[0] == PEEK,
-                state.history.primitive[0] == PIE_CORNER,
-                state.history.primitive_side[0] > 0,
-            ]
-        ).astype(jnp.float32),
-        ray_dist=state.ray_dist,
-        ray_floor=state.ray_floor,
-        ray_low=state.ray_low,
-        **_gun_observation(state),
+    return Knowledge(
+        own=OwnState(
+            position=learner.position,
+            yaw=learner.yaw,
+            pitch=learner.pitch,
+            knobs=jnp.stack([learner.reaction_time, learner.aim_spread, learner.tracking_lag, state.decision_noise]),
+            view_rate=state.view_rate,
+            velocity=state.velocity,
+            tracking_lag=learner.tracking_lag,
+            last_choices=jnp.stack(
+                [
+                    state.history.fire[0],
+                    state.history.primitive[0] == PEEK,
+                    state.history.primitive[0] == PIE_CORNER,
+                    state.history.primitive_side[0] > 0,
+                ]
+            ).astype(jnp.float32),
+            gun=_gun_observation(state),
+        ),
+        perception=Perception(
+            ray_dist=state.ray_dist,
+            ray_floor=state.ray_floor,
+            ray_low=state.ray_low,
+            exposure=_exposure(state) if exposed else jnp.zeros((), jnp.float32),
+        ),
+        memory=Memory(seen_times=state.seen_times, seen_points=state.seen_points),
+        map=MapKnowledge(
+            time=state.time,
+            dt=state.dt,
+            waypoint=state.route[state.progress],
+            route_point=_route_point(state.route, state.route_arc, MAX_SPEED * state.time),
+            has_target=state.has_target,
+        ),
     )
+
+
+def host_view(state: Level0State) -> HostView:
+    """The host-only fields of `state`'s observation."""
+    learner_area = area_of(state, state.motors.position[LEARNER])
+    target = state.motors.position[TARGET]
+    target_area = area_of(state, target)
+    return HostView(
+        target_position=target,
+        target_visible=state.has_target & state.visible[state.map_id, learner_area, target_area],
+    )
+
+
+def observe(known: Knowledge, host: HostView) -> Observation:
+    """The observation of `known`, with the host's fields from `host`. The policy's fields read only `known`."""
+    own, memory, seen, ground = known.own, known.memory, known.perception, known.map
+    when = ground.time - own.tracking_lag
+    never = ~jnp.isfinite(memory.seen_times[0])
+    target_seen = jnp.where(never, own.position, lagged_point(memory.seen_times, memory.seen_points, when))
+    before = jnp.where(never, own.position, lagged_point(memory.seen_times, memory.seen_points, when - ground.dt))
+    return Observation(
+        time=ground.time,
+        position=own.position,
+        yaw=own.yaw,
+        pitch=own.pitch,
+        knobs=own.knobs,
+        waypoint=ground.waypoint,
+        route_point=ground.route_point,
+        target_position=host.target_position,
+        target_visible=host.target_visible,
+        target_seen=target_seen,
+        target_velocity=jnp.where(ground.has_target, (target_seen - before) / ground.dt - own.velocity, 0.0),
+        target_age=jnp.where(never, 0.0, ground.time - memory.seen_times[0]).astype(jnp.float32),
+        target_never_seen=never,
+        view_rate=own.view_rate,
+        speed=jnp.linalg.norm(own.velocity[:2]),
+        # A fall of more than a stair step in one step is the air: a descent of stairs stays within it.
+        on_ground=own.velocity[2] * ground.dt > -hullfield.STEP_HEIGHT,
+        exposure=seen.exposure,
+        last_choices=own.last_choices,
+        ray_dist=seen.ray_dist,
+        ray_floor=seen.ray_floor,
+        ray_low=seen.ray_low,
+        **own.gun,
+    )
+
+
+def _observe(state: Level0State, exposed: bool = True) -> Observation:
+    """What the agent sees: its knowledge, and the host's fields (`host_view`)."""
+    return observe(knowledge(state, exposed), host_view(state))
 
 
 def _gun_observation(state: Level0State) -> dict[str, Any]:
@@ -935,6 +1049,16 @@ def _gun_fields(config: Level0Config, key: jax.Array) -> dict[str, Any]:
         "recoil_table": level0recoil.table_of(
             config.weapon, cycle=level0guns.learner_gun(config.weapon, config.gun).cycle
         ),
+    }
+
+
+def _health_fields(config: Level0Config) -> dict[str, Any]:
+    """The target's health fields of a new batch: none with `target_health` off."""
+    if not config.target_health:
+        return {}
+    return {
+        "hit_model": hit_model(config.weapon, armour=config.target_armour),
+        "target_health": jnp.full(config.batch, bullet_damage.FULL_HEALTH, jnp.float32),
     }
 
 
@@ -1169,6 +1293,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         nowhere,
         no_walk,
         k_learner,
+        hits=state.hit_model,
         **lowering,
     )._replace(tracking_lag=before.tracking_lag)
     target = motor_step(target, target_intent, now, state.dt, agents, present, nowhere, no_walk, k_target)
@@ -1261,6 +1386,10 @@ def _play_step(
         )
         clip_empty = before_clip == 0
     hit = learner.fired & visible & state.has_target
+    target_health, has_target = state.target_health, state.has_target
+    if target_health is not None:
+        target_health = target_health - jnp.where(hit, learner.landing[1], 0.0)
+        has_target = has_target & (target_health > 0.0)
     counted = now >= learner.reaction_time
     # The walk counts each route point passed within REACH_RADIUS, not within a waypoint's exact radius: a learner
     # that follows the route by its pace point (or cuts a corner) walks it as much as one that lands on each point.
@@ -1293,7 +1422,8 @@ def _play_step(
         key=key,
         step=state.step + 1,
         time=time,
-        motors=jax.tree.map(lambda a, b: jnp.stack([a, b]), learner, target),
+        # The landing is read this step only; the stored motors keep the shape they had at reset.
+        motors=jax.tree.map(lambda a, b: jnp.stack([a, b]), learner._replace(landing=None), target),
         progress=progress,
         followed=followed,
         target_next=target_next,
@@ -1304,6 +1434,8 @@ def _play_step(
         view_rate=view_rate.astype(jnp.float32),
         gun=gun,
         recoil=recoil if gun is not None else None,
+        target_health=target_health,
+        has_target=has_target,
     )
     new = _remember(new, seen)
     return (
@@ -1738,6 +1870,7 @@ def _draw(
         ray_reach=rays.reach_samples(config.ray_step),
         ray_heights=rays.stance_heights(config.ray_crouch),
         **_gun_fields(config, jax.random.fold_in(key, 9)),
+        **_health_fields(config),
     )
     result: Level0State = jax.vmap(
         lambda s: _remember(s, None, True if whole_ring else None), in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES

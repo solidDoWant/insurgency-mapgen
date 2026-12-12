@@ -78,3 +78,12 @@ def test_a_min_log_std_in_a_trial_reaches_the_trainer_config() -> None:
     assert config["min_log_std"] == -2.75
     off, _, _ = trial_declaration("level0-2-aim", {}, {"min_log_std_aim": None}, 1)
     assert off.min_log_std is None
+
+
+def test_every_stage_sweeps_the_view_floor() -> None:
+    space = load_space()
+    for stage in STAGES:
+        assert "min_log_std_view" in settings_for(space, stage)
+    settings, config, _ = trial_declaration("level0-2-aim", {}, {"min_log_std_view": -3.0}, 1)
+    assert settings.min_log_std_view == -3.0
+    assert config["min_log_std_view"] == -3.0

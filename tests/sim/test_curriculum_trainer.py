@@ -12,8 +12,16 @@ import pytest
 
 from mapgen.cli import main
 from mapgen.report import live, site
-from mapgen.sim import aimexam, curriculum_trainer
-from mapgen.sim.curriculum import CURRICULUM, LEVEL0_AIM, LEVEL0_MOVEMENT, ExamRule, StageDeclaration, StageMetric
+from mapgen.sim import aimexam, curriculum_trainer, movementexam
+from mapgen.sim.curriculum import (
+    CURRICULUM,
+    LEVEL0_AIM,
+    LEVEL0_MOVEMENT,
+    ExamRule,
+    StageDeclaration,
+    StageMetric,
+    movement_stage,
+)
 from mapgen.sim.curriculum_trainer import (
     END_STAGE_NAME,
     CurriculumError,
@@ -1019,3 +1027,107 @@ def test_the_stage_page_says_ended_by_request(tmp_path: Path) -> None:
 def test_the_end_stage_command_writes_the_request_file(tmp_path: Path) -> None:
     assert main(["sim", "train", "end-stage", "--run-dir", str(tmp_path), "--stage", "aim"]) == 0
     assert json.loads((tmp_path / END_STAGE_NAME).read_text(encoding="utf-8")) == {"stage": "aim"}
+
+
+def _ladder_exam(ladder: dict[str, float], episodes: float = 10.0) -> dict[str, Any]:
+    kinds = ("flat", "slope", "stairs", "drop", "ladder")
+    good = {f"{n}_{k}": v for k in kinds for n, v in (("reach_rate", 0.9), ("time", 3.0), ("fall_rate", 0.0))}
+    good.update({f"episodes_{k}": 10.0 for k in kinds})
+    policy = {**good, **ladder, "episodes_ladder": episodes}
+    return {
+        "holdout": {"policy": policy, "scripted": dict(good)},
+        "training": {"policy": {"return": -5.0}, "scripted": {}},
+    }
+
+
+_LADDER_WARM = {"training": {"policy": {"return": -9.0}}, "holdout": {"policy": {"time_flat": 4.0}}}
+
+
+def test_ladder_training_fails_a_policy_below_the_scripted_mover_on_ladders() -> None:
+    stage = movement_stage(ladder_training=True)
+    assert stage.not_used() == []
+    for worse in ({"reach_rate_ladder": 0.5}, {"time_ladder": 3.5}, {"fall_rate_ladder": 0.2}):
+        assert not stage.passes(_ladder_exam(worse), _LADDER_WARM)
+
+
+def test_ladder_training_passes_a_policy_at_parity_on_ladders() -> None:
+    stage = movement_stage(ladder_training=True)
+    assert stage.passes(_ladder_exam({}), _LADDER_WARM)
+
+
+def test_ladder_training_leaves_a_ladder_with_too_few_episodes_not_measured() -> None:
+    stage = movement_stage(ladder_training=True)
+    bad = {"reach_rate_ladder": 0.0}
+    assert stage.not_measured(_ladder_exam(bad, episodes=3.0)) == [
+        "fall_rate_ladder",
+        "reach_rate_ladder",
+        "time_ladder",
+    ]
+    assert stage.passes(_ladder_exam(bad, episodes=3.0), _LADDER_WARM)
+    assert stage.not_measured(_ladder_exam(bad, episodes=4.0)) == []
+    assert not stage.passes(_ladder_exam(bad, episodes=4.0), _LADDER_WARM)
+
+
+def test_ladder_pass_verdict_follows_the_switch() -> None:
+    exam = _ladder_exam({"reach_rate_ladder": 0.0})
+    policy, scripted = exam["holdout"]["policy"], exam["holdout"]["scripted"]
+    assert "ladder" not in movementexam.passes(policy, scripted)
+    assert movementexam.passes(policy, scripted, ladder_training=True)["ladder"] is False
+    assert movementexam.passes(scripted, scripted, ladder_training=True)["ladder"] is True
+
+
+@dataclass
+class TwoMetrics(Synthetic):
+    """A stage with a main metric `score` and a second rule metric `other`; it examines a later checkpoint with
+    `other_now` on the second one and a score inside the noise band on the first."""
+
+    other_now: float = 0.0
+
+    def exam(self, state: Any) -> dict[str, Any]:
+        score = self.scores[min(state["steps"] // EVERY - 1, len(self.scores) - 1)]
+        return self._split(score, 0.9)
+
+    def examine(self, checkpoint: bytes) -> dict[str, Any]:
+        return self._split(0.875, self.other_now)
+
+    def _split(self, score: float, other: float) -> dict[str, Any]:
+        split = {
+            "policy": {"score": score, "other": other},
+            "scripted": {"score": THRESHOLD, "other": 0.5},
+            "spread": {"score": self.spread, "other": 0.0},
+        }
+        return {"training": split, "holdout": split}
+
+
+def _two_metric_stage(name: str, starts_from: str | None = None) -> StageDeclaration:
+    return replace(
+        _stage(name, starts_from),
+        metrics=(StageMetric("score", "Score", "higher"), StageMetric("other", "Other", "higher")),
+        rules=(ExamRule("score", "value", THRESHOLD), ExamRule("other", "value", 0.5)),
+        main_metric="score",
+    )
+
+
+def _two_metric_run(tmp_path: Path, other_now: float) -> dict[str, Any]:
+    one = TwoMetrics([0.5, 0.875, 0.875, 0.875], other_now=other_now)
+    stages = (_two_metric_stage("one"), _scored("two", "one"))
+    CurriculumTrainer(
+        tmp_path, {"one": one, "two": Synthetic([0.5, 0.9, 0.9, 0.9])}, stages=stages, checkpoint_every=EVERY
+    ).run()
+    return _status(tmp_path)
+
+
+def test_losing_a_rule_other_than_the_main_metric_fails_retention(tmp_path: Path) -> None:
+    status = _two_metric_run(tmp_path, 0.1)
+    entry = status["two"]["retention"][0]
+    assert entry["retained"] is False
+    assert {r["metric"]: r["retained"] for r in entry["rules"]} == {"score": True, "other": False}
+    assert status["two"]["forgot"] == ["one"]
+
+
+def test_keeping_every_rule_retains_the_stage_with_one_verdict_per_rule(tmp_path: Path) -> None:
+    status = _two_metric_run(tmp_path, 0.9)
+    entry = status["two"]["retention"][0]
+    assert entry["retained"] is True
+    assert [r["metric"] for r in entry["rules"]] == ["score", "other"]
+    assert status["two"]["passed"] is True
