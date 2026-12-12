@@ -24,7 +24,7 @@ from __future__ import annotations
 import functools
 import math
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -874,3 +874,93 @@ def hull_sights(grid: tuple[Any, ...], eye: Any, ends: Any) -> jax.Array:
     known = jnp.any(jnp.isfinite(f), axis=-1)
     clear: jax.Array = jnp.all(open_here | ~known | ~inside, axis=-1)
     return clear
+
+
+# Bot against bot. The engine (`server_srv.so`, sha256 `HULL_SOURCE_SHA256`) makes a player solid to another's
+# movement by contents: `CINSPlayer::PlayerSolidMask` (0x2829d0) puts the player contents (0x2000000) and the
+# mover's own team bit (0x800 for team 2, 0x1000 for team 3) in the mask of a move. The trace asks the player it
+# hits through `CINSPlayer::ShouldCollide` (0x282890): for the player collision groups (5 and 8) a hit player
+# blocks only when the mask holds the other team's bit, so enemies block each other and teammates pass through
+# each other, and a hit player whose `m_iPlayerFlags` has bit 0x80 set (in his spawn zone,
+# `CINSPlayer::InSpawnZone` at 0x283960) blocks no one. `CINSRules::ShouldCollide` (0x22ea80) passes player
+# against player on to the base rules, which collide. A hit player's box stops the move as a wall does.
+# Not modelled: the spawn-zone exemption (a caller with spawn zones clears `solid` for those bots), and a rare
+# special link between two players (a handle at +0x1d30 of a player held by a global object) that also
+# turns the collision off.
+
+
+def hull_penetration(a: Any, b: Any, height_a: Any, height_b: Any) -> jax.Array:
+    """How deep the hull at `a` (feet, (..., 3)) reaches into the hull at `b`: the smaller of the two ground
+    overlaps of the boxes, or 0 when they do not overlap (boxes that only touch, or one above the other)."""
+    depth = 2 * HULL_HALF_WIDTH - jnp.abs(a[..., :2] - b[..., :2])
+    vertical = (a[..., 2] < b[..., 2] + height_b) & (b[..., 2] < a[..., 2] + height_a)
+    result: jax.Array = jnp.where(vertical & jnp.all(depth > 0.0, axis=-1), jnp.min(depth, axis=-1), 0.0)
+    return result
+
+
+def _clear_of(tries: Any, start: Any, height: Any, others: Any, other_heights: Any, *, enemy: Any) -> jax.Array:
+    """Whether each of `tries` (batch x tries x 3) for bots that stand at `start` (batch x 3) keeps clear of the
+    `enemy` bots among `others` (batch x bots x 3): it reaches no deeper into any of them than the start does, so
+    a bot that overlaps an enemy (a spawn on top of him) may walk out but never further in. Nor may it pass
+    through him: its offset from his centre along the line between the two (in x and y) keeps its sign."""
+    deep = hull_penetration(tries[:, :, None], others[:, None], height[:, None, None], other_heights[:, None])
+    now = hull_penetration(start[:, None], others, height[:, None], other_heights)
+    line = start[:, None, :2] - others[..., :2]
+    along = jnp.sum((tries[:, :, None, :2] - others[:, None, ..., :2]) * line[:, None], axis=-1)
+    same_side = (now[:, None] <= 0.0) | (along > 0.0) | jnp.all(line == 0.0, axis=-1)[:, None]
+    ok = ((deep <= now[:, None]) & same_side) | ~enemy[:, None]
+    result: jax.Array = jnp.all(ok, axis=-1)
+    return result
+
+
+def _first_clear(tries: Any, ok: Any) -> jax.Array:
+    """The first of `tries` (batch x tries x 3) that `ok` allows; the last try is the bot's start, always allowed."""
+    pick = jnp.argmax(ok.at[:, -1].set(True), axis=-1)
+    result: jax.Array = jnp.take_along_axis(tries, pick[:, None, None], axis=1)[:, 0]
+    return result
+
+
+def players_move(
+    starts: Any,
+    ends: Any,
+    heights: Any,
+    teams: Any,
+    solid: Any,
+    *,
+    world: Callable[[jax.Array, jax.Array], jax.Array],
+) -> jax.Array:
+    """Where the bots of a batch of episodes (batch x bots x 3) end a step when they block their enemies, as the
+    engine's players do. Bot i moves from `starts` toward `ends` with a hull of `heights` (batch x bots);
+    `teams` (batch x bots) are their teams, and a bot that is not `solid` (dead, not spawned) neither blocks nor
+    is blocked. `world(starts, ends)` moves every bot against the map and returns where it ends (the hull mover).
+
+    The engine moves one player after another, each against the others where they stand then; so does this:
+    bot i is tested against the bots before it at their new places and the bots after it at their starts. A move
+    into an enemy is cut first, as a wall cuts it: the whole move, else the slide along x, then along y, then a
+    part of the move, else none. The world then moves the cut move, and a bot whose world move would still end in
+    an enemy (a wall turned its slide into him) stays where it was. So bots that start apart never overlap.
+    The cost is two box tests per pair of bots and try: O(bots squared) per episode, vectorised over the batch."""
+    bots = starts.shape[1]
+    enemy = (teams[:, :, None] != teams[:, None, :]) & solid[:, :, None] & solid[:, None, :]
+
+    def sequential(targets: Any, tries_of: Callable[[int, Any], Any]) -> jax.Array:
+        placed: jax.Array = starts
+        for i in range(bots):
+            tries = tries_of(i, targets)
+            ok = _clear_of(tries, starts[:, i], heights[:, i], placed, heights, enemy=enemy[:, i])
+            placed = placed.at[:, i].set(_first_clear(tries, ok))
+        return placed
+
+    def cut(i: int, targets: Any) -> jax.Array:
+        start, end = starts[:, i], targets[:, i]
+        delta = end - start
+        slide_x = jnp.concatenate([end[:, :1], start[:, 1:2], end[:, 2:]], axis=-1)
+        slide_y = jnp.concatenate([start[:, :1], end[:, 1:2], end[:, 2:]], axis=-1)
+        parts = [start + part * delta for part in _PARTS]
+        return jnp.stack([end, slide_x, slide_y, *parts, start], axis=1)
+
+    def kept(i: int, targets: Any) -> jax.Array:
+        return jnp.stack([targets[:, i], starts[:, i]], axis=1)
+
+    moved = world(starts, sequential(ends, cut))
+    return sequential(moved, kept)
