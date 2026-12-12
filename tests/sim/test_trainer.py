@@ -1,5 +1,6 @@
 """The trainer's run folder: its files, resuming, and reading it without anything else."""
 
+import dataclasses
 import gc
 import hashlib
 import json
@@ -440,7 +441,13 @@ def test_a_chunked_ppo_update_gives_the_full_batch_update(tmp_path: Path, episod
         state = run._initial()
         k_reset, k_play = jax.random.split(jax.random.key(3))
         env_state, obs = level0env.reset(k_reset, run.env)
-        results.append(run._ppo_step(state.params, state.opt_state, env_state, obs, k_play))
+        # One rollout for both sizes: the update is what the chunk size must not change.
+        rollout = trainer.Trainer(folder, base)._collect(state.params, env_state, obs, k_play)
+        results.append(
+            run._update(
+                state.params, state.opt_state, lengths=env_state.steps, rollout=rollout, iteration=0, steps=None
+            )
+        )
     (params, _, logged), (chunk_params, _, chunk_logged) = results
     for got, want in zip(jax.tree.leaves(chunk_params), jax.tree.leaves(params), strict=True):
         np.testing.assert_allclose(np.asarray(got), np.asarray(want), rtol=1e-3, atol=1e-6)
@@ -482,7 +489,19 @@ def _one_update(folder: Path, **update: Any) -> tuple[Any, Any]:
     state = run._initial()
     k_reset, k_play = jax.random.split(jax.random.key(3))
     env_state, obs = level0env.reset(k_reset, run.env)
-    params, _, logged = run._ppo_step(state.params, state.opt_state, env_state, obs, k_play)
+    # The rollout is played whole for every setting: the update is what the chunk size must not change.
+    rollout = trainer.Trainer(folder, base.model_copy(update={"ppo_chunk_episodes": 0}))._collect(
+        state.params, env_state, obs, k_play
+    )
+    params, _, logged = run._update(
+        state.params,
+        state.opt_state,
+        lengths=env_state.steps,
+        rollout=rollout,
+        iteration=0,
+        steps=None,
+        shuffle_key=jax.random.fold_in(k_play, trainer.SHUFFLE_STREAM) if base.ppo_minibatches > 1 else None,
+    )
     return params, logged
 
 
@@ -655,3 +674,58 @@ def test_samples_played_counts_only_the_last_call_and_adds_up_across_calls(tmp_p
     assert first_samples + second_samples == together  # a running total would give more
     assert 0 < first_samples <= most
     assert 0 < second_samples <= most
+
+
+def _ppo_temp_bytes(folder: Path, episodes: int, chunk_episodes: int, **config: Any) -> int:
+    """The compiled PPO iteration's (rollout and update) scratch memory for `episodes`, from abstract inputs, on
+    maps whose tables are padded to a real map's size (a step reads them per episode)."""
+    base = trainer.read_config(folder / "config.yaml").model_copy(update={"bc_steps": 0, **config})
+    run = trainer.Trainer(
+        folder, base.model_copy(update={"rollout_episodes": episodes, "ppo_chunk_episodes": chunk_episodes})
+    )
+    run.env = dataclasses.replace(run.env, batch=episodes, min_areas=600, min_degree=12)
+    params, opt_state = jax.eval_shape(lambda: (run._initial().params, run._initial().opt_state))
+    key = jax.eval_shape(lambda: jax.random.key(0))
+    env_state, obs = jax.eval_shape(lambda k: level0env.reset(k, run.env), key)
+    step = jax.jit(run._ppo)
+    analysis = step.lower(params, opt_state, env_state, obs, key).compile().memory_analysis()
+    assert analysis is not None
+    return int(analysis.temp_size_in_bytes)
+
+
+def test_a_ppo_iteration_scratch_memory_does_not_grow_with_the_episodes_at_a_chunk_size(tmp_path: Path) -> None:
+    folder = _run_dir(tmp_path, "run")
+    extra = {"rays": 32, "ladder_training": True}
+    small, large = (_ppo_temp_bytes(folder, episodes, 8, **extra) for episodes in (32, 128))
+    assert large <= 1.5 * small
+    # Without chunks the maps' per-episode copies make the scratch memory grow with the batch.
+    whole_small, whole_large = (_ppo_temp_bytes(folder, episodes, 0, **extra) for episodes in (32, 128))
+    assert whole_large > 3 * whole_small
+
+
+@pytest.mark.parametrize("episodes", [6, 7])  # 7 is prime: slices of 3 with the last one filled up
+def test_a_sliced_rollout_plays_each_slice_with_its_own_key(tmp_path: Path, episodes: int) -> None:
+    folder = _run_dir(tmp_path, "run")
+    base = trainer.read_config(folder / "config.yaml").model_copy(update={"bc_steps": 0, "rollout_episodes": episodes})
+    run = trainer.Trainer(folder, base.model_copy(update={"ppo_chunk_episodes": 3}))
+    params = run._initial().params
+    env_state, obs = level0env.reset(jax.random.key(1), run.env)
+    key = jax.random.key(2)
+    got = run._collect(params, env_state, obs, key)
+    assert got[0].shape[1] == episodes
+    for index in range(-(-episodes // 3)):
+        pick = np.minimum(np.arange(index * 3, index * 3 + 3), episodes - 1)
+        state = level0env.episode_leaves(lambda a, pick=pick: a[pick], env_state)
+        seen = jax.tree.map(lambda a, pick=pick: a[pick], obs)
+        slice_key = jax.random.fold_in(jax.random.fold_in(key, trainer.SLICE_STREAM), index)
+        shuffle_key = jax.random.fold_in(key, trainer.SHUFFLE_STREAM)
+        assert not np.array_equal(jax.random.key_data(slice_key), jax.random.key_data(shuffle_key))
+        want = run._collect_whole(params, state, seen, slice_key, None)
+        valid = min(3, episodes - index * 3)
+        for have, expected in zip(got, want, strict=True):
+            np.testing.assert_allclose(
+                np.asarray(have[:, index * 3 : index * 3 + valid]),
+                np.asarray(expected[:, :valid]),
+                rtol=1e-5,
+                atol=1e-5,
+            )
