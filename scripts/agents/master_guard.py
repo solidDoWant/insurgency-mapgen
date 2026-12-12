@@ -56,7 +56,10 @@ NODE_ID_RE = re.compile(r"(?:^|\s)(?:FAILED|ERROR) (\S+\.py(?:::\S+)?)(?=\s|$)")
 PYTEST_FAIL_SUMMARY_RE = re.compile(r"^(?:=+ )?\d+ (?:failed|errors?)\b[^\n]* in [\d.]+s", re.M)
 # The line a stage prints when its hang guard stopped it (ci.yaml). A pytest summary printed before the stop
 # may count tests the stop itself interrupted, so only a named failing test makes such a stage a test failure.
-TIME_LIMIT_RE = re.compile(r"\bstage stopped after its (?:hang guard|limit)\b|\b(?:hang guard|limit) of \d+ s\s*\Z")
+# The run's own time limit prints `ci-stages: stopped after its limit: the run's time limit`, with no `stage`
+# before `stopped`, and stops every stage still running or waiting to start.
+TIME_LIMIT_RE = re.compile(r"\bstopped after its (?:hang guard|limit)\b|\b(?:hang guard|limit) of \d+ s\s*\Z")
+SLOW_STAGES_TITLE = "ci: master stages stopped at their time limit"
 REVERT_WAIT_SECONDS = 6 * 3600
 REVERT_BUG_TITLE = "ci: automatic revert of a red master commit failed"
 INFRA_BUG_TITLE = "ci: infrastructure failure repeated on one commit"
@@ -76,6 +79,7 @@ class GuardGitHub(Protocol):
     def set_status(self, issue: int, status: str, remove: list) -> None: ...
     def retest_commit(self, sha: str) -> None: ...
     def file_or_update_issue(self, title: str, body: str, labels: list[str]) -> int | None: ...
+    def report_ci_health(self, title: str, body: str) -> None: ...
 
 
 def run_name(check: dict) -> str:
@@ -112,7 +116,7 @@ def failing_tests(text: str) -> list[str]:
     return list(dict.fromkeys(NODE_ID_RE.findall(text)))
 
 
-def stage_failing_tests(text: str) -> list[str]:
+def stage_failing_tests(text: str, stopped: bool = False) -> list[str]:
     """The failing tests of one stage report, without the test its time limit interrupted.
 
     The limit stops pytest with SIGINT, and pytest then prints the test that was running as `FAILED` with a
@@ -168,10 +172,12 @@ def is_selective(runs: list[dict]) -> bool:
 def classify(runs: list[dict]) -> dict:
     """What master's push run on one commit says: {"kind", ...}.
 
-    A failed stage with no pytest failure summary and no named failing test, or one stopped at its time limit
-    without naming a test, is an infrastructure failure. Stages that fail together with a test result are test failures.
+    A failed stage with no pytest failure summary and no named failing test is an infrastructure failure. A stage
+    stopped at its time limit, or in a run stopped at its time limit, counts as a test failure only when it names a
+    failing test; a run whose failed stages were all stopped that way is "slow", not a failure of the code.
+    Stages that fail together with a test result are test failures.
 
-    kind is "pending" (no finished push run, or a failure report of a run that has only started), "success", "cancelled", "infra" (with "reason") or "test" (with
+    kind is "pending" (no finished push run, or a failure report of a run that has only started), "success", "cancelled", "infra" (with "reason"), "slow" (with "stages": [{name, url}], the stopped or unstarted stages) or "test" (with
     "stages": [{name, url, tests}] and "cancelled": True when a newer push cancelled the run after a stage had
     failed a test). A cancelled run with no such stage is "cancelled". A failed run with no failed stage and no infrastructure sign stopped
     before any test ran, so it counts as an infrastructure failure."""
@@ -210,15 +216,27 @@ def classify(runs: list[dict]) -> dict:
     # A stage counts as a test failure when its report names a failing test, or shows a pytest failure summary
     # and was not stopped at its time limit. It does not matter that other stages failed at the same time: an
     # import error fails many stages within seconds. A stage killed without a result says nothing about the code.
+    run_stopped = any(TIME_LIMIT_RE.search(report_text(r)) for r in [push, *latest.values()])
+    failed_stages = stages
     stages = [
         r
         for r in stages
-        if stage_failing_tests(report_text(r))
-        or (has_test_result(report_text(r)) and not TIME_LIMIT_RE.search(report_text(r)))
+        if stage_failing_tests(report_text(r), run_stopped)
+        or (has_test_result(report_text(r)) and not run_stopped and not TIME_LIMIT_RE.search(report_text(r)))
     ]
     if not stages:
         if cancelled:
             return {"kind": "cancelled", **base}
+        stopped = [r for r in failed_stages if run_stopped or TIME_LIMIT_RE.search(report_text(r))]
+        if stopped:
+            return {
+                "kind": "slow",
+                **base,
+                "stages": [
+                    {"name": r["name"].removeprefix(STAGE_PREFIX), "url": r.get("details_url") or base["url"]}
+                    for r in stopped
+                ],
+            }
         return {"kind": "infra", "reason": "failed stages show no test result (killed or stopped)", **base}
     return {
         "kind": "test",
@@ -228,7 +246,7 @@ def classify(runs: list[dict]) -> dict:
             {
                 "name": r["name"].removeprefix(STAGE_PREFIX),
                 "url": r.get("details_url") or base["url"],
-                "tests": stage_failing_tests(report_text(r)),
+                "tests": stage_failing_tests(report_text(r), run_stopped),
             }
             for r in stages
         ],
@@ -350,6 +368,8 @@ class MasterGuard:
                 return
         if verdict["kind"] == "infra":
             self.retry(sha, verdict, runs, head=commits[0])
+        elif verdict["kind"] == "slow":
+            self.report_slow(sha, verdict)
         elif verdict["kind"] == "test" and (fixed := self.fixed_on_newer(commits, sha, verdict)):
             self.decide(name, f"no action: fixed on a newer commit {fixed[:10]}")
         elif verdict["kind"] == "test":
@@ -522,6 +542,25 @@ class MasterGuard:
         )
         self.state["handled"][sha] = "infra-bug"
 
+    def report_slow(self, sha: str, verdict: dict) -> None:
+        """Names the stages a time limit stopped on the open `ci-health` issue, once per run.
+
+        The run says nothing about the code, so nothing is reverted, bisected or retested (a retest of a run
+        that is too slow would stop at the same limit)."""
+        run = verdict["run"]
+        if run in self.state["handled"]:
+            self.decide(run, "already reported, stages stopped at their time limit")
+            return
+        self.decide(run, "stages stopped at their time limit, report to ci-health, no revert")
+        stages = "\n".join(f"- stage `{s['name']}` ([log]({s['url']}))" for s in verdict["stages"])
+        body = (
+            f"Master's push run [{run}]({verdict['url']}) on {sha[:10]} failed only on time: a time limit stopped "
+            f"or never started these stages, and no test failed.\n\n{stages}"
+        )
+        self.act("comment on the ci-health issue", lambda: self.gh.report_ci_health(SLOW_STAGES_TITLE, body))
+        if not self.dry_run:
+            self.state["handled"][run] = "slow"
+
     def revert(self, sha: str, verdict: dict) -> None:
         if sha in self.state["handled"]:
             return
@@ -644,7 +683,7 @@ class MasterGuard:
         if verdict["kind"] == "cancelled":
             # No newer run on the revert's commit will come; every newer master commit contains the revert.
             verdict = self.first_finished_after(commits, revert["merge_sha"]) or verdict
-        if verdict["kind"] in ("pending", "cancelled", "infra"):
+        if verdict["kind"] in ("pending", "cancelled", "infra", "slow"):
             if verdict["kind"] == "infra":
                 self.retry(
                     revert["merge_sha"], verdict, self.gh.commit_check_runs(revert["merge_sha"]), head=commits[0]
