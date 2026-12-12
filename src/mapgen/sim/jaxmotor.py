@@ -167,6 +167,9 @@ class IntentArrays(NamedTuple):
     view_change: Any = None
     # LEAN_LEFT, LEAN_NONE or LEAN_RIGHT (int32). `None` (no leaves): no lean asked; a leaning bot comes upright.
     lean: Any = None
+    # The hit group the bot aims at (an index into `bullet_damage.HIT_GROUPS`); `None` (no leaves): the chest. It
+    # only matters with the bullet-damage switch on.
+    aim_group: Any = None
 
 
 def idle_intents(players: int) -> IntentArrays:
@@ -217,6 +220,7 @@ def command(intents: IntentArrays, *, requests: bool = False) -> TeamOrders:
         stance=jnp.where(intents.crouch, _CROUCH, 0).astype(jnp.int32),
         aim_agent=intents.aim_at.astype(jnp.int32),
         fire=intents.fire,
+        aim_group=None if intents.aim_group is None else intents.aim_group.astype(jnp.int32),
         **extra,
     )
 

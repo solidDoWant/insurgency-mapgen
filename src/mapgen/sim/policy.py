@@ -713,7 +713,9 @@ class TeamOrders(NamedTuple):
     the aimed agent or -1, and fire. `reload` (bool), `throw_kind` (an index into
     `mapgen.sim.explosive_use.KINDS` or -1) and `throw_area` (a nav area id or -1) are the optional requests
     of a learned policy. A policy that leaves them `None` is scripted: its guns reload on their own and
-    its throws come from the explosive command table."""
+    its throws come from the explosive command table. `aim_group` (an index into
+    `mapgen.sim.bullet_damage.HIT_GROUPS`) is the part of the target a learned policy aims at; with the
+    bullet-damage switch on, `None` keeps the chest."""
 
     move_area: Any
     stance: Any
@@ -722,6 +724,7 @@ class TeamOrders(NamedTuple):
     reload: Any = None
     throw_kind: Any = None
     throw_area: Any = None
+    aim_group: Any = None
 
 
 def team_observations(step: TeamStep) -> TeamObservations:
