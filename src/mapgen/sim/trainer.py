@@ -352,6 +352,10 @@ class TrainConfig(BaseModel):
     # earlier stages that passed, split evenly (a fixed count per stage), each with its own stage's scenarios,
     # switches and reward. 0 trains on the stage's own episodes only.
     rehearsal_share: float = Field(default=0.25, ge=0, lt=1)
+    # Roll out each part of a rehearsed batch for its own stage's steps, not all of it for the longest stage's
+    # (`rehearsal.rollout_parts`). It changes the training results (the noise each part draws, and the entropy
+    # term over the steps after a short episode's end), so it is off by default.
+    rehearsal_own_lengths: bool = False
     # A smoke run: every curriculum stage counts as passed, so the hand-over of each stage to the next, with its
     # rehearsal, runs as in a full run. The run's verdict is then not a result.
     force_pass: bool = False
@@ -876,7 +880,7 @@ class Trainer:
             )
         self.env = self._env(c.rollout_episodes)
         self.stop = threading.Event()
-        self._ppo_step = jax.jit(self._ppo, static_argnames=("steps",))
+        self._ppo_step = jax.jit(self._ppo, static_argnames=("steps", "parts"))
         self._bc_steps = jax.jit(self._bc_loop)
         self._ppo_steps = jax.jit(self._ppo_loop)
         self._act = jax.jit(lambda params, obs: _greedy(*self._apply(params, features(obs, self.config.senses))[:2]))
@@ -1061,8 +1065,18 @@ class Trainer:
     # PPO.
 
     def _collect(
-        self, params: Any, env_state: Any, obs: Observation, key: Any, steps: int | None = None
+        self,
+        params: Any,
+        env_state: Any,
+        obs: Observation,
+        key: Any,
+        steps: int | None = None,
+        *,
+        parts: tuple[tuple[int, int], ...] | None = None,
     ) -> tuple[Any, ...]:
+        if parts is not None:
+            return self._collect_parts(params, env_state, obs, key, parts)
+
         def body(carry: Any, k: Any) -> tuple[Any, Any]:
             state, observation = carry
             x = features(observation, self.config.senses)
@@ -1079,6 +1093,24 @@ class Trainer:
         _, trajectory = jax.lax.scan(body, (env_state, obs), keys)
         return tuple(trajectory)
 
+    def _collect_parts(
+        self, params: Any, env_state: Any, obs: Observation, key: Any, parts: tuple[tuple[int, int], ...]
+    ) -> tuple[Any, ...]:
+        """`_collect` of each run of `parts` ((episodes, steps), in the batch's order) for its own steps, each
+        trajectory padded with zeros to the longest run's steps and joined along the episode axis. Every part
+        plays with `key`, so the parts draw from the same streams as a rollout of each on its own."""
+        longest = max(n for _, n in parts)
+        pieces = []
+        start = 0
+        for size, n in parts:
+            end = start + size
+            state = level0env.episode_leaves(lambda a, lo=start, hi=end: a[lo:hi], env_state)
+            seen = jax.tree.map(lambda a, lo=start, hi=end: a[lo:hi], obs)
+            trajectory = self._collect(params, state, seen, key, n)
+            pieces.append(tuple(jnp.pad(a, [(0, longest - n)] + [(0, 0)] * (a.ndim - 1)) for a in trajectory))
+            start = end
+        return tuple(jnp.concatenate(leaves, axis=1) for leaves in zip(*pieces, strict=True))
+
     def _ppo(
         self,
         params: Any,
@@ -1089,13 +1121,15 @@ class Trainer:
         *,
         iteration: Any = 0,
         steps: int | None = None,
+        parts: tuple[tuple[int, int], ...] | None = None,
     ) -> tuple[Any, Any, Any]:
         """One PPO iteration; `iteration` counts the stage's PPO iterations from 0 and sets the learning rate.
 
         `steps` is set for a batch that mixes episodes of different lengths: the rollout runs that many steps, and
         each episode counts only its own `env_state.steps` first ones (nothing after its end is rewarded,
-        bootstrapped or trained on)."""
-        x, actions, old_logp, values, rewards = self._collect(params, env_state, obs, key, steps)
+        bootstrapped or trained on). `parts` ((episodes, steps) runs, as `rehearsal.rollout_parts` gives) rolls
+        out each run for its own steps only (`_collect_parts`)."""
+        x, actions, old_logp, values, rewards = self._collect(params, env_state, obs, key, steps, parts=parts)
         return self._update(
             params,
             opt_state,

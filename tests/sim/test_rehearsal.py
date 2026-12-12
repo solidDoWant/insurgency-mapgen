@@ -14,7 +14,7 @@ from mapgen.report import site
 from mapgen.sim import level0env, level0tables
 from mapgen.sim.curriculum_trainer import CurriculumError, CurriculumTrainer
 from mapgen.sim.level0env import Level0Config, Level0State, Observation
-from mapgen.sim.rehearsal import Rehearsing, mix_episodes, rehearsal_counts
+from mapgen.sim.rehearsal import Rehearsing, mix_episodes, ppo_on_mix, rehearsal_counts, rollout_parts
 from mapgen.sim.trainer import TrainConfig, Trainer
 from tests.sim.test_curriculum_trainer import EVERY, Synthetic, _stage, _status
 
@@ -106,6 +106,70 @@ def test_a_ppo_step_on_a_mixed_length_batch_updates_the_policy_with_finite_numbe
     assert any(
         not np.array_equal(a, b) for a, b in zip(jax.tree.leaves(params), jax.tree.leaves(state.params), strict=True)
     )
+
+
+def test_rollout_parts_give_each_run_of_one_length_in_batch_order() -> None:
+    own = Source(_config(AIM_WEIGHTS, seconds=2.0))
+    movement = Source(_config(MOVEMENT_WEIGHTS, seconds=3.0))
+    aim = Source(_config(AIM_WEIGHTS, seconds=2.0))
+    assert rollout_parts(own, [movement], 0.25) == ((6, 20), (2, 30))
+    assert rollout_parts(own, [movement, aim], 0.5) == ((4, 20), (2, 30), (2, 20))
+    # Neighbouring parts of one length are rolled out together.
+    assert rollout_parts(own, [aim, movement], 0.5) == ((6, 20), (2, 30))
+    assert rollout_parts(own, [aim], 0.25) is None
+    assert rollout_parts(own, [movement], 0.0) is None
+
+
+def test_with_own_lengths_each_part_plays_only_its_own_steps(tmp_path: Path) -> None:
+    config = TrainConfig(hidden=8, rollout_episodes=8, episode_seconds=2.0, ppo_epochs=2)
+    trainer = Trainer(tmp_path, config)
+    params = trainer._initial().params
+    own = Source(trainer.env)
+    longer = Source(replace(trainer.env, episode_seconds=3.0, reward_weights=MOVEMENT_WEIGHTS))
+    env_state, obs, _ = mix_episodes(own, [longer], 0.25, jax.random.key(1))
+    parts = rollout_parts(own, [longer], 0.25)
+    key = jax.random.key(2)
+    x, *_, rewards = trainer._collect(params, env_state, obs, key, parts=parts)
+    assert np.asarray(rewards).shape == (30, 8)
+    # The short episodes stop after their 20 steps; the long ones play all 30.
+    assert not np.asarray(x)[20:, :6].any()
+    assert np.asarray(x)[20:, 6:].any()
+    # Each part plays as a rollout of that part alone, for its own steps.
+    alone = level0env.episode_leaves(lambda a: a[:6], env_state)
+    x_alone, *_ = trainer._collect(params, alone, jax.tree.map(lambda a: a[:6], obs), key, 20)
+    np.testing.assert_array_equal(np.asarray(x)[:20, :6], np.asarray(x_alone))
+    new, _, logged = trainer._ppo_step(
+        params, trainer.ppo_optimizer.init(params), env_state, obs, key, steps=30, parts=parts
+    )
+    assert all(np.isfinite(float(v)) for v in logged.values())
+    assert any(not np.array_equal(a, b) for a, b in zip(jax.tree.leaves(new), jax.tree.leaves(params), strict=True))
+
+
+@dataclass
+class _Recorder:
+    """A trainer that records the arguments of its PPO step."""
+
+    config: TrainConfig
+    calls: list[dict[str, Any]] = field(default_factory=list)
+
+    def _ppo_step(self, *args: Any, **kwargs: Any) -> tuple[Any, Any, Any]:
+        self.calls.append(kwargs)
+        return None, None, {}
+
+
+@pytest.mark.parametrize(("own_lengths", "expected"), [(False, None), (True, ((6, 20), (2, 30)))])
+def test_the_own_lengths_switch_rolls_out_the_parts_on_their_own(
+    own_lengths: bool, expected: tuple[tuple[int, int], ...] | None
+) -> None:
+    @dataclass
+    class Stage(Source, Rehearsing):
+        pass
+
+    stage = Stage(_config(AIM_WEIGHTS, seconds=2.0))
+    stage.rehearse_with(0.25, [Source(_config(MOVEMENT_WEIGHTS, seconds=3.0))])
+    trainer = _Recorder(TrainConfig(rehearsal_own_lengths=own_lengths))
+    ppo_on_mix(stage, trainer, None, None, jax.random.key(0), iteration=4)
+    assert trainer.calls == [{"iteration": 4, "steps": 30, "parts": expected}]
 
 
 @dataclass
