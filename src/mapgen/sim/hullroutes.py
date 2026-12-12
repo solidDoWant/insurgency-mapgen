@@ -39,6 +39,7 @@ import numpy.typing as npt
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import hullfield, setuptiming
+from mapgen.sim.doors import player_can_open
 from mapgen.sim.map import SimArea, SimMap, SimMapError
 
 logger = logging.getLogger(__name__)
@@ -565,7 +566,20 @@ def _store_links(sim: SimMap, path: Path | None, stamp: dict[str, object], block
         logger.warning("cannot keep the hull links of %s in %s: %s", sim.map_name, path, error)
 
 
+def _door_links(sim: SimMap) -> frozenset[tuple[int, int]]:
+    """The links, both ways, that cross a door a player opens or a glass or thin breakable. The collision mesh holds
+    them as solid, so the hull walk fails there; `mapgen.sim.doors` decides what they do to a route instead."""
+    return frozenset(
+        pair
+        for door in sim.doors
+        if door.kind != "door" or player_can_open(door)
+        for a, b in door.crossings
+        for pair in ((a, b), (b, a))
+    )
+
+
 def _apply_links(sim: SimMap, blocked: frozenset[tuple[int, int]]) -> SimMap:
+    blocked = blocked - _door_links(sim)
     total = len({(e.source, e.target) for e in sim.edges})
     logger.info("route links of %s: %d of %d left out (the hull cannot pass them)", sim.map_name, len(blocked), total)
     checked = replace(sim, blocked_links=blocked)
