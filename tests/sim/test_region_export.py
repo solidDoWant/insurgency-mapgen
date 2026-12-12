@@ -96,3 +96,20 @@ def test_a_map_path_whose_name_would_leave_the_output_folder_is_refused(tmp_path
     with pytest.raises(RegionError):
         export_sources(tmp_path / "corpus", tmp_path / "out", [], maps=[tmp_path / f"{stem}.bsp"])
     assert not (tmp_path / "out").exists()
+
+
+def test_export_without_hull_links_writes_no_hull_file_and_the_loader_builds_it(tmp_path: Path, corpus: Path) -> None:
+    out = tmp_path / "export"
+    args = ["sim", "export-regions", "--corpus", str(corpus), "--out", str(out), "--maps", NAME, "--no-hull-links"]
+    assert main(args) == 0
+    assert not list(out.glob("*.simhull.json"))
+    assert (out / f"{NAME}.simmap.json").is_file()
+    assert (out / f"{NAME}.simmesh.npz").is_file()
+    load_exported_sources(out, [NAME])
+    assert (out / f"{NAME}.simhull.json").is_file()
+
+
+def test_export_writes_hull_links_by_default(tmp_path: Path, corpus: Path) -> None:
+    written = export_sources(corpus, tmp_path / "out", [NAME])
+    assert (tmp_path / "out" / f"{NAME}.simhull.json") in written
+    assert not [p for p in export_sources(corpus, tmp_path / "out2", [NAME], hull_links=False) if "simhull" in p.name]

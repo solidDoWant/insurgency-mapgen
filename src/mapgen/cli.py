@@ -1500,7 +1500,9 @@ def _sim_export_regions(arguments: argparse.Namespace) -> int:
     # Maps given by path alone export only themselves; the stock maps are the default without either option.
     names = arguments.maps if arguments.maps else ([] if outside else sim_regions.STOCK_MAPS)
     try:
-        written = sim_regions.export_sources(corpus, arguments.out, names, maps=outside)
+        written = sim_regions.export_sources(
+            corpus, arguments.out, names, maps=outside, hull_links=not arguments.no_hull_links
+        )
     except (sim_regions.RegionError, SimMapError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
@@ -1533,6 +1535,12 @@ def _add_export_regions_parser(sim_commands: "argparse._SubParsersAction[argpars
         metavar="BSP",
         help="a map that is not in the corpus: its .bsp, with its .nav and .txt next to it; the props' models "
         "come from --corpus. Its name is the file name without .bsp. Repeat for more maps",
+    )
+    parser.add_argument(
+        "--no-hull-links",
+        action="store_true",
+        help="do not write the hull links (<map>.simhull.json): building them on the CPU takes minutes for each "
+        "map. The first training run builds them (on the GPU) and keeps them in the folder",
     )
     parser.set_defaults(handler=_sim_export_regions)
 
