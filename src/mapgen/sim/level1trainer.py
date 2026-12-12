@@ -44,6 +44,7 @@ from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.league import WARM_START_NAME, League, LeagueConfig
 from mapgen.sim.level1areanet import AreaNet
 from mapgen.sim.level1env import (
+    LEARNER_TEAM,
     OPPONENT_TEAM,
     Action,
     Level1Config,
@@ -116,6 +117,7 @@ class Level1TrainConfig:
     warm_band: float = 0.05
     # PPO: `iterations` rounds of `episodes_per_iteration` groups against the league, one update after each.
     iterations: int = 4
+    # Groups of rounds per iteration. Each setup is played as a seat-swapped pair, so this is twice the setups and even.
     episodes_per_iteration: int = 2
     checkpoint_every: int = 2
     ppo_epochs: int = 2
@@ -132,6 +134,10 @@ class Level1TrainConfig:
     def __post_init__(self) -> None:
         if min(self.bc_groups, self.bc_epochs, self.ppo_epochs) < 1:
             raise Level1InputError("bc_groups, bc_epochs and ppo_epochs must each be at least 1")
+        if self.episodes_per_iteration < 2 or self.episodes_per_iteration % 2:
+            raise Level1InputError(
+                "episodes_per_iteration must be even and at least 2: each setup is played as a seat-swapped pair"
+            )
         if not 0.0 <= self.gamma <= 1.0 or not 0.0 <= self.gae_lambda <= 1.0:
             raise Level1InputError("gamma and gae_lambda must be in [0, 1]")
         if self.bc_max_epochs < self.bc_epochs or self.bc_max_epochs % self.bc_epochs or self.warm_games < 1:
@@ -298,6 +304,7 @@ def play_recorded(  # noqa: PLR0917
     seed: int,
     tables: ExplosiveTables | None,
     rewards: Rewards,
+    swapped: bool = False,
 ) -> tuple[
     np.ndarray[Any, Any],
     np.ndarray[Any, Any],
@@ -308,10 +315,15 @@ def play_recorded(  # noqa: PLR0917
 ]:
     """Play one group as `play_group` does, with the learner recording. Returns the score, kills and deaths of each
     round, the learner's steps, the reward of each step, round and learner (T x R x L) and where a learner's life
-    ended (T x R x L)."""
+    ended (T x R x L). With `swapped` the learner and `other` change seats, as in `play_group`: the learner has the
+    second seat's goal and team, and its score, kills and deaths are its own."""
     config = replace(config, opponents="goals")
     env = Level1Env(sim_map, config, seed, episode=episode, explosive_tables=tables)
-    own, enemy = learner(env, tasks[0]), other(env, tasks[1])
+    seat = OPPONENT_TEAM if swapped else LEARNER_TEAM
+    if swapped:
+        enemy, own = other(env, tasks[0]), learner(env, tasks[1])
+    else:
+        own, enemy = learner(env, tasks[0]), other(env, tasks[1])
     outcome = Outcome(env, *tasks)
     reward: list[np.ndarray[Any, Any]] = []
     live: list[np.ndarray[Any, Any]] = []
@@ -319,9 +331,9 @@ def play_recorded(  # noqa: PLR0917
     ended = np.zeros(config.rounds, np.bool_)
     last = np.zeros(config.rounds, np.int64)
     while not env.done:
-        a: Action = own(env.observation())
-        b: Action = enemy(env.observation(OPPONENT_TEAM))
-        info = env.step(a, b)
+        mine: Action = own(env.observation(seat))
+        theirs: Action = enemy(env.observation(LEARNER_TEAM if swapped else OPPONENT_TEAM))
+        info = env.step(theirs, mine, seat) if swapped else env.step(mine, theirs)
         outcome.watch()
         # A round that ended before this step pays and learns nothing more.
         step = bot_rewards(info, rewards, many=config.learners > 1 and config.opponents_count > 1)
@@ -331,6 +343,8 @@ def play_recorded(  # noqa: PLR0917
         last = np.where(ended, last, len(reward) - 1)
         ended = ended | np.asarray(info.done)
     score, kills, deaths = outcome.scores()
+    if swapped:
+        score, kills, deaths = 1.0 - score, deaths, kills
     table = np.stack(reward)
     for r in range(config.rounds):
         if score[r] == 1.0:
@@ -529,6 +543,8 @@ class _Trainer:
         # decision step of the episode, plus the scripted first order and a margin for rounding.
         steps = math.ceil(level1.episode_seconds / DECISION_STEP) + 2
         self.update_rows = config.episodes_per_iteration * level1.rounds * steps
+        # The distinct setups of the iteration being played: each is one seat-swapped pair.
+        self.setups: set[tuple[Any, ...]] = set()
 
     def record(self, line: dict[str, Any]) -> None:
         self.log.append(line)
@@ -696,15 +712,17 @@ class _Trainer:
         episode: Level1Episode,
         seed: int,
         tables: ExplosiveTables | None,
+        swapped: bool = False,
     ) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]:
-        key = jax.random.fold_in(jax.random.PRNGKey(self.cfg.seed + 2), seed)
+        self.setups.add((id(sim_map), seed, *tasks))
+        key = jax.random.fold_in(jax.random.fold_in(jax.random.PRNGKey(self.cfg.seed + 2), seed), int(swapped))
         params = self.params
 
         def make(env: Level1Env, task: Task) -> _Recorder:
             return Sampler(env, task, self.net, params, key)
 
         score, kills, deaths, steps, reward, ends = play_recorded(
-            sim_map, config, make, other, tasks, episode, seed, tables, self.cfg.rewards
+            sim_map, config, make, other, tasks, episode, seed, tables, self.cfg.rewards, swapped
         )
         adv, target = _advantages(steps, reward, self.cfg, ends)
         self.pending.append(_stack(steps, adv, target))
@@ -716,6 +734,7 @@ class _Trainer:
     def update(self) -> None:
         data = _pad(_flatten(_concat(self.pending)), self.update_rows)
         self.pending = []
+        setups, self.setups = len(self.setups), set()
         jb = Batch(*(jnp.asarray(x) for x in data))
         logged: dict[str, Any] = {}
         for _ in range(self.cfg.ppo_epochs):
@@ -727,6 +746,7 @@ class _Trainer:
                 "phase": "ppo",
                 "step": self.updates,
                 "examples": int(data.valid.sum()),
+                "setups": setups,
                 **{k: float(v) for k, v in logged.items()},
             }
         )

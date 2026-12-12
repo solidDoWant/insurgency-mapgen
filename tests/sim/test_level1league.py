@@ -17,7 +17,7 @@ from mapgen.sim.elo import BENCHMARK_NAME
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.league import SELF_PLAY, WARM_START_NAME, League, LeagueConfig, LeagueError
 from mapgen.sim.level1env import Level1Config, Level1Env
-from mapgen.sim.level1exam import PolicyFactory, Task
+from mapgen.sim.level1exam import PolicyFactory, Task, play_group
 from mapgen.sim.level1league import EpisodeResult, run_league_training
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.map import SimMap
@@ -59,7 +59,7 @@ class _Run:
             self._build,
             {WARM_START_NAME: self._factory(MEMBER_TAGS[WARM_START_NAME]), BENCHMARK_NAME: self._factory(-2)},
             iterations=4,
-            episodes_per_iteration=4,
+            episodes_per_iteration=8,
             checkpoint_every=2,
             seed=SEED,
             run_dir=run_dir,
@@ -137,7 +137,7 @@ def test_two_runs_with_the_same_seed_write_the_same_bytes(run: _Run, tmp_path: P
 
 @pytest.mark.parametrize("bad", ["iterations", "episodes_per_iteration", "checkpoint_every"])
 def test_a_count_below_one_is_refused(bad: str) -> None:
-    counts: dict[str, Any] = {"iterations": 1, "episodes_per_iteration": 1, "checkpoint_every": 1, bad: 0}
+    counts: dict[str, Any] = {"iterations": 1, "episodes_per_iteration": 2, "checkpoint_every": 1, bad: 0}
     with pytest.raises(LeagueError):
         run_league_training(
             League(),
@@ -149,3 +149,50 @@ def test_a_count_below_one_is_refused(bad: str) -> None:
             seed=1,
             **counts,
         )
+
+
+def test_an_odd_number_of_games_per_iteration_is_refused() -> None:
+    with pytest.raises(LeagueError, match="even"):
+        run_league_training(
+            League(),
+            [_sim()],
+            CONFIG,
+            lambda _i: None,
+            lambda _p: pytest.fail("no policy should be built"),
+            {},
+            iterations=1,
+            episodes_per_iteration=3,
+            checkpoint_every=1,
+            seed=1,
+        )
+
+
+def test_both_games_of_a_pair_reach_the_trainers_play() -> None:
+    seen: list[bool] = []
+
+    def play(*args: Any, swapped: bool = False) -> Any:
+        seen.append(swapped)
+        return play_group(*args, swapped=swapped)
+
+    league = League(LeagueConfig(pool_size=2), seed=SEED)
+    results = run_league_training(
+        league,
+        [_sim()],
+        CONFIG,
+        lambda _i: None,
+        lambda _p: ScriptedFactory,
+        {WARM_START_NAME: ScriptedFactory, BENCHMARK_NAME: ScriptedFactory},
+        iterations=2,
+        episodes_per_iteration=4,
+        checkpoint_every=2,
+        seed=SEED,
+        tables_for=lambda _m: _tables(),
+        play=play,
+    )
+    # Four games per iteration, two setups each played with both seatings.
+    assert len(results) == 4
+    assert seen == [False, True] * 4
+
+
+def ScriptedFactory(env: Level1Env, task: Task) -> Level1Policy:
+    return ScriptedLevel1Policy(env, task.area)

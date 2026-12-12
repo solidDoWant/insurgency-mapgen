@@ -4,13 +4,12 @@
 opponent: the current policy (self-play), the warm start, a past checkpoint or the scripted benchmark, and plays the
 learner against it with `level1exam.play_group`, on a region and goal pair that the seed and the episode number
 fix. Each setup is played twice, the second time with the two policies swapped, and the pair counts as the games of
-the episode (the record of each pool member counts pairs). The second game is always `play_group`: a trainer's `play`
-sees the first game of each pair only. The learner's score against each pool member goes into the league's
-record. Every `checkpoint_every` iterations the current policy is frozen into the pool. The caller supplies the
-learner of each iteration
-(`learner(iteration)` gives its parameters, `build` makes the policy), so a trainer that updates weights between
-iterations passes them; this module only picks opponents, plays and records. The exam is not involved: it keeps
-its own frozen benchmark and pool.
+the episode (the record of each pool member counts pairs); `episodes_per_iteration` counts games, so it is even. Both
+games go through `play`, so a trainer's recording sees the learner's rows from both seats. The learner's score
+against each pool member goes into the league's record. Every `checkpoint_every` iterations the current policy is
+frozen into the pool. The caller supplies the learner of each iteration (`learner(iteration)` gives its parameters,
+`build` makes the policy), so a trainer that updates weights between iterations passes them; this module only picks
+opponents, plays and records. The exam is not involved: it keeps its own frozen benchmark and pool.
 """
 
 from __future__ import annotations
@@ -26,19 +25,19 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.elo import BENCHMARK_NAME
-from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.league import SELF_PLAY, WARM_START_NAME, League, LeagueError, write_league
 from mapgen.sim.level1env import Level1Config, Level1Episode
-from mapgen.sim.level1exam import PolicyFactory, TablesFor, Task, _no_tables, group_inputs, play_group, skill_knobs
+from mapgen.sim.level1exam import PolicyFactory, TablesFor, _no_tables, group_inputs, play_group, skill_knobs
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import ROUND_SERVER, GameSettings
 
 LEAGUE_FILE: Final = Path("exams") / "league.json"
 
-# Plays one group of rounds: (map, config, learner, opponent, tasks, episode, seed, tables) to the learner's score,
-# kills and deaths of each round. `play_group` is the default; a trainer passes one that also records the rounds.
+# Plays one group of rounds: (map, config, learner, opponent, tasks, episode, seed, tables, swapped=False) to the
+# learner's score, kills and deaths of each round. `play_group` is the default; a trainer passes one that also records
+# the rounds.
 PlayGroup = Callable[
-    [SimMap, Level1Config, PolicyFactory, PolicyFactory, tuple[Task, Task], Level1Episode, int, ExplosiveTables | None],
+    ...,
     tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]],
 ]
 
@@ -91,6 +90,10 @@ def run_league_training(  # noqa: PLR0917
     `stop` is checked before each iteration: once set, the run returns with the iterations played so far."""
     if iterations < 1 or episodes_per_iteration < 1 or checkpoint_every < 1:
         raise LeagueError("iterations, episodes_per_iteration and checkpoint_every must each be at least 1")
+    if episodes_per_iteration % 2:
+        raise LeagueError(
+            "episodes_per_iteration must be even: each setup is played as a pair of games, once with each seating"
+        )
     frozen: dict[str, PolicyFactory] = dict(members)
     pool: dict[str, Any] = dict(checkpoint_params or {})
     frozen.update({name: build(p) for name, p in pool.items()})
@@ -102,8 +105,9 @@ def run_league_training(  # noqa: PLR0917
         current = build(params)
         points: dict[str, float] = {}
         games: dict[str, int] = {}
-        for k in range(episodes_per_iteration):
-            episode = iteration * episodes_per_iteration + k
+        for k in range(episodes_per_iteration // 2):
+            # The setup is the pair's: the episode number counts pairs.
+            episode = iteration * (episodes_per_iteration // 2) + k
             name = league.opponent(episode)
             other = current if name == SELF_PLAY else frozen[name]
             sim_map, tasks, group_seed = group_inputs(regions, config, episode, seed)
@@ -112,7 +116,7 @@ def run_league_training(  # noqa: PLR0917
             setup = (sim_map, config, current, other, tasks, Level1Episode(knobs, settings), group_seed)
             score, kills, deaths = play(*setup, tables_for(sim_map))
             # The same setup again with the two policies in each other's seats, so its built-in advantage cancels.
-            score_b, kills_b, deaths_b = play_group(*setup, tables_for(sim_map), swapped=True)
+            score_b, kills_b, deaths_b = play(*setup, tables_for(sim_map), swapped=True)
             score = np.concatenate([score, score_b])
             kills, deaths = np.concatenate([kills, kills_b]), np.concatenate([deaths, deaths_b])
             rounds = int(np.asarray(score).shape[0])

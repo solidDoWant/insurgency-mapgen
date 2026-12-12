@@ -19,12 +19,15 @@ from mapgen.sim import explosives
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.league import LeagueConfig
 from mapgen.sim.level1areanet import AreaNet
-from mapgen.sim.level1env import Level1Config
-from mapgen.sim.level1exam import play_cell, scripted_benchmark
+from mapgen.sim.level1env import Level1Config, Level1Env, Level1Episode
+from mapgen.sim.level1exam import Task, play_cell, scripted_benchmark, skill_knobs
+from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.level1trainer import (
     Batch,
+    Demonstrator,
     Level1TrainConfig,
     Level1TrainError,
+    Rewards,
     Step,
     _flatten,
     _pad,
@@ -34,6 +37,7 @@ from mapgen.sim.level1trainer import (
     _update,
     load_params,
     param_bytes,
+    play_recorded,
     policy_factory,
     train,
     warm_start_ready,
@@ -420,3 +424,42 @@ def test_the_jitted_learner_plays_the_same_games_as_the_eager_one(runs: tuple[Pa
         eager = cell()
     assert jitted["games"] == 4.0
     assert jitted == eager
+
+
+def test_each_update_reports_the_distinct_setups_of_its_pairs(runs: tuple[Path, Path]) -> None:
+    updates = [x for x in _lines(runs[0]) if x["phase"] == "ppo"]
+    assert len(updates) == CONFIG.iterations
+    assert {x["setups"] for x in updates} == {CONFIG.episodes_per_iteration // 2}
+
+
+@pytest.mark.parametrize("games", [1, 3, 0])
+def test_an_odd_or_empty_number_of_games_per_iteration_is_refused(games: int) -> None:
+    with pytest.raises(Level1TrainError, match="even"):
+        replace(CONFIG, episodes_per_iteration=games)
+
+
+def test_a_swapped_game_records_the_learner_in_the_second_seat() -> None:
+    seats: list[tuple[str, Task]] = []
+
+    def learner(env: Level1Env, task: Task) -> Demonstrator:
+        seats.append(("learner", task))
+        return Demonstrator(env, task)
+
+    def other(env: Level1Env, task: Task) -> Level1Policy:
+        seats.append(("other", task))
+        return ScriptedLevel1Policy(env, task.area)
+
+    sim = _sim()
+    area = min(a.id for a in sim.areas)
+    tasks = (Task("take", area), Task("hold", area))
+    episode = Level1Episode(skill_knobs("mid", 1, 0) + skill_knobs("mid", 1, 1), ROUND_SERVER)
+    out = {
+        swapped: play_recorded(sim, LEVEL1, learner, other, tasks, episode, 5, _tables(), Rewards(), swapped)
+        for swapped in (False, True)
+    }
+    assert seats == [("learner", tasks[0]), ("other", tasks[1]), ("other", tasks[0]), ("learner", tasks[1])]
+    for score, _kills, _deaths, steps, reward, _ends in out.values():
+        assert np.isin(score, (0.0, 0.5, 1.0)).all()
+        assert any(s.valid.any() for s in steps)
+        # The time term is paid to the learner's living bots in either seat.
+        assert (reward[0] != 0.0).all()
