@@ -1,6 +1,7 @@
 """Where a training start spends its setup time: one record per part (reading a map, building its hull links,
 sampling its regions) and map, kept in memory until the trainer writes them to `timing.jsonl`, or written there as
-soon as they are made while `written_to` is in effect, so a setup that is stopped still shows the parts it finished."""
+soon as they are made while `written_to` is in effect, so a setup that is stopped still shows the parts it finished.
+The trainer also writes a stage's first-exam timing (`"phase": "first_exam"`) through it."""
 
 from __future__ import annotations
 
