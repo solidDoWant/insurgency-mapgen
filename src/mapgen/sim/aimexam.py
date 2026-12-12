@@ -47,7 +47,7 @@ from mapgen.analyze.output import dumps
 from mapgen.sim import level0env, ranges
 from mapgen.sim.curriculum import AIM_KINDS, MOVEMENT_REWARD
 from mapgen.sim.jaxguns import BODY_RADIUS
-from mapgen.sim.jaxmotor import hit_box_offset
+from mapgen.sim.jaxmotor import IntentArrays, hit_box_offset
 from mapgen.sim.level0env import (
     MIN_SIGHT_SHARE,
     VERTICAL_GAP,
@@ -56,6 +56,7 @@ from mapgen.sim.level0env import (
     Observation,
     Policy,
     Rollout,
+    scripted_policy,
     sight_scores,
     step,
 )
@@ -83,6 +84,23 @@ MAX_TRACKING_OFFSET: Final = 10.0
 # The target's hit box, as a radius around the point the bot aims at (units): the body of a player.
 HIT_BOX_RADIUS: Final = BODY_RADIUS
 _STATIC, _MOVING, _ABOVE, _BELOW = range(4)
+
+
+def stop_and_aim_policy(obs: Observation, key: jax.Array) -> IntentArrays:
+    """The aim benchmark: walk the route while the target is out of sight; with it in sight, stop, aim and fire
+    only once the view is within the angle the hit box covers at that distance.
+
+    A benchmark for the hit-rate rules, not a tactic the learner must copy."""
+    base = scripted_policy(obs, key)
+    seen = jnp.asarray(obs.target_visible, jnp.bool_)
+    delta = obs.target_seen - obs.position
+    flat = jnp.hypot(delta[:, 0], delta[:, 1])
+    wanted_yaw = jnp.degrees(jnp.arctan2(delta[:, 1], delta[:, 0]))
+    wanted_pitch = jnp.degrees(jnp.arctan2(delta[:, 2], flat))
+    yaw_error = (wanted_yaw - obs.yaw + 180.0) % 360.0 - 180.0
+    error = jnp.hypot(yaw_error * jnp.cos(jnp.radians(wanted_pitch)), wanted_pitch - obs.pitch)
+    cone = jnp.degrees(jnp.arctan2(HIT_BOX_RADIUS, jnp.maximum(jnp.hypot(flat, delta[:, 2]), 1.0)))
+    return base._replace(has_move_point=~seen, fire=seen & (error <= cone))
 
 
 def aim_config(training: Level0Config) -> Level0Config:
