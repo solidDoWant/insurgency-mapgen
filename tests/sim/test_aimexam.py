@@ -484,3 +484,28 @@ def test_the_stop_and_aim_benchmark_stops_only_in_sight_and_within_the_slack() -
     assert (walks == ~(seen & within_slack)).all()
     assert (seen & within_slack).any()
     assert (seen & ~within_slack).any()
+
+
+def _sweep_results(policy: float, bench: float, walker: float | None) -> dict[str, Any]:
+    def cell(rate: float) -> dict[str, Any]:
+        return {"hit_rate_in_sight": rate, "time_to_first_hit": 1.0, "path_error": 0.0}
+
+    def scores(rate: float) -> dict[str, Any]:
+        return {k: {s: cell(rate) for s in SETTINGS} for k in aimexam.KINDS}
+
+    results = {"policy": scores(policy), "benchmark": scores(bench), "warm_start": scores(0.0)}
+    if walker is not None:
+        results["walker"] = scores(walker)
+    return results
+
+
+def test_the_skill_sweep_hit_rate_bar_is_the_walker_when_it_is_higher() -> None:
+    margin = aimexam.HIT_MARGIN
+    assert all(aimexam._rules(_sweep_results(0.5, 0.4, 0.5 + margin))["near_benchmark"].values())
+    assert not any(aimexam._rules(_sweep_results(0.5, 0.4, 0.5 + margin + 0.01))["near_benchmark"].values())
+
+
+def test_the_skill_sweep_hit_rate_bar_is_stop_and_aim_when_it_is_higher() -> None:
+    margin = aimexam.HIT_MARGIN
+    assert all(aimexam._rules(_sweep_results(0.5, 0.5 + margin, 0.3))["near_benchmark"].values())
+    assert not any(aimexam._rules(_sweep_results(0.5, 0.5 + margin + 0.01, 0.3))["near_benchmark"].values())

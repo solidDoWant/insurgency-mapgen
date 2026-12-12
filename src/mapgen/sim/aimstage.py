@@ -6,7 +6,8 @@ It starts from the checkpoint of the movement sub-stage (the network weights); w
 new network. A checkpoint holds the weights (what a later stage starts from) and the stage's optimiser state and
 iteration, so a resumed stage continues its learning-rate schedule and Adam moments exactly.
 
-Its exam plays the greedy policy and the scripted controller on the training and the hold-out maps, with
+Its exam plays the greedy policy and the benchmark (the better hit rate in sight of the stop-and-aim policy
+and the scripted walker) on the training and the hold-out maps, with
 the knobs sampled over their whole range, and reports for each the hit rate of each kind, the return
 and the lead on the moving target
 (`lead`, in degrees; absent, with `lead_measured` 0, when no step qualifies).
