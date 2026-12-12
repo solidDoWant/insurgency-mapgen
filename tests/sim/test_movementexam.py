@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 
 import jax
@@ -53,7 +54,10 @@ def _never_climbs(obs: Observation, key: jax.Array) -> IntentArrays:
     return action._replace(has_move_point=action.has_move_point & flat)
 
 
+@functools.cache
 def _sit(policy: object) -> dict[str, float]:
+    """The scores of `policy` on the test maps, played once per policy: each test frees its compiled loops, so a
+    second play of the same policy would compile them again."""
     return movementexam.sit(policy, TRAINING, SEED, _maps())  # type: ignore[arg-type]
 
 
@@ -74,6 +78,7 @@ def test_a_route_takes_the_hardest_kind_on_it() -> None:
     assert movementexam.route_terrain(region, [2, 3]) == "slope"
 
 
+@pytest.mark.xdist_group("movementexam_sit")
 def test_the_exam_has_episodes_of_every_terrain_kind() -> None:
     scores = _sit(scripted_policy)
     for kind in movementexam.TERRAIN_KINDS:
@@ -81,9 +86,11 @@ def test_the_exam_has_episodes_of_every_terrain_kind() -> None:
 
 
 def test_the_exam_is_the_same_bytes_for_a_seed() -> None:
-    assert _sit(scripted_policy) == _sit(scripted_policy)
+    first = movementexam.sit(scripted_policy, TRAINING, SEED, _maps())
+    assert movementexam.sit(scripted_policy, TRAINING, SEED, _maps()) == first
 
 
+@pytest.mark.xdist_group("movementexam_sit")
 def test_a_mover_that_follows_the_route_passes_against_the_scripted_mover() -> None:
     def follows(obs: Observation, key: jax.Array) -> IntentArrays:
         return scripted_policy(obs, key)._replace(move_point=obs.waypoint)
@@ -91,6 +98,7 @@ def test_a_mover_that_follows_the_route_passes_against_the_scripted_mover() -> N
     assert movementexam.verdict_all(_sit(follows), _sit(scripted_policy))
 
 
+@pytest.mark.xdist_group("movementexam_sit")
 def test_a_mover_that_never_climbs_fails_on_the_climbing_kinds() -> None:
     verdict = movementexam.passes(_sit(_never_climbs), _sit(scripted_policy))
     assert verdict["flat"]
@@ -98,6 +106,7 @@ def test_a_mover_that_never_climbs_fails_on_the_climbing_kinds() -> None:
     assert not movementexam.verdict_all(_sit(_never_climbs), _sit(scripted_policy))
 
 
+@pytest.mark.xdist_group("movementexam_sit")
 def test_a_mover_that_stands_still_fails_every_kind() -> None:
     scripted = _sit(scripted_policy)
     assert scripted["reach_rate_flat"] > 0.5
@@ -253,20 +262,16 @@ def test_the_scripted_mover_reaches_the_goal_when_the_floor_is_below_the_area_ce
     assert scores["reach_rate_flat"] == 1.0
 
 
-def test_movement_start_distances_differ_between_episodes_at_the_stage_length() -> None:
+def test_movement_start_distances_differ_between_episodes_and_repeat_byte_for_byte_for_a_seed() -> None:
     training = Level0Config(episode_seconds=TrainConfig(stage="movement").seconds)
     config = movementexam.exam_config(training, None, 32)
     episodes = movementexam.play(scripted_policy, config, SEED)
     scored = movementexam.scores(episodes)
     assert scored["start_distance_p90"] > 0.0
     assert len({round(e["start_distance"]) for e in episodes}) > 1
-
-
-def test_movement_exam_episodes_are_byte_identical_for_a_seed() -> None:
-    training = Level0Config(episode_seconds=TrainConfig(stage="movement").seconds)
-    config = movementexam.exam_config(training, None, 16)
-    first = json.dumps(movementexam.play(scripted_policy, config, SEED), sort_keys=True)
-    assert json.dumps(movementexam.play(scripted_policy, config, SEED), sort_keys=True) == first
+    assert json.dumps(movementexam.play(scripted_policy, config, SEED), sort_keys=True) == json.dumps(
+        episodes, sort_keys=True
+    )
 
 
 def test_only_the_movement_stage_gets_a_longer_episode_by_default() -> None:
