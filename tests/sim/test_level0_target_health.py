@@ -82,10 +82,12 @@ def test_a_kill_ends_the_targets_part_of_the_episode() -> None:
 
 
 def test_a_perfect_shooter_stops_firing_after_the_kill_so_it_reloads_in_sight_less() -> None:
-    def late_bad_reloads(health: bool) -> int:
-        played = _play(_config(health, Gun(cycle=0.1, magazine=5, spares=9, chamber=False, tactical=1.0, empty=1.0)))
+    # One spare: the gun runs dry for good after ten rounds, and a dry gun with the target in sight is bad timing.
+    # A dead target is no longer in sight, so the shooter with health on spends less time dry in sight.
+    def late_bad_reloads(health: bool) -> float:
+        played = _play(_config(health, Gun(cycle=0.1, magazine=5, spares=1, chamber=False, tactical=1.0, empty=1.0)))
         bad = np.stack([np.asarray(r.info.bad_reload) for _, r in played])
-        return int(bad[40:].sum())
+        return float(bad[40:].sum())
 
     assert late_bad_reloads(False) > 0
     assert late_bad_reloads(True) < late_bad_reloads(False)
