@@ -243,9 +243,18 @@ def test_sigterm_stops_the_run_and_the_heartbeat_says_so(tmp_path: Path, monkeyp
     assert beat["reason"] == level1run.STOPPED
 
 
+def _open_gate_config(folder: Path) -> Path:
+    """A config whose warm-start check accepts any win rate: these tests read the files, not the cloning quality."""
+    path = _config(folder)
+    document = json.loads(path.read_text())
+    document["level1"]["warm_band"] = 1.0
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return path
+
+
 def test_the_dashboard_of_a_level1_run_shows_its_metric_curves_and_league(tmp_path: Path) -> None:
     run = tmp_path / "run"
-    assert main(["sim", "train", "--config", str(_config(run))]) == 0
+    assert main(["sim", "train", "--config", str(_open_gate_config(run))]) == 0
     page = dashboard.dashboard_html(run)
     for metric in ("policy_loss", "value_loss", "entropy", "win_rate"):
         assert f"<title>{metric}" in page or f">{metric}<" in page, metric
@@ -264,7 +273,7 @@ def test_the_run_writes_the_phase_files_the_live_view_reads(tmp_path: Path, monk
         real(self, stage, phase, step, part)
 
     monkeypatch.setattr(heartbeat.Heartbeat, "set_phase", record)
-    level1run.train_level1(tmp_path, config=_config(tmp_path))
+    level1run.train_level1(tmp_path, config=_open_gate_config(tmp_path))
     name = LEVEL1_1V1.name
     assert calls == [(name, "setup", 0), (name, "training", 0), (name, "training", 1), (name, "training", 2)]
     document = json.loads((tmp_path / "phase.json").read_text())
