@@ -76,3 +76,23 @@ Return these values:
 If the trainer exits with code 2 and `peak_memory.json` is missing, the warm-start gate stopped the run. Make sure that the config has `warm_band: 0.5`.
 
 If `device` is empty, JAX ran on the CPU. Make sure that the GPU is visible to JAX, then run the command again in a new run folder.
+
+## Measure the step-0 value of a checkpoint
+
+A level-1 setup can favour one seat: the start, the goal or the map can be easier for one side. The exam plays each setup twice with the seats swapped, so the advantage cancels in the score. This command asks a different question: does the critic of the checkpoint see the advantage at step 0, before anyone moves? The critic is the value head of the network. It reads only the bot's own observation.
+
+Run it from a checkout of `master` on the GPU host, in the run folder of a finished level-1 run. Replace `RUN` with the run folder.
+
+```
+uv run mapgen sim setup-value RUN --setups 48 --out RUN/setup_value.json
+```
+
+The command reads `RUN/config.yaml` and the last `RUN/checkpoints/level1-N.msgpack`. It plays seeded seat-swapped pairs against the scripted benchmark on hold-out regions. Use `--checkpoint level1-00012` for a different checkpoint. Use `--kit frag=1,smoke=1` (more than once for more kits) to measure other kits. Both seats get the same kit. Use `--training-maps` to play the training regions instead. The same inputs give the same bytes.
+
+Return these items:
+
+- `RUN/setup_value.json`.
+- The commit of `master` that you ran (`git rev-parse HEAD`).
+- The number of GPU or CPU minutes the run took.
+
+In the file, `r_squared` is the share of the setup advantage that the step-0 value explains, for all pairs (`all`), for each region (`by_region`) and for each kit (`by_kit_pair`). The value is `null` when a group has fewer than 3 pairs or no spread.

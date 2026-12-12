@@ -2048,6 +2048,53 @@ def _sim_exam_replays(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _sim_setup_value(arguments: argparse.Namespace) -> int:
+    from mapgen.sim import level1setupvalue, trainer  # noqa: PLC0415
+    from mapgen.sim.level1exam import ExamError  # noqa: PLC0415
+
+    try:
+        kits = [level1setupvalue.parse_kit(text) for text in arguments.kit] or None
+        document = level1setupvalue.measure_run(
+            arguments.run_dir,
+            checkpoint=arguments.checkpoint,
+            setups=arguments.setups,
+            kits=kits,
+            holdout=not arguments.training_maps,
+            skill=arguments.skill,
+        )
+        data = level1setupvalue.report_bytes(document)
+        if arguments.out is None:
+            sys.stdout.buffer.write(data)
+        else:
+            arguments.out.write_bytes(data)
+    except (ExamError, trainer.TrainerError, *INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _add_setup_value_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = sim_commands.add_parser(
+        "setup-value",
+        help="measure how much setup advantage the level-1 critic's value at step 0 explains",
+        description=(
+            "Play seeded seat-swapped pairs of a level-1 checkpoint against the scripted benchmark, record the "
+            "critic's value at step 0 of each game and the result, and write the correlation per region and kit "
+            "pair as deterministic JSON (level1_setup_value). Reads the run folder; writes only --out."
+        ),
+    )
+    parser.add_argument("run_dir", type=Path, help="the level-1 run folder (config.yaml and checkpoints/)")
+    parser.add_argument("--checkpoint", default=None, help="checkpoint name, for example level1-00012 (default: last)")
+    parser.add_argument("--setups", type=int, default=24, help="seat-swapped pairs for each kit (default: 24)")
+    parser.add_argument(
+        "--kit", action="append", default=[], help="a kit such as frag=1,smoke=1 for every bot; repeat for more"
+    )
+    parser.add_argument("--skill", default="mid", choices=["low", "mid", "high"], help="the learner's skill setting")
+    parser.add_argument("--training-maps", action="store_true", help="use training regions instead of hold-out ones")
+    parser.add_argument("--out", type=Path, default=None, help="write the JSON here (default: standard output)")
+    parser.set_defaults(handler=_sim_setup_value)
+
+
 def _sim_map3d(arguments: argparse.Namespace) -> int:
     from mapgen.report import map3d  # noqa: PLC0415
     from mapgen.sim.regions import RegionError  # noqa: PLC0415
@@ -2095,6 +2142,7 @@ def _add_exam_replays_parser(sim_commands: "argparse._SubParsersAction[argparse.
     )
     parser.add_argument("run_dir", type=Path, help="the training run folder")
     parser.set_defaults(handler=_sim_exam_replays)
+    _add_setup_value_parser(sim_commands)
     _add_map3d_parser(sim_commands)
 
 
