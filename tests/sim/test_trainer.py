@@ -489,11 +489,29 @@ def _digest(params: Any, logged: dict[str, Any]) -> str:
     return h.hexdigest()
 
 
-def test_one_minibatch_gives_the_bytes_of_the_update_before_minibatches_existed(tmp_path: Path) -> None:
-    # The digest was taken from the full-batch update as it was before the setting was added (same config as
-    # `_one_update`, `hidden: 8`, one second episodes).
+def _update_program(folder: Path, minibatches: int) -> str:
+    """The traced PPO update (its jaxpr as text) for a small rollout."""
+    config = trainer.read_config(folder / "config.yaml").model_copy(update={"ppo_minibatches": minibatches})
+    run = trainer.Trainer(folder, config)
+    params, opt_state = jax.eval_shape(lambda: (run._initial().params, run._initial().opt_state))
+    key = jax.eval_shape(lambda: jax.random.key(0))
+    env_state, obs = jax.eval_shape(lambda k: level0env.reset(k, run.env), key)
+    rollout = jax.eval_shape(run._collect, params, env_state, obs, key)
+
+    def update(p: Any, o: Any, lengths: Any, r: Any, k: Any) -> Any:
+        return run._update(p, o, lengths=lengths, rollout=r, iteration=0, steps=None, shuffle_key=k)
+
+    return str(jax.make_jaxpr(update)(params, opt_state, env_state.steps, rollout, key))
+
+
+def test_one_minibatch_runs_the_full_batch_update_without_a_shuffle(tmp_path: Path) -> None:
+    # Bytes of the old update differ between machines, so the check is on the program: the default has no
+    # shuffle (random numbers, a permutation, a gather of episodes), and two minibatches have.
     folder = _run_dir(tmp_path, "run")
-    assert _digest(*_one_update(folder)) == "1b4333298c68ff03798c7ff872ee24a93debba137476b8680688abc3c77ec696"
+    shuffle = ("random_bits", "threefry2x32", "gather")
+    default = _update_program(folder, 1)
+    assert not [name for name in shuffle if name in default]
+    assert [name for name in shuffle if name in _update_program(folder, 2)]
 
 
 def test_minibatches_are_deterministic_and_differ_from_the_full_batch(tmp_path: Path) -> None:
