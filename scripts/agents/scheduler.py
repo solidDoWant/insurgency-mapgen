@@ -840,6 +840,17 @@ class GitHub:
         self._write(f"file issue: {title}", *args)
         return None
 
+    def report_ci_health(self, title: str, body: str) -> None:
+        """Comments on the open `ci-health` issue with the lowest number, or files one with `title`."""
+        out = self._gh("issue", "list", "-R", self.cfg["repo"], "--state", "open", "--label", "ci-health",
+                       "--json", "number")
+        numbers = [i["number"] for i in json.loads(out)]
+        if numbers:
+            self.comment(min(numbers), body)
+            return
+        self._write(f"file issue: {title}", "issue", "create", "-R", self.cfg["repo"], "--title", title,
+                    "--body", body, "--label", "ci-health", "--label", "health")
+
 
 class GuardPort:
     """What master_guard needs: GitHub's reads and writes, plus the scheduler's revert branch and the
