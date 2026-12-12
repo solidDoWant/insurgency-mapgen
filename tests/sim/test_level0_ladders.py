@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import jax
 import numpy as np
 
-from mapgen.sim import level0env, level0tables
+from mapgen.sim import level0env, level0tables, movementexam
 from mapgen.sim.core import _Geometry
 from mapgen.sim.level0env import Level0Config, scripted_policy
+from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
-from mapgen.sim.micromaps import LADDER_RISE, MicroMap, micro_map
+from mapgen.sim.micromaps import LADDER_RISE, LADDER_SIZES, MicroMap, micro_map, micro_maps, split
 from mapgen.sim.regions import SIGHT_GRID, Region
 
 TOP = 200.0
@@ -168,3 +171,22 @@ def test_the_ladder_ends_are_the_border_point_on_each_floor() -> None:
     ends = level0tables.ladder_ends((_region(),), 2, 1)
     assert np.allclose(ends[0, 0, 0], [[50.0, 0.0, 0.0], [50.0, 0.0, TOP]])
     assert np.allclose(ends[0, 1, 0], [[50.0, 0.0, TOP], [50.0, 0.0, 0.0]])
+
+
+def test_the_scripted_mover_reaches_the_goal_of_every_ladder_exam_episode() -> None:
+    held = split(micro_maps({"ladder": LADDER_SIZES}, 12))[1]
+    config = replace(_config(True, held[:2]), batch=16, goal_ranges=True)
+    episodes = movementexam.play(scripted_policy, config, SEED)
+    assert {e["kind"] for e in episodes} == {"ladder"}
+    assert [e["reached"] for e in episodes] == [True] * len(episodes)
+
+
+def test_a_ladder_route_lasts_the_time_the_climb_takes() -> None:
+    config = replace(_config(True, (micro_map("ladder", 2, 0),)), batch=16, goal_ranges=True)
+    state, _ = level0env.reset(jax.random.key(SEED), config)
+    route, arc = np.asarray(state.route), np.asarray(state.route_arc)
+    rises = np.abs(np.diff(route[..., 2], axis=-1)) > LADDER_RISE / 2
+    seconds = np.diff(arc, axis=-1) / MAX_SPEED
+    # A segment that climbs the whole ladder takes at least the climb at the ladder's speed.
+    assert rises.any()
+    assert np.all(seconds[rises] >= LADDER_RISE / 120.0)
