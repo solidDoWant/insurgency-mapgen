@@ -125,9 +125,10 @@ def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0St
     A bot with no area above (or below) it on its map stands where it is told instead: it and its route move
     to the lower (or higher) end of a pair of areas that has the height difference.
     """
-    batch, areas = state.centers.shape[0], state.centers.shape[1]
+    centers = state.centers[state.map_id]  # batch x A x 3
+    batch, areas = centers.shape[0], centers.shape[1]
     sign = jnp.where(kinds == _ABOVE, 1.0, jnp.where(kinds == _BELOW, -1.0, 0.0))
-    z = state.centers[:, :, 2]
+    z = centers[:, :, 2]
     on_map = jnp.arange(areas)[None, :] < state.area_count[:, None]
     k_pair, k_target = jax.random.split(key)
 
@@ -143,9 +144,9 @@ def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0St
     pair, _ = pick(pair_gap, on_map[:, :, None] & on_map[:, None, :], k_pair)
     relocate = (sign != 0.0) & ~reachable
     low, high = pair // areas, pair % areas
-    bot = jnp.take_along_axis(state.centers, low[:, None, None], axis=1)[:, 0]
-    far = jnp.take_along_axis(state.centers, high[:, None, None], axis=1)[:, 0]
-    near = jnp.take_along_axis(state.centers, to_target[:, None, None], axis=1)[:, 0]
+    bot = jnp.take_along_axis(centers, low[:, None, None], axis=1)[:, 0]
+    far = jnp.take_along_axis(centers, high[:, None, None], axis=1)[:, 0]
+    near = jnp.take_along_axis(centers, to_target[:, None, None], axis=1)[:, 0]
     start = jnp.where(relocate[:, None], bot, learner)
     goal = jnp.where(relocate[:, None], far, near)
     vertical = sign != 0.0

@@ -101,7 +101,8 @@ def _unit(v: jax.Array) -> jax.Array:
 
 def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0State:
     """`state` with each episode made a scenario of its kind (`kinds`: an index of `KINDS` per episode)."""
-    batch = state.centers.shape[0]
+    centers = state.centers[state.map_id]  # batch x A x 3
+    batch = centers.shape[0]
     k_pairs, k_side = jax.random.split(key)
     count = state.area_count
     side = jnp.where(jax.random.bernoulli(k_side, 0.5, (batch,)), 1.0, -1.0)
@@ -121,8 +122,8 @@ def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0St
     # else the first real opening, else any.
     ends = jax.random.randint(k_pairs, (2, batch, CANDIDATES), 0, jnp.maximum(count, 1)[None, :, None])
     n, b = ends[0], ends[1]
-    n_c = jnp.take_along_axis(state.centers, n[:, :, None], axis=1)
-    b_c = jnp.take_along_axis(state.centers, b[:, :, None], axis=1)
+    n_c = jnp.take_along_axis(centers, n[:, :, None], axis=1)
+    b_c = jnp.take_along_axis(centers, b[:, :, None], axis=1)
     starts = start_of(n_c, b_c, corner[:, None], side[:, None])
 
     def sight(areas: jax.Array, points: jax.Array) -> jax.Array:

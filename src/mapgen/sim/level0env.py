@@ -369,13 +369,13 @@ class Level0State(NamedTuple):
     decision_noise: Any
     history: IntentArrays  # H: the policy's last intents, newest first
     lag: Any  # how many steps back the applied intent is
-    centers: Any  # A x 3: the area centres of the episode's map
+    centers: Any  # M x A x 3: the area centres of each map (shared)
     area_count: Any
     visible: Any  # M x A x A: which areas of each map see each other (shared by the batch, see EPISODE_AXES)
-    bounds: Any  # A x 4: each area's rectangle (min x, min y, max x, max y)
-    floors: Any  # A x G x G: the floor height under each grid point of each area (the centre's height without a mesh)
-    links: Any  # A x D: the areas next to each area, -1 where none
-    # A x D x LINK_SAMPLES: the floor height at evenly spaced points along each link, from the area to its neighbour
+    bounds: Any  # M x A x 4 (shared): each area's rectangle (min x, min y, max x, max y)
+    floors: Any  # M x A x G x G (shared): the floor height under each grid point of each area
+    links: Any  # M x A x D (shared): the areas next to each area, -1 where none
+    # M x A x D x LINK_SAMPLES (shared): the floor height at evenly spaced points along each link
     link_floors: Any
     half_width: Any  # the ground's half width along a link and around a centre, units
     # M x A x A x G x G: whether the eye in area i of each map sees an eye at each grid point of area j (shared)
@@ -419,6 +419,11 @@ class Level0State(NamedTuple):
 SHARED_FIELDS: Final = (
     "visible",
     "sight",
+    "centers",
+    "bounds",
+    "floors",
+    "links",
+    "link_floors",
     "hull_heights",
     "gun_table",
     "recoil_table",
@@ -711,9 +716,10 @@ def on_ground(state: Level0State, point: jax.Array) -> jax.Array:
     bot never hangs in the air over a drop or sinks into a stair. Where strips overlap (a stair over a landing)
     the one nearest the bot's own height is used."""
     count = state.area_count
-    here = jnp.arange(state.centers.shape[0]) < count
-    start = state.centers[:, None, :2]
-    end = jnp.where(state.links[..., None] >= 0, state.centers[jnp.maximum(state.links, 0)][..., :2], start)
+    centers, links = episode_centers(state), state.links[state.map_id]
+    here = jnp.arange(centers.shape[0]) < count
+    start = centers[:, None, :2]
+    end = jnp.where(links[..., None] >= 0, centers[jnp.maximum(links, 0)][..., :2], start)
     along = end - start
     length = jnp.maximum((along**2).sum(-1), 1e-6)
     t = jnp.clip(((point[:2] - start) * along).sum(-1) / length, 0.0, 1.0)
@@ -721,7 +727,7 @@ def on_ground(state: Level0State, point: jax.Array) -> jax.Array:
     offset = point[:2] - nearest
     distance = jnp.linalg.norm(offset, axis=-1)
     pulled = nearest + offset * (jnp.minimum(state.half_width, distance) / jnp.maximum(distance, 1e-6))[..., None]
-    floor = jnp.where(state.links >= 0, link_floor_at(state.link_floors, t), state.centers[:, None, 2])
+    floor = jnp.where(links >= 0, link_floor_at(state.link_floors[state.map_id], t), centers[:, None, 2])
     cost = jnp.where(here[:, None], jnp.maximum(distance - state.half_width, 0.0), jnp.inf)
     best = jnp.argmin(cost + HEIGHT_TIE * jnp.abs(floor - point[2]))
     chosen = pulled.reshape(-1, 2)[best]
@@ -752,20 +758,21 @@ def _area_floor(state: Level0State, point: jax.Array) -> tuple[jax.Array, jax.Ar
     """Whether `point` is over the rectangle of an area, and the floor height there from the area's grid (blended
     between the four nearest grid points). Of several areas over the point, the one whose floor is nearest its
     height."""
-    x0, y0, x1, y1 = state.bounds[:, 0], state.bounds[:, 1], state.bounds[:, 2], state.bounds[:, 3]
+    bounds = state.bounds[state.map_id]
+    x0, y0, x1, y1 = bounds[:, 0], bounds[:, 1], bounds[:, 2], bounds[:, 3]
     gap = jnp.hypot(
         jnp.maximum(jnp.maximum(x0 - point[0], point[0] - x1), 0.0),
         jnp.maximum(jnp.maximum(y0 - point[1], point[1] - y1), 0.0),
     )
-    has_rect = (jnp.arange(state.centers.shape[0]) < state.area_count) & (x1 > x0) & (y1 > y0)
+    has_rect = (jnp.arange(bounds.shape[0]) < state.area_count) & (x1 > x0) & (y1 > y0)
     last = SIGHT_GRID - 1
     u = jnp.clip((point[0] - x0) / jnp.maximum(x1 - x0, 1e-3), 0.0, 1.0) * last
     v = jnp.clip((point[1] - y0) / jnp.maximum(y1 - y0, 1e-3), 0.0, 1.0) * last
     i0 = jnp.minimum(jnp.floor(u).astype(jnp.int32), last - 1)
     j0 = jnp.minimum(jnp.floor(v).astype(jnp.int32), last - 1)
     fu, fv = u - i0, v - j0
-    rows = jnp.arange(state.floors.shape[0])
-    g = state.floors
+    g = state.floors[state.map_id]
+    rows = jnp.arange(g.shape[0])
     z = (
         g[rows, i0, j0] * (1 - fu) * (1 - fv)
         + g[rows, i0 + 1, j0] * fu * (1 - fv)
@@ -781,8 +788,8 @@ def seen_from(state: Level0State, target_area: jax.Array, point: jax.Array) -> j
 
     The point picks the grid point of its nearest area that is nearest to it, so a player behind cover in a
     large area is not seen as the whole area is."""
-    area = _area_of(state.centers, state.area_count, point)
-    x0, y0, x1, y1 = state.bounds[area]
+    area = area_of(state, point)
+    x0, y0, x1, y1 = state.bounds[state.map_id, area]
     last = SIGHT_GRID - 1
     ix = jnp.clip(jnp.round((point[0] - x0) / jnp.maximum(x1 - x0, 1e-3) * last), 0, last).astype(jnp.int32)
     iy = jnp.clip(jnp.round((point[1] - y0) / jnp.maximum(y1 - y0, 1e-3) * last), 0, last).astype(jnp.int32)
@@ -791,7 +798,12 @@ def seen_from(state: Level0State, target_area: jax.Array, point: jax.Array) -> j
 
 def area_of(state: Level0State, point: jax.Array) -> jax.Array:
     """The index of the area of `state`'s map nearest `point`."""
-    return _area_of(state.centers, state.area_count, point)
+    return _area_of(episode_centers(state), state.area_count, point)
+
+
+def episode_centers(state: Level0State) -> jax.Array:
+    """A x 3: the area centres of the episode's map (`state` is one episode, inside `map_episodes`)."""
+    return jnp.asarray(state.centers[state.map_id])
 
 
 def _area_of(centers: jax.Array, count: jax.Array, point: jax.Array) -> jax.Array:
@@ -939,7 +951,7 @@ def _in_sight(state: Level0State) -> jax.Array:
     mine = jax.tree.map(lambda a: a[LEARNER], state.motors)
     learner, _ = leaned_points(mine)
     target = state.motors.position[TARGET]
-    by_area = seen_from(state, _area_of(state.centers, state.area_count, learner), target)
+    by_area = seen_from(state, area_of(state, learner), target)
     # The area table is coarser than the walls: the eye line must also stay in open space of the hull field.
     up = jnp.array([0.0, 0.0, 1.0])
     clear = sight_clear(
@@ -1008,7 +1020,7 @@ def _exposure(state: Level0State) -> jax.Array:
     mine = jax.tree.map(lambda a: a[LEARNER], state.motors)
     learner, _ = leaned_points(mine)
     target = state.motors.position[TARGET]
-    by_area = seen_from(state, _area_of(state.centers, state.area_count, learner), target)
+    by_area = seen_from(state, area_of(state, learner), target)
     eye = jnp.array([0.0, 0.0, 1.0]) * eye_height(mine)
     heights = jnp.asarray(EXPOSURE_HEIGHTS, jnp.float32) * hullfield.STANCE_HEIGHTS[0]
     grid = (state.hull_heights, None, state.hull_origin, state.map_id)
@@ -1026,8 +1038,8 @@ def _observe(state: Level0State, exposed: bool = True) -> Observation:
     learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
     target = jax.tree.map(lambda a: a[TARGET], state.motors)
     knobs = jnp.stack([learner.reaction_time, learner.aim_spread, learner.tracking_lag, state.decision_noise])
-    learner_area = _area_of(state.centers, state.area_count, learner.position)
-    target_area = _area_of(state.centers, state.area_count, target.position)
+    learner_area = area_of(state, learner.position)
+    target_area = area_of(state, target.position)
     when = state.time - learner.tracking_lag
     never = ~jnp.isfinite(state.seen_times[0])
     seen = jnp.where(never, learner.position, lagged_point(state.seen_times, state.seen_points, when))
@@ -1357,8 +1369,8 @@ def _play_step(
     path_error = jnp.linalg.norm(learner.position - _route_point(state.route, state.route_arc, MAX_SPEED * time))
     # A leaning learner shoots from its leaned shot start and shows its leaned head.
     shot, head = leaned_points(learner)
-    area = _area_of(state.centers, state.area_count, shot)
-    visible = state.visible[state.map_id, area, _area_of(state.centers, state.area_count, target.position)]
+    area = area_of(state, shot)
+    visible = state.visible[state.map_id, area, area_of(state, target.position)]
     gun = state.gun
     shots: Any = None
     bad_reload_start: Any = None
@@ -1398,7 +1410,7 @@ def _play_step(
     reached_now = near & ~state.reached
     route_now = _route_point(state.route, state.route_arc, MAX_SPEED * time)
     fell = learner.position[2] < route_now[2] - FALL_DEPTH
-    exposed = state.has_target & seen_from(state, _area_of(state.centers, state.area_count, target.position), head)
+    exposed = state.has_target & seen_from(state, area_of(state, target.position), head)
     if learner.eye is not None:
         # The target's eye must also see the learner's own eye over the cover of the hull field.
         up = jnp.array([0.0, 0.0, 1.0])
@@ -1617,7 +1629,7 @@ def sight_share(state: Level0State, steps: int | None = None) -> jax.Array:
     def seen(s: Level0State, target_arc: jax.Array, t: jax.Array) -> jax.Array:
         me = _route_point(s.route, s.route_arc, MAX_SPEED * t)
         target = _route_point(s.target_route, target_arc, MAX_SPEED * t)
-        return seen_from(s, _area_of(s.centers, s.area_count, me), target)
+        return seen_from(s, area_of(s, me), target)
 
     def share(s: Level0State) -> jax.Array:
         target_arc = _arc(s.target_route)
@@ -1764,24 +1776,22 @@ def _draw(
     seen = _seen_length(config)
 
     keys = jax.random.split(key, config.batch)
-    k_next, map_id, motors, route, arc, target_route, noise, past, episode_centers, episode_count, fell_back = (
-        _reset_batch(
-            keys,
-            buckets,
-            jnp.asarray([(low, high) for _, low, high in RANGE_BUCKETS], jnp.float32),
-            centers,
-            jnp.asarray(routes),
-            counts,
-            ranges,
-            jnp.float32(config.turn_rate),
-            route_points,
-            history,
-            jnp.bool_(config.vertical_targets),
-            terrain,
-            shares,
-            jnp.asarray(table),
-            jnp.asarray(count_of),
-        )
+    k_next, map_id, motors, route, arc, target_route, noise, past, _, episode_count, fell_back = _reset_batch(
+        keys,
+        buckets,
+        jnp.asarray([(low, high) for _, low, high in RANGE_BUCKETS], jnp.float32),
+        centers,
+        jnp.asarray(routes),
+        counts,
+        ranges,
+        jnp.float32(config.turn_rate),
+        route_points,
+        history,
+        jnp.bool_(config.vertical_targets),
+        terrain,
+        shares,
+        jnp.asarray(table),
+        jnp.asarray(count_of),
     )
     batch = config.batch
     styles, timing = target_styles.draw(jax.random.fold_in(key, STYLE_STREAM), batch)
@@ -1820,13 +1830,13 @@ def _draw(
         decision_noise=noise,
         history=past if not config.lean else past._replace(lean=jnp.zeros(past.fire.shape, jnp.int32)),
         lag=jnp.zeros(batch, jnp.int32),
-        centers=episode_centers,
+        centers=centers,
         area_count=episode_count,
         visible=visible,
-        bounds=bounds[map_id],
-        floors=floors[map_id],
-        links=neighbors[map_id],
-        link_floors=link_floors[map_id],
+        bounds=bounds,
+        floors=floors,
+        links=neighbors,
+        link_floors=link_floors,
         half_width=half_width[map_id],
         sight=sight,
         seen_times=jnp.full((batch, seen), jnp.nan, jnp.float32),

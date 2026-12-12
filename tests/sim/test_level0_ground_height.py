@@ -28,12 +28,14 @@ def _ground(
     along = np.linspace(0.0, 1.0, LINK_SAMPLES, dtype=np.float32)
     link_floors = heights[:, None, None] + (ends - heights[:, None])[..., None] * along
     return SimpleNamespace(
-        link_floors=jnp.asarray(link_floors, jnp.float32),
-        bounds=jnp.asarray(bounds if bounds is not None else np.zeros((len(centers), 4)), jnp.float32),
-        floors=jnp.asarray(floors if floors is not None else np.zeros((len(centers), 5, 5)), jnp.float32),
-        centers=jnp.asarray(centers, jnp.float32),
+        # The tables are shared by the maps: a leading map axis, and the episode's map is the only one.
+        map_id=jnp.int32(0),
+        link_floors=jnp.asarray(link_floors, jnp.float32)[None],
+        bounds=jnp.asarray(bounds if bounds is not None else np.zeros((len(centers), 4)), jnp.float32)[None],
+        floors=jnp.asarray(floors if floors is not None else np.zeros((len(centers), 5, 5)), jnp.float32)[None],
+        centers=jnp.asarray(centers, jnp.float32)[None],
         area_count=jnp.int32(len(centers)),
-        links=jnp.asarray(links, jnp.int32),
+        links=jnp.asarray(links, jnp.int32)[None],
         half_width=jnp.float32(half_width),
     )
 
