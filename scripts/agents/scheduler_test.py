@@ -2931,9 +2931,9 @@ class RunCancelTest(unittest.TestCase):
         found, _ = self.decide([self.push("new", "queued")], [self.push("old", "in_progress"), self.stage("unit", 1700)])
         self.assertEqual(found, [])
 
-    def test_a_run_that_waits_for_a_node_shows_in_progress_and_is_cancelled(self):
-        found, shas = self.decide([self.push("new", "in_progress")], [self.push("old", "in_progress")])
-        self.assertEqual([(c["run"], c["by"], c["reason"]) for c in found], [("old", shas[0], "not started")])
+    def test_a_superseded_in_progress_run_with_no_stage_check_may_be_deep_in_its_stages(self):
+        found, _ = self.decide([self.push("new", "in_progress")], [self.push("old", "in_progress")])
+        self.assertEqual(found, [])
 
     def test_a_run_with_a_finished_stage_check_has_started(self):
         done = dict(self.stage("unit", 10), status="completed")
