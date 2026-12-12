@@ -696,7 +696,12 @@ def write_mesh(path: Path, mesh: CollisionMesh) -> None:
 
 
 def export_sources(
-    corpus: Path, out: Path, names: Collection[str] = STOCK_MAPS, *, maps: Collection[Path] = ()
+    corpus: Path,
+    out: Path,
+    names: Collection[str] = STOCK_MAPS,
+    *,
+    maps: Collection[Path] = (),
+    hull_links: bool = True,
 ) -> list[Path]:
     """Write, for each corpus map in `names` and each map outside the corpus in `maps`, what
     `load_exported_sources` reads into `out`: the simulator map files
@@ -707,7 +712,8 @@ def export_sources(
 
     Each path in `maps` is a BSP with its nav (`<name>.nav`) and map script (`<name>.txt`) next to it, in any
     folder; its name is the BSP's file stem, and its static props take their models from the corpus's `models/`.
-    A name given twice is refused before anything is written.
+    A name given twice is refused before anything is written. With `hull_links` false, no
+    `<map>.simhull.json` is written (the CPU build is slow); `load_exported_sources` builds it when it is missing.
 
     Raises `RegionError`, after writing every map, when the check fails on any map, naming each reason."""
     from mapgen.geometry.collision import unknown_brush_classes  # noqa: PLC0415 - only the export reads the BSP
@@ -736,8 +742,10 @@ def export_sources(
         map_path = write_sim_map(sim, out)
         write_mesh(mesh_path, mesh)
         check_path.write_text(json.dumps(report, sort_keys=True, indent=1) + "\n", encoding="utf-8")
-        with_hull_links(apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh, out)
-        written += [map_path, visibility_path(map_path), mesh_path, check_path, hull_links_path(out, name)]
+        written += [map_path, visibility_path(map_path), mesh_path, check_path]
+        if hull_links:
+            with_hull_links(apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh, out)
+            written.append(hull_links_path(out, name))
         if sim.ray_visibility is not None:
             written.append(ray_visibility_path(map_path))
         reasons += failures(report)
