@@ -10,7 +10,10 @@
 # running stage keeps a file `run.LABEL` with its expected MiB, touched every
 # few seconds; each waiting stage keeps `wait.LABEL`. A file not touched for
 # MEMORY_GATE_STALE seconds (default 60) belongs to a dead stage and is ignored.
-# The stage named by MEMORY_GATE_FIRST, when set, goes before all others; then the biggest waiting stage goes first; ties go to the label that sorts first. A smaller stage
+# The stage named by MEMORY_GATE_FIRST, when set, goes before all others; then the waiting stage
+# with the most expected MiB x seconds goes first (expected_seconds below): a simulation of the
+# stages' plans and run times gave a shorter run with this order than with the biggest or the longest
+# stage first. Then the bigger one; ties go to the label that sorts first. A smaller stage
 # that fits beside the running stages does not wait for a bigger one that does not: the pod
 # would sit idle. While a stage waits it logs one line a minute (MEMORY_GATE_LOG_EVERY seconds)
 # with the budget and what runs now.
@@ -57,7 +60,34 @@ expected_mib() {
 	esac
 }
 
+# Expected run time of each stage in seconds, not counting its wait at this gate: it orders the
+# queue only. Measured on a master run where one was (wall minus queued seconds); sim, sim-2, sim-5,
+# sim-6, sim-8, sim-9 and unit had not finished there and use the sum of their files' test times
+# from an earlier run. sim-slow-2 takes off the hand-over tests' shared play.
+expected_seconds() {
+	case $1 in
+	sim-5) echo 1750 ;;
+	sim-8) echo 1580 ;;
+	sim) echo 1480 ;;
+	sim-9) echo 1460 ;;
+	sim-4) echo 1400 ;;
+	sim-2) echo 1230 ;;
+	sim-7) echo 1220 ;;
+	sim-6) echo 1200 ;;
+	sim-slow-2) echo 1180 ;;
+	sim-slow-3) echo 1130 ;;
+	sim-3) echo 990 ;;
+	sim-10) echo 920 ;;
+	sim-pipeline) echo 910 ;;
+	sim-slow) echo 720 ;;
+	unit) echo 360 ;;
+	solve) echo 160 ;;
+	*) echo 0 ;;
+	esac
+}
+
 mine=${MEMORY_EXPECTED_MIB:-$(expected_mib "$label")}
+mysecs=${MEMORY_EXPECTED_SECONDS:-$(expected_seconds "$label")}
 dir=${MEMORY_GATE_DIR:-.ci-memory-gate}
 stale=${MEMORY_GATE_STALE:-60}
 poll=${MEMORY_GATE_POLL:-2}
@@ -98,11 +128,10 @@ take_lock() {
 	done
 }
 
-# Give the other stages a moment to register, so the biggest really goes first.
+# Give the other stages a moment to register, so the order really holds.
 sleep "${MEMORY_GATE_SETTLE:-3}"
-mykey=$mine
-[ "$label" != "$first" ] || mykey=$((mine + 1000000))
-echo "$mine" >"$dir/wait.$label"
+# A waiting stage's file holds its MiB and its expected seconds.
+echo "$mine $mysecs" >"$dir/wait.$label"
 started=$SECONDS
 last_log=$SECONDS
 log_every=${MEMORY_GATE_LOG_EVERY:-60}
@@ -111,7 +140,15 @@ while true; do
 	running_list=$(live run)
 	running=$(printf '%s\n' "$running_list" | awk '{ s += $1 } END { print s + 0 }')
 	# Waiting stages that go before this one and are about to start (they fit now, or the pod is empty).
-	ahead=$(live wait | awk -v mk="$mykey" -v l="$label" -v r="$running" -v b="$budget" -v first="$first" '{ k = $1 + ($2 == first ? 1000000 : 0) } (k > mk || (k == mk && $2 < l)) && (r == 0 || r + $1 <= b) { n++ } END { print n + 0 }')
+	ahead=$(live wait | awk -v m="$mine" -v s="$mysecs" -v l="$label" -v r="$running" -v b="$budget" -v first="$first" '
+		function goes_before(om, os, ol) {
+			if ((ol == first) != (l == first)) return ol == first
+			if (om * os != m * s) return om * os > m * s
+			if (om != m) return om > m
+			return ol < l
+		}
+		goes_before($1 + 0, $2 + 0, $3) && (r == 0 || r + $1 <= b) { n++ }
+		END { print n + 0 }')
 	# An empty pod admits the first stage even when it is over the budget; otherwise any stage
 	# that fits beside the running ones starts.
 	if [ "$ahead" -eq 0 ] && { [ "$running" -eq 0 ] || [ "$((running + mine))" -le "$budget" ]; }; then
