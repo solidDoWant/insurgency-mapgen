@@ -134,10 +134,13 @@ fi
 
 # The files of live stages whose name starts with $1, as "MiB label" lines.
 live() {
-	local f
+	local f mtime
 	for f in "$dir"/"$1".*; do
 		[ -f "$f" ] || continue
-		if [ "$(($(date +%s) - $(stat -c %Y "$f")))" -gt "$stale" ]; then
+		# A stage that ends now removes its file between the test above and here; without a time
+		# the arithmetic below would fail and drop every stage listed after it.
+		mtime=$(stat -c %Y "$f" 2>/dev/null) || continue
+		if [ "$(($(date +%s) - mtime))" -gt "$stale" ]; then
 			continue
 		fi
 		printf '%s %s\n' "$(cat "$f")" "${f#"$dir/$1."}"
