@@ -105,6 +105,17 @@ def peak_bytes() -> int:
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
 
 
+def device_memory_stats() -> dict[str, int]:
+    """The integer memory counters the first JAX device reports (bytes in use, peak, pinned or host allocator
+    bytes where it has them), by their JAX names; empty on a backend that reports none (the CPU)."""
+    import jax  # noqa: PLC0415
+
+    device = jax.devices()[0]
+    stats = device.memory_stats() if hasattr(device, "memory_stats") else None
+    keep = ("bytes_in_use", "peak_bytes_in_use", "pinned_host_bytes_in_use", "host_bytes_in_use")
+    return {k: int(v) for k, v in sorted((stats or {}).items()) if k in keep and isinstance(v, int)}
+
+
 def device_usage() -> tuple[int, int] | None:
     """The memory in use on the first JAX device now and its peak so far, in bytes, when the device reports
     them (a GPU), else None (the CPU backend, whose arrays are in the process's resident memory)."""

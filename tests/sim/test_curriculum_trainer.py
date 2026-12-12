@@ -838,10 +838,18 @@ def test_each_stage_start_logs_the_resident_memory_at_its_phases(tmp_path: Path)
         log_every=1,
     ).run()
     lines = [json.loads(x) for x in (tmp_path / "timing.jsonl").read_text(encoding="utf-8").splitlines()]
-    memory = [(x["stage"], x["part"]) for x in lines if x.get("phase") == "memory"]
+    memory = [x for x in lines if x.get("phase") == "memory"]
+    starts = [(x["stage"], x["part"]) for x in memory if x["part"] != "step"]
     parts = ["stage_start", "after_start", "after_first_step"]
-    assert memory == [("one", p) for p in parts] + [("two", p) for p in parts]
-    assert all(x["rss_anon_bytes"] > 0 for x in lines if x.get("phase") == "memory")
+    assert starts == [("one", p) for p in parts] + [("two", p) for p in parts]
+    assert all(x["rss_anon_bytes"] > 0 and x["compiles_total"] >= 0 for x in memory)
+    # One `step` line per logged step, in the order of the logged steps.
+    metrics = [json.loads(x) for x in (tmp_path / "metrics.jsonl").read_text(encoding="utf-8").splitlines()]
+    stepped = [x["step"] for x in memory if x["part"] == "step"]
+    assert stepped
+    assert stepped == [x["step"] for x in metrics]
+    counts = [x["compiles_total"] for x in memory]
+    assert counts == sorted(counts)  # a running total never goes down
 
 
 def test_a_forced_pass_counts_a_failing_stage_as_passed(tmp_path: Path) -> None:

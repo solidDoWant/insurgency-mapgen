@@ -73,11 +73,14 @@ def cache_summary() -> str:
 
 _COMPILE_EVENT: Final = "/jax/core/compile/backend_compile_duration"
 _compiled: list[tuple[str, float]] = []
+_compiled_total = 0
 _timing = False
 
 
 def _on_duration(event: str, duration_secs: float, **kwargs: str | int) -> None:
+    global _compiled_total  # noqa: PLW0603
     if event == _COMPILE_EVENT:
+        _compiled_total += 1
         _compiled.append((str(kwargs.get("fun_name", "?")), float(duration_secs)))
 
 
@@ -87,6 +90,11 @@ def count_compiles() -> None:
     if not _timing:
         _timing = True
         jax.monitoring.register_event_duration_secs_listener(_on_duration)
+
+
+def compiles_so_far() -> int:
+    """How many backend compiles have run in this process (`drain_compiles` does not reset it)."""
+    return _compiled_total
 
 
 def drain_compiles() -> dict[str, object]:
