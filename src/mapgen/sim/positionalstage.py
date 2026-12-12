@@ -24,6 +24,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import level0env, positionalexam, ranges
+from mapgen.sim.curriculum import LEVEL0_POSITIONAL
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Level0State, Observation
@@ -40,6 +41,7 @@ from mapgen.sim.trainer import (
     features,
     level0_checkpoint,
     stage_checkpoint,
+    stage_reward_weights,
     stage_start,
     teacher_rollout,
 )
@@ -54,7 +56,9 @@ class PositionalEnvironment(Rehearsing):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config.yaml").write_text(config.model_dump_json(), encoding="utf-8")
             self.trainer = Trainer(Path(folder), lr_decay=config.positional_lr_decay_iterations)
-        self.train_config = positionalexam.positional_config(self.trainer.env)
+        self.train_config = positionalexam.positional_config(
+            replace(self.trainer.env, reward_weights=stage_reward_weights(config, LEVEL0_POSITIONAL.name))
+        )
         # One compiled reset per iteration: run eagerly, the setup's draws dispatch op by op on the host.
         self._reset = jax.jit(self._draw, static_argnums=(2, 3, 4, 5), static_argnames=("guns", "cells"))
         self.base = jax.random.key(config.seed + 1)

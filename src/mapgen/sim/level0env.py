@@ -127,7 +127,7 @@ def within_reach(position: Any, goal: Any) -> Any:
 # The bot has fallen when it is this far below the route's point of that moment.
 FALL_DEPTH: Final = 96.0
 # Reward terms in the order of `Level0State.weights`. Only the first two are required; the rest default to 0.
-REWARD_TERMS: Final = ("path_error", "hit", "goal", "time", "fall", "exposed")
+REWARD_TERMS: Final = ("path_error", "hit", "goal", "time", "fall", "exposed", "shot", "bad_reload")
 # An episode is playable when the target is in sight from the scripted route for at least this share of the steps.
 MIN_SIGHT_SHARE: Final = 0.3
 # A setup that fails its validity rule is drawn again this many times at most, then the last draw is kept.
@@ -176,7 +176,9 @@ class Level0Config:
     # Reward per step: -path_error x (units from the route's point) + hit x (1 on a hit).
     # Optional terms (0 when absent): + goal x (1 on the step the bot first reaches the goal), - time x
     # (seconds until it has), - fall x (1 for each step it is fallen).
-    # `exposed`: - exposed x (1 for each step the target's area sees the agent's).
+    # `exposed`: - exposed x (1 for each step the target's area sees the agent's). `shot`: - shot x (each round
+    # fired; without a gun, each step the bot holds the trigger, on target or not). `bad_reload`: - bad_reload x
+    # (the seconds of avoidable bad gun timing in sight, `StepInfo.bad_reload`; 0 without the full gun).
     reward_weights: Mapping[str, float] = field(default_factory=lambda: {"path_error": 0.01, "hit": 1.0})
     # Let the intents carry a primitive (pie corner or peek); the stages before the positional one take them out.
     primitives: bool = False
@@ -228,6 +230,9 @@ class Level0Config:
     # Leave the target out: it stands parked at the bot's start, never moves, is never in sight and is never hit,
     # so the agent's target inputs read "never seen" as they do before the target first appears.
     with_target: bool = True
+    # End an episode with a goal reward on the step the bot first reaches the goal (see `_step_one`). Off: the
+    # episode plays on after the goal, so a bot with a target to shoot is not paid for staying short of the goal.
+    end_at_goal: bool = True
     # Draw routes with at least this many points (None: as many as the episode length needs). A batch that mixes
     # episodes of different lengths gives every part the longest one's route length, so the parts stack.
     min_route_points: int | None = None
@@ -397,6 +402,7 @@ class Level0State(NamedTuple):
     weights: Any  # len(REWARD_TERMS)
     goal: Any  # 3: the point the bot is to reach
     reached: Any  # the bot has been within REACH_RADIUS of the goal
+    ends_at_goal: Any  # the episode ends on the step the bot first reaches the goal
     primitives: Any  # the intents may carry a primitive
     slides: Any  # the intents may carry a slide (the stage's `slide` switch)
     map_id: Any  # index into `Level0Config.maps()`
@@ -518,9 +524,9 @@ class StepInfo(NamedTuple):
     style: Any  # the target's movement style this step (index of `target_styles.STYLES`)
     in_sight: Any  # the agent's eye sees the target at the end of the step (what its hit needs)
     goal_done: Any = False  # the episode has ended on its goal reward: the bots are frozen from the next step on
-    # With a gun (else None): the rounds the gun fired this step, and whether the step is a badly timed one for the
-    # gun: the enemy is in sight and the bot began a reload with rounds still in the clip, or the clip began the
-    # step empty.
+    # With a gun (else None): the rounds the gun fired this step, and the seconds of avoidable bad gun timing with
+    # the enemy in sight: the firing time of the rounds a reload begun with rounds in the clip threw away, or the
+    # step when it began empty and no reload was begun.
     shots: Any = None
     bad_reload: Any = None
 
@@ -1320,7 +1326,7 @@ def _followed_to_goal(state: Level0State, progress: jax.Array) -> jax.Array:
 
 def _over(state: Level0State) -> jax.Array:
     """Whether the episode (or each episode of a batch) has ended on its goal reward."""
-    result: jax.Array = state.reached & (state.weights[..., 2] > 0.0)
+    result: jax.Array = state.reached & state.ends_at_goal
     return result
 
 
@@ -1328,8 +1334,9 @@ def _step_one(
     state: Level0State, motion: _Motion, positions: jax.Array, seen: jax.Array
 ) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
     """One step of an episode, whose bots the motor moved as `motion` and the mover put at `positions` (learner,
-    target), where the learner sees the target when `seen`. An episode with a goal reward ends the step the bot
-    first reaches the goal: it is `done` from then on, the bot stays where it stopped and nothing more is paid."""
+    target), where the learner sees the target when `seen`. An episode that ends at its goal (a goal reward and
+    `Level0Config.end_at_goal`) ends the step the bot first reaches the goal: it is `done` from then on, the bot
+    stays where it stopped and nothing more is paid."""
     over = _over(state)
     new, obs, reward, done, info = _play_step(state, motion, positions, seen)
     held = state._replace(step=new.step, time=new.time)
@@ -1342,7 +1349,7 @@ def _step_one(
     }
     new = new._replace(**kept)
     obs = jax.tree.map(lambda frozen, moved: jnp.where(over, frozen, moved), _observe(new, False), obs)
-    ended = new.reached & (new.weights[2] > 0.0)
+    ended = new.reached & new.ends_at_goal
     info = info._replace(reached=new.reached, goal_done=ended)
     return new, obs, jnp.where(over, 0.0, reward), done | ended, info
 
@@ -1461,6 +1468,15 @@ def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> 
     return result
 
 
+def _bad_gun_seconds(state: Level0State, gun: dict[str, Any], reload: Any, before_clip: Any, before_kind: Any) -> Any:
+    """The avoidable bad gun timing of a step, in seconds: a reload begun with rounds in the clip throws away the
+    firing time of those rounds; a step that starts empty with no reload begun is dry. The reload that follows a
+    clip emptied by firing is not counted: a bot that keeps hitting a target that does not die must make it."""
+    tactical = reload & (before_kind == 0) & (before_clip > 0) & (gun["kind"][0] != 0) & (gun["clip"][0] > 0)
+    dry = (before_clip == 0) & (gun["kind"][0] == 0)
+    return jnp.where(tactical, before_clip * state.gun_table.cycle[gun["kit"][0]], 0.0) + jnp.where(dry, state.dt, 0.0)
+
+
 def _play_step(
     state: Level0State, motion: _Motion, positions: jax.Array, seen: jax.Array
 ) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
@@ -1487,8 +1503,7 @@ def _play_step(
     # A lowered weapon fires no round: the gun reads the same ready time as the motor (None without the switch).
     ready_at = learner.weapon_ready_at
     shots: Any = None
-    bad_reload_start: Any = None
-    clip_empty: Any = None
+    wasted: Any = None
     if gun is not None:
         before_clip, before_kind = gun["clip"][0], gun["kind"][0]
         key, k_gun = jax.random.split(key)
@@ -1507,10 +1522,7 @@ def _play_step(
         learner = learner._replace(
             yaw=learner.yaw + kick[0], pitch=learner.pitch + kick[1], fired=learner.fired & (shots > 0)
         )
-        bad_reload_start = (
-            applied.reload & (before_kind == 0) & (before_clip > 0) & (gun["kind"][0] != 0) & (gun["clip"][0] > 0)
-        )
-        clip_empty = before_clip == 0
+        wasted = _bad_gun_seconds(state, gun, applied.reload, before_clip, before_kind)
     hit = learner.fired & visible & state.has_target
     target_health, has_target = state.target_health, state.has_target
     if target_health is not None:
@@ -1543,7 +1555,10 @@ def _play_step(
         - state.weights[3] * state.dt * (~state.reached).astype(jnp.float32)
         - state.weights[4] * fell.astype(jnp.float32)
         - state.weights[5] * exposed.astype(jnp.float32)
+        - state.weights[6] * (applied.fire if shots is None else shots).astype(jnp.float32)
     )
+    if shots is not None:
+        reward = reward - state.weights[7] * jnp.where(seen, wasted, 0.0).astype(jnp.float32)
     new = state._replace(
         key=key,
         step=state.step + 1,
@@ -1581,7 +1596,7 @@ def _play_step(
             seen,
             jnp.bool_(False),
             shots,
-            None if shots is None else seen & (bad_reload_start | clip_empty),
+            None if shots is None else jnp.where(seen, wasted, 0.0).astype(jnp.float32),
         ),
     )
 
@@ -1993,6 +2008,7 @@ def _draw(
             else jnp.full(batch, _goal_distance(config), jnp.float32),
         ),
         reached=jnp.zeros(batch, jnp.bool_),
+        ends_at_goal=jnp.full(batch, config.end_at_goal and config.reward_weights.get("goal", 0.0) > 0.0, jnp.bool_),
         primitives=jnp.full(batch, config.primitives, jnp.bool_),
         slides=jnp.full(batch, config.stage.features.slide, jnp.bool_),
         wall_reach=jnp.full(batch, config.weapon_reach, jnp.float32) if config.weapon_lowering else None,
