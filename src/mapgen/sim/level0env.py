@@ -46,7 +46,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import hullfield, jaxcache, level0guns, level0recoil, rays, target_styles
+from mapgen.sim import bullet_damage, hullfield, jaxcache, level0guns, level0recoil, rays, target_styles
 from mapgen.sim.core import TICK
 from mapgen.sim.curriculum import LEVEL0_STAGE, TERRAIN_KINDS
 from mapgen.sim.features import CurriculumStage
@@ -57,6 +57,7 @@ from mapgen.sim.jaxmotor import (
     PIE_CORNER,
     IntentArrays,
     MotorState,
+    hit_model,
     idle_intents,
     lagged_point,
     motor_state,
@@ -240,6 +241,13 @@ class Level0Config:
     # that follows its stance, which its sight, its exposure and the target's sight of its head use. Off: its eye
     # is always the standing one.
     crouch: bool = False
+    # Give the target health and let it die. Off: the target is never hurt and every state, step and output is as
+    # before. On: the learner's rounds that hit the target take the motor's damage (`mapgen.sim.jaxmotor.hit_model`
+    # of `weapon` against the target wearing `target_armour`) from the health a player starts with; at 0 or less
+    # the target is dead, and from then on it is not in sight, not shot at and not counted. The health stays out of
+    # the observation.
+    target_health: bool = False
+    target_armour: str = "none"
     # A folder that keeps the sampled regions between runs (see `sample_regions`).
     region_cache: Path | None = field(default=None, compare=False, repr=False)
     _regions: dict[bool, tuple[Region, ...]] = field(default_factory=dict, init=False, compare=False, repr=False)
@@ -412,6 +420,9 @@ class Level0State(NamedTuple):
     # shared, so their counts are shapes).
     ray_reach: Any = None
     ray_heights: Any = None
+    # With `target_health` (else None): the hit model of the learner's rounds (shared) and the target's health.
+    hit_model: Any = None
+    target_health: Any = None
 
 
 # The fields of `Level0State` that hold one table per map, shared by every episode of the batch: an episode reads
@@ -431,6 +442,7 @@ SHARED_FIELDS: Final = (
     "ray_stride",
     "ray_reach",
     "ray_heights",
+    "hit_model",
 )
 # The `in_axes` / `out_axes` of a `jax.vmap` over the episodes of a `Level0State`.
 EPISODE_AXES: Final[Any] = Level0State._make(None if name in SHARED_FIELDS else 0 for name in Level0State._fields)
@@ -922,6 +934,16 @@ def _gun_fields(config: Level0Config, key: jax.Array) -> dict[str, Any]:
     }
 
 
+def _health_fields(config: Level0Config) -> dict[str, Any]:
+    """The target's health fields of a new batch: none with `target_health` off."""
+    if not config.target_health:
+        return {}
+    return {
+        "hit_model": hit_model(config.weapon, armour=config.target_armour),
+        "target_health": jnp.full(config.batch, bullet_damage.FULL_HEALTH, jnp.float32),
+    }
+
+
 def _taught(intent: IntentArrays, primitives: jax.Array, slides: jax.Array) -> IntentArrays:
     """The intent with what the stage does not teach taken out: no nav-area move, and no primitive or slide
     unless allowed."""
@@ -1123,6 +1145,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         nowhere,
         no_walk,
         k_learner,
+        hits=state.hit_model,
     )._replace(tracking_lag=before.tracking_lag)
     target = motor_step(target, target_intent, now, state.dt, agents, present, nowhere, no_walk, k_target)
     return _Motion(key, history, applied, lag, before, learner, target, crouch, style)
@@ -1212,6 +1235,10 @@ def _play_step(
         )
         clip_empty = before_clip == 0
     hit = learner.fired & visible & state.has_target
+    target_health, has_target = state.target_health, state.has_target
+    if target_health is not None:
+        target_health = target_health - jnp.where(hit, learner.landing[1], 0.0)
+        has_target = has_target & (target_health > 0.0)
     counted = now >= learner.reaction_time
     # The walk counts each route point passed within REACH_RADIUS, not within a waypoint's exact radius: a learner
     # that follows the route by its pace point (or cuts a corner) walks it as much as one that lands on each point.
@@ -1244,7 +1271,8 @@ def _play_step(
         key=key,
         step=state.step + 1,
         time=time,
-        motors=jax.tree.map(lambda a, b: jnp.stack([a, b]), learner, target),
+        # The landing is read this step only; the stored motors keep the shape they had at reset.
+        motors=jax.tree.map(lambda a, b: jnp.stack([a, b]), learner._replace(landing=None), target),
         progress=progress,
         followed=followed,
         target_next=target_next,
@@ -1255,6 +1283,8 @@ def _play_step(
         view_rate=view_rate.astype(jnp.float32),
         gun=gun,
         recoil=recoil if gun is not None else None,
+        target_health=target_health,
+        has_target=has_target,
     )
     new = _remember(new, seen)
     return (
@@ -1685,6 +1715,7 @@ def _draw(
         ray_reach=rays.reach_samples(config.ray_step),
         ray_heights=rays.stance_heights(config.ray_crouch),
         **_gun_fields(config, jax.random.fold_in(key, 9)),
+        **_health_fields(config),
     )
     result: Level0State = jax.vmap(
         lambda s: _remember(s, None, True if whole_ring else None), in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES
