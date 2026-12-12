@@ -8,6 +8,7 @@ import pytest
 
 from mapgen.report.episode_schema import validate_light
 from mapgen.sim import episode_record, resim, trainer
+from mapgen.sim.curriculum import LEVEL0_MOVE_AND_SHOOT, LEVEL0_MOVEMENT, LEVEL0_STAGE
 
 CONFIG = """seed: 3
 hidden: 8
@@ -135,3 +136,10 @@ def test_action_codes_round_trip() -> None:
         episode_record.encode([2.0, 0.0, 0.0], [0.0, 0.0], False)
     with pytest.raises(ValueError, match="outside the range"):
         episode_record.encode([0.0, 0.0, 0.0], [8.0, 0.0], False)
+
+
+def test_a_movement_run_rebuilds_the_fields_of_the_combined_level0_environment() -> None:
+    # The movement stage's trainer environment names its own stage only to pick its exam maps.
+    assert resim._declared_fields(LEVEL0_MOVEMENT.name) == LEVEL0_MOVE_AND_SHOOT.fields
+    assert resim._declared_fields(LEVEL0_STAGE.name) == LEVEL0_MOVE_AND_SHOOT.fields
+    assert "aim" in LEVEL0_MOVE_AND_SHOOT.fields

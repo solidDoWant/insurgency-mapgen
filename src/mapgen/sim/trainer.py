@@ -87,6 +87,7 @@ from mapgen.sim.curriculum import (
     LEVEL0_AIM,
     LEVEL0_MOVEMENT,
     LEVEL0_POSITIONAL,
+    LEVEL0_STAGE,
     MOVEMENT_REWARD,
     SHOT_COST,
     STAGE_REWARD_TERMS,
@@ -976,6 +977,8 @@ class Trainer:
         """The environment of PPO and the exams: regions of the stock maps when the run has a corpus."""
         c = self.config
         return Level0Config(
+            # The movement stage's exam is the one that plays the ladder micro-maps.
+            stage=LEVEL0_MOVEMENT.stage if c.stage == "movement" else LEVEL0_STAGE,
             batch=batch,
             episode_seconds=c.seconds,
             region_sources=self.sources,

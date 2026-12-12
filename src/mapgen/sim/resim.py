@@ -28,7 +28,7 @@ import numpy as np
 from mapgen.analyze.output import dumps
 from mapgen.report.episode_schema import FULL_SCHEMA, EpisodeSchemaError, validate_full, validate_light
 from mapgen.sim import episode_record, level0env
-from mapgen.sim.curriculum import CURRICULUM, LEVEL0_MOVE_AND_SHOOT, LEVEL0_STAGE
+from mapgen.sim.curriculum import CURRICULUM, LEVEL0_MOVE_AND_SHOOT, LEVEL0_MOVEMENT, LEVEL0_STAGE
 from mapgen.sim.level0env import LEARNER, TARGET
 from mapgen.sim.trainer import REPLAY_DIR, Trainer, TrainerError, to_intent
 
@@ -111,8 +111,9 @@ def resimulate(run_dir: Path, step: int, episode: int) -> Resimulation:
 
 
 def _declared_fields(stage_name: str) -> tuple[str, ...]:
-    if stage_name == LEVEL0_STAGE.name:
+    if stage_name in (LEVEL0_STAGE.name, LEVEL0_MOVEMENT.name):
         # The trainer's environment plays every level-0 skill at once, so it records the combined sub-stage's fields.
+        # The movement stage's environment names its own stage only to pick its exam maps; it plays the same skills.
         return LEVEL0_MOVE_AND_SHOOT.fields
     for declaration in CURRICULUM:
         if declaration.stage.name == stage_name:

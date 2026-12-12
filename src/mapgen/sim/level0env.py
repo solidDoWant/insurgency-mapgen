@@ -49,7 +49,7 @@ import numpy as np
 from mapgen.model.navgraph import LADDER_SPEED
 from mapgen.sim import bullet_damage, hullfield, jaxcache, ladders, level0guns, level0recoil, rays, target_styles
 from mapgen.sim.core import TICK
-from mapgen.sim.curriculum import LEVEL0_STAGE, TERRAIN_KINDS
+from mapgen.sim.curriculum import LEVEL0_MOVEMENT, LEVEL0_STAGE, TERRAIN_KINDS
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxmotor import (
@@ -311,9 +311,10 @@ class Level0Config:
             raise Level0EnvError("batch must be at least 1 and episode_seconds at least one step of dt > 0")
 
     def _exam_ladder_maps(self) -> tuple[MicroMap, ...]:
-        """With `ladder_training`, the held-out `ladder` micro-maps join an exam on regions, since the held-out stock
-        maps have no ladder. Training plays only regions (and the ladders those hold)."""
-        if not (self.ladder_training and self.holdout):
+        """With `ladder_training`, the held-out `ladder` micro-maps join the movement stage's exam on regions, since
+        the held-out stock maps have no ladder. Other stages' exams need long-range and peek setups a 2-area micro-map
+        cannot hold. Training plays only regions (and the ladders those hold)."""
+        if not (self.ladder_training and self.holdout and self.stage.name == LEVEL0_MOVEMENT.name):
             return ()
         held = split(micro_maps({"ladder": LADDER_SIZES}, self.map_seeds))[1]
         return tuple(held)
