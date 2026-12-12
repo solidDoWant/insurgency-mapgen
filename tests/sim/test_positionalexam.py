@@ -113,7 +113,7 @@ def test_a_scenario_hides_the_bot_from_the_target_and_gives_the_opening_as_the_r
         state, obs = positionalexam.reset_kinds(jax.random.key(5), config, kinds)
         away = np.linalg.norm(np.asarray(obs.waypoint - obs.position)[:, :2], axis=-1)
         assert np.allclose(away, distance, atol=1e-3)
-        areas = np.asarray(state.centers)
+        areas = np.asarray(state.centers)[np.asarray(state.map_id)]
         count = int(np.asarray(state.area_count)[0])
         assert count > 0
         assert not np.asarray(obs.target_visible).any()
