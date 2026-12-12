@@ -954,9 +954,17 @@ Because an empty curve gives 1, B is at least the `spray_frac` of the stance (ti
 
 The pitch gets r × (sx / sy) × sin(a) and the yaw gets r × cos(a) (`0x215768` to `0x2157fe`). The extra seed of `SharedRandomFloat` goes up by 1 for each pellet (`0x215834`), so the pellets of one shot get different draws. The first seed is a value of the weapon (offset `0x4d0`) plus a byte of the weapon (offset `0x4249`) (`0x2f0ad1` to `0x2f0b74`). The read did not identify these two fields.
 
+#### Curves of an imported weapon
+
+`CTheaterItemBaseDefinition<weaponDefinition_t, int>::LoadBaseKeyValues` (`0x2b8640`) first loads the imported weapon into the definition (`LoadGlobalKeyValues` at `0x2b884d`). Then it calls `weaponDefinition_t::InitFromKV` on the weapon itself, on the same definition (`0x2b886e`). `RecordVectorList` (`0x2d2760`) adds points to the end of the curve, and `InitFromKV` does not empty the curve before it (`0x2d4aa6` to `0x2d4be0`). So a curve that a weapon sets adds its points to the points of the imported weapon. It does not replace them. The theater report does the same. If both set a point with the same x, the report keeps the value of the weapon.
+
+#### Where the bullets of a person start
+
+`CINSWeapon::FindMuzzle` (`0x2f8120`) gives the start and the direction of the bullets. It asks `CINSPlayer::ShouldUseEyeDataForMuzzleData` (`0x288bb0`). That function is true when a virtual function of the player at `0x7b0` is true, or when the player has no active weapon. Then the bullets start at the eye and go along the eye angles, with the lean and the aim punch (`CINSPlayer::CalculateMuzzleEyeData`, `0x290ab0`). Otherwise the bullets use `CINSPlayer::GetMuzzle` (`0x288bf0`). It returns a position and angles that `CPlayerMove::RunCommand` copies from the user command at each command (`0x56440b` to `0x564438`, user command offsets `0x70` to `0x84`). So the client of a person chooses the direction of the bullets. The spread of the server comes on top of that direction. The server uses `CINSPlayer::GetFreeaimAngles` only to throw grenades and to find a blocked weapon. It does not use it for bullets.
+
 #### What the read did not settle
 
-- The values of the spread and spray keys in the stock theater are not known here. The theater report does not read these keys, and the stock theater file is not on the agent VM. The TUG 3.9 theater (`theaters/vendor/tug-scripts-3.9` in the tug2 repository) sets none of them, so with that theater every factor is 1 and the spread does not change with stance, speed, iron sights, lean, bipod, jump or recoil.
+- The stock theater sets none of the spread or spray keys and none of the six curves. The operator read the stock report of schema 4, which reads them. So in stock play every factor is 1. The spread does not change with stance, speed, iron sights, lean, bipod, jump or recoil. The TUG 3.9 theater (`theaters/vendor/tug-scripts-3.9` in the tug2 repository) also sets none of them.
 - Whether a bot (a puppet) counts as first person for step 7. `InFirstPerson` reads a flag of the player at offset `0xf98` and `CINSPlayer::OverrideThirdPersonView`. With the default third-person keys (1), this does not change the result.
 - The two weapon fields that give the first seed of the pellet draws.
 

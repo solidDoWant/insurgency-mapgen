@@ -22,12 +22,7 @@ BASE = """
             "rounds_per_minute" "600"
             "weapon_weight" "4"
             "recoil" { "recoil_vertical_range" "1.5" "recoil_lateral_range" "0.5" "recoil_curve" "models/never/a" }
-            "ballistics"
-            {
-                "spread" "0.2" "bulletcount" "1" "spray_frac_stand" "1.5"
-                "FireModes" { "single" "1" "auto" "1" }
-                "SpreadStandFracBySpeed" { "0" "1" "150" "3.5" }
-            }
+            "ballistics" { "spread" "0.2" "bulletcount" "1" "FireModes" { "single" "1" "auto" "1" } }
         }
         "weapon_rifle"
         {
@@ -570,9 +565,63 @@ def test_ammo_hit_group_factors_still_merge_key_by_key_through_imports() -> None
     assert values["damagehitgroups/hitgroup_head"] == 1
 
 
-def test_the_weapon_record_holds_the_spread_keys_and_speed_curves() -> None:
-    rifle = by_name(th.records(loaded())["weapons"], "weapon_rifle")
-    assert rifle.values["ballistics/spray_frac_stand"].value == 1.5
-    assert rifle.values["ballistics/SpreadStandFracBySpeed/0"].value == 1
-    assert rifle.values["ballistics/SpreadStandFracBySpeed/150"].value == 3.5
-    assert "ballistics/spray_frac_crouch" in rifle.missing
+SPREAD_KEYS = (
+    "spread_frac_lean",
+    "spread_frac_jump",
+    "spread_frac_bipod",
+    "spray_frac_stand",
+    "spray_frac_crouch",
+    "spray_frac_prone",
+    "spray_frac_ironsight",
+    "spray_frac_lean",
+    "spray_frac_bipod",
+)
+SPREAD_CURVES = (
+    "SpreadStandFracBySpeed",
+    "SpreadCrouchFracBySpeed",
+    "SpreadProneFracBySpeed",
+    "SpreadIronSightFracBySpeed",
+    "SprayFracByRecoilShots",
+    "SprayFracByRecoilPercent",
+)
+
+
+def spread_theater(own_curve: str) -> th.Theater:
+    """A base weapon that sets every spread key and curve, and a weapon that imports it."""
+    keys = " ".join(f'"{k}" "{n + 2}"' for n, k in enumerate(SPREAD_KEYS))
+    curves = " ".join(f'"{c}" {{ "0" "{n + 1}" "150" "{n + 20}" }}' for n, c in enumerate(SPREAD_CURVES))
+    text = f"""
+"theater"
+{{
+    "weapons"
+    {{
+        "weapon_base" {{ "IsBase" "1" "ballistics" {{ "spread" "0.2" {keys} {curves} }} }}
+        "weapon_rifle" {{ "import" "weapon_base" "ballistics" {{ {own_curve} }} }}
+    }}
+}}
+"""
+    return th.load(reader({"t.theater": text}), "t.theater")
+
+
+def test_the_weapon_record_holds_every_spread_key_and_curve_in_lower_case() -> None:
+    rifle = by_name(th.records(spread_theater(""))["weapons"], "weapon_rifle")
+    for n, key in enumerate(SPREAD_KEYS):
+        assert rifle.values[f"ballistics/{key}"].value == n + 2
+    for n, curve in enumerate(SPREAD_CURVES):
+        assert rifle.values[f"ballistics/{curve.lower()}/0"].value == n + 1
+        assert rifle.values[f"ballistics/{curve.lower()}/150"].value == n + 20
+    assert not [m for m in rifle.missing if m.startswith("ballistics/spr")]
+
+
+def test_a_weapons_own_spread_curve_adds_to_the_imported_points() -> None:
+    # The engine reads the imported weapon first and then the weapon itself into the same curve without
+    # clearing it, so the imported points stay and a point the weapon sets again takes the weapon's value.
+    rifle = by_name(
+        th.records(spread_theater('"SpreadStandFracBySpeed" { "150" "5" "300" "6" }'))["weapons"], "weapon_rifle"
+    )
+    curve = {k: v.value for k, v in rifle.values.items() if k.startswith("ballistics/spreadstandfracbyspeed/")}
+    assert curve == {
+        "ballistics/spreadstandfracbyspeed/0": 1,
+        "ballistics/spreadstandfracbyspeed/150": 5,
+        "ballistics/spreadstandfracbyspeed/300": 6,
+    }
