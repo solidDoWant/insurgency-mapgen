@@ -13,7 +13,7 @@ import pytest
 
 from mapgen.model.nav import AreaAttribute
 from mapgen.sim import lowcover, trainer
-from mapgen.sim.hullfield import HULL_HALF_WIDTH
+from mapgen.sim.hullfield import HULL_HALF_WIDTH, MeshTriangles
 from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, STAND_EYE_HEIGHT
 from mapgen.sim.level0env import Level0Config, sight_clear
 from mapgen.sim.level0tables import map_tables
@@ -157,6 +157,14 @@ def test_a_narrow_area_gets_a_wall_inside_its_own_rectangle_and_the_links_stay_c
 def test_an_area_too_small_for_a_wall_beside_its_links_gets_none() -> None:
     region = _region([[10.0, 10.0, 0.0], [30.0, 10.0, 0.0]], [[0.0, 0.0, 20.0, 20.0], [20.0, 0.0, 40.0, 20.0]])
     assert np.isnan(lowcover.cover_boxes(region)).all()
+
+
+def test_a_region_with_no_walls_leaves_the_mesh_as_it_was() -> None:
+    tri = np.zeros((1, 3, 3))
+    triangles = MeshTriangles(tri, tri.min(axis=1), tri.max(axis=1), np.zeros(1, np.bool_))
+    covered = lowcover.with_cover(triangles, np.full((2, 6), np.nan))
+    assert covered.tri.shape == (1, 3, 3)
+    assert not covered.sheet.any()
 
 
 def test_on_a_slope_the_wall_stands_on_the_ground_under_it() -> None:

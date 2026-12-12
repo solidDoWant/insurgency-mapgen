@@ -137,6 +137,8 @@ def _box_corners_and_faces(boxes: npt.NDArray[np.float64]) -> tuple[npt.NDArray[
         corners.append(np.array(list(itertools.product((x0, x1), (y0, y1), (z0, z1))), np.float64))
         for a, b, c, d in _SIDES:
             faces += [[base + a, base + b, base + c], [base + a, base + c, base + d]]
+    if not corners:
+        return np.empty((0, 3), np.float64), np.empty((0, 3), np.int64)
     return (
         np.concatenate(corners).reshape(-1, 3),
         np.asarray(faces, np.int64).reshape(-1, 3),
