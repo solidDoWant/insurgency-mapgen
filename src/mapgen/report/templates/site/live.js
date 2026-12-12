@@ -42,15 +42,19 @@
       var fresh = new DOMParser().parseFromString(text, "text/html").querySelector("main");
       var next = fresh ? fresh.getAttribute("data-revision") : null;
       if (!fresh || next === null || next === revision) { return; }
-      // A copy built from half-written files has fewer charts: keep what is drawn and try again.
-      if (fresh.querySelectorAll("svg").length < page.querySelectorAll("svg").length) { failed(true); return; }
+      // A copy built from half-written files has fewer charts: keep what is drawn and try again. Count the
+      // chart figures, not their SVGs: site.js draws most charts in the browser, so the server's HTML has none.
+      if (fresh.querySelectorAll("figure.chart").length < page.querySelectorAll("figure.chart").length) {
+        failed(true);
+        return;
+      }
       failed(false);
       if (document.querySelector("input.pick:checked")) { stale(); return; }
       var x = window.scrollX, y = window.scrollY;
       revision = next;
       page.setAttribute("data-revision", next);
       page.replaceChildren.apply(page, Array.prototype.slice.call(fresh.childNodes));
-      window.localTimes(page);
+      window.siteRefresh(page);
       window.scrollTo(x, y);
     });
   }

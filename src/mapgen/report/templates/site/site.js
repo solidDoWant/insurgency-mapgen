@@ -368,17 +368,25 @@
     try { if (kind === "line") drawLine(fig); else if (kind === "bars") drawBars(fig); }
     catch (e) { if (window.console) console.error("chart failed", e); }
   }
-  var figs = document.querySelectorAll("figure.chart[data-kind]");
-  figs.forEach(draw);
-  if ("ResizeObserver" in window) {
-    var ro = new ResizeObserver(function (entries) {
-      entries.forEach(function (en) {
-        var f = en.target, w = Math.round(en.contentRect.width);
-        if (f._w !== w) { f._w = w; draw(f); }
-      });
+  var ro = "ResizeObserver" in window ? new ResizeObserver(function (entries) {
+    entries.forEach(function (en) {
+      var f = en.target, w = Math.round(en.contentRect.width);
+      if (f._w !== w) { f._w = w; draw(f); }
     });
-    figs.forEach(function (f) { ro.observe(f); });
+  }) : null;
+  // Names every chart (the full-window view links to it by name) and draws the ones with data. Runs again
+  // after a live refresh replaces the page's content, which arrives from the server without drawn charts.
+  function charts() {
+    if (ro) ro.disconnect();
+    document.querySelectorAll("figure.chart").forEach(function (f, i) {
+      if (!f.getAttribute("data-chart-id")) f.setAttribute("data-chart-id", f.id || "chart-" + (i + 1));
+    });
+    document.querySelectorAll("figure.chart[data-kind]").forEach(function (f) {
+      draw(f);
+      if (ro) ro.observe(f);
+    });
   }
+  charts();
 
   /* ---------------- full-window chart view ---------------- */
   // Click a chart to open it in an overlay that fills the window. A figure with data is redrawn at the new
@@ -387,11 +395,6 @@
   (function () {
     var SELECTOR = "figure.chart, #metric-charts > div";
     var overlay = null, openId = null, pushed = false, viewRo = null;
-    var seq = 0;
-    document.querySelectorAll("figure.chart").forEach(function (f) {
-      seq += 1;
-      if (!f.getAttribute("data-chart-id")) f.setAttribute("data-chart-id", f.id || "chart-" + seq);
-    });
     function chartId(el) {
       var id = el.getAttribute("data-chart-id");
       if (id) return id;
@@ -483,7 +486,7 @@
   })();
 
   /* ---------------- checkpoint explorer ---------------- */
-  (function () {
+  function explorer() {
     var picks = document.querySelectorAll("input.pick");
     var cards = document.querySelectorAll(".ckpt");
     var grid = document.querySelector(".ckpts");
@@ -526,29 +529,45 @@
     });
     if (clear) clear.addEventListener("click", function () { picks.forEach(function (p) { p.checked = false; }); refresh(); });
     refresh();
-  })();
+  }
+  explorer();
 
   /* ---------------- episode picker ---------------- */
-  document.querySelectorAll(".ep-picker").forEach(function (box) {
-    var sel = box.querySelector("select");
-    sel.addEventListener("change", function () { if (sel.value) window.location.href = sel.value; });
-    box.querySelectorAll("button[data-ep-step]").forEach(function (b) {
-      b.addEventListener("click", function () {
-        var i = Math.min(sel.options.length - 1, Math.max(1, sel.selectedIndex + Number(b.dataset.epStep)));
-        sel.selectedIndex = i;
-        window.location.href = sel.value;
+  function pickers(scope) {
+    scope.querySelectorAll(".ep-picker").forEach(function (box) {
+      var sel = box.querySelector("select");
+      sel.addEventListener("change", function () { if (sel.value) window.location.href = sel.value; });
+      box.querySelectorAll("button[data-ep-step]").forEach(function (b) {
+        b.addEventListener("click", function () {
+          var i = Math.min(sel.options.length - 1, Math.max(1, sel.selectedIndex + Number(b.dataset.epStep)));
+          sel.selectedIndex = i;
+          window.location.href = sel.value;
+        });
       });
     });
-  });
+  }
+  pickers(document);
 
   /* ---------------- copy buttons ---------------- */
-  document.querySelectorAll("button.copy").forEach(function (b) {
-    b.addEventListener("click", function () {
-      var code = b.parentNode.querySelector("code");
-      if (!code || !navigator.clipboard) return;
-      navigator.clipboard.writeText(code.textContent).then(function () {
-        var old = b.textContent; b.textContent = "Copied"; setTimeout(function () { b.textContent = old; }, 1200);
+  function copies(scope) {
+    scope.querySelectorAll("button.copy").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var code = b.parentNode.querySelector("code");
+        if (!code || !navigator.clipboard) return;
+        navigator.clipboard.writeText(code.textContent).then(function () {
+          var old = b.textContent; b.textContent = "Copied"; setTimeout(function () { b.textContent = old; }, 1200);
+        });
       });
     });
-  });
+  }
+  copies(document);
+
+  // After a live refresh puts new server HTML into `scope`: draw its charts and wire its controls again.
+  window.siteRefresh = function (scope) {
+    localTimes(scope);
+    charts();
+    explorer();
+    pickers(scope);
+    copies(scope);
+  };
 })();

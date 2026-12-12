@@ -92,8 +92,8 @@ def test_charts_stay_drawn_when_a_refresh_returns_a_page_without_them(
     _run, url = served
     with browser.open(f"{url}/stage-{NAME}.html", 1280, 800) as page:
         drawn = page.evaluate(
-            "document.querySelector('main').insertAdjacentHTML('beforeend', '<svg></svg>');"
-            "document.querySelectorAll('main svg').length"
+            "document.querySelector('main').insertAdjacentHTML('beforeend', '<figure class=\"chart\"></figure>');"
+            "document.querySelectorAll('main figure.chart').length"
         )
         assert drawn > 0
         # The next refresh gets a page with a new revision and no charts, as a half-read run folder would give.
@@ -102,7 +102,25 @@ def test_charts_stay_drawn_when_a_refresh_returns_a_page_without_them(
             "Promise.resolve(new Response('<main data-revision=\"broken\"><p>empty</p></main>'))"
         )
         assert _wait(page, "document.getElementById('live-failed') !== null")
-        assert page.evaluate("document.querySelectorAll('main svg').length") == drawn
+        assert page.evaluate("document.querySelectorAll('main figure.chart').length") == drawn
+
+
+def test_a_refresh_draws_the_charts_of_the_new_page(browser: Browser, served: tuple[Path, str]) -> None:
+    # The server sends charts as figures with a values table and site.js draws them; a refresh that put the
+    # server's HTML in place without drawing them would leave empty figures (and, before, never refreshed).
+    run, url = served
+    exams = [_tie_exam() | {"step": step} for step in (4500, 5000, 5500)]
+    (run / "exams.json").write_text(json.dumps({"exams": exams[:2]}), encoding="utf-8")
+    drawn = "Array.from(document.querySelectorAll('main figure.chart[data-kind]')).filter(f => f.querySelector('svg'))"
+    with browser.open(f"{url}/stage-{NAME}.html", 1280, 800) as page:
+        page.evaluate("window.__same = 1")
+        first = page.evaluate("document.querySelector('main').getAttribute('data-revision')")
+        assert _wait(page, f"{drawn}.length > 0")
+        (run / "exams.json").write_text(json.dumps({"exams": exams}), encoding="utf-8")
+        assert _wait(page, f"document.querySelector('main').getAttribute('data-revision') !== '{first}'")
+        assert page.evaluate("document.getElementById('live-failed')") is None
+        assert _wait(page, f"{drawn}.length === document.querySelectorAll('main figure.chart[data-kind]').length")
+        assert page.evaluate("window.__same") == 1
 
 
 def test_times_show_in_the_browser_time_zone_with_utc_in_the_tooltip(
