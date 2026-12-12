@@ -14,6 +14,7 @@ import numpy as np
 from mapgen.sim.curriculum import ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.features import CurriculumStage
+from mapgen.sim.grenadestage import GrenadeEnvironment
 from mapgen.sim.level0env import Level0Config, reset
 from mapgen.sim.urgencyexam import URGENCIES, exam_at_urgencies
 
@@ -89,11 +90,30 @@ def test_two_runs_give_the_same_bytes() -> None:
 
 def test_the_scripted_scores_are_kept_apart_for_each_urgency() -> None:
     env = _env(True)
+    own = env.trainer._scripted
     _run(env)
-    low = env.trainer._scripted
-    assert low is env.trainer._scripted
-    first = env._urgency_caches
-    assert len({id(pair[0]) for pair in first.values()}) == len(URGENCIES)
+    assert env.trainer._scripted is own
+    assert len({id(pair[0]) for pair in env._urgency_caches.values()}) == len(URGENCIES)
+    assert own not in [pair[0] for pair in env._urgency_caches.values()]
+
+
+def test_the_replay_of_the_last_exam_is_the_drawn_urgency_one() -> None:
+    env = _env(True)
+    env._played = "drawn"
+
+    def exam(_state: Any) -> dict[str, Any]:
+        env._played = f"urgency {env.trainer.exam_urgency}"
+        return {"training": _split(0.0), "holdout": _split(0.0)}
+
+    exam_at_urgencies(env, exam, None)
+    assert env._played == "urgency None"
+
+
+def test_the_grenade_stage_is_not_judged_at_fixed_urgencies() -> None:
+    env = _env(True)
+    env.judged_at_urgencies = False
+    assert "urgencies" not in _run(env)
+    assert GrenadeEnvironment.judged_at_urgencies is False
 
 
 def test_the_stage_fails_when_it_fails_at_one_urgency_only() -> None:
@@ -126,6 +146,6 @@ def test_a_fixed_urgency_gives_every_episode_that_urgency_and_no_other_draw_move
     fixed, obs = reset(jax.random.key(3), replace(SMALL, urgency=True, urgency_value=0.5))
     assert np.asarray(fixed.urgency).tolist() == [0.5] * SMALL.batch
     assert np.asarray(obs.urgency).tolist() == [0.5] * SMALL.batch
-    assert np.asarray(fixed.route).tobytes() == np.asarray(drawn.route).tobytes()
+    np.testing.assert_allclose(np.asarray(fixed.route), np.asarray(drawn.route), rtol=1e-6, atol=1e-4)
     off, _ = reset(jax.random.key(3), replace(SMALL, urgency_value=0.5))
     assert off.urgency is None

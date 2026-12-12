@@ -1,6 +1,6 @@
 """Judge a level-0 exam at fixed urgencies.
 
-With `Level0Config.urgency` on, the exams of the movement, aim, move-and-shoot, positional and grenade stages
+With `Level0Config.urgency` on, the exams of the movement, aim, move-and-shoot and positional stages
 run once at each urgency in `URGENCIES`: every episode, of the policy and of the scripted controller alike, has
 that urgency. The scripted controllers ignore it; only the scores (the time-weighted return) use it. The policy
 passes the stage only when it passes at every urgency (`mapgen.sim.curriculum.StageDeclaration.passes`).
@@ -29,7 +29,10 @@ def urgency_name(urgency: float) -> str:
 
 
 def switched_on(env: Any) -> bool:
-    """Whether the stage environment `env` trains with the urgency switch and can be judged at fixed urgencies."""
+    """Whether the stage environment `env` trains with the urgency switch and reads urgency, so that a fixed-urgency
+    exam differs from another. The grenade stage does not read it (`judged_at_urgencies` is False): it is not judged."""
+    if not getattr(env, "judged_at_urgencies", True):
+        return False
     trainer = getattr(env, "trainer", None)
     return bool(trainer is not None and trainer.config.urgency and hasattr(trainer, "exam_urgency"))
 
@@ -40,6 +43,8 @@ def at_urgency(env: Any, urgency: float) -> Iterator[None]:
     trainer = env.trainer
     saved = (trainer.exam_urgency, trainer.env, trainer._scripted, getattr(env, "train_config", None))
     saved_env_cache = getattr(env, "_scripted", None)
+    # The replay records of a checkpoint are those of the exam of the drawn urgencies, not of the last fixed one.
+    saved_played = getattr(env, "_played", None)
     caches: dict[float, tuple[ScriptedReference, ScriptedReference]] = env.__dict__.setdefault("_urgency_caches", {})
     mine = caches.setdefault(urgency, (ScriptedReference(), ScriptedReference()))
     trainer.exam_urgency = urgency
@@ -57,6 +62,8 @@ def at_urgency(env: Any, urgency: float) -> Iterator[None]:
             env.train_config = saved[3]
         if saved_env_cache is not None:
             env._scripted = saved_env_cache
+        if hasattr(env, "_played"):
+            env._played = saved_played
 
 
 def exam_at_urgencies(env: Any, exam: Callable[[Any], dict[str, Any]], state: Any) -> dict[str, Any]:

@@ -100,6 +100,9 @@ class ThrowHead(linen.Module):
 class GrenadeEnvironment:
     """A `StageEnvironment` for the grenade sub-stage."""
 
+    # The throw environment and its features do not read urgency, so an exam at a fixed urgency repeats the same exam.
+    judged_at_urgencies = False
+
     def __init__(self, config: TrainConfig) -> None:
         self._scripted = ScriptedReference()
         self.config = config
