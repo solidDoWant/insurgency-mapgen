@@ -170,9 +170,9 @@ def test_an_odd_number_of_games_per_iteration_is_refused() -> None:
 def test_both_games_of_a_pair_reach_the_trainers_play() -> None:
     seen: list[bool] = []
 
-    def play(*args: Any, swapped: bool = False) -> Any:
-        seen.append(swapped)
-        return play_group(*args, swapped=swapped)
+    def play(*args: Any, **kwargs: Any) -> Any:
+        seen.append(bool(kwargs.get("swapped", False)))
+        return play_group(*args, **kwargs)
 
     league = League(LeagueConfig(pool_size=2), seed=SEED)
     results = run_league_training(
