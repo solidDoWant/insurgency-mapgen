@@ -318,6 +318,10 @@ A stage passes when all of these are true:
 6. At every server-settings sweep point, the win rate is at least 50%, and not more than 10 points under the win rate at the centre of the ranges.
 7. `mapgen sim infer-bench` on the checkpoint, for 16 bots with level 0, level 1 and the scripted level 2, on 2 CPU threads, gives a p99 under 2 ms per tick.
 
+### Seat-swapped pairs
+
+Every setup (region, starts, goals, seed) is played twice, with the two policies swapping seats and goals. Win rates, Elo and the league's record count the pair, so a lopsided setup gives neither policy an edge. A policy keeps its skill setting in both games.
+
 ### Skill settings
 
 The settings are low, mid, high and mixed, as in the level-0 exam. Low, mid and high set every knob of the learner's bots to the worst end, the middle and the best end of the training range. Mixed samples each knob for each bot. The benchmark's bots stay at mid.

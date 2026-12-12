@@ -14,7 +14,7 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives, level1exam
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.explosives import ExplosiveTables
-from mapgen.sim.level1env import Level1Config, Level1Env
+from mapgen.sim.level1env import Level1Config, Level1Env, Level1Episode
 from mapgen.sim.level1exam import Task
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.map import SimMap
@@ -80,6 +80,7 @@ def _synthetic_games(  # noqa: PLR0917
     seed: int,
     tables: Any = None,
     observed: Any = None,
+    swapped: bool = False,
 ) -> Any:
     """Games that the stronger side wins 80% of the time, so the pass rules see a stronger policy."""
     rng = np.random.default_rng(seed)
@@ -200,7 +201,7 @@ def test_a_win_rate_over_the_floor_with_a_wide_interval_does_not_beat_the_benchm
 @pytest.mark.xdist_group("level1_self_exam")
 def test_the_exam_reports_observations_without_changing_the_pass_result() -> None:
     report = _load(_self_exam())
-    assert report["schema_version"] == 2
+    assert report["schema_version"] == 3
     assert sorted(report["observations"]) == sorted(level1exam.SETTINGS_SKILLS)
     mid = report["observations"]["mid"]
     assert mid["take_cover"]["not_measured"]
@@ -216,3 +217,57 @@ def test_the_observations_give_the_same_bytes_twice() -> None:
     first = _run(scripted, scripted, scripted, 6, 2)
     assert _load(first)["observations"]
     assert _run(scripted, scripted, scripted, 6, 2) == first
+
+
+def _lopsided_games(  # noqa: PLR0917
+    sim_map: Any,
+    config: Level1Config,
+    learner: Any,
+    other: Any,
+    tasks: Any,
+    episode: Any,
+    seed: int,
+    tables: Any = None,
+    observed: Any = None,
+    swapped: bool = False,
+) -> Any:
+    """A setup that the first seat always wins, whoever sits in it."""
+    won = np.float64(0.0 if swapped else 1.0)
+    return np.full(config.rounds, won), np.zeros(config.rounds), np.zeros(config.rounds)
+
+
+def test_a_policy_that_plays_like_its_opponent_scores_half_on_a_lopsided_setup(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(level1exam, "play_group", _lopsided_games)
+    same = level1exam.scripted_benchmark
+    cell = level1exam.play_cell(
+        [_sim()],
+        CONFIG,
+        same,
+        same,
+        skill="mid",
+        settings=CONFIG.settings,
+        games=24,
+        seed=1,
+        tables_for=lambda _m: None,
+    )
+    assert cell["win_rate"] == 0.5
+    assert cell["games"] == 24
+
+
+def test_each_setup_is_played_twice_with_the_policies_in_each_others_seats() -> None:
+    seen: list[tuple[str, Task]] = []
+
+    def named(name: str) -> Any:
+        def make(env: Level1Env, task: Task) -> Level1Policy:
+            seen.append((name, task))
+            return ScriptedLevel1Policy(env, task.area)
+
+        return make
+
+    sim = _sim()
+    area = min(a.id for a in sim.areas)
+    tasks = (Task("take", area), Task("hold", area))
+    episode = Level1Episode(level1exam.skill_knobs("mid", 2, 0), CONFIG.settings)
+    level1exam.play_group(sim, CONFIG, named("a"), named("b"), tasks, episode, 5, _tables())
+    level1exam.play_group(sim, CONFIG, named("a"), named("b"), tasks, episode, 5, _tables(), swapped=True)
+    assert seen == [("a", tasks[0]), ("b", tasks[1]), ("b", tasks[0]), ("a", tasks[1])]
