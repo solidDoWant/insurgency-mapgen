@@ -107,6 +107,31 @@ class MemoryGate(unittest.TestCase):
         self.assertIn("::: memory gate: big waits", err)
         self.assertIn("running=500", err)
 
+    def test_a_stage_file_that_vanishes_while_listed_does_not_hide_the_running_stages(self) -> None:
+        # A stage that ends between the listing and the age check removes its file. A fake `stat` fails for
+        # that file, as the real one does once it is gone; the running stage listed after it still counts.
+        gate = self.dir / "gate"
+        gate.mkdir()
+        (gate / "run.aaa").write_text("100\n")
+        (gate / "run.zzz").write_text("600\n")
+        fake = self.dir / "bin"
+        fake.mkdir()
+        real_stat = subprocess.run(["sh", "-c", "command -v stat"], capture_output=True, text=True).stdout.strip()
+        (fake / "stat").write_text(f'#!/bin/sh\ncase "$*" in *run.aaa*) exit 1 ;; esac\nexec {real_stat} "$@"\n')
+        (fake / "stat").chmod(0o755)
+        os.environ["PATH"] = f"{fake}{os.pathsep}{os.environ['PATH']}"
+        try:
+            new = self.launch("new", 400, settle="0")
+        finally:
+            os.environ["PATH"] = os.environ["PATH"].split(os.pathsep, 1)[1]
+        # Budget is 800 MiB: 400 does not fit beside the 600 MiB stage, so the new stage waits.
+        with self.assertRaises(subprocess.TimeoutExpired):
+            new.wait(timeout=3)
+        self.assertFalse(self.log.exists())
+        (gate / "run.zzz").unlink()
+        new.communicate(timeout=60)
+        self.assertEqual(self.events(), ["start new", "end new"])
+
     def test_keeps_the_exit_status_of_the_command(self) -> None:
         env = {
             **os.environ,
