@@ -10,7 +10,9 @@ import numpy as np
 import pytest
 
 from mapgen.sim.curriculum import LEVEL1
+from mapgen.sim.explosive_use import WAITING
 from mapgen.sim.jaxbatch import JaxEngagement
+from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.kits import attacker_weapons, kit_guns
 from mapgen.sim.level1env import Level1Config, Level1Env
 from mapgen.sim.level1trainer import Level1TrainConfig, Rewards, Step, _advantages, _returns, bot_rewards
@@ -117,6 +119,10 @@ def test_the_per_bot_terms_of_a_scripted_round_add_up_to_the_round_totals() -> N
         taken += info.taken.sum(axis=1)
         lost += info.died.sum(axis=1)
         mates += info.to_teammates.sum(axis=1)
+        # Every bot's teammate damage is whole kills, and in one step the learners together never hurt more
+        # teammates than died in that step.
+        assert (info.to_teammates % 100.0 == 0).all()
+        assert (info.to_teammates.sum(axis=1) <= 100.0 * info.died.sum(axis=1)).all()
     assert info.dealt.shape == (3, 4)
     np.testing.assert_allclose(dealt, 100.0 * kills)
     np.testing.assert_allclose(taken, 100.0 * deaths)
@@ -191,3 +197,56 @@ def test_a_bot_hit_for_sixty_and_then_killed_loses_a_hundred_in_all() -> None:
     assert second.taken[0, 0] == 40.0
     assert first.taken[0, 0] + second.taken[0, 0] == 100.0
     assert second.died[0].tolist() == [True, False, False, False]
+
+
+FRAG, SMOKE_KIND = 0, 1
+
+
+def _blast_round(
+    env: Level1Env, throws: list[tuple[int, int, int]], *, as_enemy: int | None = None
+) -> np.ndarray[Any, Any]:
+    """Queue (thrower, kind, target area index) commands in round 0 of the real explosives hook, play ticks until
+    they have gone off and return the credit (kind x round x player) the environment gave for them."""
+    batch = env.batch
+    index = next(i for i, h in enumerate(batch.hooks) if isinstance(h, JaxExplosives))
+    own = dict(batch.hook_state[index])
+    for agent, kind, target in throws:
+        slot = 1 + agent  # the static slot comes first, then one slot per agent
+        for key, value in (
+            ("command_tick", batch.tick + 1),
+            ("command_kind", kind),
+            ("command_target", target),
+            ("command_state", WAITING),
+        ):
+            column = np.array(own[key])
+            column[0, slot] = value
+            own[key] = column
+    batch.hook_state[index] = own
+    if as_enemy is not None:
+        # The credit reads the batch's teams, and the blast does not: this learner counts as an opponent.
+        team = np.array(batch.team)
+        team[as_enemy] = team[4]
+        batch.team = team
+    credit = np.zeros((2, *np.asarray(batch.state["alive"]).shape), np.int64)
+    for _ in range(45):
+        kills, mates = env._credit_counts()
+        batch.step()
+        env._credit_tick(credit, kills, mates)
+    return credit
+
+
+def test_a_frag_and_a_smoke_in_one_tick_credit_only_the_frags_thrower_with_the_real_record() -> None:
+    env = _env(combat=False)
+    # Agent 0's frag on area 2 kills agent 3, who counts as an enemy here; agent 1's smoke kills nobody.
+    credit = _blast_round(env, [(0, FRAG, 2), (1, SMOKE_KIND, 3)], as_enemy=3)
+    assert credit[0, 0].tolist() == [1, 0, 0, 0, 0, 0]
+    assert credit[1, 0].sum() == 0
+    assert credit[:, 1:].sum() == 0
+
+
+def test_two_frags_in_one_tick_each_credit_their_own_thrower_with_the_real_record() -> None:
+    env = _env(combat=False)
+    # Agent 0's frag kills teammate 3; agent 2's frag kills teammates 0 and 1 (agent 0 included).
+    credit = _blast_round(env, [(0, FRAG, 2), (2, FRAG, 0)])
+    assert credit[1, 0].tolist() == [1, 0, 2, 0, 0, 0]
+    assert credit[0, 0].sum() == 0
