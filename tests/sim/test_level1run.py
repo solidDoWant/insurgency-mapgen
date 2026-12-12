@@ -76,7 +76,15 @@ def _config(folder: Path, **extra: Any) -> Path:
 
 
 def _files(run: Path) -> dict[str, bytes]:
-    skip = {"heartbeat.json", "starts.jsonl", "train.pid", "phase.json", "peak_memory.json", "timing.jsonl"}
+    skip = {
+        "heartbeat.json",
+        "starts.jsonl",
+        "train.pid",
+        "phase.json",
+        "peak_memory.json",
+        "timing.jsonl",
+        "stages.json",
+    }
     return {
         p.relative_to(run).as_posix(): p.read_bytes()
         for p in sorted(run.rglob("*"))
@@ -264,24 +272,25 @@ def test_the_dashboard_of_a_level1_run_shows_its_metric_curves_and_league(tmp_pa
     assert WARM_START_NAME in stage_page
 
 
-def test_the_run_writes_the_phase_files_the_live_view_reads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[tuple[str, str, int]] = []
+def test_the_live_stage_list_shows_what_a_real_level1_run_does(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    name = LEVEL1_1V1.name
+    seen: list[tuple[str, str, str | None]] = []
     real = heartbeat.Heartbeat.set_phase
 
     def record(self: heartbeat.Heartbeat, stage: str, phase: str, step: int, part: str | None = None) -> None:
-        calls.append((stage, phase, step))
         real(self, stage, phase, step, part)
+        status = site.paused_status(tmp_path, json.loads((tmp_path / "stages.json").read_text()))
+        entry = status["stages"][stage]
+        seen.append((phase, entry["state"], entry.get("activity")))
 
     monkeypatch.setattr(heartbeat.Heartbeat, "set_phase", record)
     level1run.train_level1(tmp_path, config=_open_gate_config(tmp_path))
-    name = LEVEL1_1V1.name
-    assert calls == [(name, "setup", 0), (name, "training", 0), (name, "training", 1), (name, "training", 2)]
+    assert seen == [
+        ("setup", "training", "setting up, 0 s"),
+        ("training", "training", "training"),
+        ("training", "training", "training"),
+        ("training", "training", "training"),
+    ]
     document = json.loads((tmp_path / "phase.json").read_text())
     assert (document["stage"], document["phase"], document["step"]) == (name, "training", 2)
-    now = json.loads((tmp_path / "heartbeat.json").read_text())["time"]
-    monkeypatch.setattr(heartbeat, "run_state", lambda *_a: {"state": "training"})
-    doing = heartbeat.current_phase(tmp_path, now)
-    assert doing is not None
-    assert (doing["stage"], doing["phase"], doing["step"]) == (name, "training", 2)
-    status = site.paused_status(tmp_path, {"stages": {name: {"state": "training"}}})
-    assert status["stages"][name]["activity"] == "training"
+    assert json.loads((tmp_path / "stages.json").read_text())["stages"] == {name: {"state": "passed"}}

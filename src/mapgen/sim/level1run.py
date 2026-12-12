@@ -32,7 +32,7 @@ from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.memory import device_memory_stats, process_memory_bytes
 from mapgen.sim.explosives import ExplosiveTables, build_tables
-from mapgen.sim.heartbeat import FINISHED, Heartbeat
+from mapgen.sim.heartbeat import FINISHED, Heartbeat, write_bytes_atomic
 from mapgen.sim.league import LeagueConfig
 from mapgen.sim.level1env import Level1Config
 from mapgen.sim.level1exam import TablesFor, _no_tables
@@ -47,6 +47,16 @@ PEAK_MEMORY_FILE: Final = "peak_memory.json"
 PEAK_MEMORY_SCHEMA: Final = "level1_peak_memory"
 PEAK_MEMORY_VERSION: Final = 1
 STOPPED: Final = "stopped"
+STAGES_FILE: Final = "stages.json"
+STAGES_SCHEMA: Final = 1
+
+
+def _write_stage_state(run_dir: Path, stage: str, state: str, step: int) -> None:
+    """`stages.json` for the run's one stage, which the site and the live page read: `training` while it runs (the
+    site shows `paused` when the heartbeat stops), then `passed` when the run finished or `failed` when it raised."""
+    document = {"schema": STAGES_SCHEMA, "current": stage, "step": step, "stages": {stage: {"state": state}}}
+    write_bytes_atomic(run_dir / STAGES_FILE, dumps(document))
+
 
 # The environment fields a config may set; the rest of `Level1Config` stays at the stage's default.
 ENVIRONMENT_KEYS: Final = frozenset(
@@ -179,6 +189,7 @@ def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.E
         previous = signal.signal(signal.SIGTERM, stop_requested)
         try:
             with beat:
+                _write_stage_state(run_dir, stage, "training", 0)
                 beat.set_phase(stage, "setup", 0)
 
                 def training() -> None:
@@ -187,22 +198,29 @@ def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.E
                 def updated(iteration: int) -> None:
                     memory(iteration)
                     beat.update(phase="ppo", step=iteration + 1)
+                    _write_stage_state(run_dir, stage, "training", iteration + 1)
                     beat.set_phase(stage, "training", iteration + 1)
 
                 memory = _MemoryLog(run_dir, settings.memory_every)
-                result = train(
-                    [sim for sim, _ in regions],
-                    level1,
-                    trainer_config,
-                    run_dir,
-                    tables_for=tables_for,
-                    resume=(run_dir / RESUME_FILE).is_file(),
-                    stop=stop,
-                    after_update=updated,
-                    on_training=training,
-                )
-                beat.stop_reason(STOPPED if result.stopped else FINISHED)
-                return result
+                try:
+                    result = train(
+                        [sim for sim, _ in regions],
+                        level1,
+                        trainer_config,
+                        run_dir,
+                        tables_for=tables_for,
+                        resume=(run_dir / RESUME_FILE).is_file(),
+                        stop=stop,
+                        after_update=updated,
+                        on_training=training,
+                    )
+                    beat.stop_reason(STOPPED if result.stopped else FINISHED)
+                    if not result.stopped:
+                        _write_stage_state(run_dir, stage, "passed", trainer_config.iterations)
+                    return result
+                except Level1TrainError:
+                    _write_stage_state(run_dir, stage, "failed", 0)
+                    raise
         finally:
             signal.signal(signal.SIGTERM, previous)
     except Level1TrainError as error:
