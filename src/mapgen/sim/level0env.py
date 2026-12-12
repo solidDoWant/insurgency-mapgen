@@ -71,7 +71,7 @@ from mapgen.sim.level0tables import (
 )
 from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.map import EYE_HEIGHT
-from mapgen.sim.micromaps import JITTER, SPACING, MicroMap, micro_maps, split
+from mapgen.sim.micromaps import JITTER, LADDER_SIZES, SPACING, MicroMap, micro_maps, split
 from mapgen.sim.ranges import RANGE_BUCKETS, RANGE_NAMES
 from mapgen.sim.regions import MAX_AREAS, RADIUS, SIGHT_GRID, Region, RegionSource, sample_regions
 from mapgen.sim.settings import DEFAULT_KNOBS
@@ -149,6 +149,9 @@ class Level0Config:
         default_factory=lambda: {"corridor": (4, 8, 16), "corner": (4, 8, 16), "rooms": (2, 3)}
     )
     map_seeds: int = 4
+    # Add the micro-maps with a ladder (`mapgen.sim.micromaps.LADDER_SIZES`) to the maps played, unless
+    # `map_sizes` names that shape itself. Off: the maps are exactly as `map_sizes` and `map_seeds` give them.
+    ladder_training: bool = False
     # name -> (lowest, highest), sampled uniformly per agent and episode; lower is better for each.
     knob_ranges: Mapping[str, tuple[float, float]] = field(
         default_factory=lambda: {
@@ -316,7 +319,10 @@ class Level0Config:
                     cache=self.region_cache,
                 )
             return self._regions[self.holdout]
-        training, holdout = split(micro_maps(dict(self.map_sizes), self.map_seeds))
+        sizes = dict(self.map_sizes)
+        if self.ladder_training:
+            sizes.setdefault("ladder", LADDER_SIZES)
+        training, holdout = split(micro_maps(sizes, self.map_seeds))
         chosen = holdout if self.holdout else training
         if not chosen:
             raise Level0EnvError("the configuration has no map on the chosen side of the split")
