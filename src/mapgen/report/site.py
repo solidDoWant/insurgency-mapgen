@@ -763,11 +763,11 @@ def _margin_text(c: dict[str, Any]) -> str:
 
 
 def _verdict_text(c: dict[str, Any]) -> str:
+    if c.get("flaw"):
+        return f"✘ fails: flawed benchmark ({escape(c['flaw'])})"
     if c.get("tie"):
         gap = c["got"] - c["ref"]
         return f"✓ tie within noise ({gap:+.3f}, band ±{number(c['tie_band'])})".replace("-", "\u2212")
-    if c.get("flaw"):
-        return f"✘ fails: flawed benchmark ({escape(c['flaw'])})"
     return "✔ holds" if c["ok"] else "✘ fails"
 
 
