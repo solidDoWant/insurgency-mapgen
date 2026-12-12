@@ -974,8 +974,9 @@ def players_move(
     part of the move, else none. The world then moves the cut move, and a bot whose world move would still end in
     an enemy (a wall turned its slide into him) stays where it was. So bots that start apart never overlap.
     With `airborne`, a bot whose world move ends more than a stair step below its start is in the air, and the
-    last pass tests it at its start height, not at the floor under it, so an enemy far below does not hold it
-    (boxes more than a player's height apart do not touch). The place returned is still the world's.
+    last pass tests it at its start height and at its end height, not at the floor under it, so an enemy far
+    below does not hold it (boxes more than a player's height apart do not touch) but one it would drop into does.
+    The place returned is still the world's.
     The cost is two box tests per pair of bots and try: O(bots squared) per episode, vectorised over the batch."""
     bots = starts.shape[1]
     enemy = (teams[:, :, None] != teams[:, None, :]) & solid[:, :, None] & solid[:, None, :]
@@ -990,6 +991,9 @@ def players_move(
                 above = starts[:, i, None, 2] - tries[..., 2] > STEP_HEIGHT
                 seen = tries.at[..., 2].set(jnp.where(above, starts[:, i, None, 2], tries[..., 2]))
             ok = _clear_of(seen, starts[:, i], heights[:, i], shown, heights, enemy=enemy[:, i])
+            if in_air:
+                # A fast fall must not end the step inside an enemy: test the end height as well.
+                ok &= _clear_of(tries, starts[:, i], heights[:, i], shown, heights, enemy=enemy[:, i])
             placed = placed.at[:, i].set(_first_clear(tries, ok))
             shown = shown.at[:, i].set(_first_clear(seen, ok))
         return placed
