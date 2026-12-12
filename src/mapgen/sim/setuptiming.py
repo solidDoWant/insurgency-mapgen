@@ -11,6 +11,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from mapgen.memory import process_memory_bytes
+
 _PARTS: list[dict[str, Any]] = []
 # The file and the fields each record is written with, while `written_to` is in effect.
 _SINKS: list[tuple[Path, dict[str, Any]]] = []
@@ -63,3 +65,18 @@ def drain() -> list[dict[str, Any]]:
     out = list(_PARTS)
     _PARTS.clear()
     return out
+
+
+class Marks:
+    """Time and resident memory at named points of one piece of work: each mark records the seconds since the
+    previous mark (or since the start) as part `<prefix>_<name>`, with the process's memory at that point."""
+
+    def __init__(self, prefix: str) -> None:
+        self._prefix = prefix
+        self._last = time.monotonic()
+
+    def __call__(self, name: str) -> None:
+        now = time.monotonic()
+        memory: dict[str, Any] = dict(process_memory_bytes())
+        record(f"{self._prefix}_{name}", now - self._last, **memory)
+        self._last = time.monotonic()
