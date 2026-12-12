@@ -2246,6 +2246,44 @@ class MasterGuardTest(unittest.TestCase):
                 stage_run(3, "sim-pipeline", "failure", stopped, run)]
         self.assertEqual(s.master_guard.classify(runs)["kind"], "slow")
 
+    STOP_LINE = "ci-stages: stopped after its limit: the run's time limit\n"
+
+    def test_a_test_interrupted_by_a_run_stop_is_not_a_failing_test_when_only_the_run_report_shows_the_stop(self):
+        run = "insurgency-mapgen-push-66hfj"
+        interrupted = "tests/sim/test_calibrate_fit.py::test_the_report_is_identical_for_any_report_chunk_size"
+        text = f"E   KeyboardInterrupt\nFAILED {interrupted}\n"
+        runs = [push_run(1, "failure", run, text=self.STOP_LINE), stage_run(2, "sim", "failure", text, run),
+                stage_run(3, "sim-3", "failure", "....", run)]
+        self.assertEqual(s.master_guard.classify(runs)["kind"], "slow")
+
+    def test_a_stage_killed_with_exit_137_in_a_stopped_run_is_infrastructure(self):
+        run = "insurgency-mapgen-push-66hfj"
+        runs = [push_run(1, "failure", run, text=self.STOP_LINE),
+                stage_run(2, "sim", "failure", "....\nmake: *** [test-sim-py] Killed\n", run),
+                stage_run(3, "sim-pipeline", "failure", "", run)]
+        self.assertEqual(s.master_guard.classify(runs)["kind"], "infra")
+
+    def test_a_named_failure_in_one_stage_is_reverted_while_another_stage_was_stopped_or_never_started(self):
+        run = "run-c"
+        runs = [push_run(1, "failure", run, text=self.STOP_LINE),
+                stage_run(2, "unit", "failure", UNIT_FAILED, run),
+                stage_run(3, "sim", "failure", "..." + self.STOP_LINE, run),
+                stage_run(4, "sim-pipeline", "failure", "", run)]
+        gh = FakeGuardGitHub([self.C], {self.C: runs})
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.C))
+
+    def test_an_older_slow_commit_stays_blameable_for_a_failure_in_a_stage_it_never_ran(self):
+        slow = [push_run(5, "failure", "run-b", text=self.STOP_LINE),
+                stage_run(6, "sim-pipeline", "failure", "", "run-b")]
+        gh = FakeGuardGitHub([self.C, self.B, self.A], {self.C: red(10, "run-c"), self.B: slow,
+                                                        self.A: green(1, "run-a")})
+        gh.changes[self.C] = (self.B, ["docs/user/x.md"])
+        gh.changes[self.B] = (self.A, ["src/mapgen/sim/walk.py"])
+        gh.inputs[self.B] = {"tests/sim/test_walk.py": ["tests/sim/test_walk.py", "src/mapgen/sim/walk.py"]}
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.B))
+
     def test_a_test_interrupted_by_the_time_limit_is_not_a_failing_test(self):
         run = "insurgency-mapgen-push-ttq7g"
         interrupted = "tests/sim/test_calibrate_fit.py::test_the_report_is_identical_for_any_report_chunk_size"

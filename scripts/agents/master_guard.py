@@ -59,6 +59,8 @@ PYTEST_FAIL_SUMMARY_RE = re.compile(r"^(?:=+ )?\d+ (?:failed|errors?)\b[^\n]* in
 # The run's own time limit prints `ci-stages: stopped after its limit: the run's time limit`, with no `stage`
 # before `stopped`, and stops every stage still running or waiting to start.
 TIME_LIMIT_RE = re.compile(r"\bstopped after its (?:hang guard|limit)\b|\b(?:hang guard|limit) of \d+ s\s*\Z")
+# A stage killed by the kernel or a signal (exit 137, OOM) did not stop at a time limit, even in a stopped run.
+CRASH_RE = re.compile(r"\bexit(?:ed)?(?: with)?(?: code)? 137\b|\bKilled\b|\bSIGKILL\b")
 SLOW_STAGES_TITLE = "ci: master stages stopped at their time limit"
 REVERT_WAIT_SECONDS = 6 * 3600
 REVERT_BUG_TITLE = "ci: automatic revert of a red master commit failed"
@@ -121,9 +123,10 @@ def stage_failing_tests(text: str, stopped: bool = False) -> list[str]:
 
     The limit stops pytest with SIGINT, and pytest then prints the test that was running as `FAILED` with a
     `KeyboardInterrupt`. That test did not fail. It is the last one pytest names, so a stopped stage that shows
-    a `KeyboardInterrupt` drops the last named test, and any named test whose own line says `KeyboardInterrupt`."""
+    a `KeyboardInterrupt` drops the last named test, and any named test whose own line says `KeyboardInterrupt`.
+    `stopped` says the run's time limit stopped the stage from outside, so the stage's own report has no stop line."""
     tests = failing_tests(text)
-    if not TIME_LIMIT_RE.search(text) or "KeyboardInterrupt" not in text:
+    if not (stopped or TIME_LIMIT_RE.search(text)) or "KeyboardInterrupt" not in text:
         return tests
     interrupted = {
         m.group(1) for line in text.splitlines() if "KeyboardInterrupt" in line and (m := NODE_ID_RE.search(line))
@@ -227,6 +230,8 @@ def classify(runs: list[dict]) -> dict:
     if not stages:
         if cancelled:
             return {"kind": "cancelled", **base}
+        if any(CRASH_RE.search(report_text(r)) and not TIME_LIMIT_RE.search(report_text(r)) for r in failed_stages):
+            return {"kind": "infra", "reason": "a stage was killed or crashed", **base}
         stopped = [r for r in failed_stages if run_stopped or TIME_LIMIT_RE.search(report_text(r))]
         if stopped:
             return {
@@ -507,7 +512,7 @@ class MasterGuard:
         for sha, v in reversed(row):  # oldest first
             if v.get("superseded") and head_tied:
                 continue
-            hidden = v["kind"] in ("cancelled", "infra", "selective")
+            hidden = v["kind"] in ("cancelled", "infra", "selective", "slow")
             if v["kind"] == "test" or (hidden and self.tied_to(sha, verdict, strict=True)):
                 culprit = sha
                 break
