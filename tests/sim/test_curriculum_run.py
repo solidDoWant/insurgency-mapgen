@@ -82,7 +82,16 @@ def _folder(path: Path) -> Path:
 
 # Files that hold the process ID or the wall-clock time (or the source path) by design; they are liveness and
 # bookkeeping data, not training output.
-_BOOKKEEPING = {"source.yaml", "train.pid", "timing.jsonl", "run.json", "heartbeat.json", "starts.jsonl", "paused.json"}
+_BOOKKEEPING = {
+    "source.yaml",
+    "train.pid",
+    "timing.jsonl",
+    "run.json",
+    "heartbeat.json",
+    "starts.jsonl",
+    "paused.json",
+    "phase.json",
+}
 
 
 def _files(folder: Path) -> dict[str, bytes]:

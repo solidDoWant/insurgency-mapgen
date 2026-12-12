@@ -229,9 +229,9 @@ def test_a_new_batch_of_episodes_is_made_only_when_no_other_is_alive(monkeypatch
     earlier = batch_sized()  # kept alive to the end, so no new array reuses one of their ids
     before = {id(a) for a in earlier}
 
-    def watched(key: Any, env: Any) -> Any:
+    def watched(key: Any, env: Any, *rest: Any) -> Any:
         alive.append(len([a for a in batch_sized() if id(a) not in before]))
-        return real(key, env)
+        return real(key, env, *rest)
 
     monkeypatch.setattr(level0env, "reset", watched)
     trainprofile.profile(config, 3)
