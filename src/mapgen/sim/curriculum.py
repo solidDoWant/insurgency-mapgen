@@ -407,7 +407,7 @@ class StageDeclaration:
                     entry["required"] = True
             else:
                 achieved, tie = rule.assess(by_key, exam, warm)
-                flaw = rule.benchmark_flaw(by_key, exam) if rule.gate else None
+                flaw = rule.benchmark_flaw(by_key, exam)
                 entry |= {
                     "flaw": flaw,
                     "status": "measured",

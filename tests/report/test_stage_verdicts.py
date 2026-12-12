@@ -120,6 +120,7 @@ def _flawed_page(root: Path, ok: bool) -> str:
 def test_a_flawed_rule_judged_against_the_floor_says_so_when_it_holds_and_when_it_fails(tmp_path: Path) -> None:
     held = _flawed_page(tmp_path / "a", True)
     assert "✔ holds: flawed benchmark, judged against its floor 0.05 (benchmark flawed)" in held
+    assert 'data-label="Reference">0.05' in held
     failed = _flawed_page(tmp_path / "b", False)
     assert "✘ fails: flawed benchmark, judged against its floor 0.05 (benchmark flawed)" in failed
 
