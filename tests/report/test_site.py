@@ -595,3 +595,24 @@ def test_return_chart_has_no_scripted_line_without_a_scripted_return(tmp_path: P
     page = _movement_run(tmp_path, exams=[_with_scripted_return(4, None)], state="training", metrics=rows)
     assert "scripted controller (exam episodes)" not in page
     assert "comparison is approximate" not in page
+
+
+def test_level1_stage_page_shows_the_league_win_rates_and_escapes_names(tmp_path: Path) -> None:
+    folder = tmp_path / "run"
+    shutil.copytree(FIXTURE, folder)
+    (folder / "exams").mkdir(exist_ok=True)
+    history = [
+        {"step": 100, "win_rate": {"scripted_benchmark": 0.25, "ckpt-<b>": 0.5}},
+        {"step": 200, "win_rate": {"scripted_benchmark": 0.75}},
+    ]
+    (folder / "exams" / "league.json").write_text(json.dumps({"history": history}), encoding="utf-8")
+    out = tmp_path / "site"
+    site.write_site(folder, out)
+    level1 = [d["name"] for d in _curriculum() if d.get("level") == 1]
+    html = _text(out / f"stage-{site.slug(level1[0])}.html")
+    assert "win rate against each pool member" in html
+    assert "<td>25%</td>" in html
+    assert "<td>75%</td>" in html
+    assert "ckpt-&lt;b&gt;" in html
+    level0 = [d["name"] for d in _curriculum() if d.get("level") == 0]
+    assert "win rate against each pool member" not in _text(out / f"stage-{site.slug(level0[0])}.html")

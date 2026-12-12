@@ -337,6 +337,22 @@ Two rule checks apply at the sweep points:
 
 Each stage keeps a pool: the warm start, the scripted benchmark and the last 8 checkpoints of the stage. Each new checkpoint plays 200 episodes against each pool member on the hold-out maps. A Bradley-Terry fit gives the ratings, with the scripted benchmark fixed at 1000. The fit comes from a maintained library, chosen in the implementation issue. The episodes are seeded, so the ratings are deterministic.
 
+### Training opponents: the league
+
+The exam above never changes. Training uses the same pool as the exam's Elo (the warm start, the scripted benchmark and the last 8 checkpoints of the stage) as a league of opponents. Each training episode draws one opponent:
+
+| Opponent | Share (config values, tunable by the sweep) |
+|---|---|
+| The current policy (self-play) | 50% |
+| A past checkpoint of the stage | 30% |
+| The scripted benchmark | 20% |
+
+A past checkpoint is drawn with a weight of `(1 - win rate)` squared, plus a small floor: the checkpoints that the current policy beats least play most (prioritised fictitious self-play). With no checkpoint yet, the past share goes to self-play. Both sides of a self-play episode learn only from their own outcomes: damage, deaths, the goal's result and time. The league adds no reward term and no tactic reward. A bot that avoids fire does so because being hit costs it.
+
+The league cannot move the goalposts: a stage passes only on the exam rules, against the frozen scripted benchmark and the Elo rule "not more than 25 under the best earlier checkpoint". The dashboard shows the win rate of the current policy against each pool member over time, so cycling is visible.
+
+The parameters of the pool stay on the GPU for opponent play. `mapgen.sim.league.fits_budget` checks that the pool's parameters (8 checkpoints, the latest and the learner's copy) fit a set budget.
+
 ## When a stage ends
 
 The pass rules are a minimum, not the stop. This is the owner's stage-completion rule, the same for every level:
