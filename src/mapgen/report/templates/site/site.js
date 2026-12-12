@@ -21,6 +21,26 @@
     });
   });
 
+
+  /* ---------------- local times ----------------
+     The server writes "YYYY-MM-DD HH:MM UTC". Inside [data-when] that text is shown in the browser's
+     time zone, and the UTC original stays in the title so it can be matched against logs. */
+  var UTC_STAMP = /(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d) UTC/g;
+  function localTimes(scope) {
+    (scope || document).querySelectorAll("[data-when]").forEach(function (el) {
+      var text = el.textContent;
+      var shown = text.replace(UTC_STAMP, function (all, y, mo, d, h, mi) {
+        var when = new Date(Date.UTC(+y, +mo - 1, +d, +h, +mi));
+        return when.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+      });
+      if (shown === text) { return; }
+      el.title = text;
+      el.textContent = shown;
+    });
+  }
+  window.localTimes = localTimes;
+  localTimes(document);
+
   /* ---------------- helpers ---------------- */
   function svgEl(tag, attrs, parent, text) {
     var e = document.createElementNS(NS, tag);

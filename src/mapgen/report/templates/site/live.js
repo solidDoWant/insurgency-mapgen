@@ -50,6 +50,7 @@
       revision = next;
       page.setAttribute("data-revision", next);
       page.replaceChildren.apply(page, Array.prototype.slice.call(fresh.childNodes));
+      window.localTimes(page);
       window.scrollTo(x, y);
     });
   }
@@ -58,8 +59,9 @@
     return get("/api/progress").then(function (doc) {
       Object.keys(doc.text).forEach(function (key) {
         var cell = document.querySelector('[data-field="' + key + '"]');
-        if (cell) { cell.textContent = doc.text[key]; }
+        if (cell) { cell.removeAttribute("title"); cell.textContent = doc.text[key]; }
       });
+      window.localTimes(document);
     });
   }
 

@@ -843,3 +843,30 @@ def test_a_link_across_an_openable_door_stays_blocked_when_it_also_climbs_too_hi
     checked = with_hull_links(sim, mesh)
     assert (0, 1) in checked.blocked_links
     assert cut_off_stages(checked) == [0]
+
+
+def test_a_ladder_that_is_the_only_way_up_is_in_the_routes() -> None:
+    # A platform 100 units high (areas 0 and 1) and the ground (area 2): a ladder is the only link between
+    # the ground and the platform, and a wall stands between the two areas' centres.
+    spots = ((0.0, 0.0, 100.0), (96.0, 0.0, 100.0), (96.0, 120.0, 0.0))
+    areas = tuple(
+        SimArea(
+            i, (x, y, z), 0, ((x - 40, y - 40, z), (x + 40, y - 40, z), (x + 40, y + 40, z), (x - 40, y + 40, z)), None
+        )
+        for i, (x, y, z) in enumerate(spots)
+    )
+    edges = (
+        SimEdge(0, 1, 96.0, 1.0, "walk"),
+        SimEdge(1, 0, 96.0, 1.0, "walk"),
+        SimEdge(1, 2, 220.0, 3.0, "ladder"),
+        SimEdge(2, 1, 220.0, 3.0, "ladder"),
+    )
+    objective = SimObjective("cache", spots[0], (0,))
+    stage = SimStage(0, objective, SimZone("spawn", 2, (), (2,)), None)
+    every = {i: [0, 1, 2] for i in range(3)}
+    sim = SimMap("ladder_coop", 2, areas, edges, visibility_matrix([0, 1, 2], every), (stage,))
+    mesh = _box_mesh([(-200.0, -200.0, -20.0, 400.0, 300.0, 0.0), (-60.0, -60.0, 0.0, 140.0, 60.0, 100.0)])
+    checked = with_hull_links(sim, mesh)
+    assert not {(1, 2), (2, 1)} & checked.blocked_links
+    assert _walk(checked, 2, 0) == [(2, 1), (1, 0)]
+    assert cut_off_stages(checked) == []

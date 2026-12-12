@@ -463,7 +463,9 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh, *, honour_no_hull: bool = Fa
     """The links (source, target area ids) of `sim` a standing hull does not pass (`hullfield.link_passable`),
     on fields over tiles of the map. With `honour_no_hull`, a displacement a player falls through is not ground
     (see `hullfield.mesh_triangles`)."""
-    pairs = sorted({(e.source, e.target) for e in sim.edges})
+    # A ladder is climbed, not walked: the hull walk would always fail it, so its cost stays the measured
+    # climb time on the edge and only the walk, jump and drop links are checked.
+    pairs = sorted({(e.source, e.target) for e in sim.edges if e.kind != "ladder"})
     if not pairs:
         return frozenset()
     index = {area.id: i for i, area in enumerate(sim.areas)}
@@ -615,7 +617,7 @@ def _passable_through_doors(
 
 
 def _apply_links(sim: SimMap, blocked: frozenset[tuple[int, int]]) -> SimMap:
-    total = len({(e.source, e.target) for e in sim.edges})
+    total = len({(e.source, e.target) for e in sim.edges if e.kind != "ladder"})
     logger.info("route links of %s: %d of %d left out (the hull cannot pass them)", sim.map_name, len(blocked), total)
     checked = replace(sim, blocked_links=blocked)
     # A stage the nav mesh alone already leaves without a walk is not the hull's doing.
