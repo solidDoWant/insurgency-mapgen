@@ -8,7 +8,6 @@ import numpy as np
 
 from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.level0env import (
-    GROUND_HALF_WIDTH,
     Level0Config,
     Level0State,
     Observation,
@@ -18,6 +17,7 @@ from mapgen.sim.level0env import (
     scripted_policy,
     step,
 )
+from mapgen.sim.level0tables import GROUND_HALF_WIDTH
 
 CONFIG = Level0Config(batch=4, episode_seconds=2.0, map_seeds=2)
 

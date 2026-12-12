@@ -19,7 +19,7 @@ import pytest
 from jax.extend import core as jcore
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import level0env, target_styles
+from mapgen.sim import level0env, level0tables, target_styles
 from mapgen.sim.level0env import Level0Config, reset
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.regions import RegionSource
@@ -88,10 +88,11 @@ def test_a_target_keeps_its_style_at_each_kept_segment_boundary(seed: int) -> No
 
 
 def test_a_jitted_reset_builds_the_hull_field_of_a_region_it_has_not_seen() -> None:
-    level0env._FIELDS.clear()
-    level0env._PASSABLE.clear()
+    level0tables._FIELDS.clear()
+    level0tables._PASSABLE.clear()
+    level0tables._TABLES.clear()
     state, _ = jax.jit(lambda k: reset(k, CONFIG))(jax.random.key(0))
-    assert len(level0env._FIELDS) == 1
+    assert len(level0tables._FIELDS) == 1
     assert state.map_id.shape == (CONFIG.batch,)
 
 

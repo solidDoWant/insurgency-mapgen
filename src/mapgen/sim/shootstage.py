@@ -64,12 +64,13 @@ class MoveAndShootEnvironment(Rehearsing):
             self.trainer = Trainer(Path(folder), lr_decay=config.shoot_lr_decay_iterations)
         self.train_config = replace(self.trainer.env, min_sight_share=level0env.MIN_SIGHT_SHARE)
         # One compiled reset per iteration: run eagerly, the setup's draws dispatch op by op on the host.
-        self._reset = jax.jit(self._draw, static_argnums=(1, 2, 3, 4), static_argnames=("guns", "cells"))
+        self._reset = jax.jit(self._draw, static_argnums=(2, 3, 4, 5), static_argnames=("guns", "cells"))
         self.base = jax.random.key(config.seed + 2)
 
-    def _draw(
+    def _draw(  # noqa: PLR0917 - positional, so `jax.jit` can mark them static or traced
         self,
         key: jax.Array,
+        tables: level0env.MapTables,
         count: int,
         points: int | None,
         areas: int | None,
@@ -78,7 +79,7 @@ class MoveAndShootEnvironment(Rehearsing):
         guns: str,
         cells: tuple[int, int] | None,
     ) -> tuple[Level0State, Observation]:
-        return level0env.reset(
+        state, obs = level0env.reset(
             key,
             replace(
                 self.train_config,
@@ -89,14 +90,29 @@ class MoveAndShootEnvironment(Rehearsing):
                 min_hull_cells=cells,
                 guns=guns,
             ),
+            tables,
         )
+        return level0env.without_tables(state), obs
 
     def episode_config(self) -> Level0Config:
         return self.train_config
 
     def draw_episodes(self, key: jax.Array, config: Level0Config) -> tuple[Level0State, Observation]:
+        # The maps' tables are an argument of the compiled reset, so it holds no copy of them.
+        tables = level0env.map_tables(
+            replace(
+                self.train_config,
+                batch=config.batch,
+                min_route_points=config.min_route_points,
+                min_areas=config.min_areas,
+                min_degree=config.min_degree,
+                min_hull_cells=config.min_hull_cells,
+                guns=config.guns,
+            )
+        )
         drawn: tuple[Level0State, Observation] = self._reset(
             key,
+            tables,
             config.batch,
             config.min_route_points,
             config.min_areas,
@@ -104,7 +120,7 @@ class MoveAndShootEnvironment(Rehearsing):
             guns=config.guns,
             cells=config.min_hull_cells,
         )
-        return drawn
+        return level0env.with_tables(drawn[0], tables), drawn[1]
 
     def start(self, checkpoint: bytes | None) -> _State:
         return stage_start(self.trainer, "shoot", checkpoint)

@@ -1343,15 +1343,18 @@ class Trainer:
         done: tuple[Any, ...] = jax.lax.fori_loop(1, count, one, start)
         return done
 
-    def _ppo_loop(self, params: Any, opt_state: Any, base: Any, first: Any, count: Any) -> tuple[Any, ...]:
+    def _ppo_loop(  # noqa: PLR0917 - positional, so `jax.jit` can mark them static or traced
+        self, params: Any, opt_state: Any, base: Any, first: Any, count: Any, tables: level0env.MapTables
+    ) -> tuple[Any, ...]:
         """`count` PPO iterations from step `first`, in one device call: reset, rollout, advantages, updates.
 
-        `count` is an argument, not a constant, so one compiled function serves every count.
+        `count` is an argument, not a constant, so one compiled function serves every count. `tables` are the
+        env's map tables (`level0env.map_tables`): an argument, so the program holds no copy of them.
         """
 
         def iteration(p: Any, s: Any, step: Any) -> tuple[Any, Any, Any]:
             k_reset, k_play = jax.random.split(jax.random.fold_in(base, step))
-            env_state, obs = level0env.reset(k_reset, self.env)
+            env_state, obs = level0env.reset(k_reset, self.env, tables)
             return self._ppo(p, s, env_state, obs, k_play, iteration=step - self.config.bc_steps)
 
         def one(i: Any, carry: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
@@ -1386,7 +1389,9 @@ class Trainer:
                     opt_state = self.ppo_optimizer.init(state.params)
                 self._release_cloning_data()
                 first, many = jax.device_put(np.int32(state.step)), jax.device_put(np.int32(n))
-                params, opt_state, logged = self._ppo_steps(state.params, opt_state, base, first, many)
+                params, opt_state, logged = self._ppo_steps(
+                    state.params, opt_state, base, first, many, level0env.map_tables(self.env)
+                )
                 if not self._ppo_compiled:
                     self._ppo_compiled = True
                     trim_heap()  # the compile above has just finished: its garbage is the largest free block

@@ -35,7 +35,6 @@ scripted level-0 controller with the signature of a policy, `policy(obs, key) ->
 from __future__ import annotations
 
 import functools
-import hashlib
 import logging
 import math
 from collections.abc import Callable, Mapping
@@ -47,8 +46,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import hullfield, hullroutes, jaxcache, level0guns, level0recoil, rays, target_styles
+from mapgen.sim import hullfield, jaxcache, level0guns, level0recoil, rays, target_styles
 from mapgen.sim.core import TICK
 from mapgen.sim.curriculum import LEVEL0_STAGE, TERRAIN_KINDS
 from mapgen.sim.features import CurriculumStage
@@ -66,13 +64,16 @@ from mapgen.sim.jaxmotor import (
     teacher_view_change,
     to_world,
 )
+from mapgen.sim.level0tables import (
+    MapTables,
+    map_tables,
+)
 from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.map import EYE_HEIGHT
 from mapgen.sim.micromaps import JITTER, SPACING, MicroMap, micro_maps, split
 from mapgen.sim.ranges import RANGE_BUCKETS, RANGE_NAMES
-from mapgen.sim.regions import LINK_SAMPLES, MAX_AREAS, RADIUS, SIGHT_GRID, Region, RegionSource, sample_regions
+from mapgen.sim.regions import MAX_AREAS, RADIUS, SIGHT_GRID, Region, RegionSource, sample_regions
 from mapgen.sim.settings import DEFAULT_KNOBS
-from mapgen.sim.terrain import edge_terrain
 
 logger = logging.getLogger(__name__)
 
@@ -505,193 +506,6 @@ def _seen_length(config: Level0Config) -> int:
 
 def _wrap(degrees: Any) -> Any:
     return (degrees + 180.0) % 360.0 - 180.0
-
-
-# The walkable ground is the strip along each link and the disc at each centre, this share of the median
-# link length wide on each side: the same ground the replay player draws.
-GROUND_HALF_WIDTH: Final = 0.275
-
-
-def _half_width(m: MicroMap | Region) -> float:
-    spans = sorted(
-        float(np.linalg.norm(m.centers[a][:2] - m.centers[b][:2])) for a, near in enumerate(m.neighbors) for b in near
-    )
-    return GROUND_HALF_WIDTH * (spans[len(spans) // 2] if spans else 100.0)
-
-
-def _terrain_array(maps: tuple[MicroMap | Region, ...], degree: int, areas: int) -> np.ndarray:
-    """For each map, area and neighbour slot, the index in `TERRAIN_KINDS` of the edge there; -1 where no edge."""
-    out = np.full((len(maps), areas, degree), -1, np.int8)
-    for i, m in enumerate(maps):
-        kinds = getattr(m, "edge_kinds", {})
-        for a, near in enumerate(m.neighbors):
-            for slot, b in enumerate(near):
-                delta = np.asarray(m.centers[b], float) - np.asarray(m.centers[a], float)
-                kind = edge_terrain(kinds.get((a, b), "walk"), float(delta[2]), float(np.hypot(delta[0], delta[1])))
-                out[i, a, slot] = TERRAIN_KINDS.index(kind)
-    return out
-
-
-def _edge_table(terrain: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """For each terrain kind, the flat indices (into `terrain`) of its edges, padded with 0, and how many there
-    are: drawing an edge of a kind is then one random index, not a scan of every edge of every map."""
-    kinds = len(TERRAIN_KINDS)
-    flat = terrain.reshape(-1)
-    counts = np.asarray([int((flat == k).sum()) for k in range(kinds)], np.int32)
-    table = np.zeros((kinds, max(1, int(counts.max()))), np.int32)
-    for k in range(kinds):
-        table[k, : counts[k]] = np.flatnonzero(flat == k)
-    return table, counts
-
-
-def table_shape(config: Level0Config) -> tuple[int, int]:
-    """The areas and neighbour slots each map's table of the configuration is padded to."""
-    maps = config.maps()
-    areas = max(*(len(m.centers) for m in maps), config.min_areas or 0)
-    degree = max(*(len(n) for m in maps for n in m.neighbors), config.min_degree or 0)
-    return areas, degree
-
-
-def hull_cells(config: Level0Config) -> tuple[int, int]:
-    """The cells along x and y each map's hull field of the configuration is padded to."""
-    floors = _hull_arrays(config.maps(), config.region_sources, config.honour_no_hull, config.min_hull_cells)[0]
-    return floors.shape[1], floors.shape[2]
-
-
-def _map_arrays(maps: tuple[MicroMap | Region, ...], areas: int, degree: int) -> tuple[np.ndarray, ...]:
-    centers = np.zeros((len(maps), areas, 3), np.float32)
-    neighbors = np.full((len(maps), areas, degree), -1, np.int32)
-    counts = np.zeros(len(maps), np.int32)
-    # A micro-map is open ground: every area sees every other.
-    visible = np.ones((len(maps), areas, areas), np.bool_)
-    bounds = np.zeros((len(maps), areas, 4), np.float32)
-    sight = np.ones((len(maps), areas, areas, SIGHT_GRID, SIGHT_GRID), np.bool_)
-    floors = np.zeros((len(maps), areas, SIGHT_GRID, SIGHT_GRID), np.float32)
-    link_floors = np.zeros((len(maps), areas, degree, LINK_SAMPLES), np.float32)
-    along = np.linspace(0.0, 1.0, LINK_SAMPLES, dtype=np.float32)
-    for i, m in enumerate(maps):
-        centers[i, : len(m.centers)] = m.centers
-        # Without a mesh the floor of a link runs straight from one centre height to the other.
-        heights = np.asarray(m.centers, np.float32)[:, 2]
-        for a, near in enumerate(m.neighbors):
-            for j, b in enumerate(near):
-                link_floors[i, a, j] = heights[a] + (heights[b] - heights[a]) * along
-        floors[i, : len(m.centers)] = np.asarray(m.centers, np.float32)[:, 2, None, None]
-        counts[i] = len(m.centers)
-        for a, near in enumerate(m.neighbors):
-            neighbors[i, a, : len(near)] = near
-        if isinstance(m, Region):
-            n = len(m.centers)
-            visible[i, :n, :n] = m.visible
-            if m.sight is None or m.bounds is None:
-                sight[i, :n, :n] = m.visible[:, :, None, None]
-            else:
-                sight[i, :n, :n] = m.sight
-                bounds[i, :n] = m.bounds
-                if m.floors is not None:
-                    floors[i, :n] = m.floors
-            if m.link_floors is not None:
-                for a, near in enumerate(m.neighbors):
-                    link_floors[i, a, : len(near)] = m.link_floors[a, : len(near)]
-    half_width = np.asarray([_half_width(m) for m in maps], np.float32)
-    terrain = _terrain_array(maps, degree, areas)
-    return centers, neighbors, counts, visible, bounds, sight, half_width, terrain, floors, link_floors
-
-
-# The hull fields built in this process, by region name: a field depends only on the region and its mesh.
-_FIELDS: dict[tuple[str, tuple[int, ...], bool], hullfield.HullField] = {}
-# The gathered triangles of the last mesh of each stock map, with the mesh they were gathered from.
-_TRIANGLES: dict[tuple[str, bool], tuple[object, hullfield.MeshTriangles]] = {}
-
-
-def _triangles(map_name: str, mesh: CollisionMesh, honour_no_hull: bool = False) -> hullfield.MeshTriangles:
-    """The triangles of `mesh`, gathered once for all the regions cut from its map."""
-    key = (map_name, honour_no_hull)
-    kept = _TRIANGLES.get(key)
-    if kept is None or kept[0] is not mesh:
-        kept = (mesh, hullfield.mesh_triangles(mesh, honour_no_hull=honour_no_hull))
-        _TRIANGLES[key] = kept
-    return kept[1]
-
-
-def _hull_arrays(
-    maps: tuple[MicroMap | Region, ...],
-    sources: Mapping[str, RegionSource] | None,
-    honour_no_hull: bool = False,
-    min_cells: tuple[int, int] | None = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """For each map, its hull field padded to the largest (floors -inf past its end), its corner, and whether
-    it has one: a region whose source has a collision mesh does, a micro-map does not."""
-    fields: list[hullfield.HullField | None] = []
-    for m in maps:
-        mesh = None if sources is None or not isinstance(m, Region) else sources[m.map_name].mesh
-        if mesh is None or not isinstance(m, Region) or m.bounds is None:
-            fields.append(None)
-            continue
-        if (m.name, m.area_ids, honour_no_hull) not in _FIELDS:
-            box = np.concatenate([m.bounds[:, :2].min(axis=0), m.bounds[:, 2:].max(axis=0)]).astype(np.float64)
-            box += np.array([-1.0, -1.0, 1.0, 1.0]) * hullfield.PAD
-            span = (float(m.centers[:, 2].min()) - hullfield.PAD * 4, float(m.centers[:, 2].max()) + hullfield.PAD * 4)
-            # The field depends only on the region and its mesh, so it is built on the host even when the
-            # caller is being traced.
-            with jax.ensure_compile_time_eval():
-                triangles = _triangles(m.map_name, mesh, honour_no_hull)
-                _FIELDS[m.name, m.area_ids, honour_no_hull] = hullfield.build_field(triangles, box, span)
-        fields.append(_FIELDS[m.name, m.area_ids, honour_no_hull])
-    nx = max([f.floors.shape[0] for f in fields if f is not None], default=1)
-    ny = max([f.floors.shape[1] for f in fields if f is not None], default=1)
-    if min_cells is not None:
-        nx, ny = max(nx, min_cells[0]), max(ny, min_cells[1])
-    floors = np.full((len(maps), nx, ny, hullfield.LAYERS), -np.inf, np.float32)
-    free = np.zeros((len(maps), nx, ny, hullfield.LAYERS), np.float32)
-    origin = np.zeros((len(maps), 2), np.float32)
-    has = np.zeros(len(maps), np.bool_)
-    for i, f in enumerate(fields):
-        if f is not None:
-            floors[i, : f.floors.shape[0], : f.floors.shape[1]] = f.floors
-            free[i, : f.free.shape[0], : f.free.shape[1]] = f.free
-            origin[i], has[i] = f.origin, True
-    return floors, free, origin, has
-
-
-# The nav links a standing hull passes on each region's field, by region name and its areas (area x neighbour slot).
-_PASSABLE: dict[tuple[str, tuple[int, ...]], np.ndarray] = {}
-
-
-def route_links(
-    maps: tuple[MicroMap | Region, ...], neighbors: np.ndarray, hulls: tuple[np.ndarray, ...]
-) -> np.ndarray:
-    """`neighbors` with the links a route may take: on a map with a hull field (`hulls`, from `_hull_arrays`),
-    only the links `hullroutes.passable_links` keeps; the others become -1. A route needs the motor to follow it, and
-    the motor cannot jump or climb a ladder."""
-    floors, free, origin, has = hulls
-    out = neighbors.copy()
-    for i, m in enumerate(maps):
-        if not has[i]:
-            continue
-        key = (m.name, tuple(getattr(m, "area_ids", ())))
-        if key not in _PASSABLE:
-            # The table depends only on the region and its field, so it is computed on the host even when
-            # the caller is being traced.
-            with jax.ensure_compile_time_eval():
-                _PASSABLE[key] = _passable(m, (floors[i], free[i], origin[i]))
-            total = sum(len(near) for near in m.neighbors)
-            removed = total - int(_PASSABLE[key].sum())
-            logger.info("route links of %s: %d of %d removed (the hull cannot pass them)", m.name, removed, total)
-        ok = _PASSABLE[key]
-        part = out[i, : ok.shape[0], : ok.shape[1]]
-        out[i, : ok.shape[0], : ok.shape[1]] = np.where(ok, part, -1)
-    return out
-
-
-def _passable(m: MicroMap | Region, grid: tuple[np.ndarray, ...]) -> np.ndarray:
-    degree = max((len(near) for near in m.neighbors), default=0)
-    ok = np.zeros((len(m.centers), degree), np.bool_)
-    slots = [(a, slot, b) for a, near in enumerate(m.neighbors) for slot, b in enumerate(near)]
-    passes = hullroutes.passable_links(grid, np.asarray(m.centers, np.float32), [(a, b) for a, _, b in slots])
-    for (a, slot, _), good in zip(slots, passes, strict=True):
-        ok[a, slot] = good
-    return ok
 
 
 def grounded(state: Level0State, start: jax.Array, end: jax.Array, crouched: jax.Array) -> jax.Array:
@@ -1540,50 +1354,64 @@ def _reset_batch(  # noqa: PLR0917
     return result
 
 
-def reset(key: jax.Array, config: Level0Config) -> tuple[Level0State, Observation]:
+# The fields of `Level0State` that hold a map table, and the `MapTables` field each one is.
+TABLE_FIELDS: Final = {
+    "centers": "centers",
+    "visible": "visible",
+    "bounds": "bounds",
+    "floors": "floors",
+    "links": "links",
+    "link_floors": "link_floors",
+    "sight": "sight",
+    "hull_heights": "hull_heights",
+}
+
+
+def without_tables(state: Level0State) -> Level0State:
+    """`state` without its map tables: a compiled reset returns this, so it does not write a copy of every table
+    for each batch it draws (`with_tables` puts the shared ones back)."""
+    empty: dict[str, Any] = dict.fromkeys(TABLE_FIELDS)
+    return state._replace(**empty)
+
+
+def with_tables(state: Level0State, tables: MapTables) -> Level0State:
+    """`state` holding `tables` (the one device copy) in its map table fields."""
+    shared: dict[str, Any] = {name: getattr(tables, table) for name, table in TABLE_FIELDS.items()}
+    return state._replace(**shared)
+
+
+def reset(key: jax.Array, config: Level0Config, tables: MapTables | None = None) -> tuple[Level0State, Observation]:
     """`config.batch` new episodes from `key`: maps of the configured side of the split, routes, targets
-    and knobs. With `min_sight_share` set, a setup whose target is rarely in sight is drawn again."""
+    and knobs. With `min_sight_share` set, a setup whose target is rarely in sight is drawn again. A compiled
+    caller passes `tables` (`map_tables(config)`) as one of its arguments."""
     if isinstance(key, jax.core.Tracer):
-        state, obs, _ = reset_counted(key, config)
+        state, obs, _ = reset_counted(key, config, tables=tables)
         return state, obs
-    return _compiled_reset(config)(key)[:2]
+    tables = map_tables(config) if tables is None else tables
+    state, obs, _ = _compiled_reset(config)(key, tables)
+    return with_tables(state, tables), obs
 
 
-_RESETS: dict[tuple[str, bytes], Callable[[jax.Array], tuple[Level0State, Observation, Setups]]] = {}
-
-
-def _maps_fingerprint(maps: tuple[MicroMap | Region, ...]) -> bytes:
-    """A digest of the maps' contents: equal maps give equal bytes even when the objects are new."""
-    digest = hashlib.sha256()
-    for m in maps:
-        digest.update(repr((type(m).__name__, m.neighbors)).encode())
-        digest.update(np.ascontiguousarray(m.centers).tobytes())
-        visible = getattr(m, "visible", None)
-        if visible is not None:
-            digest.update(np.ascontiguousarray(visible).tobytes())
-        sight = getattr(m, "sight", None)
-        if sight is not None:
-            digest.update(np.ascontiguousarray(sight).tobytes())
-        digest.update(repr(getattr(m, "edge_kinds", None)).encode())
-    return digest.digest()
+_RESETS: dict[str, Callable[[jax.Array, MapTables], tuple[Level0State, Observation, Setups]]] = {}
 
 
 def reset_setups(key: jax.Array, config: Level0Config) -> Setups:
     """How many setups `reset(key, config)` kept and rejected for each map, from the same compiled program."""
-    return _compiled_reset(config)(key)[2]
+    return _compiled_reset(config)(key, map_tables(config))[2]
 
 
-def _compiled_reset(config: Level0Config) -> Callable[[jax.Array], tuple[Level0State, Observation, Setups]]:
-    """`reset` for `config` as one compiled program, kept by the config text and the contents of its maps (the
-    text does not name them): called eagerly, the draw dispatches a few hundred small programs, each compiled on
-    first use. A new key gives the same episodes as the eager draw."""
-    cache_key = (repr(config), _maps_fingerprint(tuple(config.maps())))
+def _compiled_reset(config: Level0Config) -> Callable[[jax.Array, MapTables], tuple[Level0State, Observation, Setups]]:
+    """`reset` for `config` as one compiled program taking the key and the maps' tables and returning the state
+    without them (`without_tables`), kept by the config text: called eagerly, the draw dispatches a few hundred
+    small programs, each compiled on first use. A new key gives the same episodes as the eager draw."""
+    cache_key = repr(config)
     kept = _RESETS.get(cache_key)
     if kept is not None:
         return kept
 
-    def draw(k: jax.Array) -> tuple[Level0State, Observation, Setups]:
-        return reset_counted(k, config)
+    def draw(k: jax.Array, tables: MapTables) -> tuple[Level0State, Observation, Setups]:
+        state, obs, setups = reset_counted(k, config, tables=tables)
+        return without_tables(state), obs, setups
 
     fn = jax.jit(draw)
     _RESETS[cache_key] = fn
@@ -1661,8 +1489,10 @@ def reset_counted(
     config: Level0Config,
     setup: Callable[[Level0State, jax.Array], Level0State] | None = None,
     valid: Callable[[Level0State], jax.Array] | None = None,
+    tables: MapTables | None = None,
 ) -> tuple[Level0State, Observation, Setups]:
-    """`reset`, with the number of setups kept and rejected per map.
+    """`reset`, with the number of setups kept and rejected per map. `tables` are the maps' tables (default:
+    `map_tables(config)`); a compiled caller passes them as an argument, so its program holds no copy of them.
 
     `setup` changes each drawn state (an exam's scenario) before it is judged. `valid` says which episodes are
     playable (default: the target is in sight for `config.min_sight_share` of the steps, or all when that is 0).
@@ -1694,7 +1524,7 @@ def reset_counted(
     for attempt, split_key in enumerate(jax.random.split(key, draws)):
         # The first draw uses `key` itself, so an episode that is valid at once is the one a single draw gives.
         k = key if attempt == 0 else split_key
-        drawn, drawn_fell = _draw(k, config, buckets, whole_ring=not defer_ring)
+        drawn, drawn_fell = _draw(k, config, buckets, whole_ring=not defer_ring, tables=tables)
         # The route check judges the drawn walk: a setup may hold a bot or target still on purpose.
         walks = route_whole(drawn) & ~within_reach(drawn.route[:, 0], drawn.goal)
         apart = _apart(drawn)
@@ -1755,21 +1585,19 @@ def _buckets(key: jax.Array, config: Level0Config) -> jax.Array:
 
 
 def _draw(
-    key: jax.Array, config: Level0Config, buckets: jax.Array, whole_ring: bool = True
+    key: jax.Array,
+    config: Level0Config,
+    buckets: jax.Array,
+    whole_ring: bool = True,
+    tables: MapTables | None = None,
 ) -> tuple[Level0State, jax.Array]:
     """`config.batch` new episodes from `key` with the range bucket of each, and which of them found no area in
-    their bucket. No validity rule. Without `whole_ring` the ring is left empty for the caller to cast."""
-    arrays = _map_arrays(config.maps(), *table_shape(config))
-    hulls = _hull_arrays(config.maps(), config.region_sources, config.honour_no_hull, config.min_hull_cells)
-    hull_heights, hull_origin = (jnp.asarray(a) for a in hullfield.pack_fields(*hulls[:3]))
-    has_hull = jnp.asarray(hulls[3])
-    routes = route_links(config.maps(), arrays[1], hulls)
-    # A route starts on a drawn terrain kind only along a link it may take.
-    arrays = (*arrays[:7], np.where(routes >= 0, arrays[7], -1).astype(arrays[7].dtype), *arrays[8:])
-    table, count_of = _edge_table(arrays[7])
-    centers, neighbors, counts, visible, bounds, sight, half_width, terrain, floors, link_floors = (
-        jnp.asarray(a) for a in arrays
-    )
+    their bucket. No validity rule. Without `whole_ring` the ring is left empty for the caller to cast. `tables`
+    are the maps' tables (default: `map_tables(config)`)."""
+    t = map_tables(config) if tables is None else tables
+    centers, neighbors, counts, visible, bounds, sight = t.centers, t.links, t.counts, t.visible, t.bounds, t.sight
+    half_width, terrain, floors, link_floors = t.half_width, t.terrain, t.floors, t.link_floors
+    hull_heights, hull_origin, has_hull = t.hull_heights, t.hull_origin, t.has_hull
     shares = jnp.asarray([config.terrain_shares.get(k, 0.0) for k in TERRAIN_KINDS], jnp.float32)
     ranges = jnp.asarray([config.knob_ranges[name] for name in KNOBS], jnp.float32)
     route_points, history = _route_points(config), _history_length(config)
@@ -1781,7 +1609,7 @@ def _draw(
         buckets,
         jnp.asarray([(low, high) for _, low, high in RANGE_BUCKETS], jnp.float32),
         centers,
-        jnp.asarray(routes),
+        t.routes,
         counts,
         ranges,
         jnp.float32(config.turn_rate),
@@ -1790,8 +1618,8 @@ def _draw(
         jnp.bool_(config.vertical_targets),
         terrain,
         shares,
-        jnp.asarray(table),
-        jnp.asarray(count_of),
+        t.edge_table,
+        t.edge_counts,
     )
     batch = config.batch
     styles, timing = target_styles.draw(jax.random.fold_in(key, STYLE_STREAM), batch)
@@ -1952,12 +1780,14 @@ __all__ = [
     "Level0Config",
     "Level0EnvError",
     "Level0State",
+    "MapTables",
     "Observation",
     "Policy",
     "Rollout",
     "Setups",
     "StepInfo",
     "StepResult",
+    "map_tables",
     "placed",
     "reset",
     "reset_counted",
@@ -1970,5 +1800,7 @@ __all__ = [
     "sight_share",
     "step",
     "teacher_view",
+    "with_tables",
     "within_reach",
+    "without_tables",
 ]
