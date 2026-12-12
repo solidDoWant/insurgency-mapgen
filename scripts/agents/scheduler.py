@@ -1362,8 +1362,32 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
         add(Job(key, "issue-worker", 5, issue_sort(n), f"ready ({tier_note}, {crit}, unblocks {deps.get(n, 0)})",
                 trigger, n, draft, claims, issue_locks(issue, cfg)))
 
+    # A running planner may still be changing the issues its trigger names (filing sub-issues, moving the
+    # status). A worker launched now would act on a stale snapshot, so it waits for the next tick after the
+    # planner exits.
+    named = planner_named_issues(state)
+    if named:
+        kept = []
+        for job in plan.jobs:
+            if job.role == "issue-worker" and job.issue in named:
+                plan.skipped.append((job.key, f"the running planner's trigger names #{job.issue}; waiting for it to exit"))
+            else:
+                kept.append(job)
+        plan.jobs = kept
+
     plan.jobs.sort(key=lambda j: (j.tier, j.sort, j.key))
     return plan
+
+
+def planner_named_issues(state: dict) -> set:
+    """Issue numbers named in the trigger reasons of the running planner job (`/issues/N` links and `#N`)."""
+    named: set = set()
+    for run in state.get("running", {}).values():
+        if run.get("key") != "planner":
+            continue
+        for reason in run.get("planner_reasons", []):
+            named |= {int(n) for n in re.findall(r"(?:/issues/|#)(\d+)", reason)}
+    return named
 
 
 def in_flight_locks(snap: Snapshot, state: dict, cfg: dict) -> dict:
