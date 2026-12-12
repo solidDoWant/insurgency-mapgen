@@ -811,6 +811,39 @@ def hull_moves(  # noqa: PLR0917
 FATAL_FALL_SPEED: Final = 720.0
 GRAVITY: Final = 800.0
 FATAL_DROP: Final = FATAL_FALL_SPEED**2 / (2 * GRAVITY)
+# The engine's fall damage (`CINSRules::FlPlayerFallDamage` at 0x239130 and `FallingDamageForSpeed` at 0x239090 of
+# the same library): the health lost on landing at speed v is `FULL_HEALTH * (v - SAFE) / (FATAL - SAFE)`, none at or
+# below the safe speed. The ConVar defaults are `mp_fall_speed_safe` "560" and `mp_fall_speed_fatal` "720"
+# (`mp_fall_damage_threshold` "0" drops no damage). A landing at the fatal speed costs a full health.
+SAFE_FALL_SPEED: Final = 560.0
+FALL_FULL_HEALTH: Final = 100.0
+
+
+def fall_damage(speed: Any) -> jax.Array:
+    """The health a player loses landing at downward `speed` (units a second), by the engine's rule."""
+    return jnp.maximum(speed - SAFE_FALL_SPEED, 0.0) * (FALL_FULL_HEALTH / (FATAL_FALL_SPEED - SAFE_FALL_SPEED))
+
+
+def fall_step(z: Any, speed: Any, floor: Any, dt: Any) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """One tick of a hull's fall: its feet at height `z`, falling at `speed` (downward, units a second, 0 on the
+    ground), with the ground `floor` under the place the move ended (the mover's height). Returns the feet height,
+    the downward speed after the tick and the speed it landed at this tick (0 if it did not land).
+
+    A hull whose floor is at most a step below stands on it. A lower floor is a fall: gravity (`GRAVITY`) adds to
+    the speed each tick, the hull drops by the distance that covers (exact for constant gravity), and it lands on
+    the tick that distance reaches the floor. The landing speed is the speed at contact, `sqrt(speed**2 + 2 *
+    GRAVITY * gap)`, so it does not depend on the length of the tick."""
+    gap = z - floor
+    falling = (speed > 0.0) | (gap > STEP_HEIGHT)
+    after = speed + GRAVITY * dt
+    drop = (speed + after) / 2.0 * dt
+    lands = falling & (drop >= gap)
+    height = jnp.where(falling & ~lands, z - drop, floor)
+    new_speed = jnp.where(falling & ~lands, after, 0.0)
+    contact = jnp.sqrt(speed * speed + 2.0 * GRAVITY * jnp.maximum(gap, 0.0))
+    return height, new_speed, jnp.where(lands, contact, 0.0)
+
+
 # Length of one stride (units) when a hull is walked along a nav link to test it: half a cell, so no wall
 # thinner than a cell is stepped over.
 STRIDE: Final = CELL / 2
@@ -928,6 +961,7 @@ def players_move(
     solid: Any,
     *,
     world: Callable[[jax.Array, jax.Array], jax.Array],
+    airborne: bool = False,
 ) -> jax.Array:
     """Where the bots of a batch of episodes (batch x bots x 3) end a step when they block their enemies, as the
     engine's players do. Bot i moves from `starts` toward `ends` with a hull of `heights` (batch x bots);
@@ -939,16 +973,25 @@ def players_move(
     into an enemy is cut first, as a wall cuts it: the whole move, else the slide along x, then along y, then a
     part of the move, else none. The world then moves the cut move, and a bot whose world move would still end in
     an enemy (a wall turned its slide into him) stays where it was. So bots that start apart never overlap.
+    With `airborne`, a bot whose world move ends more than a stair step below its start is in the air, and the
+    last pass tests it at its start height, not at the floor under it, so an enemy far below does not hold it
+    (boxes more than a player's height apart do not touch). The place returned is still the world's.
     The cost is two box tests per pair of bots and try: O(bots squared) per episode, vectorised over the batch."""
     bots = starts.shape[1]
     enemy = (teams[:, :, None] != teams[:, None, :]) & solid[:, :, None] & solid[:, None, :]
 
-    def sequential(targets: Any, tries_of: Callable[[int, Any], Any]) -> jax.Array:
+    def sequential(targets: Any, tries_of: Callable[[int, Any], Any], *, in_air: bool = False) -> jax.Array:
         placed: jax.Array = starts
+        shown: jax.Array = starts  # where the others are tested: the air height of a bot that falls
         for i in range(bots):
             tries = tries_of(i, targets)
-            ok = _clear_of(tries, starts[:, i], heights[:, i], placed, heights, enemy=enemy[:, i])
+            seen = tries
+            if in_air:
+                above = starts[:, i, None, 2] - tries[..., 2] > STEP_HEIGHT
+                seen = tries.at[..., 2].set(jnp.where(above, starts[:, i, None, 2], tries[..., 2]))
+            ok = _clear_of(seen, starts[:, i], heights[:, i], shown, heights, enemy=enemy[:, i])
             placed = placed.at[:, i].set(_first_clear(tries, ok))
+            shown = shown.at[:, i].set(_first_clear(seen, ok))
         return placed
 
     def cut(i: int, targets: Any) -> jax.Array:
@@ -963,4 +1006,4 @@ def players_move(
         return jnp.stack([targets[:, i], starts[:, i]], axis=1)
 
     moved = world(starts, sequential(ends, cut))
-    return sequential(moved, kept)
+    return sequential(moved, kept, in_air=airborne)

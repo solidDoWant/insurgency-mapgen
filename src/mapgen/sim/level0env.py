@@ -313,6 +313,10 @@ class Level0Config:
     # Let the learner and the target block each other as enemy players do (`hullfield.players_move`): neither ends a
     # step inside the other's hull. Off: they move as before, through each other, and the step is the same program.
     bot_collision: bool = False
+    # Let a bot that walks off a ledge fall over time (`hullfield.fall_step`): it drops at gravity's pace and lands
+    # some ticks later, and the health the landing costs (the engine's rule, `hullfield.fall_damage`) adds to
+    # `fall_lost`. Off: it lands in the tick it leaves the ledge, and the state, the steps and the output are as before.
+    falling: bool = False
     # A folder that keeps the sampled regions between runs (see `sample_regions`).
     region_cache: Path | None = field(default=None, compare=False, repr=False)
     _regions: dict[bool, tuple[Region, ...]] = field(default_factory=dict, init=False, compare=False, repr=False)
@@ -534,6 +538,10 @@ class Level0State(NamedTuple):
     urgency: Any = None
     # With `bot_collision` (else None): for each episode, whether its learner and target block each other.
     bot_collision: Any = None
+    # With `falling` (else None): the downward speed of each bot (learner, target) in the air, units a second, and
+    # the health its falls have cost it so far.
+    fall_speed: Any = None
+    fall_lost: Any = None
 
 
 # The fields of `Level0State` that hold one table per map, shared by every episode of the batch: an episode reads
@@ -1619,6 +1627,7 @@ def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> 
             jnp.broadcast_to(jnp.arange(bots), (batch, bots)),
             jnp.stack([state.bot_collision, state.has_target & state.bot_collision], axis=1),
             world=world,
+            airborne=state.fall_speed is not None,
         )
     else:
         result = world(starts.reshape(batch, bots, 3), ends.reshape(batch, bots, 3))
@@ -1782,6 +1791,45 @@ def _play_step(
     )
 
 
+def _falls(
+    state: Level0State, motion: _Motion, positions: jax.Array, climbs: tuple[jax.Array, jax.Array] | None
+) -> tuple[jax.Array, tuple[jax.Array, jax.Array]]:
+    """`positions` (batch x 2 x 3, where the mover and the ladders put the bots) with the bots that walked off a
+    ledge in the air (`hullfield.fall_step`), and the new fall speed and health lost of each bot.
+
+    A bot with no hull field, a parked target, a bot of an ended episode and a bot on a ladder (this step or the
+    last) is not in the air. With `bot_collision` a bot held by an enemy comes back at its start, and in the
+    air that start is not the floor: the floor is read again under the bot's place, so it keeps falling."""
+    before = jnp.stack([motion.before.position, state.motors.position[:, TARGET]], axis=1)
+    floor = positions[..., 2]
+    if state.bot_collision is not None:
+        crouched = jnp.stack([motion.applied.crouch, motion.crouch], axis=1).reshape(-1)
+        heights = jnp.where(crouched, hullfield.STANCE_HEIGHTS[1], hullfield.STANCE_HEIGHTS[0])
+        batch = positions.shape[0]
+        there = positions.reshape(-1, 3)
+        floor = hullfield.hull_moves(
+            state.hull_heights,
+            None,
+            jnp.repeat(state.map_id, 2),
+            jnp.repeat(state.hull_origin, 2, axis=0),
+            there,
+            there,
+            heights,
+            jnp.zeros(there.shape[0], jnp.bool_),
+        ).reshape(batch, 2, 3)[..., 2]
+    height, speed, landed = hullfield.fall_step(before[..., 2], state.fall_speed, floor, state.dt[:, None])
+    grounded = ~state.has_hull[:, None] | ~jnp.stack([jnp.ones_like(state.has_target), state.has_target], axis=1)
+    grounded = grounded | _over(state)[:, None]
+    if state.climb_link is not None:
+        grounded = grounded | (state.climb_link >= 0)
+        if climbs is not None:
+            grounded = grounded | (climbs[0] >= 0)
+    held = jnp.where(grounded, positions[..., 2], height)
+    speed = jnp.where(grounded, 0.0, speed)
+    landed = jnp.where(grounded, 0.0, landed)
+    return positions.at[..., 2].set(held), (speed, state.fall_lost + hullfield.fall_damage(landed))
+
+
 @jax.jit
 def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
     motion = jax.vmap(_motor_phase, in_axes=(EPISODE_AXES, 0))(state, action)
@@ -1813,6 +1861,9 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
             state, positions, heading, going
         )
         climbs = (link, time)
+    fall: tuple[jax.Array, jax.Array] | None = None
+    if state.fall_speed is not None:
+        positions, fall = _falls(state, motion, positions, climbs)
     seen = jax.lax.cond(targets, sight, lambda: jnp.zeros(positions.shape[0], jnp.bool_))
     new, obs, reward, done, info = jax.vmap(
         _step_one, in_axes=(EPISODE_AXES, 0, 0, 0, None), out_axes=(EPISODE_AXES, 0, 0, 0, 0)
@@ -1824,6 +1875,8 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
             climb_link=jnp.where(over, state.climb_link, climbs[0]),
             climb_time=jnp.where(over, state.climb_time, climbs[1]),
         )
+    if fall is not None:
+        new = new._replace(fall_speed=fall[0], fall_lost=fall[1])
     # Like the eye lines, the exposure is read for the whole batch or not at all: inside the per-episode map
     # a branch on one episode's target would run both sides.
     exposure = jax.lax.cond(
@@ -2253,6 +2306,8 @@ def _draw(
         **_climb_fields(config, t),
         urgency=_episode_urgency(config, key, batch),
         bot_collision=jnp.ones(batch, jnp.bool_) if config.bot_collision else None,
+        fall_speed=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
+        fall_lost=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
     )
     result: Level0State = jax.vmap(
         lambda s: _remember(s, None, True if whole_ring else None), in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES
