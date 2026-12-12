@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from mapgen.sim import aimstage, movementstage
+from mapgen.sim import aimstage, movementstage, positionalstage, shootstage
 from mapgen.sim.trainer import WRITER_THREAD, TrainConfig, Trainer
 
 CONFIG = TrainConfig(
@@ -81,10 +81,11 @@ def test_the_rollout_of_a_record_runs_on_the_writer_thread_in_a_training_run(tmp
     assert seen[-1] == threading.current_thread().name
 
 
-def test_aim_records_from_the_writer_thread_match_the_inline_records(tmp_path: Path) -> None:
-    run = tmp_path / "run"
-    run.mkdir()
-    env = aimstage.AimEnvironment(CONFIG)
+@pytest.mark.parametrize(
+    "stage", [aimstage.AimEnvironment, positionalstage.PositionalEnvironment, shootstage.MoveAndShootEnvironment]
+)
+def test_records_from_the_writer_thread_match_the_inline_records(stage: Any, tmp_path: Path) -> None:
+    env = stage(CONFIG)
     state = env.start(None)
     inline, queued = tmp_path / "inline", tmp_path / "queued"
     inline.mkdir()
@@ -93,4 +94,6 @@ def test_aim_records_from_the_writer_thread_match_the_inline_records(tmp_path: P
     env.trainer.background_writes = True
     env.record(state, 5, queued)
     env.trainer.flush_writes()
-    assert _files(queued) == _files(inline)
+    first = _files(inline)
+    assert len(first) == CONFIG.exam_episodes + 1
+    assert _files(queued) == first

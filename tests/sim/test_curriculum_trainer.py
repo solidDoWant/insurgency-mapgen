@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,7 @@ from mapgen.sim.curriculum_trainer import (
 )
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.heartbeat import write_bytes_atomic
+from mapgen.sim.trainer import TrainConfig, Trainer
 
 EVERY = 2
 THRESHOLD = 0.8
@@ -1205,3 +1207,53 @@ def test_a_return_that_moved_between_stages_does_not_fail_retention() -> None:
     entry = _movement_retention(_movement_exam(20, reach=0.95, time=5.0, fall=0.02, ret=-50.0))
     assert entry["retained"] is True
     assert all(r["metric"] != "return" for r in entry["rules"])
+
+
+@dataclass
+class SlowRecord(Synthetic):
+    """A stage whose record plays a slow rollout on the trainer's writer thread, as the stages with their own do."""
+
+    trainer: Trainer | None = None
+    done: list[int] = field(default_factory=list)
+    reads: list[bool] = field(default_factory=list)
+
+    def record(self, state: Any, step: int, run_dir: Path) -> None:
+        assert self.trainer is not None
+
+        def play() -> Any:
+            time.sleep(0.3)
+            self.reads.append("exam" in aimexam._RESETS)
+            self.done.append(step)
+            raise _Interrupted
+
+        self.trainer.write_records(run_dir, step, play)
+
+
+def _slow_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **options: Any
+) -> tuple[SlowRecord, CurriculumTrainer, Trainer]:
+    monkeypatch.setattr(aimexam, "_RESETS", {"exam": object()})
+    trainer = Trainer(tmp_path, TrainConfig(hidden=8, rollout_episodes=8, exam_episodes=4, episode_seconds=1.0))
+    env = SlowRecord([0.1] * 8, trainer=trainer)
+    run = CurriculumTrainer(
+        tmp_path, {"one": env}, stages=(_stage("one", cap=8 * EVERY),), checkpoint_every=EVERY, **options
+    )
+    return env, run, trainer
+
+
+def test_a_stop_waits_for_the_record_the_last_checkpoint_queued(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env, run, _ = _slow_run(tmp_path, monkeypatch, stop_after_checkpoints=1)
+    with pytest.raises(_Interrupted):
+        run.run()
+    assert env.done == [EVERY]
+
+
+def test_exam_programs_are_not_dropped_while_a_record_rollout_may_read_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env, run, _ = _slow_run(tmp_path, monkeypatch, stop_after_checkpoints=1, free_exam_programs=True)
+    with pytest.raises(_Interrupted):
+        run.run()
+    assert env.reads == [True]
