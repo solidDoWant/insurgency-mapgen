@@ -46,9 +46,9 @@ expected_mib() {
 	sim-2) echo 2688 ;;
 	sim-slow) echo 3136 ;;
 	unit) echo 2304 ;;
-	# The curriculum command test peaked at 2,988 MiB in one process with the CI malloc and thread settings; plus
-	# the pytest controller.
-	sim-slow-2) echo 3328 ;;
+	# Took the curriculum command tests from sim-pipeline: plans sim-pipeline's peak until a master run measures it
+	# (one local peak of 2,988 MiB left too little headroom).
+	sim-slow-2) echo 4736 ;;
 	solve) echo 768 ;;
 	*) echo 0 ;;
 	esac
