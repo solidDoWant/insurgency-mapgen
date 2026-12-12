@@ -1444,14 +1444,14 @@ def _over(state: Level0State) -> jax.Array:
 
 
 def _step_one(
-    state: Level0State, motion: _Motion, positions: jax.Array, seen: jax.Array
+    state: Level0State, motion: _Motion, positions: jax.Array, seen: jax.Array, targets: jax.Array
 ) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
     """One step of an episode, whose bots the motor moved as `motion` and the mover put at `positions` (learner,
     target), where the learner sees the target when `seen`. An episode that ends at its goal (a goal reward and
     `Level0Config.end_at_goal`) ends the step the bot first reaches the goal: it is `done` from then on, the bot
     stays where it stopped and nothing more is paid."""
     over = _over(state)
-    new, obs, reward, done, info = _play_step(state, motion, positions, seen)
+    new, obs, reward, done, info = _play_step(state, motion, positions, seen, targets)
     held = state._replace(step=new.step, time=new.time)
     kept = {
         name: jax.tree.map(
@@ -1613,7 +1613,7 @@ def _time_weight(state: Level0State) -> Any:
 
 
 def _play_step(
-    state: Level0State, motion: _Motion, positions: jax.Array, seen: jax.Array
+    state: Level0State, motion: _Motion, positions: jax.Array, seen: jax.Array, targets: jax.Array
 ) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
     key, history, applied, lag, before, learner, target, _, style = motion
     now = state.time
@@ -1677,9 +1677,14 @@ def _play_step(
     # in the hull field, whatever the stance switches, so a bot behind cover in a seen area is not exposed.
     up = jnp.array([0.0, 0.0, 1.0])
     grid = (state.hull_heights, None, state.hull_origin, state.map_id)
-    exposed = exposed & (
-        sight_clear(grid, target.position + up * EYE_HEIGHT, head + up * eye_height(learner)) | ~state.has_hull
+    # `targets` is the batch-wide flag (not mapped by the episode map), so the branch stays a real branch and a
+    # step with no target in any episode traces no eye line.
+    target_clear = jax.lax.cond(
+        targets,
+        lambda: sight_clear(grid, target.position + up * EYE_HEIGHT, head + up * eye_height(learner)),
+        lambda: jnp.zeros((), jnp.bool_),
     )
+    exposed = exposed & (target_clear | ~state.has_hull)
     # The hit term pays the hit count; with target health it pays the health removed, as a share of a full health.
     paid = hit.astype(jnp.float32) if target_health is None else removed / bullet_damage.FULL_HEALTH
     reward = (
@@ -1771,8 +1776,8 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
         climbs = (link, time)
     seen = jax.lax.cond(targets, sight, lambda: jnp.zeros(positions.shape[0], jnp.bool_))
     new, obs, reward, done, info = jax.vmap(
-        _step_one, in_axes=(EPISODE_AXES, 0, 0, 0), out_axes=(EPISODE_AXES, 0, 0, 0, 0)
-    )(state, motion, positions, seen)
+        _step_one, in_axes=(EPISODE_AXES, 0, 0, 0, None), out_axes=(EPISODE_AXES, 0, 0, 0, 0)
+    )(state, motion, positions, seen, targets)
     if climbs is not None:
         # An episode that has ended keeps its bots as they were, on a ladder or not.
         over = _over(state)[:, None]
