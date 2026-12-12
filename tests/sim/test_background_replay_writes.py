@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from mapgen.sim import movementstage
-from mapgen.sim.trainer import TrainConfig
+from mapgen.sim import aimstage, movementstage
+from mapgen.sim.trainer import WRITER_THREAD, TrainConfig, Trainer
 
 CONFIG = TrainConfig(
     hidden=8, rollout_episodes=8, exam_episodes=4, episode_seconds=2.0, bc_steps=1, ppo_iterations=2, ppo_epochs=1
@@ -58,3 +59,38 @@ def test_a_failed_background_write_is_raised_by_the_flush(played: tuple[Any, Any
     finally:
         env.trainer.background_writes = False
         env.trainer.flush_writes()
+
+
+def test_the_rollout_of_a_record_runs_on_the_writer_thread_in_a_training_run(tmp_path: Path) -> None:
+    trainer = Trainer(tmp_path, CONFIG)
+    seen: list[str] = []
+
+    def play() -> Any:
+        seen.append(threading.current_thread().name)
+        raise RuntimeError("stop here")
+
+    trainer.background_writes = True
+    trainer.write_records(tmp_path, 3, play)
+    with pytest.raises(RuntimeError, match="stop here"):
+        trainer.flush_writes()
+    assert len(seen) == 1
+    assert seen[0].startswith(WRITER_THREAD)
+    trainer.background_writes = False
+    with pytest.raises(RuntimeError, match="stop here"):
+        trainer.write_records(tmp_path, 3, play)
+    assert seen[-1] == threading.current_thread().name
+
+
+def test_aim_records_from_the_writer_thread_match_the_inline_records(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    run.mkdir()
+    env = aimstage.AimEnvironment(CONFIG)
+    state = env.start(None)
+    inline, queued = tmp_path / "inline", tmp_path / "queued"
+    inline.mkdir()
+    queued.mkdir()
+    env.record(state, 5, inline)
+    env.trainer.background_writes = True
+    env.record(state, 5, queued)
+    env.trainer.flush_writes()
+    assert _files(queued) == _files(inline)

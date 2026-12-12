@@ -29,7 +29,6 @@ from mapgen.sim.level0env import Level0Config, Level0State, Observation, scripte
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.rehearsal import Rehearsing, ppo_on_mix
 from mapgen.sim.trainer import (
-    REPLAY_DIR,
     TrainConfig,
     Trainer,
     _State,
@@ -154,12 +153,8 @@ class MoveAndShootEnvironment(Rehearsing):
     def record(self, state: _State, step: int, run_dir: Path) -> None:
         """The replay and light records of the training-map exam: the greedy policy."""
         env = replace(self.train_config, batch=self.config.exam_episodes, holdout=False)
-        played = level0env.rollout(jax.random.key(self.config.exam_seed), env, self._policy(state))
-        at = _State(state.params, state.opt_state, step)
-        self.trainer.run_dir = run_dir
-        (run_dir / REPLAY_DIR).mkdir(exist_ok=True)
-        self.trainer._write_replay(at, played)
-        self.trainer._write_light(at, played)
+        seed, policy = self.config.exam_seed, self._policy(state)
+        self.trainer.write_records(run_dir, step, lambda: level0env.rollout(jax.random.key(seed), env, policy))
 
     def _score(self, policy: Any, holdout: bool, seed: int) -> dict[str, float]:
         c = self.config
