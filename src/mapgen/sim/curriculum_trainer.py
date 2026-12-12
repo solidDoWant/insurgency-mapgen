@@ -71,7 +71,7 @@ from pathlib import Path
 from typing import Any, Final, Protocol
 
 from mapgen.analyze.output import dumps
-from mapgen.memory import process_memory_bytes
+from mapgen.memory import device_memory_stats, process_memory_bytes
 from mapgen.sim import setuptiming
 from mapgen.sim.curriculum import (
     CURRICULUM,
@@ -82,6 +82,7 @@ from mapgen.sim.curriculum import (
     noise_band,
 )
 from mapgen.sim.heartbeat import Heartbeat, write_bytes_atomic
+from mapgen.sim.jaxcache import compiles_so_far
 from mapgen.sim.trainer import TIMING_NAME, device_usage, release_compiled_memory, write_log_line
 
 CURRICULUM_NAME: Final = "curriculum.json"
@@ -450,6 +451,7 @@ class CurriculumTrainer:
         if self._samples:
             timing["samples_per_second"] = round(self._samples / max(time.monotonic() - self._since, 1e-9), 1)
         write_log_line(self.run_dir, line, timing)
+        self._log_memory(decl, step, "step")
         if self.heartbeat is not None:
             self.heartbeat.update(phase, step)
         self._samples, self._since = 0, time.monotonic()
@@ -465,9 +467,18 @@ class CurriculumTrainer:
             out.write(json.dumps(line, sort_keys=True) + "\n")
 
     def _log_memory(self, decl: StageDeclaration, step: int, part: str) -> None:
-        """Append the process's resident memory at `part` of a stage's start (one `memory` line of `timing.jsonl`),
-        when the run logs steps. The readers of the logged steps skip it."""
-        self._log_timing(decl, step, "memory", part=part, **process_memory_bytes())
+        """Append the process's resident memory at `part` of a stage (one `memory` line of `timing.jsonl`) with the
+        compiles so far and the device's memory counters, when the run logs steps. Part `step` is written at every
+        logged step, to show where memory grows. The readers of the logged steps skip it."""
+        self._log_timing(
+            decl,
+            step,
+            "memory",
+            part=part,
+            **process_memory_bytes(),
+            compiles_total=compiles_so_far(),
+            **device_memory_stats(),
+        )
 
     def _log_setup(self, decl: StageDeclaration, step: int, seconds: float) -> None:
         """Append the parts of the setup (`mapgen.sim.setuptiming`) as `setup` lines with a `part` key to
