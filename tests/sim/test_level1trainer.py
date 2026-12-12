@@ -19,12 +19,15 @@ from mapgen.sim import explosives
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.league import LeagueConfig
 from mapgen.sim.level1areanet import AreaNet
-from mapgen.sim.level1env import Level1Config
-from mapgen.sim.level1exam import play_cell, scripted_benchmark
+from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env, Level1Episode
+from mapgen.sim.level1exam import Task, play_cell, scripted_benchmark, skill_knobs
+from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.level1trainer import (
     Batch,
+    Demonstrator,
     Level1TrainConfig,
     Level1TrainError,
+    Rewards,
     Step,
     _flatten,
     _pad,
@@ -34,6 +37,7 @@ from mapgen.sim.level1trainer import (
     _update,
     load_params,
     param_bytes,
+    play_recorded,
     policy_factory,
     train,
     warm_start_ready,
@@ -420,3 +424,92 @@ def test_the_jitted_learner_plays_the_same_games_as_the_eager_one(runs: tuple[Pa
         eager = cell()
     assert jitted["games"] == 4.0
     assert jitted == eager
+
+
+def test_each_update_reports_the_distinct_setups_of_its_pairs(runs: tuple[Path, Path]) -> None:
+    updates = [x for x in _lines(runs[0]) if x["phase"] == "ppo"]
+    assert len(updates) == CONFIG.iterations
+    assert {x["setups"] for x in updates} == {CONFIG.episodes_per_iteration // 2}
+
+
+@pytest.mark.parametrize("games", [1, 3, 0])
+def test_an_odd_or_empty_number_of_games_per_iteration_is_refused(games: int) -> None:
+    with pytest.raises(Level1TrainError, match="even"):
+        replace(CONFIG, episodes_per_iteration=games)
+
+
+def test_a_swapped_game_records_the_learner_in_the_second_seat() -> None:
+    seats: list[tuple[str, Task]] = []
+
+    def learner(env: Level1Env, task: Task) -> Demonstrator:
+        seats.append(("learner", task))
+        return Demonstrator(env, task)
+
+    def other(env: Level1Env, task: Task) -> Level1Policy:
+        seats.append(("other", task))
+        return ScriptedLevel1Policy(env, task.area)
+
+    sim = _sim()
+    area = min(a.id for a in sim.areas)
+    tasks = (Task("take", area), Task("hold", area))
+    episode = Level1Episode(skill_knobs("mid", 1, 0) + skill_knobs("mid", 1, 1), ROUND_SERVER)
+    out = {
+        swapped: play_recorded(sim, LEVEL1, learner, other, tasks, episode, 5, _tables(), Rewards(), swapped)
+        for swapped in (False, True)
+    }
+    assert seats == [("learner", tasks[0]), ("other", tasks[1]), ("other", tasks[0]), ("learner", tasks[1])]
+    for score, _kills, _deaths, steps, reward, _ends in out.values():
+        assert np.isin(score, (0.0, 0.5, 1.0)).all()
+        assert any(s.valid.any() for s in steps)
+        # The time term is paid to the learner's living bots in either seat.
+        assert (reward[0] != 0.0).all()
+
+
+class _Probe(Demonstrator):
+    """The scripted learner that also checks each observation it is given is its own team's."""
+
+    seat = LEARNER_TEAM
+    mismatches = 0
+    calls = 0
+
+    def __call__(self, obs: Any) -> Any:
+        _Probe.calls += 1
+        theirs = self.env.observation(self.seat)
+        if not np.array_equal(np.asarray(obs.area_features), np.asarray(theirs.area_features)):
+            _Probe.mismatches += 1
+        return super().__call__(obs)
+
+    def __init__(self, env: Level1Env, task: Task) -> None:
+        super().__init__(env, task)
+        self.env = env
+
+
+def test_a_learner_in_either_seat_is_scored_and_paid_for_its_own_side() -> None:
+    """The same world is played twice with the same scripted play: the learner in the second seat (swapped), then in
+    the first. Every figure of one game is the other's mirror, and the first seat's bots are the stronger."""
+    sim = _sim()
+    area = min(a.id for a in sim.areas)
+    tasks = (Task("take", area), Task("hold", area))
+    episode = Level1Episode(skill_knobs("high", 1, 0) + skill_knobs("low", 1, 1), ROUND_SERVER)
+    config = replace(LEVEL1, rounds=4, episode_seconds=20.0)
+    kills_only = Rewards(dealt=1.0, taken=0.0, teammates=0.0, goal=0.0, time=0.0)
+
+    def other(env: Level1Env, task: Task) -> Level1Policy:
+        return ScriptedLevel1Policy(env, task.area)
+
+    games = {}
+    for swapped in (True, False):
+        _Probe.seat, _Probe.mismatches, _Probe.calls = (OPPONENT_TEAM if swapped else LEARNER_TEAM), 0, 0
+        games[swapped] = play_recorded(sim, config, _Probe, other, tasks, episode, 5, _tables(), kills_only, swapped)
+        assert _Probe.calls > 1
+        assert _Probe.mismatches == 0, "the learner must be shown its own team's view"
+    (score2, kills2, deaths2, _, reward2, _), (score1, kills1, deaths1, _, reward1, _) = games[True], games[False]
+    # Not a draw: the stronger first seat wins and kills more.
+    assert kills1.sum() > kills2.sum()
+    assert (score1 != 0.5).any()
+    np.testing.assert_array_equal(score2, 1.0 - score1)
+    np.testing.assert_array_equal(kills2, deaths1)
+    np.testing.assert_array_equal(deaths2, kills1)
+    # With only the kill term paying, a round's reward is that learner's own kills.
+    np.testing.assert_allclose(reward1.sum(axis=(0, 2)), kills1)
+    np.testing.assert_allclose(reward2.sum(axis=(0, 2)), kills2)

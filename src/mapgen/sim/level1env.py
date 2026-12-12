@@ -1014,8 +1014,11 @@ class Level1Env:
                 new = np.clip(new, 0.0, 1.0)
             own[f"state.{team}.{k}"] = new.astype(leaf.dtype)
 
-    def step(self, action: Action | None = None, opponent_action: Action | None = None) -> StepInfo:
-        """Set the goals (when given) and play one decision step (10 Hz) of level 1 and level 0."""
+    def step(
+        self, action: Action | None = None, opponent_action: Action | None = None, report: int = LEARNER_TEAM
+    ) -> StepInfo:
+        """Set the goals (when given) and play one decision step (10 Hz) of level 1 and level 0. The returned
+        `StepInfo` is from the view of the team `report` (a seat-swapped learner reports for the opponents' team)."""
         if action is not None:
             self.set_action(action)
         if opponent_action is not None:
@@ -1034,16 +1037,17 @@ class Level1Env:
             self._credit_tick(credit, kills, mates)
         self._record()
         died = alive & ~np.asarray(self.batch.state["alive"])
-        mine = self.batch.team == LEARNER_TEAM
-        learner_died = died[:, self._players]
+        mine = self.batch.team == report
+        players = self._players if report == LEARNER_TEAM else np.flatnonzero(mine)
+        learner_died = died[:, players]
         # A death takes the health the bot had left, so a bot hit for 60 and then killed loses 100 in all.
-        drop = np.maximum(health - np.asarray(self.batch.state["health"]), 0.0)[:, self._players]
+        drop = np.maximum(health - np.asarray(self.batch.state["health"]), 0.0)[:, players]
         return StepInfo(
-            dealt=(credit[0][:, self._players] * FULL_HEALTH).astype(np.float32),
-            taken=np.where(learner_died, health[:, self._players], drop).astype(np.float32),
-            to_teammates=(credit[1][:, self._players] * FULL_HEALTH).astype(np.float32),
+            dealt=(credit[0][:, players] * FULL_HEALTH).astype(np.float32),
+            taken=np.where(learner_died, health[:, players], drop).astype(np.float32),
+            to_teammates=(credit[1][:, players] * FULL_HEALTH).astype(np.float32),
             died=learner_died,
-            alive=alive[:, self._players],
+            alive=alive[:, players],
             kills=died[:, ~mine].sum(axis=1).astype(np.int32),
             deaths=died[:, mine].sum(axis=1).astype(np.int32),
             done=np.asarray(self.batch.round_over).copy(),
