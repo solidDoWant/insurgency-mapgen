@@ -10,10 +10,11 @@ Start a training run with `trainer/run.sh RUN_DIR/config.yaml`. The script resta
 | --- | --- | --- |
 | 0 | The run finished, or it stopped on request. | Exits 0. |
 | 2 | The config or an input is wrong. Running again fails the same way. | Exits 2. No restart. |
+| 126, 127 | The command cannot run. Running again fails the same way. | Exits with that code. No restart. |
 | 130, 143 | A signal (SIGINT, SIGTERM) stopped the trainer. | Treats it as a deliberate stop. Exits 0. No restart. |
 | Any other | A crash, for example a GPU out-of-memory. | Restarts, unless a limit is reached. |
 
-To stop a run, send SIGTERM to `run.sh`. It passes the signal to the trainer, and the trainer stops with a checkpoint. No new trainer starts after the signal, also not during the wait before a restart.
+To stop a run, send SIGTERM to `run.sh`. It passes the signal to the trainer, and the trainer stops with a checkpoint. If the trainer then exits with a failure code, the script exits with that code. No new trainer starts after the signal, also not during the wait before a restart.
 
 ## Limits
 
