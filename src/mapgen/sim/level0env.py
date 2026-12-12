@@ -215,6 +215,9 @@ class Level0Config:
     # A batch that mixes stages gives every part the largest sizes, so the parts stack and share their tables.
     min_areas: int | None = None
     min_degree: int | None = None
+    # Pad the hull field tables to at least this many cells along x and y (None: the maps' own most), so a batch that
+    # mixes stages, whose regions share a name but not their areas, stacks.
+    min_hull_cells: tuple[int, int] | None = None
     # The learner's gun (`mapgen.sim.level0guns`): `off` (firing is free), `aim` (the weapon's fire cycle, unlimited
     # rounds) or `full` (magazines, reloads asked for by the bot, its own round estimate in the observation).
     # `weapon` names the row of `mapgen.sim.guns.GUNS`; `gun` replaces that row.
@@ -543,6 +546,12 @@ def table_shape(config: Level0Config) -> tuple[int, int]:
     return areas, degree
 
 
+def hull_cells(config: Level0Config) -> tuple[int, int]:
+    """The cells along x and y each map's hull field of the configuration is padded to."""
+    floors = _hull_arrays(config.maps(), config.region_sources, config.honour_no_hull, config.min_hull_cells)[0]
+    return floors.shape[1], floors.shape[2]
+
+
 def _map_arrays(maps: tuple[MicroMap | Region, ...], areas: int, degree: int) -> tuple[np.ndarray, ...]:
     centers = np.zeros((len(maps), areas, 3), np.float32)
     neighbors = np.full((len(maps), areas, degree), -1, np.int32)
@@ -600,7 +609,10 @@ def _triangles(map_name: str, mesh: CollisionMesh, honour_no_hull: bool = False)
 
 
 def _hull_arrays(
-    maps: tuple[MicroMap | Region, ...], sources: Mapping[str, RegionSource] | None, honour_no_hull: bool = False
+    maps: tuple[MicroMap | Region, ...],
+    sources: Mapping[str, RegionSource] | None,
+    honour_no_hull: bool = False,
+    min_cells: tuple[int, int] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """For each map, its hull field padded to the largest (floors -inf past its end), its corner, and whether
     it has one: a region whose source has a collision mesh does, a micro-map does not."""
@@ -622,6 +634,8 @@ def _hull_arrays(
         fields.append(_FIELDS[m.name, m.area_ids, honour_no_hull])
     nx = max([f.floors.shape[0] for f in fields if f is not None], default=1)
     ny = max([f.floors.shape[1] for f in fields if f is not None], default=1)
+    if min_cells is not None:
+        nx, ny = max(nx, min_cells[0]), max(ny, min_cells[1])
     floors = np.full((len(maps), nx, ny, hullfield.LAYERS), -np.inf, np.float32)
     free = np.zeros((len(maps), nx, ny, hullfield.LAYERS), np.float32)
     origin = np.zeros((len(maps), 2), np.float32)
@@ -1725,7 +1739,7 @@ def _draw(
     """`config.batch` new episodes from `key` with the range bucket of each, and which of them found no area in
     their bucket. No validity rule. Without `whole_ring` the ring is left empty for the caller to cast."""
     arrays = _map_arrays(config.maps(), *table_shape(config))
-    hulls = _hull_arrays(config.maps(), config.region_sources, config.honour_no_hull)
+    hulls = _hull_arrays(config.maps(), config.region_sources, config.honour_no_hull, config.min_hull_cells)
     hull_heights, hull_origin = (jnp.asarray(a) for a in hullfield.pack_fields(*hulls[:3]))
     has_hull = jnp.asarray(hulls[3])
     routes = route_links(config.maps(), arrays[1], hulls)
