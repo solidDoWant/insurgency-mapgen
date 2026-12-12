@@ -350,7 +350,7 @@
     ["a", "b"].forEach(function (side) {
       var ep = views[side].ep;
       if (!ep) { return; }
-      [ep.bot, ep.target, ep.route].forEach(function (track) {
+      [ep.bot, ep.target, ep.route, ep.goal ? [ep.goal] : []].forEach(function (track) {
         track.forEach(function (p) { xs.push(p[0]); ys.push(p[1]); });
       });
       var ground = groundOf(views[side]);
@@ -622,7 +622,8 @@
       var target = hasTarget ? to(v.ep.target[i]) : bot;
       var start = to(v.ep.bot[0]);
       dot(g, start, "#1a8a3a", 11, true);
-      var goal = v.ep.route.length ? to(v.ep.route[v.ep.route.length - 1]) : null;
+      var goalAt = v.ep.goal || (v.ep.route.length ? v.ep.route[v.ep.route.length - 1] : null);
+      var goal = goalAt ? to(goalAt) : null;
       if (goal) {
         g.fillStyle = "#7b3fa0"; g.beginPath();
         g.moveTo(goal[0], goal[1] - 11); g.lineTo(goal[0] + 11, goal[1]);
@@ -659,7 +660,7 @@
         { p: bot, text: "Bot 0 (learner): click to inspect it" }
       ].concat(hasTarget ? [{ p: target, text: "Target: click to inspect it" }] : []).concat([
         { p: start, text: "Start: where the bot began" }
-      ]).concat(goal ? [{ p: goal, text: "Goal: the end of the scripted path" }] : []);
+      ]).concat(goal ? [{ p: goal, text: v.ep.goal ? "Goal: the point the route is scored to" : "Goal: end of the drawn route (goal not recorded)" }] : []);
     });
     scrub.value = String(Math.floor(state.frame));
     var dtNow = (views.a.ck || views.b.ck || { dt: 0.1 }).dt;
