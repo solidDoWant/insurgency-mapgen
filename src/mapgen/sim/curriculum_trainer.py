@@ -480,6 +480,10 @@ class CurriculumTrainer:
             self.heartbeat.update(phase, step)
         self._samples, self._since = 0, time.monotonic()
 
+    def _phase(self, decl: StageDeclaration, phase: str, step: int, part: str | None = None) -> None:
+        if self.heartbeat is not None:
+            self.heartbeat.set_phase(decl.name, phase, step, part)
+
     def _log_timing(self, decl: StageDeclaration, step: int, phase: str, **parts: float | str) -> None:
         """Append the seconds of each part of a checkpoint (`phase` "checkpoint") or of the steps right after it
         (`after_checkpoint`) to `timing.jsonl`, when the run logs steps. The readers of the logged steps skip them."""
@@ -617,6 +621,34 @@ class CurriculumTrainer:
                 "episodes": dict(zip((n for n, _ in earlier), counts, strict=True)),
             }
 
+    def _set_up(
+        self,
+        decl: StageDeclaration,
+        env: StageEnvironment,
+        start: bytes | None,
+        step: int,
+        *,
+        origin: int | None,
+        begun: int | None,
+    ) -> tuple[Any, list[dict[str, Any]], dict[str, Any], int]:
+        """The stage's setup, with each finished part written to the run's timing file and shown as the phase."""
+        self._phase(decl, "setup", step)
+
+        def shown(part: str) -> None:
+            self._phase(decl, "setup", step, part)
+
+        setuptiming.listeners.append(shown)
+        try:
+            # Each part of the setup (a map's hull links) is written when it ends, so a stopped setup still shows it.
+            with setuptiming.written_to(self.run_dir / TIMING_NAME, phase="setup", stage=decl.name, step=step):
+                state, exams, entry, local = self._begin(decl, env, start, step, origin=origin, begun=begun)
+                self._log_memory(decl, step, "after_start")
+                self._rehearse(decl, env, entry)
+        finally:
+            setuptiming.listeners.remove(shown)
+        self._phase(decl, "training", step)
+        return state, exams, entry, local
+
     def _train(
         self,
         decl: StageDeclaration,
@@ -630,11 +662,7 @@ class CurriculumTrainer:
         """Train a stage from `start`; `begun` is the step the stage began at when this call resumes it."""
         began = time.monotonic()
         self._log_memory(decl, step, "stage_start")
-        # Each part of the setup (a map's hull links) is written when it ends, so a stopped setup still shows it.
-        with setuptiming.written_to(self.run_dir / TIMING_NAME, phase="setup", stage=decl.name, step=step):
-            state, exams, entry, local = self._begin(decl, env, start, step, origin=origin, begun=begun)
-            self._log_memory(decl, step, "after_start")
-            self._rehearse(decl, env, entry)
+        state, exams, entry, local = self._set_up(decl, env, start, step, origin=origin, begun=begun)
         self._log_setup(decl, step, time.monotonic() - began)
         after_checkpoint = False
         first_step = True
@@ -657,12 +685,14 @@ class CurriculumTrainer:
                 self._log_between(decl, env, step, local)
                 continue
             parts: dict[str, float] = {}
+            self._phase(decl, "exam", step)
             exam = self._checkpoint(decl, env, state, step, local, parts=parts)
             # Which rule an exam fails, with the learner's value, the benchmark's and the noise band.
             exam["rule_results"] = decl.rule_results(exam, exams[0] if exams else exam)
             exams.append(exam)
             self.exams.append(exam)
             if len(exams) % self.retest_every == 0:
+                self._phase(decl, "retention", step)
                 with _timed(parts, "retention_seconds"):
                     self._retest(decl, step)
             with _timed(parts, "retention_seconds"):
@@ -674,6 +704,7 @@ class CurriculumTrainer:
             with _timed(parts, "write_seconds"):
                 self._write(decl.name, step)
             self._log_timing(decl, step, "checkpoint", **parts)
+            self._phase(decl, "training", step)
             self._free_after_checkpoint(exams)
             if done:
                 return self._ended(env, result, step)
