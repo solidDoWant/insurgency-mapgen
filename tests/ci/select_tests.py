@@ -192,8 +192,14 @@ def stage_tests(stage: str) -> set[str]:
         "sim-3": ["SIM_3_TESTS"],
         "sim-4": ["SIM_4_TESTS"],
         "sim-5": ["SIM_5_TESTS"],
+        "sim-6": ["SIM_6_TESTS"],
+        "sim-7": ["SIM_7_TESTS"],
+        "sim-8": ["SIM_8_TESTS"],
+        "sim-9": ["SIM_9_TESTS"],
+        "sim-10": ["SIM_10_TESTS"],
         "sim-slow": ["SIM_SLOW_1_TESTS"],
         "sim-slow-2": ["SIM_SLOW_2_TESTS"],
+        "sim-slow-3": ["SIM_SLOW_3_TESTS"],
         "sim-pipeline": ["SIM_PIPELINE_TESTS", "SMOKE_TESTS"],
         "solve": ["SOLVE_TESTS"],
     }
@@ -206,9 +212,7 @@ def _in_stage(file: str, stage: str) -> bool:
 
     if stage != "sim":
         return listed(stage_tests(stage))
-    others = set().union(
-        *(stage_tests(s) for s in ("sim-2", "sim-3", "sim-4", "sim-5", "sim-slow", "sim-slow-2", "sim-pipeline"))
-    )
+    others = set().union(*(stage_tests(s) for s in SPLIT_STAGES if s not in {"sim", "solve"}))
     others |= set(sc.makefile_tests("UNIT_TESTS_IN_SPLIT_DIRS"))
     return listed(set(sc.makefile_tests("SIM_TESTS"))) and not listed(others)
 
@@ -226,7 +230,23 @@ def master_selection(stage: str, changed: list[str]) -> list[str] | None:
     return sorted(f for f in reached_tests(changed) if _in_stage(f, stage))
 
 
-SPLIT_STAGES = ("sim", "sim-2", "sim-3", "sim-4", "sim-5", "sim-slow", "sim-slow-2", "sim-pipeline", "solve")
+SPLIT_STAGES = (
+    "sim",
+    "sim-2",
+    "sim-3",
+    "sim-4",
+    "sim-5",
+    "sim-6",
+    "sim-7",
+    "sim-8",
+    "sim-9",
+    "sim-10",
+    "sim-slow",
+    "sim-slow-2",
+    "sim-slow-3",
+    "sim-pipeline",
+    "solve",
+)
 # A pull request spends about this long on its split-stage test files (the target of the pull request run).
 PR_SECONDS = 480
 # The cost of a file with no measured time: its number of test functions times this. A heavy JAX file

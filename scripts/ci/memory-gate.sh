@@ -35,7 +35,14 @@ expected_mib() {
 	sim-4) echo 5376 ;;
 	sim) echo 2816 ;;
 	sim-5) echo 2624 ;;
-	sim-3) echo 3072 ;;
+	# A stage that was split off another, or took files from one, plans the highest peak of the stages its
+	# files came from until a master run measures its own.
+	sim-10) echo 4736 ;;
+	sim-6) echo 2816 ;;
+	sim-3 | sim-7) echo 3136 ;;
+	sim-8) echo 3072 ;;
+	sim-9) echo 2688 ;;
+	sim-slow-3) echo 3008 ;;
 	sim-2) echo 2688 ;;
 	sim-slow) echo 3136 ;;
 	unit) echo 2304 ;;

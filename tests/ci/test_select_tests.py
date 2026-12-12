@@ -123,7 +123,7 @@ def test_a_deleted_module_selects_the_test_that_names_it() -> None:
 
 
 def test_a_docs_change_runs_no_simulator_or_solver_stage_on_master() -> None:
-    for stage in ("sim", "sim-2", "sim-3", "sim-4", "sim-5", "sim-slow", "sim-slow-2", "sim-pipeline", "solve"):
+    for stage in st.SPLIT_STAGES:
         assert st.master_selection(stage, ["docs/user/loop.md", "SPEC.md"]) == []
 
 
@@ -198,7 +198,7 @@ def test_a_pull_request_runs_a_split_stage_test_only_in_its_own_stage() -> None:
 
 
 def test_a_pull_request_runs_no_split_stage_test_when_none_reaches_the_change() -> None:
-    for stage in ("sim", "sim-2", "sim-3", "sim-4", "sim-5", "sim-slow", "sim-slow-2", "sim-pipeline", "solve"):
+    for stage in st.SPLIT_STAGES:
         assert st.pull_request_selection(stage, ["docs/user/loop.md", "SPEC.md"]) == []
         assert st.pull_request_selection(stage, ["ci.yaml", "Makefile"]) == []
 
