@@ -67,6 +67,7 @@ LEVEL0: Final[dict[str, Source]] = {
     "reloading": OWN,
     "shot_wait": OWN,
     "magazines": OWN,
+    "weapon_wait": OWN,
 }
 
 LEVEL1: Final[dict[str, Source]] = {

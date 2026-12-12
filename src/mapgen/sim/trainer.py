@@ -92,6 +92,7 @@ from mapgen.sim.jaxmotor import (
     NO_PRIMITIVE,
     PEEK,
     PIE_CORNER,
+    RAISE_SECONDS,
     IntentArrays,
     idle_intents,
 )
@@ -136,6 +137,8 @@ FEATURES: Final = 3 * 3 + 5 + len(level0env.KNOBS) + 3 + 2 + 3 + 2
 # The extra inputs of `TrainConfig.senses`: speed, on-ground flag, target exposure, the last choice bits and the
 # gun (rounds, reloading, magazines, time to the next shot).
 SENSE_FEATURES: Final = 1 + 1 + 1 + 4 + 4
+# The extra inputs of `TrainConfig.weapon_lowering`: the weapon is lowered, and the seconds until it is ready.
+WEAPON_FEATURES: Final = 2
 # The gun inputs' scales: rounds, spare magazines and seconds of wait (a longer wait reads the same).
 AMMO_SCALE: Final = 30.0
 MAGAZINE_SCALE: Final = 8.0
@@ -146,9 +149,9 @@ SHOT_WAIT_CAP: Final = 4.0
 SHUFFLE_STREAM = 1
 
 
-def feature_count(senses: bool = False) -> int:
-    """The width of `features(obs, senses)`."""
-    return FEATURES + (SENSE_FEATURES if senses else 0)
+def feature_count(senses: bool = False, weapon_lowering: bool = False) -> int:
+    """The width of `features(obs, senses)` of an observation with the weapon inputs when `weapon_lowering`."""
+    return FEATURES + (SENSE_FEATURES if senses else 0) + (WEAPON_FEATURES if weapon_lowering else 0)
 
 
 MOVE: Final = 3
@@ -309,6 +312,10 @@ class TrainConfig(BaseModel):
     guns: Literal["off", "aim", "full"] = "off"
     # Let the bot lean (`Level0Config.lean`): the network gets the `LEAN_CHOICES` more choices. Off by default.
     lean: bool = False
+    # Model the forced weapon lowering (`Level0Config.weapon_lowering`) and show the bot whether its weapon is lowered
+    # and the seconds until it is ready: the input grows by `WEAPON_FEATURES`, so a run with it does not load a
+    # checkpoint without. Off by default.
+    weapon_lowering: bool = False
     # Let the bot crouch (`Level0Config.crouch`): the network gets the `LEAN_CHOICES` and `CROUCH_CHOICES` more
     # choices. Off by default.
     crouch: bool = False
@@ -440,6 +447,16 @@ def _view_error(obs: Observation) -> Any:
 AGE_CAP: Final = 5.0
 
 
+def _weapon_features(obs: Observation) -> list[Any]:
+    """The weapon-lowering inputs: lowered, and the wait in raise times. Nothing when the observation has none."""
+    if obs.weapon_wait is None:
+        return []
+    return [
+        (obs.weapon_wait > 0.0).astype(jnp.float32)[..., None],
+        (jnp.minimum(obs.weapon_wait, RAISE_SECONDS) / RAISE_SECONDS)[..., None],
+    ]
+
+
 def _gun_features(obs: Observation) -> list[Any]:
     """The bot's own gun as inputs: its estimate of the rounds, whether it reloads, the magazines it carries and the
     time to the next shot. All zero where the stage plays no gun."""
@@ -486,6 +503,7 @@ def features(obs: Observation, senses: bool = False) -> Any:
             obs.last_choices,
             *_gun_features(obs),
         ]
+    parts += _weapon_features(obs)
     return jnp.concatenate(parts, axis=-1).astype(jnp.float32)
 
 
@@ -861,7 +879,7 @@ class Trainer:
             activation=c.activation,
             layer_norm=c.layer_norm,
             rays=c.rays,
-            after_rays=SENSE_FEATURES if c.senses else 0,
+            after_rays=(SENSE_FEATURES if c.senses else 0) + (WEAPON_FEATURES if c.weapon_lowering else 0),
             ring_encoder=c.ring_encoder,
             extra_choices=extra_choices(c),
         )
@@ -935,6 +953,7 @@ class Trainer:
             ray_crouch=c.ray_crouch,
             guns=c.guns,
             lean=c.lean,
+            weapon_lowering=c.weapon_lowering,
             crouch=c.crouch,
             start_rounds=c.start_rounds,
         )
@@ -970,6 +989,7 @@ class Trainer:
             ray_crouch=c.ray_crouch,
             guns=c.guns,
             lean=c.lean,
+            weapon_lowering=c.weapon_lowering,
             crouch=c.crouch,
             start_rounds=c.start_rounds,
         )
@@ -1043,6 +1063,7 @@ class Trainer:
                 ray_crouch=c.ray_crouch,
                 guns=c.guns,
                 lean=c.lean,
+                weapon_lowering=c.weapon_lowering,
                 crouch=c.crouch,
                 start_rounds=c.start_rounds,
             )
@@ -1459,7 +1480,13 @@ class Trainer:
     def _initial(self) -> _State:
         params = self.net.init(
             jax.random.key(self.config.seed),
-            jnp.zeros((1, feature_count(self.config.senses) + rays.ray_features(self.config.rays))),
+            jnp.zeros(
+                (
+                    1,
+                    feature_count(self.config.senses, self.config.weapon_lowering)
+                    + rays.ray_features(self.config.rays),
+                )
+            ),
         )
         return _State(params, self.bc_optimizer.init(params), 0)
 
