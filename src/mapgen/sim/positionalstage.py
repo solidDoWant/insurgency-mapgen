@@ -86,7 +86,9 @@ class PositionalEnvironment(Rehearsing):
             min_hull_cells=cells,
             guns=guns,
         )
-        state, obs = positionalexam.reset_kinds(key, config, jnp.arange(count) % len(positionalexam.KINDS), tables)
+        state, obs = positionalexam.reset_kinds(
+            key, config, jnp.arange(count) % len(positionalexam.kinds_for(self.train_config)), tables
+        )
         return level0env.without_tables(state), obs
 
     def episode_config(self) -> Level0Config:
@@ -118,7 +120,7 @@ class PositionalEnvironment(Rehearsing):
         return level0env.with_tables(drawn[0], tables), drawn[1]
 
     def _kinds(self) -> jax.Array:
-        return jnp.arange(self.train_config.batch) % len(positionalexam.KINDS)
+        return jnp.arange(self.train_config.batch) % len(positionalexam.kinds_for(self.train_config))
 
     def _clone(self, params: Any) -> Any:
         """Behaviour cloning of the scripted controller on scripted episodes of every kind."""
@@ -162,7 +164,7 @@ class PositionalEnvironment(Rehearsing):
             return trainer._intent(state.params, obs)
 
         env = replace(self.train_config, batch=self.config.exam_episodes, holdout=False)
-        kinds = jnp.arange(env.batch) % len(positionalexam.KINDS)
+        kinds = jnp.arange(env.batch) % len(positionalexam.kinds_for(self.train_config))
         played = positionalexam.rollout(jax.random.key(self.config.exam_seed), env, policy, kinds)
         at = _State(state.params, state.opt_state, step)
         trainer.run_dir = run_dir
@@ -178,7 +180,7 @@ class PositionalEnvironment(Rehearsing):
         result: dict[str, float] = {}
         returns = []
         pool: list[ranges.RangeEpisode] = []
-        for kind in positionalexam.KINDS:
+        for kind in positionalexam.kinds_for(env):
             scores = positionalexam.kind_scores(policy, env, seed, kind, pool)
             result[f"hit_rate_{kind}"] = round(scores["hit_rate"], 4)
             result[f"hit_rate_in_sight_{kind}"] = round(scores["hit_rate_in_sight"], 4)

@@ -74,6 +74,23 @@ EXPOSED_WEIGHT: Final = EXPOSED_COST
 MIN_RANGE: Final = 100.0
 CANDIDATES: Final = 256  # (opening, target) pairs tried for each episode
 _PEEK, _CORNER = range(2)
+# With `Level0Config.urgency`, the setups also include two route scenarios: the bot runs to a goal across the map
+# while the target cannot see any point of the route (`route_hidden`), or sees all of it (`route_seen`). Whether
+# to run or to pie is then a choice that depends on the urgency, which the policy learns.
+ROUTE_KINDS: Final = ("route_hidden", "route_seen")
+_HIDDEN, _SEEN = len(KINDS), len(KINDS) + 1
+# The route's length, start to goal, and the points along it the target's sight is judged at (shares of its length).
+ROUTE_MIN: Final = 150.0
+ROUTE_MAX: Final = 800.0
+# The arc length given to every point of a route scenario's route, which is one point: the goal counts as walked
+# to the moment the bot is near it.
+ROUTE_ARC: Final = 1.0e6
+ROUTE_SAMPLES: Final = tuple(k / 8.0 for k in range(9))
+
+
+def kinds_for(config: Level0Config) -> tuple[str, ...]:
+    """The scenario kinds of a configuration: the peek and the corner, and with the urgency switch the two routes."""
+    return (*KINDS, *ROUTE_KINDS) if config.urgency else KINDS
 
 
 def positional_config(training: Level0Config) -> Level0Config:
@@ -137,6 +154,48 @@ def standing(state: Level0State, points: jax.Array) -> jax.Array:
     return result
 
 
+def _line_seen(state: Level0State, areas: jax.Array, starts: jax.Array, goals: jax.Array) -> jax.Array:
+    """Whether the eye of a player in each of `areas` sees the eye at each `ROUTE_SAMPLES` point of the line from
+    each start to each goal: batch x n x samples. `areas` is batch x n, `starts` and `goals` batch x n x 3."""
+    shares = jnp.asarray(ROUTE_SAMPLES, jnp.float32)
+
+    def one(episode: Level0State, area: jax.Array, a: jax.Array, b: jax.Array) -> jax.Array:
+        points = a + shares[:, None] * (b - a)
+        return jax.vmap(lambda p: seen_from(episode, area, p))(points)
+
+    seen: jax.Array = jax.vmap(
+        lambda ep, ar, a, b: jax.vmap(lambda ar_, a_, b_: one(ep, ar_, a_, b_))(ar, a, b),
+        in_axes=(level0env.EPISODE_AXES, 0, 0, 0),
+    )(state, areas, starts, goals)
+    return seen
+
+
+def _route_fits(seen: jax.Array, kinds: jax.Array) -> jax.Array:
+    """Whether a route's sight (batch x n x samples) is that of its kind: no sample seen (hidden) or all (seen)."""
+    want = (kinds == _SEEN)[:, None]
+    return jnp.where(want, seen.all(axis=-1), ~seen.any(axis=-1))
+
+
+def acceptable(state: Level0State, kinds: jax.Array) -> jax.Array:
+    """Which episodes are playable: a peek or a corner by `peekable`; a route with the target seeing none (hidden)
+    or all (seen) of it, a goal at least `MIN_RANGE` from the target, and a standing start."""
+    result = peekable(state)
+    if state.urgency is None:
+        return result
+    start = state.motors.position[:, 0]
+    target = state.motors.position[:, TARGET]
+    areas = jax.vmap(level0env.area_of, in_axes=(level0env.EPISODE_AXES, 0))(state, target)
+    seen = _line_seen(state, areas[:, None], start[:, None], state.goal[:, None])[:, 0]
+    far = jnp.linalg.norm((state.goal - target)[:, :2], axis=-1) >= MIN_RANGE
+    run = jnp.linalg.norm((state.goal - start)[:, :2], axis=-1)
+    route = _route_fits(seen[:, None], kinds)[:, 0] & far & (run >= ROUTE_MIN) & (run <= ROUTE_MAX)
+    ends = jax.vmap(level0env.area_of, in_axes=(level0env.EPISODE_AXES, 0))
+    open_run = state.visible[state.map_id, ends(state, start), ends(state, state.goal)]
+    route = route & standing(state, start) & open_run
+    ok: jax.Array = jnp.where(kinds >= len(KINDS), route, result)
+    return ok
+
+
 def _unit(v: jax.Array) -> jax.Array:
     return v / jnp.maximum(jnp.linalg.norm(v, axis=-1, keepdims=True), 1e-6)
 
@@ -187,15 +246,60 @@ def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0St
     start = start_of(n_center, b_center, corner, side)
     held_target = jnp.broadcast_to(b_center[:, None, :], state.target_route.shape)
     at_opening = jnp.broadcast_to(n_center[:, None, :], state.route.shape)
+    changes: dict[str, Any] = {}
+    if state.urgency is not None:
+        # The route kinds start at one area and run to another's centre, the target held in a third.
+        is_route = kinds >= len(KINDS)
+        r_start, r_goal, r_target = _route_setup(state, kinds, jax.random.fold_in(key, 0x5A))
+        start = jnp.where(is_route[:, None], r_start, start)
+        b_center = jnp.where(is_route[:, None], r_target, b_center)
+        held_target = jnp.broadcast_to(b_center[:, None, :], state.target_route.shape)
+        at_opening = jnp.broadcast_to(jnp.where(is_route[:, None], r_goal, n_center)[:, None, :], state.route.shape)
+        changes["goal"] = jnp.where(is_route[:, None], r_goal, state.goal)
+        # A route's goal ends the episode, once reached, however far its length is: the bot is paid for time only
+        # until then and stays out of the rest of the target's sight.
+        changes["ends_at_goal"] = state.ends_at_goal | is_route
+        changes["route_arc"] = jnp.where(is_route[:, None], ROUTE_ARC, jnp.zeros_like(state.route_arc))
     return level0env.placed(
         state._replace(
             motors=state.motors._replace(position=state.motors.position.at[:, 0].set(start).at[:, 1].set(b_center)),
             target_route=held_target,
             route=at_opening,
-            route_arc=jnp.zeros_like(state.route_arc),
             progress=jnp.zeros_like(state.progress),
+            **{"route_arc": jnp.zeros_like(state.route_arc), **changes},
         )
     )
+
+
+def _route_setup(state: Level0State, kinds: jax.Array, key: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """The start, the goal and the target's place of each episode as a route scenario of its kind (`kinds`): the
+    first of `CANDIDATES` drawn (start, goal, target) area triples whose route has the sight of its kind and a
+    length in range, else the first with the route in range, else any."""
+    centers = state.centers[state.map_id]
+    batch = centers.shape[0]
+    count = jnp.maximum(state.area_count, 1)
+    ends = jax.random.randint(key, (3, batch, CANDIDATES), 0, count[None, :, None])
+
+    def at(index: jax.Array) -> jax.Array:
+        return jnp.take_along_axis(centers, index[:, :, None], axis=1)
+
+    s_c, g_c, b_c = (at(ends[i]) for i in range(3))
+    seen = _line_seen(state, ends[2], s_c, g_c)
+    fits = _route_fits(seen.reshape(batch * CANDIDATES, 1, -1), jnp.repeat(kinds, CANDIDATES)).reshape(batch, -1)
+    run = jnp.linalg.norm((g_c - s_c)[..., :2], axis=-1)
+    in_range = (run >= ROUTE_MIN) & (run <= ROUTE_MAX)
+    far = jnp.linalg.norm((g_c - b_c)[..., :2], axis=-1) >= MIN_RANGE
+    # The start sees the goal, so the straight run between them is open ground.
+    open_run = state.visible[state.map_id[:, None], ends[0], ends[1]]
+    standable = standing(state, s_c) & open_run
+    score = jnp.where(in_range & standable, 1.0, 0.0) + jnp.where(in_range & standable & far & fits, 2.0, 0.0)
+    best = jnp.argmax(score, axis=1)[:, None]
+
+    def pick(points: jax.Array) -> jax.Array:
+        picked: jax.Array = jnp.take_along_axis(points, best[:, :, None], axis=1)[:, 0]
+        return picked
+
+    return pick(s_c), pick(g_c), pick(b_c)
 
 
 def _observe(state: Level0State) -> Observation:
@@ -232,7 +336,7 @@ def _reset(
     config: Level0Config, k: jax.Array, kind_of: jax.Array, tables: level0env.MapTables | None
 ) -> tuple[Level0State, Observation, level0env.Setups]:
     state, _, setups = level0env.reset_counted(
-        k, config, lambda s, key_: with_kinds(s, kind_of, key_), peekable, tables=tables
+        k, config, lambda s, key_: with_kinds(s, kind_of, key_), lambda s: acceptable(s, kind_of), tables=tables
     )
     return state, _observe(state), setups
 
@@ -321,6 +425,13 @@ def scripted_positional(obs: Observation, key: jax.Array) -> IntentArrays:
     )
 
 
+def fast_controller(obs: Observation, key: jax.Array) -> IntentArrays:
+    """Runs straight to the waypoint at full speed, holding fire. It is a fixed controller for the exam of the urgency
+    weighting only: no rule in the stage says when to move fast."""
+    batch = obs.time.shape[0]
+    return idle_intents(batch)._replace(has_move_point=jnp.ones(batch, jnp.bool_), move_point=obs.waypoint)
+
+
 def positional_scores(played: Rollout, config: Level0Config) -> dict[str, float]:
     """The hit rate (over the steps after the reaction time), the exposed seconds per episode and the return."""
     counted = np.asarray(played.info.counted)
@@ -342,10 +453,10 @@ def kind_scores(
     episodes: list[ranges.RangeEpisode] | None = None,
 ) -> dict[str, Any]:
     """`positional_scores` of one kind, or the mean over the kinds when `kind` is None."""
-    names = KINDS if kind is None else (kind,)
+    names = kinds_for(config) if kind is None else (kind,)
     each, pooled = [], episodes if episodes is not None else []
     for name in names:
-        kinds = jnp.full(config.batch, KINDS.index(name), jnp.int32)
+        kinds = jnp.full(config.batch, (*KINDS, *ROUTE_KINDS).index(name), jnp.int32)
         played = rollout(jax.random.key(seed), config, policy, kinds)
         pooled.extend(ranges.from_rollout(played, config.dt))
         setups = reset_counted(jax.random.split(jax.random.key(seed))[0], config, kinds)[2]
@@ -427,8 +538,11 @@ def write(report: dict[str, Any], run_dir: Path) -> Path:
 __all__ = [
     "KINDS",
     "RESULTS_NAME",
+    "ROUTE_KINDS",
     "SCHEMA_NAME",
     "SCHEMA_VERSION",
+    "fast_controller",
+    "kinds_for",
     "positional_config",
     "reset_kinds",
     "run",
