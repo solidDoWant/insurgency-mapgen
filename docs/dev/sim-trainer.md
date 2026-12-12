@@ -139,7 +139,7 @@ With the switch on, the level-0 observation also has `weapon_wait`: the seconds 
 
 ### The low-cover switch
 
-The `low_cover` switch (`Level0Config.low_cover` and `TrainConfig.low_cover`, off by default) adds a low wall to every area of the stock-map regions (`mapgen.sim.lowcover`). The wall is 58 units high: above a crouched eye (44) and below a standing one (64). It is added to the hull field, so moves, routes and sight lines see it, and it sits in the corner of the area away from its links. A crouched bot behind it is out of a standing eye's sight, and a standing bot is exposed. Micro-maps have no hull field and get no wall. If the switch is off, the tables and every exam output are as they were. Turn it on together with `crouch`.
+The `low_cover` switch (`Level0Config.low_cover` and `TrainConfig.low_cover`, off by default) adds a low wall to the areas of the stock-map regions (`mapgen.sim.lowcover`). The wall is 58 units high: above a crouched eye (44) and below a standing one (64). Each wall lies inside the rectangle of its own area, stands on the ground under it, and stays clear of every link, so it cuts no route. An area with no corner that holds the shortest wall beside its links gets no wall. The wall is added to the hull field and to the mesh that the `visible` and `sight` tables are cast through, so moves, routes and sight lines all see it. A crouched bot behind it is out of a standing eye's sight, and a standing bot is exposed. Micro-maps have no hull field and get no wall. If the switch is off, the tables and every exam output are as they were. Turn it on together with `crouch`.
 
 ### The slide switch
 

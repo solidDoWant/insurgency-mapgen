@@ -11,11 +11,13 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.model.nav import AreaAttribute
 from mapgen.sim import lowcover, trainer
+from mapgen.sim.hullfield import HULL_HALF_WIDTH
 from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, STAND_EYE_HEIGHT
 from mapgen.sim.level0env import Level0Config, sight_clear
 from mapgen.sim.level0tables import map_tables
-from mapgen.sim.regions import Region, RegionSource
+from mapgen.sim.regions import SIGHT_GRID, Region, RegionSource
 from tests.sim.test_hull_clip import SIDE, SPACING, _box_mesh, _yard
 
 
@@ -99,3 +101,134 @@ def test_without_the_cover_a_crouched_bot_in_the_same_place_is_seen() -> None:
 def test_the_train_config_switch_reaches_the_level0_config_and_is_off_by_default(tmp_path: Path) -> None:
     assert trainer.TrainConfig().low_cover is False
     assert trainer.Trainer(tmp_path, trainer.TrainConfig(low_cover=True))._env(4).low_cover is True
+
+
+def _region(centers: list[list[float]], bounds: list[list[float]], floors: np.ndarray | None = None) -> Region:
+    """A region built in code: a chain of areas, each linked to the next, with the given rectangles."""
+    n = len(centers)
+    near = tuple(tuple(b for b in (a - 1, a + 1) if 0 <= b < n) for a in range(n))
+    grid = np.zeros((n, SIGHT_GRID, SIGHT_GRID), np.float32) if floors is None else floors
+    return Region(
+        "built",
+        0,
+        tuple(range(n)),
+        np.asarray(centers, np.float32),
+        near,
+        np.ones((n, n), np.bool_),
+        bounds=np.asarray(bounds, np.float32),
+        floors=grid,
+    )
+
+
+def _slope() -> np.ndarray:
+    """One area's floor grid: rising 0.5 unit per unit along x over a 200-unit-wide area (x outer, y inner)."""
+    xs = np.linspace(0.0, 100.0, SIGHT_GRID)
+    return np.repeat(xs[:, None], SIGHT_GRID, axis=1)[None].astype(np.float32)
+
+
+def _clear_of_links(region: Region, box: np.ndarray) -> bool:
+    lo, hi = box[:2] - HULL_HALF_WIDTH, box[3:5] + HULL_HALF_WIDTH
+    for a, near in enumerate(region.neighbors):
+        for b in near:
+            p, q = region.centers[a][:2].astype(float), region.centers[b][:2].astype(float)
+            # Sample the link finely: the wall is a rectangle, so a dense walk along the segment finds a touch.
+            walk = p + (q - p) * np.linspace(0.0, 1.0, 2001)[:, None]
+            if np.all((walk >= lo) & (walk <= hi), axis=1).any():
+                return False
+    return True
+
+
+def test_a_narrow_area_gets_a_wall_inside_its_own_rectangle_and_the_links_stay_clear() -> None:
+    # Three areas 50 units wide in a row along x, 100 deep: the old wall middle, 40 units from the centre, is
+    # in the next area.
+    centers = [[25.0, 50.0, 0.0], [75.0, 50.0, 0.0], [125.0, 50.0, 0.0]]
+    bounds = [[0.0, 0.0, 50.0, 100.0], [50.0, 0.0, 100.0, 100.0], [100.0, 0.0, 150.0, 100.0]]
+    region = _region(centers, bounds)
+    boxes = lowcover.cover_boxes(region)
+    assert len(boxes) == 3
+    assert np.isfinite(boxes).all()
+    for area, box in enumerate(boxes):
+        x0, y0, x1, y1 = bounds[area]
+        assert x0 <= box[0] < box[3] <= x1
+        assert y0 <= box[1] < box[4] <= y1
+        assert _clear_of_links(region, box)
+
+
+def test_an_area_too_small_for_a_wall_beside_its_links_gets_none() -> None:
+    region = _region([[10.0, 10.0, 0.0], [30.0, 10.0, 0.0]], [[0.0, 0.0, 20.0, 20.0], [20.0, 0.0, 40.0, 20.0]])
+    assert np.isnan(lowcover.cover_boxes(region)).all()
+
+
+def test_on_a_slope_the_wall_stands_on_the_ground_under_it() -> None:
+    region = _region([[50.0, 50.0, 50.0]], [[0.0, 0.0, 100.0, 100.0]], _slope())
+    box = lowcover.cover_boxes(region)[0]
+    foot = [lowcover._ground(region, 0, np.array([x, y])) for x in (box[0], box[3]) for y in (box[1], box[4])]
+    assert box[2] == pytest.approx(min(foot), abs=0.01)
+    assert box[5] >= max(foot) + lowcover.COVER_HEIGHT - 0.01
+    assert max(foot) > min(foot) + 1.0
+    assert box[5] - min(foot) >= lowcover.COVER_HEIGHT
+
+
+def test_a_wall_on_a_slope_is_not_at_the_centre_height() -> None:
+    # The centre is 20 units below the ground at the wall: a wall at the centre's height would sink.
+    region = _region([[50.0, 50.0, 30.0]], [[0.0, 0.0, 100.0, 100.0]], _slope())
+    box = lowcover.cover_boxes(region)[0]
+    assert box[2] > 30.0 + 10.0
+
+
+def _crouch_yard() -> tuple[RegionSource, Region]:
+    """The flat yard with the middle area crouch-only, and the region of it."""
+    source = _flat_yard()
+    areas = tuple(replace(a, attributes=int(AreaAttribute.CROUCH)) if a.id == 12 else a for a in source.sim.areas)
+    # Another map name, so regions drawn earlier from the standing yard (which has the same digest) are not reused.
+    sim = replace(source.sim, areas=areas, map_name="crouch_coop")
+    source = RegionSource(sim, source.mesh)
+    return source, cast(Region, _crouch_config(source).maps()[0])
+
+
+def _crouch_config(source: RegionSource) -> Level0Config:
+    return replace(
+        Level0Config(batch=4, episode_seconds=2.0), region_sources={"crouch_coop": source}, region_count=1, held_out=()
+    )
+
+
+def test_the_sight_tables_with_cover_hide_a_crouched_bot_behind_the_wall() -> None:
+    source, region = _crouch_yard()
+    visible, sight = lowcover.covered_sight(region, source)
+    assert region.sight is not None
+    assert not (sight & ~region.sight).any()
+    changed = np.argwhere(region.sight & ~sight)
+    assert len(changed) > 0
+    # Only a crouched eye is below the wall: every pair that changes has the crouch-only area at one end.
+    here = list(region.area_ids).index(12)
+    assert all(here in (int(row[0]), int(row[1])) for row in changed)
+    assert visible.shape == region.visible.shape
+
+
+def test_the_sight_tables_with_cover_do_not_change_for_standing_bots() -> None:
+    source = _flat_yard()
+    config = _config(False)
+    region = cast(Region, config.maps()[0])
+    visible, sight = lowcover.covered_sight(region, source)
+    assert region.sight is not None
+    assert np.array_equal(sight, region.sight)
+    assert np.array_equal(visible, region.visible)
+
+
+def test_map_tables_carry_the_covered_sight_only_when_the_switch_is_on() -> None:
+    source, _ = _crouch_yard()
+    base = _crouch_config(source)
+    off, on = map_tables(base), map_tables(replace(base, low_cover=True))
+    assert np.asarray(on.sight).sum() < np.asarray(off.sight).sum()
+    plain = map_tables(replace(base, low_cover=False))
+    assert np.array_equal(np.asarray(plain.sight), np.asarray(off.sight))
+
+
+def test_with_the_switch_off_the_sight_tables_are_the_regions_own() -> None:
+    config = _config(False)
+    region = cast(Region, config.maps()[0])
+    tables = map_tables(config)
+    n = len(region.area_ids)
+    assert region.sight is not None
+    assert np.array_equal(np.asarray(tables.sight)[0, :n, :n], region.sight)
+    assert np.array_equal(np.asarray(tables.visible)[0, :n, :n], region.visible)

@@ -78,7 +78,13 @@ def hull_cells(config: Level0Config) -> tuple[int, int]:
     return floors.shape[1], floors.shape[2]
 
 
-def _map_arrays(maps: tuple[MicroMap | Region, ...], areas: int, degree: int) -> tuple[np.ndarray, ...]:
+def _map_arrays(
+    maps: tuple[MicroMap | Region, ...],
+    areas: int,
+    degree: int,
+    sources: Mapping[str, RegionSource] | None = None,
+    low_cover: bool = False,
+) -> tuple[np.ndarray, ...]:
     centers = np.zeros((len(maps), areas, 3), np.float32)
     neighbors = np.full((len(maps), areas, degree), -1, np.int32)
     counts = np.zeros(len(maps), np.int32)
@@ -102,11 +108,15 @@ def _map_arrays(maps: tuple[MicroMap | Region, ...], areas: int, degree: int) ->
             neighbors[i, a, : len(near)] = near
         if isinstance(m, Region):
             n = len(m.centers)
-            visible[i, :n, :n] = m.visible
-            if m.sight is None or m.bounds is None:
-                sight[i, :n, :n] = m.visible[:, :, None, None]
+            region_visible, region_sight = m.visible, m.sight
+            if low_cover and sources is not None and region_sight is not None and sources[m.map_name].mesh is not None:
+                # The wall hides what it stands in front of, so the sight tables are cast through it too.
+                region_visible, region_sight = _covered_sight(m, sources[m.map_name])
+            visible[i, :n, :n] = region_visible
+            if region_sight is None or m.bounds is None:
+                sight[i, :n, :n] = region_visible[:, :, None, None]
             else:
-                sight[i, :n, :n] = m.sight
+                sight[i, :n, :n] = region_sight
                 bounds[i, :n] = m.bounds
                 if m.floors is not None:
                     floors[i, :n] = m.floors
@@ -116,6 +126,17 @@ def _map_arrays(maps: tuple[MicroMap | Region, ...], areas: int, degree: int) ->
     half_width = np.asarray([_half_width(m) for m in maps], np.float32)
     terrain = _terrain_array(maps, degree, areas)
     return centers, neighbors, counts, visible, bounds, sight, half_width, terrain, floors, link_floors
+
+
+# The sight tables of regions cast through their cover, by region name and its areas.
+_COVERED_SIGHT: dict[tuple[str, tuple[int, ...], str], tuple[np.ndarray, np.ndarray]] = {}
+
+
+def _covered_sight(m: Region, source: RegionSource) -> tuple[np.ndarray, np.ndarray]:
+    key = (m.name, m.area_ids, source.digest)
+    if key not in _COVERED_SIGHT:
+        _COVERED_SIGHT[key] = lowcover.covered_sight(m, source)
+    return _COVERED_SIGHT[key]
 
 
 # The hull fields built in this process, by region name: a field depends only on the region and its mesh.
@@ -338,7 +359,7 @@ def map_tables(config: Level0Config) -> MapTables:
     if kept is not None:
         return kept
     with jax.ensure_compile_time_eval():
-        arrays = _map_arrays(maps, *shape)
+        arrays = _map_arrays(maps, *shape, config.region_sources, config.low_cover)
         hulls = _hull_arrays(
             maps, config.region_sources, config.honour_no_hull, config.min_hull_cells, config.low_cover
         )
