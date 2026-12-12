@@ -583,7 +583,7 @@ def _map_arrays(maps: tuple[MicroMap | Region, ...], areas: int, degree: int) ->
 
 
 # The hull fields built in this process, by region name: a field depends only on the region and its mesh.
-_FIELDS: dict[tuple[str, bool], hullfield.HullField] = {}
+_FIELDS: dict[tuple[str, tuple[int, ...], bool], hullfield.HullField] = {}
 # The gathered triangles of the last mesh of each stock map, with the mesh they were gathered from.
 _TRIANGLES: dict[tuple[str, bool], tuple[object, hullfield.MeshTriangles]] = {}
 
@@ -609,7 +609,7 @@ def _hull_arrays(
         if mesh is None or not isinstance(m, Region) or m.bounds is None:
             fields.append(None)
             continue
-        if (m.name, honour_no_hull) not in _FIELDS:
+        if (m.name, m.area_ids, honour_no_hull) not in _FIELDS:
             box = np.concatenate([m.bounds[:, :2].min(axis=0), m.bounds[:, 2:].max(axis=0)]).astype(np.float64)
             box += np.array([-1.0, -1.0, 1.0, 1.0]) * hullfield.PAD
             span = (float(m.centers[:, 2].min()) - hullfield.PAD * 4, float(m.centers[:, 2].max()) + hullfield.PAD * 4)
@@ -617,8 +617,8 @@ def _hull_arrays(
             # caller is being traced.
             with jax.ensure_compile_time_eval():
                 triangles = _triangles(m.map_name, mesh, honour_no_hull)
-                _FIELDS[m.name, honour_no_hull] = hullfield.build_field(triangles, box, span)
-        fields.append(_FIELDS[m.name, honour_no_hull])
+                _FIELDS[m.name, m.area_ids, honour_no_hull] = hullfield.build_field(triangles, box, span)
+        fields.append(_FIELDS[m.name, m.area_ids, honour_no_hull])
     nx = max([f.floors.shape[0] for f in fields if f is not None], default=1)
     ny = max([f.floors.shape[1] for f in fields if f is not None], default=1)
     floors = np.full((len(maps), nx, ny, hullfield.LAYERS), -np.inf, np.float32)
@@ -633,8 +633,8 @@ def _hull_arrays(
     return floors, free, origin, has
 
 
-# The nav links a standing hull passes on each region's field, by region name (area x neighbour slot).
-_PASSABLE: dict[str, np.ndarray] = {}
+# The nav links a standing hull passes on each region's field, by region name and its areas (area x neighbour slot).
+_PASSABLE: dict[tuple[str, tuple[int, ...]], np.ndarray] = {}
 
 
 def route_links(
@@ -648,15 +648,16 @@ def route_links(
     for i, m in enumerate(maps):
         if not has[i]:
             continue
-        if m.name not in _PASSABLE:
+        key = (m.name, tuple(getattr(m, "area_ids", ())))
+        if key not in _PASSABLE:
             # The table depends only on the region and its field, so it is computed on the host even when
             # the caller is being traced.
             with jax.ensure_compile_time_eval():
-                _PASSABLE[m.name] = _passable(m, (floors[i], free[i], origin[i]))
+                _PASSABLE[key] = _passable(m, (floors[i], free[i], origin[i]))
             total = sum(len(near) for near in m.neighbors)
-            removed = total - int(_PASSABLE[m.name].sum())
+            removed = total - int(_PASSABLE[key].sum())
             logger.info("route links of %s: %d of %d removed (the hull cannot pass them)", m.name, removed, total)
-        ok = _PASSABLE[m.name]
+        ok = _PASSABLE[key]
         part = out[i, : ok.shape[0], : ok.shape[1]]
         out[i, : ok.shape[0], : ok.shape[1]] = np.where(ok, part, -1)
     return out
