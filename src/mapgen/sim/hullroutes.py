@@ -820,6 +820,23 @@ def _is_device_out_of_memory(error: BaseException) -> bool:
     return "RESOURCE_EXHAUSTED" in text or "Out of memory" in text
 
 
+def export_pool(maps: int, jobs: int | None = None) -> tuple[int, int | None]:
+    """The processes that export `maps` maps at once and the accelerator memory (bytes) their workers share, or
+    None on the CPU. `jobs` sets the count; by default `worker_count` does. On an accelerator the count never
+    exceeds what the device's budget holds, and one process does it all when the device does not tell its memory."""
+    device = device_bytes()
+    count = worker_count(maps) if jobs is None else max(1, jobs)
+    if jax.default_backend() != "cpu":
+        count = 1 if device is None else min(count, max(1, min(_DEVICE_BUILD_BYTES, device) // _DEVICE_PROCESS_BYTES))
+    return max(1, min(count, maps)), device
+
+
+def pool_environment(device: int | None) -> contextlib.AbstractContextManager[None]:
+    """The environment for a pool's workers: one thread each and, on an accelerator (`device`), a share of its
+    memory each; on the CPU, JAX stays on the CPU."""
+    return _worker_environment(device)
+
+
 def with_hull_links_many(
     sources: Mapping[str, tuple[SimMap, CollisionMesh]],
     cache: Path | None = None,

@@ -1495,11 +1495,6 @@ def _sim_thresholds(arguments: argparse.Namespace) -> int:
     return 0
 
 
-def _export_jobs(requested: int | None) -> int:
-    """`requested`, or by default a quarter of the cores (each map's export holds a few GB)."""
-    return requested if requested is not None else max(1, (os.cpu_count() or 1) // 4)
-
-
 def _sim_export_regions(arguments: argparse.Namespace) -> int:
     corpus = arguments.corpus if arguments.corpus is not None else default_corpus_dir()
     outside = arguments.map or []
@@ -1516,7 +1511,7 @@ def _sim_export_regions(arguments: argparse.Namespace) -> int:
             names,
             maps=outside,
             hull_links=not arguments.no_hull_links,
-            jobs=_export_jobs(arguments.jobs),
+            jobs=arguments.jobs,
         )
     except (sim_regions.RegionError, SimMapError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
@@ -1564,8 +1559,9 @@ def _add_export_regions_parser(sim_commands: "argparse._SubParsersAction[argpars
         type=int,
         default=None,
         metavar="N",
-        help="export N maps at once, one process each (default: a quarter of the cores). The files are the same "
-        "as with 1. Each process needs a few GB of memory",
+        help="export N maps at once, one process each (default: as many as the cores, "
+        "the free memory and the GPU's memory allow). "
+        "The files are the same as with 1",
     )
     parser.set_defaults(handler=_sim_export_regions)
 

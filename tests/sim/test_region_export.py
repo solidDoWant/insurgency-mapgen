@@ -6,9 +6,11 @@ import re
 import shutil
 from pathlib import Path
 
+import jax
 import pytest
 
 from mapgen.cli import main
+from mapgen.sim import hullroutes
 from mapgen.sim.regions import Region, RegionError, export_sources, load_exported_sources, load_sources, sample_regions
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
@@ -139,3 +141,28 @@ def test_export_log_gives_the_seconds_of_each_part_of_each_map(
     err = capsys.readouterr().err
     for part in ("read map", "export check", "write map files", "hull links"):
         assert re.search(rf"export {NAME}: {part} \d+\.\d s", err)
+
+
+def test_a_failed_worker_names_its_map_and_the_finished_maps_still_log(
+    tmp_path: Path, corpus: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger="mapgen.export")
+    missing = tmp_path / "gone" / "no_such_map.bsp"
+    with pytest.raises(RegionError, match="no_such_map"):
+        export_sources(corpus, tmp_path / "out", [NAME], maps=[missing], jobs=2)
+    assert any(f"export {NAME}: hull links" in message for message in caplog.messages)
+
+
+@pytest.mark.parametrize(("jobs", "device", "expected"), [(8, 24 * 1024**3, 4), (2, 24 * 1024**3, 2), (8, None, 1)])
+def test_export_workers_share_the_device_memory_budget(
+    monkeypatch: pytest.MonkeyPatch, jobs: int, device: int | None, expected: int
+) -> None:
+    monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
+    monkeypatch.setattr(hullroutes, "device_bytes", lambda: device)
+    assert hullroutes.export_pool(13, jobs) == (expected, device)
+
+
+def test_export_workers_on_the_cpu_follow_the_job_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(jax, "default_backend", lambda: "cpu")
+    assert hullroutes.export_pool(13, 8) == (8, None)
+    assert hullroutes.export_pool(3, 8) == (3, None)

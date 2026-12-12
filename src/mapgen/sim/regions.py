@@ -35,7 +35,7 @@ import re
 import time
 import warnings
 from collections.abc import Collection, Mapping
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final
@@ -47,7 +47,13 @@ import numpy.typing as npt
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import setuptiming
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs
-from mapgen.sim.hullroutes import hull_links_path, with_hull_links, with_hull_links_many
+from mapgen.sim.hullroutes import (
+    export_pool,
+    hull_links_path,
+    pool_environment,
+    with_hull_links,
+    with_hull_links_many,
+)
 from mapgen.sim.map import (
     SimArea,
     SimMap,
@@ -863,7 +869,7 @@ def export_sources(
     *,
     maps: Collection[Path] = (),
     hull_links: bool = True,
-    jobs: int = 1,
+    jobs: int | None = None,
 ) -> list[Path]:
     """Write, for each corpus map in `names` and each map outside the corpus in `maps`, what
     `load_exported_sources` reads into `out`: the simulator map files
@@ -876,7 +882,8 @@ def export_sources(
     folder; its name is the BSP's file stem, and its static props take their models from the corpus's `models/`.
     A name given twice is refused before anything is written. With `hull_links` false, no
     `<map>.simhull.json` is written (the CPU build is slow); `load_exported_sources` builds it when it is missing.
-    With `jobs` above 1, that many processes export one map each; the files are the same as with one. The
+    With `jobs` above 1, that many processes export one map each (by default as many as the cores, the free
+        memory and, on an accelerator, its memory allow); the files are the same as with one. The
     seconds each part took are logged per map (`mapgen.export`).
 
     Raises `RegionError`, after writing every map, when the check fails on any map, naming each reason."""
@@ -890,21 +897,42 @@ def export_sources(
         outside[name] = bsp
     bsps.update(outside)
     names_sorted = sorted(bsps)
-    jobs_count = max(1, min(jobs, len(names_sorted)))
-    work = [(corpus, out, name, bsps[name], name in outside, hull_links) for name in names_sorted]
-    if jobs_count == 1:
-        results = [_export_one(*item[:4], is_outside=item[4], hull_links=item[5]) for item in work]
+    processes, device = export_pool(len(names_sorted), jobs)
+    work = {name: (corpus, out, name, bsps[name], name in outside, hull_links) for name in names_sorted}
+    results: dict[str, tuple[list[Path], list[str], list[tuple[str, float]]]] = {}
+    broken: dict[str, BaseException] = {}
+    if processes == 1:
+        for name, item in work.items():
+            results[name] = _export_one(*item[:4], is_outside=item[4], hull_links=item[5])[1:]
     else:
-        with ProcessPoolExecutor(jobs_count, mp_context=multiprocessing.get_context("spawn")) as pool:
-            futures = [pool.submit(_export_one, *item[:4], is_outside=item[4], hull_links=item[5]) for item in work]
-            results = [future.result() for future in futures]
+        # Workers start fresh (a forked process would carry the parent's device state) and share the device.
+        with (
+            pool_environment(device),
+            ProcessPoolExecutor(processes, mp_context=multiprocessing.get_context("spawn")) as pool,
+        ):
+            futures = {
+                pool.submit(_export_one, *item[:4], is_outside=item[4], hull_links=item[5]): name
+                for name, item in work.items()
+            }
+            for future in as_completed(futures):
+                name = futures[future]
+                try:
+                    results[name] = future.result()[1:]
+                except Exception as error:
+                    broken[name] = error
     written: list[Path] = []
     reasons: list[str] = []
-    for name, files, failed, seconds in results:
+    for name in sorted(results):
+        files, failed, seconds = results[name]
         written += files
         reasons += failed
         for part, taken in seconds:
             _EXPORT_LOG.info("export %s: %s %.1f s", name, part, taken)
+    if broken:
+        first = sorted(broken)[0]
+        raise RegionError(
+            "the export failed for " + ", ".join(f"{name} ({error})" for name, error in sorted(broken.items()))
+        ) from broken[first]
     if reasons:
         raise RegionError("the export check failed; do not train on these files:\n" + "\n".join(reasons))
     return sorted(written)
