@@ -1,0 +1,135 @@
+"""Each level-0 episode draws the shooter's ammo and the target's armour; the learner reads the armour by glance."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.sim import level0loadout
+from mapgen.sim.guns import Gun
+from mapgen.sim.jaxmotor import hit_model, landing_damage
+from mapgen.sim.level0env import Level0Config, Level0EnvError, reset, scripted_policy, step
+
+NO_ERROR = {
+    "reaction_time": (0.0, 0.0),
+    "aim_spread": (0.0, 0.0),
+    "tracking_lag": (0.0, 0.0),
+    "decision_noise": (0.0, 0.0),
+}
+GUN = Gun(cycle=0.1, magazine=30, spares=2, chamber=False, tactical=1.0, empty=1.0)
+BATCH = 64
+
+
+def _config(loadout: bool = True, health: bool = True) -> Level0Config:
+    return Level0Config(
+        batch=BATCH,
+        episode_seconds=2.0,
+        knob_ranges=NO_ERROR,
+        guns="full",
+        gun=GUN,
+        map_seeds=1,
+        target_health=health,
+        episode_loadout=loadout,
+    )
+
+
+def test_the_loadout_needs_target_health() -> None:
+    with pytest.raises(Level0EnvError):
+        _config(loadout=True, health=False)
+
+
+def test_the_same_key_draws_the_same_loadouts_and_other_keys_differ() -> None:
+    a, _ = reset(jax.random.key(5), _config())
+    b, _ = reset(jax.random.key(5), _config())
+    c, _ = reset(jax.random.key(6), _config())
+    assert np.asarray(a.loadout_ammo).tobytes() == np.asarray(b.loadout_ammo).tobytes()
+    assert np.asarray(a.loadout_armour).tobytes() == np.asarray(b.loadout_armour).tobytes()
+    assert np.asarray(a.loadout_ammo).tobytes() != np.asarray(c.loadout_ammo).tobytes()
+    assert set(np.asarray(a.loadout_armour).tolist()) == set(range(len(level0loadout.ARMOUR_CLASSES)))
+    assert len(set(np.asarray(a.loadout_ammo).tolist())) > 1
+
+
+def test_the_own_ammo_is_exact_and_the_observation_has_no_target_ammo() -> None:
+    state, obs = reset(jax.random.key(1), _config())
+    assert np.asarray(obs.own_ammo).tolist() == np.asarray(state.loadout_ammo).tolist()
+    ammo_fields = [f for f in obs._fields if "ammo" in f]
+    assert sorted(ammo_fields) == ["ammo_estimate", "own_ammo"]
+    assert not any(f for f in obs._fields if "target" in f and "ammo" in f)
+
+
+def test_the_observation_does_not_change_with_the_loadout_off() -> None:
+    state, obs = reset(jax.random.key(1), _config(loadout=False))
+    assert obs.own_ammo is None
+    assert obs.armour_read is None
+    assert state.loadout_ammo is None
+    assert state.loadout_armour is None
+
+
+def test_each_episode_takes_the_damage_of_its_own_ammo_and_armour() -> None:
+    config = _config()
+    state, obs = reset(jax.random.key(3), config)
+    losses: dict[tuple[int, int], set[float]] = {}
+    for k in range(20):
+        result = step(state, scripted_policy(obs, jax.random.key(k)))
+        taken = np.asarray(state.target_health - result.state.target_health)
+        for i in range(BATCH):
+            if taken[i] > 0 and float(result.state.target_health[i]) > 0:
+                key = (int(state.loadout_ammo[i]), int(state.loadout_armour[i]))
+                losses.setdefault(key, set()).add(float(taken[i]))
+        state, obs = result.state, result.observation
+    assert len(losses) > 1
+    assert len({v for vals in losses.values() for v in vals}) > 1
+
+
+@pytest.mark.parametrize("armour", range(len(level0loadout.ARMOUR_CLASSES)))
+@pytest.mark.parametrize("ammo", [0, 9, 16])
+def test_a_picked_ammo_and_armour_land_the_damage_of_the_model_built_for_them(ammo: int, armour: int) -> None:
+    weapons = level0loadout.ammo_types()
+    many = hit_model("weapon_akm", weapons=weapons, armours=level0loadout.ARMOUR_ITEMS)
+    picked = many._replace(shooter=jnp.int32(ammo), armour=many.armours[armour])
+    single = hit_model(weapons[ammo], armour=level0loadout.ARMOUR_ITEMS[armour])
+    for distance in (300.0, 900.0):
+        got = landing_damage(picked, 0.0, 0.0, distance)
+        assert np.asarray(got).tolist() == np.asarray(landing_damage(single, 0.0, 0.0, distance)).tolist()
+
+
+def test_a_shotgun_round_takes_less_than_a_rifle_round_at_the_same_range() -> None:
+    weapons = level0loadout.ammo_types()
+    many = hit_model("weapon_akm", weapons=weapons, armours=level0loadout.ARMOUR_ITEMS)
+    rifle, shotgun = (
+        float(landing_damage(many._replace(shooter=jnp.int32(weapons.index(w))), 0.0, 0.0, 300.0)[1])
+        for w in ("weapon_akm", "weapon_m590")
+    )
+    assert shotgun < rifle
+
+
+def test_heavy_armour_takes_less_than_none_from_the_same_ammo() -> None:
+    weapons = level0loadout.ammo_types()
+    many = hit_model("weapon_akm", weapons=weapons, armours=level0loadout.ARMOUR_ITEMS)
+    lost = [
+        float(landing_damage(many._replace(shooter=jnp.int32(0), armour=many.armours[c]), 0.0, 0.0, 400.0)[1])
+        for c in range(len(level0loadout.ARMOUR_CLASSES))
+    ]
+    assert lost[2] < lost[0]
+
+
+def _misread_rate(distance: float) -> float:
+    keys = jax.random.split(jax.random.key(0), 4000)
+    reads = jax.vmap(lambda k: level0loadout.glance(k, jnp.int32(2), jnp.float32(distance), jnp.bool_(True)))(keys)
+    return float(np.mean(np.asarray(reads) != 2))
+
+
+def test_the_misreading_rate_grows_with_range() -> None:
+    rates = [_misread_rate(d) for d in (200.0, 700.0, 1200.0, 2400.0)]
+    assert rates[0] == 0.0
+    assert rates[0] < rates[1] < rates[2] < rates[3]
+    assert rates[3] > 0.4
+
+
+def test_a_target_out_of_sight_reads_as_not_seen() -> None:
+    read: Any = level0loadout.glance(jax.random.key(0), jnp.int32(1), jnp.float32(100.0), jnp.bool_(False))
+    assert int(read) == level0loadout.NOT_SEEN
