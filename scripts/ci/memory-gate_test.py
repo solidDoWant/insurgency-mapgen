@@ -127,6 +127,33 @@ class MemoryGate(unittest.TestCase):
         result = subprocess.run([str(SCRIPT), "lint", "echo", "hi"], env=env, capture_output=True, text=True)
         self.assertEqual(result.stdout, "hi\n")
 
+    def plan_of(self, label: str, plan: str) -> str:
+        env = {
+            **os.environ,
+            "MEMORY_GATE_DIR": str(self.dir / "gate"),
+            "MEMORY_GATE_SETTLE": "0",
+            "MEMORY_POD_LIMIT_MIB": "4096",
+            "MEMORY_CGROUP_DIR": str(self.dir),
+        }
+        env.pop("MEMORY_EXPECTED_MIB", None)
+        if plan:
+            env["MEMORY_GATE_PLAN"] = plan
+        result = subprocess.run([str(SCRIPT), label, "true"], env=env, capture_output=True, text=True)
+        return result.stderr
+
+    def test_a_pull_request_plans_a_measured_stage_at_its_pull_request_peak(self) -> None:
+        self.assertIn("expected 460 MiB", self.plan_of("sim-9", "pull-request"))
+
+    def test_a_pull_request_caps_a_stage_without_a_measured_peak(self) -> None:
+        self.assertIn("expected 1784 MiB", self.plan_of("sim-4", "pull-request"))
+
+    def test_a_pull_request_never_plans_above_the_master_plan(self) -> None:
+        self.assertIn("expected 768 MiB", self.plan_of("solve", "pull-request"))
+
+    def test_master_keeps_its_plan(self) -> None:
+        self.assertIn("expected 2688 MiB", self.plan_of("sim-9", ""))
+        self.assertIn("expected 6336 MiB", self.plan_of("sim-4", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

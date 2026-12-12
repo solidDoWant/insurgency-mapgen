@@ -87,7 +87,25 @@ expected_seconds() {
 	esac
 }
 
+# A pull request run (MEMORY_GATE_PLAN=pull-request) runs only a few files of a stage, one at a time, so its peak is far
+# below the master peak above. Stages measured on a pull request run plan that peak plus 10%; the others plan the master
+# peak, but never more than the highest measured pull request peak plus 10% (1,621 MiB, from sim-slow). A stage
+# that needs more still fails by name at the stage budget in stage-memory.sh.
+pull_request_mib() {
+	case $1 in
+	sim-9) echo 460 ;;
+	sim-10) echo 1214 ;;
+	sim-6) echo 1666 ;;
+	sim-slow) echo 1784 ;;
+	*) echo 1784 ;;
+	esac
+}
+
 mine=${MEMORY_EXPECTED_MIB:-$(expected_mib "$label")}
+if [ -z "${MEMORY_EXPECTED_MIB:-}" ] && [ "${MEMORY_GATE_PLAN:-}" = pull-request ] && [ "$mine" -gt 0 ]; then
+	pr=$(pull_request_mib "$label")
+	[ "$pr" -ge "$mine" ] || mine=$pr
+fi
 mysecs=${MEMORY_EXPECTED_SECONDS:-$(expected_seconds "$label")}
 dir=${MEMORY_GATE_DIR:-.ci-memory-gate}
 stale=${MEMORY_GATE_STALE:-60}
