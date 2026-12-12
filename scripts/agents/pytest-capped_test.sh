@@ -22,7 +22,7 @@ pairs=("PATH=$PATH")
 while [[ $1 != -- ]]; do
 	if [[ $1 == -E ]]; then
 		pairs+=("$2")
-		[[ $2 == PYTEST_CAPPED_ENVFILE=* ]] && stat -c %a "${2#*=}" >"$FAKE_SUDO_LOG.mode"
+		[[ $2 == RUN_CAPPED_ENVFILE=* ]] && stat -c %a "${2#*=}" >"$FAKE_SUDO_LOG.mode"
 		shift
 	fi
 	shift
@@ -83,7 +83,7 @@ fail() {
 run() {
 	got=0
 	rm -f "$work/sudo.log" "$work/uv.log" "$work/uv.env"
-	FAKE_STATUS=$1 TMPDIR="$work/tmp" PYTEST_CAPPED_EVENTS="$work/$2" FAKE_SUDO_LOG="$work/sudo.log" \
+	FAKE_STATUS=$1 TMPDIR="$work/tmp" RUN_CAPPED_EVENTS="$work/$2" FAKE_SUDO_LOG="$work/sudo.log" \
 		FAKE_UV_LOG="$work/uv.log" FAKE_UV_PID="$work/uv.pid" FAKE_UV_ENV="$work/uv.env" PATH="$work/bin:$PATH" \
 		"$script" "${@:3}" >"$work/out" 2>&1 || got=$?
 }

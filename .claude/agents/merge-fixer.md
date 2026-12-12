@@ -20,3 +20,5 @@ You resolve one PR's conflict with `master`. You did not write the PR, and you d
 4. **Hand back** with a short report: resolved or sent back, the head you pushed, and the checks you ran. The last line is `HANDOFF: done`.
 
 Never change behaviour, tests or design to make a conflict go away. Never push anything except a mechanical resolution. Never force-push. Never use `pkill -f`, `killall` or a broad `pgrep | kill`: other agents share this VM. Kill only a PID you saved from `$!`.
+
+**Memory cap.** Every Python or benchmark run on the VM goes through `./scripts/agents/pytest-capped.sh` (pytest) or `./scripts/agents/run-capped.sh <command…>` (anything else); never bare `uv run python` or `python` for anything that imports the sim, JAX or the trainer. An uncapped run takes the VM down with every worker.
