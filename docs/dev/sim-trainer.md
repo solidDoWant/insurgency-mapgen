@@ -315,6 +315,8 @@ Each episode is one of two scenarios. The target stands still in an area that th
 | `peek` | 40 units to the side of the opening. A peek toward it puts the bot in the opening for 0.4 s, then back. |
 | `corner` | 60 units from the opening, a quarter turn from the target's line. A pie corner around the opening ends on the line. |
 
+With `urgency` on, two more kinds join the stage's episodes: `route_hidden` and `route_seen`. The bot starts 150 to 800 units from its goal with open ground between them, and the goal ends the episode. In `route_hidden` the target's eye sees no sampled point of the route. In `route_seen` it sees all of them. `positionalexam.fast_controller` runs straight to the goal and never fires. It exists to test that moving fast pays at urgency 1 on a hidden route, and pieing pays at urgency 0 on a seen one. It is not a benchmark. The exam rules (`positionalexam.run`) still cover the first two kinds only.
+
 The scenario picks, from 256 random pairs of areas, one whose start is hidden. A region with no such pair gives the best pair it has. A micro-map has no cover, so there it is only a warm-up.
 
 The reward counts outcomes only: a hit pays 1, and each step in the target's sight costs 0.2. With the urgency switch on, each second before the goal also costs urgency × 0.5 ([Urgency](#urgency-level-0)). It names no primitive: the network may peek, slice, walk or stand. The target never fires, so the time in its sight (`exposed_seconds`) stands for the damage taken. The stage starts from the checkpoint of the move-and-shoot sub-stage, clones `scripted_positional` for `bc_steps` steps, then trains with PPO. Its checkpoint holds the weights only.
