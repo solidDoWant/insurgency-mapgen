@@ -132,3 +132,11 @@ def test_a_resumed_grenade_stage_equals_an_uninterrupted_one() -> None:
     resumed = resumed_env.step(resumed, 1)
     for a, b in zip(_leaves(resumed), _leaves(straight), strict=True):
         assert a.tobytes() == b.tobytes()
+
+
+def test_the_grenade_stage_reports_one_sample_per_throw_of_its_last_call() -> None:
+    env = _grenade_env()
+    state = env.start(None)
+    for step in range(2):
+        state = env.step(state, step)
+        assert env.samples == env.train_config.batch

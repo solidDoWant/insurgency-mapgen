@@ -135,6 +135,7 @@ class AimEnvironment(Rehearsing):
             self, self.trainer, state.params, state.opt_state, key, iteration=state.step
         )
         self.episodes = self.train_config.batch
+        self.samples = self.logged["samples"]  # this iteration only, still on the device
         return _State(params, opt_state, state.step + 1)
 
     def save(self, state: _State) -> bytes:

@@ -237,6 +237,7 @@ class GrenadeEnvironment:
         reward = grenadeenv.throw(ep, action, self.train_config).reward
         params, opt_state = self._update(state.params, state.opt_state, x, raw, jnp.asarray(reward, jnp.float32))
         self.episodes = self.train_config.batch
+        self.samples = self.train_config.batch  # one throw per episode
         return _State(params, opt_state, state.step + 1)
 
     def save(self, state: _State) -> bytes:
