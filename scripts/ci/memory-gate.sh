@@ -11,8 +11,9 @@
 # few seconds; each waiting stage keeps `wait.LABEL`. A file not touched for
 # MEMORY_GATE_STALE seconds (default 60) belongs to a dead stage and is ignored.
 # The stage named by MEMORY_GATE_FIRST, when set, goes before all others; then the waiting stage
-# expected to run longest goes first (expected_seconds below), so the long stages do not end the run
-# alone; then the bigger one; ties go to the label that sorts first. A smaller stage
+# with the most expected MiB x seconds goes first (expected_seconds below): a simulation of the
+# stages' plans and run times gave a shorter run with this order than with the biggest or the longest
+# stage first. Then the bigger one; ties go to the label that sorts first. A smaller stage
 # that fits beside the running stages does not wait for a bigger one that does not: the pod
 # would sit idle. While a stage waits it logs one line a minute (MEMORY_GATE_LOG_EVERY seconds)
 # with the budget and what runs now.
@@ -127,7 +128,7 @@ take_lock() {
 	done
 }
 
-# Give the other stages a moment to register, so the longest really goes first.
+# Give the other stages a moment to register, so the order really holds.
 sleep "${MEMORY_GATE_SETTLE:-3}"
 # A waiting stage's file holds its MiB and its expected seconds.
 echo "$mine $mysecs" >"$dir/wait.$label"
@@ -142,7 +143,7 @@ while true; do
 	ahead=$(live wait | awk -v m="$mine" -v s="$mysecs" -v l="$label" -v r="$running" -v b="$budget" -v first="$first" '
 		function goes_before(om, os, ol) {
 			if ((ol == first) != (l == first)) return ol == first
-			if (os != s) return os > s
+			if (om * os != m * s) return om * os > m * s
 			if (om != m) return om > m
 			return ol < l
 		}

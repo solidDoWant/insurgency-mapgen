@@ -50,15 +50,15 @@ class MemoryGate(unittest.TestCase):
             p.communicate(timeout=60)
         self.assertEqual(self.events(), ["start big", "end big", "start small", "end small"])
 
-    def test_the_longest_stage_goes_first_even_when_smaller(self) -> None:
-        # Budget is 800 MiB: 500 and 400 together do not fit; the smaller one is expected to run longer.
+    def test_the_stage_with_more_memory_times_seconds_goes_first_even_when_smaller(self) -> None:
+        # Budget is 800 MiB: 500 and 400 together do not fit; 400 MiB for 900 s outweighs 500 MiB for 100 s.
         big = self.launch("big", 500, seconds=100)
         long = self.launch("long", 400, seconds=900)
         for p in (big, long):
             p.communicate(timeout=60)
         self.assertEqual(self.events(), ["start long", "end long", "start big", "end big"])
 
-    def test_unit_goes_before_a_longer_waiting_stage(self) -> None:
+    def test_unit_goes_before_a_longer_and_bigger_waiting_stage(self) -> None:
         # Budget is 800 MiB: unit (300) and long (600) do not fit together; long runs longer but unit goes first.
         long = self.launch("long", 600, seconds=900)
         unit = self.launch("unit", 300, seconds=10)
