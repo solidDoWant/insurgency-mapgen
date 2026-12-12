@@ -31,7 +31,8 @@ def test_two_enemies_on_one_corridor_edge_still_block_with_respawns_on() -> None
     areas = np.zeros((1, len(team)), dtype=np.int64)
     areas[0, mine], areas[0, theirs] = start, goal
     batch.place(mask, areas)
-    assert batch.set_route(0, mine, goal) and batch.set_route(0, theirs, start)
+    assert batch.set_route(0, mine, goal)
+    assert batch.set_route(0, theirs, start)
     gaps = []
     for _ in range(120):
         batch.step()
