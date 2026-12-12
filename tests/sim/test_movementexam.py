@@ -273,3 +273,38 @@ def test_only_the_movement_stage_gets_a_longer_episode_by_default() -> None:
     assert TrainConfig(stage="movement").seconds == 9.0
     assert TrainConfig(stage="aim").seconds == 5.0
     assert TrainConfig(stage="movement", episode_seconds=2.0).seconds == 2.0
+
+
+def _long_exam() -> level0env.Level0Config:
+    training = Level0Config(episode_seconds=9.0, with_target=False)
+    return movementexam.exam_config(training, (_line("long", [0.0] * 59),), 64)
+
+
+def test_goals_are_drawn_in_every_range_bucket_with_enough_episodes() -> None:
+    episodes = movementexam.play(scripted_policy, _long_exam(), SEED)
+    scored = movementexam.scores(episodes)
+    for bucket in ("close", "mid", "long"):
+        assert scored[f"episodes_{bucket}"] >= 8, bucket
+    distances = np.array([e["start_distance"] for e in episodes])
+    assert (distances[distances < 300.0] >= 2 * REACH_RADIUS).all()
+
+
+def test_episode_time_follows_the_drawn_route_to_the_goal() -> None:
+    config = _long_exam()
+    state, _ = level0env.reset(jax.random.key(SEED), config)
+    steps = np.asarray(state.steps)
+    start = np.asarray(state.route)[:, 0]
+    straight = np.linalg.norm(np.asarray(state.goal) - start, axis=-1)
+    assert steps.max() <= config.steps
+    assert steps.min() < steps.max()
+    longest = steps[straight >= 1000.0]
+    shortest = steps[straight < 300.0]
+    assert longest.size and shortest.size
+    assert longest.min() > shortest.max()  # a farther goal gets more time
+
+
+def test_a_bucket_the_maps_cannot_hold_is_counted_as_a_fallback() -> None:
+    config = movementexam.exam_config(Level0Config(episode_seconds=9.0, with_target=False), (_maps()[0],), 32)
+    _, _, setups = level0env.reset_counted(jax.random.key(SEED), config)
+    totals = level0env.setup_totals(setups)
+    assert totals["range_fallbacks_long"] == totals["range_episodes_drawn_long"] > 0
