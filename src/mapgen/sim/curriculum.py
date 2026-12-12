@@ -520,10 +520,12 @@ def movement_stage(ladder_training: bool = False) -> StageDeclaration:
 
 LEVEL0_MOVEMENT: Final = movement_stage()
 # The aim sub-stage is examined by target kind (`mapgen.sim.aimexam`). Its pass rule: on the hold-out maps the hit
-# rate of each kind (static, moving, above, below) is at least the scripted benchmark's (a shortfall inside the
-# exam's spread is a tie), the moving-target hit rate is better than the warm start's, and the training return beats
+# rate of each kind (static, moving, above, below) is at least the better of the stop-and-aim benchmark's and the
+# walker's (a shortfall inside the exam's spread is a tie), the moving-target hit rate is better than the warm
+# start's, and the training return beats
 # the warm start. The full exam (`aimexam.run`) adds the skill sweep: low, mid and high skill never fall in hit rate,
-# and the time to first hit is at most 0.5 s longer than the benchmark's.
+# the hit-rate bar is again the better of the two, and the time to first hit is at most 0.5 s longer than the
+# benchmark's.
 # The seconds the policy's mean time to first hit may exceed the scripted benchmark's.
 AIM_TIME_MARGIN: Final = 0.5
 AIM_KINDS: Final = ("static", "moving", "above", "below")
