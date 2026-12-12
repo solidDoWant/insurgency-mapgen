@@ -589,6 +589,22 @@ LEVEL0_POSITIONAL: Final = _level0(
     ("position", "aim", "target"),
     main_metric="hit_rate_in_sight_peek",
 )
+# The reward terms (`mapgen.sim.level0env.REWARD_TERMS`) each level-0 sub-stage trains with, by stage name: a term
+# for what each of its exam rules checks. Hits for the hit rates; goal and time for the reach rates (and the time
+# to goal); the path term for the path error; a shot cost for firing only on target; a cost for each badly timed
+# gun step for the reload rule; a cost for each step in the target's sight for the exposed seconds. The weights
+# are config keys (`mapgen.sim.trainer.TrainConfig`, `reward_<term>`).
+STAGE_REWARD_TERMS: Final = {
+    LEVEL0_MOVEMENT.name: ("path_error", "goal", "time", "fall"),
+    LEVEL0_AIM.name: ("path_error", "hit", "goal", "time", "shot"),
+    LEVEL0_MOVE_AND_SHOOT.name: ("path_error", "hit", "goal", "time", "shot", "bad_reload"),
+    LEVEL0_POSITIONAL.name: ("hit", "exposed", "shot"),
+}
+# The default weights of the costs the shooting stages add: per round fired, per badly timed gun step and per step
+# in the target's sight (each against 1 per hit).
+SHOT_COST: Final = 0.1
+BAD_RELOAD_COST: Final = 0.2
+EXPOSED_COST: Final = 0.2
 # The grenade sub-stage is examined by the geometry of the throw (`mapgen.sim.grenadeexam`). Its pass rule: on the
 # hold-out maps, for each thrown kind (frag, smoke) and each geometry (open: the low arc is clear, over: only the high
 # arc is clear; both found with the map's collision mesh) the share of throws that go off within 150 units of the

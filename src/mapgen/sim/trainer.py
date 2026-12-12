@@ -81,7 +81,15 @@ from ruamel.yaml.error import YAMLError
 from mapgen.analyze.output import dumps
 from mapgen.report.episode_schema import LIGHT_SCHEMA
 from mapgen.sim import episode_record, level0env, movementexam, rays, setuptiming
-from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVEMENT, MOVEMENT_REWARD
+from mapgen.sim.curriculum import (
+    BAD_RELOAD_COST,
+    EXPOSED_COST,
+    LEVEL0_AIM,
+    LEVEL0_MOVEMENT,
+    MOVEMENT_REWARD,
+    SHOT_COST,
+    STAGE_REWARD_TERMS,
+)
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.heartbeat import write_bytes_atomic
 from mapgen.sim.jaxcache import drain_compiles
@@ -202,6 +210,24 @@ def _write_document(path: Path, document: dict[str, Any]) -> None:
     path.write_bytes(dumps(document))
 
 
+def stage_reward_weights(config: TrainConfig, stage: str) -> dict[str, float]:
+    """The reward weights (`Level0Config.reward_weights`) of the level-0 sub-stage named `stage`: the config's
+    weight for each term the stage trains with (`curriculum.STAGE_REWARD_TERMS`), 0 for the required terms it
+    does not."""
+    weights = {
+        "path_error": config.reward_path_error,
+        "hit": config.reward_hit,
+        "goal": config.reward_goal,
+        "time": config.reward_time,
+        "fall": config.reward_fall,
+        "exposed": config.reward_exposed,
+        "shot": config.reward_shot,
+        "bad_reload": config.reward_bad_reload,
+    }
+    terms = STAGE_REWARD_TERMS[stage]
+    return {"path_error": 0.0, "hit": 0.0} | {term: weights[term] for term in terms}
+
+
 class TrainerError(Exception):
     """The run folder or its configuration is not usable."""
 
@@ -294,13 +320,16 @@ class TrainConfig(BaseModel):
     # A floor on the view-angle heads' (yaw and pitch) log standard deviation in every stage, with a range of its
     # own (None: no floor). Without a floor or an `entropy_coef` the view noise can shrink until exploring stops.
     min_log_std_view: float | None = None
-    # The level-0 reward weights (outcomes only; `docs/dev/sim-trainer.md`). Movement uses goal, fall, path_error
-    # and time; the aim, move-and-shoot and positional stages use hit. The defaults are the weights of the stages.
+    # The level-0 reward weights (outcomes only; `docs/dev/sim-trainer.md`). Each sub-stage uses the terms its exam
+    # checks (`curriculum.STAGE_REWARD_TERMS`, read by `stage_reward_weights`).
     reward_goal: float = Field(default=MOVEMENT_REWARD["goal"], gt=0)
     reward_fall: float = Field(default=MOVEMENT_REWARD["fall"], gt=0)
     reward_path_error: float = Field(default=MOVEMENT_REWARD["path_error"], gt=0)
     reward_time: float = Field(default=MOVEMENT_REWARD["time"], gt=0)
     reward_hit: float = Field(default=1.0, gt=0)
+    reward_shot: float = Field(default=SHOT_COST, gt=0)
+    reward_bad_reload: float = Field(default=BAD_RELOAD_COST, gt=0)
+    reward_exposed: float = Field(default=EXPOSED_COST, gt=0)
     # The episode length in seconds. Unset: the movement stage plays `MOVEMENT_EPISODE_SECONDS` (its goal is a
     # point of the route, so the route must be long enough to be worth following), the other stages 5.
     episode_seconds: float | None = Field(default=None, gt=0)
@@ -899,16 +928,8 @@ class Trainer:
         self.episodes_per_minute: float | None = None
 
     def _reward_weights(self) -> dict[str, float]:
-        c = self.config
-        if c.stage == "movement":
-            return {
-                "path_error": c.reward_path_error,
-                "hit": MOVEMENT_REWARD["hit"],
-                "goal": c.reward_goal,
-                "time": c.reward_time,
-                "fall": c.reward_fall,
-            }
-        return {"path_error": 0.01, "hit": c.reward_hit}
+        stage = LEVEL0_MOVEMENT if self.config.stage == "movement" else LEVEL0_AIM
+        return stage_reward_weights(self.config, stage.name)
 
     def _env(self, batch: int) -> Level0Config:
         """The environment of PPO and the exams: regions of the stock maps when the run has a corpus."""
@@ -926,6 +947,9 @@ class Trainer:
             require_ranges=c.stage == "aim" and self.sources is not None,
             region_cache=None if c.region_cache is None else Path(c.region_cache),
             reward_weights=self._reward_weights(),
+            # Movement's whole task is the goal; a stage with a target plays on after it, so that arriving never
+            # costs the hits the rest of the episode could pay.
+            end_at_goal=c.stage == "movement",
             # Walking the route is the whole movement task: no target to look at, hit or be blocked by.
             with_target=c.stage != "movement",
             rays=c.rays,

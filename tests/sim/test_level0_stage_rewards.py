@@ -1,0 +1,157 @@
+"""The level-0 rewards train what the exams check: every exam rule has a reward term, and the costs and the goal
+behave as the reward documents."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.sim import aimexam, positionalexam
+from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVE_AND_SHOOT, LEVEL0_MOVEMENT, LEVEL0_POSITIONAL
+from mapgen.sim.level0env import MIN_SIGHT_SHARE, Level0Config, Observation, rollout, scripted_policy
+from mapgen.sim.trainer import TrainConfig, Trainer, stage_reward_weights
+
+STAGES = (LEVEL0_MOVEMENT, LEVEL0_AIM, LEVEL0_MOVE_AND_SHOOT, LEVEL0_POSITIONAL)
+# The reward terms that pay for what each exam metric measures, by the metric's name (its kind or range suffix
+# dropped). Any one of them with a weight above 0 trains the rule.
+RULE_TERMS = {
+    "hit_rate_in_sight": ("hit",),
+    "time_to_first_hit": ("hit",),
+    "reach_rate": ("goal", "time"),
+    "time": ("time",),
+    "fall_rate": ("fall",),
+    "path_error": ("path_error",),
+    "fire_on_target": ("shot",),
+    "reload_at_a_good_time": ("bad_reload",),
+    "exposed_seconds": ("exposed",),
+}
+# The training-return rule compares the reward itself with the warm start's: no single term trains it.
+EXEMPT = {"return"}
+SUFFIXES = (
+    *("_static", "_moving", "_above", "_below", "_close", "_mid", "_long", "_peek", "_corner"),
+    *("_flat", "_slope", "_stairs", "_ladder", "_drop"),
+)
+
+
+def _metric_name(key: str) -> str:
+    for suffix in SUFFIXES:
+        if key.endswith(suffix):
+            return key.removesuffix(suffix)
+    return key
+
+
+@pytest.mark.parametrize("decl", STAGES, ids=lambda d: d.name)
+def test_every_exam_rule_of_a_level0_stage_has_a_reward_term(decl: object) -> None:
+    weights = stage_reward_weights(TrainConfig(), decl.name)  # type: ignore[attr-defined]
+    for rule in decl.rules:  # type: ignore[attr-defined]
+        if rule.metric in EXEMPT or not rule.gate:
+            continue
+        terms = RULE_TERMS[_metric_name(rule.metric)]
+        assert any(weights.get(term, 0.0) > 0.0 for term in terms), (rule.metric, weights)
+
+
+def _trainer(folder: Path, **update: object) -> Trainer:
+    folder.mkdir()
+    return Trainer(folder, TrainConfig(hidden=8, rollout_episodes=4, **update))  # type: ignore[arg-type]
+
+
+def test_the_aim_stage_trains_with_goal_time_and_a_shot_cost(tmp_path: Path) -> None:
+    trainer = _trainer(tmp_path / "a", reward_goal=7.0, reward_time=0.7, reward_shot=0.3)
+    weights = aimexam.aim_config(trainer.env).reward_weights
+    assert (weights["goal"], weights["time"], weights["shot"]) == (7.0, 0.7, 0.3)
+    assert weights["hit"] > 0.0
+    assert weights.get("exposed", 0.0) == 0.0
+    assert not trainer.env.end_at_goal
+
+
+def test_the_positional_stage_charges_exposure_and_shots_from_the_config(tmp_path: Path) -> None:
+    config = TrainConfig(hidden=8, rollout_episodes=4, reward_exposed=0.4, reward_shot=0.3)
+    trainer = _trainer(tmp_path / "a", reward_exposed=0.4, reward_shot=0.3)
+    given = replace(trainer.env, reward_weights=stage_reward_weights(config, LEVEL0_POSITIONAL.name))
+    weights = positionalexam.positional_config(given).reward_weights
+    assert (weights["exposed"], weights["shot"], weights["path_error"]) == (0.4, 0.3, 0.0)
+    assert weights.get("goal", 0.0) == 0.0
+
+
+def test_the_move_and_shoot_stage_trains_reload_timing() -> None:
+    weights = stage_reward_weights(TrainConfig(reward_bad_reload=0.6), LEVEL0_MOVE_AND_SHOOT.name)
+    assert weights["bad_reload"] == 0.6
+    assert weights["goal"] > 0.0
+    assert weights["time"] > 0.0
+
+
+SMALL = Level0Config(batch=8, episode_seconds=1.0, map_seeds=2)
+
+
+def _never_fire(obs: Observation, key: jax.Array) -> object:
+    return scripted_policy(obs, key)._replace(fire=jnp.zeros(obs.time.shape[0], jnp.bool_))
+
+
+def test_each_shot_costs_the_shot_weight() -> None:
+    config = replace(SMALL, reward_weights={"path_error": 0.0, "hit": 0.0, "shot": 0.5})
+    firing = rollout(jax.random.key(3), config, scripted_policy)
+    # Without a gun every step costs the weight once the bot fires, so the return is a multiple of it.
+    paid = -float(np.asarray(firing.rewards).sum()) / 0.5
+    assert paid > 0
+    assert np.isclose(paid, round(paid), atol=1e-3)
+    quiet = rollout(jax.random.key(3), config, _never_fire)  # type: ignore[arg-type]
+    assert float(np.asarray(quiet.rewards).sum()) == 0.0
+
+
+def test_each_round_of_the_gun_costs_the_shot_weight() -> None:
+    config = replace(SMALL, guns="full", reward_weights={"path_error": 0.0, "hit": 0.0, "shot": 0.5})
+    played = rollout(jax.random.key(3), config, scripted_policy)
+    shots = np.asarray(played.info.shots, np.float32).sum()
+    assert shots > 0
+    assert np.isclose(float(np.asarray(played.rewards).sum()), -0.5 * shots, rtol=1e-5)
+
+
+def _never_reload(obs: Observation, key: jax.Array) -> object:
+    return scripted_policy(obs, key)._replace(reload=jnp.zeros(obs.time.shape[0], jnp.bool_))
+
+
+def test_each_badly_timed_gun_step_costs_the_bad_reload_weight() -> None:
+    # Long enough to empty the clip with the target in sight and keep firing it empty.
+    config = replace(
+        SMALL,
+        episode_seconds=6.0,
+        guns="full",
+        min_sight_share=MIN_SIGHT_SHARE,
+        reward_weights={"path_error": 0.0, "hit": 0.0, "bad_reload": 0.5},
+    )
+    played = rollout(jax.random.key(4), config, _never_reload)  # type: ignore[arg-type]
+    bad = np.asarray(played.info.bad_reload, np.float32).sum()
+    assert bad > 0
+    assert np.isclose(float(np.asarray(played.rewards).sum()), -0.5 * bad, rtol=1e-5)
+
+
+GOAL = replace(SMALL, episode_seconds=4.0, reward_weights={"path_error": 0.0, "hit": 0.0, "goal": 1.0, "time": 0.5})
+
+
+def test_an_episode_plays_on_after_its_goal_unless_it_ends_there() -> None:
+    ending = rollout(jax.random.key(5), GOAL, scripted_policy)
+    assert np.asarray(ending.info.goal_done).any()
+    playing = rollout(jax.random.key(5), replace(GOAL, end_at_goal=False), scripted_policy)
+    assert np.asarray(playing.info.reached).any()
+    assert not np.asarray(playing.info.goal_done).any()
+    # The goal still pays once and the time cost still stops at it.
+    assert np.array_equal(np.asarray(playing.rewards[0]), np.asarray(ending.rewards[0]))
+
+
+def test_the_stop_and_aim_benchmark_reaches_its_goal_about_as_often_as_the_walker() -> None:
+    config = replace(
+        SMALL,
+        batch=32,
+        episode_seconds=5.0,
+        min_sight_share=MIN_SIGHT_SHARE,
+        reward_weights={"path_error": 0.01, "hit": 1.0},
+    )
+    walker = np.asarray(rollout(jax.random.key(6), config, scripted_policy).info.reached[-1]).mean()
+    aimer = np.asarray(rollout(jax.random.key(6), config, aimexam.stop_and_aim_policy).info.reached[-1]).mean()
+    assert walker > 0.5
+    assert aimer >= walker - 0.15
