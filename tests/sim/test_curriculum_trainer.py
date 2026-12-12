@@ -1257,3 +1257,46 @@ def test_exam_programs_are_not_dropped_while_a_record_rollout_may_read_them(
     with pytest.raises(_Interrupted):
         run.run()
     assert env.reads == [True]
+
+
+class _Clock:
+    """A fake monotonic clock that the stage environment advances."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@dataclass
+class Timed(Batched):
+    """A batched stage whose steps take 2 s per step and 10 samples per step, and whose exam takes 100 s."""
+
+    clock: _Clock = field(default_factory=_Clock)
+
+    def start(self, checkpoint: bytes | None) -> Any:
+        self.clock.now += 50.0  # setup and cloning
+        return super().start(checkpoint)
+
+    def steps(self, state: Any, step: int, count: int) -> Any:
+        self.clock.now += 2.0 * count
+        return super().steps(state, step, count)
+
+    def exam(self, state: Any) -> dict[str, Any]:
+        self.clock.now += 100.0
+        return super().exam(state)
+
+
+@pytest.mark.parametrize("name", ["level0-2-aim", "level0-3-shoot", "level0-4-positional", "level0-5-grenades"])
+def test_samples_per_second_counts_training_steps_since_the_last_line(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = Timed([0.5, 0.75, 0.9375, 0.875, 0.90625])
+    monkeypatch.setattr(time, "monotonic", env.clock)
+    CurriculumTrainer(tmp_path, {name: env}, stages=(_stage(name, cap=8),), checkpoint_every=4, log_every=2).run()
+    lines = [json.loads(line) for line in (tmp_path / "timing.jsonl").read_text().splitlines()]
+    timing = [line for line in lines if "phase" not in line]
+    assert [line["step"] for line in timing] == [2, 4, 6, 8]
+    # 10 samples per 2 s step: 5 per second, whatever the setup, exam and the lines before took.
+    assert [line["samples_per_second"] for line in timing] == [5.0, 5.0, 5.0, 5.0]
