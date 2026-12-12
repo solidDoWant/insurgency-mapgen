@@ -41,7 +41,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import level0env, ranges
+from mapgen.sim import hullfield, level0env, ranges
 from mapgen.sim.curriculum import EXPOSED_COST, POSITIONAL_KINDS
 from mapgen.sim.jaxmotor import PEEK, PIE_CORNER, IntentArrays, idle_intents
 from mapgen.sim.kinematics import CORNER_RADIUS, PEEK_OFFSET
@@ -91,15 +91,45 @@ def positional_config(training: Level0Config) -> Level0Config:
 
 def peekable(state: Level0State) -> jax.Array:
     """Which episodes can show the target by peeking: the target's eye sees the opening (the route's first point,
-    where the peek or the pie corner ends), from at least `MIN_RANGE` away. A setup with no such opening is
-    drawn again."""
+    where the peek or the pie corner ends), from at least `MIN_RANGE` away, and the learner's start is ground
+    the mover stands on. A setup with no such opening or start is drawn again."""
     opening = state.route[:, 0]
     target = state.motors.position[:, TARGET]
     axes = level0env.EPISODE_AXES
     areas = jax.vmap(level0env.area_of, in_axes=(axes, 0))(state, target)
     in_view = jax.vmap(seen_from, in_axes=(axes, 0, 0))(state, areas, opening)
     far: jax.Array = jnp.linalg.norm((opening - target)[:, :2], axis=-1) >= MIN_RANGE
-    result: jax.Array = in_view & far
+    result: jax.Array = in_view & far & standing(state, state.motors.position[:, 0])
+    return result
+
+
+def standing(state: Level0State, points: jax.Array) -> jax.Array:
+    """Whether the mover, put at each of `points` (batch x ... x 3), stays there standing: its own ground rule
+    (the hull against the mesh, or the nav ground) puts it within one step of the point's height. A point over a
+    drop or inside a wall is not."""
+
+    axes = level0env.EPISODE_AXES
+    flat = points.reshape(points.shape[0], -1, 3)
+
+    def on_mesh(episode: Level0State, point: jax.Array) -> jax.Array:
+        grid = (episode.hull_heights, None, episode.hull_origin, episode.map_id)
+        return hullfield.stands_at(grid, point, hullfield.STANCE_HEIGHTS[0])
+
+    def on_nav(episode: Level0State, point: jax.Array) -> jax.Array:
+        return jnp.abs(level0env.on_ground(episode, point)[2] - point[2]) <= level0env.STEP_HEIGHT
+
+    def over(fn: Callable[[Level0State, jax.Array], jax.Array]) -> jax.Array:
+        result: jax.Array = jax.vmap(lambda ep, pts: jax.vmap(lambda p: fn(ep, p))(pts), in_axes=(axes, 0))(state, flat)
+        return result
+
+    mesh = over(on_mesh)
+
+    def with_nav() -> jax.Array:
+        return jnp.where(state.has_hull[:, None], mesh, over(on_nav))
+
+    # The nav ground reads every link of the map for each point; a batch of mesh maps throws it all away.
+    ok: jax.Array = jax.lax.cond(jnp.all(state.has_hull), lambda: mesh, with_nav)
+    result: jax.Array = ok.reshape(points.shape[:-1])
     return result
 
 
@@ -145,7 +175,8 @@ def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0St
     sees = sight(b, n_c)
     start_sees = sight(b, starts)
     far = jnp.linalg.norm((n_c - b_c)[..., :2], axis=-1) >= MIN_RANGE
-    score = jnp.where(sees & far, 1.0, 0.0) + jnp.where(sees & far & ~start_sees, 2.0, 0.0)
+    standable = standing(state, starts)
+    score = jnp.where(sees & far & standable, 1.0, 0.0) + jnp.where(sees & far & standable & ~start_sees, 2.0, 0.0)
     best = jnp.argmax(score, axis=1)[:, None]
     n_center = jnp.take_along_axis(n_c, best[:, :, None], axis=1)[:, 0]
     b_center = jnp.take_along_axis(b_c, best[:, :, None], axis=1)[:, 0]

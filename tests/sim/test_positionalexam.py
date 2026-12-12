@@ -13,7 +13,8 @@ import numpy as np
 import pytest
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import positionalexam, positionalstage, trainer
+from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import level0env, positionalexam, positionalstage, trainer
 from mapgen.sim.jaxmotor import PEEK, IntentArrays
 from mapgen.sim.kinematics import CORNER_RADIUS, PEEK_HOLD, PEEK_OFFSET
 from mapgen.sim.level0env import Level0Config, Observation, Policy
@@ -77,11 +78,11 @@ NAMES = ("a_coop", "b_coop", "c_coop", "d_coop")
 HELD = ("b_coop", "d_coop")
 
 
-def _training(**changes: object) -> Level0Config:
+def _training(mesh: CollisionMesh | None = None, **changes: object) -> Level0Config:
     config = Level0Config(
         batch=16,
         episode_seconds=3.0,
-        region_sources={n: RegionSource(_map(n), None) for n in NAMES},
+        region_sources={n: RegionSource(_map(n), mesh) for n in NAMES},
         region_count=4,
         held_out=HELD,
     )
@@ -256,3 +257,42 @@ def test_a_learned_peek_before_the_first_sighting_has_a_fixed_line_toward_the_op
     assert np.allclose(
         np.asarray(first.primitive_point)[peeking], np.asarray(scripted.primitive_point)[peeking], atol=1e-3
     )
+
+
+def _ledge_mesh(near: float = 70.0, far: float = 70.0) -> CollisionMesh:
+    """A walkway along x, 140 wide at z 0, with the floor 200 below on both sides."""
+
+    def quad(
+        y0: float, y1: float, z: float, base: int
+    ) -> tuple[list[tuple[float, float, float]], list[tuple[int, ...]]]:
+        v = [(-300.0, y0, z), (900.0, y0, z), (900.0, y1, z), (-300.0, y1, z)]
+        return v, [(base, base + 1, base + 2), (base, base + 2, base + 3)]
+
+    parts = [quad(-near, far, 0.0, 0), quad(far, 500.0, -200.0, 4), quad(-500.0, -near, -200.0, 8)]
+    return CollisionMesh([v for p in parts for v in p[0]], [f for p in parts for f in p[1]])
+
+
+def test_a_start_over_a_ledge_is_not_standable_on_a_mesh_map_and_no_scenario_starts_there() -> None:
+    config = positionalexam.positional_config(_training(mesh=_ledge_mesh(), batch=32, holdout=True))
+    kinds = jnp.arange(32) % len(positionalexam.KINDS)
+    state, _ = positionalexam.reset_kinds(jax.random.key(5), config, kinds)
+    assert np.asarray(state.has_hull).all()
+    start = state.motors.position[:, :1]
+    assert np.asarray(positionalexam.standing(state, start)).all()
+    # The same spots 90 units to either side of the walkway's middle hang over the drop (200 down).
+    for y in (90.0, -90.0):
+        off = start.at[..., 1].set(y)
+        assert not np.asarray(positionalexam.standing(state, off)).any()
+
+
+def test_a_start_beside_a_ledge_is_drawn_again_so_no_start_falls_on_the_first_step() -> None:
+    # The walkway ends 20 units from the middle on one side: a peek or a corner to that side hangs over the drop.
+    config = positionalexam.positional_config(_training(mesh=_ledge_mesh(near=80.0, far=20.0), batch=32, holdout=True))
+    kinds = jnp.arange(32) % len(positionalexam.KINDS)
+    state, obs, setups = positionalexam.reset_counted(jax.random.key(5), config, kinds)
+    assert int(np.asarray(setups.unmet).sum()) == 0
+    assert int(np.asarray(setups.rejected).sum()) > 0
+    stepped = level0env.step(state, scripted_positional(obs, jax.random.key(0)))
+    before = np.asarray(state.motors.position)[:, 0, 2]
+    after = np.asarray(stepped.state.motors.position)[:, 0, 2]
+    assert np.abs(after - before).max() <= 18.0

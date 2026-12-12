@@ -634,6 +634,14 @@ def _fits(grid: tuple[Any, ...], z: Any, xy: Any, height: Any, rise: Any) -> tup
     return ~solid & ~wall & ~low & jnp.all(inside | ~near), support
 
 
+def stands_at(grid: tuple[Any, ...], point: Any, height: Any) -> jax.Array:
+    """Whether a hull of `height` with its feet at `point` (3) stands there: it fits, and the floor under it is
+    at most a step below its feet, so it does not fall on its first move."""
+    ok, support = _fits(grid, point[2], point[:2], height, STEP_HEIGHT)
+    result: jax.Array = ok & jnp.isfinite(support) & (point[2] - support <= STEP_HEIGHT)
+    return result
+
+
 def hull_move(grid: tuple[Any, ...], start: Any, end: Any, height: Any, rise: Any = STEP_HEIGHT) -> jax.Array:
     """Where a hull of `height` that stands at `start` (feet, 3) and moves toward `end` (x and y used) ends
     the tick, on the field `grid` (its floors, free heights and origin): the whole move, else the move along x
