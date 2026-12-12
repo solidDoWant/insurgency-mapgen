@@ -13,7 +13,14 @@ from pathlib import Path
 from typing import Any
 
 from mapgen.analyze import MapFiles, register
-from mapgen.analyze.climbs import LADDER_CLASSES, describe_ladder, match_nav_ladders, reachable_surfaces
+from mapgen.analyze.climbs import (
+    BRUSH_LADDER_CLASS,
+    LADDER_CLASSES,
+    brush_ladder_boxes,
+    describe_ladder,
+    match_nav_ladders,
+    reachable_surfaces,
+)
 from mapgen.geometry.collision import load_collision_mesh
 from mapgen.model.bsp_file import open_bsp
 from mapgen.model.nav import NavArea, NavMesh, load_nav
@@ -255,7 +262,7 @@ def attach_context(
 
 
 def read_ladders(bsp_path: Path) -> list[dict[str, Any]]:
-    """The brush ladders of the BSP with their boxes."""
+    """The ladders of the BSP with their boxes: ladder entities and world brushes with ladder contents."""
     bsp = open_bsp(bsp_path)
     bsp.read()
     found = []
@@ -269,6 +276,18 @@ def read_ladders(bsp_path: Path) -> list[dict[str, Any]]:
         mins = [bmodel.mins.x + origin[0], bmodel.mins.y + origin[1], bmodel.mins.z + origin[2]]
         maxs = [bmodel.maxes.x + origin[0], bmodel.maxes.y + origin[1], bmodel.maxes.z + origin[2]]
         found.append(describe_ladder(i, ent["classname"], mins, maxs))
+    # A ladder entity's own brushes carry the ladder flag too: only boxes outside every entity ladder are new.
+    entity_boxes = [(f["bounds"]["mins"], f["bounds"]["maxs"]) for f in found]
+    extra = [
+        box
+        for box in brush_ladder_boxes(bsp.brushes)
+        if not any(
+            all(emin[k] - 0.01 <= box[0][k] and box[1][k] <= emax[k] + 0.01 for k in range(3))
+            for emin, emax in entity_boxes
+        )
+    ]
+    for j, (mins, maxs) in enumerate(extra):
+        found.append(describe_ladder(len(bsp.ents.entities) + j, BRUSH_LADDER_CLASS, mins, maxs))
     return found
 
 

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import trimesh
 
-from mapgen.analyze.climbs import describe_ladder, match_nav_ladders, reachable_surfaces
+from mapgen.analyze.climbs import brush_ladder_boxes, describe_ladder, match_nav_ladders, reachable_surfaces
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.nav import NavLadder, NavMesh
 from tests.analyze.test_doors import area, mesh
@@ -92,3 +93,34 @@ def test_ladder_is_joined_when_a_nav_ladder_ends_at_it() -> None:
 
 def nav_with(*ladders: NavLadder) -> NavMesh:
     return replace(mesh(area(1, 0.0)), ladders=tuple(ladders))
+
+
+def _brush(contents: int, planes: list[tuple[tuple[float, float, float], float]]) -> SimpleNamespace:
+    sides = [
+        SimpleNamespace(plane=SimpleNamespace(normal=SimpleNamespace(x=n[0], y=n[1], z=n[2]), dist=d))
+        for n, d in planes
+    ]
+    return SimpleNamespace(contents=contents, sides=sides)
+
+
+_BOX: list[tuple[tuple[float, float, float], float]] = [
+    ((-1, 0, 0), -722.0),
+    ((1, 0, 0), 726.0),
+    ((0, -1, 0), -1740.0),
+    ((0, 1, 0), 1780.0),
+    ((0, 0, -1), -32.0),
+    ((0, 0, 1), 392.0),
+]
+
+
+def test_brush_with_ladder_contents_gives_its_box() -> None:
+    boxes = brush_ladder_boxes([_brush(0x20000000 | 0x8, _BOX)])
+    assert boxes == [([722.0, 1740.0, 32.0], [726.0, 1780.0, 392.0])]
+
+
+def test_brush_without_ladder_contents_is_not_a_ladder() -> None:
+    assert brush_ladder_boxes([_brush(0x1, _BOX), _brush(0x20000000 >> 1, _BOX)]) == []
+
+
+def test_ladder_brush_missing_a_side_is_skipped() -> None:
+    assert brush_ladder_boxes([_brush(0x20000000, _BOX[:5])]) == []

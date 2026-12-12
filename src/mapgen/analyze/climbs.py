@@ -20,7 +20,8 @@ ids only.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import math
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 import numpy as np
@@ -33,6 +34,10 @@ from mapgen.model.nav import NavLadder, NavMesh
 Vec3 = tuple[float, float, float]
 
 LADDER_CLASSES = ("func_ladder", "func_simpleladder")
+# The brush contents bit the engine uses to make a volume climbable (CONTENTS_LADDER).
+CONTENTS_LADDER = 0x20000000
+# The class name given to a ladder that is a world brush, not an entity.
+BRUSH_LADDER_CLASS = "brush_ladder"
 
 # Highest ledge a standing or crouch jump clears, measured in the engine
 # (docs/design/game-mechanics.md).
@@ -66,6 +71,33 @@ def describe_ladder(index: int, ent_class: str, mins: Sequence[float], maxs: Seq
         "bottom": [round(cx, 3), round(cy, 3), round(mins[2], 3)],
         "length": round(maxs[2] - mins[2], 3),
     }
+
+
+def brush_ladder_boxes(brushes: Iterable[Any]) -> list[tuple[list[float], list[float]]]:
+    """The boxes of the brushes whose contents carry the ladder flag, in brush order.
+
+    A map can make a ladder from a world brush with a ladder texture instead of a ladder
+    entity. Each box comes from the brush's axis-aligned planes: a plane `n . x = d` with `n`
+    along one axis bounds that axis. A brush with a side missing on any axis is skipped, as
+    its extent is unknown.
+    """
+    boxes: list[tuple[list[float], list[float]]] = []
+    for brush in brushes:
+        if not int(getattr(brush.contents, "value", brush.contents)) & CONTENTS_LADDER:
+            continue
+        lo = [-math.inf] * 3
+        hi = [math.inf] * 3
+        for side in brush.sides:
+            normal, dist = side.plane.normal, float(side.plane.dist)
+            for axis, comp in enumerate((normal.x, normal.y, normal.z)):
+                if abs(comp) == 1.0:
+                    if comp > 0:
+                        hi[axis] = min(hi[axis], dist)
+                    else:
+                        lo[axis] = max(lo[axis], -dist)
+        if all(math.isfinite(v) for v in lo + hi):
+            boxes.append((lo, hi))
+    return boxes
 
 
 def _near(point: Vec3, mins: Sequence[float], maxs: Sequence[float]) -> bool:
