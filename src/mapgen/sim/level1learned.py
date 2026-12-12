@@ -92,20 +92,23 @@ class LearnedLevel1Policy:
 
     def __call__(self, obs: Observation) -> Action:
         scores, _, *extra = self.net.apply(self.params, obs.area_features, obs.area_mask, flat_input(obs))
-        row = jnp.argmax(scores, axis=-1)
-        area = jnp.take_along_axis(jnp.asarray(obs.area_ids), row[..., None], axis=-1)[..., 0]
-        chosen = (
-            jnp.asarray(obs.alive) & jnp.take_along_axis(jnp.asarray(obs.area_mask), row[..., None], axis=-1)[..., 0]
-        )
-        shape = area.shape
         urgency = jnp.asarray(URGENCIES, jnp.float32)[jnp.argmax(extra[0], axis=-1)] if extra else None
-        return Action(
-            jnp.where(chosen, MOVE_TO, NO_GOAL).astype(jnp.int32),
-            jnp.where(chosen, area, -1).astype(jnp.int32),
-            jnp.zeros((*shape, 3), jnp.float32),
-            jnp.full((*shape, ROUTE_WIDTH), -1, jnp.int32),
-            urgency,
-        )
+        return action_for_rows(obs, jnp.argmax(scores, axis=-1), urgency)
 
 
-__all__ = ["LearnedLevel1Policy", "flat_input"]
+def action_for_rows(obs: Observation, row: Any, urgency: Any = None) -> Action:
+    """The order that sends each learner to the area of its chosen `row` (R x L): a learner with no real row there,
+    or a dead one, gets no goal."""
+    area = jnp.take_along_axis(jnp.asarray(obs.area_ids), row[..., None], axis=-1)[..., 0]
+    chosen = jnp.asarray(obs.alive) & jnp.take_along_axis(jnp.asarray(obs.area_mask), row[..., None], axis=-1)[..., 0]
+    shape = area.shape
+    return Action(
+        jnp.where(chosen, MOVE_TO, NO_GOAL).astype(jnp.int32),
+        jnp.where(chosen, area, -1).astype(jnp.int32),
+        jnp.zeros((*shape, 3), jnp.float32),
+        jnp.full((*shape, ROUTE_WIDTH), -1, jnp.int32),
+        urgency,
+    )
+
+
+__all__ = ["LearnedLevel1Policy", "action_for_rows", "flat_input"]

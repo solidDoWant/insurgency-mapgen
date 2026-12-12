@@ -22,13 +22,21 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.elo import BENCHMARK_NAME
+from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.league import SELF_PLAY, WARM_START_NAME, League, LeagueError, write_league
 from mapgen.sim.level1env import Level1Config, Level1Episode
-from mapgen.sim.level1exam import PolicyFactory, TablesFor, _no_tables, group_inputs, play_group, skill_knobs
+from mapgen.sim.level1exam import PolicyFactory, TablesFor, Task, _no_tables, group_inputs, play_group, skill_knobs
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import ROUND_SERVER, GameSettings
 
 LEAGUE_FILE: Final = Path("exams") / "league.json"
+
+# Plays one group of rounds: (map, config, learner, opponent, tasks, episode, seed, tables) to the learner's score,
+# kills and deaths of each round. `play_group` is the default; a trainer passes one that also records the rounds.
+PlayGroup = Callable[
+    [SimMap, Level1Config, PolicyFactory, PolicyFactory, tuple[Task, Task], Level1Episode, int, ExplosiveTables | None],
+    tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]],
+]
 
 
 @dataclass(frozen=True)
@@ -59,13 +67,15 @@ def run_league_training(  # noqa: PLR0917
     run_dir: Path | None = None,
     settings: GameSettings = ROUND_SERVER,
     tables_for: TablesFor = _no_tables,
+    play: PlayGroup = play_group,
 ) -> list[EpisodeResult]:
     """Play the training episodes of `iterations` iterations against the league; write `exams/league.json`.
 
     `members` gives the factory of the warm start and the benchmark (`WARM_START_NAME`, `BENCHMARK_NAME`). A
     checkpoint added every `checkpoint_every` iterations is named `ckpt-<iteration>`. `learner(iteration)` gives the
     parameters of the current policy and `build(params)` the factory that plays them. A checkpoint is built from a copy
-    of the parameters, so a trainer that updates them in place does not move it."""
+    of the parameters, so a trainer that updates them in place does not move it. `play` replaces `play_group` for a
+    caller that also records the rounds (the trainer's rollouts)."""
     if iterations < 1 or episodes_per_iteration < 1 or checkpoint_every < 1:
         raise LeagueError("iterations, episodes_per_iteration and checkpoint_every must each be at least 1")
     frozen: dict[str, PolicyFactory] = dict(members)
@@ -82,7 +92,7 @@ def run_league_training(  # noqa: PLR0917
             sim_map, tasks, group_seed = group_inputs(regions, config, episode, seed)
             learners, opponents = config.team_sizes()
             knobs = (*skill_knobs("mid", learners, group_seed), *skill_knobs("mid", opponents, group_seed + 1))
-            score, kills, deaths = play_group(
+            score, kills, deaths = play(
                 sim_map, config, current, other, tasks, Level1Episode(knobs, settings), group_seed, tables_for(sim_map)
             )
             rounds = int(np.asarray(score).shape[0])
@@ -105,4 +115,4 @@ def run_league_training(  # noqa: PLR0917
     return results
 
 
-__all__ = ["LEAGUE_FILE", "EpisodeResult", "run_league_training"]
+__all__ = ["LEAGUE_FILE", "EpisodeResult", "PlayGroup", "run_league_training"]

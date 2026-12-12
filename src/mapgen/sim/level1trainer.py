@@ -1,0 +1,595 @@
+"""The level-1 trainer: a behaviour-cloning warm start from the scripted policy, then PPO against the league.
+
+The policy is `AreaNet` (`mapgen.sim.level1areanet`): each learner scores the rows of its area set and moves to the
+area of the chosen row. Level 0 is the scripted one and stays frozen: no gradient reaches it.
+
+1. **Warm start.** Rounds are played with the scripted level-1 policy on both sides (`Demonstrator`). Each step of
+   a learner gives one example: its observation, and the row of the area the scripted policy sends it to. The score
+   head learns it by cross-entropy and the value head the discounted return of the scripted rounds.
+2. **PPO.** `mapgen.sim.level1league.run_league_training` draws each episode's opponent from the league (self-play,
+   the warm start, a past checkpoint or the scripted benchmark). The learner samples its rows (`Sampler`), the
+   rounds are recorded, and one PPO update runs between iterations.
+
+The reward counts outcomes only, per decision step: enemy lives taken, own lives lost, the time spent, and a bonus
+at the end of a round whose goal the learner reached while the other side did not (a win). The cores report kills
+and deaths per round, not per bot, so every learner of a round gets the round's terms. No term reads a position,
+a stance or a manoeuvre. The first order of each round (the goal of the task) is scripted: it is the task, not a
+tactic, and it is never a training example.
+
+Everything is seeded: the same config, regions and seed give the same checkpoint bytes on one machine.
+The trainer is not wired to the `mapgen sim train` command or a config file yet; call `train`.
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+from collections.abc import Callable, Sequence
+from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
+from typing import Any, Final, NamedTuple
+
+import flax.serialization
+import jax
+import jax.numpy as jnp
+import numpy as np
+import optax
+
+from mapgen.analyze.output import dumps
+from mapgen.sim.elo import BENCHMARK_NAME
+from mapgen.sim.explosives import ExplosiveTables
+from mapgen.sim.league import WARM_START_NAME, League, LeagueConfig
+from mapgen.sim.level1areanet import AreaNet
+from mapgen.sim.level1env import (
+    OPPONENT_TEAM,
+    Action,
+    Level1Config,
+    Level1Env,
+    Level1Episode,
+    Observation,
+)
+from mapgen.sim.level1exam import (
+    Outcome,
+    PolicyFactory,
+    TablesFor,
+    Task,
+    _no_tables,
+    group_inputs,
+    scripted_benchmark,
+    skill_knobs,
+)
+from mapgen.sim.level1league import EpisodeResult, run_league_training
+from mapgen.sim.level1learned import action_for_rows, flat_input
+from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
+from mapgen.sim.map import SimMap
+from mapgen.sim.policy import DECISION_STEP
+from mapgen.sim.settings import ROUND_SERVER, GameSettings
+
+SCHEMA_NAME: Final = "level1_train"
+SCHEMA_VERSION: Final = 1
+CHECKPOINT_DIR: Final = "checkpoints"
+CHECKPOINT_SUFFIX: Final = ".msgpack"
+METRICS_FILE: Final = "metrics.jsonl"
+SUMMARY_FILE: Final = "level1_train.json"
+
+
+class Level1TrainError(ValueError):
+    """A training run that cannot start as configured."""
+
+
+@dataclass(frozen=True)
+class Rewards:
+    """The weights of the reward terms (the starting values of the design; a run records them)."""
+
+    kill: float = 1.0
+    death: float = -1.0
+    goal: float = 2.0
+    time: float = -0.01  # per game second until the round ends
+
+
+@dataclass(frozen=True)
+class Level1TrainConfig:
+    seed: int = 0
+    # The warm start: rounds played by the scripted policy, then passes over the examples.
+    bc_groups: int = 4
+    bc_epochs: int = 20
+    bc_learning_rate: float = 1e-3
+    # PPO: `iterations` rounds of `episodes_per_iteration` groups against the league, one update after each.
+    iterations: int = 4
+    episodes_per_iteration: int = 2
+    checkpoint_every: int = 2
+    ppo_epochs: int = 2
+    ppo_learning_rate: float = 3e-4
+    gamma: float = 0.99
+    gae_lambda: float = 0.95
+    clip: float = 0.2
+    value_coefficient: float = 0.5
+    entropy_coefficient: float = 0.01
+    max_grad_norm: float = 0.5
+    rewards: Rewards = field(default_factory=Rewards)
+    league: LeagueConfig = field(default_factory=LeagueConfig)
+
+    def __post_init__(self) -> None:
+        if min(self.bc_groups, self.bc_epochs, self.ppo_epochs) < 1:
+            raise Level1TrainError("bc_groups, bc_epochs and ppo_epochs must each be at least 1")
+        if not 0.0 <= self.gamma <= 1.0 or not 0.0 <= self.gae_lambda <= 1.0:
+            raise Level1TrainError("gamma and gae_lambda must be in [0, 1]")
+
+
+class Step(NamedTuple):
+    """One decision step of the learners of every round (R x L ...)."""
+
+    areas: np.ndarray[Any, Any]
+    mask: np.ndarray[Any, Any]
+    flat: np.ndarray[Any, Any]
+    row: np.ndarray[Any, Any]
+    log_prob: np.ndarray[Any, Any]
+    value: np.ndarray[Any, Any]
+    valid: np.ndarray[Any, Any]
+
+
+class Batch(NamedTuple):
+    """The examples of some groups, steps stacked on the first axis (N x R x L ...)."""
+
+    areas: Any
+    mask: Any
+    flat: Any
+    row: Any
+    log_prob: Any
+    advantage: Any
+    target: Any
+    valid: Any
+
+
+@functools.partial(jax.jit, static_argnums=0)
+def _forward(net: AreaNet, params: Any, obs: Observation) -> tuple[Any, Any, Any]:
+    flat = flat_input(obs)
+    scores, value = net.apply(params, obs.area_features, obs.area_mask, flat)[:2]
+    return flat, scores, value
+
+
+class _Recorder:
+    """A policy that records what its learners saw and chose, one `Step` per call."""
+
+    def __init__(self, env: Level1Env, task: Task) -> None:
+        self.steps: list[Step] = []
+        self._opening = ScriptedLevel1Policy(env, task.area)
+        self._calls = 0
+
+    def __call__(self, obs: Observation) -> Action:
+        raise NotImplementedError
+
+    def _first(self, obs: Observation) -> Action | None:
+        """The first order is the task's goal; the call is recorded as an invalid step."""
+        if self._calls > 0:
+            return None
+        self._calls = 1
+        shape = np.asarray(obs.alive).shape
+        step = Step(
+            np.asarray(obs.area_features),
+            np.asarray(obs.area_mask),
+            np.asarray(flat_input(obs)),
+            np.zeros(shape, np.int32),
+            np.zeros(shape, np.float32),
+            np.zeros(shape, np.float32),
+            np.zeros(shape, np.bool_),
+        )
+        self.steps.append(step)
+        return self._opening(obs)
+
+
+class Sampler(_Recorder):
+    """The learned policy, sampling its rows; the learner of a PPO rollout."""
+
+    def __init__(self, env: Level1Env, task: Task, net: AreaNet, params: Any, key: Any) -> None:
+        super().__init__(env, task)
+        self.net, self.params, self.key = net, params, key
+
+    def __call__(self, obs: Observation) -> Action:
+        opening = self._first(obs)
+        if opening is not None:
+            return opening
+        flat, scores, value = _forward(self.net, self.params, obs)
+        row = jax.random.categorical(jax.random.fold_in(self.key, self._calls), scores, axis=-1)
+        self._calls += 1
+        log_prob = jnp.take_along_axis(jax.nn.log_softmax(scores, axis=-1), row[..., None], axis=-1)[..., 0]
+        action = action_for_rows(obs, row)
+        self.steps.append(
+            Step(
+                np.asarray(obs.area_features),
+                np.asarray(obs.area_mask),
+                np.asarray(flat),
+                np.asarray(row, np.int32),
+                np.asarray(log_prob, np.float32),
+                np.asarray(value, np.float32),
+                np.asarray(obs.alive) & np.asarray(obs.area_mask).any(-1),
+            )
+        )
+        return action
+
+
+class Demonstrator(_Recorder):
+    """The scripted policy, recording the row of the area it chooses; the teacher of the warm start."""
+
+    def __init__(self, env: Level1Env, task: Task) -> None:
+        super().__init__(env, task)
+        self._script = ScriptedLevel1Policy(env, task.area)
+
+    def __call__(self, obs: Observation) -> Action:
+        opening = self._first(obs)
+        if opening is not None:
+            return opening
+        action = self._script(obs)
+        self._calls += 1
+        ids = np.asarray(obs.area_ids)
+        hit = (ids == np.asarray(action.area)[..., None]) & np.asarray(obs.area_mask)
+        self.steps.append(
+            Step(
+                np.asarray(obs.area_features),
+                np.asarray(obs.area_mask),
+                np.asarray(flat_input(obs)),
+                hit.argmax(axis=-1).astype(np.int32),
+                np.zeros(hit.shape[:-1], np.float32),
+                np.zeros(hit.shape[:-1], np.float32),
+                np.asarray(obs.alive) & hit.any(axis=-1),
+            )
+        )
+        return action
+
+
+def play_recorded(  # noqa: PLR0917
+    sim_map: SimMap,
+    config: Level1Config,
+    learner: Callable[[Level1Env, Task], _Recorder],
+    other: PolicyFactory,
+    tasks: tuple[Task, Task],
+    episode: Level1Episode,
+    seed: int,
+    tables: ExplosiveTables | None,
+    rewards: Rewards,
+) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any], list[Step], np.ndarray[Any, Any]]:
+    """Play one group as `play_group` does, with the learner recording. Returns the score, kills and deaths of each
+    round, the learner's steps and the reward of each step and round (T x R)."""
+    config = replace(config, opponents="goals")
+    env = Level1Env(sim_map, config, seed, episode=episode, explosive_tables=tables)
+    own, enemy = learner(env, tasks[0]), other(env, tasks[1])
+    outcome = Outcome(env, *tasks)
+    reward: list[np.ndarray[Any, Any]] = []
+    live: list[np.ndarray[Any, Any]] = []
+    ended = np.zeros(config.rounds, np.bool_)
+    last = np.zeros(config.rounds, np.int64)
+    while not env.done:
+        a: Action = own(env.observation())
+        b: Action = enemy(env.observation(OPPONENT_TEAM))
+        info = env.step(a, b)
+        outcome.watch()
+        # A round that ended before this step pays and learns nothing more.
+        step = rewards.kill * info.kills + rewards.death * info.deaths + rewards.time * DECISION_STEP
+        reward.append(np.where(ended, 0.0, step).astype(np.float32))
+        live.append(~ended)
+        last = np.where(ended, last, len(reward) - 1)
+        ended = ended | np.asarray(info.done)
+    score, kills, deaths = outcome.scores()
+    table = np.stack(reward)
+    for r in range(config.rounds):
+        if score[r] == 1.0:
+            table[last[r], r] += rewards.goal
+    steps = [s._replace(valid=s.valid & live[t][:, None]) for t, s in enumerate(own.steps)]
+    return score, kills, deaths, steps, table
+
+
+def _advantages(
+    steps: Sequence[Step], reward: np.ndarray[Any, Any], cfg: Level1TrainConfig
+) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+    """Generalised advantage estimates and the return targets (T x R x L). `reward[t]` is paid after step t; a
+    learner's stream ends at its last valid step."""
+    values = np.stack([s.value for s in steps])
+    valid = np.stack([s.valid for s in steps])
+    adv = np.zeros_like(values)
+    carry = np.zeros(values.shape[1:], np.float32)
+    following = np.zeros(values.shape[1:], np.float32)
+    for t in range(len(steps) - 1, -1, -1):
+        delta = reward[t][:, None] + cfg.gamma * following - values[t]
+        carry = np.where(valid[t], delta + cfg.gamma * cfg.gae_lambda * carry, 0.0)
+        adv[t] = carry
+        following = np.where(valid[t], values[t], 0.0)
+    return adv, adv + values
+
+
+def _returns(steps: Sequence[Step], reward: np.ndarray[Any, Any], gamma: float) -> np.ndarray[Any, Any]:
+    """The discounted return after each step (T x R x L)."""
+    out = np.zeros((len(steps), *steps[0].row.shape), np.float32)
+    total = np.zeros(steps[0].row.shape, np.float32)
+    for t in range(len(steps) - 1, -1, -1):
+        total = reward[t][:, None] + gamma * total
+        out[t] = total
+    return out
+
+
+def _stack(steps: Sequence[Step], adv: np.ndarray[Any, Any], target: np.ndarray[Any, Any]) -> Batch:
+    return Batch(
+        np.stack([s.areas for s in steps]),
+        np.stack([s.mask for s in steps]),
+        np.stack([s.flat for s in steps]),
+        np.stack([s.row for s in steps]),
+        np.stack([s.log_prob for s in steps]),
+        adv,
+        target,
+        np.stack([s.valid for s in steps]),
+    )
+
+
+def _concat(batches: Sequence[Batch]) -> Batch:
+    return Batch(*(np.concatenate(parts) for parts in zip(*batches, strict=True)))
+
+
+def _flatten(batch: Batch) -> Batch:
+    """Fold the step and round axes into one, so the network sees N*R x L ..."""
+    return Batch(*(x.reshape(-1, *x.shape[2:]) for x in batch))
+
+
+def _ppo_loss(net: AreaNet, params: Any, b: Batch, cfg: Level1TrainConfig) -> tuple[Any, dict[str, Any]]:
+    scores, value = net.apply(params, b.areas, b.mask, b.flat)[:2]
+    logp_all = jax.nn.log_softmax(scores, axis=-1)
+    logp = jnp.take_along_axis(logp_all, b.row[..., None], axis=-1)[..., 0]
+    weight = b.valid.astype(jnp.float32)
+    n = jnp.maximum(weight.sum(), 1.0)
+    ratio = jnp.exp(logp - b.log_prob)
+    adv = b.advantage
+    mean = (adv * weight).sum() / n
+    std = jnp.sqrt((((adv - mean) ** 2) * weight).sum() / n)
+    adv = (adv - mean) / (std + 1e-8)
+    policy = -(jnp.minimum(ratio * adv, jnp.clip(ratio, 1 - cfg.clip, 1 + cfg.clip) * adv) * weight).sum() / n
+    critic = (((value - b.target) ** 2) * weight).sum() / n
+    probs = jnp.exp(logp_all)
+    entropy = -(jnp.where(b.mask, probs * logp_all, 0.0).sum(-1) * weight).sum() / n
+    loss = policy + cfg.value_coefficient * critic - cfg.entropy_coefficient * entropy
+    return loss, {"policy_loss": policy, "value_loss": critic, "entropy": entropy}
+
+
+def _bc_loss(net: AreaNet, params: Any, b: Batch, cfg: Level1TrainConfig) -> tuple[Any, dict[str, Any]]:
+    scores, value = net.apply(params, b.areas, b.mask, b.flat)[:2]
+    logp = jnp.take_along_axis(jax.nn.log_softmax(scores, axis=-1), b.row[..., None], axis=-1)[..., 0]
+    weight = b.valid.astype(jnp.float32)
+    n = jnp.maximum(weight.sum(), 1.0)
+    clone = -(logp * weight).sum() / n
+    critic = (((value - b.target) ** 2) * weight).sum() / n
+    return clone + cfg.value_coefficient * critic, {"bc_loss": clone, "value_loss": critic}
+
+
+def _optimizer(cfg: Level1TrainConfig, rate: float) -> optax.GradientTransformation:
+    return optax.chain(optax.clip_by_global_norm(cfg.max_grad_norm), optax.adam(rate))
+
+
+@functools.partial(jax.jit, static_argnames=("net", "loss", "optimizer", "cfg"))
+def _update(  # noqa: PLR0917
+    net: AreaNet, loss: Callable[..., Any], optimizer: Any, cfg: Level1TrainConfig, params: Any, state: Any, b: Batch
+) -> tuple[Any, Any, dict[str, Any]]:
+    (value, terms), grads = jax.value_and_grad(lambda p: loss(net, p, b, cfg), has_aux=True)(params)
+    updates, state = optimizer.update(grads, state, params)
+    return optax.apply_updates(params, updates), state, {"loss": value, "grad_norm": optax.global_norm(grads), **terms}
+
+
+def params_bytes(params: Any) -> bytes:
+    return bytes(flax.serialization.to_bytes(jax.tree.map(np.asarray, params)))
+
+
+def save_params(path: Path, params: Any) -> None:
+    """Write the network weights (a checkpoint holds nothing else)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(params_bytes(params))
+
+
+def load_params(path: Path) -> Any:
+    """The weights of a checkpoint written by `save_params`."""
+    return jax.tree.map(jnp.asarray, flax.serialization.msgpack_restore(path.read_bytes()))
+
+
+def policy_factory(params: Any, net: AreaNet | None = None) -> PolicyFactory:
+    """The exam's view of a checkpoint: a factory of the greedy learned policy, with the task's goal as its first
+    order (what the exam gives every policy as the goal)."""
+    from mapgen.sim.level1learned import LearnedLevel1Policy  # noqa: PLC0415
+
+    def make(env: Level1Env, task: Task) -> Level1Policy:
+        learned = LearnedLevel1Policy(params, net)
+        opening = ScriptedLevel1Policy(env, task.area)
+        calls = 0
+
+        def play(obs: Observation) -> Action:
+            nonlocal calls
+            calls += 1
+            return opening(obs) if calls == 1 else learned(obs)
+
+        return play
+
+    return make
+
+
+def param_bytes(params: Any) -> int:
+    """The bytes of the weights (what the league's pool keeps per frozen member)."""
+    return int(sum(np.asarray(x).nbytes for x in jax.tree.leaves(params)))
+
+
+class _Trainer:
+    def __init__(self, config: Level1TrainConfig, level1: Level1Config, run_dir: Path | None, net: AreaNet) -> None:
+        self.cfg, self.level1, self.run_dir, self.net = config, level1, run_dir, net
+        self.params: Any = None
+        self.optimizer = _optimizer(config, config.ppo_learning_rate)
+        self.state: Any = None
+        self.pending: list[Batch] = []
+        self.updates = 0
+        self.log: list[dict[str, Any]] = []
+
+    def record(self, line: dict[str, Any]) -> None:
+        self.log.append(line)
+        if self.run_dir is not None:
+            with (self.run_dir / METRICS_FILE).open("a", encoding="utf-8") as out:
+                out.write(json.dumps(line, sort_keys=True) + "\n")
+
+    # --- the warm start ---
+    def warm_start(self, regions: Sequence[SimMap], tables_for: TablesFor, settings: GameSettings) -> None:
+        cfg = self.cfg
+        batches: list[Batch] = []
+        for group in range(cfg.bc_groups):
+            sim_map, tasks, gseed = group_inputs(regions, self.level1, group, cfg.seed + 1)
+            *_, steps, reward = play_recorded(
+                sim_map,
+                self.level1,
+                Demonstrator,
+                scripted_benchmark,
+                tasks,
+                Level1Episode(self._knobs(gseed), settings),
+                gseed,
+                tables_for(sim_map),
+                cfg.rewards,
+            )
+            batches.append(
+                _stack(steps, np.zeros_like(np.stack([x.value for x in steps])), _returns(steps, reward, cfg.gamma))
+            )
+        data = _flatten(_concat(batches))
+        first = data
+        self.params = self.net.init(jax.random.PRNGKey(cfg.seed), first.areas[:1], first.mask[:1], first.flat[:1])
+        optimizer = _optimizer(cfg, cfg.bc_learning_rate)
+        state = optimizer.init(self.params)
+        jb = Batch(*(jnp.asarray(x) for x in data))
+        for epoch in range(cfg.bc_epochs):
+            self.params, state, logged = _update(self.net, _bc_loss, optimizer, cfg, self.params, state, jb)
+            self.record({"phase": "bc", "step": epoch, **{k: float(v) for k, v in logged.items()}})
+        self.state = self.optimizer.init(self.params)
+
+    def _knobs(self, seed: int) -> tuple[Any, ...]:
+        learners, opponents = self.level1.team_sizes()
+        return (*skill_knobs("mid", learners, seed), *skill_knobs("mid", opponents, seed + 1))
+
+    # --- PPO ---
+    def play(  # noqa: PLR0917
+        self,
+        sim_map: SimMap,
+        config: Level1Config,
+        _current: PolicyFactory,
+        other: PolicyFactory,
+        tasks: tuple[Task, Task],
+        episode: Level1Episode,
+        seed: int,
+        tables: ExplosiveTables | None,
+    ) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+        key = jax.random.fold_in(jax.random.PRNGKey(self.cfg.seed + 2), seed)
+        params = self.params
+
+        def make(env: Level1Env, task: Task) -> _Recorder:
+            return Sampler(env, task, self.net, params, key)
+
+        score, kills, deaths, steps, reward = play_recorded(
+            sim_map, config, make, other, tasks, episode, seed, tables, self.cfg.rewards
+        )
+        adv, target = _advantages(steps, reward, self.cfg)
+        self.pending.append(_stack(steps, adv, target))
+        return score, kills, deaths
+
+    def learner(self, _iteration: int) -> Any:
+        if self.pending:
+            self.update()
+        return self.params
+
+    def update(self) -> None:
+        data = _flatten(_concat(self.pending))
+        self.pending = []
+        jb = Batch(*(jnp.asarray(x) for x in data))
+        logged: dict[str, Any] = {}
+        for _ in range(self.cfg.ppo_epochs):
+            self.params, self.state, logged = _update(
+                self.net, _ppo_loss, self.optimizer, self.cfg, self.params, self.state, jb
+            )
+        self.record(
+            {
+                "phase": "ppo",
+                "step": self.updates,
+                "examples": int(data.valid.sum()),
+                **{k: float(v) for k, v in logged.items()},
+            }
+        )
+        self.updates += 1
+        if self.run_dir is not None:
+            save_params(self.run_dir / CHECKPOINT_DIR / f"level1-{self.updates:05d}{CHECKPOINT_SUFFIX}", self.params)
+
+
+@dataclass(frozen=True)
+class TrainResult:
+    params: Any
+    warm_start: Any
+    episodes: list[EpisodeResult]
+    metrics: list[dict[str, Any]]
+
+
+def train(
+    regions: Sequence[SimMap],
+    level1: Level1Config,
+    config: Level1TrainConfig,
+    run_dir: Path | None = None,
+    *,
+    net: AreaNet | None = None,
+    settings: GameSettings = ROUND_SERVER,
+    tables_for: TablesFor = _no_tables,
+) -> TrainResult:
+    """Warm-start from the scripted policy, then train with PPO against the league, on `regions`.
+
+    With a `run_dir` the run writes `metrics.jsonl` (one line per warm-start epoch and PPO update), the weights of
+    the warm start (`checkpoints/warm_start.msgpack`) and of each update (`checkpoints/level1-<n>.msgpack`),
+    `exams/league.json` and `level1_train.json`. A checkpoint is the network weights; `load_params` reads it and
+    `policy_factory` makes the exam's policy from it."""
+    if level1.area_rows < 1:
+        raise Level1TrainError("the level-1 policy reads the area set: Level1Config.area_rows must be at least 1")
+    if level1.urgency:
+        raise Level1TrainError("the trainer has no urgency head yet: Level1Config.urgency must be off")
+    if not regions:
+        raise Level1TrainError("training needs at least one region")
+    if run_dir is not None:
+        (run_dir / CHECKPOINT_DIR).mkdir(parents=True, exist_ok=True)
+    trainer = _Trainer(config, level1, run_dir, net or AreaNet())
+    trainer.warm_start(regions, tables_for, settings)
+    warm = jax.tree.map(jnp.copy, trainer.params)
+    if run_dir is not None:
+        save_params(run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}", warm)
+    members = {WARM_START_NAME: policy_factory(warm, trainer.net), BENCHMARK_NAME: scripted_benchmark}
+    league = League(config.league, seed=config.seed)
+    episodes = run_league_training(
+        league,
+        regions,
+        level1,
+        trainer.learner,
+        lambda params: policy_factory(params, trainer.net),
+        members,
+        iterations=config.iterations,
+        episodes_per_iteration=config.episodes_per_iteration,
+        checkpoint_every=config.checkpoint_every,
+        seed=config.seed,
+        run_dir=run_dir,
+        settings=settings,
+        tables_for=tables_for,
+        play=trainer.play,
+    )
+    if trainer.pending:
+        trainer.update()
+    if run_dir is not None:
+        document = {
+            "schema": SCHEMA_NAME,
+            "schema_version": SCHEMA_VERSION,
+            "config": asdict(config),
+            "param_bytes": param_bytes(trainer.params),
+            "ppo_updates": trainer.updates,
+        }
+        (run_dir / SUMMARY_FILE).write_bytes(dumps(document))
+    return TrainResult(trainer.params, warm, episodes, trainer.log)
+
+
+__all__ = [
+    "Level1TrainConfig",
+    "Level1TrainError",
+    "Rewards",
+    "TrainResult",
+    "load_params",
+    "param_bytes",
+    "policy_factory",
+    "save_params",
+    "train",
+]
