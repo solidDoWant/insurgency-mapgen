@@ -3,7 +3,9 @@ earns in each at an urgency of 0 and of 1."""
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import replace
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -20,6 +22,32 @@ pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
 BATCH = 48
 HIDDEN = positionalexam.ROUTE_KINDS.index("route_hidden") + len(positionalexam.KINDS)
 SEEN = positionalexam.ROUTE_KINDS.index("route_seen") + len(positionalexam.KINDS)
+
+
+# The sha256 of the scenarios drawn with the switch off (key 3, batch 16, holdout, every kind in turn) by the code
+# at commit be828d2e, the last one before the route scenarios were added. Floats are rounded before hashing, so
+# a change of the float rounding of the numeric library does not move it.
+MASTER_DRAW_DIGEST = "063514c8490d7cefb5d75e34625f6b6d224dd5e3b36b4f6bb4679b2fc2ed2808"
+
+
+def _draw_digest(state: Level0State, obs: Observation) -> str:
+    """A sha256 over every array of a draw: ints, bools and random keys by their data, floats rounded to 4 places."""
+    digest = hashlib.sha256()
+    parts: list[Any] = [state, obs]
+    for part in parts:
+        for name in type(part)._fields:
+            value = getattr(part, name)
+            if value is None or name == "urgency":
+                continue
+            for leaf in jax.tree.leaves(value):
+                is_key = jnp.issubdtype(leaf.dtype, jax.dtypes.prng_key)
+                data = np.asarray(jax.random.key_data(leaf) if is_key else leaf)
+                if np.issubdtype(data.dtype, np.floating):
+                    data = np.round(data.astype(np.float64), 4) + 0.0  # + 0.0 turns -0.0 into 0.0
+                digest.update(name.encode())
+                digest.update(str(data.dtype).encode())
+                digest.update(np.ascontiguousarray(data).tobytes())
+    return digest.hexdigest()
 
 
 def _config(**changes: object) -> Level0Config:
@@ -62,7 +90,17 @@ def test_the_urgency_switch_adds_the_two_route_kinds() -> None:
 
 
 def test_a_hidden_route_is_never_in_the_targets_sight_and_a_seen_route_is() -> None:
-    assert _exposed_seconds(fast_controller, HIDDEN) == 0.0
+    # Hiddenness is sampled at a few points, and a setup that found no fitting triple falls back to one that does
+    # not fit: only the setups that fit are held to zero exposure, and at least nine in ten setups must fit.
+    config = _config()
+    kinds = jnp.full(config.batch, HIDDEN, jnp.int32)
+    k_reset, _ = jax.random.split(jax.random.key(11))
+    state, _ = positionalexam.reset_kinds(k_reset, config, kinds)
+    fitting = np.asarray(positionalexam.acceptable(state, kinds))
+    played = positionalexam.rollout(jax.random.key(11), config, fast_controller, kinds)
+    exposed = np.asarray(played.info.exposed).sum(axis=0)
+    assert fitting.mean() >= 0.9
+    assert (exposed[fitting] == 0).all()
     assert _exposed_seconds(fast_controller, SEEN) > 0.0
 
 
@@ -101,6 +139,8 @@ def test_with_the_switch_off_the_scenarios_carry_no_route_and_draw_the_same_byte
     assert a[0].urgency is None
     assert np.asarray(a[0].route).tobytes() == np.asarray(b[0].route).tobytes()
     assert np.asarray(a[1].waypoint).tobytes() == np.asarray(b[1].waypoint).tobytes()
+    # The same draw made before the route scenarios existed: the switch off must not move a byte of it.
+    assert _draw_digest(a[0], a[1]) == MASTER_DRAW_DIGEST
     # The goal is the drawn one: a peek or corner never moves it.
     plain, _ = level0env.reset(jax.random.key(3), replace(config, batch=16))
     assert np.asarray(a[0].goal).shape == np.asarray(plain.goal).shape
