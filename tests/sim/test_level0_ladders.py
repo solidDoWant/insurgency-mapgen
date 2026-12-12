@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import jax
 import numpy as np
+import pytest
 
 from mapgen.sim import level0env, level0tables, movementexam
 from mapgen.sim.core import _Geometry
@@ -60,9 +61,16 @@ def _config(ladders: bool, maps: tuple[Region | MicroMap, ...] | None = None) ->
     )
 
 
+def _reset(config: Level0Config) -> tuple[level0env.Level0State, level0env.Observation]:
+    """The episodes `level0env.reset` draws, drawn eagerly: the compiled reset unrolls every redraw and needs
+    gigabytes to compile, and gives the same episodes."""
+    state, obs, _ = level0env.reset_counted(jax.random.key(SEED), config, tables=level0env.map_tables(config))
+    return state, obs
+
+
 def _play(config: Level0Config) -> tuple[np.ndarray, np.ndarray | None]:
     """The learner's position (steps x batch x 3) and its ladder link (steps x batch, None without the switch)."""
-    state, obs = level0env.reset(jax.random.key(SEED), config)
+    state, obs = _reset(config)
     positions, links = [], []
     for k in jax.random.split(jax.random.key(SEED + 1), config.steps):
         result = level0env.step(state, scripted_policy(obs, k))
@@ -148,7 +156,7 @@ def test_a_climb_takes_the_area_level_simulators_time() -> None:
 
 def test_without_the_switch_no_bot_has_a_ladder_state() -> None:
     config = _config(False)
-    state, _ = level0env.reset(jax.random.key(SEED), config)
+    state, _ = _reset(config)
     assert state.climb_link is None
     assert state.climb_time is None
     assert np.isnan(np.asarray(level0tables.map_tables(config).ladder_ends)).all()
@@ -173,7 +181,11 @@ def test_the_ladder_ends_are_the_border_point_on_each_floor() -> None:
     assert np.allclose(ends[0, 1, 0], [[50.0, 0.0, TOP], [50.0, 0.0, 0.0]])
 
 
-def test_the_scripted_mover_reaches_the_goal_of_every_ladder_exam_episode() -> None:
+def test_the_scripted_mover_reaches_the_goal_of_every_ladder_exam_episode(monkeypatch: pytest.MonkeyPatch) -> None:
+    # One draw per episode and a private program cache: the compiled reset unrolls every redraw, which needs
+    # gigabytes to compile.
+    monkeypatch.setattr(level0env, "SETUP_ATTEMPTS", 1)
+    monkeypatch.setattr(level0env, "_RESETS", {})
     held = split(micro_maps({"ladder": LADDER_SIZES}, 12))[1]
     config = replace(_config(True, held[:2]), batch=16, goal_ranges=True)
     episodes = movementexam.play(scripted_policy, config, SEED)
@@ -183,7 +195,7 @@ def test_the_scripted_mover_reaches_the_goal_of_every_ladder_exam_episode() -> N
 
 def test_a_ladder_route_lasts_the_time_the_climb_takes() -> None:
     config = replace(_config(True, (micro_map("ladder", 2, 0),)), batch=16, goal_ranges=True)
-    state, _ = level0env.reset(jax.random.key(SEED), config)
+    state, _ = _reset(config)
     route, arc = np.asarray(state.route), np.asarray(state.route_arc)
     rises = np.abs(np.diff(route[..., 2], axis=-1)) > LADDER_RISE / 2
     seconds = np.diff(arc, axis=-1) / MAX_SPEED
