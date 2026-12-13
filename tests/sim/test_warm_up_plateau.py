@@ -67,6 +67,7 @@ def test_a_run_jumps_to_ppo_when_the_rule_fires_and_says_why(tmp_path: Path, mon
     assert trainer.train(folder) == 42
     exams = json.loads((folder / "exams.json").read_text())["exams"]
     assert [e["step"] for e in exams if e["step"] < 40] == [0, 5, 10]
+    assert set(exams[1]["holdout"]["spread"]) >= {"return", "path_error"}  # the rule's noise band
     stopped = [e for e in exams if "warm_up_stop" in e]
     assert [e["step"] for e in stopped] == [40]
     assert "flat" in stopped[0]["warm_up_stop"]
@@ -97,3 +98,43 @@ def test_cloning_lines_log_the_loss_of_each_head(tmp_path: Path) -> None:
         assert line["bc_loss"] == pytest.approx(
             line["bc_move_loss"] + line["bc_choice_loss"] + 0.5 * line["bc_value_loss"], abs=1e-4
         )
+
+
+CURRICULUM = """\
+curriculum: level0
+hidden: 16
+bc_steps: 12
+bc_plateau_exams: 1
+bc_episodes: 2
+bc_batch: 16
+ppo_iterations: 2
+rollout_episodes: 2
+exam_episodes: 4
+episode_seconds: 1.0
+checkpoint_every: 3
+log_every: 3
+"""
+
+
+def test_a_curriculum_movement_stage_jumps_to_ppo_when_the_rule_fires(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mapgen.sim import curriculum_trainer  # noqa: PLC0415
+    from mapgen.sim.curriculum_run import train_curriculum  # noqa: PLC0415
+
+    calls: list[list[int]] = []
+
+    def rule(exams: list[dict[str, Any]], checks: int, bc_steps: int) -> str | None:
+        calls.append([e["step"] for e in exams])
+        return "flat" if len(exams) == 2 else None
+
+    monkeypatch.setattr(curriculum_trainer, "warm_up_plateau", rule)
+    (tmp_path / "source.yaml").write_text(CURRICULUM, encoding="utf-8")
+    train_curriculum(tmp_path, config=tmp_path / "source.yaml", stop_after_checkpoints=3)
+    assert calls[:2] == [[3], [3, 6]]  # exam steps are the stage's own, from its start
+    exams = json.loads((tmp_path / "exams.json").read_text())["exams"]
+    movement = [e for e in exams if e["stage"] == "level0-1-movement"]
+    assert [e["step"] for e in movement] == [3, 6, 12]
+    assert "warm_up_stop" not in movement[1]
+    assert "flat" in movement[2]["warm_up_stop"]
+    assert "Warm-up ended early at step 6: flat" in dashboard_html(tmp_path)

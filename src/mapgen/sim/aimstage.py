@@ -50,6 +50,7 @@ class AimEnvironment(Rehearsing):
     def __init__(self, config: TrainConfig) -> None:
         self._scripted = ScriptedReference()
         self.config = config
+        self.warm_up_stop: str | None = None
         # The stage's own trainer clones for `aim_bc_steps`, so its `bc_steps` is that count.
         cloning = 4 * config.bc_steps if config.aim_bc_steps is None else config.aim_bc_steps
         own = config.model_copy(update={"bc_steps": cloning, "guns": "aim"})
@@ -131,10 +132,11 @@ class AimEnvironment(Rehearsing):
         while cloned.step < steps:
             cloned, _, _ = trainer.train_steps(cloned, self.base, min(every, steps - cloned.step))
             if trainer.config.bc_plateau_exams and cloned.step < steps:
-                exams.append(trainer._exam(cloned, exams)[0])
+                exams.append({"step": cloned.step, **self.exam(cloned)})
                 reason = warm_up_plateau(exams, trainer.config.bc_plateau_exams, steps)
                 if reason is not None:
-                    print(f"trainer: aim cloning stopped at step {cloned.step}: {reason}", file=sys.stderr)
+                    self.warm_up_stop = f"step {cloned.step}: {reason}"
+                    print(f"trainer: aim cloning stopped at {self.warm_up_stop}", file=sys.stderr)
                     break
         # The cloning data and programs are of no use to PPO, which reads none of them.
         trainer._release_cloning_data()
@@ -241,6 +243,8 @@ class AimEnvironment(Rehearsing):
                 "scripted": self._scripted.get(split, self._benchmark, holdout, seed, context=stage_context(self)),
                 "spread": {k: round(abs(first[k] - second[k]), 4) for k in first if k in second},
             }
+        if self.warm_up_stop is not None:
+            out["warm_up_stop"] = self.warm_up_stop
         return out
 
 

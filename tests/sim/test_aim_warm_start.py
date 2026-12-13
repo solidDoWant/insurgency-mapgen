@@ -47,3 +47,4 @@ def test_the_aim_cloning_stops_early_when_the_plateau_rule_fires(monkeypatch: py
     monkeypatch.setattr(aimstage, "warm_up_plateau", lambda exams, checks, steps: "flat" if len(exams) == 2 else None)
     env.start(None)
     assert counts == [2, 2]  # stopped after the second exam, not run to 6
+    assert "flat" in env.exam(env.start(None))["warm_up_stop"]

@@ -2007,8 +2007,13 @@ class Trainer:
         result["return"] = float(np.mean(episode_returns(played)))
         return {name: round(value, 4) for name, value in sorted(result.items())}
 
-    def _exam(self, state: _State, exams: list[dict[str, Any]]) -> tuple[dict[str, Any], level0env.Rollout]:
-        """Score the greedy policy and the scripted controller on the training and the hold-out maps."""
+    def _exam(
+        self, state: _State, exams: list[dict[str, Any]], *, spread: bool = True
+    ) -> tuple[dict[str, Any], level0env.Rollout]:
+        """Score the greedy policy and the scripted controller on the training and the hold-out maps. While the
+        plateau rule watches the cloning, the hold-out entry also gets the `spread` of its scores (an exam of the
+        same policy with the next exam seed), the noise band of the rule; a stage that measures its own spread
+        passes `spread=False`."""
 
         def policy(obs: Observation, _key: Any) -> IntentArrays:
             return self._intent(state.params, obs)
@@ -2037,6 +2042,12 @@ class Trainer:
                 entry[split]["policy"].update(
                     movementexam.sit(policy, env, self.config.exam_seed, holdout=split == "holdout")
                 )
+        if spread and self.config.bc_plateau_exams and state.step < self.config.bc_steps:
+            again = self._score(
+                level0env.rollout(jax.random.key(self.config.exam_seed + 1), self._split_env(holdout=True), policy)
+            )
+            first = entry["holdout"]["policy"]
+            entry["holdout"]["spread"] = {k: round(abs(first[k] - again[k]), 4) for k in sorted(first) if k in again}
         warm = next((e for e in exams if e["step"] == self.config.bc_steps), None)
         entry["improved_over_warm_start"] = (
             None
