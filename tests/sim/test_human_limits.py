@@ -254,8 +254,11 @@ def test_samples_before_the_round_starts_are_not_measured() -> None:
 
 
 def test_reaction_ignores_the_freeze() -> None:
+    # The enemy is in sight from 2 s and the round starts at 3 s: it was not newly seen.
     result = measure([reaction_trace(40, start=3.0)], seen_inside_four_hundred)
     assert result["reaction_onsets"] == 0
+    assert result["reaction_fire_held"] == 0
+    assert result["reaction_unanswered"] == 0
 
 
 def flick_trace(shot_time: float, shot_weapon: str = "weapon_m4a1", damage_weapon: str = "weapon_m4a1") -> HumanTrace:
@@ -394,3 +397,41 @@ def test_damage_before_a_shot_does_not_pair_with_it() -> None:
         [trace([player(ME, 2, [sample(0, 0, 0.0)] * 49), player(FOE, 3, [sample(300, 0, 0.0)] * 49)], events)]
     )
     assert "aim_error_near" not in result["measured"].get("rifle", {})
+
+
+def test_an_enemy_crossing_a_still_view_is_not_a_reaction() -> None:
+    mine = [sample(0, 0, 0.0) for _ in range(49)]
+    foe = [sample(300, -450 + 20 * i, 0.0) for i in range(49)]
+    result = measure([trace([player(ME, 2, mine), player(FOE, 3, foe, bot=True)], [])], lambda eye, target: True)
+    assert result["reaction_onsets"] == 1
+    assert result["reaction_unanswered"] == 1
+    assert "reaction_time" not in result["measured"].get("all", {})
+
+
+def test_aim_error_interpolates_the_view_across_the_yaw_seam() -> None:
+    # The view turns from yaw 170 to yaw -170 (a 20 degree step through 180); halfway it points at 180,
+    # straight at the enemy.
+    rows = [sample(0, 0, 170.0 if i <= 32 else -170.0) for i in range(49)]
+    foe = [sample(-300, 0, 0.0) for _ in range(49)]
+    events = [
+        {
+            "t": 2.03125,
+            "type": "shot",
+            "player": ME,
+            "weapon": "weapon_m4a1",
+            "origin": [0, 0, 48],
+            "dir": [0, 0],
+            "spread": 0.1,
+        },
+        {
+            "t": 2.08,
+            "type": "damage",
+            "attacker": ME,
+            "victim": FOE,
+            "weapon": "weapon_m4a1",
+            "hitgroup": 2,
+            "amount": 30.0,
+        },
+    ]
+    result = measure([trace([player(ME, 2, rows), player(FOE, 3, foe)], events)])
+    assert result["measured"]["rifle"]["aim_error_near"]["p50"] == pytest.approx(0.0, abs=0.01)

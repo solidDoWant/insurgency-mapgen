@@ -103,18 +103,6 @@ def _look(origin: Point, target: Point) -> tuple[float, float, float]:
     return math.degrees(math.atan2(dy, dx)), -math.degrees(math.atan2(dz, flat)), math.hypot(flat, dz)
 
 
-def _off(sample: Sample, yaw: float, pitch: float) -> float:
-    """The angle in degrees between the view of `sample` and the direction (yaw, pitch)."""
-
-    def unit(y: float, p: float) -> tuple[float, float, float]:
-        y, p = math.radians(y), math.radians(p)
-        return math.cos(p) * math.cos(y), math.cos(p) * math.sin(y), -math.sin(p)
-
-    a, b = unit(sample.yaw, sample.pitch), unit(yaw, pitch)
-    dot = max(-1.0, min(1.0, sum(i * j for i, j in zip(a, b, strict=True))))
-    return math.degrees(math.acos(dot))
-
-
 def _at(life: Life, rate: float, t: float) -> Sample | None:
     """The sample of `life` nearest to `t`, or None when the life has none there."""
     if not life.samples or t < life.start - 0.5 / rate or t > life.start + (len(life.samples) - 0.5) / rate:
@@ -230,25 +218,29 @@ def _aim_errors(trace: HumanTrace, pools: _Pools) -> None:
         pools.add(shot.weapon or "", name, error)
 
 
-def _in_view(sample: Sample, target: Sample) -> tuple[bool, float]:
-    """Whether `target` is inside the field of view of `sample`, and its angle off the view."""
-    off = _off(sample, *_look(_eye(sample), _chest(target))[:2])
-    return off <= FOV_HALF_DEG, off
+def _off(sample: Sample, target: Sample, view: Sample | None = None) -> float:
+    """The angle in degrees between a view and the line from the eye of `sample` to `target`.
+
+    The view is the one of `sample`, or the one of `view` when given (to turn it against one target position).
+    """
+    yaw, pitch, _ = _look(_eye(sample), _chest(target))
+    held = sample if view is None else view
+    return _angle_between(_direction(held.yaw, held.pitch), _direction(yaw, pitch))
 
 
 def _answer_time(life: Life, enemies: Sequence[Sample | None], start: int, rate: float) -> float | None:
     """Seconds from sample `start` to the first shot at the enemy or turn toward it, or None within the window."""
-    first, target = life.samples[start], enemies[start]
-    assert target is not None
-    start_off = _in_view(first, target)[1]
+    first = life.samples[start]
     last = min(start + round(REACTION_WINDOW * rate) + 1, len(life.samples))
     for j in range(start + 1, last):
         enemy_now = enemies[j]
         if enemy_now is None:
             return None
         current = life.samples[j]
-        off = _in_view(current, enemy_now)[1]
-        if (current.buttons & FIRE_BUTTON and off <= FIRE_AT_DEG) or start_off - off >= TURN_ANSWER_DEG:
+        off = _off(current, enemy_now)
+        # The turn is measured against one position of the enemy, so a moving enemy is not a turn.
+        turned = _off(current, enemy_now, view=first) - off
+        if (current.buttons & FIRE_BUTTON and off <= FIRE_AT_DEG) or turned >= TURN_ANSWER_DEG:
             return (j - start) / rate
     return None
 
@@ -270,11 +262,11 @@ def _reaction_times(trace: HumanTrace, visible: Visible, pools: _Pools, counts: 
                     other_life = _life_at(enemy, t)
                     theirs = _at(other_life, enemy_rate, t) if other_life else None
                     enemies.append(theirs)
-                    if t < zero or theirs is None or _look(_eye(mine), _chest(theirs))[2] > SIGHT_RANGE:
+                    if theirs is None or _look(_eye(mine), _chest(theirs))[2] > SIGHT_RANGE:
                         continue
-                    seen[i] = _in_view(mine, theirs)[0] and visible(_eye(mine), _chest(theirs))
+                    seen[i] = _off(mine, theirs) <= FOV_HALF_DEG and visible(_eye(mine), _chest(theirs))
                 for i in range(hidden_steps, len(seen)):
-                    if not seen[i] or any(seen[i - hidden_steps : i]):
+                    if life.start + i / rate < zero or not seen[i] or any(seen[i - hidden_steps : i]):
                         continue
                     if life.samples[i].buttons & FIRE_BUTTON:
                         counts["fire_held"] += 1
