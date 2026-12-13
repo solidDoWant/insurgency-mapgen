@@ -881,6 +881,8 @@ class CurriculumTrainer:
             if reason is not None:
                 print(f"{decl.name}: cloning stopped at local step {local}: {reason}", file=sys.stderr)
                 skipped = trainer.config.bc_steps - local
+                # The checkpoint line at the jump logs no losses, as in a run resumed between the exam and the jump.
+                setattr(env, "logged", {})  # noqa: B010 - not every stage environment declares it
                 return replace(state, step=trainer.config.bc_steps), skipped, f"step {local}: {reason}"
         state, count = self._advance(decl, env, state, step, local)
         return state, count, None

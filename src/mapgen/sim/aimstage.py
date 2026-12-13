@@ -244,7 +244,9 @@ class AimEnvironment(Rehearsing):
                 "spread": {k: round(abs(first[k] - second[k]), 4) for k in first if k in second},
             }
         if self.warm_up_stop is not None:
+            # Only the stage's first exam carries the reason, as a resumed run (which skips the warm start) writes it.
             out["warm_up_stop"] = self.warm_up_stop
+            self.warm_up_stop = None
         return out
 
 

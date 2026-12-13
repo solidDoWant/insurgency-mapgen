@@ -112,7 +112,17 @@ def test_training_improves_the_exam_over_the_start(tmp_path: Path) -> None:
 def test_ppo_steps_log_the_training_curve(shared_run: tuple[Path, int]) -> None:
     folder, _step = shared_run
     lines = [json.loads(line) for line in (folder / "metrics.jsonl").read_text().splitlines()]
-    assert set(lines[0]) == {"step", "stage", "phase", "bc_loss", "grad_norm", "learning_rate"}
+    assert set(lines[0]) == {
+        "step",
+        "stage",
+        "phase",
+        "bc_loss",
+        "bc_move_loss",
+        "bc_choice_loss",
+        "bc_value_loss",
+        "grad_norm",
+        "learning_rate",
+    }
     assert set(lines[-1]) == {
         "step",
         "stage",
