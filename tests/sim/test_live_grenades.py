@@ -264,11 +264,13 @@ def test_a_fully_blinded_bot_sees_no_grenade() -> None:
 
 def test_a_grenade_dropped_by_a_dead_holder_lies_where_the_holder_fell_from_the_drop() -> None:
     env = _env()
+    env.batch.tick = 50
     spot = _throw(env, thrower=2, target=0, fuse_left=30)  # a 40 tick fuse, so dropped 10 ticks ago
     own = _own(env)
     local = np.zeros(own["command_kind"].shape, bool)
     local[:, own["command_agent"].shape[1] - env.batch.team.shape[0] + 2] = True
     own["local"] = local
+    own["drop_tick"] = np.where(local, int(env.batch.tick) - 10, -1).astype(np.int32)
     _set_state(env, "alive", {2: False})
     _set_state(env, "positions", {2: _offset(spot, 0.0, 40.0).astype(np.float32)})
     _facing(env, 0, spot, area=0)
@@ -276,6 +278,48 @@ def test_a_grenade_dropped_by_a_dead_holder_lies_where_the_holder_fell_from_the_
     assert np.asarray(obs.grenade_known)[:, 0, 0].all()
     np.testing.assert_allclose(np.asarray(obs.grenade_position)[:, 0, 0], [[100.0, 40.0, 0.0]] * 2, atol=1e-3)
     np.testing.assert_allclose(np.asarray(obs.grenade_landed_ago)[:, 0, 0], 10 * TICK, atol=1e-6)
+
+
+def _in_hand_grenade_of_a_dead_holder(env: Level1Env, *, fuse_left: int, drop_ago: int | None) -> np.ndarray[Any, Any]:
+    """A cooked grenade in the hand of agent 2, who is dead; `drop_ago` ticks ago the hook dropped it (None: it
+    never did, the holder died of the blast itself)."""
+    env.batch.tick = 50
+    spot = _throw(env, thrower=2, target=0, fuse_left=fuse_left, landed_ago=20)
+    own = _own(env)
+    slot = own["command_agent"].shape[1] - env.batch.team.shape[0] + 2
+    local = np.zeros(own["command_kind"].shape, bool)
+    local[:, slot] = True
+    own["local"] = local
+    drop = np.full(own["command_kind"].shape, -1, np.int32)
+    if drop_ago is not None:
+        drop[:, slot] = int(env.batch.tick) - drop_ago
+    own["drop_tick"] = drop
+    own["release"] = np.full(own["command_kind"].shape, int(env.batch.tick) + 50, np.int32)
+    _set_state(env, "alive", {2: False})
+    _set_state(env, "positions", {2: _offset(spot, 0.0, 40.0).astype(np.float32)})
+    _facing(env, 0, spot, area=0)
+    return spot
+
+
+def test_a_dropped_in_hand_grenade_shows_the_time_since_the_drop_whatever_fuse_is_left() -> None:
+    ages = []
+    for fuse_left in (15, 35):
+        env = _env()
+        _in_hand_grenade_of_a_dead_holder(env, fuse_left=fuse_left, drop_ago=6)
+        obs = env.observation()
+        assert np.asarray(obs.grenade_known)[:, 0, 0].all()
+        ages.append(np.asarray(obs.grenade_landed_ago)[:, 0, 0])
+    np.testing.assert_allclose(ages[0], 6 * TICK, atol=1e-6)
+    np.testing.assert_array_equal(ages[0], ages[1])
+
+
+def test_a_holder_killed_by_its_own_in_hand_grenade_leaves_no_landing_to_see_or_hear() -> None:
+    env = _env()
+    spot = _in_hand_grenade_of_a_dead_holder(env, fuse_left=0, drop_ago=None)
+    _stand(env, 1, _offset(spot, -500.0), 180.0, 0)
+    obs = env.observation()
+    assert not np.asarray(obs.grenade_known)[:, 0].any()
+    assert not np.asarray(obs.grenade_heard_distance)[:, 1].any()
 
 
 def test_two_landings_from_one_thrower_are_heard_with_their_own_errors() -> None:

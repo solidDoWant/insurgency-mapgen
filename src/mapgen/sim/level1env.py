@@ -1000,11 +1000,10 @@ class Level1Env:
         landed_tick = np.asarray(own["release"]) if "release" in own else command_tick
         local = np.asarray(own["local"]) if "local" in own else np.zeros(kind.shape, bool)
         rows = np.arange(kind.shape[0])[:, None]
-        # A grenade armed in a live hand is in the hand. One that went off at its holder because the holder died
-        # lies where the holder fell, from the tick it was dropped (the fuse before it goes off).
-        holder_alive = np.asarray(batch["alive"])[rows, agent]
-        dropped = local & ~holder_alive
-        drop_tick = np.asarray(own["blast_tick"]) - static["fuse"][kind]
+        # A grenade armed in a live hand is in the hand. One whose holder died while it was armed lies where the
+        # holder fell, from the tick the hook dropped it; a holder killed by the blast itself never dropped it.
+        drop_tick = np.asarray(own["drop_tick"]) if "drop_tick" in own else np.full(kind.shape, -1)
+        dropped = local & (drop_tick >= 0)
         landed_tick = np.where(dropped, drop_tick, landed_tick)
         thrown = (kind != EXPLOSIVE_KINDS.index("launcher")) & (~local | dropped)
         landed = thrown & ((state == PENDING) | (state == GONE_OFF)) & (landed_tick <= tick)
