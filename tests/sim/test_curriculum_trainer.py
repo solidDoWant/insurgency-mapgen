@@ -402,9 +402,10 @@ def _aim_exam(policy: dict[str, float], *, scripted: float = 0.75, spread: float
     }
 
 
-def test_aim_stage_that_only_equals_its_warm_start_does_not_pass() -> None:
+def test_aim_stage_that_equals_a_warm_start_meeting_every_rule_passes() -> None:
     warm = _aim_exam({})
-    assert not LEVEL0_AIM.passes(_aim_exam({}, ret=-4.0), warm)
+    assert LEVEL0_AIM.warm_start_met_rules(warm)
+    assert LEVEL0_AIM.passes(_aim_exam({}, ret=-4.0), warm)
 
 
 def test_aim_stage_short_of_the_scripted_benchmark_by_more_than_the_spread_does_not_pass() -> None:
@@ -420,7 +421,10 @@ def test_aim_stage_that_learned_and_ties_the_benchmark_within_the_spread_passes(
 
 def test_aim_stage_improvement_inside_the_spread_is_not_learning() -> None:
     warm = _aim_exam({"moving": 0.75}, spread=0.01)
-    assert not LEVEL0_AIM.passes(_aim_exam({"moving": 0.755}, spread=0.01, ret=-4.0), warm)
+    exam = _aim_exam({"moving": 0.755}, spread=0.01, ret=-4.0)
+    assert not LEVEL0_AIM.learned(exam, warm)
+    # The warm start already met every rule and the exam holds its level, so the stage passes all the same.
+    assert LEVEL0_AIM.passes(exam, warm)
 
 
 def test_plateau_is_not_declared_before_the_stage_minimum_of_exams(tmp_path: Path) -> None:
