@@ -532,7 +532,7 @@ def hit_box_offset(yaw_error: Any, pitch_error: Any, distance: Any) -> Any:
     """How far a shot line is from the centre of a target's hit box, in hit box sizes: the angle between the line
     and the line to the target's aim point (yaw and pitch errors in degrees), divided by the angle that a hit box
     of `BODY_RADIUS` subtends at `distance`. A shot hits when this is at most 1, so the same angle that hits at
-    5 m misses at 50 m. The simulator's hit test and the exam's `fire_on_target` both use this function."""
+    5 m misses at 50 m. The simulator's hit test uses this function."""
     size = jnp.degrees(jnp.arctan2(BODY_RADIUS, distance))
     return jnp.hypot(yaw_error, pitch_error) / size
 

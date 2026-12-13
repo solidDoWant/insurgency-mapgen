@@ -109,7 +109,7 @@ FAMILIES: Final[tuple[Family, ...]] = (
     Family(
         "fire_on_target",
         "Shots on target at fire time",
-        "Share of the shots on the moving target with the view inside its hit box at the moment of the shot{scope}",
+        "Share of the rounds fired in sight at the moving target that the simulator scored as hits{scope}",
         "higher",
     ),
     Family(

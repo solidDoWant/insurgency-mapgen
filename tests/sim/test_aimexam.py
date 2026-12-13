@@ -308,53 +308,57 @@ def test_the_lead_is_an_observation_and_the_shots_on_target_are_a_rule_within_no
 
 
 def _shots_trace(
-    offset_degrees: float, distance: float = 1000.0, *, fire: bool = True, in_sight: bool = True
+    hits: list[bool], *, fire: bool = True, in_sight: bool = True, exposed: bool = True, counted: bool = True
 ) -> aimexam.ViewTrace:
-    """A bot at the origin facing a still target `distance` away; the view is `offset_degrees` off in yaw."""
-    steps = 6
-    target = np.zeros((steps, 1, 3))
-    target[:, 0, 0] = distance
+    """One episode with a step for each entry of `hits`: the simulator's decision for each shot."""
+    steps = len(hits)
     return aimexam.ViewTrace(
-        np.full((steps, 1), offset_degrees),
+        np.zeros((steps, 1)),
         np.zeros((steps, 1)),
         np.zeros((steps, 1, 3)),
-        target,
-        np.full((steps, 1), in_sight),
-        np.ones((steps, 1), dtype=bool),
+        np.zeros((steps, 1, 3)),
+        np.full((steps, 1), exposed),
+        np.full((steps, 1), counted),
         np.full((steps, 1), fire),
+        np.asarray(hits)[:, None],
+        np.full((steps, 1), in_sight),
     )
 
 
-def test_a_shot_offset_is_the_view_error_in_target_sizes_so_it_means_the_same_at_any_distance() -> None:
-    for distance in (250.0, 1000.0, 5000.0):
-        size = np.degrees(np.arctan2(aimexam.HIT_BOX_RADIUS, distance))
-        offsets = aimexam.fire_offsets(_shots_trace(0.5 * size, distance))
-        assert offsets.tolist() == pytest.approx([0.5] * 5)
-        assert aimexam.fire_on_target(_shots_trace(0.9 * size, distance)) == 1.0
-        assert aimexam.fire_on_target(_shots_trace(1.1 * size, distance)) == 0.0
-
-
-def test_the_same_view_error_is_on_target_near_and_off_target_far() -> None:
-    assert aimexam.fire_on_target(_shots_trace(2.0, 250.0)) == 1.0
-    assert aimexam.fire_on_target(_shots_trace(2.0, 3000.0)) == 0.0
-
-
-def test_the_aim_error_on_the_bullets_moves_a_shot_off_the_view() -> None:
-    size = float(np.degrees(np.arctan2(aimexam.HIT_BOX_RADIUS, 1000.0)))
-    steps = 6
-    # A view dead on the target, with an error of two hit boxes on the bullets: a miss. Its opposite cancels a
-    # view that is off by the same angle: a hit.
-    on_view = _shots_trace(0.0)._replace(error=np.tile([2.0 * size, 0.0], (steps, 1, 1)))
-    cancelled = _shots_trace(2.0 * size)._replace(error=np.tile([-2.0 * size, 0.0], (steps, 1, 1)))
-    assert aimexam.fire_on_target(on_view) == 0.0
-    assert aimexam.fire_on_target(cancelled) == 1.0
+def test_shots_on_target_are_the_share_of_counted_shots_the_simulator_scored_as_hits() -> None:
+    assert aimexam.fire_on_target(_shots_trace([True, False, False, False])) == 0.25
+    assert aimexam.fire_on_target(_shots_trace([True, True, True])) == 1.0
+    assert aimexam.fire_on_target(_shots_trace([False, False])) == 0.0
 
 
 def test_only_steps_with_the_trigger_held_and_the_target_in_sight_count_as_shots() -> None:
-    assert aimexam.fire_on_target(_shots_trace(0.0, fire=False)) is None
-    assert aimexam.fire_on_target(_shots_trace(0.0, in_sight=False)) is None
-    unrecorded = _shots_trace(0.0)._replace(fire=None)
-    assert aimexam.fire_on_target(unrecorded) is None
+    assert aimexam.fire_on_target(_shots_trace([True], fire=False)) is None
+    assert aimexam.fire_on_target(_shots_trace([True], in_sight=False)) is None
+    assert aimexam.fire_on_target(_shots_trace([True], counted=False)) is None
+    # The target seeing the bot is not the bot seeing the target.
+    assert aimexam.fire_on_target(_shots_trace([True], exposed=False)) == 1.0
+    assert aimexam.fire_on_target(_shots_trace([True])._replace(fire=None)) is None
+    assert aimexam.fire_on_target(_shots_trace([True])._replace(hit=None)) is None
+
+
+def test_shots_on_target_are_at_least_the_hits_over_the_rounds_fired_in_sight_in_every_episode() -> None:
+    config = replace(_training(), batch=4)
+    for kind in ("moving", "static"):
+        kinds = jnp.full(4, aimexam.KINDS.index(kind), jnp.int32)
+        played, trace = aimexam.rollout_with_views(jax.random.key(0), config, scripted_policy, kinds)
+        info = played.info
+        counted = np.asarray(info.counted)
+        rounds = (np.asarray(info.fired) > 0) & np.asarray(info.in_sight) & counted
+        hits = np.asarray(info.hit) & counted
+        assert rounds.sum() > 0
+        for e in range(4):
+            one = jax.tree.map(lambda a, e=e: a[:, e : e + 1], trace)
+            share = aimexam.fire_on_target(one)
+            if rounds[:, e].sum() == 0:
+                assert share is None
+            else:
+                assert share is not None
+                assert share >= hits[:, e].sum() / rounds[:, e].sum() - 1e-9
 
 
 @pytest.mark.xdist_group("aimexam_stage")
