@@ -84,15 +84,19 @@ def _area_walk(region: Any, points: np.ndarray) -> list[int]:
 
 
 def ladder_floors(state: level0env.Level0State, areas: list[list[int]], starts: np.ndarray) -> np.ndarray:
-    """Per episode, the lowest of its start height and the heights of both ends of the ladders of the areas its route
-    crosses. A bot at the foot while the route's pace point climbs is above it: it has not fallen."""
+    """Per episode, the lowest of its start height and the heights of both ends of the ladders its route takes (the
+    links between consecutive areas of `areas`). A bot at the foot while the route's pace point climbs is above it:
+    it has not fallen. A ladder of a crossed area that the route does not take does not count."""
     ends = np.asarray(state.ladder_ends)  # maps x areas x degree x 2 x 3 (NaN where no ladder)
+    links = np.asarray(state.links)  # maps x areas x degree (the area a link leads to)
     map_ids = np.asarray(state.map_id)
     floors = starts[:, 2].astype(float).copy()
     for i, walk in enumerate(areas):
-        heights = ends[map_ids[i]][sorted(set(walk))][..., 2]
-        if np.isfinite(heights).any():
-            floors[i] = min(floors[i], float(np.nanmin(heights)))
+        for here, there in itertools.pairwise(walk):
+            slots = np.flatnonzero(links[map_ids[i], here] == there)
+            heights = ends[map_ids[i], here, slots][..., 2]
+            if here != there and np.isfinite(heights).any():
+                floors[i] = min(floors[i], float(np.nanmin(heights)))
     return floors
 
 
