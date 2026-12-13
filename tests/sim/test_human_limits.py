@@ -205,7 +205,7 @@ def test_measurement_is_deterministic_and_carries_the_schema_version() -> None:
     first = json.dumps(measure(traces, seen_inside_four_hundred), sort_keys=True)
     second = json.dumps(measure(list(reversed(traces)), seen_inside_four_hundred), sort_keys=True)
     assert first == second
-    assert json.loads(first)["schema_version"] == 3
+    assert json.loads(first)["schema_version"] == 4
 
 
 def test_measure_reads_one_trace_at_a_time() -> None:
@@ -668,3 +668,78 @@ def test_theater_weapon_classes_include_base_flagged_weapons(tmp_path: Path) -> 
         "weapon_round_smoke": "sniper",
         "weapon_rocket": "launcher",
     }
+
+
+def shot_event(t: float = 2.0, direction: tuple[float, float] = (0.0, 0.0)) -> dict[str, Any]:
+    return {
+        "t": t,
+        "type": "shot",
+        "player": ME,
+        "weapon": "weapon_m4a1",
+        "origin": [0, 0, 64],
+        "dir": list(direction),
+        "spread": 0.1,
+    }
+
+
+def miss_trace(foes: list[tuple[str, int, float, float]], direction: tuple[float, float] = (0.0, 0.0)) -> HumanTrace:
+    """One shot of ME along `direction`; each foe is (id, team, x, y), standing still."""
+    mine = player(ME, 2, [sample(0, 0, 0.0) for _ in range(49)])
+    others = [player(pid, team, [sample(x, y, 0.0) for _ in range(49)]) for pid, team, x, y in foes]
+    return trace([mine, *others], [shot_event(direction=direction)])
+
+
+def test_a_shot_that_hits_nothing_still_gives_its_miss_in_units() -> None:
+    # Eye (0, 0, 64), chest (300, 30, 48), bullet along +x: 30 units to the side, 16 units below the line.
+    result = measure([miss_trace([(FOE, 3, 300, 30)])])
+    rifle = result["measured"]["rifle"]
+    assert rifle["shot_side_c10_near"]["n"] == 1
+    assert rifle["shot_side_c10_near"]["p50"] == pytest.approx(30.0, abs=1e-3)
+    assert rifle["shot_up_c10_near"]["p50"] == pytest.approx(-16.0, abs=1e-3)
+    assert "hit_side_c10_near" not in rifle
+
+
+def test_the_miss_is_measured_from_the_bullet_direction_not_the_view() -> None:
+    # The bullet leaves at yaw +10: the foe at (300, 30) is 30 cos(10) - 300 sin(10) from its line.
+    yaw = 10.0
+    side = -300 * math.sin(math.radians(yaw)) + 30 * math.cos(math.radians(yaw))
+    result = measure([miss_trace([(FOE, 3, 300, 30)], direction=(yaw, 0.0))])
+    assert result["measured"]["rifle"]["shot_side_c20_near"]["p50"] == pytest.approx(abs(side), abs=1e-3)
+
+
+def test_the_nearest_enemy_to_the_line_is_the_target() -> None:
+    other = "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0"
+    result = measure([miss_trace([(FOE, 3, 300, 60), (other, 3, 300, -20)])])
+    side = result["measured"]["rifle"]["shot_side_c20_near"]
+    assert side["n"] == 1
+    assert side["p50"] == pytest.approx(20.0, abs=1e-3)
+
+
+def test_a_teammate_is_never_the_target() -> None:
+    result = measure([miss_trace([(MATE, 2, 300, 5)])])
+    assert "shot_side_c20_near" not in result["measured"].get("rifle", {})
+    assert result["shots_without_target"] == 1
+
+
+def test_an_enemy_outside_the_cone_is_no_target() -> None:
+    # 300 units ahead and 60 to the side is 11.3 degrees off: inside the 20 degree cone, outside the 10.
+    result = measure([miss_trace([(FOE, 3, 300, 60)])])
+    rifle = result["measured"]["rifle"]
+    assert "shot_side_c10_near" not in rifle
+    assert rifle["shot_side_c20_near"]["n"] == 1
+
+
+def test_the_miss_is_banded_by_the_range() -> None:
+    result = measure([miss_trace([(FOE, 3, 800, 40)])])
+    assert result["measured"]["rifle"]["shot_side_c10_mid"]["p50"] == pytest.approx(40.0, abs=1e-3)
+    far = measure([miss_trace([(FOE, 3, 1500, 40)])])
+    assert far["measured"]["rifle"]["shot_side_c10_far"]["n"] == 1
+
+
+def test_shots_that_hit_are_also_given_apart() -> None:
+    result = measure([hit_trace(3)])
+    rifle = result["measured"]["rifle"]
+    assert rifle["shot_side_c10_near"]["n"] == 1
+    assert rifle["hit_side_c10_near"]["p50"] == pytest.approx(30.0, abs=1e-3)
+    assert result["shots_hit"] == 1
+    assert result["shots_measured"] == 1

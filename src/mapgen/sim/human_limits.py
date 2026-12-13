@@ -14,6 +14,14 @@ Samples before the `round_start` event (the freeze) are skipped.
   view at the shot and the line from the shot's recorded origin to the victim's chest. The view and the
   victim's position are interpolated to the shot time, each at its own sample rate. The traces hold no
   body model: the chest comes from the victim's stance (`EYE_HEIGHT`, `CHEST_RATIO`).
+- **Shot miss**: for every shot of a person, hits and misses alike, the enemy nearest to the line of the
+  bullet (the shot's recorded `origin` and `dir`) inside a cone (`MISS_CONES_DEG`), and how far the bullet
+  passes from that enemy's chest, as a sideways distance and a vertical distance in units, by range
+  (`MISS_BANDS`). The target is a guess: the trace has no aim target, and no map, so an enemy behind a wall
+  counts. A cone cuts off the largest misses, so the distribution is given for several cones; the wider
+  the cone, the less the choice of target limits it. `hit_*` pools hold the shots that also have a
+  `damage` event (same rule as the aim error). `dir` is where the game fired the bullet, so the miss
+  includes recoil and sway. Only enemies with samples can be targets (a bot has none when `bot_rate_hz` is 0).
 - **Reaction time**: the time from an enemy coming into sight (in the field of view, `FOV_HALF_DEG`, and
   visible, after `HIDDEN_BEFORE` without it) to the first shot at it or the first turn toward it, within
   `REACTION_WINDOW`. Fire already held at that moment is not a reaction. A trace has no map, so the
@@ -39,7 +47,7 @@ from mapgen.sim.tracereport import _life_at
 from mapgen_trace.v2 import Event, HumanTrace, Life, Sample
 
 SCHEMA: Final = "human-limits"
-SCHEMA_VERSION: Final = 3
+SCHEMA_VERSION: Final = 4
 PERCENTILES: Final = (50, 90, 99)
 # Degrees per second of the view: above FLICK a sample is a flick, from MOVING up to it a track.
 MOVING_DEG_PER_S: Final = 5.0
@@ -63,6 +71,10 @@ FOV_HALF_DEG: Final = 45.0
 # A shot counts as a shot at the enemy when the view is this close to it, degrees.
 FIRE_AT_DEG: Final = 10.0
 FIRE_BUTTON: Final = 1
+# Cones around the bullet line (half angle, degrees) inside which the nearest enemy is taken as the target.
+MISS_CONES_DEG: Final = (10, 20, 40)
+# Range bands of a shot's miss: name and upper bound in units.
+MISS_BANDS: Final = (("near", NEAR_RANGE), ("mid", 1000.0), ("far", math.inf))
 
 Point = tuple[float, float, float]
 Visible = Callable[[Point, Point], bool]
@@ -301,6 +313,64 @@ def _aim_errors(trace: HumanTrace, pools: _Pools) -> None:
             pools.add(shot.weapon or "", band, error)
 
 
+def _band(distance: float) -> str:
+    return next(name for name, limit in MISS_BANDS if distance <= limit)
+
+
+def _shot_misses(trace: HumanTrace, pools: _Pools, counts: dict[str, int]) -> None:
+    """The sideways and vertical miss of every shot of a person, at the enemy nearest the bullet line."""
+    by_id = {p.id: p for p in trace.players}
+    zero = _zero(trace)
+    hit_shots = {id(shot) for shot, _ in _paired_hits(trace)}
+    for shot in (e for e in trace.events if e.type == "shot"):
+        shooter = by_id.get(shot.player or "")
+        if shooter is None or shooter.bot or shot.origin is None or shot.dir is None or shot.t < zero:
+            continue
+        bullet = _direction(shot.dir[0], shot.dir[1])
+        # The horizontal perpendicular of the bullet (to its left) and the perpendicular above it.
+        flat = math.hypot(bullet[0], bullet[1])
+        if flat < 1e-9:
+            continue
+        left = (-bullet[1] / flat, bullet[0] / flat, 0.0)
+        up = (
+            bullet[1] * left[2] - bullet[2] * left[1],
+            bullet[2] * left[0] - bullet[0] * left[2],
+            bullet[0] * left[1] - bullet[1] * left[0],
+        )
+        best: tuple[float, float, float, float] | None = None  # angle, side, up, distance
+        for enemy in trace.players:
+            if enemy.team == shooter.team:
+                continue
+            life = _life_at(enemy, shot.t)
+            rate = float(trace.bot_rate_hz if enemy.bot else trace.rate_hz)
+            found = _interpolate(life, rate, shot.t) if life else None
+            if found is None:
+                continue
+            (x, y, z), stance = found[0], found[3]
+            d = (x - shot.origin[0], y - shot.origin[1], z + CHEST_RATIO * EYE_HEIGHT[stance] - shot.origin[2])
+            distance = math.hypot(d[0], d[1], d[2])
+            if distance < 1.0 or distance > SIGHT_RANGE:
+                continue
+            angle = _angle_between(bullet, (d[0] / distance, d[1] / distance, d[2] / distance))
+            if best is None or angle < best[0]:
+                side = sum(a * b for a, b in zip(d, left, strict=True))
+                vertical = sum(a * b for a, b in zip(d, up, strict=True))
+                best = (angle, side, vertical, distance)
+        if best is None or best[0] > max(MISS_CONES_DEG):
+            counts["shots_without_target"] += 1
+            continue
+        counts["shots_measured"] += 1
+        hit = id(shot) in hit_shots
+        counts["shots_hit"] += hit
+        band = _band(best[3])
+        for cone in MISS_CONES_DEG:
+            if best[0] > cone:
+                continue
+            for prefix in ("shot", "hit") if hit else ("shot",):
+                pools.add(shot.weapon or "", f"{prefix}_side_c{cone}_{band}", abs(best[1]))
+                pools.add(shot.weapon or "", f"{prefix}_up_c{cone}_{band}", best[2])
+
+
 def _off(sample: Sample, target: Sample, view: Sample | None = None) -> float:
     """The angle in degrees between a view and the line from the eye of `sample` to `target`.
 
@@ -388,6 +458,7 @@ def measure(
         _turn_rates(trace, pools, counts)
         per_round[f"{trace.mode}, {trace.stages} stage(s)"].append(counts["total"] - before)
         _aim_errors(trace, pools)
+        _shot_misses(trace, pools, counts)
         if visible is not None:
             _reaction_times(trace, visible, pools, counts)
     measured: dict[str, dict[str, dict[str, float | int]]] = {}
@@ -408,6 +479,9 @@ def measure(
         "theater_classes": theater_classes is not None,
         "measured": measured,
         "turn_kinds": {kind: round(counts[kind] / total, 4) if total else 0.0 for kind in ("flick", "track", "still")},
+        "shots_measured": counts["shots_measured"],
+        "shots_hit": counts["shots_hit"],
+        "shots_without_target": counts["shots_without_target"],
         "reaction_onsets": counts["onsets"],
         "reaction_unanswered": counts["unanswered"],
         "reaction_fire_held": counts["fire_held"],
@@ -426,5 +500,7 @@ def measure(
             "hit_window_s": HIT_WINDOW,
             "reaction_window_s": REACTION_WINDOW,
             "near_range": NEAR_RANGE,
+            "miss_cones_deg": list(MISS_CONES_DEG),
+            "miss_bands": {name: limit if math.isfinite(limit) else None for name, limit in MISS_BANDS},
         },
     }
