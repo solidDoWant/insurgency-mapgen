@@ -76,11 +76,13 @@ def _cases() -> dict[str, tuple[Level0Config, Policy, Any]]:
 CASES = _cases()
 
 
-# Two pairs where today's reward does not yet pay the scripted policy more. The test stays strict, so the day
+# A pair where today's reward does not yet pay the scripted policy more. The test stays strict, so the day
 # the reward is fixed it fails as "unexpectedly passed" and the mark goes.
 KNOWN_TO_FAIL = {
-    ("aim", "fire continuously"): "the aim shot cost is so small that spraying out-earns waiting for the aim to settle",
-    ("move-and-shoot", "never fire"): "the time cost of an unfinished route dwarfs the round cost and the hits",
+    ("aim", "fire continuously"): (
+        "the aim shot cost is so small that spraying out-earns waiting for the aim to settle; "
+        "the aim reward is being reworked, and that change removes this mark"
+    ),
 }
 PAIRS = [
     pytest.param(
