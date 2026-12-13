@@ -13,6 +13,7 @@ Every part is optional, because a run is read while it is still going.
 | `checkpoints/` | One file or folder for each checkpoint. Each is listed with a link. |
 | `exams/level1_exam.json` | The level-1 exam. The stage page of a level-1 stage shows its `observations` (counts by skill setting, information only) in a table; a value that is `not_measured` names the missing field. It also shows `setup_balance`: for each region and goal pair, the scripted bot played against itself, with the share of rounds each side won, the draws and the rounds played. A share far from an even split marks a lopsided setup. Such setups are shown, never filtered out. |
 | `exams/league.json` | The level-1 league record (`mapgen.sim.league`). The stage page of a level-1 stage shows the win rate against each pool member by step. |
+| `exams.json` (trainer) | The exam at the end of the warm-up shows `Warm-up ended early at step N: reason` in its summary when the plateau rule (`bc_plateau_exams`, `docs/dev/sim-trainer.md`) ended the cloning before `bc_steps`. |
 | `exams/*.json` | One object per exam: `checkpoint`, `stage`, `summary` (text), `scores` (name to number) and `elo` (player to number). `mapgen.sim.elo` writes the file: it rates a checkpoint against the pool of frozen checkpoints and the scripted benchmark, which is fixed at 1000. |
 | `replays/` | The `.mp4`, `.gif` and `.npz` files. Each is linked. A checkpoint `checkpoints/step-N.*` that has `replays/step-N.mp4` or `step-N.gif` shows a "replay video" link next to its name. |
 

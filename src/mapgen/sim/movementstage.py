@@ -125,7 +125,7 @@ class MovementEnvironment:
 
     def exam(self, state: Any) -> dict[str, Any]:
         trainer = self.trainer
-        entry, self._played = trainer._exam(state, [])
+        entry, self._played = trainer._exam(state, [], spread=False)
 
         def policy(obs: Observation, _key: Any) -> IntentArrays:
             return trainer._intent(state.params, obs)

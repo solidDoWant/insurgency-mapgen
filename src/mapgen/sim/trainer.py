@@ -109,6 +109,8 @@ from mapgen.sim.curriculum import (
     SHOT_COST,
     STAGE_REWARD_TERMS,
     UNMEASURED_SKILL,
+    exam_score,
+    noise_band,
 )
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.heartbeat import write_bytes_atomic
@@ -378,6 +380,10 @@ class TrainConfig(BaseModel):
     # Rounds of behaviour cloning on the states the policy itself reaches (labelled by the teacher), each after an
     # equal share of `bc_steps`; 0 clones the teacher's own states only.
     bc_policy_rounds: int = Field(default=2, ge=0)
+    # Ends the cloning early: when the last this-many exams of the cloning part (one every `checkpoint_every` steps)
+    # did not lift the hold-out return above the best earlier one by more than the exam's noise band, the run jumps
+    # to `bc_steps` and starts PPO. `bc_steps` stays the cap; 0 turns the rule off.
+    bc_plateau_exams: int = Field(default=0, ge=0)
     # PPO: iterations, episodes per iteration, full-batch updates per iteration.
     ppo_iterations: int = Field(default=100, ge=0)
     rollout_episodes: int = Field(default=64, ge=1)
@@ -1133,6 +1139,7 @@ class Trainer:
         self._pending: list[Future[None]] = []
         self._scripted = ScriptedReference()
         self._first_exam_done = False
+        self._warm_up_stop: str | None = None
         self.config = config if config is not None else read_config(run_dir / CONFIG_NAME)
         c = self.config
         self.net = Level0Net(
@@ -1394,11 +1401,18 @@ class Trainer:
                 jnp.sum(optax.sigmoid_binary_cross_entropy(logits, choice_bits(a, logits.shape[-1])), axis=-1)
             )
             value_loss = jnp.mean((value - r * self.config.return_scale) ** 2)
-            return move + choice + self.config.value_coef * value_loss
+            return move + choice + self.config.value_coef * value_loss, (move, choice, value_loss)
 
-        loss, grads = jax.value_and_grad(loss_fn)(params)
+        (loss, parts), grads = jax.value_and_grad(loss_fn, has_aux=True)(params)
         updates, opt_state = self.bc_optimizer.update(grads, opt_state, params)
-        logged = {"bc_loss": loss, "grad_norm": optax.global_norm(grads), "learning_rate": self.config.learning_rate}
+        logged = {
+            "bc_loss": loss,
+            "bc_move_loss": parts[0],
+            "bc_choice_loss": parts[1],
+            "bc_value_loss": parts[2],
+            "grad_norm": optax.global_norm(grads),
+            "learning_rate": self.config.learning_rate,
+        }
         return optax.apply_updates(params, updates), opt_state, logged
 
     # PPO.
@@ -1993,8 +2007,13 @@ class Trainer:
         result["return"] = float(np.mean(episode_returns(played)))
         return {name: round(value, 4) for name, value in sorted(result.items())}
 
-    def _exam(self, state: _State, exams: list[dict[str, Any]]) -> tuple[dict[str, Any], level0env.Rollout]:
-        """Score the greedy policy and the scripted controller on the training and the hold-out maps."""
+    def _exam(
+        self, state: _State, exams: list[dict[str, Any]], *, spread: bool = True
+    ) -> tuple[dict[str, Any], level0env.Rollout]:
+        """Score the greedy policy and the scripted controller on the training and the hold-out maps. While the
+        plateau rule watches the cloning, the hold-out entry also gets the `spread` of its scores (an exam of the
+        same policy with the next exam seed), the noise band of the rule; a stage that measures its own spread
+        passes `spread=False`."""
 
         def policy(obs: Observation, _key: Any) -> IntentArrays:
             return self._intent(state.params, obs)
@@ -2023,12 +2042,20 @@ class Trainer:
                 entry[split]["policy"].update(
                     movementexam.sit(policy, env, self.config.exam_seed, holdout=split == "holdout")
                 )
+        if spread and self.config.bc_plateau_exams and state.step < self.config.bc_steps:
+            again = self._score(
+                level0env.rollout(jax.random.key(self.config.exam_seed + 1), self._split_env(holdout=True), policy)
+            )
+            first = entry["holdout"]["policy"]
+            entry["holdout"]["spread"] = {k: round(abs(first[k] - again[k]), 4) for k in sorted(first) if k in again}
         warm = next((e for e in exams if e["step"] == self.config.bc_steps), None)
         entry["improved_over_warm_start"] = (
             None
             if warm is None or state.step <= self.config.bc_steps
             else entry["training"]["policy"]["return"] > warm["training"]["policy"]["return"]
         )
+        if self._warm_up_stop is not None and state.step == self.config.bc_steps:
+            entry["warm_up_stop"] = self._warm_up_stop
         assert replay is not None
         return entry, replay
 
@@ -2307,6 +2334,15 @@ class Trainer:
         c = self.config
         last, samples = started, 0
         while state.step < steps:
+            if state.step < c.bc_steps and exams and exams[-1]["step"] == state.step:
+                reason = warm_up_plateau(exams, c.bc_plateau_exams, c.bc_steps)
+                if reason is not None:
+                    print(f"trainer: cloning stopped at step {state.step}: {reason}", file=sys.stderr)
+                    self._warm_up_stop = f"step {state.step}: {reason}"
+                    state = _State(state.params, state.opt_state, c.bc_steps, state.aim_skill)
+                    self._log(state, {})
+                    self._checkpoint(state, exams)
+                    continue
             if self.stop.is_set() or (stop_after_steps is not None and done >= stop_after_steps):
                 break
             # Run up to the next step that is logged or checkpointed, or the stop, in one call.
@@ -2330,6 +2366,26 @@ class Trainer:
         if stopped and not self._checkpoint_path(state.step).exists():
             self._save(state)  # no exam or replay off the schedule, so a resumed run writes the same files
         return state.step
+
+
+def warm_up_plateau(exams: list[dict[str, Any]], checks: int, bc_steps: int) -> str | None:
+    """Why the cloning should stop now, or None. `exams` are the run's exams in step order. The last `checks` exams
+    of the cloning part must each fail to beat the best exam before them by more than its noise band; the start
+    (step 0) is no reference, so `checks` + 1 exams after it are needed."""
+    cloning = [e for e in exams if 0 < e["step"] < bc_steps]
+    if checks <= 0 or len(cloning) < checks + 1:
+        return None
+    scores = [exam_score(e, "holdout", "policy", "return") for e in cloning]
+    if any(score is None for score in scores):
+        return None
+    values = [float(v) for v in scores if v is not None]
+    best_index = max(range(len(values) - checks), key=lambda i: values[i])
+    best = values[best_index]
+    band = noise_band(cloning[best_index], "holdout", "return", best)
+    if all(value <= best + band for value in values[-checks:]):
+        step = cloning[best_index]["step"]
+        return f"hold-out return did not improve by more than {band:.4g} in {checks} exams after step {step}"
+    return None
 
 
 def _limits_mode(turn: bool, aim: bool) -> str:
