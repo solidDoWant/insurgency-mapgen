@@ -21,6 +21,7 @@ Hull sizes come from the Insurgency server's view vectors (`g_InsViewVectors`, s
 
 from __future__ import annotations
 
+import collections
 import functools
 import math
 import os
@@ -395,6 +396,8 @@ def _vertical_hits(
 # Triangle x grid point pairs per device call, and the fewest triangle rows a call is padded to.
 _HITS_BLOCK: Final = 1 << 20
 _MIN_ROWS: Final = 64
+# Scans queued on the device before the host waits for the oldest result (`_fill_layers`).
+_SCANS_IN_FLIGHT: Final = 8
 # Bytes of results that wait on the device before they are brought to the host together (the stacked-batch size
 # of the hull-link build on a device).
 _WAITING_BYTES: Final = 128 * 1024**2
@@ -521,6 +524,11 @@ def _fill_layers(
     # Rays go to the device in buckets by their number of hits (a power of two), each as a block of hit rank x
     # ray padded to powers of two, so the scan compiles for few shapes and a deep ray does not pad every other.
     bucket = np.ceil(np.log2(sizes)).astype(np.int64)
+    queued: collections.deque[tuple[npt.NDArray[np.intp], Any]] = collections.deque()
+
+    def collect(part: npt.NDArray[np.intp], out: Any) -> None:
+        found[part], kept_z[part], kept_room[part] = (np.asarray(o)[: len(part)] for o in out)
+
     with jax.enable_x64(True):
         for level in np.unique(bucket):
             width = 1 << int(level)
@@ -550,6 +558,8 @@ def _fill_layers(
                 block_rounded.ravel()[cell] = rounded[at]
                 block_walk.ravel()[cell] = walk[at]
                 block_valid.ravel()[cell] = True
+                # The scan runs on the device while the host builds the next block: a result is read back only
+                # once `_SCANS_IN_FLIGHT` newer scans are queued behind it, which also bounds the device memory.
                 out = _scan_layers(
                     jax.device_put(block_step),
                     jax.device_put(block_z),
@@ -557,7 +567,26 @@ def _fill_layers(
                     jax.device_put(block_walk),
                     jax.device_put(block_valid),
                 )
-                found[part], kept_z[part], kept_room[part] = (np.asarray(o)[: len(part)] for o in out)
+                queued.append((part, out))
+                if len(queued) > _SCANS_IN_FLIGHT:
+                    collect(*queued.popleft())
+        while queued:
+            collect(*queued.popleft())
+    _store_kept(floors=floors, free=free, ray_ids=ray_ids, ny=ny, found=found, kept_z=kept_z, kept_room=kept_room)
+    return deepest
+
+
+def _store_kept(
+    *,
+    floors: npt.NDArray[np.float32],
+    free: npt.NDArray[np.float32],
+    ray_ids: npt.NDArray[np.int64],
+    ny: int,
+    found: npt.NDArray[np.int64],
+    kept_z: npt.NDArray[np.float64],
+    kept_room: npt.NDArray[np.float64],
+) -> None:
+    """Write each ray's kept floors into `floors` and `free`, lowest first."""
     kept = np.minimum(found, LAYERS)
     # Slot k holds the k-th lowest of the kept floors: the kept ones were found highest first.
     for slot in range(LAYERS):
@@ -566,7 +595,6 @@ def _fill_layers(
         i, j = np.divmod(ray_ids[has], ny)
         floors[i, j, slot] = kept_z[has, source]
         free[i, j, slot] = kept_room[has, source]
-    return deepest
 
 
 @jax.jit
