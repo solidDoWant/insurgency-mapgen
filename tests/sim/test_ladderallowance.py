@@ -1,19 +1,40 @@
-"""The time allowance of a route over a ladder link."""
+"""The time allowance of a route over a ladder link, through the real environment."""
 
-import jax.numpy as jnp
+from __future__ import annotations
+
 import numpy as np
 
-from mapgen.model.navgraph import LADDER_SPEED
-from mapgen.sim import ladders
-from mapgen.sim.level0env import LADDER_APPROACH_SECONDS, _timed_arc
-from mapgen.sim.limits import MAX_SPEED
+from mapgen.sim import level0env, movementexam
+from mapgen.sim.curriculum import LEVEL0_MOVEMENT
+from mapgen.sim.level0env import GOAL_FRACTION, Level0Config
+from mapgen.sim.micromaps import micro_map
 
 
-def test_ladder_link_allowance_counts_walk_approach_climb_and_dismount() -> None:
-    centers = jnp.array([[0.0, 0.0, 0.0], [100.0, 0.0, 240.0]])
-    links = jnp.array([[1], [0]], jnp.int32)
-    ends = jnp.full((2, 1, 2, 3), jnp.nan).at[0, 0].set(jnp.array([[90.0, 0.0, 0.0], [90.0, 0.0, 240.0]]))
-    arc = np.asarray(_timed_arc(centers, centers, links, ends))
-    seconds = ladders.MOUNT_UP_SECONDS + 240.0 / LADDER_SPEED + ladders.DISMOUNT_UP_SECONDS
-    assert LADDER_APPROACH_SECONDS == 0.5
-    assert abs(arc[1] - (100.0 + MAX_SPEED * (0.5 + seconds))) < 1e-2
+def test_scripted_mover_reaches_a_ladder_goal_within_the_share_of_the_episode_the_goal_is_set_for() -> None:
+    config = Level0Config(
+        stage=LEVEL0_MOVEMENT.stage,
+        batch=64,
+        episode_seconds=9.0,
+        ladder_training=True,
+        fixed_maps=(micro_map("ladder", 2, 0),),
+        goal_ranges=True,
+        with_target=False,
+        terrain_shares={"ladder": 1.0},
+    )
+    lengths: list[np.ndarray] = []
+
+    def note(state: level0env.Level0State) -> level0env.Level0State:
+        lengths.append(np.asarray(state.steps))
+        return state
+
+    episodes = movementexam.play(level0env.walking_policy, config, 0, arrange=note)
+    assert {e["kind"] for e in episodes} == {"ladder"}
+    assert all(e["reached"] for e in episodes)
+    # The goal is the route point the mover reaches after this share of the episode, so a mover that is slower
+    # than the allowance on a ladder reaches it later, as the learner does on flat ground when it is slower.
+    late = [
+        (e["time"], GOAL_FRACTION * n * config.dt)
+        for e, n in zip(episodes, lengths[0], strict=True)
+        if e["time"] > GOAL_FRACTION * n * config.dt
+    ]
+    assert late == []

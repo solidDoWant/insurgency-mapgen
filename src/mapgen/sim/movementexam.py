@@ -44,7 +44,9 @@ from mapgen.sim.terrain import edge_terrain
 # Version of the exam's numbers. 2 added the target-blocking numbers (`blocked_rate`, `blocked_time`). 3: a setup drawn
 # again keeps its terrain kind, so the ladder share of the exam is the one asked for.
 # 4: a ladder fall is a drop below the start and the ladder's ends.
-SCHEMA_VERSION: Final = 4
+# 5: a ladder link adds its time in whole steps to the route's allowance, so ladder episodes have other lengths
+# and goals.
+SCHEMA_VERSION: Final = 5
 # The target blocks the bot on a step when, within one full step of touching its hull, the bot moved less than this
 # share of a full step: a blocked move is cut short, and the bot stands just off the target's hull.
 BLOCKED_STEP_SHARE: Final = 0.5

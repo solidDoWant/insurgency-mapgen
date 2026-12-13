@@ -131,9 +131,6 @@ GOAL_FRACTION: Final = 0.8
 # With goals drawn by range, an episode lasts its route to the goal at full speed over this share (the
 # inverse of the slack): the same share as the fixed-length goal.
 GOAL_ROUTE_SHARE: Final = GOAL_FRACTION
-# Seconds a route's time allowance adds for each ladder link, for the walk to line up with the foot, face the ladder
-# and mount it: the scripted mover needs about this much more than the measured mount, climb and dismount.
-LADDER_APPROACH_SECONDS: Final = 0.5
 # Candidate routes tried for each episode's drawn goal range before it falls back to the fixed-length goal.
 GOAL_CANDIDATES: Final = 8
 # The bot has reached the goal within this distance of it.
@@ -174,7 +171,8 @@ RAY_STEP: Final = rays.STEP
 DEFAULT_RAY_STEP: Final = 32.0
 
 
-# The default terrain shares, and those a ladder-training run draws: it also starts episodes on ladders.
+# The default terrain shares, and those a ladder-training run draws: it also starts episodes on the ground at the
+# area of a ladder link.
 DEFAULT_TERRAIN_SHARES: Final = {"slope": 0.15, "stairs": 0.15, "drop": 0.15}
 LADDER_TRAINING_SHARES: Final = {**DEFAULT_TERRAIN_SHARES, "ladder": 0.15}
 
@@ -877,24 +875,26 @@ def _arc(points: jax.Array) -> jax.Array:
     return jnp.concatenate([jnp.zeros(1, points.dtype), jnp.cumsum(lengths)])
 
 
-def _timed_arc(points: jax.Array, centers: jax.Array, links: jax.Array, ends: jax.Array) -> jax.Array:
+def _timed_arc(points: jax.Array, centers: jax.Array, links: jax.Array, ends: jax.Array, dt: float) -> jax.Array:
     """`_arc` of the route `points` (the centres of areas of one map) where a ladder link counts the distance
     the bot walks at full speed in the time the climb takes: the ground it walks to and from the ladder, plus the
-    mount, the climb and the dismount at `MAX_SPEED`, and `LADDER_APPROACH_SECONDS` to line up.
-    Without it a route over a ladder is too short for the
-    episode that is meant to cover it. `links` is the map's A x D neighbour table and `ends` its A x D x 2 x 3
-    ladder ends (NaN off ladders)."""
+    time on the ladder at `MAX_SPEED`. That time is the mount, climb and dismount seconds `T` rounded to steps, as
+    `climb_ladders` plays them: the clock starts on the mount step and the bot leaves once it has run `T`, so it
+    stays `ceil(T / dt)` steps after the mount step, and it moves on from the ladder's end on the step after.
+    That is `dt * (ceil(T / dt) + 1)` seconds. Without it a route over a ladder is too short for the episode that
+    is meant to cover it. `links` is the map's A x D neighbour table, `ends` its A x D x 2 x 3 ladder ends (NaN
+    off ladders) and `dt` the step in seconds."""
     area = jnp.argmin(jnp.linalg.norm(centers[None] - points[:, None], axis=-1), axis=-1)
     here, there = area[:-1], area[1:]
     slots = (links[here] == there[:, None]) & ~jnp.isnan(ends[here, :, 0, 0])
     slot = jnp.argmax(slots, axis=-1)
     bottom, top = ends[here, slot, 0], ends[here, slot, 1]
     mount, climb, dismount = ladder_seconds(bottom, top)
+    # The small slack keeps a total that is a whole number of steps from rounding up on float noise.
+    on_ladder = dt * (jnp.ceil((mount + climb + dismount) / dt - 1e-4) + 1.0)
     ground = jnp.linalg.norm(points[1:, :2] - points[:-1, :2], axis=-1)
     walked = jnp.linalg.norm(points[1:] - points[:-1], axis=-1)
-    lengths = jnp.where(
-        jnp.any(slots, axis=-1), ground + MAX_SPEED * (LADDER_APPROACH_SECONDS + mount + climb + dismount), walked
-    )
+    lengths = jnp.where(jnp.any(slots, axis=-1), ground + MAX_SPEED * on_ladder, walked)
     return jnp.concatenate([jnp.zeros(1, points.dtype), jnp.cumsum(lengths)])
 
 
@@ -930,7 +930,7 @@ def _reset_one(  # noqa: PLR0917
     max_steps: jax.Array,
     candidates: int,
     ends: jax.Array,
-    laddered: bool,
+    ladder_dt: float,
     kind_draw: jax.Array,
 ) -> tuple[Any, ...]:
     k_map, k_start, k_route, k_tstart, k_troute, k_knobs, k_yaw, k_next = jax.random.split(key, 8)
@@ -980,8 +980,8 @@ def _reset_one(  # noqa: PLR0917
     steps = max_steps
 
     def arc_of(points: jax.Array) -> jax.Array:
-        if laddered:
-            return _timed_arc(points, centers[map_id], neighbors[map_id], ends[map_id])
+        if ladder_dt > 0.0:
+            return _timed_arc(points, centers[map_id], neighbors[map_id], ends[map_id], ladder_dt)
         return _arc(points)
 
     goal_fell = jnp.bool_(False)
@@ -2101,7 +2101,7 @@ def _reset_batch(  # noqa: PLR0917
     max_steps: jax.Array,
     candidates: int,
     ends: jax.Array,
-    laddered: bool,
+    ladder_dt: float,
     kind_draws: jax.Array,
 ) -> tuple[Any, ...]:
     def one(k: jax.Array, bucket: jax.Array, kind_draw: jax.Array) -> tuple[Any, ...]:
@@ -2125,7 +2125,7 @@ def _reset_batch(  # noqa: PLR0917
             max_steps,
             candidates,
             ends,
-            laddered,
+            ladder_dt,
             kind_draw,
         )
 
@@ -2482,7 +2482,7 @@ def _draw(
         jnp.int32(config.steps),
         GOAL_CANDIDATES if config.goal_ranges else 1,
         t.ladder_ends,
-        config.ladder_training,
+        config.dt if config.ladder_training else 0.0,
         _kind_draws(key, config.batch) if kind_draws is None else kind_draws,
     )
     batch = config.batch
