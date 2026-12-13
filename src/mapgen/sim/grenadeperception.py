@@ -22,6 +22,8 @@ from __future__ import annotations
 
 from typing import Any, Final, NamedTuple
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.fireperception import BEARING_NOISE, DISTANCE_NOISE, FIELD_OF_VIEW, RECENT_SECONDS, hearing_range
@@ -138,3 +140,31 @@ def heard_rows(
         bearing=np.where(known, bearing, 0.0).astype(np.float32),
         distance=np.where(known, noisy, 0.0).astype(np.float32),
     )
+
+
+def _one_landing(key: Any, r: Any, player: Any, tick: Any) -> Any:
+    k = key
+    for part in (r, player, tick):
+        k = jax.random.fold_in(k, part)
+    return jax.random.normal(k, (2,))
+
+
+_landing_normals = jax.jit(jax.vmap(_one_landing, in_axes=(None, 0, 0, 0)))
+
+
+def landing_noise(key: Any, landed_tick: Any, players: Any) -> Any:
+    """R x P x C x 2 standard normals, one pair for each player and landing: a function of the round, the player and
+    the tick the grenade landed, never of the command slot (which would tell the thrower), so a landing keeps its
+    error while it is heard and a later landing, from the same thrower or not, gets its own. Two grenades that land in
+    the same tick share their error."""
+    rounds, commands = landed_tick.shape
+    ids = np.asarray(players)
+    r, p, _ = np.meshgrid(np.arange(rounds), np.arange(len(ids)), np.arange(commands), indexing="ij")
+    ticks = np.broadcast_to(landed_tick[:, None, :], r.shape)
+    out = _landing_normals(
+        key,
+        jnp.asarray(r.ravel(), jnp.uint32),
+        jnp.asarray(ids[p].ravel(), jnp.uint32),
+        jnp.asarray(ticks.ravel().astype(np.int64) & 0xFFFFFFFF, jnp.uint32),
+    )
+    return np.asarray(out).reshape(rounds, len(ids), commands, 2)

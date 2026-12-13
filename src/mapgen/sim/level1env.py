@@ -49,11 +49,19 @@ from mapgen.sim.concealment import cover_volumes, depth_through
 from mapgen.sim.core import TICK, AgentSpec
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.enemyevents import EnemyEvents
-from mapgen.sim.explosive_use import EYE_HEIGHT, GONE_OFF, PENDING
+from mapgen.sim.explosive_use import EYE_HEIGHT, GONE_OFF, PENDING, blind_strength, smoke_blocks
 from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage
-from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam, round_keys
+from mapgen.sim.jaxbatch import (
+    DETECT_SEED,
+    JaxBatch,
+    JaxCheckpointRules,
+    JaxEngagement,
+    JaxPolicies,
+    JaxTeam,
+    round_keys,
+)
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxmotor import IntentArrays, command, idle_intents
 from mapgen.sim.jaxsightmemory import NEVER, JaxSightMemory
@@ -415,7 +423,15 @@ class Perception(NamedTuple):
     heard_known: Any
     hit_direction: Any
     hit_ago: Any
-    grenades: dict[str, Any] | None = None  # the `Observation.grenade_*` fields, with `Level1Config.live_grenades`
+    # With `Level1Config.live_grenades` (else None): the `Observation.grenade_*` fields of the same names.
+    grenade_known: Any = None
+    grenade_position: Any = None
+    grenade_landed_ago: Any = None
+    grenade_kind: Any = None
+    grenade_heard_ago: Any = None
+    grenade_heard_bearing: Any = None
+    grenade_heard_distance: Any = None
+    grenade_heard_known: Any = None
 
 
 class Memory(NamedTuple):
@@ -526,7 +542,14 @@ def observe(knowledge: Knowledge) -> Observation:
         enemy_event_known=memory.enemy_event_known,
         enemy_shot_count=memory.enemy_shot_count,
         ally_saw_grenade=team.ally_saw_grenade,
-        **(seen.grenades or {}),
+        grenade_known=seen.grenade_known,
+        grenade_position=seen.grenade_position,
+        grenade_landed_ago=seen.grenade_landed_ago,
+        grenade_kind=seen.grenade_kind,
+        grenade_heard_ago=seen.grenade_heard_ago,
+        grenade_heard_bearing=seen.grenade_heard_bearing,
+        grenade_heard_distance=seen.grenade_heard_distance,
+        grenade_heard_known=seen.grenade_heard_known,
     )
 
 
@@ -675,7 +698,7 @@ class Level1Env:
             raise Level1EnvError("a stage with explosives on needs the explosive tables of the map")
         if config.live_grenades and not (throws and explosive_tables is not None):
             raise Level1EnvError("live grenades need a stage with explosives on")
-        self._grenade_noise: dict[int, Any] = {}
+        self._grenade_static: dict[str, Any] | None = None
         self._policy_hook = self._policies(len(agents), level0 or functools.partial(scripted_level0, None))
         hooks: list[Any] = [self._policy_hook]
         if throws and explosive_tables is not None:
@@ -875,7 +898,7 @@ class Level1Env:
                 enemy_in_sight=remembered["enemy_in_sight"],
                 **self._heard_fire(team),
                 **self._hit_reading(players),
-                grenades=self._grenade_reading(team, players) if self.config.live_grenades else None,
+                **(self._grenade_reading(team, players) if self.config.live_grenades else {}),
             ),
             memory=Memory(
                 enemy_position=remembered["enemy_position"],
@@ -969,17 +992,26 @@ class Level1Env:
         (landed, not yet gone off), whether it has landed at all, when, its kind and its thrower. A grenade in the
         hand (a cooked one) is neither: nobody sees or hears it."""
         hook, own = self._grenade_hook()
+        static = self._grenade_tables(hook)
         tick = int(self.batch.tick)
+        batch = self.batch.state
         kind, state = np.asarray(own["command_kind"]), np.asarray(own["command_state"])
         agent, command_tick = np.asarray(own["command_agent"]), np.asarray(own["command_tick"])
         landed_tick = np.asarray(own["release"]) if "release" in own else command_tick
-        in_hand = np.asarray(own["local"]) if "local" in own else np.zeros(kind.shape, bool)
-        thrown = (kind != EXPLOSIVE_KINDS.index("launcher")) & ~in_hand
+        local = np.asarray(own["local"]) if "local" in own else np.zeros(kind.shape, bool)
+        rows = np.arange(kind.shape[0])[:, None]
+        # A grenade armed in a live hand is in the hand. One that went off at its holder because the holder died
+        # lies where the holder fell, from the tick it was dropped (the fuse before it goes off).
+        holder_alive = np.asarray(batch["alive"])[rows, agent]
+        dropped = local & ~holder_alive
+        drop_tick = np.asarray(own["blast_tick"]) - static["fuse"][kind]
+        landed_tick = np.where(dropped, drop_tick, landed_tick)
+        thrown = (kind != EXPLOSIVE_KINDS.index("launcher")) & (~local | dropped)
         landed = thrown & ((state == PENDING) | (state == GONE_OFF)) & (landed_tick <= tick)
-        centers = np.asarray(hook._centers)
-        target = np.asarray(own["command_target"])
+        target = np.where(dropped, np.asarray(batch["area_index"])[rows, agent], np.asarray(own["command_target"]))
+        where = np.where(dropped[..., None], np.asarray(batch["positions"])[rows, agent], static["centers"][target])
         return {
-            "where": centers[target],
+            "where": where,
             "target": target,
             "landed": landed,
             "live": landed & (state == PENDING),
@@ -988,13 +1020,23 @@ class Level1Env:
             "thrower": agent,
         }
 
+    def _grenade_tables(self, hook: JaxExplosives) -> dict[str, Any]:
+        """The fixed tables of the explosives hook, copied from the device once."""
+        if self._grenade_static is None:
+            self._grenade_static = {
+                "sight": np.asarray(hook._sight),
+                "centers": np.asarray(hook._centers),
+                "fuse": np.asarray(hook._fuse),
+            }
+        return self._grenade_static
+
     def _grenade_sight(self) -> tuple[Any, Any]:
         """The world of `_grenade_world` and R x A x C: which agent sees which live grenade now."""
         world = self._grenade_world()
         hook, _ = self._grenade_hook()
         state = self.batch.state
         area = np.asarray(state["area_index"])
-        sight = np.asarray(hook._sight)
+        sight = self._grenade_tables(hook)["sight"]
         area_sees = sight[area[:, :, None], world["target"][:, None, :]] | (
             area[:, :, None] == world["target"][:, None, :]
         )
@@ -1007,7 +1049,41 @@ class Level1Env:
             yaw=yaw,
             area_sees=area_sees,
         )
-        return world, seen
+        return world, seen & self._clear_of_smoke_and_flash(world["where"])
+
+    def _clear_of_smoke_and_flash(self, where: Any) -> Any:
+        """R x A x C: the observer's eye can see the grenade through the smoke clouds up and its flash blindness, by
+        the rules of the core's lines of sight (a blinded agent detects with the chance `1 - strength`)."""
+        state, tick = self.batch.state, int(self.batch.tick)
+        agents = np.asarray(state["alive"]).shape[1]
+        clear = np.ones((*np.asarray(state["alive"]).shape, where.shape[1]), bool)
+        radius = self.batch.smoke_radius
+        if radius is not None and "smoke_center" in state:
+            eyes = np.concatenate(
+                [np.asarray(state["positions"])[..., :2], np.asarray(state["eye_z"])[..., None] + EYE_HEIGHT], axis=-1
+            )
+            for r in range(clear.shape[0]):
+                points = np.concatenate([eyes[r], where[r]], axis=0)
+                blocked = smoke_blocks(
+                    np,
+                    points,
+                    np.asarray(state["smoke_center"])[r],
+                    np.asarray(state["smoke_until"])[r],
+                    radius=radius,
+                    tick=tick,
+                )
+                clear[r] &= ~blocked[:agents, agents:]
+        if "blind_peak" in state:
+            strength = blind_strength(
+                np,
+                np.asarray(state["blind_peak"]),
+                np.asarray(state["blind_from"]),
+                np.asarray(state["blind_ticks"]),
+                tick,
+            )
+            draws = np.asarray(jax.random.uniform(jax.random.fold_in(jax.random.PRNGKey(DETECT_SEED), tick), (agents,)))
+            clear &= (draws[None, :] < 1.0 - strength)[..., None]
+        return clear
 
     def _grenade_reading(self, team: int, players: np.ndarray[Any, Any]) -> dict[str, Any]:
         """The `Observation.grenade_*` fields of `team`'s players: grenades in sight now and landings heard."""
@@ -1017,10 +1093,8 @@ class Level1Env:
         positions = np.asarray(state["positions"])
         ago = np.maximum(tick - world["landed_tick"], 0) * TICK
         rows = grenades.seen_rows(seen[:, players], world["where"], positions[:, players], ago, world["kind"])
-        if team not in self._grenade_noise:
-            rng = np.random.default_rng(np.random.SeedSequence([self.seed, 5, team]))
-            shape = (self.config.rounds, len(players), world["kind"].shape[1], 2)
-            self._grenade_noise[team] = rng.standard_normal(shape)
+        key = jax.random.fold_in(jax.random.PRNGKey(self.seed), 5 + team)
+        noise = grenades.landing_noise(key, world["landed_tick"], players)
         heard = grenades.heard_rows(
             world["landed"],
             world["where"],
@@ -1031,7 +1105,7 @@ class Level1Env:
             players=players,
             positions=positions,
             alive=np.asarray(state["alive"]),
-            noise=self._grenade_noise[team],
+            noise=noise,
         )
         return {
             "grenade_known": jnp.asarray(rows.known),
