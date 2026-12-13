@@ -503,6 +503,12 @@ The warm start must be close to even before PPO starts. After every `bc_epochs` 
 
 `train(..., resume=True)` reads it and goes on. If the flag says the warm start is over, it does not clone again: it loads `checkpoints/warm_start.msgpack` for the league. If not, it plays the same seeded scripted rounds again and goes on from the epoch it saved. `metrics.jsonl` keeps the lines up to the saved state. Pass a `threading.Event` as `stop`: the run checks it before each warm-start epoch and before each iteration, saves the state and returns with `TrainResult.stopped` true. A resumed run gives the same bytes as one with no stop.
 
+### The discount horizon
+
+`gamma` and `gae_lambda` come from horizons in seconds (`DISCOUNT_HORIZON_SECONDS`, 10 s, and `ADVANTAGE_HORIZON_SECONDS`, 2 s) through `discount_for` and `gae_lambda_for`. At the 0.1 s decision step they give 0.99 and 0.95, so the defaults did not change. At another step the discount per second stays the same.
+
+`python -m mapgen.sim.level1fights` plays scripted bots against each other and reports the fight length (first contact to the end of the engagement) and the contact-to-round-end time, as JSON. The scripted baseline (128 rounds each): one v one p90 1.5 s (median 0.7, max 2.6); many v many p90 2.13 s (median 1.3, max 5.4). Scripted bots kill on first sight, so the horizon is not sized from these numbers. It is revisited when the measurement is run on a learned policy's fights.
+
 ### Running it from a config
 
 `mapgen sim train --config CONFIG` runs it when the config has `curriculum: level1` (`mapgen.sim.level1run`). The `level1:` mapping sets the fields of `Level1Config` (`learners`, `opponents_count`, `rounds`, `episode_seconds`, `opponents`, `combat`, `weapon_spread`, `area_rows`, `bullet_damage`, `urgency`, `heads`) and of `Level1TrainConfig` (`rewards` and `league` are nested mappings). An unknown key is an error, and `area_rows` must be at least 1. The regions are sampled as the level-1 environment samples them, from `corpus` or `region_files`: `region_count` regions of the training maps only, never the held-out ones, kept in `region_cache` when it is set. A stage with explosives on gets each region's explosive tables, built from the collision mesh of its map; with explosives off none are built. `memory_every` writes a `memory` line to `timing.jsonl` every that many iterations (0: none).

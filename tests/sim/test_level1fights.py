@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from pathlib import Path
 
 import numpy as np
@@ -11,7 +10,7 @@ import pytest
 from mapgen.sim import level1fights
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.level1env import Level1Config
-from mapgen.sim.level1fights import fight_seconds, percentile
+from mapgen.sim.level1fights import contact_to_end_seconds, fight_seconds, percentile
 from mapgen.sim.level1observations import Recording
 from mapgen.sim.level1trainer import Level1TrainConfig, discount_for, gae_lambda_for
 from mapgen.sim.screen import load_sim_map
@@ -60,29 +59,23 @@ def test_the_percentile_interpolates_between_lengths() -> None:
     assert percentile([], 90.0) == 0.0
 
 
-@pytest.mark.parametrize("horizon", [2.0, 8.0, 20.0])
-def test_the_discount_reaches_one_over_e_at_the_horizon_whatever_the_step(horizon: float) -> None:
-    for step in (0.05, 0.1, 0.4):
-        assert discount_for(horizon, step) ** (horizon / step) == pytest.approx(math.exp(-1.0))
+def test_contact_to_end_runs_to_the_last_step_of_the_round() -> None:
+    assert contact_to_end_seconds(_recording({3, 4}, set())) == (19 - 3) * 0.5
+    assert contact_to_end_seconds(_recording(set(), set())) is None
 
 
-def test_the_advantage_credit_decays_by_one_over_e_over_its_horizon() -> None:
-    gamma = discount_for(12.0)
-    lam = gae_lambda_for(6.0, gamma)
-    assert (gamma * lam) ** (6.0 / 0.1) == pytest.approx(math.exp(-1.0))
-    assert gae_lambda_for(30.0, gamma) == 1.0
-
-
-def test_the_default_discount_covers_a_fight_of_the_measured_length() -> None:
+def test_the_default_horizons_give_the_discount_and_lambda_of_the_decision_step() -> None:
     cfg = Level1TrainConfig()
-    assert cfg.gamma == pytest.approx(discount_for(level1fights_horizon()))
-    assert cfg.gamma ** (level1fights_horizon() / 0.1) == pytest.approx(math.exp(-1.0))
+    assert cfg.gamma == pytest.approx(0.99)
+    assert cfg.gae_lambda == pytest.approx(0.95)
 
 
-def level1fights_horizon() -> float:
-    from mapgen.sim.level1trainer import DISCOUNT_HORIZON_SECONDS  # noqa: PLC0415
-
-    return DISCOUNT_HORIZON_SECONDS
+@pytest.mark.parametrize("horizon", [2.0, 10.0, 20.0])
+def test_a_horizon_gives_the_same_discount_per_second_whatever_the_step(horizon: float) -> None:
+    per_second = discount_for(horizon, 0.1) ** 10
+    for step in (0.05, 0.2, 0.5):
+        assert discount_for(horizon, step) ** (1.0 / step) == pytest.approx(per_second)
+    assert gae_lambda_for(horizon, 0.25) == discount_for(horizon, 0.25)
 
 
 def test_the_measurement_is_the_same_bytes_twice() -> None:
@@ -93,4 +86,5 @@ def test_the_measurement_is_the_same_bytes_twice() -> None:
     assert first == second
     assert first["schema_version"] == level1fights.SCHEMA_VERSION
     assert first["rounds"] == 2
+    assert len(first["contact_to_end_seconds"]) == first["fights"]
     assert first["seconds"] == sorted(first["seconds"])

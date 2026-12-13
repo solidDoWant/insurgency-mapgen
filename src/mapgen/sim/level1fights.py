@@ -1,11 +1,13 @@
 """How long level-1 fights last: the p90 time from first contact to the end of the engagement.
 
-The discount of the level-1 trainer is sized from this number (`mapgen.sim.level1trainer.discount_for`), so a kill
-is still worth something when the fight it shortens has many seconds left to run.
+The measurements are the evidence for the discount horizon of the level-1 trainer
+(`mapgen.sim.level1trainer.DISCOUNT_HORIZON_SECONDS`). Run on scripted bots they are only a baseline, because those
+bots kill on first sight; the horizon is revisited when they are run on a learned policy's fights.
 
 A round's fight starts at the first decision step at which a living bot sees a living enemy. It ends at the last step
 at which that is still so or a bot died, whichever is later. A round with no contact has no fight and is counted
-apart. The play is scripted against scripted over seeded setups, so the same inputs give the same bytes.
+apart. The contact-to-end time runs from the same first contact to the last step of the round. The play is
+scripted against scripted over seeded setups, so the same inputs give the same bytes.
 
 Run it with `./scripts/agents/run-capped.sh uv run --locked python -m mapgen.sim.level1fights BSP...`.
 """
@@ -27,7 +29,7 @@ from mapgen.sim import explosives, level1exam
 from mapgen.sim.curriculum import LEVEL1_1V1, LEVEL1_MANY_V_MANY
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env, Level1Episode
-from mapgen.sim.level1exam import PolicyFactory, Task
+from mapgen.sim.level1exam import PolicyFactory
 from mapgen.sim.level1observations import Recorder, Recording
 from mapgen.sim.map import SimMap
 from mapgen.sim.regionmap import region_sim_map
@@ -35,7 +37,7 @@ from mapgen.sim.regions import STOCK_MAPS, sample_regions, shared_sources
 from mapgen.sim.screen import load_sim_map
 
 SCHEMA_NAME: Final = "level1_fight_lengths"
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 PERCENTILE: Final = 90.0
 
 
@@ -49,6 +51,14 @@ def fight_seconds(rec: Recording) -> float | None:
     first = int(np.argmax(contact))
     active = np.flatnonzero((contact | died) & (np.arange(len(contact)) >= first))
     return float((int(active[-1]) - first) * rec.step_seconds)
+
+
+def contact_to_end_seconds(rec: Recording) -> float | None:
+    """The seconds from first contact to the end of the round's recording; None when nobody saw an enemy."""
+    contact = rec.sight.any(axis=(1, 2))
+    if not contact.any():
+        return None
+    return float((len(contact) - 1 - int(np.argmax(contact))) * rec.step_seconds)
 
 
 def percentile(values: Sequence[float], q: float = PERCENTILE) -> float:
@@ -68,6 +78,7 @@ def measure(
     the environment, at mid skill."""
     scripted: PolicyFactory = level1exam.scripted_benchmark
     lengths: list[float] = []
+    to_end: list[float] = []
     no_contact = rounds = 0
     for group in range(groups):
         sim_map, tasks, group_seed = level1exam.group_inputs(regions, config, group, seed)
@@ -95,6 +106,7 @@ def measure(
                 no_contact += 1
             else:
                 lengths.append(seconds)
+                to_end.append(contact_to_end_seconds(rec) or 0.0)
     ordered = sorted(lengths)
     return {
         "schema_name": SCHEMA_NAME,
@@ -107,6 +119,9 @@ def measure(
         "max_seconds": ordered[-1] if ordered else 0.0,
         "episode_seconds": config.episode_seconds,
         "seconds": ordered,
+        "contact_to_end_median_seconds": percentile(to_end, 50.0),
+        "contact_to_end_p90_seconds": percentile(to_end),
+        "contact_to_end_seconds": sorted(to_end),
     }
 
 
@@ -138,14 +153,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         meshes = {id(sim): source.mesh for sim, source in pairs}
         regions = [sim for sim, _ in pairs]
 
-        def tables_for(sim: SimMap) -> ExplosiveTables:
-            return explosives.build_tables(sim, meshes[id(sim)] or _NO_MESH)
+        def corpus_tables(sim_map: SimMap) -> ExplosiveTables:
+            return explosives.build_tables(sim_map, meshes[id(sim_map)] or _NO_MESH)
 
     elif args.bsp:
-        regions, tables_for = [load_sim_map(p) for p in args.bsp], _tables
+        regions, corpus_tables = [load_sim_map(p) for p in args.bsp], _tables
     else:
         parser.error("give maps or --corpus")
-    document = measure(regions, config, groups=args.groups, tables_for=tables_for)
+    document = measure(regions, config, groups=args.groups, tables_for=corpus_tables)
     data = dumps(document)
     if args.out is None:
         sys.stdout.buffer.write(data)

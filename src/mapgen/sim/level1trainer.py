@@ -101,21 +101,22 @@ class Level1InputError(Level1TrainError):
 
 
 def discount_for(horizon_seconds: float, step_seconds: float = DECISION_STEP) -> float:
-    """The per-step discount under which a reward `horizon_seconds` away counts for 1/e: it does not depend on the
-    length of the decision step."""
-    return math.exp(-step_seconds / horizon_seconds)
+    """The per-step discount for a horizon in seconds. At the reference step (`DECISION_STEP`) it is
+    `1 - step / horizon`; at another step it keeps the same discount per second, so the horizon does not depend on
+    the length of the decision step."""
+    return (1.0 - DECISION_STEP / horizon_seconds) ** (step_seconds / DECISION_STEP)
 
 
-def gae_lambda_for(horizon_seconds: float, gamma: float, step_seconds: float = DECISION_STEP) -> float:
-    """The GAE lambda under which the advantage credit (decaying by gamma x lambda per step) falls to 1/e in
-    `horizon_seconds`. The credit horizon cannot be longer than the discount horizon (lambda is at most 1)."""
-    return min(1.0, math.exp(-step_seconds / horizon_seconds) / gamma)
+def gae_lambda_for(horizon_seconds: float, step_seconds: float = DECISION_STEP) -> float:
+    """The GAE lambda for an advantage horizon in seconds, converted as `discount_for` converts the discount."""
+    return discount_for(horizon_seconds, step_seconds)
 
 
-# Sized from the p90 fight length measured on the level-1 regions (`mapgen.sim.level1fights`): the value looks as
-# far ahead as a long fight lasts, so a kill still counts for the hits it spares for the rest of the fight.
+# The discount looks 10 s ahead and the advantage credit 2 s. The p90 fight length of scripted bots (1.5 s one v one,
+# 2.13 s many v many) is not used: they kill on first sight, so those fights are shorter than a learned policy's, and
+# sizing from them would cut off the value of a kill (the hits it spares for the rest of the fight).
 DISCOUNT_HORIZON_SECONDS: Final = 10.0
-ADVANTAGE_HORIZON_SECONDS: Final = 1.7
+ADVANTAGE_HORIZON_SECONDS: Final = 2.0
 
 
 @dataclass(frozen=True)
@@ -154,7 +155,7 @@ class Level1TrainConfig:
     ppo_epochs: int = 2
     ppo_learning_rate: float = 3e-4
     gamma: float = discount_for(DISCOUNT_HORIZON_SECONDS)
-    gae_lambda: float = gae_lambda_for(ADVANTAGE_HORIZON_SECONDS, discount_for(DISCOUNT_HORIZON_SECONDS))
+    gae_lambda: float = gae_lambda_for(ADVANTAGE_HORIZON_SECONDS)
     clip: float = 0.2
     value_coefficient: float = 0.5
     entropy_coefficient: float = 0.01
