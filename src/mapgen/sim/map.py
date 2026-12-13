@@ -57,7 +57,7 @@ from srctools.vmf import VMF, Entity
 from mapgen.analyze.climbs import MAX_JUMP_HEIGHT, match_nav_ladders, reachable_surfaces
 from mapgen.analyze.doors import crossing_connections, read_items, read_ladders
 from mapgen.analyze.output import dumps
-from mapgen.geometry.collision import BrushPlanes, CollisionMesh, load_collision_mesh
+from mapgen.geometry.collision import BrushPlanes, CollisionMesh, OutsideWorld, hurt_volumes, load_collision_mesh
 from mapgen.model.bsp_entities import merge_script_entities, read_bsp_entities
 from mapgen.model.exposure import CROUCH_EYE_HEIGHT
 from mapgen.model.mapscript import read_map_script
@@ -77,7 +77,7 @@ from mapgen.sim.lighting import LightSource, area_lighting
 from mapgen.sim.movement import RUN_SPEED, area_speed
 
 SCHEMA_NAME: Final = "sim_map"
-SCHEMA_VERSION: Final = 10
+SCHEMA_VERSION: Final = 11
 # Older map files are refused: their edge times are at the old speeds, so they need a
 # rebuild with `mapgen sim map`.
 _READABLE_VERSIONS: Final = (SCHEMA_VERSION,)
@@ -616,7 +616,9 @@ def build_sim_map(
 
     if infer_walk_links if infer_walk_links is not None else inference_enabled():
         lit = with_inferred_walk_links(lit, mesh)
-    return with_climbs(with_reachable_objectives(lit, mesh), ladders, reachable_surfaces(clip_mesh, nav))
+    world = BSP(bsp_path)
+    surfaces = reachable_surfaces(clip_mesh, nav, hurt_volumes(world), OutsideWorld(world.vis_tree()))
+    return with_climbs(with_reachable_objectives(lit, mesh), ladders, surfaces)
 
 
 def _finite(values: object, size: int) -> tuple[float, ...] | None:
@@ -643,6 +645,21 @@ def _area_at(areas: Sequence[SimArea], point: Sequence[float]) -> SimArea | None
         if gap <= VERTICAL_TOLERANCE and (best is None or (gap, area.id) < best[:2]):
             best = (gap, area.id, area)
     return None if best is None else best[2]
+
+
+def _entries(surface: Mapping[str, Any]) -> list[tuple[int, float]]:
+    """The (nav area id, height) pairs a surface is reached from: its `entries`, or the single `nav_area`."""
+    raw = surface.get("entries")
+    if not isinstance(raw, list):
+        raw = [{"nav_area": surface.get("nav_area"), "height": surface.get("height")}]
+    found = []
+    for entry in raw:
+        if not isinstance(entry, Mapping) or not isinstance(entry.get("nav_area"), int):
+            continue
+        height = _finite([entry.get("height")], 1)
+        if height is not None:
+            found.append((entry["nav_area"], height[0]))
+    return found
 
 
 def with_climbs(sim: SimMap, ladders: Sequence[Mapping[str, Any]], surfaces: Sequence[Mapping[str, Any]]) -> SimMap:
@@ -676,31 +693,33 @@ def with_climbs(sim: SimMap, ladders: Sequence[Mapping[str, Any]], surfaces: Seq
     next_id = max((a.id for a in areas), default=0) + 1
     for surface in surfaces:
         position, size = _finite(surface.get("position"), 3), _finite(surface.get("size"), 2)
-        height = _finite([surface.get("height")], 1)
-        nav_area = surface.get("nav_area")
-        start = by_id.get(nav_area) if isinstance(nav_area, int) else None
-        if position is None or size is None or height is None or start is None:
+        if position is None or size is None or min(size) <= 0:
             continue
-        if min(size) <= 0 or not 0 < height[0] <= MAX_JUMP_HEIGHT:
+        entries = [(by_id[n], h) for n, h in _entries(surface) if n in by_id and 0 < h <= MAX_JUMP_HEIGHT]
+        if not entries:
             continue
         x, y, z = position
         hx, hy = size[0] / 2, size[1] / 2
         corners = ((x - hx, y - hy, z), (x + hx, y - hy, z), (x + hx, y + hy, z), (x - hx, y + hy, z))
-        area = SimArea(next_id, (x, y, z), 0, corners, start.place, start.light, start.glare)
+        first = entries[0][0]
+        area = SimArea(next_id, (x, y, z), 0, corners, first.place, first.light, first.glare)
         next_id += 1
         new_areas.append(area)
-        # The hop is measured from the start area's nearest point to the surface's nearest edge point: the
-        # surface's centre can be far off. Crossing the surface itself has no time yet.
-        sx = [c[0] for c in start.corners]
-        sy = [c[1] for c in start.corners]
-        gap_x = max(0.0, min(sx) - (x + hx), (x - hx) - max(sx))
-        gap_y = max(0.0, min(sy) - (y + hy), (y - hy) - max(sy))
-        distance = math.sqrt(gap_x**2 + gap_y**2 + (z - start.center[2]) ** 2)
-        walk = distance / RUN_SPEED
-        edges.append(SimEdge(start.id, area.id, distance, walk + JUMP_PENALTY, "jump", stock_bots=False))
-        edges.append(
-            SimEdge(area.id, start.id, distance, walk + math.sqrt(2 * height[0] / GRAVITY), "drop", stock_bots=False)
-        )
+        for start, height in entries:
+            # The hop is measured from the start area's nearest point to the surface's nearest edge point: the
+            # surface's centre can be far off.
+            sx = [c[0] for c in start.corners]
+            sy = [c[1] for c in start.corners]
+            gap_x = max(0.0, min(sx) - (x + hx), (x - hx) - max(sx))
+            gap_y = max(0.0, min(sy) - (y + hy), (y - hy) - max(sy))
+            distance = math.sqrt(gap_x**2 + gap_y**2 + (z - start.center[2]) ** 2)
+            hop = distance / RUN_SPEED
+            # The simulator places the area at the surface's centre: each link also walks half the surface's longer
+            # side, the way from its edge to the middle, at run speed.
+            across = max(size) / 2 / RUN_SPEED
+            edges.append(SimEdge(start.id, area.id, distance, hop + across + JUMP_PENALTY, "jump", stock_bots=False))
+            fall = math.sqrt(2 * height / GRAVITY)
+            edges.append(SimEdge(area.id, start.id, distance, hop + across + fall, "drop", stock_bots=False))
     return replace(sim, climb_areas=tuple(new_areas), climb_edges=tuple(edges))
 
 
@@ -1116,7 +1135,7 @@ def _source_stamp_path(target: Path) -> Path:
 
 # Changes with every change to how `build_sim_map` makes a map (its edges, areas, doors), so a map kept by an
 # older build is built again instead of read.
-BUILD_REVISION: Final = "ladders-over-deadly-drops"
+BUILD_REVISION: Final = "climb-surfaces-in-bounds"
 
 
 def source_stamp(bsp_path: Path, models_root: Path | None = None) -> dict[str, str]:

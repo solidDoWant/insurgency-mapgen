@@ -518,6 +518,60 @@ def ladder_brush_boxes(bsp: BSP) -> list[tuple[tuple[float, float, float], tuple
     return sorted(found)
 
 
+# Trigger classes that kill a player or move one out of play.
+HURT_TRIGGER_CLASSES = frozenset({"trigger_hurt", "trigger_teleport"})
+# A ``trigger_hurt`` whose damage is at least this kills a full-health player in one hit; weaker ones (fire, gas)
+# can be crossed.
+LETHAL_DAMAGE = 100.0
+
+
+def hurt_volumes(bsp: BSP) -> list[tuple[tuple[float, float, float], tuple[float, float, float]]]:
+    """The world-space bounding boxes of the kill and teleport triggers (``HURT_TRIGGER_CLASSES``) that are on at
+    the start of the round, sorted. A ``trigger_hurt`` counts only when its damage is at least ``LETHAL_DAMAGE``.
+    A trigger's model bounds are relative to its entity: its angles and origin place them, as for solid brush
+    entities."""
+    found = set()
+    for entity, model in bsp.bmodels.items():
+        classname = entity["classname"].lower()
+        if classname not in HURT_TRIGGER_CLASSES or _flag(entity, "startdisabled"):
+            continue
+        if classname == "trigger_hurt":
+            try:
+                damage = float(entity["damage", "0"])
+            except ValueError:
+                continue
+            if damage < LETHAL_DAMAGE:
+                continue
+        low, high = np.array(tuple(model.mins)), np.array(tuple(model.maxes))
+        corners = np.array([[x, y, z] for x in (low[0], high[0]) for y in (low[1], high[1]) for z in (low[2], high[2])])
+        rotation = np.array(
+            [
+                tuple(axis @ Matrix.from_angstr(entity["angles", "0 0 0"]))
+                for axis in (Vec(1, 0, 0), Vec(0, 1, 0), Vec(0, 0, 1))
+            ]
+        )
+        placed = corners @ rotation + np.array(tuple(Vec.from_str(entity["origin", "0 0 0"])))
+        found.add((_round3(placed.min(axis=0)), _round3(placed.max(axis=0))))
+    return sorted(found)
+
+
+class OutsideWorld:
+    """Whether a point lies outside the playable world: in no leaf of the BSP tree, in a solid leaf or in a leaf
+    with no visibility cluster (cluster -1), which is where the space outside the sealed world is. Built from
+    the tree srctools decodes (``BSP.vis_tree()``)."""
+
+    def __init__(self, tree: Any) -> None:
+        self._tree = tree
+
+    def __call__(self, points: ArrayLike) -> NDArray[np.bool_]:
+        pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+        out = np.zeros(len(pts), dtype=np.bool_)
+        for i, point in enumerate(pts):
+            leaf = self._tree.test_point(Vec(*point))
+            out[i] = leaf is None or leaf.cluster_id == -1 or bool(leaf.contents & BSPContents.SOLID)
+        return out
+
+
 def unknown_brush_classes(bsp: BSP) -> dict[str, int]:
     """The brush entity classes of a map (lower case) that are neither kept as solid nor known to be left out,
     with how many entities each has: solid geometry the exporter would drop without knowing it."""
