@@ -30,6 +30,10 @@
 // - drop_limit: the plugin gives the puppet the held weapon and drops it (SDKHooks_DropWeapon, as tug2's
 //   gg2_weapon_spam.sp drops a weapon) MEASURE_PICKUP_LIMIT_DROPS times, one per command, waits
 //   MEASURE_PICKUP_LIMIT_SETTLE seconds and counts the ownerless entities of that classname.
+// - pickup_aim: a pickup try of the first item of mapgen_puppet_measure_pickup, holding the held weapon, from
+//   each of MEASURE_PICKUP_AIM_DISTANCES, with the view turned off the item (PickupAimPlan). Each kind of
+//   try runs MEASURE_PICKUP_AIM_TRIES times. Its line gives the try kind, the distance, the yaw and pitch
+//   offsets of the view from the item (pitch up positive) and which item the puppet picked up.
 //
 // Every try first removes the ownerless entities of its item's classname, so the items of a try before do
 // not count. tug2 has no plugin that picks weapons up or removes dropped ones: only the drop call is from it.
@@ -58,6 +62,43 @@
 #define MEASURE_PICKUP_LIMIT_SETTLE 2.0
 // The distances of the pickup tries, in units from the puppet's origin to the item, nearest first.
 float MEASURE_PICKUP_DISTANCES[] = {32.0, 64.0, 96.0, 128.0, 160.0};
+// The off-aim tries: the distances (horizontal, from the puppet's origin to the item), the yaw and pitch
+// offsets in degrees, and how often each try runs.
+float MEASURE_PICKUP_AIM_DISTANCES[] = {32.0, 64.0};
+float MEASURE_PICKUP_AIM_OFFSETS[] = {0.0, 2.0, 5.0, 10.0, 15.0, 20.0, 30.0, 45.0, 90.0};
+#define MEASURE_PICKUP_AIM_TRIES 3
+// The kinds of off-aim try: a turned view; the view on the item's edge; the view 1 unit past that edge
+// (a line trace misses there, a hull may not); the view through a thin wall; the view at the item with a
+// second item between it and the puppet.
+#define PICKUP_AIM_TURN 0
+#define PICKUP_AIM_EDGE 1
+#define PICKUP_AIM_PAST 2
+#define PICKUP_AIM_WALL 3
+#define PICKUP_AIM_SECOND 4
+char PICKUP_AIM_NAMES[][] = {"aim", "edge", "past", "wall", "second"};
+// The tries at one distance: each yaw offset, each pitch offset but 0 up and down, then the edge, past,
+// wall and second-item tries.
+#define PICKUP_AIM_PER_DISTANCE 29
+// The yaw steps of the edge search, in degrees, and its widest yaw.
+#define PICKUP_AIM_EDGE_STEP 0.05
+#define PICKUP_AIM_EDGE_LIMIT 45.0
+// How far past the edge a past try aims, in units at the item.
+#define PICKUP_AIM_PAST_UNITS 1.0
+// The wall of a wall try: a box of the item's precached model made solid (SOLID_BBOX) and not drawn,
+// PICKUP_AIM_WALL_AHEAD units ahead of the eye along the lane, PICKUP_AIM_WALL_THICK thick, wide and high
+// enough to cover the line from the eye to the item at every distance.
+#define PICKUP_AIM_WALL_AHEAD 16.0
+#define PICKUP_AIM_WALL_THICK 1.0
+#define PICKUP_AIM_WALL_HALF_WIDTH 32.0
+#define PICKUP_AIM_WALL_DOWN 96.0
+#define PICKUP_AIM_WALL_UP 16.0
+// The entity effect flag that stops the engine drawing the wall (EF_NODRAW).
+#define PICKUP_AIM_NODRAW 32
+// The solid type of an axis-aligned box (SOLID_BBOX).
+#define PICKUP_AIM_SOLID_BBOX 2
+// The second item of a second-item try lies on the lane between the puppet and the item, halfway, but at
+// least this far from the puppet's origin so that it is clear of the puppet's body.
+#define PICKUP_AIM_SECOND_NEAREST 24.0
 
 ConVar g_measurePickup;
 ConVar g_measurePickupHeld;
@@ -79,6 +120,14 @@ int g_pickupLoaded = -1;
 int g_pickupReserveBefore = -1;
 int g_pickupClipBefore = -1;
 int g_pickupDrops = 0;
+// The running off-aim try: its kind, the view's offsets from the item (yaw, then pitch up positive), the
+// wall and the second item it spawned, and whether a trace from the eye to the item hit the wall.
+int g_pickupAimKind = PICKUP_AIM_TURN;
+float g_pickupAimYaw = 0.0;
+float g_pickupAimPitch = 0.0;
+int g_pickupWall = INVALID_ENT_REFERENCE;
+int g_pickupSecond = INVALID_ENT_REFERENCE;
+int g_pickupBlocked = -1;
 // Where the dropped item was at the command before, while a try waits for it to come to rest.
 float g_pickupLastAt[3];
 bool g_pickupLastSeen = false;
@@ -94,7 +143,35 @@ void PickupCreateConVars()
 // Whether `kind` is a pickup or drop try.
 bool PickupKind(int kind)
 {
-    return kind == MEASURE_PICKUP || kind == MEASURE_PICKUP_LOAD || kind == MEASURE_DROP_LIFE || kind == MEASURE_DROP_LIMIT;
+    return kind == MEASURE_PICKUP || kind == MEASURE_PICKUP_LOAD || kind == MEASURE_DROP_LIFE || kind == MEASURE_DROP_LIMIT
+        || kind == MEASURE_PICKUP_AIM;
+}
+
+// The off-aim try of `plan`: its kind (PICKUP_AIM_*), distance and the planned yaw and pitch offsets.
+// An edge or past try finds its yaw at the item (PickupAimEdge).
+int PickupAimPlan(int plan, float &distance, float &yaw, float &pitch)
+{
+    int a = plan % PICKUP_AIM_PER_DISTANCE;
+    int offsets = sizeof(MEASURE_PICKUP_AIM_OFFSETS);
+    distance = MEASURE_PICKUP_AIM_DISTANCES[plan / PICKUP_AIM_PER_DISTANCE];
+    yaw = 0.0;
+    pitch = 0.0;
+    if (a < offsets)
+    {
+        yaw = MEASURE_PICKUP_AIM_OFFSETS[a];
+        return PICKUP_AIM_TURN;
+    }
+    if (a < 2 * offsets - 1)
+    {
+        pitch = MEASURE_PICKUP_AIM_OFFSETS[a - offsets + 1];
+        return PICKUP_AIM_TURN;
+    }
+    if (a < 3 * offsets - 2)
+    {
+        pitch = -MEASURE_PICKUP_AIM_OFFSETS[a - 2 * offsets + 2];
+        return PICKUP_AIM_TURN;
+    }
+    return PICKUP_AIM_EDGE + a - (3 * offsets - 2);
 }
 
 // The pickup and drop tries at measure_slide: for each item the pickups at each distance, a drop_life try
@@ -151,6 +228,16 @@ void PickupAddTries()
         }
     }
     MeasureAdd(MEASURE_DROP_LIMIT, station, 0, 0, held);
+    g_measurePickup.GetString(list, sizeof(list));
+    ExplodeString(list, ",", items, sizeof(items), sizeof(items[]));
+    TrimString(items[0]);
+    for (int v = 0; v < sizeof(MEASURE_PICKUP_AIM_DISTANCES) * PICKUP_AIM_PER_DISTANCE && items[0][0] != '\0'; v++)
+    {
+        for (int n = 0; n < MEASURE_PICKUP_AIM_TRIES; n++)
+        {
+            MeasureAdd(MEASURE_PICKUP_AIM, station, 0, v, items[0]);
+        }
+    }
 }
 
 // Whether an entity has no owner: a dropped item.
@@ -240,7 +327,14 @@ void PickupPrepare(int client, int t)
     g_pickupClipBefore = -1;
     g_pickupDrops = 0;
     g_pickupLastSeen = false;
-    if (g_tryKind[t] == MEASURE_PICKUP)
+    g_pickupAimKind = PICKUP_AIM_TURN;
+    g_pickupAimYaw = 0.0;
+    g_pickupAimPitch = 0.0;
+    // A try that failed after its wall was spawned did not reach PickupEnd.
+    PickupAimRemoveWall();
+    g_pickupSecond = INVALID_ENT_REFERENCE;
+    g_pickupBlocked = -1;
+    if (g_tryKind[t] == MEASURE_PICKUP || g_tryKind[t] == MEASURE_PICKUP_AIM)
     {
         char held[64];
         g_measurePickupHeld.GetString(held, sizeof(held));
@@ -253,7 +347,7 @@ void PickupPrepare(int client, int t)
     }
 }
 
-// Points the view of a pickup or load try at its dropped item.
+// Points the view of a pickup or load try at its dropped item, an off-aim try off it by its offsets.
 void PickupView(int client, float angles[3])
 {
     int item = EntRefToEntIndex(g_pickupItem);
@@ -275,6 +369,12 @@ void PickupView(int client, float angles[3])
     }
     angles[0] = view[0];
     angles[1] = view[1];
+    if (g_tryKind[g_measureTry] == MEASURE_PICKUP_AIM)
+    {
+        // A view pitch above 0 looks down, and the offset counts up as positive.
+        angles[0] = view[0] - g_pickupAimPitch;
+        angles[1] = view[1] + g_pickupAimYaw;
+    }
 }
 
 // Gives the teammate the item of try `t` with a known clip and reserve, puts it down the lane and draws
@@ -470,6 +570,12 @@ void PickupAct(int client, int &buttons, float now, const char[] map, int uid)
         }
         return;
     }
+    if (g_measureStep == 4 && kind == MEASURE_PICKUP_AIM)
+    {
+        buttons |= INS_USE;
+        PickupAimWatch(client, now, map, uid);
+        return;
+    }
     if (g_measureStep == 4)
     {
         buttons |= INS_USE;
@@ -517,9 +623,211 @@ void PickupStartApproach(int client, int t, float now)
 {
     int item = EntRefToEntIndex(g_pickupItem);
     g_pickupReserveBefore = PickupReserve(client, item);
-    PickupApproach(client, g_tryKind[t] == MEASURE_PICKUP ? MEASURE_PICKUP_DISTANCES[g_tryVariant[t]] : MEASURE_PICKUP_LOAD_DISTANCE);
+    if (g_tryKind[t] == MEASURE_PICKUP_AIM)
+    {
+        if (!PickupAimSetUp(client, t))
+        {
+            return;
+        }
+    }
+    else
+    {
+        PickupApproach(client, g_tryKind[t] == MEASURE_PICKUP ? MEASURE_PICKUP_DISTANCES[g_tryVariant[t]] : MEASURE_PICKUP_LOAD_DISTANCE);
+    }
     g_pickupSince = now;
     g_measureStep = 3;
+}
+
+// Puts the puppet of an off-aim try near the item and sets its view offsets; spawns the wall of a wall
+// try and the second item of a second-item try. False (and the try failed) when that is not possible.
+bool PickupAimSetUp(int client, int t)
+{
+    float distance;
+    g_pickupAimKind = PickupAimPlan(g_tryVariant[t], distance, g_pickupAimYaw, g_pickupAimPitch);
+    PickupApproach(client, distance);
+    if (g_pickupAimKind == PICKUP_AIM_EDGE || g_pickupAimKind == PICKUP_AIM_PAST)
+    {
+        float edge = PickupAimEdge(client);
+        if (edge < 0.0)
+        {
+            PickupRespawnTeammate();
+            MeasureFail(client, "no_edge");
+            return false;
+        }
+        g_pickupAimYaw = edge;
+        if (g_pickupAimKind == PICKUP_AIM_PAST)
+        {
+            g_pickupAimYaw += RadToDeg(ArcTangent(PICKUP_AIM_PAST_UNITS / PickupAimReach(client)));
+        }
+    }
+    if (g_pickupAimKind == PICKUP_AIM_WALL && !PickupAimWall(client))
+    {
+        PickupRespawnTeammate();
+        MeasureFail(client, "no_wall");
+        return false;
+    }
+    if (g_pickupAimKind == PICKUP_AIM_SECOND && !PickupAimSecond(t, distance))
+    {
+        PickupRespawnTeammate();
+        MeasureFail(client, "no_second");
+        return false;
+    }
+    return true;
+}
+
+// The horizontal distance from the puppet's eye to the item.
+float PickupAimReach(int client)
+{
+    float eye[3];
+    float at[3];
+    GetClientEyePosition(client, eye);
+    GetEntPropVector(EntRefToEntIndex(g_pickupItem), Prop_Data, "m_vecAbsOrigin", at);
+    eye[2] = 0.0;
+    at[2] = 0.0;
+    return GetVectorDistance(eye, at);
+}
+
+// The view from the eye to the item, turned by `yaw` degrees, as a direction.
+void PickupAimDirection(const float eye[3], const float at[3], float yaw, float direction[3])
+{
+    float toward[3];
+    float view[3];
+    SubtractVectors(at, eye, toward);
+    GetVectorAngles(toward, view);
+    view[1] += yaw;
+    GetAngleVectors(view, direction, NULL_VECTOR, NULL_VECTOR);
+}
+
+// The yaw offset of the item's edge: the widest yaw, in PICKUP_AIM_EDGE_STEP steps from the view at the
+// item, at which a line from the eye still hits the item's collision (TR_ClipRayToEntity, the item alone);
+// -1 when no line hits it.
+float PickupAimEdge(int client)
+{
+    int item = EntRefToEntIndex(g_pickupItem);
+    float eye[3];
+    float at[3];
+    float direction[3];
+    float end[3];
+    GetClientEyePosition(client, eye);
+    GetEntPropVector(item, Prop_Data, "m_vecAbsOrigin", at);
+    float reach = 2.0 * GetVectorDistance(eye, at);
+    float edge = -1.0;
+    for (float yaw = 0.0; yaw <= PICKUP_AIM_EDGE_LIMIT; yaw += PICKUP_AIM_EDGE_STEP)
+    {
+        PickupAimDirection(eye, at, yaw, direction);
+        ScaleVector(direction, reach);
+        AddVectors(eye, direction, end);
+        TR_ClipRayToEntity(eye, end, MASK_ALL, RayType_EndPoint, item);
+        if (TR_DidHit())
+        {
+            edge = yaw;
+        }
+        else if (edge >= 0.0)
+        {
+            break;
+        }
+    }
+    return edge;
+}
+
+// Spawns the wall of a wall try ahead of the eye and records whether a line from the eye to the item hits
+// it; false when the game made no wall.
+bool PickupAimWall(int client)
+{
+    int item = EntRefToEntIndex(g_pickupItem);
+    char model[PLATFORM_MAX_PATH];
+    GetEntPropString(item, Prop_Data, "m_ModelName", model, sizeof(model));
+    int wall = CreateEntityByName("func_brush");
+    if (wall == -1 || model[0] == '\0')
+    {
+        return false;
+    }
+    DispatchSpawn(wall);
+    ActivateEntity(wall);
+    SetEntityModel(wall, model);
+    float mins[3];
+    float maxs[3];
+    mins[0] = 0.0;
+    mins[1] = -PICKUP_AIM_WALL_HALF_WIDTH;
+    mins[2] = -PICKUP_AIM_WALL_DOWN;
+    maxs[0] = PICKUP_AIM_WALL_THICK;
+    maxs[1] = PICKUP_AIM_WALL_HALF_WIDTH;
+    maxs[2] = PICKUP_AIM_WALL_UP;
+    SetEntPropVector(wall, Prop_Send, "m_vecMins", mins);
+    SetEntPropVector(wall, Prop_Send, "m_vecMaxs", maxs);
+    SetEntProp(wall, Prop_Send, "m_nSolidType", PICKUP_AIM_SOLID_BBOX);
+    SetEntProp(wall, Prop_Send, "m_fEffects", GetEntProp(wall, Prop_Send, "m_fEffects") | PICKUP_AIM_NODRAW);
+    float eye[3];
+    GetClientEyePosition(client, eye);
+    float place[3];
+    place = eye;
+    place[0] += PICKUP_AIM_WALL_AHEAD;
+    TeleportEntity(wall, place, NULL_VECTOR, NULL_VECTOR);
+    g_pickupWall = EntIndexToEntRef(wall);
+    float at[3];
+    GetEntPropVector(item, Prop_Data, "m_vecAbsOrigin", at);
+    TR_TraceRayFilter(eye, at, MASK_SOLID, RayType_EndPoint, PickupAimNotPuppet, client);
+    g_pickupBlocked = TR_DidHit() && TR_GetEntityIndex() == wall ? 1 : 0;
+    return true;
+}
+
+bool PickupAimNotPuppet(int entity, int mask, int client)
+{
+    return entity != client;
+}
+
+// Spawns the second item of a second-item try on the lane between the puppet and the item; false when the
+// game made none.
+bool PickupAimSecond(int t, float distance)
+{
+    int second = CreateEntityByName(g_tryWeapon[t]);
+    if (second == -1)
+    {
+        return false;
+    }
+    DispatchSpawn(second);
+    float at[3];
+    GetEntPropVector(EntRefToEntIndex(g_pickupItem), Prop_Data, "m_vecAbsOrigin", at);
+    float nearer = distance / 2.0;
+    nearer = nearer < PICKUP_AIM_SECOND_NEAREST ? PICKUP_AIM_SECOND_NEAREST : nearer;
+    at[0] -= distance - nearer;
+    float still[3] = {0.0, 0.0, 0.0};
+    TeleportEntity(second, at, NULL_VECTOR, still);
+    g_pickupSecond = EntIndexToEntRef(second);
+    return true;
+}
+
+// Whether the puppet has the ownerless item `reference` was: it owns it, or the item is gone (a throwable
+// the game merged into the inventory) and the reserve of its ammo type rose.
+bool PickupAimOwns(int client, int reference)
+{
+    int item = EntRefToEntIndex(reference);
+    if (item != INVALID_ENT_REFERENCE)
+    {
+        return GetEntPropEnt(item, Prop_Send, "m_hOwnerEntity") == client;
+    }
+    int owned = MeasureOwnedWeapon(client, g_tryWeapon[g_measureTry]);
+    return owned != -1 && PickupReserve(client, owned) > g_pickupReserveBefore;
+}
+
+// An off-aim try holding use: ends with its line once the puppet has an item, or after MEASURE_PICKUP_WATCH.
+void PickupAimWatch(int client, float now, const char[] map, int uid)
+{
+    int t = g_measureTry;
+    bool item = PickupAimOwns(client, g_pickupItem);
+    bool second = g_pickupSecond != INVALID_ENT_REFERENCE && !item && PickupAimOwns(client, g_pickupSecond);
+    if (!item && !second && now - g_pickupPressAt < MEASURE_PICKUP_WATCH)
+    {
+        return;
+    }
+    float distance;
+    float yaw;
+    float pitch;
+    PickupAimPlan(g_tryVariant[t], distance, yaw, pitch);
+    LogToGame("mapgen_puppet measure pickup_aim map=%s uid=%d weapon=%s try=%s distance=%.1f yaw=%.2f pitch=%.2f blocked=%d picked=%s",
+        map, uid, g_tryWeapon[t], PICKUP_AIM_NAMES[g_pickupAimKind], distance, g_pickupAimYaw, g_pickupAimPitch,
+        g_pickupBlocked, item ? "item" : second ? "second" : "none");
+    PickupEnd(client);
 }
 
 // Gives a load try's puppet its carried firearm, drawn, with a full reserve and one round short of a
@@ -716,11 +1024,23 @@ void PickupLimitAct(int client, float now, const char[] map, int uid)
     PickupEnd(client);
 }
 
+// Removes the wall of an off-aim try, if there is one.
+void PickupAimRemoveWall()
+{
+    int wall = EntRefToEntIndex(g_pickupWall);
+    if (wall != INVALID_ENT_REFERENCE)
+    {
+        AcceptEntityInput(wall, "Kill");
+    }
+    g_pickupWall = INVALID_ENT_REFERENCE;
+}
+
 // The end of a pickup or drop try: removes its items, respawns the teammate and goes on.
 void PickupEnd(int client)
 {
     int t = g_measureTry;
     PickupRespawnTeammate();
+    PickupAimRemoveWall();
     PickupClear(g_tryWeapon[t]);
     MeasureStripWeapons(client);
     g_measureWeapon = INVALID_ENT_REFERENCE;
