@@ -1,8 +1,12 @@
 """The aim stage clones the scripted teacher before its PPO, whatever stage it starts from."""
 
+from typing import Any
+
 import jax
 import numpy as np
+import pytest
 
+from mapgen.sim import aimstage
 from mapgen.sim.aimstage import AimEnvironment
 from mapgen.sim.trainer import TrainConfig
 
@@ -25,3 +29,21 @@ def test_a_resumed_aim_stage_is_not_cloned_again() -> None:
     first = env.start(None)
     resumed = env.start(env.save(first))
     assert all(np.array_equal(a, b) for a, b in zip(_leaves(resumed.params), _leaves(first.params), strict=True))
+
+
+def test_the_aim_cloning_stops_early_when_the_plateau_rule_fires(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = SMALL.model_copy(
+        update={"aim_bc_steps": 6, "bc_plateau_exams": 1, "checkpoint_every": 2, "exam_episodes": 4}
+    )
+    env = AimEnvironment(config)
+    counts: list[int] = []
+    real = env.trainer.train_steps
+
+    def counted(state: Any, base: Any, count: int) -> Any:
+        counts.append(count)
+        return real(state, base, count)
+
+    monkeypatch.setattr(env.trainer, "train_steps", counted)
+    monkeypatch.setattr(aimstage, "warm_up_plateau", lambda exams, checks, steps: "flat" if len(exams) == 2 else None)
+    env.start(None)
+    assert counts == [2, 2]  # stopped after the second exam, not run to 6

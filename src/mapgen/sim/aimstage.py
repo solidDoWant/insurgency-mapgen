@@ -17,6 +17,7 @@ run-to-run noise. Every result depends on its inputs and the seeds only.
 
 from __future__ import annotations
 
+import sys
 import tempfile
 from dataclasses import replace
 from pathlib import Path
@@ -39,6 +40,7 @@ from mapgen.sim.trainer import (
     level0_checkpoint,
     stage_checkpoint,
     stage_start,
+    warm_up_plateau,
 )
 
 
@@ -123,7 +125,17 @@ class AimEnvironment(Rehearsing):
         if steps == 0:
             return params
         # The trainer's own cloning: scripted episodes, then rounds on the policy's own states.
-        cloned, _, _ = trainer.train_steps(_State(params, trainer.bc_optimizer.init(params), 0), self.base, steps)
+        cloned = _State(params, trainer.bc_optimizer.init(params), 0)
+        exams: list[dict[str, Any]] = []
+        every = trainer.config.checkpoint_every if trainer.config.bc_plateau_exams else steps
+        while cloned.step < steps:
+            cloned, _, _ = trainer.train_steps(cloned, self.base, min(every, steps - cloned.step))
+            if trainer.config.bc_plateau_exams and cloned.step < steps:
+                exams.append(trainer._exam(cloned, exams)[0])
+                reason = warm_up_plateau(exams, trainer.config.bc_plateau_exams, steps)
+                if reason is not None:
+                    print(f"trainer: aim cloning stopped at step {cloned.step}: {reason}", file=sys.stderr)
+                    break
         # The cloning data and programs are of no use to PPO, which reads none of them.
         trainer._release_cloning_data()
         return cloned.params

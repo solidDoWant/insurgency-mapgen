@@ -1,0 +1,73 @@
+"""The cloning part ends early when the hold-out return stops improving."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from mapgen.sim import trainer
+
+
+def _exam(step: int, value: float) -> dict[str, Any]:
+    return {"step": step, "holdout": {"policy": {"return": value}}}
+
+
+def test_no_plateau_while_the_return_still_rises() -> None:
+    exams = [_exam(s, v) for s, v in [(0, -9.0), (10, -5.0), (20, -3.0), (30, -1.0)]]
+    assert trainer.warm_up_plateau(exams, 2, 100) is None
+
+
+def test_a_plateau_is_found_after_the_given_count_of_flat_exams() -> None:
+    flat = [_exam(0, -9.0), _exam(10, -5.0), _exam(20, -5.0), _exam(30, -5.01)]
+    assert trainer.warm_up_plateau(flat[:3], 2, 100) is None  # one flat exam is not enough
+    assert trainer.warm_up_plateau(flat, 2, 100) is not None
+
+
+def test_an_exam_just_above_the_noise_band_is_an_improvement() -> None:
+    # The band is 5% of the best value (2.5 of 50 here).
+    assert trainer.warm_up_plateau([_exam(10, 50.0), _exam(20, 52.5)], 1, 100) is not None
+    assert trainer.warm_up_plateau([_exam(10, 50.0), _exam(20, 52.6)], 1, 100) is None
+
+
+def test_the_rule_is_off_at_zero_and_ignores_exams_at_or_after_the_cap() -> None:
+    flat = [_exam(10, 1.0), _exam(20, 1.0), _exam(30, 1.0)]
+    assert trainer.warm_up_plateau(flat, 0, 100) is None
+    assert trainer.warm_up_plateau(flat, 1, 20) is None  # only the exam at step 10 is before the cap
+
+
+CONFIG = """seed: 3
+hidden: 8
+bc_steps: 40
+bc_episodes: 4
+bc_batch: 32
+bc_plateau_exams: 1
+ppo_iterations: 2
+rollout_episodes: 4
+ppo_epochs: 2
+episode_seconds: 1.0
+checkpoint_every: 5
+log_every: 5
+exam_episodes: 4
+"""
+
+
+def test_a_run_jumps_to_ppo_when_the_rule_fires_and_says_why(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = tmp_path / "run"
+    folder.mkdir()
+    (folder / "config.yaml").write_text(CONFIG, encoding="utf-8")
+    seen: list[int] = []
+
+    def rule(exams: list[dict[str, Any]], checks: int, bc_steps: int) -> str | None:
+        seen.append(exams[-1]["step"])
+        return "flat" if exams[-1]["step"] == 10 else None
+
+    monkeypatch.setattr(trainer, "warm_up_plateau", rule)
+    assert trainer.train(folder) == 42
+    exams = json.loads((folder / "exams.json").read_text())["exams"]
+    assert [e["step"] for e in exams if e["step"] < 40] == [0, 5, 10]
+    stopped = [e for e in exams if "warm_up_stop" in e]
+    assert [e["step"] for e in stopped] == [40]
+    assert "flat" in stopped[0]["warm_up_stop"]
+    assert exams[-1]["step"] == 42
+    assert exams[-1]["phase"] == "ppo"
