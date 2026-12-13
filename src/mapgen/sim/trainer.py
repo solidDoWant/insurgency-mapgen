@@ -475,6 +475,9 @@ class TrainConfig(BaseModel):
     # `run_to_cap` trains each curriculum stage to its step cap: the plateau and the collapse do not end it (a
     # comparison run that shows the whole curve). The best checkpoint still hands over to the next stage.
     run_to_cap: bool = False
+    # End a stage as failed when its main metric (or its fire rate against the scripted shooter's) is under the warm
+    # start on two exams in a row. The `collapse` alert is logged either way.
+    stop_on_collapse: bool = False
     # The level-2 curriculum: the compiled maps to train on and to hold out (never both), or `corpus` for the
     # calibration's split of the stock maps. Teams, rounds per environment and seconds per round, the exam's
     # rounds and seconds, and the PPO iterations of each stage (`level2_iterations`).

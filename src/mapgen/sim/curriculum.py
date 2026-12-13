@@ -244,6 +244,41 @@ def fires_too_little(exam: Mapping[str, Any], share: float = FIRE_RATE_ALERT_SHA
     return any(verdicts) if verdicts else None
 
 
+COLLAPSE_EXAMS: Final = 2  # consecutive exams below the warm start that raise the collapse alert
+
+
+def below_warm_start(
+    decl: StageDeclaration, exams: list[dict[str, Any]], share: float = FIRE_RATE_ALERT_SHARE
+) -> list[str]:
+    """Why a run that has fallen under its warm start should be called collapsed, or an empty list.
+
+    `exams` holds the stage's exams in order; the first is the warm start. Two things count, each over the last
+    `COLLAPSE_EXAMS` exams after the warm start: the stage's main metric is worse than the warm start's by more than
+    the exam's noise band, or the policy's fire rate is below `share` of the scripted shooter's. A learner that
+    stopped doing the thing the stage trains (never fires, never peeks) shows up in one of them."""
+    if len(exams) < COLLAPSE_EXAMS + 1:
+        return []
+    warm, last = exams[0], exams[-COLLAPSE_EXAMS:]
+    if fires_too_little(warm, share) is None:  # a stage without firing (movement) never collapses by this alert
+        return []
+    reasons = []
+    main = next((m for m in decl.metrics if m.key == decl.main_metric), None)
+    start = None if main is None else exam_score(warm, "holdout", "policy", main.key)
+    if main is not None and start is not None:
+        sign = 1.0 if main.better == "higher" else -1.0
+        values = [exam_score(e, "holdout", "policy", main.key) for e in last]
+        if all(
+            v is not None and sign * (start - v) > noise_band(e, "holdout", main.key, start)
+            for v, e in zip(values, last, strict=True)
+        ):
+            reasons.append(f"{main.key} is below the warm start {start:g} on the last {COLLAPSE_EXAMS} exams")
+    if all(fires_too_little(e, share) for e in last):
+        reasons.append(
+            f"the fire rate is below {share:.0%} of the scripted shooter's on the last {COLLAPSE_EXAMS} exams"
+        )
+    return reasons
+
+
 # The learner's `reload_share` above this multiple of the scripted shooter's raises the `reloads_too_much` alert.
 RELOAD_SHARE_ALERT_FACTOR: Final = 1.5
 
@@ -570,10 +605,11 @@ TERRAIN_KINDS: Final = ("flat", "slope", "stairs", "ladder", "drop")
 REACH_MARGIN: Final = 0.0
 TIME_MARGIN: Final = 0.0
 FALL_MARGIN: Final = 0.0
-# The movement reward per step (`Level0Config.reward_weights`): minus path_error x the distance in units from
-# the route's point of that moment; plus goal on the step the bot first reaches the goal; minus time x each
-# second before it has; minus fall x each step it is fallen. No term names a place or a move.
-MOVEMENT_REWARD: Final = {"path_error": 0.01, "hit": 0.0, "goal": 5.0, "time": 0.5, "fall": 2.0}
+# The movement reward (`Level0Config.reward_weights`). Every time-based weight is per second: the env multiplies it
+# by `dt` once where it sums the reward. Minus path_error x the distance in units from the route's point of that
+# moment, per second; plus goal on the step the bot first reaches the goal; minus time x each second before it has;
+# minus fall x each second it is fallen. No term names a place or a move.
+MOVEMENT_REWARD: Final = {"path_error": 0.1, "hit": 0.0, "goal": 5.0, "time": 0.5, "fall": 20.0}
 _MOVEMENT_METRICS: Final = tuple(
     metric
     for kind in TERRAIN_KINDS
@@ -733,9 +769,9 @@ STAGE_REWARD_TERMS: Final = {
     LEVEL0_POSITIONAL.name: ("hit", "exposed", "shot"),
 }
 # The default weights of the costs the shooting stages add: per round fired that does not hit (out of sight, or in
-# sight and off target; a round that hits is free: the hit pays it), per badly timed gun step and per second in the
+# sight and off target; a round that hits is free: the hit pays it), per badly timed gun second and per second in the
 # target's sight (each against 1 per hit).
-SHOT_COST: Final = 0.1
+SHOT_COST: Final = 0.02
 # The aim stage's cost per round that does not hit is small: a policy that has not yet learned to hit must still earn
 # more from the rounds that land than it pays for the ones that miss, or it learns to stop firing. At 0.003, firing at
 # random still pays with a 2.5% hit share when 30% of fire steps see the target, or when a hit pays a third of a kill.

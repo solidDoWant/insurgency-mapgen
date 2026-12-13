@@ -91,9 +91,9 @@ def test_the_move_and_shoot_stage_trains_reload_timing() -> None:
 @pytest.mark.parametrize("decl", STAGES, ids=lambda d: d.name)
 def test_with_exam_rewards_off_every_stage_keeps_the_earlier_reward(decl: object) -> None:
     earlier = {
-        LEVEL0_MOVEMENT.name: {"path_error": 0.01, "hit": 0.0, "goal": 5.0, "time": 0.5, "fall": 2.0},
-        LEVEL0_AIM.name: {"path_error": 0.01, "hit": 1.0},
-        LEVEL0_MOVE_AND_SHOOT.name: {"path_error": 0.01, "hit": 1.0},
+        LEVEL0_MOVEMENT.name: {"path_error": 0.1, "hit": 0.0, "goal": 5.0, "time": 0.5, "fall": 20.0},
+        LEVEL0_AIM.name: {"path_error": 0.1, "hit": 1.0},
+        LEVEL0_MOVE_AND_SHOOT.name: {"path_error": 0.1, "hit": 1.0},
         LEVEL0_POSITIONAL.name: {"path_error": 0.0, "hit": 1.0, "exposed": 0.2},
     }
     assert stage_reward_weights(TrainConfig(), decl.name) == earlier[decl.name]  # type: ignore[attr-defined]
@@ -255,7 +255,7 @@ def test_aim_charges_a_smaller_round_cost_than_move_and_shoot() -> None:
     aim = stage_reward_weights(config, LEVEL0_AIM.name)["shot"]
     later = stage_reward_weights(config, LEVEL0_MOVE_AND_SHOOT.name)["shot"]
     assert aim == 0.003
-    assert later == 0.1
+    assert later == 0.02
     assert stage_reward_weights(TrainConfig(exam_rewards=True, reward_aim_shot=0.03), LEVEL0_AIM.name)["shot"] == 0.03
 
 

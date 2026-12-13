@@ -96,6 +96,7 @@ def train_curriculum(
         continue_after_cap=settings.continue_after_cap,
         advance_on_fail=settings.advance_on_fail,
         run_to_cap=settings.run_to_cap,
+        stop_on_collapse=settings.stop_on_collapse,
         stop_after_checkpoints=stop_after_checkpoints,
         log_every=settings.log_every if settings.curriculum == "level0" else None,
         free_exam_programs=settings.free_exam_programs if settings.curriculum == "level0" else False,
