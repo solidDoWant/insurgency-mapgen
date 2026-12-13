@@ -81,6 +81,7 @@ def _synthetic_games(  # noqa: PLR0917
     tables: Any = None,
     observed: Any = None,
     swapped: bool = False,
+    concentrated: Any = None,
 ) -> Any:
     """Games that the stronger side wins 80% of the time, so the pass rules see a stronger policy."""
     rng = np.random.default_rng(seed)
@@ -201,7 +202,8 @@ def test_a_win_rate_over_the_floor_with_a_wide_interval_does_not_beat_the_benchm
 @pytest.mark.xdist_group("level1_self_exam")
 def test_the_exam_reports_observations_without_changing_the_pass_result() -> None:
     report = _load(_self_exam())
-    assert report["schema_version"] == 4
+    assert report["schema_version"] == 5
+    assert all("bullet_damage" in v["not_applicable"] for v in report["damage_concentration"].values())
     assert sorted(report["observations"]) == sorted(level1exam.SETTINGS_SKILLS)
     mid = report["observations"]["mid"]
     assert mid["take_cover"]["not_measured"]
