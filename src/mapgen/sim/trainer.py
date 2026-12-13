@@ -1932,7 +1932,7 @@ class Trainer:
         temporary = path.with_suffix(".tmp")
         temporary.write_bytes(data)
         temporary.replace(path)
-        fingerprint.write_sidecar(path, fingerprint.level0_fingerprint(self.config))
+        fingerprint.write_sidecar(path, fingerprint.level0_fingerprint(self.config, state.params))
 
     def _load(self, path: Path) -> _State:
         try:

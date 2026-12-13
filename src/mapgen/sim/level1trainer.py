@@ -827,7 +827,7 @@ class _Trainer:
         if self.run_dir is not None:
             path = self.run_dir / CHECKPOINT_DIR / f"level1-{self.updates:05d}{CHECKPOINT_SUFFIX}"
             save_params(path, self.params)
-            fingerprint.write_sidecar(path, fingerprint.level1_fingerprint(self.level1))
+            fingerprint.write_sidecar(path, fingerprint.level1_fingerprint(self.level1, params=self.params))
 
 
 @dataclass(frozen=True)
@@ -918,7 +918,7 @@ def train(
         if run_dir is not None:
             warm_path = run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}"
             save_params(warm_path, warm)
-            fingerprint.write_sidecar(warm_path, fingerprint.level1_fingerprint(level1))
+            fingerprint.write_sidecar(warm_path, fingerprint.level1_fingerprint(level1, params=warm))
     else:
         assert run_dir is not None
         warm = load_params(run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}")

@@ -33,7 +33,7 @@ import numpy as np
 import optax
 from flax import linen, serialization
 
-from mapgen.sim import grenadeenv, grenadeexam, rays
+from mapgen.sim import fingerprint, grenadeenv, grenadeexam, rays
 from mapgen.sim.curriculum import THROW_KINDS
 from mapgen.sim.examcache import ScriptedReference, stage_context
 from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, Action, Episode, scripted_policy
@@ -240,6 +240,10 @@ class GrenadeEnvironment:
         self.episodes = self.train_config.batch
         self.samples = self.train_config.batch  # one throw per episode
         return _State(params, opt_state, state.step + 1)
+
+    def fingerprint(self, state: _State) -> dict[str, Any]:
+        """What this stage's checkpoint was trained against, for the sidecar `CurriculumTrainer` writes."""
+        return fingerprint.level0_fingerprint(self.config, state.params, throw_head=True)
 
     def save(self, state: _State) -> bytes:
         resume = {"stage": "grenade", "opt_state": state.opt_state, "iteration": state.step}

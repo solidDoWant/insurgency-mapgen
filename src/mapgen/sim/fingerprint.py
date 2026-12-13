@@ -40,6 +40,30 @@ if TYPE_CHECKING:
 Fingerprint = dict[str, Any]
 
 
+def _network(params: Any) -> Any:
+    """The layer tree of a network's parameters, whether or not it sits under a `params` key."""
+    return params.get("params", params)
+
+
+def _rows(layers: Any, name: str) -> int:
+    """How many inputs the dense layer `name` reads: the rows of its kernel."""
+    return int(layers[name]["kernel"].shape[0])
+
+
+def level0_input_width(params: Any) -> int:
+    """The width of the level-0 network's input as saved: the rows of the first dense layer's kernel. A grenade
+    stage keeps the level-0 network under `level0`."""
+    tree = params.get("level0", params)
+    return _rows(_network(tree), "Dense_0")
+
+
+def level1_input_widths(params: Any) -> dict[str, int]:
+    """The widths of the level-1 network's two inputs as saved: the features of an area row, and the pooled areas
+    followed by the flat input (the second is the width of `pooled + flat`)."""
+    layers = _network(params)
+    return {"area_row": _rows(layers, "Dense_0"), "pooled_and_flat": _rows(layers, "Dense_2")}
+
+
 @dataclass(frozen=True)
 class Verdict:
     """`action` is `ok`, `retrain` (`fields` is the layout field that differs) or `reexamine` (`fields` are the
@@ -49,12 +73,15 @@ class Verdict:
     fields: tuple[str, ...] = ()
 
 
-def level0_fingerprint(config: TrainConfig) -> Fingerprint:
+def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: bool = False) -> Fingerprint:
     """The layout and model versions of a level-0 checkpoint trained with `config`. The layout follows the run's
-    configuration, because the switches and the ray ring set the width and the meaning of the network's input."""
-    from mapgen.sim import human_limits, level0exam, rays, settings, trainer  # noqa: PLC0415
+    configuration, because the switches and the ray ring set the width and the meaning of the network's input.
+    With the saved `params`, it also records the input width the network really has, so an input added without
+    a change to the config still reads as a layout change. `throw_head` is for the grenade stage, whose checkpoint
+    also holds the throw outputs."""
+    from mapgen.sim import grenadestage, human_limits, level0exam, rays, settings, trainer  # noqa: PLC0415
 
-    layout = {
+    layout: dict[str, Any] = {
         "observation": {
             "features": trainer.feature_count(
                 config.senses, config.weapon_lowering, config.episode_loadout, config.urgency, config.ladder_training
@@ -84,6 +111,12 @@ def level0_fingerprint(config: TrainConfig) -> Fingerprint:
             "crouch": trainer.CROUCH_CHOICES,
         },
     }
+    if throw_head:
+        layout["action_heads"]["throw"] = {"outputs": grenadestage.ACTIONS, "features": grenadestage.THROW_FEATURES}
+    if params is not None:
+        layout["input_width"] = level0_input_width(params)
+        if throw_head:
+            layout["throw_input_width"] = _rows(_network(params["throw"]), "Dense_0")
     models = {
         "aim_model": dict(trainer.AIM_MODEL),
         "exam": level0exam.SCHEMA_VERSION,
@@ -100,10 +133,11 @@ def level0_fingerprint(config: TrainConfig) -> Fingerprint:
     return {"schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}, "layout": layout, "models": models}
 
 
-def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None) -> Fingerprint:
+def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, params: Any = None) -> Fingerprint:
     """The layout of a level-1 checkpoint trained with `config`, and its models: the exam rules and the fingerprint
     of the level-0 checkpoint beneath it (`scripted` while level 1 plays over the scripted motor). The switches of
-    `config` set which inputs and which heads exist."""
+    `config` set which inputs and which heads exist. With the saved `params`, it also records the input widths the
+    network really has."""
     from mapgen.sim import areafeatures, level1exam, level1heads, level1learned, level1observations  # noqa: PLC0415
     from mapgen.sim.level1env import KNOB_NAMES, ROUTE_WIDTH, SETTING_NAMES, URGENCIES  # noqa: PLC0415
 
@@ -146,6 +180,8 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None) 
             "throw_kinds": list(level1heads.THROW_KINDS),
         },
     }
+    if params is not None:
+        layout["input_widths"] = level1_input_widths(params)
     models = {"exam": level1exam.SCHEMA_VERSION, "level0": level0 if level0 is not None else "scripted"}
     return {"schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}, "layout": layout, "models": models}
 

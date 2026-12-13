@@ -17,7 +17,7 @@ from typing import Any
 
 import jax
 
-from mapgen.sim import level0env, movementexam
+from mapgen.sim import fingerprint, level0env, movementexam
 from mapgen.sim.curriculum import LEVEL0_MOVEMENT
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Level0State, Observation
@@ -110,6 +110,10 @@ class MovementEnvironment:
         new, self.logged, self.episodes = self.trainer.train_steps(state, self.base, count)
         self.samples = self.trainer.samples_played
         return new
+
+    def fingerprint(self, state: _State) -> dict[str, Any]:
+        """What this stage's checkpoint was trained against, for the sidecar `CurriculumTrainer` writes."""
+        return fingerprint.level0_fingerprint(self.config, state.params)
 
     def save(self, state: Any) -> bytes:
         return self.trainer.state_bytes(state)

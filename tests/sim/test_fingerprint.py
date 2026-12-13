@@ -4,13 +4,18 @@ import copy
 from pathlib import Path
 from typing import Any
 
+import jax
+import jax.numpy as jnp
+import numpy as np
 import pytest
 
 from mapgen.sim import fingerprint
+from mapgen.sim.curriculum import LEVEL1_MANY_V_MANY
 from mapgen.sim.fingerprint import Verdict, compare
+from mapgen.sim.grenadestage import ACTIONS, THROW_FEATURES
 from mapgen.sim.level1env import Level1Config
 from mapgen.sim.settings import PositionNoise
-from mapgen.sim.trainer import TrainConfig
+from mapgen.sim.trainer import Level0Net, TrainConfig
 
 
 def base() -> dict[str, object]:
@@ -190,3 +195,55 @@ def test_level1_action_heads_list_only_the_heads_that_are_on() -> None:
     assert heads(urgency=True) == {"urgency"}
     assert heads(heads=True) == heads(heads=True, urgency=True) - {"urgency"}
     assert "urgency" in heads(heads=True, urgency=True)
+
+
+def _kernel(rows: int, columns: int = 4) -> dict[str, Any]:
+    return {"kernel": np.zeros((rows, columns))}
+
+
+def _level0_params(width: int) -> dict[str, Any]:
+    return {"params": {"Dense_0": _kernel(width), "Dense_1": _kernel(4)}}
+
+
+def test_the_level0_fingerprint_records_the_input_width_the_saved_network_has() -> None:
+    config = TrainConfig()
+    params = Level0Net(hidden=8).init(jax.random.key(0), jnp.zeros((1, 37)))
+    assert fingerprint.level0_fingerprint(config, params)["layout"]["input_width"] == 37
+
+
+def test_a_level0_network_with_another_input_width_means_retrain_even_when_the_config_is_the_same() -> None:
+    config = TrainConfig()
+    stored = fingerprint.level0_fingerprint(config, _level0_params(40))
+    assert compare(stored, fingerprint.level0_fingerprint(config, _level0_params(40))) == Verdict("ok")
+    wider = fingerprint.level0_fingerprint(config, _level0_params(41))
+    assert compare(stored, wider) == Verdict("retrain", ("input_width",))
+
+
+def test_the_grenade_checkpoint_records_the_throw_head_and_its_input_width() -> None:
+    params = {"level0": _level0_params(40), "throw": {"Dense_0": _kernel(17), "Dense_1": _kernel(4)}}
+    heads = fingerprint.level0_fingerprint(TrainConfig(), params, throw_head=True)
+    assert heads["layout"]["input_width"] == 40
+    assert heads["layout"]["throw_input_width"] == 17
+    assert heads["layout"]["action_heads"]["throw"] == {"outputs": ACTIONS, "features": THROW_FEATURES}
+    plain = fingerprint.level0_fingerprint(TrainConfig(), _level0_params(40))
+    assert compare(plain, heads) == Verdict("retrain", ("action_heads",))
+
+
+def test_the_level1_fingerprint_records_both_input_widths_of_the_saved_network() -> None:
+    def params(areas: int, flat: int) -> dict[str, Any]:
+        return {"params": {"Dense_0": _kernel(areas), "Dense_1": _kernel(4), "Dense_2": _kernel(flat)}}
+
+    stored = fingerprint.level1_fingerprint(Level1Config(), params=params(9, 70))
+    assert stored["layout"]["input_widths"] == {"area_row": 9, "pooled_and_flat": 70}
+    assert compare(stored, fingerprint.level1_fingerprint(Level1Config(), params=params(9, 70))) == Verdict("ok")
+    for other in (params(10, 70), params(9, 71)):
+        verdict = compare(stored, fingerprint.level1_fingerprint(Level1Config(), params=other))
+        assert verdict == Verdict("retrain", ("input_widths",))
+
+
+def test_the_stage_team_sizes_change_the_level1_layout() -> None:
+    sized = Level1Config(stage=LEVEL1_MANY_V_MANY.stage, learners=2, opponents_count=2)
+    other = Level1Config(stage=LEVEL1_MANY_V_MANY.stage, learners=3, opponents_count=2)
+    assert sized.team_sizes() != other.team_sizes()
+    verdict = compare(fingerprint.level1_fingerprint(sized), fingerprint.level1_fingerprint(other))
+    assert verdict == Verdict("retrain", ("observation",))

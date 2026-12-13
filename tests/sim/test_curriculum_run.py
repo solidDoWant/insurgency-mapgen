@@ -168,7 +168,9 @@ def test_the_curriculum_runs_all_five_stages_and_writes_the_run_folder(
     assert (folder / "curriculum.json").exists()
     for step in (3, 6, 9, 10, 13, 14, 17, 18, 21, 22):
         assert (folder / "checkpoints" / f"step-{step:08d}.msgpack").exists()
-        assert (folder / "checkpoints" / f"step-{step:08d}.fingerprint.json").exists()
+        sidecar = json.loads((folder / "checkpoints" / f"step-{step:08d}.fingerprint.json").read_text())
+        assert sidecar["layout"]["input_width"] > 0
+        assert ("throw" in sidecar["layout"]["action_heads"]) == (step in (21, 22))
     # The positional and grenade stages have no replay writer.
     for step in (3, 6, 9, 10, 13, 14):
         assert (folder / "replays" / f"step-{step:08d}.json").exists()
