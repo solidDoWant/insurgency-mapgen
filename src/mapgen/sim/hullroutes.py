@@ -99,11 +99,23 @@ BAND: Final = 64.0
 
 
 @functools.partial(jax.jit, static_argnames="strides")
-def _walk_links(
-    floors: jax.Array, free: jax.Array, origin: jax.Array, starts: jax.Array, ends: jax.Array, *, strides: int
+def _walk_links(  # noqa: PLR0917
+    floors: jax.Array,
+    free: jax.Array,
+    origin: jax.Array,
+    starts: jax.Array,
+    ends: jax.Array,
+    walk: jax.Array | None = None,
+    *,
+    strides: int,
 ) -> jax.Array:
+    """`hullfield.link_passable` of each link. `strides` is the compiled length of the walk; `walk` (traced, at most
+    `strides`) is how many of those moves are made, so walks of different lengths share one program."""
+
     def one(start: jax.Array, end: jax.Array) -> jax.Array:
-        return hullfield.link_passable((floors, free, origin), start, end, hullfield.STANCE_HEIGHTS[0], strides)
+        return hullfield.link_passable(
+            (floors, free, origin), start, end, hullfield.STANCE_HEIGHTS[0], strides, moves=walk
+        )
 
     result: jax.Array = jax.vmap(one)(starts, ends)
     return result
@@ -191,7 +203,11 @@ def _bucketed(grid: tuple[Any, ...]) -> tuple[jax.Array, jax.Array, jax.Array]:
 def _walked(
     grid: tuple[Any, ...], starts: npt.NDArray[np.float32], ends: npt.NDArray[np.float32], strides: int
 ) -> npt.NDArray[np.bool_]:
-    """Whether a standing hull passes each link from `starts` to `ends` on the field `grid`."""
+    """Whether a standing hull passes each link from `starts` to `ends` on the field `grid`, walking exactly
+    `strides` moves. The walk compiles for `strides` rounded up to a power of two and makes only `strides` of
+    those moves, so the result is that of a walk of `strides` moves."""
+    compiled = 1 << (strides - 1).bit_length()
+    moves = jnp.int32(strides)
     passes = np.zeros(len(starts), np.bool_)
     floors, free, origin = _bucketed(grid)
     for first in range(0, len(starts), _CHUNK):
@@ -206,7 +222,8 @@ def _walked(
             origin,
             jax.device_put(np.pad(starts[part], pad)),
             jax.device_put(np.pad(ends[part], pad)),
-            strides=strides,
+            moves,
+            strides=compiled,
         )
         passes[first : first + count] = np.asarray(out)[:count]
     return passes
@@ -331,8 +348,7 @@ def _strides(starts: npt.NDArray[np.float32], ends: npt.NDArray[np.float32]) -> 
     longest = float(np.linalg.norm((ends - starts)[:, :2], axis=1).max()) if len(starts) else 0.0
     # A walk that slides along a wall or takes part of a stride covers less than a stride per move, so the
     # straight-line count is not enough; a walk that has arrived stays put, so spare strides change nothing.
-    # Rounded up to a power of two, so the walk compiles for few strides however long a map's longest link is.
-    return 1 << (_SLACK * math.ceil(longest / hullfield.STRIDE) + 1).bit_length()
+    return _SLACK * math.ceil(longest / hullfield.STRIDE) + 2
 
 
 # Where a bot may begin a leg: it turns to its next waypoint once it is within `MOVER_REACH` of the last, so
@@ -613,9 +629,9 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh, *, honour_no_hull: bool = Fa
         filling.clear()
 
     for (tx, ty, _, _), members in sorted(tiles.items()):
-        # Strides for the tile's longest link; the field reaches past the tile by that length, so every link
-        # from the tile lies on it.
-        strides = _strides(starts[members], ends[members])
+        # Strides for the tile's longest link, rounded up to a power of two so the walk compiles for few
+        # shapes; the field reaches past the tile by that length, so every link from the tile lies on it.
+        strides = 1 << (_strides(starts[members], ends[members]) - 1).bit_length()
         reach = hullfield.PAD + strides * hullfield.STRIDE
         heights = np.concatenate([starts[members, 2], ends[members, 2]])
         box = np.array([tx * TILE - reach, ty * TILE - reach, (tx + 1) * TILE + reach, (ty + 1) * TILE + reach])
