@@ -101,6 +101,8 @@ char PICKUP_AIM_NAMES[][] = {"aim", "edge", "past", "wall", "second"};
 // The second item of a second-item try hangs, frozen, on the line from the eye to the item, halfway
 // (horizontally), but at least this far from the eye so that it is clear of the puppet's body.
 #define PICKUP_AIM_SECOND_NEAREST 24.0
+// How far the puppet's body box reaches from its origin, along the lane.
+#define PICKUP_AIM_BODY_HALF 16.0
 // The widest view pitch the plugin applies, up or down: the engine turns a view no further.
 #define PICKUP_AIM_PITCH_LIMIT 89.0
 
@@ -392,11 +394,16 @@ void PickupView(int client, float angles[3])
         pitch = pitch < -PICKUP_AIM_PITCH_LIMIT ? -PICKUP_AIM_PITCH_LIMIT : pitch;
         angles[0] = pitch;
         angles[1] = view[1] + g_pickupAimYaw;
-        g_pickupAimBase = -view[0];
-        g_pickupAimApplied = view[0] - pitch;
-        g_pickupAimAngle = PickupAimAngle(eye, angles, point);
+        // The view runs before the try checks for the pickup, so once the puppet holds an item the angle to
+        // it is the angle to its own hands: the try keeps the view of the last command before the pickup.
+        if (PickupOwnerless(item))
+        {
+            g_pickupAimBase = -view[0];
+            g_pickupAimApplied = view[0] - pitch;
+            g_pickupAimAngle = PickupAimAngle(eye, angles, point);
+        }
         int second = EntRefToEntIndex(g_pickupSecond);
-        if (second != INVALID_ENT_REFERENCE)
+        if (second != INVALID_ENT_REFERENCE && PickupOwnerless(second))
         {
             float other[3];
             GetEntPropVector(second, Prop_Data, "m_vecAbsOrigin", other);
@@ -716,11 +723,15 @@ bool PickupAimSetUp(int client, int t)
         MeasureFail(client, "wall_open");
         return false;
     }
-    if (g_pickupAimKind == PICKUP_AIM_SECOND && !PickupAimSecond(client, t))
+    if (g_pickupAimKind == PICKUP_AIM_SECOND)
     {
-        PickupRespawnTeammate();
-        MeasureFail(client, "no_second");
-        return false;
+        char reason[16];
+        if (!PickupAimSecond(client, t, reason, sizeof(reason)))
+        {
+            PickupRespawnTeammate();
+            MeasureFail(client, reason);
+            return false;
+        }
     }
     return true;
 }
@@ -821,19 +832,21 @@ bool PickupAimWall(int client)
     return true;
 }
 
-bool PickupAimNotPuppet(int entity, int mask, int client)
+bool PickupAimNotPuppet(int entity, int mask, any data)
 {
-    return entity != client;
+    return entity != data;
 }
 
 // Spawns the second item of a second-item try on the line from the eye to the item, halfway (horizontally)
-// but at least PICKUP_AIM_SECOND_NEAREST from the eye, and freezes it there so that it stays on the line;
-// false when the game made none.
-bool PickupAimSecond(int client, int t)
+// but at least PICKUP_AIM_SECOND_NEAREST from the eye, and freezes it there so that it stays on the line.
+// False, with the failure reason, when the game made none (no_second) or when the item does not fit
+// between the puppet's body and the first item (second_no_room).
+bool PickupAimSecond(int client, int t, char[] reason, int size)
 {
     int second = CreateEntityByName(g_tryWeapon[t]);
     if (second == -1)
     {
+        strcopy(reason, size, "no_second");
         return false;
     }
     DispatchSpawn(second);
@@ -845,6 +858,18 @@ bool PickupAimSecond(int client, int t)
     float reach = PickupAimReach(client);
     float nearer = reach / 2.0;
     nearer = nearer < PICKUP_AIM_SECOND_NEAREST ? PICKUP_AIM_SECOND_NEAREST : nearer;
+    // The item lies along the lane (+x), so the part of its box behind its origin points at the puppet:
+    // that part must stay out of the puppet's body box too, and the item must stay short of the first.
+    float mins[3];
+    GetEntPropVector(second, Prop_Send, "m_vecMins", mins);
+    float clear = PICKUP_AIM_BODY_HALF + 1.0 - mins[0];
+    nearer = nearer < clear ? clear : nearer;
+    if (nearer >= reach)
+    {
+        AcceptEntityInput(second, "Kill");
+        strcopy(reason, size, "second_no_room");
+        return false;
+    }
     SubtractVectors(at, eye, toward);
     ScaleVector(toward, reach > 0.0 ? nearer / reach : 0.0);
     AddVectors(eye, toward, at);
@@ -883,9 +908,9 @@ void PickupAimWatch(int client, float now, const char[] map, int uid)
     float yaw;
     float pitch;
     PickupAimPlan(g_tryVariant[t], distance, yaw, pitch);
-    LogToGame("mapgen_puppet measure pickup_aim map=%s uid=%d weapon=%s try=%s distance=%.1f base_pitch=%.2f yaw=%.2f pitch=%.2f angle=%.2f second_angle=%.2f blocked=%d picked=%s",
+    LogToGame("mapgen_puppet measure pickup_aim map=%s uid=%d weapon=%s try=%s distance=%.1f base_pitch=%.2f yaw=%.2f planned_pitch=%.2f pitch=%.2f angle=%.2f second_angle=%.2f blocked=%d picked=%s",
         map, uid, g_tryWeapon[t], PICKUP_AIM_NAMES[g_pickupAimKind], distance, g_pickupAimBase, g_pickupAimYaw,
-        g_pickupAimApplied, g_pickupAimAngle, g_pickupAimSecondAngle, g_pickupBlocked,
+        pitch, g_pickupAimApplied, g_pickupAimAngle, g_pickupAimSecondAngle, g_pickupBlocked,
         item ? "item" : second ? "second" : "none");
     PickupEnd(client);
 }

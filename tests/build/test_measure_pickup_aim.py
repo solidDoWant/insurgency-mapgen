@@ -35,9 +35,11 @@ def _line(
     picked: str,
     *,
     angles: tuple[float, float, float] = (-60.0, 0.0, -1.0),
+    planned: float | None = None,
 ) -> str:
-    """A line in the plugin's format; ``angles`` is the base pitch, the angle off the item and the angle off
-    the second item (-1 without one)."""
+    """A line in the plugin's format; ``view`` is the yaw and the pitch offset the view got, ``planned`` the
+    planned pitch offset (the same when None), ``angles`` the base pitch, the angle off the item and the
+    angle off the second item (-1 without one)."""
     yaw, pitch = view
     base_pitch, angle, second_angle = angles
     return PREFIX + _format() % (
@@ -48,6 +50,7 @@ def _line(
         distance,
         base_pitch,
         yaw,
+        pitch if planned is None else planned,
         pitch,
         angle,
         second_angle,
@@ -122,12 +125,48 @@ def test_the_off_aim_rows_are_the_same_bytes_in_any_line_order() -> None:
 
 def test_a_view_pitch_past_the_clamp_stops_the_read_and_one_at_it_reads() -> None:
     # Down 45 from a line 62 below the eye is 107 down, which the plugin clamps to 89: an offset of -27.
-    at_clamp = _line("aim", 32.0, (0.0, -27.0), -1, "none", angles=(-62.0, 27.0, -1.0))
-    assert _rows([at_clamp])[0]["pitch"] == -27.0
+    at_clamp = _line("aim", 32.0, (0.0, -27.0), -1, "none", angles=(-62.0, 27.0, -1.0), planned=-45.0)
+    assert (_rows([at_clamp])[0]["pitch"], _rows([at_clamp])[0]["applied_pitch"]) == (-45.0, -27.0)
     with pytest.raises(MeasureError):
         read_measurements([_line("aim", 32.0, (0.0, -45.0), -1, "none", angles=(-62.0, 45.0, -1.0))], CLASSES)
     with pytest.raises(MeasureError):
-        read_measurements([_line("aim", 32.0, (0.0, -27.1), -1, "none", angles=(-62.0, 27.1, -1.0))], CLASSES)
+        read_measurements(
+            [_line("aim", 32.0, (0.0, -27.1), -1, "none", angles=(-62.0, 27.1, -1.0), planned=-45.0)], CLASSES
+        )
+    # The applied offset lies between 0 and the planned one.
+    with pytest.raises(MeasureError):
+        read_measurements([_line("aim", 32.0, (0.0, -10.0), -1, "none", planned=10.0)], CLASSES)
+
+
+def test_clamped_tries_of_one_planned_pitch_read_as_one_row() -> None:
+    # Each drop comes to rest a little apart, so the line to the item and the clamped offset differ.
+    lines = [
+        _line("aim", 32.0, (0.0, -27.0), -1, "none", angles=(-62.0, 27.0, -1.0), planned=-45.0),
+        _line("aim", 32.0, (0.0, -26.5), -1, "none", angles=(-62.5, 26.5, -1.0), planned=-45.0),
+        _line("aim", 32.0, (0.0, -27.5), -1, "none", angles=(-61.5, 27.5, -1.0), planned=-45.0),
+    ]
+    rows = _rows(lines)
+    assert [(r["pitch"], r["tries"], r["applied_pitch"], r["base_pitch"]) for r in rows] == [(-45.0, 3, -27.0, -62.0)]
+
+
+def test_the_cone_summary_gives_the_largest_picked_and_smallest_missed_angle_per_distance() -> None:
+    lines = [
+        _line("aim", 32.0, (0.0, 0.0), -1, "item", angles=(-60.0, 0.5, -1.0)),
+        _line("aim", 32.0, (10.0, 0.0), -1, "item", angles=(-60.0, 5.0, -1.0)),
+        _line("aim", 32.0, (20.0, 0.0), -1, "none", angles=(-60.0, 9.0, -1.0)),
+        _line("aim", 32.0, (30.0, 0.0), -1, "none", angles=(-60.0, 13.0, -1.0)),
+        _line("past", 32.0, (6.0, 0.0), -1, "none", angles=(-60.0, 6.5, -1.0)),
+        _line("edge", 32.0, (5.5, 0.0), -1, "item", angles=(-60.0, 5.9, -1.0)),
+        # A wall or second-item try is not a view-only try and does not count.
+        _line("wall", 32.0, (0.0, 0.0), 1, "none", angles=(-60.0, 0.1, -1.0)),
+        _line("second", 32.0, (0.0, 0.0), -1, "item", angles=(-60.0, 40.0, 0.2)),
+        _line("aim", 64.0, (90.0, 0.0), -1, "none", angles=(-40.0, 60.0, -1.0)),
+    ]
+    cone = read_measurements(lines, CLASSES)["pickup_aim_cone"]
+    assert cone == [
+        {"weapon": "weapon_m4a1", "distance": 32.0, "largest_picked": 5.9, "smallest_missed": 6.5},
+        {"weapon": "weapon_m4a1", "distance": 64.0, "largest_picked": None, "smallest_missed": 60.0},
+    ]
 
 
 @pytest.mark.parametrize(
@@ -207,3 +246,19 @@ def test_the_plugin_clamps_the_view_freezes_the_second_item_and_fails_an_open_wa
     assert second is not None
     assert "MOVETYPE_NONE" in second.group(0)
     assert '"DisableMotion"' in second.group(0)
+    # The part of the second item's box behind its origin stays out of the puppet's body box.
+    assert '"m_vecMins"' in second.group(0)
+    assert "PICKUP_AIM_BODY_HALF + 1.0 - mins[0]" in second.group(0)
+    assert "nearer = nearer < clear ? clear : nearer;" in second.group(0)
+    assert '"second_no_room"' in second.group(0)
+
+
+def test_the_plugin_keeps_the_angles_of_the_last_command_before_the_pickup() -> None:
+    view = re.search(r"void PickupView\(.*?\n\}", _pickup_source(), re.S)
+    assert view is not None
+    body = view.group(0)
+    item_guard = body.index("if (PickupOwnerless(item))")
+    assert item_guard < body.index("g_pickupAimAngle = PickupAimAngle(")
+    assert body.index("g_pickupAimBase = ") > item_guard
+    assert "if (second != INVALID_ENT_REFERENCE && PickupOwnerless(second))" in body
+    assert "bool PickupAimNotPuppet(int entity, int mask, any data)" in _pickup_source()
