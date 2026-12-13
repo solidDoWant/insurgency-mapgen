@@ -282,6 +282,7 @@ svg .s-hold { stroke: var(--s-hold); } svg .f-hold { fill: var(--s-hold); }
 svg .s-exam { stroke: var(--s-exam); } svg .f-exam { fill: var(--s-exam); }
 svg .s-warm { stroke: var(--s-warm); } svg .f-warm { fill: var(--s-warm); }
 svg .s-health { stroke: var(--s-health); } svg .f-health { fill: var(--s-health); }
+svg .f-ours { fill: var(--s-ours); } svg .f-theirs { fill: var(--s-theirs); }
 svg .s-ours { stroke: var(--s-ours); } svg .s-theirs { stroke: var(--s-theirs); } svg .ln.s-theirs { stroke-dasharray: 7 4; stroke-linecap: butt; }
 svg .s-ammo { stroke: var(--s-ammo); } svg .f-ammo { fill: var(--s-ammo); }
 svg .mk { stroke: var(--panel); stroke-width: 1.5; }

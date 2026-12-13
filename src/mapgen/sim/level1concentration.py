@@ -2,10 +2,11 @@
 
 A diagnostic, never a rule or a reward term. `StepInfo.dealt` is kill credit only (a kill is one `FULL_HEALTH`),
 so the damage comes from the health of the players: each step, the health every player lost (never below 0) counts
-as damage dealt by the other team. The damage is split by the ratio of alive counts at the start of the step in
+as damage dealt by the other team. The step does not say who caused a loss, so a frag blast that hurts its
+thrower or the thrower's teammates is credited to the other team too. The damage is split by the ratio of alive counts at the start of the step in
 which it was dealt (the dealing team's alive players against the other team's): `outnumbered`, `even` or
-`outnumbering`. At the end of a round, the damage a player took counts as concentrated when the player was dead
-then, and as spread when it survived. Only a run with `Level1Config.bullet_damage` has damage below a kill; without
+`outnumbering`. The damage a player took before it died counts as concentrated (a player that respawns starts with none on
+record); the damage a player that never died took counts as spread. Only a run with `Level1Config.bullet_damage` has damage below a kill; without
 it every hit is a kill and the share would be 1 by construction, so the diagnostic is not applicable.
 """
 
@@ -77,23 +78,26 @@ class _Watch:
     def after(self) -> None:
         assert self._start is not None
         alive, health = self._start
-        now = np.maximum(np.asarray(self.env.batch.state["health"], np.float64), 0.0)
+        state = self.env.batch.state
+        now = np.maximum(np.asarray(state["health"], np.float64), 0.0)
         lost = np.where(alive, np.maximum(health - now, 0.0), 0.0)  # R x P
         counts = np.stack([(alive & (self.side == s)).sum(axis=1) for s in (0, 1)])  # side x R
+        died = alive & ~np.asarray(state["alive"])  # R x P: players that died in this step
         for dealer in (0, 1):
             ratio = np.sign(counts[dealer] - counts[1 - dealer]).astype(np.int64) + 1  # R
             victims = self.side != dealer
             for r in range(len(RATIOS)):
                 self.damage[dealer, :, :, r] += np.where(victims[None, :] & (ratio == r)[:, None], lost, 0.0)
+                # A player that died keeps no damage on record, so a respawn starts clean.
+                into = self.damage[dealer, :, :, r]
+                self.owner.totals[dealer, r, 1] += float(into[died].sum())
+                into[died] = 0.0
 
     def finish(self) -> None:
-        """Add the rounds to the owner's totals: damage into players dead at the end, and into survivors."""
-        dead = ~np.asarray(self.env.batch.state["alive"])  # R x P
+        """Add the damage left on record, all of it into players that never died, to the owner's totals."""
         for dealer in (0, 1):
             for r in range(len(RATIOS)):
-                into = self.damage[dealer, :, :, r]
-                self.owner.totals[dealer, r, 1] += float(into[dead].sum())
-                self.owner.totals[dealer, r, 0] += float(into[~dead].sum())
+                self.owner.totals[dealer, r, 0] += float(self.damage[dealer, :, :, r].sum())
 
 
 __all__ = ["NOT_APPLICABLE", "RATIOS", "SCHEMA_VERSION", "SIDES", "Concentration"]

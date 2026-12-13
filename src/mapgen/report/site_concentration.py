@@ -40,8 +40,8 @@ def concentration_charts(rows: Sequence[dict[str, Any]]) -> str:
     if not charts:
         return ""
     return (
-        '<p class="muted">The share of the damage a side dealt that went into enemies who were dead at the end of the '
-        "round. A share near 1 means focus fire; a low share means damage spread over survivors. Information only: "
+        '<p class="muted">The share of the damage a side dealt that went into enemies who died '
+        "(damage before the death counts). A share near 1 means focus fire; a low share means damage spread over survivors. Information only: "
         "no rule or reward reads it.</p>"
         f'<div class="charts spaced">{"".join(charts)}</div>'
     )
