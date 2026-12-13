@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import jax
 import numpy as np
+import pytest
 
+from mapgen.sim import hullfield
 from mapgen.sim.hullfield import _HITS_BLOCK, _MIN_ROWS, LAYERS, OPEN, _fill_layers, _scan_layers
 
 
@@ -141,7 +143,12 @@ def _scene(seed: int) -> dict[str, np.ndarray]:
     }
 
 
-def test_the_fill_matches_the_fill_by_row_and_rank_pairs_on_ties_gaps_and_full_layers() -> None:
+@pytest.mark.parametrize("in_flight", [0, 1, 8])
+def test_the_fill_matches_the_fill_by_row_and_rank_pairs_on_ties_gaps_and_full_layers(
+    in_flight: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Zero and one queued scan read results back inside the loop; eight leaves every one for the final drain.
+    monkeypatch.setattr(hullfield, "_SCANS_IN_FLIGHT", in_flight)
     scene = _scene(7)
     nx, ny = 40, 50
     results = []
