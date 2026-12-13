@@ -175,6 +175,7 @@ class PositionalEnvironment(Rehearsing):
             env = positionalexam.positional_config(exam_config(env, "mixed", c.exam_episodes))
         result: dict[str, float] = {}
         returns = []
+        fire_rates: list[float] = []
         pool: list[ranges.RangeEpisode] = []
         for kind in positionalexam.kinds_for(env):
             scores = positionalexam.kind_scores(policy, env, seed, kind, pool)
@@ -183,7 +184,9 @@ class PositionalEnvironment(Rehearsing):
             result[f"hits_per_visible_second_{kind}"] = round(scores["hits_per_visible_second"], 4)
             result[f"setups_rejected_{kind}"] = scores.get("setups_rejected", 0.0)
             result[f"exposed_seconds_{kind}"] = round(scores["exposed_seconds"], 4)
+            fire_rates.append(scores["fire_rate"])
             returns.append(scores["return"])
+        result["fire_rate"] = round(float(np.mean(fire_rates)), 4)
         result["return"] = round(float(np.mean(returns)), 4)
         measured = ranges.summarise(pool, env.steps * env.dt)
         return {**result, **{k: v for k, v in measured.items() if v is not None}}

@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import threading
 import time
 from collections.abc import Iterator, Mapping
@@ -75,11 +76,13 @@ from mapgen.memory import device_memory_stats, process_memory_bytes
 from mapgen.sim import aimexam, level0env, positionalexam, setuptiming
 from mapgen.sim.curriculum import (
     CURRICULUM,
+    FIRE_RATE_ALERT_SHARE,
     PLATEAU_RELATIVE,
     StageDeclaration,
     current_names,
     curriculum_json,
     exam_score,
+    fires_too_little,
     noise_band,
 )
 from mapgen.sim.heartbeat import Heartbeat, write_bytes_atomic
@@ -456,6 +459,7 @@ class CurriculumTrainer:
         rehearsal_share: float = 0.0,
         force_pass: bool = False,
         retest_every: int = 4,
+        fire_rate_alert_share: float = FIRE_RATE_ALERT_SHARE,
     ) -> None:
         if checkpoint_every < 1:
             raise CurriculumError("checkpoint_every must be at least 1")
@@ -463,6 +467,7 @@ class CurriculumTrainer:
             raise CurriculumError("retest_every must be at least 1")
         # Every this many checkpoints of a stage, each earlier stage's exam runs on the checkpoint.
         self.retest_every = retest_every
+        self.fire_rate_alert_share = fire_rate_alert_share
         self.run_dir = run_dir
         self.environments = environments
         self.stages = stages
@@ -954,6 +959,7 @@ class CurriculumTrainer:
         with _timed(parts, "exam_seconds"):
             exam = {**exam_at_urgencies(env, env.exam, state), "stage": decl.name, "step": step}
             exam["benchmark_flaws"] = decl.benchmark_flaws(exam)
+            self._alert_fire_rate(decl, exam, step)
         # The record plays the exam again and compiles; it goes before the log line, so the line holds the
         # compiles of its own checkpoint.
         if hasattr(env, "record"):
@@ -968,6 +974,20 @@ class CurriculumTrainer:
         if self.log_every is not None:
             self._log(decl, env, step, local, exam, rate=rate)
         return exam
+
+    def _alert_fire_rate(self, decl: StageDeclaration, exam: dict[str, Any], step: int) -> None:
+        """Mark `fires_too_little` in the exam and warn on stderr (the run log) when the learner fires far less than
+        the scripted shooter. An exam with no fire rates to compare gets no mark. It never changes a pass rule."""
+        flag = fires_too_little(exam, self.fire_rate_alert_share)
+        if flag is None:
+            return
+        exam["fires_too_little"] = flag
+        if flag:
+            print(
+                f"mapgen: warning: stage {decl.name} step {step}: the policy fires less than "
+                f"{self.fire_rate_alert_share:.0%} of the scripted shooter's rate in sight",
+                file=sys.stderr,
+            )
 
     @staticmethod
     def _label(entry: dict[str, Any], result: StageResult, collapsed: bool) -> None:

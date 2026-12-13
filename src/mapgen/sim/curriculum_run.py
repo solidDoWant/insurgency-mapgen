@@ -102,6 +102,7 @@ def train_curriculum(
         memory_every=settings.memory_every if settings.curriculum == "level0" else 0,
         rehearsal_share=settings.rehearsal_share if settings.curriculum == "level0" else 0.0,
         force_pass=settings.force_pass,
+        fire_rate_alert_share=settings.fire_rate_alert_share,
     )
     if settings.curriculum == "level0":
         write_run_info(run_dir)
