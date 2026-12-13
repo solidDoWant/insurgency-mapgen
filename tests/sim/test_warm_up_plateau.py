@@ -80,3 +80,20 @@ def test_the_dashboard_marks_the_end_of_an_early_warm_up(tmp_path: Path) -> None
     (tmp_path / "exams.json").write_text(json.dumps(document), encoding="utf-8")
     page = dashboard_html(tmp_path)
     assert "Warm-up ended early at step 10: flat since step 5" in page
+
+
+def test_cloning_lines_log_the_loss_of_each_head(tmp_path: Path) -> None:
+    folder = tmp_path / "run"
+    folder.mkdir()
+    (folder / "config.yaml").write_text(
+        CONFIG.replace("bc_plateau_exams: 1", "bc_plateau_exams: 0").replace("bc_steps: 40", "bc_steps: 5"),
+        encoding="utf-8",
+    )
+    trainer.train(folder)
+    lines = [json.loads(x) for x in (folder / "metrics.jsonl").read_text().splitlines()]
+    cloning = [x for x in lines if x["phase"] == "bc"]
+    assert cloning
+    for line in cloning:
+        assert line["bc_loss"] == pytest.approx(
+            line["bc_move_loss"] + line["bc_choice_loss"] + 0.5 * line["bc_value_loss"], abs=1e-4
+        )

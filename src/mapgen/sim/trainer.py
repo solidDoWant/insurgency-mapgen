@@ -1401,11 +1401,18 @@ class Trainer:
                 jnp.sum(optax.sigmoid_binary_cross_entropy(logits, choice_bits(a, logits.shape[-1])), axis=-1)
             )
             value_loss = jnp.mean((value - r * self.config.return_scale) ** 2)
-            return move + choice + self.config.value_coef * value_loss
+            return move + choice + self.config.value_coef * value_loss, (move, choice, value_loss)
 
-        loss, grads = jax.value_and_grad(loss_fn)(params)
+        (loss, parts), grads = jax.value_and_grad(loss_fn, has_aux=True)(params)
         updates, opt_state = self.bc_optimizer.update(grads, opt_state, params)
-        logged = {"bc_loss": loss, "grad_norm": optax.global_norm(grads), "learning_rate": self.config.learning_rate}
+        logged = {
+            "bc_loss": loss,
+            "bc_move_loss": parts[0],
+            "bc_choice_loss": parts[1],
+            "bc_value_loss": parts[2],
+            "grad_norm": optax.global_norm(grads),
+            "learning_rate": self.config.learning_rate,
+        }
         return optax.apply_updates(params, updates), opt_state, logged
 
     # PPO.
