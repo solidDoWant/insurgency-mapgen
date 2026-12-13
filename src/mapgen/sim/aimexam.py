@@ -232,7 +232,7 @@ def compiled_reset(
     (`level0env.map_tables`): an argument, so the program holds no copy of them. The state comes back without
     them (`level0env.without_tables`). The knob ranges (`level0env.knob_range_array`) are its last argument, so
     configurations that differ only in them, such as the skill settings, share it."""
-    name = level0env.program_key(config)
+    name = level0env.draw_program_key(config)
     if name not in _RESETS:
 
         def reset(

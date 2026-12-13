@@ -905,14 +905,23 @@ STRIDE: Final = CELL / 2
 
 
 def link_passable(
-    grid: tuple[Any, Any, Any], start: Any, end: Any, height: Any, strides: int, *, reach: float = CELL
+    grid: tuple[Any, Any, Any],
+    start: Any,
+    end: Any,
+    height: Any,
+    strides: int,
+    *,
+    reach: float = CELL,
+    moves: Any = None,
 ) -> jax.Array:
     """Whether a standing hull walked from `start` toward `end` (feet, 3) on the field `grid` gets there in
     `strides` moves of `STRIDE`: it fits at `start` and after every move (it is never let out of solid
     space), climbs at most a stair step, survives every drop (`FATAL_DROP`), and ends within `reach` of `end` along the
-    ground and at most a stair step from the floor a hull placed at `end` stands on."""
+    ground and at most a stair step from the floor a hull placed at `end` stands on. With `moves` (a traced count
+    of at most `strides`), only that many of the moves are made and the rest leave the hull where it is, so a walk
+    compiled for a longer length gives the result of a walk of `moves`."""
 
-    def one(here: jax.Array, _: Any) -> tuple[jax.Array, jax.Array]:
+    def one(here: jax.Array, index: Any) -> tuple[jax.Array, jax.Array]:
         offset = end[:2] - here[:2]
         distance = jnp.linalg.norm(offset)
         move = offset * jnp.minimum(1.0, STRIDE / jnp.maximum(distance, 1e-6))
@@ -920,9 +929,13 @@ def link_passable(
         moved = hull_move(grid, here, target, height)
         # The mover lets a hull out of solid space; a link must not lead through it that way.
         fits, _ = _fits(grid, moved[2], moved[:2], height, 0.0)
-        return moved, fits & (here[2] - moved[2] < FATAL_DROP)
+        good = fits & (here[2] - moved[2] < FATAL_DROP)
+        if moves is None:
+            return moved, good
+        made = index < moves
+        return jnp.where(made, moved, here), good | ~made
 
-    there, fitted = jax.lax.scan(one, start, None, length=strides)
+    there, fitted = jax.lax.scan(one, start, None if moves is None else jnp.arange(strides), length=strides)
     starts, _ = _fits(grid, start[2], start[:2], height, STEP_HEIGHT)
     # On stairs the hull stands on the highest step under its footprint, above the area's own height: the
     # walk ends at the height a hull placed at `end` stands on.

@@ -971,3 +971,45 @@ def test_stored_links_name_the_blocked_links_of_a_cut_off_stage_without_a_rebuil
     with caplog.at_level("WARNING", logger="mapgen.sim.hullroutes"):
         with_hull_links(sim, source.mesh, tmp_path)
     assert [r.getMessage() for r in caplog.records if "needs the blocked link" in r.getMessage()] == built
+
+
+def _wall_with_a_gap() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    floors = np.full((64, 64, 4), -np.inf, np.float32)
+    free = np.zeros((64, 64, 4), np.float32)
+    floors[:, :, 0] = 0.0
+    free[:, :, 0] = 500.0
+    # A wall across the field with a gap at its far end: a hull that heads for a point beyond the wall slides along
+    # it and gets round only when the walk is long enough.
+    floors[32, :40, 0] = -np.inf
+    free[32, :40, 0] = 0.0
+    return floors, free, np.zeros(2, np.float32)
+
+
+def test_a_walk_padded_to_a_power_of_two_gives_the_result_of_the_walk_of_its_own_length() -> None:
+    grid = _wall_with_a_gap()
+    starts = np.array([[100, 100, 0], [100, 200, 0], [100, 60, 0]], np.float32)
+    ends = np.array([[400, 330, 0], [420, 300, 0], [420, 350, 0]], np.float32)
+    floors, free, origin = (jnp.asarray(g) for g in grid)
+    for strides in (260, 300):
+        assert strides & (strides - 1)
+        exact = np.asarray(
+            hullroutes._walk_links(floors, free, origin, jnp.asarray(starts), jnp.asarray(ends), strides=strides)
+        )
+        assert (hullroutes._walked(grid, starts, ends, strides) == exact).all()
+    # The first link gets round the wall's end only with more moves than 260 (so the padded walk of 512 moves would
+    # let it pass), and the third needs fewer.
+    short = hullroutes._walked(grid, starts, ends, 260)
+    assert short.tolist() == [False, False, True]
+    long = np.asarray(hullroutes._walk_links(floors, free, origin, jnp.asarray(starts), jnp.asarray(ends), strides=512))
+    assert long.tolist() == [True, False, True]
+    assert hullroutes._walked(grid, starts, ends, 300).tolist() == [True, False, True]
+
+
+def test_walks_of_different_lengths_in_one_power_of_two_share_one_walk_program() -> None:
+    hullroutes._walk_links.clear_cache()  # type: ignore[attr-defined]
+    grid = _flat_grid(60, 60, wall_column=59)
+    for length in (150.0, 170.0, 190.0, 210.0, 230.0, 250.0):
+        centers = np.array([[100.0, 100.0, 0.0], [100.0 + length, 100.0, 0.0]], np.float32)
+        passed = hullroutes.passable_links(grid, centers, [(0, 1), (1, 0)])
+        assert passed.tolist() == [True, True]
+    assert hullroutes._walk_links._cache_size() == 1  # type: ignore[attr-defined]

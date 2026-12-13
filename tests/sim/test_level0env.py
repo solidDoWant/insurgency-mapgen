@@ -253,3 +253,41 @@ def test_a_learner_that_follows_the_route_by_its_pace_point_has_reached_the_goal
     scripted = np.asarray(rollout(jax.random.key(3), config, scripted_policy).info.reached).any(axis=0)
     assert scripted.mean() > 0.3
     assert reached.mean() >= 0.5 * scripted.mean()
+
+
+def test_the_two_splits_share_one_compiled_draw_that_draws_each_splits_own_maps() -> None:
+    from mapgen.sim import level0env  # noqa: PLC0415 - only this test reads the draw's cache
+
+    base = Level0Config(batch=6, episode_seconds=1.0)
+    train = replace(base, fixed_maps=tuple(micro_map("corridor", 8, seed) for seed in (1, 2, 3)))
+    exam = replace(base, holdout=True, fixed_maps=tuple(micro_map("corridor", 8, seed) for seed in (7, 8, 9)))
+    key = jax.random.key(3)
+
+    def drawn(config: Level0Config) -> list[np.ndarray]:
+        run = level0env._compiled_reset(config)(key, level0env.map_tables(config), level0env.knob_range_array(config))
+        return [
+            np.asarray(jax.random.key_data(leaf) if jnp.issubdtype(leaf.dtype, jax.dtypes.prng_key) else leaf)
+            for leaf in jax.tree.leaves(run)
+        ]
+
+    level0env._RESETS.clear()
+    drawn(train)
+    shared = drawn(exam)
+    assert len(level0env._RESETS) == 1
+    (program,) = level0env._RESETS.values()
+    assert program._cache_size() == 1  # type: ignore[attr-defined]
+    # The program built for the exam split alone, as a key that holds the flag gave it.
+    level0env._RESETS.clear()
+    alone = drawn(exam)
+    assert len(shared) == len(alone)
+    for got, want in zip(shared, alone, strict=True):
+        np.testing.assert_array_equal(got, want)
+    # The two splits' maps differ, so the draw is not the training split's.
+    level0env._RESETS.clear()
+    assert any(not np.array_equal(a, b) for a, b in zip(drawn(train), alone, strict=True))
+    # A split with another number of maps, or another value the program computes with, gets its own program.
+    level0env._RESETS.clear()
+    drawn(train)
+    drawn(replace(exam, fixed_maps=exam.fixed_maps[:2]))  # type: ignore[index]
+    drawn(replace(train, turn_rate=1.0))
+    assert len(level0env._RESETS) == 3

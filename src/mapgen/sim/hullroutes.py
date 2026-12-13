@@ -99,11 +99,23 @@ BAND: Final = 64.0
 
 
 @functools.partial(jax.jit, static_argnames="strides")
-def _walk_links(
-    floors: jax.Array, free: jax.Array, origin: jax.Array, starts: jax.Array, ends: jax.Array, *, strides: int
+def _walk_links(  # noqa: PLR0917
+    floors: jax.Array,
+    free: jax.Array,
+    origin: jax.Array,
+    starts: jax.Array,
+    ends: jax.Array,
+    walk: jax.Array | None = None,
+    *,
+    strides: int,
 ) -> jax.Array:
+    """`hullfield.link_passable` of each link. `strides` is the compiled length of the walk; `walk` (traced, at most
+    `strides`) is how many of those moves are made, so walks of different lengths share one program."""
+
     def one(start: jax.Array, end: jax.Array) -> jax.Array:
-        return hullfield.link_passable((floors, free, origin), start, end, hullfield.STANCE_HEIGHTS[0], strides)
+        return hullfield.link_passable(
+            (floors, free, origin), start, end, hullfield.STANCE_HEIGHTS[0], strides, moves=walk
+        )
 
     result: jax.Array = jax.vmap(one)(starts, ends)
     return result
@@ -191,7 +203,11 @@ def _bucketed(grid: tuple[Any, ...]) -> tuple[jax.Array, jax.Array, jax.Array]:
 def _walked(
     grid: tuple[Any, ...], starts: npt.NDArray[np.float32], ends: npt.NDArray[np.float32], strides: int
 ) -> npt.NDArray[np.bool_]:
-    """Whether a standing hull passes each link from `starts` to `ends` on the field `grid`."""
+    """Whether a standing hull passes each link from `starts` to `ends` on the field `grid`, walking exactly
+    `strides` moves. The walk compiles for `strides` rounded up to a power of two and makes only `strides` of
+    those moves, so the result is that of a walk of `strides` moves."""
+    compiled = 1 << (strides - 1).bit_length()
+    moves = jnp.int32(strides)
     passes = np.zeros(len(starts), np.bool_)
     floors, free, origin = _bucketed(grid)
     for first in range(0, len(starts), _CHUNK):
@@ -206,7 +222,8 @@ def _walked(
             origin,
             jax.device_put(np.pad(starts[part], pad)),
             jax.device_put(np.pad(ends[part], pad)),
-            strides=strides,
+            moves,
+            strides=compiled,
         )
         passes[first : first + count] = np.asarray(out)[:count]
     return passes
