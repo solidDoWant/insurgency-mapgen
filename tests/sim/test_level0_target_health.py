@@ -7,7 +7,7 @@ from typing import Any
 import jax
 import numpy as np
 
-from mapgen.sim import bullet_damage
+from mapgen.sim import bullet_damage, level0env
 from mapgen.sim.guns import Gun
 from mapgen.sim.level0env import Level0Config, reset, scripted_policy, step
 
@@ -91,3 +91,14 @@ def test_a_perfect_shooter_stops_firing_after_the_kill_so_it_reloads_in_sight_le
 
     assert late_bad_reloads(False) > 0
     assert late_bad_reloads(True) < late_bad_reloads(False)
+
+
+def test_a_config_with_another_gun_override_gets_its_own_compiled_reset() -> None:
+    # The first reset compiles for the deep magazine; the second config differs only in a one-round magazine.
+    deep, shallow = (
+        _config(False),
+        _config(False, Gun(cycle=0.1, magazine=1, spares=0, chamber=False, tactical=1.0, empty=1.0)),
+    )
+    reset(jax.random.key(3), deep)
+    reset(jax.random.key(3), shallow)
+    assert level0env.program_key(deep) != level0env.program_key(shallow)
