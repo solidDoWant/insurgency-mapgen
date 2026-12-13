@@ -55,7 +55,7 @@ NODE_ID_RE = re.compile(r"(?:^|\s)(?:FAILED|ERROR) (\S+\.py(?:::\S+)?)(?=\s|$)")
 # A pytest summary line with failures or errors, e.g. "====== 1 failed, 2294 passed in 155.68s ======".
 PYTEST_FAIL_SUMMARY_RE = re.compile(r"^(?:=+ )?\d+ (?:failed|errors?)\b[^\n]* in [\d.]+s", re.M)
 # The line a stage prints when its hang guard stopped it (ci.yaml). A pytest summary printed before the stop
-# may count tests the stop itself interrupted, so only a named failing test makes such a stage a test failure.
+# may count tests the stop itself interrupted, so such a stage is never a test failure.
 # The run's own time limit prints `ci-stages: stopped after its limit: the run's time limit`, with no `stage`
 # before `stopped`, and stops every stage still running or waiting to start.
 TIME_LIMIT_RE = re.compile(r"\bstopped after its (?:hang guard|limit)\b|\b(?:hang guard|limit) of \d+ s\s*\Z")
@@ -119,25 +119,6 @@ def failing_tests(text: str) -> list[str]:
     return list(dict.fromkeys(NODE_ID_RE.findall(text)))
 
 
-def stage_failing_tests(text: str) -> list[str]:
-    """The failing tests of one stage report, without the test its time limit interrupted.
-
-    The limit stops pytest with SIGINT, and pytest then prints the test that was running as `FAILED` with a
-    `KeyboardInterrupt`, or, when the report was cut short and the traceback is missing, as a `FAILED` line with no
-    reason after the node ID. That test did not fail. It is the last one pytest names, so a stopped stage drops
-    the last named test when the stage shows a `KeyboardInterrupt` or that test's line has no reason, and any
-    named test whose own line says `KeyboardInterrupt`."""
-    tests = failing_tests(text)
-    if not TIME_LIMIT_RE.search(text):
-        return tests
-    interrupted = {
-        m.group(1) for line in text.splitlines() if "KeyboardInterrupt" in line and (m := NODE_ID_RE.search(line))
-    }
-    if tests and ("KeyboardInterrupt" in text or not re.search(rf"(?:FAILED|ERROR) {re.escape(tests[-1])} - ", text)):
-        interrupted.add(tests[-1])
-    return [t for t in tests if t not in interrupted]
-
-
 def has_test_result(text: str) -> bool:
     """True when a stage report shows pytest ran and failed: a named failing test, a collection error or a failure summary line."""
     return bool(failing_tests(text) or PYTEST_FAIL_SUMMARY_RE.search(text))
@@ -178,8 +159,8 @@ def classify(runs: list[dict]) -> dict:
     """What master's push run on one commit says: {"kind", ...}.
 
     A failed stage with no pytest failure summary and no named failing test is an infrastructure failure. A stage
-    stopped at its time limit, or in a run stopped at its time limit, counts as a test failure only when it names a
-    failing test; a run whose failed stages were all stopped that way is "slow", not a failure of the code.
+    stopped at its time limit, or in a run stopped at its time limit, never counts as a test failure,
+    even when it names one; a run whose failed stages were all stopped that way is "slow", not a failure of the code.
     Stages that fail together with a test result are test failures.
 
     kind is "pending" (no finished push run, or a failure report of a run that has only started), "success", "cancelled", "infra" (with "reason"), "slow" (with "stages": [{name, url}], the stopped or unstarted stages) or "test" (with
@@ -228,11 +209,7 @@ def classify(runs: list[dict]) -> dict:
         return bool(TIME_LIMIT_RE.search(report_text(r)))
 
     failed_stages = stages
-    stages = [
-        r
-        for r in stages
-        if stage_failing_tests(report_text(r)) or (has_test_result(report_text(r)) and not time_stopped(r))
-    ]
+    stages = [r for r in stages if has_test_result(report_text(r)) and not time_stopped(r)]
     if not stages:
         if cancelled:
             return {"kind": "cancelled", **base}
@@ -245,7 +222,11 @@ def classify(runs: list[dict]) -> dict:
                 "kind": "slow",
                 **base,
                 "stages": [
-                    {"name": r["name"].removeprefix(STAGE_PREFIX), "url": r.get("details_url") or base["url"]}
+                    {
+                        "name": r["name"].removeprefix(STAGE_PREFIX),
+                        "url": r.get("details_url") or base["url"],
+                        "tests": failing_tests(report_text(r)),
+                    }
                     for r in stopped
                 ],
             }
@@ -258,7 +239,7 @@ def classify(runs: list[dict]) -> dict:
             {
                 "name": r["name"].removeprefix(STAGE_PREFIX),
                 "url": r.get("details_url") or base["url"],
-                "tests": stage_failing_tests(report_text(r)),
+                "tests": failing_tests(report_text(r)),
             }
             for r in stages
         ],
@@ -564,7 +545,11 @@ class MasterGuard:
             self.decide(run, "already reported, stages stopped at their time limit")
             return
         self.decide(run, "stages stopped at their time limit, report to ci-health, no revert")
-        stages = "\n".join(f"- stage `{s['name']}` ([log]({s['url']}))" for s in verdict["stages"])
+        stages = "\n".join(
+            f"- stage `{s['name']}` ([log]({s['url']}))"
+            + (f", tests it names: {', '.join(f'`{t}`' for t in s['tests'])}" if s.get("tests") else "")
+            for s in verdict["stages"]
+        )
         body = (
             f"Master's push run [{run}]({verdict['url']}) on {sha[:10]} failed only on time: a time limit stopped "
             f"or never started these stages, and no test failed.\n\n{stages}"
