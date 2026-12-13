@@ -65,3 +65,65 @@ def test_a_map_without_a_ray_matrix_is_refused_with_a_message_naming_it() -> Non
 def test_a_map_built_in_code_needs_a_mesh() -> None:
     with pytest.raises(SimCoreError, match="collision mesh"):
         Batch(_map(True, True), [AgentSpec(2, ((0,),))], seed=0, rounds=1, time_limit=1.0)
+
+
+def test_the_ray_matrix_is_the_same_on_any_number_of_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    from mapgen.sim import map as sim_map  # noqa: PLC0415
+
+    rng = np.random.default_rng(5)
+    areas = tuple(
+        SimArea(
+            i,
+            (float(x), float(y), 0.0),
+            0,
+            (
+                (x - 20.0, y - 20.0, 0.0),
+                (x + 20.0, y - 20.0, 0.0),
+                (x + 20.0, y + 20.0, 0.0),
+                (x - 20.0, y + 20.0, 0.0),
+            ),
+            None,
+        )
+        for i, (x, y) in enumerate(rng.uniform(-300, 700, (30, 2)))
+    )
+    sim = SimMap("m", None, areas, (), np.zeros((30, 4), np.uint8), ())
+    mesh = _wall()
+    monkeypatch.setenv(sim_map.RAY_THREADS_ENV, "1")
+    serial = sim.with_ray_visibility(mesh).ray_visibility
+    monkeypatch.setenv(sim_map.RAY_THREADS_ENV, "4")
+    threaded = sim.with_ray_visibility(mesh).ray_visibility
+    assert serial is not None
+    assert threaded is not None
+    assert 0 < int(np.unpackbits(serial).sum()) < 30 * 32
+    assert serial.tobytes() == threaded.tobytes()
+
+
+def test_a_lone_process_casts_rays_on_every_core_the_container_allows(monkeypatch: pytest.MonkeyPatch) -> None:
+    from mapgen.sim import hullroutes  # noqa: PLC0415
+    from mapgen.sim import map as sim_map  # noqa: PLC0415
+
+    monkeypatch.delenv(sim_map.RAY_THREADS_ENV, raising=False)
+    monkeypatch.setattr(hullroutes, "container_limits", lambda *_: (6, None))
+    assert sim_map.ray_threads() == 6
+    monkeypatch.setenv(sim_map.RAY_THREADS_ENV, "2")
+    assert sim_map.ray_threads() == 2
+
+
+@pytest.mark.parametrize(("processes", "cores", "expected"), [(1, 32, 32), (3, 32, 10), (4, 3, 1), (8, 8, 1)])
+def test_a_pool_shares_the_cores_between_its_workers(processes: int, cores: int, expected: int) -> None:
+    from mapgen.sim import hullroutes  # noqa: PLC0415
+
+    assert hullroutes.ray_thread_budget(processes, cores) == expected
+
+
+def test_a_pool_worker_starts_with_its_share_of_the_cores(monkeypatch: pytest.MonkeyPatch) -> None:
+    import os  # noqa: PLC0415
+
+    from mapgen.sim import hullroutes  # noqa: PLC0415
+    from mapgen.sim import map as sim_map  # noqa: PLC0415
+
+    monkeypatch.delenv(sim_map.RAY_THREADS_ENV, raising=False)
+    monkeypatch.setattr(hullroutes, "container_limits", lambda *_: (32, None))
+    with hullroutes.pool_environment(None, 4):
+        assert os.environ[sim_map.RAY_THREADS_ENV] == "8"
+    assert sim_map.RAY_THREADS_ENV not in os.environ

@@ -42,6 +42,7 @@ import json
 import math
 import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
@@ -227,8 +228,25 @@ def crouch_only(sim: SimMap) -> npt.NDArray[np.bool_]:
     return sim.crouch_areas
 
 
+# Threads that cast the rays of a map's area pairs, for a process in a pool of workers that read maps at the same
+# time: the pool sets it to the container's cores divided by its processes. The matrix is the same for any count.
+RAY_THREADS_ENV: Final = "MAPGEN_RAY_THREADS"
+
+
+def ray_threads() -> int:
+    """The threads that cast rays: `MAPGEN_RAY_THREADS` when it is a number, else every core the container
+    allows (a lone process owns them all)."""
+    value = os.environ.get(RAY_THREADS_ENV, "")
+    if value.isdigit():
+        return max(1, int(value))
+    from mapgen.sim.hullroutes import container_limits  # noqa: PLC0415 - it imports this module
+
+    return container_limits()[0]
+
+
 def _ray_matrix(sim: SimMap, mesh: CollisionMesh, max_range: float) -> npt.NDArray[np.uint8]:
-    """Packed rows of the ray visibility of every area pair within `max_range`, one source area at a time."""
+    """Packed rows of the ray visibility of every area pair within `max_range`; the source areas are cast on
+    `ray_threads()` threads."""
     count = len(sim.areas)
     rows = np.zeros((count, count), dtype=bool)
     if count == 0:
@@ -237,15 +255,27 @@ def _ray_matrix(sim: SimMap, mesh: CollisionMesh, max_range: float) -> npt.NDArr
     points = np.stack([_sample_points(a) for a in sim.areas])  # (areas, samples, 3)
     points[:, :, 2] += sim.eye_heights[:, None]
     samples = points.shape[1]
-    for i in range(count - 1):
+
+    def cast_from(i: int) -> tuple[int, npt.NDArray[np.intp]]:
         near = np.flatnonzero(np.linalg.norm(centers[i + 1 :] - centers[i], axis=1) <= max_range) + i + 1
         if len(near) == 0:
-            continue
+            return i, near
         segments = np.empty((len(near), samples, samples, 2, 3), dtype=np.float64)
         segments[:, :, :, 0] = points[i][None, :, None, :]
         segments[:, :, :, 1] = points[near][:, None, :, :]
         clear = mesh.visible_many(segments.reshape(-1, 2, 3)).reshape(len(near), -1).any(axis=1)
-        rows[i, near[clear]] = True
+        return i, near[clear]
+
+    # The ray cast leaves the interpreter lock, so source areas run on threads; each writes its own row.
+    threads = max(1, min(ray_threads(), count - 1))
+    if threads == 1:
+        results: Iterable[tuple[int, npt.NDArray[np.intp]]] = map(cast_from, range(count - 1))
+        for i, seen in results:
+            rows[i, seen] = True
+    else:
+        with ThreadPoolExecutor(threads) as pool:
+            for i, seen in pool.map(cast_from, range(count - 1)):
+                rows[i, seen] = True
     rows |= rows.T
     return np.packbits(rows, axis=1)
 

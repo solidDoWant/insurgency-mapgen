@@ -888,7 +888,7 @@ def _run_exports(
         # Workers start fresh (a forked process would carry the parent's device state) and share the device.
         # A fresh worker for each map, so what one map leaves in a worker's memory never adds to the next.
         with (
-            pool_environment(device),
+            pool_environment(device, processes),
             ProcessPoolExecutor(
                 processes, mp_context=multiprocessing.get_context("spawn"), max_tasks_per_child=1
             ) as pool,
