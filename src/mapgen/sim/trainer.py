@@ -81,9 +81,22 @@ from ruamel.yaml.error import YAMLError
 
 from mapgen.analyze.output import dumps
 from mapgen.report.episode_schema import LIGHT_SCHEMA
-from mapgen.sim import episode_record, level0env, level0loadout, level0tables, movementexam, rays, setuptiming
+from mapgen.sim import (
+    bullet_damage,
+    episode_record,
+    level0env,
+    level0loadout,
+    level0tables,
+    movementexam,
+    rays,
+    setuptiming,
+)
 from mapgen.sim.curriculum import (
+    AIM_MISS_COST_CAP,
+    AIM_MISS_COST_SHARE,
     AIM_SHOT_COST,
+    AIM_SKILL_LOWER_BOUND,
+    AIM_SKILL_SMOOTHING,
     BAD_RELOAD_COST,
     EXPOSED_COST,
     LEVEL0_AIM,
@@ -95,6 +108,7 @@ from mapgen.sim.curriculum import (
     POSITIONAL_TIME_COST,
     SHOT_COST,
     STAGE_REWARD_TERMS,
+    UNMEASURED_SKILL,
 )
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.heartbeat import write_bytes_atomic
@@ -259,6 +273,9 @@ def stage_reward_weights(config: TrainConfig, stage: str) -> dict[str, float]:
         "exposed": config.reward_exposed,
         "shot": _stage_shot_cost(config, stage),
         "bad_reload": config.reward_bad_reload,
+        # Only training charges the skill-scaled cost, and `_ppo` sets it each iteration; every exam and scoring
+        # env keeps it at 0.
+        "miss_extra": 0.0,
     }
     terms = STAGE_REWARD_TERMS[stage]
     if not config.exam_rewards and stage != LEVEL0_MOVEMENT.name:
@@ -269,6 +286,33 @@ def stage_reward_weights(config: TrainConfig, stage: str) -> dict[str, float]:
         weights["time"] = config.reward_positional_time
         terms = (*terms, "time")
     return {"path_error": 0.0, "hit": 0.0} | {term: weights[term] for term in terms}
+
+
+def _aim_stats(info: level0env.StepInfo) -> Any:
+    """What the skill estimate reads from a step: the reward the hit term paid and the rounds missed in sight, per
+    episode (the last axis)."""
+    paid = info.hit.astype(jnp.float32) if info.damage is None else info.damage / bullet_damage.FULL_HEALTH
+    missed = info.fired * (info.hit_sight & ~info.hit).astype(jnp.float32)
+    return jnp.stack([paid.astype(jnp.float32), missed], axis=-1)
+
+
+def skill_scaled_miss_cost(skill: Any, share: float, cap: float, base: float) -> Any:
+    """The aim stage's extra cost per round that does not hit. `skill` is the reward paid per round missed in
+    sight and `base` the cost every missed round already carries: the extra is `share` of what is left of the pay
+    after the base, at most `cap`, never below 0. Firing then nets `1 - share` times what it nets with no extra,
+    so it pays whenever it paid before. The cost reads `AIM_SKILL_LOWER_BOUND` of the skill, so an estimate that is
+    too high by that factor still leaves the cost right. A skill below 0 (not measured yet) counts as
+    `UNMEASURED_SKILL`."""
+    skill = jnp.where(skill < 0, UNMEASURED_SKILL, skill) * AIM_SKILL_LOWER_BOUND
+    return jnp.minimum(cap, share * jnp.maximum(skill - base, 0.0))
+
+
+def next_skill(skill: Any, paid: Any, misses: Any, smoothing: float) -> Any:
+    """`skill` moved `smoothing` of the way to this batch's reward paid per round missed in sight; the first
+    measurement (`skill` below 0) is taken whole. Unchanged when the batch missed no round in sight."""
+    measured = paid / jnp.maximum(misses, 1.0)
+    moved = jnp.where(skill < 0, measured, (1.0 - smoothing) * skill + smoothing * measured)
+    return jnp.where(misses > 0, moved, skill)
 
 
 class TrainerError(Exception):
@@ -375,6 +419,10 @@ class TrainConfig(BaseModel):
     reward_shot: float = Field(default=SHOT_COST, gt=0)
     # The aim stage's own, smaller round cost (`curriculum.AIM_SHOT_COST`).
     reward_aim_shot: float = Field(default=AIM_SHOT_COST, gt=0)
+    # The aim stage's extra cost per round that does not hit, as a share (below 1) of the reward the learner now
+    # earns per round missed in sight, up to the cap (`curriculum.AIM_MISS_COST_SHARE`). 0 turns it off.
+    reward_aim_miss_share: float = Field(default=AIM_MISS_COST_SHARE, ge=0, lt=1)
+    reward_aim_miss_cap: float = Field(default=AIM_MISS_COST_CAP, ge=0)
     # The positional stage's round cost (`curriculum.POSITIONAL_SHOT_COST`).
     reward_positional_shot: float = Field(default=POSITIONAL_SHOT_COST, gt=0)
     reward_bad_reload: float = Field(default=BAD_RELOAD_COST, gt=0)
@@ -971,7 +1019,9 @@ def stage_checkpoint(stage: str, state: _State) -> bytes:
     """A PPO stage's checkpoint: the weights (what a later stage warm-starts from) and, under `resume`, the
     optimiser state and the iteration of this stage, so a resumed run continues the learning-rate schedule and
     Adam's moments exactly."""
-    resume = {"stage": stage, "opt_state": state.opt_state, "iteration": state.step}
+    resume: dict[str, Any] = {"stage": stage, "opt_state": state.opt_state, "iteration": state.step}
+    if state.aim_skill is not None:
+        resume["aim_skill"] = np.float32(state.aim_skill)
     return bytes(serialization.to_bytes({"params": state.params, "resume": resume}))
 
 
@@ -1009,9 +1059,13 @@ def stage_start(
             saved = None
     if isinstance(saved, dict) and saved.get("stage") == stage:
         fresh = trainer.ppo_optimizer.init(params)
-        target = {"params": params, "resume": {"stage": stage, "opt_state": fresh, "iteration": 0}}
-        loaded = restore_checked(target, checkpoint or b"")
-        return _State(loaded["params"], loaded["resume"]["opt_state"], int(loaded["resume"]["iteration"]))
+        target: dict[str, Any] = {"stage": stage, "opt_state": fresh, "iteration": 0}
+        if "aim_skill" in saved:
+            target["aim_skill"] = np.float32(0.0)
+        loaded = restore_checked({"params": params, "resume": target}, checkpoint or b"")
+        resume = loaded["resume"]
+        skill = jnp.float32(resume["aim_skill"]) if "aim_skill" in resume else None
+        return _State(loaded["params"], resume["opt_state"], int(resume["iteration"]), skill)
     if prepare is not None:
         params = prepare(params)
     return _State(params, trainer.ppo_optimizer.init(params), 0)
@@ -1034,6 +1088,9 @@ class _State:
     params: Any
     opt_state: Any
     step: int
+    # The aim stage's estimate of the reward paid per round missed in sight (`skill_scaled_miss_cost`); None until
+    # the first batch has measured it.
+    aim_skill: Any = None
 
 
 def first_exam_program(env: Level0Config) -> str:
@@ -1377,7 +1434,7 @@ class Trainer:
             bits = jax.random.bernoulli(k_bits, jax.nn.sigmoid(logits)).astype(jnp.float32)
             action = jnp.concatenate([move, bits], axis=-1)
             result = level0env.step(state, to_intent(observation, action))
-            out = (x, action, _log_prob(mean, logits, log_std, action), value, result.reward)
+            out = (x, action, _log_prob(mean, logits, log_std, action), value, result.reward, _aim_stats(result.info))
             return (result.state, result.observation), out
 
         keys = jax.random.split(key, self.env.steps if steps is None else steps)
@@ -1414,6 +1471,7 @@ class Trainer:
         steps: int | None = None,
         parts: tuple[tuple[int, int], ...] | None = None,
         own_episodes: int | None = None,
+        skill: Any = None,
     ) -> tuple[Any, Any, Any]:
         """One PPO iteration; `iteration` counts the stage's PPO iterations from 0 and sets the learning rate.
 
@@ -1422,22 +1480,43 @@ class Trainer:
         bootstrapped or trained on). `parts` ((episodes, steps) runs, as `rehearsal.rollout_parts` gives) rolls
         out each run for its own steps only (`_collect_parts`). `own_episodes` is how many of the batch's first
         episodes are the stage's own (the rest are rehearsed from earlier stages); the logged `own_return` is
-        their mean return."""
+        their mean return. With `skill` (the aim stage's running estimate, below 0 when unmeasured) the stage's own
+        episodes are charged the skill-scaled miss cost, and the logged values carry the moved estimate
+        (`aim_skill`) and the cost used (`aim_miss_cost`)."""
+        cost = None
+        if skill is not None:
+            c = self.config
+            charged = c.stage == "aim" and c.exam_rewards and c.reward_aim_miss_share > 0
+            cost = (
+                skill_scaled_miss_cost(skill, c.reward_aim_miss_share, c.reward_aim_miss_cap, c.reward_aim_shot)
+                if charged
+                else jnp.float32(0.0)
+            )
+            own = env_state.steps.shape[0] if own_episodes is None else own_episodes
+            index = level0env.REWARD_TERMS.index("miss_extra")
+            env_state = env_state._replace(weights=env_state.weights.at[:own, index].set(cost))
         if steps is None and self.env.goal_ranges:
             # Episodes of different lengths (each its route's time limit): the rollout runs the longest, and each
             # episode counts only its own steps.
             steps = self.env.steps
-        x, actions, old_logp, values, rewards = self._collect(params, env_state, obs, key, steps, parts=parts)
-        return self._update(
+        collected = self._collect(params, env_state, obs, key, steps, parts=parts)
+        params, opt_state, logged = self._update(
             params,
             opt_state,
             lengths=env_state.steps,
-            rollout=(x, actions, old_logp, values, rewards),
+            rollout=collected,
             iteration=iteration,
             steps=steps,
             shuffle_key=jax.random.fold_in(key, SHUFFLE_STREAM) if self.config.ppo_minibatches > 1 else None,
             own_episodes=own_episodes,
         )
+        if skill is not None:
+            logged = {
+                **logged,
+                "aim_skill": next_skill(skill, logged["aim_paid"], logged["aim_missed"], AIM_SKILL_SMOOTHING),
+                "aim_miss_cost": jnp.asarray(cost, jnp.float32),
+            }
+        return params, opt_state, logged
 
     def _update(
         self,
@@ -1454,9 +1533,10 @@ class Trainer:
         """The PPO epochs on a collected `rollout` (features, actions, log-probs, values and rewards, each with
         the step axis first and the episode axis second); `lengths` is each episode's step count."""
         c = self.config
-        x, actions, old_logp, values, rewards = rollout
+        x, actions, old_logp, values, rewards, *extra = rollout
         old_values = values.reshape(-1)
         valid, rewards, discounts = _episode_ends(lengths, rewards, c.gamma, steps)
+        stats = jnp.sum(extra[0] * valid[..., None], axis=(0, 1)) if extra else jnp.zeros(2)
         values = values / c.return_scale
         bootstrap = jnp.concatenate([values, jnp.zeros_like(values[:1])])
         gae = jax.vmap(rlax.truncated_generalized_advantage_estimation, in_axes=(1, 1, None, 1), out_axes=1)
@@ -1488,6 +1568,9 @@ class Trainer:
             # The stage's own episodes only: the exam's reward, without the rehearsed episodes' other rewards.
             "own_return": jnp.mean(jnp.sum(rewards[:, :own_episodes], axis=0)),
             "learning_rate": jnp.asarray(learning_rate),
+            # The reward the hit term paid and the rounds missed in sight, summed over the counted steps.
+            "aim_paid": stats[0],
+            "aim_missed": stats[1],
             # The episodes' own lengths, not the rollout's padded length.
             "episode_length": jnp.asarray(float(self.env.steps))
             if steps is None
@@ -1685,7 +1768,7 @@ class Trainer:
         return done
 
     def _ppo_loop(  # noqa: PLR0917 - positional, so `jax.jit` can mark them static or traced
-        self, params: Any, opt_state: Any, base: Any, first: Any, count: Any, tables: level0env.MapTables
+        self, params: Any, opt_state: Any, base: Any, first: Any, count: Any, tables: level0env.MapTables, skill: Any
     ) -> tuple[Any, ...]:
         """`count` PPO iterations from step `first`, in one device call: reset, rollout, advantages, updates.
 
@@ -1693,18 +1776,18 @@ class Trainer:
         env's map tables (`level0env.map_tables`): an argument, so the program holds no copy of them.
         """
 
-        def iteration(p: Any, s: Any, step: Any) -> tuple[Any, Any, Any]:
+        def iteration(p: Any, s: Any, step: Any, skill_: Any) -> tuple[Any, Any, Any]:
             k_reset, k_play = jax.random.split(jax.random.fold_in(base, step))
             env_state, obs = level0env.reset(k_reset, self.env, tables)
-            return self._ppo(p, s, env_state, obs, k_play, iteration=step - self.config.bc_steps)
+            return self._ppo(p, s, env_state, obs, k_play, iteration=step - self.config.bc_steps, skill=skill_)
 
         def one(i: Any, carry: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
             p, s, before = carry
-            params_, opt_, logged_ = iteration(p, s, first + i)
+            params_, opt_, logged_ = iteration(p, s, first + i, before["aim_skill"])
             # `samples` adds up over the call's iterations; every other number is the last iteration's.
             return params_, opt_, {**logged_, "samples": logged_["samples"] + before["samples"]}
 
-        done: tuple[Any, ...] = jax.lax.fori_loop(1, count, one, iteration(params, opt_state, first))
+        done: tuple[Any, ...] = jax.lax.fori_loop(1, count, one, iteration(params, opt_state, first, skill))
         return done
 
     def train_steps(self, state: _State, base: Any, count: int) -> tuple[_State, dict[str, Any], int]:
@@ -1717,6 +1800,7 @@ class Trainer:
         logged: dict[str, Any] = {}
         played = 0
         self.samples_played = 0
+        aim_skill = state.aim_skill
         while count > 0:
             if state.step < c.bc_steps:
                 part = max(c.bc_steps // (c.bc_policy_rounds + 1), 1)
@@ -1733,15 +1817,17 @@ class Trainer:
                     opt_state = self.ppo_optimizer.init(state.params)
                 self._release_cloning_data()
                 first, many = jax.device_put(np.int32(state.step)), jax.device_put(np.int32(n))
+                skill = jnp.float32(-1.0) if aim_skill is None else aim_skill
                 params, opt_state, logged = self._ppo_steps(
-                    state.params, opt_state, base, first, many, level0env.map_tables(self.env)
+                    state.params, opt_state, base, first, many, level0env.map_tables(self.env), skill
                 )
+                aim_skill = logged["aim_skill"]
                 if not self._ppo_compiled:
                     self._ppo_compiled = True
                     trim_heap()  # the compile above has just finished: its garbage is the largest free block
                 played += n * self.env.batch
                 self.samples_played = add_counts(self.samples_played, logged["samples"])  # stays on the device
-            state = _State(params, opt_state, state.step + n)
+            state = _State(params, opt_state, state.step + n, aim_skill)
             count -= n
         return state, logged, played
 

@@ -13,9 +13,17 @@ import numpy as np
 import pytest
 
 from mapgen.sim import aimexam, positionalexam
-from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVE_AND_SHOOT, LEVEL0_MOVEMENT, LEVEL0_POSITIONAL
+from mapgen.sim.curriculum import (
+    AIM_MISS_COST_CAP,
+    AIM_MISS_COST_SHARE,
+    AIM_SHOT_COST,
+    LEVEL0_AIM,
+    LEVEL0_MOVE_AND_SHOOT,
+    LEVEL0_MOVEMENT,
+    LEVEL0_POSITIONAL,
+)
 from mapgen.sim.level0env import MIN_SIGHT_SHARE, Level0Config, Observation, rollout, scripted_policy
-from mapgen.sim.trainer import TrainConfig, Trainer, stage_reward_weights
+from mapgen.sim.trainer import TrainConfig, Trainer, next_skill, skill_scaled_miss_cost, stage_reward_weights
 
 STAGES = (LEVEL0_MOVEMENT, LEVEL0_AIM, LEVEL0_MOVE_AND_SHOOT, LEVEL0_POSITIONAL)
 # The reward terms that pay for what each exam metric measures, by the metric's name (its kind or range suffix
@@ -286,3 +294,74 @@ def test_a_positional_peek_with_fire_at_the_starting_hit_share_beats_hiding_and_
     for seconds in (1.0, 1.7):
         assert _peek_reward(weights, seconds, 0.03) > 0.0  # hiding earns 0
         assert _peek_reward(weights, seconds, 0.0) < 0.0
+
+
+def _play_with_gun(cost: float, policy: Any, health: bool = False, **update: Any) -> Any:
+    weights = {"path_error": 0.0, "hit": 1.0, "shot": AIM_SHOT_COST, "miss_extra": cost}
+    config = replace(SMALL, batch=16, episode_seconds=4.0, guns="aim", target_health=health, reward_weights=weights)
+    return rollout(jax.random.key(3), replace(config, **update), policy)
+
+
+def _measured_skill(played: Any) -> float:
+    """The reward paid per round missed in sight, as the trainer measures it."""
+    hit, sight = np.asarray(played.info.hit), np.asarray(played.info.hit_sight)
+    missed = float(np.asarray(played.info.fired)[sight & ~hit].sum())
+    paid = float(np.asarray(played.info.damage).sum()) / 100.0 if played.info.damage is not None else float(hit.sum())
+    return paid / missed
+
+
+def _miss_cost(skill: float) -> float:
+    return float(skill_scaled_miss_cost(skill, AIM_MISS_COST_SHARE, AIM_MISS_COST_CAP, AIM_SHOT_COST))
+
+
+# The scripted aim of this micro-map batch hits about 1-2% of the rounds it fires in sight, the warm-start skill.
+@pytest.mark.parametrize(
+    ("health", "lag"),
+    [(False, 0.5), (False, 1.0), (False, 2.0), (False, 3.0), (True, 0.5), (True, 1.0), (True, 2.0), (True, 3.0)],
+    ids=str,
+)
+def test_firing_at_the_target_beats_never_firing_and_firing_blind(health: bool, lag: float) -> None:
+    # The miss cost is the trainer's, from an estimate that is `lag` times the policy's own measured skill.
+    skill = _measured_skill(_play_with_gun(0.0, _always_fire, health))
+    assert 0.0 < skill < 0.02  # the warm-start range, a hit share of a few percent at most
+    cost = _miss_cost(skill * lag)
+    on_target = _play_with_gun(cost, _always_fire, health)
+    blind = _play_with_gun(cost, _always_fire, health, with_target=False)
+    never = _play_with_gun(cost, _never_fire, health)
+    assert float(np.asarray(never.rewards).sum()) == 0.0
+    assert float(np.asarray(blind.rewards).sum()) < 0.0
+    assert float(np.asarray(on_target.rewards).sum()) > 0.0
+
+
+def test_a_missed_round_costs_the_same_blind_as_in_sight() -> None:
+    config = replace(
+        SMALL, guns="aim", with_target=False, reward_weights={"path_error": 0.0, "hit": 0.0, "miss_extra": 0.25}
+    )
+    played = rollout(jax.random.key(3), config, _always_fire)  # type: ignore[arg-type]
+    fired = float(np.asarray(played.info.fired).sum())
+    assert fired > 0
+    assert np.isclose(float(np.asarray(played.rewards).sum()), -0.25 * fired, rtol=1e-5)
+
+
+@pytest.mark.parametrize(
+    ("skill", "expected"),
+    [(-1.0, 0.0), (0.002, 0.0), (0.009, 0.0), (0.012, 0.00025), (0.109, 0.00833), (0.4, 0.03258), (5.0, 0.1)],
+)
+def test_the_miss_cost_is_a_share_of_the_pay_above_the_base_up_to_the_cap(skill: float, expected: float) -> None:
+    # The cost reads a third of the skill; an unmeasured skill (below 0) counts as 0.005.
+    assert float(skill_scaled_miss_cost(skill, 0.25, 0.1, 0.003)) == pytest.approx(expected, rel=1e-3)
+
+
+def test_the_skill_estimate_moves_toward_the_batch_and_holds_with_no_miss() -> None:
+    assert float(next_skill(0.02, 3.0, 10.0, 0.1)) == pytest.approx(0.9 * 0.02 + 0.1 * 0.3)
+    assert float(next_skill(0.02, 3.0, 0.0, 0.1)) == pytest.approx(0.02)
+    assert float(next_skill(-1.0, 3.0, 10.0, 0.1)) == pytest.approx(0.3)  # the first measurement is taken whole
+    assert float(next_skill(-1.0, 3.0, 0.0, 0.1)) == -1.0
+
+
+@pytest.mark.parametrize("share", [0.0, 0.25, 0.5])
+def test_no_exam_charges_the_skill_scaled_miss_cost(tmp_path: Path, share: float) -> None:
+    trainer = _trainer(tmp_path / "a", stage="aim", reward_aim_miss_share=share)
+    for holdout in (False, True):
+        assert trainer._split_env(holdout=holdout).reward_weights.get("miss_extra", 0.0) == 0.0
+    assert stage_reward_weights(trainer.config, LEVEL0_AIM.name)["miss_extra"] == 0.0
