@@ -39,7 +39,7 @@ from mapgen.sim.tracereport import _life_at
 from mapgen_trace.v2 import Event, HumanTrace, Life, Sample
 
 SCHEMA: Final = "human-limits"
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
 PERCENTILES: Final = (50, 90, 99)
 # Degrees per second of the view: above FLICK a sample is a flick, from MOVING up to it a track.
 MOVING_DEG_PER_S: Final = 5.0
@@ -402,6 +402,7 @@ def measure(
         },
         "weapons": {q: dict(sorted(names.items())) for q, names in sorted(pools.by_weapon.items())},
         "reaction_measured": visible is not None,
+        "theater_classes": theater_classes is not None,
         "measured": measured,
         "turn_kinds": {kind: round(counts[kind] / total, 4) if total else 0.0 for kind in ("flick", "track", "still")},
         "reaction_onsets": counts["onsets"],
