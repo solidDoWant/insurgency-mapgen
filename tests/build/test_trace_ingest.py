@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import gzip
+import inspect
 import json
+import random
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from mapgen.build import trace_ingest, workflow
 from mapgen.build.trace_ingest import DirectoryStore, Round, counts, ingest_pass
 from mapgen.cli import main
+from mapgen_trace import convert_trace
 from mapgen_trace import v2 as trace_v2
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "human_trace" / "round_v2.json.gz"
@@ -144,3 +150,83 @@ def test_ingest_status_without_a_bucket_fails_with_one_line(
     monkeypatch.delenv("MAPGEN_TRACE_BUCKET", raising=False)
     assert main(["trace", "ingest-status"]) == 1
     assert "MAPGEN_TRACE_BUCKET" in capsys.readouterr().err
+
+
+def _convert_raising(error: Exception, only: str) -> Any:
+    real = convert_trace
+
+    def convert(source: Path, out: Path) -> list[Path]:
+        if gzip.decompress(source.read_bytes()) == only.encode():
+            raise error
+        return real(source, out)
+
+    return convert
+
+
+@pytest.mark.parametrize("error", [MemoryError("out of memory"), RuntimeError("boom")])
+def test_a_round_that_fails_hard_is_rejected_and_later_rounds_still_convert(
+    bucket: DirectoryStore, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    bucket.write("v2/2026/12/04/aaa.trace.json.gz", gzip.compress(b"poison"))
+    monkeypatch.setattr(trace_ingest, "convert_trace", _convert_raising(error, "poison"))
+    found = ingest_pass(bucket, PREFIX, "reader-1")
+    marker = json.loads(bucket.read("v2/2026/12/04/rejected/aaa.json"))
+    assert type(error).__name__ in marker["error"] or str(error) in marker["error"]
+    assert set(parquet_keys("good")) <= set(bucket.list_keys(""))
+    assert found.ingested == 1
+
+
+def test_the_pass_reports_progress_before_each_round(bucket: DirectoryStore) -> None:
+    calls: list[int] = []
+    ingest_pass(bucket, PREFIX, "reader-1", lambda: calls.append(1))
+    assert len(calls) == 3
+
+
+def test_the_ingest_workflow_sets_a_heartbeat_timeout() -> None:
+    source = inspect.getsource(workflow.IngestTraces)
+    assert "heartbeat_timeout=HEARTBEAT" in source
+
+
+PEAK_RSS_LIMIT_MB = 1024
+BIG_ROUND_COPIES = 2300
+
+_CHILD = """
+import resource, sys
+from pathlib import Path
+from mapgen.build.trace_ingest import DirectoryStore, ingest_pass
+store = DirectoryStore(Path(sys.argv[1]))
+found = ingest_pass(store, "v2/", "reader-1")
+print(found.ingested, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024)
+"""
+
+
+def _big_round(copies: int) -> bytes:
+    rng = random.Random(1)
+    doc = document()
+    for player in doc["players"]:
+        rate = doc["bot_rate_hz"] if player["bot"] else doc["rate_hz"]
+        for life in player["lives"]:
+            rows = [
+                [round(r[0] + rng.random(), 3), round(r[1] + rng.random(), 3), *r[2:]]
+                for _ in range(copies)
+                for r in life["samples"]
+            ]
+            life["samples"] = rows
+            life["end"] = life["start"] + len(rows) / rate
+            life["mags"] = [[life["start"] + i, [30, 30, 30]] for i in range(int(life["end"] - life["start"]))]
+    doc["round_seconds"] = max(life["end"] for p in doc["players"] for life in p["lives"])
+    return packed(doc)
+
+
+def test_a_round_of_the_largest_real_size_converts_within_the_memory_bound(tmp_path: Path) -> None:
+    store = DirectoryStore(tmp_path / "bucket")
+    big = _big_round(BIG_ROUND_COPIES)
+    assert len(big) > 5_500_000
+    store.write(GOOD, big)
+    del big
+    run = subprocess.run(
+        [sys.executable, "-I", "-c", _CHILD, str(store.root)], capture_output=True, text=True, check=True, timeout=600
+    )
+    ingested, peak_mb = (int(x) for x in run.stdout.split())
+    assert ingested == 1
+    assert peak_mb < PEAK_RSS_LIMIT_MB

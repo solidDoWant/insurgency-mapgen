@@ -17,10 +17,11 @@ untouched, and no object expires.
 
 from __future__ import annotations
 
+import gc
 import json
 import os
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Protocol
@@ -212,7 +213,7 @@ def ingest_round(store: ObjectStore, item: Round, reader: str) -> str:
         except UnknownFieldError as error:
             store.write(item.pending_key, _dump({"error": str(error)[:MAX_ERROR_CHARS], "reader": reader}))
             return "pending"
-        except (TraceError, OSError, EOFError, UnicodeError, ValueError) as error:
+        except (TraceError, OSError, EOFError, UnicodeError, ValueError, MemoryError) as error:
             store.write(item.rejected_key, _dump({"error": str(error)[:MAX_ERROR_CHARS], "reader": reader}))
             return "rejected"
         by_part = {path.name.split(".")[-2]: path for path in written}
@@ -221,12 +222,23 @@ def ingest_round(store: ObjectStore, item: Round, reader: str) -> str:
     return "ingested"
 
 
-def ingest_pass(store: ObjectStore, prefix: str, reader: str) -> Counts:
+def ingest_pass(store: ObjectStore, prefix: str, reader: str, progress: Callable[[], None] | None = None) -> Counts:
     """One pass: tries every new round and every round an older reader left pending; the counts afterwards.
 
     A round that is still pending with this reader is left alone, so a second pass does nothing new.
+    Rounds run one at a time and are freed before the next starts. A round that fails in any way the reader
+    does not name is written to ``rejected/`` and the pass goes on. `progress` is called before each round.
     """
     groups = classify(store, prefix, reader)
     for item in groups["new"] + groups["retry"]:
-        ingest_round(store, item, reader)
+        if progress is not None:
+            progress()
+        try:
+            ingest_round(store, item, reader)
+        except Exception as error:  # one bad round must not stop the later ones
+            store.write(
+                item.rejected_key,
+                _dump({"error": f"{type(error).__name__}: {error}"[:MAX_ERROR_CHARS], "reader": reader}),
+            )
+        gc.collect()
     return counts(store, prefix, reader)

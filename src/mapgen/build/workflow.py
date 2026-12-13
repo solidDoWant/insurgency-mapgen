@@ -158,6 +158,7 @@ class IngestTraces:
         result: dict[str, int] = await workflow.execute_activity(
             "ingest_traces",
             start_to_close_timeout=timedelta(minutes=INGEST_MINUTES),
+            heartbeat_timeout=HEARTBEAT,
             retry_policy=RetryPolicy(maximum_attempts=1),
         )
         return result

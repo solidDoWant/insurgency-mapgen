@@ -49,8 +49,19 @@ class IngestActivities:
     async def ingest_traces(self) -> dict[str, int]:
         """One ingest pass; reports the three counts as metrics and returns them."""
         store = store_from_environment(self._environ)
+        # The pass runs in a thread and asks the event loop for a heartbeat before each round, so a lost pod
+        # fails the activity at the heartbeat timeout, not at the long start-to-close timeout.
+        loop = asyncio.get_running_loop()
+
+        def beat() -> None:
+            loop.call_soon_threadsafe(activity.heartbeat)
+
         found = await asyncio.to_thread(
-            ingest_pass, store, prefix_from_environment(self._environ), reader_version(self._environ)
+            ingest_pass,
+            store,
+            prefix_from_environment(self._environ),
+            reader_version(self._environ),
+            beat,
         )
         meter = activity.metric_meter()
         for name in GAUGES:

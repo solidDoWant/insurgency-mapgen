@@ -18,6 +18,8 @@ Set these environment variables on the worker pods in the `insurgency-mapgen` na
 
 When a worker starts with `MAPGEN_TRACE_BUCKET` set, it creates the Temporal schedule `trace-ingest` if it does not exist. The schedule runs the `IngestTraces` workflow every 5 minutes and skips a run if the last one is still running. The workflow runs on the normal task queue. Change the interval in Temporal. A worker never changes an existing schedule.
 
+A pass converts one round at a time and sends a heartbeat before each round. If a worker pod dies, the pass fails after 2 minutes without a heartbeat and the next run starts. A round that runs out of memory or fails in an unexpected way is written to `rejected/` with the error, and the pass goes on with the next round.
+
 ## Metrics and status
 
 Each pass sets the gauges `mapgen_trace_ingested`, `mapgen_trace_pending` and `mapgen_trace_rejected`. They appear when the worker runtime exports Temporal metrics. To read the counts by hand, run `mapgen trace ingest-status` with the same variables.
