@@ -100,6 +100,24 @@ class Level1InputError(Level1TrainError):
     """A configuration, region set or resume request the trainer refuses before it plays; the run did not fail."""
 
 
+def discount_for(horizon_seconds: float, step_seconds: float = DECISION_STEP) -> float:
+    """The per-step discount under which a reward `horizon_seconds` away counts for 1/e: it does not depend on the
+    length of the decision step."""
+    return math.exp(-step_seconds / horizon_seconds)
+
+
+def gae_lambda_for(horizon_seconds: float, gamma: float, step_seconds: float = DECISION_STEP) -> float:
+    """The GAE lambda under which the advantage credit (decaying by gamma x lambda per step) falls to 1/e in
+    `horizon_seconds`. The credit horizon cannot be longer than the discount horizon (lambda is at most 1)."""
+    return min(1.0, math.exp(-step_seconds / horizon_seconds) / gamma)
+
+
+# Sized from the p90 fight length measured on the level-1 regions (`mapgen.sim.level1fights`): the value looks as
+# far ahead as a long fight lasts, so a kill still counts for the hits it spares for the rest of the fight.
+DISCOUNT_HORIZON_SECONDS: Final = 10.0
+ADVANTAGE_HORIZON_SECONDS: Final = 1.7
+
+
 @dataclass(frozen=True)
 class Rewards:
     """The weights of the reward terms (the starting values of the design; a run records them)."""
@@ -135,8 +153,8 @@ class Level1TrainConfig:
     checkpoint_every: int = 2
     ppo_epochs: int = 2
     ppo_learning_rate: float = 3e-4
-    gamma: float = 0.99
-    gae_lambda: float = 0.95
+    gamma: float = discount_for(DISCOUNT_HORIZON_SECONDS)
+    gae_lambda: float = gae_lambda_for(ADVANTAGE_HORIZON_SECONDS, discount_for(DISCOUNT_HORIZON_SECONDS))
     clip: float = 0.2
     value_coefficient: float = 0.5
     entropy_coefficient: float = 0.01
