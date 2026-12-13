@@ -155,6 +155,10 @@ class Level1Config:
     # that replace the scripted skills' intents for the learners, and a learner's gun reloads only when asked.
     # Off: `Action.orders` is None and nothing changes.
     heads: bool = False
+    # The team-count switch: the observation gets the alive count of each team (`Observation.own_alive_count`, read
+    # off the scoreboard, and `enemy_alive_count`, read off the kill feed, so `CHANNELS.kill_feed_delay` late).
+    # Off: both are None and nothing changes.
+    team_counts: bool = False
 
     def __post_init__(self) -> None:
         if self.learners < 1 or self.opponents_count < 1 or self.rounds < 1:
@@ -342,6 +346,11 @@ class Observation(NamedTuple):
     area_offset: Any = None
     skill_intent: Any = None
     skill_aim_slot: Any = None
+    # With `Level1Config.team_counts` (else None), R x L: how many players of the learner's team are alive now (the
+    # scoreboard, itself included) and how many of the enemy team were alive `CHANNELS.kill_feed_delay` ago (the
+    # kill feed: a kill shows late and nothing shows a live enemy count).
+    own_alive_count: Any = None
+    enemy_alive_count: Any = None
 
 
 class _Snapshot(NamedTuple):
@@ -407,6 +416,8 @@ class TeamChannels(NamedTuple):
     ally_position: Any
     ally_alive: Any
     ally_sees_enemy: Any
+    own_alive_count: Any = None
+    enemy_alive_count: Any = None
 
 
 class MapKnowledge(NamedTuple):
@@ -463,6 +474,8 @@ def observe(knowledge: Knowledge) -> Observation:
         ally_position=team.ally_position,
         ally_alive=team.ally_alive,
         ally_sees_enemy=team.ally_sees_enemy,
+        own_alive_count=team.own_alive_count,
+        enemy_alive_count=team.enemy_alive_count,
         ally_mask=known.ally_mask,
         enemy_position=memory.enemy_position,
         enemy_seen_ago=memory.enemy_seen_ago,
@@ -843,6 +856,7 @@ class Level1Env:
                 capture_progress=jnp.zeros(rounds, jnp.float32),
                 ally_alive=jnp.asarray(np.broadcast_to(alive[:, None, :], ally.shape) & ally),
                 **self._team_reading(team, players, alive, position, ally),
+                **(self._count_reading(players, alive, opponents) if self.config.team_counts else {}),
             ),
             map=MapKnowledge(
                 time=jnp.full(rounds, self.time, jnp.float32),
@@ -866,7 +880,9 @@ class Level1Env:
         self._history.append(
             _Snapshot(tick, np.asarray(state["alive"]).copy(), np.asarray(state["positions"]).copy(), sees)
         )
-        reach = max(CHANNELS.position_period + CHANNELS.position_delay, CHANNELS.sighting_delay)
+        reach = max(
+            CHANNELS.position_period + CHANNELS.position_delay, CHANNELS.sighting_delay, CHANNELS.kill_feed_delay
+        )
         keep = tick - round((reach + 1.0) / TICK)
         self._history = [h for h in self._history if h.tick >= keep or h is self._history[-1]]
 
@@ -902,6 +918,20 @@ class Level1Env:
         return {
             "ally_position": jnp.asarray(relative),
             "ally_sees_enemy": jnp.asarray(sees_enemy),
+        }
+
+    def _count_reading(
+        self, players: np.ndarray[Any, Any], alive: np.ndarray[Any, Any], opponents: np.ndarray[Any, Any]
+    ) -> dict[str, Any]:
+        """The alive counts of the two teams: the own team live (the scoreboard), the enemy team as the kill feed
+        showed it `kill_feed_delay` ago."""
+        told = self._snapshot_at(int(self.batch.tick) - round(CHANNELS.kill_feed_delay / TICK)) or self._history[0]
+        shape = alive.shape
+        own = np.broadcast_to(alive.sum(axis=-1, keepdims=True), shape)
+        enemy = np.broadcast_to(told.alive[:, opponents].sum(axis=-1, keepdims=True), shape)
+        return {
+            "own_alive_count": jnp.asarray(own.astype(np.float32)),
+            "enemy_alive_count": jnp.asarray(enemy.astype(np.float32)),
         }
 
     def _event_reading(self, team: int, order: Any) -> dict[str, Any]:
