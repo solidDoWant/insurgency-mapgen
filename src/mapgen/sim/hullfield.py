@@ -158,7 +158,7 @@ def _is_wall(tri: npt.NDArray[np.float64], nz: npt.NDArray[np.float64]) -> npt.N
 
 def _grid(box: npt.NDArray[np.float64], cell: float) -> tuple[npt.NDArray[np.float64], int, int]:
     corner = np.floor(np.asarray(box[:2], np.float64)) - 0.5
-    return corner, int(np.ceil((box[2] - corner[0]) / cell)) + 1, int(np.ceil((box[3] - corner[1]) / cell))
+    return corner, int(np.ceil((box[2] - corner[0]) / cell)) + 1, int(np.ceil((box[3] - corner[1]) / cell)) + 1
 
 
 def tile_hits(mesh: CollisionMesh | MeshTriangles, box: npt.NDArray[np.float64], cell: float = CELL) -> TileHits:
@@ -332,7 +332,7 @@ def _vertical_hits(
     thin_margin = np.maximum(cell - spans, 0.0) / 2
     margin = np.where(flat[:, None], thin_margin, 0.0)
     thin_face = flat & (spans.min(axis=1) < cell)
-    lo = np.floor((low - margin - box[:2]) / cell).astype(np.int64)
+    lo = np.floor((low - margin - box[:2]) / cell).astype(np.int64) + 1
     hi = np.floor((high + margin - box[:2]) / cell).astype(np.int64)
     lo, hi = np.maximum(lo - 1, 0), np.minimum(hi, [nx - 1, ny - 1])
     counts = np.maximum(hi[:, 0] - lo[:, 0] + 1, 0) * np.maximum(hi[:, 1] - lo[:, 1] + 1, 0)
@@ -667,8 +667,8 @@ def _fits(grid: tuple[Any, ...], z: Any, xy: Any, height: Any, rise: Any) -> tup
     heights)."""
     floors, free, origin = grid[:3]
     nx, ny = _extent(floors)
-    span = round(2 * HULL_HALF_WIDTH / CELL)
-    base = jnp.floor((xy - HULL_HALF_WIDTH - origin[:2]) / CELL).astype(jnp.int32)
+    span = round(2 * HULL_HALF_WIDTH / CELL) + 1
+    base = jnp.floor((xy - HULL_HALF_WIDTH - origin[:2]) / CELL).astype(jnp.int32) + 1
     ii = base[0] + jnp.arange(span)
     jj = base[1] + jnp.arange(span)
     inside = ((ii >= 0) & (ii < nx))[:, None] & ((jj >= 0) & (jj < ny))[None, :]
@@ -970,7 +970,7 @@ def hull_sights(grid: tuple[Any, ...], eye: Any, ends: Any) -> jax.Array:
     nx, ny = _extent(floors)
     # No line inside the field is longer than its diagonal, so that many samples put one in every cell it
     # crosses, as the field has no finer detail: a thin wall of the field is never stepped over.
-    samples = math.ceil(math.hypot(nx, ny))
+    samples = math.ceil(math.hypot(nx, ny)) + 1
     t = (jnp.arange(samples, dtype=jnp.float32) + 1.0) / (samples + 1.0)
     points = eye[:2] + (ends[0, :2] - eye[:2]) * t[:, None]
     cell = jnp.round((points - origin[:2]) / CELL).astype(jnp.int32)
