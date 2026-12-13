@@ -159,8 +159,8 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   ``mapgen.build.measure_cache``.
 - ``cache_health``: the median health of a fresh weapon cache, null without a cache line.
 - ``pickup_aim``: for each dropped item, kind of try (``aim``, ``edge``, ``past``, ``wall`` or ``second``),
-  distance and view offset (yaw, pitch) of an off-aim use press, the tries and which item the puppet picked
-  up; see ``mapgen.build.measure_pickup_aim``.
+  distance and view offset (yaw, pitch) of an off-aim use press, the angle between the view and the item,
+  the tries and which item the puppet picked up; see ``mapgen.build.measure_pickup_aim``.
 - ``suppression``: for each weapon, path (``open``, or ``wall`` when the bullet went through a wall first) and
   miss distance of a bullet that passed a target puppet, the median rise of the target's suppression level;
   ``suppression_decay``: the median seconds before the level starts to fall and its fall per second, null

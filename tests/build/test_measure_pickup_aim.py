@@ -27,9 +27,33 @@ def _format() -> str:
     return str(formats[0])
 
 
-def _line(kind: str, distance: float, view: tuple[float, float], blocked: int, picked: str) -> str:
+def _line(
+    kind: str,
+    distance: float,
+    view: tuple[float, float],
+    blocked: int,
+    picked: str,
+    *,
+    angles: tuple[float, float, float] = (-60.0, 0.0, -1.0),
+) -> str:
+    """A line in the plugin's format; ``angles`` is the base pitch, the angle off the item and the angle off
+    the second item (-1 without one)."""
     yaw, pitch = view
-    return PREFIX + _format() % ("fixture_measure", 7, "weapon_m4a1", kind, distance, yaw, pitch, blocked, picked)
+    base_pitch, angle, second_angle = angles
+    return PREFIX + _format() % (
+        "fixture_measure",
+        7,
+        "weapon_m4a1",
+        kind,
+        distance,
+        base_pitch,
+        yaw,
+        pitch,
+        angle,
+        second_angle,
+        blocked,
+        picked,
+    )
 
 
 def _rows(lines: list[str]) -> list[dict[str, object]]:
@@ -47,7 +71,9 @@ def _floats(name: str) -> list[float]:
 def _plugin_lines() -> list[str]:
     return [
         *(_line("aim", 32.0, (0.0, 0.0), -1, "item") for _ in range(3)),
-        *(_line("aim", 32.0, (90.0, 0.0), -1, "none") for _ in range(3)),
+        _line("aim", 32.0, (90.0, 0.0), -1, "none", angles=(-62.0, 39.0, -1.0)),
+        _line("aim", 32.0, (90.0, 0.0), -1, "none", angles=(-62.0, 39.4, -1.0)),
+        _line("aim", 32.0, (90.0, 0.0), -1, "none", angles=(-61.0, 39.2, -1.0)),
         _line("aim", 64.0, (0.0, -10.0), -1, "item"),
         _line("aim", 64.0, (0.0, -10.0), -1, "none"),
         _line("edge", 32.0, (3.1, 0.0), -1, "item"),
@@ -56,7 +82,7 @@ def _plugin_lines() -> list[str]:
         _line("past", 32.0, (5.0, 0.0), -1, "none"),
         _line("wall", 32.0, (0.0, 0.0), 1, "none"),
         _line("wall", 32.0, (0.0, 0.0), 1, "item"),
-        _line("second", 64.0, (0.0, 0.0), -1, "second"),
+        _line("second", 64.0, (0.0, 0.0), -1, "second", angles=(-40.0, 0.5, 0.25)),
     ]
 
 
@@ -76,6 +102,15 @@ def test_the_plugin_s_off_aim_lines_read_as_one_row_per_try_and_view() -> None:
     ]
     assert {r["weapon"] for r in rows} == {"weapon_m4a1"}
     assert [r["blocked"] for r in rows] == [None, None, None, None, None, None, "yes"]
+    assert [(r["base_pitch"], r["angle"], r["second_angle"]) for r in rows] == [
+        (-60.0, 0.0, None),
+        (-62.0, 39.2, None),
+        (-60.0, 0.0, None),
+        (-60.0, 0.0, None),
+        (-60.0, 0.0, None),
+        (-40.0, 0.5, 0.25),
+        (-60.0, 0.0, None),
+    ]
 
 
 def test_the_off_aim_rows_are_the_same_bytes_in_any_line_order() -> None:
@@ -83,6 +118,36 @@ def test_the_off_aim_rows_are_the_same_bytes_in_any_line_order() -> None:
     first = to_json(read_measurements(lines, CLASSES))
     assert to_json(read_measurements(list(reversed(lines)), CLASSES)) == first
     assert to_json(read_measurements(lines, CLASSES)) == first
+
+
+def test_a_view_pitch_past_the_clamp_stops_the_read_and_one_at_it_reads() -> None:
+    # Down 45 from a line 62 below the eye is 107 down, which the plugin clamps to 89: an offset of -27.
+    at_clamp = _line("aim", 32.0, (0.0, -27.0), -1, "none", angles=(-62.0, 27.0, -1.0))
+    assert _rows([at_clamp])[0]["pitch"] == -27.0
+    with pytest.raises(MeasureError):
+        read_measurements([_line("aim", 32.0, (0.0, -45.0), -1, "none", angles=(-62.0, 45.0, -1.0))], CLASSES)
+    with pytest.raises(MeasureError):
+        read_measurements([_line("aim", 32.0, (0.0, -27.1), -1, "none", angles=(-62.0, 27.1, -1.0))], CLASSES)
+
+
+@pytest.mark.parametrize(
+    "angles",
+    [
+        ("second", (-40.0, 0.0, -1.0)),
+        ("aim", (-40.0, 0.0, 0.0)),
+        ("aim", (-40.0, 180.5, -1.0)),
+        ("aim", (-40.0, -0.5, -1.0)),
+        ("aim", (-90.5, 0.0, -1.0)),
+        ("second", (-40.0, 0.0, 180.5)),
+    ],
+)
+def test_an_off_aim_line_with_a_bad_angle_stops_the_read(
+    angles: tuple[str, tuple[float, float, float]],
+) -> None:
+    kind, values = angles
+    picked = "second" if kind == "second" else "item"
+    with pytest.raises(MeasureError):
+        read_measurements([_line(kind, 32.0, (0.0, 0.0), -1, picked, angles=values)], CLASSES)
 
 
 @pytest.mark.parametrize(
@@ -128,3 +193,17 @@ def test_the_plugin_plans_the_off_aim_distances_offsets_and_kinds_the_reader_nam
     # Each yaw offset, each pitch offset but 0 both ways, and the edge, past, wall and second-item tries.
     assert "#define PICKUP_AIM_PER_DISTANCE 29" in _pickup_source()
     assert "#define MEASURE_PICKUP_AIM_TRIES 3" in _pickup_source()
+
+
+def test_the_plugin_clamps_the_view_freezes_the_second_item_and_fails_an_open_wall() -> None:
+    source = _pickup_source()
+    assert "#define PICKUP_AIM_PITCH_LIMIT 89.0" in source
+    # The puppet's body box reaches 16 units from its origin; the wall stands clear of it.
+    ahead = re.search(r"#define PICKUP_AIM_WALL_AHEAD ([\d.]+)", source)
+    assert ahead is not None
+    assert float(ahead.group(1)) >= 17.0
+    assert 'MeasureFail(client, "wall_open")' in source
+    second = re.search(r"bool PickupAimSecond\(.*?\n\}", source, re.S)
+    assert second is not None
+    assert "MOVETYPE_NONE" in second.group(0)
+    assert '"DisableMotion"' in second.group(0)
