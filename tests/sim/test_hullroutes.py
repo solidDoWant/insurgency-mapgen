@@ -984,9 +984,10 @@ def test_regions_whose_longest_links_differ_a_little_share_one_compiled_walk() -
     short, long = 5.0 * hullfield.STRIDE, 7.0 * hullfield.STRIDE
     assert raw(short) != raw(long)
     assert (raw(short) - 1).bit_length() == (raw(long) - 1).bit_length()
-    hullroutes._walk_links.clear_cache()
-    before = hullroutes._walk_links._cache_size()
+    walk: Any = hullroutes._walk_links
+    walk.clear_cache()
+    before = walk._cache_size()
     for length in (short, long):
         centers = np.array([[0.0, 0.0, 0.0], [length, 0.0, 0.0]], np.float32)
         assert hullroutes.passable_links(grid, centers, [(0, 1), (1, 0)]).tolist() == [True, True]
-    assert hullroutes._walk_links._cache_size() - before == 1
+    assert walk._cache_size() - before == 1
