@@ -20,6 +20,7 @@ import pytest
 
 from mapgen.sim import aimexam, grenadeenv, level0env, positionalexam
 from mapgen.sim.aimstage import AimEnvironment
+from mapgen.sim.curriculum import AIM_SKILL_SMOOTHING
 from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, MAX_COOK, Action
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, IntentArrays, idle_intents
 from mapgen.sim.level0env import TARGET, Level0Config, Observation, scores, scripted_policy, walking_policy
@@ -27,7 +28,7 @@ from mapgen.sim.level0exam import exam_config
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.positionalstage import PositionalEnvironment
 from mapgen.sim.shootstage import MoveAndShootEnvironment, shooting_gun
-from mapgen.sim.trainer import AIM_SKILL_SMOOTHING, TrainConfig, _aim_stats, next_skill, skill_scaled_miss_cost
+from mapgen.sim.trainer import TrainConfig, _aim_stats, next_skill, skill_scaled_miss_cost
 from tests.sim.test_grenadeexam import FLOOR, WALL, _config
 
 Policy = Callable[[Observation, jax.Array], IntentArrays]
