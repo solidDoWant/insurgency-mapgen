@@ -2215,17 +2215,15 @@ def reset_counted(
     # episodes kept, not on every draw.
     defer_ring = setup is None and custom_valid is None and config.rays > 0
     draws = SETUP_ATTEMPTS
-    state: Level0State | None = None
-    fell = jnp.zeros(config.batch, jnp.bool_)
     buckets = _buckets(key, config)
     kind_draws = _kind_draws(key, config.batch)
-    ok = jnp.zeros(config.batch, jnp.bool_)
-    kept = jnp.zeros(maps, jnp.int32)
-    rejected = jnp.zeros(maps, jnp.int32)
-    near = jnp.zeros(maps, jnp.int32)
-    for attempt, split_key in enumerate(jax.random.split(key, draws)):
+    split_keys = jax.random.split(key, draws)
+
+    def attempt_at(
+        attempt: jax.Array | int, carry: tuple[Any, ...] | None
+    ) -> tuple[Level0State, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
         # The first draw uses `key` itself, so an episode that is valid at once is the one a single draw gives.
-        k = key if attempt == 0 else split_key
+        k = key if carry is None else split_keys[attempt]
         drawn, drawn_fell = _draw(
             k, config, buckets, whole_ring=not defer_ring, tables=tables, kind_draws=kind_draws, knob_ranges=knob_ranges
         )
@@ -2236,19 +2234,37 @@ def reset_counted(
         if setup is not None:
             drawn = setup(drawn, jax.random.fold_in(k, 1))
         good = valid(drawn) & walks
+        if carry is None:
+            ok0 = jnp.zeros(config.batch, jnp.bool_)
+            zeros = jnp.zeros(maps, jnp.int32)
+            pending = ~ok0
+            kept = zeros.at[drawn.map_id].add((pending & good).astype(jnp.int32))
+            rejected = zeros.at[drawn.map_id].add((pending & ~good).astype(jnp.int32))
+            near = zeros.at[drawn.map_id].add((pending & ~apart).astype(jnp.int32))
+            return drawn, drawn_fell, ok0 | good, kept, rejected, near
+        state, fell, ok, kept, rejected, near = carry
         pending = ~ok
-        last = attempt == draws - 1
-        take = pending if (state is None or last) else pending & good
-        state = drawn if state is None else _choose(take, drawn, state)
-        fell = drawn_fell if attempt == 0 else jnp.where(take, drawn_fell, fell)
+        take = pending & ((attempt == draws - 1) | good)
+        state = _choose(take, drawn, state)
+        fell = jnp.where(take, drawn_fell, fell)
         kept = kept.at[drawn.map_id].add((pending & good).astype(jnp.int32))
         rejected = rejected.at[drawn.map_id].add((pending & ~good).astype(jnp.int32))
         near = near.at[drawn.map_id].add((pending & ~apart).astype(jnp.int32))
-        ok = ok | good
-        # Under `jit` the draws are all taken; eagerly, stop at the first draw that made every episode valid.
-        if not isinstance(ok, jax.core.Tracer) and bool(ok.all()):
-            break
-    assert state is not None
+        return state, fell, ok | good, kept, rejected, near
+
+    # One loop body serves every later draw, so the compiled program holds one draw's buffers, not one per draw.
+    # It stops at the first draw that made every episode valid: the draws after it would take nothing.
+    first = attempt_at(0, None)
+
+    def more(carry: tuple[Any, ...]) -> jax.Array:
+        more_draws: jax.Array = (carry[0] < draws) & ~carry[3].all()
+        return more_draws
+
+    def advance(carry: tuple[Any, ...]) -> tuple[Any, ...]:
+        attempt, *rest = carry
+        return (attempt + 1, *attempt_at(attempt, tuple(rest)))
+
+    _, state, fell, ok, kept, rejected, near = jax.lax.while_loop(more, advance, (jnp.int32(1), *first))
     if defer_ring:
         state = jax.vmap(lambda e: _sweep(e, True), in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES)(state)
     unmet = jnp.zeros(maps, jnp.int32).at[state.map_id].add((~ok).astype(jnp.int32))
