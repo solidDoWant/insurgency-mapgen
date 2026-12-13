@@ -7,8 +7,8 @@ run (out of memory). Run it on the GPU host, one batch size at a time is fine:
 
     ./scripts/agents/run-capped.sh uv run --locked python scripts/nav-group-step-bench.py --batch 1024,16384
 
-The form is chosen through `level0env.NAV_GROUP`, which the step reads when it is traced: the group size for
-the grouped form, the batch size for the full `vmap`.
+Each path is forced through `level0env.NAV_BUDGET_BYTES`, which the step reads when it is traced, and the line
+says which one ran (`path`).
 """
 
 from __future__ import annotations
@@ -29,10 +29,16 @@ def _peak_bytes() -> int | None:
     return None if not stats else int(stats.get("peak_bytes_in_use", 0))
 
 
-def _measure(batch: int, group: int, repeats: int) -> dict[str, object]:
-    level0env.NAV_GROUP = group
-    jax.clear_caches()  # the step is traced once per program: a kept trace would ignore the new group size
-    result: dict[str, object] = {"batch": batch, "nav_group": group, "device": jax.devices()[0].platform}
+def _measure(batch: int, grouped: bool, repeats: int) -> dict[str, object]:
+    # The step reads the budget when it is traced: 1 byte forces the grouped read, an unreachable one forces the full.
+    level0env.NAV_BUDGET_BYTES = 1 if grouped else 2**62
+    jax.clear_caches()  # the step is traced once per program: a kept trace would ignore the new budget
+    result: dict[str, object] = {
+        "batch": batch,
+        "path": "grouped" if grouped else "full",
+        "nav_group": level0env.NAV_GROUP,
+        "device": jax.devices()[0].platform,
+    }
     try:
         config = Level0Config(batch=batch, episode_seconds=2.0, min_areas=256, min_degree=21)
         state, obs = level0env.reset(jax.random.key(0), config)
@@ -55,11 +61,11 @@ def main() -> None:
     parser.add_argument("--batch", default="1024,16384", help="comma-separated batch sizes")
     parser.add_argument("--repeats", type=int, default=20)
     args = parser.parse_args()
-    grouped = level0env.NAV_GROUP
+    budget = level0env.NAV_BUDGET_BYTES
     for batch in (int(b) for b in args.batch.split(",")):
-        for group in (grouped, batch):
-            print(json.dumps(_measure(batch, group, args.repeats), sort_keys=True), flush=True)
-    level0env.NAV_GROUP = grouped
+        for grouped in (True, False):
+            print(json.dumps(_measure(batch, grouped, args.repeats), sort_keys=True), flush=True)
+    level0env.NAV_BUDGET_BYTES = budget
 
 
 if __name__ == "__main__":
