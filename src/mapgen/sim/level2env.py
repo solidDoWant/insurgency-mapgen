@@ -1056,9 +1056,10 @@ class Level2Env:
         state = self.batch.state
         alive, done = np.asarray(state["alive"]).copy(), np.asarray(state["stages_done"]).copy()
         counter = np.asarray(state["counterattack"]).copy()
+        respawns = np.asarray(state["respawns"]).copy()
         self.batch.step()
         self._snapshot()
-        self.score_outcomes(alive, done, counter)
+        self.score_outcomes(alive, done, counter, respawns)
 
     def _give_due_orders(self) -> None:
         """Give the orders whose latency has passed."""
@@ -1068,12 +1069,19 @@ class Level2Env:
                 self.set_orders(orders, decision=decision, side=name)
 
     def score_outcomes(
-        self, alive: np.ndarray[Any, Any], done: np.ndarray[Any, Any], counter: np.ndarray[Any, Any] | None = None
+        self,
+        alive: np.ndarray[Any, Any],
+        done: np.ndarray[Any, Any],
+        counter: np.ndarray[Any, Any] | None = None,
+        respawns: np.ndarray[Any, Any] | None = None,
     ) -> None:
-        """Add the reward of what changed since `alive` (R x A), `done` (stages taken, R) and `counter` (a
-        counterattack was on, R) were read."""
+        """Add the reward of what changed since `alive` (R x A), `done` (stages taken, R), `counter` (a
+        counterattack was on, R) and `respawns` (each agent's respawn count, R x A) were read. With `respawns`, an
+        agent a respawn wave put back on its feet in the same tick still counts as dead."""
         state = self.batch.state
         died = alive & ~np.asarray(state["alive"])
+        if respawns is not None:
+            died = alive & (~np.asarray(state["alive"]) | (np.asarray(state["respawns"]) > respawns))
         attackers = self.batch.team == self.attack_team
         taken = died[:, ~attackers].sum(axis=1)
         lost = died[:, attackers].sum(axis=1)

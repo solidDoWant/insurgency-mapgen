@@ -495,3 +495,29 @@ def test_a_moved_bot_changes_the_observation_only_through_a_report() -> None:
     a, b = quiet.observation(), moved.observation()
     for name in ("position", "area"):
         assert np.asarray(getattr(a, name)).tobytes() == np.asarray(getattr(b, name)).tobytes()
+
+
+def test_a_death_that_a_wave_undoes_in_the_same_tick_is_rewarded() -> None:
+    clear_loop_cache()
+    plain = Level2Env(_sim(), CONFIG, 4)
+    plain.tick()
+    clear_loop_cache()
+    env = Level2Env(_sim(), CONFIG, 4)
+    victim = int(np.flatnonzero(env.batch.team != env.attack_team)[0])
+    real = env.rules.tick
+    done: list[bool] = []
+
+    def tick(batch: Any, core: Any, own: Any, **kw: Any) -> Any:
+        core, own = real(batch, core, own, **kw)
+        if not done:
+            done.append(True)
+            # The defender died and a wave put it back on its feet in the same tick.
+            core = {**core, "respawns": core["respawns"].at[victim].add(1)}
+        return core, own
+
+    env.rules.tick = tick  # type: ignore[method-assign]
+    env.tick()
+    assert done
+    assert np.asarray(env.batch.state["alive"])[:, victim].all()
+    assert env._reward[0] - plain._reward[0] == pytest.approx([CONFIG.reward.life] * 2)
+    clear_loop_cache()

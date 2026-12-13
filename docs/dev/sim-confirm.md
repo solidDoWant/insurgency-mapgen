@@ -34,7 +34,7 @@ For each strategy, the report holds the engine result and the simulator result: 
 | `seconds_per_objective` | the times differ by more than half of the engine time, or only one side has one |
 | `kill_locations` | the earth mover's distance of the kill cells is more than 512 units, or only one side has kills |
 
-The tolerances are in `confirmation.json`. The file has a schema version, and the same inputs give the same bytes.
+The tolerances are in `confirmation.json`. The file has a schema version (2: the simulator's kill log counts a death that a respawn wave undoes in the same tick), and the same inputs give the same bytes.
 
 ## Calibration
 

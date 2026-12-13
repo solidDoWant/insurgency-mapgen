@@ -41,7 +41,7 @@ from mapgen_trace.record import SAMPLE_SECONDS, RoundRecord
 
 PLAN_SCHEMA: Final = "sim-confirmation-plan"
 REPORT_SCHEMA: Final = "sim-confirmation"
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 DEFAULT_COUNT: Final = 3
 MAX_COUNT: Final = 16
 SIM_ROUNDS: Final = 100

@@ -44,7 +44,7 @@ from mapgen.sim.jaxstock import stock_policies
 from mapgen_trace.record import SAMPLE_SECONDS
 
 SCHEMA_NAME: Final = "sim-engine-comparison"
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 NEAR_OBJECTIVE: Final = 800.0
 # An attacker that moved less than this between two samples (5 s apart) counts as standing still.
 STILL_UNITS: Final = 25.0
