@@ -56,8 +56,8 @@ class RoundStats:
 
     players: int = 0
     cells: Counter[tuple[int, int]] = field(default_factory=Counter)  # seconds of presence, by cell
-    speed: npt.NDArray[np.int64] = field(default_factory=lambda: np.zeros(SPEED_BINS + 1, dtype=np.int64))
-    ratios: dict[str, list[float]] = field(default_factory=lambda: {name: [0.0, 0.0] for name in RATIOS})
+    speed: npt.NDArray[np.float64] = field(default_factory=lambda: np.zeros(SPEED_BINS + 1))
+    ratios: dict[str, list[float]] = field(default_factory=lambda: {name: [0.0, 0.0, 0.0] for name in RATIOS})
     lists: dict[str, list[float]] = field(default_factory=lambda: {name: [] for name in LISTS})
 
 
@@ -69,21 +69,41 @@ def _life_at(player: Player, t: float) -> Life | None:
     return next((life for life in player.lives if life.start <= t <= life.end and life.samples), None)
 
 
-def _zone_seconds(trace: HumanTrace) -> dict[str, float]:
-    """Seconds each player spent in the active objective's zone, from the enter and leave events."""
+def _life_end(player: Player, t: float) -> float | None:
+    """The end of the life that holds time `t`."""
+    return next((life.end for life in player.lives if life.start <= t <= life.end), None)
+
+
+def _zone_seconds(trace: HumanTrace, zero: float) -> dict[str, float]:
+    """Seconds each player spent in the active objective's zone, from the enter and leave events.
+
+    A zone_leave is not written when a player dies inside, so an open interval ends at the end of the life
+    that holds its enter time; a later life's zone_enter starts a new interval.
+    """
+    by_id = {p.id: p for p in trace.players}
     inside: dict[str, float] = {}
     total: dict[str, float] = {}
+
+    def close(who: str, at: float) -> None:
+        since = inside.pop(who)
+        end = _life_end(by_id[who], since)
+        stop = at if end is None else min(at, end)
+        total[who] = total.get(who, 0.0) + max(stop - max(since, zero), 0.0)
+
     for event in trace.events:
         if event.player is None:
             continue
         if event.type == "zone_enter":
-            inside.setdefault(event.player, event.t)
+            if event.player in inside:
+                end = _life_end(by_id[event.player], inside[event.player])
+                if end is None or end >= event.t:
+                    continue
+                close(event.player, end)
+            inside[event.player] = event.t
         elif event.type == "zone_leave" and event.player in inside:
-            total[event.player] = total.get(event.player, 0.0) + event.t - inside.pop(event.player)
-    # A zone_leave is not written when a player dies inside, so an open interval ends with the player's last life.
-    last = {p.id: max((life.end for life in p.lives), default=0.0) for p in trace.players}
-    for who, since in inside.items():
-        total[who] = total.get(who, 0.0) + max(last[who] - since, 0.0)
+            close(event.player, event.t)
+    for who in sorted(inside):
+        close(who, trace.round_seconds)
     return total
 
 
@@ -93,7 +113,7 @@ def round_stats(trace: HumanTrace, group_of: Mapping[bool, str]) -> dict[str, Ro
     play = max(trace.round_seconds - zero, 1e-9)
     groups: dict[str, RoundStats] = {}
     by_id = {p.id: p for p in trace.players}
-    zone = _zone_seconds(trace)
+    zone = _zone_seconds(trace, zero)
     for player in trace.players:
         stats = groups.setdefault(group_of[player.bot], RoundStats())
         stats.players += 1
@@ -102,26 +122,35 @@ def round_stats(trace: HumanTrace, group_of: Mapping[bool, str]) -> dict[str, Ro
             alive += max(life.end - max(life.start, zero), 0.0)
             if life.died and life.end > zero:
                 stats.lists["life_seconds"].append(life.end - max(life.start, zero))
-            for s in life.samples:
-                stats.cells[(math.floor(s.x / CELL), math.floor(s.y / CELL))] += 1
+            weight = 1.0 / _rate(trace, player) if life.samples else 0.0
+            for i, s in enumerate(life.samples):
+                if life.start + i * weight < zero:
+                    continue
+                stats.cells[(math.floor(s.x / CELL), math.floor(s.y / CELL))] += weight
                 speed = math.hypot(s.vx, s.vy)
-                stats.speed[min(int(speed / SPEED_BIN), SPEED_BINS)] += 1
-                stats.ratios["sprint_share"][0] += s.sprint
-                stats.ratios["crouch_share"][0] += s.stance == CROUCH_STANCE
-                stats.ratios["hold_share"][0] += speed <= HOLD_SPEED
+                stats.speed[min(int(speed / SPEED_BIN), SPEED_BINS)] += weight
+                stats.ratios["sprint_share"][0] += s.sprint * weight
+                stats.ratios["crouch_share"][0] += (s.stance == CROUCH_STANCE) * weight
+                stats.ratios["hold_share"][0] += (speed <= HOLD_SPEED) * weight
                 for name in ("sprint_share", "crouch_share", "hold_share"):
-                    stats.ratios[name][1] += 1
+                    stats.ratios[name][1] += weight
+                    stats.ratios[name][2] += 1
         stats.ratios["alive_share"][0] += alive
         stats.ratios["alive_share"][1] += play
+        stats.ratios["alive_share"][2] += 1
         stats.ratios["zone_share"][0] += zone.get(player.id, 0.0)
         stats.ratios["zone_share"][1] += alive
+        stats.ratios["zone_share"][2] += 1
     for event in trace.events:
         if event.type == "shot" and event.player in by_id:
             groups[group_of[by_id[event.player].bot]].ratios["shots_per_kill"][0] += 1
         elif event.type == "kill" and event.attacker in by_id and event.victim in by_id:
+            if event.attacker == event.victim:
+                continue
             attacker, victim = by_id[event.attacker], by_id[event.victim]
             stats = groups[group_of[attacker.bot]]
             stats.ratios["shots_per_kill"][1] += 1
+            stats.ratios["shots_per_kill"][2] += 1
             a_life, v_life = _life_at(attacker, event.t), _life_at(victim, event.t)
             if a_life and v_life:
                 a = a_life.samples[
@@ -194,8 +223,9 @@ def _group_report(rounds: Sequence[RoundStats]) -> dict[str, object]:
     for name in RATIOS:
         nums = np.array([r.ratios[name][0] for r in rounds])
         dens = np.array([r.ratios[name][1] for r in rounds])
+        counts = np.array([r.ratios[name][2] for r in rounds])
         boots = np.array([_ratio(nums[p], dens[p]) for p in picks])
-        metrics[name] = {"value": _number(_ratio(nums, dens)), "band": _band(boots), "samples": int(dens.sum())}
+        metrics[name] = {"value": _number(_ratio(nums, dens)), "band": _band(boots), "samples": int(counts.sum())}
     for name in LISTS:
         per_round = [np.array(r.lists[name]) for r in rounds]
         every = np.concatenate(per_round) if per_round else np.array([])
@@ -212,8 +242,8 @@ def _group_report(rounds: Sequence[RoundStats]) -> dict[str, object]:
     metrics["speed"] = {
         "median": _number(_speed_median(hist.sum(axis=0))),
         "band": _band(boots),
-        "samples": int(hist.sum()),
-        "histogram": [int(v) for v in hist.sum(axis=0)],
+        "samples": int(sum(r.ratios["hold_share"][2] for r in rounds)),
+        "histogram": [round(float(v), 6) for v in hist.sum(axis=0)],
     }
     seconds: Counter[tuple[int, int]] = Counter()
     for r in rounds:
@@ -222,7 +252,7 @@ def _group_report(rounds: Sequence[RoundStats]) -> dict[str, object]:
         "rounds": n,
         "players": sum(r.players for r in rounds),
         "metrics": metrics,
-        "occupancy": [[x, y, c] for (x, y), c in sorted(seconds.items())],
+        "occupancy": [[x, y, round(c, 6)] for (x, y), c in sorted(seconds.items())],
     }
 
 
@@ -230,7 +260,7 @@ def _median(values: npt.NDArray[np.float64]) -> float:
     return float(np.median(values)) if len(values) else math.nan
 
 
-def overlap(a: Iterable[Sequence[int]], b: Iterable[Sequence[int]]) -> float | None:
+def overlap(a: Iterable[Sequence[float]], b: Iterable[Sequence[float]]) -> float | None:
     """Shared share of two occupancy maps: 1 for the same, 0 for no cell in common."""
     p = {(x, y): c for x, y, c in a}
     q = {(x, y): c for x, y, c in b}

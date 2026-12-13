@@ -309,6 +309,8 @@ A pending round is tried again when the reader changes, that is, after each buil
 - **Engagements:** the 3D distance at a kill, and shots per kill (shots fired by a group divided by its kills).
 - **Movement:** median horizontal speed, and the share of samples that sprint, crouch or hold (speed at or below 10 units per second).
 
+Every figure counts from the `round_start` event and weighs each sample by the seconds it covers (one over its rate), so 16 Hz and 8 Hz players count the same per second. A zone interval ends at the end of the life that holds its start. A kill of a player by themselves is not an engagement.
+
 The groups are `human` and `bots` (the players of the traces, split by the `bot` flag). `--compare LABEL=FOLDER` adds the traces of another source, such as simulator or trained-bot runs written in this format, as one more group. The simulator has no writer for this format yet, so a sim group needs one first. Time from first sight to first shot is not measured: a trace has no sight events.
 
 Each figure has its sample count and a 95% band from 200 seeded bootstrap resamples of whole rounds. The same files give the same bytes. A trace that fails the reader is skipped and listed under `skipped`. The report holds no player id.

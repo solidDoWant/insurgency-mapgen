@@ -130,3 +130,84 @@ def test_the_command_writes_the_report_and_refuses_a_reserved_label(tmp_path: Pa
     assert main(["trace", "report", str(folder), "--out", str(tmp_path / "out")]) == 0
     assert (tmp_path / "out" / "trace-report.html").is_file()
     assert main(["trace", "report", str(folder), "--out", str(tmp_path / "o2"), "--compare", f"human={folder}"]) == 2
+
+
+def human_stats(doc: dict[str, Any], tmp_path: Path, label: str = "round") -> dict[str, Any]:
+    folder = tmp_path / label
+    folder.mkdir()
+    (folder / "r.trace.json").write_text(json.dumps(doc))
+    result = write_report(folder, {}, tmp_path / f"{label}-out")
+    assert result["skipped"] == []
+    return result["maps"]["fixture_checkpoint"]["groups"]["human"]["metrics"]  # type: ignore[no-any-return,index]
+
+
+def fixture_document() -> dict[str, Any]:
+    loaded: dict[str, Any] = json.loads(gzip.decompress(FIXTURE.read_bytes()))
+    return loaded
+
+
+def test_zone_time_stops_at_death_and_a_later_life_counts_again(tmp_path: Path) -> None:
+    doc = fixture_document()
+    player = doc["players"][0]
+    second = json.loads(json.dumps(doc["players"][2]["lives"][0]))
+    second["start"], second["end"], second["died"], second["mags"] = 13.0, 18.0, False, []
+    player["lives"].append(second)
+    events = doc["events"]
+    events.extend(
+        [
+            {"t": 14.0, "type": "zone_enter", "player": player["id"], "stage": 0},
+            {"t": 16.5, "type": "zone_leave", "player": player["id"], "stage": 0},
+        ]
+    )
+    events.sort(key=lambda e: e["t"])
+    zone = human_stats(doc, tmp_path)["zone_share"]
+    # The first player: 1 to 6.5 s and 7 to the death at 12 s, then 14 to 16.5 s in the second life;
+    # alive 12 + 5 s, and the second player 5 s.
+    assert zone["value"] == pytest.approx((5.5 + 5.0 + 2.5) / 22, abs=1e-6)
+    assert zone["value"] <= 1.0
+
+
+def test_a_death_in_the_zone_then_a_respawn_inside_it_starts_a_new_interval(tmp_path: Path) -> None:
+    doc = fixture_document()
+    player = doc["players"][0]
+    second = json.loads(json.dumps(doc["players"][2]["lives"][0]))
+    second["start"], second["end"], second["died"], second["mags"] = 13.0, 18.0, False, []
+    player["lives"].append(second)
+    doc["events"].append({"t": 14.0, "type": "zone_enter", "player": player["id"], "stage": 0})
+    doc["events"].sort(key=lambda e: e["t"])
+    zone = human_stats(doc, tmp_path)["zone_share"]
+    # 1 to 6.5 s, 7 to the death at 12 s, and 14 to the end of the second life at 18 s.
+    assert zone["value"] == pytest.approx((5.5 + 5.0 + 4.0) / 22, abs=1e-6)
+
+
+def test_a_slow_sampled_group_weighs_each_player_by_seconds_not_samples(tmp_path: Path) -> None:
+    folder = folder_with(tmp_path)
+    result = write_report(folder, {"mixed": folder}, tmp_path / "out")
+    hold = result["maps"]["fixture_checkpoint"]["groups"]["mixed"]["metrics"]["hold_share"]  # type: ignore[index]
+    # 16 Hz players: 193 and 81 samples; the 8 Hz bot: 69 samples. Only the standing player holds.
+    assert hold["value"] == pytest.approx((81 / 16) / (193 / 16 + 69 / 8 + 81 / 16), abs=1e-6)
+    occupancy = result["maps"]["fixture_checkpoint"]["groups"]["mixed"]["occupancy"]  # type: ignore[index]
+    assert sum(c for _, _, c in occupancy) == pytest.approx(193 / 16 + 69 / 8 + 81 / 16, abs=1e-3)
+
+
+def test_figures_start_at_the_end_of_the_freeze(tmp_path: Path) -> None:
+    doc = fixture_document()
+    for event in doc["events"]:
+        if event["type"] == "round_start":
+            event["t"] = 1.0
+    doc["events"].sort(key=lambda e: e["t"])
+    metrics = human_stats(doc, tmp_path)
+    assert metrics["life_seconds"]["median"] == 11.0
+    assert metrics["hold_share"]["samples"] == 177 + 81
+
+
+def test_a_player_killing_themselves_is_not_an_engagement(tmp_path: Path) -> None:
+    doc = fixture_document()
+    first = doc["players"][0]["id"]
+    for event in doc["events"]:
+        if event["type"] == "kill" and event.get("attacker") is None:
+            event["attacker"] = first
+            event["victim"] = first
+    metrics = human_stats(doc, tmp_path)
+    assert metrics["shots_per_kill"]["samples"] == 1
+    assert metrics["kill_distance"]["samples"] == 1
