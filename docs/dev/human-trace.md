@@ -299,3 +299,18 @@ The build service checks every round that a server uploads and writes its Parque
 A pending round is tried again when the reader changes, that is, after each builder release. A field whose name looks like an identity key is rejected, never left pending. The service never deletes or moves the source JSON, and it sets no expiry on any object. It deletes nothing, not even a `pending/` marker. A round counts as ingested when it has its Parquet files, then as rejected when it has a `rejected/` file, and as pending only when it has neither. A marker left behind is ignored.
 
 `mapgen trace ingest-status` prints the counts of ingested, pending and rejected rounds. It reads the bucket from `MAPGEN_TRACE_BUCKET`, `MAPGEN_TRACE_ENDPOINT` and the `AWS_*` credentials. `--directory DIR` counts a folder laid out like the bucket.
+
+## Reporting behaviour
+
+`mapgen trace report FOLDER --out DIR` reads every round in `FOLDER` (the Parquet copy when one exists, otherwise the JSON) and writes `trace-report.json` and `trace-report.html`. For each map it measures:
+
+- **Occupancy:** seconds per 128-unit cell, the share of living time spent in the objective zone, and the overlap of each group's cells with the human cells (1 means the same places).
+- **Lifetimes:** seconds from spawn to death, and the share of the round alive.
+- **Engagements:** the 3D distance at a kill, and shots per kill (shots fired by a group divided by its kills).
+- **Movement:** median horizontal speed, and the share of samples that sprint, crouch or hold (speed at or below 10 units per second).
+
+Every figure counts from the `round_start` event and weighs each sample by the seconds it covers (one over its rate), so 16 Hz and 8 Hz players count the same per second. A zone interval ends at the end of the life that holds its start. A kill of a player by themselves is not an engagement.
+
+The groups are `human` and `bots` (the players of the traces, split by the `bot` flag). `--compare LABEL=FOLDER` adds the traces of another source, such as simulator or trained-bot runs written in this format, as one more group. The simulator has no writer for this format yet, so a sim group needs one first. Time from first sight to first shot is not measured: a trace has no sight events.
+
+Each figure has its sample count and a 95% band from 200 seeded bootstrap resamples of whole rounds. The same files give the same bytes. A trace that fails the reader is skipped and listed under `skipped`. The report holds no player id.
