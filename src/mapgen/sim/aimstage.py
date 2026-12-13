@@ -27,7 +27,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import aimexam, level0env, ranges
+from mapgen.sim import aimexam, fingerprint, level0env, ranges
 from mapgen.sim.examcache import ScriptedReference, stage_context
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Level0State, Observation, scripted_policy
@@ -151,6 +151,10 @@ class AimEnvironment(Rehearsing):
         self.episodes = self.train_config.batch
         self.samples = self.logged["samples"]  # this iteration only, still on the device
         return _State(params, opt_state, state.step + 1, self.logged["aim_skill"])
+
+    def fingerprint(self, state: _State) -> dict[str, Any]:
+        """What this stage's checkpoint was trained against, for the sidecar `CurriculumTrainer` writes."""
+        return fingerprint.level0_fingerprint(self.config, state.params)
 
     def save(self, state: _State) -> bytes:
         return stage_checkpoint("aim", state)

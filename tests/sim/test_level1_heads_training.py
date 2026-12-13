@@ -121,3 +121,10 @@ def test_a_run_saved_without_heads_cannot_resume_with_them(tmp_path: Path) -> No
     _run(LEVEL1, quick, tmp_path)
     with pytest.raises(Level1InputError, match="head_speed"):
         train([_sim()], HEADS, quick, tmp_path, tables_for=lambda _m: _tables(), resume=True)
+
+
+def test_a_run_saved_without_fire_rows_cannot_resume_with_them(tmp_path: Path) -> None:
+    quick = replace(CONFIG, bc_epochs=1, bc_max_epochs=1)
+    _run(LEVEL1, quick, tmp_path)
+    with pytest.raises(Level1InputError, match="fire_rows"):
+        train([_sim()], replace(LEVEL1, fire_rows=True), quick, tmp_path, tables_for=lambda _m: _tables(), resume=True)

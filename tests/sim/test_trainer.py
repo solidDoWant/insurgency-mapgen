@@ -83,6 +83,9 @@ def test_run_writes_every_item_and_nothing_outside_the_folder(shared_run: tuple[
         "checkpoints/step-00000000.msgpack",
         "checkpoints/step-00000010.msgpack",
         "checkpoints/step-00000020.msgpack",
+        "checkpoints/step-00000000.fingerprint.json",
+        "checkpoints/step-00000010.fingerprint.json",
+        "checkpoints/step-00000020.fingerprint.json",
         "replays/step-00000000.json",
         "replays/step-00000010.json",
         "replays/step-00000020.json",
@@ -161,6 +164,8 @@ def test_a_stopped_and_resumed_run_equals_an_uninterrupted_one(tmp_path: Path, s
     resumed = _files(split)
     assert resumed.pop("checkpoints/step-00000007.msgpack")  # the stops' own checkpoints stay
     assert resumed.pop("checkpoints/step-00000013.msgpack")
+    assert resumed.pop("checkpoints/step-00000007.fingerprint.json")
+    assert resumed.pop("checkpoints/step-00000013.fingerprint.json")
     assert {k: v for k, v in resumed.items() if k not in ("timing.jsonl", "run.json")} == _files(whole, machine=False)
 
 

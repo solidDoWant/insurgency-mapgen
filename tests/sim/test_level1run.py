@@ -391,3 +391,10 @@ def test_a_resumed_run_writes_its_resumed_step_before_the_first_update(
     assert seen == [("setup", 1)]  # before the first update
     assert written[0] == 1
     assert 0 not in written
+
+
+def test_the_fire_settings_of_the_level1_mapping_reach_the_environment() -> None:
+    environment, train_settings = level1run.settings_of({"fire_rows": True, "scripted_fire": False, "rounds": 2})
+    assert environment.fire_rows is True
+    assert environment.scripted_fire is False
+    assert train_settings == Level1TrainConfig()

@@ -1667,7 +1667,11 @@ def _sim_infer_bench(arguments: argparse.Namespace) -> int:
         inferbench.pin_cpu()
         sim = read_sim_map(arguments.sim_map, None)
         report = inferbench.run(
-            sim, repetitions=arguments.repetitions, budget_ms=arguments.budget_ms, team_size=arguments.team_size
+            sim,
+            repetitions=arguments.repetitions,
+            budget_ms=arguments.budget_ms,
+            team_size=arguments.team_size,
+            loop_seconds=arguments.loop_seconds,
         )
         data = inferbench.report_bytes(report)
         if arguments.out is not None:
@@ -1985,6 +1989,9 @@ def _add_infer_bench_parser(sim_commands: "argparse._SubParsersAction[argparse.A
     parser.add_argument("--repetitions", type=int, default=200, help="timed calls per level")
     parser.add_argument("--budget-ms", type=float, default=2.0, help="the p99 limit of one tick, in milliseconds")
     parser.add_argument("--team-size", type=int, default=16, help="bots in the team, from 1 to 25 (default 16)")
+    parser.add_argument(
+        "--loop-seconds", type=float, default=20.0, help="wall time of the loop run (default 20: 1,280 level-0 ticks)"
+    )
     parser.add_argument("--out", type=Path, default=None, help="the JSON file")
     parser.set_defaults(handler=_sim_infer_bench)
 

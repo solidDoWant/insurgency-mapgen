@@ -14,8 +14,10 @@ from mapgen.sim.guns import Gun
 from mapgen.sim.intent import Intent
 from mapgen.sim.jaxdrops import (
     FIREARM,
+    FREE,
     GRENADE,
     MIN_ITEM_LIMIT,
+    PICKUP_CONE_DEGREES,
     PICKUP_RANGE,
     PICKUP_SECONDS,
     drop_on_death,
@@ -32,6 +34,13 @@ def _world(positions: list[tuple[float, float, float]], guns: list[Gun]) -> Any:
     tables = gun_tables(guns)
     g = {k: jnp.asarray(v[0]) for k, v in gun_state(guns, tables, 1).items()}
     return jnp.asarray(positions, jnp.float32), g
+
+
+def _aim(pos: Any, at: Any = (0.0, 0.0, 0.0)) -> dict[str, Any]:
+    """Eyes 64 above the feet, and every agent looking at `at` (the item lies at the death position)."""
+    eyes = pos + jnp.asarray([0.0, 0.0, 64.0])
+    d = jnp.asarray(at, jnp.float32)[None, :] - eyes
+    return {"eyes": eyes, "views": d / jnp.linalg.norm(d, axis=1, keepdims=True)}
 
 
 def _drop_one(clip: int = 17) -> tuple[Any, Any]:
@@ -68,7 +77,9 @@ def test_a_death_drops_the_held_gun_with_its_loaded_clip_and_the_grenades() -> N
 def test_a_pickup_at_the_measured_range_takes_the_gun_with_only_its_loaded_clip() -> None:
     items, g, nades, pos = _picker(PICKUP_RANGE, [RIFLE, RIFLE])
     g["mags"] = g["mags"].at[1].set(0)
-    items, g, _ = pickup_tick(items, g, nades, pos, alive=jnp.asarray([False, True]), want=jnp.asarray([False, True]))
+    items, g, _ = pickup_tick(
+        items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, True])
+    )
     assert int(g["clip"][1]) == 17
     assert int(g["mags"][1].sum()) == 0
     assert float(g["wait"][1]) == pytest.approx(PICKUP_SECONDS)
@@ -77,7 +88,9 @@ def test_a_pickup_at_the_measured_range_takes_the_gun_with_only_its_loaded_clip(
 def test_the_held_gun_drops_in_exchange_for_the_picked_up_one() -> None:
     items, g, nades, pos = _picker(10.0, [RIFLE, OTHER])
     g["clip"] = g["clip"].at[1].set(60)
-    items, g, _ = pickup_tick(items, g, nades, pos, alive=jnp.asarray([False, True]), want=jnp.asarray([False, True]))
+    items, g, _ = pickup_tick(
+        items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, True])
+    )
     kinds = np.asarray(items.kind)
     slot = int(np.argmax(kinds == FIREARM))
     assert int(g["kit"][1]) == 0
@@ -88,21 +101,27 @@ def test_the_held_gun_drops_in_exchange_for_the_picked_up_one() -> None:
 def test_out_of_range_nothing_is_picked_up() -> None:
     items, g, nades, pos = _picker(PICKUP_RANGE + 0.5, [RIFLE, RIFLE])
     before = int(g["clip"][1])
-    items2, g2, _ = pickup_tick(items, g, nades, pos, alive=jnp.asarray([False, True]), want=jnp.asarray([False, True]))
+    items2, g2, _ = pickup_tick(
+        items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, True])
+    )
     assert int(g2["clip"][1]) == before
     assert (np.asarray(items2.kind) == np.asarray(items.kind)).all()
 
 
 def test_without_the_pickup_intent_nothing_is_picked_up() -> None:
     items, g, nades, pos = _picker(5.0, [RIFLE, RIFLE])
-    items2, _, _ = pickup_tick(items, g, nades, pos, alive=jnp.asarray([False, True]), want=jnp.asarray([False, False]))
+    items2, _, _ = pickup_tick(
+        items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, False])
+    )
     assert (np.asarray(items2.kind) == np.asarray(items.kind)).all()
 
 
 def test_carried_magazines_of_the_same_weapon_still_load() -> None:
     items, g, nades, pos = _picker(10.0, [RIFLE, RIFLE])
     carried = np.asarray(g["mags"][1]).copy()
-    items, g, _ = pickup_tick(items, g, nades, pos, alive=jnp.asarray([False, True]), want=jnp.asarray([False, True]))
+    items, g, _ = pickup_tick(
+        items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, True])
+    )
     assert (np.asarray(g["mags"][1]) == carried).all()
     assert carried.sum() > 0
 
@@ -110,7 +129,9 @@ def test_carried_magazines_of_the_same_weapon_still_load() -> None:
 def test_carried_magazines_of_another_weapon_do_not_load() -> None:
     items, g, nades, pos = _picker(10.0, [RIFLE, OTHER])
     assert int(g["mags"][1].sum()) > 0
-    items, g, _ = pickup_tick(items, g, nades, pos, alive=jnp.asarray([False, True]), want=jnp.asarray([False, True]))
+    items, g, _ = pickup_tick(
+        items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, True])
+    )
     assert int(g["mags"][1].sum()) == 0
 
 
@@ -120,7 +141,7 @@ def test_a_grenade_pickup_adds_one_grenade_and_keeps_the_gun() -> None:
     items = items._replace(kind=jnp.where(items.kind == FIREARM, 0, items.kind))
     clip = int(g["clip"][1])
     items, g, nades = pickup_tick(
-        items, g, nades, pos, alive=jnp.asarray([False, True]), want=jnp.asarray([False, True])
+        items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, True])
     )
     assert int(nades[1]) == 2
     assert int(g["clip"][1]) == clip
@@ -150,3 +171,78 @@ def test_the_pickup_intent_round_trips() -> None:
     intent = Intent(pickup=True)
     assert Intent.from_dict(intent.to_dict()).pickup is True
     assert dumps(Intent().to_dict()) == dumps(Intent.from_dict(Intent().to_dict()).to_dict())
+
+
+def _look(yaw: float, pitch: float) -> Any:
+    y, p = np.radians(yaw), np.radians(pitch)
+    return jnp.asarray([np.cos(p) * np.cos(y), np.cos(p) * np.sin(y), -np.sin(p)], jnp.float32)
+
+
+def _pickup_with_view(view: Any, distance: float = 40.0) -> bool:
+    """Whether agent 1, `distance` east of the dropped gun, picks it up when looking along `view`."""
+    items, g, nades, pos = _picker(distance, [RIFLE, RIFLE])
+    eyes = pos + jnp.asarray([0.0, 0.0, 64.0])
+    views = jnp.stack([view, view])
+    before = int(g["clip"][1])
+    items2, g2, _ = pickup_tick(
+        items, g, nades, pos, eyes=eyes, views=views, alive=jnp.asarray([False, True]), want=jnp.asarray([False, True])
+    )
+    return bool((np.asarray(items2.kind) != np.asarray(items.kind)).any() or int(g2["clip"][1]) != before)
+
+
+def _toward_item(distance: float = 40.0) -> Any:
+    d = jnp.asarray([-distance, 0.0, -64.0], jnp.float32)
+    return d / jnp.linalg.norm(d)
+
+
+def test_an_item_behind_the_agent_is_not_picked_up() -> None:
+    assert not _pickup_with_view(-_toward_item())
+
+
+def test_an_item_beside_the_view_beyond_the_cone_is_not_picked_up() -> None:
+    # Yaw off the item by just over the cone.
+    aim_yaw = 180.0
+    pitch = float(np.degrees(np.arctan2(64.0, 40.0)))
+    assert _pickup_with_view(_look(aim_yaw, pitch))
+    assert not _pickup_with_view(_look(aim_yaw + 2 * PICKUP_CONE_DEGREES, pitch))
+
+
+def test_the_cone_edge_picks_up_and_just_beyond_does_not() -> None:
+    base = _toward_item()
+
+    # Rotate the view about the vertical axis by an angle about the item's own direction.
+    def rotated(deg: float) -> Any:
+        # Move the view in the plane spanned by the item direction and the north axis.
+        north = jnp.asarray([0.0, 1.0, 0.0])
+        r = np.radians(deg)
+        return base * np.cos(r) + north * np.sin(r)
+
+    assert _pickup_with_view(rotated(PICKUP_CONE_DEGREES - 0.5))
+    assert not _pickup_with_view(rotated(PICKUP_CONE_DEGREES + 0.5))
+
+
+def test_with_two_items_in_reach_the_aimed_one_is_taken_not_the_nearest() -> None:
+    pos, g = _world([(0, 0, 0), (0, 0, 0)], [RIFLE, RIFLE])
+    items = no_items()
+    near, far = jnp.asarray([-36.0, 2.0, 0.0]), jnp.asarray([-40.0, 0.0, 0.0])
+    items = items._replace(
+        kind=items.kind.at[0].set(GRENADE).at[1].set(GRENADE),
+        pos=items.pos.at[0].set(near).at[1].set(far),
+        count=items.count.at[0].set(1).at[1].set(1),
+    )
+    eyes = jnp.asarray([[0.0, 0.0, 64.0]] * 2)
+    d = far - eyes[1]
+    view = d / jnp.linalg.norm(d)
+    items2, _, nades = pickup_tick(
+        items,
+        g,
+        jnp.asarray([0, 0]),
+        pos,
+        eyes=eyes,
+        views=jnp.stack([view, view]),
+        alive=jnp.asarray([False, True]),
+        want=jnp.asarray([False, True]),
+    )
+    assert int(nades[1]) == 1
+    assert int(items2.kind[1]) == FREE
+    assert int(items2.kind[0]) == GRENADE

@@ -932,7 +932,22 @@ LEVEL1_RESPAWNS: Final = _level1(
     replace(_LEVEL1_FEATURES, teammates=True, respawns=True, loadout_variety=True),
 )
 
-LEVEL1: Final[tuple[StageDeclaration, ...]] = (LEVEL1_1V1, LEVEL1_MANY_V_MANY, LEVEL1_RESPAWNS)
+# The respawn stage with fire on: a molotov and an incendiary are explosive kinds, a scripted opponent throws them
+# (`Level1Config.scripted_fire`), and the observation carries fire rows when the run's `Level1Config.fire_rows` is on
+# (`mapgen.sim.fire`).
+LEVEL1_FIRE: Final = _level1(
+    "level1-4-many-v-many-fire",
+    LEVEL1_RESPAWNS.name,
+    replace(
+        _LEVEL1_FEATURES,
+        teammates=True,
+        respawns=True,
+        loadout_variety=True,
+        explosives=replace(_LEVEL1_FEATURES.explosives, fire=True),
+    ),
+)
+
+LEVEL1: Final[tuple[StageDeclaration, ...]] = (LEVEL1_1V1, LEVEL1_MANY_V_MANY, LEVEL1_RESPAWNS, LEVEL1_FIRE)
 
 CURRICULUM: Final[tuple[StageDeclaration, ...]] = (*LEVEL0, *LEVEL1)
 

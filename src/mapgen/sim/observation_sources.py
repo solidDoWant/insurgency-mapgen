@@ -124,6 +124,25 @@ LEVEL1: Final[dict[str, Source]] = {
     # The scoreboard (own team, live) and the kill feed (enemy team, `CHANNELS.kill_feed_delay` late).
     "own_alive_count": T,
     "enemy_alive_count": T,
+    # Live grenades: what the bot sees now (position, kind, seconds since it landed; never the fuse), the landings
+    # it hears (a noisy bearing and distance), and the teammates' "grenade!" callouts after the share delay.
+    "grenade_known": P,
+    "grenade_position": P,
+    "grenade_landed_ago": P,
+    "grenade_kind": P,
+    "grenade_heard_ago": P,
+    "grenade_heard_bearing": P,
+    "grenade_heard_distance": P,
+    "grenade_heard_known": P,
+    "ally_saw_grenade": T,
+    # Fire the learner sees (its area sees the fire's area, past smoke and flash blindness) or is told of, and
+    # hears (within the hearing range of the burning).
+    "flame_seen_position": P,
+    "flame_seen_ago": P,
+    "flame_seen_known": P,
+    "flame_heard_bearing": P,
+    "flame_heard_distance": P,
+    "flame_heard_known": P,
 }
 
 LEVEL2: Final[dict[str, Source]] = {

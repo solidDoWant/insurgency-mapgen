@@ -38,6 +38,7 @@ import numpy as np
 import optax
 
 from mapgen.analyze.output import dumps
+from mapgen.sim import fingerprint
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.elo import BENCHMARK_NAME
 from mapgen.sim.explosives import ExplosiveTables
@@ -637,6 +638,7 @@ class _Trainer:
             "bc_epoch": self.bc_epoch,
             "updates": self.updates,
             "log_lines": len(self.log),
+            "fire_rows": self.level1.fire_rows,
             "params": jax.tree.map(np.asarray, self.params),
             "optimizer": jax.tree.map(
                 np.asarray, flax.serialization.to_state_dict(self.state if state is None else state)
@@ -652,6 +654,13 @@ class _Trainer:
         if self.run_dir is None or not (self.run_dir / RESUME_FILE).is_file():
             raise Level1InputError("there is nothing to resume: the run folder has no resume file")
         state = flax.serialization.msgpack_restore((self.run_dir / RESUME_FILE).read_bytes())
+        if bool(state.get("fire_rows", False)) != self.level1.fire_rows:
+            raise Level1InputError(
+                "the run folder was saved with Level1Config.fire_rows "
+                f"{'on' if state.get('fire_rows') else 'off'}: the network input has another width, so it cannot "
+                "resume with it "
+                f"{'on' if self.level1.fire_rows else 'off'}; start a new run"
+            )
         self.params = jax.tree.map(jnp.asarray, state["params"])
         missing = sorted(set(_head_layers(self.net)) - set(self.params["params"]))
         if missing:
@@ -824,7 +833,9 @@ class _Trainer:
         )
         self.updates += 1
         if self.run_dir is not None:
-            save_params(self.run_dir / CHECKPOINT_DIR / f"level1-{self.updates:05d}{CHECKPOINT_SUFFIX}", self.params)
+            path = self.run_dir / CHECKPOINT_DIR / f"level1-{self.updates:05d}{CHECKPOINT_SUFFIX}"
+            save_params(path, self.params)
+            fingerprint.write_sidecar(path, fingerprint.level1_fingerprint(self.level1, params=self.params))
 
 
 @dataclass(frozen=True)
@@ -913,7 +924,9 @@ def train(
             return TrainResult(trainer.params, trainer.params, [], trainer.log, stopped=True)
         warm = jax.tree.map(jnp.copy, trainer.params)
         if run_dir is not None:
-            save_params(run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}", warm)
+            warm_path = run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}"
+            save_params(warm_path, warm)
+            fingerprint.write_sidecar(warm_path, fingerprint.level1_fingerprint(level1, params=warm))
     else:
         assert run_dir is not None
         warm = load_params(run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}")
