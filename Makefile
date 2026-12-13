@@ -86,7 +86,7 @@ SIM_7_TESTS := tests/sim/test_areafeatures.py tests/sim/test_armour.py tests/sim
 SIM_8_TESTS := tests/sim/test_climbs.py tests/sim/test_doors.py tests/sim/test_jax_policies.py tests/sim/test_jax_resupply.py tests/sim/test_jax_spread.py tests/sim/test_movementexam.py tests/sim/test_positionalexam.py
 SIM_9_TESTS := tests/generate/test_sim_screen.py tests/sim/test_aot.py tests/sim/test_batch_fire_perception.py tests/sim/test_class_choice.py tests/sim/test_drop_link_floor.py tests/sim/test_drops.py tests/sim/test_episode_end.py tests/sim/test_export_check.py tests/sim/test_grenade_fuse_timing.py tests/sim/test_hull_stage_walks.py tests/sim/test_hullroutes.py tests/sim/test_ladder_values.py tests/sim/test_level0_branch_outputs.py tests/sim/test_level0_checkpoint.py tests/sim/test_level0_ground_cost.py tests/sim/test_level0_step_loops.py tests/sim/test_loadout_engagement.py tests/sim/test_map.py tests/sim/test_movement.py tests/sim/test_observed_explosives.py tests/sim/test_observed_loadout.py tests/sim/test_policy.py tests/sim/test_range_buckets.py tests/sim/test_ray_sight.py tests/sim/test_settings_ranges.py tests/sim/test_stage_walks.py tests/sim/test_target_styles.py tests/sim/test_trace_parquet.py tests/sim/test_trace_v2.py tests/sim/test_level1trainer.py
 SIM_SLOW_3_TESTS := tests/sim/test_calibrate_fit.py tests/sim/test_movementstage.py tests/sim/test_network_shape.py tests/sim/test_resim.py tests/sim/test_slide.py tests/sim/test_level1_combat.py
-# The level exams, trainer runs and a few step-cost tests, split off `sim-pipeline`, `sim-4` and `sim-9`.
+# The level-2 exam, the trainer tests and a few step-cost tests, split off `sim-pipeline`, `sim-4` and `sim-9`.
 SIM_10_TESTS := tests/sim/test_level2exam.py tests/sim/test_extrapolating_lead.py tests/sim/test_level1league.py tests/sim/test_trainer.py tests/sim/test_level0_view_action.py tests/sim/test_stage_step_cost.py
 # The slow solver property tests run in their own stage (`solve`), in parallel with `unit`.
 SOLVE_TESTS := tests/generate/test_solvers.py tests/generate/test_held_territory.py
@@ -97,7 +97,8 @@ SIM_PIPELINE_TESTS := tests/sim/test_calibrate_grouped.py tests/sim/test_calibra
 # Light tests that sit in a split directory but run in `unit`, so a failure shows on the pull request (the fast lane never runs the `sim` stages).
 UNIT_TESTS_IN_SPLIT_DIRS := tests/sim/test_metric_help.py
 SPLIT_IGNORE := $(foreach t,$(SIM_TESTS) $(SOLVE_TESTS) $(SMOKE_TESTS),--ignore=$(t))
-# Files split off `sim` and `sim-10` run in `sim-11`. Files not listed in any group stay in `sim`; tests/ci/test_sim_catch_all.py caps how many may.
+# Files split off `sim` and `sim-10` run in `sim-11`. Files in no group stay in `sim`;
+# tests/ci/test_sim_catch_all.py caps how many may.
 SIM_11_TESTS := tests/sim/test_level1_heads_training.py tests/sim/test_level0_stage_rewards.py tests/sim/test_level0_recoil.py tests/sim/test_level0_episode_loadout.py tests/sim/test_level0_ladders.py tests/sim/test_level0_parked_target_cost.py tests/sim/test_level0_device_loops.py tests/sim/test_level0_memory.py tests/sim/test_hullfall.py tests/sim/test_level1_heads.py tests/sim/test_level1rewards.py tests/sim/test_trace_report.py tests/sim/test_suppression.py tests/sim/test_ring_encoder.py tests/sim/test_view_change.py tests/sim/test_needless_reload.py tests/sim/test_shootexam.py
 SIM_FAST_IGNORE := $(foreach t,$(UNIT_TESTS_IN_SPLIT_DIRS) $(SIM_SLOW_TESTS) $(SIM_2_TESTS) $(SIM_3_TESTS) $(SIM_4_TESTS) $(SIM_5_TESTS) $(SIM_6_TESTS) $(SIM_7_TESTS) $(SIM_8_TESTS) $(SIM_9_TESTS) $(SIM_10_TESTS) $(SIM_11_TESTS) $(SIM_PIPELINE_TESTS),--ignore=$(t))
 PYTEST_DIST ?= worksteal
