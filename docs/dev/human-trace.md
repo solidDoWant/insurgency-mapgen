@@ -302,7 +302,7 @@ A pending round is tried again when the reader changes, that is, after each buil
 
 ## Reporting behaviour
 
-`mapgen trace report FOLDER --out DIR` reads every round in `FOLDER` (the Parquet copy when one exists, otherwise the JSON) and writes `trace-report.json` and `trace-report.html`. For each map it measures:
+`mapgen trace report FOLDER --out DIR` reads every round in `FOLDER` and its subfolders, in path order, skipping symlinks (the Parquet copy when one exists, otherwise the JSON) and writes `trace-report.json` and `trace-report.html`. For each map it measures:
 
 - **Occupancy:** seconds per 128-unit cell, the share of living time spent in the objective zone, and the overlap of each group's cells with the human cells (1 means the same places).
 - **Lifetimes:** seconds from spawn to death, and the share of the round alive.

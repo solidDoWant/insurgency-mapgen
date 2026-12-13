@@ -12,7 +12,7 @@ import pytest
 
 from mapgen.cli import main
 from mapgen.sim.trace import convert_trace
-from mapgen.sim.tracereport import Collected, collect, overlap, write_report
+from mapgen.sim.tracereport import Collected, collect, overlap, trace_files, write_report
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "human_trace" / "round_v2.json.gz"
 
@@ -211,3 +211,32 @@ def test_a_player_killing_themselves_is_not_an_engagement(tmp_path: Path) -> Non
     metrics = human_stats(doc, tmp_path)
     assert metrics["shots_per_kill"]["samples"] == 1
     assert metrics["kill_distance"]["samples"] == 1
+
+
+def test_rounds_in_nested_folders_are_all_read_in_a_fixed_order(tmp_path: Path) -> None:
+    folder = tmp_path / "bucket"
+    for sub in ("b/2024", "a", "a/x"):
+        (folder / sub).mkdir(parents=True)
+        shutil.copy(FIXTURE, folder / sub / "same.trace.json.gz")
+    shutil.copy(FIXTURE, folder / "top.trace.json.gz")
+    convert_trace(FIXTURE, folder / "a" / "x" / "same")
+    expected = [
+        folder / "a" / "same.trace.json.gz",
+        folder / "a" / "x" / "same.samples.parquet",
+        folder / "b" / "2024" / "same.trace.json.gz",
+        folder / "top.trace.json.gz",
+    ]
+    assert trace_files(folder) == expected
+    found = Collected()
+    collect(folder, {False: "human", True: "bots"}, found)
+    assert len(found.maps["fixture_checkpoint"]["human"]) == 4
+
+
+def test_a_symlink_out_of_the_folder_is_not_followed(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    shutil.copy(FIXTURE, outside / "o.trace.json.gz")
+    folder = folder_with(tmp_path)
+    (folder / "link").symlink_to(outside, target_is_directory=True)
+    (folder / "file.trace.json.gz").symlink_to(outside / "o.trace.json.gz")
+    assert trace_files(folder) == [folder / "r0.trace.json.gz"]
