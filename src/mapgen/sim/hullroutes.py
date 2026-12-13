@@ -63,6 +63,15 @@ _DEVICE_BUILD_BYTES: Final = 6 * 1024**3
 # Device memory each process holds outside JAX's share (the driver's context).
 _DEVICE_CONTEXT_BYTES: Final = 512 * 1024**2
 _DEVICE_PROCESS_BYTES: Final = _DEVICE_WORKER_BYTES + _DEVICE_CONTEXT_BYTES
+# The export's own figures. A process that exports a map holds the map, its collision mesh with the static props,
+# the BSP read for the export check and then the hull-link build, so it peaks above the build alone. Measured on
+# the GPU host (28 GB memory cap, 13 stock maps): ten workers peaked at 3.3-4.3 GB, one at 6.7 GB. The pool plans for
+# the largest, 6.7 GB (6.25 GiB), rounded up. A worker's share of the device is 1.5 GiB: the 1 GiB of the build
+# pool was too little for the biggest stock map, whose worker ran out of device memory and was exported again alone
+# (the card itself was far from full). Three such processes fit in `_DEVICE_BUILD_BYTES`.
+_EXPORT_WORKER_BYTES: Final = 13 * 1024**3 // 2
+_EXPORT_DEVICE_WORKER_BYTES: Final = 3 * 1024**3 // 2
+_EXPORT_DEVICE_PROCESS_BYTES: Final = _EXPORT_DEVICE_WORKER_BYTES + _DEVICE_CONTEXT_BYTES
 # The share of the device's memory a JAX process takes when `XLA_PYTHON_CLIENT_MEM_FRACTION` is not set.
 _JAX_DEFAULT_FRACTION: Final = 0.75
 # Strides a link walk gets per stride of its straight length.
@@ -780,11 +789,11 @@ def device_bytes() -> int | None:
 
 
 @contextlib.contextmanager
-def _worker_environment(device: int | None = None) -> Iterator[None]:
+def _worker_environment(device: int | None = None, worker_bytes: int = _DEVICE_WORKER_BYTES) -> Iterator[None]:
     """The environment the pool's workers start with. Each worker is single-threaded and the pool is sized to the
     physical cores: workers that each run several compute or BLAS threads fight over the cores and run several
     times slower than one alone. With `device` (the accelerator's memory, bytes), the workers build on the
-    accelerator, each allocating as it goes and capped at `_DEVICE_WORKER_BYTES` of it; otherwise they run on the
+    accelerator, each allocating as it goes and capped at `worker_bytes` of it; otherwise they run on the
     CPU, whatever the parent uses."""
     settings = {
         "OMP_NUM_THREADS": "1",
@@ -801,7 +810,7 @@ def _worker_environment(device: int | None = None) -> Iterator[None]:
         settings["JAX_PLATFORMS"] = "cpu"
     else:
         settings["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
-        settings["XLA_PYTHON_CLIENT_MEM_FRACTION"] = f"{min(1.0, _DEVICE_WORKER_BYTES / device):.4f}"
+        settings["XLA_PYTHON_CLIENT_MEM_FRACTION"] = f"{min(1.0, worker_bytes / device):.4f}"
     saved = {key: os.environ.get(key) for key in settings}
     os.environ.update(settings)
     try:
@@ -850,16 +859,20 @@ def export_pool(maps: int, jobs: int | None = None, *, uses_device: bool = True)
             device = device_bytes()
     else:
         device = None
-    count = worker_count(maps) if jobs is None else max(1, jobs)
+    count = worker_count(maps, _EXPORT_WORKER_BYTES) if jobs is None else max(1, jobs)
     if uses_device and jax.default_backend() != "cpu":
-        count = 1 if device is None else min(count, max(1, min(_DEVICE_BUILD_BYTES, device) // _DEVICE_PROCESS_BYTES))
+        count = (
+            1
+            if device is None
+            else min(count, max(1, min(_DEVICE_BUILD_BYTES, device) // _EXPORT_DEVICE_PROCESS_BYTES))
+        )
     return max(1, min(count, maps)), device
 
 
 def pool_environment(device: int | None) -> contextlib.AbstractContextManager[None]:
     """The environment for a pool's workers: one thread each and, on an accelerator (`device`), a share of its
     memory each; on the CPU, JAX stays on the CPU."""
-    return _worker_environment(device)
+    return _worker_environment(device, _EXPORT_DEVICE_WORKER_BYTES)
 
 
 def with_hull_links_many(

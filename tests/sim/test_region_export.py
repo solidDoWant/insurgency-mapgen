@@ -153,7 +153,7 @@ def test_a_failed_worker_names_its_map_and_the_finished_maps_still_log(
     assert any(f"export {NAME}: hull links" in message for message in caplog.messages)
 
 
-@pytest.mark.parametrize(("jobs", "device", "expected"), [(8, 24 * 1024**3, 4), (2, 24 * 1024**3, 2), (8, None, 1)])
+@pytest.mark.parametrize(("jobs", "device", "expected"), [(8, 24 * 1024**3, 3), (2, 24 * 1024**3, 2), (8, None, 1)])
 def test_export_workers_share_the_device_memory_budget(
     monkeypatch: pytest.MonkeyPatch, jobs: int, device: int | None, expected: int
 ) -> None:
@@ -212,3 +212,23 @@ def test_a_map_whose_worker_ran_out_of_device_memory_is_exported_again_alone(
     for name in (NAME, other):
         assert tmp_path / "out" / f"{name}.simhull.json" in written
     assert any("ran out of device memory" in message for message in caplog.messages)
+
+
+def test_export_workers_on_the_cpu_are_limited_by_the_memory_of_one_export_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(jax, "default_backend", lambda: "cpu")
+    monkeypatch.setattr(hullroutes, "container_limits", lambda *_: (32, 28 * 1024**3))
+    monkeypatch.setattr(hullroutes, "physical_cores", lambda *_: 32)
+    monkeypatch.delenv(hullroutes.WORKERS_CAP_ENV, raising=False)
+    # 28 GiB holds four processes of 6.5 GiB and not five.
+    assert hullroutes.export_pool(13)[0] == 4
+    monkeypatch.setattr(hullroutes, "container_limits", lambda *_: (32, 26 * 1024**3 - 1))
+    assert hullroutes.export_pool(13)[0] == 3
+
+
+def test_an_export_worker_may_take_a_share_of_the_device_big_enough_for_the_biggest_map() -> None:
+    import os  # noqa: PLC0415
+
+    with hullroutes.pool_environment(24 * 1024**3):
+        assert os.environ["XLA_PYTHON_CLIENT_MEM_FRACTION"] == "0.0625"
