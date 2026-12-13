@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import inspect
 import json
+import os
 import random
 import subprocess
 import sys
@@ -13,6 +14,8 @@ from typing import Any
 
 import pytest
 
+import mapgen
+import mapgen_trace
 from mapgen.build import trace_ingest, workflow
 from mapgen.build.trace_ingest import DirectoryStore, Round, counts, ingest_pass
 from mapgen.cli import main
@@ -188,10 +191,11 @@ def test_the_ingest_workflow_sets_a_heartbeat_timeout() -> None:
 
 
 PEAK_RSS_LIMIT_MB = 1024
-BIG_ROUND_COPIES = 2300
+BIG_ROUND_COPIES = 740
 
 _CHILD = """
 import resource, sys
+sys.path[:0] = sys.argv[2:4]
 from pathlib import Path
 from mapgen.build.trace_ingest import DirectoryStore, ingest_pass
 store = DirectoryStore(Path(sys.argv[1]))
@@ -206,8 +210,9 @@ def _big_round(copies: int) -> bytes:
     for player in doc["players"]:
         rate = doc["bot_rate_hz"] if player["bot"] else doc["rate_hz"]
         for life in player["lives"]:
+            # Full-precision noise on the numeric fields: real positions and angles compress poorly.
             rows = [
-                [round(r[0] + rng.random(), 3), round(r[1] + rng.random(), 3), *r[2:]]
+                [v + rng.random() if isinstance(v, float) and i < 3 else v for i, v in enumerate(r)]
                 for _ in range(copies)
                 for r in life["samples"]
             ]
@@ -221,12 +226,83 @@ def _big_round(copies: int) -> bytes:
 def test_a_round_of_the_largest_real_size_converts_within_the_memory_bound(tmp_path: Path) -> None:
     store = DirectoryStore(tmp_path / "bucket")
     big = _big_round(BIG_ROUND_COPIES)
-    assert len(big) > 5_500_000
+    assert len(big) >= 7_000_000
     store.write(GOOD, big)
     del big
+    package_paths = [str(Path(mapgen.__file__).parents[1]), str(Path(mapgen_trace.__file__).parents[1])]
     run = subprocess.run(
-        [sys.executable, "-I", "-c", _CHILD, str(store.root)], capture_output=True, text=True, check=True, timeout=600
+        [sys.executable, "-c", _CHILD, str(store.root), *package_paths],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=600,
+        env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"},
     )
+    assert run.returncode == 0, run.stderr[-2000:]
     ingested, peak_mb = (int(x) for x in run.stdout.split())
-    assert ingested == 1
+    assert ingested == 1, store.read("v2/2026/12/04/rejected/good.json")
     assert peak_mb < PEAK_RSS_LIMIT_MB
+
+
+def test_a_round_whose_worker_died_twice_is_rejected_and_later_rounds_convert(bucket: DirectoryStore) -> None:
+    bucket.write("v2/2026/12/04/inprogress/good.json", b'{"starts": 2}')
+    found = ingest_pass(bucket, PREFIX, "reader-1")
+    marker = json.loads(bucket.read("v2/2026/12/04/rejected/good.json"))
+    assert marker["error"] == "worker died converting it"
+    assert not set(parquet_keys("good")) & set(bucket.list_keys(""))
+    assert (found.ingested, found.rejected) == (0, 2)
+
+
+def test_a_round_started_once_without_finishing_is_tried_again(bucket: DirectoryStore) -> None:
+    bucket.write("v2/2026/12/04/inprogress/good.json", b'{"starts": 1}')
+    ingest_pass(bucket, PREFIX, "reader-1")
+    assert set(parquet_keys("good")) <= set(bucket.list_keys(""))
+    assert json.loads(bucket.read("v2/2026/12/04/inprogress/good.json"))["starts"] == 0
+
+
+def test_a_round_that_kills_its_worker_is_rejected_on_the_second_restart(
+    bucket: DirectoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bucket.write("v2/2026/12/04/aaa.trace.json.gz", gzip.compress(b"x" * 10))
+    real = convert_trace
+
+    def die(source: Path, out: Path) -> list[Path]:
+        if source.read_bytes() == gzip.compress(b"x" * 10):
+            raise KeyboardInterrupt  # the kernel kill ends the process: nothing after the conversion runs
+        return real(source, out)
+
+    monkeypatch.setattr(trace_ingest, "convert_trace", die)
+    for _ in range(2):
+        with pytest.raises(KeyboardInterrupt):
+            ingest_pass(bucket, PREFIX, "reader-1")
+    found = ingest_pass(bucket, PREFIX, "reader-1")
+    assert json.loads(bucket.read("v2/2026/12/04/rejected/aaa.json"))["error"] == "worker died converting it"
+    assert found.ingested == 1
+
+
+def test_rounds_convert_smallest_first(bucket: DirectoryStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    bucket.write("v2/2026/12/04/aaa.trace.json.gz", gzip.compress(random.Random(2).randbytes(20000)))
+    seen: list[int] = []
+    real = convert_trace
+
+    def spy(source: Path, out: Path) -> list[Path]:
+        seen.append(source.stat().st_size)
+        return real(source, out)
+
+    monkeypatch.setattr(trace_ingest, "convert_trace", spy)
+    ingest_pass(bucket, PREFIX, "reader-1")
+    assert seen == sorted(seen)
+    assert len(set(seen)) > 1
+
+
+def test_the_pass_stops_when_progress_raises(bucket: DirectoryStore) -> None:
+    calls: list[int] = []
+
+    def stop() -> None:
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("cancelled")
+
+    with pytest.raises(RuntimeError):
+        ingest_pass(bucket, PREFIX, "reader-1", stop)
+    assert len(bucket.list_keys("v2/2026/12/04/inprogress/")) == 1

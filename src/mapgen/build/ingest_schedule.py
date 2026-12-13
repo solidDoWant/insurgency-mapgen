@@ -8,6 +8,7 @@ leaves an existing one alone, so the operator can change its interval in Tempora
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import timedelta
 from typing import Any, Final
@@ -36,6 +37,11 @@ SCHEDULE_ID: Final = "trace-ingest"
 WORKFLOW_ID: Final = "trace-ingest"
 INTERVAL_MINUTES_DEFAULT: Final = 5
 GAUGES: Final = ("ingested", "pending", "rejected")
+HEARTBEAT_SECONDS: Final = 15.0
+
+
+class PassStopped(Exception):
+    """Raised between rounds when the activity that runs the pass has ended."""
 
 
 class IngestActivities:
@@ -49,20 +55,32 @@ class IngestActivities:
     async def ingest_traces(self) -> dict[str, int]:
         """One ingest pass; reports the three counts as metrics and returns them."""
         store = store_from_environment(self._environ)
-        # The pass runs in a thread and asks the event loop for a heartbeat before each round, so a lost pod
-        # fails the activity at the heartbeat timeout, not at the long start-to-close timeout.
-        loop = asyncio.get_running_loop()
+        # The pass runs in a thread while this task sends a heartbeat every few seconds, so a lost pod fails the
+        # activity at the heartbeat timeout and a long round does not. When the activity is cancelled (a timeout),
+        # the thread stops before its next round, so a later pass never runs beside a leftover one.
+        stop = threading.Event()
 
-        def beat() -> None:
-            loop.call_soon_threadsafe(activity.heartbeat)
+        def before_round() -> None:
+            if stop.is_set():
+                raise PassStopped("the ingest activity was cancelled")
 
-        found = await asyncio.to_thread(
-            ingest_pass,
-            store,
-            prefix_from_environment(self._environ),
-            reader_version(self._environ),
-            beat,
-        )
+        async def beats() -> None:
+            while True:
+                activity.heartbeat()
+                await asyncio.sleep(HEARTBEAT_SECONDS)
+
+        beating = asyncio.create_task(beats())
+        try:
+            found = await asyncio.to_thread(
+                ingest_pass,
+                store,
+                prefix_from_environment(self._environ),
+                reader_version(self._environ),
+                before_round,
+            )
+        finally:
+            stop.set()
+            beating.cancel()
         meter = activity.metric_meter()
         for name in GAUGES:
             meter.create_gauge(f"mapgen_trace_{name}", f"Human traces {name}").set(getattr(found, name))

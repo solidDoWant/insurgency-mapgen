@@ -186,7 +186,9 @@ def _document(path: Path) -> object:
             data = stream.read(MAX_FILE_BYTES + 1)
         if len(data) > MAX_FILE_BYTES:
             raise TraceError(f"{path}: more than {MAX_FILE_BYTES} bytes of JSON")
-        return json.loads(data.decode("utf-8"))
+        text = data.decode("utf-8")
+        del data
+        return json.loads(text)
     except TraceError:
         raise
     except (OSError, EOFError, zlib.error, UnicodeError) as error:
@@ -227,5 +229,5 @@ def convert_trace(source: Path, out: Path) -> list[Path]:
 
     `out` is the shared prefix of the three files; a path ending in `.trace.parquet` names the same prefix.
     """
-    top, _ = _load_v2(source)
+    top = _load_v2(source)[0]
     return write_copy(top, prefix_of(out))

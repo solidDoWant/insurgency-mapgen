@@ -35,6 +35,9 @@ JSON_SUFFIX: Final = ".trace.json.gz"
 PARQUET_PARTS: Final = ("samples", "events", "players")
 REJECTED_DIR: Final = "rejected"
 PENDING_DIR: Final = "pending"
+INPROGRESS_DIR: Final = "inprogress"
+# A round whose conversion started this many times without finishing killed its worker each time.
+MAX_STARTS: Final = 2
 DEFAULT_PREFIX: Final = "v2/"
 BUILDER_TAG_ENV: Final = "MAPGEN_BUILDER_TAG"
 # An error text longer than this is cut, so a marker stays small.
@@ -49,6 +52,8 @@ class ObjectStore(Protocol):
     def read(self, key: str) -> bytes: ...
 
     def write(self, key: str, data: bytes) -> None: ...
+
+    def size(self, key: str) -> int: ...
 
 
 class DirectoryStore:
@@ -69,6 +74,9 @@ class DirectoryStore:
 
     def read(self, key: str) -> bytes:
         return self._path(key).read_bytes()
+
+    def size(self, key: str) -> int:
+        return self._path(key).stat().st_size
 
     def write(self, key: str, data: bytes) -> None:
         path = self._path(key)
@@ -92,6 +100,9 @@ class S3Store:
     def read(self, key: str) -> bytes:
         data: bytes = self._client.get_object(Bucket=self._bucket, Key=key)["Body"].read()
         return data
+
+    def size(self, key: str) -> int:
+        return int(self._client.head_object(Bucket=self._bucket, Key=key)["ContentLength"])
 
     def write(self, key: str, data: bytes) -> None:
         self._client.put_object(Bucket=self._bucket, Key=key, Body=data)
@@ -141,6 +152,10 @@ class Round:
         return _sibling(self.json_key, REJECTED_DIR, f"{self.name}.json")
 
     @property
+    def inprogress_key(self) -> str:
+        return _sibling(self.json_key, INPROGRESS_DIR, f"{self.name}.json")
+
+    @property
     def pending_key(self) -> str:
         return _sibling(self.json_key, PENDING_DIR, f"{self.name}.json")
 
@@ -164,7 +179,7 @@ class Counts:
 
 def _is_source(key: str) -> bool:
     folder = _split(key)[0].rstrip("/").rpartition("/")[2]
-    return key.endswith(JSON_SUFFIX) and folder not in (REJECTED_DIR, PENDING_DIR)
+    return key.endswith(JSON_SUFFIX) and folder not in (REJECTED_DIR, PENDING_DIR, INPROGRESS_DIR)
 
 
 def classify(store: ObjectStore, prefix: str, reader: str) -> dict[str, list[Round]]:
@@ -222,23 +237,37 @@ def ingest_round(store: ObjectStore, item: Round, reader: str) -> str:
     return "ingested"
 
 
+def _reject(store: ObjectStore, item: Round, reader: str, error: str) -> None:
+    store.write(item.rejected_key, _dump({"error": error[:MAX_ERROR_CHARS], "reader": reader}))
+
+
 def ingest_pass(store: ObjectStore, prefix: str, reader: str, progress: Callable[[], None] | None = None) -> Counts:
     """One pass: tries every new round and every round an older reader left pending; the counts afterwards.
 
     A round that is still pending with this reader is left alone, so a second pass does nothing new.
-    Rounds run one at a time and are freed before the next starts. A round that fails in any way the reader
-    does not name is written to ``rejected/`` and the pass goes on. `progress` is called before each round.
+    Rounds run one at a time, smallest first, and are freed before the next starts. A round that fails in any
+    way the reader does not name is written to ``rejected/`` and the pass goes on. `progress` is called before
+    each round and may raise to stop the pass.
+
+    Before a round converts, ``inprogress/<round>.json`` records how many times it was started, and it is set
+    back to zero when the round ends. A worker killed by the kernel cannot report; the next pass sees the
+    marker, and a round started `MAX_STARTS` times without finishing is rejected instead of killing a third.
     """
     groups = classify(store, prefix, reader)
-    for item in groups["new"] + groups["retry"]:
+    present = set(store.list_keys(prefix))
+    todo = sorted(groups["new"] + groups["retry"], key=lambda item: (store.size(item.json_key), item.json_key))
+    for item in todo:
         if progress is not None:
             progress()
+        starts = json.loads(store.read(item.inprogress_key))["starts"] if item.inprogress_key in present else 0
+        if starts >= MAX_STARTS:
+            _reject(store, item, reader, "worker died converting it")
+            continue
+        store.write(item.inprogress_key, _dump({"starts": starts + 1}))
         try:
             ingest_round(store, item, reader)
         except Exception as error:  # one bad round must not stop the later ones
-            store.write(
-                item.rejected_key,
-                _dump({"error": f"{type(error).__name__}: {error}"[:MAX_ERROR_CHARS], "reader": reader}),
-            )
+            _reject(store, item, reader, f"{type(error).__name__}: {error}")
+        store.write(item.inprogress_key, _dump({"starts": 0}))
         gc.collect()
     return counts(store, prefix, reader)
