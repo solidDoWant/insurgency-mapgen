@@ -1,225 +1,14 @@
 {
   "launchers": {
     "weapon_at4": {
-      "aim": {
-        "freeaim": {
-          "freeaim_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_ads",
-            "value": 0
-          },
-          "freeaim_distance": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance",
-            "value": 10.25
-          },
-          "freeaim_distance_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance_ads",
-            "value": 0
-          },
-          "freeaim_distance_bipod": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance_bipod",
-            "value": 10.25
-          },
-          "freeaim_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_frac",
-            "value": 1
-          },
-          "freeaim_frac_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_frac_ads",
-            "value": 1
-          },
-          "freeaim_screenratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio",
-            "value": 0.91
-          },
-          "freeaim_screenratio_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio_ads",
-            "value": 1
-          },
-          "freeaim_screenratio_bipod": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio_bipod",
-            "value": 0.91
-          }
-        },
-        "sway": {
-          "sway_amount_focus_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_amount_focus_frac",
-            "value": 0.5
-          },
-          "sway_amount_focus_penalty": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_amount_focus_penalty",
-            "value": 0.5
-          },
-          "sway_radius_bipod_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_bipod_frac",
-            "value": 0.25
-          },
-          "sway_radius_crouch_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_crouch_frac",
-            "value": 0.4
-          },
-          "sway_radius_interp_speed": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_interp_speed",
-            "value": 3.5
-          },
-          "sway_radius_ironsight_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_ironsight_frac",
-            "value": 0.5
-          },
-          "sway_radius_lean_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_lean_frac",
-            "value": 1.2
-          },
-          "sway_radius_prone_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_prone_frac",
-            "value": 0.2
-          },
-          "sway_radius_stand_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_stand_frac",
-            "value": 1
-          },
-          "sway_screen_ads_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_screen_ads_ratio",
-            "value": 1
-          },
-          "sway_speed": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed",
-            "value": 0.5
-          },
-          "sway_speed_bipod_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_bipod_frac",
-            "value": 0.5
-          },
-          "sway_speed_focus_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_focus_frac",
-            "value": 0.3
-          },
-          "sway_speed_focus_penalty": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_focus_penalty",
-            "value": 0.1
-          },
-          "sway_speed_ironsight_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_ironsight_frac",
-            "value": 0.5
-          },
-          "sway_viewmodel_ads_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_viewmodel_ads_ratio",
-            "value": 0
-          },
-          "sway_viewmodel_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_viewmodel_ratio",
-            "value": 1
-          },
-          "swayradiusbystamina": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbystamina/0",
-              "value": 2.8
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbystamina/100",
-              "value": 0.8
-            }
-          },
-          "swayradiusbysuppression": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbysuppression/0",
-              "value": 1
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbysuppression/100",
-              "value": 3
-            }
-          },
-          "swayradiusfracbyspeed": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusfracbyspeed/0",
-              "value": 1
-            },
-            "200": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusfracbyspeed/200",
-              "value": 1.5
-            }
-          },
-          "swayspeedbystamina": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/0",
-              "value": 2
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/100",
-              "value": 1
-            },
-            "50": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/50",
-              "value": 1
-            }
-          },
-          "swayspeedbysuppression": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbysuppression/0",
-              "value": 1
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbysuppression/100",
-              "value": 1.5
-            }
-          },
-          "swayspeedfracbyspeed": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/0",
-              "value": 1
-            },
-            "170": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/170",
-              "value": 1.25
-            },
-            "250": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/250",
-              "value": 3
-            }
-          }
+      "arming": {
+        "on_touch": {
+          "interim": true,
+          "note": "a rocket explodes on any touch and has no arming delay",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
+          "value": true
         }
       },
-      "arming": {},
       "blast": {
         "detonatedamage": {
           "file": "theater_tug_39_default_weapon.theater",
@@ -238,40 +27,35 @@
         }
       },
       "carry": {
+        "allowed_on": [],
         "hosts": [],
         "kind": "separate",
         "slot": "explosive",
-        "upgrades": []
+        "upgrade": null
       },
       "entity": "rocket_at4",
       "entity_class": "rocket",
       "gaps": {
-        "arming_delay": {
-          "ops_issue": 3114,
-          "reason": "the explosive sets no arming delay"
-        },
-        "gravity": {
-          "ops_issue": 3114,
-          "reason": "the theater holds no gravity of a round in flight"
-        },
-        "inside_arming_distance": {
-          "ops_issue": 3114,
-          "reason": "the theater does not say what a round does that hits before it is armed"
-        },
         "reload_time": {
           "ops_issue": 3114,
-          "reason": "the theater holds no reload time of a launcher"
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
         },
         "spread_angle": {
           "ops_issue": 3114,
-          "reason": "the theater holds the sway values but not the spread angle they give"
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
         },
         "switch_time": {
           "ops_issue": 3114,
-          "reason": "the theater holds no time to switch to or from the launcher"
+          "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
       "projectile": {
+        "gravity": {
+          "interim": true,
+          "note": "a rocket flies with no gravity unless the theater sets RocketGravity",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
+          "value": 0
+        },
         "rocketacceleration": {
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/rocket_at4/rocketacceleration",
@@ -299,243 +83,26 @@
         }
       },
       "rounds": {
-        "carry": {
-          "file": "theater_tug_39_base_common_ammo.theater",
-          "key": "theater/ammo/no_carry/carry",
-          "value": 0
-        },
-        "clip_default": {
-          "file": "theater_tug_39_default_weapon.theater",
-          "key": "theater/weapons/weapon_at4/ammo_clip/clip_default",
-          "value": 1
-        },
-        "clip_max_rounds": {
+        "clip_rounds": {
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/weapons/weapon_at4/ammo_clip/clip_max_rounds",
           "value": 1
         },
-        "used_up": true
-      }
-    },
-    "weapon_gp25_he": {
-      "aim": {
-        "freeaim": {
-          "freeaim_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_ads",
-            "value": 0
-          },
-          "freeaim_distance": {
-            "file": "theater_tug_39_default_weapon.theater",
-            "key": "theater/weapons/weapon_gp25_he/freeaim/freeaim_distance",
-            "value": 13
-          },
-          "freeaim_distance_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance_ads",
-            "value": 0
-          },
-          "freeaim_distance_bipod": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance_bipod",
-            "value": 10.25
-          },
-          "freeaim_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_frac",
-            "value": 1
-          },
-          "freeaim_frac_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_frac_ads",
-            "value": 1
-          },
-          "freeaim_screenratio": {
-            "file": "theater_tug_39_default_weapon.theater",
-            "key": "theater/weapons/weapon_gp25_he/freeaim/freeaim_screenratio",
-            "value": 0.8
-          },
-          "freeaim_screenratio_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio_ads",
-            "value": 1
-          },
-          "freeaim_screenratio_bipod": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio_bipod",
-            "value": 0.91
-          }
+        "clips_at_spawn": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_at4/ammo_clip/clip_default",
+          "value": 1
         },
-        "sway": {
-          "sway_amount_focus_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_amount_focus_frac",
-            "value": 0.5
-          },
-          "sway_amount_focus_penalty": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_amount_focus_penalty",
-            "value": 0.5
-          },
-          "sway_radius_bipod_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_bipod_frac",
-            "value": 0.25
-          },
-          "sway_radius_crouch_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_crouch_frac",
-            "value": 0.4
-          },
-          "sway_radius_interp_speed": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_interp_speed",
-            "value": 3.5
-          },
-          "sway_radius_ironsight_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_ironsight_frac",
-            "value": 0.5
-          },
-          "sway_radius_lean_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_lean_frac",
-            "value": 1.2
-          },
-          "sway_radius_prone_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_prone_frac",
-            "value": 0.2
-          },
-          "sway_radius_stand_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_stand_frac",
-            "value": 1
-          },
-          "sway_screen_ads_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_screen_ads_ratio",
-            "value": 1
-          },
-          "sway_speed": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed",
-            "value": 0.5
-          },
-          "sway_speed_bipod_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_bipod_frac",
-            "value": 0.5
-          },
-          "sway_speed_focus_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_focus_frac",
-            "value": 0.3
-          },
-          "sway_speed_focus_penalty": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_focus_penalty",
-            "value": 0.1
-          },
-          "sway_speed_ironsight_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_ironsight_frac",
-            "value": 0.5
-          },
-          "sway_viewmodel_ads_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_viewmodel_ads_ratio",
-            "value": 0
-          },
-          "sway_viewmodel_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_viewmodel_ratio",
-            "value": 1
-          },
-          "swayradiusbystamina": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbystamina/0",
-              "value": 2.8
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbystamina/100",
-              "value": 0.8
-            }
-          },
-          "swayradiusbysuppression": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbysuppression/0",
-              "value": 1
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbysuppression/100",
-              "value": 3
-            }
-          },
-          "swayradiusfracbyspeed": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusfracbyspeed/0",
-              "value": 1
-            },
-            "200": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusfracbyspeed/200",
-              "value": 1.5
-            }
-          },
-          "swayspeedbystamina": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/0",
-              "value": 2
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/100",
-              "value": 1
-            },
-            "50": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/50",
-              "value": 1
-            }
-          },
-          "swayspeedbysuppression": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbysuppression/0",
-              "value": 1
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbysuppression/100",
-              "value": 1.5
-            }
-          },
-          "swayspeedfracbyspeed": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/0",
-              "value": 1
-            },
-            "170": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/170",
-              "value": 1.25
-            },
-            "250": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/250",
-              "value": 3
-            }
-          }
-        }
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/no_carry/carry",
+          "value": 0
+        },
+        "used_up": true
       },
+      "weapon": "weapon_at4"
+    },
+    "weapon_m203_he+underbarrel_gp25_he": {
       "arming": {
         "delay": {
           "file": "theater_tug_39_default_weapon.theater",
@@ -585,38 +152,41 @@
         }
       },
       "carry": {
+        "allowed_on": [],
         "hosts": [
           "weapon_ak74",
           "weapon_akm"
         ],
         "kind": "underbarrel",
         "slot": "primary",
-        "upgrades": [
-          "underbarrel_gp25_he"
-        ]
+        "upgrade": "underbarrel_gp25_he"
       },
-      "entity": "grenade_gp25_he",
+      "entity": "grenade_m203_he",
       "entity_class": "grenade_frag",
       "gaps": {
-        "gravity": {
+        "arming_from_launch": {
           "ops_issue": 3114,
-          "reason": "the theater holds no gravity of a round in flight"
+          "reason": "not confirmed yet: whether the arming delay counts from the launch"
+        },
+        "grenade_drag": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: drag on a grenade round in flight"
         },
         "inside_arming_distance": {
           "ops_issue": 3114,
-          "reason": "the theater does not say what a round does that hits before it is armed"
+          "reason": "not confirmed yet: what a round that hits before it is armed does"
         },
         "reload_time": {
           "ops_issue": 3114,
-          "reason": "the theater holds no reload time of a launcher"
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
         },
         "spread_angle": {
           "ops_issue": 3114,
-          "reason": "the theater holds the sway values but not the spread angle they give"
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
         },
         "switch_time": {
           "ops_issue": 3114,
-          "reason": "the theater holds no time to switch to or from the launcher"
+          "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
       "projectile": {
@@ -624,6 +194,12 @@
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m203_he/fusetime",
           "value": 0
+        },
+        "gravity": {
+          "interim": true,
+          "note": "a grenade round falls under sv_gravity (units per second squared)",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
+          "value": 800
         },
         "impactdetonation": {
           "file": "theater_tug_39_default_weapon.theater",
@@ -637,883 +213,26 @@
         }
       },
       "rounds": {
-        "carry": {
-          "file": "theater_tug_39_base_common_ammo.theater",
-          "key": "theater/ammo/grenade_m203_he/carry",
-          "value": 5
-        },
-        "clip_default": {
-          "file": "theater_tug_39_default_weapon.theater",
-          "key": "theater/weapons/weapon_m203_he/ammo_clip/clip_default",
-          "value": 0
-        },
-        "clip_max_rounds": {
+        "clip_rounds": {
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/weapons/weapon_m203_he/ammo_clip/clip_max_rounds",
           "value": 1
         },
-        "used_up": false
-      }
-    },
-    "weapon_gp25_smoke": {
-      "aim": {
-        "freeaim": {
-          "freeaim_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_ads",
-            "value": 0
-          },
-          "freeaim_distance": {
-            "file": "theater_tug_39_default_weapon.theater",
-            "key": "theater/weapons/weapon_gp25_smoke/freeaim/freeaim_distance",
-            "value": 13
-          },
-          "freeaim_distance_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance_ads",
-            "value": 0
-          },
-          "freeaim_distance_bipod": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance_bipod",
-            "value": 10.25
-          },
-          "freeaim_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_frac",
-            "value": 1
-          },
-          "freeaim_frac_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_frac_ads",
-            "value": 1
-          },
-          "freeaim_screenratio": {
-            "file": "theater_tug_39_default_weapon.theater",
-            "key": "theater/weapons/weapon_gp25_smoke/freeaim/freeaim_screenratio",
-            "value": 0.8
-          },
-          "freeaim_screenratio_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio_ads",
-            "value": 1
-          },
-          "freeaim_screenratio_bipod": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio_bipod",
-            "value": 0.91
-          }
-        },
-        "sway": {
-          "sway_amount_focus_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_amount_focus_frac",
-            "value": 0.5
-          },
-          "sway_amount_focus_penalty": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_amount_focus_penalty",
-            "value": 0.5
-          },
-          "sway_radius_bipod_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_bipod_frac",
-            "value": 0.25
-          },
-          "sway_radius_crouch_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_crouch_frac",
-            "value": 0.4
-          },
-          "sway_radius_interp_speed": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_interp_speed",
-            "value": 3.5
-          },
-          "sway_radius_ironsight_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_ironsight_frac",
-            "value": 0.5
-          },
-          "sway_radius_lean_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_lean_frac",
-            "value": 1.2
-          },
-          "sway_radius_prone_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_prone_frac",
-            "value": 0.2
-          },
-          "sway_radius_stand_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_stand_frac",
-            "value": 1
-          },
-          "sway_screen_ads_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_screen_ads_ratio",
-            "value": 1
-          },
-          "sway_speed": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed",
-            "value": 0.5
-          },
-          "sway_speed_bipod_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_bipod_frac",
-            "value": 0.5
-          },
-          "sway_speed_focus_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_focus_frac",
-            "value": 0.3
-          },
-          "sway_speed_focus_penalty": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_focus_penalty",
-            "value": 0.1
-          },
-          "sway_speed_ironsight_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_ironsight_frac",
-            "value": 0.5
-          },
-          "sway_viewmodel_ads_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_viewmodel_ads_ratio",
-            "value": 0
-          },
-          "sway_viewmodel_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_viewmodel_ratio",
-            "value": 1
-          },
-          "swayradiusbystamina": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbystamina/0",
-              "value": 2.8
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbystamina/100",
-              "value": 0.8
-            }
-          },
-          "swayradiusbysuppression": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbysuppression/0",
-              "value": 1
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbysuppression/100",
-              "value": 3
-            }
-          },
-          "swayradiusfracbyspeed": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusfracbyspeed/0",
-              "value": 1
-            },
-            "200": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusfracbyspeed/200",
-              "value": 1.5
-            }
-          },
-          "swayspeedbystamina": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/0",
-              "value": 2
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/100",
-              "value": 1
-            },
-            "50": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/50",
-              "value": 1
-            }
-          },
-          "swayspeedbysuppression": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbysuppression/0",
-              "value": 1
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbysuppression/100",
-              "value": 1.5
-            }
-          },
-          "swayspeedfracbyspeed": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/0",
-              "value": 1
-            },
-            "170": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/170",
-              "value": 1.25
-            },
-            "250": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/250",
-              "value": 3
-            }
-          }
-        }
-      },
-      "arming": {
-        "delay": {
-          "file": "theater_tug_nvg_default.theater",
-          "key": "theater/explosives/grenade_m203_smoke/armdelay",
+        "clips_at_spawn": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_he/ammo_clip/clip_default",
           "value": 0
         },
-        "distance": {
-          "from": [
-            "arming/delay",
-            "projectile/rocketstartspeed"
-          ],
-          "value": 0
-        }
-      },
-      "blast": {
-        "impact_damage_by_speed": {
-          "0": {
-            "file": "theater_tug_39_base_explosives.theater",
-            "key": "theater/explosives/basegrenade/impactdamage/0",
-            "value": 0
-          },
-          "1000": {
-            "file": "theater_tug_39_base_explosives.theater",
-            "key": "theater/explosives/basegrenade/impactdamage/1000",
-            "value": 20
-          },
-          "4000": {
-            "file": "theater_tug_39_base_explosives.theater",
-            "key": "theater/explosives/basegrenade/impactdamage/4000",
-            "value": 200
-          }
-        }
-      },
-      "carry": {
-        "hosts": [
-          "weapon_ak74",
-          "weapon_akm"
-        ],
-        "kind": "underbarrel",
-        "slot": "primary",
-        "upgrades": [
-          "underbarrel_gp25_smoke"
-        ]
-      },
-      "entity": "grenade_gp25_smoke",
-      "entity_class": "grenade_smoke",
-      "gaps": {
-        "gravity": {
-          "ops_issue": 3114,
-          "reason": "the theater holds no gravity of a round in flight"
-        },
-        "inside_arming_distance": {
-          "ops_issue": 3114,
-          "reason": "the theater does not say what a round does that hits before it is armed"
-        },
-        "reload_time": {
-          "ops_issue": 3114,
-          "reason": "the theater holds no reload time of a launcher"
-        },
-        "spread_angle": {
-          "ops_issue": 3114,
-          "reason": "the theater holds the sway values but not the spread angle they give"
-        },
-        "switch_time": {
-          "ops_issue": 3114,
-          "reason": "the theater holds no time to switch to or from the launcher"
-        }
-      },
-      "projectile": {
-        "fusetime": {
-          "file": "theater_tug_nvg_default.theater",
-          "key": "theater/explosives/grenade_m203_smoke/fusetime",
-          "value": 0
-        },
-        "impactdetonation": {
-          "file": "theater_tug_nvg_default.theater",
-          "key": "theater/explosives/grenade_m203_smoke/impactdetonation",
-          "value": 1
-        },
-        "rocketstartspeed": {
-          "file": "theater_tug_nvg_default.theater",
-          "key": "theater/explosives/grenade_m203_smoke/rocketstartspeed",
-          "value": 3000
-        }
-      },
-      "rounds": {
-        "carry": {
+        "clips_carried": {
           "file": "theater_tug_39_base_common_ammo.theater",
-          "key": "theater/ammo/grenade_m203_smoke/carry",
+          "key": "theater/ammo/grenade_m203_he/carry",
           "value": 5
         },
-        "clip_default": {
-          "file": "theater_tug_39_default_weapon.theater",
-          "key": "theater/weapons/weapon_m203_smoke/ammo_clip/clip_default",
-          "value": 0
-        },
-        "clip_max_rounds": {
-          "file": "theater_tug_39_default_weapon.theater",
-          "key": "theater/weapons/weapon_m203_smoke/ammo_clip/clip_max_rounds",
-          "value": 1
-        },
         "used_up": false
-      }
+      },
+      "weapon": "weapon_m203_he"
     },
-    "weapon_law": {
-      "aim": {
-        "freeaim": {
-          "freeaim_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_ads",
-            "value": 0
-          },
-          "freeaim_distance": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance",
-            "value": 10.25
-          },
-          "freeaim_distance_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance_ads",
-            "value": 0
-          },
-          "freeaim_distance_bipod": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance_bipod",
-            "value": 10.25
-          },
-          "freeaim_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_frac",
-            "value": 1
-          },
-          "freeaim_frac_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_frac_ads",
-            "value": 1
-          },
-          "freeaim_screenratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio",
-            "value": 0.91
-          },
-          "freeaim_screenratio_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio_ads",
-            "value": 1
-          },
-          "freeaim_screenratio_bipod": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio_bipod",
-            "value": 0.91
-          }
-        },
-        "sway": {
-          "sway_amount_focus_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_amount_focus_frac",
-            "value": 0.5
-          },
-          "sway_amount_focus_penalty": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_amount_focus_penalty",
-            "value": 0.5
-          },
-          "sway_radius_bipod_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_bipod_frac",
-            "value": 0.25
-          },
-          "sway_radius_crouch_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_crouch_frac",
-            "value": 0.4
-          },
-          "sway_radius_interp_speed": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_interp_speed",
-            "value": 3.5
-          },
-          "sway_radius_ironsight_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_ironsight_frac",
-            "value": 0.5
-          },
-          "sway_radius_lean_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_lean_frac",
-            "value": 1.2
-          },
-          "sway_radius_prone_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_prone_frac",
-            "value": 0.2
-          },
-          "sway_radius_stand_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_stand_frac",
-            "value": 1
-          },
-          "sway_screen_ads_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_screen_ads_ratio",
-            "value": 1
-          },
-          "sway_speed": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed",
-            "value": 0.5
-          },
-          "sway_speed_bipod_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_bipod_frac",
-            "value": 0.5
-          },
-          "sway_speed_focus_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_focus_frac",
-            "value": 0.3
-          },
-          "sway_speed_focus_penalty": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_focus_penalty",
-            "value": 0.1
-          },
-          "sway_speed_ironsight_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_ironsight_frac",
-            "value": 0.5
-          },
-          "sway_viewmodel_ads_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_viewmodel_ads_ratio",
-            "value": 0
-          },
-          "sway_viewmodel_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_viewmodel_ratio",
-            "value": 1
-          },
-          "swayradiusbystamina": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbystamina/0",
-              "value": 2.8
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbystamina/100",
-              "value": 0.8
-            }
-          },
-          "swayradiusbysuppression": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbysuppression/0",
-              "value": 1
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbysuppression/100",
-              "value": 3
-            }
-          },
-          "swayradiusfracbyspeed": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusfracbyspeed/0",
-              "value": 1
-            },
-            "200": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusfracbyspeed/200",
-              "value": 1.5
-            }
-          },
-          "swayspeedbystamina": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/0",
-              "value": 2
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/100",
-              "value": 1
-            },
-            "50": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/50",
-              "value": 1
-            }
-          },
-          "swayspeedbysuppression": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbysuppression/0",
-              "value": 1
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbysuppression/100",
-              "value": 1.5
-            }
-          },
-          "swayspeedfracbyspeed": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/0",
-              "value": 1
-            },
-            "170": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/170",
-              "value": 1.25
-            },
-            "250": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/250",
-              "value": 3
-            }
-          }
-        }
-      },
-      "arming": {},
-      "blast": {
-        "detonatedamage": {
-          "file": "theater_tug_39_default_weapon.theater",
-          "key": "theater/explosives/rocket_at4/detonatedamage",
-          "value": 230
-        },
-        "detonatedamageradius": {
-          "file": "theater_tug_39_default_weapon.theater",
-          "key": "theater/explosives/rocket_at4/detonatedamageradius",
-          "value": 1000
-        },
-        "detonatepenetrationradius": {
-          "file": "theater_tug_39_default_weapon.theater",
-          "key": "theater/explosives/rocket_at4/detonatepenetrationradius",
-          "value": 200
-        }
-      },
-      "carry": {
-        "hosts": [],
-        "kind": "separate",
-        "slot": "explosive",
-        "upgrades": []
-      },
-      "entity": "rocket_at4",
-      "entity_class": "rocket",
-      "gaps": {
-        "arming_delay": {
-          "ops_issue": 3114,
-          "reason": "the explosive sets no arming delay"
-        },
-        "gravity": {
-          "ops_issue": 3114,
-          "reason": "the theater holds no gravity of a round in flight"
-        },
-        "inside_arming_distance": {
-          "ops_issue": 3114,
-          "reason": "the theater does not say what a round does that hits before it is armed"
-        },
-        "reload_time": {
-          "ops_issue": 3114,
-          "reason": "the theater holds no reload time of a launcher"
-        },
-        "spread_angle": {
-          "ops_issue": 3114,
-          "reason": "the theater holds the sway values but not the spread angle they give"
-        },
-        "switch_time": {
-          "ops_issue": 3114,
-          "reason": "the theater holds no time to switch to or from the launcher"
-        }
-      },
-      "projectile": {
-        "rocketacceleration": {
-          "file": "theater_tug_39_default_weapon.theater",
-          "key": "theater/explosives/rocket_at4/rocketacceleration",
-          "value": 400
-        },
-        "rocketstartspeed": {
-          "file": "theater_tug_39_default_weapon.theater",
-          "key": "theater/explosives/rocket_at4/rocketstartspeed",
-          "value": 200
-        },
-        "rockettopspeed": {
-          "file": "theater_tug_39_default_weapon.theater",
-          "key": "theater/explosives/rocket_at4/rockettopspeed",
-          "value": 3500
-        },
-        "rocketwobble": {
-          "file": "theater_tug_39_default_weapon.theater",
-          "key": "theater/explosives/rocket_at4/rocketwobble",
-          "value": 1
-        },
-        "rocketwobblefrequency": {
-          "file": "theater_tug_39_default_weapon.theater",
-          "key": "theater/explosives/rocket_at4/rocketwobblefrequency",
-          "value": 0.25
-        }
-      },
-      "rounds": {
-        "carry": {
-          "file": "theater_tug_39_base_common_ammo.theater",
-          "key": "theater/ammo/no_carry/carry",
-          "value": 0
-        },
-        "clip_default": {
-          "file": "theater_tug_39_custom_weapon.theater",
-          "key": "theater/weapons/weapon_law/ammo_clip/clip_default",
-          "value": 1
-        },
-        "clip_max_rounds": {
-          "file": "theater_tug_39_custom_weapon.theater",
-          "key": "theater/weapons/weapon_law/ammo_clip/clip_max_rounds",
-          "value": 1
-        },
-        "used_up": true
-      }
-    },
-    "weapon_m203_he": {
-      "aim": {
-        "freeaim": {
-          "freeaim_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_ads",
-            "value": 0
-          },
-          "freeaim_distance": {
-            "file": "theater_tug_39_default_weapon.theater",
-            "key": "theater/weapons/weapon_m203_he/freeaim/freeaim_distance",
-            "value": 13
-          },
-          "freeaim_distance_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance_ads",
-            "value": 0
-          },
-          "freeaim_distance_bipod": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance_bipod",
-            "value": 10.25
-          },
-          "freeaim_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_frac",
-            "value": 1
-          },
-          "freeaim_frac_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_frac_ads",
-            "value": 1
-          },
-          "freeaim_screenratio": {
-            "file": "theater_tug_39_default_weapon.theater",
-            "key": "theater/weapons/weapon_m203_he/freeaim/freeaim_screenratio",
-            "value": 0.8
-          },
-          "freeaim_screenratio_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio_ads",
-            "value": 1
-          },
-          "freeaim_screenratio_bipod": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio_bipod",
-            "value": 0.91
-          }
-        },
-        "sway": {
-          "sway_amount_focus_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_amount_focus_frac",
-            "value": 0.5
-          },
-          "sway_amount_focus_penalty": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_amount_focus_penalty",
-            "value": 0.5
-          },
-          "sway_radius_bipod_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_bipod_frac",
-            "value": 0.25
-          },
-          "sway_radius_crouch_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_crouch_frac",
-            "value": 0.4
-          },
-          "sway_radius_interp_speed": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_interp_speed",
-            "value": 3.5
-          },
-          "sway_radius_ironsight_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_ironsight_frac",
-            "value": 0.5
-          },
-          "sway_radius_lean_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_lean_frac",
-            "value": 1.2
-          },
-          "sway_radius_prone_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_prone_frac",
-            "value": 0.2
-          },
-          "sway_radius_stand_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_stand_frac",
-            "value": 1
-          },
-          "sway_screen_ads_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_screen_ads_ratio",
-            "value": 1
-          },
-          "sway_speed": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed",
-            "value": 0.5
-          },
-          "sway_speed_bipod_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_bipod_frac",
-            "value": 0.5
-          },
-          "sway_speed_focus_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_focus_frac",
-            "value": 0.3
-          },
-          "sway_speed_focus_penalty": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_focus_penalty",
-            "value": 0.1
-          },
-          "sway_speed_ironsight_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_ironsight_frac",
-            "value": 0.5
-          },
-          "sway_viewmodel_ads_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_viewmodel_ads_ratio",
-            "value": 0
-          },
-          "sway_viewmodel_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_viewmodel_ratio",
-            "value": 1
-          },
-          "swayradiusbystamina": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbystamina/0",
-              "value": 2.8
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbystamina/100",
-              "value": 0.8
-            }
-          },
-          "swayradiusbysuppression": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbysuppression/0",
-              "value": 1
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbysuppression/100",
-              "value": 3
-            }
-          },
-          "swayradiusfracbyspeed": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusfracbyspeed/0",
-              "value": 1
-            },
-            "200": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusfracbyspeed/200",
-              "value": 1.5
-            }
-          },
-          "swayspeedbystamina": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/0",
-              "value": 2
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/100",
-              "value": 1
-            },
-            "50": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/50",
-              "value": 1
-            }
-          },
-          "swayspeedbysuppression": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbysuppression/0",
-              "value": 1
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbysuppression/100",
-              "value": 1.5
-            }
-          },
-          "swayspeedfracbyspeed": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/0",
-              "value": 1
-            },
-            "170": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/170",
-              "value": 1.25
-            },
-            "250": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/250",
-              "value": 3
-            }
-          }
-        }
-      },
+    "weapon_m203_he+underbarrel_m203_he": {
       "arming": {
         "delay": {
           "file": "theater_tug_39_default_weapon.theater",
@@ -1563,11 +282,9 @@
         }
       },
       "carry": {
+        "allowed_on": [],
         "hosts": [
-          "weapon_ak74",
-          "weapon_akm",
           "weapon_hk417",
-          "weapon_l85a2",
           "weapon_m16a4",
           "weapon_m4a1",
           "weapon_m4a1sopmod",
@@ -1575,34 +292,34 @@
         ],
         "kind": "underbarrel",
         "slot": "primary",
-        "upgrades": [
-          "underbarrel_gp25_he",
-          "underbarrel_m203_he",
-          "underbarrel_ugl_he"
-        ]
+        "upgrade": "underbarrel_m203_he"
       },
       "entity": "grenade_m203_he",
       "entity_class": "grenade_frag",
       "gaps": {
-        "gravity": {
+        "arming_from_launch": {
           "ops_issue": 3114,
-          "reason": "the theater holds no gravity of a round in flight"
+          "reason": "not confirmed yet: whether the arming delay counts from the launch"
+        },
+        "grenade_drag": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: drag on a grenade round in flight"
         },
         "inside_arming_distance": {
           "ops_issue": 3114,
-          "reason": "the theater does not say what a round does that hits before it is armed"
+          "reason": "not confirmed yet: what a round that hits before it is armed does"
         },
         "reload_time": {
           "ops_issue": 3114,
-          "reason": "the theater holds no reload time of a launcher"
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
         },
         "spread_angle": {
           "ops_issue": 3114,
-          "reason": "the theater holds the sway values but not the spread angle they give"
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
         },
         "switch_time": {
           "ops_issue": 3114,
-          "reason": "the theater holds no time to switch to or from the launcher"
+          "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
       "projectile": {
@@ -1610,6 +327,12 @@
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m203_he/fusetime",
           "value": 0
+        },
+        "gravity": {
+          "interim": true,
+          "note": "a grenade round falls under sv_gravity (units per second squared)",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
+          "value": 800
         },
         "impactdetonation": {
           "file": "theater_tug_39_default_weapon.theater",
@@ -1623,243 +346,155 @@
         }
       },
       "rounds": {
-        "carry": {
-          "file": "theater_tug_39_base_common_ammo.theater",
-          "key": "theater/ammo/grenade_m203_he/carry",
-          "value": 5
-        },
-        "clip_default": {
-          "file": "theater_tug_39_default_weapon.theater",
-          "key": "theater/weapons/weapon_m203_he/ammo_clip/clip_default",
-          "value": 0
-        },
-        "clip_max_rounds": {
+        "clip_rounds": {
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/weapons/weapon_m203_he/ammo_clip/clip_max_rounds",
           "value": 1
         },
-        "used_up": false
-      }
-    },
-    "weapon_m203_incid": {
-      "aim": {
-        "freeaim": {
-          "freeaim_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_ads",
-            "value": 0
-          },
-          "freeaim_distance": {
-            "file": "theater_tug_39_default_weapon.theater",
-            "key": "theater/weapons/weapon_m203_incid/freeaim/freeaim_distance",
-            "value": 13
-          },
-          "freeaim_distance_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance_ads",
-            "value": 0
-          },
-          "freeaim_distance_bipod": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance_bipod",
-            "value": 10.25
-          },
-          "freeaim_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_frac",
-            "value": 1
-          },
-          "freeaim_frac_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_frac_ads",
-            "value": 1
-          },
-          "freeaim_screenratio": {
-            "file": "theater_tug_39_default_weapon.theater",
-            "key": "theater/weapons/weapon_m203_incid/freeaim/freeaim_screenratio",
-            "value": 0.8
-          },
-          "freeaim_screenratio_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio_ads",
-            "value": 1
-          },
-          "freeaim_screenratio_bipod": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio_bipod",
-            "value": 0.91
-          }
+        "clips_at_spawn": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_he/ammo_clip/clip_default",
+          "value": 0
         },
-        "sway": {
-          "sway_amount_focus_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_amount_focus_frac",
-            "value": 0.5
-          },
-          "sway_amount_focus_penalty": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_amount_focus_penalty",
-            "value": 0.5
-          },
-          "sway_radius_bipod_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_bipod_frac",
-            "value": 0.25
-          },
-          "sway_radius_crouch_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_crouch_frac",
-            "value": 0.4
-          },
-          "sway_radius_interp_speed": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_interp_speed",
-            "value": 3.5
-          },
-          "sway_radius_ironsight_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_ironsight_frac",
-            "value": 0.5
-          },
-          "sway_radius_lean_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_lean_frac",
-            "value": 1.2
-          },
-          "sway_radius_prone_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_prone_frac",
-            "value": 0.2
-          },
-          "sway_radius_stand_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_stand_frac",
-            "value": 1
-          },
-          "sway_screen_ads_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_screen_ads_ratio",
-            "value": 1
-          },
-          "sway_speed": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed",
-            "value": 0.5
-          },
-          "sway_speed_bipod_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_bipod_frac",
-            "value": 0.5
-          },
-          "sway_speed_focus_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_focus_frac",
-            "value": 0.3
-          },
-          "sway_speed_focus_penalty": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_focus_penalty",
-            "value": 0.1
-          },
-          "sway_speed_ironsight_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_ironsight_frac",
-            "value": 0.5
-          },
-          "sway_viewmodel_ads_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_viewmodel_ads_ratio",
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/grenade_m203_he/carry",
+          "value": 5
+        },
+        "used_up": false
+      },
+      "weapon": "weapon_m203_he"
+    },
+    "weapon_m203_he+underbarrel_ugl_he": {
+      "arming": {
+        "delay": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/armdelay",
+          "value": 0.12
+        },
+        "distance": {
+          "from": [
+            "arming/delay",
+            "projectile/rocketstartspeed"
+          ],
+          "value": 360.0
+        }
+      },
+      "blast": {
+        "detonatedamage": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/detonatedamage",
+          "value": 170
+        },
+        "detonatedamageradius": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/detonatedamageradius",
+          "value": 600
+        },
+        "detonatepenetrationradius": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/detonatepenetrationradius",
+          "value": 40
+        },
+        "impact_damage_by_speed": {
+          "0": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/0",
             "value": 0
           },
-          "sway_viewmodel_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_viewmodel_ratio",
-            "value": 1
+          "1000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/1000",
+            "value": 20
           },
-          "swayradiusbystamina": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbystamina/0",
-              "value": 2.8
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbystamina/100",
-              "value": 0.8
-            }
-          },
-          "swayradiusbysuppression": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbysuppression/0",
-              "value": 1
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbysuppression/100",
-              "value": 3
-            }
-          },
-          "swayradiusfracbyspeed": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusfracbyspeed/0",
-              "value": 1
-            },
-            "200": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusfracbyspeed/200",
-              "value": 1.5
-            }
-          },
-          "swayspeedbystamina": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/0",
-              "value": 2
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/100",
-              "value": 1
-            },
-            "50": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/50",
-              "value": 1
-            }
-          },
-          "swayspeedbysuppression": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbysuppression/0",
-              "value": 1
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbysuppression/100",
-              "value": 1.5
-            }
-          },
-          "swayspeedfracbyspeed": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/0",
-              "value": 1
-            },
-            "170": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/170",
-              "value": 1.25
-            },
-            "250": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/250",
-              "value": 3
-            }
+          "4000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/4000",
+            "value": 200
           }
         }
       },
+      "carry": {
+        "allowed_on": [],
+        "hosts": [
+          "weapon_l85a2"
+        ],
+        "kind": "underbarrel",
+        "slot": "primary",
+        "upgrade": "underbarrel_ugl_he"
+      },
+      "entity": "grenade_m203_he",
+      "entity_class": "grenade_frag",
+      "gaps": {
+        "arming_from_launch": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: whether the arming delay counts from the launch"
+        },
+        "grenade_drag": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: drag on a grenade round in flight"
+        },
+        "inside_arming_distance": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: what a round that hits before it is armed does"
+        },
+        "reload_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
+        },
+        "spread_angle": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
+        },
+        "switch_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds to switch to or from the launcher"
+        }
+      },
+      "projectile": {
+        "fusetime": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/fusetime",
+          "value": 0
+        },
+        "gravity": {
+          "interim": true,
+          "note": "a grenade round falls under sv_gravity (units per second squared)",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
+          "value": 800
+        },
+        "impactdetonation": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/impactdetonation",
+          "value": 1
+        },
+        "rocketstartspeed": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/rocketstartspeed",
+          "value": 3000
+        }
+      },
+      "rounds": {
+        "clip_rounds": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_he/ammo_clip/clip_max_rounds",
+          "value": 1
+        },
+        "clips_at_spawn": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_he/ammo_clip/clip_default",
+          "value": 0
+        },
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/grenade_m203_he/carry",
+          "value": 5
+        },
+        "used_up": false
+      },
+      "weapon": "weapon_m203_he"
+    },
+    "weapon_m203_incid+underbarrel_m203_incid": {
       "arming": {
         "delay": {
           "file": "theater_tug_39_default_weapon.theater",
@@ -1939,6 +574,7 @@
         }
       },
       "carry": {
+        "allowed_on": [],
         "hosts": [
           "weapon_hk417",
           "weapon_m16a4",
@@ -1948,32 +584,34 @@
         ],
         "kind": "underbarrel",
         "slot": "primary",
-        "upgrades": [
-          "underbarrel_m203_incid"
-        ]
+        "upgrade": "underbarrel_m203_incid"
       },
       "entity": "grenade_m203_incid",
       "entity_class": "grenade_aoe",
       "gaps": {
-        "gravity": {
+        "arming_from_launch": {
           "ops_issue": 3114,
-          "reason": "the theater holds no gravity of a round in flight"
+          "reason": "not confirmed yet: whether the arming delay counts from the launch"
+        },
+        "grenade_drag": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: drag on a grenade round in flight"
         },
         "inside_arming_distance": {
           "ops_issue": 3114,
-          "reason": "the theater does not say what a round does that hits before it is armed"
+          "reason": "not confirmed yet: what a round that hits before it is armed does"
         },
         "reload_time": {
           "ops_issue": 3114,
-          "reason": "the theater holds no reload time of a launcher"
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
         },
         "spread_angle": {
           "ops_issue": 3114,
-          "reason": "the theater holds the sway values but not the spread angle they give"
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
         },
         "switch_time": {
           "ops_issue": 3114,
-          "reason": "the theater holds no time to switch to or from the launcher"
+          "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
       "projectile": {
@@ -1981,6 +619,12 @@
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m203_incid/fusetime",
           "value": 0
+        },
+        "gravity": {
+          "interim": true,
+          "note": "a grenade round falls under sv_gravity (units per second squared)",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
+          "value": 800
         },
         "impactdetonation": {
           "file": "theater_tug_39_default_weapon.theater",
@@ -1994,243 +638,26 @@
         }
       },
       "rounds": {
-        "carry": {
-          "file": "theater_tug_39_base_common_ammo.theater",
-          "key": "theater/ammo/grenade_m203_incid/carry",
-          "value": 3
-        },
-        "clip_default": {
-          "file": "theater_tug_39_default_weapon.theater",
-          "key": "theater/weapons/weapon_m203_incid/ammo_clip/clip_default",
-          "value": 0
-        },
-        "clip_max_rounds": {
+        "clip_rounds": {
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/weapons/weapon_m203_incid/ammo_clip/clip_max_rounds",
           "value": 1
         },
-        "used_up": false
-      }
-    },
-    "weapon_m203_smoke": {
-      "aim": {
-        "freeaim": {
-          "freeaim_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_ads",
-            "value": 0
-          },
-          "freeaim_distance": {
-            "file": "theater_tug_39_default_weapon.theater",
-            "key": "theater/weapons/weapon_m203_smoke/freeaim/freeaim_distance",
-            "value": 13
-          },
-          "freeaim_distance_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance_ads",
-            "value": 0
-          },
-          "freeaim_distance_bipod": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance_bipod",
-            "value": 10.25
-          },
-          "freeaim_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_frac",
-            "value": 1
-          },
-          "freeaim_frac_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_frac_ads",
-            "value": 1
-          },
-          "freeaim_screenratio": {
-            "file": "theater_tug_39_default_weapon.theater",
-            "key": "theater/weapons/weapon_m203_smoke/freeaim/freeaim_screenratio",
-            "value": 0.8
-          },
-          "freeaim_screenratio_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio_ads",
-            "value": 1
-          },
-          "freeaim_screenratio_bipod": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio_bipod",
-            "value": 0.91
-          }
+        "clips_at_spawn": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_incid/ammo_clip/clip_default",
+          "value": 0
         },
-        "sway": {
-          "sway_amount_focus_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_amount_focus_frac",
-            "value": 0.5
-          },
-          "sway_amount_focus_penalty": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_amount_focus_penalty",
-            "value": 0.5
-          },
-          "sway_radius_bipod_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_bipod_frac",
-            "value": 0.25
-          },
-          "sway_radius_crouch_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_crouch_frac",
-            "value": 0.4
-          },
-          "sway_radius_interp_speed": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_interp_speed",
-            "value": 3.5
-          },
-          "sway_radius_ironsight_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_ironsight_frac",
-            "value": 0.5
-          },
-          "sway_radius_lean_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_lean_frac",
-            "value": 1.2
-          },
-          "sway_radius_prone_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_prone_frac",
-            "value": 0.2
-          },
-          "sway_radius_stand_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_stand_frac",
-            "value": 1
-          },
-          "sway_screen_ads_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_screen_ads_ratio",
-            "value": 1
-          },
-          "sway_speed": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed",
-            "value": 0.5
-          },
-          "sway_speed_bipod_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_bipod_frac",
-            "value": 0.5
-          },
-          "sway_speed_focus_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_focus_frac",
-            "value": 0.3
-          },
-          "sway_speed_focus_penalty": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_focus_penalty",
-            "value": 0.1
-          },
-          "sway_speed_ironsight_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_ironsight_frac",
-            "value": 0.5
-          },
-          "sway_viewmodel_ads_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_viewmodel_ads_ratio",
-            "value": 0
-          },
-          "sway_viewmodel_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_viewmodel_ratio",
-            "value": 1
-          },
-          "swayradiusbystamina": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbystamina/0",
-              "value": 2.8
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbystamina/100",
-              "value": 0.8
-            }
-          },
-          "swayradiusbysuppression": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbysuppression/0",
-              "value": 1
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbysuppression/100",
-              "value": 3
-            }
-          },
-          "swayradiusfracbyspeed": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusfracbyspeed/0",
-              "value": 1
-            },
-            "200": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusfracbyspeed/200",
-              "value": 1.5
-            }
-          },
-          "swayspeedbystamina": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/0",
-              "value": 2
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/100",
-              "value": 1
-            },
-            "50": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/50",
-              "value": 1
-            }
-          },
-          "swayspeedbysuppression": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbysuppression/0",
-              "value": 1
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbysuppression/100",
-              "value": 1.5
-            }
-          },
-          "swayspeedfracbyspeed": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/0",
-              "value": 1
-            },
-            "170": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/170",
-              "value": 1.25
-            },
-            "250": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/250",
-              "value": 3
-            }
-          }
-        }
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/grenade_m203_incid/carry",
+          "value": 3
+        },
+        "used_up": false
       },
+      "weapon": "weapon_m203_incid"
+    },
+    "weapon_m203_smoke+underbarrel_gp25_smoke": {
       "arming": {
         "delay": {
           "file": "theater_tug_nvg_default.theater",
@@ -2265,46 +692,41 @@
         }
       },
       "carry": {
+        "allowed_on": [],
         "hosts": [
           "weapon_ak74",
-          "weapon_akm",
-          "weapon_hk417",
-          "weapon_l85a2",
-          "weapon_m16a4",
-          "weapon_m4a1",
-          "weapon_m4a1sopmod",
-          "weapon_scar"
+          "weapon_akm"
         ],
         "kind": "underbarrel",
         "slot": "primary",
-        "upgrades": [
-          "underbarrel_gp25_smoke",
-          "underbarrel_m203_smoke",
-          "underbarrel_ugl_smoke"
-        ]
+        "upgrade": "underbarrel_gp25_smoke"
       },
       "entity": "grenade_m203_smoke",
       "entity_class": "grenade_smoke",
       "gaps": {
-        "gravity": {
+        "arming_from_launch": {
           "ops_issue": 3114,
-          "reason": "the theater holds no gravity of a round in flight"
+          "reason": "not confirmed yet: whether the arming delay counts from the launch"
+        },
+        "grenade_drag": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: drag on a grenade round in flight"
         },
         "inside_arming_distance": {
           "ops_issue": 3114,
-          "reason": "the theater does not say what a round does that hits before it is armed"
+          "reason": "not confirmed yet: what a round that hits before it is armed does"
         },
         "reload_time": {
           "ops_issue": 3114,
-          "reason": "the theater holds no reload time of a launcher"
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
         },
         "spread_angle": {
           "ops_issue": 3114,
-          "reason": "the theater holds the sway values but not the spread angle they give"
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
         },
         "switch_time": {
           "ops_issue": 3114,
-          "reason": "the theater holds no time to switch to or from the launcher"
+          "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
       "projectile": {
@@ -2312,6 +734,12 @@
           "file": "theater_tug_nvg_default.theater",
           "key": "theater/explosives/grenade_m203_smoke/fusetime",
           "value": 0
+        },
+        "gravity": {
+          "interim": true,
+          "note": "a grenade round falls under sv_gravity (units per second squared)",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
+          "value": 800
         },
         "impactdetonation": {
           "file": "theater_tug_nvg_default.theater",
@@ -2325,243 +753,258 @@
         }
       },
       "rounds": {
-        "carry": {
-          "file": "theater_tug_39_base_common_ammo.theater",
-          "key": "theater/ammo/grenade_m203_smoke/carry",
-          "value": 5
-        },
-        "clip_default": {
-          "file": "theater_tug_39_default_weapon.theater",
-          "key": "theater/weapons/weapon_m203_smoke/ammo_clip/clip_default",
-          "value": 0
-        },
-        "clip_max_rounds": {
+        "clip_rounds": {
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/weapons/weapon_m203_smoke/ammo_clip/clip_max_rounds",
           "value": 1
         },
-        "used_up": false
-      }
-    },
-    "weapon_m79": {
-      "aim": {
-        "freeaim": {
-          "freeaim_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_ads",
-            "value": 0
-          },
-          "freeaim_distance": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance",
-            "value": 10.25
-          },
-          "freeaim_distance_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance_ads",
-            "value": 0
-          },
-          "freeaim_distance_bipod": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance_bipod",
-            "value": 10.25
-          },
-          "freeaim_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_frac",
-            "value": 1
-          },
-          "freeaim_frac_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_frac_ads",
-            "value": 1
-          },
-          "freeaim_screenratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio",
-            "value": 0.91
-          },
-          "freeaim_screenratio_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio_ads",
-            "value": 1
-          },
-          "freeaim_screenratio_bipod": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio_bipod",
-            "value": 0.91
-          }
+        "clips_at_spawn": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_smoke/ammo_clip/clip_default",
+          "value": 0
         },
-        "sway": {
-          "sway_amount_focus_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_amount_focus_frac",
-            "value": 0.5
-          },
-          "sway_amount_focus_penalty": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_amount_focus_penalty",
-            "value": 0.5
-          },
-          "sway_radius_bipod_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_bipod_frac",
-            "value": 0.25
-          },
-          "sway_radius_crouch_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_crouch_frac",
-            "value": 0.4
-          },
-          "sway_radius_interp_speed": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_interp_speed",
-            "value": 3.5
-          },
-          "sway_radius_ironsight_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_ironsight_frac",
-            "value": 0.5
-          },
-          "sway_radius_lean_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_lean_frac",
-            "value": 1.2
-          },
-          "sway_radius_prone_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_prone_frac",
-            "value": 0.2
-          },
-          "sway_radius_stand_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_stand_frac",
-            "value": 1
-          },
-          "sway_screen_ads_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_screen_ads_ratio",
-            "value": 1
-          },
-          "sway_speed": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed",
-            "value": 0.5
-          },
-          "sway_speed_bipod_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_bipod_frac",
-            "value": 0.5
-          },
-          "sway_speed_focus_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_focus_frac",
-            "value": 0.3
-          },
-          "sway_speed_focus_penalty": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_focus_penalty",
-            "value": 0.1
-          },
-          "sway_speed_ironsight_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_ironsight_frac",
-            "value": 0.5
-          },
-          "sway_viewmodel_ads_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_viewmodel_ads_ratio",
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/grenade_m203_smoke/carry",
+          "value": 5
+        },
+        "used_up": false
+      },
+      "weapon": "weapon_m203_smoke"
+    },
+    "weapon_m203_smoke+underbarrel_m203_smoke": {
+      "arming": {
+        "delay": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/explosives/grenade_m203_smoke/armdelay",
+          "value": 0
+        },
+        "distance": {
+          "from": [
+            "arming/delay",
+            "projectile/rocketstartspeed"
+          ],
+          "value": 0
+        }
+      },
+      "blast": {
+        "impact_damage_by_speed": {
+          "0": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/0",
             "value": 0
           },
-          "sway_viewmodel_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_viewmodel_ratio",
-            "value": 1
+          "1000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/1000",
+            "value": 20
           },
-          "swayradiusbystamina": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbystamina/0",
-              "value": 2.8
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbystamina/100",
-              "value": 0.8
-            }
-          },
-          "swayradiusbysuppression": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbysuppression/0",
-              "value": 1
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbysuppression/100",
-              "value": 3
-            }
-          },
-          "swayradiusfracbyspeed": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusfracbyspeed/0",
-              "value": 1
-            },
-            "200": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusfracbyspeed/200",
-              "value": 1.5
-            }
-          },
-          "swayspeedbystamina": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/0",
-              "value": 2
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/100",
-              "value": 1
-            },
-            "50": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/50",
-              "value": 1
-            }
-          },
-          "swayspeedbysuppression": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbysuppression/0",
-              "value": 1
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbysuppression/100",
-              "value": 1.5
-            }
-          },
-          "swayspeedfracbyspeed": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/0",
-              "value": 1
-            },
-            "170": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/170",
-              "value": 1.25
-            },
-            "250": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/250",
-              "value": 3
-            }
+          "4000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/4000",
+            "value": 200
           }
         }
       },
+      "carry": {
+        "allowed_on": [],
+        "hosts": [
+          "weapon_hk417",
+          "weapon_m16a4",
+          "weapon_m4a1",
+          "weapon_m4a1sopmod",
+          "weapon_scar"
+        ],
+        "kind": "underbarrel",
+        "slot": "primary",
+        "upgrade": "underbarrel_m203_smoke"
+      },
+      "entity": "grenade_m203_smoke",
+      "entity_class": "grenade_smoke",
+      "gaps": {
+        "arming_from_launch": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: whether the arming delay counts from the launch"
+        },
+        "grenade_drag": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: drag on a grenade round in flight"
+        },
+        "inside_arming_distance": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: what a round that hits before it is armed does"
+        },
+        "reload_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
+        },
+        "spread_angle": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
+        },
+        "switch_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds to switch to or from the launcher"
+        }
+      },
+      "projectile": {
+        "fusetime": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/explosives/grenade_m203_smoke/fusetime",
+          "value": 0
+        },
+        "gravity": {
+          "interim": true,
+          "note": "a grenade round falls under sv_gravity (units per second squared)",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
+          "value": 800
+        },
+        "impactdetonation": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/explosives/grenade_m203_smoke/impactdetonation",
+          "value": 1
+        },
+        "rocketstartspeed": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/explosives/grenade_m203_smoke/rocketstartspeed",
+          "value": 3000
+        }
+      },
+      "rounds": {
+        "clip_rounds": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_smoke/ammo_clip/clip_max_rounds",
+          "value": 1
+        },
+        "clips_at_spawn": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_smoke/ammo_clip/clip_default",
+          "value": 0
+        },
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/grenade_m203_smoke/carry",
+          "value": 5
+        },
+        "used_up": false
+      },
+      "weapon": "weapon_m203_smoke"
+    },
+    "weapon_m203_smoke+underbarrel_ugl_smoke": {
+      "arming": {
+        "delay": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/explosives/grenade_m203_smoke/armdelay",
+          "value": 0
+        },
+        "distance": {
+          "from": [
+            "arming/delay",
+            "projectile/rocketstartspeed"
+          ],
+          "value": 0
+        }
+      },
+      "blast": {
+        "impact_damage_by_speed": {
+          "0": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/0",
+            "value": 0
+          },
+          "1000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/1000",
+            "value": 20
+          },
+          "4000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/4000",
+            "value": 200
+          }
+        }
+      },
+      "carry": {
+        "allowed_on": [],
+        "hosts": [
+          "weapon_l85a2"
+        ],
+        "kind": "underbarrel",
+        "slot": "primary",
+        "upgrade": "underbarrel_ugl_smoke"
+      },
+      "entity": "grenade_m203_smoke",
+      "entity_class": "grenade_smoke",
+      "gaps": {
+        "arming_from_launch": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: whether the arming delay counts from the launch"
+        },
+        "grenade_drag": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: drag on a grenade round in flight"
+        },
+        "inside_arming_distance": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: what a round that hits before it is armed does"
+        },
+        "reload_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
+        },
+        "spread_angle": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
+        },
+        "switch_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds to switch to or from the launcher"
+        }
+      },
+      "projectile": {
+        "fusetime": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/explosives/grenade_m203_smoke/fusetime",
+          "value": 0
+        },
+        "gravity": {
+          "interim": true,
+          "note": "a grenade round falls under sv_gravity (units per second squared)",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
+          "value": 800
+        },
+        "impactdetonation": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/explosives/grenade_m203_smoke/impactdetonation",
+          "value": 1
+        },
+        "rocketstartspeed": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/explosives/grenade_m203_smoke/rocketstartspeed",
+          "value": 3000
+        }
+      },
+      "rounds": {
+        "clip_rounds": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_smoke/ammo_clip/clip_max_rounds",
+          "value": 1
+        },
+        "clips_at_spawn": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_smoke/ammo_clip/clip_default",
+          "value": 0
+        },
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/grenade_m203_smoke/carry",
+          "value": 5
+        },
+        "used_up": false
+      },
+      "weapon": "weapon_m203_smoke"
+    },
+    "weapon_m79": {
       "arming": {
         "delay": {
           "file": "theater_tug_39_default_weapon.theater",
@@ -2611,33 +1054,38 @@
         }
       },
       "carry": {
+        "allowed_on": [],
         "hosts": [],
         "kind": "separate",
         "slot": "explosive",
-        "upgrades": []
+        "upgrade": null
       },
       "entity": "grenade_m79",
       "entity_class": "grenade_frag",
       "gaps": {
-        "gravity": {
+        "arming_from_launch": {
           "ops_issue": 3114,
-          "reason": "the theater holds no gravity of a round in flight"
+          "reason": "not confirmed yet: whether the arming delay counts from the launch"
+        },
+        "grenade_drag": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: drag on a grenade round in flight"
         },
         "inside_arming_distance": {
           "ops_issue": 3114,
-          "reason": "the theater does not say what a round does that hits before it is armed"
+          "reason": "not confirmed yet: what a round that hits before it is armed does"
         },
         "reload_time": {
           "ops_issue": 3114,
-          "reason": "the theater holds no reload time of a launcher"
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
         },
         "spread_angle": {
           "ops_issue": 3114,
-          "reason": "the theater holds the sway values but not the spread angle they give"
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
         },
         "switch_time": {
           "ops_issue": 3114,
-          "reason": "the theater holds no time to switch to or from the launcher"
+          "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
       "projectile": {
@@ -2645,6 +1093,12 @@
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m79/fusetime",
           "value": 0
+        },
+        "gravity": {
+          "interim": true,
+          "note": "a grenade round falls under sv_gravity (units per second squared)",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
+          "value": 800
         },
         "impactdetonation": {
           "file": "theater_tug_39_default_weapon.theater",
@@ -2658,244 +1112,45 @@
         }
       },
       "rounds": {
-        "carry": {
-          "file": "theater_tug_39_base_common_ammo.theater",
-          "key": "theater/ammo/grenade_m79/carry",
-          "value": 5
-        },
-        "clip_default": {
-          "file": "theater_tug_nvg_default.theater",
-          "key": "theater/weapons/weapon_m79/ammo_clip/clip_default",
-          "value": 6
-        },
-        "clip_max_rounds": {
+        "clip_rounds": {
           "file": "theater_tug_nvg_default.theater",
           "key": "theater/weapons/weapon_m79/ammo_clip/clip_max_rounds",
           "value": 1
         },
-        "used_up": false
-      }
-    },
-    "weapon_m79_napalm": {
-      "aim": {
-        "freeaim": {
-          "freeaim_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_ads",
-            "value": 0
-          },
-          "freeaim_distance": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance",
-            "value": 10.25
-          },
-          "freeaim_distance_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance_ads",
-            "value": 0
-          },
-          "freeaim_distance_bipod": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance_bipod",
-            "value": 10.25
-          },
-          "freeaim_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_frac",
-            "value": 1
-          },
-          "freeaim_frac_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_frac_ads",
-            "value": 1
-          },
-          "freeaim_screenratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio",
-            "value": 0.91
-          },
-          "freeaim_screenratio_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio_ads",
-            "value": 1
-          },
-          "freeaim_screenratio_bipod": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio_bipod",
-            "value": 0.91
-          }
+        "clips_at_spawn": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/weapons/weapon_m79/ammo_clip/clip_default",
+          "value": 6
         },
-        "sway": {
-          "sway_amount_focus_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_amount_focus_frac",
-            "value": 0.5
-          },
-          "sway_amount_focus_penalty": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_amount_focus_penalty",
-            "value": 0.5
-          },
-          "sway_radius_bipod_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_bipod_frac",
-            "value": 0.25
-          },
-          "sway_radius_crouch_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_crouch_frac",
-            "value": 0.4
-          },
-          "sway_radius_interp_speed": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_interp_speed",
-            "value": 3.5
-          },
-          "sway_radius_ironsight_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_ironsight_frac",
-            "value": 0.5
-          },
-          "sway_radius_lean_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_lean_frac",
-            "value": 1.2
-          },
-          "sway_radius_prone_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_prone_frac",
-            "value": 0.2
-          },
-          "sway_radius_stand_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_stand_frac",
-            "value": 1
-          },
-          "sway_screen_ads_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_screen_ads_ratio",
-            "value": 1
-          },
-          "sway_speed": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed",
-            "value": 0.5
-          },
-          "sway_speed_bipod_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_bipod_frac",
-            "value": 0.5
-          },
-          "sway_speed_focus_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_focus_frac",
-            "value": 0.3
-          },
-          "sway_speed_focus_penalty": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_focus_penalty",
-            "value": 0.1
-          },
-          "sway_speed_ironsight_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_ironsight_frac",
-            "value": 0.5
-          },
-          "sway_viewmodel_ads_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_viewmodel_ads_ratio",
-            "value": 0
-          },
-          "sway_viewmodel_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_viewmodel_ratio",
-            "value": 1
-          },
-          "swayradiusbystamina": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbystamina/0",
-              "value": 2.8
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbystamina/100",
-              "value": 0.8
-            }
-          },
-          "swayradiusbysuppression": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbysuppression/0",
-              "value": 1
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbysuppression/100",
-              "value": 3
-            }
-          },
-          "swayradiusfracbyspeed": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusfracbyspeed/0",
-              "value": 1
-            },
-            "200": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusfracbyspeed/200",
-              "value": 1.5
-            }
-          },
-          "swayspeedbystamina": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/0",
-              "value": 2
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/100",
-              "value": 1
-            },
-            "50": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/50",
-              "value": 1
-            }
-          },
-          "swayspeedbysuppression": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbysuppression/0",
-              "value": 1
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbysuppression/100",
-              "value": 1.5
-            }
-          },
-          "swayspeedfracbyspeed": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/0",
-              "value": 1
-            },
-            "170": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/170",
-              "value": 1.25
-            },
-            "250": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/250",
-              "value": 3
-            }
-          }
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/grenade_m79/carry",
+          "value": 5
+        },
+        "clips_max": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/weapons/weapon_m79/ammo_clip/clip_max",
+          "value": 9
+        },
+        "used_up": false
+      },
+      "weapon": "weapon_m79"
+    },
+    "weapon_m79+magazine_m79_napalm": {
+      "arming": {
+        "delay": {
+          "interim": true,
+          "note": "the round sets no ArmDelay, so it arms at once",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
+          "value": 0
+        },
+        "distance": {
+          "from": [
+            "arming/delay"
+          ],
+          "value": 0
         }
       },
-      "arming": {},
       "blast": {
         "areadamageamount": {
           "file": "theater_tug_39_default_weapon.theater",
@@ -2961,37 +1216,40 @@
         }
       },
       "carry": {
+        "allowed_on": [
+          "weapon_m79"
+        ],
         "hosts": [],
         "kind": "separate",
         "slot": "explosive",
-        "upgrades": []
+        "upgrade": "magazine_m79_napalm"
       },
       "entity": "grenade_m79_napalm",
       "entity_class": "grenade_aoe",
       "gaps": {
-        "arming_delay": {
+        "arming_from_launch": {
           "ops_issue": 3114,
-          "reason": "the explosive sets no arming delay"
+          "reason": "not confirmed yet: whether the arming delay counts from the launch"
         },
-        "gravity": {
+        "grenade_drag": {
           "ops_issue": 3114,
-          "reason": "the theater holds no gravity of a round in flight"
+          "reason": "not measured yet: drag on a grenade round in flight"
         },
         "inside_arming_distance": {
           "ops_issue": 3114,
-          "reason": "the theater does not say what a round does that hits before it is armed"
+          "reason": "not confirmed yet: what a round that hits before it is armed does"
         },
         "reload_time": {
           "ops_issue": 3114,
-          "reason": "the theater holds no reload time of a launcher"
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
         },
         "spread_angle": {
           "ops_issue": 3114,
-          "reason": "the theater holds the sway values but not the spread angle they give"
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
         },
         "switch_time": {
           "ops_issue": 3114,
-          "reason": "the theater holds no time to switch to or from the launcher"
+          "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
       "projectile": {
@@ -2999,6 +1257,12 @@
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m79_napalm/fusetime",
           "value": 0
+        },
+        "gravity": {
+          "interim": true,
+          "note": "a grenade round falls under sv_gravity (units per second squared)",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
+          "value": 800
         },
         "impactdetonation": {
           "file": "theater_tug_39_default_weapon.theater",
@@ -3012,243 +1276,31 @@
         }
       },
       "rounds": {
-        "carry": {
-          "file": "theater_tug_39_base_common_ammo.theater",
-          "key": "theater/ammo/grenade_m79_napalm/carry",
-          "value": 2
-        },
-        "clip_default": {
-          "file": "theater_tug_39_custom_weapon.theater",
-          "key": "theater/weapons/weapon_m79_napalm/ammo_clip/clip_default",
-          "value": 6
-        },
-        "clip_max_rounds": {
-          "file": "theater_tug_39_custom_weapon.theater",
-          "key": "theater/weapons/weapon_m79_napalm/ammo_clip/clip_max_rounds",
+        "clip_rounds": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/weapons/weapon_m79/ammo_clip/clip_max_rounds",
           "value": 1
         },
-        "used_up": false
-      }
-    },
-    "weapon_m79_smoke": {
-      "aim": {
-        "freeaim": {
-          "freeaim_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_ads",
-            "value": 0
-          },
-          "freeaim_distance": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance",
-            "value": 10.25
-          },
-          "freeaim_distance_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance_ads",
-            "value": 0
-          },
-          "freeaim_distance_bipod": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance_bipod",
-            "value": 10.25
-          },
-          "freeaim_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_frac",
-            "value": 1
-          },
-          "freeaim_frac_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_frac_ads",
-            "value": 1
-          },
-          "freeaim_screenratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio",
-            "value": 0.91
-          },
-          "freeaim_screenratio_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio_ads",
-            "value": 1
-          },
-          "freeaim_screenratio_bipod": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio_bipod",
-            "value": 0.91
-          }
+        "clips_at_spawn": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/weapons/weapon_m79/ammo_clip/clip_default",
+          "value": 6
         },
-        "sway": {
-          "sway_amount_focus_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_amount_focus_frac",
-            "value": 0.5
-          },
-          "sway_amount_focus_penalty": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_amount_focus_penalty",
-            "value": 0.5
-          },
-          "sway_radius_bipod_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_bipod_frac",
-            "value": 0.25
-          },
-          "sway_radius_crouch_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_crouch_frac",
-            "value": 0.4
-          },
-          "sway_radius_interp_speed": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_interp_speed",
-            "value": 3.5
-          },
-          "sway_radius_ironsight_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_ironsight_frac",
-            "value": 0.5
-          },
-          "sway_radius_lean_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_lean_frac",
-            "value": 1.2
-          },
-          "sway_radius_prone_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_prone_frac",
-            "value": 0.2
-          },
-          "sway_radius_stand_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_stand_frac",
-            "value": 1
-          },
-          "sway_screen_ads_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_screen_ads_ratio",
-            "value": 1
-          },
-          "sway_speed": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed",
-            "value": 0.5
-          },
-          "sway_speed_bipod_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_bipod_frac",
-            "value": 0.5
-          },
-          "sway_speed_focus_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_focus_frac",
-            "value": 0.3
-          },
-          "sway_speed_focus_penalty": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_focus_penalty",
-            "value": 0.1
-          },
-          "sway_speed_ironsight_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_ironsight_frac",
-            "value": 0.5
-          },
-          "sway_viewmodel_ads_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_viewmodel_ads_ratio",
-            "value": 0
-          },
-          "sway_viewmodel_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_viewmodel_ratio",
-            "value": 1
-          },
-          "swayradiusbystamina": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbystamina/0",
-              "value": 2.8
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbystamina/100",
-              "value": 0.8
-            }
-          },
-          "swayradiusbysuppression": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbysuppression/0",
-              "value": 1
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbysuppression/100",
-              "value": 3
-            }
-          },
-          "swayradiusfracbyspeed": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusfracbyspeed/0",
-              "value": 1
-            },
-            "200": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusfracbyspeed/200",
-              "value": 1.5
-            }
-          },
-          "swayspeedbystamina": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/0",
-              "value": 2
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/100",
-              "value": 1
-            },
-            "50": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/50",
-              "value": 1
-            }
-          },
-          "swayspeedbysuppression": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbysuppression/0",
-              "value": 1
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbysuppression/100",
-              "value": 1.5
-            }
-          },
-          "swayspeedfracbyspeed": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/0",
-              "value": 1
-            },
-            "170": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/170",
-              "value": 1.25
-            },
-            "250": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/250",
-              "value": 3
-            }
-          }
-        }
+        "clips_carried": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/weapon_upgrades/magazine_m79_napalm/maxcarry_override",
+          "value": 2
+        },
+        "clips_max": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/weapons/weapon_m79/ammo_clip/clip_max",
+          "value": 9
+        },
+        "used_up": false
       },
+      "weapon": "weapon_m79"
+    },
+    "weapon_m79+magazine_m79_smoke": {
       "arming": {
         "delay": {
           "file": "theater_tug_nvg_default.theater",
@@ -3283,33 +1335,40 @@
         }
       },
       "carry": {
+        "allowed_on": [
+          "weapon_m79"
+        ],
         "hosts": [],
         "kind": "separate",
         "slot": "explosive",
-        "upgrades": []
+        "upgrade": "magazine_m79_smoke"
       },
       "entity": "grenade_m79_smoke",
       "entity_class": "grenade_smoke",
       "gaps": {
-        "gravity": {
+        "arming_from_launch": {
           "ops_issue": 3114,
-          "reason": "the theater holds no gravity of a round in flight"
+          "reason": "not confirmed yet: whether the arming delay counts from the launch"
+        },
+        "grenade_drag": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: drag on a grenade round in flight"
         },
         "inside_arming_distance": {
           "ops_issue": 3114,
-          "reason": "the theater does not say what a round does that hits before it is armed"
+          "reason": "not confirmed yet: what a round that hits before it is armed does"
         },
         "reload_time": {
           "ops_issue": 3114,
-          "reason": "the theater holds no reload time of a launcher"
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
         },
         "spread_angle": {
           "ops_issue": 3114,
-          "reason": "the theater holds the sway values but not the spread angle they give"
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
         },
         "switch_time": {
           "ops_issue": 3114,
-          "reason": "the theater holds no time to switch to or from the launcher"
+          "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
       "projectile": {
@@ -3317,6 +1376,12 @@
           "file": "theater_tug_nvg_default.theater",
           "key": "theater/explosives/grenade_m79_smoke/fusetime",
           "value": 0
+        },
+        "gravity": {
+          "interim": true,
+          "note": "a grenade round falls under sv_gravity (units per second squared)",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
+          "value": 800
         },
         "impactdetonation": {
           "file": "theater_tug_nvg_default.theater",
@@ -3330,243 +1395,31 @@
         }
       },
       "rounds": {
-        "carry": {
-          "file": "theater_tug_39_base_common_ammo.theater",
-          "key": "theater/ammo/grenade_m79_smoke/carry",
-          "value": 5
-        },
-        "clip_default": {
-          "file": "theater_tug_39_custom_weapon.theater",
-          "key": "theater/weapons/weapon_m79_smoke/ammo_clip/clip_default",
-          "value": 6
-        },
-        "clip_max_rounds": {
-          "file": "theater_tug_39_custom_weapon.theater",
-          "key": "theater/weapons/weapon_m79_smoke/ammo_clip/clip_max_rounds",
+        "clip_rounds": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/weapons/weapon_m79/ammo_clip/clip_max_rounds",
           "value": 1
         },
-        "used_up": false
-      }
-    },
-    "weapon_rifle_grenade": {
-      "aim": {
-        "freeaim": {
-          "freeaim_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_ads",
-            "value": 0
-          },
-          "freeaim_distance": {
-            "file": "theater_tug_39_default_weapon.theater",
-            "key": "theater/weapons/weapon_rifle_grenade/freeaim/freeaim_distance",
-            "value": 13
-          },
-          "freeaim_distance_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance_ads",
-            "value": 0
-          },
-          "freeaim_distance_bipod": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance_bipod",
-            "value": 10.25
-          },
-          "freeaim_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_frac",
-            "value": 1
-          },
-          "freeaim_frac_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_frac_ads",
-            "value": 1
-          },
-          "freeaim_screenratio": {
-            "file": "theater_tug_39_default_weapon.theater",
-            "key": "theater/weapons/weapon_rifle_grenade/freeaim/freeaim_screenratio",
-            "value": 0.8
-          },
-          "freeaim_screenratio_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio_ads",
-            "value": 1
-          },
-          "freeaim_screenratio_bipod": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio_bipod",
-            "value": 0.91
-          }
+        "clips_at_spawn": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/weapons/weapon_m79/ammo_clip/clip_default",
+          "value": 6
         },
-        "sway": {
-          "sway_amount_focus_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_amount_focus_frac",
-            "value": 0.5
-          },
-          "sway_amount_focus_penalty": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_amount_focus_penalty",
-            "value": 0.5
-          },
-          "sway_radius_bipod_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_bipod_frac",
-            "value": 0.25
-          },
-          "sway_radius_crouch_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_crouch_frac",
-            "value": 0.4
-          },
-          "sway_radius_interp_speed": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_interp_speed",
-            "value": 3.5
-          },
-          "sway_radius_ironsight_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_ironsight_frac",
-            "value": 0.5
-          },
-          "sway_radius_lean_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_lean_frac",
-            "value": 1.2
-          },
-          "sway_radius_prone_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_prone_frac",
-            "value": 0.2
-          },
-          "sway_radius_stand_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_stand_frac",
-            "value": 1
-          },
-          "sway_screen_ads_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_screen_ads_ratio",
-            "value": 1
-          },
-          "sway_speed": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed",
-            "value": 0.5
-          },
-          "sway_speed_bipod_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_bipod_frac",
-            "value": 0.5
-          },
-          "sway_speed_focus_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_focus_frac",
-            "value": 0.3
-          },
-          "sway_speed_focus_penalty": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_focus_penalty",
-            "value": 0.1
-          },
-          "sway_speed_ironsight_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_ironsight_frac",
-            "value": 0.5
-          },
-          "sway_viewmodel_ads_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_viewmodel_ads_ratio",
-            "value": 0
-          },
-          "sway_viewmodel_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_viewmodel_ratio",
-            "value": 1
-          },
-          "swayradiusbystamina": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbystamina/0",
-              "value": 2.8
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbystamina/100",
-              "value": 0.8
-            }
-          },
-          "swayradiusbysuppression": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbysuppression/0",
-              "value": 1
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbysuppression/100",
-              "value": 3
-            }
-          },
-          "swayradiusfracbyspeed": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusfracbyspeed/0",
-              "value": 1
-            },
-            "200": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusfracbyspeed/200",
-              "value": 1.5
-            }
-          },
-          "swayspeedbystamina": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/0",
-              "value": 2
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/100",
-              "value": 1
-            },
-            "50": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/50",
-              "value": 1
-            }
-          },
-          "swayspeedbysuppression": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbysuppression/0",
-              "value": 1
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbysuppression/100",
-              "value": 1.5
-            }
-          },
-          "swayspeedfracbyspeed": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/0",
-              "value": 1
-            },
-            "170": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/170",
-              "value": 1.25
-            },
-            "250": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/250",
-              "value": 3
-            }
-          }
-        }
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/grenade_m79/carry",
+          "value": 5
+        },
+        "clips_max": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/weapons/weapon_m79/ammo_clip/clip_max",
+          "value": 9
+        },
+        "used_up": false
       },
+      "weapon": "weapon_m79"
+    },
+    "weapon_rifle_grenade+underbarrel_rifle_grenade": {
       "arming": {
         "delay": {
           "file": "theater_tug_39_custom_weapon.theater",
@@ -3616,37 +1469,40 @@
         }
       },
       "carry": {
+        "allowed_on": [],
         "hosts": [
           "weapon_enfield"
         ],
         "kind": "underbarrel",
         "slot": "primary",
-        "upgrades": [
-          "underbarrel_rifle_grenade"
-        ]
+        "upgrade": "underbarrel_rifle_grenade"
       },
       "entity": "grenade_rifle_enfield",
       "entity_class": "grenade_frag",
       "gaps": {
-        "gravity": {
+        "arming_from_launch": {
           "ops_issue": 3114,
-          "reason": "the theater holds no gravity of a round in flight"
+          "reason": "not confirmed yet: whether the arming delay counts from the launch"
+        },
+        "grenade_drag": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: drag on a grenade round in flight"
         },
         "inside_arming_distance": {
           "ops_issue": 3114,
-          "reason": "the theater does not say what a round does that hits before it is armed"
+          "reason": "not confirmed yet: what a round that hits before it is armed does"
         },
         "reload_time": {
           "ops_issue": 3114,
-          "reason": "the theater holds no reload time of a launcher"
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
         },
         "spread_angle": {
           "ops_issue": 3114,
-          "reason": "the theater holds the sway values but not the spread angle they give"
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
         },
         "switch_time": {
           "ops_issue": 3114,
-          "reason": "the theater holds no time to switch to or from the launcher"
+          "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
       "projectile": {
@@ -3654,6 +1510,12 @@
           "file": "theater_tug_39_custom_weapon.theater",
           "key": "theater/explosives/grenade_rifle_enfield/fusetime",
           "value": 0
+        },
+        "gravity": {
+          "interim": true,
+          "note": "a grenade round falls under sv_gravity (units per second squared)",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
+          "value": 800
         },
         "impactdetonation": {
           "file": "theater_tug_39_custom_weapon.theater",
@@ -3667,244 +1529,34 @@
         }
       },
       "rounds": {
-        "carry": {
-          "file": "theater_tug_39_base_common_ammo.theater",
-          "key": "theater/ammo/grenade_rifle/carry",
-          "value": 5
-        },
-        "clip_default": {
-          "file": "theater_tug_39_default_weapon.theater",
-          "key": "theater/weapons/weapon_rifle_grenade/ammo_clip/clip_default",
-          "value": 1
-        },
-        "clip_max_rounds": {
+        "clip_rounds": {
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/weapons/weapon_rifle_grenade/ammo_clip/clip_max_rounds",
           "value": 1
         },
+        "clips_at_spawn": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_rifle_grenade/ammo_clip/clip_default",
+          "value": 1
+        },
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/grenade_rifle/carry",
+          "value": 5
+        },
         "used_up": false
-      }
+      },
+      "weapon": "weapon_rifle_grenade"
     },
     "weapon_rpg7": {
-      "aim": {
-        "freeaim": {
-          "freeaim_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_ads",
-            "value": 0
-          },
-          "freeaim_distance": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance",
-            "value": 10.25
-          },
-          "freeaim_distance_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance_ads",
-            "value": 0
-          },
-          "freeaim_distance_bipod": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_distance_bipod",
-            "value": 10.25
-          },
-          "freeaim_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_frac",
-            "value": 1
-          },
-          "freeaim_frac_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_frac_ads",
-            "value": 1
-          },
-          "freeaim_screenratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio",
-            "value": 0.91
-          },
-          "freeaim_screenratio_ads": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio_ads",
-            "value": 1
-          },
-          "freeaim_screenratio_bipod": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/freeaim/freeaim_screenratio_bipod",
-            "value": 0.91
-          }
-        },
-        "sway": {
-          "sway_amount_focus_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_amount_focus_frac",
-            "value": 0.5
-          },
-          "sway_amount_focus_penalty": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_amount_focus_penalty",
-            "value": 0.5
-          },
-          "sway_radius_bipod_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_bipod_frac",
-            "value": 0.25
-          },
-          "sway_radius_crouch_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_crouch_frac",
-            "value": 0.4
-          },
-          "sway_radius_interp_speed": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_interp_speed",
-            "value": 3.5
-          },
-          "sway_radius_ironsight_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_ironsight_frac",
-            "value": 0.5
-          },
-          "sway_radius_lean_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_lean_frac",
-            "value": 1.2
-          },
-          "sway_radius_prone_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_prone_frac",
-            "value": 0.2
-          },
-          "sway_radius_stand_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_radius_stand_frac",
-            "value": 1
-          },
-          "sway_screen_ads_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_screen_ads_ratio",
-            "value": 1
-          },
-          "sway_speed": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed",
-            "value": 0.5
-          },
-          "sway_speed_bipod_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_bipod_frac",
-            "value": 0.5
-          },
-          "sway_speed_focus_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_focus_frac",
-            "value": 0.3
-          },
-          "sway_speed_focus_penalty": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_focus_penalty",
-            "value": 0.1
-          },
-          "sway_speed_ironsight_frac": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_speed_ironsight_frac",
-            "value": 0.5
-          },
-          "sway_viewmodel_ads_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_viewmodel_ads_ratio",
-            "value": 0
-          },
-          "sway_viewmodel_ratio": {
-            "file": "theater_tug_39_base_weapon.theater",
-            "key": "theater/weapons/weapon_base/sway/sway_viewmodel_ratio",
-            "value": 1
-          },
-          "swayradiusbystamina": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbystamina/0",
-              "value": 2.8
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbystamina/100",
-              "value": 0.8
-            }
-          },
-          "swayradiusbysuppression": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbysuppression/0",
-              "value": 1
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusbysuppression/100",
-              "value": 3
-            }
-          },
-          "swayradiusfracbyspeed": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusfracbyspeed/0",
-              "value": 1
-            },
-            "200": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayradiusfracbyspeed/200",
-              "value": 1.5
-            }
-          },
-          "swayspeedbystamina": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/0",
-              "value": 2
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/100",
-              "value": 1
-            },
-            "50": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbystamina/50",
-              "value": 1
-            }
-          },
-          "swayspeedbysuppression": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbysuppression/0",
-              "value": 1
-            },
-            "100": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedbysuppression/100",
-              "value": 1.5
-            }
-          },
-          "swayspeedfracbyspeed": {
-            "0": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/0",
-              "value": 1
-            },
-            "170": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/170",
-              "value": 1.25
-            },
-            "250": {
-              "file": "theater_tug_39_base_weapon.theater",
-              "key": "theater/weapons/weapon_base/sway/swayspeedfracbyspeed/250",
-              "value": 3
-            }
-          }
+      "arming": {
+        "on_touch": {
+          "interim": true,
+          "note": "a rocket explodes on any touch and has no arming delay",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
+          "value": true
         }
       },
-      "arming": {},
       "blast": {
         "detonatedamage": {
           "file": "theater_tug_39_default_weapon.theater",
@@ -3923,40 +1575,35 @@
         }
       },
       "carry": {
+        "allowed_on": [],
         "hosts": [],
         "kind": "separate",
         "slot": "explosive",
-        "upgrades": []
+        "upgrade": null
       },
       "entity": "rocket_rpg7",
       "entity_class": "rocket",
       "gaps": {
-        "arming_delay": {
-          "ops_issue": 3114,
-          "reason": "the explosive sets no arming delay"
-        },
-        "gravity": {
-          "ops_issue": 3114,
-          "reason": "the theater holds no gravity of a round in flight"
-        },
-        "inside_arming_distance": {
-          "ops_issue": 3114,
-          "reason": "the theater does not say what a round does that hits before it is armed"
-        },
         "reload_time": {
           "ops_issue": 3114,
-          "reason": "the theater holds no reload time of a launcher"
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
         },
         "spread_angle": {
           "ops_issue": 3114,
-          "reason": "the theater holds the sway values but not the spread angle they give"
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
         },
         "switch_time": {
           "ops_issue": 3114,
-          "reason": "the theater holds no time to switch to or from the launcher"
+          "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
       "projectile": {
+        "gravity": {
+          "interim": true,
+          "note": "a rocket flies with no gravity unless the theater sets RocketGravity",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
+          "value": 0
+        },
         "rocketacceleration": {
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/rocket_rpg7/rocketacceleration",
@@ -3984,26 +1631,27 @@
         }
       },
       "rounds": {
-        "carry": {
-          "file": "theater_tug_39_base_common_ammo.theater",
-          "key": "theater/ammo/no_carry/carry",
-          "value": 0
-        },
-        "clip_default": {
-          "file": "theater_tug_39_default_weapon.theater",
-          "key": "theater/weapons/weapon_rpg7/ammo_clip/clip_default",
-          "value": 1
-        },
-        "clip_max_rounds": {
+        "clip_rounds": {
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/weapons/weapon_rpg7/ammo_clip/clip_max_rounds",
           "value": 1
         },
+        "clips_at_spawn": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_rpg7/ammo_clip/clip_default",
+          "value": 1
+        },
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/no_carry/carry",
+          "value": 0
+        },
         "used_up": true
-      }
+      },
+      "weapon": "weapon_rpg7"
     }
   },
-  "method": "Every number is read from the merged theater at the file and key beside it. The arming distance is the arming delay times the start speed. A value the theater does not hold is a gap that names its operator issue.",
+  "method": "A row is a launcher as configured: the weapon with one upgrade's overrides. Every number is read from the merged server theater at the file and key beside it. The arming distance is ArmDelay times RocketStartSpeed. An interim fact is a static read of the server library; a gap is not known yet and names its operator issue.",
   "schema_version": 1,
   "theater": {
     "entry": "theater_tug_nvg_default.theater",

@@ -1,23 +1,27 @@
 """The launcher table: per-weapon numbers for every rocket and grenade launcher of the server's theater.
 
-`document` reads a merged theater (`mapgen.build.theater`) and writes one row for each weapon that fires a
-projectile: the rockets (``weapon_class`` ``launcher``, explosive slot), the underbarrel grenade launchers
-(primary slot) and the standalone grenade launchers. Each row holds:
+`document` reads the merged server theater (`mapgen.build.theater`: TUG 3.9 under the server's own file, the
+theater the game loads where the bots play) and writes one row for each launcher *as configured*: a standalone
+launcher (RPG-7, AT4, M79) is one row, and each upgrade that puts a launcher on a rifle or changes its round
+(``attach_weapon``, ``explosive_override``, ``ammo_type_override``, ``maxcarry_override``,
+``magsize_override``) is one row named ``<weapon>+<upgrade>``. Upgrades are matched by those keys only, never by
+display name. A row holds:
 
-- ``carry``: ``separate`` (a weapon of its own) or ``underbarrel`` with the upgrades that attach it and the
-  rifles those upgrades allow;
-- ``rounds``: rounds in the clip, rounds the clip starts with, whether the weapon is used up, and the rounds
-  carried (the ammo definition's ``carry``);
-- ``projectile``: the speeds and acceleration of the round, from its explosive definition;
-- ``blast``: damage, radius and penetration radius (the numbers `mapgen.sim.explosives` reads for the blast
-  table), the impact damage curve and the area-damage keys of a burning round;
-- ``arming``: the theater's arming delay and, when the round has a start speed, the distance it flies in it;
-- ``aim``: the weapon's ``sway`` and ``freeaim`` numbers, from which the spread by stance and speed follows.
+- ``carry``: ``separate`` or ``underbarrel``, the upgrade, and the rifles the upgrade allows;
+- ``rounds``: ``clip_rounds`` (rounds in one clip), ``clips_at_spawn`` (``clip_default``: clips given at spawn,
+  not rounds), ``clips_max`` (``clip_max``) and ``clips_carried`` (the ammo definition's ``carry``); all counts
+  of clips, except ``clip_rounds``, and ``used_up`` for a single-use weapon;
+- ``projectile``: start speed, top speed and acceleration (units per second, per second squared), wobble,
+  gravity and the hit and arming facts of the round;
+- ``blast``: damage, radius and penetration radius (units), the area-damage keys of a burning round and the
+  impact damage curve (damage by impact speed). An imported curve is replaced, not mixed, by a round's own;
+- ``arming``: the theater's delay (seconds) and the distance flown in it (units): delay times start speed.
 
-Every number names its theater file and key path. A value the theaters do not hold is listed in the row's
-``gaps`` with the reason and the operator issue that asks for it (`OPS_ISSUE`); the table never guesses it.
-The document holds numbers, names and key paths, never theater text (principle 1). The same theater gives the
-same bytes.
+Every number read from the theater names its theater file and key path. A value the theater lacks is either an
+``interim`` fact from the operator's static read of the server library (gravity, no arming of rockets), with its
+source, or a named gap with the operator issue that asks for it (`OPS_ISSUE`). The table holds no sway or free
+aim numbers: no mechanic uses them. The document holds numbers, names and key paths, never theater text
+(principle 1), and the same theater gives the same bytes.
 
 ``python -m mapgen.sim.launchers <entry theater> [<base dir> ...]`` rewrites `TABLE_FILE`; the entry's own
 directory and each base directory are searched for the ``#base`` files.
@@ -37,7 +41,7 @@ from mapgen.build.theater import Node, Reader, Theater, load, resolve_imports
 SCHEMA_VERSION: Final = 1
 TABLE_FILE: Final = Path(__file__).with_name("launcher_table.json")
 OPS_ISSUE: Final = 3114
-ROW_SECTIONS: Final = ("carry", "rounds", "projectile", "blast", "arming", "aim", "gaps")
+ROW_SECTIONS: Final = ("carry", "rounds", "projectile", "blast", "arming", "gaps")
 PROJECTILE_KEYS: Final = (
     "rocketstartspeed",
     "rockettopspeed",
@@ -58,15 +62,21 @@ BLAST_KEYS: Final = (
     "areadamagegrowspeed",
     "areadamageamount",
 )
-ROUND_KEYS: Final = ("clip_max_rounds", "clip_default")
-# The sway and freeaim values that say how far the aim wanders; the view model offsets are left out.
-AIM_BLOCKS: Final = ("sway", "freeaim")
+# Round and ammo keys: the theater name, and the name in the row.
+ROUND_KEYS: Final = {"clip_max_rounds": "clip_rounds", "clip_default": "clips_at_spawn", "clip_max": "clips_max"}
+OVERRIDE_KEYS: Final = ("ammo_type_override", "explosive_override", "maxcarry_override", "magsize_override")
+# A curve a round sets replaces the imported one whole.
+WHOLE_BLOCKS: Final = frozenset({"impactdamage"})
+LIBRARY_SHA256: Final = "5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483"
+SOURCE: Final = f"operator static read of the server library (sha256 {LIBRARY_SHA256})"
+SV_GRAVITY: Final = 800
 GAPS: Final = {
-    "switch_time": "the theater holds no time to switch to or from the launcher",
-    "gravity": "the theater holds no gravity of a round in flight",
-    "inside_arming_distance": "the theater does not say what a round does that hits before it is armed",
-    "reload_time": "the theater holds no reload time of a launcher",
-    "spread_angle": "the theater holds the sway values but not the spread angle they give",
+    "switch_time": "not measured yet: seconds to switch to or from the launcher",
+    "reload_time": "not measured yet: seconds from a shot to the next possible shot",
+    "spread_angle": "not measured yet: the spread cone of the aim by stance and speed",
+    "inside_arming_distance": "not confirmed yet: what a round that hits before it is armed does",
+    "arming_from_launch": "not confirmed yet: whether the arming delay counts from the launch",
+    "grenade_drag": "not measured yet: drag on a grenade round in flight",
 }
 
 
@@ -88,6 +98,10 @@ def _cell(node: Node, value: float | int | str) -> dict[str, object]:
     return {"file": node.file, "key": "/".join(node.path), "value": value}
 
 
+def _interim(value: float | int | bool, note: str) -> dict[str, object]:
+    return {"value": value, "interim": True, "source": SOURCE, "note": note}
+
+
 def _numbers(block: Node | None, only: tuple[str, ...] | None = None) -> dict[str, object]:
     """The numeric leaves of `block` (all, or those named in `only`, lower case) and the numeric blocks in it."""
     found: dict[str, object] = {}
@@ -106,15 +120,11 @@ def _numbers(block: Node | None, only: tuple[str, ...] | None = None) -> dict[st
     return dict(sorted(found.items()))
 
 
-def _curve(node: Node | None) -> dict[str, object]:
-    return _numbers(node)
-
-
-def _definitions(theater: Theater, section: str) -> dict[str, Node]:
+def _definitions(theater: Theater, section: str, whole: frozenset[str] = frozenset()) -> dict[str, Node]:
     node = theater.root.child(section)
     if node is None:
         return {}
-    return {d.name.lower(): d for d in resolve_imports(node, include_base=True)}
+    return {d.name.lower(): d for d in resolve_imports(node, whole=whole, include_base=True)}
 
 
 def _is_launcher(weapon: Node) -> bool:
@@ -124,54 +134,30 @@ def _is_launcher(weapon: Node) -> bool:
     return weapon.leaf("weapon_class") == "launcher" or weapon.leaf("weapon_type") == "projectile"
 
 
-def _upgrades_for(weapon: str, upgrades: Mapping[str, Node]) -> list[Node]:
-    """The upgrades that put `weapon` on a rifle: they attach it, or take its name as their print name."""
-    found = []
-    for upgrade in upgrades.values():
-        if upgrade.leaf("upgrade_slot") != "underbarrel":
-            continue
-        if (upgrade.leaf("attach_weapon") or "").lower() == weapon or (upgrade.leaf("print_name") or "").lower() == (
-            f"#{weapon}"
-        ):
-            found.append(upgrade)
-    return found
+def _allowed(upgrade: Node) -> list[str]:
+    allowed = upgrade.child("allowed_weapons")
+    names = {e.value.strip().lower() for e in (allowed.children if allowed is not None else []) if e.value}
+    return sorted(names)
 
 
-def _hosts(upgrades: list[Node]) -> list[str]:
-    hosts: set[str] = set()
-    for upgrade in upgrades:
-        allowed = upgrade.child("allowed_weapons")
-        for entry in allowed.children if allowed is not None else []:
-            if entry.value:
-                hosts.add(entry.value.strip().lower())
-    return sorted(hosts)
+def _lower(text: str | None) -> str:
+    return (text or "").strip().lower()
 
 
-def _row(
-    weapon: Node, explosives: Mapping[str, Node], ammo: Mapping[str, Node], upgrades: Mapping[str, Node]
-) -> dict[str, object]:
-    clip = weapon.child("ammo_clip")
-    entity_name = (weapon.child("explosives") or weapon).leaf("entity") or ""
-    entity = explosives.get(entity_name.lower())
-    attached = _upgrades_for(weapon.name.lower(), upgrades)
-    carry: dict[str, object] = {
-        "kind": "underbarrel" if weapon.leaf("weapon_slot") == "primary" or attached else "separate",
-        "slot": weapon.leaf("weapon_slot"),
-        "upgrades": sorted(u.name.lower() for u in attached),
-        "hosts": _hosts(attached),
-    }
-    rounds = _numbers(clip, ROUND_KEYS)
-    ammo_type = (clip.leaf("ammo_type") if clip is not None else None) or ""
-    carried = ammo.get(ammo_type.lower())
-    carry_node = carried.child("carry") if carried is not None else None
-    if carry_node is not None and (n := _number(carry_node.value)) is not None:
-        rounds["carry"] = _cell(carry_node, n)
-    single = weapon.child("single_use")
-    rounds["used_up"] = bool(single is not None and single.value not in (None, "", "0"))
-    projectile = _numbers(entity, PROJECTILE_KEYS)
-    arming: dict[str, object] = {}
-    delay = entity.child("armdelay") if entity is not None else None
+def _arming(entity: Node | None, projectile: dict[str, object], gaps: dict[str, Any]) -> dict[str, Any]:
+    """The arming facts of a round, and its gravity (set in `projectile`); a fact the rocket settles leaves `gaps`."""
+    arming: dict[str, Any] = {}
+    if entity is None:
+        return arming
+    delay = entity.child("armdelay")
     delay_value = _number(delay.value) if delay is not None else None
+    if entity.leaf("entity_class") == "rocket":
+        projectile["gravity"] = _interim(0, "a rocket flies with no gravity unless the theater sets RocketGravity")
+        arming["on_touch"] = _interim(True, "a rocket explodes on any touch and has no arming delay")
+        for name in ("arming_from_launch", "grenade_drag", "inside_arming_distance"):
+            del gaps[name]
+        return arming
+    projectile["gravity"] = _interim(SV_GRAVITY, "a grenade round falls under sv_gravity (units per second squared)")
     if delay is not None and delay_value is not None:
         arming["delay"] = _cell(delay, delay_value)
         speed = projectile.get("rocketstartspeed")
@@ -180,53 +166,105 @@ def _row(
                 "value": delay_value * speed["value"],
                 "from": ["arming/delay", "projectile/rocketstartspeed"],
             }
+    else:
+        arming["delay"] = _interim(0, "the round sets no ArmDelay, so it arms at once")
+        arming["distance"] = {"value": 0, "from": ["arming/delay"]}
+    return arming
+
+
+def _row(
+    weapon: Node,
+    upgrade: Node | None,
+    explosives: Mapping[str, Node],
+    ammo: Mapping[str, Node],
+) -> dict[str, Any]:
+    """One launcher as configured: `weapon` with `upgrade`'s overrides applied (none for a base weapon)."""
+    entity_name = _lower((weapon.child("explosives") or weapon).leaf("entity"))
+    clip = weapon.child("ammo_clip")
+    ammo_type = _lower(clip.leaf("ammo_type") if clip is not None else None)
+    rounds: dict[str, Any] = {}
+    for key, name in ROUND_KEYS.items():
+        node = clip.child(key) if clip is not None else None
+        if node is not None and (n := _number(node.value)) is not None:
+            rounds[name] = _cell(node, n)
+    over = {k: upgrade.child(k) if upgrade is not None else None for k in OVERRIDE_KEYS}
+    if (node := over["explosive_override"]) is not None:
+        entity_name = _lower(node.value)
+    if (node := over["ammo_type_override"]) is not None:
+        ammo_type = _lower(node.value)
+    carried = ammo.get(ammo_type)
+    carry_node = carried.child("carry") if carried is not None else None
+    if carry_node is not None and (n := _number(carry_node.value)) is not None:
+        rounds["clips_carried"] = _cell(carry_node, n)
+    if (node := over["maxcarry_override"]) is not None and (n := _number(node.value)) is not None:
+        rounds["clips_carried"] = _cell(node, n)
+    if (node := over["magsize_override"]) is not None and (n := _number(node.value)) is not None:
+        rounds["clip_rounds"] = _cell(node, n)
+    single = weapon.child("single_use")
+    rounds["used_up"] = bool(single is not None and single.value not in (None, "", "0"))
+    entity = explosives.get(entity_name)
+    attached = upgrade is not None and _lower(upgrade.leaf("attach_weapon")) == _lower(weapon.name)
+    carry: dict[str, Any] = {
+        "kind": "underbarrel" if attached else "separate",
+        "slot": weapon.leaf("weapon_slot"),
+        "upgrade": _lower(upgrade.name) if upgrade is not None else None,
+        "hosts": _allowed(upgrade) if attached and upgrade is not None else [],
+        "allowed_on": _allowed(upgrade) if upgrade is not None and not attached else [],
+    }
+    projectile = _numbers(entity, PROJECTILE_KEYS)
     gaps = {name: {"reason": reason, "ops_issue": OPS_ISSUE} for name, reason in GAPS.items()}
-    if entity is not None and entity.child("armdelay") is None:
-        gaps["arming_delay"] = {"reason": "the explosive sets no arming delay", "ops_issue": OPS_ISSUE}
+    arming = _arming(entity, projectile, gaps)
     blast = _numbers(entity, BLAST_KEYS)
     impact = entity.child("impactdamage") if entity is not None else None
     if impact is not None:
-        blast["impact_damage_by_speed"] = _curve(impact)
-    aim: dict[str, object] = {}
-    for name in AIM_BLOCKS:
-        block = weapon.child(name)
-        if block is not None:
-            aim[name] = _numbers(block)
+        blast["impact_damage_by_speed"] = _numbers(impact)
     return {
+        "weapon": _lower(weapon.name),
         "carry": carry,
         "rounds": dict(sorted(rounds.items())),
-        "entity": entity_name.lower(),
+        "entity": entity_name,
         "entity_class": entity.leaf("entity_class") if entity is not None else None,
-        "projectile": projectile,
+        "projectile": dict(sorted(projectile.items())),
         "blast": dict(sorted(blast.items())),
-        "arming": arming,
-        "aim": aim,
+        "arming": dict(sorted(arming.items())),
         "gaps": dict(sorted(gaps.items())),
     }
 
 
 def document(theater: Theater) -> dict[str, Any]:
     """The launcher table of a merged theater."""
-    weapons = _definitions(theater, "weapons")
-    explosives = _definitions(theater, "explosives")
+    weapons_node = theater.root.child("weapons")
+    weapons = {d.name.lower(): d for d in resolve_imports(weapons_node)} if weapons_node is not None else {}
+    launchers = {name: w for name, w in weapons.items() if _is_launcher(w)}
+    explosives = _definitions(theater, "explosives", WHOLE_BLOCKS)
     ammo = _definitions(theater, "ammo")
     upgrades = _definitions(theater, "weapon_upgrades")
-    rows = {
-        name: _row(weapon, explosives, ammo, upgrades)
-        for name, weapon in sorted(weapons.items())
-        if _is_launcher(weapon)
-    }
+    rows: dict[str, Any] = {}
+    attached: set[str] = set()
+    for uname, upgrade in sorted(upgrades.items()):
+        target = _lower(upgrade.leaf("attach_weapon"))
+        if target in launchers:
+            attached.add(target)
+            rows[f"{target}+{uname}"] = _row(launchers[target], upgrade, explosives, ammo)
+        elif any(upgrade.child(k) is not None for k in OVERRIDE_KEYS):
+            for name in _allowed(upgrade):
+                if name in launchers:
+                    rows[f"{name}+{uname}"] = _row(launchers[name], upgrade, explosives, ammo)
+    for name, weapon in launchers.items():
+        if name not in attached:
+            rows[name] = _row(weapon, None, explosives, ammo)
     if not rows:
         raise LauncherTableError("the theater defines no launcher")
     return {
         "schema_version": SCHEMA_VERSION,
         "theater": {"entry": theater.entry, "merged_sha256": theater.merged_sha256()},
         "method": (
-            "Every number is read from the merged theater at the file and key beside it. The arming distance is "
-            "the arming delay times the start speed. A value the theater does not hold is a gap that names its "
-            "operator issue."
+            "A row is a launcher as configured: the weapon with one upgrade's overrides. Every number is read "
+            "from the merged server theater at the file and key beside it. The arming distance is ArmDelay "
+            "times RocketStartSpeed. An interim fact is a static read of the server library; a gap is not known "
+            "yet and names its operator issue."
         ),
-        "launchers": rows,
+        "launchers": dict(sorted(rows.items())),
     }
 
 
@@ -239,7 +277,7 @@ def load_table(path: Path = TABLE_FILE) -> dict[str, Any]:
     if not isinstance(rows, dict) or not rows:
         raise LauncherTableError(f"{path} holds no launchers")
     for name, row in rows.items():
-        if not isinstance(row, dict) or set(row) - {"entity", "entity_class", *ROW_SECTIONS}:
+        if not isinstance(row, dict) or set(row) - {"weapon", "entity", "entity_class", *ROW_SECTIONS}:
             raise LauncherTableError(f"{name}: not a launcher row")
         if not all(section in row for section in ROW_SECTIONS):
             raise LauncherTableError(f"{name}: a row needs {', '.join(ROW_SECTIONS)}")
