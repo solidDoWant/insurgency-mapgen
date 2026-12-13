@@ -99,6 +99,7 @@ ENVIRONMENT_KEYS: Final = frozenset(
         "area_rows",
         "bullet_damage",
         "urgency",
+        "heads",
     }
 )
 _NO_MESH: Final = CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int))

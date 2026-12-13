@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import jax
 import numpy as np
 import pytest
 
@@ -29,7 +30,11 @@ def test_the_fields_that_still_leak_are_the_known_ones() -> None:
 
 
 def _bytes(env_obs: Any) -> dict[str, bytes]:
-    return {f: np.asarray(v).tobytes() for f, v in zip(env_obs._fields, env_obs, strict=True) if v is not None}
+    return {
+        f: b"".join(np.asarray(x).tobytes() for x in jax.tree.leaves(v))
+        for f, v in zip(env_obs._fields, env_obs, strict=True)
+        if v is not None
+    }
 
 
 def _hide_changes(env: Any) -> None:
@@ -48,6 +53,14 @@ def test_an_unseen_enemys_health_and_kit_change_no_observed_field() -> None:
     before = _bytes(plain.observation())
     _hide_changes(changed)
     assert _bytes(changed.observation()) == before
+
+
+def test_an_unseen_enemys_health_and_kit_change_no_observed_field_with_the_heads_on() -> None:
+    plain, changed = _env(1, heads=True, area_rows=6), _env(1, heads=True, area_rows=6)
+    before = plain.observation()
+    assert before.explosives_held is not None and before.skill_intent is not None
+    _hide_changes(changed)
+    assert _bytes(changed.observation()) == _bytes(before)
 
 
 def _set(env: Any, key: str, leaf: Any) -> None:
