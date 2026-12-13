@@ -6,7 +6,7 @@ For: developers of the simulator and the operator who runs the GPU half.
 
 ## The scenario
 
-Both backends play the same rounds on one simulator map. Attackers walk to the objective of the active stage by the quickest path and wait there. Defenders stand where they spawn. By default each side has 6 agents with rifles. Each objective gets 900 game seconds: the round clock resets at each capture. Sight is the ray matrix of the map, with no ray refinement. Counterattacks and `bm2_respawn` are not ported, so a scenario refuses settings that turn them on. The JAX port includes movement, sight, the engagement model, captures, caches, stages and waves.
+Both backends play the same rounds on one simulator map. Attackers walk to the objective of the active stage by the quickest path and wait there. Defenders stand where they spawn. By default each side has 6 agents with rifles. Each objective gets 900 game seconds: the round clock resets at each capture. Sight is the ray matrix of the map, with no ray refinement. Counterattacks, `bm2_respawn` and the lives respawn mode are not ported, so a scenario refuses settings that turn them on. The JAX port includes movement, sight, the engagement model, captures, caches, stages and waves.
 
 The JAX port uses 32-bit floats and its own random streams. It agrees with NumPy in distribution (objectives per round, seconds per objective), not byte for byte. The same seed gives the same bytes on the same backend and device. A round depends on the seed and its index only, not on the batch size.
 

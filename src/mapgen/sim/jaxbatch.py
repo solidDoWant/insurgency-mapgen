@@ -1635,26 +1635,20 @@ class JaxCheckpointRules:
             "objective_progress": own["progress"],
             "stages_done": (stage_done >= 0).sum().astype(jnp.int32),
         }
-        if self._lives:
-            # A capture or the end of a counterattack fills the pool and restarts the countdown.
-            refill = captured | held
-            own = {
-                **own,
-                "pool": jnp.where(refill, self._lives_limits[0], own["pool"]),
-                "countdown": jnp.where(refill, self._lives_limits[2], own["countdown"]),
-            }
         core, own = self._waves(batch, core, own, tick)
         if self._lives:
-            core, own = self._lives_tick(batch, core, own, tick)
+            core, own = self._lives_tick(batch, core, own, tick, captured | held)
         return self._eliminated(core, own, tick)
 
-    def _lives_tick(self, batch: JaxBatch, core: State, own: State, tick: Any) -> tuple[State, State]:
-        size, low_line, _, later, delay = (self._lives_limits[i] for i in range(5))
+    def _lives_tick(self, batch: JaxBatch, core: State, own: State, tick: Any, refill: Any) -> tuple[State, State]:
+        size, low_line, first, later, delay = (self._lives_limits[i] for i in range(5))
         live = ~core["round_over"]
         defends = ~self._attacks
         dead = ~core["alive"] & defends & live
         died = dead & own["was_alive"]
-        pool, countdown = own["pool"], own["countdown"]
+        # A capture or the end of a counterattack fills the pool and restarts the countdown.
+        pool = jnp.where(refill, size, own["pool"])
+        countdown = jnp.where(refill, first, own["countdown"])
         respawn_at = jnp.where(died & (pool > 0), tick + delay, own["respawn_at"])
         low = live & (pool <= low_line)
         countdown = jnp.where(low, countdown - 1, countdown)
