@@ -118,15 +118,26 @@ def peekable(state: Level0State) -> jax.Array:
     target = state.motors.position[:, TARGET]
     axes = level0env.EPISODE_AXES
     areas = jax.vmap(level0env.area_of, in_axes=(axes, 0))(state, target)
-    in_view = jax.vmap(seen_from, in_axes=(axes, 0, 0))(state, areas, opening)
+    in_view = per_episode_group(seen_from, state, areas, opening)
     far: jax.Array = jnp.linalg.norm((opening - target)[:, :2], axis=-1) >= MIN_RANGE
     result: jax.Array = in_view & far & standing(state, state.motors.position[:, 0])
     return result
 
 
-# Episodes whose nav ground `standing` reads at a time: each holds a points x areas x links table (256 x 256 x 21 x
-# 2 on the biggest maps, about 10 MiB per episode per copy), so a group of 8 keeps the draw at a few hundred MB.
-NAV_GROUP: Final = 8
+NAV_GROUP: Final = level0env.NAV_GROUP
+
+
+def per_episode_group(fn: Callable[..., jax.Array], state: Level0State, *args: jax.Array) -> jax.Array:
+    """`fn(episode, *rows)` for every episode, `NAV_GROUP` episodes at a time: the map tables an episode reads
+    (its areas' centres, sight grids, links) are copied for every point it asks about, so all episodes at once
+    that is batch x points x areas, far past the device."""
+
+    def one(index: jax.Array) -> jax.Array:
+        episode = level0env.episode_leaves(lambda a: a[index], state)
+        return fn(episode, *(a[index] for a in args))
+
+    result: jax.Array = jax.lax.map(one, jnp.arange(args[0].shape[0]), batch_size=NAV_GROUP)
+    return result
 
 
 def standing(state: Level0State, points: jax.Array) -> jax.Array:
@@ -134,7 +145,6 @@ def standing(state: Level0State, points: jax.Array) -> jax.Array:
     (the hull against the mesh, or the nav ground) puts it within one step of the point's height. A point over a
     drop or inside a wall is not."""
 
-    axes = level0env.EPISODE_AXES
     flat = points.reshape(points.shape[0], -1, 3)
 
     def on_mesh(episode: Level0State, point: jax.Array) -> jax.Array:
@@ -145,23 +155,13 @@ def standing(state: Level0State, points: jax.Array) -> jax.Array:
         return jnp.abs(level0env.on_ground(episode, point)[2] - point[2]) <= level0env.STEP_HEIGHT
 
     def over(fn: Callable[[Level0State, jax.Array], jax.Array]) -> jax.Array:
-        result: jax.Array = jax.vmap(lambda ep, pts: jax.vmap(lambda p: fn(ep, p))(pts), in_axes=(axes, 0))(state, flat)
-        return result
-
-    mesh = over(on_mesh)
-
-    def nav_in_groups() -> jax.Array:
-        # The nav ground builds an area x link array for every point; all episodes at once that is
-        # batch x points x areas x links, far past the device. A group of episodes at a time keeps it bounded.
-        def episode(index: jax.Array) -> jax.Array:
-            ep = level0env.episode_leaves(lambda a: a[index], state)
-            return jax.vmap(lambda p: on_nav(ep, p))(flat[index])
-
-        result: jax.Array = jax.lax.map(episode, jnp.arange(flat.shape[0]), batch_size=NAV_GROUP)
-        return result
+        # Each point reads a column of its map's tables: a group of episodes at a time keeps that bounded.
+        return per_episode_group(lambda ep, pts: jax.vmap(lambda p: fn(ep, p))(pts), state, flat)
 
     def with_nav() -> jax.Array:
-        return jnp.where(state.has_hull[:, None], mesh, nav_in_groups())
+        return jnp.where(state.has_hull[:, None], mesh, over(on_nav))
+
+    mesh = over(on_mesh)
 
     # The nav ground reads every link of the map for each point; a batch of mesh maps throws it all away.
     ok: jax.Array = jax.lax.cond(jnp.all(state.has_hull), lambda: mesh, with_nav)
@@ -178,10 +178,9 @@ def _line_seen(state: Level0State, areas: jax.Array, starts: jax.Array, goals: j
         points = a + shares[:, None] * (b - a)
         return jax.vmap(lambda p: seen_from(episode, area, p))(points)
 
-    seen: jax.Array = jax.vmap(
-        lambda ep, ar, a, b: jax.vmap(lambda ar_, a_, b_: one(ep, ar_, a_, b_))(ar, a, b),
-        in_axes=(level0env.EPISODE_AXES, 0, 0, 0),
-    )(state, areas, starts, goals)
+    seen = per_episode_group(
+        lambda ep, ar, a, b: jax.vmap(lambda ar_, a_, b_: one(ep, ar_, a_, b_))(ar, a, b), state, areas, starts, goals
+    )
     return seen
 
 
@@ -244,10 +243,9 @@ def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0St
 
     def sight(areas: jax.Array, points: jax.Array) -> jax.Array:
         """Whether the eye of a player in each of `areas` (batch x candidates) sees the eye at each of `points`."""
-        seen: jax.Array = jax.vmap(
-            lambda one, a, p: jax.vmap(lambda a_, p_: seen_from(one, a_, p_))(a, p),
-            in_axes=(level0env.EPISODE_AXES, 0, 0),
-        )(state, areas, points)
+        seen = per_episode_group(
+            lambda one, a, p: jax.vmap(lambda a_, p_: seen_from(one, a_, p_))(a, p), state, areas, points
+        )
         return seen
 
     sees = sight(b, n_c)

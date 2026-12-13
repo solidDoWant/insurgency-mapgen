@@ -1633,6 +1633,11 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
     return _Motion(key, history, applied, lag, before, learner, target, crouch, style)
 
 
+# Episodes whose nav ground is read at a time: each holds a points x areas x links table (256 x 256 x 21 x 2 on the
+# biggest maps, about 10 MiB per episode per copy), so a group of 8 keeps a step or a draw at a few hundred MB.
+NAV_GROUP: Final = 8
+
+
 def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> tuple[jax.Array, jax.Array]:
     """Where the bots of every episode (batch x 2 x 3: learner, target) end the step: `grounded` for each, with
     the hull's split move run only for the bots a wall blocked (`hullfield.hull_moves`), and the learner and the
@@ -1660,7 +1665,13 @@ def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> 
         ).reshape(batch, bots, 3)
 
         def with_nav() -> jax.Array:
-            nav = jax.vmap(lambda s, e: jax.vmap(lambda p: on_ground(s, p))(e), in_axes=(EPISODE_AXES, 0))(state, ends)
+            # `on_ground` builds an area x link array for every bot; all episodes at once that is batch x bots x
+            # areas x links, so a group of episodes at a time keeps it bounded.
+            def episode(index: jax.Array) -> jax.Array:
+                ep = episode_leaves(lambda a: a[index], state)
+                return jax.vmap(lambda p: on_ground(ep, p))(ends[index])
+
+            nav = jax.lax.map(episode, jnp.arange(batch), batch_size=NAV_GROUP)
             return jnp.where(state.has_hull[:, None, None], hull, nav)
 
         # The nav ground reads every link of the episode's map for each bot, the largest part of a step's memory
