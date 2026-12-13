@@ -41,6 +41,7 @@ from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import hullfield, setuptiming
 from mapgen.sim.doors import player_can_open
+from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.map import SimArea, SimMap, SimMapError
 
 logger = logging.getLogger(__name__)
@@ -333,17 +334,53 @@ def _strides(starts: npt.NDArray[np.float32], ends: npt.NDArray[np.float32]) -> 
     return _SLACK * math.ceil(longest / hullfield.STRIDE) + 2
 
 
+# Where a bot may begin a leg: it turns to its next waypoint once it is within `MOVER_REACH` of the last, so
+# it starts from anywhere inside the area, not from its centre. A leg is checked from the points this share of
+# the way from the centre to each corner of the area's rectangle.
+START_SHARE: Final = 0.8
+# The reach (units) and the tick length (seconds) the bot's mover is walked with: `level0env.REACH_RADIUS` and
+# the default tick of `Level0Config`.
+MOVER_REACH: Final = 48.0
+MOVER_DT: Final = 0.1
+
+
+def _offcentre_starts(
+    centers: npt.NDArray[np.float32], bounds: npt.NDArray[np.float32], index: npt.NDArray[np.int64]
+) -> list[npt.NDArray[np.float32]]:
+    """For each corner of the rectangle of each link's first area, the point `START_SHARE` of the way there from
+    the centre (at the centre's height)."""
+    first = index[:, 0]
+    half = np.stack([bounds[first, 2] - bounds[first, 0], bounds[first, 3] - bounds[first, 1]], axis=1) / 2
+    out = []
+    for sx in (1.0, -1.0):
+        for sy in (1.0, -1.0):
+            start = centers[first].copy()
+            start[:, :2] += START_SHARE * half * np.array([sx, sy], np.float32)
+            out.append(start)
+    return out
+
+
 def passable_links(
-    grid: tuple[Any, ...], centers: npt.NDArray[np.float32], pairs: Sequence[tuple[int, int]]
+    grid: tuple[Any, ...],
+    centers: npt.NDArray[np.float32],
+    pairs: Sequence[tuple[int, int]],
+    bounds: npt.NDArray[np.float32] | None = None,
 ) -> npt.NDArray[np.bool_]:
     """For each link (`pairs`: indices into `centers`, feet positions), whether a route may take it on the
     field `grid` (floors, free heights, origin): a standing hull passes it and it lies inside a strongly
-    connected part of the passed links."""
+    connected part of the passed links. With `bounds` (the areas' rectangles, N x 4), the step mover must also
+    walk the link to within `MOVER_REACH` of the far centre from each place a hull stands that is `START_SHARE`
+    of the way from the near centre to a corner of its rectangle: a bot starts a leg where it turned from the
+    last waypoint, not at the centre, and a wall off the centre-to-centre line can stop it."""
     if not pairs:
         return np.zeros(0, np.bool_)
     index = np.asarray(pairs, np.int64)
     starts, ends = centers[index[:, 0]], centers[index[:, 1]]
     passes = _walked(grid, starts, ends, _strides(starts, ends))
+    if bounds is not None:
+        for start in _offcentre_starts(centers, bounds, index):
+            moved = mover_passes(grid, start, ends, step=MAX_SPEED * MOVER_DT, reach=MOVER_REACH)
+            passes &= moved | ~_standing(grid, start)
     graph: nx.DiGraph[int] = nx.DiGraph()
     graph.add_edges_from((int(a), int(b)) for (a, b), good in zip(index, passes, strict=True) if good)
     # A walk that enters a part of the graph it cannot leave stops there: keep only the links inside a part

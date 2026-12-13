@@ -14,7 +14,6 @@ import numpy as np
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import hullfield, hullroutes, lowcover
 from mapgen.sim.curriculum import TERRAIN_KINDS
-from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.micromaps import MicroMap
 from mapgen.sim.regions import LINK_SAMPLES, SIGHT_GRID, Region, RegionSource
 from mapgen.sim.terrain import edge_terrain
@@ -29,9 +28,6 @@ logger = logging.getLogger(__name__)
 # The walkable ground is the strip along each link and the disc at each centre, this share of the median
 # link length wide on each side: the same ground the replay player draws.
 GROUND_HALF_WIDTH: Final = 0.275
-
-# The tick length (seconds) of a level-0 configuration by default: the step the mover is walked with.
-DEFAULT_DT: Final = 0.1
 
 
 def _half_width(m: MicroMap | Region) -> float:
@@ -301,38 +297,16 @@ def _floor_at(m: MicroMap | Region, area: int, xy: np.ndarray, bounds: Any, floo
     )
 
 
-def _log_unwalkable(
-    m: MicroMap | Region,
-    grid: tuple[np.ndarray, ...],
-    centers: np.ndarray,
-    pairs: list[tuple[int, int]],
-    passes: np.ndarray,
-) -> None:
-    """Log how many of the links the hull walk passes the step mover cannot walk from one centre to within
-    `REACH_RADIUS` of the next (it moves a tick's distance at a time, as a bot does)."""
-    from mapgen.sim.level0env import REACH_RADIUS  # noqa: PLC0415 - level0env imports this module
-
-    if not pairs:
-        return
-    index = np.asarray(pairs)
-    walked = hullroutes.mover_passes(
-        grid, centers[index[:, 0]], centers[index[:, 1]], step=MAX_SPEED * DEFAULT_DT, reach=REACH_RADIUS
-    )
-    logger.info(
-        "route links of %s: %d of %d passed links the step mover cannot walk",
-        m.name,
-        int((passes & ~walked).sum()),
-        int(passes.sum()),
-    )
-
-
 def _passable(m: MicroMap | Region, grid: tuple[np.ndarray, ...]) -> np.ndarray:
     degree = max((len(near) for near in m.neighbors), default=0)
     ok = np.zeros((len(m.centers), degree), np.bool_)
     slots = [(a, slot, b) for a, near in enumerate(m.neighbors) for slot, b in enumerate(near)]
-    centers = np.asarray(m.centers, np.float32)
-    passes = hullroutes.passable_links(grid, centers, [(a, b) for a, _, b in slots])
-    _log_unwalkable(m, grid, centers, [(a, b) for a, _, b in slots], passes)
+    passes = hullroutes.passable_links(
+        grid,
+        np.asarray(m.centers, np.float32),
+        [(a, b) for a, _, b in slots],
+        None if getattr(m, "bounds", None) is None else np.asarray(getattr(m, "bounds"), np.float32),  # noqa: B009
+    )
     for (a, slot, _), good in zip(slots, passes, strict=True):
         ok[a, slot] = good
     return ok

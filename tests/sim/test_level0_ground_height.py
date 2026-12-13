@@ -10,9 +10,10 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import hullroutes
 from mapgen.sim.hullfield import HullField, build_field, pack_fields
-from mapgen.sim.hullroutes import mover_passes
-from mapgen.sim.level0env import grounded, on_ground, route_whole, waypoint_reached
+from mapgen.sim.hullroutes import _standing, mover_passes, passable_links
+from mapgen.sim.level0env import REACH_RADIUS, Level0Config, grounded, on_ground, route_whole, waypoint_reached
 from mapgen.sim.level0tables import route_links
 from mapgen.sim.regions import LINK_SAMPLES
 
@@ -255,3 +256,32 @@ def test_the_step_mover_walks_open_ground_and_stops_at_a_wall() -> None:
     # Within the reach of the end counts: the wall leaves the mover 40 units short, so a reach of 60 passes.
     near = mover_passes(_floor_field([(70, -150, 0, 80, 150, 80)]), start, end, step=25.0, reach=100.0)
     assert near.tolist() == [True]
+
+
+def _pocket_field() -> tuple[Any, ...]:
+    # A wall at x 8..12 (to y 40) with a doorway above it, and a bar over the south-west corner of the first
+    # area's rectangle that stops a hull there from reaching the doorway.
+    return _floor_field([(8, -200, 0, 12, 40, 80), (-40, 32, 0, 4, 36, 80)])
+
+
+_BOTH = [(0, 1), (1, 0)]
+_POCKET_CENTERS = np.array([[0.0, 60.0, 0.0], [50.0, 60.0, 0.0]], np.float32)
+_POCKET_BOUNDS = np.array([[-25.0, 0.0, 25.0, 120.0], [25.0, 0.0, 75.0, 120.0]], np.float32)
+
+
+def test_a_link_is_left_out_when_the_mover_cannot_walk_it_from_a_corner_of_the_area() -> None:
+    grid = _pocket_field()
+    # From the centre the way through the doorway is open, and the hull stands in that corner.
+    assert passable_links(grid, _POCKET_CENTERS, _BOTH).tolist() == [True, True]
+    assert _standing(grid, np.array([[-20.0, 12.0, 0.0]], np.float32)).tolist() == [True]
+    assert passable_links(grid, _POCKET_CENTERS, _BOTH, _POCKET_BOUNDS).tolist() == [False, False]
+
+
+def test_a_link_with_no_wall_near_it_is_kept_when_its_corners_are_walked() -> None:
+    grid = _floor_field([])
+    assert passable_links(grid, _POCKET_CENTERS, _BOTH, _POCKET_BOUNDS).tolist() == [True, True]
+
+
+def test_the_mover_walk_uses_the_environments_reach_and_tick() -> None:
+    assert hullroutes.MOVER_REACH == REACH_RADIUS
+    assert Level0Config().dt == hullroutes.MOVER_DT
