@@ -165,9 +165,10 @@ def test_a_dead_target_or_one_on_another_floor_does_not_block() -> None:
     assert _blocked(0.0, 30.0, rise=movementexam.TOUCH_HEIGHT + 1.0) is False
 
 
-# Taken from the code before the target came back: with `bot_collision` off, the movement stage's cloning labels
-# (the teacher's fire bit among them), the labels of the policy's own states and the exam's JSON are these bytes.
-MOVEMENT_STAGE_WITHOUT_COLLISION = "1f4e3e8ffdeff34a02a105e259e0cce7309dc74051fdd3eca234e78599c98211"
+# With `bot_collision` off, the movement stage's cloning labels (the teacher's fire bit among them), the labels of the
+# policy's own states, the rewards (per-second weights) and the exam's JSON are these bytes. Re-pin when the movement
+# reward units change on purpose.
+MOVEMENT_STAGE_WITHOUT_COLLISION = "a9c71b3fbdf3669718d1df6711f1a9f82b2c38fc9d5eb5fa491c9712214f9dba"
 
 
 def _movement_trainer(tmp_path: Path, collision: bool) -> Trainer:
