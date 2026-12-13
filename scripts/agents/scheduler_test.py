@@ -1023,6 +1023,17 @@ class FakeGitHub:
     def retest(self, pr, run):
         self.writes.append(("retest", pr, run))
 
+    draft_prs = ()  # numbers of open draft PRs
+    ready_fails = False
+
+    def ready_draft_pr(self, pr, branch):
+        if self.ready_fails:
+            raise RuntimeError("gh pr ready: rc=1")
+        if pr in self.draft_prs:
+            self.writes.append(("ready", pr))
+            return pr
+        return None
+
     def stage_report(self, check_id):
         self.log_reads.append(check_id)
         if check_id not in self.logs:
@@ -1324,6 +1335,28 @@ class SchedulerTest(unittest.TestCase):
         prompt = s.resume_prompt(s.Job("worker:1", "issue-worker", 4, 1, "r", "t", 1, 10, ()),
                                  sess, self.sched.new_comments_for(s.Job("worker:1", "issue-worker", 4, 1, "r", "t", 1, 10, ()), sess))
         self.assertIn("/pm review failed", prompt)
+
+    def test_pr_ready_hand_back_on_a_draft_pr_marks_it_ready(self):
+        self.gh.draft_prs = (10,)
+        self.finish_pr_ready_run([])
+        self.assertIn(("ready", 10), self.gh.writes)
+
+    def test_pr_ready_hand_back_on_a_non_draft_pr_makes_no_ready_call(self):
+        self.finish_pr_ready_run([])
+        self.assertNotIn(("ready", 10), self.gh.writes)
+
+    def test_failed_ready_call_keeps_the_hand_back(self):
+        self.gh.draft_prs = (10,)
+        self.gh.ready_fails = True
+        sess = self.finish_pr_ready_run([])
+        self.assertEqual(sess["handoff"]["state"], "pr-ready")
+
+    def test_draft_pr_after_a_pr_ready_hand_back_is_listed_with_the_reason(self):
+        p = pr(10, 1)
+        p.draft = True
+        st = {"sessions": {"worker:1": {"handoff": {"state": "pr-ready", "pr": None}}}}
+        plan = plan_for(snap([issue(1, status="status:in-progress")], [p]), st)
+        self.assertTrue(any(t == "PR #10" and "pr-ready" in why for t, why in plan.skipped), plan.skipped)
 
     def test_pr_ready_without_an_operator_comment_stays_ready(self):
         sess = self.finish_pr_ready_run([

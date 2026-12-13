@@ -751,6 +751,24 @@ class GitHub:
             return
         self._gh(*args)
 
+    def ready_draft_pr(self, pr: int | None, branch: str | None) -> int | None:
+        """Marks the open PR (by number, else by head branch) ready for review when it is a draft.
+        Returns the PR number it marked, or None when there is no PR or it is not a draft."""
+        if pr is None:
+            if not branch:
+                return None
+            found = json.loads(self._gh("pr", "list", "--repo", self.cfg["repo"], "--head", branch,
+                                        "--state", "open", "--json", "number"))
+            if not found:
+                return None
+            pr = found[0]["number"]
+        draft = self._gh("pr", "view", str(pr), "--repo", self.cfg["repo"], "--json", "isDraft",
+                         "--jq", ".isDraft").strip() == "true"
+        if not draft:
+            return None
+        self._write(f"ready #{pr}", "pr", "ready", str(pr), "--repo", self.cfg["repo"])
+        return pr
+
     def stage_report(self, check_id: int) -> str:
         """The failure report of a stage: the output text of its check run."""
         out = self._gh("api", f"repos/{self.cfg['repo']}/check-runs/{check_id}", timeout=60)
@@ -1142,7 +1160,10 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
         if pr.author not in cfg["pr_authors"]:
             continue
         if pr.draft:
-            plan.skipped.append((target, "draft"))
+            owner = pr_issue(pr)
+            last = ((sessions.get(f"worker:{owner}") or {}).get("handoff") or {}).get("state") if owner else None
+            plan.skipped.append((target, "draft, but its worker handed back pr-ready: mark it ready"
+                                 if last == "pr-ready" else "draft"))
             continue
         if held("pr", pr.number):
             plan.skipped.append((target, f"held: {held('pr', pr.number)}"))
@@ -1928,8 +1949,11 @@ class Scheduler:
                 handoff["state"] = "incomplete"
                 sess["comments_since"] = run["started"]
                 self.event("review_mid_session", key=key, pr=run.get("pr"), issue=run.get("issue"))
-            elif handoff and handoff["state"] == "pr-ready" and run.get("fingerprint"):
-                sess["pr_ready"] = run["fingerprint"]
+            elif handoff and handoff["state"] == "pr-ready":
+                if run.get("fingerprint"):
+                    sess["pr_ready"] = run["fingerprint"]
+                if run["role"] == "issue-worker":
+                    self.ready_draft_after_handoff(run)
             if handoff and handoff["state"] == "wait-pr" and run.get("ci_fp"):
                 sess["wait_own"] = {"fp": run["ci_fp"], "at": iso(now)}
             else:
@@ -2157,6 +2181,25 @@ class Scheduler:
                     pass
         if removed:
             self.event("cleanup", what="stale scratch removed", count=len(removed), names=removed[:50])
+
+    def ready_draft_after_handoff(self, run: dict) -> None:
+        """A worker that hands back `pr-ready` on a draft PR leaves a PR nothing would pick up again (drafts are
+        skipped, and the issue is skipped because it has a PR), so the scheduler marks it ready. When the call
+        fails, the event is logged and the PR is listed under skipped by sched-status."""
+        branch = None
+        if not run.get("pr") and run.get("worktree"):
+            try:
+                branch = self.git("rev-parse", "--abbrev-ref", "HEAD", cwd=run["worktree"]).stdout.strip()
+            except Exception as err:  # noqa: BLE001
+                self.event("github_error", op="ready_draft_pr", error=str(err))
+                return
+        try:
+            marked = self.github.ready_draft_pr(run.get("pr"), branch)
+        except Exception as err:  # noqa: BLE001
+            self.event("github_error", op="ready_draft_pr", error=str(err))
+            return
+        if marked:
+            self.event("pr_marked_ready", pr=marked, issue=run.get("issue"))
 
     def review_landed_mid_session(self, run: dict) -> bool:
         """True when the human commented on the run's issue or PR after the run started. A GitHub failure
