@@ -67,8 +67,8 @@ SIM_TESTS := tests/sim tests/build/test_puppet_brain.py tests/generate/test_sim_
 # so that a loaded CI machine does not push one stage past its limit.
 SIM_SLOW_TESTS = $(SIM_SLOW_1_TESTS) $(SIM_SLOW_2_TESTS) $(SIM_SLOW_3_TESTS)
 # `sim-slow` runs the first group of slow files, `sim-slow-2` the second and `sim-slow-3` (below) the third.
-# `sim-slow-2` also runs the curriculum command tests, which play their own short runs, so `sim-pipeline` (2 workers on push,
-# 12 files) keeps only the shared runs of `test_curriculum_run.py`.
+# `sim-slow-2` also runs the curriculum command tests, which play their own short runs, so `sim-pipeline`
+# (2 workers on push, 12 files) keeps only the shared runs of `test_curriculum_run.py`.
 SIM_SLOW_1_TESTS := tests/sim/test_calibrate.py tests/sim/test_bc_aim_warm_start.py tests/sim/test_level0exam.py tests/sim/test_ppo_guards.py
 SIM_SLOW_2_TESTS := tests/sim/test_rehearsed_hand_over.py tests/sim/test_curriculum_command.py
 # Half of the other simulator files run in a fourth stage (`sim-2`), so that each stage ends well before its limit.
