@@ -202,6 +202,8 @@
 #define MEASURE_SUPPRESSION 28
 // The stance tries are in mapgen_ladder.inc.
 #define MEASURE_STANCE 29
+// The off-aim pickup tries are in mapgen_pickup.inc.
+#define MEASURE_PICKUP_AIM 30
 // The most rounds of the light tries (mapgen_light.inc) that mapgen_puppet_measure_light_rounds can ask for.
 #define MEASURE_LIGHT_MAX_ROUNDS 30
 #define MEASURE_VARIANT_HOLD 0
@@ -210,8 +212,9 @@
 #define MEASURE_RELOAD_TACTICAL 0
 #define MEASURE_RELOAD_EMPTY 1
 #define MEASURE_RELOAD_INTERRUPT 2
-// Room for every try of a measurement run: its weapons, the body steps and every planned gap try.
-#define MEASURE_MAX_TRIES 512
+// Room for every try of a measurement run: its weapons, the body steps, every planned gap try and the
+// off-aim pickup tries (174 of them).
+#define MEASURE_MAX_TRIES 768
 #define MEASURE_MAX_WEAPONS 8
 #define MEASURE_JUMP_TRIES 5
 #define MEASURE_RELOAD_TRIES 3
@@ -374,7 +377,8 @@ char MEASURE_RELOAD_KINDS[][] = {"tactical", "empty", "interrupt"};
 #define MEASURE_STEP_CACHE 29
 #define MEASURE_STEP_SUPPRESSION 30
 #define MEASURE_STEP_STANCE 31
-char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable", "pickup", "pickup_load", "drop_life", "drop_limit", "damage", "ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup", "magazine_sequence", "flash", "light", "cache", "suppression", "stance"};
+#define MEASURE_STEP_PICKUP_AIM 32
+char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable", "pickup", "pickup_load", "drop_life", "drop_limit", "damage", "ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup", "magazine_sequence", "flash", "light", "cache", "suppression", "stance", "pickup_aim"};
 
 // The inputs of a rack try (MeasureRackAct) and how the puppet gets the weapon, as the rack line names them.
 #define MEASURE_RACK_WAIT 0
@@ -910,6 +914,10 @@ int MeasureStepOf(int kind, int input)
     if (kind == MEASURE_STANCE)
     {
         return MEASURE_STEP_STANCE;
+    }
+    if (kind == MEASURE_PICKUP_AIM)
+    {
+        return MEASURE_STEP_PICKUP_AIM;
     }
     return MEASURE_STEP_WALL;
 }

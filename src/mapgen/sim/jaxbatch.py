@@ -454,6 +454,9 @@ class JaxBatch:
             # Each agent's health, 0 to `FULL_HEALTH`: full at a spawn or a respawn (`place_round`), lowered by
             # blasts, 0 once the agent is dead. A bullet hit still kills outright.
             "health": np.full((rounds, count), FULL_HEALTH, dtype=np.float32),
+            # How often each agent was placed while dead (`place_round`): a respawn. A host that compares `alive`
+            # before and after a tick misses a death that a respawn undid in the same tick; this count shows it.
+            "respawns": np.zeros((rounds, count), dtype=np.int32),
             "round_over": np.zeros(rounds, dtype=bool),
             "ended_tick": np.full(rounds, -1, dtype=np.int32),
             "arrived_tick": np.where(route_length == 0, 0, -1).astype(np.int32),
@@ -892,7 +895,7 @@ class JaxBatch:
             # A blinded agent detects another agent with the chance `1 - strength`. The draws depend on the tick and
             # the agent, so they are the same in every round of a batch.
             strength = blind_strength(jnp, s["blind_peak"], s["blind_from"], s["blind_ticks"], tick)
-            draws = jax.random.uniform(jax.random.fold_in(jax.random.PRNGKey(_DETECT_SEED), tick), strength.shape)
+            draws = jax.random.uniform(jax.random.fold_in(jax.random.PRNGKey(DETECT_SEED), tick), strength.shape)
             candidates = candidates & (draws < 1.0 - strength)[:, None]
         return candidates
 
@@ -944,6 +947,7 @@ class JaxBatch:
             "walk": jnp.where(mask, -1, s["walk"]),
             "step_index": jnp.where(mask, 0, s["step_index"]),
             "progress": jnp.where(mask, 0.0, s["progress"]),
+            "respawns": s["respawns"] + (mask & ~s["alive"]).astype(jnp.int32),
             "alive": s["alive"] | mask,
             "health": jnp.where(mask, FULL_HEALTH, s["health"]),
         }
@@ -1689,7 +1693,7 @@ _THROW_FIELDS: Final = ("throw_kind", "throw_area")
 _GUN: Final = "gun_"
 
 # The seed of the draws that decide whether a blinded agent detects an enemy.
-_DETECT_SEED: Final = 7
+DETECT_SEED: Final = 7
 
 
 class JaxEngagement:

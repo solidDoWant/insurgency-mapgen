@@ -42,7 +42,7 @@ def test_the_plan_takes_the_best_strategies_first_and_names_each_run_folder() ->
         ("b", "strategy-1", 1),
         ("c", "strategy-2", 2),
     ]
-    assert document["schema"] == {"name": "sim-confirmation-plan", "version": 1}
+    assert document["schema"] == {"name": "sim-confirmation-plan", "version": 2}
 
 
 def test_equal_fitness_is_ordered_by_cell_name() -> None:
@@ -125,7 +125,7 @@ def test_the_report_compares_each_strategy_and_lists_its_disagreements(
     reported: tuple[dict[str, Any], dict[str, Any], Path],
 ) -> None:
     _, document, _ = reported
-    assert document["schema"] == {"name": "sim-confirmation", "version": 1}
+    assert document["schema"] == {"name": "sim-confirmation", "version": 2}
     assert [s["run"] for s in document["strategies"]] == ["strategy-1", "strategy-2"]
     first = document["strategies"][0]
     assert first["engine"]["win_rate"] == 0.0  # no objective was ever captured in the engine run
@@ -173,7 +173,7 @@ def test_calibration_input_lists_only_the_disagreements_sorted_by_map() -> None:
 
 def test_a_report_of_another_schema_version_is_refused_and_the_plan_command_writes_the_files(tmp_path: Path) -> None:
     path = tmp_path / "r.json"
-    path.write_text(json.dumps({"schema": {"name": "sim-confirmation", "version": 2}}))
+    path.write_text(json.dumps({"schema": {"name": "sim-confirmation", "version": 3}}))
     with pytest.raises(confirm.ConfirmError):
         confirm.read_report(path)
     assert (

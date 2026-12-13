@@ -52,6 +52,7 @@ The run folder (`mapgen sim dashboard` reads it):
                            rule_results (each rule's verdict on the best checkpoint)
     exams.json             every exam, with its stage
     checkpoints/step-N.msgpack   the bytes the stage environment saves
+    checkpoints/step-N.fingerprint.json   the layout and model versions beside it (level-0 stages)
     metrics.jsonl, timing.jsonl  one line per logged step, tagged with the stage (when `log_every` is set)
     run.json               the commit, the device and the resume command
 
@@ -69,11 +70,11 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Final, Protocol
+from typing import Any, Final, Protocol, runtime_checkable
 
 from mapgen.analyze.output import dumps
 from mapgen.memory import device_memory_stats, process_memory_bytes
-from mapgen.sim import aimexam, level0env, positionalexam, setuptiming
+from mapgen.sim import aimexam, fingerprint, level0env, positionalexam, setuptiming
 from mapgen.sim.curriculum import (
     CURRICULUM,
     FIRE_RATE_ALERT_SHARE,
@@ -90,6 +91,7 @@ from mapgen.sim.curriculum import (
 )
 from mapgen.sim.heartbeat import Heartbeat, write_bytes_atomic
 from mapgen.sim.jaxcache import compiles_so_far
+from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.settings import HUMAN_LIMITS_VERSION_OFFSET
 from mapgen.sim.trainer import (
     TIMING_NAME,
@@ -98,6 +100,7 @@ from mapgen.sim.trainer import (
     device_usage,
     release_compiled_memory,
     trim_heap,
+    warm_up_plateau,
     write_log_line,
 )
 from mapgen.sim.urgencyexam import EXAMS_KEY as URGENCIES_KEY
@@ -140,6 +143,14 @@ class StageEnvironment(Protocol):
 
     def exam(self, state: Any) -> dict[str, Any]:
         """The exam: `{split: {"policy": {...}, "scripted": {...}, "spread": {...}}}` for both splits."""
+
+
+@runtime_checkable
+class FingerprintedEnvironment(StageEnvironment, Protocol):
+    """A stage environment whose checkpoint has a fingerprint (`mapgen.sim.fingerprint`)."""
+
+    def fingerprint(self, state: Any) -> dict[str, Any]:
+        """What the checkpoint of `state` was trained against, written beside the checkpoint."""
 
 
 class RecordingEnvironment(StageEnvironment, Protocol):
@@ -662,6 +673,10 @@ class CurriculumTrainer:
         temporary = path.with_suffix(".tmp")
         temporary.write_bytes(env.save(state))
         temporary.replace(path)
+        # Only an environment that says what its checkpoint was trained against gets a sidecar: a stage of another
+        # level has no level-0 layout to record.
+        if isinstance(env, FingerprintedEnvironment):
+            fingerprint.write_sidecar(path, env.fingerprint(state))
 
     def _advance(
         self, decl: StageDeclaration, env: StageEnvironment, state: Any, step: int, local: int
@@ -778,7 +793,7 @@ class CurriculumTrainer:
         finally:
             self._flush_replays(env)
 
-    def _train_stage(
+    def _train_stage(  # noqa: PLR0915 - the loop of one stage
         self,
         decl: StageDeclaration,
         env: StageEnvironment,
@@ -799,7 +814,7 @@ class CurriculumTrainer:
         first_step = True
         while True:
             advanced = time.monotonic()
-            state, count = self._advance(decl, env, state, step, local)
+            state, count, stop = self._advance_or_end_warm_up(decl, env, state, exams, step, local)
             if first_step:
                 self._log_after_first_step(decl, step + count)
                 first_step = False
@@ -811,7 +826,7 @@ class CurriculumTrainer:
             step += count
             local += count
             capped = self._at_cap(decl, entry, local)
-            checkpoint = local % self.checkpoint_every == 0 or capped
+            checkpoint = local % self.checkpoint_every == 0 or capped or stop is not None
             if not checkpoint:
                 self._log_between(decl, env, step, local)
                 continue
@@ -820,6 +835,7 @@ class CurriculumTrainer:
             exam = self._checkpoint(decl, env, state, step, local, parts=parts)
             # Which rule an exam fails, with the learner's value, the benchmark's and the noise band.
             exam["rule_results"] = decl.rule_results(exam, exams[0] if exams else exam)
+            exam.update({} if stop is None else {"warm_up_stop": stop})
             exams.append(exam)
             self.exams.append(exam)
             if len(exams) % self.retest_every == 0:
@@ -847,6 +863,42 @@ class CurriculumTrainer:
             self._after_checkpoint = True
             self._saved += 1
             self._stop_if_asked(decl, step)
+
+    def _advance_or_end_warm_up(  # noqa: PLR0917 - the arguments of `_advance` and the exams
+        self,
+        decl: StageDeclaration,
+        env: StageEnvironment,
+        state: Any,
+        exams: list[dict[str, Any]],
+        step: int,
+        local: int,
+    ) -> tuple[Any, int, str | None]:
+        """`_advance`, or the end of the cloning when the plateau rule says so: the state at step `bc_steps` with the
+        same weights, the steps skipped and why. The rule reads the stage's stored exams, so a resumed stage
+        repeats the decision."""
+        trainer = getattr(env, "trainer", None)
+        if (
+            isinstance(env, MovementEnvironment)
+            and isinstance(trainer, Trainer)
+            and exams
+            and exams[-1]["step"] == step
+            and trainer.config.bc_plateau_exams > 0
+            and local < trainer.config.bc_steps
+        ):
+            origin = step - local
+            reason = warm_up_plateau(
+                [{**e, "step": e["step"] - origin} for e in exams],
+                trainer.config.bc_plateau_exams,
+                trainer.config.bc_steps,
+            )
+            if reason is not None:
+                print(f"{decl.name}: cloning stopped at local step {local}: {reason}", file=sys.stderr)
+                skipped = trainer.config.bc_steps - local
+                # The checkpoint line at the jump logs no losses, as in a run resumed between the exam and the jump.
+                setattr(env, "logged", {})  # noqa: B010 - not every stage environment declares it
+                return replace(state, step=trainer.config.bc_steps), skipped, f"step {local}: {reason}"
+        state, count = self._advance(decl, env, state, step, local)
+        return state, count, None
 
     def _at_cap(self, decl: StageDeclaration, entry: dict[str, Any], local: int) -> bool:
         """Whether the stage is at its cap, or a request to end it is waiting and this step is a checkpoint."""

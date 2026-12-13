@@ -14,6 +14,10 @@ The commander is one policy per team. It decides about once a game second (the r
 - **Levels below are frozen.** Level 2 trains, and levels 0 and 1 do not change (Part 10 item 5). Level 1 is the frozen level-1 checkpoint that passed its exam (`docs/design/level-1-curriculum.md`, under review). Until that checkpoint exists, level 1 is the scripted skills (`mapgen.sim.skills`, `mapgen.sim.jaxskills`). Level 0 is the frozen level-0 checkpoint that passed its exam, or the scripted motor until then. `config.yaml` of each run names the source of each lower level: `scripted`, or the sha256 of the checkpoint.
 - **A new lower level.** When a level-1 or level-0 checkpoint passes its exam later, level 2 is fine-tuned from its last checkpoint on top of it. It is never trained again from scratch. The fine-tune sits the exam of its stage again.
 
+### When a lower level goes stale
+
+Each level-1 checkpoint has a fingerprint file beside it, and the level-1 fingerprint holds the level-0 fingerprint as one of its models. The same rule as in `level-1-curriculum.md` applies one level up. If a layout field of level 1 differs, level 1 needs a new checkpoint. If only model versions differ (level 0 or the level-1 exam rules), run the level-1 exams on the checkpoint first. Keep it if it passes. Otherwise fine-tune it. Level 2 is never trained again from scratch.
+
 ## The stages
 
 Each stage starts from the result of the stage before it (see "When a stage ends"). The first stage starts from the warm start. Each stage turns on only what it teaches (item A). The switches are those of `mapgen.sim.features.Features`. The switches that `Features` does not have yet are marked *new* and listed under "What the simulator lacks".
