@@ -3,8 +3,9 @@
 The weights are random: speed does not depend on training. The three levels run as three loops at once, as they do
 live. Level 0 runs once per tick on the calling thread: it packs its input (the base features and the ray
 distances that the plugin's engine traces supply) and runs its network; a tick over the budget is a missed tick.
-Level 1 and level 2 each loop on a thread of their own: their input building and their network, back to back, which
-is more load than the 10 Hz and 1 Hz they need. A new order takes effect on the next level-0 tick, so the order delay
+Level 1 and level 2 each loop on a thread of their own: their input building and their network, paced at their
+interval (100 ms and 1 s). A second, labelled stress run loops them back to back, which is more load than they need.
+A new order takes effect on the next level-0 tick, so the order delay
 is the loop's cycle, in ticks, plus that tick. All loops share the 2 CPU threads that JAX is pinned to; nothing is
 split between them, so level 0 sees the others' contention.
 
@@ -26,7 +27,7 @@ from typing import Any, Final
 
 import numpy as np
 
-from mapgen.sim.inferbench import InferBenchError
+from mapgen.sim.inferbench import DEFAULT_LOOP_SECONDS, InferBenchError
 
 TICK_MS: Final = 1000.0 / 64.0
 L0_HIDDEN: Final = 128
@@ -39,7 +40,8 @@ L2_DESIGN_WIDTH: Final = 1000  # about 5 million parameters in the commander's o
 L2_DESIGN_HEADS: Final = 8
 L1_BUDGET_MS: Final = 100.0  # level 1's decision interval
 L2_BUDGET_MS: Final = 1000.0  # level 2's re-plan interval
-MIN_TICKS: Final = 64  # level 0 ticks timed at least, one second
+STRESS_FRACTION: Final = 0.25  # the stress run lasts this share of the paced run
+CYCLE_SHARE: Final = 0.5  # a worker must finish at least this share of the cycles its interval allows
 WORKER_WAIT_S: Final = 60.0
 PROFILE_CALLS: Final = 20
 
@@ -187,11 +189,18 @@ class _Level0:
         self._tick = 0
         self.team_size = team_size
 
-    def traces_per_tick(self) -> int:
-        """The engine traces the plugin runs each tick for the team: refreshed rays x traces per ray x bots."""
+    def traces_per_refresh(self) -> int:
+        """The engine traces the plugin runs for one ray refresh of the team: refreshed rays x traces per ray x bots.
+        The standing hull has no crouch trace, so a ray is `TRACES_PER_RAY` minus that one."""
         from mapgen.sim import rays  # noqa: PLC0415
 
-        return (L0_RAYS // L0_RAY_REFRESH) * (rays.TRACES_PER_RAY - 1) * self.team_size
+        return (L0_RAYS // L0_RAY_REFRESH) * rays.traces_per_ray(crouch=False) * self.team_size
+
+    def traces_per_second(self) -> float:
+        """The engine traces a second for the team: a refresh every decision (10 Hz), not every tick."""
+        from mapgen.sim import rays  # noqa: PLC0415
+
+        return rays.traces_per_second(L0_RAYS, L0_RAY_REFRESH, self.team_size, crouch=False)
 
     def live(self) -> Any:
         """One level-0 tick as the brain runs it: pack the input, run the network, read the outputs back."""
@@ -299,48 +308,70 @@ def _delay_ticks(ms: float) -> int:
 
 
 def _run_loops(
-    l0: _Level0, workers: dict[str, list[Any]], ticks: int, warmup: int
+    l0: _Level0, workers: dict[str, tuple[list[Any], float]], seconds: float, warmup: int, paced: bool
 ) -> tuple[list[float], dict[str, list[float]]]:
-    """Level 0's ticks, paced at the tick rate, while each worker loops on its own thread; and each worker's cycle
-    times (all its calls once)."""
+    """Level 0's ticks, paced at the tick rate for `seconds`, while each worker loops on its own thread; and each
+    worker's cycle times (all its calls once). A worker starts a cycle every interval when `paced`, and starts the
+    next at once otherwise (the stress run). A paced worker must finish a share of the cycles its interval allows."""
     for _ in range(warmup):
         l0.live()
-    for calls in workers.values():
+    for calls, _ in workers.values():
         for call in calls:
             _block(call())
     stop = threading.Event()
     cycles: dict[str, list[float]] = {name: [] for name in workers}
 
-    def loop(name: str, calls: list[Any]) -> None:
+    def loop(name: str, calls: list[Any], interval_ms: float) -> None:
+        due = time.perf_counter()
         while not stop.is_set():
             start = time.perf_counter()
             for call in calls:
                 _block(call())
-            cycles[name].append((time.perf_counter() - start) * 1000.0)
+            now = time.perf_counter()
+            cycles[name].append((now - start) * 1000.0)
+            if paced:
+                due = max(due + interval_ms / 1000.0, now)
+                stop.wait(max(0.0, due - time.perf_counter()))
 
-    threads = [threading.Thread(target=loop, args=item, daemon=True) for item in workers.items()]
+    threads = [
+        threading.Thread(target=loop, args=(name, calls, interval), daemon=True)
+        for name, (calls, interval) in workers.items()
+    ]
     for thread in threads:
         thread.start()
     samples: list[float] = []
     try:
         due = time.perf_counter()
-        for _ in range(ticks):
+        for _ in range(math.ceil(seconds * 1000.0 / TICK_MS)):
             start = time.perf_counter()
             l0.live()
             samples.append((time.perf_counter() - start) * 1000.0)
             due = max(due + TICK_MS / 1000.0, time.perf_counter())
             time.sleep(max(0.0, due - time.perf_counter()))
-        deadline = time.perf_counter() + WORKER_WAIT_S
-        while any(not c for c in cycles.values()) and time.perf_counter() < deadline:
-            time.sleep(0.01)
     finally:
         stop.set()
         for thread in threads:
             thread.join()
-    empty = [name for name, c in cycles.items() if not c]
-    if empty:
-        raise InferBenchError(f"the {', '.join(empty)} loop finished no cycle in {WORKER_WAIT_S:.0f} s")
+    for name, (_, interval) in workers.items():
+        needed = max(1, math.floor(seconds * 1000.0 / interval * CYCLE_SHARE)) if paced else 1
+        if len(cycles[name]) < needed:
+            raise InferBenchError(
+                f"the {name} loop finished {len(cycles[name])} cycles in {seconds:.0f} s, {needed} needed"
+            )
     return samples, cycles
+
+
+def _level0_report(ticks: list[float], budget_ms: float) -> dict[str, Any]:
+    missed = sum(1 for v in ticks if v > budget_ms)
+    stats = _stats(ticks)
+    return {
+        "tick": stats,
+        "ticks": len(ticks),
+        "budget_ms": budget_ms,
+        "missed_ticks": missed,
+        "miss_rate": missed / len(ticks),
+        "within_budget": bool(stats["p99_ms"] <= budget_ms),
+    }
 
 
 def _peak_gflops(threads: int) -> float:
@@ -414,7 +445,15 @@ def _l1_split(l1: _Level1) -> dict[str, float]:
     }
 
 
-def run_learned(sim_map: Any, team_size: int, repetitions: int, warmup: int, budget_ms: float = 2.0) -> dict[str, Any]:
+def run_learned(
+    sim_map: Any,
+    team_size: int,
+    repetitions: int,
+    warmup: int,
+    budget_ms: float = 2.0,
+    *,
+    loop_seconds: float = DEFAULT_LOOP_SECONDS,
+) -> dict[str, Any]:
     """Time the learned networks and their input building, run the three loops together and profile the programs."""
     l0 = _Level0(team_size)
     l1 = _Level1(sim_map, team_size)
@@ -440,27 +479,27 @@ def run_learned(sim_map: Any, team_size: int, repetitions: int, warmup: int, bud
         "L2_design": _level_report({"network": t["l2_design_network"], "inputs": t["l2_inputs"]}, l2_design.parameters),
     }
     baseline = _sum(t["l0_live"], t["l1_design_network"], t["l1_inputs"], t["l2_design_network"], t["l2_inputs"])
-    ticks, cycles = _run_loops(
-        l0,
-        {"level1": [l1.inputs, l1.design_network], "level2": [l2_design.inputs, l2_design.network]},
-        max(repetitions, MIN_TICKS),
-        warmup,
-    )
-    tick = _stats(ticks)
+    workers = {
+        "level1": ([l1.inputs, l1.design_network], L1_BUDGET_MS),
+        "level2": ([l2_design.inputs, l2_design.network], L2_BUDGET_MS),
+    }
+    ticks, cycles = _run_loops(l0, workers, loop_seconds, warmup, paced=True)
+    stress_ticks, stress_cycles = _run_loops(l0, workers, loop_seconds * STRESS_FRACTION, warmup, paced=False)
     loops = {
         "level0": {
-            "tick": tick,
+            **_level0_report(ticks, budget_ms),
             "tick_alone": _stats(t["l0_live"]),
-            "ticks": len(ticks),
-            "budget_ms": budget_ms,
-            "missed_ticks": sum(1 for v in ticks if v > budget_ms),
-            "miss_rate": sum(1 for v in ticks if v > budget_ms) / len(ticks),
-            "within_budget": bool(tick["p99_ms"] <= budget_ms),
             "simulator_ray_cast": _stats(t["l0_inputs"]),
-            "engine_traces_per_tick": l0.traces_per_tick(),
+            "engine_traces_per_refresh": l0.traces_per_refresh(),
+            "engine_traces_per_second": l0.traces_per_second(),
         },
         "level1": _loop_report(cycles["level1"], L1_BUDGET_MS),
         "level2": _loop_report(cycles["level2"], L2_BUDGET_MS),
+    }
+    stress = {
+        "level0": _level0_report(stress_ticks, budget_ms),
+        "level1": _loop_report(stress_cycles["level1"], L1_BUDGET_MS),
+        "level2": _loop_report(stress_cycles["level2"], L2_BUDGET_MS),
     }
     peak = _peak_gflops(2)
     profile = {
@@ -486,6 +525,7 @@ def run_learned(sim_map: Any, team_size: int, repetitions: int, warmup: int, bud
         "loop_sizes": {"L1": "L1_design", "L2": "L2_design"},
         "levels": levels,
         "loops": loops,
+        "stress_back_to_back": stress,
         "baseline_all_in_one_tick": {"worst_tick": _stats(baseline)},
         "profile": profile,
     }

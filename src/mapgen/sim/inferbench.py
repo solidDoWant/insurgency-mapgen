@@ -23,7 +23,9 @@ import numpy as np
 from mapgen.analyze.output import dumps
 
 SCHEMA_NAME: Final = "sim_infer_bench"
-SCHEMA_VERSION: Final = 3
+SCHEMA_VERSION: Final = 4
+# Wall time of the loop run: 1,280 level-0 ticks at 64 Hz.
+DEFAULT_LOOP_SECONDS: Final = 20.0
 LEVELS: Final = ("L0", "L1", "L2")
 TEAM_SIZE: Final = 16  # the default team of the budget
 MAX_TEAM_SIZE: Final = 25  # the bot count of the owner's servers
@@ -142,10 +144,13 @@ def run(
     repetitions: int = DEFAULT_REPETITIONS,
     budget_ms: float = DEFAULT_BUDGET_MS,
     team_size: int = TEAM_SIZE,
+    loop_seconds: float = DEFAULT_LOOP_SECONDS,
 ) -> dict[str, Any]:
     """Time the three levels; the report holds p50 and p99 in milliseconds per level and per tick."""
     if repetitions < 1:
         raise InferBenchError("--repetitions must be at least 1")
+    if loop_seconds <= 0:
+        raise InferBenchError("--loop-seconds must be above 0")
     if not 1 <= team_size <= MAX_TEAM_SIZE:
         raise InferBenchError(f"--team-size must be from 1 to {MAX_TEAM_SIZE}")
     calls = _team_calls(sim_map, team_size)
@@ -155,7 +160,7 @@ def run(
         levels[name] = {"p50_ms": _percentile(samples, 50), "p99_ms": _percentile(samples, 99)}
     from mapgen.sim import inferlearned  # noqa: PLC0415
 
-    learned = inferlearned.run_learned(sim_map, team_size, repetitions, WARMUP, budget_ms)
+    learned = inferlearned.run_learned(sim_map, team_size, repetitions, WARMUP, budget_ms, loop_seconds=loop_seconds)
     loops_ok = inferlearned.loops_within_budget(learned)
     tick = {key: sum(levels[n][key] * LEVEL_RATES[n] / TICK_RATE for n in LEVELS) for key in ("p50_ms", "p99_ms")}
     return {
@@ -201,7 +206,8 @@ def summary_lines(report: dict[str, Any]) -> list[str]:
     lines.append(
         f"loop level 0: tick p99 {zero['tick']['p99_ms']:.3f} ms of {zero['budget_ms']} ms, "
         f"{zero['missed_ticks']} of {zero['ticks']} ticks missed ({zero['miss_rate']:.1%}); "
-        f"{zero['engine_traces_per_tick']} engine traces per tick; "
+        f"{zero['engine_traces_per_refresh']} engine traces per ray refresh "
+        f"({zero['engine_traces_per_second']:.0f} a second); "
         f"simulator ray cast p99 {zero['simulator_ray_cast']['p99_ms']:.3f} ms"
     )
     for name in ("level1", "level2"):

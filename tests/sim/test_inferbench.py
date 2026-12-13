@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from mapgen.cli import main
+from mapgen.sim.inferlearned import _level0_report
 from mapgen.sim.map import write_sim_map
 from tests.sim.jax_support import corridor_map
 
@@ -24,11 +25,23 @@ def test_the_scripted_team_is_timed_per_level_and_per_tick_on_two_threads(
 ) -> None:
     out = tmp_path / "bench.json"
     code = main(
-        ["sim", "infer-bench", str(sim_map_file), "--repetitions", "5", "--budget-ms", "100000", "--out", str(out)]
+        [
+            "sim",
+            "infer-bench",
+            str(sim_map_file),
+            "--repetitions",
+            "5",
+            "--budget-ms",
+            "100000",
+            "--loop-seconds",
+            "2",
+            "--out",
+            str(out),
+        ]
     )
     report = json.loads(out.read_bytes())
     assert code == (0 if report["within_budget"] else 1)
-    assert (report["schema"], report["schema_version"]) == ("sim_infer_bench", 3)
+    assert (report["schema"], report["schema_version"]) == ("sim_infer_bench", 4)
     assert (report["team_size"], report["threads"], report["policy"]) == (16, 2, "scripted")
     assert report["repetitions"] == 5
     assert sorted(report["levels"]) == ["L0", "L1", "L2"]
@@ -51,10 +64,15 @@ def test_the_scripted_team_is_timed_per_level_and_per_tick_on_two_threads(
     loops = learned["loops"]
     assert sorted(loops) == ["level0", "level1", "level2"]
     zero = loops["level0"]
-    assert zero["ticks"] >= 64
+    assert zero["ticks"] == math.ceil(2 * 64)
     assert zero["miss_rate"] == zero["missed_ticks"] / zero["ticks"]
     assert zero["budget_ms"] == 100000.0
-    assert zero["engine_traces_per_tick"] == 4 * 2 * 16
+    # 4 of 32 rays refresh per decision, at 10 Hz; each costs the standing hull and the floor sample.
+    assert zero["engine_traces_per_refresh"] == 4 * 2 * 16
+    assert zero["engine_traces_per_second"] == 4 * 2 * 16 * 10
+    stress = learned["stress_back_to_back"]
+    assert sorted(stress) == ["level0", "level1", "level2"]
+    assert stress["level0"]["ticks"] == math.ceil(0.5 * 64)
     assert zero["simulator_ray_cast"]["p99_ms"] > 0
     assert (loops["level1"]["budget_ms"], loops["level2"]["budget_ms"]) == (100.0, 1000.0)
     for name in ("level1", "level2"):
@@ -78,15 +96,37 @@ def test_the_scripted_team_is_timed_per_level_and_per_tick_on_two_threads(
     assert all(name in printed for name in ("L0", "L1", "L2", "tick"))
 
 
-def test_a_tick_over_the_budget_exits_non_zero(sim_map_file: Path) -> None:
-    assert main(["sim", "infer-bench", str(sim_map_file), "--repetitions", "3", "--budget-ms", "0.000001"]) == 1
+def test_a_tick_over_the_budget_exits_non_zero(sim_map_file: Path, tmp_path: Path) -> None:
+    out = tmp_path / "over.json"
+    args = ["sim", "infer-bench", str(sim_map_file), "--repetitions", "3", "--loop-seconds", "1", "--out", str(out)]
+    assert main([*args, "--budget-ms", "0.000001"]) == 1
+    zero = json.loads(out.read_bytes())["learned"]["loops"]["level0"]
+    assert zero["miss_rate"] == 1.0
+    assert zero["missed_ticks"] == zero["ticks"] == 64
+    assert zero["within_budget"] is False
+
+
+def test_a_tick_exactly_at_the_budget_is_not_a_miss() -> None:
+    report = _level0_report([1.0, 2.0, 2.0, 2.5], 2.0)
+    assert (report["missed_ticks"], report["miss_rate"]) == (1, 0.25)
+    assert _level0_report([1.0, 2.0], 2.0)["missed_ticks"] == 0
 
 
 def test_the_team_size_option_times_a_larger_team_and_stops_at_the_servers_maximum(
     sim_map_file: Path, tmp_path: Path
 ) -> None:
     out = tmp_path / "bench25.json"
-    args = ["sim", "infer-bench", str(sim_map_file), "--repetitions", "2", "--budget-ms", "100000"]
+    args = [
+        "sim",
+        "infer-bench",
+        str(sim_map_file),
+        "--repetitions",
+        "2",
+        "--budget-ms",
+        "100000",
+        "--loop-seconds",
+        "1",
+    ]
     assert main([*args, "--team-size", "25", "--out", str(out)]) == 0
     assert json.loads(out.read_bytes())["team_size"] == 25
     assert main([*args, "--team-size", "26"]) == 1
