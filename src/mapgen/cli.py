@@ -2637,8 +2637,11 @@ def _trace_report(arguments: argparse.Namespace) -> int:
             )
             return 2
         compare[label] = Path(folder)
+    if arguments.jobs < 1:
+        print("mapgen: --jobs must be at least 1", file=sys.stderr)
+        return 2
     try:
-        report = write_trace_report(arguments.folder, compare, arguments.out)
+        report = write_trace_report(arguments.folder, compare, arguments.out, arguments.jobs)
     except OSError as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
@@ -2695,6 +2698,12 @@ def _add_trace_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPar
         default=[],
         metavar="LABEL=FOLDER",
         help="more traces (simulator or trained-bot runs in the same format) to put next to the human ones",
+    )
+    report.add_argument(
+        "--jobs",
+        type=int,
+        default=1,
+        help="worker processes that read rounds (default 1); the report is the same bytes for any value",
     )
     report.set_defaults(handler=_trace_report)
     status = trace_commands.add_parser(

@@ -88,7 +88,7 @@ def test_a_parquet_copy_is_used_instead_of_the_json(tmp_path: Path) -> None:
     found = Collected()
     collect(folder, {False: "human", True: "bots"}, found)
     assert found.skipped == []
-    assert len(found.maps["fixture_checkpoint"]["human"]) == 1
+    assert len(found.maps["fixture_checkpoint"]["human"].rounds) == 1
 
 
 def test_a_broken_trace_is_skipped_and_named(tmp_path: Path) -> None:
@@ -229,7 +229,7 @@ def test_rounds_in_nested_folders_are_all_read_in_a_fixed_order(tmp_path: Path) 
     assert trace_files(folder) == expected
     found = Collected()
     collect(folder, {False: "human", True: "bots"}, found)
-    assert len(found.maps["fixture_checkpoint"]["human"]) == 4
+    assert len(found.maps["fixture_checkpoint"]["human"].rounds) == 4
 
 
 def test_a_symlink_out_of_the_folder_is_not_followed(tmp_path: Path) -> None:
@@ -240,3 +240,36 @@ def test_a_symlink_out_of_the_folder_is_not_followed(tmp_path: Path) -> None:
     (folder / "link").symlink_to(outside, target_is_directory=True)
     (folder / "file.trace.json.gz").symlink_to(outside / "o.trace.json.gz")
     assert trace_files(folder) == [folder / "r0.trace.json.gz"]
+
+
+def varied_folder(tmp_path: Path, rounds: int) -> Path:
+    folder = tmp_path / "varied"
+    folder.mkdir()
+    for i in range(rounds):
+        doc = json.loads(gzip.decompress(FIXTURE.read_bytes()))
+        doc["round_seconds"] = 20.0 + 7 * i
+        (folder / f"r{i:03}.trace.json").write_text(json.dumps(doc))
+    return folder
+
+
+def test_the_report_is_the_same_bytes_for_any_number_of_jobs(tmp_path: Path) -> None:
+    folder = varied_folder(tmp_path, 9)
+    (folder / "bad.trace.json").write_text("{}")
+    write_report(folder, {}, tmp_path / "one", jobs=1)
+    write_report(folder, {}, tmp_path / "four", jobs=4)
+    for name in ("trace-report.json", "trace-report.html"):
+        assert (tmp_path / "one" / name).read_bytes() == (tmp_path / "four" / name).read_bytes()
+
+
+def test_a_round_keeps_no_cells_once_it_is_merged(tmp_path: Path) -> None:
+    found = Collected()
+    collect(varied_folder(tmp_path, 5), {False: "human", True: "bots"}, found)
+    totals = found.maps["fixture_checkpoint"]["human"]
+    assert len(totals.rounds) == 5
+    assert all(not r.cells for r in totals.rounds)
+    assert len(totals.cells) > 0
+
+
+def test_the_jobs_option_must_be_positive(tmp_path: Path) -> None:
+    folder = folder_with(tmp_path)
+    assert main(["trace", "report", str(folder), "--out", str(tmp_path / "o"), "--jobs", "0"]) == 2
