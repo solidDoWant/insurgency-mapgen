@@ -162,15 +162,35 @@ def round_stats(trace: HumanTrace, group_of: Mapping[bool, str]) -> dict[str, Ro
 
 
 def trace_files(folder: Path) -> list[Path]:
-    """One file per round in `folder`, sorted: the Parquet copy when there is one, else the JSON."""
+    """One file per round under `folder` and its subfolders, sorted by path.
+
+    A round is its Parquet copy when there is one, else its JSON.
+
+    A symlink is skipped, so the walk never leaves `folder`.
+    """
     found: dict[str, Path] = {}
-    for path in sorted(folder.iterdir()):
+    for path in sorted(_walk(folder), key=lambda p: p.relative_to(folder).as_posix()):
         if is_parquet(path):
             key = prefix_of(path)
-            found[key.name] = path if path.name.endswith(COPY_SUFFIX) else key.with_name(key.name + SUFFIXES[0])
+            round_id = key.relative_to(folder).as_posix()
+            found[round_id] = path if path.name.endswith(COPY_SUFFIX) else key.with_name(key.name + SUFFIXES[0])
         elif path.name.endswith((".trace.json", ".trace.json.gz")):
-            found.setdefault(path.name.split(".trace.json")[0], path)
+            round_id = (path.parent / path.name.split(".trace.json")[0]).relative_to(folder).as_posix()
+            found.setdefault(round_id, path)
     return [found[name] for name in sorted(found)]
+
+
+def _walk(folder: Path) -> list[Path]:
+    """Every regular file under `folder`; symlinked files and folders are left out."""
+    files: list[Path] = []
+    for path in folder.iterdir():
+        if path.is_symlink():
+            continue
+        if path.is_dir():
+            files.extend(_walk(path))
+        elif path.is_file():
+            files.append(path)
+    return files
 
 
 @dataclass
