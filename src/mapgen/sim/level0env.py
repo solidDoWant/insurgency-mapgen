@@ -1661,6 +1661,19 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
 # Episodes whose nav ground is read at a time: each holds a points x areas x links table (256 x 256 x 21 x 2 on the
 # biggest maps, about 10 MiB per episode per copy), so a group of 8 keeps a step or a draw at a few hundred MB.
 NAV_GROUP: Final = 8
+# The step reads the nav ground of all episodes at once when its temporary memory fits this budget, and a group at
+# a time above it: the grouped loop costs about three times the step time at a training batch, so it is for the
+# biggest maps only. The temporary memory is `NAV_BYTES_PER_LINK` for each bot x area x link (106 bytes measured
+# on the compiled step at the biggest table sizes).
+NAV_BUDGET_BYTES: Final = 4 * 2**30
+NAV_BYTES_PER_LINK: Final = 112
+
+
+def nav_read_is_grouped(batch: int, bots: int, areas: int, links: int) -> bool:
+    """Whether a step of `batch` episodes with `bots` bots each reads the nav ground a group of episodes at a time:
+    only when all episodes at once would not fit `NAV_BUDGET_BYTES` and the batch is more than one group. A
+    function of static shapes, so a compiled step is deterministic."""
+    return batch > NAV_GROUP and batch * bots * areas * links * NAV_BYTES_PER_LINK > NAV_BUDGET_BYTES
 
 
 def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> tuple[jax.Array, jax.Array]:
@@ -1696,11 +1709,14 @@ def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> 
                 ep = episode_leaves(lambda a: a[index], state)
                 return jax.vmap(lambda p: on_ground(ep, p))(ends[index])
 
-            # A batch that fits in one group needs no loop: a one-trip `map` still costs a device loop.
-            if batch <= NAV_GROUP:
-                nav = jax.vmap(episode)(jnp.arange(batch))
-            else:
+            # A batch whose table fits the budget needs no loop: a device loop costs host round trips every step.
+            areas, links = state.links.shape[-2:]
+            grouped = nav_read_is_grouped(batch, bots, areas, links)
+            logger.info("nav ground read for %d episodes: %s", batch, "in groups" if grouped else "all at once")
+            if grouped:
                 nav = jax.lax.map(episode, jnp.arange(batch), batch_size=NAV_GROUP)
+            else:
+                nav = jax.vmap(episode)(jnp.arange(batch))
             return jnp.where(state.has_hull[:, None, None], hull, nav)
 
         # The nav ground reads every link of the episode's map for each bot, the largest part of a step's memory
