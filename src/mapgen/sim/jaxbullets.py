@@ -22,7 +22,7 @@ import numpy as np
 
 from mapgen.sim import bullet_damage, bullet_hits, jaxsuppression
 from mapgen.sim.core import TICK
-from mapgen.sim.jaxmotor import aim_spread_at
+from mapgen.sim.jaxmotor import aim_pitch_at, aim_spread_at
 from mapgen.sim.limits import AIM_ERROR_DEG
 
 # The random stream of the hit errors (`jax.random.fold_in` of the tick's key).
@@ -103,6 +103,7 @@ class BulletHits:
         count = shots.shape[0]
         shooter = jnp.arange(count)
         sigma = jnp.radians(aim_spread_at(self.aim_spread, distance))
+        sigma_pitch = jnp.radians(aim_pitch_at(self.aim_spread, distance))
         spread = jnp.arctan(spread_tan)
         draws = jax.random.normal(jax.random.fold_in(key, STREAM), (self.rounds, 4, count))
         aim = self.middles[stance[target], aim_group]
@@ -113,7 +114,7 @@ class BulletHits:
             misses = jax.random.uniform(jax.random.fold_in(key, BLIND_STREAM), (self.rounds, count)) < blind[None, :]
         for k in range(self.rounds):
             yaw_error = sigma * draws[k, 0] + spread * draws[k, 2]
-            pitch_error = sigma * draws[k, 1] + spread * draws[k, 3]
+            pitch_error = sigma_pitch * draws[k, 1] + spread * draws[k, 3]
             group, health = bullet_hits.jax_round_damage(
                 self.cells,
                 left=self.left,

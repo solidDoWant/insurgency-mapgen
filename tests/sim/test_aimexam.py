@@ -534,3 +534,26 @@ def test_the_skill_sweep_hit_rate_bar_is_stop_and_aim_when_it_is_higher() -> Non
     margin = aimexam.HIT_MARGIN
     assert all(aimexam._rules(_sweep_results(0.5, 0.5 + margin, 0.3))["near_benchmark"].values())
     assert not any(aimexam._rules(_sweep_results(0.5, 0.5 + margin + 0.01, 0.3))["near_benchmark"].values())
+
+
+def _scripted_hit_rate(*, measured_aim: bool, monkeypatch: pytest.MonkeyPatch) -> float:
+    """The scripted aim's hit rate over the aim exam's kinds at the measured aim angle, with the measured aim
+    model on or off. Both runs draw the same seeds and the same angle knob."""
+    monkeypatch.setattr("mapgen.sim.settings.HUMAN_AIM", measured_aim)
+    jax.clear_caches()  # type: ignore[no-untyped-call]
+    config = aimexam.aim_config(exam_config(Level0Config(batch=64), "mid", 64))
+    knobs = {**config.knob_ranges, "aim_spread": (3.28, 3.28)}
+    config = replace(config, knob_ranges=knobs, range_shares={})
+    kinds = jnp.arange(config.batch, dtype=jnp.int32) % len(aimexam.KINDS)
+    played = aimexam.rollout(jax.random.key(7), config, scripted_policy, kinds)
+    return aimexam.aim_scores(played, config)["hit_rate"]
+
+
+def test_the_measured_aim_model_lowers_the_scripted_aims_hit_rate(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    off = _scripted_hit_rate(measured_aim=False, monkeypatch=monkeypatch)
+    on = _scripted_hit_rate(measured_aim=True, monkeypatch=monkeypatch)
+    with capsys.disabled():
+        print(f"\nscripted aim hit rate: aim off {off:.4f}, aim on {on:.4f}")
+    assert on < off

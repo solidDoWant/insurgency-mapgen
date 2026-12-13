@@ -39,7 +39,7 @@ from typing import Any, Final, NamedTuple
 import jax
 import jax.numpy as jnp
 
-from mapgen.sim import jaxcache, turning
+from mapgen.sim import jaxcache, settings, turning
 from mapgen.sim.flash import GOLDEN_FILE
 from mapgen.sim.jaxguns import BODY_RADIUS
 from mapgen.sim.kinematics import (
@@ -52,7 +52,14 @@ from mapgen.sim.kinematics import (
     STRAFE_SPEED_FACTOR,
     TRACK_HISTORY,
 )
-from mapgen.sim.limits import AIM_FLOOR_DEG, AIM_NEAR_RANGE, MAX_CROUCH_SPEED, MAX_SPEED
+from mapgen.sim.limits import (
+    AIM_FLOOR_DEG,
+    AIM_NEAR_RANGE,
+    AIM_OFFSET_UNITS,
+    AIM_VERTICAL_RATIO,
+    MAX_CROUCH_SPEED,
+    MAX_SPEED,
+)
 from mapgen.sim.policy import STANCES, TeamOrders
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
 
@@ -539,8 +546,19 @@ def hit_box_offset(yaw_error: Any, pitch_error: Any, distance: Any) -> Any:
 
 def aim_spread_at(spread: Any, distance: Any) -> Any:
     """`mapgen.sim.limits.aim_spread_at` on arrays: the aim error's standard deviation at `distance`."""
+    if settings.HUMAN_AIM:
+        # The error at the target, in units, is `hypot(distance * tan(spread), AIM_OFFSET_UNITS)`.
+        sideways = jnp.hypot(distance * jnp.tan(jnp.radians(spread)), AIM_OFFSET_UNITS)
+        return jnp.degrees(jnp.arctan2(sideways, distance))
     offset = AIM_NEAR_RANGE * jnp.tan(jnp.radians(spread))
     return jnp.minimum(spread, jnp.maximum(AIM_FLOOR_DEG, jnp.degrees(jnp.arctan2(offset, distance))))
+
+
+def aim_pitch_at(spread: Any, distance: Any) -> Any:
+    """`mapgen.sim.limits.aim_pitch_at` on arrays: the vertical aim error's standard deviation at `distance`."""
+    if settings.HUMAN_AIM:
+        return AIM_VERTICAL_RATIO * spread + 0.0 * distance
+    return aim_spread_at(spread, distance)
 
 
 def view_limit(stance: Any, moving: Any, sprinting: Any, turn_rate: Any, dt: float) -> jax.Array:
@@ -633,8 +651,9 @@ def motor_step(  # noqa: PLR0915, PLR0917
     aim_point = jnp.where(kind == AIM_POINT, target_point, 0.0)
     same_aim = (kind == state.aim_kind) & (aim_id == state.aim_id) & jnp.all(aim_point == state.aim_point)
     distance = jnp.linalg.norm(target - new)
-    spread = jnp.where(kind == AIM_NONE, state.aim_spread, aim_spread_at(state.aim_spread, distance))
-    fresh = jax.random.normal(key, (2,)) * spread
+    yaw_spread = jnp.where(kind == AIM_NONE, state.aim_spread, aim_spread_at(state.aim_spread, distance))
+    pitch_spread = jnp.where(kind == AIM_NONE, state.aim_spread, aim_pitch_at(state.aim_spread, distance))
+    fresh = jax.random.normal(key, (2,)) * jnp.stack([yaw_spread, pitch_spread])
     aim_since = jnp.where(same_aim, state.aim_since, now)
     error = jnp.where(same_aim, state.error, fresh)
     # The target's positions, newest first; a new target starts a new history.

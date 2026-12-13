@@ -57,7 +57,7 @@ import numpy as np
 from mapgen.sim import turning
 from mapgen.sim.intent import PEEK, STRAFE_SHOOT, Intent
 from mapgen.sim.kinematics import FIRE_CONE, SPRINT_SHARE
-from mapgen.sim.limits import AIM_ERROR_DEG, MAX_SPEED, MIN_REACTION, TURN_RATE, aim_spread_at
+from mapgen.sim.limits import AIM_ERROR_DEG, MAX_SPEED, MIN_REACTION, TURN_RATE, aim_pitch_at, aim_spread_at
 from mapgen.sim.policy import Contact, Observation, Vec3
 
 # A wished move whose read speed stays below this many units per second for STUCK_SECONDS is stuck.
@@ -262,8 +262,10 @@ class AimErrors:
             return held[1]
         error = (0.0, 0.0)
         if key is not None:
-            spread = self._spread if distance is None else aim_spread_at(self._spread, distance)
-            error = (float(self._rng.normal(0.0, spread)), float(self._rng.normal(0.0, spread)))
+            yaw_spread = pitch_spread = self._spread
+            if distance is not None:
+                yaw_spread, pitch_spread = aim_spread_at(self._spread, distance), aim_pitch_at(self._spread, distance)
+            error = (float(self._rng.normal(0.0, yaw_spread)), float(self._rng.normal(0.0, pitch_spread)))
         self._held[player] = (key, error)
         return error
 
