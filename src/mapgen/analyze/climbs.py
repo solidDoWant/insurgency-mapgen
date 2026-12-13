@@ -11,12 +11,11 @@ trimesh. A patch is listed when all of these hold:
   ``ADJACENT_MARGIN`` units of it in x and y (the area it is reached from);
 - it is at least the player hull wide in both directions and its area is at
   least the hull's footprint;
-- the hull's height is free above it, tested with vertical rays from the
-  centre and the four hull-inset corners;
+- the hull's height is free above most of those points, tested with vertical rays;
 - no nav area already covers its centre at about its height;
 - its centre lies inside the nav's footprint (plus ``PLAY_MARGIN``) and not more than ``OUTSIDE_DEPTH`` below the
   lowest nav area;
-- most of a grid of standing points on it are not covered by the hull touching a lethal kill or teleport volume
+- most of the standing points on its faces (at most `SAMPLE_SPACING` apart) are not covered by the hull touching a lethal kill or teleport volume
   (``hurt_boxes``), and most of the points one hull height above it are not outside the BSP's playable world
   (``outside``: a leaf with no cluster or a solid leaf);
 - no player clip stands over it, or between it and the nav area (the mesh must hold the player clip faces, as
@@ -29,6 +28,7 @@ ids only.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -62,8 +62,9 @@ MIN_HEIGHT = 1.0
 STEP_HEIGHT = 18.0
 # A ladder's brush matches a nav ladder whose end lies this close to its bounds.
 LADDER_MARGIN = 32.0
-# Standing points per side of the grid that the hurt and outside-the-world rules sample on a top.
-SAMPLE_GRID = 5
+# Standing points on a top are at most this far apart, and a top has at most MAX_SAMPLES of them.
+SAMPLE_SPACING = 256.0
+MAX_SAMPLES = 400
 # A surface keeps at most this many nav areas as entries (the lowest rises first).
 MAX_ENTRIES = 4
 # Height above a surface at which the hop to it is tested for player-clip walls: above any ledge a jump clears.
@@ -145,15 +146,28 @@ def _on_triangles(xy: NDArray[np.float64], triangles: NDArray[np.float64]) -> ND
 def _standing_points(
     x0: float, y0: float, x1: float, y1: float, z: float, *, triangles: NDArray[np.float64]
 ) -> NDArray[np.float64]:
-    """The points of a SAMPLE_GRID x SAMPLE_GRID grid over a top's box, a hull half-width in from its edges, that
-    lie on the top's faces: a patch that is not a rectangle (an L shape) has no floor over its notch."""
+    """Standing points on a top's faces, for every rule that samples the top.
+
+    A grid over the top's box, a hull half-width in from its edges and at most SAMPLE_SPACING apart, keeps the
+    points that lie on a face: a patch that is not a rectangle (an L shape) has no floor over its notch. A grid
+    that would pass MAX_SAMPLES points gets wider cells. When no grid point lands on a face (a thin or diagonal
+    patch), the centroids of the faces stand in, at most MAX_SAMPLES of them."""
     inset = HULL_WIDTH / 2
-    xs = np.linspace(x0 + inset, x1 - inset, SAMPLE_GRID)
-    ys = np.linspace(y0 + inset, y1 - inset, SAMPLE_GRID)
-    gx, gy = np.meshgrid(xs, ys)
+    x_lo, x_hi, y_lo, y_hi = x0 + inset, x1 - inset, y0 + inset, y1 - inset
+    nx = max(2, math.ceil((x_hi - x_lo) / SAMPLE_SPACING) + 1)
+    ny = max(2, math.ceil((y_hi - y_lo) / SAMPLE_SPACING) + 1)
+    if nx * ny > MAX_SAMPLES:
+        scale = math.sqrt(MAX_SAMPLES / (nx * ny))
+        nx, ny = max(2, int(nx * scale)), max(2, int(ny * scale))
+    gx, gy = np.meshgrid(np.linspace(x_lo, x_hi, nx), np.linspace(y_lo, y_hi, ny))
     points = np.stack([gx.ravel(), gy.ravel(), np.full(gx.size, z)], axis=1)
     on_faces = _on_triangles(points[:, :2], triangles)
-    return points[on_faces] if on_faces.any() else points
+    if on_faces.any():
+        return points[on_faces]
+    centroids = triangles.mean(axis=1)
+    if len(centroids) > MAX_SAMPLES:
+        centroids = centroids[np.linspace(0, len(centroids) - 1, MAX_SAMPLES).astype(int)]
+    return np.column_stack([centroids[:, :2], np.full(len(centroids), z)])
 
 
 def _hurt_share(points: NDArray[np.float64], boxes: Sequence[tuple[Vec3, Vec3]]) -> float:
@@ -243,6 +257,7 @@ def reachable_surfaces(
     play_floor = float(az.min()) - OUTSIDE_DEPTH
 
     candidates: list[Candidate] = []
+    top_samples: list[NDArray[np.float64]] = []
     for pts, patch_area, triangles in _patches(mesh):
         x0, y0 = float(pts[:, 0].min()), float(pts[:, 1].min())
         x1, y1 = float(pts[:, 0].max()), float(pts[:, 1].max())
@@ -274,17 +289,17 @@ def reachable_surfaces(
         order = np.lexsort((ids[reach], rise[reach]))[:MAX_ENTRIES]
         entries = tuple((int(ids[reach][i]), float(rise[reach][i])) for i in order)
         candidates.append((x0, y0, x1, y1, z, entries))
+        top_samples.append(samples)
     if not candidates:
         return []
 
-    inset = HULL_WIDTH / 2
-    segments = []
-    for x0, y0, x1, y1, z, _ in candidates:
-        xs, ys = (x0 + inset, (x0 + x1) / 2, x1 - inset), (y0 + inset, (y0 + y1) / 2, y1 - inset)
-        for px, py in ((xs[0], ys[0]), (xs[2], ys[0]), (xs[0], ys[2]), (xs[2], ys[2]), (xs[1], ys[1])):
-            segments.append(((px, py, z), (px, py, z + HULL_HEIGHT)))
-    # Player clip blocks the walk, so a top under a clip roof is not one a player stands on.
-    clear = mesh.walkable_many(np.array(segments)).reshape(len(candidates), 5).all(axis=1)
+    # Player clip blocks the walk, so a top where most standing points are under a clip roof is not one a player
+    # stands on.
+    segments = np.concatenate([[(p, p + np.array([0.0, 0.0, HULL_HEIGHT])) for p in pts] for pts in top_samples])
+    walkable = mesh.walkable_many(segments)
+    clear = np.array(
+        [chunk.mean() > 0.5 for chunk in np.split(walkable, np.cumsum([len(p) for p in top_samples])[:-1])]
+    )
     # A clip wall between an area and the top stops that hop: test a segment at head height from the nearest
     # point of the area to the nearest point of the top.
     hop_clear = mesh.walkable_many(np.array(_hop_segments(candidates, ids, (ax0, ax1, ay0, ay1))))
