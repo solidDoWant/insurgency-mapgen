@@ -695,6 +695,23 @@ class SelectTest(unittest.TestCase):
         self.assertEqual([j.key for j in chosen], ["worker:1", "worker:2"])
         self.assertEqual(status["worker:3"], "new-work cap (3 slots)")
 
+    def test_sent_back_draft_goes_ahead_of_new_work_and_outside_the_cap(self):
+        # Issue 9 has a draft PR sent back for more work; issues 1-3 are new work. The cap of 1 is already used.
+        sn = snap([issue(n) for n in (1, 2, 3, 9)], [pr(19, 9, draft=True)])
+        sessions = {"worker:9": {"role": "issue-worker", "issue": 9, "handoff": {"state": "pr-ready"}}}
+        state = {"sessions": sessions,
+                 "running": {"a": {"key": "worker:7", "claims": [], "locks": [], "tier": 5}}}
+        capped = s.deep_merge(CFG, {"max_new_work_slots": 1})
+        plan = plan_for(sn, state, cfg=capped)
+        self.assertEqual(keys(plan)[0], "worker:9")
+        self.assertEqual(plan.jobs[0].tier, 4)
+        self.assertIn("sent back", plan.jobs[0].reason)
+        chosen, queue = s.select_jobs(plan, state, capped, 2, {}, NOW)
+        status = dict((j.key, st) for j, st in queue)
+        # The rework runs although new work is at its cap; new issues wait.
+        self.assertEqual([j.key for j in chosen], ["worker:9"])
+        self.assertEqual(status["worker:1"], "new-work cap (1 slots)")
+
     def test_titles_outside_the_lock_regex_do_not_take_it(self):
         # Only matching titles serialize; bug fixes run alongside them and rebase.
         sn = snap([issue(1, "fix(db): a", status="status:in-progress"), issue(2, "feat(db): migration 7")], [])
