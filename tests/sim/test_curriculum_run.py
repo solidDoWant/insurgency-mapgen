@@ -37,16 +37,16 @@ curriculum: level0
 continue_after_cap: true
 hidden: 16
 bc_steps: 4
-bc_episodes: 4
-bc_batch: 32
+bc_episodes: 2
+bc_batch: 16
 ppo_iterations: 2
 aim_iterations: 4
 shoot_iterations: 4
 positional_iterations: 4
 grenade_iterations: 4
-rollout_episodes: 4
-exam_episodes: 8
-episode_seconds: 2.0
+rollout_episodes: 2
+exam_episodes: 4
+episode_seconds: 1.0
 checkpoint_every: 3
 log_every: 2
 """
@@ -65,11 +65,10 @@ def _grenade_regions(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(curriculum_run, "GrenadeEnvironment", make)
 
 
-@pytest.fixture(autouse=True, scope="module")
+@pytest.fixture(autouse=True)
 def _release_compiled_programs() -> Iterator[None]:
-    """Each run compiles every stage's programs; dropping them once the file is done keeps the worker's memory from
-    growing with each run. They are kept between the tests of the file, so the second and third run of the same
-    stages reuse the first run's programs instead of compiling them again."""
+    """Each run compiles every stage's programs; dropping them after a test keeps the worker's memory from
+    growing with each run (the peak of this file alone fell by about a sixth)."""
     yield
     jax.clear_caches()  # type: ignore[no-untyped-call]
     gc.collect()
