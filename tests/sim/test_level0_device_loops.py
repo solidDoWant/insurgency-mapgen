@@ -1,4 +1,4 @@
-"""The level-0 reset on a region runs no loop on the device.
+"""The level-0 reset on a region runs no loop on the device but the one over its setup attempts.
 
 On a GPU each pass of a device loop is a launch of its own, with a few kernels of a few microseconds each. A
 reset draws several setups with routes of dozens of points, so a loop over the route points kept the device
@@ -66,9 +66,13 @@ def _loops(jaxpr: Any) -> Iterator[str]:
             yield from _loops(sub)
 
 
-def test_the_level0_reset_runs_no_loop_on_the_device() -> None:
+def test_the_level0_reset_runs_no_loop_on_the_device_but_its_setup_attempts() -> None:
+    # The attempts share one loop body so the compiled reset holds one attempt's buffers, not one per attempt.
     program = jax.make_jaxpr(lambda k: reset(k, CONFIG))(jax.random.key(0))
-    assert list(_loops(program.jaxpr)) == []
+    loops = list(_loops(program.jaxpr))
+    assert len(loops) == 1
+    assert loops[0].startswith("while")
+    assert "reset_counted" in loops[0]
 
 
 @pytest.mark.parametrize("seed", range(5))

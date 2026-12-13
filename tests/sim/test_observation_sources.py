@@ -58,7 +58,8 @@ def test_an_unseen_enemys_health_and_kit_change_no_observed_field() -> None:
 def test_an_unseen_enemys_health_and_kit_change_no_observed_field_with_the_heads_on() -> None:
     plain, changed = _env(1, heads=True, area_rows=6), _env(1, heads=True, area_rows=6)
     before = plain.observation()
-    assert before.explosives_held is not None and before.skill_intent is not None
+    assert before.explosives_held is not None
+    assert before.skill_intent is not None
     _hide_changes(changed)
     assert _bytes(changed.observation()) == _bytes(before)
 
