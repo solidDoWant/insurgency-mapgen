@@ -546,6 +546,30 @@ def test_cache_damaged_reads_with_the_values_of_cache_damage() -> None:
     assert [e for e in events if e.type == "cache_damaged"] == []
 
 
+def test_cache_damaged_names_the_attacker_in_by() -> None:
+    doc = document()
+    doc["events"] = [e for e in doc["events"] if e["type"] != "cache_damage"]
+    doc["events"].append(
+        {"amount": 200.0, "by": D, "stage": 0, "t": 19.5, "type": "cache_damaged", "weapon": "rocket_rpg7"}
+    )
+    doc["events"].sort(key=lambda e: e["t"])
+    events = [e for e in parse_trace(doc).events if e.type == "cache_damage"]
+    assert [(e.stage, e.amount, e.weapon, e.attacker, e.health) for e in events] == [(0, 200.0, "rocket_rpg7", D, None)]
+
+
+def test_cache_damaged_refuses_an_unknown_player_in_by_like_an_unknown_attacker() -> None:
+    doc = document()
+    next(e for e in doc["events"] if e["type"] == "cache_damage")["attacker"] = "f" * 32
+    expected = refused(doc)
+    doc = document()
+    for event in doc["events"]:
+        if event["type"] == "cache_damage":
+            event["type"] = "cache_damaged"
+            event["by"] = event.pop("attacker")
+    next(e for e in doc["events"] if e["type"] == "cache_damaged")["by"] = "f" * 32
+    assert refused(doc) == expected
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [
