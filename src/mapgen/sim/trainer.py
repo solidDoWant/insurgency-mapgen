@@ -172,6 +172,8 @@ WEAPON_FEATURES: Final = 2
 LOADOUT_FEATURES: Final = len(level0loadout.ammo_types()) + len(level0loadout.ARMOUR_CLASSES)
 # The extra input of `TrainConfig.urgency`: the episode's urgency in [0, 1].
 URGENCY_FEATURES: Final = 1
+# The inputs of `ladder_training`: the route's next link is a ladder, its horizontal direction and its way (up or down).
+LADDER_FEATURES: Final = 4
 # The gun inputs' scales: rounds, spare magazines and seconds of wait (a longer wait reads the same).
 AMMO_SCALE: Final = 30.0
 MAGAZINE_SCALE: Final = 8.0
@@ -185,16 +187,22 @@ SLICE_STREAM = 2
 
 
 def feature_count(
-    senses: bool = False, weapon_lowering: bool = False, episode_loadout: bool = False, urgency: bool = False
+    senses: bool = False,
+    weapon_lowering: bool = False,
+    episode_loadout: bool = False,
+    urgency: bool = False,
+    ladders: bool = False,
 ) -> int:
     """The width of `features(obs, senses)` of an observation with the weapon inputs when `weapon_lowering`, the
-    ammo and armour inputs when `episode_loadout` and the urgency input when `urgency`."""
+    ammo and armour inputs when `episode_loadout`, the urgency input when `urgency` and the next link's inputs when
+    `ladders`."""
     return (
         FEATURES
         + (SENSE_FEATURES if senses else 0)
         + (WEAPON_FEATURES if weapon_lowering else 0)
         + (LOADOUT_FEATURES if episode_loadout else 0)
         + (URGENCY_FEATURES if urgency else 0)
+        + (LADDER_FEATURES if ladders else 0)
     )
 
 
@@ -685,6 +693,8 @@ def features(obs: Observation, senses: bool = False) -> Any:
     parts += _loadout_features(obs)
     if obs.urgency is not None:
         parts.append(jnp.asarray(obs.urgency, jnp.float32)[..., None])
+    if obs.next_link is not None:
+        parts.append(obs.next_link)
     return jnp.concatenate(parts, axis=-1).astype(jnp.float32)
 
 
@@ -1126,7 +1136,8 @@ class Trainer:
             after_rays=(SENSE_FEATURES if c.senses else 0)
             + (WEAPON_FEATURES if c.weapon_lowering else 0)
             + (LOADOUT_FEATURES if c.episode_loadout else 0)
-            + (URGENCY_FEATURES if c.urgency else 0),
+            + (URGENCY_FEATURES if c.urgency else 0)
+            + (LADDER_FEATURES if c.ladder_training else 0),
             ring_encoder=c.ring_encoder,
             extra_choices=extra_choices(c),
         )
@@ -1183,6 +1194,8 @@ class Trainer:
             region_sources=self.sources,
             region_count=c.region_count,
             ladder_training=c.ladder_training,
+            # Ladders are a share of the training episodes like the other non-flat kinds.
+            terrain_shares=level0env.LADDER_TRAINING_SHARES if c.ladder_training else level0env.DEFAULT_TERRAIN_SHARES,
             split_region_maps=c.extra_region_maps if c.stage == "movement" and self.sources is not None else (),
             region_seed=c.seed,
             # The aim stage trains and examines long range, which the default regions are too small to hold.
@@ -1255,6 +1268,7 @@ class Trainer:
             crouch=c.crouch,
             low_cover=c.low_cover,
             start_rounds=c.start_rounds,
+            ladder_training=c.ladder_training,
         )
         k_reset, k_play = jax.random.split(jax.random.fold_in(jax.random.key(c.seed + 3), round_))
         state, obs = level0env.reset(k_reset, env)
@@ -1337,6 +1351,7 @@ class Trainer:
             crouch=c.crouch,
             low_cover=c.low_cover,
             start_rounds=c.start_rounds,
+            ladder_training=c.ladder_training,
         )
 
     def _bc_data(self) -> tuple[Any, Any, Any]:
@@ -1844,6 +1859,7 @@ class Trainer:
                         self.config.weapon_lowering,
                         self.config.episode_loadout,
                         self.config.urgency,
+                        self.config.ladder_training,
                     )
                     + rays.ray_features(self.config.rays),
                 )

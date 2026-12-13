@@ -137,6 +137,7 @@ class GrenadeEnvironment:
                         self.config.weapon_lowering,
                         self.config.episode_loadout,
                         self.config.urgency,
+                        self.config.ladder_training,
                     )
                     + rays.ray_features(self.config.rays),
                 ),
