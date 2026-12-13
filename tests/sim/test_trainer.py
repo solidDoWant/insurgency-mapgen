@@ -627,12 +627,20 @@ def test_ppo_logs_the_samples_and_episode_length_inside_each_episodes_limit(tmp_
 
 def test_entropy_and_explained_variance_ignore_the_steps_after_each_limit(tmp_path: Path) -> None:
     run = _movement_run(tmp_path)
-    plain = _short_limit_step(run, 3)
-    chunked = _short_limit_step(
-        trainer.Trainer(run.run_dir, run.config.model_copy(update={"ppo_chunk_episodes": 2})), 3
-    )
+    chunked_run = trainer.Trainer(run.run_dir, run.config.model_copy(update={"ppo_chunk_episodes": 2}))
+    state = run._initial()
+    env_state, obs = level0env.reset(jax.random.key(5), run.env)
+    short = env_state._replace(steps=jax.numpy.full_like(env_state.steps, 3))
+    # One rollout for both: the chunk size must change the update's numbers, not the episodes it learns from.
+    rollout = run._collect(state.params, short, obs, jax.random.key(6), run.env.steps)
+    logs = [
+        t._update(
+            state.params, state.opt_state, lengths=short.steps, rollout=rollout, iteration=0, steps=run.env.steps
+        )[2]
+        for t in (run, chunked_run)
+    ]
     for name in ("entropy", "explained_variance"):
-        np.testing.assert_allclose(float(chunked[name]), float(plain[name]), rtol=1e-3, atol=1e-5, err_msg=name)
+        np.testing.assert_allclose(float(logs[1][name]), float(logs[0][name]), rtol=1e-3, atol=1e-5, err_msg=name)
 
 
 def test_the_choice_entropy_averages_over_the_counted_samples_only() -> None:
@@ -698,9 +706,10 @@ def test_a_ppo_iteration_scratch_memory_does_not_grow_with_the_episodes_at_a_chu
     extra = {"rays": 32, "ladder_training": True}
     small, large = (_ppo_temp_bytes(folder, episodes, 8, **extra) for episodes in (32, 128))
     assert large <= 1.5 * small
-    # Without chunks the maps' per-episode copies make the scratch memory grow with the batch.
+    # Without chunks the maps' per-episode copies make the scratch memory grow with the batch (by 2.3 times for
+    # 4 times the episodes since the step reads the nav ground in groups).
     whole_small, whole_large = (_ppo_temp_bytes(folder, episodes, 0, **extra) for episodes in (32, 128))
-    assert whole_large > 3 * whole_small
+    assert whole_large > 2 * whole_small
 
 
 @pytest.mark.parametrize("episodes", [6, 7])  # 7 is prime: slices of 3 with the last one filled up

@@ -184,7 +184,8 @@ def test_a_reset_casts_the_ring_once_not_once_per_setup_draw(monkeypatch: pytest
     assert len(calls) == 1
     calls.clear()
     jax.jit(lambda k: level0env.reset_counted(k, config, lambda s, _: s)[0]).lower(jax.random.key(1))
-    assert len(calls) == level0env.SETUP_ATTEMPTS
+    # With a setup the ring is cast on every draw: the first draw and the one loop body that serves the rest.
+    assert len(calls) == 2
 
 
 def test_a_reset_ring_is_the_same_as_one_cast_on_every_draw() -> None:

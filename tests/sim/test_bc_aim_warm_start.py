@@ -17,8 +17,9 @@ BC_STEPS = 3000
 # The teacher's static hit rate must be well above zero for the share to mean anything: it is 0.09 with the gun.
 MIN_TEACHER_HIT_RATE = 0.05
 MIN_SHARE = 0.42
-# With rounds on the policy's own states the same run reaches 0.83 of it; without them 0.49.
-MIN_SHARE_WITH_POLICY_STATES = 0.7
+# With rounds on the policy's own states the same run reaches 0.69 of it; without them 0.48. The teacher waits
+# for its aim punch to settle before it fires, which lowered the share from the 0.83 it reached before.
+MIN_SHARE_WITH_POLICY_STATES = 0.6
 
 
 def _observation(yaw: float, pitch: float, target: tuple[float, float, float]) -> level0env.Observation:
@@ -71,6 +72,7 @@ def _share_of_teacher(policy_rounds: int) -> float:
         seed=1,
         hidden=64,
         bc_steps=BC_STEPS,
+        aim_bc_steps=BC_STEPS,  # the stage clones 4x bc_steps unless told otherwise
         bc_episodes=256,
         bc_batch=1024,
         bc_policy_rounds=policy_rounds,

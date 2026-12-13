@@ -1672,7 +1672,11 @@ def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> 
                 ep = episode_leaves(lambda a: a[index], state)
                 return jax.vmap(lambda p: on_ground(ep, p))(ends[index])
 
-            nav = jax.lax.map(episode, jnp.arange(batch), batch_size=NAV_GROUP)
+            # A batch that fits in one group needs no loop: a one-trip `map` still costs a device loop.
+            if batch <= NAV_GROUP:
+                nav = jax.vmap(episode)(jnp.arange(batch))
+            else:
+                nav = jax.lax.map(episode, jnp.arange(batch), batch_size=NAV_GROUP)
             return jnp.where(state.has_hull[:, None, None], hull, nav)
 
         # The nav ground reads every link of the episode's map for each bot, the largest part of a step's memory
