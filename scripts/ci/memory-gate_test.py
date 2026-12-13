@@ -5,6 +5,7 @@ import os
 import pathlib
 import subprocess
 import tempfile
+import time
 import unittest
 
 SCRIPT = pathlib.Path(__file__).resolve().parent / "memory-gate.sh"
@@ -100,8 +101,11 @@ class MemoryGate(unittest.TestCase):
         running = self.launch("running", 500, settle="0")
         del os.environ["NAP"]
         registered = self.dir / "gate" / "run.running"
+        deadline = time.monotonic() + 30
         while not registered.exists():
             self.assertIsNone(running.poll())
+            self.assertLess(time.monotonic(), deadline, "the running stage never registered")
+            time.sleep(0.05)
         env_log = {"MEMORY_GATE_LOG_EVERY": "0"}
         os.environ.update(env_log)
         try:

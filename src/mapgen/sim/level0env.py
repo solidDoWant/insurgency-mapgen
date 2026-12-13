@@ -1811,9 +1811,7 @@ def _play_step(
             gun,
             unlimited=state.gun_unlimited,
             firing=applied.fire if ready_at is None else applied.fire & (ready_at <= now + state.dt + SLACK),
-            # A request made while a reload is under way was made without knowing it would end: the bot's count still
-            # says empty, and honouring it would start a second reload of the clip the first one just filled.
-            reload=applied.reload & (before_kind == 0),
+            reload=applied.reload,
             sees=visible & state.has_target,
             key=k_gun,
         )
@@ -2625,8 +2623,13 @@ def scripted_policy(obs: Observation, key: jax.Array) -> IntentArrays:
 
 
 def scripted_reload(obs: Observation) -> jax.Array:
-    """The scripted bot's reload request: once its own count says the gun is empty (never without a gun)."""
-    return jnp.zeros(obs.time.shape[0], jnp.bool_) if obs.ammo_estimate is None else obs.ammo_estimate < 0.5
+    """The scripted bot's reload request: once its own count says the gun is empty and no reload is under way (never
+    without a gun). The count is one step old, so on the step a reload ends it still says empty; asking then would
+    start a second reload of the clip just filled."""
+    if obs.ammo_estimate is None:
+        return jnp.zeros(obs.time.shape[0], jnp.bool_)
+    empty = obs.ammo_estimate < 0.5
+    return empty if obs.reloading is None else empty & ~jnp.asarray(obs.reloading, jnp.bool_)
 
 
 def walking_policy(obs: Observation, key: jax.Array) -> IntentArrays:
