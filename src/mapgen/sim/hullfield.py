@@ -343,6 +343,20 @@ def _vertical_hits(
     # Triangles go to the device in buckets by how many grid points they cover (a power of four), so each
     # bucket is a dense block of triangles x points and the kernel compiles for few shapes.
     bucket = np.where(counts > 0, np.ceil(np.log2(np.maximum(counts, 1)) / 2), -1).astype(np.int64)
+    waiting: list[tuple[npt.NDArray[np.int64], jax.Array, jax.Array, jax.Array]] = []
+    waiting_bytes = 0
+
+    def collect(blocks: list[tuple[npt.NDArray[np.int64], jax.Array, jax.Array, jax.Array]]) -> None:
+        fetched = jax.device_get([block[1:] for block in blocks])
+        for block, (hit_host, index_host, z_host) in zip(blocks, fetched, strict=True):
+            part = block[0]
+            row, column = np.nonzero(hit_host)
+            cells.append(index_host[row, column].astype(np.int64))
+            owners.append(part[row].astype(np.int64))
+            # Rounded to a millionth of a unit: devices round the last bit of a product or a quotient
+            # differently, and the field must not depend on the device it was built on.
+            heights.append(np.round(z_host[row, column].astype(np.float64), _HEIGHT_DIGITS))
+
     with jax.enable_x64(True):
         geometry = np.concatenate(
             [tri.reshape(-1, 9), low, high, thin_margin, lo.astype(np.float64), width[:, None].astype(np.float64)],
@@ -354,7 +368,7 @@ def _vertical_hits(
             rows = max(1, _HITS_BLOCK // points)
             for first in range(0, len(members), rows):
                 part = members[first : first + rows]
-                size = min(rows, max(_MIN_ROWS, 1 << max(len(part) - 1, 0).bit_length()))
+                size = min(rows, _padded_rows(len(part)))
                 pad = size - len(part)
                 hit, cell_index, z = _hits_block(
                     jax.device_put(np.pad(geometry[part], ((0, pad), (0, 0)))),
@@ -365,13 +379,14 @@ def _vertical_hits(
                     cell=float(cell),
                     points=points,
                 )
-                hit = np.asarray(hit)
-                row, column = np.nonzero(hit)
-                cells.append(np.asarray(cell_index)[row, column].astype(np.int64))
-                owners.append(part[row].astype(np.int64))
-                # Rounded to a millionth of a unit: devices round the last bit of a product or a quotient
-                # differently, and the field must not depend on the device it was built on.
-                heights.append(np.round(np.asarray(z)[row, column].astype(np.float64), _HEIGHT_DIGITS))
+                # The device runs on while the next block is sent; the results come to the host together, so
+                # a block does not wait for its own transfer.
+                waiting.append((part, hit, cell_index, z))
+                waiting_bytes += hit.size * (hit.dtype.itemsize + cell_index.dtype.itemsize + z.dtype.itemsize)
+                if waiting_bytes >= _WAITING_BYTES:
+                    collect(waiting)
+                    waiting, waiting_bytes = [], 0
+        collect(waiting)
     if not cells:
         return np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float64)
     return np.concatenate(cells), np.concatenate(owners), np.concatenate(heights)
@@ -380,6 +395,21 @@ def _vertical_hits(
 # Triangle x grid point pairs per device call, and the fewest triangle rows a call is padded to.
 _HITS_BLOCK: Final = 1 << 20
 _MIN_ROWS: Final = 64
+# Bytes of results that wait on the device before they are brought to the host together (the stacked-batch size
+# of the hull-link build on a device).
+_WAITING_BYTES: Final = 128 * 1024**2
+
+
+def _padded_rows(count: int) -> int:
+    """The rows a device call of `count` rows is padded to. On the CPU, the next power of two. On an accelerator,
+    the next power of four, so a map compiles about half the programs; padded rows are no hit, so the field is the
+    same."""
+    bits = max(count - 1, 0).bit_length()
+    if jax.default_backend() != "cpu":
+        bits += bits % 2
+    return max(_MIN_ROWS, 1 << bits)
+
+
 _HEIGHT_DIGITS: Final = 6
 
 
@@ -438,7 +468,9 @@ def _hit_order(
     count = len(rays)
     if count == 0:
         return np.zeros(0, np.int64)
-    size = max(_MIN_ROWS, 1 << (count - 1).bit_length())
+    # Powers of two here even on an accelerator: a full fill batch is a little over 4^11 hits, and the next power of
+    # four would double the sort's keys on a worker's small share of the device.
+    size = max(_MIN_ROWS, 1 << max(count - 1, 0).bit_length())
     pad = size - count
     with jax.enable_x64(True):
         order = _sort_hits(
