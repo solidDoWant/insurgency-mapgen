@@ -78,7 +78,7 @@ The measured values are for all weapons. The first measurement put 87% of the pa
 
 ### Measured aim
 
-With `MAPGEN_HUMAN_LIMITS=aim` (or `all`; default off), an aim error is a draw from a Student-t distribution with 3.25 degrees of freedom (a heavier tail than a normal) times a scale. The scale is in units at the target: `hypot(distance * tan(angle), offset)`, so it is an angle plus a small offset that matters up close.
+With `MAPGEN_HUMAN_LIMITS=aim` (or `all`; default off), an aim error is a draw from a Student-t distribution with 3.25 degrees of freedom (a heavier tail than a normal) times a scale, clipped to 30 degrees either way (`AIM_MAX_ERROR_DEG`). The scale is in units at the target: `hypot(distance * tan(angle), offset)`, so it is an angle plus a small offset that matters up close.
 
 | Axis | Angle (degrees) | Offset (units) |
 | --- | --- | --- |

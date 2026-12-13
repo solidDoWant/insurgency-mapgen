@@ -48,6 +48,11 @@ AIM_OFFSET_UNITS: Final = 17.5
 # at the measured `aim_spread` of 2.63) and its own offset.
 AIM_VERTICAL_RATIO: Final = 0.57
 AIM_VERTICAL_OFFSET_UNITS: Final = 10.75
+# With the measured aim, the final yaw or pitch error is clipped to this many degrees either way. The heavy
+# tail times a scale that grows toward 90 degrees at point-blank would otherwise turn a bot away from its target
+# (35% of the draws at 20 units are over 45 degrees). 30 degrees is a miss of 58
+# units at 100 units, well past the measured near-band 90th percentile of 44 units.
+AIM_MAX_ERROR_DEG: Final = 30.0
 # Degrees per game second; the same as the puppet plugin's default.
 TURN_RATE: Final = DEFAULT_KNOBS.turn_rate
 # Seconds before the team learns of a sighting.
@@ -93,9 +98,9 @@ def aim_pitch_at(spread: float, distance: float) -> float:
 
 def aim_draw(rng: np.random.Generator, scale: float) -> float:
     """One aim error in degrees with the scale `aim_spread_at` or `aim_pitch_at` gave: normal, or with the
-    measured aim a Student-t draw."""
+    measured aim a Student-t draw clipped to `AIM_MAX_ERROR_DEG`."""
     if settings.HUMAN_AIM:
-        return float(scale * rng.standard_t(AIM_TAIL_DF))
+        return float(np.clip(scale * rng.standard_t(AIM_TAIL_DF), -AIM_MAX_ERROR_DEG, AIM_MAX_ERROR_DEG))
     return float(rng.normal(0.0, scale))
 
 
@@ -107,6 +112,7 @@ def limit_reaction(requested: float) -> float:
 __all__ = [
     "AIM_ERROR_DEG",
     "AIM_FLOOR_DEG",
+    "AIM_MAX_ERROR_DEG",
     "AIM_NEAR_RANGE",
     "AIM_OFFSET_UNITS",
     "AIM_TAIL_DF",

@@ -5,8 +5,11 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from mapgen.sim import bullet_hits
 from mapgen.sim.core import TICK, AgentSpec, Batch, Bools, Floats
 from mapgen.sim.engagement import Engagement
+from mapgen.sim.guns import GUNS
+from mapgen.sim.limits import AIM_MAX_ERROR_DEG
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.settings import EngagementParams
 from tests.sim.support import OPEN_AIR, with_rays_like_nav
@@ -111,3 +114,33 @@ def test_kills_of_a_round_do_not_depend_on_the_batch_size() -> None:
 def test_an_unknown_weapon_class_is_refused() -> None:
     with pytest.raises(ValueError, match="weapon class"):
         Engagement(("laser", "rifle"))
+
+
+def test_the_measured_aim_never_misses_by_more_than_the_cap_even_point_blank(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("mapgen.sim.settings.HUMAN_AIM", True)
+    seen: list[np.ndarray] = []
+    real = bullet_hits.round_damage
+
+    def spy(*args: object, **kwargs: np.ndarray) -> object:
+        seen.extend([np.asarray(kwargs["yaw_error"]), np.asarray(kwargs["pitch_error"])])
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(bullet_hits, "round_damage", spy)
+    cycle = GUNS["weapon_m4a1"].cycle
+    assert cycle is not None
+    engagement = Engagement(("rifle", "rifle"), bullet_weapons=["weapon_m4a1"] * 2, cycles=[cycle, cycle])
+    agents = [AgentSpec(2, ((0,),)), AgentSpec(3, ((1,),))]
+    Batch(
+        _map(20),
+        agents,
+        seed=1,
+        rounds=40,
+        time_limit=5.0,
+        hooks=(engagement,),
+        ends_on_arrival=False,
+        mesh=OPEN_AIR,
+    ).run()
+    errors = np.abs(np.concatenate(seen))
+    cap = np.radians(AIM_MAX_ERROR_DEG)
+    assert errors.size > 100
+    assert errors.max() == pytest.approx(cap)

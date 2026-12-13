@@ -126,7 +126,15 @@ from mapgen.sim.jaxmotor import (
 )
 from mapgen.sim.level0env import TARGET, Level0Config, Observation, Policy
 from mapgen.sim.level0exam import exam_config
-from mapgen.sim.limits import AIM_OFFSET_UNITS, AIM_TAIL_DF, AIM_VERTICAL_OFFSET_UNITS, AIM_VERTICAL_RATIO, MAX_SPEED
+from mapgen.sim.limits import (
+    AIM_ERROR_DEG,
+    AIM_MAX_ERROR_DEG,
+    AIM_OFFSET_UNITS,
+    AIM_TAIL_DF,
+    AIM_VERTICAL_OFFSET_UNITS,
+    AIM_VERTICAL_RATIO,
+    MAX_SPEED,
+)
 from mapgen.sim.micromaps import SPACING
 from mapgen.sim.regions import (
     LONG_MAX_AREAS,
@@ -2331,6 +2339,8 @@ def _limits_mode(turn: bool, aim: bool) -> str:
 # The parameters of the measured aim model (`mapgen.sim.limits`), recorded with a run so that a resume with another
 # model is refused.
 AIM_MODEL: Final[dict[str, float]] = {
+    "aim_spread": AIM_ERROR_DEG,
+    "max_error_deg": AIM_MAX_ERROR_DEG,
     "tail_df": AIM_TAIL_DF,
     "offset_units": AIM_OFFSET_UNITS,
     "vertical_ratio": AIM_VERTICAL_RATIO,

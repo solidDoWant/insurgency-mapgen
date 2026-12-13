@@ -55,6 +55,7 @@ from mapgen.sim.kinematics import (
 )
 from mapgen.sim.limits import (
     AIM_FLOOR_DEG,
+    AIM_MAX_ERROR_DEG,
     AIM_NEAR_RANGE,
     AIM_OFFSET_UNITS,
     AIM_TAIL_DF,
@@ -573,6 +574,16 @@ def aim_noise(key: jax.Array, shape: tuple[int, ...]) -> jax.Array:
     return jax.random.normal(key, shape)
 
 
+def aim_error(draws: Any, scale: Any, radians: bool = False) -> Any:
+    """The aim error, `draws` (from `aim_noise`) times `scale` (degrees, or radians when `radians`); with the
+    measured aim clipped to `AIM_MAX_ERROR_DEG` either way."""
+    error = draws * scale
+    if not settings.HUMAN_AIM:
+        return error
+    cap = math.radians(AIM_MAX_ERROR_DEG) if radians else AIM_MAX_ERROR_DEG
+    return jnp.clip(error, -cap, cap)
+
+
 def view_limit(stance: Any, moving: Any, sprinting: Any, turn_rate: Any, dt: float) -> jax.Array:
     """The most the view may turn in one tick of `dt` seconds, yaw and pitch in degrees: the smaller of the
     `turn_rate` knob and the theater's turn limit for the bot's state. `stance` indexes `STANCES`; a prone bot
@@ -665,7 +676,7 @@ def motor_step(  # noqa: PLR0915, PLR0917
     distance = jnp.linalg.norm(target - new)
     yaw_spread = jnp.where(kind == AIM_NONE, state.aim_spread, aim_spread_at(state.aim_spread, distance))
     pitch_spread = jnp.where(kind == AIM_NONE, state.aim_spread, aim_pitch_at(state.aim_spread, distance))
-    fresh = aim_noise(key, (2,)) * jnp.stack([yaw_spread, pitch_spread])
+    fresh = aim_error(aim_noise(key, (2,)), jnp.stack([yaw_spread, pitch_spread]))
     aim_since = jnp.where(same_aim, state.aim_since, now)
     error = jnp.where(same_aim, state.error, fresh)
     # The target's positions, newest first; a new target starts a new history.

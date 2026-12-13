@@ -184,7 +184,9 @@ def test_an_older_run_with_checkpoints_and_no_run_file_counts_as_off(
     assert trainer.record_human_limits(run_dir)["human_limits"]["on"] is False
 
 
-@pytest.mark.parametrize("change", ["tail_df", "offset_units", "vertical_ratio", "vertical_offset_units"])
+@pytest.mark.parametrize(
+    "change", ["aim_spread", "max_error_deg", "tail_df", "offset_units", "vertical_ratio", "vertical_offset_units"]
+)
 def test_a_run_is_refused_when_the_aim_model_differs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
