@@ -270,11 +270,12 @@ def test_a_round_started_once_without_finishing_is_tried_again(bucket: Directory
 def test_a_round_that_kills_its_worker_is_rejected_on_the_second_restart(
     bucket: DirectoryStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    bucket.write("v2/2026/12/04/aaa.trace.json.gz", gzip.compress(b"x" * 10))
+    payload = gzip.compress(b"x" * 10)  # built once: the gzip header holds the current second
+    bucket.write("v2/2026/12/04/aaa.trace.json.gz", payload)
     real = convert_trace
 
     def die(source: Path, out: Path) -> list[Path]:
-        if source.read_bytes() == gzip.compress(b"x" * 10):
+        if source.read_bytes() == payload:
             raise KeyboardInterrupt  # the kernel kill ends the process: nothing after the conversion runs
         return real(source, out)
 
