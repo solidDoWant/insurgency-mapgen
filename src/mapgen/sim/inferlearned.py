@@ -83,9 +83,11 @@ def _tables(sim_map: Any, stage: Any) -> Any:
 
 
 def _design_level1_net() -> Any:
-    """The level-1 network at its design size: one attention layer over the area rows, one over the enemy and
-    ally slots and one over the event rows (each 64 wide, 4 heads), pooled into a two-layer MLP of 128 units, then the action
-    heads."""
+    """The level-1 network at its design size.
+
+    One attention layer reads the area rows, one the enemy and ally slots and one the event rows (each 64 wide, 4
+    heads). The pooled results go through a two-layer MLP of 128 units, then the action heads.
+    """
     import flax.linen as nn  # noqa: PLC0415
     import jax.numpy as jnp  # noqa: PLC0415
 
