@@ -11,9 +11,9 @@ because a Python policy cannot be jitted:
 * defenders stand where they spawn.
 
 Sight is the map's ray matrix, with no refinement by rays on the collision mesh
-(both backends skip it, so the comparison is not about ray casting). Counterattacks
-and the `bm2_respawn` placement are not ported; a scenario refuses settings that
-turn them on.
+(both backends skip it, so the comparison is not about ray casting). Counterattacks,
+the `bm2_respawn` placement and the lives respawn mode are not ported; a scenario
+refuses settings that turn them on.
 """
 
 from __future__ import annotations
@@ -57,6 +57,8 @@ class Scenario:
     def __post_init__(self) -> None:
         if self.settings.counterattack_disable is False or self.settings.bm2_respawn:
             raise WorkloadError("the port needs counterattacks off and bm2_respawn off")
+        if self.settings.respawn_mode != "waves":
+            raise WorkloadError("the port needs the waves respawn mode")
         if self.sim_map.attacking_team is None or not self.sim_map.stages:
             raise WorkloadError("the scenario needs a map with an attacking team and stages")
         if not (len(self.teams) == len(self.spawns) == len(self.weapons)):

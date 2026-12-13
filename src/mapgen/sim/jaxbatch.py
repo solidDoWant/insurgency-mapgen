@@ -300,6 +300,10 @@ def _shapes(tree: Any) -> tuple[Any, ...]:
     )
 
 
+# The respawn tick of a defender with no respawn coming.
+_NEVER_TICK: Final = np.iinfo(np.int32).max // 2
+
+
 def _ticks(seconds: float) -> int:
     """The first tick at which `seconds` have passed, with the NumPy core's half-tick tolerance."""
     return math.ceil(seconds / TICK - 0.5 - 1e-9)
@@ -1438,6 +1442,7 @@ class JaxCheckpointRules:
         self._host_rules = CheckpointRules(sim_map, settings)
         self.sim_map = sim_map
         self.settings = settings
+        self._lives = settings.respawn_mode == "lives"
         self.stages = sim_map.stages
         self.attacking_team = sim_map.attacking_team
 
@@ -1447,7 +1452,10 @@ class JaxCheckpointRules:
 
     def trace_key(self) -> Hashable:
         # Every setting is a loop input (`_rates`, `_limits`, the tick tables), so batches with other drawn settings
-        # share the compiled loop; the shapes of the inputs are the rest of the key.
+        # share the compiled loop; the shapes of the inputs are the rest of the key. The respawn mode changes the
+        # traced code.
+        if self.settings.respawn_mode == "lives":
+            return ("checkpoint-rules", "lives")
         return "checkpoint-rules"
 
     def setup(self, batch: JaxBatch) -> State:
@@ -1515,7 +1523,29 @@ class JaxCheckpointRules:
         drawn = int(SETTING_RANGES["wave_count_attackers"].high + SETTING_RANGES["wave_count_defenders"].high)
         log = max(1, drawn, s.wave_count_attackers + count * s.wave_capture_increment + s.wave_count_defenders)
         rounds = batch.alive.shape[0]
+        lives: State = {}
+        if self._lives:
+            size = s.lives_per_player * int(attacks.sum())
+            # Pool size, low line, countdowns (first and later) and respawn delay, the last three in ticks.
+            self._lives_limits = jnp.asarray(
+                [
+                    size,
+                    size // s.reinforce_multiplier + s.reinforce_multiplier_base,
+                    _ticks(s.reinforce_time),
+                    _ticks(s.reinforce_time_subsequent),
+                    _ticks(s.respawn_delay),
+                ],
+                i32,
+            )
+            self._defender_rank = jnp.asarray(np.cumsum(~attacks) - 1, i32)
+            lives = {
+                "pool": np.full(rounds, size, dtype=np.int32),
+                "countdown": np.full(rounds, _ticks(s.reinforce_time), dtype=np.int32),
+                "respawn_at": np.full(batch.alive.shape, _NEVER_TICK, dtype=np.int32),
+                "was_alive": np.ones(batch.alive.shape, dtype=bool),
+            }
         return {
+            **lives,
             "stage": np.zeros(rounds, dtype=np.int32),
             "phase": np.zeros(rounds, dtype=np.int32),
             "since": np.zeros(rounds, dtype=np.int32),
@@ -1605,8 +1635,59 @@ class JaxCheckpointRules:
             "objective_progress": own["progress"],
             "stages_done": (stage_done >= 0).sum().astype(jnp.int32),
         }
+        if self._lives:
+            # A capture or the end of a counterattack fills the pool and restarts the countdown.
+            refill = captured | held
+            own = {
+                **own,
+                "pool": jnp.where(refill, self._lives_limits[0], own["pool"]),
+                "countdown": jnp.where(refill, self._lives_limits[2], own["countdown"]),
+            }
         core, own = self._waves(batch, core, own, tick)
+        if self._lives:
+            core, own = self._lives_tick(batch, core, own, tick)
         return self._eliminated(core, own, tick)
+
+    def _lives_tick(self, batch: JaxBatch, core: State, own: State, tick: Any) -> tuple[State, State]:
+        size, low_line, _, later, delay = (self._lives_limits[i] for i in range(5))
+        live = ~core["round_over"]
+        defends = ~self._attacks
+        dead = ~core["alive"] & defends & live
+        died = dead & own["was_alive"]
+        pool, countdown = own["pool"], own["countdown"]
+        respawn_at = jnp.where(died & (pool > 0), tick + delay, own["respawn_at"])
+        low = live & (pool <= low_line)
+        countdown = jnp.where(low, countdown - 1, countdown)
+        reinforce = low & (countdown <= 0) & ((pool <= 0) | (pool < low_line))
+        pool = jnp.where(reinforce, pool + size // 4 + dead.sum().astype(jnp.int32), pool)
+        countdown = jnp.where(reinforce, later, countdown)
+        respawn_at = jnp.where(reinforce & dead, jnp.minimum(respawn_at, tick + delay), respawn_at)
+        stage = own["stage"]
+        places = self._sizes[stage, 1]
+        due = dead & (respawn_at <= tick) & (places > 0)
+        area = self._places[stage, 1, self._defender_rank % jnp.maximum(places, 1)]
+        pool = jnp.maximum(pool - due.sum().astype(jnp.int32), 0)
+        respawn_at = jnp.where(due, _NEVER_TICK, respawn_at)
+        core = batch.place_round(core, due, area)
+        own = {**own, "pool": pool, "countdown": countdown, "respawn_at": respawn_at, "was_alive": core["alive"]}
+        return core, own
+
+    def respawn_state(self, batch: JaxBatch) -> dict[str, np.ndarray[Any, Any]]:
+        """`CheckpointRules.respawn_state`: alive agents per team, and in lives mode the defenders' pool and
+        reinforcement countdown."""
+        own = batch.hook_state[batch.hooks.index(self)]
+        alive = np.asarray(batch.alive)
+        attacks = np.asarray(self._attacks)
+        state: dict[str, np.ndarray[Any, Any]] = {
+            "attackers_alive": (alive & attacks[None, :]).sum(axis=1),
+            "defenders_alive": (alive & ~attacks[None, :]).sum(axis=1),
+        }
+        if self._lives:
+            pool = np.asarray(own["pool"]).astype(np.int64)
+            state["defenders_pool"] = pool
+            state["defenders_countdown"] = np.asarray(own["countdown"]).astype(np.int64) * TICK
+            state["defenders_countdown_running"] = pool <= int(self._lives_limits[1])
+        return state
 
     def _eliminated(self, core: State, own: State, tick: Any) -> tuple[State, State]:
         """The defenders win the moment no attacker is alive after the waves of this tick were called."""
@@ -1635,7 +1716,7 @@ class JaxCheckpointRules:
                 budget = waves[0] > 0
             else:
                 threshold = jnp.where(finale, thresholds[3], thresholds[2])
-                budget = (waves[1] > 0) & (waves[2] > 0)
+                budget = (waves[1] > 0) & (waves[2] > 0) & (not self._lives)
             size = self._sizes[stage, side]
             called = ~core["round_over"] & budget & (ratio > 0) & (ratio >= threshold) & (size > 0)
             who = dead & members & called
