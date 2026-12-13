@@ -904,7 +904,7 @@ def fall_step(z: Any, speed: Any, floor: Any, dt: Any) -> tuple[jax.Array, jax.A
 STRIDE: Final = CELL / 2
 
 
-def link_passable(  # noqa: PLR0917
+def link_passable(
     grid: tuple[Any, Any, Any],
     start: Any,
     end: Any,

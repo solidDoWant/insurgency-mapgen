@@ -674,17 +674,23 @@ def _seen_length(config: Level0Config) -> int:
 
 
 def knob_range_array(config: Level0Config) -> jax.Array:
-    """`config.knob_ranges` as a `len(KNOBS)` x 2 array (lowest, highest), the order of `KNOBS`."""
-    return jnp.asarray([config.knob_ranges[name] for name in KNOBS], jnp.float32)
+    """`config.knob_ranges` as a `len(KNOBS)` x 2 array (lowest, highest), the order of `KNOBS`, and one more row
+    that holds the config's fixed urgency (`urgency_value`, else 0) in its first column: the value is an argument of
+    the compiled reset, so the urgencies an exam runs at share one program."""
+    rows = [config.knob_ranges[name] for name in KNOBS] + [(config.urgency_value or 0.0, 0.0)]
+    return jnp.asarray(rows, jnp.float32)
 
 
 def program_key(config: Level0Config) -> str:
     """The text that names the compiled reset of `config` when its knob ranges are passed as an argument
     (`knob_ranges` of `reset_counted`): the configuration with only the buffer sizes left of its ranges."""
     sizes = {name: (0.0, _buffer_high(config, name)) for name in KNOBS}
+    # The fixed urgency is an argument (`knob_range_array`): only whether there is one changes the program.
+    fixed = None if config.urgency_value is None else 0.0
+    named = replace(config, knob_ranges=sizes, urgency_value=fixed)
     # `gun` is left out of the config's repr and comparison, so name it here: two configs that differ only in
     # the gun override must not share a compiled program.
-    return repr(replace(config, knob_ranges=sizes)) + f"|gun={config.gun!r}"
+    return repr(named) + f"|gun={config.gun!r}"
 
 
 def draw_program_key(config: Level0Config) -> str:
@@ -2379,6 +2385,10 @@ def _draw(
     hull_heights, hull_origin, has_hull = t.hull_heights, t.hull_origin, t.has_hull
     shares = jnp.asarray([config.terrain_shares.get(k, 0.0) for k in TERRAIN_KINDS], jnp.float32)
     ranges = knob_range_array(config) if knob_ranges is None else knob_ranges
+    if ranges.shape[0] <= len(KNOBS) and config.urgency and config.urgency_value is not None:
+        raise Level0EnvError("the knob ranges lack the urgency row: pass `knob_range_array(config)`")
+    fixed_urgency = ranges[len(KNOBS), 0] if ranges.shape[0] > len(KNOBS) else None
+    ranges = ranges[: len(KNOBS)]
     route_points, history = _route_points(config), _history_length(config)
     seen = _seen_length(config)
 
@@ -2496,7 +2506,7 @@ def _draw(
         **_gun_fields(config, jax.random.fold_in(key, 9)),
         **_health_fields(config, jax.random.fold_in(key, 10)),
         **_climb_fields(config, t),
-        urgency=_episode_urgency(config, key, batch),
+        urgency=_episode_urgency(config, key, batch, fixed_urgency),
         bot_collision=jnp.ones(batch, jnp.bool_) if config.bot_collision else None,
         fall_speed=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
         fall_lost=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
@@ -2507,12 +2517,12 @@ def _draw(
     return result, fell_back
 
 
-def _episode_urgency(config: Level0Config, key: jax.Array, batch: int) -> Any:
+def _episode_urgency(config: Level0Config, key: jax.Array, batch: int, fixed: Any = None) -> Any:
     """Each episode's urgency: none without the switch, the fixed value when the config has one, else a draw."""
     if not config.urgency:
         return None
     if config.urgency_value is not None:
-        return jnp.full((batch,), config.urgency_value, jnp.float32)
+        return jnp.full((batch,), config.urgency_value if fixed is None else fixed, jnp.float32)
     return jax.random.uniform(jax.random.fold_in(key, URGENCY_STREAM), (batch,), jnp.float32)
 
 
