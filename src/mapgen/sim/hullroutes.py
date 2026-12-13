@@ -376,7 +376,9 @@ def passable_links(
         return np.zeros(0, np.bool_)
     index = np.asarray(pairs, np.int64)
     starts, ends = centers[index[:, 0]], centers[index[:, 1]]
-    passes = _walked(grid, starts, ends, _strides(starts, ends))
+    # Spare strides change nothing, so the count is rounded up to a power of two: regions whose longest links
+    # differ share one compiled walk.
+    passes = _walked(grid, starts, ends, 1 << (_strides(starts, ends) - 1).bit_length())
     if bounds is not None:
         for start in _offcentre_starts(centers, bounds, index):
             moved = mover_passes(grid, start, ends, step=MAX_SPEED * MOVER_DT, reach=MOVER_REACH)
