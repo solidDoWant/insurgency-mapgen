@@ -54,6 +54,7 @@ reward_time: 0.5
 reward_hit: 1.0
 reward_shot: 0.1
 reward_aim_shot: 0.003
+reward_positional_shot: 0.003
 reward_bad_reload: 0.2
 reward_exposed: 0.2
 # true: the aim, move-and-shoot and positional stages train on every term their exam checks (shot, bad_reload,
