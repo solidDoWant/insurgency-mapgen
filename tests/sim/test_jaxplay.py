@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
+
+import jax.numpy as jnp
+import numpy as np
 
 from mapgen.sim.jaxbatch import JaxEngagement
-from mapgen.sim.jaxplay import ATTACK, DEFEND, DefenderTally, play, prepare
+from mapgen.sim.jaxplay import ATTACK, DEFEND, DefenderTally, KillLog, play, prepare
 from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.kits import kit_guns
 from mapgen.sim.screen import load_sim_map
@@ -53,3 +57,37 @@ def test_played_rounds_give_each_side_the_guns_of_its_baseline_kits() -> None:
     expected = ["weapon_mp5", "weapon_mk18", "weapon_m16a4", "weapon_rpk", "weapon_akm"]
     assert engage.guns == tuple(kit_guns(expected))
     assert all(not gun.missing() for gun in engage.guns)
+
+
+class _WaveInstantly:
+    """A probe that runs before the kill log and, in tick 3, kills agent 0 and has a respawn wave bring it back."""
+
+    def trace_key(self) -> str:
+        return "wave-instantly"
+
+    def setup(self, batch: Any) -> dict[str, Any]:
+        return {"seen": np.zeros(batch.alive.shape[0], np.int32)}
+
+    def tick(self, batch: Any, core: Any, own: Any, *, sight: Any, key: Any, tick: Any) -> Any:
+        now = tick == 3
+        return {**core, "respawns": core["respawns"].at[0].add(now.astype(jnp.int32))}, own
+
+
+def test_the_kill_log_counts_a_death_that_a_respawn_wave_undid_in_the_same_tick() -> None:
+    sim = load_sim_map(BSP)
+    log = KillLog()
+    played = play(
+        sim,
+        lambda agents: scripted_policies(sim, attackers=ATTACK, defenders=DEFEND),
+        attackers=2,
+        defenders=2,
+        seed=1,
+        rounds=2,
+        time_limit=2.0,
+        probes=(_WaveInstantly(), log),
+    )
+    own = played.own(log)
+    for r in range(2):
+        count = int(own["count"][r])
+        logged = list(zip(own["victim"][r][:count].tolist(), own["tick"][r][:count].tolist(), strict=True))
+        assert (0, 3) in logged

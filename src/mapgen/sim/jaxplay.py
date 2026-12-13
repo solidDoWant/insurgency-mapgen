@@ -327,6 +327,7 @@ class KillLog:
         rounds, agents = batch.alive.shape
         return {
             "was_alive": np.ones((rounds, agents), bool),
+            "respawns": np.zeros((rounds, agents), np.int32),
             "count": np.zeros(rounds, np.int32),
             "xy": np.zeros((rounds, MAX_KILLS, 2), np.float32),
             "victim": np.full((rounds, MAX_KILLS), -1, np.int32),
@@ -334,7 +335,9 @@ class KillLog:
         }
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
-        died = own["was_alive"] & ~core["alive"]
+        # The rules hook runs before the probes and a respawn wave can put a victim back on its feet in the
+        # tick it died, so a rise in the respawn count is a death too.
+        died = own["was_alive"] & (~core["alive"] | (core["respawns"] > own["respawns"]))
         slot = own["count"] + jnp.cumsum(died) - 1
         slot = jnp.where(died & (slot < MAX_KILLS), slot, MAX_KILLS)
         xy = own["xy"].at[slot].set(core["positions"][:, :2], mode="drop")
@@ -342,6 +345,7 @@ class KillLog:
         when = own["tick"].at[slot].set(jnp.full(died.shape[0], tick, jnp.int32), mode="drop")
         return core, {
             "was_alive": core["alive"],
+            "respawns": core["respawns"],
             "count": own["count"] + died.sum(),
             "xy": xy,
             "victim": victim,
