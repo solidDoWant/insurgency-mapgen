@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import jax
 import numpy as np
 
-from mapgen.sim.hullfield import LAYERS, OPEN, _fill_layers
+from mapgen.sim.hullfield import _HITS_BLOCK, _MIN_ROWS, LAYERS, OPEN, _fill_layers, _scan_layers
 
 
 def test_the_steps_to_fill_a_field_follow_the_hits_on_one_ray_not_the_number_of_rays() -> None:
@@ -63,10 +64,6 @@ def _fill_layers_by_pairs(
     ny: int,
 ) -> int:
     """The fill as it was before its block indexing was simplified: kept as the reference the new one must match."""
-    import jax
-
-    from mapgen.sim.hullfield import _HITS_BLOCK, _MIN_ROWS, _scan_layers
-
     if len(rays) == 0:
         return 0
     first = np.flatnonzero(np.concatenate([[True], rays[1:] != rays[:-1]]))
