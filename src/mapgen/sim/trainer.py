@@ -451,6 +451,9 @@ class TrainConfig(BaseModel):
     # earlier stages that passed, split evenly (a fixed count per stage), each with its own stage's scenarios,
     # switches and reward. 0 trains on the stage's own episodes only.
     rehearsal_share: float = Field(default=0.25, ge=0, lt=1)
+    # An exam whose learner fires less than this share of the scripted shooter's rate (rounds per second in sight)
+    # writes a warning to the run log and sets `fires_too_little` in its results. An alert only: no pass rule reads it.
+    fire_rate_alert_share: float = Field(default=0.25, ge=0, le=1)
     # Roll out each part of a rehearsed batch for its own stage's steps, not all of it for the longest stage's
     # (`rehearsal.rollout_parts`). It changes the training results (the noise each part draws, and the entropy
     # term over the steps after a short episode's end), so it is off by default.

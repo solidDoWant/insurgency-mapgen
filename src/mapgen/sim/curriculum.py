@@ -226,6 +226,24 @@ def current_names(value: Any) -> Any:
     return value
 
 
+# The learner's fire rate below this share of the scripted shooter's raises the `fires_too_little` alert
+# (`TrainConfig.fire_rate_alert_share` sets it per run).
+FIRE_RATE_ALERT_SHARE: Final = 0.25
+
+
+def fires_too_little(exam: Mapping[str, Any], share: float = FIRE_RATE_ALERT_SHARE) -> bool | None:
+    """Whether the policy's `fire_rate` is below `share` of the scripted shooter's in any split of `exam`.
+
+    None when no split has both rates, or the scripted shooter does not fire (nothing to compare with)."""
+    verdicts = []
+    for split in ("training", "holdout"):
+        policy = exam_score(exam, split, "policy", "fire_rate")
+        scripted = exam_score(exam, split, "scripted", "fire_rate")
+        if policy is not None and scripted is not None and scripted > 0.0:
+            verdicts.append(policy < share * scripted)
+    return any(verdicts) if verdicts else None
+
+
 def exam_score(exam: Mapping[str, Any] | None, split: str, who: str, key: str) -> float | None:
     """One value of an exam entry (`exam[split][who][key]`), or None when it is missing or not a number."""
     value = ((exam or {}).get(split) or {}).get(who, {}).get(key)
@@ -625,7 +643,16 @@ _AIM_RULES: Final = (
 LEVEL0_AIM: Final = _level0(
     "level0-2-aim",
     LEVEL0_MOVEMENT.name,
-    (*_AIM_METRICS, _AIM_LONG, _AIM_LONG_TIME, _PATH_ERROR, *_REACH_METRICS, _AIM_ON_TARGET, _AIM_LEAD, _RETURN),
+    (
+        *_AIM_METRICS,
+        _AIM_LONG,
+        _AIM_LONG_TIME,
+        _PATH_ERROR,
+        *_REACH_METRICS,
+        _AIM_ON_TARGET,
+        _AIM_LEAD,
+        _RETURN,
+    ),
     (*_AIM_RULES, _RETURN_RULE),
     ("aim", "target"),
     main_metric="hit_rate_in_sight_moving",

@@ -180,6 +180,7 @@ class AimEnvironment(Rehearsing):
             env = aimexam.aim_config(exam_config(env, "mixed", c.exam_episodes))
         result: dict[str, float] = {}
         returns, path_errors = [], []
+        fire_rates: list[float] = []
         pool: list[ranges.RangeEpisode] = []
         for kind in aimexam.KINDS:
             if kind == "moving":
@@ -190,8 +191,10 @@ class AimEnvironment(Rehearsing):
             result[f"hit_rate_in_sight_{kind}"] = round(scores["hit_rate_in_sight"], 4)
             result[f"hits_per_visible_second_{kind}"] = round(scores["hits_per_visible_second"], 4)
             result[f"setups_rejected_{kind}"] = scores.get("setups_rejected", 0.0)
+            fire_rates.append(scores["fire_rate"])
             returns.append(scores["return"])
             path_errors.append(scores["path_error"])
+        result["fire_rate"] = round(float(np.mean(fire_rates)), 4)
         result["return"] = round(float(np.mean(returns)), 4)
         result["path_error"] = round(float(np.mean(path_errors)), 4)
         result.update(aimexam.range_setup_counts(seed, env))

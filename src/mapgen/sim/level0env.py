@@ -2624,12 +2624,17 @@ def sight_scores(info: StepInfo, dt: float) -> dict[str, float]:
     """The hit measures that leave out the steps with the target out of sight (steps are the first axis).
 
     `hit_rate_in_sight` is the hits over the counted steps in sight; `hits_per_visible_second` is the hits over
-    the seconds of those steps; `sight_share` is the share of counted steps with the target in sight."""
+    the seconds of those steps; `sight_share` is the share of counted steps with the target in sight;
+    `fire_rate` is the rounds fired in those steps per second of them (left out when the info has no count)."""
     counted = np.asarray(info.counted)
     seen = counted & np.asarray(info.in_sight)
     hits = np.asarray(info.hit) & seen
     visible = int(seen.sum())
+    fire = {}
+    if info.fired is not None:
+        fire["fire_rate"] = float((np.asarray(info.fired, np.float64) * seen).sum() / max(visible * dt, 1e-9))
     return {
+        **fire,
         "hit_rate_in_sight": float(hits.sum() / max(visible, 1)),
         "hits_per_visible_second": float(hits.sum() / max(visible * dt, 1e-9)),
         "sight_share": float(visible / max(int(counted.sum()), 1)),
