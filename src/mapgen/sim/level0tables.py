@@ -301,7 +301,12 @@ def _passable(m: MicroMap | Region, grid: tuple[np.ndarray, ...]) -> np.ndarray:
     degree = max((len(near) for near in m.neighbors), default=0)
     ok = np.zeros((len(m.centers), degree), np.bool_)
     slots = [(a, slot, b) for a, near in enumerate(m.neighbors) for slot, b in enumerate(near)]
-    passes = hullroutes.passable_links(grid, np.asarray(m.centers, np.float32), [(a, b) for a, _, b in slots])
+    passes = hullroutes.passable_links(
+        grid,
+        np.asarray(m.centers, np.float32),
+        [(a, b) for a, _, b in slots],
+        None if getattr(m, "bounds", None) is None else np.asarray(getattr(m, "bounds"), np.float32),  # noqa: B009
+    )
     for (a, slot, _), good in zip(slots, passes, strict=True):
         ok[a, slot] = good
     return ok

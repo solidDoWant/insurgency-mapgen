@@ -41,6 +41,7 @@ from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import hullfield, setuptiming
 from mapgen.sim.doors import player_can_open
+from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.map import SimArea, SimMap, SimMapError
 
 logger = logging.getLogger(__name__)
@@ -106,6 +107,72 @@ def _walk_links(
 
     result: jax.Array = jax.vmap(one)(starts, ends)
     return result
+
+
+@functools.partial(jax.jit, static_argnames=("ticks",))
+def _mover_walk_links(  # noqa: PLR0917
+    floors: jax.Array,
+    free: jax.Array,
+    origin: jax.Array,
+    starts: jax.Array,
+    ends: jax.Array,
+    step: jax.Array,
+    reach: jax.Array,
+    *,
+    ticks: int,
+) -> jax.Array:
+    def one(start: jax.Array, end: jax.Array) -> jax.Array:
+        grid = (floors, free, origin)
+
+        def tick(here: jax.Array, _: None) -> tuple[jax.Array, None]:
+            offset = end[:2] - here[:2]
+            move = offset * jnp.minimum(1.0, step / jnp.maximum(jnp.linalg.norm(offset), 1e-6))
+            target = here.at[:2].add(move)
+            return hullfield.hull_move_substeps(grid, here, target, hullfield.STANCE_HEIGHTS[0]), None
+
+        there, _ = jax.lax.scan(tick, start, None, length=ticks)
+        close: jax.Array = (jnp.linalg.norm((there - end)[:2]) <= reach) & (jnp.abs(there[2] - end[2]) < reach)
+        return close
+
+    result: jax.Array = jax.vmap(one)(starts, ends)
+    return result
+
+
+def mover_passes(
+    grid: tuple[Any, ...],
+    starts: npt.NDArray[np.float32],
+    ends: npt.NDArray[np.float32],
+    *,
+    step: float,
+    reach: float,
+) -> npt.NDArray[np.bool_]:
+    """Whether the step mover (`hullfield.hull_move_substeps`, moving `step` units a tick straight at the end,
+    as a bot does) gets from each of `starts` to within `reach` of `ends` on the field `grid`. The walk of
+    `hullfield.link_passable` takes moves of `hullfield.STRIDE`, so it can pass a corner the mover cannot."""
+    if len(starts) == 0:
+        return np.zeros(0, np.bool_)
+    floors, free, origin = _bucketed(grid)
+    longest = float(np.linalg.norm((ends - starts)[:, :2], axis=1).max())
+    ticks = _SLACK * math.ceil(longest / step) + 2
+    ticks = 1 << (ticks - 1).bit_length()
+    out = np.zeros(len(starts), np.bool_)
+    for first in range(0, len(starts), _CHUNK):
+        count = min(_CHUNK, len(starts) - first)
+        size = max(_MIN_BATCH, 1 << max(count - 1, 0).bit_length())
+        pad = ((0, size - count), (0, 0))
+        part = slice(first, first + count)
+        result = _mover_walk_links(
+            floors,
+            free,
+            origin,
+            jax.device_put(np.pad(starts[part], pad)),
+            jax.device_put(np.pad(ends[part], pad)),
+            jnp.float32(step),
+            jnp.float32(reach),
+            ticks=ticks,
+        )
+        out[part] = np.asarray(result)[:count]
+    return out
 
 
 def _bucketed(grid: tuple[Any, ...]) -> tuple[jax.Array, jax.Array, jax.Array]:
@@ -267,17 +334,53 @@ def _strides(starts: npt.NDArray[np.float32], ends: npt.NDArray[np.float32]) -> 
     return _SLACK * math.ceil(longest / hullfield.STRIDE) + 2
 
 
+# Where a bot may begin a leg: it turns to its next waypoint once it is within `MOVER_REACH` of the last, so
+# it starts from anywhere inside the area, not from its centre. A leg is checked from the points this share of
+# the way from the centre to each corner of the area's rectangle.
+START_SHARE: Final = 0.8
+# The reach (units) and the tick length (seconds) the bot's mover is walked with: `level0env.REACH_RADIUS` and
+# the default tick of `Level0Config`.
+MOVER_REACH: Final = 48.0
+MOVER_DT: Final = 0.1
+
+
+def _offcentre_starts(
+    centers: npt.NDArray[np.float32], bounds: npt.NDArray[np.float32], index: npt.NDArray[np.int64]
+) -> list[npt.NDArray[np.float32]]:
+    """For each corner of the rectangle of each link's first area, the point `START_SHARE` of the way there from
+    the centre (at the centre's height)."""
+    first = index[:, 0]
+    half = np.stack([bounds[first, 2] - bounds[first, 0], bounds[first, 3] - bounds[first, 1]], axis=1) / 2
+    out = []
+    for sx in (1.0, -1.0):
+        for sy in (1.0, -1.0):
+            start = centers[first].copy()
+            start[:, :2] += START_SHARE * half * np.array([sx, sy], np.float32)
+            out.append(start)
+    return out
+
+
 def passable_links(
-    grid: tuple[Any, ...], centers: npt.NDArray[np.float32], pairs: Sequence[tuple[int, int]]
+    grid: tuple[Any, ...],
+    centers: npt.NDArray[np.float32],
+    pairs: Sequence[tuple[int, int]],
+    bounds: npt.NDArray[np.float32] | None = None,
 ) -> npt.NDArray[np.bool_]:
     """For each link (`pairs`: indices into `centers`, feet positions), whether a route may take it on the
     field `grid` (floors, free heights, origin): a standing hull passes it and it lies inside a strongly
-    connected part of the passed links."""
+    connected part of the passed links. With `bounds` (the areas' rectangles, N x 4), the step mover must also
+    walk the link to within `MOVER_REACH` of the far centre from each place a hull stands that is `START_SHARE`
+    of the way from the near centre to a corner of its rectangle: a bot starts a leg where it turned from the
+    last waypoint, not at the centre, and a wall off the centre-to-centre line can stop it."""
     if not pairs:
         return np.zeros(0, np.bool_)
     index = np.asarray(pairs, np.int64)
     starts, ends = centers[index[:, 0]], centers[index[:, 1]]
     passes = _walked(grid, starts, ends, _strides(starts, ends))
+    if bounds is not None:
+        for start in _offcentre_starts(centers, bounds, index):
+            moved = mover_passes(grid, start, ends, step=MAX_SPEED * MOVER_DT, reach=MOVER_REACH)
+            passes &= moved | ~_standing(grid, start)
     graph: nx.DiGraph[int] = nx.DiGraph()
     graph.add_edges_from((int(a), int(b)) for (a, b), good in zip(index, passes, strict=True) if good)
     # A walk that enters a part of the graph it cannot leave stops there: keep only the links inside a part
