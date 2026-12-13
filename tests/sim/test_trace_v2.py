@@ -37,7 +37,7 @@ EVENT_TYPES = {
     "capture_interrupted",
     "capture_end",
     "cache_destroyed",
-    "cache_damaged",
+    "cache_damage",
     "counterattack_start",
     "counterattack_end",
     "round_start",
@@ -522,15 +522,22 @@ def test_times_are_measured_from_the_round_start_event_not_the_freeze() -> None:
     assert record.censored_seconds is None
 
 
-def test_cache_damaged_reads_its_fields_and_a_null_or_missing_by() -> None:
+def test_cache_damage_reads_its_fields_a_null_or_missing_attacker_and_an_empty_weapon() -> None:
     doc = document()
-    damaged = [e for e in doc["events"] if e["type"] == "cache_damaged"]
-    del damaged[1]["by"]
-    events = [e for e in parse_trace(doc).events if e.type == "cache_damaged"]
-    assert [(e.stage, e.amount, e.weapon, e.by) for e in events] == [
-        (1, 150.5, "weapon_m67", D),
-        (1, 40.0, "env_fire", None),
+    damaged = [e for e in doc["events"] if e["type"] == "cache_damage"]
+    del damaged[1]["attacker"]
+    del damaged[1]["health"]
+    events = [e for e in parse_trace(doc).events if e.type == "cache_damage"]
+    assert [(e.stage, e.amount, e.weapon, e.attacker, e.health) for e in events] == [
+        (1, 150.5, "weapon_m67", D, 180),
+        (1, 40.0, "", None, None),
     ]
+
+
+def test_the_old_cache_damaged_name_is_an_unknown_event_type() -> None:
+    doc = document()
+    next(e for e in doc["events"] if e["type"] == "cache_damage")["type"] = "cache_damaged"
+    assert "unknown event type" in refused(doc)
 
 
 @pytest.mark.parametrize(
@@ -541,18 +548,30 @@ def test_cache_damaged_reads_its_fields_and_a_null_or_missing_by() -> None:
         ("amount", -1.0),
         ("amount", "5"),
         ("weapon", 3),
-        ("by", "f" * 32),
+        ("attacker", "f" * 32),
+        ("health", -1),
+        ("health", 1.5),
     ],
 )
-def test_cache_damaged_refuses_bad_values(field: str, value: object) -> None:
+def test_cache_damage_refuses_bad_values(field: str, value: object) -> None:
     doc = document()
-    next(e for e in doc["events"] if e["type"] == "cache_damaged")[field] = value
+    next(e for e in doc["events"] if e["type"] == "cache_damage")[field] = value
     assert "events[" in refused(doc)
 
 
-def test_cache_damaged_amount_accepts_the_largest_damage() -> None:
+def test_cache_damage_health_accepts_a_whole_number_float_and_refuses_a_fraction() -> None:
     doc = document()
-    next(e for e in doc["events"] if e["type"] == "cache_damaged")["amount"] = 100_000.0
+    event = next(e for e in doc["events"] if e["type"] == "cache_damage")
+    event["health"] = 140.0
+    damage = next(e for e in parse_trace(doc).events if e.type == "cache_damage")
+    assert damage.health == 140
+    event["health"] = 140.5
+    assert "events[" in refused(doc)
+
+
+def test_cache_damage_amount_accepts_the_largest_damage() -> None:
+    doc = document()
+    next(e for e in doc["events"] if e["type"] == "cache_damage")["amount"] = 100_000.0
     parse(doc)
 
 
@@ -570,7 +589,7 @@ def test_damage_amount_refuses_negative_and_infinite(amount: float) -> None:
     assert "events[" in refused(doc)
 
 
-def test_trace_without_cache_damaged_still_reads() -> None:
+def test_trace_without_cache_damage_still_reads() -> None:
     doc = document()
-    doc["events"] = [e for e in doc["events"] if e["type"] != "cache_damaged"]
+    doc["events"] = [e for e in doc["events"] if e["type"] != "cache_damage"]
     parse(doc)

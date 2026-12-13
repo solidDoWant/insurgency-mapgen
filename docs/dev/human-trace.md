@@ -133,7 +133,7 @@ Every event has `t` (float) and `type` (string), plus the fields of its type. `p
 | `capture_interrupted` | `stage`, `attackers_alive` | The capture stops before it completes. |
 | `capture_end` | `stage`, `attackers_alive` | The capture completes. |
 | `cache_destroyed` | `stage`, `by`, `weapon` (string) | A cache is destroyed. `weapon` is what destroyed it. `by` can be a **defender**: caches take damage from either team's explosives and fire. |
-| `cache_damaged` | `stage`, `amount` (float), `weapon` (string); *optional* `by` | A cache takes damage, from either team. A writer may skip it. |
+| `cache_damage` | `stage`, `amount` (float), `weapon` (string, empty when the hit has no weapon); *optional* `attacker` (a player, or null), `health` (int, the cache health left after the hit) | A cache takes damage, from either team. A writer may skip it. |
 | `counterattack_start`, `counterattack_end` | `stage` | A counterattack starts or ends. |
 | `shot` | `player`, `weapon`, `origin`, `dir`, `spread` (float, degrees); *optional* `pellets` (list of `[yaw, pitch]`) | A shot is fired. `origin` and `dir` are where the bullet really starts and goes, as the game fires it: after free aim, sway, lean and recoil, not the view. `spread` is the cone the game applied. For a shotgun, `pellets` gives each pellet's direction when the server can read them. |
 | `damage` | `attacker`, `victim`, `weapon` (string), `hitgroup` (int), `amount` (float) | A player takes damage. `weapon` also names explosive sources: `obj_weapon_cache` for a cache blast, and the grenade or rocket item name. `hitgroup` is the engine's hit group (0 generic, 1 head, 2 chest, 3 stomach, 4 left arm, 5 right arm, 6 left leg, 7 right leg). |
@@ -185,7 +185,7 @@ The engine logs one position every 5 seconds. The reader takes the same steps: a
 
 Any error raises `TraceError` with the file and the field.
 
-The `cache_damaged` event is new; the reader accepts it.
+The tug2 plugin writes the damage event as `cache_damage`; the reader accepts that name, and an unknown event type still fails.
 
 `read_trace` reads version 1 and version 2 JSON, plain or gzip-compressed, and the Parquet copy of version 2. To read a Parquet copy, give the path of one of its three files or `<round>.trace.parquet`. `load_trace` reads all of a version 2 file into typed structures (`mapgen_trace.v2.HumanTrace`). The synthetic fixture `tests/fixtures/human_trace/round_v2.json.gz` has every event type. `tests/fixtures/src/build_human_trace.py` writes it.
 
