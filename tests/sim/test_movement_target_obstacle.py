@@ -101,7 +101,7 @@ def test_the_movement_exam_carries_its_schema_version() -> None:
             "steps": 10,
         }
     ]
-    assert movementexam.scores(episodes)["schema_version"] == 2.0
+    assert movementexam.scores(episodes)["schema_version"] == 3.0
 
 
 def test_the_walking_policy_never_aims_at_or_fires_on_the_target() -> None:
