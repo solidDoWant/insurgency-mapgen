@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import math
 import os
+import time
 from pathlib import Path
 
 import pytest
 
 from mapgen.cli import main
-from mapgen.sim.inferlearned import _level0_report
+from mapgen.sim.inferbench import InferBenchError
+from mapgen.sim.inferlearned import _level0_report, _run_loops
 from mapgen.sim.map import write_sim_map
 from tests.sim.jax_support import corridor_map
 
@@ -75,8 +77,9 @@ def test_the_scripted_team_is_timed_per_level_and_per_tick_on_two_threads(
     assert stress["level0"]["ticks"] == math.ceil(0.5 * 64)
     assert zero["simulator_ray_cast"]["p99_ms"] > 0
     assert (loops["level1"]["budget_ms"], loops["level2"]["budget_ms"]) == (100.0, 1000.0)
-    for name in ("level1", "level2"):
-        assert loops[name]["cycles"] >= 1
+    # Paced at 100 ms and 1 s over the 2 s run: no more cycles than the intervals allow (back to back gives more).
+    for name, most in (("level1", math.ceil(2 * 1000 / 100) + 1), ("level2", 3)):
+        assert 1 <= loops[name]["cycles"] <= most
         assert loops[name]["order_delay_ticks"] == math.ceil(loops[name]["cycle"]["p99_ms"] / (1000 / 64)) + 1
     assert report["within_budget"] == all(loop["within_budget"] for loop in loops.values())
     assert learned["baseline_all_in_one_tick"]["worst_tick"]["p99_ms"] > 0
@@ -104,6 +107,17 @@ def test_a_tick_over_the_budget_exits_non_zero(sim_map_file: Path, tmp_path: Pat
     assert zero["miss_rate"] == 1.0
     assert zero["missed_ticks"] == zero["ticks"] == 64
     assert zero["within_budget"] is False
+
+
+def test_a_paced_loop_that_cannot_keep_its_interval_fails_the_run() -> None:
+    # A worker whose call takes 50 ms on a 10 ms interval finishes far fewer cycles than the interval allows.
+    class _Stub:
+        def live(self) -> None:
+            pass
+
+    slow = [lambda: time.sleep(0.05)]
+    with pytest.raises(InferBenchError, match="cycles"):
+        _run_loops(_Stub(), {"level1": (slow, 10.0)}, 0.2, 0, paced=True)  # type: ignore[arg-type]
 
 
 def test_a_tick_exactly_at_the_budget_is_not_a_miss() -> None:

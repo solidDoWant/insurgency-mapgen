@@ -12,7 +12,8 @@ split between them, so level 0 sees the others' contention.
 The input building of levels 1 and 2 is the simulator's own observation on the map you give (Python and JAX, an
 upper bound on a compiled plugin builder). Level 0's ray casting is the simulator's JAX cast on a synthetic open
 field, because the real hull field needs the BSP; it is reported apart as a simulator cost, and the cost in the game
-is the engine's traces per tick.
+is the engine's traces per ray refresh (10 Hz), on the game thread and outside the 2 ms (`engine_traces_per_refresh`,
+`engine_traces_per_second`).
 """
 
 from __future__ import annotations
@@ -181,7 +182,7 @@ class _Level0:
         self.forward = forward
         self.x = x
         # The live loop: the engine's traces give the distances of the refreshed slots, the brain packs them into the
-        # ring and the base features, and the network runs.
+        # ring and the base features, and the network runs. Here a refresh comes every tick, the worst case.
         rng = np.random.default_rng(0)
         self._base = rng.random((team_size, FEATURES), dtype=np.float32)
         self._ring = rng.random((team_size, 3, L0_RAYS), dtype=np.float32)
