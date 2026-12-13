@@ -83,7 +83,8 @@ def test_the_ppo_loop_holds_no_map_table(tmp_path: Path) -> None:
     trainer = MovementEnvironment(SMALL, tmp_path).trainer
     tables = level0env.map_tables(trainer.env)
     state = trainer._initial()
-    traced = trainer._ppo_steps.trace(state.params, state.opt_state, jax.random.key(0), 1, 2, tables)
+    skill = jnp.float32(-1.0)
+    traced = trainer._ppo_steps.trace(state.params, state.opt_state, jax.random.key(0), 1, 2, tables, skill)
     _assert_holds_no_table(traced, tables)
 
 
