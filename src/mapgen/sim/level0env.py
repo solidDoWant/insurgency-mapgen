@@ -2629,7 +2629,7 @@ def scripted_reload(obs: Observation) -> jax.Array:
     if obs.ammo_estimate is None:
         return jnp.zeros(obs.time.shape[0], jnp.bool_)
     empty = obs.ammo_estimate < 0.5
-    return empty if obs.reloading is None else empty & ~jnp.asarray(obs.reloading, jnp.bool_)
+    return empty if obs.reloading is None else jnp.asarray(empty & ~jnp.asarray(obs.reloading, jnp.bool_))
 
 
 def walking_policy(obs: Observation, key: jax.Array) -> IntentArrays:
