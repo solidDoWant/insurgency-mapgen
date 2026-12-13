@@ -4,9 +4,11 @@ The measurements are the evidence for the discount horizon of the level-1 traine
 (`mapgen.sim.level1trainer.DISCOUNT_HORIZON_SECONDS`). Run on scripted bots they are only a baseline, because those
 bots kill on first sight; the horizon is revisited when they are run on a learned policy's fights.
 
-A round's fight starts at the first decision step at which a living bot sees a living enemy. It ends at the last step
-at which that is still so or a bot died, whichever is later. A round with no contact has no fight and is counted
-apart. The contact-to-end time runs from the same first contact to the last step of the round. The play is
+A round's fight starts at the first decision step at which a living bot sees a living enemy while the round is on.
+It ends at the last step at which that is still so or a bot died, whichever is later, up to the round's own end. A
+round with no contact has no fight and is counted apart. The contact-to-end time runs from the same first contact
+to the round's own end (`Recording.round_over`): a round ends when its goal is done or one side is out, not when the
+whole batch is over. Bots that still see each other after the round is over are not in contact. The play is
 scripted against scripted over seeded setups, so the same inputs give the same bytes.
 
 Run it with `./scripts/agents/run-capped.sh uv run --locked python -m mapgen.sim.level1fights BSP...`.
@@ -37,28 +39,44 @@ from mapgen.sim.regions import STOCK_MAPS, sample_regions, shared_sources
 from mapgen.sim.screen import load_sim_map
 
 SCHEMA_NAME: Final = "level1_fight_lengths"
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
 PERCENTILE: Final = 90.0
+
+
+def _contact(rec: Recording) -> np.ndarray[Any, Any]:
+    """Per step, whether a living bot sees a living enemy while the round is still on."""
+    contact = rec.sight.any(axis=(1, 2))
+    return np.asarray(contact & ~rec.round_over) if rec.round_over is not None else np.asarray(contact)
+
+
+def _round_end(rec: Recording) -> int:
+    """The first step at which this round is over (its own end, not the end of the batch); the last step without."""
+    if rec.round_over is None or not rec.round_over.any():
+        return len(rec.alive) - 1
+    return int(np.argmax(rec.round_over))
 
 
 def fight_seconds(rec: Recording) -> float | None:
     """The seconds from first contact to the end of the engagement in one round; None when nobody saw an enemy."""
-    contact = rec.sight.any(axis=(1, 2))
-    died = np.zeros(len(contact), np.bool_)
-    died[1:] = (rec.alive[:-1] & ~rec.alive[1:]).any(axis=1)
+    contact = _contact(rec)
     if not contact.any():
         return None
+    died = np.zeros(len(contact), np.bool_)
+    died[1:] = (rec.alive[:-1] & ~rec.alive[1:]).any(axis=1)
     first = int(np.argmax(contact))
-    active = np.flatnonzero((contact | died) & (np.arange(len(contact)) >= first))
+    active = np.flatnonzero(
+        (contact | died) & (np.arange(len(contact)) >= first) & (np.arange(len(contact)) <= _round_end(rec))
+    )
     return float((int(active[-1]) - first) * rec.step_seconds)
 
 
 def contact_to_end_seconds(rec: Recording) -> float | None:
-    """The seconds from first contact to the end of the round's recording; None when nobody saw an enemy."""
-    contact = rec.sight.any(axis=(1, 2))
+    """The seconds from first contact to the end of this round (its own `round_over`, else the last step of the
+    recording); None when nobody saw an enemy."""
+    contact = _contact(rec)
     if not contact.any():
         return None
-    return float((len(contact) - 1 - int(np.argmax(contact))) * rec.step_seconds)
+    return float((_round_end(rec) - int(np.argmax(contact))) * rec.step_seconds)
 
 
 def percentile(values: Sequence[float], q: float = PERCENTILE) -> float:

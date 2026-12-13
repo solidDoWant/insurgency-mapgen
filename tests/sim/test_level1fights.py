@@ -12,13 +12,19 @@ from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.level1env import Level1Config
 from mapgen.sim.level1fights import contact_to_end_seconds, fight_seconds, percentile
 from mapgen.sim.level1observations import Recording
-from mapgen.sim.level1trainer import Level1TrainConfig, discount_for, gae_lambda_for
+from mapgen.sim.level1trainer import Level1InputError, Level1TrainConfig, discount_for, gae_lambda_for
 from mapgen.sim.screen import load_sim_map
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 
 
-def _recording(sight_steps: set[int], death_steps: set[int], steps: int = 20, step_seconds: float = 0.5) -> Recording:
+def _recording(
+    sight_steps: set[int],
+    death_steps: set[int],
+    steps: int = 20,
+    step_seconds: float = 0.5,
+    over_at: int | None = None,
+) -> Recording:
     """Two bots on opposite teams; `sight_steps` are the steps at which they see each other and `death_steps` the
     steps at which the second one dies."""
     alive = np.ones((steps, 2), np.bool_)
@@ -39,6 +45,7 @@ def _recording(sight_steps: set[int], death_steps: set[int], steps: int = 20, st
         throws=np.zeros((steps, 2), np.int64),
         goal_kind="take",
         goal_area=0,
+        round_over=None if over_at is None else np.arange(steps) >= over_at,
     )
 
 
@@ -57,6 +64,15 @@ def test_a_round_without_contact_has_no_fight() -> None:
 def test_the_percentile_interpolates_between_lengths() -> None:
     assert percentile([0.0, 10.0], 90.0) == pytest.approx(9.0)
     assert percentile([], 90.0) == 0.0
+
+
+def test_contact_to_end_stops_at_the_rounds_own_end() -> None:
+    assert contact_to_end_seconds(_recording({3}, set(), over_at=12)) == (12 - 3) * 0.5
+
+
+def test_sight_after_the_round_is_over_is_not_part_of_the_fight() -> None:
+    assert fight_seconds(_recording({3, 4, 5, 15, 16}, set(), over_at=12)) == (5 - 3) * 0.5
+    assert fight_seconds(_recording({13, 14}, set(), over_at=12)) is None
 
 
 def test_contact_to_end_runs_to_the_last_step_of_the_round() -> None:
@@ -88,3 +104,8 @@ def test_the_measurement_is_the_same_bytes_twice() -> None:
     assert first["rounds"] == 2
     assert len(first["contact_to_end_seconds"]) == first["fights"]
     assert first["seconds"] == sorted(first["seconds"])
+
+
+def test_a_horizon_not_longer_than_the_decision_step_is_refused() -> None:
+    with pytest.raises(Level1InputError):
+        discount_for(0.1)

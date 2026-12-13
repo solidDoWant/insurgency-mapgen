@@ -28,8 +28,9 @@ MISSING_SUPPRESSION: Final = "suppression"
 class Recording:
     """One round, step by step (T steps, A agents). `sight[t, a, b]` is true when `a` sees `b`.
 
-    `learner` marks the subject's agents. `goal_kind` and `goal_area` are the learner's goal. `damage_taken` and
-    `suppressed` are None when the simulator has no such field."""
+    `learner` marks the subject's agents. `goal_kind` and `goal_area` are the learner's goal. `damage_taken`,
+    `suppressed` and `round_over` (true from the step the round is over) are None when the recording has no such
+    field."""
 
     step_seconds: float
     learner: np.ndarray[Any, Any]
@@ -43,6 +44,7 @@ class Recording:
     goal_area: int
     damage_taken: np.ndarray[Any, Any] | None = None
     suppressed: np.ndarray[Any, Any] | None = None
+    round_over: np.ndarray[Any, Any] | None = None
 
 
 @dataclass
@@ -237,6 +239,7 @@ class Recorder:
         self.frames.append(
             {
                 "alive": alive.copy(),
+                "round_over": np.asarray(batch.round_over).copy(),
                 "area": area.copy(),
                 "sight": visible & enemies[None] & alive[:, :, None] & alive[:, None, :],
                 "shots": np.asarray(self._gun["gun_shots"]).copy() if self._gun else np.zeros_like(area),
@@ -263,6 +266,7 @@ class Recorder:
                 step_seconds=DECISION_STEP,
                 learner=self.learner,
                 alive=stack["alive"][:, r],
+                round_over=stack["round_over"][:, r],
                 area=stack["area"][:, r],
                 sight=stack["sight"][:, r],
                 fired=fired[:, r],
