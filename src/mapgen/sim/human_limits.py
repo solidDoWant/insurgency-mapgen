@@ -47,7 +47,7 @@ from mapgen.sim.tracereport import _life_at
 from mapgen_trace.v2 import Event, HumanTrace, Life, Sample
 
 SCHEMA: Final = "human-limits"
-SCHEMA_VERSION: Final = 3
+SCHEMA_VERSION: Final = 4
 PERCENTILES: Final = (50, 90, 99)
 # Degrees per second of the view: above FLICK a sample is a flick, from MOVING up to it a track.
 MOVING_DEG_PER_S: Final = 5.0

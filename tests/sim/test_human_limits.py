@@ -205,7 +205,7 @@ def test_measurement_is_deterministic_and_carries_the_schema_version() -> None:
     first = json.dumps(measure(traces, seen_inside_four_hundred), sort_keys=True)
     second = json.dumps(measure(list(reversed(traces)), seen_inside_four_hundred), sort_keys=True)
     assert first == second
-    assert json.loads(first)["schema_version"] == 3
+    assert json.loads(first)["schema_version"] == 4
 
 
 def test_measure_reads_one_trace_at_a_time() -> None:
