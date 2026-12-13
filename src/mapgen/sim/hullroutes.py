@@ -892,7 +892,9 @@ def device_bytes() -> int | None:
 
 
 @contextlib.contextmanager
-def _worker_environment(device: int | None = None, worker_bytes: int = _DEVICE_WORKER_BYTES) -> Iterator[None]:
+def _worker_environment(
+    device: int | None = None, worker_bytes: int = _DEVICE_WORKER_BYTES, ray_threads: int | None = None
+) -> Iterator[None]:
     """The environment the pool's workers start with. Each worker is single-threaded and the pool is sized to the
     physical cores: workers that each run several compute or BLAS threads fight over the cores and run several
     times slower than one alone. With `device` (the accelerator's memory, bytes), the workers build on the
@@ -909,6 +911,8 @@ def _worker_environment(device: int | None = None, worker_bytes: int = _DEVICE_W
             )
         ),
     }
+    if ray_threads is not None:
+        settings["MAPGEN_RAY_THREADS"] = str(ray_threads)
     if device is None:
         settings["JAX_PLATFORMS"] = "cpu"
     else:
@@ -972,10 +976,17 @@ def export_pool(maps: int, jobs: int | None = None, *, uses_device: bool = True)
     return max(1, min(count, maps)), device
 
 
-def pool_environment(device: int | None) -> contextlib.AbstractContextManager[None]:
-    """The environment for a pool's workers: one thread each and, on an accelerator (`device`), a share of its
-    memory each; on the CPU, JAX stays on the CPU."""
-    return _worker_environment(device, _EXPORT_DEVICE_WORKER_BYTES)
+def pool_environment(device: int | None, processes: int = 1) -> contextlib.AbstractContextManager[None]:
+    """The environment for the `processes` workers of a pool: one compute thread each and, on an accelerator
+    (`device`), a share of its memory each; on the CPU, JAX stays on the CPU. Each worker casts the rays of its
+    map on its share of the container's cores (`ray_thread_budget`)."""
+    return _worker_environment(device, _EXPORT_DEVICE_WORKER_BYTES, ray_thread_budget(processes))
+
+
+def ray_thread_budget(processes: int, cores: int | None = None) -> int:
+    """The threads each of `processes` workers casts rays on: the container's cores (its CPU quota counts)
+    shared between them, at least one."""
+    return max(1, (container_limits()[0] if cores is None else cores) // max(1, processes))
 
 
 def with_hull_links_many(
