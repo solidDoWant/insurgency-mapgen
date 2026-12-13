@@ -16,6 +16,8 @@ VERSIONS = {
     "recoil": model_versions.RECOIL_VERSION,
     "hit_model": model_versions.HIT_MODEL_VERSION,
     "ladders": model_versions.LADDERS_VERSION,
+    "turn_aim_limits": model_versions.TURN_AIM_LIMITS_VERSION,
+    "weapon_lowering": model_versions.WEAPON_LOWERING_VERSION,
 }
 
 
@@ -32,8 +34,11 @@ def test_every_versioned_model_has_sources() -> None:
 
 @pytest.mark.parametrize("model", sorted(VERSIONS))
 def test_model_source_change_comes_with_a_version_bump(model: str) -> None:
-    pinned = json.loads(PINS.read_text(encoding="utf-8"))[model]
-    assert pinned == {"version": VERSIONS[model], "sha256": source_hash(model)}, (
-        f"the {model} model's source or version changed: bump its version in mapgen/sim/model_versions.py "
-        f"and put the new version and hash {source_hash(model)} in {PINS.name}"
-    )
+    """`model_source_hashes.json` keeps, for each model, the hash of its source at each version. Add an entry for a
+    new version; never edit an old one."""
+    history = {int(v): h for v, h in json.loads(PINS.read_text(encoding="utf-8"))[model].items()}
+    version, current = VERSIONS[model], source_hash(model)
+    hint = f"bump the {model} version in mapgen/sim/model_versions.py and add `{version + 1}: {current}` to {PINS.name}"
+    assert max(history) == version, f"the pinned history ends at version {max(history)}, the code says {version}"
+    assert history[version] == current, f"the {model} source changed without a version bump: {hint}"
+    assert [v for v, h in history.items() if h == current] == [version], f"an earlier version has this hash: {hint}"

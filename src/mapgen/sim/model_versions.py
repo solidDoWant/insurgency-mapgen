@@ -17,14 +17,18 @@ RECOIL_VERSION: Final = 1
 HIT_MODEL_VERSION: Final = 1
 # Climbing and leaving ladders.
 LADDERS_VERSION: Final = 1
+# The turn and aim limits of a human player (`turning.py`, `limits.py`, `theater_values.json`).
+TURN_AIM_LIMITS_VERSION: Final = 1
 # The weapon lowered near a wall, and the time until it is ready.
 WEAPON_LOWERING_VERSION: Final = 1
 
 # The files whose content each model is: a change to one of them needs a bump of the model's version.
 MODEL_SOURCES: Final = {
-    "movement": ("movement.py", "kinematics.py", "motor.py"),
-    "gun": ("guns.py", "level0guns.py"),
+    "movement": ("jaxmotor.py", "movement.py", "kinematics.py"),
+    "gun": ("jaxguns.py", "guns.py", "level0guns.py"),
     "recoil": ("level0recoil.py",),
-    "hit_model": ("bullet_hits.py", "bullet_damage.py"),
+    "hit_model": ("jaxmotor.py", "bullet_hits.py", "bullet_damage.py"),
     "ladders": ("ladders.py",),
+    "turn_aim_limits": ("turning.py", "limits.py", "theater_values.json"),
+    "weapon_lowering": ("jaxmotor.py",),
 }

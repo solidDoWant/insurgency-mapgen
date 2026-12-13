@@ -8,17 +8,21 @@ turn and aim limits, hit model, ladders, weapon lowering and the exam rules. `co
 - `reexamine`: only model versions differ. Run the level's exams on the checkpoint; keep it if it passes.
 - `ok`: nothing the level depends on changed.
 
+A checkpoint with no fingerprint file is `retrain` naming `fingerprint`: its layout cannot be confirmed.
+
 The fingerprint is written beside a checkpoint as `step-N.fingerprint.json` (the checkpoint's own bytes do not
 change). The document is plain data from constants, sorted, so the same code gives the same bytes.
 """
 
 from __future__ import annotations
 
+import hashlib
+import inspect
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import model_versions as mv
@@ -28,6 +32,9 @@ SCHEMA_VERSION: Final = 1
 SIDECAR_SUFFIX: Final = ".fingerprint.json"
 # The order input of the level-0 network. It stays 0 until the network takes orders.
 ORDER_INTERFACE_VERSION: Final = 0
+
+if TYPE_CHECKING:
+    from mapgen.sim.trainer import TrainConfig
 
 Fingerprint = dict[str, Any]
 
@@ -41,23 +48,31 @@ class Verdict:
     fields: tuple[str, ...] = ()
 
 
-def level0_fingerprint() -> Fingerprint:
-    """The layout and model versions of a level-0 checkpoint under the current code."""
-    from mapgen.sim import human_limits, level0exam, rays, trainer  # noqa: PLC0415
+def level0_fingerprint(config: TrainConfig) -> Fingerprint:
+    """The layout and model versions of a level-0 checkpoint trained with `config`. The layout follows the run's
+    configuration, because the switches and the ray ring set the width and the meaning of the network's input."""
+    from mapgen.sim import human_limits, level0exam, rays, settings, trainer  # noqa: PLC0415
 
     layout = {
         "observation": {
-            "base": trainer.FEATURES,
-            "senses": trainer.SENSE_FEATURES,
-            "weapon": trainer.WEAPON_FEATURES,
-            "loadout": trainer.LOADOUT_FEATURES,
-            "urgency": trainer.URGENCY_FEATURES,
-            "ladders": trainer.LADDER_FEATURES,
+            "features": trainer.feature_count(
+                config.senses, config.weapon_lowering, config.episode_loadout, config.urgency, config.ladder_training
+            ),
+            "senses": config.senses,
+            "weapon_lowering": config.weapon_lowering,
+            "episode_loadout": config.episode_loadout,
+            "urgency": config.urgency,
+            "ladder_training": config.ladder_training,
         },
         "rays": {
+            "inputs": rays.ray_features(config.rays),
+            "rays": config.rays,
+            "step": config.ray_step,
+            "refresh": config.ray_refresh,
+            "crouch": config.ray_crouch,
+            "ring_encoder": config.ring_encoder,
+            "floor_scale": rays.FLOOR_SCALE,
             "range": rays.RANGE,
-            "step": rays.STEP,
-            "traces_per_ray": rays.TRACES_PER_RAY,
         },
         "order_interface": ORDER_INTERFACE_VERSION,
         "action_heads": {
@@ -74,17 +89,21 @@ def level0_fingerprint() -> Fingerprint:
         "gun": mv.GUN_VERSION,
         "hit_model": mv.HIT_MODEL_VERSION,
         "human_limits": human_limits.SCHEMA_VERSION,
+        "human_limits_mode": settings.HUMAN_LIMITS_MODE,
         "ladders": mv.LADDERS_VERSION,
         "movement": mv.MOVEMENT_VERSION,
         "recoil": mv.RECOIL_VERSION,
+        "turn_aim_limits": mv.TURN_AIM_LIMITS_VERSION,
         "weapon_lowering": mv.WEAPON_LOWERING_VERSION,
     }
     return {"schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}, "layout": layout, "models": models}
 
 
-def level1_fingerprint() -> Fingerprint:
-    """The layout of a level-1 checkpoint and its models: the level-0 fingerprint beneath it and the exam rules."""
-    from mapgen.sim import areafeatures, level1exam, level1heads, level1observations  # noqa: PLC0415
+def level1_fingerprint(level0: Fingerprint | None = None) -> Fingerprint:
+    """The layout of a level-1 checkpoint and its models: the exam rules and the fingerprint of the level-0
+    checkpoint beneath it (`scripted` while level 1 plays over the scripted motor)."""
+    from mapgen.sim import areafeatures, level1exam, level1heads, level1learned, level1observations  # noqa: PLC0415
+    from mapgen.sim.level1env import KNOB_NAMES, ROUTE_WIDTH, SETTING_NAMES, URGENCIES  # noqa: PLC0415
 
     layout = {
         "observation": {
@@ -93,6 +112,19 @@ def level1_fingerprint() -> Fingerprint:
             "units": areafeatures.UNITS,
             "neighbour_scale": areafeatures.NEIGHBOUR_SCALE,
             "cover_links": areafeatures.COVER_LINKS,
+            "flat_input": {
+                "kinds": level1learned.KINDS,
+                "hit_values": level1learned.HIT_VALUES,
+                "count_scale": level1learned.COUNT_SCALE,
+                "units": level1learned.UNITS,
+                "uncertainty_units": level1learned.UNCERTAINTY_UNITS,
+                "knob_names": list(KNOB_NAMES),
+                "route_width": ROUTE_WIDTH,
+                "urgencies": list(URGENCIES),
+                "settings": list(SETTING_NAMES),
+                # The order of the parts is the order of the function's body.
+                "parts_sha256": hashlib.sha256(inspect.getsource(level1learned.flat_input).encode()).hexdigest(),
+            },
         },
         "order_interface": ORDER_INTERFACE_VERSION,
         "action_heads": {
@@ -102,13 +134,17 @@ def level1_fingerprint() -> Fingerprint:
             "throw_kinds": list(level1heads.THROW_KINDS),
         },
     }
-    models = {"exam": level1exam.SCHEMA_VERSION, "level0": level0_fingerprint()}
+    models = {"exam": level1exam.SCHEMA_VERSION, "level0": level0 if level0 is not None else "scripted"}
     return {"schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}, "layout": layout, "models": models}
 
 
-def compare(stored: Mapping[str, Any], current: Mapping[str, Any]) -> Verdict:
+def compare(stored: Mapping[str, Any] | None, current: Mapping[str, Any]) -> Verdict:
     """The tier of the change between a checkpoint's `stored` fingerprint and the `current` one. A field missing
-    from either side counts as a difference."""
+    from either side counts as a difference. A checkpoint with no fingerprint (`stored` is None, as for a
+    checkpoint written before fingerprints) cannot have its layout confirmed, so the answer is `retrain` naming
+    `fingerprint`."""
+    if stored is None:
+        return Verdict("retrain", ("fingerprint",))
     stored_layout: Mapping[str, Any] = stored.get("layout", {})
     current_layout: Mapping[str, Any] = current.get("layout", {})
     for field in sorted(set(stored_layout) | set(current_layout)):
@@ -138,8 +174,12 @@ def write_sidecar(checkpoint: Path, fingerprint: Mapping[str, Any]) -> Path:
     return path
 
 
-def read_sidecar(checkpoint: Path) -> Fingerprint:
-    loaded = json.loads(sidecar_path(checkpoint).read_text(encoding="utf-8"))
+def read_sidecar(checkpoint: Path) -> Fingerprint | None:
+    """The fingerprint beside `checkpoint`, or None when there is no sidecar."""
+    path = sidecar_path(checkpoint)
+    if not path.exists():
+        return None
+    loaded = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(loaded, dict) or loaded.get("schema", {}).get("name") != SCHEMA_NAME:
         raise ValueError(f"{sidecar_path(checkpoint)} is not a checkpoint fingerprint")
     return loaded
