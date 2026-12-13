@@ -115,6 +115,11 @@ LEVEL1: Final[dict[str, Source]] = {
     "enemy_event_ago": M,
     "enemy_event_known": M,
     "enemy_shot_count": M,
+    "explosives_held": OWN,
+    "magazine_capacity": OWN,
+    "area_offset": OWN,
+    "skill_intent": H,  # a cloning label: agent ids and world points
+    "skill_aim_slot": H,
 }
 
 LEVEL2: Final[dict[str, Source]] = {

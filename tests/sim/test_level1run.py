@@ -181,6 +181,12 @@ def test_the_run_writes_the_peak_memory_read_after_the_update(tmp_path: Path, mo
     assert all(x["peak_bytes_in_use"] == 5000 for x in memory)
 
 
+def test_a_config_can_turn_the_heads_on() -> None:
+    level1, _ = level1run.settings_of({"heads": True, "urgency": True})
+    assert level1.heads
+    assert level1.urgency
+
+
 def test_an_unknown_level1_key_is_refused(tmp_path: Path) -> None:
     path = _config(tmp_path)
     document = json.loads(path.read_text())

@@ -20,7 +20,7 @@ from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.league import LeagueConfig
 from mapgen.sim.level1env import Level1Config
 from mapgen.sim.level1heads import HEAD_NAMES, HEAD_SIZES, heads_terms
-from mapgen.sim.level1trainer import Level1TrainConfig, train
+from mapgen.sim.level1trainer import Level1InputError, Level1TrainConfig, train
 from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
 
@@ -114,3 +114,10 @@ def test_cloning_teaches_the_throw_head_none_when_every_throw_is_open() -> None:
     assert before == pytest.approx(np.log(sizes["throw"]), rel=1e-4)
     assert float(loss(throw)) < 0.2 * before
     assert float(heads_terms({**logits, "throw": throw}, choice, mask).throw_entropy.sum()) < np.log(sizes["throw"])
+
+
+def test_a_run_saved_without_heads_cannot_resume_with_them(tmp_path: Path) -> None:
+    quick = replace(CONFIG, bc_epochs=1, bc_max_epochs=1)
+    _run(LEVEL1, quick, tmp_path)
+    with pytest.raises(Level1InputError, match="head_speed"):
+        train([_sim()], HEADS, quick, tmp_path, tables_for=lambda _m: _tables(), resume=True)

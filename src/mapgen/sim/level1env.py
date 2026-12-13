@@ -331,13 +331,10 @@ class Observation(NamedTuple):
     enemy_event_ago: Any = None
     enemy_event_known: Any = None
     enemy_shot_count: Any = None
-    # With `Level1Config.heads` (else None): what the masks of the heads need. `explosives_held` is R x L x
-    # len(`explosive_use.KINDS`), `magazine_capacity` R x L (the rounds a full gun holds).
+    # With `Level1Config.heads` (else None): see `OwnState` (`explosives_held`, `magazine_capacity`, `area_offset`) and
+    # `Knowledge` (`skill_intent`, `skill_aim_slot`, host only).
     explosives_held: Any = None
     magazine_capacity: Any = None
-    # With `Level1Config.heads`: `area_offset` (R x L x 3) is the bot's position minus the centre of its own area
-    # (the origin of the `rel_*` area columns); `skill_intent` (`jaxmotor.IntentArrays`, R x L) is what the scripted
-    # skills last asked of each learner and `skill_aim_slot` (R x L) the enemy slot of its aim target (-1 for none).
     area_offset: Any = None
     skill_intent: Any = None
     skill_aim_slot: Any = None
@@ -365,6 +362,12 @@ class OwnState(NamedTuple):
     knobs: Any
     health: Any
     health_age: Any
+    # With `Level1Config.heads` (else None): what the masks of the heads need. `explosives_held` is R x L x
+    # len(`explosive_use.KINDS`), `magazine_capacity` R x L (the rounds a full gun holds), `area_offset` R x L x 3
+    # (the bot's position minus the centre of its own area, the origin of the `rel_*` area columns).
+    explosives_held: Any = None
+    magazine_capacity: Any = None
+    area_offset: Any = None
 
 
 class Perception(NamedTuple):
@@ -422,6 +425,11 @@ class Knowledge(NamedTuple):
     team: TeamChannels
     map: MapKnowledge
     area_ids: Any
+    # With `Level1Config.heads` (else None), for the host only: what the scripted skills last asked of each learner
+    # (`jaxmotor.IntentArrays`, R x L) and the enemy slot of its aim target (R x L, -1 for none). They are the
+    # target of behaviour cloning, never an input of a policy.
+    skill_intent: Any = None
+    skill_aim_slot: Any = None
 
 
 def observe(knowledge: Knowledge) -> Observation:
@@ -459,6 +467,11 @@ def observe(knowledge: Knowledge) -> Observation:
         health=own.health,
         health_age=own.health_age,
         area_ids=knowledge.area_ids,
+        explosives_held=own.explosives_held,
+        magazine_capacity=own.magazine_capacity,
+        area_offset=own.area_offset,
+        skill_intent=knowledge.skill_intent,
+        skill_aim_slot=knowledge.skill_aim_slot,
         area_features=memory.area_features,
         area_mask=known.area_mask,
         heard_ago=seen.heard_ago,
@@ -647,6 +660,8 @@ class Level1Env:
         hooks.append(self._engagement)
         self._areas = area_features(self.sim_map) if config.area_rows > 0 else None
         self._throw_tables = explosive_tables if throws and config.heads else None
+        self._area_order = [int(a.id) for a in self.sim_map.areas]
+        self._area_row = {a: k for k, a in enumerate(self._area_order)}
         self._memory = JaxSightMemory(publish_view=config.position_noise is not None)
         hooks.append(self._memory)
         if features.respawns:
@@ -738,37 +753,28 @@ class Level1Env:
 
     def observation(self, team: int = LEARNER_TEAM) -> Observation:
         """What the learner sees now (with `team` the opponents' team, what the opponents see)."""
-        seen = observe(self.knowledge(team))
-        if not self.config.heads:
-            return seen
-        return seen._replace(
-            explosives_held=jnp.asarray(self.held_explosives(team)),
-            magazine_capacity=jnp.asarray(self.magazine_capacity(team)),
-            area_offset=self._area_offset(seen, team),
-            **self._skill_reading(team),
-        )
+        return observe(self.knowledge(team))
 
-    def _area_offset(self, seen: Observation, team: int) -> Any:
+    def _area_offset(self, rows: dict[str, Any], position: np.ndarray[Any, Any]) -> Any:
         """R x L x 3: the bot's position minus the centre of its own area, 0 where it has none."""
-        offset = np.zeros(np.asarray(seen.position).shape, np.float32)
+        offset = np.zeros(position.shape, np.float32)
         cache = self._areas
-        if cache is not None and seen.area_ids.shape[-1] > 0:
+        if cache is not None and rows["area_ids"].shape[-1] > 0:
             where = {int(a): k for k, a in enumerate(cache.ids)}
-            own = np.asarray(seen.area_ids)[..., 0]
-            real = np.asarray(seen.area_mask)[..., 0]
+            own = np.asarray(rows["area_ids"])[..., 0]
+            real = np.asarray(rows["area_mask"])[..., 0]
             for r, i in zip(*np.nonzero(real & np.isin(own, list(where))), strict=True):
-                offset[r, i] = np.asarray(seen.position)[r, i] - cache.centers[where[int(own[r, i])]]
+                offset[r, i] = position[r, i] - cache.centers[where[int(own[r, i])]]
         return jnp.asarray(offset)
 
-    def _skill_reading(self, team: int) -> dict[str, Any]:
+    def _skill_reading(self, team: int, order: Any) -> dict[str, Any]:
         """The skills' last intent of each player of `team` and the enemy slot it aims at."""
         own = self.batch.hook_state[0]
         tree = self._policy_hook._tree[team]
         state = jax.tree_util.tree_unflatten(tree, [own[f"state.{team}.{k}"] for k in range(tree.num_leaves)])
         last = jax.tree_util.tree_map(jnp.asarray, state.skills.last)
-        players = self._team_players(team)
         opponents = self.batch.team == (OPPONENT_TEAM if team == LEARNER_TEAM else LEARNER_TEAM)
-        agents = np.flatnonzero(opponents)[np.asarray(self._remembered(players, opponents)["order"])]  # R x L x E
+        agents = np.flatnonzero(opponents)[np.asarray(order)]  # R x L x E
         aim = np.asarray(last.aim_at)
         hit = agents == aim[..., None]
         slot = np.where(hit.any(axis=-1) & (aim >= 0), hit.argmax(axis=-1), -1).astype(np.int32)
@@ -793,6 +799,13 @@ class Level1Env:
         ally = np.broadcast_to(~np.eye(count, dtype=bool), (rounds, count, count))
         remembered = self._remembered(players, opponents)
         rows = self._area_rows(players, alive, remembered)
+        heads = {}
+        if self.config.heads:
+            heads = {
+                "explosives_held": jnp.asarray(self.held_explosives(team)),
+                "magazine_capacity": jnp.asarray(self.magazine_capacity(team)),
+                "area_offset": self._area_offset(rows, position),
+            }
         return Knowledge(
             own=OwnState(
                 alive=jnp.asarray(alive),
@@ -808,6 +821,7 @@ class Level1Env:
                     else self.episode.knob_matrix(len(self.episode.knobs))[self.learners :]
                 ),
                 **self._health_reading(players, alive),
+                **heads,
             ),
             perception=Perception(
                 enemy_in_sight=remembered["enemy_in_sight"], **self._heard_fire(team), **self._hit_reading(players)
@@ -834,6 +848,7 @@ class Level1Env:
                 area_mask=rows["area_mask"],
             ),
             area_ids=rows["area_ids"],
+            **(self._skill_reading(team, remembered["order"]) if self.config.heads else {}),
         )
 
     def _record(self) -> None:
@@ -970,10 +985,10 @@ class Level1Env:
         tables = self._throw_tables
         if tables is None:
             return frozenset()
-        order = [int(a.id) for a in self.sim_map.areas]
-        if area not in order:
+        order = self._area_order
+        if area not in self._area_row:
             return frozenset()
-        bits = np.unpackbits(np.asarray(tables.throw[order.index(area)]), bitorder="big")[: len(order)]
+        bits = np.unpackbits(np.asarray(tables.throw[self._area_row[area]]), bitorder="big")[: len(order)]
         return frozenset(order[j] for j in np.flatnonzero(bits))
 
     def _team_of(self, players: np.ndarray[Any, Any]) -> int:

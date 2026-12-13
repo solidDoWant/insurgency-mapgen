@@ -653,6 +653,12 @@ class _Trainer:
             raise Level1InputError("there is nothing to resume: the run folder has no resume file")
         state = flax.serialization.msgpack_restore((self.run_dir / RESUME_FILE).read_bytes())
         self.params = jax.tree.map(jnp.asarray, state["params"])
+        missing = sorted(set(_head_layers(self.net)) - set(self.params["params"]))
+        if missing:
+            raise Level1InputError(
+                f"the run folder was saved without the layers {', '.join(missing)}: it cannot resume with "
+                "Level1Config.heads or urgency on; start a new run"
+            )
         self.state = jax.tree.map(
             jnp.asarray, flax.serialization.from_state_dict(self.optimizer.init(self.params), state["optimizer"])
         )
@@ -714,7 +720,7 @@ class _Trainer:
             state = optimizer.init(self.params)
         else:
             state = self.state
-        jb = Batch(*(jnp.asarray(x) for x in data))
+        jb = Batch(*(None if x is None else jnp.asarray(x) for x in data))
         begin = self.bc_epoch
         while True:
             # Clone up to the next check, then play the warm start against the scripted policy.
@@ -801,7 +807,7 @@ class _Trainer:
         data = _pad(_flatten(_concat(self.pending)), self.update_rows)
         self.pending = []
         setups, self.setups = len(self.setups), set()
-        jb = Batch(*(jnp.asarray(x) for x in data))
+        jb = Batch(*(None if x is None else jnp.asarray(x) for x in data))
         logged: dict[str, Any] = {}
         for _ in range(self.cfg.ppo_epochs):
             self.params, self.state, logged = _update(
@@ -828,6 +834,13 @@ class TrainResult:
     episodes: list[EpisodeResult]
     metrics: list[dict[str, Any]]
     stopped: bool = False
+
+
+def _head_layers(net: AreaNet) -> list[str]:
+    """The names of the output layers that `net`'s switches add to the plain network."""
+    if net.action_heads:
+        return [f"head_{n}" for n in HEAD_SIZES if n != "urgency" or net.urgency]
+    return ["urgency"] if net.urgency else []
 
 
 def _check_inputs(regions: Sequence[SimMap], level1: Level1Config, run_dir: Path | None, resume: bool) -> None:
