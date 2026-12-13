@@ -143,7 +143,7 @@ The `learned` block times the learned networks with random weights, because spee
 - Level 1: the area network with all heads, and `Level1Env.observation` on your map (16 area rows per bot).
 - Level 2: the commander network at its config size (`L2`) and at about 5 million parameters (`L2_design`), and `Level2Env.observation`.
 
-The inputs come from the simulator, not from a game server, so they are a proxy for the plugin's cost.
+The input times are those of the simulator's Python and JAX builders. They are an upper bound on a compiled plugin builder, which does not exist yet. The level-0 rays use a synthetic open field, and the level-1 area network here has about 71,000 parameters, not the 150,000 of the design.
 
 The tick limit applies to the **worst tick**, not the average. `schedules` has the worst tick of each way to run the levels. Each sample adds the levels that run in the same tick:
 
