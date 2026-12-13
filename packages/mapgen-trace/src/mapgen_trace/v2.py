@@ -547,8 +547,11 @@ _EVENT_ALIASES = {"cache_damaged": "cache_damage"}
 def _event(raw: object, where: str, end: float, ctx: _Context) -> Event:
     event = obj(raw, where)
     kind = event.get("type")
-    if isinstance(kind, str):
-        kind = _EVENT_ALIASES.get(kind, kind)
+    if isinstance(kind, str) and kind in _EVENT_ALIASES:
+        if "by" in event and "attacker" not in event:
+            # The plugin's `cache_damaged` names the attacker in `by`, as `cache_destroyed` does.
+            event = {("attacker" if key == "by" else key): value for key, value in event.items()}
+        kind = _EVENT_ALIASES[kind]
     if isinstance(kind, str) and kind not in EVENTS and not identity_key(kind):
         raise UnknownFieldError(f"{where}.type: unknown event type {kind!r}")
     if not isinstance(kind, str) or kind not in EVENTS:
