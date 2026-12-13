@@ -8,6 +8,9 @@ set -u
 file=${1:?usage: stage-times.sh <times-file>}
 [ -s "$file" ] || exit 0
 echo "=== test times of the tests that finished before the stage stopped (setup + call + teardown) ==="
-awk '{ t[$2] += $1 } END { for (k in t) printf "%8.2fs %s\n", t[k], k }' "$file" | LC_ALL=C sort -k1,1nr -k2,2
+# The node id is the rest of the line after the seconds, so an id with a space stays whole.
+awk '{ s = $1; id = $0; sub(/^[^ ]+ /, "", id); t[id] += s } END { for (k in t) printf "%8.2fs %s\n", t[k], k }' \
+  "$file" | LC_ALL=C sort -k1,1nr -k2,2
 echo "=== test file times of the files that ran before the stage stopped (setup + call + teardown) ==="
-awk '{ f = $2; sub(/::.*/, "", f); t[f] += $1 } END { for (k in t) printf "%8.2fs %s\n", t[k], k }' "$file" | LC_ALL=C sort -k1,1nr -k2,2
+awk '{ s = $1; f = $0; sub(/^[^ ]+ /, "", f); sub(/::.*/, "", f); t[f] += s } END {
+  for (k in t) printf "%8.2fs %s\n", t[k], k }' "$file" | LC_ALL=C sort -k1,1nr -k2,2
