@@ -591,3 +591,33 @@ def test_a_blast_at_the_edge_of_the_front_quarter_is_still_in_front() -> None:
     assert (np.asarray(env.observation().hit_direction)[:, 1] == HIT_FRONT).all()
     _struck(env, 1, offset=(-100.0, 99.0), view_degrees=90.0, tick_back=0)
     assert (np.asarray(env.observation().hit_direction)[:, 1] == HIT_LEFT).all()
+
+
+def _kill_learner_in_engagement(env: Level1Env, victim: int) -> None:
+    """Make the engagement hook kill `victim` in the first tick it runs, as a bullet would."""
+    hook = env._engagement
+    real = hook.tick
+    done: list[bool] = []
+
+    def tick(batch: Any, core: Any, own: Any, **kw: Any) -> Any:
+        core, own = real(batch, core, own, **kw)
+        if not done:
+            done.append(True)
+            core = {**core, "alive": core["alive"].at[victim].set(False), "health": core["health"].at[victim].set(0.0)}
+        return core, own
+
+    hook.tick = tick  # type: ignore[method-assign]
+
+
+def test_a_death_that_a_wave_undoes_in_the_same_step_is_still_a_death() -> None:
+    env = _env(
+        RESPAWNS, episode=_episode(wave_dpr_attackers=0.2, wave_dpr_attackers_finale=0.2, wave_count_attackers=5)
+    )
+    _kill_learner_in_engagement(env, 0)
+    info = env.step(None)
+    assert np.asarray(env.batch.state["alive"])[:, 0].all()
+    assert info.died[:, 0].all()
+    assert not info.died[:, 1:].any()
+    assert (info.deaths == 1).all()
+    assert (info.taken[:, 0] == 100.0).all()
+    assert (info.kills == 0).all()
