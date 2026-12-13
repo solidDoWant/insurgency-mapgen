@@ -28,8 +28,9 @@ SEEN = positionalexam.ROUTE_KINDS.index("route_seen") + len(positionalexam.KINDS
 
 # The sha256 of the scenarios drawn with the switch off (key 3, batch 16, holdout, every kind in turn) by the code
 # at commit be828d2e, the last one before the route scenarios were added. Floats are rounded before hashing, so
-# a change of the float rounding of the numeric library does not move it.
-MASTER_DRAW_DIGEST = "063514c8490d7cefb5d75e34625f6b6d224dd5e3b36b4f6bb4679b2fc2ed2808"
+# a change of the float rounding of the numeric library does not move it. It moved once since, at 78384539: the
+# reward weights gained the aim stage's miss term, one more number (zero here) in every state's weights.
+MASTER_DRAW_DIGEST = "fd3e9d8cd93ca5af748c5ea631f4792106a1ca38008fbdefdc6146b7ec5f710e"
 
 
 def _draw_digest(state: Level0State, obs: Observation) -> str:
