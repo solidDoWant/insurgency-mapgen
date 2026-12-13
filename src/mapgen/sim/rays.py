@@ -14,7 +14,8 @@ with collision. They come from the bot's own place only: nothing is known throug
 
 Budget in the game. Each ray is an engine trace there, and the game logic runs on one thread. The traces per
 second are `rays x TRACES_PER_RAY x refreshes per second x bots`, where a ray costs one trace per hull height
-plus one for its floor sample. The target is under `TRACE_BUDGET` for `BOTS` bots. Level 0 decides at 10 Hz;
+plus one for its floor sample. The target is under `TRACE_BUDGET` for `BOTS` bots.
+Rays refresh at 10 Hz (the decision rate), even when the level-0 network runs every tick on the last ring;
 `ray_refresh` = k refreshes 1/k of the ring on each decision (slots `j` with `j % k == step % k`), and the other
 slots keep their last values. Training uses the same pattern.
 The default setting (32 rays, k = 8, no crouch hull, so 2 traces a ray) is 32 x 2 x 1.25 x 32 = 2,560. With the
@@ -43,11 +44,16 @@ TRACE_BUDGET: Final = 10_000
 DECISIONS_PER_SECOND: Final = 10
 
 
+def traces_per_ray(crouch: bool = True) -> int:
+    """Engine traces one ray costs. Without `crouch` there is no crouched hull trace."""
+    return TRACES_PER_RAY if crouch else TRACES_PER_RAY - 1
+
+
 def traces_per_second(rays: int, refresh: int, bots: int = BOTS, crouch: bool = True) -> float:
-    """Engine traces per second for `bots` bots with a ring of `rays` refreshed in `refresh` parts. Without
-    `crouch` a ray costs one trace less (no crouched hull)."""
-    per_ray = TRACES_PER_RAY if crouch else TRACES_PER_RAY - 1
-    return rays * per_ray * DECISIONS_PER_SECOND / refresh * bots
+    """Engine traces per second for `bots` bots with a ring of `rays` refreshed in `refresh` parts, one part per
+    decision. Rays refresh at the decision rate, not every tick: the level-0 network runs every tick on the last
+    refreshed ring. The traces run on the game thread, outside the level-0 inference budget."""
+    return rays * traces_per_ray(crouch) * DECISIONS_PER_SECOND / refresh * bots
 
 
 def ray_features(rays: int) -> int:

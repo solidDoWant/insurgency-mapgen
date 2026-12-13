@@ -317,7 +317,7 @@ A stage passes when all of these are true:
 4. From low to mid to high skill, the win rate never falls by more than 2 points.
 5. At every skill setting, the exchange ratio (damage dealt over damage taken) is at least the benchmark's at the same setting. This outcome rule is the "sensible style" check of Part 10 item 6.
 6. At every server-settings sweep point, the win rate is at least 50%, and not more than 10 points under the win rate at the centre of the ranges.
-7. `mapgen sim infer-bench` on the checkpoint, for 16 bots with level 0, level 1 and the scripted level 2, on 2 CPU threads, gives a p99 under 2 ms per tick.
+7. `mapgen sim infer-bench` on the checkpoint, for 16 bots with the three loops running together on 2 CPU threads, gives a level-0 p99 under 2 ms per tick, a level-1 p99 within 100 ms and a level-2 p99 within 1 s.
 
 ### Seat-swapped pairs
 
