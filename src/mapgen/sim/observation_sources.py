@@ -47,6 +47,7 @@ LEVEL0: Final[dict[str, Source]] = {
     "knobs": OWN,
     "waypoint": K,
     "route_point": K,
+    "next_link": K,
     "target_position": H,
     "target_visible": H,
     "target_seen": M,
