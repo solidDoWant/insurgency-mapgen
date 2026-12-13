@@ -136,6 +136,7 @@ from mapgen.sim.confirm import calibration_input, read_genome, read_report
 from mapgen.sim.exploit import ExploitSearch, read_archive
 from mapgen.sim.explosives import ExplosiveTables, build_tables, read_tables, tables_path, write_tables
 from mapgen.sim.human_limits import measure as measure_human_limits
+from mapgen.sim.human_limits import theater_weapon_classes
 from mapgen.sim.inferlinks import inference_enabled
 from mapgen.sim.map import SIM_CACHE_ENV, SimMap, SimMapError, build_sim_map, read_sim_map, sim_cache_dir, write_sim_map
 from mapgen.sim.screen import SCREEN_ROUNDS, ScreenError, SimScreen, read_thresholds, thresholds_from_corpus
@@ -2666,8 +2667,9 @@ def _trace_measure(arguments: argparse.Namespace) -> int:
                 skipped[reason] = skipped.get(reason, 0) + 1
 
     try:
-        result = measure_human_limits(readable())
-    except OSError as error:
+        classes = None if arguments.theater is None else theater_weapon_classes(theater.load_path(arguments.theater))
+        result = measure_human_limits(readable(), theater_classes=classes)
+    except (OSError, theater.TheaterError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
     result["skipped"] = dict(sorted(skipped.items()))
@@ -2743,6 +2745,14 @@ def _add_trace_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPar
         ),
     )
     measure.add_argument("sources", type=Path, nargs="+", help="traces, or folders of traces")
+    measure.add_argument(
+        "--theater",
+        type=Path,
+        help=(
+            "the server's theater (a theater file, or a folder holding default.theater): a weapon the built-in "
+            "tables do not know takes its class from the weapon_class key of its entry"
+        ),
+    )
     measure.set_defaults(handler=_trace_measure)
     status = trace_commands.add_parser(
         "ingest-status",

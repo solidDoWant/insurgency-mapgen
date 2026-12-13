@@ -13,8 +13,9 @@ from typing import Any
 
 import pytest
 
+from mapgen.build.theater import load_path
 from mapgen.cli import main
-from mapgen.sim.human_limits import measure, weapon_class
+from mapgen.sim.human_limits import measure, theater_weapon_classes, weapon_class
 from mapgen_trace.v2 import HumanTrace, parse_v2
 
 ME = "a1b2c3d4e5f60718a1b2c3d4e5f60718"
@@ -544,3 +545,86 @@ def test_the_sample_counts_are_given_per_round_type() -> None:
     result = measure([trace([player(ME, 2, rows)], []), trace([player(ME, 2, rows[:2])], [])])
     (kind,) = result["round_samples"]
     assert result["round_samples"][kind] == {"rounds": 2, "samples": 3, "median_per_round": 1.5}
+
+
+THEATER_TEXT = """"theater"
+{
+	"weapons"
+	{
+		"base_gun"
+		{
+			"IsBase" "1"
+			"weapon_class" "lmg"
+		}
+		"weapon_custom_belt"
+		{
+			"import" "base_gun"
+			"rounds_per_minute" "700"
+		}
+		"weapon_custom_carbine"
+		{
+			"weapon_class" "RIFLE_AUTOMATIC_FIRE"
+		}
+		"weapon_custom_shell"
+		{
+			"weapon_class" "shotgun"
+		}
+		"weapon_custom_odd"
+		{
+			"weapon_class" "mystery"
+		}
+		"weapon_m4a1"
+		{
+			"weapon_class" "shotgun"
+		}
+	}
+}
+"""
+
+
+def test_theater_weapon_classes_follow_each_entry(tmp_path: Path) -> None:
+    (tmp_path / "default.theater").write_text(THEATER_TEXT, encoding="utf-8")
+    classes = theater_weapon_classes(load_path(tmp_path))
+    assert classes == {
+        "weapon_custom_belt": "machine_gun",
+        "weapon_custom_carbine": "rifle",
+        "weapon_custom_shell": "shotgun",
+        "weapon_m4a1": "shotgun",
+    }
+    assert weapon_class("weapon_custom_belt") == "other"
+    assert weapon_class("weapon_custom_belt", classes) == "machine_gun"
+    assert weapon_class("weapon_custom_odd", classes) == "other"
+    assert weapon_class("weapon_m4a1", classes) == "rifle"
+
+
+def test_trace_measure_theater_puts_a_custom_weapon_in_its_class(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "default.theater").write_text(THEATER_TEXT, encoding="utf-8")
+    rows = [sample(0, 0, 0.0, weapon="weapon_custom_belt"), sample(0, 0, 10.0, weapon="weapon_custom_belt")] * 2
+    traces = tmp_path / "traces"
+    traces.mkdir()
+    document = {
+        "schema": "human-trace",
+        "version": 2,
+        "round": "0123456789abcdef0123456789abcdef",
+        "session": "5c0ffee5c0ffee5c5c0ffee5c0ffee5c",
+        "map": "test_map",
+        "mode": "checkpoint",
+        "started_at": "2026-12-04T06:30:00Z",
+        "rate_hz": RATE,
+        "bot_rate_hz": RATE,
+        "round_seconds": 4.0,
+        "stages": 1,
+        "settings": {"tickrate": 64, "theater": {"name": "t", "sha256": "ab" * 32}, "cvars": {}},
+        "players": [player(ME, 2, rows)],
+        "events": [],
+    }
+    with gzip.open(traces / "r.trace.json.gz", "wt") as handle:
+        json.dump(document, handle)
+    assert main(["trace", "measure", str(traces)]) == 0
+    assert "other" in json.loads(capsys.readouterr().out)["measured"]
+    assert main(["trace", "measure", str(traces), "--theater", str(tmp_path / "default.theater")]) == 0
+    measured = json.loads(capsys.readouterr().out)["measured"]
+    assert "machine_gun" in measured
+    assert "other" not in measured

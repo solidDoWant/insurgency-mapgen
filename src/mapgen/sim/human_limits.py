@@ -25,12 +25,13 @@ from __future__ import annotations
 import math
 from array import array
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
 import numpy as np
 
+from mapgen.build.theater import Theater, resolve_imports
 from mapgen.sim.limits import AIM_ERROR_DEG, MIN_REACTION, TURN_RATE
 from mapgen.sim.loadout import ENGAGEMENT_CLASS
 from mapgen.sim.settings import DEFAULT_KNOBS
@@ -93,12 +94,49 @@ EXTRA_CLASS: Final[dict[str, str]] = {
 }
 
 
-def weapon_class(weapon: str) -> str:
+# The class of each value of a theater weapon's `weapon_class` key. The key is read from the server's theater
+# at run time (`--theater`); only the rule from its value to a class is written here.
+THEATER_CLASS: Final[dict[str, str]] = {
+    "rifle_automatic_fire": "rifle",
+    "rifle_controlled_fire": "rifle",
+    "smg": "smg",
+    "lmg": "machine_gun",
+    "sniper_rifle": "sniper",
+    "shotgun": "shotgun",
+    "pistol": "pistol",
+    "melee": "melee",
+    "launcher": "launcher",
+    "grenade_frag": "grenade",
+    "grenade_smoke": "grenade",
+    "grenade_incendiary": "grenade",
+    "grenade_flash": "grenade",
+    "other_explosive": "explosive",
+}
+
+
+def theater_weapon_classes(theater: Theater) -> dict[str, str]:
+    """The engagement class of each weapon of `theater` whose `weapon_class` value `THEATER_CLASS` knows."""
+    out: dict[str, str] = {}
+    section = theater.root.child("weapons")
+    if section is None or section.value is not None:
+        return out
+    for definition in resolve_imports(section):
+        value = (definition.leaf("weapon_class") or "").lower()
+        if value in THEATER_CLASS:
+            out[definition.name.lower()] = THEATER_CLASS[value]
+    return out
+
+
+def weapon_class(weapon: str, theater_classes: Mapping[str, str] | None = None) -> str:
     """The class of a weapon item name: the bots' engagement class, or the class of another carried item.
 
-    "other" for a name in neither table; `measure` lists those names under `weapons`.
+    A name in neither table takes its class from `theater_classes` (`theater_weapon_classes`) when given.
+    "other" for a name in none of them; `measure` lists those names under `weapons`.
     """
-    return ENGAGEMENT_CLASS.get(weapon) or EXTRA_CLASS.get(weapon, "other")
+    known = ENGAGEMENT_CLASS.get(weapon) or EXTRA_CLASS.get(weapon)
+    if known is not None:
+        return known
+    return (theater_classes or {}).get(weapon, "other")
 
 
 def _angle_difference(a: float, b: float) -> float:
@@ -149,12 +187,13 @@ class _Pools:
     """
 
     values: dict[str, dict[str, array[float]]]
+    theater_classes: Mapping[str, str] | None = None
     # Values of each quantity by the item name of the weapon, so the classes can be checked against the names.
     by_weapon: dict[str, dict[str, int]] = field(default_factory=lambda: defaultdict(lambda: defaultdict(int)))
 
     def add(self, weapon: str, name: str, value: float) -> None:
         self.by_weapon[name][weapon] += 1
-        self.values[weapon_class(weapon)][name].append(value)
+        self.values[weapon_class(weapon, self.theater_classes)][name].append(value)
         self.values["all"][name].append(value)
 
 
@@ -320,14 +359,17 @@ def _reaction_times(trace: HumanTrace, visible: Visible, pools: _Pools, counts: 
                         pools.add(life.samples[i].weapon, "reaction_time", answer)
 
 
-def measure(traces: Iterable[HumanTrace], visible: Visible | None = None) -> dict[str, Any]:
+def measure(
+    traces: Iterable[HumanTrace], visible: Visible | None = None, theater_classes: Mapping[str, str] | None = None
+) -> dict[str, Any]:
     """The human limits of `traces`, with the simulator's and the puppet's current values beside them.
 
     `visible(eye, target)` says whether `eye` sees `target` (both points in Hammer units); without it
-    no reaction time is measured. The traces are read one at a time and never held together; the
+    no reaction time is measured. `theater_classes` names the classes of the
+    weapons the tables lack. The traces are read one at a time and never held together; the
     result does not depend on their order, because `_stats` sorts each pool and the counts are sums.
     """
-    pools = _Pools(defaultdict(lambda: defaultdict(lambda: array("d"))))
+    pools = _Pools(defaultdict(lambda: defaultdict(lambda: array("d"))), theater_classes)
     counts: dict[str, int] = defaultdict(int)
     rounds = 0
     per_round: dict[str, list[int]] = defaultdict(list)
