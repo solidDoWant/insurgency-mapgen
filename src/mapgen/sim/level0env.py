@@ -51,6 +51,7 @@ from mapgen.sim import (
     bullet_damage,
     hullfield,
     jaxcache,
+    jaxguns,
     kit_values,
     ladders,
     level0guns,
@@ -147,6 +148,9 @@ def within_reach(position: Any, goal: Any) -> Any:
 # The bot has fallen when it is this far below the route's point of that moment.
 FALL_DEPTH: Final = 96.0
 # Reward terms in the order of `Level0State.weights`. Only the first two are required; the rest default to 0.
+# A tactical reload begun with more than this share of the magazine in the clip is needless: each second of it in
+# sight is charged as a bad gun second.
+NEEDLESS_RELOAD_SHARE: Final = 0.25
 REWARD_TERMS: Final = ("path_error", "hit", "goal", "time", "fall", "exposed", "shot", "bad_reload")
 # An episode is playable when the target is in sight from the scripted route for at least this share of the steps.
 MIN_SIGHT_SHARE: Final = 0.3
@@ -623,6 +627,8 @@ class StepInfo(NamedTuple):
     # 0 once the episode is over) and whether the target is in sight by the hit rule (the area table only).
     fired: Any = None
     hit_sight: Any = None
+    # With a gun (else None): a reload is under way at the end of the step with the target in sight.
+    reloading: Any = None
 
 
 class StepResult(NamedTuple):
@@ -1722,7 +1728,20 @@ def _bad_gun_seconds(state: Level0State, gun: dict[str, Any], reload: Any, befor
     clip emptied by firing is not counted: a bot that keeps hitting a target that does not die must make it."""
     tactical = reload & (before_kind == 0) & (before_clip > 0) & (gun["kind"][0] != 0) & (gun["clip"][0] > 0)
     dry = (before_clip == 0) & (gun["kind"][0] == 0)
-    return jnp.where(tactical, before_clip * state.gun_table.cycle[gun["kit"][0]], 0.0) + jnp.where(dry, state.dt, 0.0)
+    return (
+        jnp.where(tactical, before_clip * state.gun_table.cycle[gun["kit"][0]], 0.0)
+        + jnp.where(dry, state.dt, 0.0)
+        + jnp.where(_needless_reload(state, gun, before_clip), state.dt, 0.0)
+    )
+
+
+def _needless_reload(state: Level0State, gun: dict[str, Any], before_clip: Any) -> Any:
+    """Whether the gun spends this step in a tactical reload that began with more than `NEEDLESS_RELOAD_SHARE` of
+    the magazine in the clip. Rounds in the clip do not change during a tactical reload, so the clip before the step
+    is the clip the reload began with. The rounds a reload throws away are charged once at its start; this adds the
+    seconds the gun cannot fire for it, so that holding reload in sight never beats firing."""
+    full = state.gun_table.magazine[gun["kit"][0]]
+    return (gun["kind"][0] == jaxguns.TACTICAL) & (before_clip > NEEDLESS_RELOAD_SHARE * full)
 
 
 def _after_hits(state: Level0State, hit: Any, landing: Any) -> tuple[Any, Any, Any]:
@@ -1878,6 +1897,7 @@ def _play_step(
             None if target_health is None else (applied.fire if shots is None else shots).astype(jnp.float32),
             (applied.fire if shots is None else shots).astype(jnp.float32),
             in_sight,
+            reloading=None if gun is None else (gun["kind"][0] != 0) & in_sight,
         ),
     )
 
@@ -2573,8 +2593,13 @@ def scripted_policy(obs: Observation, key: jax.Array) -> IntentArrays:
         aim_at=jnp.full(batch, TARGET, jnp.int32),
         fire=fire,
         # With a gun the scripted bot reloads once its own count says the gun is empty.
-        reload=jnp.zeros(batch, jnp.bool_) if obs.ammo_estimate is None else obs.ammo_estimate < 0.5,
+        reload=scripted_reload(obs),
     )
+
+
+def scripted_reload(obs: Observation) -> jax.Array:
+    """The scripted bot's reload request: once its own count says the gun is empty (never without a gun)."""
+    return jnp.zeros(obs.time.shape[0], jnp.bool_) if obs.ammo_estimate is None else obs.ammo_estimate < 0.5
 
 
 def walking_policy(obs: Observation, key: jax.Array) -> IntentArrays:
@@ -2631,12 +2656,15 @@ def sight_scores(info: StepInfo, dt: float) -> dict[str, float]:
 
     `hit_rate_in_sight` is the hits over the counted steps in sight; `hits_per_visible_second` is the hits over
     the seconds of those steps; `sight_share` is the share of counted steps with the target in sight;
-    `fire_rate` is the rounds fired in those steps per second of them (left out when the info has no count)."""
+    `fire_rate` is the rounds fired in those steps per second of them (left out when the info has no count);
+    `reload_share` is the share of those steps with a reload under way (left out without a gun)."""
     counted = np.asarray(info.counted)
     seen = counted & np.asarray(info.in_sight)
     hits = np.asarray(info.hit) & seen
     visible = int(seen.sum())
     fire = {}
+    if info.reloading is not None:
+        fire["reload_share"] = float((np.asarray(info.reloading) & seen).sum() / max(visible, 1))
     if info.fired is not None:
         fire["fire_rate"] = float((np.asarray(info.fired, np.float64) * seen).sum() / max(visible * dt, 1e-9))
     return {
@@ -2706,6 +2734,7 @@ __all__ = [
     "rollout",
     "scores",
     "scripted_policy",
+    "scripted_reload",
     "setup_totals",
     "sight_scores",
     "sight_share",

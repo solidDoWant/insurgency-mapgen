@@ -78,12 +78,14 @@ from mapgen.sim.curriculum import (
     CURRICULUM,
     FIRE_RATE_ALERT_SHARE,
     PLATEAU_RELATIVE,
+    RELOAD_SHARE_ALERT_FACTOR,
     StageDeclaration,
     current_names,
     curriculum_json,
     exam_score,
     fires_too_little,
     noise_band,
+    reloads_too_much,
 )
 from mapgen.sim.heartbeat import Heartbeat, write_bytes_atomic
 from mapgen.sim.jaxcache import compiles_so_far
@@ -104,9 +106,9 @@ STAGES_NAME: Final = "stages.json"
 STAGES_SCHEMA: Final = 1
 EXAMS_NAME: Final = "exams.json"
 EXAMS_SCHEMA: Final = "trainer_exams"
-EXAMS_VERSION: Final = 5
+EXAMS_VERSION: Final = 6
 # The version of a run whose exams also judge each urgency (`mapgen.sim.urgencyexam`).
-EXAMS_URGENCY_VERSION: Final = 6
+EXAMS_URGENCY_VERSION: Final = 7
 CHECKPOINT_DIR: Final = "checkpoints"
 END_STAGE_NAME: Final = "end_stage.json"
 
@@ -557,6 +559,9 @@ class CurriculumTrainer:
         fire_rate = exam_score(exam, "training", "policy", "fire_rate")
         if fire_rate is not None:
             line[EXAM_KEY_PREFIX + "fire_rate"] = round(fire_rate, 6)
+        reload_share = exam_score(exam, "training", "policy", "reload_share")
+        if reload_share is not None:
+            line[EXAM_KEY_PREFIX + "reload_share"] = round(reload_share, 6)
         timing = device_usage()
         # The sample count may be a device array (`add_counts` skips the transfer while it adds); the log line is JSON.
         samples = float(self._samples)
@@ -964,6 +969,7 @@ class CurriculumTrainer:
             exam = {**exam_at_urgencies(env, env.exam, state), "stage": decl.name, "step": step}
             exam["benchmark_flaws"] = decl.benchmark_flaws(exam)
             self._alert_fire_rate(decl, exam, step)
+            self._alert_reloads(decl, exam, step)
         # The record plays the exam again and compiles; it goes before the log line, so the line holds the
         # compiles of its own checkpoint.
         if hasattr(env, "record"):
@@ -990,6 +996,22 @@ class CurriculumTrainer:
             print(
                 f"mapgen: warning: stage {decl.name} step {step}: the policy fires less than "
                 f"{self.fire_rate_alert_share:.0%} of the scripted shooter's rate in sight",
+                file=sys.stderr,
+            )
+
+    @staticmethod
+    def _alert_reloads(decl: StageDeclaration, exam: dict[str, Any], step: int) -> None:
+        """Mark `reloads_too_much` in the exam and warn on stderr when the learner spends far more of its time in
+        sight reloading than the scripted shooter. An exam with no shares to compare gets no mark. It never changes
+        a pass rule."""
+        flag = reloads_too_much(exam)
+        if flag is None:
+            return
+        exam["reloads_too_much"] = flag
+        if flag:
+            print(
+                f"mapgen: warning: stage {decl.name} step {step}: the policy reloads in sight more than "
+                f"{RELOAD_SHARE_ALERT_FACTOR:g} times as often as the scripted shooter",
                 file=sys.stderr,
             )
 
