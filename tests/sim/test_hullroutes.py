@@ -971,3 +971,13 @@ def test_stored_links_name_the_blocked_links_of_a_cut_off_stage_without_a_rebuil
     with caplog.at_level("WARNING", logger="mapgen.sim.hullroutes"):
         with_hull_links(sim, source.mesh, tmp_path)
     assert [r.getMessage() for r in caplog.records if "needs the blocked link" in r.getMessage()] == built
+
+
+def test_passable_links_of_different_lengths_share_one_walk_program() -> None:
+    hullroutes._walk_links.clear_cache()  # type: ignore[attr-defined]
+    grid = _flat_grid(60, 60, wall_column=59)
+    for length in (150.0, 170.0, 190.0, 210.0, 230.0, 250.0):
+        centers = np.array([[100.0, 100.0, 0.0], [100.0 + length, 100.0, 0.0]], np.float32)
+        passed = hullroutes.passable_links(grid, centers, [(0, 1), (1, 0)])
+        assert passed.tolist() == [True, True]
+    assert hullroutes._walk_links._cache_size() == 1  # type: ignore[attr-defined]

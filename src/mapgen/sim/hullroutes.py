@@ -331,7 +331,8 @@ def _strides(starts: npt.NDArray[np.float32], ends: npt.NDArray[np.float32]) -> 
     longest = float(np.linalg.norm((ends - starts)[:, :2], axis=1).max()) if len(starts) else 0.0
     # A walk that slides along a wall or takes part of a stride covers less than a stride per move, so the
     # straight-line count is not enough; a walk that has arrived stays put, so spare strides change nothing.
-    return _SLACK * math.ceil(longest / hullfield.STRIDE) + 2
+    # Rounded up to a power of two, so the walk compiles for few strides however long a map's longest link is.
+    return 1 << (_SLACK * math.ceil(longest / hullfield.STRIDE) + 1).bit_length()
 
 
 # Where a bot may begin a leg: it turns to its next waypoint once it is within `MOVER_REACH` of the last, so
@@ -612,9 +613,9 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh, *, honour_no_hull: bool = Fa
         filling.clear()
 
     for (tx, ty, _, _), members in sorted(tiles.items()):
-        # Strides for the tile's longest link, rounded up to a power of two so the walk compiles for few
-        # shapes; the field reaches past the tile by that length, so every link from the tile lies on it.
-        strides = 1 << (_strides(starts[members], ends[members]) - 1).bit_length()
+        # Strides for the tile's longest link; the field reaches past the tile by that length, so every link
+        # from the tile lies on it.
+        strides = _strides(starts[members], ends[members])
         reach = hullfield.PAD + strides * hullfield.STRIDE
         heights = np.concatenate([starts[members, 2], ends[members, 2]])
         box = np.array([tx * TILE - reach, ty * TILE - reach, (tx + 1) * TILE + reach, (ty + 1) * TILE + reach])
