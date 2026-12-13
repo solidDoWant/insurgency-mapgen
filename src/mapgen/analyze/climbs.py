@@ -15,7 +15,10 @@ trimesh. A patch is listed when all of these hold:
   centre and the four hull-inset corners;
 - no nav area already covers its centre at about its height;
 - its centre lies inside the nav's footprint (plus ``PLAY_MARGIN``) and not more than ``OUTSIDE_DEPTH`` below the
-  lowest nav area, and no kill or teleport volume (``hurt_boxes``) touches the hull standing on it;
+  lowest nav area;
+- most of a grid of standing points on it are not covered by the hull touching a lethal kill or teleport volume
+  (``hurt_boxes``), and most of the points one hull height above it are not outside the BSP's playable world
+  (``outside``: a leaf with no cluster or a solid leaf);
 - no player clip stands over it, or between it and the nav area (the mesh must hold the player clip faces, as
   `load_collision_mesh(..., player_clip=True)` gives). Out-of-bounds volumes are not in the BSP's brushes as such;
   the footprint and hurt-volume rules above drop them.
@@ -26,7 +29,7 @@ ids only.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -59,6 +62,8 @@ MIN_HEIGHT = 1.0
 STEP_HEIGHT = 18.0
 # A ladder's brush matches a nav ladder whose end lies this close to its bounds.
 LADDER_MARGIN = 32.0
+# Standing points per side of the grid that the hurt and outside-the-world rules sample on a top.
+SAMPLE_GRID = 5
 # A surface keeps at most this many nav areas as entries (the lowest rises first).
 MAX_ENTRIES = 4
 # Height above a surface at which the hop to it is tested for player-clip walls: above any ledge a jump clears.
@@ -120,6 +125,31 @@ def _patches(mesh: CollisionMesh) -> list[tuple[NDArray[np.float64], float]]:
 Candidate = tuple[float, float, float, float, float, tuple[tuple[int, float], ...]]
 
 
+def _standing_points(x0: float, y0: float, x1: float, y1: float, z: float) -> NDArray[np.float64]:
+    """A grid of SAMPLE_GRID x SAMPLE_GRID points on a top, a hull half-width in from its edges."""
+    inset = HULL_WIDTH / 2
+    xs = np.linspace(x0 + inset, x1 - inset, SAMPLE_GRID)
+    ys = np.linspace(y0 + inset, y1 - inset, SAMPLE_GRID)
+    gx, gy = np.meshgrid(xs, ys)
+    return np.stack([gx.ravel(), gy.ravel(), np.full(gx.size, z)], axis=1)
+
+
+def _hurt_share(points: NDArray[np.float64], boxes: Sequence[tuple[Vec3, Vec3]]) -> float:
+    """The share of standing points whose hull (footprint and height) touches one of the boxes."""
+    hit = np.zeros(len(points), dtype=np.bool_)
+    half = HULL_WIDTH / 2
+    for lo, hi in boxes:
+        hit |= (
+            (points[:, 0] + half >= lo[0])
+            & (points[:, 0] - half <= hi[0])
+            & (points[:, 1] + half >= lo[1])
+            & (points[:, 1] - half <= hi[1])
+            & (points[:, 2] + HULL_HEIGHT >= lo[2])
+            & (points[:, 2] <= hi[2])
+        )
+    return float(hit.mean())
+
+
 def _hop_segments(
     candidates: Sequence[Candidate],
     ids: NDArray[np.int_],
@@ -164,13 +194,18 @@ def _listed(
 
 
 def reachable_surfaces(
-    mesh: CollisionMesh, nav: NavMesh, hurt_boxes: Sequence[tuple[Vec3, Vec3]] = ()
+    mesh: CollisionMesh,
+    nav: NavMesh,
+    hurt_boxes: Sequence[tuple[Vec3, Vec3]] = (),
+    outside: Callable[[NDArray[np.float64]], NDArray[np.bool_]] | None = None,
 ) -> list[dict[str, Any]]:
     """Standable tops the nav leaves out that a jump from an adjacent nav area reaches. Each has `entries`: the
     nav areas it is reached from (at most ``MAX_ENTRIES``); `nav_area` and `height` are those of the first.
 
-    `hurt_boxes` are the (low, high) corners of the kill and teleport volumes; a top a hull standing on it
-    touches one is left out."""
+    `hurt_boxes` are the (low, high) corners of the kill and teleport volumes; a top where most standing points
+    have a hull touching one is left out. `outside` says for an array of points which lie outside the playable
+    world (``mapgen.geometry.collision.OutsideWorld``); a top whose standing points, one hull height up, are mostly
+    outside is left out."""
     areas = nav.areas
     if not areas:
         return []
@@ -197,10 +232,10 @@ def reachable_surfaces(
             continue
         if not (play_x0 <= cx <= play_x1 and play_y0 <= cy <= play_y1) or z < play_floor:
             continue
-        if any(
-            lo[0] <= x1 and x0 <= hi[0] and lo[1] <= y1 and y0 <= hi[1] and lo[2] <= z + HULL_HEIGHT and z <= hi[2]
-            for lo, hi in hurt_boxes
-        ):
+        samples = _standing_points(x0, y0, x1, y1, z)
+        if _hurt_share(samples, hurt_boxes) > 0.5:
+            continue
+        if outside is not None and outside(samples + np.array([0.0, 0.0, HULL_HEIGHT])).mean() > 0.5:
             continue
         covered = (ax0 <= cx) & (cx <= ax1) & (ay0 <= cy) & (cy <= ay1) & (np.abs(az - z) <= STEP_HEIGHT)
         if covered.any():

@@ -133,3 +133,34 @@ def test_top_whose_centre_is_over_the_margin_outside_the_nav_footprint_is_not_li
     # Nav x 0..100, margin 256: a centre at x 355 is inside, 357 is outside.
     assert len(reachable_surfaces(collision(box((110, 20, 0), (600, 60, 40))), NAV)) == 1
     assert reachable_surfaces(collision(box((110, 20, 0), (604, 60, 40))), NAV) == []
+
+
+def test_small_hurt_volume_does_not_drop_a_large_top() -> None:
+    roof = collision(box((110, 20, 0), (590, 60, 40)))
+    # A brush at the far end touches the hull at only the last column of the 5 x 5 standing points.
+    assert len(reachable_surfaces(roof, NAV, [((580.0, 0.0, 30.0), (600.0, 80.0, 60.0))])) == 1
+    # One over the whole first four columns of points drops it.
+    assert reachable_surfaces(roof, NAV, [((100.0, 0.0, 30.0), (480.0, 80.0, 60.0))]) == []
+
+
+def _outside_x(limit: float):  # type: ignore[no-untyped-def]
+    return lambda pts: np.asarray(pts)[:, 0] > limit
+
+
+def test_top_whose_standing_points_are_mostly_outside_the_world_is_not_listed() -> None:
+    ledge = collision(box((110, 20, 0), (590, 60, 40)))
+    # The grid's x columns are 126, 246, 366, 486, 574: three of five outside is "most".
+    assert reachable_surfaces(ledge, NAV, (), _outside_x(300.0)) == []
+    # Two of five outside is not.
+    assert len(reachable_surfaces(ledge, NAV, (), _outside_x(400.0))) == 1
+
+
+def test_outside_test_asks_for_points_one_hull_height_above_the_top() -> None:
+    seen: list[float] = []
+
+    def outside(pts: np.ndarray) -> np.ndarray:
+        seen.extend(pts[:, 2].tolist())
+        return np.zeros(len(pts), dtype=bool)
+
+    reachable_surfaces(collision(box((110, 20, 0), (150, 60, 40))), NAV, (), outside)
+    assert set(seen) == {112.0}

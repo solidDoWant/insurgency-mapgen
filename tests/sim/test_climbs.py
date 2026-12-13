@@ -11,7 +11,7 @@ import pytest
 
 from mapgen.analyze.climbs import describe_ladder, reachable_surfaces
 from mapgen.analyze.output import dumps
-from mapgen.model.navgraph import JUMP_PENALTY
+from mapgen.model.navgraph import GRAVITY, JUMP_PENALTY
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs
 from mapgen.sim.core import AgentSpec, SimCoreError
 from mapgen.sim.map import (
@@ -155,8 +155,10 @@ def test_surface_link_is_measured_between_the_nearest_edge_points() -> None:
     drop = next(e for e in sim.climb_edges if e.kind == "drop")
     assert jump.distance == pytest.approx(hop, abs=1e-6)
     assert drop.distance == pytest.approx(hop, abs=1e-6)
-    assert jump.seconds < 2.0
-    assert drop.seconds < 2.0
+    # 480 units long: the link also walks half of that at run speed.
+    across = 480 / 2 / RUN_SPEED
+    assert jump.seconds == pytest.approx(hop / RUN_SPEED + across + JUMP_PENALTY)
+    assert drop.seconds == pytest.approx(hop / RUN_SPEED + across + math.sqrt(2 * 40.0 / GRAVITY))
 
 
 def _crossing_seconds(surface_box: Any) -> float:
@@ -175,9 +177,3 @@ def test_crossing_a_large_climb_surface_takes_longer_than_a_small_one() -> None:
     small = _crossing_seconds(box((110, 20, 0), (150, 60, 40)))
     large = _crossing_seconds(box((110, 20, 0), (590, 60, 40)))
     assert large > small + 0.5
-
-
-def test_a_climb_surface_with_one_entry_adds_no_walk_to_its_edges() -> None:
-    sim = with_climbs(_plain(), [], reachable_surfaces(collision(box((110, 20, 0), (590, 60, 40))), NAV))
-    jump = next(e for e in sim.climb_edges if e.kind == "jump")
-    assert jump.seconds == pytest.approx(jump.distance / RUN_SPEED + JUMP_PENALTY)

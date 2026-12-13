@@ -57,7 +57,7 @@ from srctools.vmf import VMF, Entity
 from mapgen.analyze.climbs import MAX_JUMP_HEIGHT, match_nav_ladders, reachable_surfaces
 from mapgen.analyze.doors import crossing_connections, read_items, read_ladders
 from mapgen.analyze.output import dumps
-from mapgen.geometry.collision import BrushPlanes, CollisionMesh, hurt_volumes, load_collision_mesh
+from mapgen.geometry.collision import BrushPlanes, CollisionMesh, OutsideWorld, hurt_volumes, load_collision_mesh
 from mapgen.model.bsp_entities import merge_script_entities, read_bsp_entities
 from mapgen.model.exposure import CROUCH_EYE_HEIGHT
 from mapgen.model.mapscript import read_map_script
@@ -616,9 +616,9 @@ def build_sim_map(
 
     if infer_walk_links if infer_walk_links is not None else inference_enabled():
         lit = with_inferred_walk_links(lit, mesh)
-    return with_climbs(
-        with_reachable_objectives(lit, mesh), ladders, reachable_surfaces(clip_mesh, nav, hurt_volumes(BSP(bsp_path)))
-    )
+    world = BSP(bsp_path)
+    surfaces = reachable_surfaces(clip_mesh, nav, hurt_volumes(world), OutsideWorld(world.vis_tree()))
+    return with_climbs(with_reachable_objectives(lit, mesh), ladders, surfaces)
 
 
 def _finite(values: object, size: int) -> tuple[float, ...] | None:
@@ -714,13 +714,9 @@ def with_climbs(sim: SimMap, ladders: Sequence[Mapping[str, Any]], surfaces: Seq
             gap_y = max(0.0, min(sy) - (y + hy), (y - hy) - max(sy))
             distance = math.sqrt(gap_x**2 + gap_y**2 + (z - start.center[2]) ** 2)
             hop = distance / RUN_SPEED
-            # With several entries the surface is a way across: each leg also walks between its landing point
-            # and the surface's centre, where the simulator places the area. A one-entry surface is a dead end.
-            across = 0.0
-            if len(entries) > 1:
-                lx = min(max(start.center[0], x - hx), x + hx)
-                ly = min(max(start.center[1], y - hy), y + hy)
-                across = math.hypot(x - lx, y - ly) / RUN_SPEED
+            # The simulator places the area at the surface's centre: each link also walks half the surface's longer
+            # side, the way from its edge to the middle, at run speed.
+            across = max(size) / 2 / RUN_SPEED
             edges.append(SimEdge(start.id, area.id, distance, hop + across + JUMP_PENALTY, "jump", stock_bots=False))
             fall = math.sqrt(2 * height / GRAVITY)
             edges.append(SimEdge(area.id, start.id, distance, hop + across + fall, "drop", stock_bots=False))
@@ -1139,7 +1135,7 @@ def _source_stamp_path(target: Path) -> Path:
 
 # Changes with every change to how `build_sim_map` makes a map (its edges, areas, doors), so a map kept by an
 # older build is built again instead of read.
-BUILD_REVISION: Final = "ladders-over-deadly-drops"
+BUILD_REVISION: Final = "climb-surfaces-in-bounds"
 
 
 def source_stamp(bsp_path: Path, models_root: Path | None = None) -> dict[str, str]:
