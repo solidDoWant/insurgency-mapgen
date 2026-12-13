@@ -586,6 +586,7 @@ def test_theater_weapon_classes_follow_each_entry(tmp_path: Path) -> None:
     (tmp_path / "default.theater").write_text(THEATER_TEXT, encoding="utf-8")
     classes = theater_weapon_classes(load_path(tmp_path))
     assert classes == {
+        "base_gun": "machine_gun",
         "weapon_custom_belt": "machine_gun",
         "weapon_custom_carbine": "rifle",
         "weapon_custom_shell": "shotgun",
@@ -636,3 +637,34 @@ def test_weapon_names_match_case_insensitively(tmp_path: Path) -> None:
     assert weapon_class("weapon_M4A1") == "rifle"
     assert weapon_class("weapon_Custom_Belt", classes) == "machine_gun"
     assert weapon_class("weapon_M107") == weapon_class("weapon_m107")
+
+
+def test_theater_weapon_classes_include_base_flagged_weapons(tmp_path: Path) -> None:
+    text = """"theater"
+{
+	"weapons"
+	{
+		"weapon_base"
+		{
+			"IsBase" "1"
+		}
+		"weapon_round_smoke"
+		{
+			"IsBase" "1"
+			"import" "weapon_base"
+			"weapon_class" "sniper_rifle"
+		}
+		"weapon_rocket"
+		{
+			"IsBase" "1"
+			"import" "weapon_base"
+			"weapon_class" "launcher"
+		}
+	}
+}
+"""
+    (tmp_path / "default.theater").write_text(text, encoding="utf-8")
+    assert theater_weapon_classes(load_path(tmp_path)) == {
+        "weapon_round_smoke": "sniper",
+        "weapon_rocket": "launcher",
+    }

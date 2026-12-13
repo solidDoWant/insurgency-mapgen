@@ -120,7 +120,8 @@ def theater_weapon_classes(theater: Theater) -> dict[str, str]:
     section = theater.root.child("weapons")
     if section is None or section.value is not None:
         return out
-    for definition in resolve_imports(section):
+    # An `IsBase` weapon is one no class hands out, but a trace can still name it (an upgrade round, a rocket).
+    for definition in resolve_imports(section, include_base=True):
         value = (definition.leaf("weapon_class") or "").lower()
         if value in THEATER_CLASS:
             out[definition.name.lower()] = THEATER_CLASS[value]
