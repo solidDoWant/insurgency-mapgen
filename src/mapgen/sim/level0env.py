@@ -800,9 +800,10 @@ def episode_centers(state: Level0State) -> jax.Array:
     return jnp.asarray(state.centers[state.map_id])
 
 
-def _area_of(centers: jax.Array, count: jax.Array, point: jax.Array) -> jax.Array:
-    """The index of the area whose centre is nearest `point` in 3D, among the first `count` areas."""
-    distance = jnp.linalg.norm(centers - point, axis=-1)
+def _area_of(centers: jax.Array, count: jax.Array, point: jax.Array, height_weight: float = 1.0) -> jax.Array:
+    """The index of the area whose centre is nearest `point` in 3D, among the first `count` areas. A
+    `height_weight` under 1 scales the height difference down, so the area is found mostly by x and y."""
+    distance = jnp.linalg.norm((centers - point) * jnp.asarray([1.0, 1.0, height_weight]), axis=-1)
     return jnp.argmin(jnp.where(jnp.arange(centers.shape[0]) < count, distance, jnp.inf))
 
 
@@ -2495,6 +2496,12 @@ def ladder_seconds(foot: Any, top: Any) -> tuple[Any, Any, Any]:
     return mount, jnp.abs(top[..., 2] - foot[..., 2]) / LADDER_SPEED, dismount
 
 
+# How much the height of a move point counts when it picks the area a bot heads for at a ladder. A policy
+# sets the height of its move point freely (the walk never reads it), so x and y decide; the height only
+# separates areas stacked over one another.
+HEADING_HEIGHT_WEIGHT: Final = 0.1
+
+
 def climb_ladders(
     state: Level0State, positions: jax.Array, heading: jax.Array, going: jax.Array
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
@@ -2502,10 +2509,11 @@ def climb_ladders(
     their new `climb_link` and `climb_time`.
 
     A bot not on a ladder mounts a ladder link of its area when it is within `LADDER_REACH` of the link's foot (in
-    x and y, and less than a stair step above or below it) and heads (`going`) for a point in the area at the
-    link's other end (`heading`). It then stands at the foot for the mount time, moves straight up or down at
-    `LADDER_SPEED`, stands at the far end for the dismount time, and steps off there: the next step the motor
-    moves it from the far end. The step it steps off counts the time it has been on the ladder."""
+    x and y, and less than a stair step above or below it) and heads (`going`) for a point (`heading`) in the
+    area at the link's other end; the area is found mostly by x and y (`HEADING_HEIGHT_WEIGHT`). It then stands
+    at the foot for the mount time, moves straight up or down at `LADDER_SPEED`, stands at the far end for the
+    dismount time, and steps off there: the next step the motor moves it from the far end. The step it steps off
+    counts the time it has been on the ladder."""
     ends = state.ladder_ends[state.map_id]  # A x D x 2 x 3
     links = state.links[state.map_id]
     degree = links.shape[1]
@@ -2514,7 +2522,7 @@ def climb_ladders(
 
     def one(position: jax.Array, point: jax.Array, wants: jax.Array, link: jax.Array, time: jax.Array) -> Any:
         here = _area_of(centers, count, position)
-        there = _area_of(centers, count, point)
+        there = _area_of(centers, count, point, HEADING_HEIGHT_WEIGHT)
         foot = ends[here, :, 0]
         offset = position - foot
         near = (jnp.linalg.norm(offset[:, :2], axis=-1) <= LADDER_REACH) & (jnp.abs(offset[:, 2]) <= STEP_HEIGHT)
