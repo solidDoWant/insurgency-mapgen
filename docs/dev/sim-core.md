@@ -86,10 +86,10 @@ The JAX core uses 32-bit floats. It keeps times as whole ticks, so the times in 
 
 ## Dropped weapons and grenades
 
-The feature switch `Features.drops` (off by default) turns on world items on the JAX engagement model (`mapgen.sim.jaxdrops`). With it off, no item exists, the pickup intent does nothing and a run gives the same bytes as before. The values are the engine measurements in `docs/design/game-mechanics.md`, "Drops and pickups".
+The feature switch `Features.drops` (off by default) turns on world items on the JAX engagement model (`mapgen.sim.jaxdrops`). With it off, no item exists, the pickup intent does nothing and a run gives the same bytes as before. The values are the engine measurements in `docs/design/game-mechanics.md`, "Drops and pickups". A pickup needs the item within 64 units and inside a cone around the view (`PICKUP_CONE_DEGREES`, a placeholder until the engine measures how far off-aim a use still works); with several items in the cone it takes the one nearest the aim. Walls do not block it yet.
 
 - **Drop.** When an agent dies, its held firearm (with the rounds loaded in it, and no reserve) and its grenades become items at the place where it died.
-- **Pickup.** An agent whose intent has `pickup` set takes the nearest item within 64 units. The game picked up at 64 units and missed at 96 units; nothing between them is measured, so the simulator uses 64. The pickup takes 0.0312 s, during which the gun cannot fire and a reload stops.
+- **Pickup.** An agent whose intent has `pickup` set takes the item within 64 units that it aims at (inside `PICKUP_CONE_DEGREES` of the view, a placeholder); with several, the one nearest the aim. The game picked up at 64 units and missed at 96 units; nothing between them is measured, so the simulator uses 64. The pickup takes 0.0312 s, during which the gun cannot fire and a reload stops.
 - **Firearm.** The picked-up gun goes to slot 0 and the held firearm drops in exchange. The agent gets only the rounds loaded in the gun. Magazines it already carries load into the new gun only when it is the same weapon. The same ammo type is not enough. Other magazines are lost.
 - **Grenade.** A grenade pickup gives one grenade. The held gun stays.
 - **Item life and limit.** The measurement gives only lower bounds: an item stayed more than 120 s, and all 20 drops stayed. The simulator uses them as given. An item never goes away. The caller sets the number of slots (`no_items(capacity)`), at least 20, and a drop that finds no free slot is lost. The simulator invents no lifetime.

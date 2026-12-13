@@ -51,7 +51,8 @@ class Intent:
     asks for a speed in units per second, which level 0 cuts to the game's speed. `aim_at` is an agent
     id and `aim_point` a world point. `primitive` replaces the movement while it runs.
     `reload` asks for a reload; level 0 starts one only when the gun allows it. `pickup` asks to pick up the
-    nearest dropped item in range (`mapgen.sim.jaxdrops`); it does nothing when drops are off. `throw_kind` (one of
+    dropped item in range that the agent is aiming at (`mapgen.sim.jaxdrops`);
+    it does nothing when drops are off. `throw_kind` (one of
     `mapgen.sim.explosive_use.KINDS`) and `throw_area` (a nav area) ask for an explosive of that kind
     on that area; they come together, and level 0 refuses a throw the bot cannot make.
     """
