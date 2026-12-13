@@ -59,6 +59,9 @@ def test_played_rounds_give_each_side_the_guns_of_its_baseline_kits() -> None:
     assert all(not gun.missing() for gun in engage.guns)
 
 
+FAR = 100000.0
+
+
 class _WaveInstantly:
     """A probe that runs before the kill log and, in tick 3, kills agent 0 and has a respawn wave bring it back."""
 
@@ -66,16 +69,19 @@ class _WaveInstantly:
         return "wave-instantly"
 
     def setup(self, batch: Any) -> dict[str, Any]:
-        return {"seen": np.zeros(batch.alive.shape[0], np.int32)}
+        return {"stood": np.zeros((batch.alive.shape[0], 2), np.float32)}
 
     def tick(self, batch: Any, core: Any, own: Any, *, sight: Any, key: Any, tick: Any) -> Any:
         now = tick == 3
-        return {**core, "respawns": core["respawns"].at[0].add(now.astype(jnp.int32))}, own
+        stood = jnp.where(now, core["positions"][0, :2], own["stood"])
+        moved = core["positions"].at[0, 0].add(jnp.where(now, FAR, 0.0))
+        core = {**core, "respawns": core["respawns"].at[0].add(now.astype(jnp.int32)), "positions": moved}
+        return core, {"stood": stood}
 
 
 def test_the_kill_log_counts_a_death_that_a_respawn_wave_undid_in_the_same_tick() -> None:
     sim = load_sim_map(BSP)
-    log = KillLog()
+    log, wave = KillLog(), _WaveInstantly()
     played = play(
         sim,
         lambda agents: scripted_policies(sim, attackers=ATTACK, defenders=DEFEND),
@@ -84,10 +90,15 @@ def test_the_kill_log_counts_a_death_that_a_respawn_wave_undid_in_the_same_tick(
         seed=1,
         rounds=2,
         time_limit=2.0,
-        probes=(_WaveInstantly(), log),
+        probes=(wave, log),
     )
     own = played.own(log)
     for r in range(2):
         count = int(own["count"][r])
         logged = list(zip(own["victim"][r][:count].tolist(), own["tick"][r][:count].tolist(), strict=True))
         assert (0, 3) in logged
+        # The wave moved the victim far away; the log keeps where it stood.
+        xy = own["xy"][r][logged.index((0, 3))]
+        stood = played.own(wave)["stood"][r]
+        assert np.abs(xy - stood).max() < 200.0
+        assert xy[0] < FAR / 2
