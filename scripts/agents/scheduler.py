@@ -1027,7 +1027,10 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
             plan.cleared.append(job.key)  # the planner lifted status:blocked
         pr_seen = snap.prs.get(job.pr) if job.pr else None
         sess = sessions.get(job.key) or {}
-        if (pr_seen and (sess.get("handoff") or {}).get("state") == "pr-ready"
+        # A draft sent back for more work always runs: the send-back is a review comment, which leaves the PR's
+        # head and body (and so its fingerprint) as they were when the worker handed back.
+        if (pr_seen and not job.reason.startswith("sent back")
+                and (sess.get("handoff") or {}).get("state") == "pr-ready"
                 and sess.get("pr_ready") == pr_fingerprint(pr_seen, job.reason)):
             plan.skipped.append((job.key, f"worker already handed back pr-ready on this head and body for "
                                           f"\"{job.reason}\"; planner decides"))

@@ -712,6 +712,17 @@ class SelectTest(unittest.TestCase):
         self.assertEqual([j.key for j in chosen], ["worker:9"])
         self.assertEqual(status["worker:1"], "new-work cap (1 slots)")
 
+    def test_second_send_back_on_an_unchanged_draft_still_runs(self):
+        # The worker handed back pr-ready on this exact head, body and reason; the review then sent it back by
+        # comment only, so the fingerprint is unchanged. The rework must still run.
+        draft = pr(19, 9, draft=True)
+        fp = s.pr_fingerprint(draft, "sent back: rework of PR #19")
+        sessions = {"worker:9": {"role": "issue-worker", "issue": 9, "handoff": {"state": "pr-ready"},
+                                 "pr_ready": fp}}
+        plan = plan_for(snap([issue(9)], [draft]), {"sessions": sessions})
+        self.assertEqual(keys(plan), ["worker:9"])
+        self.assertIn("sent back", plan.jobs[0].reason)
+
     def test_titles_outside_the_lock_regex_do_not_take_it(self):
         # Only matching titles serialize; bug fixes run alongside them and rebase.
         sn = snap([issue(1, "fix(db): a", status="status:in-progress"), issue(2, "feat(db): migration 7")], [])
