@@ -5,8 +5,9 @@ import io
 import json
 import logging
 import os
+import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 from srctools.keyvalues import KeyValError
@@ -138,7 +139,7 @@ from mapgen.sim.human_limits import measure as measure_human_limits
 from mapgen.sim.inferlinks import inference_enabled
 from mapgen.sim.map import SIM_CACHE_ENV, SimMap, SimMapError, build_sim_map, read_sim_map, sim_cache_dir, write_sim_map
 from mapgen.sim.screen import SCREEN_ROUNDS, ScreenError, SimScreen, read_thresholds, thresholds_from_corpus
-from mapgen.sim.trace import TraceError, convert_trace, load_trace
+from mapgen.sim.trace import HumanTrace, TraceError, convert_trace, load_trace
 from mapgen.sim.tracereport import write_report as write_trace_report
 from mapgen.sim.workload import WorkloadError, objective_scenario
 from mapgen.sim.xlaflags import command_buffer_line, set_command_buffers, set_parallel_codegen
@@ -2651,11 +2652,22 @@ def _trace_measure(arguments: argparse.Namespace) -> int:
     files: list[Path] = []
     for path in arguments.sources:
         files.extend(sorted(path.rglob("*.trace.json.gz")) if path.is_dir() else [path])
+    skipped: dict[str, int] = {}
+
+    def readable() -> Iterator[HumanTrace]:
+        for path in files:
+            try:
+                yield load_trace(path)
+            except TraceError as error:
+                reason = re.sub(r"\[\d+\]", "[]", str(error).removeprefix(f"{path}: "))
+                skipped[reason] = skipped.get(reason, 0) + 1
+
     try:
-        result = measure_human_limits(load_trace(path) for path in files)
-    except (TraceError, OSError) as error:
+        result = measure_human_limits(readable())
+    except OSError as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
+    result["skipped"] = dict(sorted(skipped.items()))
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 

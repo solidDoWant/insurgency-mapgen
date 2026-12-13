@@ -593,3 +593,11 @@ def test_trace_without_cache_damage_still_reads() -> None:
     doc = document()
     doc["events"] = [e for e in doc["events"] if e["type"] != "cache_damage"]
     parse(doc)
+
+
+def test_cache_destroyed_accepts_an_empty_weapon() -> None:
+    doc = document()
+    destroyed = next(e for e in doc["events"] if e["type"] == "cache_destroyed")
+    destroyed["weapon"] = ""
+    events = [e for e in parse_trace(doc).events if e.type == "cache_destroyed"]
+    assert [e.weapon for e in events] == [""]
