@@ -84,6 +84,7 @@ def _files(run: Path) -> dict[str, bytes]:
         "peak_memory.json",
         "timing.jsonl",
         "stages.json",
+        "run.json",
     }
     return {
         p.relative_to(run).as_posix(): p.read_bytes()
