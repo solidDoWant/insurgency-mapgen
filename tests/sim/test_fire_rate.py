@@ -78,8 +78,9 @@ def test_no_alert_without_rates_to_compare() -> None:
 class _Shooter:
     """A stage whose exam reports `rate` as the policy's fire rate against a scripted rate of 4."""
 
-    def __init__(self, rate: float) -> None:
+    def __init__(self, rate: float, wander: bool = False) -> None:
         self.rate = rate
+        self.wander = wander
 
     def start(self, checkpoint: bytes | None) -> Any:
         return 0
@@ -92,7 +93,7 @@ class _Shooter:
 
     def exam(self, state: Any) -> dict[str, Any]:
         split = {
-            "policy": {"score": 1.0, "fire_rate": self.rate},
+            "policy": {"score": 1.0, "fire_rate": self.rate * (1 + state) if self.wander else self.rate},
             "scripted": {"score": 0.5, "fire_rate": 4.0},
             "spread": {"score": 0.0},
         }
@@ -103,7 +104,7 @@ def _stage() -> StageDeclaration:
     return StageDeclaration(
         CurriculumStage("shoot"),
         0,
-        (StageMetric("score", "Score", "higher"), StageMetric("fire_rate", "Fire rate", "higher")),
+        (StageMetric("score", "Score", "higher"),),
         (ExamRule("score", "value", 0.5),),
         ("position",),
         step_cap=4,
@@ -150,6 +151,27 @@ def test_the_fire_rate_is_logged_in_the_metrics_lines(tmp_path: Path) -> None:
     rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
     assert rows
     assert {row[EXAM_KEY_PREFIX + "fire_rate"] for row in rows} == {0.5}
+
+
+def test_a_wandering_fire_rate_does_not_change_when_the_stage_plateaus(tmp_path: Path) -> None:
+    results = []
+    for name, wander in (("steady", False), ("wandering", True)):
+        stage = StageDeclaration(
+            CurriculumStage("shoot"),
+            0,
+            (StageMetric("score", "Score", "higher"),),
+            (ExamRule("score", "value", 0.5),),
+            ("position",),
+            plateau_window=3,
+            step_cap=40,
+        )
+        folder = tmp_path / name
+        CurriculumTrainer(folder, {"shoot": _Shooter(2.0, wander)}, stages=(stage,), checkpoint_every=2).run()
+        entry = json.loads((folder / "stages.json").read_text())["stages"]["shoot"]
+        results.append((entry["checkpoints"], entry["plateaued"], entry["result"]))
+    assert results[0] == results[1]
+    assert results[0][1] is True
+    assert len(results[0][0]) < 20  # it ended on the plateau, not at the cap
 
 
 def test_same_inputs_give_the_same_bytes(tmp_path: Path) -> None:

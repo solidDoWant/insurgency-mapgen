@@ -104,9 +104,9 @@ STAGES_NAME: Final = "stages.json"
 STAGES_SCHEMA: Final = 1
 EXAMS_NAME: Final = "exams.json"
 EXAMS_SCHEMA: Final = "trainer_exams"
-EXAMS_VERSION: Final = 4
+EXAMS_VERSION: Final = 5
 # The version of a run whose exams also judge each urgency (`mapgen.sim.urgencyexam`).
-EXAMS_URGENCY_VERSION: Final = 5
+EXAMS_URGENCY_VERSION: Final = 6
 CHECKPOINT_DIR: Final = "checkpoints"
 END_STAGE_NAME: Final = "end_stage.json"
 
@@ -553,6 +553,10 @@ class CurriculumTrainer:
             score = exam_score(exam, "training", "policy", metric.key)
             if score is not None:
                 line[EXAM_KEY_PREFIX + metric.key] = round(score, 6)
+        # The fire rate is no declared metric (the plateau test reads every declared one), so it is added here.
+        fire_rate = exam_score(exam, "training", "policy", "fire_rate")
+        if fire_rate is not None:
+            line[EXAM_KEY_PREFIX + "fire_rate"] = round(fire_rate, 6)
         timing = device_usage()
         # The sample count may be a device array (`add_counts` skips the transfer while it adds); the log line is JSON.
         samples = float(self._samples)

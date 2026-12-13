@@ -508,9 +508,6 @@ _SIGHT_HIT_RATE: Final = StageMetric("hit_rate_in_sight", "Hit rate in sight", "
 _SIGHT_HIT_RULE: Final = ExamRule("hit_rate_in_sight", "scripted", 0.0)
 _REJECTED: Final = StageMetric("setups_rejected", "Setups rejected", "lower")
 _RETURN: Final = StageMetric("return", "Return", "higher")
-# Rounds fired per second of the steps with the target in sight. It is logged and compared with the scripted
-# shooter's (`fires_too_little`); no pass rule reads it.
-_FIRE_RATE: Final = StageMetric("fire_rate", "Fire rate in sight", "higher", " /s")
 _PATH_RULE: Final = ExamRule("path_error", "scripted", 0.0)
 # Reaching the goal at the end of the route: the bot must arrive as the scripted controller does, in every range
 # bucket the exam has episodes for (a bucket with none is left out). A path error alone cannot show a bot that
@@ -654,7 +651,6 @@ LEVEL0_AIM: Final = _level0(
         *_REACH_METRICS,
         _AIM_ON_TARGET,
         _AIM_LEAD,
-        _FIRE_RATE,
         _RETURN,
     ),
     (*_AIM_RULES, _RETURN_RULE),
@@ -670,7 +666,7 @@ _RELOAD_RULE: Final = ExamRule("bad_reload_seconds", "scripted", 0.0)
 LEVEL0_MOVE_AND_SHOOT: Final = _level0(
     "level0-3-move-and-shoot",
     LEVEL0_AIM.name,
-    (_PATH_ERROR, *_REACH_METRICS, _HIT_RATE, _SIGHT_HIT_RATE, _FIRE_RATE, _RELOAD_TIMING, _REJECTED, _RETURN),
+    (_PATH_ERROR, *_REACH_METRICS, _HIT_RATE, _SIGHT_HIT_RATE, _RELOAD_TIMING, _REJECTED, _RETURN),
     (_PATH_RULE, *_REACH_RULES, _SIGHT_HIT_RULE, _RELOAD_RULE, _RETURN_RULE),
     ("position", "aim", "target"),
     main_metric="hit_rate_in_sight",
@@ -702,7 +698,7 @@ _POSITIONAL_RULES: Final = tuple(
 LEVEL0_POSITIONAL: Final = _level0(
     "level0-4-positional-primitives",
     LEVEL0_MOVE_AND_SHOOT.name,
-    (*_POSITIONAL_METRICS, _FIRE_RATE, _RETURN),
+    (*_POSITIONAL_METRICS, _RETURN),
     (*_POSITIONAL_RULES, _RETURN_RULE),
     ("position", "aim", "target"),
     main_metric="hit_rate_in_sight_peek",
