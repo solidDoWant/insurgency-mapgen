@@ -124,8 +124,9 @@ def peekable(state: Level0State) -> jax.Array:
     return result
 
 
-# Episodes whose nav ground `standing` reads at a time.
-NAV_GROUP: Final = 32
+# Episodes whose nav ground `standing` reads at a time: each holds a points x areas x links table (256 x 256 x 21 x
+# 2 on the biggest maps, about 10 MiB per episode per copy), so a group of 8 keeps the draw at a few hundred MB.
+NAV_GROUP: Final = 8
 
 
 def standing(state: Level0State, points: jax.Array) -> jax.Array:
