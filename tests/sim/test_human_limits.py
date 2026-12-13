@@ -205,7 +205,7 @@ def test_measurement_is_deterministic_and_carries_the_schema_version() -> None:
     first = json.dumps(measure(traces, seen_inside_four_hundred), sort_keys=True)
     second = json.dumps(measure(list(reversed(traces)), seen_inside_four_hundred), sort_keys=True)
     assert first == second
-    assert json.loads(first)["schema_version"] == 4
+    assert json.loads(first)["schema_version"] == 5
 
 
 def test_measure_reads_one_trace_at_a_time() -> None:
@@ -734,6 +734,20 @@ def test_the_miss_is_banded_by_the_range() -> None:
     assert result["measured"]["rifle"]["shot_side_c10_mid"]["p50"] == pytest.approx(40.0, abs=1e-3)
     far = measure([miss_trace([(FOE, 3, 1500, 40)])])
     assert far["measured"]["rifle"]["shot_side_c10_far"]["n"] == 1
+
+
+def test_the_far_band_is_reported_with_the_sight_range_as_its_limit() -> None:
+    result = measure([miss_trace([(FOE, 3, 1500, 40)])])
+    assert result["method"]["miss_bands"] == {"near": 500.0, "mid": 1000.0, "far": 2000.0}
+
+
+def test_a_shot_with_its_only_enemy_outside_every_cone_gives_no_miss() -> None:
+    # 300 ahead and 300 to the side is 45 degrees off: outside the widest (40 degree) cone.
+    result = measure([miss_trace([(FOE, 3, 300, 300)])])
+    assert result["shots_without_target"] == 1
+    assert result["shots_measured"] == 0
+    pools = result["measured"].get("rifle", {})
+    assert not [name for name in pools if name.startswith(("shot_side_", "shot_up_"))]
 
 
 def test_shots_that_hit_are_also_given_apart() -> None:
