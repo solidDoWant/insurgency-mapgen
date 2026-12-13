@@ -98,7 +98,7 @@ def test_a_teammate_out_of_contact_changes_no_observed_field() -> None:
     assert channels(moved) == channels(plain)
 
 
-def test_the_level1_observation_has_no_enemy_count_and_a_dead_enemy_moves_no_callout() -> None:
+def test_a_dead_enemy_moves_no_callout_and_the_enemy_count_is_absent_with_team_counts_off() -> None:
     plain, changed = _env(1), _env(1)
     alive = np.array(changed.batch.state["alive"])
     alive[:, 3] = False
@@ -106,7 +106,7 @@ def test_the_level1_observation_has_no_enemy_count_and_a_dead_enemy_moves_no_cal
     for env in (plain, changed):
         for _ in range(8):
             env.step(None)
-    assert not any("enemies" in f for f in changed.observation()._fields)
+    assert changed.observation().enemy_alive_count is None
     assert _team_view(changed)["ally_position"] == _team_view(plain)["ally_position"]  # no count leaks into a callout
 
 
