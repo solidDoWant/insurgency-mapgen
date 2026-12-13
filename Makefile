@@ -5,6 +5,10 @@ SHELL = /usr/bin/env bash -o pipefail
 # fails when uv.lock is out of date with pyproject.toml instead of rewriting it).
 UV_RUN := uv run --locked
 
+# pytest cuts its `FAILED` summary lines to the terminal width; a wide one keeps every node ID whole
+# for the master guard, which reads them.
+export COLUMNS ?= 400
+
 # pytest worker processes. 4 suits the agents' VM, where agents share the CPUs;
 # CI sets 4 for each of its two test stages.
 PYTEST_WORKERS ?= 4
