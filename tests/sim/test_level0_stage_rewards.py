@@ -191,15 +191,13 @@ def test_the_aim_stage_weights_charge_every_round_that_does_not_hit(tmp_path: Pa
     assert np.isclose(total, expected, rtol=1e-5)
 
 
-def _never_reload(obs: Observation, key: jax.Array) -> object:
-    # Fires every step: the scripted reference waits for its aim punch to settle and would not empty the clip.
-    return scripted_policy(obs, key)._replace(
-        fire=jnp.ones(obs.time.shape[0], jnp.bool_), reload=jnp.zeros(obs.time.shape[0], jnp.bool_)
-    )
+def _always_reload(obs: Observation, key: jax.Array) -> object:
+    # Asks for a reload every step, so reloads begin with rounds in the clip. (A gun that runs dry reloads on its
+    # own and is not charged, so emptying the clip would give no bad step.)
+    return scripted_policy(obs, key)._replace(reload=jnp.ones(obs.time.shape[0], jnp.bool_))
 
 
 def test_each_badly_timed_gun_step_costs_the_bad_reload_weight() -> None:
-    # Long enough to empty the clip with the target in sight and keep firing it empty.
     config = replace(
         SMALL,
         episode_seconds=6.0,
@@ -207,10 +205,14 @@ def test_each_badly_timed_gun_step_costs_the_bad_reload_weight() -> None:
         min_sight_share=MIN_SIGHT_SHARE,
         reward_weights={"path_error": 0.0, "hit": 0.0, "bad_reload": 0.5},
     )
-    played = rollout(jax.random.key(4), config, _never_reload)  # type: ignore[arg-type]
-    bad = np.asarray(played.info.bad_reload, np.float32).sum()
-    assert bad > 0
-    assert np.isclose(float(np.asarray(played.rewards).sum()), -0.5 * bad, rtol=1e-5)
+    played = rollout(jax.random.key(4), config, _always_reload)  # type: ignore[arg-type]
+    halved = replace(config, reward_weights={"path_error": 0.0, "hit": 0.0, "bad_reload": 0.25})
+    half = rollout(jax.random.key(4), halved, _always_reload)  # type: ignore[arg-type]
+    assert np.asarray(played.info.bad_reload, np.float32).sum() > 0
+    # The reward is only the bad gun charge, so it follows the weight; a needless reload's extra seconds are in it.
+    full_sum = float(np.asarray(played.rewards).sum())
+    assert full_sum < 0
+    assert np.isclose(full_sum, 2.0 * float(np.asarray(half.rewards).sum()), rtol=1e-5)
 
 
 GOAL = replace(SMALL, episode_seconds=4.0, reward_weights={"path_error": 0.0, "hit": 0.0, "goal": 1.0, "time": 0.5})
