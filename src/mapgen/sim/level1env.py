@@ -709,6 +709,8 @@ class Level1Env:
         self._ticks = max(1, round(DECISION_STEP / TICK))
         self._players = np.flatnonzero(self.batch.team == LEARNER_TEAM)
         self._history: list[_Snapshot] = []
+        # R x P: how often each player has died since the env began, also when a respawn followed.
+        self.death_counts = np.zeros(np.asarray(self.batch.state["alive"]).shape, np.int32)
         self._record()
         # The events each team's players notice of the other team's.
         self._events = {
@@ -1277,6 +1279,7 @@ class Level1Env:
             died |= self._notice(before)
             self._credit_tick(credit, kills, mates)
         self._record()
+        self.death_counts += died
         mine = self.batch.team == report
         players = self._players if report == LEARNER_TEAM else np.flatnonzero(mine)
         learner_died = died[:, players]

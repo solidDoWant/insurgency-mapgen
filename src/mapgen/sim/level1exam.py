@@ -66,7 +66,7 @@ from mapgen.sim.map import SimMap
 from mapgen.sim.settings import SETTING_RANGES, GameSettings, Level0Knobs
 
 SCHEMA_NAME: Final = "level1_exam"
-SCHEMA_VERSION: Final = 4
+SCHEMA_VERSION: Final = 5
 RESULTS_NAME: Final = "level1_exam.json"
 EXAM_SEED: Final = 20261
 WARM_START_NAME: Final = "warm_start"
@@ -241,8 +241,8 @@ class Outcome:
                 done.append(goal_done(task.kind, task.area, ids, alive, mask))
         mine_done, other_done = done
         score = np.where(mine_done & ~other_done, 1.0, np.where(other_done & ~mine_done, 0.0, 0.5))
-        dead = ~alive
-        return score, dead[:, ~mine].sum(axis=1).astype(np.float64), dead[:, mine].sum(axis=1).astype(np.float64)
+        deaths = self.env.death_counts
+        return score, deaths[:, ~mine].sum(axis=1).astype(np.float64), deaths[:, mine].sum(axis=1).astype(np.float64)
 
 
 def play_group(  # noqa: PLR0917

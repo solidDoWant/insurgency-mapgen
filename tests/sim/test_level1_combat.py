@@ -29,6 +29,7 @@ from mapgen.sim.level1env import (
     Level1Episode,
     sample_episode,
 )
+from mapgen.sim.level1exam import Outcome, Task
 from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.settings import ROUND_SERVER, Concealment, HealthNoise, PositionNoise
 from mapgen.sim.teamchannels import CHANNELS
@@ -621,3 +622,17 @@ def test_a_death_that_a_wave_undoes_in_the_same_step_is_still_a_death() -> None:
     assert (info.deaths == 1).all()
     assert (info.taken[:, 0] == 100.0).all()
     assert (info.kills == 0).all()
+
+
+def test_the_group_score_counts_a_death_that_a_wave_brought_back() -> None:
+    env = _env(
+        RESPAWNS, episode=_episode(wave_dpr_attackers=0.2, wave_dpr_attackers_finale=0.2, wave_count_attackers=5)
+    )
+    victim = int(np.flatnonzero(env.batch.team == LEARNER_TEAM)[0])
+    _kill_learner_in_engagement(env, victim)
+    outcome = Outcome(env, Task("hold", 0), Task("hold", 0))
+    env.step(None)
+    assert np.asarray(env.batch.state["alive"])[:, victim].all()
+    _, kills, deaths = outcome.scores()
+    assert deaths.tolist() == [1.0, 1.0, 1.0]
+    assert kills.tolist() == [0.0, 0.0, 0.0]
