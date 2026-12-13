@@ -66,7 +66,7 @@ from mapgen.sim.settings import HUMAN_LIMITS_VERSION_OFFSET
 from mapgen.sim.target_styles import STYLES
 
 SCHEMA_NAME: Final = "aim_exam"
-SCHEMA_VERSION: Final = 7
+SCHEMA_VERSION: Final = 6
 RESULTS_NAME: Final = "aim_exam.json"
 KINDS: Final = AIM_KINDS
 EXAM_SEED: Final = 20262
@@ -274,6 +274,7 @@ class ViewTrace(NamedTuple):
     # The simulator's own decision for the step: the round fired was on target and the target was in sight. None
     # when not recorded.
     hit: Any = None
+    sight: Any = None  # the bot's eye sees the target at the end of the step (what a hit needs); None when not recorded
 
 
 def _view(state: Level0State, info: Any, fire: Any) -> ViewTrace:
@@ -287,6 +288,7 @@ def _view(state: Level0State, info: Any, fire: Any) -> ViewTrace:
         info.counted,
         fire,
         info.hit,
+        info.in_sight,
     )
 
 
@@ -372,9 +374,9 @@ def fire_on_target(trace: ViewTrace) -> float | None:
     bot held the trigger, after its reaction time and with the target in sight, the steps with a hit. The
     decision is the simulator's (the view before the step's recoil, the target's aim error and the bullets'
     offset), so this cannot drift from it. None when there is no such step."""
-    if trace.fire is None or trace.hit is None:
+    if trace.fire is None or trace.hit is None or trace.sight is None:
         return None
-    chosen = np.asarray(trace.fire) & np.asarray(trace.in_sight) & np.asarray(trace.counted)
+    chosen = np.asarray(trace.fire) & np.asarray(trace.sight) & np.asarray(trace.counted)
     if not chosen.any():
         return None
     return float(np.asarray(trace.hit)[chosen].mean())

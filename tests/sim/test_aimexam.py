@@ -308,7 +308,7 @@ def test_the_lead_is_an_observation_and_the_shots_on_target_are_a_rule_within_no
 
 
 def _shots_trace(
-    hits: list[bool], *, fire: bool = True, in_sight: bool = True, counted: bool = True
+    hits: list[bool], *, fire: bool = True, in_sight: bool = True, exposed: bool = True, counted: bool = True
 ) -> aimexam.ViewTrace:
     """One episode with a step for each entry of `hits`: the simulator's decision for each shot."""
     steps = len(hits)
@@ -317,10 +317,11 @@ def _shots_trace(
         np.zeros((steps, 1)),
         np.zeros((steps, 1, 3)),
         np.zeros((steps, 1, 3)),
-        np.full((steps, 1), in_sight),
+        np.full((steps, 1), exposed),
         np.full((steps, 1), counted),
         np.full((steps, 1), fire),
         np.asarray(hits)[:, None],
+        np.full((steps, 1), in_sight),
     )
 
 
@@ -334,18 +335,30 @@ def test_only_steps_with_the_trigger_held_and_the_target_in_sight_count_as_shots
     assert aimexam.fire_on_target(_shots_trace([True], fire=False)) is None
     assert aimexam.fire_on_target(_shots_trace([True], in_sight=False)) is None
     assert aimexam.fire_on_target(_shots_trace([True], counted=False)) is None
+    # The target seeing the bot is not the bot seeing the target.
+    assert aimexam.fire_on_target(_shots_trace([True], exposed=False)) == 1.0
     assert aimexam.fire_on_target(_shots_trace([True])._replace(fire=None)) is None
     assert aimexam.fire_on_target(_shots_trace([True])._replace(hit=None)) is None
 
 
-def test_a_played_episode_counts_the_shots_the_simulator_scored_as_hits() -> None:
+def test_shots_on_target_are_at_least_the_hits_over_the_rounds_fired_in_sight_in_every_episode() -> None:
     config = replace(_training(), batch=4)
-    kinds = jnp.full(4, aimexam.KINDS.index("moving"), jnp.int32)
-    played, trace = aimexam.rollout_with_views(jax.random.key(0), config, scripted_policy, kinds)
-    chosen = np.asarray(trace.fire) & np.asarray(played.info.in_sight) & np.asarray(played.info.counted)
-    sim_hits = np.asarray(played.info.hit) & np.asarray(played.info.counted) & np.asarray(trace.fire)
-    assert chosen.sum() > 0
-    assert aimexam.fire_on_target(trace) == pytest.approx(sim_hits[chosen].sum() / chosen.sum())
+    for kind in ("moving", "static"):
+        kinds = jnp.full(4, aimexam.KINDS.index(kind), jnp.int32)
+        played, trace = aimexam.rollout_with_views(jax.random.key(0), config, scripted_policy, kinds)
+        info = played.info
+        counted = np.asarray(info.counted)
+        rounds = (np.asarray(info.fired) > 0) & np.asarray(info.in_sight) & counted
+        hits = np.asarray(info.hit) & counted
+        assert rounds.sum() > 0
+        for e in range(4):
+            one = jax.tree.map(lambda a, e=e: a[:, e : e + 1], trace)
+            share = aimexam.fire_on_target(one)
+            if rounds[:, e].sum() == 0:
+                assert share is None
+            else:
+                assert share is not None
+                assert share >= hits[:, e].sum() / rounds[:, e].sum() - 1e-9
 
 
 @pytest.mark.xdist_group("aimexam_stage")

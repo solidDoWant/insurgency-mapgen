@@ -50,7 +50,7 @@ def main() -> None:
         counted = np.asarray(info.counted)
         in_sight = np.asarray(info.in_sight)
         fired = np.asarray(info.fired) > 0
-        chosen = np.asarray(trace.fire)[:-1] & in_sight[:-1] & counted[:-1]
+        chosen = np.asarray(trace.fire) & in_sight & counted
         hit = np.asarray(info.hit)
         episodes = []
         for e in range(args.episodes):
