@@ -38,6 +38,7 @@ import numpy as np
 import optax
 
 from mapgen.analyze.output import dumps
+from mapgen.sim import fingerprint
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.elo import BENCHMARK_NAME
 from mapgen.sim.explosives import ExplosiveTables
@@ -824,7 +825,9 @@ class _Trainer:
         )
         self.updates += 1
         if self.run_dir is not None:
-            save_params(self.run_dir / CHECKPOINT_DIR / f"level1-{self.updates:05d}{CHECKPOINT_SUFFIX}", self.params)
+            path = self.run_dir / CHECKPOINT_DIR / f"level1-{self.updates:05d}{CHECKPOINT_SUFFIX}"
+            save_params(path, self.params)
+            fingerprint.write_sidecar(path, fingerprint.level1_fingerprint())
 
 
 @dataclass(frozen=True)

@@ -84,6 +84,7 @@ from mapgen.report.episode_schema import LIGHT_SCHEMA
 from mapgen.sim import (
     bullet_damage,
     episode_record,
+    fingerprint,
     level0env,
     level0loadout,
     level0tables,
@@ -1930,6 +1931,7 @@ class Trainer:
         temporary = path.with_suffix(".tmp")
         temporary.write_bytes(data)
         temporary.replace(path)
+        fingerprint.write_sidecar(path, fingerprint.level0_fingerprint())
 
     def _load(self, path: Path) -> _State:
         try:

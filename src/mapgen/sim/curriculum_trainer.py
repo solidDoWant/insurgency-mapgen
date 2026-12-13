@@ -73,7 +73,7 @@ from typing import Any, Final, Protocol
 
 from mapgen.analyze.output import dumps
 from mapgen.memory import device_memory_stats, process_memory_bytes
-from mapgen.sim import aimexam, level0env, positionalexam, setuptiming
+from mapgen.sim import aimexam, fingerprint, level0env, positionalexam, setuptiming
 from mapgen.sim.curriculum import (
     CURRICULUM,
     FIRE_RATE_ALERT_SHARE,
@@ -664,6 +664,7 @@ class CurriculumTrainer:
         temporary = path.with_suffix(".tmp")
         temporary.write_bytes(env.save(state))
         temporary.replace(path)
+        fingerprint.write_sidecar(path, fingerprint.level0_fingerprint())
 
     def _advance(
         self, decl: StageDeclaration, env: StageEnvironment, state: Any, step: int, local: int

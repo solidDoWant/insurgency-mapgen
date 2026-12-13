@@ -148,6 +148,18 @@ Level 0 under level 1 is the level-0 checkpoint that passed its exams. Level 0 i
 
 Fine-tuning is not needed now. The level-1 exam measures how well level 0 carries out the intents in the level-1 scenarios (the "intent error" metric below). If that error is over the level-0 exam's own limits, the fix is a new level-0 stage run on the level-1 regions. It is not a joint fine-tune.
 
+### When the frozen level 0 goes stale
+
+Each level-0 checkpoint has a fingerprint file beside it (`step-N.fingerprint.json`, from `mapgen.sim.fingerprint`). The fingerprint lists the layout of the network (observation, rays, order interface, action heads) and the version of each simulator model that level 0 depends on (movement, gun, recoil, turn and aim limits, aim model, hit model, ladders, weapon lowering and the level-0 exam rules). `compare` checks it against the current code and gives one of three answers:
+
+| Change | Answer |
+|---|---|
+| A layout field differs | Retrain. The old checkpoint cannot be used, and the answer names the field. |
+| Only model versions differ | Run the level-0 exams on the existing checkpoint. Keep it if it passes. If it fails, fine-tune from it. Retrain from scratch only if the fine-tune fails. |
+| Nothing else (maps, level-1 or level-2 code, dashboards) | Nothing. |
+
+When you change a model, bump its version in `mapgen/sim/model_versions.py`. A test fails if the source of a model changes and its version does not.
+
 ### Observation
 
 The observation of one bot at one decision step has fixed-size parts. Positions are relative to the bot and divided by 128 units, the spacing that the level-0 trainer uses.

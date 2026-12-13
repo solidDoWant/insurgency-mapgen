@@ -1,0 +1,22 @@
+{
+  "gun": {
+    "sha256": "5e84cdcb26bc3e375649616ad7151bd218a6a3d78759f724b790cdf1a2a86169",
+    "version": 1
+  },
+  "hit_model": {
+    "sha256": "634c2a5815d909578a05eab234da58e7a627f052d0ef6b3a8d01acccb9355b22",
+    "version": 1
+  },
+  "ladders": {
+    "sha256": "09e99a8c119fabd1bdd5ed8d898c5ea7586ca262a4702299f58346661184d474",
+    "version": 1
+  },
+  "movement": {
+    "sha256": "1ac8165fad4e828e9bdbfe6ec926fd46ae6308a553f5bbd1c991d3e7c4c09d62",
+    "version": 1
+  },
+  "recoil": {
+    "sha256": "93c0140a9442162e248c7212732fe72a0db1331a6f471166d7184fb6f6709852",
+    "version": 1
+  }
+}
