@@ -1135,7 +1135,7 @@ def _source_stamp_path(target: Path) -> Path:
 
 # Changes with every change to how `build_sim_map` makes a map (its edges, areas, doors), so a map kept by an
 # older build is built again instead of read.
-BUILD_REVISION: Final = "climb-surfaces-in-bounds"
+BUILD_REVISION: Final = "climb-surfaces-on-faces"
 
 
 def source_stamp(bsp_path: Path, models_root: Path | None = None) -> dict[str, str]:

@@ -8,7 +8,14 @@ from dataclasses import replace
 import numpy as np
 import trimesh
 
-from mapgen.analyze.climbs import describe_ladder, match_nav_ladders, reachable_surfaces
+from mapgen.analyze.climbs import (
+    MAX_SAMPLES,
+    SAMPLE_SPACING,
+    _standing_points,
+    describe_ladder,
+    match_nav_ladders,
+    reachable_surfaces,
+)
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.nav import NavLadder, NavMesh
 from tests.analyze.test_doors import area, mesh
@@ -137,7 +144,7 @@ def test_top_whose_centre_is_over_the_margin_outside_the_nav_footprint_is_not_li
 
 def test_small_hurt_volume_does_not_drop_a_large_top() -> None:
     roof = collision(box((110, 20, 0), (590, 60, 40)))
-    # A brush at the far end touches the hull at only the last column of the 5 x 5 standing points.
+    # A brush at the far end touches the hull at only the last column of the standing points (columns 256 apart).
     assert len(reachable_surfaces(roof, NAV, [((580.0, 0.0, 30.0), (600.0, 80.0, 60.0))])) == 1
     # One over the whole first four columns of points drops it.
     assert reachable_surfaces(roof, NAV, [((100.0, 0.0, 30.0), (480.0, 80.0, 60.0))]) == []
@@ -164,3 +171,69 @@ def test_outside_test_asks_for_points_one_hull_height_above_the_top() -> None:
 
     reachable_surfaces(collision(box((110, 20, 0), (150, 60, 40))), NAV, (), outside)
     assert set(seen) == {112.0}
+
+
+def _l_shaped_top() -> CollisionMesh:
+    """One flat patch at z 40: an arm x 110..590, y 20..60 and a leg x 110..150, y 60..300."""
+    corners = [(110, 20), (590, 20), (590, 60), (150, 60), (150, 300), (110, 300)]
+    vertices = np.array([(x, y, 40.0) for x, y in corners])
+    # The L is star-shaped from its first corner, so a fan from it covers the L exactly.
+    faces = np.array([[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 5]])
+    return CollisionMesh(vertices, faces)
+
+
+def test_hurt_volume_over_the_notch_of_an_l_shaped_top_does_not_drop_it() -> None:
+    top = _l_shaped_top()
+    over_notch = [((160.0, 70.0, 30.0), (600.0, 310.0, 60.0))]
+    assert len(reachable_surfaces(top, NAV, over_notch)) == 1
+    # A volume over the arm's own faces still drops it.
+    assert reachable_surfaces(top, NAV, [((100.0, 0.0, 30.0), (600.0, 310.0, 60.0))]) == []
+
+
+def test_outside_test_is_asked_only_about_points_on_the_faces_of_an_l_shaped_top() -> None:
+    top = _l_shaped_top()
+    seen: list[tuple[float, float]] = []
+
+    def outside(pts: np.ndarray) -> np.ndarray:
+        seen.extend((float(x), float(y)) for x, y, _ in pts)
+        return np.zeros(len(pts), dtype=bool)
+
+    reachable_surfaces(top, NAV, (), outside)
+    assert seen
+    assert all(y <= 60.0 or x <= 150.0 for x, y in seen)
+
+
+def test_l_shaped_top_with_a_wall_over_the_notch_corner_is_still_listed() -> None:
+    wall = box((160, 70, 41), (600, 310, 200))
+    assert len(reachable_surfaces(_with_extra(_l_shaped_top(), wall), NAV)) == 1
+
+
+def test_top_under_a_clip_roof_over_most_of_its_faces_is_not_listed() -> None:
+    top = box((110, 20, 0), (590, 60, 40))
+    roof = box((110, 20, 41), (400, 60, 60))
+    assert reachable_surfaces(collision(top, roof), NAV) == []
+    small_roof = box((110, 20, 41), (200, 60, 60))
+    assert len(reachable_surfaces(collision(top, small_roof), NAV)) == 1
+
+
+def _with_extra(mesh_: CollisionMesh, extra: trimesh.Trimesh) -> CollisionMesh:
+    faces = np.concatenate([mesh_.faces, extra.faces + len(mesh_.vertices)])
+    return CollisionMesh(np.concatenate([mesh_.vertices, extra.vertices]), faces)
+
+
+def test_long_top_has_standing_points_closer_than_the_spacing_and_never_more_than_the_cap() -> None:
+    tri = np.array(
+        [[(0, 0, 40), (4000, 0, 40), (4000, 4000, 40)], [(0, 0, 40), (4000, 4000, 40), (0, 4000, 40)]], float
+    )
+    points = _standing_points(0, 0, 4000, 4000, 40.0, triangles=tri)
+    xs = np.unique(points[:, 0])
+    assert np.diff(xs).max() < SAMPLE_SPACING
+    assert len(points) <= MAX_SAMPLES
+    huge = _standing_points(0, 0, 40000, 40000, 40.0, triangles=tri * 10)
+    assert 0 < len(huge) <= MAX_SAMPLES
+
+
+def test_thin_diagonal_top_with_no_grid_point_on_it_gets_its_face_centroids() -> None:
+    tri = np.array([[(100, 300, 40), (900, 720, 40), (900, 724, 40)]], float)
+    points = _standing_points(100, 300, 900, 724, 40.0, triangles=tri)
+    assert points.tolist() == [[1900 / 3, 1744 / 3, 40.0]]
