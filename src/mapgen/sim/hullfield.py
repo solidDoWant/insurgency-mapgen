@@ -468,7 +468,9 @@ def _hit_order(
     count = len(rays)
     if count == 0:
         return np.zeros(0, np.int64)
-    size = _padded_rows(count)
+    # Powers of two here even on an accelerator: a full fill batch is a little over 4^11 hits, and the next power of
+    # four would double the sort's keys on a worker's small share of the device.
+    size = max(_MIN_ROWS, 1 << max(count - 1, 0).bit_length())
     pad = size - count
     with jax.enable_x64(True):
         order = _sort_hits(
