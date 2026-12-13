@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim.curriculum import FIRE_RATE_ALERT_SHARE, ExamRule, StageDeclaration, StageMetric, fires_too_little
+from mapgen.sim.curriculum import CURRICULUM, FIRE_RATE_ALERT_SHARE, ExamRule, StageDeclaration, StageMetric, fires_too_little
 from mapgen.sim.curriculum_trainer import EXAM_KEY_PREFIX, CurriculumTrainer
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.jaxmotor import IntentArrays
@@ -179,3 +179,8 @@ def test_same_inputs_give_the_same_bytes(tmp_path: Path) -> None:
         _run(tmp_path / name, 0.5)
     for name in ("exams.json", "metrics.jsonl"):
         assert (tmp_path / "a" / name).read_bytes() == (tmp_path / "b" / name).read_bytes()
+
+
+def test_no_curriculum_stage_declares_the_fire_rate() -> None:
+    # A declared metric feeds the plateau check; the fire rate is an alert only.
+    assert all(metric.key != "fire_rate" for stage in CURRICULUM for metric in stage.metrics)

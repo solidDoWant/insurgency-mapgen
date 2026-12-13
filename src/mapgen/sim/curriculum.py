@@ -227,7 +227,7 @@ def current_names(value: Any) -> Any:
 
 
 # The learner's fire rate below this share of the scripted shooter's raises the `fires_too_little` alert
-# (`TrainerConfig.fire_rate_alert_share` sets it per run).
+# (`TrainConfig.fire_rate_alert_share` sets it per run).
 FIRE_RATE_ALERT_SHARE: Final = 0.25
 
 
