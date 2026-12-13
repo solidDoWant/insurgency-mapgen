@@ -540,9 +540,15 @@ EVENTS: Final = {
 }
 
 
+# Plugin builds write the cache damage event under both names; both read as `cache_damage`.
+_EVENT_ALIASES = {"cache_damaged": "cache_damage"}
+
+
 def _event(raw: object, where: str, end: float, ctx: _Context) -> Event:
     event = obj(raw, where)
     kind = event.get("type")
+    if isinstance(kind, str):
+        kind = _EVENT_ALIASES.get(kind, kind)
     if isinstance(kind, str) and kind not in EVENTS and not identity_key(kind):
         raise UnknownFieldError(f"{where}.type: unknown event type {kind!r}")
     if not isinstance(kind, str) or kind not in EVENTS:
