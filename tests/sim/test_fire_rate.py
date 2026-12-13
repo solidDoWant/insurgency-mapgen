@@ -11,7 +11,14 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim.curriculum import CURRICULUM, FIRE_RATE_ALERT_SHARE, ExamRule, StageDeclaration, StageMetric, fires_too_little
+from mapgen.sim.curriculum import (
+    CURRICULUM,
+    FIRE_RATE_ALERT_SHARE,
+    ExamRule,
+    StageDeclaration,
+    StageMetric,
+    fires_too_little,
+)
 from mapgen.sim.curriculum_trainer import EXAM_KEY_PREFIX, CurriculumTrainer
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.jaxmotor import IntentArrays
