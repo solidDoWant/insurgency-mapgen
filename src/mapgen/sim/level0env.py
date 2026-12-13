@@ -673,7 +673,9 @@ def program_key(config: Level0Config) -> str:
     """The text that names the compiled reset of `config` when its knob ranges are passed as an argument
     (`knob_ranges` of `reset_counted`): the configuration with only the buffer sizes left of its ranges."""
     sizes = {name: (0.0, _buffer_high(config, name)) for name in KNOBS}
-    return repr(replace(config, knob_ranges=sizes))
+    # `gun` is left out of the config's repr and comparison, so name it here: two configs that differ only in
+    # the gun override must not share a compiled program.
+    return repr(replace(config, knob_ranges=sizes)) + f"|gun={config.gun!r}"
 
 
 def _wrap(degrees: Any) -> Any:
