@@ -65,10 +65,11 @@ def _grenade_regions(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(curriculum_run, "GrenadeEnvironment", make)
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture(autouse=True, scope="module")
 def _release_compiled_programs() -> Iterator[None]:
-    """Each run compiles every stage's programs; dropping them after a test keeps the worker's memory from
-    growing with each run (the peak of this file alone fell by about a sixth)."""
+    """Each run compiles every stage's programs; dropping them once the file is done keeps the worker's memory from
+    growing with each run. They are kept between the tests of the file, so the second and third run of the same
+    stages reuse the first run's programs instead of compiling them again."""
     yield
     jax.clear_caches()  # type: ignore[no-untyped-call]
     gc.collect()
