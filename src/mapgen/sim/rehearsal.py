@@ -91,11 +91,12 @@ class _PPOTrainer(Protocol):
 
 
 def ppo_on_mix(
-    stage: Any, trainer: _PPOTrainer, params: Any, opt_state: Any, key: jax.Array, *, iteration: int
+    stage: Any, trainer: _PPOTrainer, params: Any, opt_state: Any, key: jax.Array, *, iteration: int, skill: Any = None
 ) -> tuple[Any, Any, Any]:
     """One PPO iteration of `trainer` on a batch that `mix_episodes` draws for `stage` (a `Rehearsing`
     `EpisodeSource`) with its rehearsal: the new parameters, optimiser state and logged values. `key` is the
-    stage's key of this iteration, and `iteration` counts the stage's PPO iterations."""
+    stage's key of this iteration, and `iteration` counts the stage's PPO iterations. `skill` is the aim stage's
+    running estimate (`Trainer._ppo`); the logged values then carry the moved one."""
     k_reset, k_play = jax.random.split(key)
     env_state, obs, steps = mix_episodes(stage, stage.rehearsed, stage.rehearsal_share, k_reset)
     parts = None
@@ -105,7 +106,17 @@ def ppo_on_mix(
         rehearsal_counts(stage.episode_config().batch, stage.rehearsal_share, len(stage.rehearsed))
     )
     result: tuple[Any, Any, Any] = trainer._ppo_step(
-        params, opt_state, env_state, obs, k_play, iteration=iteration, steps=steps, parts=parts, own_episodes=own
+        params,
+        opt_state,
+        env_state,
+        obs,
+        k_play,
+        iteration=iteration,
+        steps=steps,
+        parts=parts,
+        own_episodes=own,
+        # Only the aim stage passes its estimate; the other stages call as before.
+        **({} if skill is None else {"skill": skill}),
     )
     return result
 

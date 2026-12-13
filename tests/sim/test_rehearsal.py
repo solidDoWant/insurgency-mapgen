@@ -129,7 +129,7 @@ def test_with_own_lengths_each_part_plays_only_its_own_steps(tmp_path: Path) -> 
     env_state, obs, _ = mix_episodes(own, [longer], 0.25, jax.random.key(1))
     parts = rollout_parts(own, [longer], 0.25)
     key = jax.random.key(2)
-    x, *_, rewards = trainer._collect(params, env_state, obs, key, parts=parts)
+    x, *_, rewards, _stats = trainer._collect(params, env_state, obs, key, parts=parts)
     assert np.asarray(rewards).shape == (30, 8)
     # The short episodes stop after their 20 steps; the long ones play all 30.
     assert not np.asarray(x)[20:, :6].any()

@@ -130,12 +130,13 @@ class AimEnvironment(Rehearsing):
 
     def step(self, state: _State, step: int) -> _State:
         key = jax.random.fold_in(self.base, step)
+        skill = jnp.float32(-1.0) if state.aim_skill is None else state.aim_skill
         params, opt_state, self.logged = ppo_on_mix(
-            self, self.trainer, state.params, state.opt_state, key, iteration=state.step
+            self, self.trainer, state.params, state.opt_state, key, iteration=state.step, skill=skill
         )
         self.episodes = self.train_config.batch
         self.samples = self.logged["samples"]  # this iteration only, still on the device
-        return _State(params, opt_state, state.step + 1)
+        return _State(params, opt_state, state.step + 1, self.logged["aim_skill"])
 
     def save(self, state: _State) -> bytes:
         return stage_checkpoint("aim", state)

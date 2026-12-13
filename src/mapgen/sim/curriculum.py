@@ -764,7 +764,7 @@ LEVEL0_POSITIONAL: Final = _level0(
 # are config keys (`mapgen.sim.trainer.TrainConfig`, `reward_<term>`).
 STAGE_REWARD_TERMS: Final = {
     LEVEL0_MOVEMENT.name: ("path_error", "goal", "time", "fall"),
-    LEVEL0_AIM.name: ("path_error", "hit", "goal", "time", "shot"),
+    LEVEL0_AIM.name: ("path_error", "hit", "goal", "time", "shot", "miss_extra"),
     LEVEL0_MOVE_AND_SHOOT.name: ("path_error", "hit", "goal", "time", "shot", "bad_reload"),
     LEVEL0_POSITIONAL.name: ("hit", "exposed", "shot"),
 }
@@ -776,6 +776,20 @@ SHOT_COST: Final = 0.02
 # more from the rounds that land than it pays for the ones that miss, or it learns to stop firing. At 0.003, firing at
 # random still pays with a 2.5% hit share when 30% of fire steps see the target, or when a hit pays a third of a kill.
 AIM_SHOT_COST: Final = 0.003
+# The aim stage's extra cost per round that does not hit follows the learner's skill, so firing at a visible target
+# always pays at the skill it has and spraying gets dearer as it improves. With `s` the reward paid per round missed
+# in sight (a hit share p gives s = pay * p / (1 - p), `pay` being what a hit pays: 1, or the health share it removes
+# with `target_health`), the extra is `min(AIM_MISS_COST_CAP, share * max(0, s - AIM_SHOT_COST))`. A round at the
+# target nets (1 - share) times what it nets without the extra, so it pays whenever it paid before. Blind rounds pay
+# the same extra, so the reward never prefers firing away from the target. If the estimate is `m` times the true
+# skill, a round at the target nets above 0 while s * (1 - share * m) > AIM_SHOT_COST * (1 - share); a share of 0.25
+# keeps that true up to twice the skill (the estimate lags a learner that improves) once s is above 1.5 times the base.
+AIM_MISS_COST_SHARE: Final = 0.25
+AIM_MISS_COST_CAP: Final = 0.1
+# The skill used for the first iteration, before a batch has measured it (a hit share of 0.5%), and how fast each
+# iteration moves the estimate toward its batch.
+UNMEASURED_SKILL: Final = 0.005
+AIM_SKILL_SMOOTHING: Final = 0.1
 # The positional stage's round cost is the aim stage's, for the same reason. Exposure costs EXPOSED_COST per second
 # in sight. The M4A1 fires 12.3 rounds a second and the learner starts the stage hitting 3% of them. A 1 s peek with
 # fire: 12.3 rounds, 0.37 hits pay 0.37, exposure costs 1.0 * 0.2 = 0.2 and the 11.9 misses cost 11.9 * 0.003 = 0.04,
