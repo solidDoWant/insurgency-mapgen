@@ -5,7 +5,7 @@ stack: level 2 is the team commander, level 1 the skills of the bots and level 0
 level is one jitted call timed after a warm-up. A 64 Hz tick runs level 0 every tick, level 1 about 10
 times a second and level 2 about once a second, so the cost of one tick is the amortised sum.
 The report also times the learned networks at their design sizes with random weights, their input building
-and the worst tick of each schedule (`mapgen.sim.inferlearned`).
+and the three loops run together (`mapgen.sim.inferlearned`).
 The timings differ from machine to machine; every other field of the report does not.
 
 `pin_cpu` sets the XLA flags before JAX starts its backend, so it must run before the first
@@ -23,7 +23,7 @@ import numpy as np
 from mapgen.analyze.output import dumps
 
 SCHEMA_NAME: Final = "sim_infer_bench"
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
 LEVELS: Final = ("L0", "L1", "L2")
 TEAM_SIZE: Final = 16  # the default team of the budget
 MAX_TEAM_SIZE: Final = 25  # the bot count of the owner's servers
@@ -155,15 +155,14 @@ def run(
         levels[name] = {"p50_ms": _percentile(samples, 50), "p99_ms": _percentile(samples, 99)}
     from mapgen.sim import inferlearned  # noqa: PLC0415
 
-    learned = inferlearned.run_learned(sim_map, team_size, repetitions, WARMUP)
-    best = inferlearned.best_worst_tick_p99(learned)
+    learned = inferlearned.run_learned(sim_map, team_size, repetitions, WARMUP, budget_ms)
+    loops_ok = inferlearned.loops_within_budget(learned)
     tick = {key: sum(levels[n][key] * LEVEL_RATES[n] / TICK_RATE for n in LEVELS) for key in ("p50_ms", "p99_ms")}
     return {
         "schema": SCHEMA_NAME,
         "schema_version": SCHEMA_VERSION,
         "policy": "scripted",
         "learned": learned,
-        "best_schedule_worst_tick_p99_ms": best,
         "team_size": team_size,
         "threads": THREADS,
         "device": "cpu",
@@ -173,7 +172,7 @@ def run(
         "levels": levels,
         "tick": tick,
         "budget_ms": budget_ms,
-        "within_budget": bool(tick["p99_ms"] <= budget_ms and best <= budget_ms),
+        "within_budget": loops_ok,
     }
 
 
@@ -186,21 +185,30 @@ def summary_lines(report: dict[str, Any]) -> list[str]:
         f"{n}: p50 {report['levels'][n]['p50_ms']:.3f} ms, p99 {report['levels'][n]['p99_ms']:.3f} ms" for n in LEVELS
     ]
     t = report["tick"]
-    verdict = "within" if report["within_budget"] else "OVER"
-    budget = report["budget_ms"]
-    lines.append(f"tick (64 Hz, amortised): p50 {t['p50_ms']:.3f} ms, p99 {t['p99_ms']:.3f} ms, {verdict} {budget} ms")
+    lines.append(
+        f"scripted tick (64 Hz, rate-weighted, informational): p50 {t['p50_ms']:.3f} ms, p99 {t['p99_ms']:.3f} ms"
+    )
     learned = report["learned"]
     for name, level in learned["levels"].items():
         lines.append(
             f"learned {name} ({level['parameters']} parameters): network p99 {level['network']['p99_ms']:.3f} ms, "
             f"inputs p99 {level['inputs']['p99_ms']:.3f} ms"
         )
-    for name, schedule in learned["schedules"].items():
-        key = "worst_tick" if "worst_tick" in schedule else "game_thread_tick"
-        lines.append(f"schedule {name}: p99 {schedule[key]['p99_ms']:.3f} ms, max {schedule[key]['max_ms']:.3f} ms")
-        if "order_delay_ticks" in schedule:
-            lines.append(
-                f"  orders arrive {schedule['order_delay_ticks']} ticks ({schedule['order_delay_ms']:.1f} ms) later"
-            )
-    lines.append(f"best schedule: worst tick p99 {report['best_schedule_worst_tick_p99_ms']:.3f} ms")
+    base = learned["baseline_all_in_one_tick"]["worst_tick"]
+    lines.append(f"baseline, all levels in one tick: p99 {base['p99_ms']:.3f} ms, max {base['max_ms']:.3f} ms")
+    loops = learned["loops"]
+    zero = loops["level0"]
+    lines.append(
+        f"loop level 0: tick p99 {zero['tick']['p99_ms']:.3f} ms of {zero['budget_ms']} ms, "
+        f"{zero['missed_ticks']} of {zero['ticks']} ticks missed ({zero['miss_rate']:.1%}); "
+        f"{zero['engine_traces_per_tick']} engine traces per tick; "
+        f"simulator ray cast p99 {zero['simulator_ray_cast']['p99_ms']:.3f} ms"
+    )
+    for name in ("level1", "level2"):
+        loop = loops[name]
+        verdict = "within" if loop["within_budget"] else "OVER"
+        lines.append(
+            f"loop {name}: cycle p99 {loop['cycle']['p99_ms']:.3f} ms, {verdict} {loop['budget_ms']:.0f} ms; "
+            f"orders arrive {loop['order_delay_ticks']} ticks ({loop['order_delay_ms']:.1f} ms) later"
+        )
     return lines

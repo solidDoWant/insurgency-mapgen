@@ -129,26 +129,32 @@ The `flags` block of the `sim play` and `sim bench` summaries has, for each flag
 
 ## Inference cost on 2 CPU threads
 
-`mapgen sim infer-bench MAP.simmap.json` checks that one team of 16 bots (`--team-size` sets 1 to 25) can decide in real time on 2 CPU cores. The command pins JAX to the CPU with 2 threads before JAX starts. It then times one batched decision of the 16-bot team at each level, after a warm-up. Level 0 is the motor, level 1 is the skills and level 2 is the team commander. It times the scripted policies. It also times the learned networks (see below).
+`mapgen sim infer-bench MAP.simmap.json` checks that one team of 16 bots (`--team-size` sets 1 to 25) can decide in real time on 2 CPU cores. The command pins JAX to the CPU with 2 threads before JAX starts. Level 0 runs once per tick. Levels 1 and 2 run on their own threads, so a new order takes effect on the next level-0 tick.
 
-A game tick at 64 Hz runs level 0 every tick, level 1 about 10 times a second and level 2 about once a second. The cost of one tick is the sum of each level's time, weighted by how often the level runs. The command prints p50 and p99 for each level and for one tick. The tick p99 adds the p99 of the levels, so it is a safe upper bound.
+- `--repetitions N`: timed calls per level (default 200). Level 0's loop runs at least 64 ticks.
+- `--budget-ms X`: the limit for the p99 of one level-0 tick (default 2.0). The command exits with code 1 when any loop is over its budget.
+- `--out FILE`: write the JSON (schema `sim_infer_bench`, version 3).
 
-- `--repetitions N`: timed calls per level (default 200).
-- `--budget-ms X`: the limit for the p99 of one tick (default 2.0). The command exits with code 1 when the p99 is over it.
-- `--out FILE`: write the JSON (schema `sim_infer_bench`, version 2).
+The report has two parts. The top level (`levels`, `tick`) times the scripted policies. Its rate-weighted tick average is for information only and is not a pass line.
 
-The `learned` block times the learned networks with random weights, because speed does not depend on training. Each level has its network and its input building timed apart, with p50, p99 and max:
+### The learned loops
 
-- Level 0: the network (128 wide, 32 rays through the ring encoder) and the ray cast of each bot as configured: 4 of the 32 slots per decision (`ray_refresh` 8), the standing hull only, 32-unit steps. The cast runs on a synthetic open field, because the real hull field needs the BSP.
-- Level 1: `L1` is today's area network with all heads (about 71,000 parameters). `L1_design` is the design size: attention over 20 area rows, attention over the 9 enemy and ally slots, attention over the 16 event rows, and a 2 x 128 MLP. Its entity and event inputs are zeros, so only the network is timed for them. The input building is `Level1Env.observation` (20 area rows per bot).
-- Level 2: the commander network at its config size (`L2`) and at about 5 million parameters (`L2_design`), and `Level2Env.observation`.
+The `learned` block uses random weights, because speed does not depend on training. It runs the three loops together:
 
-The input times are those of the simulator's Python and JAX builders. They are an upper bound on a compiled plugin builder, which does not exist yet. The level-0 rays use a synthetic open field, and the entity and event inputs of level 1 are not built.
+- **Level 0** (`loops.level0`): one tick every 1/64 s on the calling thread. A tick packs the input (the base features and the ray distances of the refreshed slots, which live come from the plugin's engine traces) and runs the network (128 wide, 32 rays through the ring encoder). The budget is `--budget-ms` at p99. A tick over it is a missed tick: `missed_ticks` and `miss_rate` count them, and `tick_alone` is the same tick with no other loop running. `engine_traces_per_tick` is the game-thread cost: rays refreshed per tick (4 of 32 at `ray_refresh` 8) times the traces per ray with the standing hull only, times the bots. `simulator_ray_cast` is the simulator's JAX ray cast on a synthetic open field. That is a simulator cost, not a game cost, and it is not in the tick.
+- **Level 1** (`loops.level1`): its input building and the design-size network (`L1_design`: attention over 20 area rows, over the 9 enemy and ally slots and over the 16 event rows, then a 2 x 128 MLP; the entity and event inputs are zeros, so only the network is timed for them), back to back on its own thread. The budget is 100 ms at p99 per cycle. Level 1 is not staggered here: its cycle is far under its interval.
+- **Level 2** (`loops.level2`): its input building and the design-size network (`L2_design`, about 5 million parameters), back to back on its own thread. The budget is 1000 ms at p99 per cycle.
 
-The tick limit applies to the **worst tick**, not the average. `schedules` has the worst tick of each way to run the levels. Each sample adds the levels that run in the same tick. Every schedule uses `L1_design` and `L2_design` (`schedule_sizes` in the report):
+The workers run back to back, which is more load than the 10 Hz and 1 Hz that they need. All loops share the 2 threads that JAX is pinned to, and nothing splits the cores between them, so the level-0 numbers include their contention. `order_delay_ticks` is each worker's cycle p99 in whole ticks, plus the level-0 tick that picks up the order. If level 0 misses its deadline, the plugin repeats the last motor command for that tick.
 
-- `all_in_one_tick`: levels 0, 1 and 2 in one tick.
-- `l1_staggered_2_bots`, `l1_staggered_3_bots`: level 1 runs for that many bots in each tick. The input time of a slice is its share of the team's. Level 2 still runs in a tick of its own work.
-- `levels_1_and_2_on_a_second_thread`: a second thread runs levels 1 and 2 in a loop while level 0 is timed on the game thread (`game_thread_tick`). `worker_cycle` is one pass of the worker, and `order_delay_ticks` is the ticks that pass before its orders apply (the cycle p99 in whole ticks, plus one).
+The input times of levels 1 and 2 are the simulator's Python and JAX builders (`Level1Env.observation`, `Level2Env.observation`). They are an upper bound on a compiled plugin builder, which does not exist yet. `levels` has each network and input builder timed alone, with p50, p99 and max (`L1` and `L2` are today's networks, `L1_design` and `L2_design` are the design sizes). `baseline_all_in_one_tick` is the sum of all levels in one tick, kept only as a baseline.
 
-`best_schedule_worst_tick_p99_ms` is the lowest worst-tick p99 of the staggered and second-thread schedules, and the command exits with code 1 when it is over `--budget-ms`. The timings change from machine to machine. The other fields (levels, team size, threads, schema) do not.
+### The profile
+
+`learned.profile` says where the time goes. Run it on the machine you care about; every value but the program structure changes from machine to machine.
+
+- For the level-0, level-1 and level-2 networks: `hlo_ops` (ops in the compiled program), `top_ops_by_count`, `multiply_adds` per call, `achieved_gflops` at the p50, and `share_of_peak` against `peak_gflops_nominal` (threads x clock x 32 flops per cycle, or 64 with AVX-512).
+- `L1_design_split`: the p50 of the row encoders, the attention layers, and the MLP with the heads. Each part is the difference between runs that stop earlier.
+- For the level-1 and level-2 input builders (host code): `function_calls_per_call` and the top functions by own time, from `cProfile`.
+
+The timings change from machine to machine. The other fields (levels, team size, threads, schema) do not.

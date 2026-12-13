@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
 
@@ -26,8 +27,8 @@ def test_the_scripted_team_is_timed_per_level_and_per_tick_on_two_threads(
         ["sim", "infer-bench", str(sim_map_file), "--repetitions", "5", "--budget-ms", "100000", "--out", str(out)]
     )
     report = json.loads(out.read_bytes())
-    assert code == 0
-    assert (report["schema"], report["schema_version"]) == ("sim_infer_bench", 2)
+    assert code == (0 if report["within_budget"] else 1)
+    assert (report["schema"], report["schema_version"]) == ("sim_infer_bench", 3)
     assert (report["team_size"], report["threads"], report["policy"]) == (16, 2, "scripted")
     assert report["repetitions"] == 5
     assert sorted(report["levels"]) == ["L0", "L1", "L2"]
@@ -45,24 +46,32 @@ def test_the_scripted_team_is_timed_per_level_and_per_tick_on_two_threads(
         assert level["inputs"]["p99_ms"] > 0
         assert level["total"]["p99_ms"] >= level["network"]["p99_ms"]
     assert 120_000 <= learned["levels"]["L1_design"]["parameters"] <= 300_000
-    assert learned["schedule_sizes"] == {"L1": "L1_design", "L2": "L2_design"}
+    assert learned["loop_sizes"] == {"L1": "L1_design", "L2": "L2_design"}
     assert learned["levels"]["L2_design"]["parameters"] > 4_000_000 > learned["levels"]["L2"]["parameters"]
-    assert sorted(learned["schedules"]) == [
-        "all_in_one_tick",
-        "l1_staggered_2_bots",
-        "l1_staggered_3_bots",
-        "levels_1_and_2_on_a_second_thread",
-    ]
-    worst = {k: v["worst_tick"] for k, v in learned["schedules"].items() if "worst_tick" in v}
-    assert all(w["p99_ms"] <= w["max_ms"] for w in worst.values())
-    assert learned["schedules"]["l1_staggered_3_bots"]["ticks_per_cycle"] == 6
-    background = learned["schedules"]["levels_1_and_2_on_a_second_thread"]
-    assert background["order_delay_ticks"] >= 2
-    assert report["best_schedule_worst_tick_p99_ms"] == min(
-        worst["l1_staggered_2_bots"]["p99_ms"],
-        worst["l1_staggered_3_bots"]["p99_ms"],
-        background["game_thread_tick"]["p99_ms"],
-    )
+    loops = learned["loops"]
+    assert sorted(loops) == ["level0", "level1", "level2"]
+    zero = loops["level0"]
+    assert zero["ticks"] >= 64
+    assert zero["miss_rate"] == zero["missed_ticks"] / zero["ticks"]
+    assert zero["budget_ms"] == 100000.0
+    assert zero["engine_traces_per_tick"] == 4 * 2 * 16
+    assert zero["simulator_ray_cast"]["p99_ms"] > 0
+    assert (loops["level1"]["budget_ms"], loops["level2"]["budget_ms"]) == (100.0, 1000.0)
+    for name in ("level1", "level2"):
+        assert loops[name]["cycles"] >= 1
+        assert loops[name]["order_delay_ticks"] == math.ceil(loops[name]["cycle"]["p99_ms"] / (1000 / 64)) + 1
+    assert report["within_budget"] == all(loop["within_budget"] for loop in loops.values())
+    assert learned["baseline_all_in_one_tick"]["worst_tick"]["p99_ms"] > 0
+    profile = learned["profile"]
+    for name in ("L0_network", "L1_design_network", "L2_design_network"):
+        assert profile[name]["hlo_ops"] > 0
+        assert profile[name]["multiply_adds"] > 0
+        assert profile[name]["achieved_gflops"] > 0
+    assert profile["L2_design_network"]["multiply_adds"] > 10 * profile["L1_design_network"]["multiply_adds"]
+    assert all(v >= 0 for v in profile["L1_design_split"].values())
+    for name in ("L1_inputs", "L2_inputs"):
+        assert profile[name]["function_calls_per_call"] > 0
+        assert profile[name]["top_functions_ms_per_call"]
     assert "2" in os.environ["XLA_FLAGS"]
     assert "intra_op_parallelism_threads=2" in os.environ["XLA_FLAGS"]
     printed = capsys.readouterr().out
