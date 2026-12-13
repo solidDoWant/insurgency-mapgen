@@ -628,3 +628,11 @@ def test_trace_measure_theater_puts_a_custom_weapon_in_its_class(
     measured = json.loads(capsys.readouterr().out)["measured"]
     assert "machine_gun" in measured
     assert "other" not in measured
+
+
+def test_weapon_names_match_case_insensitively(tmp_path: Path) -> None:
+    (tmp_path / "default.theater").write_text(THEATER_TEXT, encoding="utf-8")
+    classes = theater_weapon_classes(load_path(tmp_path))
+    assert weapon_class("weapon_M4A1") == "rifle"
+    assert weapon_class("weapon_Custom_Belt", classes) == "machine_gun"
+    assert weapon_class("weapon_M107") == weapon_class("weapon_m107")
