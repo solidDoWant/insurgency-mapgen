@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import jax
 import jax.numpy as jnp
 import numpy as np
+from flax import serialization
 
-from mapgen.sim import level0guns
+from mapgen.sim import level0env, level0guns
 from mapgen.sim.aimstage import AimEnvironment
 from mapgen.sim.guns import GUNS
 from mapgen.sim.level0env import Level0Config, reset, step
@@ -91,3 +94,17 @@ def test_each_gun_stage_trains_a_few_iterations() -> None:
         for step_number in range(2):
             state = env.step(state, step_number)
         assert state.step == 2
+
+
+def test_a_policy_that_asked_for_reloads_in_the_unlimited_gun_stops_asking_in_the_full_gun_stage() -> None:
+    env = MoveAndShootEnvironment(SMALL)
+    params = env.trainer._initial().params
+    logits_layer = f"Dense_{SMALL.depth + 1}"
+    inner = dict(params["params"])
+    # The aim stage never trained the reload output: it holds a leftover that asks for a reload on every step.
+    inner[logits_layer] = {**inner[logits_layer], "bias": inner[logits_layer]["bias"].at[4].set(5.0)}
+    checkpoint = bytes(serialization.to_bytes({"params": {**params, "params": inner}}))
+    asked = level0env.rollout(
+        jax.random.key(3), replace(env.train_config, batch=8, holdout=False), env._policy(env.start(checkpoint))
+    ).actions.reload
+    assert float(np.asarray(asked).mean()) < 0.1
