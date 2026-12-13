@@ -782,13 +782,9 @@ AIM_SHOT_COST: Final = 0.003
 # with `target_health`), the extra is `min(AIM_MISS_COST_CAP, share * max(0, s - AIM_SHOT_COST))`. A round at the
 # target nets (1 - share) times what it nets without the extra, so it pays whenever it paid before. Blind rounds pay
 # the same extra, so the reward never prefers firing away from the target. If the estimate is `m` times the true
-# skill (the cost reads a third of the estimate, `AIM_SKILL_LOWER_BOUND`), a round at the target nets above 0 while
-# s * (1 - share * m / 3) > AIM_SHOT_COST * (1 - share). The extra only ever shrinks what a round that lands earns,
-# so its size sets which rounds still pay: a round pays when its chance of a hit is above about `share / 3` of the
-# learner's average one. A share of 0.25 left that at 8%, so a learner that aimed and also held the trigger down
-# (12 rounds a second, most of them off target) kept every round; 0.6 makes it 20%. An estimate up to 3 times the
-# skill still leaves firing at the target a net gain.
-AIM_MISS_COST_SHARE: Final = 0.6
+# skill, a round at the target nets above 0 while s * (1 - share * m) > AIM_SHOT_COST * (1 - share); a share of 0.25
+# keeps that true up to twice the skill (the estimate lags a learner that improves) once s is above 1.5 times the base.
+AIM_MISS_COST_SHARE: Final = 0.25
 AIM_MISS_COST_CAP: Final = 0.1
 # The skill used for the first iteration, before a batch has measured it (a hit share of 0.5%), and how fast each
 # iteration moves the estimate toward its batch.
