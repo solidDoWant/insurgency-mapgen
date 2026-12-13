@@ -1,0 +1,140 @@
+"""What a bot perceives of live grenades, before one goes off (observations only, host side).
+
+A player sees a grenade lying on the ground, hears one land and hears a teammate shout "grenade!". A bot gets the
+same three inputs, as fixed-size rows. Nothing here is a rule or a reward about avoiding grenades: a policy learns
+what to do with them. It never gets the fuse time left, which a player cannot see: a grenade is simply there until
+it goes off.
+
+* **Seen.** A grenade is seen when its position is inside the observer's field of view and its area is in sight of
+  the observer's area (`area_sees`). The row holds the position relative to the observer, the seconds since it
+  landed and its kind. The simulator has no flight: a grenade lands in the tick it leaves the hand.
+* **Heard.** A landing is heard from its tick for `RECENT_SECONDS` inside the hearing range of `LANDING_DB`
+  (`mapgen.sim.fireperception.hearing_range`), by every player but the thrower. The row holds a noisy bearing and
+  a noisy distance (the noise of heard fire) and never the kind or the thrower.
+* **Called.** The sight of any grenade is what a teammate calls out; the environment delivers it after the share
+  delay (`mapgen.sim.teamchannels.CHANNELS`), as a flag per teammate and with no position.
+
+All functions take numpy arrays with a leading axis of rounds (R), then agents (A) or players (P) and grenade
+commands (C).
+"""
+
+from __future__ import annotations
+
+from typing import Any, Final, NamedTuple
+
+import numpy as np
+
+from mapgen.sim.fireperception import BEARING_NOISE, DISTANCE_NOISE, FIELD_OF_VIEW, RECENT_SECONDS, hearing_range
+
+# The sound level of a grenade that lands, dB. Interim: the sound scripts of the grenades are not read yet, so it
+# takes the level of the physics impact and footstep sounds (`docs/design/game-mechanics.md`, sound table).
+LANDING_DB: Final = 90.0
+# The rows of each kind an observer keeps.
+SLOTS: Final = 4
+
+
+class SeenRows(NamedTuple):
+    """The seen grenades of P players, nearest first (R x P x SLOTS; `position` has a trailing 3)."""
+
+    known: Any
+    position: Any
+    landed_ago: Any
+    kind: Any
+
+
+class HeardRows(NamedTuple):
+    """The heard landings of P players, newest first (R x P x SLOTS)."""
+
+    known: Any
+    ago: Any
+    bearing: Any
+    distance: Any
+
+
+def visible(
+    where: Any, live: Any, positions: Any, alive: Any, *, yaw: Any, area_sees: Any
+) -> np.ndarray[Any, np.dtype[np.bool_]]:
+    """R x A x C: agent `a` sees live grenade `c`. `where` is R x C x 3, `positions` R x A x 3, `yaw` R x A (degrees,
+    the view), `area_sees` R x A x C (the observer's area is in sight of the grenade's area, or the same)."""
+    delta = where[:, None, :, :2] - positions[:, :, None, :2]
+    bearing = np.degrees(np.arctan2(delta[..., 1], delta[..., 0]))
+    off = np.abs((bearing - yaw[:, :, None] + 180.0) % 360.0 - 180.0)
+    inside = (off <= FIELD_OF_VIEW / 2) | (np.linalg.norm(delta, axis=-1) == 0.0)
+    return np.asarray(live[:, None, :] & alive[:, :, None] & area_sees & inside)
+
+
+def _first(order_key: Any, mask: Any) -> tuple[Any, Any]:
+    """The first `SLOTS` columns of `mask` (R x P x C) by ascending `order_key`, stable: their indexes and whether
+    each is a real, set column (R x P x SLOTS). With fewer than `SLOTS` columns the rest are padding."""
+    keyed = np.where(mask, order_key, np.inf)
+    picked = np.argsort(keyed, axis=-1, kind="stable")[..., :SLOTS]
+    pad = SLOTS - picked.shape[-1]
+    if pad > 0:
+        picked = np.concatenate([picked, np.zeros((*picked.shape[:-1], pad), picked.dtype)], axis=-1)
+    real = np.arange(SLOTS) < mask.shape[-1]
+    return picked, np.take_along_axis(mask, picked, axis=-1) & real
+
+
+def seen_rows(seen: Any, where: Any, positions: Any, landed_ago: Any, kind: Any) -> SeenRows:
+    """The nearest `SLOTS` grenades of each player of `seen` (R x P x C). `positions` is R x P x 3, `landed_ago`
+    and `kind` are R x C."""
+    gap = where[:, None, :, :] - positions[:, :, None, :]
+    distance = np.linalg.norm(gap, axis=-1)
+    idx, known = _first(distance, seen)
+    position = np.take_along_axis(gap, idx[..., None], axis=2)
+    ago = np.take_along_axis(np.broadcast_to(landed_ago[:, None, :], seen.shape), idx, axis=-1)
+    kinds = np.take_along_axis(np.broadcast_to(kind[:, None, :], seen.shape), idx, axis=-1)
+    return SeenRows(
+        known=known,
+        position=np.where(known[..., None], position, 0.0).astype(np.float32),
+        landed_ago=np.where(known, ago, 0.0).astype(np.float32),
+        kind=np.where(known, kinds, -1).astype(np.int32),
+    )
+
+
+def heard_rows(
+    landed: Any,
+    where: Any,
+    landed_tick: Any,
+    thrower: Any,
+    *,
+    tick: int,
+    step_seconds: float,
+    players: Any,
+    positions: Any,
+    alive: Any,
+    noise: Any,
+) -> HeardRows:
+    """The landings each player (agent ids `players`) hears. `landed` is R x C (the grenade has landed),
+    `landed_tick` and `thrower` R x C, `where` R x C x 3, `positions` R x A x 3 and `alive` R x A for every agent.
+    `noise` is R x P x C x 2 of standard normals, one pair per player and grenade slot, so a landing keeps its
+    error for as long as it is heard."""
+    gap = where[:, None, :, :] - positions[:, players, None, :]
+    distance = np.linalg.norm(gap, axis=-1)
+    age = (tick - landed_tick) * step_seconds
+    reach = float(hearing_range(LANDING_DB))
+    heard = (
+        landed[:, None, :]
+        & (age[:, None, :] >= 0.0)
+        & (age[:, None, :] <= RECENT_SECONDS)
+        & (distance <= reach)
+        & (thrower[:, None, :] != np.asarray(players)[None, :, None])
+        & alive[:, players, None]
+    )
+    idx, known = _first(np.broadcast_to(age[:, None, :], heard.shape), heard)
+    d = np.take_along_axis(distance, idx, axis=-1)
+    delta = np.take_along_axis(gap, idx[..., None], axis=2)
+    far = np.clip(d / reach, 0.0, 1.0)
+    z = np.take_along_axis(noise, idx[..., None], axis=2)
+    bearing_sd = BEARING_NOISE[0] + (BEARING_NOISE[1] - BEARING_NOISE[0]) * far
+    distance_sd = DISTANCE_NOISE[0] + (DISTANCE_NOISE[1] - DISTANCE_NOISE[0]) * far
+    bearing = np.degrees(np.arctan2(delta[..., 1], delta[..., 0])) + bearing_sd * z[..., 0]
+    bearing = (bearing + 180.0) % 360.0 - 180.0
+    noisy = np.maximum(d * (1.0 + distance_sd * z[..., 1]), 0.0)
+    ago = np.take_along_axis(np.broadcast_to(age[:, None, :], heard.shape), idx, axis=-1)
+    return HeardRows(
+        known=known,
+        ago=np.where(known, ago, 0.0).astype(np.float32),
+        bearing=np.where(known, bearing, 0.0).astype(np.float32),
+        distance=np.where(known, noisy, 0.0).astype(np.float32),
+    )

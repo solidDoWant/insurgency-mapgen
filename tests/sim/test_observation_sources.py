@@ -75,7 +75,7 @@ def _team_view(env: Any) -> dict[str, bytes]:
     return {
         f: np.asarray(v)[:, 0].tobytes() if f.startswith("ally_") else np.asarray(v).tobytes()
         for f, v in zip(obs._fields, obs, strict=True)
-        if f.startswith("ally_")
+        if f.startswith("ally_") and v is not None
     }
 
 
