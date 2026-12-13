@@ -27,7 +27,7 @@ from mapgen.sim.level0exam import exam_config
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.positionalstage import PositionalEnvironment
 from mapgen.sim.shootstage import MoveAndShootEnvironment, shooting_gun
-from mapgen.sim.trainer import TrainConfig
+from mapgen.sim.trainer import TrainConfig, skill_scaled_miss_cost
 from tests.sim.test_grenadeexam import FLOOR, WALL, _config
 
 Policy = Callable[[Observation, jax.Array], IntentArrays]
@@ -182,7 +182,8 @@ def _returns(config: Level0Config, stage: Stage, policy: Policy) -> float:
 KNOWN_TO_FAIL = {
     ("aim", "fire continuously"): (
         "the aim shot cost is so small that spraying out-earns waiting for the aim to settle; "
-        "the aim reward is being reworked, and that change removes this mark"
+        "the aim shot cost and the skill-scaled miss cost stay small next to the hits a spray lands, so spraying "
+        "still out-earns waiting for the aim to settle, with the miss cost at 1-3% skill too"
     ),
 }
 PAIRS = [
@@ -315,6 +316,25 @@ def test_the_gate_config_file_keeps_the_scripted_policy_ahead_in_every_shooting_
             if (name, policy_name) in KNOWN_TO_FAIL:
                 continue
             assert scripted > _returns(config, stage, policy) + MARGIN, f"{name}: {policy_name}"
+
+
+def test_the_gate_config_file_keeps_the_scripted_aim_ahead_at_every_warm_start_skill() -> None:
+    """The aim stage charges each missed round a miss cost that follows the learner's skill, 1-3% of rounds at the
+    warm start. With the config file's weights, firing at the target must still beat every degenerate policy."""
+    gate = _gate_config()
+    stage = STAGES["aim"]
+    config = exam_config(AimEnvironment(gate).train_config, "low", BATCH)
+    for skill in (HIT_SHARE[0], 0.02, HIT_SHARE[1]):
+        cost = float(
+            skill_scaled_miss_cost(skill, gate.reward_aim_miss_share, gate.reward_aim_miss_cap, gate.reward_aim_shot)
+        )
+        assert cost > 0  # the weights charge a miss at this skill, so the test would catch a cost that is too high
+        charged = replace(config, reward_weights={**config.reward_weights, "miss_extra": cost})
+        scripted = _returns(charged, stage, stage.scripted)
+        for policy_name, policy in stage.degenerate.items():
+            if ("aim", policy_name) in KNOWN_TO_FAIL:
+                continue
+            assert scripted > _returns(charged, stage, policy) + MARGIN, f"{skill}: {policy_name}"
 
 
 def test_the_gate_config_file_keeps_the_scripted_walker_ahead_of_standing_still(tmp_path: Path) -> None:
