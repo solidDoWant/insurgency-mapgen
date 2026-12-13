@@ -65,15 +65,20 @@ class _Ladder:
         count = self.state.area_count[0]
         return int(level0env._area_of(jnp.asarray(self.centers), count, point, level0env.HEADING_HEIGHT_WEIGHT))
 
-    def mounted(self, position: jax.Array, point: jax.Array, route_area: int) -> bool:
+    def mounted(self, position: jax.Array, point: jax.Array, route_area: int, crouched: bool = False) -> bool:
         """Whether a bot at `position` with move point `point`, whose route goes next to `route_area`, mounts."""
 
         def tile(x: jax.Array) -> jax.Array:
             return jnp.broadcast_to(x, (self.batch, 2, 3))
 
         going = jnp.ones((self.batch, 2), jnp.bool_)
-        _, link, _ = jax.vmap(level0env.climb_ladders, in_axes=(level0env.EPISODE_AXES, 0, 0, 0, 0))(
-            self.state, tile(position), tile(point), going, tile(jnp.asarray(self.centers[route_area]))
+        _, link, _ = jax.vmap(level0env.climb_ladders, in_axes=(level0env.EPISODE_AXES, 0, 0, 0, 0, 0))(
+            self.state,
+            tile(position),
+            tile(point),
+            going,
+            tile(jnp.asarray(self.centers[route_area])),
+            jnp.full((self.batch, 2), crouched),
         )
         return bool(np.asarray(link[:, 0] >= 0).all())
 
@@ -108,3 +113,49 @@ def test_a_move_point_at_the_mount_angle_limit_mounts_and_one_past_it_does_not()
         turn = np.radians(degrees)
         point = ladder.foot + 10.0 * (np.cos(turn) * ladder.unit + np.sin(turn) * perpendicular)
         assert ladder.mounted(ladder.foot, point, ladder.far) == expected, degrees
+
+
+def test_a_crouched_bot_at_the_foot_does_not_mount_by_facing() -> None:
+    ladder = _Ladder()
+    point = ladder.foot + 10.0 * ladder.unit
+    assert ladder.mounted(ladder.foot, point, ladder.far)
+    assert not ladder.mounted(ladder.foot, point, ladder.far, crouched=True)
+
+
+def test_a_bot_moving_along_the_ladder_face_does_not_mount() -> None:
+    ladder = _Ladder()
+    face = np.asarray(
+        level0env.ladder_faces(
+            ladder.state._replace(map_id=jnp.int32(0)),
+            jnp.int32(ladder.area),
+            jnp.asarray([ladder.far] + [-1] * (ladder.state.links.shape[2] - 1)),
+            jnp.asarray(ladder.centers),
+        )
+    )[0]
+    along = jnp.asarray([-face[1], face[0], 0.0])
+    # Along the face (90 degrees to its normal) there is no mount; 30 degrees off the normal there is.
+    assert not ladder.mounted(ladder.foot, ladder.foot + 10.0 * along, ladder.far)
+    slant = np.cos(np.radians(30.0)) * np.append(face, 0.0) + np.sin(np.radians(30.0)) * np.asarray(along)
+    assert ladder.mounted(ladder.foot, ladder.foot + 10.0 * jnp.asarray(slant), ladder.far)
+
+
+def test_the_mount_direction_follows_the_ladder_face_not_the_far_area_centre() -> None:
+    ladder = _Ladder()
+    # The two rectangles meet along x, so the ladder's face looks along +x; the far centre lies off to the side.
+    bounds = jnp.asarray(ladder.state.bounds).at[0, ladder.area].set(jnp.asarray([0.0, 0.0, 100.0, 100.0]))
+    bounds = bounds.at[0, ladder.far].set(jnp.asarray([100.0, 0.0, 200.0, 100.0]))
+    centers = ladder.centers.copy()
+    centers[ladder.area] = [50.0, 50.0, centers[ladder.area][2]]
+    centers[ladder.far] = [150.0, 2050.0, centers[ladder.far][2]]
+    ladder.centers = centers
+    ladder.state = ladder.state._replace(
+        bounds=bounds, centers=jnp.asarray(ladder.state.centers).at[0].set(jnp.asarray(centers))
+    )
+    foot = jnp.asarray([100.0, 50.0, float(ladder.foot[2])])
+    ladder.foot = foot
+    ends = jnp.asarray(ladder.state.ladder_ends)
+    slot = int(np.argwhere(~np.isnan(np.asarray(ends[0, ladder.area, :, 0, 0])))[0][0])
+    ends = ends.at[0, ladder.area, slot, 0].set(foot)
+    ladder.state = ladder.state._replace(ladder_ends=ends)
+    assert ladder.mounted(foot, foot + jnp.asarray([10.0, 0.0, 0.0]), ladder.far)
+    assert not ladder.mounted(foot, foot + jnp.asarray([0.0, 10.0, 0.0]), ladder.far)
