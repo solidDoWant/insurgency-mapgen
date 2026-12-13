@@ -71,8 +71,8 @@ def test_the_aim_stage_trains_with_goal_time_and_a_shot_cost(tmp_path: Path) -> 
 
 
 def test_the_positional_stage_charges_exposure_and_shots_from_the_config(tmp_path: Path) -> None:
-    config = TrainConfig(hidden=8, rollout_episodes=4, reward_exposed=0.4, reward_shot=0.3, exam_rewards=True)
-    trainer = _trainer(tmp_path / "a", reward_exposed=0.4, reward_shot=0.3)
+    config = TrainConfig(hidden=8, rollout_episodes=4, reward_exposed=0.4, reward_positional_shot=0.3, exam_rewards=True)
+    trainer = _trainer(tmp_path / "a", reward_exposed=0.4, reward_positional_shot=0.3)
     given = replace(trainer.env, reward_weights=stage_reward_weights(config, LEVEL0_POSITIONAL.name))
     weights = positionalexam.positional_config(given).reward_weights
     assert (weights["exposed"], weights["shot"], weights["path_error"]) == (0.4, 0.3, 0.0)
@@ -255,3 +255,14 @@ def test_aim_charges_a_smaller_round_cost_than_move_and_shoot() -> None:
     assert aim == 0.003
     assert later == 0.1
     assert stage_reward_weights(TrainConfig(exam_rewards=True, reward_aim_shot=0.03), LEVEL0_AIM.name)["shot"] == 0.03
+
+
+def test_positional_peek_at_the_starting_hit_share_earns_more_than_staying_hidden() -> None:
+    # Measured at the start of the stage: 3.7% of rounds fired in sight hit, 10 rounds a second, 1.77 s in sight.
+    weights = stage_reward_weights(TrainConfig(exam_rewards=True), LEVEL0_POSITIONAL.name)
+    rounds = 10.0 * 1.77
+    hits = rounds * 0.037
+    peek = hits * weights["hit"] - 1.77 * weights["exposed"] - (rounds - hits) * weights["shot"]
+    hidden = 0.0
+    assert peek > hidden
+    assert weights["shot"] == 0.003

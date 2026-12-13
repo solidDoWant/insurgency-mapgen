@@ -740,6 +740,11 @@ SHOT_COST: Final = 0.1
 # more from the rounds that land than it pays for the ones that miss, or it learns to stop firing. At 0.003, firing at
 # random still pays with a 2.5% hit share when 30% of fire steps see the target, or when a hit pays a third of a kill.
 AIM_SHOT_COST: Final = 0.003
+# The positional stage's round cost is the aim stage's, for the same reason. The learner starts it hitting about 3.7%
+# of the rounds it fires in sight, at about 10 rounds a second. One peek of 1.8 s in sight fires about 18 rounds:
+# 0.65 hits pay 0.65, the exposure costs 1.8 * 0.2 = 0.36 and the 17 misses cost 17 * 0.003 = 0.05, a net +0.24.
+# At 0.1 the misses alone cost 1.7, so the best policy was to stay hidden and not fire.
+POSITIONAL_SHOT_COST: Final = AIM_SHOT_COST
 BAD_RELOAD_COST: Final = 0.2
 EXPOSED_COST: Final = 0.2
 # The positional stage's time cost per second with the urgency switch on, multiplied by each episode's urgency: the
