@@ -240,6 +240,10 @@ class JaxExplosives(ExplosiveSettings):
             used = usable & jnp.where(thrown, self._throw[area[agent], target], True)
             if timing and local is not None and release is not None and drop_tick is not None:
                 # The holder dies with the grenade armed in the hand: it drops and goes off on the rest of its fuse.
+                # A grenade kept in the hand falls where its holder died, still on its cooked fuse.
+                held = live & (state[i] == PENDING) & local[i] & thrown & ~alive[agent]
+                held = held & (drop_tick[i] < 0) & (blast_tick[i] > tick)
+                drop_tick = drop_tick.at[i].set(jnp.where(held, tick, drop_tick[i]))
                 dropped = live & (state[i] == PENDING) & ~local[i] & thrown & ~alive[agent] & (tick < release[i])
                 local = local.at[i].set(local[i] | dropped)
                 drop_tick = drop_tick.at[i].set(jnp.where(dropped, tick, drop_tick[i]))
@@ -315,7 +319,9 @@ class JaxExplosives(ExplosiveSettings):
             core["smoke_center"], core["smoke_until"] = smoke_center, smoke_until
         own = {**own, "count": count, "command_state": state, "blast_tick": blast_tick, "blast_kills": kills}
         if local is not None and release is not None:
-            own["local"], own["release"], own["drop_tick"] = local, release, drop_tick
+            own["local"], own["release"] = local, release
+            if drop_tick is not None:
+                own["drop_tick"] = drop_tick
         if victims is not None:
             own["command_victims"] = victims
         return core, own

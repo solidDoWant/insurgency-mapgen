@@ -119,3 +119,18 @@ def test_with_the_switch_off_a_grenade_goes_off_a_fuse_after_the_command() -> No
         [ExplosiveCommand(0, 1, 0, "frag", 6, cook=2.5)], [{"frag": 1}, {}], features=ExplosiveFeatures(frag=True)
     )
     assert gone[0] == 1 + FROM_DROP
+
+
+def test_a_holder_killed_while_keeping_a_cooked_grenade_records_the_drop_and_keeps_the_fuse() -> None:
+    kept = ExplosiveCommand(0, 20, 0, "frag", 10, cook=1.0, cancel=True)
+    commands = [ExplosiveCommand(0, 1, 1, "frag", 1), kept]
+    gone, alive, state, _ = _run(commands, [{"frag": 1}, {"frag": 1}], defender=10)
+    assert alive[gone[0] - 1] == [False, True]
+    assert _near(int(np.asarray(state["drop_tick"])[0, 1]), gone[0])
+    assert _near(int(np.asarray(state["blast_tick"])[0, 1]), 20 + FROM_PRESS), "the cooked fuse keeps running"
+    assert _near(gone[1], 20 + FROM_PRESS)
+
+
+def test_a_holder_killed_by_its_own_cooked_grenade_never_drops_it() -> None:
+    _, _, state, _ = _run([ExplosiveCommand(0, 1, 0, "frag", 6, cook=6.0)], [{"frag": 1}, {}])
+    assert int(np.asarray(state["drop_tick"])[0, 0]) == -1
