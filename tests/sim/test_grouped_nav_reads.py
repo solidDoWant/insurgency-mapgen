@@ -107,7 +107,11 @@ def test_grouped_standing_matches_the_all_at_once_reading(mesh: bool) -> None:
     assert 0 < int(np.asarray(grouped).sum()) < grouped.size
 
 
-def test_grouped_ground_matches_the_all_at_once_reading() -> None:
+@pytest.mark.parametrize("budget", [1, 2**62], ids=["grouped", "all_at_once"])
+def test_each_nav_path_matches_the_all_at_once_reading(
+    budget: int, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(level0env, "NAV_BUDGET_BYTES", budget)
     state = _state()
     action = jax.tree.map(lambda x: jnp.zeros((x.shape[0], *x.shape[2:]), x.dtype), state.history)
     action = jax.tree.map(lambda x: x + 1, action)
@@ -118,8 +122,33 @@ def test_grouped_ground_matches_the_all_at_once_reading() -> None:
     )
     assert state.bot_collision is None
     assert not np.asarray(state.has_hull).any()
-    grouped = level0env._ground_batch(state, shifted)[0]
+    with caplog.at_level("INFO", logger=level0env.logger.name):
+        grouped = level0env._ground_batch(state, shifted)[0]
+    assert ("in groups" in caplog.text) == (budget == 1)
+    assert ("all at once" in caplog.text) == (budget != 1)
     ends = jnp.stack([shifted.learner.position, shifted.target.position], axis=1)
     whole = _all_at_once(lambda ep, pts: jax.vmap(lambda p: level0env.on_ground(ep, p))(pts), state, ends)
     np.testing.assert_allclose(np.asarray(grouped), np.asarray(whole), rtol=1e-6, atol=1e-4)
     assert not np.array_equal(np.asarray(grouped), np.asarray(ends))
+
+
+def test_a_step_gives_the_same_places_and_falls_on_either_nav_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = positionalexam.positional_config(_training(mesh=None, batch=BATCH, holdout=True))
+    kinds = jnp.arange(BATCH) % len(positionalexam.KINDS)
+    state, first_obs = positionalexam.reset_kinds(jax.random.key(3), config, kinds)[:2]
+    played = {}
+    for budget in (1, 2**62):
+        monkeypatch.setattr(level0env, "NAV_BUDGET_BYTES", budget)
+        jax.clear_caches()  # type: ignore[no-untyped-call]  # the budget is read when the step is traced
+        current, obs = state, first_obs
+        trail = []
+        for k in range(4):
+            action = level0env.scripted_policy(obs, jax.random.key(k))
+            result = level0env.step(current, action)
+            current, obs = result.state, result.observation
+            trail.append((np.asarray(current.motors.position), np.asarray(result.info.fell)))
+        played[budget] = trail
+    for (grouped_at, grouped_fell), (whole_at, whole_fell) in zip(played[1], played[2**62], strict=True):
+        np.testing.assert_allclose(grouped_at, whole_at, rtol=1e-6, atol=1e-4)
+        assert np.array_equal(grouped_fell, whole_fell)
+    assert not np.array_equal(played[1][0][0], np.asarray(state.motors.position))
