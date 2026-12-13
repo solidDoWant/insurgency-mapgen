@@ -1,13 +1,14 @@
 """Damage concentration of level 1: did a team's damage go into enemies who died, or spread over survivors?
 
 A diagnostic, never a rule or a reward term. `StepInfo.dealt` is kill credit only (a kill is one `FULL_HEALTH`),
-so the damage comes from the health of the players: each step, the health every player lost (never below 0) counts
-as damage dealt by the other team. The step does not say who caused a loss, so a frag blast that hurts its
-thrower or the thrower's teammates is credited to the other team too. The damage is split by the ratio of alive counts at the start of the step in
-which it was dealt (the dealing team's alive players against the other team's): `outnumbered`, `even` or
-`outnumbering`. The damage a player took before it died counts as concentrated (a player that respawns starts with none on
-record); the damage a player that never died took counts as spread. Only a run with `Level1Config.bullet_damage` has damage below a kill; without
-it every hit is a kill and the share would be 1 by construction, so the diagnostic is not applicable.
+so the damage comes from the health of the players: each step, the health every player lost (never below 0)
+counts as damage dealt by the other team. The step does not say who caused a loss, so a frag blast that hurts its
+thrower or the thrower's teammates is credited to the other team too. The damage is split by the ratio of alive
+counts at the start of the step in which it was dealt (the dealing team's alive players against the other
+team's): `outnumbered`, `even` or `outnumbering`. The damage a player took before it died counts as concentrated
+(a player that respawns starts with none on record); the damage a player that never died took counts as spread.
+Only a run with `Level1Config.bullet_damage` has damage below a kill; without it every hit is a kill and the share
+would be 1 by construction, so the diagnostic is not applicable.
 """
 
 from __future__ import annotations
