@@ -1390,3 +1390,39 @@ def test_samples_per_second_leaves_out_the_exams_of_earlier_stages(
     # 10 samples per 2 s step: 5 per second, with no retention exam time in any window.
     assert len(rates) > 2
     assert set(rates) == {5.0}
+
+
+def _falling_below_the_warm_start() -> StageDeclaration:
+    return replace(_stage("one", window=20, cap=20), main_metric="score")
+
+
+def test_two_exams_in_a_row_below_the_warm_start_log_a_collapse_alert_and_the_stage_goes_on(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scores = [0.5, 0.3, 0.2, 0.2, 0.2]
+    CurriculumTrainer(
+        tmp_path,
+        {"one": Synthetic(scores, spread=0.0)},
+        stages=(_falling_below_the_warm_start(),),
+        checkpoint_every=EVERY,
+    ).run()
+    assert "collapse: stage one step 6" in capsys.readouterr().err
+    exams = json.loads((tmp_path / "exams.json").read_text())["exams"]
+    assert ["collapse" in e for e in exams[:4]] == [False, False, True, True]
+    assert _status(tmp_path)["one"]["checkpoints"][-1] == 20
+
+
+def test_with_stop_on_collapse_two_exams_below_the_warm_start_end_the_stage_as_failed(tmp_path: Path) -> None:
+    scores = [0.5, 0.3, 0.2, 0.2, 0.2]
+    trainer = CurriculumTrainer(
+        tmp_path,
+        {"one": Synthetic(scores, spread=0.0)},
+        stages=(_falling_below_the_warm_start(),),
+        checkpoint_every=EVERY,
+        stop_on_collapse=True,
+    )
+    trainer.run()
+    entry = _status(tmp_path)["one"]
+    assert entry["checkpoints"] == [2, 4, 6]
+    assert entry["collapsed"] is True
+    assert entry["state"] == "failed"

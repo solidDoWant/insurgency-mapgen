@@ -80,6 +80,7 @@ from mapgen.sim.curriculum import (
     PLATEAU_RELATIVE,
     RELOAD_SHARE_ALERT_FACTOR,
     StageDeclaration,
+    below_warm_start,
     current_names,
     curriculum_json,
     exam_score,
@@ -454,6 +455,7 @@ class CurriculumTrainer:
         continue_after_cap: bool = False,
         advance_on_fail: bool = False,
         run_to_cap: bool = False,
+        stop_on_collapse: bool = False,
         stop_after_checkpoints: int | None = None,
         log_every: int | None = None,
         memory_every: int = 0,
@@ -482,6 +484,8 @@ class CurriculumTrainer:
         self.advance_on_fail = advance_on_fail
         # Train every stage to its step cap: the plateau and the collapse do not end a stage.
         self.run_to_cap = run_to_cap
+        # End a stage as failed ("collapsed") when the collapse alert fires (`below_warm_start`).
+        self.stop_on_collapse = stop_on_collapse
         # Stop at a checkpoint when `stop` is set (SIGTERM) or after this many checkpoints of this call.
         self.stop = threading.Event()
         self.heartbeat: Heartbeat | None = None  # told the phase and step at each log line
@@ -821,7 +825,9 @@ class CurriculumTrainer:
                 with _timed(parts, "retention_seconds"):
                     self._retest(decl, step)
             with _timed(parts, "retention_seconds"):
-                result, done, best = self._decide(decl, exams, capped, local)
+                result, done, best = self._decide(
+                    decl, exams, capped, local, collapse=bool(self._alert_collapse(decl, exams, step))
+                )
             entry.update(_progress(decl, exams, best, result, result.window))
             if done:
                 with _timed(parts, "retention_seconds"):
@@ -872,14 +878,17 @@ class CurriculumTrainer:
         return result, step
 
     def _decide(
-        self, decl: StageDeclaration, exams: list[dict[str, Any]], capped: bool, local: int
+        self, decl: StageDeclaration, exams: list[dict[str, Any]], capped: bool, local: int, *, collapse: bool = False
     ) -> tuple[StageResult, bool, dict[str, Any] | None]:
         """The stage's best exam among the checkpoints that kept the earlier stages, its result and whether it is done.
 
         A best checkpoint that is about to end the stage is examined on the earlier stages first; when it forgot
-        one, the next best eligible checkpoint takes its place."""
+        one, the next best eligible checkpoint takes its place. `collapse` (the collapse alert fired) ends the stage
+        as failed when `stop_on_collapse` is set."""
         best = best_exam(decl, exams, self._forgotten(decl))
         result, done = self._judge(decl, exams, best, capped, local)
+        if collapse and self.stop_on_collapse and not done:
+            return replace(result, collapsed=True, passed=False), True, best
         while done and result.advances and best is not None:
             if not any(not r["retained"] for r in self._retention(decl, int(best["step"]))):
                 break
@@ -984,6 +993,16 @@ class CurriculumTrainer:
         if self.log_every is not None:
             self._log(decl, env, step, local, exam, rate=rate)
         return exam
+
+    def _alert_collapse(self, decl: StageDeclaration, exams: list[dict[str, Any]], step: int) -> list[str]:
+        """Mark `collapse` in the newest exam and warn on stderr when the policy is under its warm start on the main
+        metric (or far under the scripted fire rate) on two exams in a row. With `stop_on_collapse` the stage then
+        ends as failed, so a broken reward costs a few exams, not the whole run."""
+        reasons = below_warm_start(decl, exams, self.fire_rate_alert_share)
+        if reasons:
+            exams[-1]["collapse"] = reasons
+            print(f"mapgen: warning: collapse: stage {decl.name} step {step}: {'; '.join(reasons)}", file=sys.stderr)
+        return reasons
 
     def _alert_fire_rate(self, decl: StageDeclaration, exam: dict[str, Any], step: int) -> None:
         """Mark `fires_too_little` in the exam and warn on stderr (the run log) when the learner fires far less than

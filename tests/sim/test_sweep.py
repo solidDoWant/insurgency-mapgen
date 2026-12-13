@@ -216,7 +216,7 @@ def _scripted_return(trainer: Any) -> float:
 def test_the_stage_reward_uses_the_configured_weights(tmp_path: Path) -> None:
     default = _movement_trainer(tmp_path / "a")
     heavy = _movement_trainer(tmp_path / "b", reward_path_error=0.05, reward_time=0.9, reward_fall=4.0, reward_goal=9.0)
-    assert dict(default.env.reward_weights) == {"path_error": 0.01, "hit": 0.0, "goal": 5.0, "time": 0.5, "fall": 2.0}
+    assert dict(default.env.reward_weights) == {"path_error": 0.1, "hit": 0.0, "goal": 5.0, "time": 0.5, "fall": 20.0}
     assert dict(heavy.env.reward_weights) == {"path_error": 0.05, "hit": 0.0, "goal": 9.0, "time": 0.9, "fall": 4.0}
     assert _scripted_return(default) != _scripted_return(heavy)
 
