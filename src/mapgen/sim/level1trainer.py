@@ -63,6 +63,18 @@ from mapgen.sim.level1exam import (
     scripted_benchmark,
     skill_knobs,
 )
+from mapgen.sim.level1heads import (
+    HEAD_NAMES,
+    HEAD_SIZES,
+    choose,
+    head_masks,
+    heads_terms,
+    orders_from_choices,
+    pack_choices,
+    pack_masks,
+    scripted_choices,
+    urgency_values,
+)
 from mapgen.sim.level1league import EpisodeResult, run_league_training
 from mapgen.sim.level1learned import action_for_rows, flat_input
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
@@ -128,6 +140,10 @@ class Level1TrainConfig:
     value_coefficient: float = 0.5
     entropy_coefficient: float = 0.01
     max_grad_norm: float = 0.5
+    # With the heads: the entropy the throw head keeps. The scripted policy never throws, so its clones teach the head
+    # "none"; a PPO loss term of `throw_entropy_weight * max(0, floor - entropy)` keeps it from collapsing there.
+    throw_entropy_floor: float = 0.1
+    throw_entropy_weight: float = 1.0
     rewards: Rewards = field(default_factory=Rewards)
     league: LeagueConfig = field(default_factory=LeagueConfig)
 
@@ -163,6 +179,9 @@ class Step(NamedTuple):
     log_prob: np.ndarray[Any, Any]
     value: np.ndarray[Any, Any]
     valid: np.ndarray[Any, Any]
+    # With the heads: the choice of each head (R x L x heads) and the masks it was made under (R x L x choices).
+    choice: np.ndarray[Any, Any] | None = None
+    head_mask: np.ndarray[Any, Any] | None = None
 
 
 class Batch(NamedTuple):
@@ -176,13 +195,15 @@ class Batch(NamedTuple):
     advantage: Any
     target: Any
     valid: Any
+    choice: Any = None
+    head_mask: Any = None
 
 
 @functools.partial(jax.jit, static_argnums=0)
-def _forward(net: AreaNet, params: Any, obs: Observation) -> tuple[Any, Any, Any]:
+def _forward(net: AreaNet, params: Any, obs: Observation) -> tuple[Any, Any, Any, Any]:
     flat = flat_input(obs)
-    scores, value = net.apply(params, obs.area_features, obs.area_mask, flat)[:2]
-    return flat, scores, value
+    scores, value, *extra = net.apply(params, obs.area_features, obs.area_mask, flat)
+    return flat, scores, value, (extra[0] if net.action_heads else None)
 
 
 class _Recorder:
@@ -195,6 +216,14 @@ class _Recorder:
 
     def __call__(self, obs: Observation) -> Action:
         raise NotImplementedError
+
+    @staticmethod
+    def _no_heads(obs: Observation) -> tuple[Any, Any]:
+        """The choice and mask fields of a step that holds none (zeros where the heads are on)."""
+        if obs.magazine_capacity is None:
+            return None, None
+        shape = np.asarray(obs.alive).shape
+        return np.zeros((*shape, len(HEAD_NAMES)), np.int32), np.zeros((*shape, sum(HEAD_SIZES.values())), np.bool_)
 
     def _first(self, obs: Observation) -> Action | None:
         """The first order is the task's goal; the call is recorded as an invalid step."""
@@ -210,6 +239,7 @@ class _Recorder:
             np.zeros(shape, np.float32),
             np.zeros(shape, np.float32),
             np.zeros(shape, np.bool_),
+            *self._no_heads(obs),
         )
         self.steps.append(step)
         return self._opening(obs)
@@ -226,11 +256,20 @@ class Sampler(_Recorder):
         opening = self._first(obs)
         if opening is not None:
             return opening
-        flat, scores, value = _forward(self.net, self.params, obs)
-        row = jax.random.categorical(jax.random.fold_in(self.key, self._calls), scores, axis=-1)
+        flat, scores, value, logits = _forward(self.net, self.params, obs)
+        step_key = jax.random.fold_in(self.key, self._calls)
+        row = jax.random.categorical(step_key, scores, axis=-1)
         self._calls += 1
         log_prob = jnp.take_along_axis(jax.nn.log_softmax(scores, axis=-1), row[..., None], axis=-1)[..., 0]
-        action = action_for_rows(obs, row)
+        choice = head_mask = None
+        if logits is None:
+            action = action_for_rows(obs, row)
+        else:
+            choices = choose(obs, logits, jax.random.fold_in(step_key, 1))
+            choice, head_mask = pack_choices(choices), pack_masks(head_masks(obs))
+            log_prob = log_prob + heads_terms(logits, choice, head_mask).log_prob
+            action = action_for_rows(obs, row, urgency_values(choices.urgency) if self.net.urgency else None)
+            action = action._replace(orders=orders_from_choices(obs, choices, row))
         self.steps.append(
             Step(
                 np.asarray(obs.area_features),
@@ -240,6 +279,8 @@ class Sampler(_Recorder):
                 np.asarray(log_prob, np.float32),
                 np.asarray(value, np.float32),
                 np.asarray(obs.alive) & np.asarray(obs.area_mask).any(-1),
+                None if choice is None else np.asarray(choice),
+                None if head_mask is None else np.asarray(head_mask),
             )
         )
         return action
@@ -260,6 +301,10 @@ class Demonstrator(_Recorder):
         self._calls += 1
         ids = np.asarray(obs.area_ids)
         hit = (ids == np.asarray(action.area)[..., None]) & np.asarray(obs.area_mask)
+        choice = head_mask = None
+        if obs.magazine_capacity is not None:
+            choice = np.asarray(pack_choices(scripted_choices(obs)))
+            head_mask = np.asarray(pack_masks(head_masks(obs)))
         self.steps.append(
             Step(
                 np.asarray(obs.area_features),
@@ -269,6 +314,8 @@ class Demonstrator(_Recorder):
                 np.zeros(hit.shape[:-1], np.float32),
                 np.zeros(hit.shape[:-1], np.float32),
                 np.asarray(obs.alive) & hit.any(axis=-1),
+                choice,
+                head_mask,
             )
         )
         return action
@@ -409,11 +456,13 @@ def _stack(steps: Sequence[Step], adv: np.ndarray[Any, Any], target: np.ndarray[
         adv,
         target,
         np.stack([s.valid for s in steps]),
+        None if steps[0].choice is None else np.stack([s.choice for s in steps if s.choice is not None]),
+        None if steps[0].head_mask is None else np.stack([s.head_mask for s in steps if s.head_mask is not None]),
     )
 
 
 def _concat(batches: Sequence[Batch]) -> Batch:
-    return Batch(*(np.concatenate(parts) for parts in zip(*batches, strict=True)))
+    return Batch(*(None if parts[0] is None else np.concatenate(parts) for parts in zip(*batches, strict=True)))
 
 
 def _pad(batch: Batch, size: int) -> Batch:
@@ -423,7 +472,7 @@ def _pad(batch: Batch, size: int) -> Batch:
     target = size * math.ceil(n / size)
     if target == n:
         return batch
-    padded = Batch(*(np.concatenate([x, np.repeat(x[:1], target - n, axis=0)]) for x in batch))
+    padded = Batch(*(None if x is None else np.concatenate([x, np.repeat(x[:1], target - n, axis=0)]) for x in batch))
     return padded._replace(
         valid=np.concatenate([batch.valid, np.zeros((target - n, *batch.valid.shape[1:]), np.bool_)])
     )
@@ -431,13 +480,16 @@ def _pad(batch: Batch, size: int) -> Batch:
 
 def _flatten(batch: Batch) -> Batch:
     """Fold the step and round axes into one, so the network sees N*R x L ..."""
-    return Batch(*(x.reshape(-1, *x.shape[2:]) for x in batch))
+    return Batch(*(None if x is None else x.reshape(-1, *x.shape[2:]) for x in batch))
 
 
 def _ppo_loss(net: AreaNet, params: Any, b: Batch, cfg: Level1TrainConfig) -> tuple[Any, dict[str, Any]]:
-    scores, value = net.apply(params, b.areas, b.mask, b.flat)[:2]
+    scores, value, *extra = net.apply(params, b.areas, b.mask, b.flat)
     logp_all = jax.nn.log_softmax(scores, axis=-1)
     logp = jnp.take_along_axis(logp_all, b.row[..., None], axis=-1)[..., 0]
+    heads = heads_terms(extra[0], b.choice, b.head_mask) if net.action_heads else None
+    if heads is not None:
+        logp = logp + heads.log_prob
     weight = b.valid.astype(jnp.float32)
     n = jnp.maximum(weight.sum(), 1.0)
     ratio = jnp.exp(logp - b.log_prob)
@@ -449,18 +501,32 @@ def _ppo_loss(net: AreaNet, params: Any, b: Batch, cfg: Level1TrainConfig) -> tu
     critic = (((value - b.target) ** 2) * weight).sum() / n
     probs = jnp.exp(logp_all)
     entropy = -(jnp.where(b.mask, probs * logp_all, 0.0).sum(-1) * weight).sum() / n
+    terms = {"policy_loss": policy, "value_loss": critic, "entropy": entropy}
     loss = policy + cfg.value_coefficient * critic - cfg.entropy_coefficient * entropy
-    return loss, {"policy_loss": policy, "value_loss": critic, "entropy": entropy}
+    if heads is not None:
+        head_entropy = (heads.entropy * weight).sum() / n
+        throw = (heads.throw_entropy * weight).sum() / n
+        loss = loss - cfg.entropy_coefficient * head_entropy
+        loss = loss + cfg.throw_entropy_weight * jnp.maximum(cfg.throw_entropy_floor - throw, 0.0)
+        terms.update({"head_entropy": head_entropy, "throw_entropy": throw})
+    return loss, terms
 
 
 def _bc_loss(net: AreaNet, params: Any, b: Batch, cfg: Level1TrainConfig) -> tuple[Any, dict[str, Any]]:
-    scores, value = net.apply(params, b.areas, b.mask, b.flat)[:2]
+    scores, value, *extra = net.apply(params, b.areas, b.mask, b.flat)
     logp = jnp.take_along_axis(jax.nn.log_softmax(scores, axis=-1), b.row[..., None], axis=-1)[..., 0]
     weight = b.valid.astype(jnp.float32)
     n = jnp.maximum(weight.sum(), 1.0)
     clone = -(logp * weight).sum() / n
     critic = (((value - b.target) ** 2) * weight).sum() / n
-    return clone + cfg.value_coefficient * critic, {"bc_loss": clone, "value_loss": critic}
+    loss = clone + cfg.value_coefficient * critic
+    terms = {"bc_loss": clone, "value_loss": critic}
+    if net.action_heads:
+        nll = heads_terms(extra[0], b.choice, b.head_mask).nll
+        per_head = {f"bc_{name}": (x * weight).sum() / n for name, x in nll.items()}
+        loss = loss + sum(per_head.values())
+        terms.update(per_head)
+    return loss, terms
 
 
 def _optimizer(cfg: Level1TrainConfig, rate: float) -> optax.GradientTransformation:
@@ -767,8 +833,8 @@ class TrainResult:
 def _check_inputs(regions: Sequence[SimMap], level1: Level1Config, run_dir: Path | None, resume: bool) -> None:
     if level1.area_rows < 1:
         raise Level1InputError("the level-1 policy reads the area set: Level1Config.area_rows must be at least 1")
-    if level1.urgency:
-        raise Level1InputError("the trainer has no urgency head yet: Level1Config.urgency must be off")
+    if level1.urgency and not level1.heads:
+        raise Level1InputError("the urgency head trains with the other heads: turn Level1Config.heads on")
     if not regions:
         raise Level1InputError("training needs at least one region")
     if resume and run_dir is None:
@@ -817,9 +883,12 @@ def train(
     once the warm start is over, before the PPO iterations, with the number of updates already done (non-zero when
     resuming)."""
     _check_inputs(regions, level1, run_dir, resume)
+    net = net or AreaNet(urgency=level1.urgency, action_heads=level1.heads)
+    if level1.heads != net.action_heads or (level1.urgency and not net.urgency):
+        raise Level1TrainError("Level1Config.heads and urgency must match the network's heads and urgency")
     if run_dir is not None:
         (run_dir / CHECKPOINT_DIR).mkdir(parents=True, exist_ok=True)
-    trainer = _Trainer(config, level1, run_dir, net or AreaNet())
+    trainer = _Trainer(config, level1, run_dir, net)
     league = League(config.league, seed=config.seed)
     start = 0
     if resume:

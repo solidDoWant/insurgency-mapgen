@@ -1,0 +1,341 @@
+"""The level-1 action heads: masks that remove only impossible choices, the intents they map to, and the switch."""
+
+from __future__ import annotations
+
+import functools
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from mapgen.sim.areafeatures import FEATURES
+from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, IntentArrays, idle_intents
+from mapgen.sim.level1areanet import AreaNet
+from mapgen.sim.level1env import Level1Env, Level1EnvError, Observation, no_action, scripted_level0
+from mapgen.sim.level1heads import (
+    AIM_GOAL,
+    AIM_MOVE,
+    AIM_NONE,
+    HEAD_SIZES,
+    NEARBY,
+    PRIMITIVES,
+    RUN,
+    SLOTS,
+    THROW_TARGETS,
+    Choices,
+    choose,
+    head_masks,
+    orders_from_choices,
+    primitive_mask,
+    row_points,
+    scripted_choices,
+)
+from mapgen.sim.level1learned import LearnedLevel1Policy, flat_input
+from mapgen.sim.level1policy import ScriptedLevel1Policy
+from mapgen.sim.movement import RUN_SPEED, WALK_SPEED
+from mapgen.sim.policy import TeamOrders
+from tests.sim.test_level1env import _config, _goto, _region_map, _tables
+
+ROWS = 6
+
+
+def _env(heads: bool = True, **kw: Any) -> Level1Env:
+    return Level1Env(_region_map(), _config(0, heads=heads, area_rows=ROWS, **kw), 3, explosive_tables=_tables())
+
+
+@functools.cache
+def _first_observation() -> Observation:
+    env = _env()
+    env.play(None, seconds=0.5)
+    return env.observation()
+
+
+def _obs(env: Level1Env | None = None) -> Observation:
+    if env is None:
+        return _first_observation()
+    env.play(None, seconds=0.5)
+    return env.observation()
+
+
+def _choices(shape: tuple[int, int], **kw: int) -> Choices:
+    zero = jnp.zeros(shape, jnp.int32)
+    base = dict.fromkeys(HEAD_SIZES, zero)
+    base.update({k: zero + v for k, v in kw.items()})
+    return Choices(**base)
+
+
+def test_head_sizes_match_the_design_table() -> None:
+    assert HEAD_SIZES == {
+        "speed": 2,
+        "stance": 2,
+        "aim": 7,
+        "fire": 2,
+        "primitive": 7,
+        "reload": 2,
+        "throw": 1 + 3 * 12,
+        "urgency": 3,
+    }
+
+
+@given(known=st.lists(st.booleans(), min_size=1, max_size=1))
+@settings(max_examples=8, deadline=None)
+def test_the_aim_mask_removes_exactly_the_empty_enemy_slots(known: list[bool]) -> None:
+    obs = _obs()
+    enemy_known = jnp.broadcast_to(jnp.asarray(known), np.asarray(obs.enemy_known).shape)
+    mask = np.asarray(head_masks(obs._replace(enemy_known=enemy_known))["aim"])
+    expected = [True, *known, *([False] * (SLOTS - len(known))), True, True]
+    assert mask.shape[-1] == len(expected)
+    assert (mask == np.asarray(expected)).all()
+
+
+def test_the_primitive_mask_leaves_only_none_without_an_aim_point() -> None:
+    aim = jnp.asarray([AIM_NONE, 1, AIM_GOAL, AIM_MOVE])
+    mask = np.asarray(primitive_mask(aim))
+    assert mask.shape == (4, PRIMITIVES)
+    assert mask[0].tolist() == [True] + [False] * (PRIMITIVES - 1)
+    assert mask[1:].all()
+
+
+@pytest.mark.parametrize(
+    ("ammo", "capacity", "mags", "can_reload"),
+    [
+        (29.0, 30.0, 2, True),
+        (30.0, 30.0, 2, False),
+        (29.0, 30.0, 0, False),
+        (0.0, 30.0, 1, True),
+        (31.0, 30.0, 1, False),
+    ],
+)
+def test_the_reload_mask_removes_a_full_gun_and_a_missing_magazine(
+    ammo: float, capacity: float, mags: int, can_reload: bool
+) -> None:
+    obs = _obs()
+    shape = np.asarray(obs.alive).shape
+    obs = obs._replace(
+        ammo=jnp.full(shape, ammo), magazine_capacity=jnp.full(shape, capacity), magazines=jnp.full(shape, mags)
+    )
+    mask = np.asarray(head_masks(obs)["reload"])
+    assert (mask[..., 0]).all()
+    assert (mask[..., 1] == can_reload).all()
+
+
+def test_the_throw_mask_needs_a_held_kind_and_a_target_the_table_reaches() -> None:
+    obs = _obs()
+    shape = np.asarray(obs.alive).shape
+    kinds = np.zeros((*shape, 4), np.int32)
+    none = np.asarray(head_masks(obs._replace(explosives_held=jnp.asarray(kinds)))["throw"])
+    assert none[..., 0].all()
+    assert not none[..., 1:].any()
+    kinds[..., 1] = 2  # smoke only
+    features = np.asarray(obs.area_features).copy()
+    col = FEATURES.index("throw_reach")
+    features[..., col] = 0.0
+    features[..., 2, col] = 1.0  # only row 2 is reached
+    known = jnp.zeros(np.asarray(obs.enemy_known).shape, jnp.bool_)
+    held = obs._replace(explosives_held=jnp.asarray(kinds), area_features=jnp.asarray(features), enemy_known=known)
+    mask = np.asarray(head_masks(held)["throw"])[..., 1:].reshape(*shape, 3, THROW_TARGETS)
+    allowed = np.zeros((*shape, 3, THROW_TARGETS), bool)
+    allowed[..., 1, SLOTS + 2] = True  # smoke at the nearby row 2
+    assert (mask == allowed).all()
+
+
+def test_the_throw_head_has_a_choice_for_each_kind_and_target() -> None:
+    assert HEAD_SIZES["throw"] == 1 + 3 * (SLOTS + NEARBY)
+
+
+def test_the_choices_map_to_level_0_intents() -> None:
+    env = _env()
+    obs = _obs(env)
+    shape = np.asarray(obs.alive).shape
+    orders = orders_from_choices(
+        obs, _choices(shape, speed=0, stance=1, fire=1, reload=1, primitive=4, aim=AIM_MOVE), jnp.ones(shape, jnp.int32)
+    )
+    assert (np.asarray(orders.speed) == np.float32(WALK_SPEED)).all()
+    assert np.asarray(orders.crouch).all()
+    assert np.asarray(orders.fire).all()
+    assert np.asarray(orders.reload).all()
+    assert (np.asarray(orders.primitive) == 2).all()  # strafe? primitive 4 = 1 + 3: peek to the right
+    assert (np.asarray(orders.primitive_side) == 1).all()
+    assert np.asarray(orders.has_aim_point).all()
+    rest = orders_from_choices(obs, _choices(shape, speed=1), jnp.zeros(shape, jnp.int32))
+    assert (np.asarray(rest.speed) == np.float32(RUN_SPEED)).all()
+    assert (np.asarray(rest.primitive) == NO_PRIMITIVE).all()
+    assert not np.asarray(rest.has_aim_point).any()
+    assert (np.asarray(rest.throw_kind) == -1).all()
+
+
+def test_a_throw_choice_names_the_kind_and_the_area_of_its_row() -> None:
+    obs = _obs()
+    shape = np.asarray(obs.alive).shape
+    # smoke (second kind) at the third nearby row
+    code = 1 + 1 * THROW_TARGETS + SLOTS + 2
+    orders = orders_from_choices(obs, _choices(shape, throw=code), jnp.zeros(shape, jnp.int32))
+    assert (np.asarray(orders.throw_kind) == 1).all()
+    assert (np.asarray(orders.throw_area) == np.asarray(obs.area_ids)[..., 2]).all()
+
+
+def test_sampled_choices_never_fall_on_a_masked_choice() -> None:
+    env = _env()
+    obs = _obs(env)
+    net = AreaNet(action_heads=True, urgency=True)
+    params = net.init(jax.random.PRNGKey(0), obs.area_features, obs.area_mask, flat_input(obs))
+    out: Any = net.apply(params, obs.area_features, obs.area_mask, flat_input(obs))
+    logits = out[2]
+    masks = head_masks(obs)
+    for seed in range(20):
+        c = choose(obs, logits, jax.random.PRNGKey(seed))
+        for name, mask in masks.items():
+            picked = np.asarray(getattr(c, name))
+            assert np.take_along_axis(np.asarray(mask), picked[..., None], axis=-1).all()
+        allowed = np.asarray(primitive_mask(c.aim))
+        assert np.take_along_axis(allowed, np.asarray(c.primitive)[..., None], axis=-1).all()
+
+
+def test_the_net_has_a_head_for_each_choice_and_none_with_the_switch_off() -> None:
+    obs = _obs()
+    flat = flat_input(obs)
+    net = AreaNet(action_heads=True, urgency=True)
+    params = net.init(jax.random.PRNGKey(0), obs.area_features, obs.area_mask, flat)
+    out: Any = net.apply(params, obs.area_features, obs.area_mask, flat)
+    logits = out[2]
+    assert {k: v.shape[-1] for k, v in logits.items()} == HEAD_SIZES
+    plain = AreaNet(action_heads=True)
+    plain_out: Any = plain.apply(
+        plain.init(jax.random.PRNGKey(0), obs.area_features, obs.area_mask, flat),
+        obs.area_features,
+        obs.area_mask,
+        flat,
+    )
+    assert "urgency" not in plain_out[2]
+
+
+def test_the_learned_policy_sends_orders_that_the_environment_takes() -> None:
+    env = _env()
+    obs = _obs(env)
+    net = AreaNet(action_heads=True)
+    params = net.init(jax.random.PRNGKey(0), obs.area_features, obs.area_mask, flat_input(obs))
+    action = LearnedLevel1Policy(params, net)(obs)
+    assert action.orders is not None
+    env.step(action)
+
+
+def test_orders_reach_level_0_and_replace_the_skills_intents() -> None:
+    seen: list[Any] = []
+
+    def level0(intents: IntentArrays) -> TeamOrders:
+        jax.debug.callback(
+            lambda c, r: seen.append((np.asarray(c).copy(), np.asarray(r).copy())), intents.crouch, intents.reload
+        )
+        return scripted_level0(None, intents)
+
+    env = Level1Env(_region_map(), _config(0, heads=True, area_rows=ROWS), 3, explosive_tables=_tables(), level0=level0)
+    obs = _obs(env)
+    shape = np.asarray(obs.alive).shape
+    action = _goto(env, 0)
+    orders = orders_from_choices(obs, _choices(shape, stance=1, reload=1), jnp.zeros(shape, jnp.int32))
+    env.step(action._replace(orders=orders))
+    crouch, reload = seen[-1]
+    assert crouch.all()
+    assert reload.all()
+
+
+def test_the_switch_decides_whether_an_action_carries_orders() -> None:
+    off, on = _env(heads=False), _env()
+    orders = no_action(on.learners, heads=True).orders
+    rounds = on.config.rounds
+    shaped = jax.tree.map(lambda x: jnp.broadcast_to(x, (rounds, *x.shape)), orders)
+    with pytest.raises(Level1EnvError):
+        off.set_action(_goto(off, 0)._replace(orders=shaped))
+    with pytest.raises(Level1EnvError):
+        on.set_action(_goto(on, 0))
+    assert len(jax.tree.leaves(no_action(2))) == 4
+    assert len(jax.tree.leaves(no_action(2, heads=True))) == 4 + len(jax.tree.leaves(orders))
+
+
+def _with_intent(obs: Observation, **fields: Any) -> Observation:
+    """`obs` with the skills' last intent set as given (and no aim slot unless `aim_slot` is given)."""
+    rounds, learners = np.asarray(obs.alive).shape
+    base = jax.tree.map(lambda x: jnp.broadcast_to(x, (rounds, *x.shape)), idle_intents(learners))
+    slot = fields.pop("aim_slot", -1)
+    return obs._replace(
+        skill_intent=base._replace(**fields), skill_aim_slot=jnp.full((rounds, learners), slot, jnp.int32)
+    )
+
+
+def test_the_scripted_choices_are_the_skills_intents_written_in_the_heads() -> None:
+    obs = _obs()
+    shape = np.asarray(obs.alive).shape
+    full = {
+        k: jnp.full(shape, v) for k, v in {"crouch": True, "fire": True, "primitive": PEEK, "primitive_side": 1}.items()
+    }
+    c = scripted_choices(_with_intent(obs, speed=jnp.full(shape, WALK_SPEED, jnp.float32), aim_slot=2, **full))
+    assert (np.asarray(c.speed) == 0).all()
+    assert (np.asarray(c.stance) == 1).all()
+    assert (np.asarray(c.fire) == 1).all()
+    assert (np.asarray(c.aim) == 3).all()  # enemy slot 2
+    assert (np.asarray(c.primitive) == 1 + 2 * (PEEK - 1) + 1).all()
+    assert (np.asarray(c.throw) == 0).all()
+    assert (np.asarray(c.urgency) == 1).all()
+    idle = scripted_choices(_with_intent(obs, speed=jnp.full(shape, RUN_SPEED, jnp.float32)))
+    assert (np.asarray(idle.speed) == RUN).all()
+    assert (np.asarray(idle.stance) == 0).all()
+    assert (np.asarray(idle.fire) == 0).all()
+    assert (np.asarray(idle.aim) == AIM_NONE).all()
+    assert (np.asarray(idle.primitive) == 0).all()
+
+
+def test_a_throw_intent_of_the_skills_is_the_matching_throw_choice() -> None:
+    obs = _obs()
+    shape = np.asarray(obs.alive).shape
+    area = np.asarray(obs.area_ids)[..., 3]
+    thrown = _with_intent(obs, throw_kind=jnp.full(shape, 3, jnp.int32), throw_area=jnp.asarray(area))
+    code = np.asarray(scripted_choices(thrown).throw)
+    assert (code == 1 + 2 * THROW_TARGETS + SLOTS + 3).all()  # flash at the nearby row 3
+
+
+def test_the_scripted_policy_plays_the_same_with_the_heads_on_and_off() -> None:
+    def positions(heads: bool) -> Any:
+        env = _env(heads=heads)
+        env.play(ScriptedLevel1Policy(env), seconds=2.0)
+        return np.asarray(env.batch.positions)
+
+    np.testing.assert_allclose(positions(True), positions(False), rtol=1e-6, atol=1e-4)
+
+
+def test_a_bot_holding_a_grenade_has_a_throw_choice_open_in_the_real_environment() -> None:
+    env = _env()
+    obs = _obs(env)
+    held = np.asarray(obs.explosives_held)
+    assert (held[..., 0] > 0).all()  # the stage gives each learner a grenade
+    reach = np.asarray(obs.area_features)[..., FEATURES.index("throw_reach")]
+    assert (reach[np.asarray(obs.area_mask)] > 0.5).any()
+    frag = np.asarray(head_masks(obs)["throw"])[..., 1 : 1 + THROW_TARGETS]
+    assert frag.any(axis=-1).all()
+
+
+def test_an_aim_point_at_an_enemy_slot_lands_on_the_enemy() -> None:
+    obs = _obs()
+    shape = np.asarray(obs.alive).shape
+    where = np.asarray(obs.enemy_position)[..., :1, :]  # relative to the bot
+    offset = np.asarray([40.0, -25.0, 10.0], np.float32)
+    far = obs._replace(
+        enemy_position=jnp.asarray(where),
+        enemy_known=jnp.ones(np.asarray(where).shape[:-1], jnp.bool_),
+        area_offset=jnp.broadcast_to(jnp.asarray(offset), (*shape, 3)),
+    )
+    orders = orders_from_choices(far, _choices(shape, aim=1), jnp.zeros(shape, jnp.int32))
+    expected = np.asarray(obs.position) + where[..., 0, :]
+    np.testing.assert_allclose(np.asarray(orders.aim_point), expected, atol=1e-3)
+
+
+def test_the_area_rows_and_the_enemy_slots_share_the_bot_as_their_origin() -> None:
+    env = _env()
+    env.play(ScriptedLevel1Policy(env), seconds=0.5)
+    obs = env.observation()
+    centre = np.asarray(row_points(obs))[..., 0, :]  # the bot's own area, from the bot
+    np.testing.assert_allclose(centre, -np.asarray(obs.area_offset), atol=1e-3)
+    assert (np.abs(np.asarray(obs.area_offset)).max(axis=-1) > 1.0).any()  # a bot off its area's centre

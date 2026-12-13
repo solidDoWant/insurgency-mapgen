@@ -1,0 +1,382 @@
+"""The level-1 action heads other than the move: their choices, masks and the intents they map to.
+
+Each head is a categorical choice (`HEAD_SIZES`). A mask removes only the choices that are impossible, never the
+poor ones: an empty enemy slot, an aim that has no point for a primitive, a reload of a full gun or with no magazine
+to load, and a throw the bot cannot make. `head_masks` builds the masks of the heads that depend only on the
+observation. The primitive head is masked by the aim chosen first (`primitive_mask`), so a sampler draws the aim,
+then the primitive. `orders_from_choices` turns choices into `mapgen.sim.level1env.HeadOrders`.
+
+`scripted_choices` is what the scripted skills' last intents (`Observation.skill_intent`) are, written in these
+heads: it is the target of behaviour cloning, and it adds no tactic of its own. The scripted policy itself sends
+orders that are not active, so the skills keep playing.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Final, NamedTuple
+
+import jax.numpy as jnp
+
+from mapgen.sim.areafeatures import FEATURES
+from mapgen.sim.jaxmotor import NO_PRIMITIVE
+from mapgen.sim.level1env import SCRIPTED_URGENCY, URGENCIES, HeadOrders, Observation
+from mapgen.sim.movement import RUN_SPEED, WALK_SPEED
+
+SLOTS: Final = 4  # the enemy slots the aim and throw heads can name
+NEARBY: Final = 8  # the nearby areas a throw can name: the first rows of the area set
+THROW_KINDS: Final = (0, 1, 3)  # frag, smoke, flash: indexes into `mapgen.sim.explosive_use.KINDS`
+THROW_TARGETS: Final = SLOTS + NEARBY
+PRIMITIVES: Final = 1 + 3 * 2  # none, then pie / peek / strafe each to the left or the right
+
+AIM_NONE, AIM_GOAL, AIM_MOVE = 0, 1 + SLOTS, 2 + SLOTS  # the slots are choices 1 to SLOTS
+HEAD_SIZES: Final = {
+    "speed": 2,  # walk, run
+    "stance": 2,  # stand, crouch
+    "aim": 3 + SLOTS,
+    "fire": 2,
+    "primitive": PRIMITIVES,
+    "reload": 2,
+    "throw": 1 + len(THROW_KINDS) * THROW_TARGETS,
+    "urgency": len(URGENCIES),
+}
+RUN: Final = 1  # the index of "run" in the speed head
+_REL = FEATURES.index("rel_x")
+_REACH = FEATURES.index("throw_reach")
+_POINT_TOLERANCE: Final = 8.0  # world units: an aim point this near an enemy slot is that slot
+_UNITS: Final = 128.0  # `mapgen.sim.areafeatures.UNITS`: the scale of the relative centre
+
+
+class Choices(NamedTuple):
+    """One choice of each head for every learner (R x L, int)."""
+
+    speed: Any
+    stance: Any
+    aim: Any
+    fire: Any
+    primitive: Any
+    reload: Any
+    throw: Any
+    urgency: Any
+
+
+def _slots(x: Any) -> Any:
+    """The last axis padded or cut to `SLOTS`."""
+    pad = SLOTS - x.shape[-1]
+    if pad > 0:
+        return jnp.concatenate([x, jnp.zeros((*x.shape[:-1], pad), x.dtype)], axis=-1)
+    return x[..., :SLOTS]
+
+
+def slot_points(obs: Observation) -> Any:
+    """R x L x SLOTS x 3: the relative position of each enemy slot (0 in an empty slot)."""
+    pos = jnp.asarray(obs.enemy_position, jnp.float32)
+    pad = SLOTS - pos.shape[-2]
+    if pad > 0:
+        pos = jnp.concatenate([pos, jnp.zeros((*pos.shape[:-2], pad, 3), pos.dtype)], axis=-2)
+    return pos[..., :SLOTS, :]
+
+
+def row_points(obs: Observation) -> Any:
+    """R x L x rows x 3: the centre of each area row relative to the bot's position (the same origin as
+    `slot_points`). The `rel_*` columns are relative to the centre of the bot's own area; `area_offset` converts."""
+    centres = jnp.asarray(obs.area_features)[..., _REL : _REL + 3] * _UNITS
+    return centres - jnp.asarray(obs.area_offset, jnp.float32)[..., None, :]
+
+
+def slot_rows(obs: Observation) -> Any:
+    """R x L x SLOTS: the area row nearest each enemy slot's place (row 0 where nothing is there)."""
+    centres = row_points(obs)  # R x L x rows x 3
+    gap = jnp.linalg.norm(centres[..., None, :, :] - slot_points(obs)[..., :, None, :], axis=-1)
+    gap = jnp.where(jnp.asarray(obs.area_mask)[..., None, :], gap, jnp.inf)
+    return jnp.argmin(gap, axis=-1)
+
+
+def _target_rows(obs: Observation) -> Any:
+    """R x L x THROW_TARGETS: the area row of each throw target (enemy slots, then the nearby rows)."""
+    rows = jnp.asarray(obs.area_features).shape[-2]
+    near = jnp.broadcast_to(jnp.arange(NEARBY), (*jnp.asarray(obs.alive).shape, NEARBY))
+    return jnp.concatenate([slot_rows(obs), jnp.minimum(near, max(rows - 1, 0))], axis=-1)
+
+
+def _target_possible(obs: Observation) -> Any:
+    """R x L x THROW_TARGETS: the target exists and the throw table reaches its area."""
+    rows = _target_rows(obs)
+    features = jnp.asarray(obs.area_features)
+    real = jnp.take_along_axis(jnp.asarray(obs.area_mask), rows, axis=-1)
+    reach = jnp.take_along_axis(features[..., _REACH], rows, axis=-1) > 0.5
+    known = jnp.concatenate(
+        [_slots(jnp.asarray(obs.enemy_known, jnp.bool_)), jnp.ones((*rows.shape[:-1], NEARBY), jnp.bool_)], axis=-1
+    )
+    near_exists = jnp.concatenate(
+        [
+            jnp.ones((*rows.shape[:-1], SLOTS), jnp.bool_),
+            jnp.broadcast_to(jnp.arange(NEARBY) < features.shape[-2], (*rows.shape[:-1], NEARBY)),
+        ],
+        axis=-1,
+    )
+    return real & reach & known & near_exists
+
+
+def head_masks(obs: Observation) -> dict[str, Any]:
+    """The masks (R x L x choices, true for a possible choice) of every head but the primitive's.
+
+    Needs `obs.explosives_held` and `obs.magazine_capacity` (set with `Level1Config.heads`)."""
+    if obs.explosives_held is None or obs.magazine_capacity is None:
+        raise ValueError("the observation has no explosives_held or magazine_capacity: turn Level1Config.heads on")
+    shape = jnp.asarray(obs.alive).shape
+    true = jnp.ones
+
+    def full(n: int) -> Any:
+        return true((*shape, n), jnp.bool_)
+
+    yes = true((*shape, 1), jnp.bool_)
+    aim = jnp.concatenate([yes, _slots(jnp.asarray(obs.enemy_known, jnp.bool_)), true((*shape, 2), jnp.bool_)], axis=-1)
+    can_load = (jnp.asarray(obs.ammo) < jnp.asarray(obs.magazine_capacity)) & (jnp.asarray(obs.magazines) > 0)
+    reload = jnp.stack([jnp.ones(shape, jnp.bool_), can_load], axis=-1)
+    held = jnp.stack([jnp.asarray(obs.explosives_held)[..., k] > 0 for k in THROW_KINDS], axis=-1)  # R x L x kinds
+    possible = _target_possible(obs)  # R x L x targets
+    throw = (held[..., :, None] & possible[..., None, :]).reshape(*shape, -1)
+    return {
+        "speed": full(HEAD_SIZES["speed"]),
+        "stance": full(HEAD_SIZES["stance"]),
+        "aim": aim,
+        "fire": full(HEAD_SIZES["fire"]),
+        "reload": reload,
+        "throw": jnp.concatenate([yes, throw], axis=-1),
+        "urgency": full(HEAD_SIZES["urgency"]),
+    }
+
+
+def primitive_mask(aim: Any) -> Any:
+    """R x L x PRIMITIVES: a primitive needs an aim point, so only "none" is possible when the aim is none."""
+    has_point = jnp.asarray(aim) != AIM_NONE
+    none = jnp.arange(PRIMITIVES) == 0
+    return jnp.where(has_point[..., None], True, none)
+
+
+def scripted_choices(obs: Observation) -> Choices:
+    """The scripted skills' last intents as a choice of each head (see the module docstring)."""
+    if obs.skill_intent is None or obs.skill_aim_slot is None or obs.area_offset is None:
+        raise ValueError("the observation has no skill_intent: turn Level1Config.heads on")
+    intent = obs.skill_intent
+    shape = jnp.asarray(obs.alive).shape
+    zero = jnp.zeros(shape, jnp.int32)
+    speed = jnp.asarray(intent.speed, jnp.float32)
+    run = jnp.isnan(speed) | (speed >= (RUN_SPEED + WALK_SPEED) / 2)
+    slot = jnp.asarray(obs.skill_aim_slot)
+    # An aim point is the enemy slot standing there, else the move direction.
+    gap = jnp.linalg.norm(
+        (jnp.asarray(intent.aim_point) - jnp.asarray(obs.position, jnp.float32))[..., None, :] - slot_points(obs),
+        axis=-1,
+    )
+    near = jnp.argmin(jnp.where(_slots(jnp.asarray(obs.enemy_known, jnp.bool_)), gap, jnp.inf), axis=-1)
+    at_slot = (
+        jnp.take_along_axis(
+            jnp.where(_slots(jnp.asarray(obs.enemy_known, jnp.bool_)), gap, jnp.inf), near[..., None], axis=-1
+        )[..., 0]
+        < _POINT_TOLERANCE
+    )
+    pointed = jnp.asarray(intent.has_aim_point, jnp.bool_)
+    aim = jnp.where(slot >= 0, 1 + slot, jnp.where(pointed, jnp.where(at_slot, 1 + near, AIM_MOVE), AIM_NONE))
+    primitive = jnp.asarray(intent.primitive, jnp.int32)
+    on = primitive > NO_PRIMITIVE
+    aim = jnp.where(on & (aim == AIM_NONE), AIM_MOVE, aim)
+    side = jnp.asarray(intent.primitive_side, jnp.int32)
+    primitive_choice = jnp.where(on, 1 + 2 * (primitive - 1) + (side > 0), 0)
+    kinds = jnp.asarray(THROW_KINDS, jnp.int32)
+    throw_kind = jnp.asarray(intent.throw_kind, jnp.int32)
+    kind_index = jnp.argmax(kinds == throw_kind[..., None], axis=-1)
+    in_kinds = (kinds == throw_kind[..., None]).any(axis=-1)
+    target_areas = jnp.take_along_axis(jnp.asarray(obs.area_ids)[..., None, :], _target_rows(obs)[..., None], axis=-1)[
+        ..., 0
+    ]
+    target = jnp.argmax(target_areas == jnp.asarray(intent.throw_area, jnp.int32)[..., None], axis=-1)
+    thrown = in_kinds & (target_areas == jnp.asarray(intent.throw_area, jnp.int32)[..., None]).any(axis=-1)
+    return Choices(
+        speed=jnp.where(run, RUN, 0).astype(jnp.int32),
+        stance=jnp.asarray(intent.crouch, jnp.int32),
+        aim=aim.astype(jnp.int32),
+        fire=jnp.asarray(intent.fire, jnp.int32),
+        primitive=primitive_choice.astype(jnp.int32),
+        reload=jnp.asarray(intent.reload, jnp.int32),
+        throw=jnp.where(thrown, 1 + kind_index * THROW_TARGETS + target, 0).astype(jnp.int32),
+        urgency=zero + URGENCIES.index(SCRIPTED_URGENCY),
+    )
+
+
+def orders_from_choices(obs: Observation, choices: Choices, move_row: Any) -> HeadOrders:
+    """The intents of the choices. `move_row` (R x L) is the row of the area set the move head chose: the "move
+    direction" aim points at it, and the "goal point" aim at the row of the goal area."""
+    position = jnp.asarray(obs.position, jnp.float32)
+    rel = row_points(obs)  # R x L x rows x 3
+    aim = jnp.asarray(choices.aim)
+    slot = jnp.clip(aim - 1, 0, SLOTS - 1)
+    slot_point = jnp.take_along_axis(slot_points(obs), slot[..., None, None], axis=-2)[..., 0, :]
+    goal_row = jnp.argmax(
+        (jnp.asarray(obs.area_ids) == jnp.asarray(obs.goal_area)[..., None]) & jnp.asarray(obs.area_mask), axis=-1
+    )
+    goal_has = ((jnp.asarray(obs.area_ids) == jnp.asarray(obs.goal_area)[..., None]) & jnp.asarray(obs.area_mask)).any(
+        axis=-1
+    )
+    goal_point = jnp.take_along_axis(rel, goal_row[..., None, None], axis=-2)[..., 0, :]
+    move_point = jnp.take_along_axis(rel, jnp.asarray(move_row)[..., None, None], axis=-2)[..., 0, :]
+    in_slot = (aim >= 1) & (aim <= SLOTS)
+    in_sight = jnp.take_along_axis(_slots(jnp.asarray(obs.enemy_in_sight, jnp.bool_)), slot[..., None], axis=-1)[..., 0]
+    relative = jnp.where(
+        in_slot[..., None], slot_point, jnp.where((aim == AIM_GOAL)[..., None], goal_point, move_point)
+    )
+    has_point = (aim != AIM_NONE) & ~((aim == AIM_GOAL) & ~goal_has)
+    primitive = jnp.asarray(choices.primitive)
+    on = primitive > 0
+    kind = jnp.where(on, 1 + (primitive - 1) // 2, NO_PRIMITIVE)
+    side = jnp.where((primitive - 1) % 2 == 0, -1, 1)
+    throw = jnp.asarray(choices.throw)
+    code = jnp.maximum(throw - 1, 0)
+    kind_index = code // THROW_TARGETS
+    target = code % THROW_TARGETS
+    area_row = jnp.take_along_axis(_target_rows(obs), target[..., None], axis=-1)[..., 0]
+    area = jnp.take_along_axis(jnp.asarray(obs.area_ids), area_row[..., None], axis=-1)[..., 0]
+    thrown = throw > 0
+    kinds = jnp.asarray(THROW_KINDS, jnp.int32)
+    return HeadOrders(
+        speed=jnp.where(jnp.asarray(choices.speed) == RUN, RUN_SPEED, WALK_SPEED).astype(jnp.float32),
+        crouch=jnp.asarray(choices.stance) == 1,
+        aim_slot=jnp.where(in_slot & in_sight, slot, -1).astype(jnp.int32),
+        aim_agent=jnp.full(aim.shape, -1, jnp.int32),
+        has_aim_point=has_point,
+        aim_point=jnp.where(has_point[..., None], position + relative, 0.0).astype(jnp.float32),
+        fire=jnp.asarray(choices.fire) == 1,
+        primitive=jnp.where(has_point, kind, NO_PRIMITIVE).astype(jnp.int32),
+        primitive_side=side.astype(jnp.int32),
+        reload=jnp.asarray(choices.reload) == 1,
+        throw_kind=jnp.where(thrown, kinds[kind_index], -1).astype(jnp.int32),
+        throw_area=jnp.where(thrown, area, -1).astype(jnp.int32),
+        active=jnp.ones(aim.shape, jnp.bool_),
+    )
+
+
+MASKED_LOGIT: Final = -1e9
+
+
+def masked(logits: Any, mask: Any) -> Any:
+    """`logits` with the impossible choices pushed to `MASKED_LOGIT`."""
+    return jnp.where(mask, logits, MASKED_LOGIT)
+
+
+def head_logits(obs: Observation, logits: dict[str, Any], aim: Any = None) -> dict[str, Any]:
+    """The logits of every head, masked. The primitive's mask follows `aim` (the aim choice, or the aim of the
+    greedy choice when not given)."""
+    out = {name: masked(logits[name], mask) for name, mask in head_masks(obs).items() if name in logits}
+    chosen = jnp.argmax(out["aim"], axis=-1) if aim is None else aim
+    out["primitive"] = masked(logits["primitive"], primitive_mask(chosen))
+    return out
+
+
+def choose(obs: Observation, logits: dict[str, Any], key: Any = None) -> Choices:
+    """One choice of each head: the best-scoring one, or a sample when `key` is given. The aim is chosen first,
+    because the primitive's mask depends on it."""
+    import jax  # noqa: PLC0415
+
+    def pick(scores: Any, k: int) -> Any:
+        if key is None:
+            return jnp.argmax(scores, axis=-1)
+        return jax.random.categorical(jax.random.fold_in(key, k), scores, axis=-1)
+
+    first = head_logits(obs, logits)
+    aim = pick(first["aim"], 2)
+    scores = head_logits(obs, logits, aim)
+    picked = {name: pick(scores[name], k) for k, name in enumerate(HEAD_SIZES) if name in scores and name != "aim"}
+    shape = jnp.asarray(obs.alive).shape
+    picked.setdefault("urgency", jnp.full(shape, URGENCIES.index(SCRIPTED_URGENCY)))
+    return Choices(aim=aim, **{n: picked[n].astype(jnp.int32) for n in picked})
+
+
+HEAD_NAMES: Final = tuple(HEAD_SIZES)
+_OFFSETS: Final = {n: sum(HEAD_SIZES[m] for m in HEAD_NAMES[:i]) for i, n in enumerate(HEAD_NAMES)}
+
+
+def pack_choices(c: Choices) -> Any:
+    """R x L x len(HEAD_NAMES): the choices side by side, in the order of `HEAD_SIZES`."""
+    return jnp.stack([jnp.asarray(getattr(c, n), jnp.int32) for n in HEAD_NAMES], axis=-1)
+
+
+def pack_masks(masks: dict[str, Any]) -> Any:
+    """R x L x sum(HEAD_SIZES): the masks of `head_masks` side by side, with the primitive's all true (its real mask
+    follows the aim, see `heads_terms`)."""
+    shape = masks["aim"].shape[:-1]
+    full = {**masks, "primitive": jnp.ones((*shape, PRIMITIVES), jnp.bool_)}
+    return jnp.concatenate([full[n] for n in HEAD_NAMES], axis=-1)
+
+
+class HeadTerms(NamedTuple):
+    """What a loss needs of the heads for the choices made: R x L arrays."""
+
+    log_prob: Any  # the sum over the heads of the log probability of the choice
+    entropy: Any  # the sum over the heads of the entropy under the mask
+    throw_entropy: Any
+    nll: dict[str, Any]  # each head's negative log probability of its choice
+
+
+def heads_terms(logits: dict[str, Any], choice: Any, mask: Any) -> HeadTerms:
+    """The log probability and entropy of the packed `choice` under the heads' `logits`, with the packed `mask`
+    (and the primitive's mask from the aim chosen)."""
+    import jax  # noqa: PLC0415
+
+    aim = choice[..., HEAD_NAMES.index("aim")]
+    log_prob = jnp.zeros(aim.shape, jnp.float32)
+    entropy = jnp.zeros(aim.shape, jnp.float32)
+    throw_entropy = jnp.zeros(aim.shape, jnp.float32)
+    nll = {}
+    for name in HEAD_NAMES:
+        if name not in logits:
+            continue
+        allowed = mask[..., _OFFSETS[name] : _OFFSETS[name] + HEAD_SIZES[name]]
+        if name == "primitive":
+            allowed = allowed & primitive_mask(aim)
+        scores = masked(logits[name], allowed)
+        logp_all = jax.nn.log_softmax(scores, axis=-1)
+        taken = jnp.take_along_axis(logp_all, choice[..., HEAD_NAMES.index(name), None], axis=-1)[..., 0]
+        h = -jnp.where(allowed, jnp.exp(logp_all) * logp_all, 0.0).sum(-1)
+        nll[name] = -taken
+        log_prob = log_prob + taken
+        entropy = entropy + h
+        if name == "throw":
+            throw_entropy = h
+    return HeadTerms(log_prob, entropy, throw_entropy, nll)
+
+
+def urgency_values(choice: Any) -> Any:
+    """The urgency of each urgency choice."""
+    return jnp.asarray(URGENCIES, jnp.float32)[choice]
+
+
+__all__ = [
+    "AIM_GOAL",
+    "AIM_MOVE",
+    "AIM_NONE",
+    "HEAD_NAMES",
+    "HEAD_SIZES",
+    "MASKED_LOGIT",
+    "NEARBY",
+    "PRIMITIVES",
+    "RUN",
+    "SLOTS",
+    "THROW_KINDS",
+    "THROW_TARGETS",
+    "Choices",
+    "HeadTerms",
+    "choose",
+    "head_logits",
+    "head_masks",
+    "heads_terms",
+    "masked",
+    "orders_from_choices",
+    "pack_choices",
+    "pack_masks",
+    "primitive_mask",
+    "row_points",
+    "scripted_choices",
+    "slot_points",
+    "slot_rows",
+    "urgency_values",
+]

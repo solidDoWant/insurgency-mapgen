@@ -16,6 +16,7 @@ import jax.numpy as jnp
 from mapgen.sim.jaxskills import MOVE_TO, NO_GOAL
 from mapgen.sim.level1areanet import AreaNet
 from mapgen.sim.level1env import KNOB_NAMES, KNOB_RANGES, ROUTE_WIDTH, URGENCIES, Action, Observation
+from mapgen.sim.level1heads import choose, orders_from_choices, urgency_values
 
 UNITS: Final = 4096.0  # game units that scale a position or a distance to about 1
 KINDS: Final = 8  # width of the one-hot of a goal kind
@@ -97,6 +98,8 @@ class LearnedLevel1Policy:
 
 def _act_eagerly(net: AreaNet, params: Any, obs: Observation) -> Action:
     scores, _, *extra = net.apply(params, obs.area_features, obs.area_mask, flat_input(obs))
+    if net.action_heads:
+        return action_with_heads(obs, jnp.argmax(scores, axis=-1), extra[0])
     urgency = jnp.asarray(URGENCIES, jnp.float32)[jnp.argmax(extra[0], axis=-1)] if extra else None
     return action_for_rows(obs, jnp.argmax(scores, axis=-1), urgency)
 
@@ -104,6 +107,13 @@ def _act_eagerly(net: AreaNet, params: Any, obs: Observation) -> Action:
 # One compiled step per net and observation shape, shared by every policy object, so a game loop pays the
 # per-op dispatch of the network once instead of at every decision step.
 _act = jax.jit(_act_eagerly, static_argnums=0)
+
+
+def action_with_heads(obs: Observation, row: Any, logits: dict[str, Any], key: Any = None) -> Action:
+    """The order of the move head's `row` with the other heads' best (or, with `key`, sampled) choices."""
+    choices = choose(obs, logits, key)
+    action = action_for_rows(obs, row, urgency_values(choices.urgency) if "urgency" in logits else None)
+    return action._replace(orders=orders_from_choices(obs, choices, row))
 
 
 def action_for_rows(obs: Observation, row: Any, urgency: Any = None) -> Action:
@@ -121,4 +131,4 @@ def action_for_rows(obs: Observation, row: Any, urgency: Any = None) -> Action:
     )
 
 
-__all__ = ["LearnedLevel1Policy", "action_for_rows", "flat_input"]
+__all__ = ["LearnedLevel1Policy", "action_for_rows", "action_with_heads", "flat_input"]

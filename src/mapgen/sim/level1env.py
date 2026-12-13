@@ -49,6 +49,7 @@ from mapgen.sim.core import TICK, AgentSpec
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.enemyevents import EnemyEvents
 from mapgen.sim.explosive_use import EYE_HEIGHT
+from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam, round_keys
@@ -67,6 +68,7 @@ from mapgen.sim.jaxskills import (
 from mapgen.sim.kits import attacker_weapons, kit_guns
 from mapgen.sim.level0env import MIN_START_SEPARATION
 from mapgen.sim.map import SimMap, SimStage, SimZone
+from mapgen.sim.movement import RUN_SPEED
 from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource, sample_regions
@@ -145,6 +147,10 @@ class Level1Config:
     # The urgency switch (the level-1 side of `Level0Config.urgency`): each `Action` carries an urgency for its
     # order and it reaches level 0 in `IntentArrays.urgency`. Off: `Action.urgency` is None and nothing changes.
     urgency: bool = False
+    # The heads switch: each `Action` may carry `HeadOrders` (speed, stance, aim, fire, primitive, reload, throw)
+    # that replace the scripted skills' intents for the learners, and a learner's gun reloads only when asked.
+    # Off: `Action.orders` is None and nothing changes.
+    heads: bool = False
 
     def __post_init__(self) -> None:
         if self.learners < 1 or self.opponents_count < 1 or self.rounds < 1:
@@ -198,15 +204,59 @@ class Action(NamedTuple):
     waypoints: Any
     # With `Level1Config.urgency` (else None): the urgency of the order, one of `URGENCIES`, sent to level 0.
     urgency: Any = None
+    # With `Level1Config.heads` (else None): the other heads' choices as level-0 intents.
+    orders: Any = None
 
 
-def no_action(players: int, urgency: bool = False) -> Action:
+class HeadOrders(NamedTuple):
+    """The intents of the level-1 heads other than the move (`mapgen.sim.level1heads`), one per learner (L, or
+    R x L in a batch). They replace the intents of the scripted skills. `aim_slot` is the enemy slot aimed at (-1
+    for none): the host turns it into `aim_agent` when the orders are set, so a slot that is empty or has no
+    agent gives -1."""
+
+    speed: Any  # units per second
+    crouch: Any
+    aim_slot: Any
+    aim_agent: Any
+    has_aim_point: Any
+    aim_point: Any  # 3, a world point
+    fire: Any
+    primitive: Any  # `mapgen.sim.jaxmotor` NO_PRIMITIVE, PIE_CORNER, PEEK or STRAFE_SHOOT
+    primitive_side: Any  # -1 left, 1 right
+    reload: Any
+    throw_kind: Any  # an index into `mapgen.sim.explosive_use.KINDS` or -1
+    throw_area: Any  # a nav area id or -1
+    active: Any  # true: these orders replace the skills' intents; false: the skills' intents stay
+
+
+def no_orders(players: int) -> HeadOrders:
+    """Orders that are not active: the skills' intents stay. Their values are run, stand, aim nowhere, hold fire, no
+    primitive, no reload and no throw."""
+    return HeadOrders(
+        jnp.full(players, RUN_SPEED, jnp.float32),
+        jnp.zeros(players, jnp.bool_),
+        jnp.full(players, -1, jnp.int32),
+        jnp.full(players, -1, jnp.int32),
+        jnp.zeros(players, jnp.bool_),
+        jnp.zeros((players, 3), jnp.float32),
+        jnp.zeros(players, jnp.bool_),
+        jnp.zeros(players, jnp.int32),
+        jnp.ones(players, jnp.int32),
+        jnp.zeros(players, jnp.bool_),
+        jnp.full(players, -1, jnp.int32),
+        jnp.full(players, -1, jnp.int32),
+        jnp.zeros(players, jnp.bool_),
+    )
+
+
+def no_action(players: int, urgency: bool = False, heads: bool = False) -> Action:
     return Action(
         jnp.full(players, NO_GOAL, jnp.int32),
         jnp.full(players, -1, jnp.int32),
         jnp.zeros((players, 3), jnp.float32),
         jnp.full((players, ROUTE_WIDTH), -1, jnp.int32),
         jnp.full(players, SCRIPTED_URGENCY, jnp.float32) if urgency else None,
+        no_orders(players) if heads else None,
     )
 
 
@@ -281,6 +331,16 @@ class Observation(NamedTuple):
     enemy_event_ago: Any = None
     enemy_event_known: Any = None
     enemy_shot_count: Any = None
+    # With `Level1Config.heads` (else None): what the masks of the heads need. `explosives_held` is R x L x
+    # len(`explosive_use.KINDS`), `magazine_capacity` R x L (the rounds a full gun holds).
+    explosives_held: Any = None
+    magazine_capacity: Any = None
+    # With `Level1Config.heads`: `area_offset` (R x L x 3) is the bot's position minus the centre of its own area
+    # (the origin of the `rel_*` area columns); `skill_intent` (`jaxmotor.IntentArrays`, R x L) is what the scripted
+    # skills last asked of each learner and `skill_aim_slot` (R x L) the enemy slot of its aim target (-1 for none).
+    area_offset: Any = None
+    skill_intent: Any = None
+    skill_aim_slot: Any = None
 
 
 class _Snapshot(NamedTuple):
@@ -450,6 +510,7 @@ class GoalState(NamedTuple):
     point: Any
     waypoints: Any
     urgency: Any = None
+    orders: Any = None
 
 
 class LearnerState(NamedTuple):
@@ -460,6 +521,30 @@ class LearnerState(NamedTuple):
 def _area_center(ids: Any, centers: Any, area: Any) -> Any:
     i = jnp.clip(jnp.searchsorted(ids, area), 0, ids.shape[0] - 1)
     return jnp.where((ids[i] == area)[..., None], centers[i], 0.0)
+
+
+def _with_orders(intents: IntentArrays, o: HeadOrders) -> IntentArrays:
+    """`intents` with the aim, stance, speed, fire, primitive, reload and throw of the active heads in place of the
+    skills'."""
+
+    def pick(order: Any, own: Any) -> Any:
+        use = o.active.reshape(o.active.shape + (1,) * (jnp.ndim(order) - o.active.ndim))
+        return jnp.where(use, order, own)
+
+    return intents._replace(
+        crouch=pick(o.crouch, intents.crouch),
+        aim_at=pick(o.aim_agent, intents.aim_at),
+        fire=pick(o.fire, intents.fire),
+        has_aim_point=pick(o.has_aim_point, intents.has_aim_point),
+        aim_point=pick(o.aim_point, intents.aim_point),
+        speed=pick(o.speed, intents.speed),
+        primitive=pick(o.primitive, intents.primitive),
+        primitive_point=pick(o.aim_point, intents.primitive_point),
+        primitive_side=pick(o.primitive_side, intents.primitive_side),
+        reload=pick(o.reload, intents.reload),
+        throw_kind=pick(o.throw_kind, intents.throw_kind),
+        throw_area=pick(o.throw_area, intents.throw_area),
+    )
 
 
 def _learners(
@@ -484,6 +569,8 @@ def _learners(
     intents, skill = skills(obs, goals, state.skills, params, key)
     if g.urgency is not None:
         intents = intents._replace(urgency=g.urgency)
+    if g.orders is not None:
+        intents = _with_orders(intents, g.orders)
     return level0(intents), LearnerState(g, skill)
 
 
@@ -530,7 +617,8 @@ class Level1Env:
         throws = any(self.explosives.enabled())
         if throws and explosive_tables is None:
             raise Level1EnvError("a stage with explosives on needs the explosive tables of the map")
-        hooks: list[Any] = [self._policies(len(agents), level0 or functools.partial(scripted_level0, None))]
+        self._policy_hook = self._policies(len(agents), level0 or functools.partial(scripted_level0, None))
+        hooks: list[Any] = [self._policy_hook]
         if throws and explosive_tables is not None:
             kit = dict(config.kit)
             hooks.append(
@@ -558,6 +646,7 @@ class Level1Env:
         )
         hooks.append(self._engagement)
         self._areas = area_features(self.sim_map) if config.area_rows > 0 else None
+        self._throw_tables = explosive_tables if throws and config.heads else None
         self._memory = JaxSightMemory(publish_view=config.position_noise is not None)
         hooks.append(self._memory)
         if features.respawns:
@@ -621,7 +710,7 @@ class Level1Env:
         shoot = self.config.opponents == "shooting"
 
         def learner_init(players: int) -> LearnerState:
-            action = no_action(players, self.config.urgency)
+            action = no_action(players, self.config.urgency, self.config.heads)
             return LearnerState(GoalState(*action), skill_state(players, agents, ROUTE_WIDTH))
 
         def opponent_init(players: int) -> SkillState:
@@ -649,7 +738,41 @@ class Level1Env:
 
     def observation(self, team: int = LEARNER_TEAM) -> Observation:
         """What the learner sees now (with `team` the opponents' team, what the opponents see)."""
-        return observe(self.knowledge(team))
+        seen = observe(self.knowledge(team))
+        if not self.config.heads:
+            return seen
+        return seen._replace(
+            explosives_held=jnp.asarray(self.held_explosives(team)),
+            magazine_capacity=jnp.asarray(self.magazine_capacity(team)),
+            area_offset=self._area_offset(seen, team),
+            **self._skill_reading(team),
+        )
+
+    def _area_offset(self, seen: Observation, team: int) -> Any:
+        """R x L x 3: the bot's position minus the centre of its own area, 0 where it has none."""
+        offset = np.zeros(np.asarray(seen.position).shape, np.float32)
+        cache = self._areas
+        if cache is not None and seen.area_ids.shape[-1] > 0:
+            where = {int(a): k for k, a in enumerate(cache.ids)}
+            own = np.asarray(seen.area_ids)[..., 0]
+            real = np.asarray(seen.area_mask)[..., 0]
+            for r, i in zip(*np.nonzero(real & np.isin(own, list(where))), strict=True):
+                offset[r, i] = np.asarray(seen.position)[r, i] - cache.centers[where[int(own[r, i])]]
+        return jnp.asarray(offset)
+
+    def _skill_reading(self, team: int) -> dict[str, Any]:
+        """The skills' last intent of each player of `team` and the enemy slot it aims at."""
+        own = self.batch.hook_state[0]
+        tree = self._policy_hook._tree[team]
+        state = jax.tree_util.tree_unflatten(tree, [own[f"state.{team}.{k}"] for k in range(tree.num_leaves)])
+        last = jax.tree_util.tree_map(jnp.asarray, state.skills.last)
+        players = self._team_players(team)
+        opponents = self.batch.team == (OPPONENT_TEAM if team == LEARNER_TEAM else LEARNER_TEAM)
+        agents = np.flatnonzero(opponents)[np.asarray(self._remembered(players, opponents)["order"])]  # R x L x E
+        aim = np.asarray(last.aim_at)
+        hit = agents == aim[..., None]
+        slot = np.where(hit.any(axis=-1) & (aim >= 0), hit.argmax(axis=-1), -1).astype(np.int32)
+        return {"skill_intent": last, "skill_aim_slot": jnp.asarray(slot)}
 
     def knowledge(self, team: int = LEARNER_TEAM) -> Knowledge:
         """What the players of `team` know now: the one place that reads the world for their observation."""
@@ -834,11 +957,24 @@ class Level1Env:
                     }
                     target = int(goal[r, i]) if int(goal[r, i]) in known_ids else int(area[r, i])
                     situation = Situation(
-                        enemy_last_seen=frozenset(seen), mates=frozenset(mates_at - {int(area[r, i])})
+                        enemy_last_seen=frozenset(seen),
+                        mates=frozenset(mates_at - {int(area[r, i])}),
+                        throw_reach=self._throw_reach(int(area[r, i])),
                     )
                     view = cache.view(int(area[r, i]), target, rows, situation)
                     ids[r, i], features[r, i], mask[r, i] = view.ids, view.features, view.mask
         return {"area_ids": jnp.asarray(ids), "area_features": jnp.asarray(features), "area_mask": jnp.asarray(mask)}
+
+    def _throw_reach(self, area: int) -> frozenset[int]:
+        """The ids of the areas a throw from `area` reaches, by the throw table of the map (none without one)."""
+        tables = self._throw_tables
+        if tables is None:
+            return frozenset()
+        order = [int(a.id) for a in self.sim_map.areas]
+        if area not in order:
+            return frozenset()
+        bits = np.unpackbits(np.asarray(tables.throw[order.index(area)]), bitorder="big")[: len(order)]
+        return frozenset(order[j] for j in np.flatnonzero(bits))
 
     def _team_of(self, players: np.ndarray[Any, Any]) -> int:
         return int(self.batch.team[players[0]])
@@ -1008,9 +1144,13 @@ class Level1Env:
         own = self.batch.hook_state[0]
         if (action.urgency is not None) != self.config.urgency:
             raise Level1EnvError("action.urgency is set exactly when Level1Config.urgency is on")
-        for k, (name, value) in enumerate(zip(Action._fields, action, strict=True)):
-            if value is None:
-                continue
+        if (action.orders is not None) != self.config.heads:
+            raise Level1EnvError("action.orders is set exactly when Level1Config.heads is on")
+        if action.orders is not None:
+            action = action._replace(orders=self._resolve_slots(action.orders, team))
+        leaves = jax.tree_util.tree_flatten_with_path(action)[0]
+        for k, (path, value) in enumerate(leaves):
+            name = ".".join(str(getattr(part, "name", part)) for part in path)
             leaf = own[f"state.{team}.{k}"]
             new = np.asarray(value)
             if new.shape != leaf.shape:
@@ -1020,6 +1160,42 @@ class Level1Env:
                     raise Level1EnvError("action.urgency must not hold NaN")
                 new = np.clip(new, 0.0, 1.0)
             own[f"state.{team}.{k}"] = new.astype(leaf.dtype)
+
+    def _resolve_slots(self, orders: HeadOrders, team: int) -> HeadOrders:
+        """`orders` with `aim_agent` the agent in each `aim_slot`, as the enemy slots of the learners stand now."""
+        players = self._team_players(team)
+        opponents = self.batch.team == (OPPONENT_TEAM if team == LEARNER_TEAM else LEARNER_TEAM)
+        remembered = self._remembered(players, opponents)
+        agents = np.flatnonzero(opponents)[np.asarray(remembered["order"])]  # R x L x E
+        slot = np.asarray(orders.aim_slot)
+        picked = np.take_along_axis(agents, np.clip(slot, 0, agents.shape[-1] - 1)[..., None], axis=-1)[..., 0]
+        known = np.take_along_axis(
+            np.asarray(remembered["enemy_known"]), np.clip(slot, 0, agents.shape[-1] - 1)[..., None], axis=-1
+        )[..., 0]
+        return orders._replace(aim_agent=np.where((slot >= 0) & known, picked, -1).astype(np.int32))
+
+    def _team_players(self, team: int) -> np.ndarray[Any, Any]:
+        return self._players if team == LEARNER_TEAM else np.flatnonzero(self.batch.team == OPPONENT_TEAM)
+
+    def held_explosives(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
+        """R x L x len(`explosive_use.KINDS`): the explosives each player of `team` carries, 0 where the stage has
+        none."""
+        state, players = self.batch.state, self._team_players(team)
+        if "explosive_count" not in state:
+            return np.zeros((self.config.rounds, len(players), len(EXPLOSIVE_KINDS)), np.int32)
+        return np.asarray(state["explosive_count"])[:, players].astype(np.int32)
+
+    def magazine_capacity(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
+        """R x L: the rounds a full gun holds for each player of `team` (0 without combat)."""
+        players = self._team_players(team)
+        if not self.config.combat:
+            return np.zeros((self.config.rounds, len(players)), np.float32)
+        hook = self._engagement
+        gun = self.batch.hook_state[self.batch.hooks.index(hook)]
+        tables = hook._guns
+        assert tables is not None
+        size = np.asarray(tables.magazine) + np.asarray(tables.chamber)
+        return np.asarray(size[np.asarray(gun["gun_kit"])[:, players]], np.float32)
 
     def step(
         self, action: Action | None = None, opponent_action: Action | None = None, report: int = LEARNER_TEAM
@@ -1129,6 +1305,7 @@ __all__ = [
     "SETTING_NAMES",
     "URGENCIES",
     "Action",
+    "HeadOrders",
     "Knowledge",
     "Level0",
     "Level1Config",
@@ -1145,6 +1322,7 @@ __all__ = [
     "frozen_level0",
     "level1_envs",
     "no_action",
+    "no_orders",
     "observe",
     "sample_episode",
     "scripted_level0",

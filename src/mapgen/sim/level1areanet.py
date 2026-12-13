@@ -19,6 +19,8 @@ from typing import Any, Final
 import flax.linen as nn
 import jax.numpy as jnp
 
+from mapgen.sim.level1heads import HEAD_SIZES
+
 WIDTH: Final = 64
 HEADS: Final = 4
 HIDDEN: Final = 128
@@ -34,6 +36,9 @@ class AreaNet(nn.Module):
     hidden: int = HIDDEN
     # Adds the Urgency head: logits over `level1env.URGENCIES` (no mask), returned as a third output.
     urgency: bool = False
+    # Adds the heads of `mapgen.sim.level1heads` (speed, stance, aim, fire, primitive, reload, throw and, with
+    # `urgency`, urgency): the third output is then a dict of logits by head name, in place of the urgency array.
+    action_heads: bool = False
 
     @nn.compact
     def __call__(self, areas: Any, mask: Any, flat: Any) -> tuple[Any, ...]:
@@ -51,6 +56,9 @@ class AreaNet(nn.Module):
         scores = nn.Dense(1, name="slot")(nn.relu(row))[..., 0]
         value = nn.Dense(1, name="value")(h)[..., 0]
         scored = jnp.where(mask, scores, MASKED)
+        if self.action_heads:
+            names = [n for n in HEAD_SIZES if n != "urgency" or self.urgency]
+            return scored, value, {n: nn.Dense(HEAD_SIZES[n], name=f"head_{n}")(h) for n in names}
         if self.urgency:
             return scored, value, nn.Dense(URGENCY_CHOICES, name="urgency")(h)
         return scored, value
