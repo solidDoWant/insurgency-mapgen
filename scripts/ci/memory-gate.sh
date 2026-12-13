@@ -34,55 +34,53 @@ shift
 # was split off another, or gave files to one, starts its window again; a stage no run has measured yet
 # plans the highest peak of the stages its files came from. Lower values let stages start together whose
 # real peaks add up past the dind limit; the sidecar then stalls and every stage runs into its hang guard.
+# The runs: push-8hkvf, push-bdklr and push-5kkvj (2026-12-13 12:18Z to 16:01Z), the last three after the files moved between stages.
 # docs/dev/ci-fast-lane.md says how to refresh this table.
 expected_mib() {
 	case $1 in
-	sim-4) echo 5824 ;;
-	sim-pipeline) echo 4160 ;;
-	sim-slow-2) echo 4160 ;;
-	sim) echo 3904 ;;
-	sim-7) echo 3840 ;;
-	sim-slow-3) echo 3840 ;;
-	sim-2) echo 3264 ;;
-	sim-slow) echo 3200 ;;
-	sim-8) echo 3136 ;;
-	sim-3) echo 3072 ;;
-	sim-5) echo 3072 ;;
-	sim-10) echo 2816 ;;
-	sim-11) echo 2816 ;;
-	# No master run has measured it yet: the measured peak of sim, which its files came from.
-	sim-6) echo 3904 ;;
+	sim-4) echo 3136 ;;
+	sim-pipeline) echo 3648 ;;
+	sim-slow-2) echo 2176 ;;
+	sim) echo 2560 ;;
+	sim-7) echo 2176 ;;
+	sim-slow-3) echo 2304 ;;
+	sim-2) echo 2240 ;;
+	sim-slow) echo 1920 ;;
+	sim-8) echo 1536 ;;
+	sim-3) echo 1920 ;;
+	sim-5) echo 1984 ;;
+	sim-10) echo 3328 ;;
+	sim-11) echo 3136 ;;
+	sim-6) echo 2048 ;;
 	sim-9) echo 2752 ;;
-	unit) echo 2432 ;;
-	solve) echo 576 ;;
+	unit) echo 2368 ;;
+	solve) echo 448 ;;
 	*) echo 0 ;;
 	esac
 }
 
 # Expected run time of each stage in seconds, not counting its wait at this gate: it orders the
-# queue only. Measured on a master run where one was (wall minus queued seconds); sim, sim-2, sim-5,
-# sim-6, sim-8, sim-9 and unit had not finished there and use the sum of their files' test times
-# from an earlier run. sim-slow-2 takes off the hand-over tests' shared play and the curriculum run
-# the command test now reads from sim-pipeline (about 586 s).
+# queue only. Measured on master run push-5kkvj (wall minus queued seconds); a value stays when it is
+# within 2 times of that measurement.
 expected_seconds() {
 	case $1 in
 	sim-5) echo 1750 ;;
-	sim-8) echo 1580 ;;
-	sim) echo 1480 ;;
-	sim-9) echo 1460 ;;
-	sim-4) echo 1400 ;;
+	sim-8) echo 253 ;;
+	sim) echo 420 ;;
+	sim-9) echo 667 ;;
+	sim-4) echo 349 ;;
 	sim-2) echo 1230 ;;
-	sim-7) echo 1220 ;;
-	sim-6) echo 1200 ;;
+	sim-7) echo 391 ;;
+	sim-6) echo 529 ;;
 	sim-slow-3) echo 1130 ;;
 	sim-3) echo 990 ;;
 	sim-10) echo 920 ;;
-	sim-11) echo 920 ;;
-	sim-slow-2) echo 600 ;;
-	sim-pipeline) echo 910 ;;
-	sim-slow) echo 720 ;;
-	unit) echo 360 ;;
-	solve) echo 160 ;;
+	sim-11) echo 405 ;;
+	sim-slow-2) echo 257 ;;
+	sim-pipeline) echo 345 ;;
+	sim-slow) echo 221 ;;
+	unit) echo 135 ;;
+	solve) echo 75 ;;
 	*) echo 0 ;;
 	esac
 }
