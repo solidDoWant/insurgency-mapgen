@@ -83,6 +83,7 @@ from mapgen.analyze.output import dumps
 from mapgen.report.episode_schema import LIGHT_SCHEMA
 from mapgen.sim import episode_record, level0env, level0loadout, level0tables, movementexam, rays, setuptiming
 from mapgen.sim.curriculum import (
+    AIM_SHOT_COST,
     BAD_RELOAD_COST,
     EXPOSED_COST,
     LEVEL0_AIM,
@@ -247,7 +248,7 @@ def stage_reward_weights(config: TrainConfig, stage: str) -> dict[str, float]:
         "time": config.reward_time,
         "fall": config.reward_fall,
         "exposed": config.reward_exposed,
-        "shot": config.reward_shot,
+        "shot": config.reward_aim_shot if stage == LEVEL0_AIM.name else config.reward_shot,
         "bad_reload": config.reward_bad_reload,
     }
     terms = STAGE_REWARD_TERMS[stage]
@@ -363,6 +364,8 @@ class TrainConfig(BaseModel):
     reward_time: float = Field(default=MOVEMENT_REWARD["time"], gt=0)
     reward_hit: float = Field(default=1.0, gt=0)
     reward_shot: float = Field(default=SHOT_COST, gt=0)
+    # The aim stage's own, smaller round cost (`curriculum.AIM_SHOT_COST`).
+    reward_aim_shot: float = Field(default=AIM_SHOT_COST, gt=0)
     reward_bad_reload: float = Field(default=BAD_RELOAD_COST, gt=0)
     reward_exposed: float = Field(default=EXPOSED_COST, gt=0)
     # The positional stage's time weight per second, used only with `urgency` (which multiplies it by the urgency).

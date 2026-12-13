@@ -62,7 +62,7 @@ def _trainer(folder: Path, **update: object) -> Trainer:
 
 
 def test_the_aim_stage_trains_with_goal_time_and_a_shot_cost(tmp_path: Path) -> None:
-    trainer = _trainer(tmp_path / "a", reward_goal=7.0, reward_time=0.7, reward_shot=0.3)
+    trainer = _trainer(tmp_path / "a", reward_goal=7.0, reward_time=0.7, reward_aim_shot=0.3)
     weights = aimexam.aim_config(trainer.env).reward_weights
     assert (weights["goal"], weights["time"], weights["shot"]) == (7.0, 0.7, 0.3)
     assert weights["hit"] > 0.0
@@ -174,7 +174,7 @@ def test_a_round_of_the_gun_that_hits_costs_nothing_and_a_miss_in_sight_costs_th
 
 
 def test_the_aim_stage_weights_charge_every_round_that_does_not_hit(tmp_path: Path) -> None:
-    trainer = _trainer(tmp_path / "a", reward_shot=0.5)
+    trainer = _trainer(tmp_path / "a", reward_aim_shot=0.5)
     config = replace(
         aimexam.aim_config(trainer.env), batch=4, episode_seconds=15.0, map_seeds=2, guns="aim", target_health=True
     )
@@ -246,3 +246,12 @@ def test_the_trainer_scores_the_time_measures_with_the_step_length_of_its_env(tm
     trainer.env = replace(trainer.env, dt=trainer.env.dt * 2.0)
     slower = trainer._score(played)
     assert slower["hits_per_visible_second"] == pytest.approx(base["hits_per_visible_second"] / 2.0, rel=1e-3)
+
+
+def test_aim_charges_a_smaller_round_cost_than_move_and_shoot() -> None:
+    config = TrainConfig(exam_rewards=True)
+    aim = stage_reward_weights(config, LEVEL0_AIM.name)["shot"]
+    later = stage_reward_weights(config, LEVEL0_MOVE_AND_SHOOT.name)["shot"]
+    assert aim == 0.01
+    assert later == 0.1
+    assert stage_reward_weights(TrainConfig(exam_rewards=True, reward_aim_shot=0.03), LEVEL0_AIM.name)["shot"] == 0.03

@@ -691,6 +691,9 @@ STAGE_REWARD_TERMS: Final = {
 # sight and off target; a round that hits is free: the hit pays it), per badly timed gun step and per step in the
 # target's sight (each against 1 per hit).
 SHOT_COST: Final = 0.1
+# The aim stage's cost per round that does not hit is small: a policy that has not yet learned to hit must still earn
+# more from the rounds that land than it pays for the ones that miss, or it learns to stop firing.
+AIM_SHOT_COST: Final = 0.01
 BAD_RELOAD_COST: Final = 0.2
 EXPOSED_COST: Final = 0.2
 # The positional stage's time cost per second with the urgency switch on, multiplied by each episode's urgency: the
