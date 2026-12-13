@@ -20,6 +20,7 @@ import pytest
 
 from mapgen.sim import aimexam, grenadeenv, level0env, positionalexam
 from mapgen.sim.aimstage import AimEnvironment
+from mapgen.sim.curriculum import AIM_SKILL_SMOOTHING
 from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, MAX_COOK, Action
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, IntentArrays, idle_intents
 from mapgen.sim.level0env import TARGET, Level0Config, Observation, scores, scripted_policy, walking_policy
@@ -27,7 +28,7 @@ from mapgen.sim.level0exam import exam_config
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.positionalstage import PositionalEnvironment
 from mapgen.sim.shootstage import MoveAndShootEnvironment, shooting_gun
-from mapgen.sim.trainer import TrainConfig
+from mapgen.sim.trainer import TrainConfig, _aim_stats, next_skill, skill_scaled_miss_cost
 from tests.sim.test_grenadeexam import FLOOR, WALL, _config
 
 Policy = Callable[[Observation, jax.Array], IntentArrays]
@@ -146,7 +147,8 @@ def _pinned_spread(config: Level0Config, factor: float) -> Level0Config:
 
 
 # The aim spread factor that puts the competent policy's hit share in `HIT_SHARE` in each stage that has one. The
-# aim stage's hit share does not follow the aim spread, so it keeps the lowest skill as it is.
+# aim stage is not in this table: with the target's health off its hit share does not follow the aim spread, so the
+# warm-start aim case below turns health on and pins the spread with `AIM_WARM_START_SPREAD_FACTOR`.
 SPREAD_FACTOR = {"move-and-shoot": 4.0, "positional": 1.0, "positional with guns": 3.0}
 
 
@@ -181,17 +183,21 @@ def _returns(config: Level0Config, stage: Stage, policy: Policy) -> float:
 # reward is fixed it fails as "unexpectedly passed" and the mark goes.
 KNOWN_TO_FAIL = {
     ("aim", "fire continuously"): (
-        "the aim shot cost is so small that spraying out-earns waiting for the aim to settle; "
-        "the aim reward is being reworked, and that change removes this mark"
+        "the aim shot cost and the skill-scaled miss cost stay small next to the hits a spray lands, so spraying "
+        "out-earns waiting for the aim to settle"
     ),
 }
+
+
+def _xfail_if_known(stage: str, name: str) -> list[Any]:
+    return [pytest.mark.xfail(strict=True, reason=KNOWN_TO_FAIL[stage, name])] if (stage, name) in KNOWN_TO_FAIL else []
+
+
 PAIRS = [
     pytest.param(
         stage,
         name,
-        marks=[pytest.mark.xfail(strict=True, reason=KNOWN_TO_FAIL[stage, name])]
-        if (stage, name) in KNOWN_TO_FAIL
-        else [],
+        marks=_xfail_if_known(stage, name),
         id=f"{stage}-{name}",
     )
     for stage in STAGES
@@ -295,12 +301,11 @@ def _gate_config(**fields: Any) -> TrainConfig:
     )
 
 
-def test_the_gate_config_file_keeps_the_scripted_policy_ahead_in_every_shooting_stage() -> None:
+def test_the_gate_config_file_keeps_the_scripted_policy_ahead_in_the_move_and_positional_stages() -> None:
     """The run settings the gate uses (`trainer/config.yaml`) are in the units of the reward, so no weight there
     pays a policy that avoids the reward's costs. Each stage is built once and plays every policy."""
     gate = _gate_config()
     builders: dict[str, Callable[[], Level0Config]] = {
-        "aim": lambda: AimEnvironment(gate).train_config,
         "move-and-shoot": lambda: MoveAndShootEnvironment(gate).train_config,
         "positional": lambda: PositionalEnvironment(gate).train_config,
         "positional with guns": lambda: PositionalEnvironment(gate.model_copy(update=shooting_gun(gate))).train_config,
@@ -312,9 +317,45 @@ def test_the_gate_config_file_keeps_the_scripted_policy_ahead_in_every_shooting_
             config = _pinned_spread(config, SPREAD_FACTOR[name])
         scripted = _returns(config, stage, stage.scripted)
         for policy_name, policy in stage.degenerate.items():
-            if (name, policy_name) in KNOWN_TO_FAIL:
-                continue
             assert scripted > _returns(config, stage, policy) + MARGIN, f"{name}: {policy_name}"
+
+
+AIM_WARM_START_SPREAD_FACTOR = 16.0
+
+
+@functools.cache
+def _aim_at_warm_start() -> tuple[Level0Config, float]:
+    """The gate's aim stage with the target's health on and the aim spread pinned so the scripted aim hits 1-3% of
+    the rounds it fires in sight, and the miss cost the trainer charges at the skill it measures from that aim."""
+    gate = _gate_config()
+    config = _pinned_spread(
+        replace(exam_config(AimEnvironment(gate).train_config, "low", BATCH), target_health=True),
+        AIM_WARM_START_SPREAD_FACTOR,
+    )
+    played = STAGES["aim"].play(jax.random.key(7), config, STAGES["aim"].scripted)
+    paid, missed = np.asarray(_aim_stats(played.info)).sum(axis=(0, 1))
+    fired_in_sight = float(np.asarray(played.info.fired * played.info.hit_sight).sum())
+    share = float(np.asarray(played.info.hit).sum()) / fired_in_sight
+    assert HIT_SHARE[0] <= share <= HIT_SHARE[1], f"the scripted aim hits {share:.3f} of the rounds fired in sight"
+    skill = next_skill(jnp.float32(-1.0), paid, missed, AIM_SKILL_SMOOTHING)  # the first batch's estimate, whole
+    cost = float(
+        skill_scaled_miss_cost(skill, gate.reward_aim_miss_share, gate.reward_aim_miss_cap, gate.reward_aim_shot)
+    )
+    # Only guards against a zero cost, which would leave this no stricter than the test without the miss cost.
+    assert 0.0 < cost <= gate.reward_aim_miss_cap
+    return replace(config, reward_weights={**config.reward_weights, "miss_extra": cost}), float(skill)
+
+
+@pytest.mark.parametrize(
+    "name", [pytest.param(name, marks=_xfail_if_known("aim", name), id=name) for name in STAGES["aim"].degenerate]
+)
+def test_the_gate_config_file_keeps_the_scripted_aim_ahead_at_the_warm_start_skill(name: str) -> None:
+    """With the config file's weights and the miss cost the trainer charges at a 1-3% hit share, firing at the
+    target must still beat each degenerate policy. Spraying is a known failure: the miss cost is capped below what
+    an aimed round earns, so aimed continuous fire can earn more."""
+    config, _ = _aim_at_warm_start()
+    stage = STAGES["aim"]
+    assert _returns(config, stage, stage.scripted) > _returns(config, stage, stage.degenerate[name]) + MARGIN
 
 
 def test_the_gate_config_file_keeps_the_scripted_walker_ahead_of_standing_still(tmp_path: Path) -> None:
