@@ -346,13 +346,10 @@ def _aim_at_warm_start() -> tuple[Level0Config, float]:
     return replace(config, reward_weights={**config.reward_weights, "miss_extra": cost}), float(skill)
 
 
-@pytest.mark.parametrize(
-    "name", [pytest.param(name, marks=_xfail_if_known("aim", name), id=name) for name in STAGES["aim"].degenerate]
-)
+@pytest.mark.parametrize("name", STAGES["aim"].degenerate)
 def test_the_gate_config_file_keeps_the_scripted_aim_ahead_at_the_warm_start_skill(name: str) -> None:
     """With the config file's weights and the miss cost the trainer charges at a 1-3% hit share, firing at the
-    target must still beat each degenerate policy. Spraying is a known failure: the miss cost is capped below what
-    an aimed round earns, so aimed continuous fire can earn more."""
+    target must still beat each degenerate policy, spraying included."""
     config, _ = _aim_at_warm_start()
     stage = STAGES["aim"]
     assert _returns(config, stage, stage.scripted) > _returns(config, stage, stage.degenerate[name]) + MARGIN

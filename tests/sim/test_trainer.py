@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -130,6 +131,10 @@ def test_ppo_steps_log_the_training_curve(shared_run: tuple[Path, int]) -> None:
         "episode_length",
         "episodes",
         "env_steps",
+        "aim_paid",
+        "aim_missed",
+        "aim_skill",
+        "aim_miss_cost",
     }
     assert lines[-1]["episodes"] == 10 * 4
     assert lines[-1]["env_steps"] == 10 * 4 * 10
@@ -275,10 +280,12 @@ def test_steps_run_together_equal_the_same_steps_run_one_at_a_time(tmp_path: Pat
     for step in range(c.bc_steps):
         params, opt_state, _ = jax.jit(run._bc)(params, opt_state, jax.random.fold_in(base, step), data)
     opt_state = run.ppo_optimizer.init(params)
+    skill = jnp.float32(-1.0)  # the trainer's skill before its first PPO batch, carried from step to step
     for step in range(c.bc_steps, c.bc_steps + 4):
         k_reset, k_play = jax.random.split(jax.random.fold_in(base, step))
         env_state, obs = level0env.reset(k_reset, run.env)
-        params, opt_state, expected = run._ppo_step(params, opt_state, env_state, obs, k_play)
+        params, opt_state, expected = run._ppo_step(params, opt_state, env_state, obs, k_play, skill=skill)
+        skill = expected["aim_skill"]
 
     assert together.step == c.bc_steps + 4
     for got, want in zip(jax.tree.leaves(together.params), jax.tree.leaves(params), strict=True):
