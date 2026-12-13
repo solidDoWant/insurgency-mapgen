@@ -244,6 +244,24 @@ def fires_too_little(exam: Mapping[str, Any], share: float = FIRE_RATE_ALERT_SHA
     return any(verdicts) if verdicts else None
 
 
+# The learner's `reload_share` above this multiple of the scripted shooter's raises the `reloads_too_much` alert.
+RELOAD_SHARE_ALERT_FACTOR: Final = 1.5
+
+
+def reloads_too_much(exam: Mapping[str, Any], factor: float = RELOAD_SHARE_ALERT_FACTOR) -> bool | None:
+    """Whether the policy's `reload_share` (the share of steps in sight with a reload under way) is above `factor`
+    times the scripted shooter's in any split of `exam`.
+
+    None when no split has both shares, or the scripted shooter never reloads in sight (nothing to compare with)."""
+    verdicts = []
+    for split in ("training", "holdout"):
+        policy = exam_score(exam, split, "policy", "reload_share")
+        scripted = exam_score(exam, split, "scripted", "reload_share")
+        if policy is not None and scripted is not None and scripted > 0.0:
+            verdicts.append(policy > factor * scripted)
+    return any(verdicts) if verdicts else None
+
+
 def exam_score(exam: Mapping[str, Any] | None, split: str, who: str, key: str) -> float | None:
     """One value of an exam entry (`exam[split][who][key]`), or None when it is missing or not a number."""
     value = ((exam or {}).get(split) or {}).get(who, {}).get(key)

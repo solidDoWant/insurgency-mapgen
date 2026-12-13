@@ -37,7 +37,7 @@ from mapgen.sim.level0env import Level0Config, Policy, rollout, scores
 from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
 
 SCHEMA_NAME: Final = "move_and_shoot_exam"
-SCHEMA_VERSION: Final = 5
+SCHEMA_VERSION: Final = 6
 RESULTS_NAME: Final = "move_and_shoot_exam.json"
 EXAM_SEED: Final = 20263
 DEFAULT_BATCH: Final = 64
@@ -53,8 +53,9 @@ DAMAGE_MARGIN: Final = 2.0
 def reload_scores(played: Any, dt: float) -> dict[str, float]:
     """`bad_reload_seconds`: the seconds per episode of avoidable bad gun timing with the enemy in line of sight
     (`StepInfo.bad_reload`: the firing time of the rounds a reload begun with rounds in the clip threw away, and the
-    steps that began empty with no reload begun). The reload after a clip emptied by firing is not counted. Lower is
-    better. Empty without a gun model."""
+    steps that began empty with no reload begun, and each step of a tactical reload begun with more than a quarter of
+    the magazine in the clip). The reload after a clip emptied by firing is not counted. The reward charges the last
+    kind several times over; this metric counts each second once. Lower is better. Empty without a gun model."""
     bad = played.info.bad_reload
     if bad is None:
         return {}
