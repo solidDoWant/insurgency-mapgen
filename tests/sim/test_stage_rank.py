@@ -100,3 +100,39 @@ def test_best_exam_of_a_stage_that_never_passes_is_the_best_main_metric() -> Non
     decl = _decl(main_metric="error")
     exams = [_exam(12.0, 0.9), _exam(11.5, 0.0, scripted_error=2.0), _exam(11.0, 0.0, scripted_error=2.0)]
     assert best_exam(decl, exams) is exams[2]
+
+
+def _held(main: float, spread: float = 0.01) -> dict[str, Any]:
+    return {
+        "holdout": {
+            "policy": {"error": main, "falls": 0.0},
+            "scripted": {"error": 10.0, "falls": 0.0},
+            "spread": {"error": spread},
+        }
+    }
+
+
+def test_stage_passes_when_its_warm_start_met_every_rule_and_it_holds_level() -> None:
+    decl = _decl(main_metric="error")
+    warm = _held(5.0)
+    assert decl.passes(_held(5.0), warm)
+    assert decl.passes(_held(5.005), warm)
+    assert decl.not_passed_reason(_held(5.0), warm) is None
+
+
+def test_stage_falling_below_a_warm_start_that_met_every_rule_does_not_pass() -> None:
+    decl = _decl(main_metric="error")
+    warm = _held(5.0)
+    worse = _held(5.5)
+    assert not decl.passes(worse, warm)
+    reason = decl.not_passed_reason(worse, warm)
+    assert reason is not None
+    assert "fell below the warm start" in reason
+
+
+def test_stage_whose_warm_start_failed_a_rule_still_has_to_beat_it() -> None:
+    decl = _decl(main_metric="error")
+    warm = _held(12.0)
+    assert decl.passes(_held(5.0), warm)
+    assert not decl.passes(_held(11.99), _held(12.0))
+    assert not decl.learned_or_kept(_held(12.0), warm)

@@ -1275,7 +1275,8 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
             _section(
                 "02",
                 "Did this stage really pass, and by how much?",
-                _rules_table(checks, int(last["step"]))
+                (f'<p class="empty">{escape(str(st["not_passed_reason"]))}</p>' if st.get("not_passed_reason") else "")
+                + _rules_table(checks, int(last["step"]))
                 + f'<div class="charts spaced">{"".join(charts)}</div>'
                 + _empty_group(empty_exam),
             )
