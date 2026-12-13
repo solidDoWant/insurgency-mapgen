@@ -33,6 +33,7 @@ from mapgen.sim.trainer import (
     Trainer,
     _State,
     level0_checkpoint,
+    reload_off,
     stage_checkpoint,
     stage_reward_weights,
     stage_start,
@@ -128,7 +129,9 @@ class MoveAndShootEnvironment(Rehearsing):
         return level0env.with_tables(drawn[0], tables), drawn[1]
 
     def start(self, checkpoint: bytes | None) -> _State:
-        return stage_start(self.trainer, "shoot", checkpoint)
+        # The aim stage plays an unlimited gun, so its reload output never trained: start it at "don't reload".
+        depth = self.config.depth
+        return stage_start(self.trainer, "shoot", checkpoint, lambda params: reload_off(params, depth))
 
     def step(self, state: _State, step: int) -> _State:
         key = jax.random.fold_in(self.base, step)

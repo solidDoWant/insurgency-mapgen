@@ -961,6 +961,25 @@ def stage_checkpoint(stage: str, state: _State) -> bytes:
     return bytes(serialization.to_bytes({"params": state.params, "resume": resume}))
 
 
+# The logit the reload output starts a full-gun stage at: a reload asked for about one step in fifty.
+RELOAD_START_LOGIT: Final = -4.0
+RELOAD_CHOICE: Final = 4  # the index of the reload bit among the choices (`CHOICES`)
+
+
+def reload_off(params: Any, depth: int) -> Any:
+    """`params` with the reload output set to "don't reload": its weights zeroed and its bias at
+    `RELOAD_START_LOGIT`. The earlier stages play an unlimited gun, so the output was never trained there and holds
+    only its random start; carried into the full gun it asks for a reload in about half the steps, and each reload
+    keeps the gun from firing for seconds."""
+    layer_name = f"Dense_{depth + 1}"  # after the actor's `depth` layers and the mean's
+    inner = dict(params["params"])
+    layer = dict(inner[layer_name])
+    layer["kernel"] = jnp.asarray(layer["kernel"]).at[:, RELOAD_CHOICE].set(0.0)
+    layer["bias"] = jnp.asarray(layer["bias"]).at[RELOAD_CHOICE].set(RELOAD_START_LOGIT)
+    inner[layer_name] = layer
+    return {**params, "params": inner}
+
+
 def stage_start(
     trainer: Trainer, stage: str, checkpoint: bytes | None, prepare: Callable[[Any], Any] | None = None
 ) -> _State:
