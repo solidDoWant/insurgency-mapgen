@@ -252,6 +252,6 @@ def test_aim_charges_a_smaller_round_cost_than_move_and_shoot() -> None:
     config = TrainConfig(exam_rewards=True)
     aim = stage_reward_weights(config, LEVEL0_AIM.name)["shot"]
     later = stage_reward_weights(config, LEVEL0_MOVE_AND_SHOOT.name)["shot"]
-    assert aim == 0.01
+    assert aim == 0.003
     assert later == 0.1
     assert stage_reward_weights(TrainConfig(exam_rewards=True, reward_aim_shot=0.03), LEVEL0_AIM.name)["shot"] == 0.03
