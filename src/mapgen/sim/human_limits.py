@@ -23,6 +23,7 @@ Samples before the `round_start` event (the freeze) are skipped.
 from __future__ import annotations
 
 import math
+from array import array
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -112,9 +113,13 @@ def _at(life: Life, rate: float, t: float) -> Sample | None:
 
 @dataclass
 class _Pools:
-    """The measured values, grouped by weapon class and by the name of the quantity."""
+    """The measured values, grouped by weapon class and by the name of the quantity.
 
-    values: dict[str, dict[str, list[float]]]
+    Each pool is a packed array of doubles (8 bytes a value): a turn rate is kept for every sample pair of every
+    round.
+    """
+
+    values: dict[str, dict[str, array[float]]]
 
     def add(self, weapon: str, name: str, value: float) -> None:
         self.values[weapon_class(weapon)][name].append(value)
@@ -286,7 +291,7 @@ def measure(traces: Iterable[HumanTrace], visible: Visible | None = None) -> dic
     no reaction time is measured. The traces are read one at a time and never held together; the
     result does not depend on their order, because `_stats` sorts each pool and the counts are sums.
     """
-    pools = _Pools(defaultdict(lambda: defaultdict(list)))
+    pools = _Pools(defaultdict(lambda: defaultdict(lambda: array("d"))))
     counts: dict[str, int] = defaultdict(int)
     rounds = 0
     for trace in traces:
