@@ -17,8 +17,8 @@ trimesh. A patch is listed when all of these hold:
 - its centre lies inside the nav's footprint (plus ``PLAY_MARGIN``) and not more than ``OUTSIDE_DEPTH`` below the
   lowest nav area, and no kill or teleport volume (``hurt_boxes``) touches the hull standing on it;
 - no player clip stands over it, or between it and the nav area (the mesh must hold the player clip faces, as
-  `load_collision_mesh(..., player_clip=True)` gives). Out-of-bounds volumes are not in the BSP's brushes as such,
-  and nothing here drops a roof or floor outside the playable space yet.
+  `load_collision_mesh(..., player_clip=True)` gives). Out-of-bounds volumes are not in the BSP's brushes as such;
+  the footprint and hurt-volume rules above drop them.
 
 Heights use the mean corner height of a nav area. The output holds numbers and
 ids only.
