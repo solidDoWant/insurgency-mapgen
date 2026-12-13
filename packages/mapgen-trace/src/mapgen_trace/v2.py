@@ -552,7 +552,7 @@ def _event(raw: object, where: str, end: float, ctx: _Context) -> Event:
     values: dict[str, object] = {}
     for field in sorted(set(event) - {"t", "type"}):
         check = kind_check if field == "kind" and kind_check is not None else _FIELDS[field]
-        if kind == "cache_damage" and field == "weapon":
+        if kind in {"cache_damage", "cache_destroyed"} and field == "weapon":
             check = _TEXT_OR_EMPTY  # a hit with no weapon (fire, a blast) writes an empty string
         values["klass" if field == "class" else field] = check(event[field], f"{where}.{field}", ctx)
     if kind == "throw":

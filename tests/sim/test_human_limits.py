@@ -435,3 +435,33 @@ def test_aim_error_interpolates_the_view_across_the_yaw_seam() -> None:
     ]
     result = measure([trace([player(ME, 2, rows), player(FOE, 3, foe)], events)])
     assert result["measured"]["rifle"]["aim_error_near"]["p50"] == pytest.approx(0.0, abs=0.01)
+
+
+def test_trace_measure_skips_an_unreadable_round_and_counts_it_by_reason(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = [sample(0, 0, 0.0), sample(0, 0, 10.0), sample(0, 0, 10.0)]
+    document = {
+        "schema": "human-trace",
+        "version": 2,
+        "round": "0123456789abcdef0123456789abcdef",
+        "session": "5c0ffee5c0ffee5c5c0ffee5c0ffee5c",
+        "map": "test_map",
+        "mode": "checkpoint",
+        "started_at": "2026-12-04T06:30:00Z",
+        "rate_hz": RATE,
+        "bot_rate_hz": RATE,
+        "round_seconds": 4.0,
+        "stages": 1,
+        "settings": {"tickrate": 64, "theater": {"name": "t", "sha256": "ab" * 32}, "cvars": {}},
+        "players": [player(ME, 2, rows)],
+        "events": [],
+    }
+    bad = {**document, "events": [{"t": 1.0, "type": "nonsense"}]}
+    for name, content in (("a", document), ("b", bad), ("c", bad)):
+        with gzip.open(tmp_path / f"{name}.trace.json.gz", "wt") as handle:
+            json.dump(content, handle)
+    assert main(["trace", "measure", str(tmp_path)]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["rounds"] == 1
+    assert list(printed["skipped"].values()) == [2]
