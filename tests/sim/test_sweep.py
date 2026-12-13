@@ -327,11 +327,13 @@ def test_a_real_trial_compiles_nothing_after_its_first_checkpoint(tmp_path: Path
 def test_a_trial_is_refused_when_the_human_limits_switch_differs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(trainer, "HUMAN_LIMITS", True)
+    monkeypatch.setattr(trainer, "HUMAN_TURN", True)
+    monkeypatch.setattr(trainer, "HUMAN_AIM", True)
     _run(tmp_path / "t", 1, stop_after_checkpoints=1)
     run = json.loads((tmp_path / "t" / "run.json").read_text())
     assert run["human_limits"]["on"] is True
-    assert (tmp_path / "t" / "config.yaml").read_text().endswith("# MAPGEN_HUMAN_LIMITS=1\n")
-    monkeypatch.setattr(trainer, "HUMAN_LIMITS", False)
+    assert (tmp_path / "t" / "config.yaml").read_text().endswith("# MAPGEN_HUMAN_LIMITS=all\n")
+    monkeypatch.setattr(trainer, "HUMAN_TURN", False)
+    monkeypatch.setattr(trainer, "HUMAN_AIM", False)
     with pytest.raises(TrainerError, match="cannot mix"):
         _run(tmp_path / "t", 1)
