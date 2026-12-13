@@ -632,9 +632,11 @@ def test_entropy_and_explained_variance_ignore_the_steps_after_each_limit(tmp_pa
     env_state, obs = level0env.reset(jax.random.key(5), run.env)
     short = env_state._replace(steps=jax.numpy.full_like(env_state.steps, 3))
     # One rollout for both: the chunk size must change the update's numbers, not the episodes it learns from.
-    rollout = run._collect(state.params, short, obs, jax.random.key(6), 3)
+    rollout = run._collect(state.params, short, obs, jax.random.key(6), run.env.steps)
     logs = [
-        t._update(state.params, state.opt_state, lengths=short.steps, rollout=rollout, iteration=0, steps=3)[2]
+        t._update(
+            state.params, state.opt_state, lengths=short.steps, rollout=rollout, iteration=0, steps=run.env.steps
+        )[2]
         for t in (run, chunked_run)
     ]
     for name in ("entropy", "explained_variance"):
