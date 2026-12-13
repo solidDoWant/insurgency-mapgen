@@ -126,12 +126,17 @@ def _read_trainer_exams(folder: Path) -> list[dict[str, Any]]:
                         for k, v in sorted(values.items())
                     )
         improved = entry.get("improved_over_warm_start")
+        summary = "" if improved is None else f"Improved over the warm start: {'yes' if improved else 'no'}"
+        stopped = entry.get("warm_up_stop")
+        if isinstance(stopped, str):
+            summary = f"{summary}. " if summary else ""
+            summary += f"Warm-up ended early at {stopped}"
         exams.append(
             {
                 "name": f"step-{int(entry['step']):08d}",
                 "checkpoint": f"step-{int(entry['step']):08d}",
                 "stage": str(entry.get("phase", "")),
-                "summary": "" if improved is None else f"Improved over the warm start: {'yes' if improved else 'no'}",
+                "summary": summary,
                 "scores": scores,
                 "elo": [],
             }

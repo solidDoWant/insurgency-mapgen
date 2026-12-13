@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from mapgen.report.dashboard import dashboard_html
 from mapgen.sim import trainer
 
 
@@ -71,3 +72,11 @@ def test_a_run_jumps_to_ppo_when_the_rule_fires_and_says_why(tmp_path: Path, mon
     assert "flat" in stopped[0]["warm_up_stop"]
     assert exams[-1]["step"] == 42
     assert exams[-1]["phase"] == "ppo"
+
+
+def test_the_dashboard_marks_the_end_of_an_early_warm_up(tmp_path: Path) -> None:
+    exam = {"step": 40, "phase": "bc", "warm_up_stop": "step 10: flat since step 5"}
+    document = {"schema": "trainer_exams", "version": 1, "exams": [{"step": 0, "phase": "bc"}, exam]}
+    (tmp_path / "exams.json").write_text(json.dumps(document), encoding="utf-8")
+    page = dashboard_html(tmp_path)
+    assert "Warm-up ended early at step 10: flat since step 5" in page
