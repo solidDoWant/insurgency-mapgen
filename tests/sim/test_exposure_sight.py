@@ -99,7 +99,7 @@ def test_the_reward_and_the_exam_count_the_same_exposure() -> None:
     played = Rollout(None, None, jnp.stack(rewards), info)  # type: ignore[arg-type]
     scores = positionalexam.positional_scores(played, config)
     assert scores["exposed_seconds"] > 0.0
-    assert np.isclose(scores["return"], -EXPOSED_WEIGHT * scores["exposed_seconds"] / config.dt, rtol=1e-5)
+    assert np.isclose(scores["return"], -EXPOSED_WEIGHT * scores["exposed_seconds"], rtol=1e-5)
 
 
 def test_a_scenario_starts_the_bot_where_the_targets_eye_does_not_reach_it() -> None:

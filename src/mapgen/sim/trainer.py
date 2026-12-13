@@ -91,6 +91,7 @@ from mapgen.sim.curriculum import (
     LEVEL0_POSITIONAL,
     LEVEL0_STAGE,
     MOVEMENT_REWARD,
+    POSITIONAL_SHOT_COST,
     POSITIONAL_TIME_COST,
     SHOT_COST,
     STAGE_REWARD_TERMS,
@@ -237,6 +238,14 @@ def _write_document(path: Path, document: dict[str, Any]) -> None:
     path.write_bytes(dumps(document))
 
 
+def _stage_shot_cost(config: TrainConfig, stage: str) -> float:
+    if stage == LEVEL0_AIM.name:
+        return config.reward_aim_shot
+    if stage == LEVEL0_POSITIONAL.name:
+        return config.reward_positional_shot
+    return config.reward_shot
+
+
 def stage_reward_weights(config: TrainConfig, stage: str) -> dict[str, float]:
     """The reward weights (`Level0Config.reward_weights`) of the level-0 sub-stage named `stage`: the config's
     weight for each term the stage trains with (`curriculum.STAGE_REWARD_TERMS`), 0 for the required terms it
@@ -248,7 +257,7 @@ def stage_reward_weights(config: TrainConfig, stage: str) -> dict[str, float]:
         "time": config.reward_time,
         "fall": config.reward_fall,
         "exposed": config.reward_exposed,
-        "shot": config.reward_aim_shot if stage == LEVEL0_AIM.name else config.reward_shot,
+        "shot": _stage_shot_cost(config, stage),
         "bad_reload": config.reward_bad_reload,
     }
     terms = STAGE_REWARD_TERMS[stage]
@@ -366,6 +375,8 @@ class TrainConfig(BaseModel):
     reward_shot: float = Field(default=SHOT_COST, gt=0)
     # The aim stage's own, smaller round cost (`curriculum.AIM_SHOT_COST`).
     reward_aim_shot: float = Field(default=AIM_SHOT_COST, gt=0)
+    # The positional stage's round cost (`curriculum.POSITIONAL_SHOT_COST`).
+    reward_positional_shot: float = Field(default=POSITIONAL_SHOT_COST, gt=0)
     reward_bad_reload: float = Field(default=BAD_RELOAD_COST, gt=0)
     reward_exposed: float = Field(default=EXPOSED_COST, gt=0)
     # The positional stage's time weight per second, used only with `urgency` (which multiplies it by the urgency).

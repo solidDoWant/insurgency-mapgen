@@ -71,8 +71,10 @@ def test_the_aim_stage_trains_with_goal_time_and_a_shot_cost(tmp_path: Path) -> 
 
 
 def test_the_positional_stage_charges_exposure_and_shots_from_the_config(tmp_path: Path) -> None:
-    config = TrainConfig(hidden=8, rollout_episodes=4, reward_exposed=0.4, reward_shot=0.3, exam_rewards=True)
-    trainer = _trainer(tmp_path / "a", reward_exposed=0.4, reward_shot=0.3)
+    config = TrainConfig(
+        hidden=8, rollout_episodes=4, reward_exposed=0.4, reward_positional_shot=0.3, exam_rewards=True
+    )
+    trainer = _trainer(tmp_path / "a", reward_exposed=0.4, reward_positional_shot=0.3)
     given = replace(trainer.env, reward_weights=stage_reward_weights(config, LEVEL0_POSITIONAL.name))
     weights = positionalexam.positional_config(given).reward_weights
     assert (weights["exposed"], weights["shot"], weights["path_error"]) == (0.4, 0.3, 0.0)
@@ -255,3 +257,29 @@ def test_aim_charges_a_smaller_round_cost_than_move_and_shoot() -> None:
     assert aim == 0.003
     assert later == 0.1
     assert stage_reward_weights(TrainConfig(exam_rewards=True, reward_aim_shot=0.03), LEVEL0_AIM.name)["shot"] == 0.03
+
+
+def test_exposure_costs_the_weight_for_each_second_in_sight() -> None:
+    config = replace(SMALL, reward_weights={"path_error": 0.0, "hit": 0.0, "exposed": 0.5})
+    played = rollout(jax.random.key(3), config, _never_fire)  # type: ignore[arg-type]
+    steps = float(np.asarray(played.info.exposed, np.float32).sum())
+    assert steps > 0
+    assert float(np.asarray(played.rewards).sum()) == pytest.approx(-0.5 * steps * config.dt, rel=1e-5)
+
+
+def _peek_reward(weights: dict[str, float], seconds: float, hit_share: float, rounds_per_second: float = 12.3) -> float:
+    # The reward of a peek, step by step as the environment charges it: the weights are per second for exposure and
+    # per round for shots.
+    dt = SMALL.dt
+    steps = round(seconds / dt)
+    hits_per_step = rounds_per_second * dt * hit_share
+    missed_per_step = rounds_per_second * dt - hits_per_step
+    return steps * (hits_per_step * weights["hit"] - weights["exposed"] * dt - missed_per_step * weights["shot"])
+
+
+def test_a_positional_peek_with_fire_at_the_starting_hit_share_beats_hiding_and_a_pointless_peek_costs() -> None:
+    weights = stage_reward_weights(TrainConfig(exam_rewards=True), LEVEL0_POSITIONAL.name)
+    assert weights["shot"] == 0.003
+    for seconds in (1.0, 1.7):
+        assert _peek_reward(weights, seconds, 0.03) > 0.0  # hiding earns 0
+        assert _peek_reward(weights, seconds, 0.0) < 0.0
