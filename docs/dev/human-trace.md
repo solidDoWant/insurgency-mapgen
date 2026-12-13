@@ -189,6 +189,17 @@ The `cache_damaged` event is new; the reader accepts it.
 
 `read_trace` reads version 1 and version 2 JSON, plain or gzip-compressed, and the Parquet copy of version 2. To read a Parquet copy, give the path of one of its three files or `<round>.trace.parquet`. `load_trace` reads all of a version 2 file into typed structures (`mapgen_trace.v2.HumanTrace`). The synthetic fixture `tests/fixtures/human_trace/round_v2.json.gz` has every event type. `tests/fixtures/src/build_human_trace.py` writes it.
 
+## Measuring the limits of people
+
+`mapgen trace measure SOURCE...` reads version 2 traces (files, or folders searched for `*.trace.json.gz`) and prints JSON (schema `human-limits`, version 1) with the distributions that the bots' knobs stand for. Only people count. Each value has its sample count `n`, mean, standard deviation and the 50th, 90th and 99th percentiles, for all weapons and for each weapon class (rifle, smg, lmg, sniper, shotgun, pistol, other). The output also holds the simulator's and the puppet's current values, so you can compare. The code is `mapgen.sim.human_limits`.
+
+- **Turn rate** (`turn_rate`, degrees per second): the speed of the faster view axis between two samples. `turn_kinds` is the share of samples that are a flick (over 180), a track (5 to 180) and still. The knob `turn_rate` is a limit on each axis, so compare it with the 99th percentile.
+- **Aim error** (`aim_error_near`, `aim_error_far`, degrees): at a `shot` that a `damage` event of the same shooter follows within 0.25 s, on an enemy with samples, the angle between the shooter's view and the line from the eye to the enemy's chest. The trace has no body model, so eye and chest heights come from the stance (64 and 48 units standing). Near is up to 500 units, like the `aim_spread` knob. The error includes recoil and the player's own skill; it is an upper bound of the aim spread.
+- **Reaction time** (`reaction_time`, seconds): from an enemy coming into sight (out of sight for 0.5 s before) to the first shot or the first turn of 5 degrees toward it, within 2 s. A trace has no map, so it needs a sight test from the map. The command does not measure it. `mapgen.sim.human_limits.measure` takes the sight test as its second argument. `reaction_unanswered` counts the enemies that got no answer in 2 s.
+- **Tracking lag** is not measured: a hit on a moving enemy does not separate the lag from the aim error.
+
+The measured values are not defaults yet. `docs/dev/puppet-protocol.md` says where the knob defaults come from.
+
 ## Converting to Parquet
 
 `mapgen trace convert <round>.trace.json.gz OUT` checks a version 2 trace with the rules below and writes `OUT.samples.parquet`, `OUT.events.parquet` and `OUT.players.parquet`. It prints the three paths. `OUT` can also end in `.trace.parquet`: `mapgen trace convert r.trace.json.gz out/r.trace.parquet` writes `out/r.samples.parquet` and the other two. If the trace is not valid, the command prints the error, writes nothing and exits with status 1. The same input gives the same bytes. `mapgen-trace convert` does the same with only the `mapgen-trace` package installed.
