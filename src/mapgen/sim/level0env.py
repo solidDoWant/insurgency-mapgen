@@ -2043,8 +2043,9 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
         # The point each bot's route takes it to next: a ladder is mounted by facing only when the route takes it.
         rows = jnp.arange(positions.shape[0])
         ahead = jnp.stack([state.route[rows, state.progress], state.target_route[rows, state.target_next]], axis=1)
-        positions, link, time = jax.vmap(climb_ladders, in_axes=(EPISODE_AXES, 0, 0, 0, 0))(
-            state, positions, heading, going, ahead
+        crouched = jnp.stack([motion.applied.crouch, motion.crouch], axis=1)
+        positions, link, time = jax.vmap(climb_ladders, in_axes=(EPISODE_AXES, 0, 0, 0, 0, 0))(
+            state, positions, heading, going, ahead, crouched
         )
         climbs = (link, time)
     fall: tuple[jax.Array, jax.Array] | None = None
@@ -2610,8 +2611,38 @@ HEADING_HEIGHT_WEIGHT: Final = 0.1
 MOUNT_COSINE: Final = 0.5
 
 
-def climb_ladders(
-    state: Level0State, positions: jax.Array, heading: jax.Array, going: jax.Array, ahead: jax.Array
+def ladder_faces(state: Level0State, here: jax.Array, far: jax.Array, centers: jax.Array) -> jax.Array:
+    """The horizontal unit direction into the face of each ladder of area `here` (its neighbour slots `far`): the
+    axis along which the two areas' rectangles are apart (the nav ladder's face is on that border), pointing to the
+    far area. An area without a rectangle, or a zero gap on both axes, falls back to the centre-to-centre direction."""
+    bounds = state.bounds[state.map_id]
+    src, dst = bounds[here][None, :], bounds[jnp.maximum(far, 0)]
+    gap_x = jnp.maximum(src[:, 0] - dst[:, 2], dst[:, 0] - src[:, 2])
+    gap_y = jnp.maximum(src[:, 1] - dst[:, 3], dst[:, 1] - src[:, 3])
+    run = (centers[jnp.maximum(far, 0)] - centers[here])[:, :2]
+    side = jnp.stack(
+        [dst[:, 0] + dst[:, 2] - src[:, 0] - src[:, 2], dst[:, 1] + dst[:, 3] - src[:, 1] - src[:, 3]], axis=-1
+    )
+    along_x = gap_x >= gap_y
+    face = jnp.where(
+        along_x[:, None],
+        jnp.stack([jnp.sign(side[:, 0]), jnp.zeros_like(side[:, 0])], axis=-1),
+        jnp.stack([jnp.zeros_like(side[:, 1]), jnp.sign(side[:, 1])], axis=-1),
+    )
+    has_rect = (src[:, 2] > src[:, 0]) & (src[:, 3] > src[:, 1]) & (dst[:, 2] > dst[:, 0]) & (dst[:, 3] > dst[:, 1])
+    usable = has_rect & (jnp.maximum(gap_x, gap_y) >= 0.0) & (jnp.linalg.norm(face, axis=-1) > 0.0)
+    unit_run = run / jnp.maximum(jnp.linalg.norm(run, axis=-1, keepdims=True), 1e-6)
+    out: jax.Array = jnp.where(usable[:, None], face, unit_run)
+    return out
+
+
+def climb_ladders(  # noqa: PLR0917 - mapped over the bots by position
+    state: Level0State,
+    positions: jax.Array,
+    heading: jax.Array,
+    going: jax.Array,
+    ahead: jax.Array,
+    crouched: jax.Array,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """One episode's bots (2 x 3 `positions`, where the mover put them this step) with the ladders applied, and
     their new `climb_link` and `climb_time`.
@@ -2620,7 +2651,8 @@ def climb_ladders(
     x and y, and less than a stair step above or below it) and heads (`going`) for a point (`heading`) in the
     area at the link's other end; the area is found mostly by x and y (`HEADING_HEIGHT_WEIGHT`). A bot whose route
     takes it (`ahead`, the point of its route it heads for) to that area also mounts when it moves toward the area
-    within `MOUNT_COSINE`, from the near side of the foot. It then stands
+    within `MOUNT_COSINE` of the ladder's face (`ladder_faces`), from the near side of the foot, and only standing
+    (`crouched` False): a crouched bot mounts only by heading for the far area. It then stands
     at the foot for the mount time, moves straight up or down at `LADDER_SPEED`, stands at the far end for the
     dismount time, and steps off there: the next step the motor moves it from the far end. The step it steps off
     counts the time it has been on the ladder."""
@@ -2637,6 +2669,7 @@ def climb_ladders(
         link: jax.Array,
         time: jax.Array,
         route_point: jax.Array,
+        crouch: jax.Array,
     ) -> Any:
         here = _area_of(centers, count, position)
         there = _area_of(centers, count, point, HEADING_HEIGHT_WEIGHT)
@@ -2646,12 +2679,12 @@ def climb_ladders(
         # The ladder's far area: the bot heads for it (its move point is nearest to it), or its route takes it
         # there and it moves into the ladder, on the near side of the foot, as the game mounts it.
         far = links[here]
-        run = (centers[jnp.maximum(far, 0)] - centers[here])[:, :2]
+        face = ladder_faces(state, here, far, centers)
         heading_xy = (point - position)[:2]
-        along = run @ heading_xy
-        facing = along >= MOUNT_COSINE * jnp.linalg.norm(run, axis=-1) * jnp.linalg.norm(heading_xy)
-        facing = facing & (jnp.linalg.norm(heading_xy) > 0.0) & (far >= 0)
-        approaching = jnp.sum(offset[:, :2] * run, axis=-1) <= 0.0
+        along = face @ heading_xy
+        facing = along >= MOUNT_COSINE * jnp.linalg.norm(heading_xy)
+        facing = facing & (jnp.linalg.norm(heading_xy) > 0.0) & (far >= 0) & ~crouch
+        approaching = jnp.sum(offset[:, :2] * face, axis=-1) <= 0.0
         takes = far == _area_of(centers, count, route_point)
         mounts = near & ((far == there) | (facing & takes & approaching)) & ~jnp.isnan(foot[:, 0]) & wants & (link < 0)
         slot = jnp.argmax(mounts)
@@ -2668,7 +2701,7 @@ def climb_ladders(
         return new_position, jnp.where(off, -1, link).astype(jnp.int32), time.astype(jnp.float32)
 
     result: tuple[jax.Array, jax.Array, jax.Array] = jax.vmap(one)(
-        positions, heading, going, state.climb_link, state.climb_time, ahead
+        positions, heading, going, state.climb_link, state.climb_time, ahead, crouched
     )
     return result
 
