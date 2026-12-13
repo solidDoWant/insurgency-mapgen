@@ -1268,6 +1268,7 @@ class Trainer:
             crouch=c.crouch,
             low_cover=c.low_cover,
             start_rounds=c.start_rounds,
+            ladder_training=c.ladder_training,
         )
         k_reset, k_play = jax.random.split(jax.random.fold_in(jax.random.key(c.seed + 3), round_))
         state, obs = level0env.reset(k_reset, env)
@@ -1350,6 +1351,7 @@ class Trainer:
             crouch=c.crouch,
             low_cover=c.low_cover,
             start_rounds=c.start_rounds,
+            ladder_training=c.ladder_training,
         )
 
     def _bc_data(self) -> tuple[Any, Any, Any]:
