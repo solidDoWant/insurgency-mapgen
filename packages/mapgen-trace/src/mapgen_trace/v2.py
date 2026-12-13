@@ -43,6 +43,7 @@ MAX_STAGES: Final = 64
 MAX_LIVES: Final = 1024
 MAX_SAMPLES: Final = 8_000_000
 MAX_EVENTS: Final = 2_000_000
+MAX_CACHE_HEALTH: Final = 1_000_000
 MAX_CVARS: Final = 1024
 MAX_SPEED: Final = 10_000.0
 MAX_ROUNDS: Final = 1000
@@ -188,6 +189,7 @@ class Event:
     pellets: tuple[tuple[float, float], ...] | None = None
     hitgroup: int | None = None
     amount: float | None = None
+    health: int | None = None  # cache_damage only: the cache health left after the hit
     kind: str | None = None
     clip: int | None = None
     interrupted: bool | None = None
@@ -432,6 +434,7 @@ _DIR: Checker = lambda v, w, _: direction(v, w)  # noqa: E731
 _CLIP: Checker = lambda v, w, _: integer(v, w, 0, MAX_ROUNDS)  # noqa: E731
 _BOOL: Checker = lambda v, w, _: boolean(v, w)  # noqa: E731
 _ALIVE: Checker = lambda v, w, _: integer(v, w, 0, MAX_PLAYERS)  # noqa: E731
+_TEXT_OR_EMPTY: Checker = lambda v, w, _: "" if v == "" else text(v, w)  # noqa: E731
 _FIELDS: Final[dict[str, Checker]] = {
     "kind": _TEXT,
     "player": _who,
@@ -446,6 +449,7 @@ _FIELDS: Final[dict[str, Checker]] = {
     "pellets": _pellets,
     "hitgroup": lambda v, w, _: integer(v, w, 0, MAX_HITGROUP),
     "amount": lambda v, w, _: number(v, w, 0.0, math.inf),
+    "health": lambda v, w, _: integer(v, w, 0, MAX_CACHE_HEALTH),
     "clip": _CLIP,
     "interrupted": _BOOL,
     "mag_out": _CLIP,
@@ -515,7 +519,7 @@ EVENTS: Final = {
     "capture_interrupted": _spec("stage attackers_alive"),
     "capture_end": _spec("stage attackers_alive"),
     "cache_destroyed": _spec("stage by weapon"),
-    "cache_damaged": _spec("stage amount weapon", "by"),
+    "cache_damage": _spec("stage amount weapon", "attacker health"),
     "counterattack_start": _spec("stage"),
     "counterattack_end": _spec("stage"),
     "round_start": _spec(),
@@ -539,6 +543,8 @@ def _event(raw: object, where: str, end: float, ctx: _Context) -> Event:
     values: dict[str, object] = {}
     for field in sorted(set(event) - {"t", "type"}):
         check = kind_check if field == "kind" and kind_check is not None else _FIELDS[field]
+        if kind == "cache_damage" and field == "weapon":
+            check = _TEXT_OR_EMPTY  # a hit with no weapon (fire, a blast) writes an empty string
         values["klass" if field == "class" else field] = check(event[field], f"{where}.{field}", ctx)
     if kind == "throw":
         values.setdefault("cooked", 0.0)

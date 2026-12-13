@@ -71,6 +71,7 @@ EVENT_COLUMNS: Final[tuple[tuple[str, pa.DataType], ...]] = (
     ("pellets", pa.list_(_POINT)),
     ("hitgroup", pa.int8()),
     ("amount", _F64),
+    ("health", pa.int32()),
     ("kind", pa.string()),
     ("clip", pa.int16()),
     ("interrupted", pa.bool_()),
