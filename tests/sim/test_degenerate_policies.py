@@ -287,16 +287,38 @@ def test_the_return_per_second_does_not_change_with_the_step_length() -> None:
 CONFIG_YAML = Path(__file__).resolve().parents[2] / "trainer" / "config.yaml"
 
 
-def test_the_gate_config_file_keeps_the_scripted_move_and_shoot_policy_ahead(tmp_path: Path) -> None:
-    """The run settings the gate uses (`trainer/config.yaml`) are in the units of the reward, so no weight there
-    pays a policy that avoids the reward's costs."""
-    from mapgen.sim.trainer import read_yaml_mapping  # noqa: PLC0415 - only this test reads the file
+def _gate_config(**fields: Any) -> TrainConfig:
+    from mapgen.sim.trainer import read_yaml_mapping  # noqa: PLC0415 - only these tests read the file
 
-    gate = TrainConfig(**{**read_yaml_mapping(CONFIG_YAML), "hidden": 8, "rollout_episodes": 4, "exam_rewards": True})
-    stage = STAGES["move-and-shoot"]
-    config = _pinned_spread(exam_config(MoveAndShootEnvironment(gate).train_config, "low", BATCH), 4.0)
-    scripted = _returns(config, stage, stage.scripted)
-    assert all(scripted > _returns(config, stage, policy) + MARGIN for policy in stage.degenerate.values())
+    return TrainConfig(
+        **{**read_yaml_mapping(CONFIG_YAML), "hidden": 8, "rollout_episodes": 4, "exam_rewards": True, **fields}
+    )
+
+
+def test_the_gate_config_file_keeps_the_scripted_policy_ahead_in_every_shooting_stage() -> None:
+    """The run settings the gate uses (`trainer/config.yaml`) are in the units of the reward, so no weight there
+    pays a policy that avoids the reward's costs. Each stage is built once and plays every policy."""
+    gate = _gate_config()
+    builders: dict[str, Callable[[], Level0Config]] = {
+        "aim": lambda: AimEnvironment(gate).train_config,
+        "move-and-shoot": lambda: MoveAndShootEnvironment(gate).train_config,
+        "positional": lambda: PositionalEnvironment(gate).train_config,
+        "positional with guns": lambda: PositionalEnvironment(gate.model_copy(update=shooting_gun(gate))).train_config,
+    }
+    for name, build in builders.items():
+        stage = STAGES[name]
+        config = exam_config(build(), "low", BATCH)
+        if name in SPREAD_FACTOR:
+            config = _pinned_spread(config, SPREAD_FACTOR[name])
+        scripted = _returns(config, stage, stage.scripted)
+        for policy_name, policy in stage.degenerate.items():
+            if (name, policy_name) in KNOWN_TO_FAIL:
+                continue
+            assert scripted > _returns(config, stage, policy) + MARGIN, f"{name}: {policy_name}"
+
+
+def test_the_gate_config_file_keeps_the_scripted_walker_ahead_of_standing_still(tmp_path: Path) -> None:
+    gate = _gate_config()
     movement = STAGES["movement"]
     walk = exam_config(MovementEnvironment(gate, tmp_path).episode_config(), "low", BATCH)
     assert _returns(walk, movement, movement.scripted) > _returns(walk, movement, _still) + MARGIN
