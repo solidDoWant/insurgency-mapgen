@@ -11,6 +11,7 @@ import pytest
 
 from mapgen.analyze.climbs import describe_ladder, reachable_surfaces
 from mapgen.analyze.output import dumps
+from mapgen.model.navgraph import JUMP_PENALTY
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs
 from mapgen.sim.core import AgentSpec, SimCoreError
 from mapgen.sim.map import (
@@ -23,7 +24,9 @@ from mapgen.sim.map import (
     with_climbs,
     write_sim_map,
 )
+from mapgen.sim.movement import RUN_SPEED
 from tests.analyze.test_climbs import NAV, box, collision
+from tests.analyze.test_doors import area, mesh
 from tests.sim.support import BACKENDS, batch_bytes, new_batch, with_rays_like_nav
 
 SPRINT = 220.0
@@ -154,3 +157,27 @@ def test_surface_link_is_measured_between_the_nearest_edge_points() -> None:
     assert drop.distance == pytest.approx(hop, abs=1e-6)
     assert jump.seconds < 2.0
     assert drop.seconds < 2.0
+
+
+def _crossing_seconds(surface_box: Any) -> float:
+    """Seconds to go from room 1 over the surface to room 2 by the climb edges."""
+    nav = mesh(area(1, 0.0), area(2, 100.0))
+    surfaces = reachable_surfaces(collision(surface_box), nav)
+    assert [e["nav_area"] for e in surfaces[0]["entries"]] == [1, 2]
+    sim = with_climbs(_plain(), [], surfaces)
+    up = next(e for e in sim.climb_edges if e.kind == "jump" and e.source == 1)
+    down = next(e for e in sim.climb_edges if e.kind == "drop" and e.target == 2)
+    assert up.target == down.source
+    return up.seconds + down.seconds
+
+
+def test_crossing_a_large_climb_surface_takes_longer_than_a_small_one() -> None:
+    small = _crossing_seconds(box((110, 20, 0), (150, 60, 40)))
+    large = _crossing_seconds(box((110, 20, 0), (590, 60, 40)))
+    assert large > small + 0.5
+
+
+def test_a_climb_surface_with_one_entry_adds_no_walk_to_its_edges() -> None:
+    sim = with_climbs(_plain(), [], reachable_surfaces(collision(box((110, 20, 0), (590, 60, 40))), NAV))
+    jump = next(e for e in sim.climb_edges if e.kind == "jump")
+    assert jump.seconds == pytest.approx(jump.distance / RUN_SPEED + JUMP_PENALTY)

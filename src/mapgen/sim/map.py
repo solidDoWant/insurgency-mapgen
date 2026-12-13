@@ -77,7 +77,7 @@ from mapgen.sim.lighting import LightSource, area_lighting
 from mapgen.sim.movement import RUN_SPEED, area_speed
 
 SCHEMA_NAME: Final = "sim_map"
-SCHEMA_VERSION: Final = 10
+SCHEMA_VERSION: Final = 11
 # Older map files are refused: their edge times are at the old speeds, so they need a
 # rebuild with `mapgen sim map`.
 _READABLE_VERSIONS: Final = (SCHEMA_VERSION,)
@@ -647,6 +647,21 @@ def _area_at(areas: Sequence[SimArea], point: Sequence[float]) -> SimArea | None
     return None if best is None else best[2]
 
 
+def _entries(surface: Mapping[str, Any]) -> list[tuple[int, float]]:
+    """The (nav area id, height) pairs a surface is reached from: its `entries`, or the single `nav_area`."""
+    raw = surface.get("entries")
+    if not isinstance(raw, list):
+        raw = [{"nav_area": surface.get("nav_area"), "height": surface.get("height")}]
+    found = []
+    for entry in raw:
+        if not isinstance(entry, Mapping) or not isinstance(entry.get("nav_area"), int):
+            continue
+        height = _finite([entry.get("height")], 1)
+        if height is not None:
+            found.append((entry["nav_area"], height[0]))
+    return found
+
+
 def with_climbs(sim: SimMap, ladders: Sequence[Mapping[str, Any]], surfaces: Sequence[Mapping[str, Any]]) -> SimMap:
     """A copy that holds the ladders the nav does not join and the surfaces a jump reaches, as `climb_areas` and
     `climb_edges` (all marked as not usable by stock bots).
@@ -678,31 +693,37 @@ def with_climbs(sim: SimMap, ladders: Sequence[Mapping[str, Any]], surfaces: Seq
     next_id = max((a.id for a in areas), default=0) + 1
     for surface in surfaces:
         position, size = _finite(surface.get("position"), 3), _finite(surface.get("size"), 2)
-        height = _finite([surface.get("height")], 1)
-        nav_area = surface.get("nav_area")
-        start = by_id.get(nav_area) if isinstance(nav_area, int) else None
-        if position is None or size is None or height is None or start is None:
+        if position is None or size is None or min(size) <= 0:
             continue
-        if min(size) <= 0 or not 0 < height[0] <= MAX_JUMP_HEIGHT:
+        entries = [(by_id[n], h) for n, h in _entries(surface) if n in by_id and 0 < h <= MAX_JUMP_HEIGHT]
+        if not entries:
             continue
         x, y, z = position
         hx, hy = size[0] / 2, size[1] / 2
         corners = ((x - hx, y - hy, z), (x + hx, y - hy, z), (x + hx, y + hy, z), (x - hx, y + hy, z))
-        area = SimArea(next_id, (x, y, z), 0, corners, start.place, start.light, start.glare)
+        first = entries[0][0]
+        area = SimArea(next_id, (x, y, z), 0, corners, first.place, first.light, first.glare)
         next_id += 1
         new_areas.append(area)
-        # The hop is measured from the start area's nearest point to the surface's nearest edge point: the
-        # surface's centre can be far off. The walk across the surface is timed by other links.
-        sx = [c[0] for c in start.corners]
-        sy = [c[1] for c in start.corners]
-        gap_x = max(0.0, min(sx) - (x + hx), (x - hx) - max(sx))
-        gap_y = max(0.0, min(sy) - (y + hy), (y - hy) - max(sy))
-        distance = math.sqrt(gap_x**2 + gap_y**2 + (z - start.center[2]) ** 2)
-        walk = distance / RUN_SPEED
-        edges.append(SimEdge(start.id, area.id, distance, walk + JUMP_PENALTY, "jump", stock_bots=False))
-        edges.append(
-            SimEdge(area.id, start.id, distance, walk + math.sqrt(2 * height[0] / GRAVITY), "drop", stock_bots=False)
-        )
+        for start, height in entries:
+            # The hop is measured from the start area's nearest point to the surface's nearest edge point: the
+            # surface's centre can be far off.
+            sx = [c[0] for c in start.corners]
+            sy = [c[1] for c in start.corners]
+            gap_x = max(0.0, min(sx) - (x + hx), (x - hx) - max(sx))
+            gap_y = max(0.0, min(sy) - (y + hy), (y - hy) - max(sy))
+            distance = math.sqrt(gap_x**2 + gap_y**2 + (z - start.center[2]) ** 2)
+            hop = distance / RUN_SPEED
+            # With several entries the surface is a way across: each leg also walks between its landing point
+            # and the surface's centre, where the simulator places the area. A one-entry surface is a dead end.
+            across = 0.0
+            if len(entries) > 1:
+                lx = min(max(start.center[0], x - hx), x + hx)
+                ly = min(max(start.center[1], y - hy), y + hy)
+                across = math.hypot(x - lx, y - ly) / RUN_SPEED
+            edges.append(SimEdge(start.id, area.id, distance, hop + across + JUMP_PENALTY, "jump", stock_bots=False))
+            fall = math.sqrt(2 * height / GRAVITY)
+            edges.append(SimEdge(area.id, start.id, distance, hop + across + fall, "drop", stock_bots=False))
     return replace(sim, climb_areas=tuple(new_areas), climb_edges=tuple(edges))
 
 

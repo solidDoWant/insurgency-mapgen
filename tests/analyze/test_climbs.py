@@ -38,7 +38,15 @@ NAV = mesh(area(1, 0.0))  # x 0..100, y 0..100, z 0
 
 def test_box_40_high_beside_the_nav_is_listed() -> None:
     found = reachable_surfaces(collision(box((110, 20, 0), (150, 60, 40))), NAV)
-    assert found == [{"position": [130.0, 40.0, 40.0], "size": [40.0, 40.0], "height": 40.0, "nav_area": 1}]
+    assert found == [
+        {
+            "position": [130.0, 40.0, 40.0],
+            "size": [40.0, 40.0],
+            "height": 40.0,
+            "nav_area": 1,
+            "entries": [{"nav_area": 1, "height": 40.0}],
+        }
+    ]
 
 
 def test_jump_height_limit_is_exactly_48() -> None:
