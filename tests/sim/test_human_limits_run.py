@@ -63,7 +63,9 @@ def test_a_run_records_each_part_of_the_switch(tmp_path: Path, monkeypatch: pyte
 
 
 def test_the_older_single_record_counts_as_both_parts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (tmp_path / "run.json").write_text(json.dumps({"human_limits": {"on": True}}), encoding="utf-8")
+    (tmp_path / "run.json").write_text(
+        json.dumps({"human_limits": {"on": True, "aim_model": trainer.AIM_MODEL}}), encoding="utf-8"
+    )
     with pytest.raises(TrainerError, match="cannot mix"):
         _write(tmp_path, monkeypatch, "turn")
     _write(tmp_path, monkeypatch, True)
@@ -121,7 +123,9 @@ def _config(path: Path) -> Path:
 def _start_with(run_dir: Path, monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
     _set(monkeypatch, on)
     run_dir.mkdir(parents=True, exist_ok=True)
-    (run_dir / "run.json").write_text(json.dumps({"human_limits": {"on": on}}), encoding="utf-8")
+    (run_dir / "run.json").write_text(
+        json.dumps({"human_limits": {"on": on, "aim_model": trainer.AIM_MODEL}}), encoding="utf-8"
+    )
 
 
 @pytest.mark.parametrize("curriculum", ["level1", "level2"])
@@ -178,3 +182,31 @@ def test_an_older_run_with_checkpoints_and_no_run_file_counts_as_off(
         trainer.record_human_limits(run_dir)
     _set(monkeypatch, False)
     assert trainer.record_human_limits(run_dir)["human_limits"]["on"] is False
+
+
+@pytest.mark.parametrize("change", ["tail_df", "offset_units", "vertical_ratio", "vertical_offset_units"])
+def test_a_run_is_refused_when_the_aim_model_differs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    _write(tmp_path, monkeypatch, "aim")
+    run_file = tmp_path / "run.json"
+    info = json.loads(run_file.read_text(encoding="utf-8"))
+    info["human_limits"]["aim_model"][change] += 0.5
+    run_file.write_text(json.dumps(info), encoding="utf-8")
+    with pytest.raises(TrainerError, match="aim model"):
+        _write(tmp_path, monkeypatch, "aim")
+
+
+def test_a_run_with_the_aim_on_and_no_recorded_model_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "run.json").write_text(
+        json.dumps({"human_limits": {"on": True, "turn": False, "aim": True}}), encoding="utf-8"
+    )
+    with pytest.raises(TrainerError, match="aim model"):
+        _write(tmp_path, monkeypatch, "aim")
+
+
+def test_the_aim_model_does_not_matter_when_the_aim_is_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write(tmp_path, monkeypatch, "turn")
+    _write(tmp_path, monkeypatch, "turn")

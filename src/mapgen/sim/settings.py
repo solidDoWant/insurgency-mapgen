@@ -249,7 +249,7 @@ class HealthNoise:
 # in degrees, of the sideways aim error in the measured model (`mapgen.sim.limits.aim_spread_at`: an angle plus
 # a small offset in units), fitted to the sideways miss of all shots of people.
 MEASURED_TURN_RATE: Final = 580.0
-MEASURED_AIM_SPREAD: Final = 3.28
+MEASURED_AIM_SPREAD: Final = 2.63
 # `MAPGEN_HUMAN_LIMITS` is `turn` (the measured turn rate), `aim` (the measured aim spread), `all` (both; `1` means
 # the same) or unset (`off`). One source for both consumers: the simulator's limits (`mapgen.sim.limits`) and
 # the puppets' `AimKnobs` read `Level0Knobs`, which reads these.

@@ -57,7 +57,7 @@ Five knobs set how human the aim of a puppet is. They have the names and the uni
 | Knob | Unit | Default | Plugin setting | What it does |
 | --- | --- | --- | --- | --- |
 | `reaction_time` | s | 0.3 | `mapgen_puppet_reaction_time` | The view holds still for this time after the target changes, or after an agent target comes into sight again. The plugin checks sight in each tick, with the sight rule of the request (world geometry only). |
-| `aim_spread` | 1.5 | 3.28 (with `MAPGEN_HUMAN_LIMITS=aim` or `all`) | By default, the standard deviation on each axis, up to 500 units. With the measured aim it is the **angle in degrees** of the sideways error, and the offset in units is added (see below). The measured value is fitted to the sideways miss of all shots of people. |
+| `aim_spread` | degrees | 1.5 | none (the brain) | The scale of the aim error on each axis. By default it is the standard deviation, for a target 500 units away or nearer; for a farther target the angle is smaller: the same offset at the target, but never less than 0.25 degrees. With `MAPGEN_HUMAN_LIMITS=aim` (or `all`) it is the angle, in degrees, of the sideways error (default 2.63), and the error is a heavy-tailed draw whose scale is that angle plus an offset in units (see [Measured aim](#measured-aim)). The brain draws one error for each new target of a puppet (`mapgen.sim.limits.aim_spread_at`, the same rule as the simulator). |
 | `tracking_lag` | s | 0.1 | `mapgen_puppet_tracking_lag` | The view aims at where the target was this long ago (see [Live target](#live-target)). |
 | `turn_rate` | degrees per s | 360 | `mapgen_puppet_turn_rate` | The largest turn of the view on each axis. The theater limit of the puppet's state can be lower (see [Turn limit](#turn-limit)). |
 | `decision_noise` | s | 0 | `mapgen_puppet_decision_noise` | Decision noise holds the aim back by 0 to this many seconds, in whole decision steps of 0.1 s. The plugin draws a new value at each decision step. The value grows by one step at most, so the aim never goes back to an older decision. The view aims at where the target was the tracking lag plus this time ago. The simulator holds back its scripted aim with the same rule. `mapgen.build.puppet_level0.DecisionLag` is the Python form. The simulator's scripted rounds have no decision noise, so the default is 0. |
@@ -71,12 +71,21 @@ Human traces (752 rounds) measured the aim spread and the turn rate (`mapgen tra
 | Knob | Default | Measured | Source of the measured value |
 | --- | --- | --- | --- |
 | `turn_rate` | 360 | 580 (provisional) | The knob is a cap on each axis, so it is compared with an upper percentile. The 99th percentile of the faster view axis of people is 579 degrees per second (24.3 million samples; the 90th is 106, the median 3.2). The theater's turn limit of the puppet's state (see [Turn limit](#turn-limit)) still applies and is lower than this. |
-| `aim_spread` | 1.5 | 3.28 (with `MAPGEN_HUMAN_LIMITS=aim` or `all`) | By default, the standard deviation on each axis, up to 500 units. With the measured aim it is the **angle in degrees** of the sideways error, and the offset in units is added (see below). The measured value is fitted to the sideways miss of all shots of people. |
+| `aim_spread` | 1.5 | 2.63 (with `MAPGEN_HUMAN_LIMITS=aim` or `all`) | The sideways miss of all shots of people, within 10 degrees of the bullet line (see [Measured aim](#measured-aim)). |
 | `reaction_time`, `tracking_lag` | 0.3, 0.1 | none | Not measured. |
 
 The measured values are for all weapons. The first measurement put 87% of the paired hits and 89% of the turn samples in the class `other`, because the class table held only the kit primaries; it now also holds pistols, melee, grenades, launchers and explosives. The values per class wait for the rerun.
 
-Aim model with `MAPGEN_HUMAN_LIMITS=aim` (or `all`; default off): the sideways error of a new target is normal with the standard deviation `hypot(distance * tan(aim_spread), 21.75)` units at the target, so it is an angle (`aim_spread`, degrees) plus a small offset that matters up close. The vertical error is centred on the target, with the standard deviation `0.77 * aim_spread` degrees at any distance (2.52 degrees at the measured 3.28). The simulator and the puppet brain use the same rules (`mapgen.sim.limits.aim_spread_at` and `aim_pitch_at`). Without the switch, the earlier rule (an offset at the target beyond 500 units) stays. How the numbers were fitted: [Measuring the limits of people](human-trace.md#measuring-the-limits-of-people).
+### Measured aim
+
+With `MAPGEN_HUMAN_LIMITS=aim` (or `all`; default off), an aim error is a draw from a Student-t distribution with 3.25 degrees of freedom (a heavier tail than a normal) times a scale. The scale is in units at the target: `hypot(distance * tan(angle), offset)`, so it is an angle plus a small offset that matters up close.
+
+| Axis | Angle (degrees) | Offset (units) |
+| --- | --- | --- |
+| Sideways (yaw) | `aim_spread` (2.63) | 17.5 |
+| Vertical (pitch) | 0.57 times `aim_spread` (1.5) | 10.75 |
+
+The scale in degrees is `mapgen.sim.limits.aim_spread_at` (sideways) and `aim_pitch_at` (vertical). The simulator and the puppet brain use the same rules. The vertical error is centred on the target. Without the switch, the earlier rule stays. The fit is in [Measuring the limits of people](human-trace.md#measuring-the-limits-of-people).
 
 The same knobs apply to a command with an intent and to one without. The puppet fires only after the reaction time, because it fires only when the barrel is inside the fire cone of the point it steers to.
 

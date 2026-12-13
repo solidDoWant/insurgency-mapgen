@@ -30,10 +30,10 @@ from dataclasses import dataclass
 import numpy as np
 import numpy.typing as npt
 
-from mapgen.sim import bullet_damage, bullet_hits, ladders
+from mapgen.sim import bullet_damage, bullet_hits, ladders, settings
 from mapgen.sim.core import TICK, Batch, Bools, Floats
 from mapgen.sim.explosive_use import blind_strength
-from mapgen.sim.limits import AIM_ERROR_DEG, aim_pitch_at, aim_spread_at
+from mapgen.sim.limits import AIM_ERROR_DEG, AIM_TAIL_DF, aim_pitch_at, aim_spread_at
 from mapgen.sim.map import crouch_only
 from mapgen.sim.settings import EngagementParams
 
@@ -172,7 +172,11 @@ class Engagement:
             target_stance = stance[r, target]
             sigma = np.radians([aim_spread_at(AIM_ERROR_DEG, x) for x in distance])
             sigma_pitch = np.radians([aim_pitch_at(AIM_ERROR_DEG, x) for x in distance])
-            draws = batch.generators[r].normal(size=(2, each.size))
+            draws = (
+                batch.generators[r].standard_t(AIM_TAIL_DF, size=(2, each.size))
+                if settings.HUMAN_AIM
+                else batch.generators[r].normal(size=(2, each.size))
+            )
             aim = np.array(
                 [hit_map.middle(bullet_hits.STANCES[s], bullet_damage.HIT_GROUPS[chest]) for s in target_stance]
             )

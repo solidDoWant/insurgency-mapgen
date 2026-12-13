@@ -13,13 +13,21 @@ import numpy as np
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from scipy import stats
 
 from mapgen.build.puppet_level0 import AimErrors
 from mapgen.sim import jaxmotor
 from mapgen.sim.intent import Intent
 from mapgen.sim.jaxmotor import motor_state, motor_step
 from mapgen.sim.kinematics import Motor, Pose
-from mapgen.sim.limits import aim_pitch_at, aim_spread_at
+from mapgen.sim.limits import (
+    AIM_OFFSET_UNITS,
+    AIM_TAIL_DF,
+    AIM_VERTICAL_OFFSET_UNITS,
+    AIM_VERTICAL_RATIO,
+    aim_pitch_at,
+    aim_spread_at,
+)
 from mapgen.sim.settings import Level0Knobs
 
 # Today's spread, its offset at 500 units (500 * tan(1.5 degrees)), and the floor of the rule.
@@ -101,12 +109,13 @@ def test_both_simulator_motors_draw_the_aim_error_by_distance(distance: float, e
     assert statistics.pstdev(_jax_errors(distance)) == pytest.approx(expected, rel=0.15)
 
 
-# The measured sideways miss of all shots of people within 10 degrees of the bullet line (units): p50 and p90
-# at the middle of each range band. The measured model is fitted to these; its half-normal quantiles of the
-# sideways error in units must stay within the fit's tolerance of them.
+# The measured miss of all shots of people within 10 degrees of the bullet line (units), at the middle of each
+# range band: the sideways p50 and p90 of the miss size, and the p90 of the signed vertical miss (its median is
+# near 0). The measured model is fitted to these; its Student-t quantiles at the model's scale must stay within
+# 10% of them.
 MEASURED_SIDEWAYS = {250.0: (17.3, 44.0), 750.0: (28.7, 87.1), 1500.0: (50.1, 177.0)}
-HALF_NORMAL_P50 = 0.67449
-HALF_NORMAL_P90 = 1.64485
+MEASURED_VERTICAL_P90 = {250.0: 21.3, 750.0: 34.2, 1500.0: 68.9}
+KNOB = 2.63
 
 
 @pytest.fixture
@@ -114,26 +123,38 @@ def measured_aim(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("mapgen.sim.settings.HUMAN_AIM", True)
 
 
+def _units(angle: float, distance: float) -> float:
+    return distance * math.tan(math.radians(angle))
+
+
 @pytest.mark.parametrize("distance", sorted(MEASURED_SIDEWAYS))
 def test_the_measured_aim_model_matches_the_sideways_miss_of_people(measured_aim: None, distance: float) -> None:
-    sigma_units = distance * math.tan(math.radians(aim_spread_at(3.28, distance)))
+    scale = _units(aim_spread_at(KNOB, distance), distance)
     p50, p90 = MEASURED_SIDEWAYS[distance]
-    assert HALF_NORMAL_P50 * sigma_units == pytest.approx(p50, rel=0.2)
-    assert HALF_NORMAL_P90 * sigma_units == pytest.approx(p90, rel=0.2)
+    # The size of a miss is |t|: its median is the 75th percentile of t and its 90th the 95th.
+    assert scale * stats.t.ppf(0.75, AIM_TAIL_DF) == pytest.approx(p50, rel=0.10)
+    assert scale * stats.t.ppf(0.95, AIM_TAIL_DF) == pytest.approx(p90, rel=0.10)
+
+
+@pytest.mark.parametrize("distance", sorted(MEASURED_VERTICAL_P90))
+def test_the_measured_aim_model_matches_the_vertical_miss_of_people(measured_aim: None, distance: float) -> None:
+    scale = _units(aim_pitch_at(KNOB, distance), distance)
+    assert scale * stats.t.ppf(0.90, AIM_TAIL_DF) == pytest.approx(MEASURED_VERTICAL_P90[distance], rel=0.10)
 
 
 def test_the_measured_aim_model_is_an_angle_plus_an_offset_at_the_target(measured_aim: None) -> None:
-    near, far = aim_spread_at(3.28, 100.0), aim_spread_at(3.28, 100000.0)
+    near, far = aim_spread_at(KNOB, 100.0), aim_spread_at(KNOB, 100000.0)
     assert near > far
-    assert far == pytest.approx(3.28, abs=0.02)
-    assert 100.0 * math.tan(math.radians(near)) == pytest.approx(
-        math.hypot(100.0 * math.tan(math.radians(3.28)), 21.75)
+    assert far == pytest.approx(KNOB, abs=0.02)
+    assert _units(near, 100.0) == pytest.approx(math.hypot(_units(KNOB, 100.0), AIM_OFFSET_UNITS))
+
+
+def test_the_measured_vertical_error_is_an_angle_plus_an_offset_at_the_target(measured_aim: None) -> None:
+    angle = AIM_VERTICAL_RATIO * KNOB
+    assert aim_pitch_at(KNOB, 100000.0) == pytest.approx(angle, abs=0.02)
+    assert _units(aim_pitch_at(KNOB, 100.0), 100.0) == pytest.approx(
+        math.hypot(_units(angle, 100.0), AIM_VERTICAL_OFFSET_UNITS)
     )
-
-
-@pytest.mark.parametrize("distance", [100.0, 1500.0])
-def test_the_measured_vertical_error_is_one_value_for_every_distance(measured_aim: None, distance: float) -> None:
-    assert aim_pitch_at(3.28, distance) == pytest.approx(2.52, abs=0.01)
 
 
 def test_without_the_measured_aim_the_vertical_error_is_the_same_as_the_sideways_one() -> None:
@@ -142,14 +163,22 @@ def test_without_the_measured_aim_the_vertical_error_is_the_same_as_the_sideways
 
 @pytest.mark.parametrize("distance", [100.0, 750.0, 3000.0])
 def test_the_jax_motor_uses_the_measured_aim_model(measured_aim: None, distance: float) -> None:
-    sideways = float(jaxmotor.aim_spread_at(jnp.float32(3.28), jnp.float32(distance)))
-    vertical = float(jaxmotor.aim_pitch_at(jnp.float32(3.28), jnp.float32(distance)))
-    assert sideways == pytest.approx(aim_spread_at(3.28, distance), rel=1e-5)
-    assert vertical == pytest.approx(aim_pitch_at(3.28, distance), rel=1e-5)
+    sideways = float(jaxmotor.aim_spread_at(jnp.float32(KNOB), jnp.float32(distance)))
+    vertical = float(jaxmotor.aim_pitch_at(jnp.float32(KNOB), jnp.float32(distance)))
+    assert sideways == pytest.approx(aim_spread_at(KNOB, distance), rel=1e-5)
+    assert vertical == pytest.approx(aim_pitch_at(KNOB, distance), rel=1e-5)
 
 
-def test_the_puppets_draw_the_measured_errors_on_each_axis(measured_aim: None) -> None:
-    errors = AimErrors(5, 3.28)
-    draws = [errors.error_for(i, ("agent", i), 750.0) for i in range(4000)]
-    assert statistics.pstdev(d[0] for d in draws) == pytest.approx(aim_spread_at(3.28, 750.0), rel=0.05)
-    assert statistics.pstdev(d[1] for d in draws) == pytest.approx(2.52, rel=0.05)
+def test_the_puppets_draw_heavy_tailed_errors_with_the_measured_scale(measured_aim: None) -> None:
+    errors = AimErrors(5, KNOB)
+    draws = [errors.error_for(i, ("agent", i), 750.0) for i in range(8000)]
+    for axis, scale in ((0, aim_spread_at(KNOB, 750.0)), (1, aim_pitch_at(KNOB, 750.0))):
+        sizes = np.abs([d[axis] for d in draws])
+        assert float(np.median(sizes)) == pytest.approx(scale * stats.t.ppf(0.75, AIM_TAIL_DF), rel=0.08)
+        assert float(np.percentile(sizes, 90)) == pytest.approx(scale * stats.t.ppf(0.95, AIM_TAIL_DF), rel=0.12)
+
+
+def test_the_jax_motor_draws_the_same_heavy_tail(measured_aim: None) -> None:
+    draws = np.asarray(jaxmotor.aim_noise(jax.random.key(3), (20000,)))
+    assert float(np.median(np.abs(draws))) == pytest.approx(stats.t.ppf(0.75, AIM_TAIL_DF), rel=0.05)
+    assert float(np.percentile(np.abs(draws), 90)) == pytest.approx(stats.t.ppf(0.95, AIM_TAIL_DF), rel=0.08)

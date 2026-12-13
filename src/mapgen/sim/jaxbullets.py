@@ -20,9 +20,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import bullet_damage, bullet_hits, jaxsuppression
+from mapgen.sim import bullet_damage, bullet_hits, jaxsuppression, settings
 from mapgen.sim.core import TICK
-from mapgen.sim.jaxmotor import aim_pitch_at, aim_spread_at
+from mapgen.sim.jaxmotor import aim_noise, aim_pitch_at, aim_spread_at
 from mapgen.sim.limits import AIM_ERROR_DEG
 
 # The random stream of the hit errors (`jax.random.fold_in` of the tick's key).
@@ -106,6 +106,10 @@ class BulletHits:
         sigma_pitch = jnp.radians(aim_pitch_at(self.aim_spread, distance))
         spread = jnp.arctan(spread_tan)
         draws = jax.random.normal(jax.random.fold_in(key, STREAM), (self.rounds, 4, count))
+        if settings.HUMAN_AIM:
+            # The aim error (the first two draws of each round) has the measured heavy tail.
+            heavy = aim_noise(jax.random.fold_in(jax.random.fold_in(key, STREAM), 1), (self.rounds, 2, count))
+            draws = draws.at[:, :2].set(heavy)
         aim = self.middles[stance[target], aim_group]
         lost = jnp.zeros(count, jnp.float32)
         landed = jnp.zeros(count, jnp.int32)

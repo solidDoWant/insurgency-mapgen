@@ -28,7 +28,7 @@ import numpy as np
 
 from mapgen.sim import turning
 from mapgen.sim.intent import PEEK, PIE_CORNER, STRAFE_SHOOT, Intent, Primitive
-from mapgen.sim.limits import MAX_SPEED, aim_pitch_at, aim_spread_at, limit_speed
+from mapgen.sim.limits import MAX_SPEED, aim_draw, aim_pitch_at, aim_spread_at, limit_speed
 from mapgen.sim.policy import Vec3
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
 
@@ -143,8 +143,8 @@ class Motor:
                     aim_pitch_at(knobs.aim_spread, distance),
                 )
             self._error = (
-                float(self.rng.normal(0.0, yaw_spread)),
-                float(self.rng.normal(0.0, pitch_spread)),
+                aim_draw(self.rng, yaw_spread),
+                aim_draw(self.rng, pitch_spread),
             )
         if target is not None:
             self._track.appendleft((now, target))

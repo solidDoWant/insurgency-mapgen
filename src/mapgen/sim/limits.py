@@ -17,6 +17,8 @@ from __future__ import annotations
 import math
 from typing import Final
 
+import numpy as np
+
 from mapgen.sim import settings
 from mapgen.sim.movement import CROUCH_RUN_SPEED, RUN_SPEED
 from mapgen.sim.settings import DEFAULT_KNOBS
@@ -34,15 +36,18 @@ AIM_ERROR_DEG: Final = DEFAULT_KNOBS.aim_spread
 AIM_NEAR_RANGE: Final = 500.0
 # ... but never below this angle, in degrees.
 AIM_FLOOR_DEG: Final = 0.25
-# The measured aim model, used when `MAPGEN_HUMAN_LIMITS` switches the aim on (`settings.HUMAN_AIM`). The
-# sideways error of a shot has the standard deviation `hypot(distance * tan(aim_spread), AIM_OFFSET_UNITS)`
-# in units at the target: an angle (the knob `aim_spread`, degrees) plus a small offset that matters up close.
-# `aim_spread`'s default and these two were fitted to the sideways miss of every shot of people, within 10
-# degrees of the bullet line (see `docs/dev/human-trace.md`).
-AIM_OFFSET_UNITS: Final = 21.75
-# The vertical error is centred on the target, with the standard deviation of this share of the sideways
-# angle and no offset: 2.52 degrees at the measured `aim_spread` of 3.28.
-AIM_VERTICAL_RATIO: Final = 0.77
+# The measured aim model, used when `MAPGEN_HUMAN_LIMITS` switches the aim on (`settings.HUMAN_AIM`). An aim
+# error is a Student-t draw (`AIM_TAIL_DF` degrees of freedom: people's misses have a heavier tail than a
+# normal's, so one scale cannot match both the median and the 90th percentile) times a scale in units at the
+# target: `hypot(distance * tan(angle), offset)`, an angle plus a small offset that matters up close.
+# Sideways, the angle is the knob `aim_spread` (degrees). The numbers were fitted to the miss of every shot of
+# people within 10 degrees of the bullet line (`docs/dev/human-trace.md`).
+AIM_TAIL_DF: Final = 3.25
+AIM_OFFSET_UNITS: Final = 17.5
+# Vertically the error is centred on the target, with the angle `AIM_VERTICAL_RATIO * aim_spread` (1.5 degrees
+# at the measured `aim_spread` of 2.63) and its own offset.
+AIM_VERTICAL_RATIO: Final = 0.57
+AIM_VERTICAL_OFFSET_UNITS: Final = 10.75
 # Degrees per game second; the same as the puppet plugin's default.
 TURN_RATE: Final = DEFAULT_KNOBS.turn_rate
 # Seconds before the team learns of a sighting.
@@ -58,9 +63,10 @@ def limit_speed(requested: float | None, crouched: bool = False) -> float:
 
 
 def aim_spread_at(spread: float, distance: float) -> float:
-    """The standard deviation, in degrees, of the aim error at a target `distance` units away.
+    """The scale, in degrees, of the sideways aim error at a target `distance` units away: its standard
+    deviation, or with the measured aim the scale of a Student-t draw.
 
-    With the measured aim (`settings.HUMAN_AIM`): the angle of an error of `hypot(distance * tan(spread),
+    With the measured aim (`settings.HUMAN_AIM`): the angle of `hypot(distance * tan(spread),
     AIM_OFFSET_UNITS)` units at the target. Otherwise: the angle of the offset that `spread` (the
     `aim_spread` knob) makes at `AIM_NEAR_RANGE`, at the target's distance, never below `AIM_FLOOR_DEG` and
     never above `spread`: so `spread` up to `AIM_NEAR_RANGE`, and a smaller angle farther away.
@@ -74,14 +80,23 @@ def aim_spread_at(spread: float, distance: float) -> float:
 
 
 def aim_pitch_at(spread: float, distance: float) -> float:
-    """The standard deviation, in degrees, of the vertical aim error at a target `distance` units away.
+    """The scale, in degrees, of the vertical aim error at a target `distance` units away.
 
-    Without the measured aim, the same as `aim_spread_at`. With it, `AIM_VERTICAL_RATIO` of the knob's angle at
-    any distance.
+    Without the measured aim, the same as `aim_spread_at`. With it, the angle of `hypot(distance *
+    tan(AIM_VERTICAL_RATIO * spread), AIM_VERTICAL_OFFSET_UNITS)` units at the target.
     """
     if settings.HUMAN_AIM:
-        return AIM_VERTICAL_RATIO * spread
+        vertical = distance * math.tan(math.radians(AIM_VERTICAL_RATIO * spread))
+        return math.degrees(math.atan2(math.hypot(vertical, AIM_VERTICAL_OFFSET_UNITS), distance))
     return aim_spread_at(spread, distance)
+
+
+def aim_draw(rng: np.random.Generator, scale: float) -> float:
+    """One aim error in degrees with the scale `aim_spread_at` or `aim_pitch_at` gave: normal, or with the
+    measured aim a Student-t draw."""
+    if settings.HUMAN_AIM:
+        return float(scale * rng.standard_t(AIM_TAIL_DF))
+    return float(rng.normal(0.0, scale))
 
 
 def limit_reaction(requested: float) -> float:
@@ -94,6 +109,8 @@ __all__ = [
     "AIM_FLOOR_DEG",
     "AIM_NEAR_RANGE",
     "AIM_OFFSET_UNITS",
+    "AIM_TAIL_DF",
+    "AIM_VERTICAL_OFFSET_UNITS",
     "AIM_VERTICAL_RATIO",
     "DECISION_NOISE",
     "MAX_CROUCH_SPEED",
@@ -101,6 +118,7 @@ __all__ = [
     "MIN_REACTION",
     "SHARE_DELAY",
     "TURN_RATE",
+    "aim_draw",
     "aim_pitch_at",
     "aim_spread_at",
     "limit_reaction",
