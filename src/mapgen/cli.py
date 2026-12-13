@@ -134,10 +134,11 @@ from mapgen.sim.calibration_inputs import warning as stale_warning
 from mapgen.sim.confirm import calibration_input, read_genome, read_report
 from mapgen.sim.exploit import ExploitSearch, read_archive
 from mapgen.sim.explosives import ExplosiveTables, build_tables, read_tables, tables_path, write_tables
+from mapgen.sim.human_limits import measure as measure_human_limits
 from mapgen.sim.inferlinks import inference_enabled
 from mapgen.sim.map import SIM_CACHE_ENV, SimMap, SimMapError, build_sim_map, read_sim_map, sim_cache_dir, write_sim_map
 from mapgen.sim.screen import SCREEN_ROUNDS, ScreenError, SimScreen, read_thresholds, thresholds_from_corpus
-from mapgen.sim.trace import TraceError, convert_trace
+from mapgen.sim.trace import TraceError, convert_trace, load_trace
 from mapgen.sim.tracereport import write_report as write_trace_report
 from mapgen.sim.workload import WorkloadError, objective_scenario
 from mapgen.sim.xlaflags import command_buffer_line, set_command_buffers, set_parallel_codegen
@@ -2646,6 +2647,19 @@ def _trace_report(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _trace_measure(arguments: argparse.Namespace) -> int:
+    files: list[Path] = []
+    for path in arguments.sources:
+        files.extend(sorted(path.rglob("*.trace.json.gz")) if path.is_dir() else [path])
+    try:
+        result = measure_human_limits(load_trace(path) for path in files)
+    except (TraceError, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
 def _trace_ingest_status(arguments: argparse.Namespace) -> int:
     environ = dict(os.environ)
     try:
@@ -2697,6 +2711,18 @@ def _add_trace_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPar
         help="more traces (simulator or trained-bot runs in the same format) to put next to the human ones",
     )
     report.set_defaults(handler=_trace_report)
+    measure = trace_commands.add_parser(
+        "measure",
+        help="measure the turn rate and the aim error of people from version 2 human traces",
+        description=(
+            "Read version 2 traces (files, or folders searched for *.trace.json.gz) and print JSON with the "
+            "turn-rate and aim-error distributions of the people in them, per weapon class, beside the "
+            "simulator's values. The reaction time needs a sight test that a trace cannot give, so it is "
+            "not measured here."
+        ),
+    )
+    measure.add_argument("sources", type=Path, nargs="+", help="traces, or folders of traces")
+    measure.set_defaults(handler=_trace_measure)
     status = trace_commands.add_parser(
         "ingest-status",
         help="count the traces the build service ingested, left pending or rejected",
