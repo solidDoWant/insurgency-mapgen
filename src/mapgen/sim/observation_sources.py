@@ -121,6 +121,9 @@ LEVEL1: Final[dict[str, Source]] = {
     "area_offset": OWN,
     "skill_intent": H,  # a cloning label: agent ids and world points
     "skill_aim_slot": H,
+    # The scoreboard (own team, live) and the kill feed (enemy team, `CHANNELS.kill_feed_delay` late).
+    "own_alive_count": T,
+    "enemy_alive_count": T,
 }
 
 LEVEL2: Final[dict[str, Source]] = {
