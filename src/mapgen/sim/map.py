@@ -690,7 +690,7 @@ def with_climbs(sim: SimMap, ladders: Sequence[Mapping[str, Any]], surfaces: Seq
         next_id += 1
         new_areas.append(area)
         # The hop is measured from the start area's nearest point to the surface's nearest edge point: the
-        # surface's centre can be far off. Crossing the surface itself has no time yet (#3034).
+        # surface's centre can be far off. Crossing the surface itself has no time yet.
         sx = [c[0] for c in start.corners]
         sy = [c[1] for c in start.corners]
         gap_x = max(0.0, min(sx) - (x + hx), (x - hx) - max(sx))
