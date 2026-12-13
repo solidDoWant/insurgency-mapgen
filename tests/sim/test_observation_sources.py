@@ -132,3 +132,22 @@ def test_an_unseen_defenders_state_and_skill_change_no_commander_field() -> None
         leaf[:, 3:] = value
         state[key] = type(state[key])(leaf) if not isinstance(state[key], np.ndarray) else leaf
     assert _bytes(changed.observation()._replace(key=None)) == _bytes(plain.observation()._replace(key=None))
+
+
+def test_a_fire_the_learner_can_neither_see_nor_hear_changes_no_observed_field() -> None:
+    from tests.sim.test_fire_rows import _env as fire_env  # noqa: PLC0415
+    from tests.sim.test_fire_rows import _light  # noqa: PLC0415
+
+    quiet, burning = fire_env(hidden=True, sound_db=70.0), fire_env(hidden=True, sound_db=70.0)
+    _light(burning, (5000.0, 0.0, 0.0), elsewhere=True)
+    assert _bytes(quiet.observation()) == _bytes(burning.observation())
+
+
+def test_the_lifetime_of_a_fire_the_learner_sees_changes_no_observed_field() -> None:
+    from tests.sim.test_fire_rows import _env as fire_env  # noqa: PLC0415
+    from tests.sim.test_fire_rows import _light  # noqa: PLC0415
+
+    short, long = fire_env(lifetime=7.0), fire_env(lifetime=20.0)
+    for env in (short, long):
+        _light(env, (100.0, 0.0, 0.0), since=3)
+    assert _bytes(short.observation()) == _bytes(long.observation())
