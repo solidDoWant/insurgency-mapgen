@@ -139,13 +139,13 @@ A game tick at 64 Hz runs level 0 every tick, level 1 about 10 times a second an
 
 The `learned` block times the learned networks with random weights, because speed does not depend on training. Each level has its network and its input building timed apart, with p50, p99 and max:
 
-- Level 0: the network (128 wide, 32 rays through the ring encoder) and the ray cast of each bot. The cast runs on a synthetic open field, because the real hull field needs the BSP.
-- Level 1: the area network with all heads, and `Level1Env.observation` on your map (16 area rows per bot).
+- Level 0: the network (128 wide, 32 rays through the ring encoder) and the ray cast of each bot as configured: 4 of the 32 slots per decision (`ray_refresh` 8), the standing hull only, 32-unit steps. The cast runs on a synthetic open field, because the real hull field needs the BSP.
+- Level 1: `L1` is today's area network with all heads (about 71,000 parameters). `L1_design` is the design size: attention over 20 area rows, attention over the 9 enemy and ally slots, attention over the 16 event rows, and a 2 x 128 MLP. Its entity and event inputs are zeros, so only the network is timed for them. The input building is `Level1Env.observation` (20 area rows per bot).
 - Level 2: the commander network at its config size (`L2`) and at about 5 million parameters (`L2_design`), and `Level2Env.observation`.
 
-The input times are those of the simulator's Python and JAX builders. They are an upper bound on a compiled plugin builder, which does not exist yet. The level-0 rays use a synthetic open field, and the level-1 area network here has about 71,000 parameters, not the 150,000 of the design.
+The input times are those of the simulator's Python and JAX builders. They are an upper bound on a compiled plugin builder, which does not exist yet. The level-0 rays use a synthetic open field, and the entity and event inputs of level 1 are not built.
 
-The tick limit applies to the **worst tick**, not the average. `schedules` has the worst tick of each way to run the levels. Each sample adds the levels that run in the same tick:
+The tick limit applies to the **worst tick**, not the average. `schedules` has the worst tick of each way to run the levels. Each sample adds the levels that run in the same tick. Every schedule uses `L1_design` and `L2_design` (`schedule_sizes` in the report):
 
 - `all_in_one_tick`: levels 0, 1 and 2 in one tick.
 - `l1_staggered_2_bots`, `l1_staggered_3_bots`: level 1 runs for that many bots in each tick. The input time of a slice is its share of the team's. Level 2 still runs in a tick of its own work.

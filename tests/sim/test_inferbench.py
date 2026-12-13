@@ -38,12 +38,14 @@ def test_the_scripted_team_is_timed_per_level_and_per_tick_on_two_threads(
         expected = sum(report["levels"][n][key] * rates[n] / 64.0 for n in ("L0", "L1", "L2"))
         assert report["tick"][key] == pytest.approx(expected, abs=1e-4)
     learned = report["learned"]
-    assert sorted(learned["levels"]) == ["L0", "L1", "L2", "L2_design"]
+    assert sorted(learned["levels"]) == ["L0", "L1", "L1_design", "L2", "L2_design"]
     for level in learned["levels"].values():
         assert level["parameters"] > 0
         assert 0 < level["network"]["p50_ms"] <= level["network"]["p99_ms"] <= level["network"]["max_ms"]
         assert level["inputs"]["p99_ms"] > 0
         assert level["total"]["p99_ms"] >= level["network"]["p99_ms"]
+    assert 120_000 <= learned["levels"]["L1_design"]["parameters"] <= 300_000
+    assert learned["schedule_sizes"] == {"L1": "L1_design", "L2": "L2_design"}
     assert learned["levels"]["L2_design"]["parameters"] > 4_000_000 > learned["levels"]["L2"]["parameters"]
     assert sorted(learned["schedules"]) == [
         "all_in_one_tick",
