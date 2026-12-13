@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import json
 import math
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -199,6 +200,27 @@ def test_measurement_is_deterministic_and_carries_the_schema_version() -> None:
     second = json.dumps(measure(list(reversed(traces)), seen_inside_four_hundred), sort_keys=True)
     assert first == second
     assert json.loads(first)["schema_version"] == 1
+
+
+def test_measure_reads_one_trace_at_a_time() -> None:
+    sight_tests: list[int] = []
+    requested_after: list[int] = []
+
+    def visible(eye: tuple[float, float, float], target: tuple[float, float, float]) -> bool:
+        sight_tests.append(1)
+        return target[0] <= 400.0
+
+    def source() -> Iterator[HumanTrace]:
+        for _ in range(3):
+            # Every trace makes sight tests, so a trace measured before the next request shows up here.
+            requested_after.append(len(sight_tests))
+            yield reaction_trace(40)
+
+    result = measure(source(), visible)
+    assert result["rounds"] == 3
+    assert requested_after[0] == 0
+    assert requested_after[1] > requested_after[0]
+    assert requested_after[2] > requested_after[1]
 
 
 @pytest.mark.parametrize(

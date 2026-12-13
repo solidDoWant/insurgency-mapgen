@@ -283,12 +283,13 @@ def measure(traces: Iterable[HumanTrace], visible: Visible | None = None) -> dic
     """The human limits of `traces`, with the simulator's and the puppet's current values beside them.
 
     `visible(eye, target)` says whether `eye` sees `target` (both points in Hammer units); without it
-    no reaction time is measured.
+    no reaction time is measured. The traces are read one at a time and never held together; the
+    result does not depend on their order, because `_stats` sorts each pool and the counts are sums.
     """
     pools = _Pools(defaultdict(lambda: defaultdict(list)))
     counts: dict[str, int] = defaultdict(int)
     rounds = 0
-    for trace in sorted(traces, key=lambda t: t.round):
+    for trace in traces:
         rounds += 1
         _turn_rates(trace, pools, counts)
         _aim_errors(trace, pools)
