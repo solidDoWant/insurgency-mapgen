@@ -37,11 +37,14 @@ from mapgen.report.site_observations import balance_section, observations_sectio
 from mapgen.sim import heartbeat
 from mapgen.sim.curriculum import (
     CURRICULUM,
+    LEVEL0_MOVEMENT,
     NOISE_SHARE,
     PASS_TOLERANCE,
     TERRAIN_KINDS,
+    UNUSED_TERRAIN_KINDS,
     current_names,
     curriculum_json,
+    movement_stage,
     noise_band,
 )
 from mapgen.sim.curriculum_trainer import best_exam
@@ -761,16 +764,28 @@ def _margin_width(check: dict[str, Any]) -> float:
     return round(min(1.0, abs(float(check["achieved"])) / threshold / MARGIN_FULL), 3)
 
 
-def _judged_exam(decl: dict[str, Any], exams: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The checkpoint the trainer judges the stage on (its own ranking code) and the stage's rules as the code has them.
+def _judged_exam(
+    decl: dict[str, Any], exams: list[dict[str, Any]], status: dict[str, Any] | None = None
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The checkpoint the trainer judged the stage on and the stage's rules as the run declared them.
 
-    A run folder written by older code may lack a rule's `count_key`; the rules of the code's stage are used then, so
-    the page agrees with what the trainer decides today.
+    The trainer's own best checkpoint wins when the run recorded one and its exam exists. Otherwise the checkpoint is
+    ranked with the code's ranking code. The code's stage is built with the run's ladder setting (read from whether
+    its declared ladder rules are in use), so a run with ladder training is not judged without the ladder rules. A run
+    folder written by older code may lack a rule's `count_key`; the code's rules are used then.
     """
     code = next((s for s in CURRICULUM if s.name == decl["name"]), None)
     if code is None:
         return exams[-1], decl
-    best = best_exam(code, exams)
+    if code.name == LEVEL0_MOVEMENT.name:
+        ladder_training = any(
+            r["metric"].endswith(UNUSED_TERRAIN_KINDS) and not r.get("unused") for r in decl.get("rules", [])
+        )
+        code = movement_stage(ladder_training)
+    recorded = None if status is None else status.get("best_checkpoint", status.get("checkpoint"))
+    best = next((e for e in exams if recorded is not None and int(e["step"]) == int(recorded)), None)
+    if best is None:
+        best = best_exam(code, exams)
     return (best if best is not None else exams[-1]), {**decl, "rules": code.as_json()["rules"]}
 
 
@@ -865,7 +880,7 @@ def _rules_table(checks: list[dict[str, Any]], step: int) -> str:
     if unused:
         items = "".join(f"<li>{escape(c['rule']['text'])}</li>" for c in unused)
         unused_html = (
-            '<div class="unused"><p>Not used at level 0 (no ladders on the stock maps). '
+            '<div class="unused"><p>Not used: this run has ladder training off. '
             f"These rules are not counted above.</p><ul>{items}</ul></div>"
         )
     blocked = any(c.get("not_measured") and not c["ok"] for c in counted)
@@ -1206,7 +1221,7 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
             )
         )
     else:
-        last, rule_decl = _judged_exam(decl, exams)
+        last, rule_decl = _judged_exam(decl, exams, st)
         checks = _check(rule_decl, last, warm, st.get("rule_results"))
         charts = []
         empty_exam: list[tuple[str, str]] = []

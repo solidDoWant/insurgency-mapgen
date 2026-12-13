@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from mapgen.report import site
-from mapgen.sim.curriculum import CURRICULUM, TERRAIN_KINDS, curriculum_json
+from mapgen.sim.curriculum import CURRICULUM, TERRAIN_KINDS, curriculum_json, movement_stage
 from tests.report.test_site import _plain
 
 NAME = "level0-1-movement"
@@ -129,3 +129,36 @@ def test_a_flawed_rule_judged_against_the_floor_says_so_when_it_holds_and_when_i
 def test_a_flawed_rule_that_wants_a_lower_rate_says_ceiling() -> None:
     check = {"flaw": "x", "judged_at": 0.95, "ok": True, "better": "lower"}
     assert "judged against its ceiling 0.95" in site._verdict_text(check)
+
+
+def test_a_ladder_training_run_that_failed_its_ladder_rules_renders_as_failing(tmp_path: Path) -> None:
+    stage = movement_stage(True)
+    kinds = list(TERRAIN_KINDS)
+
+    def exam(step: int, ladder_reach: float, other_time: float) -> dict[str, Any]:
+        def scores(reach: float, time: float) -> dict[str, float]:
+            out: dict[str, float] = {"return": 1.0}
+            for k in kinds:
+                out |= {f"reach_rate_{k}": 1.0, f"time_{k}": time, f"fall_rate_{k}": 0.0, f"episodes_{k}": 100.0}
+            out["reach_rate_ladder"] = reach
+            return out
+
+        both = {"policy": scores(ladder_reach, other_time), "scripted": scores(1.0, 10.0)}
+        return {"stage": NAME, "step": step, "phase": "ppo", "training": both, "holdout": both}
+
+    # Step 1500 beats step 2500 on every rule but the ladder reach rule, which the default curriculum leaves out.
+    exams = [exam(500, 0.2, 10.0), exam(1500, 0.1, 5.0), exam(2500, 0.27, 10.0)]
+    results = stage.rule_results(exams[2], exams[0])
+    assert any(not r["ok"] for r in results)
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "curriculum.json").write_text(json.dumps(curriculum_json((stage,))), encoding="utf-8")
+    (run / "exams.json").write_text(json.dumps({"exams": exams}), encoding="utf-8")
+    entry = {"state": "failed", "passed": False, "checkpoint": 2500, "rule_results": results}
+    (run / "stages.json").write_text(json.dumps({"stages": {NAME: entry}}), encoding="utf-8")
+    site.write_site(run, tmp_path / "site")
+    text = _plain((tmp_path / "site" / f"stage-{NAME}.html").read_text(encoding="utf-8"))
+    assert "(step 2500)" in text
+    assert "Not used" not in text
+    assert "✘ fails" in text
+    assert f"{sum(1 for r in results if r['gate'] and r['ok'])} of {sum(1 for r in results if r['gate'])}" in text
