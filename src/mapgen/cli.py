@@ -2093,7 +2093,10 @@ def _add_setup_value_parser(sim_commands: "argparse._SubParsersAction[argparse.A
         "--setups-per-region", type=int, default=6, help="setups on each region, at least 3 (default: 6)"
     )
     parser.add_argument(
-        "--replicates", type=int, default=2, help="games for each seat of a setup: same starts, other play seeds (default: 2)"
+        "--replicates",
+        type=int,
+        default=2,
+        help="games for each seat of a setup: same starts, other play seeds (default: 2)",
     )
     parser.add_argument(
         "--kit", action="append", default=[], help="a kit such as frag=1,smoke=1 for every bot; repeat for more"

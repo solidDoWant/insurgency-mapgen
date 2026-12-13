@@ -29,33 +29,31 @@ set -u
 label=$1
 shift
 
-# Expected peak of each stage in MiB: the highest peak of the last two master runs that ran
-# every stage, rounded up (a stage measured on one run only gets 10% more). Lower values let stages start together whose real peaks add up past
-# the dind limit; the sidecar then stalls and every stage runs into its hang guard.
+# Expected peak of each stage in MiB: the highest peak of its last five master runs that measured it,
+# rounded up to a multiple of 64 MiB. Only runs with the stage's current test files count, so a stage that
+# was split off another, or gave files to one, starts its window again; a stage no run has measured yet
+# plans the highest peak of the stages its files came from. Lower values let stages start together whose
+# real peaks add up past the dind limit; the sidecar then stalls and every stage runs into its hang guard.
+# docs/dev/ci-fast-lane.md says how to refresh this table.
 expected_mib() {
 	case $1 in
-	sim-pipeline) echo 4736 ;;
-	sim-4) echo 6336 ;;
-	sim) echo 2816 ;;
-	sim-5) echo 2624 ;;
-	# Measured on one master run with its own files (1,727 MiB), plus 10% until a second run confirms it. The 4,736 MiB copied from
-	# sim-pipeline held that much budget idle and kept the stages behind it waiting.
-	sim-10) echo 1920 ;;
-	sim-3) echo 3136 ;;
-	sim-7) echo 4224 ;;
-	# A stage that was split off another, or took files from one, plans the highest peak of the stages its
-	# files came from until a master run measures its own.
-	sim-6) echo 2816 ;;
-	sim-8) echo 3072 ;;
-	sim-9) echo 2688 ;;
-	sim-2) echo 2688 ;;
-	# Measured on one master run (3,159 MiB), plus 10%.
-	sim-slow) echo 3520 ;;
-	unit) echo 2304 ;;
-	# Measured on one master run with their own files (4,109 and 3,795 MiB), plus 10% until a second run confirms them.
-	sim-slow-2) echo 4544 ;;
-	sim-slow-3) echo 4224 ;;
-	solve) echo 768 ;;
+	sim-4) echo 5824 ;;
+	sim-pipeline) echo 4160 ;;
+	sim-slow-2) echo 4160 ;;
+	sim) echo 3904 ;;
+	sim-7) echo 3840 ;;
+	sim-slow-3) echo 3840 ;;
+	sim-2) echo 3264 ;;
+	sim-slow) echo 3200 ;;
+	sim-8) echo 3136 ;;
+	sim-3) echo 3072 ;;
+	sim-5) echo 3072 ;;
+	sim-10) echo 2816 ;;
+	# No master run has measured it yet: the measured peak of sim, which its files came from.
+	sim-6) echo 3904 ;;
+	sim-9) echo 2752 ;;
+	unit) echo 2432 ;;
+	solve) echo 576 ;;
 	*) echo 0 ;;
 	esac
 }
@@ -88,23 +86,24 @@ expected_seconds() {
 }
 
 # A pull request run (MEMORY_GATE_PLAN=pull-request) runs only a few files of a stage, one at a time, so its peak is
-# far below the master peak above. A stage that ran in the pull request runs below plans the highest peak its
-# `::: stage-table` line showed there, plus 10% (rounded up); any other stage keeps its master plan. `unit` is left
-# out: it goes first and its pull request peak includes the stages that start beside it. The runs: 2026-12-12 17:00Z
-# to 20:55Z, 36 pull request runs. docs/dev/ci-fast-lane.md says how to refresh this table.
+# far below the master peak above. A stage plans the highest peak its `::: stage-table` line showed in its last five
+# pull request runs, plus 10% (rounded up); a stage with no such run keeps its master plan. `unit` is left out: it goes
+# first and its pull request peak includes the stages that start beside it. The runs: 2026-12-12 07:30Z to
+# 2026-12-13 00:15Z. docs/dev/ci-fast-lane.md says how to refresh this table.
 pull_request_mib() {
 	case $1 in
-	sim) echo 3474 ;;
-	sim-4) echo 4151 ;;
-	sim-5) echo 1582 ;;
-	sim-6) echo 2078 ;;
-	sim-7) echo 4011 ;;
+	sim) echo 1990 ;;
+	sim-4) echo 1570 ;;
+	sim-5) echo 1443 ;;
+	sim-6) echo 1357 ;;
+	sim-7) echo 728 ;;
 	sim-8) echo 3161 ;;
-	sim-9) echo 1333 ;;
-	sim-10) echo 2477 ;;
+	sim-9) echo 1296 ;;
+	sim-10) echo 2937 ;;
 	sim-pipeline) echo 2775 ;;
-	sim-slow) echo 1931 ;;
+	sim-slow) echo 1798 ;;
 	sim-slow-2) echo 4152 ;;
+	sim-slow-3) echo 1584 ;;
 	*) echo 0 ;;
 	esac
 }
