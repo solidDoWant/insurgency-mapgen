@@ -30,11 +30,9 @@ def test_scripted_mover_reaches_a_ladder_goal_within_the_share_of_the_episode_th
     episodes = movementexam.play(level0env.walking_policy, config, 0, arrange=note)
     assert {e["kind"] for e in episodes} == {"ladder"}
     assert all(e["reached"] for e in episodes)
-    # The goal is the route point the mover reaches after this share of the episode, so a mover that is slower
-    # than the allowance on a ladder reaches it later, as the learner does on flat ground when it is slower.
-    late = [
-        (e["time"], GOAL_FRACTION * n * config.dt)
-        for e, n in zip(episodes, lengths[0], strict=True)
-        if e["time"] > GOAL_FRACTION * n * config.dt
-    ]
-    assert late == []
+    # The goal is the route point the mover reaches after this share of the episode. The allowance is exact when the
+    # mover's tightest ladder episode reaches its goal as the share ends: later means too small an allowance, and
+    # more than a step to spare means one that is too large (each extra step of allowance is one `dt` of slack).
+    slack = [GOAL_FRACTION * n * config.dt - e["time"] for e, n in zip(episodes, lengths[0], strict=True)]
+    assert min(slack) >= -0.005
+    assert min(slack) <= config.dt / 2

@@ -878,10 +878,10 @@ def _arc(points: jax.Array) -> jax.Array:
 def _timed_arc(points: jax.Array, centers: jax.Array, links: jax.Array, ends: jax.Array, dt: float) -> jax.Array:
     """`_arc` of the route `points` (the centres of areas of one map) where a ladder link counts the distance
     the bot walks at full speed in the time the climb takes: the ground it walks to and from the ladder, plus the
-    time on the ladder at `MAX_SPEED`. That time is the mount, climb and dismount seconds `T` rounded to steps, as
-    `climb_ladders` plays them: the clock starts on the mount step and the bot leaves once it has run `T`, so it
-    stays `ceil(T / dt)` steps after the mount step, and it moves on from the ladder's end on the step after.
-    That is `dt * (ceil(T / dt) + 1)` seconds. Without it a route over a ladder is too short for the episode that
+    time on the ladder at `MAX_SPEED`. That time is the mount, climb and dismount seconds `T` rounded up to whole
+    steps, `dt * ceil(T / dt)`: `climb_ladders` starts its clock on the mount step and puts the bot at the far end
+    on the step the clock reaches `T`, so the bot spends `ceil(T / dt)` steps on the ladder and walks on the step
+    after. Without it a route over a ladder is too short for the episode that
     is meant to cover it. `links` is the map's A x D neighbour table, `ends` its A x D x 2 x 3 ladder ends (NaN
     off ladders) and `dt` the step in seconds."""
     area = jnp.argmin(jnp.linalg.norm(centers[None] - points[:, None], axis=-1), axis=-1)
@@ -890,8 +890,8 @@ def _timed_arc(points: jax.Array, centers: jax.Array, links: jax.Array, ends: ja
     slot = jnp.argmax(slots, axis=-1)
     bottom, top = ends[here, slot, 0], ends[here, slot, 1]
     mount, climb, dismount = ladder_seconds(bottom, top)
-    # The small slack keeps a total that is a whole number of steps from rounding up on float noise.
-    on_ladder = dt * (jnp.ceil((mount + climb + dismount) / dt - 1e-4) + 1.0)
+    # The small subtraction keeps a total that is a whole number of steps from rounding up on float noise.
+    on_ladder = dt * jnp.ceil((mount + climb + dismount) / dt - 1e-4)
     ground = jnp.linalg.norm(points[1:, :2] - points[:-1, :2], axis=-1)
     walked = jnp.linalg.norm(points[1:] - points[:-1], axis=-1)
     lengths = jnp.where(jnp.any(slots, axis=-1), ground + MAX_SPEED * on_ladder, walked)

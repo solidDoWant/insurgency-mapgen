@@ -39,5 +39,5 @@ def test_a_rejected_ladder_setup_is_drawn_again_as_a_ladder_setup() -> None:
     _, _, setups = level0env.reset_counted(jax.random.key(0), config)
     assert int(np.asarray(setups.rejected)[0]) >= 50
     counts = [_ladder_starts(config, seed) for seed in range(3)]
-    # Binomial(256, 0.35): mean 89.6, sd 7.6. Redraws that forget the kind leave about 60.
+    # Binomial(256, 0.35): mean 89.6, sd 7.6. Redraws that forget the kind leave about 35 (32 to 39 measured).
     assert min(counts) >= 70, counts
