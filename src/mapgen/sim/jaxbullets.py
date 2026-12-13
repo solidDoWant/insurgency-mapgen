@@ -20,9 +20,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import bullet_damage, bullet_hits, jaxsuppression
+from mapgen.sim import bullet_damage, bullet_hits, jaxsuppression, settings
 from mapgen.sim.core import TICK
-from mapgen.sim.jaxmotor import aim_spread_at
+from mapgen.sim.jaxmotor import aim_error, aim_noise, aim_pitch_at, aim_spread_at
 from mapgen.sim.limits import AIM_ERROR_DEG
 
 # The random stream of the hit errors (`jax.random.fold_in` of the tick's key).
@@ -103,8 +103,13 @@ class BulletHits:
         count = shots.shape[0]
         shooter = jnp.arange(count)
         sigma = jnp.radians(aim_spread_at(self.aim_spread, distance))
+        sigma_pitch = jnp.radians(aim_pitch_at(self.aim_spread, distance))
         spread = jnp.arctan(spread_tan)
         draws = jax.random.normal(jax.random.fold_in(key, STREAM), (self.rounds, 4, count))
+        if settings.HUMAN_AIM:
+            # The aim error (the first two draws of each round) has the measured heavy tail.
+            heavy = aim_noise(jax.random.fold_in(jax.random.fold_in(key, STREAM), 1), (self.rounds, 2, count))
+            draws = draws.at[:, :2].set(heavy)
         aim = self.middles[stance[target], aim_group]
         lost = jnp.zeros(count, jnp.float32)
         landed = jnp.zeros(count, jnp.int32)
@@ -112,8 +117,8 @@ class BulletHits:
         if blind is not None:
             misses = jax.random.uniform(jax.random.fold_in(key, BLIND_STREAM), (self.rounds, count)) < blind[None, :]
         for k in range(self.rounds):
-            yaw_error = sigma * draws[k, 0] + spread * draws[k, 2]
-            pitch_error = sigma * draws[k, 1] + spread * draws[k, 3]
+            yaw_error = aim_error(draws[k, 0], sigma, radians=True) + spread * draws[k, 2]
+            pitch_error = aim_error(draws[k, 1], sigma_pitch, radians=True) + spread * draws[k, 3]
             group, health = bullet_hits.jax_round_damage(
                 self.cells,
                 left=self.left,

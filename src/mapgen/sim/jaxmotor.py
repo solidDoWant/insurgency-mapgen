@@ -4,9 +4,10 @@ This is `mapgen.sim.kinematics.Motor` and `mapgen.sim.motor` written as function
 same rules and the same constants: the speed limits of `mapgen.sim.limits`, the three primitives
 (pie corner, peek, strafe and shoot) and a view that follows the bot's level-0 knobs: it turns at most the
 smaller of `turn_rate` and the theater's turn limit toward where the target was `tracking_lag` seconds ago,
-not before `reaction_time` seconds after a new aim target appeared, with an error of standard deviation
-`aim_spread_at` (`mapgen.sim.limits.aim_spread_at` from `aim_spread` and the distance) drawn once for each
-new target.
+not before `reaction_time` seconds after a new aim target appeared, with an error drawn once for each
+new target: yaw with the scale `aim_spread_at` and pitch with `aim_pitch_at` (`mapgen.sim.limits`, from
+`aim_spread` and the distance). The draw is normal, and with the measured aim (`MAPGEN_HUMAN_LIMITS=aim`) a
+Student-t draw, so that its scale is an angle plus an offset in units.
 The knobs live in the bot's `MotorState`, so each bot has its own.
 When the intent carries a `view_change` (yaw and pitch, in degrees, for the tick), the bot turns its own
 view instead (the operator's decision on the level-0 aim command, in `docs/design/phase-4.md`). Both the
@@ -39,7 +40,7 @@ from typing import Any, Final, NamedTuple
 import jax
 import jax.numpy as jnp
 
-from mapgen.sim import jaxcache, turning
+from mapgen.sim import jaxcache, settings, turning
 from mapgen.sim.flash import GOLDEN_FILE
 from mapgen.sim.jaxguns import BODY_RADIUS
 from mapgen.sim.kinematics import (
@@ -52,7 +53,17 @@ from mapgen.sim.kinematics import (
     STRAFE_SPEED_FACTOR,
     TRACK_HISTORY,
 )
-from mapgen.sim.limits import AIM_FLOOR_DEG, AIM_NEAR_RANGE, MAX_CROUCH_SPEED, MAX_SPEED
+from mapgen.sim.limits import (
+    AIM_FLOOR_DEG,
+    AIM_MAX_ERROR_DEG,
+    AIM_NEAR_RANGE,
+    AIM_OFFSET_UNITS,
+    AIM_TAIL_DF,
+    AIM_VERTICAL_OFFSET_UNITS,
+    AIM_VERTICAL_RATIO,
+    MAX_CROUCH_SPEED,
+    MAX_SPEED,
+)
 from mapgen.sim.policy import STANCES, TeamOrders
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
 
@@ -538,9 +549,39 @@ def hit_box_offset(yaw_error: Any, pitch_error: Any, distance: Any) -> Any:
 
 
 def aim_spread_at(spread: Any, distance: Any) -> Any:
-    """`mapgen.sim.limits.aim_spread_at` on arrays: the aim error's standard deviation at `distance`."""
+    """`mapgen.sim.limits.aim_spread_at` on arrays: the sideways aim error's scale at `distance`."""
+    if settings.HUMAN_AIM:
+        # The error at the target, in units, is `hypot(distance * tan(spread), AIM_OFFSET_UNITS)`.
+        sideways = jnp.hypot(distance * jnp.tan(jnp.radians(spread)), AIM_OFFSET_UNITS)
+        return jnp.degrees(jnp.arctan2(sideways, distance))
     offset = AIM_NEAR_RANGE * jnp.tan(jnp.radians(spread))
     return jnp.minimum(spread, jnp.maximum(AIM_FLOOR_DEG, jnp.degrees(jnp.arctan2(offset, distance))))
+
+
+def aim_pitch_at(spread: Any, distance: Any) -> Any:
+    """`mapgen.sim.limits.aim_pitch_at` on arrays: the vertical aim error's scale at `distance`."""
+    if settings.HUMAN_AIM:
+        vertical = distance * jnp.tan(jnp.radians(AIM_VERTICAL_RATIO * spread))
+        return jnp.degrees(jnp.arctan2(jnp.hypot(vertical, AIM_VERTICAL_OFFSET_UNITS), distance))
+    return aim_spread_at(spread, distance)
+
+
+def aim_noise(key: jax.Array, shape: tuple[int, ...]) -> jax.Array:
+    """Standard aim draws: normal, or with the measured aim (`settings.HUMAN_AIM`) Student-t with
+    `AIM_TAIL_DF` degrees of freedom, so that scaling them by `aim_spread_at` and `aim_pitch_at` gives the error."""
+    if settings.HUMAN_AIM:
+        return jax.random.t(key, AIM_TAIL_DF, shape)
+    return jax.random.normal(key, shape)
+
+
+def aim_error(draws: Any, scale: Any, radians: bool = False) -> Any:
+    """The aim error, `draws` (from `aim_noise`) times `scale` (degrees, or radians when `radians`); with the
+    measured aim clipped to `AIM_MAX_ERROR_DEG` either way."""
+    error = draws * scale
+    if not settings.HUMAN_AIM:
+        return error
+    cap = math.radians(AIM_MAX_ERROR_DEG) if radians else AIM_MAX_ERROR_DEG
+    return jnp.clip(error, -cap, cap)
 
 
 def view_limit(stance: Any, moving: Any, sprinting: Any, turn_rate: Any, dt: float) -> jax.Array:
@@ -633,8 +674,9 @@ def motor_step(  # noqa: PLR0915, PLR0917
     aim_point = jnp.where(kind == AIM_POINT, target_point, 0.0)
     same_aim = (kind == state.aim_kind) & (aim_id == state.aim_id) & jnp.all(aim_point == state.aim_point)
     distance = jnp.linalg.norm(target - new)
-    spread = jnp.where(kind == AIM_NONE, state.aim_spread, aim_spread_at(state.aim_spread, distance))
-    fresh = jax.random.normal(key, (2,)) * spread
+    yaw_spread = jnp.where(kind == AIM_NONE, state.aim_spread, aim_spread_at(state.aim_spread, distance))
+    pitch_spread = jnp.where(kind == AIM_NONE, state.aim_spread, aim_pitch_at(state.aim_spread, distance))
+    fresh = aim_error(aim_noise(key, (2,)), jnp.stack([yaw_spread, pitch_spread]))
     aim_since = jnp.where(same_aim, state.aim_since, now)
     error = jnp.where(same_aim, state.error, fresh)
     # The target's positions, newest first; a new target starts a new history.

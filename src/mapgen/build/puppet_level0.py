@@ -57,7 +57,7 @@ import numpy as np
 from mapgen.sim import turning
 from mapgen.sim.intent import PEEK, STRAFE_SHOOT, Intent
 from mapgen.sim.kinematics import FIRE_CONE, SPRINT_SHARE
-from mapgen.sim.limits import AIM_ERROR_DEG, MAX_SPEED, MIN_REACTION, TURN_RATE, aim_spread_at
+from mapgen.sim.limits import AIM_ERROR_DEG, MAX_SPEED, MIN_REACTION, TURN_RATE, aim_draw, aim_pitch_at, aim_spread_at
 from mapgen.sim.policy import Contact, Observation, Vec3
 
 # A wished move whose read speed stays below this many units per second for STUCK_SECONDS is stuck.
@@ -238,8 +238,10 @@ def turn_toward(current: float, wanted: float, step: float) -> float:
 class AimErrors:
     """The brain's aim errors: one (yaw, pitch) draw in degrees per player for each new aim target.
 
-    Each axis is normal with the standard deviation `aim_spread_at(spread, distance)`: the angle of
-    `spread` near the target, and of the same offset at the target farther away.
+    The yaw error has the scale `aim_spread_at(spread, distance)` and the pitch error `aim_pitch_at(spread,
+    distance)`. Without the measured aim both are normal with that standard deviation: `spread` near the target,
+    and the angle of the same offset at the target farther away. With it (`MAPGEN_HUMAN_LIMITS=aim`) each is a
+    Student-t draw (`mapgen.sim.limits.AIM_TAIL_DF`) with that scale, an angle plus an offset in units.
     """
 
     def __init__(self, seed: int, spread: float = AIM_ERROR_DEG) -> None:
@@ -254,16 +256,18 @@ class AimErrors:
     def error_for(self, player: int, key: AimKey, distance: float | None = None) -> tuple[float, float]:
         """The error for the aim target `key`; the same as before while the player keeps the target.
 
-        A new target draws with the standard deviation `aim_spread_at(spread, distance)`, as the simulator
-        does; with no distance, `spread`.
+        A new target draws with the scales `aim_spread_at(spread, distance)` (yaw) and `aim_pitch_at(spread,
+        distance)` (pitch), as the simulator does; with no distance, `spread` on both axes.
         """
         held = self._held.get(player)
         if held is not None and held[0] == key:
             return held[1]
         error = (0.0, 0.0)
         if key is not None:
-            spread = self._spread if distance is None else aim_spread_at(self._spread, distance)
-            error = (float(self._rng.normal(0.0, spread)), float(self._rng.normal(0.0, spread)))
+            yaw_spread = pitch_spread = self._spread
+            if distance is not None:
+                yaw_spread, pitch_spread = aim_spread_at(self._spread, distance), aim_pitch_at(self._spread, distance)
+            error = (aim_draw(self._rng, yaw_spread), aim_draw(self._rng, pitch_spread))
         self._held[player] = (key, error)
         return error
 

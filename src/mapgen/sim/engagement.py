@@ -30,10 +30,10 @@ from dataclasses import dataclass
 import numpy as np
 import numpy.typing as npt
 
-from mapgen.sim import bullet_damage, bullet_hits, ladders
+from mapgen.sim import bullet_damage, bullet_hits, ladders, settings
 from mapgen.sim.core import TICK, Batch, Bools, Floats
 from mapgen.sim.explosive_use import blind_strength
-from mapgen.sim.limits import AIM_ERROR_DEG, aim_spread_at
+from mapgen.sim.limits import AIM_ERROR_DEG, AIM_MAX_ERROR_DEG, AIM_TAIL_DF, aim_pitch_at, aim_spread_at
 from mapgen.sim.map import crouch_only
 from mapgen.sim.settings import EngagementParams
 
@@ -171,7 +171,18 @@ class Engagement:
             distance = d[r, each]
             target_stance = stance[r, target]
             sigma = np.radians([aim_spread_at(AIM_ERROR_DEG, x) for x in distance])
-            draws = batch.generators[r].normal(size=(2, each.size))
+            sigma_pitch = np.radians([aim_pitch_at(AIM_ERROR_DEG, x) for x in distance])
+            draws = (
+                batch.generators[r].standard_t(AIM_TAIL_DF, size=(2, each.size))
+                if settings.HUMAN_AIM
+                else batch.generators[r].normal(size=(2, each.size))
+            )
+            yaw_error = sigma * draws[0]
+            pitch_error = sigma_pitch * draws[1]
+            if settings.HUMAN_AIM:
+                cap = np.radians(AIM_MAX_ERROR_DEG)
+                yaw_error = np.clip(yaw_error, -cap, cap)
+                pitch_error = np.clip(pitch_error, -cap, cap)
             aim = np.array(
                 [hit_map.middle(bullet_hits.STANCES[s], bullet_damage.HIT_GROUPS[chest]) for s in target_stance]
             )
@@ -182,8 +193,8 @@ class Engagement:
                 stance=target_stance.astype(np.int32),
                 distance=distance,
                 aim_height=aim,
-                yaw_error=sigma * draws[0],
-                pitch_error=sigma * draws[1],
+                yaw_error=yaw_error,
+                pitch_error=pitch_error,
             )
             if batch.blind is not None:
                 # A blinded shooter's round misses with the chance of its flash strength.

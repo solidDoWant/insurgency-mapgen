@@ -241,19 +241,15 @@ class HealthNoise:
                 raise SettingsError(f"{name} must be a finite number of at least 0, not {value!r}")
 
 
-# The aim spread and the turn rate that human traces measured (`mapgen trace measure`, 752 rounds).
-# PROVISIONAL: the weapon classes and the per-round sample counts of that measurement are not yet checked
-# against a rerun, so these two values may change.
+# The aim angle and the turn rate that human traces measured (`mapgen trace measure`, 752 rounds).
 # Each is the default of `Level0Knobs` only when `MAPGEN_HUMAN_LIMITS` switches it on (`turn`, `aim` or `all`);
 # otherwise the interim value stays.
 # `MEASURED_TURN_RATE` is the 99th percentile of the faster view axis of people (579.2 degrees per second),
-# rounded: `turn_rate` is a cap, so it is compared with an upper percentile. `MEASURED_AIM_SPREAD` is the
-# per-axis standard deviation (degrees) whose error has the measured median at a hit within 500 units
-# (5.02 degrees): the size of an error with the same standard deviation on two axes has the median
-# `sigma * sqrt(2 ln 2)`, and the median resists the heavy tail of the measured errors (the 90th percentile
-# is 14.8 degrees).
+# rounded: `turn_rate` is a cap, so it is compared with an upper percentile. `MEASURED_AIM_SPREAD` is the angle,
+# in degrees, of the sideways aim error in the measured model (`mapgen.sim.limits.aim_spread_at`: an angle plus
+# a small offset in units), fitted to the sideways miss of all shots of people.
 MEASURED_TURN_RATE: Final = 580.0
-MEASURED_AIM_SPREAD: Final = 4.3
+MEASURED_AIM_SPREAD: Final = 2.63
 # `MAPGEN_HUMAN_LIMITS` is `turn` (the measured turn rate), `aim` (the measured aim spread), `all` (both; `1` means
 # the same) or unset (`off`). One source for both consumers: the simulator's limits (`mapgen.sim.limits`) and
 # the puppets' `AimKnobs` read `Level0Knobs`, which reads these.
@@ -276,7 +272,9 @@ HUMAN_TURN: Final = HUMAN_LIMITS_MODE in ("turn", "all")
 HUMAN_AIM: Final = HUMAN_LIMITS_MODE in ("aim", "all")
 # Added to the version of every exam document, so runs and exams made with measured limits never mix with the
 # others, and each part has its own offset.
-HUMAN_LIMITS_VERSION_OFFSET: Final = 1000 * (int(HUMAN_TURN) + 2 * int(HUMAN_AIM))
+# The measured aim adds 2100: 2000 for its part, and 100 for the model (an angle plus an offset in units),
+# which replaced an earlier per-axis angle that used the same switch.
+HUMAN_LIMITS_VERSION_OFFSET: Final = 1000 * int(HUMAN_TURN) + 2100 * int(HUMAN_AIM)
 
 
 @dataclass(frozen=True)

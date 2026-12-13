@@ -126,7 +126,15 @@ from mapgen.sim.jaxmotor import (
 )
 from mapgen.sim.level0env import TARGET, Level0Config, Observation, Policy
 from mapgen.sim.level0exam import exam_config
-from mapgen.sim.limits import MAX_SPEED
+from mapgen.sim.limits import (
+    AIM_ERROR_DEG,
+    AIM_MAX_ERROR_DEG,
+    AIM_OFFSET_UNITS,
+    AIM_TAIL_DF,
+    AIM_VERTICAL_OFFSET_UNITS,
+    AIM_VERTICAL_RATIO,
+    MAX_SPEED,
+)
 from mapgen.sim.micromaps import SPACING
 from mapgen.sim.regions import (
     LONG_MAX_AREAS,
@@ -2328,6 +2336,18 @@ def _limits_mode(turn: bool, aim: bool) -> str:
     return "all" if turn and aim else "turn" if turn else "aim" if aim else "off"
 
 
+# The parameters of the measured aim model (`mapgen.sim.limits`), recorded with a run so that a resume with another
+# model is refused.
+AIM_MODEL: Final[dict[str, float]] = {
+    "aim_spread": AIM_ERROR_DEG,
+    "max_error_deg": AIM_MAX_ERROR_DEG,
+    "tail_df": AIM_TAIL_DF,
+    "offset_units": AIM_OFFSET_UNITS,
+    "vertical_ratio": AIM_VERTICAL_RATIO,
+    "vertical_offset_units": AIM_VERTICAL_OFFSET_UNITS,
+}
+
+
 def record_human_limits(run_dir: Path) -> dict[str, Any]:
     """Record the human-limits switch (the turn rate and the aim spread each on or off) and the values it gives
     in `run.json` and return the file's content.
@@ -2335,7 +2355,7 @@ def record_human_limits(run_dir: Path) -> dict[str, Any]:
     A new run has no file and records the current switch. A run made before the switch existed counts as off:
     its file has no record, or it has no file but already holds checkpoints, metrics or stages. A record of
     the older single switch (`on` only) means both parts. Raises `TrainerError` when the run records a
-    different switch for either part."""
+    different switch for either part, or, with the aim on, a different aim model."""
     path = run_dir / RUN_INFO_NAME
     info: dict[str, Any] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     limits = {
@@ -2345,6 +2365,7 @@ def record_human_limits(run_dir: Path) -> dict[str, Any]:
         "aim": HUMAN_AIM,
         "turn_rate": DEFAULT_KNOBS.turn_rate,
         "aim_spread": DEFAULT_KNOBS.aim_spread,
+        "aim_model": AIM_MODEL,
     }
     started = any((run_dir / CHECKPOINT_DIR).glob("step-*.msgpack")) or any(
         (run_dir / name).exists() for name in ("metrics.jsonl", "stages.json")
@@ -2357,6 +2378,11 @@ def record_human_limits(run_dir: Path) -> dict[str, Any]:
         raise TrainerError(
             f"{path} records MAPGEN_HUMAN_LIMITS {_limits_mode(rec_turn, rec_aim)}, but it is "
             f"{_limits_mode(HUMAN_TURN, HUMAN_AIM)} now; a run cannot mix different limits"
+        )
+    if HUMAN_AIM and recorded.get("aim_model") != AIM_MODEL:
+        raise TrainerError(
+            f"{path} records the aim model {recorded.get('aim_model')!r}, but the aim model is {AIM_MODEL!r} now; "
+            "a run cannot mix different aim models"
         )
     info["human_limits"] = limits
     path.parent.mkdir(parents=True, exist_ok=True)
