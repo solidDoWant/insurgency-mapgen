@@ -171,6 +171,11 @@ RAY_STEP: Final = rays.STEP
 DEFAULT_RAY_STEP: Final = 32.0
 
 
+# The default terrain shares, and those a ladder-training run draws: it also starts episodes on ladders.
+DEFAULT_TERRAIN_SHARES: Final = {"slope": 0.15, "stairs": 0.15, "drop": 0.15}
+LADDER_TRAINING_SHARES: Final = {**DEFAULT_TERRAIN_SHARES, "ladder": 0.15}
+
+
 @dataclass(frozen=True)
 class Level0Config:
     """The configuration of the level-0 stage: maps, episode length, knob ranges and reward weights."""
@@ -225,7 +230,7 @@ class Level0Config:
     # The share of episodes whose route starts with an edge of each terrain kind (`mapgen.sim.terrain`), drawn
     # among the edges of that kind in the maps; a kind the maps lack leaves the episode as drawn without it.
     # Kinds not named have no share. Flat is the route as drawn (the walk), so its share is the remainder.
-    terrain_shares: Mapping[str, float] = field(default_factory=lambda: {"slope": 0.15, "stairs": 0.15, "drop": 0.15})
+    terrain_shares: Mapping[str, float] = field(default_factory=lambda: dict(DEFAULT_TERRAIN_SHARES))
     # The share of episodes whose target starts in each range bucket (`mapgen.sim.ranges`), measured from the bot's
     # start; the remainder is drawn without a range rule. A bucket no setup of the drawn map holds falls back to
     # any area (counted in `Setups.range_fallbacks`).
@@ -470,6 +475,9 @@ class Observation(NamedTuple):
     armour_read: Any = None
     # With `Level0Config.urgency` (else None): the episode's urgency in [0, 1], the weight of time against risk.
     urgency: Any = None
+    # With `Level0Config.ladder_training` (else None): 4 numbers about the link the route takes next: 1 when it is a
+    # ladder (else 0), then its horizontal direction (a unit vector) and +1 for a climb up or -1 down (0 off a ladder).
+    next_link: Any = None
 
 
 class Level0State(NamedTuple):
@@ -1230,6 +1238,7 @@ class MapKnowledge(NamedTuple):
     route_point: Any
     has_target: Any
     urgency: Any = None  # the command's weight of time against risk (None without `Level0Config.urgency`)
+    next_link: Any = None  # 4: the route's next link is a ladder, its horizontal direction and up (+1) or down (-1)
 
 
 class Knowledge(NamedTuple):
@@ -1290,8 +1299,23 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
             route_point=_route_point(state.route, state.route_arc, MAX_SPEED * state.time),
             has_target=state.has_target,
             urgency=state.urgency,
+            next_link=None if state.climb_link is None else _next_link(state),
         ),
     )
+
+
+def _next_link(state: Level0State) -> jax.Array:
+    """The `Observation.next_link` of the learner: whether the route's next link, from the bot's area to the area of
+    the next waypoint, is a ladder, and the way it runs."""
+    centers, count = episode_centers(state), state.area_count
+    here = _area_of(centers, count, state.motors.position[LEARNER])
+    there = _area_of(centers, count, state.route[state.progress])
+    slots = (state.links[state.map_id][here] == there) & ~jnp.isnan(state.ladder_ends[state.map_id][here][:, 0, 0])
+    ladder = jnp.any(slots) & (here != there)
+    run = (centers[there] - centers[here])[:2]
+    unit = run / jnp.maximum(jnp.linalg.norm(run), 1e-6)
+    up = jnp.sign(centers[there][2] - centers[here][2])
+    return jnp.where(ladder, jnp.concatenate([jnp.ones(1), unit, up[None]]), jnp.zeros(4)).astype(jnp.float32)
 
 
 def host_view(state: Level0State) -> HostView:
@@ -1340,6 +1364,7 @@ def observe(known: Knowledge, host: HostView) -> Observation:
         **own.gun,
         weapon_wait=own.weapon_wait,
         urgency=ground.urgency,
+        next_link=ground.next_link,
     )
 
 
@@ -2574,6 +2599,10 @@ def ladder_seconds(foot: Any, top: Any) -> tuple[Any, Any, Any]:
 HEADING_HEIGHT_WEIGHT: Final = 0.1
 
 
+# A bot mounts a ladder when its move direction is within 45 degrees of the direction to the ladder's far area.
+MOUNT_COSINE: Final = math.cos(math.radians(45.0))
+
+
 def climb_ladders(
     state: Level0State, positions: jax.Array, heading: jax.Array, going: jax.Array
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
@@ -2598,7 +2627,15 @@ def climb_ladders(
         foot = ends[here, :, 0]
         offset = position - foot
         near = (jnp.linalg.norm(offset[:, :2], axis=-1) <= LADDER_REACH) & (jnp.abs(offset[:, 2]) <= STEP_HEIGHT)
-        mounts = near & (links[here] == there) & ~jnp.isnan(foot[:, 0]) & wants & (link < 0)
+        # The ladder's far area: the bot heads for it, or its move points into the ladder's direction (a touch
+        # while moving into the ladder, as the game mounts it) whatever area the point itself is nearest to.
+        far = links[here]
+        run = (centers[jnp.maximum(far, 0)] - centers[here])[:, :2]
+        heading_xy = (point - position)[:2]
+        along = run @ heading_xy
+        facing = along >= MOUNT_COSINE * jnp.linalg.norm(run, axis=-1) * jnp.linalg.norm(heading_xy)
+        facing = facing & (jnp.linalg.norm(heading_xy) > 0.0) & (far >= 0)
+        mounts = near & ((far == there) | facing) & ~jnp.isnan(foot[:, 0]) & wants & (link < 0)
         slot = jnp.argmax(mounts)
         link = jnp.where(jnp.any(mounts), here * degree + slot, link)
         on = link >= 0

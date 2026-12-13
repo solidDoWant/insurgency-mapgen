@@ -43,7 +43,8 @@ from mapgen.sim.terrain import edge_terrain
 
 # Version of the exam's numbers. 2 added the target-blocking numbers (`blocked_rate`, `blocked_time`). 3: a setup drawn
 # again keeps its terrain kind, so the ladder share of the exam is the one asked for.
-SCHEMA_VERSION: Final = 3
+# 4: a ladder fall is a drop below the start and the ladder's ends.
+SCHEMA_VERSION: Final = 4
 # The target blocks the bot on a step when, within one full step of touching its hull, the bot moved less than this
 # share of a full step: a blocked move is cut short, and the bot stands just off the target's hull.
 BLOCKED_STEP_SHARE: Final = 0.5
@@ -80,6 +81,19 @@ def route_terrain(region: Any, areas: list[int]) -> str:
 def _area_walk(region: Any, points: np.ndarray) -> list[int]:
     centers = np.asarray(region.centers, np.float32)
     return [int(np.argmin(np.linalg.norm(centers - p, axis=-1))) for p in points]
+
+
+def ladder_floors(state: level0env.Level0State, areas: list[list[int]], starts: np.ndarray) -> np.ndarray:
+    """Per episode, the lowest of its start height and the heights of both ends of the ladders of the areas its route
+    crosses. A bot at the foot while the route's pace point climbs is above it: it has not fallen."""
+    ends = np.asarray(state.ladder_ends)  # maps x areas x degree x 2 x 3 (NaN where no ladder)
+    map_ids = np.asarray(state.map_id)
+    floors = starts[:, 2].astype(float).copy()
+    for i, walk in enumerate(areas):
+        heights = ends[map_ids[i]][sorted(set(walk))][..., 2]
+        if np.isfinite(heights).any():
+            floors[i] = min(floors[i], float(np.nanmin(heights)))
+    return floors
 
 
 def stopping_distances(distances: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -126,6 +140,15 @@ def play(
     blocked_steps = np.zeros(batch, int)
     gaps = np.full(batch, np.inf)
     before = np.asarray(state.motors.position)[:, LEARNER]
+    # A ladder episode counts a fall only below the start and both ends of its ladders (a bot still at the foot while
+    # the pace point climbs has not fallen); the other kinds count it against the pace point alone.
+    ladder = np.array([k == "ladder" for k in kinds])
+    low = np.full(batch, np.inf)
+    if ladder.any() and state.ladder_ends is not None and np.asarray(state.ladder_ends).ndim == 5:
+        walks = [
+            _area_walk(maps[int(map_ids[i])], route[i, : goal_index[i] + 1]) if ladder[i] else [] for i in range(batch)
+        ]
+        low = np.where(ladder, ladder_floors(state, walks, before), np.inf)
     for index, k in enumerate(jax.random.split(k_policy, config.steps)):
         result = level0env.step(state, policy(obs, k))
         state, obs = result.state, result.observation
@@ -148,7 +171,7 @@ def play(
             )
             blocked_steps += touching & playing & ~reached
         before = position
-        fell |= (position[:, 2] < due[:, 2] - FALL_DEPTH) & playing
+        fell |= (position[:, 2] < due[:, 2] - FALL_DEPTH) & (position[:, 2] < low - FALL_DEPTH) & playing
     final, closest = stopping_distances(np.stack(distances))
     return [
         {
