@@ -36,6 +36,11 @@ class MovementEnvironment:
         self._played: level0env.Rollout | None = None
         self._reset = jax.jit(self._draw, static_argnums=(2, 3, 4, 5), static_argnames=("guns", "cells"))
 
+    @property
+    def config(self) -> TrainConfig:
+        """The level-0 configuration of the stage, which the checkpoint's fingerprint records."""
+        return self.trainer.config
+
     def _draw(  # noqa: PLR0917 - positional, so `jax.jit` can mark them static or traced
         self,
         key: jax.Array,

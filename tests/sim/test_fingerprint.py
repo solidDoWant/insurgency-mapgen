@@ -8,6 +8,8 @@ import pytest
 
 from mapgen.sim import fingerprint
 from mapgen.sim.fingerprint import Verdict, compare
+from mapgen.sim.level1env import Level1Config
+from mapgen.sim.settings import PositionNoise
 from mapgen.sim.trainer import TrainConfig
 
 
@@ -67,7 +69,9 @@ def test_the_current_code_matches_its_own_fingerprint() -> None:
     assert compare(
         fingerprint.level0_fingerprint(TrainConfig()), fingerprint.level0_fingerprint(TrainConfig())
     ) == Verdict("ok")
-    assert compare(fingerprint.level1_fingerprint(), fingerprint.level1_fingerprint()) == Verdict("ok")
+    assert compare(
+        fingerprint.level1_fingerprint(Level1Config()), fingerprint.level1_fingerprint(Level1Config())
+    ) == Verdict("ok")
 
 
 def test_a_checkpoint_without_a_fingerprint_means_retrain_naming_the_fingerprint() -> None:
@@ -130,7 +134,7 @@ def test_human_limits_mode_is_a_model(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_level1_layout_holds_the_flat_input_fields() -> None:
-    flat = fingerprint.level1_fingerprint()["layout"]["observation"]["flat_input"]
+    flat = fingerprint.level1_fingerprint(Level1Config())["layout"]["observation"]["flat_input"]
     assert {
         "kinds",
         "hit_values",
@@ -146,8 +150,8 @@ def test_level1_layout_holds_the_flat_input_fields() -> None:
 
 def test_level1_fingerprint_holds_level0_as_a_model() -> None:
     level0 = fingerprint.level0_fingerprint(TrainConfig())
-    assert fingerprint.level1_fingerprint(level0)["models"]["level0"] == level0
-    assert fingerprint.level1_fingerprint()["models"]["level0"] == "scripted"
+    assert fingerprint.level1_fingerprint(Level1Config(), level0)["models"]["level0"] == level0
+    assert fingerprint.level1_fingerprint(Level1Config())["models"]["level0"] == "scripted"
 
 
 def test_sidecar_sits_beside_the_checkpoint_and_is_byte_identical_across_runs(tmp_path: Path) -> None:
@@ -159,3 +163,30 @@ def test_sidecar_sits_beside_the_checkpoint_and_is_byte_identical_across_runs(tm
     assert first == second
     assert checkpoint.read_bytes() == b"weights"
     assert fingerprint.read_sidecar(checkpoint) == fingerprint.level0_fingerprint(TrainConfig())
+
+
+@pytest.mark.parametrize(
+    ("changed", "field"),
+    [
+        ({"position_noise": PositionNoise()}, "observation"),
+        ({"team_counts": True}, "observation"),
+        ({"area_rows": 6}, "observation"),
+        ({"heads": True}, "action_heads"),
+        ({"urgency": True}, "action_heads"),
+    ],
+)
+def test_the_level1_config_changes_the_level1_layout(changed: dict[str, Any], field: str) -> None:
+    verdict = compare(
+        fingerprint.level1_fingerprint(Level1Config()), fingerprint.level1_fingerprint(Level1Config(**changed))
+    )
+    assert verdict == Verdict("retrain", (field,))
+
+
+def test_level1_action_heads_list_only_the_heads_that_are_on() -> None:
+    def heads(**on: Any) -> set[str]:
+        return set(fingerprint.level1_fingerprint(Level1Config(**on))["layout"]["action_heads"]["heads"])
+
+    assert heads() == set()
+    assert heads(urgency=True) == {"urgency"}
+    assert heads(heads=True) == heads(heads=True, urgency=True) - {"urgency"}
+    assert "urgency" in heads(heads=True, urgency=True)

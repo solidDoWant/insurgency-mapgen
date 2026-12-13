@@ -34,6 +34,7 @@ SIDECAR_SUFFIX: Final = ".fingerprint.json"
 ORDER_INTERFACE_VERSION: Final = 0
 
 if TYPE_CHECKING:
+    from mapgen.sim.level1env import Level1Config
     from mapgen.sim.trainer import TrainConfig
 
 Fingerprint = dict[str, Any]
@@ -99,15 +100,26 @@ def level0_fingerprint(config: TrainConfig) -> Fingerprint:
     return {"schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}, "layout": layout, "models": models}
 
 
-def level1_fingerprint(level0: Fingerprint | None = None) -> Fingerprint:
-    """The layout of a level-1 checkpoint and its models: the exam rules and the fingerprint of the level-0
-    checkpoint beneath it (`scripted` while level 1 plays over the scripted motor)."""
+def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None) -> Fingerprint:
+    """The layout of a level-1 checkpoint trained with `config`, and its models: the exam rules and the fingerprint
+    of the level-0 checkpoint beneath it (`scripted` while level 1 plays over the scripted motor). The switches of
+    `config` set which inputs and which heads exist."""
     from mapgen.sim import areafeatures, level1exam, level1heads, level1learned, level1observations  # noqa: PLC0415
     from mapgen.sim.level1env import KNOB_NAMES, ROUTE_WIDTH, SETTING_NAMES, URGENCIES  # noqa: PLC0415
 
+    # Only the heads that are on exist: the urgency head with `urgency`, the others with `heads`.
+    heads = {
+        name: size
+        for name, size in level1heads.HEAD_SIZES.items()
+        if (config.urgency if name == "urgency" else config.heads)
+    }
     layout = {
         "observation": {
             "area_features": list(areafeatures.FEATURES),
+            "area_rows": config.area_rows,
+            "enemy_uncertainty": config.position_noise is not None,
+            "team_counts": config.team_counts,
+            "team_sizes": list(config.team_sizes()),
             "window_seconds": level1observations.WINDOW_SECONDS,
             "units": areafeatures.UNITS,
             "neighbour_scale": areafeatures.NEIGHBOUR_SCALE,
@@ -128,7 +140,7 @@ def level1_fingerprint(level0: Fingerprint | None = None) -> Fingerprint:
         },
         "order_interface": ORDER_INTERFACE_VERSION,
         "action_heads": {
-            "heads": dict(level1heads.HEAD_SIZES),
+            "heads": heads,
             "slots": level1heads.SLOTS,
             "nearby": level1heads.NEARBY,
             "throw_kinds": list(level1heads.THROW_KINDS),

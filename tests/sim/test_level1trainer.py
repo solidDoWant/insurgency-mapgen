@@ -95,7 +95,13 @@ def test_the_same_seed_writes_the_same_bytes(runs: tuple[Path, Path]) -> None:
     a, b = runs
     names = sorted(p.relative_to(a).as_posix() for p in a.rglob("*") if p.is_file())
     assert names == sorted(p.relative_to(b).as_posix() for p in b.rglob("*") if p.is_file())
-    for written in ("checkpoints/warm_start.msgpack", "checkpoints/level1-00002.msgpack", "exams/league.json"):
+    for written in (
+        "checkpoints/warm_start.msgpack",
+        "checkpoints/warm_start.fingerprint.json",
+        "checkpoints/level1-00002.msgpack",
+        "checkpoints/level1-00002.fingerprint.json",
+        "exams/league.json",
+    ):
         assert written in names
     assert "level1_train.json" in names
     for name in names:

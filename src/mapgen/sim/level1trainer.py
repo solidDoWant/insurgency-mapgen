@@ -827,7 +827,7 @@ class _Trainer:
         if self.run_dir is not None:
             path = self.run_dir / CHECKPOINT_DIR / f"level1-{self.updates:05d}{CHECKPOINT_SUFFIX}"
             save_params(path, self.params)
-            fingerprint.write_sidecar(path, fingerprint.level1_fingerprint())
+            fingerprint.write_sidecar(path, fingerprint.level1_fingerprint(self.level1))
 
 
 @dataclass(frozen=True)
@@ -916,7 +916,9 @@ def train(
             return TrainResult(trainer.params, trainer.params, [], trainer.log, stopped=True)
         warm = jax.tree.map(jnp.copy, trainer.params)
         if run_dir is not None:
-            save_params(run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}", warm)
+            warm_path = run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}"
+            save_params(warm_path, warm)
+            fingerprint.write_sidecar(warm_path, fingerprint.level1_fingerprint(level1))
     else:
         assert run_dir is not None
         warm = load_params(run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}")
