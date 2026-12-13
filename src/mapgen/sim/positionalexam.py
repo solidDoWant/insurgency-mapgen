@@ -124,6 +124,11 @@ def peekable(state: Level0State) -> jax.Array:
     return result
 
 
+# Episodes whose nav ground `standing` reads at a time: each holds a points x areas x links table (256 x 256 x 21 x
+# 2 on the biggest maps, about 10 MiB per episode per copy), so a group of 8 keeps the draw at a few hundred MB.
+NAV_GROUP: Final = 8
+
+
 def standing(state: Level0State, points: jax.Array) -> jax.Array:
     """Whether the mover, put at each of `points` (batch x ... x 3), stays there standing: its own ground rule
     (the hull against the mesh, or the nav ground) puts it within one step of the point's height. A point over a
@@ -145,8 +150,18 @@ def standing(state: Level0State, points: jax.Array) -> jax.Array:
 
     mesh = over(on_mesh)
 
+    def nav_in_groups() -> jax.Array:
+        # The nav ground builds an area x link array for every point; all episodes at once that is
+        # batch x points x areas x links, far past the device. A group of episodes at a time keeps it bounded.
+        def episode(index: jax.Array) -> jax.Array:
+            ep = level0env.episode_leaves(lambda a: a[index], state)
+            return jax.vmap(lambda p: on_nav(ep, p))(flat[index])
+
+        result: jax.Array = jax.lax.map(episode, jnp.arange(flat.shape[0]), batch_size=NAV_GROUP)
+        return result
+
     def with_nav() -> jax.Array:
-        return jnp.where(state.has_hull[:, None], mesh, over(on_nav))
+        return jnp.where(state.has_hull[:, None], mesh, nav_in_groups())
 
     # The nav ground reads every link of the map for each point; a batch of mesh maps throws it all away.
     ok: jax.Array = jax.lax.cond(jnp.all(state.has_hull), lambda: mesh, with_nav)
