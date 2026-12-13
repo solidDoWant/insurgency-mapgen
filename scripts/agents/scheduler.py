@@ -13,7 +13,8 @@ code, and keeps up to `slots` independent `claude -p` processes running:
      conflicting -> merge-fixer. (With `reviews` on, a reviewer instead, and
      tier 3 sends requested changes back to the worker.)
   4. continuations (a worker handed back "incomplete", a job waited on a PR
-     that has merged, an in-progress issue with no PR) and planner-queued
+     that has merged, an in-progress issue with no PR, a draft PR sent back
+     for more work: outside the new-work cap) and planner-queued
      special jobs (bug-hunter, security-auditor, release-manager)
   5. ready issues: status:todo, not blocked, current phase first, critical
      path first, most downstream work first
@@ -1377,7 +1378,12 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
                        "answered or unblocked it. Read the latest comments on the issue, then continue.")
         draft = issues_with_pr[n][0] if n in issues_with_pr else None
         claims = (f"issue:{n}",) + ((f"pr:{draft}",) if draft else ())
-        add(Job(key, "issue-worker", 5, issue_sort(n), f"ready ({tier_note}, {crit}, unblocks {deps.get(n, 0)})",
+        # A draft sent back for more work is a rework of a PR already written, not new work: it goes ahead of
+        # new issues and outside the new-work cap, so a review's send-back doesn't wait behind fresh starts.
+        sent_back = bool(todo_draft and handed_back not in ("question", "blocked"))
+        add(Job(key, "issue-worker", 4 if sent_back else 5, issue_sort(n),
+                f"sent back: rework of PR #{draft}" if sent_back
+                else f"ready ({tier_note}, {crit}, unblocks {deps.get(n, 0)})",
                 trigger, n, draft, claims, issue_locks(issue, cfg)))
 
     # A running planner may still be changing the issues its trigger names (filing sub-issues, moving the
