@@ -238,7 +238,9 @@
       var leftRoom = X(sw) - 4 - m.l, rightRoom = m.l + pw - (X(sw) + 4);
       var warmText = ["warm start: cloning the scripted controller", "cloning"]
         .filter(function (t) { return t.length * charW <= leftRoom; })[0];
-      if (warmText) svgEl("text", { "class": "switch-label", x: X(sw) - 4, y: 11, "text-anchor": "end" }, svg, warmText);
+      if (warmText) {
+        svgEl("text", { "class": "switch-label", x: X(sw) - 4, y: 11, "text-anchor": "end" }, svg, warmText);
+      }
       if (3 * charW <= rightRoom) svgEl("text", { "class": "switch-label", x: X(sw) + 4, y: 11 }, svg, "PPO");
     }
     var cur = num(ds.cursor);
