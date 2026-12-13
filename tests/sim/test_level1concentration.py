@@ -19,12 +19,18 @@ CONFIG = Level1Config(stage=LEVEL1_1V1.stage, rounds=6, episode_seconds=3.0)
 
 
 def _env(alive: list[bool], health: list[float]) -> Any:
-    state = {"alive": np.array([alive]), "health": np.array([health], np.float32)}
+    state = {
+        "alive": np.array([alive]),
+        "health": np.array([health], np.float32),
+        "respawns": np.zeros((1, len(alive)), np.int32),
+    }
     return SimpleNamespace(batch=SimpleNamespace(team=np.array([2, 2, 3, 3]), state=state))
 
 
-def _step(watch: Any, env: Any, alive: list[bool], health: list[float]) -> None:
+def _step(watch: Any, env: Any, alive: list[bool], health: list[float], respawned: tuple[int, ...] = ()) -> None:
     watch.before()
+    for player in respawned:
+        env.batch.state["respawns"][0, player] += 1
     env.batch.state["alive"] = np.array([alive])
     env.batch.state["health"] = np.array([health], np.float32)
     watch.after()
@@ -135,8 +141,18 @@ def test_damage_into_an_enemy_that_died_and_respawned_in_the_same_step_counts_as
     watch = total.watch(env, 2)
     _step(watch, env, [True, True, True, True], [100.0, 100.0, 70.0, 100.0])  # 30 taken
     # The killing shot and the respawn land in one step: the enemy is alive at full health again.
-    _step(watch, env, [True, True, True, True], [100.0, 100.0, 100.0, 100.0])
+    _step(watch, env, [True, True, True, True], [100.0, 100.0, 100.0, 100.0], respawned=(2,))
     _step(watch, env, [True, True, True, True], [100.0, 100.0, 90.0, 100.0])  # 10 taken after the respawn
     watch.finish()
     cell = _cell(total.report(), "learner", "even")
     assert (cell["into_dead"], cell["into_survivors"]) == (100.0, 10.0)
+
+
+def test_a_full_health_enemy_killed_and_respawned_in_one_step_counts_all_its_health_as_into_dead() -> None:
+    env = _env([True] * 4, [100.0] * 4)
+    total = Concentration()
+    watch = total.watch(env, 2)
+    _step(watch, env, [True, True, True, True], [100.0] * 4, respawned=(3,))
+    watch.finish()
+    cell = _cell(total.report(), "learner", "even")
+    assert (cell["into_dead"], cell["into_survivors"]) == (100.0, 0.0)
