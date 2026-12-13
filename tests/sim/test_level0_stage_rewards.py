@@ -206,13 +206,14 @@ def test_each_badly_timed_gun_step_costs_the_bad_reload_weight() -> None:
         reward_weights={"path_error": 0.0, "hit": 0.0, "bad_reload": 0.5},
     )
     played = rollout(jax.random.key(4), config, _always_reload)  # type: ignore[arg-type]
-    halved = replace(config, reward_weights={"path_error": 0.0, "hit": 0.0, "bad_reload": 0.25})
-    half = rollout(jax.random.key(4), halved, _always_reload)  # type: ignore[arg-type]
-    assert np.asarray(played.info.bad_reload, np.float32).sum() > 0
-    # The reward is only the bad gun charge, so it follows the weight; a needless reload's extra seconds are in it.
-    full_sum = float(np.asarray(played.rewards).sum())
-    assert full_sum < 0
-    assert np.isclose(full_sum, 2.0 * float(np.asarray(half.rewards).sum()), rtol=1e-5)
+    bad = float(np.asarray(played.info.bad_reload, np.float32).sum())
+    assert bad > 0
+    # Every reload here begins with a clip that is more than a quarter full, so each step of it in sight is needless
+    # and its seconds are charged three times over on top of the bad gun seconds.
+    needless = float((np.asarray(played.info.reloading) & np.asarray(played.info.in_sight)).sum())
+    assert needless > 0
+    expected = -0.5 * (bad + 3.0 * config.dt * needless)
+    assert np.isclose(float(np.asarray(played.rewards).sum()), expected, rtol=1e-5)
 
 
 GOAL = replace(SMALL, episode_seconds=4.0, reward_weights={"path_error": 0.0, "hit": 0.0, "goal": 1.0, "time": 0.5})
