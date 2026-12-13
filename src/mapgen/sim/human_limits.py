@@ -120,7 +120,8 @@ def theater_weapon_classes(theater: Theater) -> dict[str, str]:
     section = theater.root.child("weapons")
     if section is None or section.value is not None:
         return out
-    for definition in resolve_imports(section):
+    # An `IsBase` weapon is one no class hands out, but a trace can still name it (an upgrade round, a rocket).
+    for definition in resolve_imports(section, include_base=True):
         value = (definition.leaf("weapon_class") or "").lower()
         if value in THEATER_CLASS:
             out[definition.name.lower()] = THEATER_CLASS[value]
@@ -130,9 +131,11 @@ def theater_weapon_classes(theater: Theater) -> dict[str, str]:
 def weapon_class(weapon: str, theater_classes: Mapping[str, str] | None = None) -> str:
     """The class of a weapon item name: the bots' engagement class, or the class of another carried item.
 
+    Names match case-insensitively: the trace writes some as `weapon_M107`.
     A name in neither table takes its class from `theater_classes` (`theater_weapon_classes`) when given.
     "other" for a name in none of them; `measure` lists those names under `weapons`.
     """
+    weapon = weapon.lower()
     known = ENGAGEMENT_CLASS.get(weapon) or EXTRA_CLASS.get(weapon)
     if known is not None:
         return known

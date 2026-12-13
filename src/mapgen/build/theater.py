@@ -371,8 +371,9 @@ def _is_base(node: Node) -> bool:
     return flag is not None and flag not in ("0", "")
 
 
-def resolve_imports(section: Node, whole: frozenset[str] = frozenset()) -> list[Node]:
-    """The section's definitions, in order, each with its ``import`` chain merged in; ``IsBase`` ones left out.
+def resolve_imports(section: Node, whole: frozenset[str] = frozenset(), include_base: bool = False) -> list[Node]:
+    """The section's definitions, each with its ``import`` chain merged in; ``IsBase`` ones left out unless
+    ``include_base``.
 
     A block named in ``whole`` (lower case) that a definition sets is not merged: the imported one is left out.
     """
@@ -403,7 +404,7 @@ def resolve_imports(section: Node, whole: frozenset[str] = frozenset()) -> list[
     seen_names: set[str] = set()
     for d in section.children:
         key = d.name.lower()
-        if d.value is not None or key in seen_names or _is_base(d):
+        if d.value is not None or key in seen_names or (_is_base(d) and not include_base):
             continue
         seen_names.add(key)
         out.append(get(key, frozenset()))
