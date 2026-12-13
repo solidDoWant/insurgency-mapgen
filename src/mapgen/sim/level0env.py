@@ -131,6 +131,9 @@ GOAL_FRACTION: Final = 0.8
 # With goals drawn by range, an episode lasts its route to the goal at full speed over this share (the
 # inverse of the slack): the same share as the fixed-length goal.
 GOAL_ROUTE_SHARE: Final = GOAL_FRACTION
+# Seconds a route's time allowance adds for each ladder link, for the walk to line up with the foot, face the ladder
+# and mount it: the scripted mover needs about this much more than the measured mount, climb and dismount.
+LADDER_APPROACH_SECONDS: Final = 0.5
 # Candidate routes tried for each episode's drawn goal range before it falls back to the fixed-length goal.
 GOAL_CANDIDATES: Final = 8
 # The bot has reached the goal within this distance of it.
@@ -877,7 +880,8 @@ def _arc(points: jax.Array) -> jax.Array:
 def _timed_arc(points: jax.Array, centers: jax.Array, links: jax.Array, ends: jax.Array) -> jax.Array:
     """`_arc` of the route `points` (the centres of areas of one map) where a ladder link counts the distance
     the bot walks at full speed in the time the climb takes: the ground it walks to and from the ladder, plus the
-    mount, the climb and the dismount at `MAX_SPEED`. Without it a route over a ladder is too short for the
+    mount, the climb and the dismount at `MAX_SPEED`, and `LADDER_APPROACH_SECONDS` to line up.
+    Without it a route over a ladder is too short for the
     episode that is meant to cover it. `links` is the map's A x D neighbour table and `ends` its A x D x 2 x 3
     ladder ends (NaN off ladders)."""
     area = jnp.argmin(jnp.linalg.norm(centers[None] - points[:, None], axis=-1), axis=-1)
@@ -888,7 +892,9 @@ def _timed_arc(points: jax.Array, centers: jax.Array, links: jax.Array, ends: ja
     mount, climb, dismount = ladder_seconds(bottom, top)
     ground = jnp.linalg.norm(points[1:, :2] - points[:-1, :2], axis=-1)
     walked = jnp.linalg.norm(points[1:] - points[:-1], axis=-1)
-    lengths = jnp.where(jnp.any(slots, axis=-1), ground + MAX_SPEED * (mount + climb + dismount), walked)
+    lengths = jnp.where(
+        jnp.any(slots, axis=-1), ground + MAX_SPEED * (LADDER_APPROACH_SECONDS + mount + climb + dismount), walked
+    )
     return jnp.concatenate([jnp.zeros(1, points.dtype), jnp.cumsum(lengths)])
 
 

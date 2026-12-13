@@ -29,7 +29,7 @@ def test_a_rejected_ladder_setup_is_drawn_again_as_a_ladder_setup() -> None:
     config = Level0Config(
         stage=LEVEL0_MOVEMENT.stage,
         batch=BATCH,
-        episode_seconds=9.0,
+        episode_seconds=10.4,
         ladder_training=True,
         fixed_maps=(micro_map("ladder", 2, 0), micro_map("corridor", 8, 0)),
         goal_ranges=True,
