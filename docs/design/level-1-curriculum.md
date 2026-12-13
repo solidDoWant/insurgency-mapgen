@@ -73,13 +73,14 @@ Level 1 needs these. Each one is a separate implementation issue. A stage that n
 
 ## The stages
 
-There are three stages, the three level-1 rows of the Part 10 table. Each stage starts from the result of the stage before it (see "When a stage ends"). The first stage starts from the warm start.
+There are three stages in the Part 10 table, and a fourth that turns fire on. Each stage starts from the result of the stage before it (see "When a stage ends"). The first stage starts from the warm start.
 
 | Stage | Name in the curriculum definition | Bots | Episode | Goals come from |
 |---|---|---|---|---|
 | L1 1v1 | `level1-1v1` | 1 learner against 1 scripted bot | 10 to 20 game seconds | the goal sampler of the stage |
 | L1 many-v-many | `level1-many` | 2 v 2 to 6 v 6, sampled per episode | 20 to 40 game seconds | the scripted level-2 commander, frozen |
 | L1 many-v-many with respawns | `level1-many-respawns` | 4 v 4 to 8 v 8 | 90 to 180 game seconds | the scripted level-2 commander, frozen |
+| L1 many-v-many with fire | `level1-4-many-v-many-fire` | as the stage with respawns | as the stage with respawns | as the stage with respawns, and a molotov and an incendiary in the kit, thrown by a scripted opponent |
 
 An episode ends early when one side has no bot alive, or when the goal of every learner is done.
 
@@ -110,7 +111,8 @@ The later stages add teammates, respawns and kit choices.
 | explosives: frag | on | on | on |
 | explosives: smoke | on | on | on |
 | explosives: flash | on when it exists | on when it exists | on when it exists |
-| explosives: launcher, C4 and IED, fire | off | off | off |
+| explosives: launcher, C4 and IED | off | off | off |
+| explosives: fire (molotov) | off | off | off, on in the fire stage |
 | suppression | on when it exists | on when it exists | on when it exists |
 | teammates (and friendly fire) | off | on | on |
 | respawns | off | off | on |
@@ -120,7 +122,7 @@ The later stages add teammates, respawns and kit choices.
 | loadout variety | off: one fixed kit per side | on | on |
 | doors and climbs | off | off | off |
 
-Launchers, C4 and IEDs belong with caches, which are level-2 stages. Fire (molotov and incendiary) is not in the simulator yet. Counterattacks are a level-2 stage of the table. Objectives stay `none` because a level-1 goal is an area, and the objective rules belong to level 2.
+Launchers, C4 and IEDs belong with caches, which are level-2 stages. Fire (molotov and incendiary, both kinds) is in the simulator behind `ExplosiveFeatures.fire`, off in the first three stages and on in the fire stage (`mapgen.sim.fire`). The lifetime, spread, damage per second and sound level are interim values until the engine measurement of fire comes in. Counterattacks are a level-2 stage of the table. Objectives stay `none` because a level-1 goal is an area, and the objective rules belong to level 2.
 
 ### Maps: regions of the stock maps
 
@@ -179,6 +181,7 @@ The observation of one bot at one decision step has fixed-size parts. Positions 
 | Heard fire | the last 4 gunshots heard (`heard_time`, `heard_yaw`, `heard_distance` in `TeamObservations`): the time, a noisy bearing and a noisy distance. A shot is heard out to the hearing radius of its sound level (`docs/design/game-mechanics.md`). The bot never learns the shooter. | 4 x 3 |
 | Seen fire | the last 4 impacts, near misses and tracers in view with a line of sight (`seen_fire_time`, `seen_fire_kind`, `seen_fire_position`). In the batch, a round ends at its target. There is no noise until the perception-noise work. | 4 x 5 |
 | Live grenades | with `Level1Config.live_grenades` (off by default, so a checkpoint keeps its input width): up to 4 grenades **in sight** (a view cone of 90 degrees and an area in sight), nearest first: position relative to the bot, seconds since it landed and its kind (the kind is always shown for a grenade in sight, because a player sees it); up to 4 landings **heard** in the last 5 seconds, newest first, never the thrower's own: seconds since, a noisy bearing and a noisy distance (the noise of heard fire), no kind; and a flag per teammate that called "grenade!" after it saw one, `CHANNELS.sighting_delay` seconds late (the call gives no place and no kind). **Never the fuse time left**: a player cannot see it, and a grenade is there until it goes off. A smoke cloud between the eye and the grenade hides it, and a flash blinds the bot to it by the same chance as it blinds the bot to a player; the callouts follow from what the teammates saw. The error of a heard landing is fixed by the landing, so a later landing gets its own. A grenade in a live hand (a cooked one) is not on any row; one that a dead holder dropped lies where the holder fell, from the drop. The simulator has no flight, so a grenade lands in the tick it leaves the hand. The sound level of a landing is an interim 90 dB (the level of the physics and footstep sounds), until the grenade sound scripts are read. The sources are in `observation_sources.py`. | 52 + L inputs |
+| Flames | with `fire_rows` on, up to 2 burning fires seen or told of by a teammate (`flame_seen_*`: position relative to the bot, seconds since this bot first saw or heard of it, known) and up to 2 heard (`flame_heard_*`: a noisy bearing and distance drawn once for each fire, known). Never the time the fire has left or who threw it. A fire behind smoke or seen while blind is not seen. | 2 x 5 and 2 x 3 |
 | Teammates under fire | for each teammate in sight, its suppression level now (`teammate_suppression` in `TeamObservations`), and the last 4 hits that the bot saw it take in the last 5 seconds (`teammate_hit_time`). "In sight" is the test that gives the enemies in sight. A bot gets nothing of a teammate that it does not see. The fields exist only when suppression is on. | 5 x 5 |
 
 The event history is a list of the bot's last 16 events, newest first, padded with empty rows. Each row has the kind (one-hot over 6 kinds), the time since the event and its relative position. The kinds are:

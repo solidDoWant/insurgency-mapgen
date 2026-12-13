@@ -638,6 +638,7 @@ class _Trainer:
             "bc_epoch": self.bc_epoch,
             "updates": self.updates,
             "log_lines": len(self.log),
+            "fire_rows": self.level1.fire_rows,
             "params": jax.tree.map(np.asarray, self.params),
             "optimizer": jax.tree.map(
                 np.asarray, flax.serialization.to_state_dict(self.state if state is None else state)
@@ -653,6 +654,13 @@ class _Trainer:
         if self.run_dir is None or not (self.run_dir / RESUME_FILE).is_file():
             raise Level1InputError("there is nothing to resume: the run folder has no resume file")
         state = flax.serialization.msgpack_restore((self.run_dir / RESUME_FILE).read_bytes())
+        if bool(state.get("fire_rows", False)) != self.level1.fire_rows:
+            raise Level1InputError(
+                "the run folder was saved with Level1Config.fire_rows "
+                f"{'on' if state.get('fire_rows') else 'off'}: the network input has another width, so it cannot "
+                "resume with it "
+                f"{'on' if self.level1.fire_rows else 'off'}; start a new run"
+            )
         self.params = jax.tree.map(jnp.asarray, state["params"])
         missing = sorted(set(_head_layers(self.net)) - set(self.params["params"]))
         if missing:
