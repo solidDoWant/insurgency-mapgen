@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -21,7 +19,9 @@ def _temp_bytes(batch: int) -> int:
     state = _state(batch)
     points = state.motors.position[:, :1]
     compiled = jax.jit(positionalexam.standing).lower(state, points).compile()
-    return int(compiled.memory_analysis().temp_size_in_bytes)
+    analysis = compiled.memory_analysis()
+    assert analysis is not None
+    return int(analysis.temp_size_in_bytes)
 
 
 def test_the_nav_ground_check_uses_no_more_memory_for_a_bigger_batch() -> None:
