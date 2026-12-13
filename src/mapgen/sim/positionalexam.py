@@ -14,7 +14,7 @@ bot's eye (the stand-in for damage taken, which this passive target cannot deal)
 sees every other, so the scenarios have no cover there; they are a warm-up. A region with no opening gives
 the best pair it has.
 
-The reward counts outcomes only: a hit pays, and each step in the target's sight costs. It names no
+The reward counts outcomes only: a hit pays, and each second in the target's sight costs. It names no
 primitive and no tactic: the policy may peek, slice, walk, or stand.
 
 The exam plays both kinds at the four skill settings of `level0exam` on the hold-out maps against the
@@ -61,7 +61,7 @@ from mapgen.sim.level0env import _observe as _observe_one
 from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
 
 SCHEMA_NAME: Final = "positional_exam"
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
 RESULTS_NAME: Final = "positional_exam.json"
 KINDS: Final = POSITIONAL_KINDS
 EXAM_SEED: Final = 20264
@@ -69,7 +69,7 @@ DEFAULT_BATCH: Final = 64
 # The most the hit rate may fall below the benchmark's, and the most the exposed seconds may exceed it.
 HIT_MARGIN: Final = 0.05
 EXPOSURE_MARGIN: Final = 0.25
-# The reward per step in the target's sight, against 1 per hit, when the training weights name none.
+# The reward per second in the target's sight, against 1 per hit, when the training weights name none.
 EXPOSED_WEIGHT: Final = EXPOSED_COST
 # The target stands at least this far from the opening.
 MIN_RANGE: Final = 100.0
@@ -95,7 +95,7 @@ def kinds_for(config: Level0Config) -> tuple[str, ...]:
 
 
 def positional_config(training: Level0Config) -> Level0Config:
-    """The training configuration with the reward of the positional stage (hits, the cost of each step in the
+    """The training configuration with the reward of the positional stage (hits, the cost of each second in the
     target's sight and of each shot, as the training weights give them; with `Level0Config.urgency` also their
     time weight) and primitives allowed."""
     given = training.reward_weights

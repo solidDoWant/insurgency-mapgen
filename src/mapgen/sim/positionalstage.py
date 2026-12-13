@@ -4,7 +4,7 @@ It trains the level-0 actor-critic of `mapgen.sim.trainer` on the peek and corne
 `mapgen.sim.positionalexam`, one kind in two episodes. It starts from the checkpoint of the move-and-shoot
 sub-stage (the weights; with none, a new network), then clones the scripted controller `scripted_positional`
 for `bc_steps` steps so that the network starts with the primitive intents, and trains with PPO on the
-outcome reward: hits pay and each step in the target's sight costs. A checkpoint holds the weights only.
+outcome reward: hits pay and each second in the target's sight costs. A checkpoint holds the weights only.
 
 Its exam plays the greedy policy and the scripted controller on the training and the hold-out maps, with the
 knobs sampled over their whole range, and reports for each kind the hit rate and the seconds in the target's

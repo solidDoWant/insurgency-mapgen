@@ -733,7 +733,7 @@ STAGE_REWARD_TERMS: Final = {
     LEVEL0_POSITIONAL.name: ("hit", "exposed", "shot"),
 }
 # The default weights of the costs the shooting stages add: per round fired that does not hit (out of sight, or in
-# sight and off target; a round that hits is free: the hit pays it), per badly timed gun step and per step in the
+# sight and off target; a round that hits is free: the hit pays it), per badly timed gun step and per second in the
 # target's sight (each against 1 per hit).
 SHOT_COST: Final = 0.1
 # The aim stage's cost per round that does not hit is small: a policy that has not yet learned to hit must still earn
