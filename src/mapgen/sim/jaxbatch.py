@@ -895,7 +895,7 @@ class JaxBatch:
             # A blinded agent detects another agent with the chance `1 - strength`. The draws depend on the tick and
             # the agent, so they are the same in every round of a batch.
             strength = blind_strength(jnp, s["blind_peak"], s["blind_from"], s["blind_ticks"], tick)
-            draws = jax.random.uniform(jax.random.fold_in(jax.random.PRNGKey(_DETECT_SEED), tick), strength.shape)
+            draws = jax.random.uniform(jax.random.fold_in(jax.random.PRNGKey(DETECT_SEED), tick), strength.shape)
             candidates = candidates & (draws < 1.0 - strength)[:, None]
         return candidates
 
@@ -1693,7 +1693,7 @@ _THROW_FIELDS: Final = ("throw_kind", "throw_area")
 _GUN: Final = "gun_"
 
 # The seed of the draws that decide whether a blinded agent detects an enemy.
-_DETECT_SEED: Final = 7
+DETECT_SEED: Final = 7
 
 
 class JaxEngagement:

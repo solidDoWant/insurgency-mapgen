@@ -108,10 +108,7 @@ class JaxExplosives(ExplosiveSettings):
         self._from_pin = jnp.asarray(self.fuse_from_pin)
         self._cookable = jnp.asarray(self.cookable)
         if self.features.fuse_timing:
-            # `local`: the grenade goes off at its holder (in the hand, or dropped); `release`: the tick it leaves
-            # the hand.
-            table["local"] = np.zeros(table["command_tick"].shape, dtype=bool)
-            table["release"] = np.full(table["command_tick"].shape, -1, dtype=np.int32)
+            table.update(self._timing_columns(table["command_tick"].shape))
         if self.features.smoke:
             batch.state["smoke_center"] = np.zeros((rounds, width, 3), dtype=np.float32)
             batch.state["smoke_until"] = np.full((rounds, width), -1, dtype=np.int32)
@@ -132,6 +129,16 @@ class JaxExplosives(ExplosiveSettings):
         self._start = jnp.asarray(table["count"][0], jnp.int32)
         batch.state["explosive_count"] = np.array(table["count"], dtype=np.int32)
         return table
+
+    @staticmethod
+    def _timing_columns(shape: tuple[int, ...]) -> State:
+        """`local`: the grenade goes off at its holder (in the hand, or dropped); `release`: the tick it leaves the
+        hand; `drop_tick`: the tick a holder's death dropped it (-1: never)."""
+        return {
+            "local": np.zeros(shape, dtype=bool),
+            "release": np.full(shape, -1, dtype=np.int32),
+            "drop_tick": np.full(shape, -1, dtype=np.int32),
+        }
 
     def _with_victims(self, table: State, agents: int) -> State:
         """The command table with the blast-victim record added when `record_victims` is on."""
@@ -224,16 +231,22 @@ class JaxExplosives(ExplosiveSettings):
             blind = (core["blind_peak"], core["blind_from"], core["blind_ticks"])
         timing = self.features.fuse_timing
         local, release = own.get("local"), own.get("release")
+        drop_tick = own.get("drop_tick")
         for i in range(state.shape[0]):
             kind, agent, target = own["command_kind"][i], own["command_agent"][i], own["command_target"][i]
             due = live & (own["command_tick"][i] == tick) & (state[i] < 0)
             usable = due & self._enabled[kind] & alive[agent] & (count[agent, kind] > 0)
             thrown = kind != LAUNCHER
             used = usable & jnp.where(thrown, self._throw[area[agent], target], True)
-            if timing and local is not None and release is not None:
+            if timing and local is not None and release is not None and drop_tick is not None:
                 # The holder dies with the grenade armed in the hand: it drops and goes off on the rest of its fuse.
+                # A grenade kept in the hand falls where its holder died, still on its cooked fuse.
+                held = live & (state[i] == PENDING) & local[i] & thrown & ~alive[agent]
+                held = held & (drop_tick[i] < 0) & (blast_tick[i] > tick)
+                drop_tick = drop_tick.at[i].set(jnp.where(held, tick, drop_tick[i]))
                 dropped = live & (state[i] == PENDING) & ~local[i] & thrown & ~alive[agent] & (tick < release[i])
                 local = local.at[i].set(local[i] | dropped)
+                drop_tick = drop_tick.at[i].set(jnp.where(dropped, tick, drop_tick[i]))
                 blast_tick = blast_tick.at[i].set(jnp.where(dropped, tick + self._fuse[kind], blast_tick[i]))
             count_used = used
             if timing and local is not None and release is not None:
@@ -307,6 +320,8 @@ class JaxExplosives(ExplosiveSettings):
         own = {**own, "count": count, "command_state": state, "blast_tick": blast_tick, "blast_kills": kills}
         if local is not None and release is not None:
             own["local"], own["release"] = local, release
+            if drop_tick is not None:
+                own["drop_tick"] = drop_tick
         if victims is not None:
             own["command_victims"] = victims
         return core, own
