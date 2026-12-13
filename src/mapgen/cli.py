@@ -138,14 +138,8 @@ from mapgen.sim.human_limits import measure as measure_human_limits
 from mapgen.sim.inferlinks import inference_enabled
 from mapgen.sim.map import SIM_CACHE_ENV, SimMap, SimMapError, build_sim_map, read_sim_map, sim_cache_dir, write_sim_map
 from mapgen.sim.screen import SCREEN_ROUNDS, ScreenError, SimScreen, read_thresholds, thresholds_from_corpus
-<<<<<<< HEAD
-from mapgen.sim.trace import TraceError, convert_trace
-from mapgen.sim.tracereport import write_report as write_trace_report
-||||||| parent of eb99067e (feat(sim): measure human turn rate and aim error from traces)
-from mapgen.sim.trace import TraceError, convert_trace
-=======
 from mapgen.sim.trace import TraceError, convert_trace, load_trace
->>>>>>> eb99067e (feat(sim): measure human turn rate and aim error from traces)
+from mapgen.sim.tracereport import write_report as write_trace_report
 from mapgen.sim.workload import WorkloadError, objective_scenario
 from mapgen.sim.xlaflags import command_buffer_line, set_command_buffers, set_parallel_codegen
 from mapgen.spec import findings_document, lint_file, lint_text, parse_spec, render_findings
@@ -2633,7 +2627,6 @@ def _trace_convert(arguments: argparse.Namespace) -> int:
     return 0
 
 
-<<<<<<< HEAD
 def _trace_report(arguments: argparse.Namespace) -> int:
     compare: dict[str, Path] = {}
     for item in arguments.compare:
@@ -2651,8 +2644,9 @@ def _trace_report(arguments: argparse.Namespace) -> int:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
     print(f"{len(report['maps'])} maps written to {arguments.out}")  # type: ignore[arg-type]
-||||||| parent of eb99067e (feat(sim): measure human turn rate and aim error from traces)
-=======
+    return 0
+
+
 def _trace_measure(arguments: argparse.Namespace) -> int:
     files: list[Path] = []
     for path in arguments.sources:
@@ -2663,7 +2657,6 @@ def _trace_measure(arguments: argparse.Namespace) -> int:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
     print(json.dumps(result, indent=2, sort_keys=True))
->>>>>>> eb99067e (feat(sim): measure human turn rate and aim error from traces)
     return 0
 
 
@@ -2699,7 +2692,6 @@ def _add_trace_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPar
     convert.add_argument("source", type=Path, help="the trace, <round>.trace.json.gz")
     convert.add_argument("out", type=Path, help="the shared prefix of the three Parquet files")
     convert.set_defaults(handler=_trace_convert)
-<<<<<<< HEAD
     report = trace_commands.add_parser(
         "report",
         help="report how players behave, next to bots and simulator runs",
@@ -2719,8 +2711,6 @@ def _add_trace_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPar
         help="more traces (simulator or trained-bot runs in the same format) to put next to the human ones",
     )
     report.set_defaults(handler=_trace_report)
-||||||| parent of eb99067e (feat(sim): measure human turn rate and aim error from traces)
-=======
     measure = trace_commands.add_parser(
         "measure",
         help="measure the turn rate and the aim error of people from version 2 human traces",
@@ -2733,7 +2723,6 @@ def _add_trace_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPar
     )
     measure.add_argument("sources", type=Path, nargs="+", help="traces, or folders of traces")
     measure.set_defaults(handler=_trace_measure)
->>>>>>> eb99067e (feat(sim): measure human turn rate and aim error from traces)
     status = trace_commands.add_parser(
         "ingest-status",
         help="count the traces the build service ingested, left pending or rejected",
