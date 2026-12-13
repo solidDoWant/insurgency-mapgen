@@ -95,7 +95,13 @@ class MemoryGate(unittest.TestCase):
         self.assertLess(events.index("end running"), events.index("start big"))
 
     def test_a_waiting_stage_logs_why_it_waits(self) -> None:
+        # The running stage must be registered, and still running, when the big one first looks.
+        os.environ["NAP"] = "4"
         running = self.launch("running", 500, settle="0")
+        del os.environ["NAP"]
+        registered = self.dir / "gate" / "run.running"
+        while not registered.exists():
+            self.assertIsNone(running.poll())
         env_log = {"MEMORY_GATE_LOG_EVERY": "0"}
         os.environ.update(env_log)
         try:

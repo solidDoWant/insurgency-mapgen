@@ -1743,7 +1743,7 @@ def _bad_gun_seconds(state: Level0State, gun: dict[str, Any], reload: Any, befor
     firing time of those rounds; a step that starts empty with no reload begun is dry. The reload that follows a
     clip emptied by firing is not counted: a bot that keeps hitting a target that does not die must make it."""
     tactical = reload & (before_kind == 0) & (before_clip > 0) & (gun["kind"][0] != 0) & (gun["clip"][0] > 0)
-    dry = (before_clip == 0) & (gun["kind"][0] == 0)
+    dry = (before_clip == 0) & (before_kind == 0) & (gun["kind"][0] == 0)
     return (
         jnp.where(tactical, before_clip * state.gun_table.cycle[gun["kit"][0]], 0.0)
         + jnp.where(dry, state.dt, 0.0)
@@ -1811,7 +1811,9 @@ def _play_step(
             gun,
             unlimited=state.gun_unlimited,
             firing=applied.fire if ready_at is None else applied.fire & (ready_at <= now + state.dt + SLACK),
-            reload=applied.reload,
+            # A request made while a reload is under way was made without knowing it would end: the bot's count still
+            # says empty, and honouring it would start a second reload of the clip the first one just filled.
+            reload=applied.reload & (before_kind == 0),
             sees=visible & state.has_target,
             key=k_gun,
         )
