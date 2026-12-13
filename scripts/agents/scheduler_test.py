@@ -2312,6 +2312,24 @@ class MasterGuardTest(unittest.TestCase):
             runs.append(stage_run(10 + i, name, "failure", text, run))
         self.assertEqual(s.master_guard.classify(runs)["kind"], "slow")
 
+    def test_the_only_failed_test_of_a_hang_guard_stop_is_slow_even_without_a_traceback(self):
+        run = "insurgency-mapgen-push-kwc54"
+        interrupted = "tests/sim/test_level0_stage_rewards.py::test_each_badly_timed_gun_step_costs_the_bad_reload_weight"
+        text = f"....\nFAILED {interrupted}\nsim stage stopped after its hang guard of 1800 s\n"
+        gh = FakeGuardGitHub([self.C], {self.C: [push_run(1, "failure", run), stage_run(2, "sim", "failure", text, run)]})
+        self.assertEqual(s.master_guard.classify(gh.runs[self.C])["kind"], "slow")
+        self.guard(gh)[0].step()
+        self.assertNotIn("revert", [w[0] for w in gh.writes])
+
+    def test_a_test_that_failed_before_a_hang_guard_stop_is_reverted_without_a_traceback(self):
+        run = "insurgency-mapgen-push-kwc54"
+        failed = "tests/sim/test_walk.py::test_walk_table_is_symmetric"
+        interrupted = "tests/sim/test_level0_stage_rewards.py::test_each_badly_timed_gun_step_costs_the_bad_reload_weight"
+        text = f"FAILED {failed} - assert 3 == 4\nFAILED {interrupted}\nsim stage stopped after its hang guard of 1800 s\n"
+        verdict = s.master_guard.classify([push_run(1, "failure", run), stage_run(2, "sim", "failure", text, run)])
+        self.assertEqual(verdict["kind"], "test")
+        self.assertEqual(verdict["stages"][0]["tests"], [failed])
+
     def test_a_stopped_stage_that_also_names_a_test_that_failed_before_the_stop_is_a_test_failure(self):
         run = "insurgency-mapgen-push-ttq7g"
         failed = "tests/sim/test_walk.py::test_walk_table_is_symmetric"

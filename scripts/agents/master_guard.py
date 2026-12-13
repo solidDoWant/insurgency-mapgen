@@ -123,15 +123,17 @@ def stage_failing_tests(text: str) -> list[str]:
     """The failing tests of one stage report, without the test its time limit interrupted.
 
     The limit stops pytest with SIGINT, and pytest then prints the test that was running as `FAILED` with a
-    `KeyboardInterrupt`. That test did not fail. It is the last one pytest names, so a stopped stage that shows
-    a `KeyboardInterrupt` drops the last named test, and any named test whose own line says `KeyboardInterrupt`."""
+    `KeyboardInterrupt`, or, when the report was cut short and the traceback is missing, as a `FAILED` line with no
+    reason after the node ID. That test did not fail. It is the last one pytest names, so a stopped stage drops
+    the last named test when the stage shows a `KeyboardInterrupt` or that test's line has no reason, and any
+    named test whose own line says `KeyboardInterrupt`."""
     tests = failing_tests(text)
-    if not TIME_LIMIT_RE.search(text) or "KeyboardInterrupt" not in text:
+    if not TIME_LIMIT_RE.search(text):
         return tests
     interrupted = {
         m.group(1) for line in text.splitlines() if "KeyboardInterrupt" in line and (m := NODE_ID_RE.search(line))
     }
-    if tests:
+    if tests and ("KeyboardInterrupt" in text or not re.search(rf"(?:FAILED|ERROR) {re.escape(tests[-1])} - ", text)):
         interrupted.add(tests[-1])
     return [t for t in tests if t not in interrupted]
 
