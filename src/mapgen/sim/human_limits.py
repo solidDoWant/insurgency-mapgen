@@ -47,7 +47,7 @@ from mapgen.sim.tracereport import _life_at
 from mapgen_trace.v2 import Event, HumanTrace, Life, Sample
 
 SCHEMA: Final = "human-limits"
-SCHEMA_VERSION: Final = 4
+SCHEMA_VERSION: Final = 5
 PERCENTILES: Final = (50, 90, 99)
 # Degrees per second of the view: above FLICK a sample is a flick, from MOVING up to it a track.
 MOVING_DEG_PER_S: Final = 5.0
@@ -73,8 +73,9 @@ FIRE_AT_DEG: Final = 10.0
 FIRE_BUTTON: Final = 1
 # Cones around the bullet line (half angle, degrees) inside which the nearest enemy is taken as the target.
 MISS_CONES_DEG: Final = (10, 20, 40)
-# Range bands of a shot's miss: name and upper bound in units.
-MISS_BANDS: Final = (("near", NEAR_RANGE), ("mid", 1000.0), ("far", math.inf))
+# Range bands of a shot's miss: name and upper bound in units. The far band ends at the sight range, because
+# the target search skips enemies beyond it.
+MISS_BANDS: Final = (("near", NEAR_RANGE), ("mid", 1000.0), ("far", SIGHT_RANGE))
 
 Point = tuple[float, float, float]
 Visible = Callable[[Point, Point], bool]
@@ -501,6 +502,6 @@ def measure(
             "reaction_window_s": REACTION_WINDOW,
             "near_range": NEAR_RANGE,
             "miss_cones_deg": list(MISS_CONES_DEG),
-            "miss_bands": {name: limit if math.isfinite(limit) else None for name, limit in MISS_BANDS},
+            "miss_bands": dict(MISS_BANDS),
         },
     }
