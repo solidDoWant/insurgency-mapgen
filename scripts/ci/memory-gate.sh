@@ -133,7 +133,7 @@ fi
 
 # The files of live stages whose name starts with $1, as "MiB label" lines.
 live() {
-	local f mtime
+	local f mtime mib
 	for f in "$dir"/"$1".*; do
 		[ -f "$f" ] || continue
 		# A stage that ends now removes its file between the test above and here; without a time
@@ -142,7 +142,9 @@ live() {
 		if [ "$(($(date +%s) - mtime))" -gt "$stale" ]; then
 			continue
 		fi
-		printf '%s %s\n' "$(cat "$f")" "${f#"$dir/$1."}"
+		# The file can also go between the age check and the read.
+		mib=$(cat "$f" 2>/dev/null) || continue
+		printf '%s %s\n' "$mib" "${f#"$dir/$1."}"
 	done
 }
 

@@ -1743,7 +1743,7 @@ def _bad_gun_seconds(state: Level0State, gun: dict[str, Any], reload: Any, befor
     firing time of those rounds; a step that starts empty with no reload begun is dry. The reload that follows a
     clip emptied by firing is not counted: a bot that keeps hitting a target that does not die must make it."""
     tactical = reload & (before_kind == 0) & (before_clip > 0) & (gun["kind"][0] != 0) & (gun["clip"][0] > 0)
-    dry = (before_clip == 0) & (gun["kind"][0] == 0)
+    dry = (before_clip == 0) & (before_kind == 0) & (gun["kind"][0] == 0)
     return (
         jnp.where(tactical, before_clip * state.gun_table.cycle[gun["kit"][0]], 0.0)
         + jnp.where(dry, state.dt, 0.0)
@@ -2623,8 +2623,13 @@ def scripted_policy(obs: Observation, key: jax.Array) -> IntentArrays:
 
 
 def scripted_reload(obs: Observation) -> jax.Array:
-    """The scripted bot's reload request: once its own count says the gun is empty (never without a gun)."""
-    return jnp.zeros(obs.time.shape[0], jnp.bool_) if obs.ammo_estimate is None else obs.ammo_estimate < 0.5
+    """The scripted bot's reload request: once its own count says the gun is empty and no reload is under way (never
+    without a gun). The count is one step old, so on the step a reload ends it still says empty; asking then would
+    start a second reload of the clip just filled."""
+    if obs.ammo_estimate is None:
+        return jnp.zeros(obs.time.shape[0], jnp.bool_)
+    empty = obs.ammo_estimate < 0.5
+    return empty if obs.reloading is None else jnp.asarray(empty & ~jnp.asarray(obs.reloading, jnp.bool_))
 
 
 def walking_policy(obs: Observation, key: jax.Array) -> IntentArrays:
