@@ -1,0 +1,249 @@
+"""The fingerprint compare tiers and the sidecar file."""
+
+import copy
+from pathlib import Path
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.sim import fingerprint
+from mapgen.sim.curriculum import LEVEL1_MANY_V_MANY
+from mapgen.sim.fingerprint import Verdict, compare
+from mapgen.sim.grenadestage import ACTIONS, THROW_FEATURES
+from mapgen.sim.level1env import Level1Config
+from mapgen.sim.settings import PositionNoise
+from mapgen.sim.trainer import Level0Net, TrainConfig
+
+
+def base() -> dict[str, object]:
+    return {
+        "layout": {
+            "observation": {"base": 22},
+            "rays": {"step": 16.0},
+            "order_interface": 0,
+            "action_heads": {"move": 3},
+        },
+        "models": {"movement": 1, "gun": 1, "aim_model": {"aim_spread": 0.5}},
+    }
+
+
+def test_identical_fingerprints_are_ok() -> None:
+    assert compare(base(), base()) == Verdict("ok")
+
+
+@pytest.mark.parametrize("field", ["observation", "rays", "order_interface", "action_heads"])
+def test_a_layout_change_means_retrain_naming_the_field(field: str) -> None:
+    current = copy.deepcopy(base())
+    layout = current["layout"]
+    assert isinstance(layout, dict)
+    layout[field] = "changed"
+    assert compare(base(), current) == Verdict("retrain", (field,))
+
+
+def test_a_layout_field_added_or_removed_means_retrain() -> None:
+    current = copy.deepcopy(base())
+    current["layout"]["extra"] = 1  # type: ignore[index]
+    assert compare(base(), current) == Verdict("retrain", ("extra",))
+    assert compare(current, base()) == Verdict("retrain", ("extra",))
+
+
+def test_a_model_change_means_reexamine_listing_the_models_sorted() -> None:
+    current = copy.deepcopy(base())
+    current["models"]["movement"] = 2  # type: ignore[index]
+    current["models"]["aim_model"] = {"aim_spread": 0.6}  # type: ignore[index]
+    assert compare(base(), current) == Verdict("reexamine", ("aim_model", "movement"))
+
+
+def test_layout_change_wins_over_a_model_change() -> None:
+    current = copy.deepcopy(base())
+    current["layout"]["rays"] = "changed"  # type: ignore[index]
+    current["models"]["gun"] = 2  # type: ignore[index]
+    assert compare(base(), current) == Verdict("retrain", ("rays",))
+
+
+def test_a_model_added_since_the_checkpoint_means_reexamine() -> None:
+    current = copy.deepcopy(base())
+    current["models"]["ladders"] = 1  # type: ignore[index]
+    assert compare(base(), current) == Verdict("reexamine", ("ladders",))
+
+
+def test_the_current_code_matches_its_own_fingerprint() -> None:
+    assert compare(
+        fingerprint.level0_fingerprint(TrainConfig()), fingerprint.level0_fingerprint(TrainConfig())
+    ) == Verdict("ok")
+    assert compare(
+        fingerprint.level1_fingerprint(Level1Config()), fingerprint.level1_fingerprint(Level1Config())
+    ) == Verdict("ok")
+
+
+def test_a_checkpoint_without_a_fingerprint_means_retrain_naming_the_fingerprint() -> None:
+    assert compare(None, base()) == Verdict("retrain", ("fingerprint",))
+
+
+def test_a_missing_sidecar_reads_as_none(tmp_path: Path) -> None:
+    assert fingerprint.read_sidecar(tmp_path / "step-00000001.msgpack") is None
+
+
+@pytest.mark.parametrize(
+    ("changed", "field"),
+    [
+        ({"senses": True}, "observation"),
+        ({"weapon_lowering": True}, "observation"),
+        ({"episode_loadout": True}, "observation"),
+        ({"urgency": True}, "observation"),
+        ({"ladder_training": True}, "observation"),
+        ({"rays": 8}, "rays"),
+        ({"ray_step": 24.0}, "rays"),
+        ({"ray_refresh": 4}, "rays"),
+        ({"ray_crouch": True}, "rays"),
+        ({"rays": 8, "ring_encoder": "conv"}, "rays"),
+    ],
+)
+def test_the_run_config_changes_the_level0_layout(changed: dict[str, Any], field: str) -> None:
+    extra: dict[str, Any] = {"rays": 8} if "ring_encoder" in changed else {}
+    base_config = TrainConfig(**extra)
+    verdict = compare(
+        fingerprint.level0_fingerprint(base_config), fingerprint.level0_fingerprint(TrainConfig(**changed))
+    )
+    assert verdict == Verdict("retrain", (field,))
+
+
+def test_level0_fingerprint_names_layout_and_models() -> None:
+    document = fingerprint.level0_fingerprint(TrainConfig())
+    assert sorted(document["layout"]) == ["action_heads", "observation", "order_interface", "rays"]
+    assert {
+        "movement",
+        "gun",
+        "recoil",
+        "hit_model",
+        "ladders",
+        "weapon_lowering",
+        "turn_aim_limits",
+        "exam",
+        "aim_model",
+        "human_limits_mode",
+    } <= set(document["models"])
+
+
+def test_human_limits_mode_is_a_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    before = fingerprint.level0_fingerprint(TrainConfig())
+    monkeypatch.setattr(
+        "mapgen.sim.settings.HUMAN_LIMITS_MODE", "off" if before["models"]["human_limits_mode"] != "off" else "all"
+    )
+    assert compare(before, fingerprint.level0_fingerprint(TrainConfig())) == Verdict(
+        "reexamine", ("human_limits_mode",)
+    )
+
+
+def test_level1_layout_holds_the_flat_input_fields() -> None:
+    flat = fingerprint.level1_fingerprint(Level1Config())["layout"]["observation"]["flat_input"]
+    assert {
+        "kinds",
+        "hit_values",
+        "count_scale",
+        "units",
+        "knob_names",
+        "route_width",
+        "urgencies",
+        "settings",
+        "parts_sha256",
+    } <= set(flat)
+
+
+def test_level1_fingerprint_holds_level0_as_a_model() -> None:
+    level0 = fingerprint.level0_fingerprint(TrainConfig())
+    assert fingerprint.level1_fingerprint(Level1Config(), level0)["models"]["level0"] == level0
+    assert fingerprint.level1_fingerprint(Level1Config())["models"]["level0"] == "scripted"
+
+
+def test_sidecar_sits_beside_the_checkpoint_and_is_byte_identical_across_runs(tmp_path: Path) -> None:
+    checkpoint = tmp_path / "step-00000040.msgpack"
+    checkpoint.write_bytes(b"weights")
+    first = fingerprint.write_sidecar(checkpoint, fingerprint.level0_fingerprint(TrainConfig())).read_bytes()
+    second = fingerprint.write_sidecar(checkpoint, fingerprint.level0_fingerprint(TrainConfig())).read_bytes()
+    assert fingerprint.sidecar_path(checkpoint).name == "step-00000040.fingerprint.json"
+    assert first == second
+    assert checkpoint.read_bytes() == b"weights"
+    assert fingerprint.read_sidecar(checkpoint) == fingerprint.level0_fingerprint(TrainConfig())
+
+
+@pytest.mark.parametrize(
+    ("changed", "field"),
+    [
+        ({"position_noise": PositionNoise()}, "observation"),
+        ({"team_counts": True}, "observation"),
+        ({"area_rows": 6}, "observation"),
+        ({"heads": True}, "action_heads"),
+        ({"urgency": True}, "action_heads"),
+    ],
+)
+def test_the_level1_config_changes_the_level1_layout(changed: dict[str, Any], field: str) -> None:
+    verdict = compare(
+        fingerprint.level1_fingerprint(Level1Config()), fingerprint.level1_fingerprint(Level1Config(**changed))
+    )
+    assert verdict == Verdict("retrain", (field,))
+
+
+def test_level1_action_heads_list_only_the_heads_that_are_on() -> None:
+    def heads(**on: Any) -> set[str]:
+        return set(fingerprint.level1_fingerprint(Level1Config(**on))["layout"]["action_heads"]["heads"])
+
+    assert heads() == set()
+    assert heads(urgency=True) == {"urgency"}
+    assert heads(heads=True) == heads(heads=True, urgency=True) - {"urgency"}
+    assert "urgency" in heads(heads=True, urgency=True)
+
+
+def _kernel(rows: int, columns: int = 4) -> dict[str, Any]:
+    return {"kernel": np.zeros((rows, columns))}
+
+
+def _level0_params(width: int) -> dict[str, Any]:
+    return {"params": {"Dense_0": _kernel(width), "Dense_1": _kernel(4)}}
+
+
+def test_the_level0_fingerprint_records_the_input_width_the_saved_network_has() -> None:
+    config = TrainConfig()
+    params = Level0Net(hidden=8).init(jax.random.key(0), jnp.zeros((1, 37)))
+    assert fingerprint.level0_fingerprint(config, params)["layout"]["input_width"] == 37
+
+
+def test_a_level0_network_with_another_input_width_means_retrain_even_when_the_config_is_the_same() -> None:
+    config = TrainConfig()
+    stored = fingerprint.level0_fingerprint(config, _level0_params(40))
+    assert compare(stored, fingerprint.level0_fingerprint(config, _level0_params(40))) == Verdict("ok")
+    wider = fingerprint.level0_fingerprint(config, _level0_params(41))
+    assert compare(stored, wider) == Verdict("retrain", ("input_width",))
+
+
+def test_the_grenade_checkpoint_records_the_throw_head_and_its_input_width() -> None:
+    params = {"level0": _level0_params(40), "throw": {"Dense_0": _kernel(17), "Dense_1": _kernel(4)}}
+    heads = fingerprint.level0_fingerprint(TrainConfig(), params, throw_head=True)
+    assert heads["layout"]["input_width"] == 40
+    assert heads["layout"]["throw_input_width"] == 17
+    assert heads["layout"]["action_heads"]["throw"] == {"outputs": ACTIONS, "features": THROW_FEATURES}
+    plain = fingerprint.level0_fingerprint(TrainConfig(), _level0_params(40))
+    assert compare(plain, heads) == Verdict("retrain", ("action_heads",))
+
+
+def test_the_level1_fingerprint_records_both_input_widths_of_the_saved_network() -> None:
+    def params(areas: int, flat: int) -> dict[str, Any]:
+        return {"params": {"Dense_0": _kernel(areas), "Dense_1": _kernel(4), "Dense_2": _kernel(flat)}}
+
+    stored = fingerprint.level1_fingerprint(Level1Config(), params=params(9, 70))
+    assert stored["layout"]["input_widths"] == {"area_row": 9, "pooled_and_flat": 70}
+    assert compare(stored, fingerprint.level1_fingerprint(Level1Config(), params=params(9, 70))) == Verdict("ok")
+    for other in (params(10, 70), params(9, 71)):
+        verdict = compare(stored, fingerprint.level1_fingerprint(Level1Config(), params=other))
+        assert verdict == Verdict("retrain", ("input_widths",))
+
+
+def test_the_stage_team_sizes_change_the_level1_layout() -> None:
+    sized = Level1Config(stage=LEVEL1_MANY_V_MANY.stage, learners=2, opponents_count=2)
+    other = Level1Config(stage=LEVEL1_MANY_V_MANY.stage, learners=3, opponents_count=2)
+    assert sized.team_sizes() != other.team_sizes()
+    verdict = compare(fingerprint.level1_fingerprint(sized), fingerprint.level1_fingerprint(other))
+    assert verdict == Verdict("retrain", ("observation",))

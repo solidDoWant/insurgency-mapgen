@@ -1,0 +1,233 @@
+"""What a checkpoint was trained against, and whether the current code still matches it.
+
+A fingerprint has two parts. The **layout** is what the network reads and writes: observation, rays, order
+interface and action heads. The **models** are the simulator behaviour the level depends on: movement, gun, recoil,
+turn and aim limits, hit model, ladders, weapon lowering and the exam rules. `compare` gives one of three answers:
+
+- `retrain`: a layout field differs. The old weights cannot read the new inputs, so refuse the checkpoint.
+- `reexamine`: only model versions differ. Run the level's exams on the checkpoint; keep it if it passes.
+- `ok`: nothing the level depends on changed.
+
+A checkpoint with no fingerprint file is `retrain` naming `fingerprint`: its layout cannot be confirmed.
+
+The fingerprint is written beside a checkpoint as `step-N.fingerprint.json` (the checkpoint's own bytes do not
+change). The document is plain data from constants, sorted, so the same code gives the same bytes.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import inspect
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Final, Literal
+
+from mapgen.analyze.output import dumps
+from mapgen.sim import model_versions as mv
+
+SCHEMA_NAME: Final = "checkpoint-fingerprint"
+SCHEMA_VERSION: Final = 1
+SIDECAR_SUFFIX: Final = ".fingerprint.json"
+# The order input of the level-0 network. It stays 0 until the network takes orders.
+ORDER_INTERFACE_VERSION: Final = 0
+
+if TYPE_CHECKING:
+    from mapgen.sim.level1env import Level1Config
+    from mapgen.sim.trainer import TrainConfig
+
+Fingerprint = dict[str, Any]
+
+
+def _network(params: Any) -> Any:
+    """The layer tree of a network's parameters, whether or not it sits under a `params` key."""
+    return params.get("params", params)
+
+
+def _rows(layers: Any, name: str) -> int:
+    """How many inputs the dense layer `name` reads: the rows of its kernel."""
+    return int(layers[name]["kernel"].shape[0])
+
+
+def level0_input_width(params: Any) -> int:
+    """The width of the level-0 network's input as saved: the rows of the first dense layer's kernel. A grenade
+    stage keeps the level-0 network under `level0`."""
+    tree = params.get("level0", params)
+    return _rows(_network(tree), "Dense_0")
+
+
+def level1_input_widths(params: Any) -> dict[str, int]:
+    """The widths of the level-1 network's two inputs as saved: the features of an area row, and the pooled areas
+    followed by the flat input (the second is the width of `pooled + flat`)."""
+    layers = _network(params)
+    return {"area_row": _rows(layers, "Dense_0"), "pooled_and_flat": _rows(layers, "Dense_2")}
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """`action` is `ok`, `retrain` (`fields` is the layout field that differs) or `reexamine` (`fields` are the
+    models whose version differs)."""
+
+    action: Literal["ok", "retrain", "reexamine"]
+    fields: tuple[str, ...] = ()
+
+
+def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: bool = False) -> Fingerprint:
+    """The layout and model versions of a level-0 checkpoint trained with `config`. The layout follows the run's
+    configuration, because the switches and the ray ring set the width and the meaning of the network's input.
+    With the saved `params`, it also records the input width the network really has, so an input added without
+    a change to the config still reads as a layout change. `throw_head` is for the grenade stage, whose checkpoint
+    also holds the throw outputs."""
+    from mapgen.sim import grenadestage, human_limits, level0exam, rays, settings, trainer  # noqa: PLC0415
+
+    layout: dict[str, Any] = {
+        "observation": {
+            "features": trainer.feature_count(
+                config.senses, config.weapon_lowering, config.episode_loadout, config.urgency, config.ladder_training
+            ),
+            "senses": config.senses,
+            "weapon_lowering": config.weapon_lowering,
+            "episode_loadout": config.episode_loadout,
+            "urgency": config.urgency,
+            "ladder_training": config.ladder_training,
+        },
+        "rays": {
+            "inputs": rays.ray_features(config.rays),
+            "rays": config.rays,
+            "step": config.ray_step,
+            "refresh": config.ray_refresh,
+            "crouch": config.ray_crouch,
+            "ring_encoder": config.ring_encoder,
+            "floor_scale": rays.FLOOR_SCALE,
+            "range": rays.RANGE,
+        },
+        "order_interface": ORDER_INTERFACE_VERSION,
+        "action_heads": {
+            "move": trainer.MOVE,
+            "view": trainer.VIEW,
+            "choices": trainer.CHOICES,
+            "lean": trainer.LEAN_CHOICES,
+            "crouch": trainer.CROUCH_CHOICES,
+        },
+    }
+    if throw_head:
+        layout["action_heads"]["throw"] = {"outputs": grenadestage.ACTIONS, "features": grenadestage.THROW_FEATURES}
+    if params is not None:
+        layout["input_width"] = level0_input_width(params)
+        if throw_head:
+            layout["throw_input_width"] = _rows(_network(params["throw"]), "Dense_0")
+    models = {
+        "aim_model": dict(trainer.AIM_MODEL),
+        "exam": level0exam.SCHEMA_VERSION,
+        "gun": mv.GUN_VERSION,
+        "hit_model": mv.HIT_MODEL_VERSION,
+        "human_limits": human_limits.SCHEMA_VERSION,
+        "human_limits_mode": settings.HUMAN_LIMITS_MODE,
+        "ladders": mv.LADDERS_VERSION,
+        "movement": mv.MOVEMENT_VERSION,
+        "recoil": mv.RECOIL_VERSION,
+        "turn_aim_limits": mv.TURN_AIM_LIMITS_VERSION,
+        "weapon_lowering": mv.WEAPON_LOWERING_VERSION,
+    }
+    return {"schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}, "layout": layout, "models": models}
+
+
+def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, params: Any = None) -> Fingerprint:
+    """The layout of a level-1 checkpoint trained with `config`, and its models: the exam rules and the fingerprint
+    of the level-0 checkpoint beneath it (`scripted` while level 1 plays over the scripted motor). The switches of
+    `config` set which inputs and which heads exist. With the saved `params`, it also records the input widths the
+    network really has."""
+    from mapgen.sim import areafeatures, level1exam, level1heads, level1learned, level1observations  # noqa: PLC0415
+    from mapgen.sim.level1env import KNOB_NAMES, ROUTE_WIDTH, SETTING_NAMES, URGENCIES  # noqa: PLC0415
+
+    # Only the heads that are on exist: the urgency head with `urgency`, the others with `heads`.
+    heads = {
+        name: size
+        for name, size in level1heads.HEAD_SIZES.items()
+        if (config.urgency if name == "urgency" else config.heads)
+    }
+    layout = {
+        "observation": {
+            "area_features": list(areafeatures.FEATURES),
+            "area_rows": config.area_rows,
+            "enemy_uncertainty": config.position_noise is not None,
+            "team_counts": config.team_counts,
+            "team_sizes": list(config.team_sizes()),
+            "window_seconds": level1observations.WINDOW_SECONDS,
+            "units": areafeatures.UNITS,
+            "neighbour_scale": areafeatures.NEIGHBOUR_SCALE,
+            "cover_links": areafeatures.COVER_LINKS,
+            "flat_input": {
+                "kinds": level1learned.KINDS,
+                "hit_values": level1learned.HIT_VALUES,
+                "count_scale": level1learned.COUNT_SCALE,
+                "units": level1learned.UNITS,
+                "uncertainty_units": level1learned.UNCERTAINTY_UNITS,
+                "knob_names": list(KNOB_NAMES),
+                "route_width": ROUTE_WIDTH,
+                "urgencies": list(URGENCIES),
+                "settings": list(SETTING_NAMES),
+                # The order of the parts is the order of the function's body.
+                "parts_sha256": hashlib.sha256(inspect.getsource(level1learned.flat_input).encode()).hexdigest(),
+            },
+        },
+        "order_interface": ORDER_INTERFACE_VERSION,
+        "action_heads": {
+            "heads": heads,
+            "slots": level1heads.SLOTS,
+            "nearby": level1heads.NEARBY,
+            "throw_kinds": list(level1heads.THROW_KINDS),
+        },
+    }
+    if params is not None:
+        layout["input_widths"] = level1_input_widths(params)
+    models = {"exam": level1exam.SCHEMA_VERSION, "level0": level0 if level0 is not None else "scripted"}
+    return {"schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}, "layout": layout, "models": models}
+
+
+def compare(stored: Mapping[str, Any] | None, current: Mapping[str, Any]) -> Verdict:
+    """The tier of the change between a checkpoint's `stored` fingerprint and the `current` one. A field missing
+    from either side counts as a difference. A checkpoint with no fingerprint (`stored` is None, as for a
+    checkpoint written before fingerprints) cannot have its layout confirmed, so the answer is `retrain` naming
+    `fingerprint`."""
+    if stored is None:
+        return Verdict("retrain", ("fingerprint",))
+    stored_layout: Mapping[str, Any] = stored.get("layout", {})
+    current_layout: Mapping[str, Any] = current.get("layout", {})
+    for field in sorted(set(stored_layout) | set(current_layout)):
+        if field not in stored_layout or field not in current_layout or stored_layout[field] != current_layout[field]:
+            return Verdict("retrain", (field,))
+    stored_models: Mapping[str, Any] = stored.get("models", {})
+    current_models: Mapping[str, Any] = current.get("models", {})
+    changed = tuple(
+        m
+        for m in sorted(set(stored_models) | set(current_models))
+        if m not in stored_models or m not in current_models or stored_models[m] != current_models[m]
+    )
+    return Verdict("reexamine", changed) if changed else Verdict("ok")
+
+
+def sidecar_path(checkpoint: Path) -> Path:
+    """`step-N.fingerprint.json` beside `step-N.msgpack`."""
+    return checkpoint.with_name(checkpoint.stem + SIDECAR_SUFFIX)
+
+
+def write_sidecar(checkpoint: Path, fingerprint: Mapping[str, Any]) -> Path:
+    """Write the fingerprint beside `checkpoint` and return its path."""
+    path = sidecar_path(checkpoint)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_bytes(dumps(fingerprint))
+    temporary.replace(path)
+    return path
+
+
+def read_sidecar(checkpoint: Path) -> Fingerprint | None:
+    """The fingerprint beside `checkpoint`, or None when there is no sidecar."""
+    path = sidecar_path(checkpoint)
+    if not path.exists():
+        return None
+    loaded = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict) or loaded.get("schema", {}).get("name") != SCHEMA_NAME:
+        raise ValueError(f"{sidecar_path(checkpoint)} is not a checkpoint fingerprint")
+    return loaded

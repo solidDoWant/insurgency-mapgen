@@ -21,7 +21,7 @@ from typing import Any, Final
 
 import jax
 
-from mapgen.sim import level0env, level0guns, shootexam
+from mapgen.sim import fingerprint, level0env, level0guns, shootexam
 from mapgen.sim.curriculum import LEVEL0_MOVE_AND_SHOOT
 from mapgen.sim.examcache import ScriptedReference, stage_context
 from mapgen.sim.jaxmotor import IntentArrays
@@ -141,6 +141,10 @@ class MoveAndShootEnvironment(Rehearsing):
         self.episodes = self.train_config.batch
         self.samples = self.logged["samples"]  # this iteration only, still on the device
         return _State(params, opt_state, state.step + 1)
+
+    def fingerprint(self, state: _State) -> dict[str, Any]:
+        """What this stage's checkpoint was trained against, for the sidecar `CurriculumTrainer` writes."""
+        return fingerprint.level0_fingerprint(self.config, state.params)
 
     def save(self, state: _State) -> bytes:
         return stage_checkpoint("shoot", state)

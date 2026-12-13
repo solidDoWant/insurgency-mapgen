@@ -34,6 +34,7 @@ The run folder holds everything needed to read the run, and the trainer writes n
 
     config.yaml            the run settings (the trainer never changes it)
     checkpoints/step-N.msgpack   parameters, optimiser state and step; resume starts from the last one
+    checkpoints/step-N.fingerprint.json   the layout and model versions the checkpoint was trained against
     metrics.jsonl          one line per logged step: the losses, and for PPO the return and episode count
     exams.json             the exam of each checkpoint on the training and the hold-out maps
     replays/step-N.json    the exam episodes on the training maps at each checkpoint
@@ -84,6 +85,7 @@ from mapgen.report.episode_schema import LIGHT_SCHEMA
 from mapgen.sim import (
     bullet_damage,
     episode_record,
+    fingerprint,
     level0env,
     level0loadout,
     level0tables,
@@ -1930,6 +1932,7 @@ class Trainer:
         temporary = path.with_suffix(".tmp")
         temporary.write_bytes(data)
         temporary.replace(path)
+        fingerprint.write_sidecar(path, fingerprint.level0_fingerprint(self.config, state.params))
 
     def _load(self, path: Path) -> _State:
         try:

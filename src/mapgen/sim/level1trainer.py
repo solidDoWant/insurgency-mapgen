@@ -38,6 +38,7 @@ import numpy as np
 import optax
 
 from mapgen.analyze.output import dumps
+from mapgen.sim import fingerprint
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.elo import BENCHMARK_NAME
 from mapgen.sim.explosives import ExplosiveTables
@@ -824,7 +825,9 @@ class _Trainer:
         )
         self.updates += 1
         if self.run_dir is not None:
-            save_params(self.run_dir / CHECKPOINT_DIR / f"level1-{self.updates:05d}{CHECKPOINT_SUFFIX}", self.params)
+            path = self.run_dir / CHECKPOINT_DIR / f"level1-{self.updates:05d}{CHECKPOINT_SUFFIX}"
+            save_params(path, self.params)
+            fingerprint.write_sidecar(path, fingerprint.level1_fingerprint(self.level1, params=self.params))
 
 
 @dataclass(frozen=True)
@@ -913,7 +916,9 @@ def train(
             return TrainResult(trainer.params, trainer.params, [], trainer.log, stopped=True)
         warm = jax.tree.map(jnp.copy, trainer.params)
         if run_dir is not None:
-            save_params(run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}", warm)
+            warm_path = run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}"
+            save_params(warm_path, warm)
+            fingerprint.write_sidecar(warm_path, fingerprint.level1_fingerprint(level1, params=warm))
     else:
         assert run_dir is not None
         warm = load_params(run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}")

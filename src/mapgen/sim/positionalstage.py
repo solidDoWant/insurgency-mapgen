@@ -23,7 +23,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import level0env, positionalexam, ranges
+from mapgen.sim import fingerprint, level0env, positionalexam, ranges
 from mapgen.sim.curriculum import LEVEL0_POSITIONAL
 from mapgen.sim.examcache import ScriptedReference, stage_context
 from mapgen.sim.jaxmotor import IntentArrays
@@ -153,6 +153,10 @@ class PositionalEnvironment(Rehearsing):
         self.episodes = self.train_config.batch
         self.samples = self.logged["samples"]  # this iteration only, still on the device
         return _State(params, opt_state, state.step + 1)
+
+    def fingerprint(self, state: _State) -> dict[str, Any]:
+        """What this stage's checkpoint was trained against, for the sidecar `CurriculumTrainer` writes."""
+        return fingerprint.level0_fingerprint(self.config, state.params)
 
     def save(self, state: _State) -> bytes:
         return stage_checkpoint("positional", state)
