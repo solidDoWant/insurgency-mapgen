@@ -107,9 +107,9 @@ STAGES_NAME: Final = "stages.json"
 STAGES_SCHEMA: Final = 1
 EXAMS_NAME: Final = "exams.json"
 EXAMS_SCHEMA: Final = "trainer_exams"
-EXAMS_VERSION: Final = 8
+EXAMS_VERSION: Final = 9
 # The version of a run whose exams also judge each urgency (`mapgen.sim.urgencyexam`).
-EXAMS_URGENCY_VERSION: Final = 9
+EXAMS_URGENCY_VERSION: Final = 10
 CHECKPOINT_DIR: Final = "checkpoints"
 END_STAGE_NAME: Final = "end_stage.json"
 

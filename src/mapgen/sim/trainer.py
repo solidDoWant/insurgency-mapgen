@@ -95,6 +95,7 @@ from mapgen.sim.curriculum import (
     AIM_MISS_COST_CAP,
     AIM_MISS_COST_SHARE,
     AIM_SHOT_COST,
+    AIM_SKILL_LOWER_BOUND,
     AIM_SKILL_SMOOTHING,
     BAD_RELOAD_COST,
     EXPOSED_COST,
@@ -272,8 +273,9 @@ def stage_reward_weights(config: TrainConfig, stage: str) -> dict[str, float]:
         "exposed": config.reward_exposed,
         "shot": _stage_shot_cost(config, stage),
         "bad_reload": config.reward_bad_reload,
-        # The weight the trainer replaces each iteration with the skill-scaled cost; the exam never charges it.
-        "miss_extra": config.reward_aim_miss_share,
+        # Only training charges the skill-scaled cost, and `_ppo` sets it each iteration; every exam and scoring
+        # env keeps it at 0.
+        "miss_extra": 0.0,
     }
     terms = STAGE_REWARD_TERMS[stage]
     if not config.exam_rewards and stage != LEVEL0_MOVEMENT.name:
@@ -298,8 +300,10 @@ def skill_scaled_miss_cost(skill: Any, share: float, cap: float, base: float) ->
     """The aim stage's extra cost per round that does not hit. `skill` is the reward paid per round missed in
     sight and `base` the cost every missed round already carries: the extra is `share` of what is left of the pay
     after the base, at most `cap`, never below 0. Firing then nets `1 - share` times what it nets with no extra,
-    so it pays whenever it paid before. A skill below 0 (not measured yet) counts as `UNMEASURED_SKILL`."""
-    skill = jnp.where(skill < 0, UNMEASURED_SKILL, skill)
+    so it pays whenever it paid before. The cost reads `AIM_SKILL_LOWER_BOUND` of the skill, so an estimate that is
+    too high by that factor still leaves the cost right. A skill below 0 (not measured yet) counts as
+    `UNMEASURED_SKILL`."""
+    skill = jnp.where(skill < 0, UNMEASURED_SKILL, skill) * AIM_SKILL_LOWER_BOUND
     return jnp.minimum(cap, share * jnp.maximum(skill - base, 0.0))
 
 

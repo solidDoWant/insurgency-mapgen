@@ -790,6 +790,9 @@ AIM_MISS_COST_CAP: Final = 0.1
 # iteration moves the estimate toward its batch.
 UNMEASURED_SKILL: Final = 0.005
 AIM_SKILL_SMOOTHING: Final = 0.1
+# The cost reads this share of the measured skill: a lower bound, so a measurement that overshoots the true skill
+# by up to three times still leaves firing at the target a net gain.
+AIM_SKILL_LOWER_BOUND: Final = 1.0 / 3.0
 # The positional stage's round cost is the aim stage's, for the same reason. Exposure costs EXPOSED_COST per second
 # in sight. The M4A1 fires 12.3 rounds a second and the learner starts the stage hitting 3% of them. A 1 s peek with
 # fire: 12.3 rounds, 0.37 hits pay 0.37, exposure costs 1.0 * 0.2 = 0.2 and the 11.9 misses cost 11.9 * 0.003 = 0.04,

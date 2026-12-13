@@ -316,7 +316,9 @@ def _miss_cost(skill: float) -> float:
 
 # The scripted aim of this micro-map batch hits about 1-2% of the rounds it fires in sight, the warm-start skill.
 @pytest.mark.parametrize(
-    ("health", "lag"), [(False, 0.5), (False, 1.0), (False, 2.0), (True, 0.5), (True, 1.0)], ids=str
+    ("health", "lag"),
+    [(False, 0.5), (False, 1.0), (False, 2.0), (False, 3.0), (True, 0.5), (True, 1.0), (True, 2.0), (True, 3.0)],
+    ids=str,
 )
 def test_firing_at_the_target_beats_never_firing_and_firing_blind(health: bool, lag: float) -> None:
     # The miss cost is the trainer's, from an estimate that is `lag` times the policy's own measured skill.
@@ -343,10 +345,10 @@ def test_a_missed_round_costs_the_same_blind_as_in_sight() -> None:
 
 @pytest.mark.parametrize(
     ("skill", "expected"),
-    [(-1.0, 0.0005), (0.002, 0.0), (0.003, 0.0), (0.013, 0.0025), (0.103, 0.025), (0.4, 0.0993), (5.0, 0.1)],
+    [(-1.0, 0.0), (0.002, 0.0), (0.009, 0.0), (0.012, 0.00025), (0.109, 0.00833), (0.4, 0.03258), (5.0, 0.1)],
 )
 def test_the_miss_cost_is_a_share_of_the_pay_above_the_base_up_to_the_cap(skill: float, expected: float) -> None:
-    # An unmeasured skill (below 0) counts as 0.005, so 0.25 x (0.005 - 0.003).
+    # The cost reads a third of the skill; an unmeasured skill (below 0) counts as 0.005.
     assert float(skill_scaled_miss_cost(skill, 0.25, 0.1, 0.003)) == pytest.approx(expected, rel=1e-3)
 
 
@@ -355,3 +357,11 @@ def test_the_skill_estimate_moves_toward_the_batch_and_holds_with_no_miss() -> N
     assert float(next_skill(0.02, 3.0, 0.0, 0.1)) == pytest.approx(0.02)
     assert float(next_skill(-1.0, 3.0, 10.0, 0.1)) == pytest.approx(0.3)  # the first measurement is taken whole
     assert float(next_skill(-1.0, 3.0, 0.0, 0.1)) == -1.0
+
+
+@pytest.mark.parametrize("share", [0.0, 0.25, 0.5])
+def test_no_exam_charges_the_skill_scaled_miss_cost(tmp_path: Path, share: float) -> None:
+    trainer = _trainer(tmp_path / "a", stage="aim", reward_aim_miss_share=share)
+    for holdout in (False, True):
+        assert trainer._split_env(holdout=holdout).reward_weights.get("miss_extra", 0.0) == 0.0
+    assert stage_reward_weights(trainer.config, LEVEL0_AIM.name)["miss_extra"] == 0.0

@@ -39,8 +39,9 @@ def test_the_curriculum_aim_step_charges_a_miss_cost_and_moves_the_skill_estimat
     paid, missed = float(env.logged["aim_paid"]), float(env.logged["aim_missed"])
     assert missed > 0.0
     # The first batch's measurement is taken whole; the cost of that iteration used the unmeasured skill.
-    assert float(env.logged["aim_miss_cost"]) > 0.0
-    assert float(env.logged["aim_miss_cost"]) == pytest.approx(0.25 * (UNMEASURED_SKILL - config.reward_aim_shot))
+    assert float(env.logged["aim_miss_cost"]) == pytest.approx(
+        0.25 * max(UNMEASURED_SKILL / 3.0 - config.reward_aim_shot, 0.0)
+    )
     measured = float(first.aim_skill)
     assert measured == pytest.approx(paid / missed, rel=1e-5)
     second = env.step(first, 1)

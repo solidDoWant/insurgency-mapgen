@@ -207,7 +207,7 @@ class Level0Config:
     # - bad_reload x (the seconds of avoidable bad gun timing in sight, `StepInfo.bad_reload`; 0 without the full gun).
     # `miss_extra`: - miss_extra x (each round fired that does not hit, on top of `shot`). The trainer sets it each
     # iteration from the learner's measured skill (`trainer.skill_scaled_miss_cost`), so it is not a config weight.
-        reward_weights: Mapping[str, float] = field(default_factory=lambda: {"path_error": 0.1, "hit": 1.0})
+    reward_weights: Mapping[str, float] = field(default_factory=lambda: {"path_error": 0.1, "hit": 1.0})
     # Let the intents carry a primitive (pie corner or peek); the stages before the positional one take them out.
     primitives: bool = False
     # Play regions of the stock maps (`mapgen.sim.regions`) instead of micro-maps: the sources, how many
