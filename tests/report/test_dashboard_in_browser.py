@@ -608,3 +608,23 @@ def test_the_legend_lists_only_series_that_have_points(browser: Browser, tmp_pat
     with _open_chart(browser, tmp_path, built_site, chart) as page:
         legend = page.evaluate("document.querySelector('.legend').textContent")
     assert "Training" not in legend
+
+
+@pytest.mark.parametrize("switch", [15.0, 50.0, 97.0])
+def test_switch_labels_clear_regression_marks_and_the_cursor_label_beside_them(
+    browser: Browser, tmp_path: Path, built_site: Path, switch: float
+) -> None:
+    marks = tuple((switch + dx, f"m at {dx}") for dx in (-6.0, -3.0, 0.0, 3.0, 6.0) if 0 <= switch + dx <= 100)
+    points = tuple((float(x), 0.1 + x / 200) for x in range(0, 101, 5))
+    chart = line_chart(
+        "c",
+        [Series("hold", points, bad=marks)],
+        [],
+        better="higher",
+        switch=switch,
+        cursor=int(switch) + (12 if switch < 90 else -12),
+    )
+    with _open_chart(browser, tmp_path, built_site, chart) as page:
+        assert page.evaluate("document.querySelectorAll('.reg-label').length") >= 1
+        assert page.evaluate("document.querySelectorAll('.cursor-label').length") == 1
+        assert page.evaluate(OVERLAPS) == []

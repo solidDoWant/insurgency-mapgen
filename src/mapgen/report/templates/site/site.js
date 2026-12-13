@@ -166,7 +166,9 @@
     var xmin = d.xs[0].x, xmax = d.xs[d.xs.length - 1].x;
     var single = d.series.length === 1;
     var endW = narrow ? 58 : (single ? 70 : 118);
-    var m = { l: 8 + (String(y1.toFixed(dec)).length + unit.length) * 7, r: endW, t: 18, b: 40 };
+    // a chart with a warm-start switch gets its own label row above the rows of the regression and cursor labels
+    var swVal = num(ds["switch"]);
+    var m = { l: 8 + (String(y1.toFixed(dec)).length + unit.length) * 7, r: endW, t: swVal !== null ? 32 : 18, b: 40 };
     var pw = W - m.l - m.r, ph = H - m.t - m.b;
     function X(v) { return m.l + (xmax === xmin ? pw / 2 : (v - xmin) / (xmax - xmin) * pw); }
     function Y(v) { return m.t + (1 - (v - y0) / (y1 - y0)) * ph; }
@@ -227,17 +229,17 @@
     if (ds.better === "higher" || ds.better === "lower") {
       svgEl("text", { "class": "better-label", x: m.l + 4, y: m.t - 6 }, svg, "better " + (ds.better === "higher" ? "↑" : "↓"));
     }
-    var sw = num(ds.switch);
+    var sw = swVal;
     if (sw !== null && sw >= xmin && sw <= xmax) {
-      var swLine = svgEl("line", { "class": "switch-line", x1: X(sw), x2: X(sw), y1: m.t - 4, y2: m.t + ph }, svg);
+      var swLine = svgEl("line", { "class": "switch-line", x1: X(sw), x2: X(sw), y1: 14, y2: m.t + ph }, svg);
       svgEl("title", {}, swLine, "Left of the line: warm start, cloning the scripted controller. Right of it: PPO.");
-      // labels sit in the top margin row; each is drawn only if its estimated width fits inside the plot and, on
-      // the left, clear of the "better" label. The line's tooltip always carries the full text.
-      var charW = 6.2, bounds = m.l + (ds.better === "higher" || ds.better === "lower" ? 78 : 0);
-      var leftRoom = X(sw) - 4 - bounds, rightRoom = m.l + pw - (X(sw) + 4);
-      var warmText = [ "warm start: cloning the scripted controller", "cloning" ].filter(function (t) { return t.length * charW <= leftRoom; })[0];
-      if (warmText) svgEl("text", { "class": "switch-label", x: X(sw) - 4, y: m.t - 6, "text-anchor": "end" }, svg, warmText);
-      if (3 * charW <= rightRoom && X(sw) + 4 >= bounds) svgEl("text", { "class": "switch-label", x: X(sw) + 4, y: m.t - 6 }, svg, "PPO");
+      // the labels have the top row to themselves; each is drawn only if its estimated width fits inside the plot
+      var charW = 6.2;
+      var leftRoom = X(sw) - 4 - m.l, rightRoom = m.l + pw - (X(sw) + 4);
+      var warmText = ["warm start: cloning the scripted controller", "cloning"]
+        .filter(function (t) { return t.length * charW <= leftRoom; })[0];
+      if (warmText) svgEl("text", { "class": "switch-label", x: X(sw) - 4, y: 11, "text-anchor": "end" }, svg, warmText);
+      if (3 * charW <= rightRoom) svgEl("text", { "class": "switch-label", x: X(sw) + 4, y: 11 }, svg, "PPO");
     }
     var cur = num(ds.cursor);
     if (cur !== null) {
@@ -322,7 +324,8 @@
 
     // legend (>= 2 entries), built once
     if (!fig.querySelector(".legend")) {
-      var items = d.series.filter(function (s) { return s.pts.length; }).map(function (s) { return '<span>' + swatch(s.key, false) + esc(s.name) + "</span>"; });
+      var items = d.series.filter(function (s) { return s.pts.length; }).map(function (s) {
+        return '<span>' + swatch(s.key, false) + esc(s.name) + "</span>"; });
       REF_ORDER.forEach(function (k) {
         refs.forEach(function (r) { if (r.kinds.indexOf(k) >= 0) items.push('<span>' + swatch(k, true) + REF_NAMES[k] + "</span>"); });
       });
