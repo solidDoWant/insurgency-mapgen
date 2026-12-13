@@ -49,6 +49,7 @@ expected_mib() {
 	sim-3) echo 3072 ;;
 	sim-5) echo 3072 ;;
 	sim-10) echo 2816 ;;
+	sim-11) echo 2816 ;;
 	# No master run has measured it yet: the measured peak of sim, which its files came from.
 	sim-6) echo 3904 ;;
 	sim-9) echo 2752 ;;
@@ -76,6 +77,7 @@ expected_seconds() {
 	sim-slow-3) echo 1130 ;;
 	sim-3) echo 990 ;;
 	sim-10) echo 920 ;;
+	sim-11) echo 920 ;;
 	sim-slow-2) echo 600 ;;
 	sim-pipeline) echo 910 ;;
 	sim-slow) echo 720 ;;
@@ -100,6 +102,7 @@ pull_request_mib() {
 	sim-8) echo 3161 ;;
 	sim-9) echo 1296 ;;
 	sim-10) echo 2937 ;;
+	sim-11) echo 2937 ;;
 	sim-pipeline) echo 2775 ;;
 	sim-slow) echo 1798 ;;
 	sim-slow-2) echo 4152 ;;
