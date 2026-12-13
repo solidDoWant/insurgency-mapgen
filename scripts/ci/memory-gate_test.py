@@ -180,8 +180,8 @@ class MemoryGate(unittest.TestCase):
         self.assertIn("expected 1296 MiB", self.plan_of("sim-9", "pull-request"))
 
     def test_a_pull_request_keeps_the_master_plan_of_a_stage_without_a_measured_peak(self) -> None:
-        self.assertIn("expected 576 MiB", self.plan_of("solve", "pull-request"))
-        self.assertIn("expected 2432 MiB", self.plan_of("unit", "pull-request"))
+        self.assertIn("expected 448 MiB", self.plan_of("solve", "pull-request"))
+        self.assertIn("expected 2368 MiB", self.plan_of("unit", "pull-request"))
 
     def test_a_pull_request_stage_with_a_master_plan_fits_the_pull_request_budget(self) -> None:
         # 80% of the 4096 MiB pull request pod: a plan above it waits until the pod is empty.
@@ -195,7 +195,7 @@ class MemoryGate(unittest.TestCase):
 
     def test_master_keeps_its_plan(self) -> None:
         self.assertIn("expected 2752 MiB", self.plan_of("sim-9", ""))
-        self.assertIn("expected 5824 MiB", self.plan_of("sim-4", ""))
+        self.assertIn("expected 3136 MiB", self.plan_of("sim-4", ""))
 
 
 if __name__ == "__main__":
