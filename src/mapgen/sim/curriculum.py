@@ -458,12 +458,15 @@ class StageDeclaration:
         )
         return sign * (got - start) > band + PASS_TOLERANCE
 
+    def meets_rules(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> bool:
+        """Whether the exam meets every pass rule, at each urgency it was judged at, with none required unmeasured."""
+        margin = self.margin(exam, warm)
+        at_each = all(m is not None and m >= -PASS_TOLERANCE for m in self.urgency_margins(exam, warm).values())
+        return margin is not None and margin >= -PASS_TOLERANCE and at_each and not self.unmeasured_required(exam)
+
     def warm_start_met_rules(self, warm: Mapping[str, Any] | None) -> bool:
         """Whether the warm start itself meets every pass rule (it is judged against itself)."""
-        if warm is None:
-            return False
-        margin = self.margin(warm, warm)
-        return margin is not None and margin >= -PASS_TOLERANCE and not self.unmeasured_required(warm)
+        return warm is not None and self.meets_rules(warm, warm)
 
     def held_level(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> bool:
         """Whether the exam's main metric is no worse than the warm start's by more than the spread."""
@@ -488,8 +491,7 @@ class StageDeclaration:
 
     def not_passed_reason(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> str | None:
         """Why an exam that meets every rule does not pass, or None when it passes or fails a rule."""
-        margin = self.margin(exam, warm)
-        if margin is None or margin < -PASS_TOLERANCE or self.unmeasured_required(exam):
+        if not self.meets_rules(exam, warm):
             return None
         if self.learned_or_kept(exam, warm):
             return None

@@ -136,3 +136,22 @@ def test_stage_whose_warm_start_failed_a_rule_still_has_to_beat_it() -> None:
     assert decl.passes(_held(5.0), warm)
     assert not decl.passes(_held(11.99), _held(12.0))
     assert not decl.learned_or_kept(_held(12.0), warm)
+
+
+def test_stage_meeting_every_rule_does_not_pass_without_gain_when_its_warm_start_failed_one() -> None:
+    decl = _decl(main_metric="error")
+    warm = _held(5.0)
+    warm["holdout"]["policy"]["falls"] = 1.0
+    assert decl.meets_rules(_held(5.0), warm)
+    assert not decl.passes(_held(5.0), warm)
+    reason = decl.not_passed_reason(_held(5.0), warm)
+    assert reason is not None
+    assert "did not beat the warm start" in reason
+
+
+def test_a_warm_start_failing_a_rule_at_one_urgency_did_not_meet_every_rule() -> None:
+    decl = _decl(main_metric="error")
+    warm = _held(5.0)
+    warm["urgencies"] = {"high": _held(12.0)}
+    assert not decl.warm_start_met_rules(warm)
+    assert decl.warm_start_met_rules(_held(5.0))
