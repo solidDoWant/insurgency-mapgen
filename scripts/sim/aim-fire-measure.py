@@ -1,7 +1,6 @@
 """Measures how a checkpoint's fire in the aim exam is counted: per episode and per episode kind, the rounds
-fired, the rounds fired in sight, the rounds with the view inside the target's hit box at the end of the step
-(`aimexam.fire_offsets` at most 1, what `fire_on_target` counts), the rounds the simulator scored as hits, the
-rounds whose view was inside the hit box at the start of the step, and the exam's `hit_rate` and `fire_on_target`.
+fired, the rounds fired in sight, the rounds the simulator scored as hits, and the exam's `hit_rate` and
+`fire_on_target`.
 
 Usage: aim-fire-measure.py CONFIG_YAML CHECKPOINT [--seed N] [--episodes N] > measure.json
 Run it through `scripts/agents/run-capped.sh uv run --locked python scripts/sim/aim-fire-measure.py ...` on the
@@ -60,9 +59,6 @@ def main() -> None:
                     "rounds_fired": int(fired[:, e].sum()),
                     "rounds_in_sight_counted": int((fired & in_sight & counted)[:, e].sum()),
                     "attempts_in_fire_on_target": int(chosen[:, e].sum()),
-                    "attempts_with_offset_at_most_1": int(
-                        (aimexam.fire_offsets(jax.tree.map(lambda a, e=e: a[:, e : e + 1], trace)) <= 1.0).sum()
-                    ),
                     "sim_hits": int((hit & counted)[:, e].sum()),
                     "counted_steps": int(counted[:, e].sum()),
                 }

@@ -308,53 +308,44 @@ def test_the_lead_is_an_observation_and_the_shots_on_target_are_a_rule_within_no
 
 
 def _shots_trace(
-    offset_degrees: float, distance: float = 1000.0, *, fire: bool = True, in_sight: bool = True
+    hits: list[bool], *, fire: bool = True, in_sight: bool = True, counted: bool = True
 ) -> aimexam.ViewTrace:
-    """A bot at the origin facing a still target `distance` away; the view is `offset_degrees` off in yaw."""
-    steps = 6
-    target = np.zeros((steps, 1, 3))
-    target[:, 0, 0] = distance
+    """One episode with a step for each entry of `hits`: the simulator's decision for each shot."""
+    steps = len(hits)
     return aimexam.ViewTrace(
-        np.full((steps, 1), offset_degrees),
+        np.zeros((steps, 1)),
         np.zeros((steps, 1)),
         np.zeros((steps, 1, 3)),
-        target,
+        np.zeros((steps, 1, 3)),
         np.full((steps, 1), in_sight),
-        np.ones((steps, 1), dtype=bool),
+        np.full((steps, 1), counted),
         np.full((steps, 1), fire),
+        np.asarray(hits)[:, None],
     )
 
 
-def test_a_shot_offset_is_the_view_error_in_target_sizes_so_it_means_the_same_at_any_distance() -> None:
-    for distance in (250.0, 1000.0, 5000.0):
-        size = np.degrees(np.arctan2(aimexam.HIT_BOX_RADIUS, distance))
-        offsets = aimexam.fire_offsets(_shots_trace(0.5 * size, distance))
-        assert offsets.tolist() == pytest.approx([0.5] * 5)
-        assert aimexam.fire_on_target(_shots_trace(0.9 * size, distance)) == 1.0
-        assert aimexam.fire_on_target(_shots_trace(1.1 * size, distance)) == 0.0
-
-
-def test_the_same_view_error_is_on_target_near_and_off_target_far() -> None:
-    assert aimexam.fire_on_target(_shots_trace(2.0, 250.0)) == 1.0
-    assert aimexam.fire_on_target(_shots_trace(2.0, 3000.0)) == 0.0
-
-
-def test_the_aim_error_on_the_bullets_moves_a_shot_off_the_view() -> None:
-    size = float(np.degrees(np.arctan2(aimexam.HIT_BOX_RADIUS, 1000.0)))
-    steps = 6
-    # A view dead on the target, with an error of two hit boxes on the bullets: a miss. Its opposite cancels a
-    # view that is off by the same angle: a hit.
-    on_view = _shots_trace(0.0)._replace(error=np.tile([2.0 * size, 0.0], (steps, 1, 1)))
-    cancelled = _shots_trace(2.0 * size)._replace(error=np.tile([-2.0 * size, 0.0], (steps, 1, 1)))
-    assert aimexam.fire_on_target(on_view) == 0.0
-    assert aimexam.fire_on_target(cancelled) == 1.0
+def test_shots_on_target_are_the_share_of_counted_shots_the_simulator_scored_as_hits() -> None:
+    assert aimexam.fire_on_target(_shots_trace([True, False, False, False])) == 0.25
+    assert aimexam.fire_on_target(_shots_trace([True, True, True])) == 1.0
+    assert aimexam.fire_on_target(_shots_trace([False, False])) == 0.0
 
 
 def test_only_steps_with_the_trigger_held_and_the_target_in_sight_count_as_shots() -> None:
-    assert aimexam.fire_on_target(_shots_trace(0.0, fire=False)) is None
-    assert aimexam.fire_on_target(_shots_trace(0.0, in_sight=False)) is None
-    unrecorded = _shots_trace(0.0)._replace(fire=None)
-    assert aimexam.fire_on_target(unrecorded) is None
+    assert aimexam.fire_on_target(_shots_trace([True], fire=False)) is None
+    assert aimexam.fire_on_target(_shots_trace([True], in_sight=False)) is None
+    assert aimexam.fire_on_target(_shots_trace([True], counted=False)) is None
+    assert aimexam.fire_on_target(_shots_trace([True])._replace(fire=None)) is None
+    assert aimexam.fire_on_target(_shots_trace([True])._replace(hit=None)) is None
+
+
+def test_a_played_episode_counts_the_shots_the_simulator_scored_as_hits() -> None:
+    config = replace(_training(), batch=4)
+    kinds = jnp.full(4, aimexam.KINDS.index("moving"), jnp.int32)
+    played, trace = aimexam.rollout_with_views(jax.random.key(0), config, scripted_policy, kinds)
+    chosen = np.asarray(trace.fire) & np.asarray(played.info.in_sight) & np.asarray(played.info.counted)
+    sim_hits = np.asarray(played.info.hit) & np.asarray(played.info.counted) & np.asarray(trace.fire)
+    assert chosen.sum() > 0
+    assert aimexam.fire_on_target(trace) == pytest.approx(sim_hits[chosen].sum() / chosen.sum())
 
 
 @pytest.mark.xdist_group("aimexam_stage")

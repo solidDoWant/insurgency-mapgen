@@ -23,7 +23,7 @@ when all of these hold:
 - for every kind and setting, the mean path error is at most `PATH_MARGIN` units above the benchmark's.
 
 The lead is reported only and never decides the pass: bullets are hitscan, so no lead is needed, and the right
-aim is on the target. What matters is the aim offset at the moment of each shot (`fire_offsets`).
+aim is on the target. What matters is the aim offset at the moment of each shot (`fire_on_target`).
 
 The lead measure is the mean signed angle between the bot's view (yaw and pitch) and the line to the
 target's current position, taken along the direction the target moves across the bot's view. It uses only
@@ -47,7 +47,7 @@ from mapgen.analyze.output import dumps
 from mapgen.sim import level0env, ranges
 from mapgen.sim.curriculum import AIM_KINDS, LEVEL0_AIM, MOVEMENT_REWARD, STAGE_REWARD_TERMS
 from mapgen.sim.jaxguns import BODY_RADIUS
-from mapgen.sim.jaxmotor import IntentArrays, hit_box_offset
+from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import (
     MIN_SIGHT_SHARE,
     VERTICAL_GAP,
@@ -66,7 +66,7 @@ from mapgen.sim.settings import HUMAN_LIMITS_VERSION_OFFSET
 from mapgen.sim.target_styles import STYLES
 
 SCHEMA_NAME: Final = "aim_exam"
-SCHEMA_VERSION: Final = 6
+SCHEMA_VERSION: Final = 7
 RESULTS_NAME: Final = "aim_exam.json"
 KINDS: Final = AIM_KINDS
 EXAM_SEED: Final = 20262
@@ -271,12 +271,12 @@ class ViewTrace(NamedTuple):
     in_sight: Any  # the target's eye sees the bot's eye
     counted: Any  # the step began after the reaction time
     fire: Any = None  # the bot fired a round in this step (held the trigger, with no gun); None when not recorded
-    # steps x episodes x 2: the aim error that acts on the bullets and not on the view (a bot that turns its own
-    # view); zero for a bot whose view already carries it. None counts as zero.
-    error: Any = None
+    # The simulator's own decision for the step: the round fired was on target and the target was in sight. None
+    # when not recorded.
+    hit: Any = None
 
 
-def _view(state: Level0State, info: Any, fire: Any, steered: bool = False) -> ViewTrace:
+def _view(state: Level0State, info: Any, fire: Any) -> ViewTrace:
     motors = state.motors
     return ViewTrace(
         motors.yaw[:, 0],
@@ -286,7 +286,7 @@ def _view(state: Level0State, info: Any, fire: Any, steered: bool = False) -> Vi
         info.exposed,
         info.counted,
         fire,
-        motors.error[:, 0] if steered else jnp.zeros_like(motors.error[:, 0]),
+        info.hit,
     )
 
 
@@ -309,7 +309,7 @@ def rollout_with_views(
         # With a gun, a shot attempt is a round actually fired (the same `shots > 0` as the hit test); without
         # one, the held trigger.
         fired = action.fire if result.info.shots is None else result.info.shots > 0
-        views.append(_view(before, result.info, fired, action.view_change is not None))
+        views.append(_view(before, result.info, fired))
         observations.append(obs)
         actions.append(action)
         rewards.append(result.reward)
@@ -367,36 +367,17 @@ def lead_angle(trace: ViewTrace) -> float | None:
     return float(along.mean())
 
 
-def fire_offsets(trace: ViewTrace) -> np.ndarray[Any, Any]:
-    """The aim offset of every shot attempt, in target sizes: the angle between the bot's view and the line to the
-    target's hit box centre, divided by the angle that the hit box subtends at that distance.
-
-    Bullets are hitscan, so a shot is on target when the view, with the bot's aim error, is on the target at the
-    moment of the shot; there is no lead to add. The view and positions are those at the end of the step that
-    fired (the start of the next one). 1 is the edge of the hit box. A step counts when the bot held the trigger,
-    after its reaction time and with the target in sight, so the same shots count as for the hit rate in sight."""
-    if trace.fire is None:
-        return np.zeros(0)
-    bot, target = np.asarray(trace.bot, np.float64)[1:], np.asarray(trace.target, np.float64)[1:]
-    bearing = _bearing(bot, target)
-    error = np.zeros(bearing.shape) if trace.error is None else np.asarray(trace.error, np.float64)[1:]
-    off = np.asarray(
-        hit_box_offset(
-            _wrap(np.asarray(trace.yaw, np.float64)[1:] + error[..., 0] - bearing[..., 0]),
-            np.asarray(trace.pitch, np.float64)[1:] + error[..., 1] - bearing[..., 1],
-            np.linalg.norm(target - bot, axis=-1),
-        ),
-        np.float64,
-    )
-    chosen = np.asarray(trace.fire)[:-1] & np.asarray(trace.in_sight)[:-1] & np.asarray(trace.counted)[:-1]
-    return off[chosen]
-
-
 def fire_on_target(trace: ViewTrace) -> float | None:
-    """The share of shot attempts with the view inside the target's hit box (`fire_offsets` at most 1); None
-    when there is none."""
-    offsets = fire_offsets(trace)
-    return float((offsets <= 1.0).mean()) if offsets.size else None
+    """The share of shot attempts that the simulator scored as on target when they fired: of the steps where the
+    bot held the trigger, after its reaction time and with the target in sight, the steps with a hit. The
+    decision is the simulator's (the view before the step's recoil, the target's aim error and the bullets'
+    offset), so this cannot drift from it. None when there is no such step."""
+    if trace.fire is None or trace.hit is None:
+        return None
+    chosen = np.asarray(trace.fire) & np.asarray(trace.in_sight) & np.asarray(trace.counted)
+    if not chosen.any():
+        return None
+    return float(np.asarray(trace.hit)[chosen].mean())
 
 
 def aim_scores(played: Rollout, config: Level0Config) -> dict[str, float]:
@@ -653,7 +634,6 @@ __all__ = [
     "SCHEMA_VERSION",
     "ViewTrace",
     "aim_config",
-    "fire_offsets",
     "fire_on_target",
     "lead_angle",
     "rollout_with_views",
