@@ -221,6 +221,7 @@ def _progress(
             if best is None or URGENCIES_KEY not in best
             else {"urgency_margins": decl.urgency_margins(best, exams[0])}
         ),
+        "not_passed_reason": None if best is None else decl.not_passed_reason(best, exams[0]),
         "benchmark_flaws": [] if best is None else decl.benchmark_flaws(best),
         "capped": result.capped,
         "collapsed": result.collapsed,

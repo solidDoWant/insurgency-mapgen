@@ -458,6 +458,47 @@ class StageDeclaration:
         )
         return sign * (got - start) > band + PASS_TOLERANCE
 
+    def meets_rules(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> bool:
+        """Whether the exam meets every pass rule, at each urgency it was judged at, with none required unmeasured."""
+        margin = self.margin(exam, warm)
+        at_each = all(m is not None and m >= -PASS_TOLERANCE for m in self.urgency_margins(exam, warm).values())
+        return margin is not None and margin >= -PASS_TOLERANCE and at_each and not self.unmeasured_required(exam)
+
+    def warm_start_met_rules(self, warm: Mapping[str, Any] | None) -> bool:
+        """Whether the warm start itself meets every pass rule (it is judged against itself)."""
+        return warm is not None and self.meets_rules(warm, warm)
+
+    def held_level(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> bool:
+        """Whether the exam's main metric is no worse than the warm start's by more than the spread."""
+        if self.main_metric is None:
+            return True
+        metric = next(m for m in self.metrics if m.key == self.main_metric)
+        got = exam_score(exam, "holdout", "policy", metric.key)
+        start = exam_score(warm, "holdout", "policy", metric.key)
+        if got is None or start is None:
+            return False
+        sign = 1.0 if metric.better == "higher" else -1.0
+        band = max(
+            exam_score(exam, "holdout", "spread", metric.key) or 0.0,
+            exam_score(warm, "holdout", "spread", metric.key) or 0.0,
+        )
+        return sign * (got - start) >= -(band + PASS_TOLERANCE)
+
+    def learned_or_kept(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> bool:
+        """The stage's learning check: the main metric beats the warm start, or the warm start already met every
+        rule and the exam holds its level. Such a stage has nothing left to learn."""
+        return self.learned(exam, warm) or (self.warm_start_met_rules(warm) and self.held_level(exam, warm))
+
+    def not_passed_reason(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> str | None:
+        """Why an exam that meets every rule does not pass, or None when it passes or fails a rule."""
+        if not self.meets_rules(exam, warm):
+            return None
+        if self.learned_or_kept(exam, warm):
+            return None
+        if self.warm_start_met_rules(warm):
+            return f"meets every rule but {self.main_metric} fell below the warm start by more than the spread"
+        return f"meets every rule but {self.main_metric} did not beat the warm start by more than the spread"
+
     def urgency_margins(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> dict[str, float | None]:
         """The `margin` of the exam at each fixed urgency it was judged at (`mapgen.sim.urgencyexam`), by urgency."""
         judged: Mapping[str, Mapping[str, Any]] = exam.get("urgencies") or {}
@@ -475,7 +516,7 @@ class StageDeclaration:
             and margin >= -PASS_TOLERANCE
             and at_each
             and not self.unmeasured_required(exam)
-            and self.learned(exam, warm)
+            and self.learned_or_kept(exam, warm)
         )
 
     def rule_results(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> list[dict[str, Any]]:
