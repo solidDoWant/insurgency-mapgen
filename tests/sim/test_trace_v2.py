@@ -534,10 +534,16 @@ def test_cache_damage_reads_its_fields_a_null_or_missing_attacker_and_an_empty_w
     ]
 
 
-def test_the_old_cache_damaged_name_is_an_unknown_event_type() -> None:
+def test_cache_damaged_reads_with_the_values_of_cache_damage() -> None:
     doc = document()
-    next(e for e in doc["events"] if e["type"] == "cache_damage")["type"] = "cache_damaged"
-    assert "unknown event type" in refused(doc)
+    expected = [e for e in parse_trace(doc).events if e.type == "cache_damage"]
+    for event in doc["events"]:
+        if event["type"] == "cache_damage":
+            event["type"] = "cache_damaged"
+    events = parse_trace(doc).events
+    assert [e for e in events if e.type == "cache_damage"] == expected
+    assert len(expected) == 2
+    assert [e for e in events if e.type == "cache_damaged"] == []
 
 
 @pytest.mark.parametrize(
