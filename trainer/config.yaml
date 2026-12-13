@@ -58,7 +58,7 @@ reward_aim_shot: 0.003
 # The aim stage also charges each round that does not hit this share of the reward it now earns per round missed in
 # sight beyond the base cost, up to the cap, so firing at a visible target always pays and spraying gets dearer as
 # aim improves.
-reward_aim_miss_share: 0.25
+reward_aim_miss_share: 0.6
 reward_aim_miss_cap: 0.1
 reward_positional_shot: 0.003
 reward_bad_reload: 0.2

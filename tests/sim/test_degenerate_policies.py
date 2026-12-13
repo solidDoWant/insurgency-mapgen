@@ -321,22 +321,28 @@ def test_the_gate_config_file_keeps_the_scripted_policy_ahead_in_the_move_and_po
 
 
 AIM_WARM_START_SPREAD_FACTOR = 16.0
+# The tightest spread the scripted aim has: it hits about 15% of the rounds it fires in sight, the nearest this
+# policy gets to a trained learner (which hit 20-37%).
+AIM_TRAINED_SPREAD_FACTOR = 0.05
+TRAINED_HIT_SHARE = (0.1, 0.4)
 
 
 @functools.cache
-def _aim_at_warm_start() -> tuple[Level0Config, float]:
-    """The gate's aim stage with the target's health on and the aim spread pinned so the scripted aim hits 1-3% of
-    the rounds it fires in sight, and the miss cost the trainer charges at the skill it measures from that aim."""
+def _aim_at_warm_start(
+    factor: float = AIM_WARM_START_SPREAD_FACTOR, hit_share: tuple[float, float] = HIT_SHARE
+) -> tuple[Level0Config, float]:
+    """The gate's aim stage with the target's health on and the aim spread pinned so the scripted aim hits
+    `hit_share` of the rounds it fires in sight, and the miss cost the trainer charges at the skill it measures
+    from that aim."""
     gate = _gate_config()
     config = _pinned_spread(
-        replace(exam_config(AimEnvironment(gate).train_config, "low", BATCH), target_health=True),
-        AIM_WARM_START_SPREAD_FACTOR,
+        replace(exam_config(AimEnvironment(gate).train_config, "low", BATCH), target_health=True), factor
     )
     played = STAGES["aim"].play(jax.random.key(7), config, STAGES["aim"].scripted)
     paid, missed = np.asarray(_aim_stats(played.info)).sum(axis=(0, 1))
     fired_in_sight = float(np.asarray(played.info.fired * played.info.hit_sight).sum())
     share = float(np.asarray(played.info.hit).sum()) / fired_in_sight
-    assert HIT_SHARE[0] <= share <= HIT_SHARE[1], f"the scripted aim hits {share:.3f} of the rounds fired in sight"
+    assert hit_share[0] <= share <= hit_share[1], f"the scripted aim hits {share:.3f} of the rounds fired in sight"
     skill = next_skill(jnp.float32(-1.0), paid, missed, AIM_SKILL_SMOOTHING)  # the first batch's estimate, whole
     cost = float(
         skill_scaled_miss_cost(skill, gate.reward_aim_miss_share, gate.reward_aim_miss_cap, gate.reward_aim_shot)
@@ -353,6 +359,25 @@ def test_the_gate_config_file_keeps_the_scripted_aim_ahead_at_the_warm_start_ski
     config, _ = _aim_at_warm_start()
     stage = STAGES["aim"]
     assert _returns(config, stage, stage.scripted) > _returns(config, stage, stage.degenerate[name]) + MARGIN
+
+
+def test_the_gate_config_file_makes_each_extra_round_of_a_spray_cost_a_share_of_the_skill() -> None:
+    """At a trained learner's hit share, a policy that aims like the scripted one but holds the trigger fires
+    many more rounds. Each of those extra rounds must cost the return at least a fifth of the reward paid per
+    round missed in sight; at a smaller share the spray still came out only slightly behind and the learner kept
+    it."""
+    config, skill = _aim_at_warm_start(AIM_TRAINED_SPREAD_FACTOR, TRAINED_HIT_SHARE)
+    stage = STAGES["aim"]
+    key = jax.random.key(7)
+    played = {
+        name: stage.play(key, config, policy)
+        for name, policy in (("scripted", stage.scripted), ("spray", stage.degenerate["fire continuously"]))
+    }
+    rounds = {name: float(np.asarray(p.info.fired).sum()) / BATCH for name, p in played.items()}
+    returns = {name: float(np.mean(np.asarray(p.rewards).sum(axis=0))) for name, p in played.items()}
+    extra_rounds = rounds["spray"] - rounds["scripted"]
+    assert extra_rounds > 10  # the spray really does fire far more
+    assert (returns["scripted"] - returns["spray"]) / extra_rounds >= 0.2 * skill
 
 
 def test_the_gate_config_file_keeps_the_scripted_walker_ahead_of_standing_still(tmp_path: Path) -> None:
