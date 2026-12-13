@@ -251,6 +251,13 @@ def test_a_round_whose_worker_died_twice_is_rejected_and_later_rounds_convert(bu
     assert marker["error"] == "worker died converting it"
     assert not set(parquet_keys("good")) & set(bucket.list_keys(""))
     assert (found.ingested, found.rejected) == (0, 2)
+    assert json.loads(bucket.read("v2/2026/12/04/inprogress/good.json"))["starts"] == 0
+
+
+def test_an_unreadable_marker_does_not_block_the_pass(bucket: DirectoryStore) -> None:
+    bucket.write("v2/2026/12/04/inprogress/good.json", b"not json")
+    ingest_pass(bucket, PREFIX, "reader-1")
+    assert set(parquet_keys("good")) <= set(bucket.list_keys(""))
 
 
 def test_a_round_started_once_without_finishing_is_tried_again(bucket: DirectoryStore) -> None:

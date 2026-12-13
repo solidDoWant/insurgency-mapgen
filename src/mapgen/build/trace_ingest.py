@@ -241,6 +241,14 @@ def _reject(store: ObjectStore, item: Round, reader: str, error: str) -> None:
     store.write(item.rejected_key, _dump({"error": error[:MAX_ERROR_CHARS], "reader": reader}))
 
 
+def _starts(store: ObjectStore, key: str) -> int:
+    """The start count of a round's marker; an unreadable marker counts as no start, so it cannot block the pass."""
+    try:
+        return int(json.loads(store.read(key))["starts"])
+    except (ValueError, KeyError, TypeError):
+        return 0
+
+
 def ingest_pass(store: ObjectStore, prefix: str, reader: str, progress: Callable[[], None] | None = None) -> Counts:
     """One pass: tries every new round and every round an older reader left pending; the counts afterwards.
 
@@ -259,9 +267,11 @@ def ingest_pass(store: ObjectStore, prefix: str, reader: str, progress: Callable
     for item in todo:
         if progress is not None:
             progress()
-        starts = json.loads(store.read(item.inprogress_key))["starts"] if item.inprogress_key in present else 0
+        starts = _starts(store, item.inprogress_key) if item.inprogress_key in present else 0
         if starts >= MAX_STARTS:
             _reject(store, item, reader, "worker died converting it")
+            # The ingest cannot delete; a zero count lets the round run again once rejected/ is cleared.
+            store.write(item.inprogress_key, _dump({"starts": 0}))
             continue
         store.write(item.inprogress_key, _dump({"starts": starts + 1}))
         try:

@@ -20,7 +20,7 @@ When a worker starts with `MAPGEN_TRACE_BUCKET` set, it creates the Temporal sch
 
 A pass converts one round at a time, smallest first. The worker sends a heartbeat every 15 seconds, also while a round converts. If a worker pod dies, the pass fails after 2 minutes without a heartbeat and the next run starts. A pass whose activity ended stops before its next round.
 
-Before a round converts, the worker writes `inprogress/<round>.json` with the number of starts. A round that was started twice and never finished killed its worker twice (for example the kernel killed it for memory). The next pass writes it to `rejected/` with the reason `worker died converting it` and goes on. A round that runs out of memory or fails in an unexpected way is also written to `rejected/` with the error.
+Before a round converts, the worker writes `inprogress/<round>.json` with the number of starts. A round that was started twice and never finished killed its worker twice (for example the kernel killed it for memory). The next pass writes it to `rejected/` with the reason `worker died converting it` and goes on. The ingest has no delete rights, so the markers stay in the bucket (a few bytes each); a finished or rejected round's marker holds a count of zero. A round that runs out of memory or fails in an unexpected way is also written to `rejected/` with the error.
 
 ## Metrics and status
 
