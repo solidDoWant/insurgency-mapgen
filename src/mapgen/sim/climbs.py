@@ -68,8 +68,11 @@ def apply_climbs(sim: SimMap, features: ClimbFeatures, movement: Movement = "hum
     added = tuple(e for e in sim.climb_edges if (features.ladders if e.kind == "ladder" else features.surfaces))
     edges = tuple(e for e in sim.edges + added if movement == "human" or e.stock_bots)
     index = {a.id: i for i, a in enumerate(sim.areas)}
-    # Each surface area copies the sight of the area its jump edge starts from.
-    starts = {e.target: e.source for e in sim.climb_edges if e.kind == "jump"}
+    # Each surface area copies the sight of its first entry, the area its place and light come from.
+    starts: dict[int, int] = {}
+    for e in sim.climb_edges:
+        if e.kind == "jump":
+            starts.setdefault(e.target, e.source)
     sources = np.array([*range(len(sim.areas)), *(index[starts[a.id]] for a in new_areas)], dtype=np.int64)
     return replace(
         sim,

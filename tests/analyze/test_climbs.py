@@ -164,3 +164,33 @@ def test_outside_test_asks_for_points_one_hull_height_above_the_top() -> None:
 
     reachable_surfaces(collision(box((110, 20, 0), (150, 60, 40))), NAV, (), outside)
     assert set(seen) == {112.0}
+
+
+def _l_shaped_top() -> CollisionMesh:
+    """One flat patch at z 40: an arm x 110..590, y 20..60 and a leg x 110..150, y 60..300."""
+    corners = [(110, 20), (590, 20), (590, 60), (150, 60), (150, 300), (110, 300)]
+    vertices = np.array([(x, y, 40.0) for x, y in corners])
+    # The L is star-shaped from its first corner, so a fan from it covers the L exactly.
+    faces = np.array([[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 5]])
+    return CollisionMesh(vertices, faces)
+
+
+def test_hurt_volume_over_the_notch_of_an_l_shaped_top_does_not_drop_it() -> None:
+    top = _l_shaped_top()
+    over_notch = [((160.0, 70.0, 30.0), (600.0, 310.0, 60.0))]
+    assert len(reachable_surfaces(top, NAV, over_notch)) == 1
+    # A volume over the arm's own faces still drops it.
+    assert reachable_surfaces(top, NAV, [((100.0, 0.0, 30.0), (600.0, 310.0, 60.0))]) == []
+
+
+def test_outside_test_is_asked_only_about_points_on_the_faces_of_an_l_shaped_top() -> None:
+    top = _l_shaped_top()
+    seen: list[tuple[float, float]] = []
+
+    def outside(pts: np.ndarray) -> np.ndarray:
+        seen.extend((float(x), float(y)) for x, y, _ in pts)
+        return np.zeros(len(pts), dtype=bool)
+
+    reachable_surfaces(top, NAV, (), outside)
+    assert seen
+    assert all(y <= 60.0 or x <= 150.0 for x, y in seen)

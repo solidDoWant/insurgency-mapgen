@@ -105,8 +105,8 @@ def match_nav_ladders(ladders: list[dict[str, Any]], nav: NavMesh) -> None:
         ladder["joined_by_nav"] = bool(found)
 
 
-def _patches(mesh: CollisionMesh) -> list[tuple[NDArray[np.float64], float]]:
-    """Each flat upward patch of the mesh as its vertices and its area."""
+def _patches(mesh: CollisionMesh) -> list[tuple[NDArray[np.float64], float, NDArray[np.float64]]]:
+    """Each flat upward patch of the mesh as its vertices, its area and its triangles (an array of shape (n, 3, 3))."""
     if len(mesh.faces) == 0:
         return []
     tri = mesh.vertices[mesh.faces]
@@ -119,19 +119,41 @@ def _patches(mesh: CollisionMesh) -> list[tuple[NDArray[np.float64], float]]:
     grouped: list[list[int]] = [list(map(int, g)) for g in flat.facets]
     seen = {f for g in grouped for f in g}
     grouped += [[f] for f in range(len(flat.faces)) if f not in seen]
-    return [(flat.vertices[np.unique(flat.faces[g])], float(flat.area_faces[g].sum())) for g in grouped]
+    return [
+        (flat.vertices[np.unique(flat.faces[g])], float(flat.area_faces[g].sum()), flat.vertices[flat.faces[g]])
+        for g in grouped
+    ]
 
 
 Candidate = tuple[float, float, float, float, float, tuple[tuple[int, float], ...]]
 
 
-def _standing_points(x0: float, y0: float, x1: float, y1: float, z: float) -> NDArray[np.float64]:
-    """A grid of SAMPLE_GRID x SAMPLE_GRID points on a top, a hull half-width in from its edges."""
+def _on_triangles(xy: NDArray[np.float64], triangles: NDArray[np.float64]) -> NDArray[np.bool_]:
+    """Which of the points (n, 2) lie inside or on one of the triangles (m, 3, 3), seen from above."""
+    a, b, c = (triangles[None, :, i, :2] for i in range(3))
+    p = xy[:, None, :]
+
+    def side(u: NDArray[np.float64], v: NDArray[np.float64]) -> NDArray[np.float64]:
+        return (v[..., 0] - u[..., 0]) * (p[..., 1] - u[..., 1]) - (v[..., 1] - u[..., 1]) * (p[..., 0] - u[..., 0])
+
+    d1, d2, d3 = side(a, b), side(b, c), side(c, a)
+    eps = 1e-9
+    inside = ((d1 >= -eps) & (d2 >= -eps) & (d3 >= -eps)) | ((d1 <= eps) & (d2 <= eps) & (d3 <= eps))
+    return np.asarray(inside.any(axis=1))
+
+
+def _standing_points(
+    x0: float, y0: float, x1: float, y1: float, z: float, *, triangles: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """The points of a SAMPLE_GRID x SAMPLE_GRID grid over a top's box, a hull half-width in from its edges, that
+    lie on the top's faces: a patch that is not a rectangle (an L shape) has no floor over its notch."""
     inset = HULL_WIDTH / 2
     xs = np.linspace(x0 + inset, x1 - inset, SAMPLE_GRID)
     ys = np.linspace(y0 + inset, y1 - inset, SAMPLE_GRID)
     gx, gy = np.meshgrid(xs, ys)
-    return np.stack([gx.ravel(), gy.ravel(), np.full(gx.size, z)], axis=1)
+    points = np.stack([gx.ravel(), gy.ravel(), np.full(gx.size, z)], axis=1)
+    on_faces = _on_triangles(points[:, :2], triangles)
+    return points[on_faces] if on_faces.any() else points
 
 
 def _hurt_share(points: NDArray[np.float64], boxes: Sequence[tuple[Vec3, Vec3]]) -> float:
@@ -221,7 +243,7 @@ def reachable_surfaces(
     play_floor = float(az.min()) - OUTSIDE_DEPTH
 
     candidates: list[Candidate] = []
-    for pts, patch_area in _patches(mesh):
+    for pts, patch_area, triangles in _patches(mesh):
         x0, y0 = float(pts[:, 0].min()), float(pts[:, 1].min())
         x1, y1 = float(pts[:, 0].max()), float(pts[:, 1].max())
         if x1 - x0 < HULL_WIDTH or y1 - y0 < HULL_WIDTH:
@@ -232,7 +254,7 @@ def reachable_surfaces(
             continue
         if not (play_x0 <= cx <= play_x1 and play_y0 <= cy <= play_y1) or z < play_floor:
             continue
-        samples = _standing_points(x0, y0, x1, y1, z)
+        samples = _standing_points(x0, y0, x1, y1, z, triangles=triangles)
         if _hurt_share(samples, hurt_boxes) > 0.5:
             continue
         if outside is not None and outside(samples + np.array([0.0, 0.0, HULL_HEIGHT])).mean() > 0.5:

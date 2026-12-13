@@ -520,8 +520,8 @@ def ladder_brush_boxes(bsp: BSP) -> list[tuple[tuple[float, float, float], tuple
 
 # Trigger classes that kill a player or move one out of play.
 HURT_TRIGGER_CLASSES = frozenset({"trigger_hurt", "trigger_teleport"})
-# A ``trigger_hurt`` whose damage is at least this kills a full-health player in one hit; weaker ones (fire, gas)
-# can be crossed.
+# A ``trigger_hurt`` deals its damage per second, in a tick every half second. At least this much kills a
+# full-health player within a second of contact, which is too fast to cross; weaker ones (fire, gas) can be crossed.
 LETHAL_DAMAGE = 100.0
 
 

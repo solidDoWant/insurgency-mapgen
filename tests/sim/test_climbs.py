@@ -177,3 +177,17 @@ def test_crossing_a_large_climb_surface_takes_longer_than_a_small_one() -> None:
     small = _crossing_seconds(box((110, 20, 0), (150, 60, 40)))
     large = _crossing_seconds(box((110, 20, 0), (590, 60, 40)))
     assert large > small + 0.5
+
+
+def test_surface_with_several_entries_sees_what_its_first_entry_sees() -> None:
+    surface = {
+        "position": [130.0, 40.0, 40.0],
+        "size": [40.0, 40.0],
+        "height": 40.0,
+        "nav_area": 1,
+        "entries": [{"nav_area": 1, "height": 40.0}, {"nav_area": 2, "height": 40.0}],
+    }
+    sim = apply_climbs(with_climbs(_plain(), [], [surface]), ClimbFeatures(surfaces=True))
+    (new,) = sim.areas[len(ROOMS) :]
+    assert sim.visible_from(new.id) == sim.visible_from(1) == (2, 3)
+    assert sim.visible_from(new.id) != sim.visible_from(2)
