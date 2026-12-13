@@ -59,7 +59,6 @@ from mapgen.sim.intent import PEEK, STRAFE_SHOOT, Intent
 from mapgen.sim.kinematics import FIRE_CONE, SPRINT_SHARE
 from mapgen.sim.limits import AIM_ERROR_DEG, MAX_SPEED, MIN_REACTION, TURN_RATE, aim_spread_at
 from mapgen.sim.policy import Contact, Observation, Vec3
-from mapgen.sim.settings import Level0Knobs
 
 # A wished move whose read speed stays below this many units per second for STUCK_SECONDS is stuck.
 STUCK_SPEED = 20.0
@@ -135,12 +134,6 @@ class AimKnobs:
     tracking_lag: float = TRACKING_LAG
     turn_rate: float = TURN_RATE
     decision_noise: float = 0.0
-
-    @classmethod
-    def measured(cls) -> AimKnobs:
-        """The knobs with the aim spread and the turn rate that human traces measured (`Level0Knobs.measured`)."""
-        measured = Level0Knobs.measured()
-        return cls(aim_spread=measured.aim_spread, turn_rate=measured.turn_rate)
 
     def to_dict(self) -> dict[str, float]:
         return asdict(self)

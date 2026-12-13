@@ -15,6 +15,7 @@ them in one place.
 from __future__ import annotations
 
 import math
+import os
 import random
 from dataclasses import dataclass, fields, replace
 from typing import Final
@@ -240,8 +241,10 @@ class HealthNoise:
                 raise SettingsError(f"{name} must be a finite number of at least 0, not {value!r}")
 
 
-# The aim spread and the turn rate that human traces measured (`mapgen trace measure`, 752 rounds). Used
-# only where a caller asks for `Level0Knobs.measured()`; the defaults stay the interim values.
+# The aim spread and the turn rate that human traces measured (`mapgen trace measure`, 752 rounds).
+# PROVISIONAL: the weapon classes and the per-round sample counts of that measurement are not yet checked
+# against a rerun, so these two values may change.
+# They are the defaults of `Level0Knobs` only when `MAPGEN_HUMAN_LIMITS=1`; otherwise the interim values stay.
 # `MEASURED_TURN_RATE` is the 99th percentile of the faster view axis of people (579.2 degrees per second),
 # rounded: `turn_rate` is a cap, so it is compared with an upper percentile. `MEASURED_AIM_SPREAD` is the
 # per-axis standard deviation (degrees) whose error has the measured median at a hit within 500 units
@@ -250,6 +253,12 @@ class HealthNoise:
 # is 14.8 degrees).
 MEASURED_TURN_RATE: Final = 580.0
 MEASURED_AIM_SPREAD: Final = 4.3
+# True when the simulator and the puppets use the measured limits. One source for both: the simulator's
+# limits (`mapgen.sim.limits`) and the puppets' `AimKnobs` read `Level0Knobs`, which reads this.
+HUMAN_LIMITS: Final = os.environ.get("MAPGEN_HUMAN_LIMITS") == "1"
+# Added to the version of every exam document, so runs and exams made with the measured limits never mix
+# with the others.
+HUMAN_LIMITS_VERSION_OFFSET: Final = 1000 if HUMAN_LIMITS else 0
 
 
 @dataclass(frozen=True)
@@ -262,11 +271,11 @@ class Level0Knobs:
     # Seconds from a new aim target to the first turn toward it.
     reaction_time: float = EngagementParams().reaction_time
     # Standard deviation, in degrees, of the error drawn for every new aim target.
-    aim_spread: float = 1.5
+    aim_spread: float = MEASURED_AIM_SPREAD if HUMAN_LIMITS else 1.5
     # Seconds: the agent aims at where the target was this long ago.
     tracking_lag: float = 0.1
     # Degrees per second the view turns at most.
-    turn_rate: float = 360.0
+    turn_rate: float = MEASURED_TURN_RATE if HUMAN_LIMITS else 360.0
 
     def __post_init__(self) -> None:
         for name in ("reaction_time", "aim_spread", "tracking_lag"):
@@ -275,14 +284,6 @@ class Level0Knobs:
                 raise SettingsError(f"{name} must be a finite number of at least 0, not {value!r}")
         if not (math.isfinite(self.turn_rate) and self.turn_rate > 0.0):
             raise SettingsError(f"turn_rate must be a finite number above 0, not {self.turn_rate!r}")
-
-    @classmethod
-    def measured(cls) -> Level0Knobs:
-        """The knobs with the aim spread and the turn rate that human traces measured.
-
-        The reaction time and the tracking lag are not measured yet and keep their interim values.
-        """
-        return cls(aim_spread=MEASURED_AIM_SPREAD, turn_rate=MEASURED_TURN_RATE)
 
     def as_dict(self) -> dict[str, float]:
         """The knobs by name, for the JSON outputs."""

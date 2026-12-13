@@ -137,6 +137,7 @@ from mapgen.sim.regions import (
     Region,
     shared_sources,
 )
+from mapgen.sim.settings import HUMAN_LIMITS_VERSION_OFFSET
 from mapgen.sim.walls import outside_areas, wall_slices
 
 CHECKPOINT_DIR: Final = "checkpoints"
@@ -1939,7 +1940,7 @@ class Trainer:
         return [e for e in document["exams"] if e["step"] <= step]
 
     def _write_exams(self, exams: list[dict[str, Any]]) -> None:
-        document = {"schema": EXAMS_SCHEMA, "version": EXAMS_VERSION, "exams": exams}
+        document = {"schema": EXAMS_SCHEMA, "version": EXAMS_VERSION + HUMAN_LIMITS_VERSION_OFFSET, "exams": exams}
         write_bytes_atomic(self.run_dir / EXAMS_NAME, dumps(document))
 
     def _play(self, policy: level0env.Policy, holdout: bool) -> level0env.Rollout:
