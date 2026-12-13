@@ -22,6 +22,8 @@ LEGEND: Final = {
     "thr": "Pass threshold",
     "health": "Health",
     "ammo": "Magazine ammo",
+    "ours": "Learner's damage",
+    "theirs": "Opponents' damage",
 }
 DEFAULT_LABELS: Final = frozenset({"scripted benchmark", "warm start", "pass threshold"})
 
