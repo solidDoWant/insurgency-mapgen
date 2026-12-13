@@ -138,6 +138,7 @@ from mapgen.sim.inferlinks import inference_enabled
 from mapgen.sim.map import SIM_CACHE_ENV, SimMap, SimMapError, build_sim_map, read_sim_map, sim_cache_dir, write_sim_map
 from mapgen.sim.screen import SCREEN_ROUNDS, ScreenError, SimScreen, read_thresholds, thresholds_from_corpus
 from mapgen.sim.trace import TraceError, convert_trace
+from mapgen.sim.tracereport import write_report as write_trace_report
 from mapgen.sim.workload import WorkloadError, objective_scenario
 from mapgen.sim.xlaflags import command_buffer_line, set_command_buffers, set_parallel_codegen
 from mapgen.spec import findings_document, lint_file, lint_text, parse_spec, render_findings
@@ -2625,6 +2626,26 @@ def _trace_convert(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _trace_report(arguments: argparse.Namespace) -> int:
+    compare: dict[str, Path] = {}
+    for item in arguments.compare:
+        label, _, folder = item.partition("=")
+        if not label or not folder or label in {"human", "bots"}:
+            print(
+                f"mapgen: --compare needs LABEL=FOLDER with a label other than human or bots, not {item!r}",
+                file=sys.stderr,
+            )
+            return 2
+        compare[label] = Path(folder)
+    try:
+        report = write_trace_report(arguments.folder, compare, arguments.out)
+    except OSError as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    print(f"{len(report['maps'])} maps written to {arguments.out}")  # type: ignore[arg-type]
+    return 0
+
+
 def _trace_ingest_status(arguments: argparse.Namespace) -> int:
     environ = dict(os.environ)
     try:
@@ -2657,6 +2678,25 @@ def _add_trace_parser(commands: "argparse._SubParsersAction[argparse.ArgumentPar
     convert.add_argument("source", type=Path, help="the trace, <round>.trace.json.gz")
     convert.add_argument("out", type=Path, help="the shared prefix of the three Parquet files")
     convert.set_defaults(handler=_trace_convert)
+    report = trace_commands.add_parser(
+        "report",
+        help="report how players behave, next to bots and simulator runs",
+        description=(
+            "Read the version 2 traces in FOLDER (a Parquet copy is used when there is one, else the JSON) and "
+            "write trace-report.json and trace-report.html: occupancy, lifetimes, engagements and movement "
+            "for the human and bot players of each map, with sample counts and 95% bands."
+        ),
+    )
+    report.add_argument("folder", type=Path, help="the folder of traces")
+    report.add_argument("--out", type=Path, required=True, help="the folder to write the report to")
+    report.add_argument(
+        "--compare",
+        action="append",
+        default=[],
+        metavar="LABEL=FOLDER",
+        help="more traces (simulator or trained-bot runs in the same format) to put next to the human ones",
+    )
+    report.set_defaults(handler=_trace_report)
     status = trace_commands.add_parser(
         "ingest-status",
         help="count the traces the build service ingested, left pending or rejected",
