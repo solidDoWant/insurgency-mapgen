@@ -153,7 +153,8 @@ def play_pairs(  # noqa: PLR0917
     tables_for: TablesFor = _no_tables,
 ) -> list[Pair]:
     """`setups` setups of the learner against `other` with every bot in `kit`; setup `g` is on region `g` modulo the
-    number of regions. Each setup is played with the seats both ways, `replicates` times with the same starts and a different play seed."""
+    number of regions. Each setup is played with the seats both ways, `replicates` times with the same starts and a
+    different play seed."""
     config = replace(config, kit=kit)
     learners, opponents = config.team_sizes()
     pairs = []
