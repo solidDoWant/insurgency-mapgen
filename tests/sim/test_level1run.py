@@ -20,7 +20,7 @@ from mapgen.report import dashboard, site
 from mapgen.sim import explosives, heartbeat, level1run, level1trainer
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.explosive_use import ExplosiveFeatures
-from mapgen.sim.league import WARM_START_NAME, LeagueConfig
+from mapgen.sim.league import LeagueConfig
 from mapgen.sim.level1env import Level1Config
 from mapgen.sim.level1trainer import RESUME_FILE, Level1TrainConfig, train
 from mapgen.sim.map import SimMap
@@ -275,7 +275,12 @@ def test_the_dashboard_of_a_level1_run_shows_its_metric_curves_and_league(tmp_pa
     summary = site.build_pages(site._load(run, tmp_path / "site"))
     stage_page = summary[f"stage-{site.slug(LEVEL1_1V1.name)}.html"]
     assert "Does the league cycle?" in stage_page
-    assert WARM_START_NAME in stage_page
+    # The opponents are drawn per episode, so which pool members a short run played is not fixed: the page lists
+    # those the run recorded.
+    played = {m for row in json.loads((run / "exams" / "league.json").read_text())["history"] for m in row["win_rate"]}
+    assert played
+    for member in played:
+        assert f"<th>{member}</th>" in stage_page
 
 
 def test_the_live_stage_list_shows_what_a_real_level1_run_does(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

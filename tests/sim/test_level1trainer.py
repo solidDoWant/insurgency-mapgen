@@ -313,7 +313,7 @@ def test_padding_rows_change_neither_the_loss_nor_the_gradients() -> None:
     outs = []
     for batch in (raw, _pad(raw, 64)):
         assert batch.valid.shape[0] == (10 if batch is raw else 64)
-        jb = Batch(*(jnp.asarray(x) for x in batch))
+        jb = Batch(*(None if x is None else jnp.asarray(x) for x in batch))
         _, _, logged = _update(trainer.net, _ppo_loss, optimizer, CONFIG, params, optimizer.init(params), jb)
         outs.append(logged)
     for key in ("loss", "grad_norm", "policy_loss", "value_loss", "entropy"):
