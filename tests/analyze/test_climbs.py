@@ -92,3 +92,24 @@ def test_ladder_is_joined_when_a_nav_ladder_ends_at_it() -> None:
 
 def nav_with(*ladders: NavLadder) -> NavMesh:
     return replace(mesh(area(1, 0.0)), ladders=tuple(ladders))
+
+
+def _with_clip(solid: tuple[trimesh.Trimesh, ...], clip: tuple[trimesh.Trimesh, ...]) -> CollisionMesh:
+    boxes = (*solid, *clip)
+    marks = np.concatenate(
+        [np.zeros(len(b.faces), dtype=bool) for b in solid] + [np.ones(len(b.faces), dtype=bool) for b in clip]
+    )
+    return CollisionMesh(np.concatenate([b.vertices for b in boxes]), _faces(boxes), clip_faces=marks)
+
+
+def test_top_under_player_clip_is_not_listed() -> None:
+    ledge = box((110, 20, 0), (150, 60, 40))
+    roof_clip = box((100, 0, 60), (200, 100, 70))
+    assert len(reachable_surfaces(_with_clip((ledge,), ()), NAV)) == 1
+    assert reachable_surfaces(_with_clip((ledge,), (roof_clip,)), NAV) == []
+
+
+def test_top_behind_a_player_clip_wall_is_not_listed() -> None:
+    ledge = box((110, 20, 0), (150, 60, 40))
+    wall_clip = box((102, 0, 0), (108, 100, 120))
+    assert reachable_surfaces(_with_clip((ledge,), (wall_clip,)), NAV) == []
