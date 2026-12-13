@@ -8,7 +8,14 @@ from dataclasses import replace
 import numpy as np
 import trimesh
 
-from mapgen.analyze.climbs import describe_ladder, match_nav_ladders, reachable_surfaces
+from mapgen.analyze.climbs import (
+    MAX_SAMPLES,
+    SAMPLE_SPACING,
+    _standing_points,
+    describe_ladder,
+    match_nav_ladders,
+    reachable_surfaces,
+)
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.nav import NavLadder, NavMesh
 from tests.analyze.test_doors import area, mesh
@@ -215,8 +222,6 @@ def _with_extra(mesh_: CollisionMesh, extra: trimesh.Trimesh) -> CollisionMesh:
 
 
 def test_long_top_has_standing_points_closer_than_the_spacing_and_never_more_than_the_cap() -> None:
-    from mapgen.analyze.climbs import MAX_SAMPLES, SAMPLE_SPACING, _standing_points
-
     tri = np.array(
         [[(0, 0, 40), (4000, 0, 40), (4000, 4000, 40)], [(0, 0, 40), (4000, 4000, 40), (0, 4000, 40)]], float
     )
@@ -229,8 +234,6 @@ def test_long_top_has_standing_points_closer_than_the_spacing_and_never_more_tha
 
 
 def test_thin_diagonal_top_with_no_grid_point_on_it_gets_its_face_centroids() -> None:
-    from mapgen.analyze.climbs import _standing_points
-
     tri = np.array([[(100, 300, 40), (900, 720, 40), (900, 724, 40)]], float)
     points = _standing_points(100, 300, 900, 724, 40.0, triangles=tri)
     assert points.tolist() == [[1900 / 3, 1744 / 3, 40.0]]

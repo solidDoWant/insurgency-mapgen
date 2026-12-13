@@ -15,7 +15,8 @@ trimesh. A patch is listed when all of these hold:
 - no nav area already covers its centre at about its height;
 - its centre lies inside the nav's footprint (plus ``PLAY_MARGIN``) and not more than ``OUTSIDE_DEPTH`` below the
   lowest nav area;
-- most of the standing points on its faces (at most `SAMPLE_SPACING` apart) are not covered by the hull touching a lethal kill or teleport volume
+- most of the standing points on its faces (at most `SAMPLE_SPACING` apart) are not covered by the hull touching a
+  lethal kill or teleport volume
   (``hurt_boxes``), and most of the points one hull height above it are not outside the BSP's playable world
   (``outside``: a leaf with no cluster or a solid leaf);
 - no player clip stands over it, or between it and the nav area (the mesh must hold the player clip faces, as
