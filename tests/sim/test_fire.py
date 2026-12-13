@@ -190,3 +190,70 @@ def test_a_throw_at_the_nearest_enemy_lights_the_fire_in_its_area() -> None:
     batch.step()
     assert _health(batch)[1] < 100.0, "the enemy in area 6 burns"
     assert int(np.asarray(batch.state["fire_area"])[0, 0, 0]) == int(np.asarray(batch.state["area_index"])[0, 1])
+
+
+def _light(batch: Any, place: int, centre: Any) -> None:
+    """Start a fire at `place` of the command slot's ring, on the floor of the defender, now."""
+    import jax.numpy as jnp  # noqa: PLC0415
+
+    from mapgen.sim.explosive_use import FIRE  # noqa: PLC0415
+
+    state = batch.state
+    start, area, centre_all = (np.asarray(state[k]).copy() for k in ("fire_start", "fire_area", "fire_center"))
+    start[0, 0, place] = 0
+    area[0, 0, place] = np.asarray(state["area_index"])[0, 1]
+    centre_all[0, 0, place] = centre
+    state["fire_start"], state["fire_area"], state["fire_center"] = (
+        jnp.asarray(start),
+        jnp.asarray(area),
+        jnp.asarray(centre_all),
+    )
+    kind = np.asarray(state["fire_kind"]).copy()
+    kind[0, 0, place] = FIRE
+    state["fire_kind"] = jnp.asarray(kind)
+
+
+def test_a_victim_burning_only_in_the_second_fire_of_a_slot_is_hit_from_that_fire() -> None:
+    values = FireValues(radius=240.0, damage_per_second=30.0, lifetime=2.0, start_radius=240.0, spread_seconds=0.1)
+    # An incendiary is still in its fuse, so the only fires are the two lit by hand.
+    command = ExplosiveCommand(0, 1, 0, "incendiary", 6)
+    batch, _ = _batch(
+        "jax", corridor_map(), (1, 6), [{"incendiary": 1}, {}], [command], features=FIRE_ON, fire_values=values
+    )
+    victim = np.asarray(batch.state["positions"])[0, 1]
+    _light(batch, 0, np.asarray(batch.state["positions"])[0, 0])
+    second = victim + np.array([20.0, 0.0, 0.0], np.float32)
+    _light(batch, 1, second)
+    batch.step()
+    assert _health(batch)[1] < 100.0
+    assert np.asarray(batch.state["blast_from"])[0, 1].tolist() == pytest.approx(second.tolist())
+
+
+def test_a_throw_at_the_nearest_enemy_fixes_its_area_when_it_is_due() -> None:
+    command = ExplosiveCommand(0, 1, 0, "incendiary", NEAREST_ENEMY)
+    batch, hook = _batch(
+        "jax", corridor_map(), (1, 6), [{"incendiary": 1}, {}], [command], features=FIRE_ON, fire_values=VALUES
+    )
+    own = batch.hook_state[batch.hooks.index(hook)]
+    assert own is not None
+    assert int(np.asarray(own["command_target"])[0, 0]) < 0, "not fixed before it is due"
+    for _ in range(3):
+        batch.step()
+    thrown_at = int(np.asarray(batch.state["area_index"])[0, 1])
+    own = batch.hook_state[batch.hooks.index(hook)]
+    assert int(np.asarray(own["command_target"])[0, 0]) == thrown_at
+
+
+def test_a_throw_at_the_nearest_enemy_is_not_made_with_no_enemy_alive() -> None:
+    import jax.numpy as jnp  # noqa: PLC0415
+
+    command = ExplosiveCommand(0, 1, 1, "fire", NEAREST_ENEMY)
+    batch, _ = _batch("jax", corridor_map(), (1, 6), [{}, {"fire": 1}], [command], features=FIRE_ON, fire_values=VALUES)
+    alive = np.asarray(batch.state["alive"]).copy()
+    alive[0, 0] = False
+    batch.state["alive"] = jnp.asarray(alive)
+    before = np.asarray(batch.state["explosive_count"]).copy()
+    for _ in range(3):
+        batch.step()
+    assert (np.asarray(batch.state["fire_start"]) < 0).all(), "no fire was lit"
+    assert np.asarray(batch.state["explosive_count"]).tolist() == before.tolist(), "the grenade was not spent"

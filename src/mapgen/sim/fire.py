@@ -10,8 +10,9 @@ Where each value comes from, in `SOURCES`:
 
 * The radius is read from the stock theater (`detonatedamageradius` of the grenade's definition), and the
   fuse is the grenade's own (`fusetime`; 0 for a molotov, which goes off on impact, and 1.8 for the incendiary).
-* The lifetime, the spread, the damage per second and the sound level are **interim**: the theater's
-  `areadamage*` keys hold the real values, and they replace the estimates below once they are read from the theater.
+* The lifetime, the spread, the damage per second and the sound level are **interim**: the server's theater holds
+  them in its `areadamage*` keys (burn time 15 s here, not the stock theater's 24 s), and they replace the
+  estimates below once they are read from it.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from mapgen.sim.explosives import Fact
 # The fires one throw slot keeps burning at once; a new fire from a full slot replaces its oldest.
 FIRE_RING: Final = 4
 THEATER: Final = "the stock theater"
-INTERIM: Final = "interim estimate, pending the engine measurement of fire"
+INTERIM: Final = "interim estimate, pending the server theater's areadamage* values"
 SOURCES: Final = {
     "radius": f"{THEATER}: explosives/<definition>/detonatedamageradius",
     "lifetime": INTERIM,

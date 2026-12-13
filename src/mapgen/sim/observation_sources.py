@@ -135,7 +135,8 @@ LEVEL1: Final[dict[str, Source]] = {
     "grenade_heard_distance": P,
     "grenade_heard_known": P,
     "ally_saw_grenade": T,
-    # Fire the learner sees (its area sees the fire's area) and hears (within the hearing range of the burning).
+    # Fire the learner sees (its area sees the fire's area, past smoke and flash blindness) or is told of, and
+    # hears (within the hearing range of the burning).
     "flame_seen_position": P,
     "flame_seen_ago": P,
     "flame_seen_known": P,

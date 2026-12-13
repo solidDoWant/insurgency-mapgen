@@ -55,6 +55,8 @@ from mapgen.sim.explosive_use import (
     NEAREST_ENEMY,
     PENDING,
     ExplosiveCommand,
+    blind_strength,
+    smoke_blocks,
     ticks,
 )
 from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
@@ -62,6 +64,7 @@ from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.fireperception import BEARING_NOISE, DISTANCE_NOISE, hearing_range
 from mapgen.sim.jaxbatch import (
+    DETECT_SEED,
     JaxBatch,
     JaxCheckpointRules,
     JaxEngagement,
@@ -86,7 +89,6 @@ from mapgen.sim.level0env import MIN_START_SEPARATION
 from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.map import SimMap, SimStage, SimZone
 from mapgen.sim.movement import RUN_SPEED
-from mapgen.sim.pointsight import sees_points
 from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource, sample_regions
@@ -400,9 +402,10 @@ class Observation(NamedTuple):
     # `CHANNELS.sighting_delay` ago. It says nothing of where, what kind or when it goes off.
     ally_saw_grenade: Any = None
     # With `Level1Config.fire_rows` (else None), R x L x `FIRE_SLOTS`, nearest fire first, an empty slot all 0 and
-    # false. The fires the learner sees (its area sees the fire's area): where each burns relative to the learner
-    # (x 3) and the seconds since it started; and the ones it hears within the hearing range of the burning
-    # (`FireValues.sound_db`): a noisy bearing in degrees (map frame) and a noisy distance. Never the time the
+    # false. The fires the learner sees (its area sees the fire's area, no smoke cloud is on the line from its eye
+    # and no flash blinds it) or a teammate told it of: where each burns relative to the learner (x 3) and the
+    # seconds since this learner first saw or was told of it; and the ones it hears within the hearing range of the
+    # burning (`FireValues.sound_db`): a noisy bearing in degrees (map frame) and a noisy distance. Never the time the
     # fire has left, which a player cannot see, and never who threw it.
     flame_seen_position: Any = None
     flame_seen_ago: Any = None
@@ -744,7 +747,6 @@ class Level1Env:
         self._policy_hook = self._policies(len(agents), level0 or functools.partial(scripted_level0, None))
         hooks: list[Any] = [self._policy_hook]
         self._explosives: JaxExplosives | None = None
-        self._fire_sight: np.ndarray[Any, Any] | None = None
         self._flame_memory: dict[int, tuple[Any, Any]] = {}
         if config.fire_rows and not features.explosives.fire:
             raise Level1EnvError("the fire rows need the fire switch of the explosives")
@@ -1105,23 +1107,41 @@ class Level1Env:
             yaw=yaw,
             area_sees=area_sees,
         )
-        return world, seen & self._clear_of_smoke_and_flash(world["where"], world["target"], sight)
+        return world, seen & self._clear_of_smoke_and_flash(world["where"])
 
-    def _clear_of_smoke_and_flash(self, where: Any, target: Any, sight: Any) -> Any:
-        """R x A x C: which agent's eye reaches each grenade point through the smoke and past its flash blindness, by
-        the one sight rule (`mapgen.sim.pointsight`). The area rule is `grenades.visible`'s, so the area table
-        handed on is all true."""
-        sight = np.ones(np.asarray(sight).shape, bool)
-        agents = np.asarray(self.batch.state["alive"]).shape[1]
-        return sees_points(
-            self.batch.state,
-            sight,
-            np.arange(agents),
-            where,
-            target,
-            smoke_radius=self.batch.smoke_radius,
-            tick=int(self.batch.tick),
-        )
+    def _clear_of_smoke_and_flash(self, where: Any) -> Any:
+        """R x A x C: the observer's eye can see the grenade through the smoke clouds up and its flash blindness, by
+        the rules of the core's lines of sight (a blinded agent detects with the chance `1 - strength`)."""
+        state, tick = self.batch.state, int(self.batch.tick)
+        agents = np.asarray(state["alive"]).shape[1]
+        clear = np.ones((*np.asarray(state["alive"]).shape, where.shape[1]), bool)
+        radius = self.batch.smoke_radius
+        if radius is not None and "smoke_center" in state:
+            eyes = np.concatenate(
+                [np.asarray(state["positions"])[..., :2], np.asarray(state["eye_z"])[..., None] + EYE_HEIGHT], axis=-1
+            )
+            for r in range(clear.shape[0]):
+                points = np.concatenate([eyes[r], where[r]], axis=0)
+                blocked = smoke_blocks(
+                    np,
+                    points,
+                    np.asarray(state["smoke_center"])[r],
+                    np.asarray(state["smoke_until"])[r],
+                    radius=radius,
+                    tick=tick,
+                )
+                clear[r] &= ~blocked[:agents, agents:]
+        if "blind_peak" in state:
+            strength = blind_strength(
+                np,
+                np.asarray(state["blind_peak"]),
+                np.asarray(state["blind_from"]),
+                np.asarray(state["blind_ticks"]),
+                tick,
+            )
+            draws = np.asarray(jax.random.uniform(jax.random.fold_in(jax.random.PRNGKey(DETECT_SEED), tick), (agents,)))
+            clear &= (draws[None, :] < 1.0 - strength)[..., None]
+        return clear
 
     def _grenade_reading(self, team: int, players: np.ndarray[Any, Any]) -> dict[str, Any]:
         """The `Observation.grenade_*` fields of `team`'s players: grenades in sight now and landings heard."""
@@ -1190,7 +1210,7 @@ class Level1Env:
     def _fire_reading(
         self, team: int, players: np.ndarray[Any, Any], alive: np.ndarray[Any, Any], position: np.ndarray[Any, Any]
     ) -> dict[str, Any]:
-        """The burning fires `players` see (`mapgen.sim.pointsight.sees_points`) or are told of by a teammate who
+        """The burning fires `players` see (`_sees_points`) or are told of by a teammate who
         has seen them for `SHARE_DELAY`, and the fires they hear (within the hearing range of the burning), the
         `FIRE_SLOTS` nearest of each. The age is the time since this player first saw or was told of the fire:
         never the time since it started, which would give the time it has left. What is heard gets a bearing and
@@ -1203,10 +1223,6 @@ class Level1Env:
         start, fire_area = (np.asarray(state[k]).reshape(rounds, -1) for k in ("fire_start", "fire_area"))
         centre = np.asarray(state["fire_center"]).reshape(rounds, -1, 3)
         burning = (start >= 0) & (tick - start < ticks(values.lifetime))  # R x F
-        if self._fire_sight is None:
-            packed = self.batch.sim_map.ray_visibility
-            assert packed is not None
-            self._fire_sight = np.unpackbits(packed, axis=1, count=len(self.batch.geometry.ids)).astype(bool)
         looking = alive[:, :, None] & burning[:, None, :] & self._sees_points(players, centre, fire_area)
         first, told = self._fire_memory(team, looking, start, burning, tick)
         gap = (centre[:, None, :, :] - position[:, :, None, :]).astype(np.float32)  # R x L x F x 3
@@ -1244,17 +1260,16 @@ class Level1Env:
         }
 
     def _sees_points(self, players: np.ndarray[Any, Any], points: Any, point_area: Any) -> Any:
-        """R x P x K: which of `players` see each of `points` now (see `mapgen.sim.pointsight`)."""
-        assert self._fire_sight is not None
-        return sees_points(
-            self.batch.state,
-            self._fire_sight,
-            players,
-            points,
-            point_area,
-            smoke_radius=self.batch.smoke_radius,
-            tick=int(self.batch.tick),
-        )
+        """R x P x K: which of `players` see each of `points` (in the areas `point_area`) now: the area table of the
+        explosives hook, and the eye's line through the smoke up and past the flash blindness
+        (`_clear_of_smoke_and_flash`), the one rule grenades are seen by as well."""
+        hook, _ = self._grenade_hook()
+        sight = self._grenade_tables(hook)["sight"]
+        area = np.asarray(self.batch.state["area_index"])[:, players]
+        target = np.asarray(point_area)
+        area_sees = sight[area[:, :, None], target[:, None, :]] | (area[:, :, None] == target[:, None, :])
+        clear = self._clear_of_smoke_and_flash(np.asarray(points))[:, players]
+        return area_sees & clear
 
     def _fire_memory(self, team: int, looking: Any, start: Any, burning: Any, tick: int) -> tuple[Any, Any]:
         """R x P x F ticks and bools: when each player first saw or was told of each fire, and whether it knows it
