@@ -13,7 +13,10 @@ trimesh. A patch is listed when all of these hold:
   least the hull's footprint;
 - the hull's height is free above it, tested with vertical rays from the
   centre and the four hull-inset corners;
-- no nav area already covers its centre at about its height.
+- no nav area already covers its centre at about its height;
+- no player clip stands over it, or between it and the nav area (the mesh must hold the player clip faces, as
+  `load_collision_mesh(..., player_clip=True)` gives). Out-of-bounds volumes are not in the BSP's brushes as such:
+  a roof or floor outside the playable space is dropped only when no nav area reaches it.
 
 Heights use the mean corner height of a nav area. The output holds numbers and
 ids only.
@@ -54,6 +57,8 @@ MIN_HEIGHT = 1.0
 STEP_HEIGHT = 18.0
 # A ladder's brush matches a nav ladder whose end lies this close to its bounds.
 LADDER_MARGIN = 32.0
+# Height above a surface at which the hop to it is tested for player-clip walls: above any ledge a jump clears.
+HOP_HEIGHT = 54.0
 # A face counts as flat and upward when its normal's z is at least this.
 _FLAT_NORMAL_Z = 0.999
 
@@ -149,7 +154,19 @@ def reachable_surfaces(mesh: CollisionMesh, nav: NavMesh) -> list[dict[str, Any]
         xs, ys = (x0 + inset, (x0 + x1) / 2, x1 - inset), (y0 + inset, (y0 + y1) / 2, y1 - inset)
         for px, py in ((xs[0], ys[0]), (xs[2], ys[0]), (xs[0], ys[2]), (xs[2], ys[2]), (xs[1], ys[1])):
             segments.append(((px, py, z), (px, py, z + HULL_HEIGHT)))
-    clear = mesh.visible_many(np.array(segments)).reshape(len(candidates), 5).all(axis=1)
+    # Player clip blocks the walk, so a top under a clip roof is not one a player stands on.
+    clear = mesh.walkable_many(np.array(segments)).reshape(len(candidates), 5).all(axis=1)
+    # A clip wall between the area and the top stops the hop: test a segment at head height from the nearest
+    # point of the area to the nearest point of the top.
+    by_id = {int(i): k for k, i in enumerate(ids)}
+    hops = []
+    for x0, y0, x1, y1, z, area_id, _ in candidates:
+        k = by_id[area_id]
+        px = min(max((ax0[k] + ax1[k]) / 2, x0), x1)
+        py = min(max((ay0[k] + ay1[k]) / 2, y0), y1)
+        qx, qy = min(max(px, ax0[k]), ax1[k]), min(max(py, ay0[k]), ay1[k])
+        hops.append(((qx, qy, z + HOP_HEIGHT), (px, py, z + HOP_HEIGHT)))
+    clear &= mesh.walkable_many(np.array(hops))
 
     found = [
         {

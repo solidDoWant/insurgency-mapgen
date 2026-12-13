@@ -139,3 +139,18 @@ def test_map_with_climbs_writes_identical_bytes_and_reads_back(tmp_path: Path) -
     assert len(back.climb_areas) == 1
     assert len(back.climb_edges) == 4
     assert dumps(sim_map_document(back)) == first.read_bytes()
+
+
+def test_surface_link_is_measured_between_the_nearest_edge_points() -> None:
+    # A surface 1,900 units long, 40 high, 10 east of room 1: its centre is far away but the hop is short.
+    big = collision(box((110, 20, 0), (2010, 60, 40)))
+    surfaces = reachable_surfaces(big, NAV)
+    assert len(surfaces) == 1
+    sim = with_climbs(_plain(), [], surfaces)
+    hop = math.hypot(10.0, 40.0)
+    jump = next(e for e in sim.climb_edges if e.kind == "jump")
+    drop = next(e for e in sim.climb_edges if e.kind == "drop")
+    assert jump.distance == pytest.approx(hop, abs=1e-6)
+    assert drop.distance == pytest.approx(hop, abs=1e-6)
+    assert jump.seconds < 2.0
+    assert drop.seconds < 2.0

@@ -77,7 +77,7 @@ from mapgen.sim.lighting import LightSource, area_lighting
 from mapgen.sim.movement import RUN_SPEED, area_speed
 
 SCHEMA_NAME: Final = "sim_map"
-SCHEMA_VERSION: Final = 9
+SCHEMA_VERSION: Final = 10
 # Older map files are refused: their edge times are at the old speeds, so they need a
 # rebuild with `mapgen sim map`.
 _READABLE_VERSIONS: Final = (SCHEMA_VERSION,)
@@ -598,9 +598,9 @@ def build_sim_map(
     corpus = bsp_path.parent.parent if models_root is None else models_root
     from mapgen.sim.ground import snap_to_ground  # noqa: PLC0415 - ground builds on this module
 
+    clip_mesh = load_collision_mesh(bsp_path, corpus if (corpus / "models").is_dir() else None, player_clip=True)
     grounded, _ = snap_to_ground(
-        sim_map_from_parts(name, nav, objectives, bsp_path, hashlib.sha256(nav_bytes).hexdigest()),
-        load_collision_mesh(bsp_path, corpus if (corpus / "models").is_dir() else None, player_clip=True),
+        sim_map_from_parts(name, nav, objectives, bsp_path, hashlib.sha256(nav_bytes).hexdigest()), clip_mesh
     )
     sim = with_broken_areas(
         grounded,
@@ -616,7 +616,7 @@ def build_sim_map(
 
     if infer_walk_links if infer_walk_links is not None else inference_enabled():
         lit = with_inferred_walk_links(lit, mesh)
-    return with_climbs(with_reachable_objectives(lit, mesh), ladders, reachable_surfaces(mesh, nav))
+    return with_climbs(with_reachable_objectives(lit, mesh), ladders, reachable_surfaces(clip_mesh, nav))
 
 
 def _finite(values: object, size: int) -> tuple[float, ...] | None:
@@ -689,7 +689,13 @@ def with_climbs(sim: SimMap, ladders: Sequence[Mapping[str, Any]], surfaces: Seq
         area = SimArea(next_id, (x, y, z), 0, corners, start.place, start.light, start.glare)
         next_id += 1
         new_areas.append(area)
-        distance = math.dist(start.center, area.center)
+        # The hop is measured from the start area's nearest point to the surface's nearest edge point: the
+        # surface's centre can be far off, and the time to cross it is walked by other links.
+        sx = [c[0] for c in start.corners]
+        sy = [c[1] for c in start.corners]
+        gap_x = max(0.0, min(sx) - (x + hx), (x - hx) - max(sx))
+        gap_y = max(0.0, min(sy) - (y + hy), (y - hy) - max(sy))
+        distance = math.sqrt(gap_x**2 + gap_y**2 + (z - start.center[2]) ** 2)
         walk = distance / RUN_SPEED
         edges.append(SimEdge(start.id, area.id, distance, walk + JUMP_PENALTY, "jump", stock_bots=False))
         edges.append(
