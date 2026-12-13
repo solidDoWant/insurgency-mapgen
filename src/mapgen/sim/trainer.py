@@ -2324,21 +2324,36 @@ class Trainer:
         return state.step
 
 
-def write_run_info(run_dir: Path) -> None:
-    """`run.json`: the commit, the device JAX trains on and its memory (when JAX reports them), the command
-    that resumes the run and the human-limits switch with the values it gives, merged into what the file already
-    holds. Raises `TrainerError` when the file records a different switch."""
+def record_human_limits(run_dir: Path) -> dict[str, Any]:
+    """Record the human-limits switch and the values it gives in `run.json` and return the file's content.
+
+    A new run has no file and records the current switch. A run made before the switch existed counts as off:
+    its file has no record, or it has no file but already holds checkpoints, metrics or stages. Raises
+    `TrainerError` when the run records a different switch."""
     path = run_dir / RUN_INFO_NAME
     info: dict[str, Any] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     limits = {"on": HUMAN_LIMITS, "turn_rate": DEFAULT_KNOBS.turn_rate, "aim_spread": DEFAULT_KNOBS.aim_spread}
-    # A new run has no file. A run made before the switch existed has a file without the record and counts as off.
-    recorded = info.get("human_limits", {"on": False}) if info else {"on": HUMAN_LIMITS}
+    started = any((run_dir / CHECKPOINT_DIR).glob("step-*.msgpack")) or any(
+        (run_dir / name).exists() for name in ("metrics.jsonl", "stages.json")
+    )
+    recorded = info.get("human_limits", {"on": False}) if info or started else {"on": HUMAN_LIMITS}
     if recorded.get("on") != HUMAN_LIMITS:
         raise TrainerError(
             f"{path} records MAPGEN_HUMAN_LIMITS {'on' if recorded.get('on') else 'off'}, but it is "
             f"{'on' if HUMAN_LIMITS else 'off'} now; a run cannot mix both sets of limits"
         )
     info["human_limits"] = limits
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(dumps(info))
+    return info
+
+
+def write_run_info(run_dir: Path) -> None:
+    """`run.json`: the commit, the device JAX trains on and its memory (when JAX reports them), the command
+    that resumes the run and the human-limits switch with the values it gives, merged into what the file already
+    holds. Raises `TrainerError` when the file records a different switch."""
+    path = run_dir / RUN_INFO_NAME
+    info = record_human_limits(run_dir)
     device = jax.devices()[0]
     info["commit"] = _commit()
     info["device"] = f"{device.platform}: {device.device_kind}"
@@ -2379,15 +2394,33 @@ def device_usage() -> dict[str, Any]:
     return usage
 
 
+HUMAN_LIMITS_STAMP: Final = "# MAPGEN_HUMAN_LIMITS="
+
+
 def prepare_run(run_dir: Path, config: Path | None) -> None:
     """Make the run folder and copy a given config file into it as `config.yaml` (a run keeps its config)."""
     run_dir.mkdir(parents=True, exist_ok=True)
     target = run_dir / CONFIG_NAME
     if config is not None and config.resolve() != target.resolve():
         text = config.read_text(encoding="utf-8")
-        if target.exists() and target.read_text(encoding="utf-8") != text:
+        if target.exists() and strip_human_limits(target.read_text(encoding="utf-8")) != strip_human_limits(text):
             raise TrainerError(f"{target} exists and differs from {config}; a run keeps its config")
-        target.write_text(text, encoding="utf-8")
+        record_human_limits(run_dir)  # before the copy, so a refused resume leaves the config as it was
+        target.write_text(stamp_human_limits(text), encoding="utf-8")
+    else:
+        record_human_limits(run_dir)
+
+
+def stamp_human_limits(text: str) -> str:
+    """The config text with a trailing comment that names the human-limits switch it runs under."""
+    return f"{strip_human_limits(text)}\n{HUMAN_LIMITS_STAMP}{'1' if HUMAN_LIMITS else '0'}\n"
+
+
+def strip_human_limits(text: str) -> str:
+    """The config text without the comment `stamp_human_limits` adds and without trailing newlines, so two
+    texts of the same config compare equal."""
+    kept = "".join(line for line in text.splitlines(keepends=True) if not line.startswith(HUMAN_LIMITS_STAMP))
+    return kept.rstrip("\n")
 
 
 def train(run_dir: Path, *, config: Path | None = None) -> int:

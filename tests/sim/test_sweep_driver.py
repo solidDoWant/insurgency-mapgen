@@ -25,6 +25,7 @@ from mapgen.sim.sweep_driver import (
     in_window,
     pause,
 )
+from mapgen.sim.trainer import strip_human_limits
 
 STAGE = "tiny"
 BASE = {"checkpoint_every": 2, "log_every": 1}
@@ -283,7 +284,9 @@ def test_a_smoke_sweep_leaves_the_size_settings_to_the_base_config(tmp_path: Pat
     smoke.run()
     for t in json.loads((tmp_path / "smoke" / STATUS_NAME).read_text())["trials"]:
         assert sorted(t["settings"]) == ["ppo_epochs"]
-    cfg = json.loads((tmp_path / "smoke" / "trials" / "trial-0000" / "seed-1" / "config.yaml").read_text())
+    cfg = json.loads(
+        strip_human_limits((tmp_path / "smoke" / "trials" / "trial-0000" / "seed-1" / "config.yaml").read_text())
+    )
     assert (cfg["bc_steps"], cfg["rollout_episodes"]) == (7, 11)
 
     normal = study(tmp_path / "normal", False)

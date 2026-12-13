@@ -25,7 +25,14 @@ from mapgen.sim.curriculum import StageDeclaration
 from mapgen.sim.curriculum_run import environments as level0_environments
 from mapgen.sim.curriculum_run import stages_for
 from mapgen.sim.curriculum_trainer import STAGES_NAME, CurriculumRun, CurriculumTrainer, StageEnvironment
-from mapgen.sim.trainer import CONFIG_NAME, TrainConfig, TrainerError
+from mapgen.sim.trainer import (
+    CONFIG_NAME,
+    TrainConfig,
+    TrainerError,
+    record_human_limits,
+    stamp_human_limits,
+    strip_human_limits,
+)
 
 SPACE_SCHEMA: Final = 1
 TARGETS: Final = ("config", "stage", "reward")
@@ -343,9 +350,10 @@ def run_trial(
     trial_dir.mkdir(parents=True, exist_ok=True)
     text = _dump(config)
     target = trial_dir / CONFIG_NAME
-    if target.exists() and target.read_text(encoding="utf-8") != text:
+    if target.exists() and strip_human_limits(target.read_text(encoding="utf-8")) != strip_human_limits(text):
         raise TrainerError(f"{target} exists and differs from this trial's config; a trial keeps its config")
-    target.write_text(text, encoding="utf-8")
+    record_human_limits(trial_dir)
+    target.write_text(stamp_human_limits(text), encoding="utf-8")
     trainer = CurriculumTrainer(
         trial_dir,
         make_environments(settings, trial_dir),
