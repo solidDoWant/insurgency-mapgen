@@ -361,36 +361,23 @@ def test_the_gate_config_file_keeps_the_scripted_aim_ahead_at_the_warm_start_ski
     assert _returns(config, stage, stage.scripted) > _returns(config, stage, stage.degenerate[name]) + MARGIN
 
 
-# What the operator measured at the end of the aim stage: rounds per second and the share of them on target.
-SPRAY = (12.2, 0.046)
-AIMED = (2.5, 0.093)
-
-
-def _per_second(policy: tuple[float, float], cost: float, base: float) -> float:
-    """The reward per second of a policy with this fire rate and on-target share: a hit pays 1, a round that does
-    not hit costs `base` and `cost`."""
-    rate, share = policy
-    return rate * share - rate * (1 - share) * (base + cost)
-
-
-def test_a_learner_that_aimed_and_then_sprays_pays_more_per_second_for_the_spray_than_it_earns() -> None:
-    """The failure seen in training. The learner first shows the scripted bot's hit share, then sprays for many
-    batches at the measured numbers. The skill is measured the way the trainer does (the reward paid over the
-    rounds missed, moved batch by batch), so the cost it is charged must not fall as the spray drags its own average
-    down: the spray comes out behind aimed fire, which stays in profit."""
-    gate = _gate_config()
-    skill = jnp.float32(-1.0)
-    for policy, batches in ((AIMED, 1), (SPRAY, 200)):
-        paid, missed = policy[0] * policy[1], policy[0] * (1 - policy[1])
-        for _ in range(batches):
-            skill = next_skill(skill, paid, missed, AIM_SKILL_SMOOTHING)
-    cost = float(
-        skill_scaled_miss_cost(skill, gate.reward_aim_miss_share, gate.reward_aim_miss_cap, gate.reward_aim_shot)
-    )
-    spray = _per_second(SPRAY, cost, gate.reward_aim_shot)
-    aimed = _per_second(AIMED, cost, gate.reward_aim_shot)
-    assert aimed > spray + 0.05
-    assert aimed > 0.05  # firing at the target still pays, so the bot does not learn to hold its fire
+def test_the_gate_config_file_makes_each_extra_round_of_a_spray_cost_a_share_of_the_skill() -> None:
+    """At a trained learner's hit share, a policy that aims like the scripted one but holds the trigger fires
+    many more rounds. Each of those extra rounds must cost the return at least a fifth of the reward paid per
+    round missed in sight; at a smaller share the spray still came out only slightly behind and the learner kept
+    it."""
+    config, skill = _aim_at_warm_start(AIM_TRAINED_SPREAD_FACTOR, TRAINED_HIT_SHARE)
+    stage = STAGES["aim"]
+    key = jax.random.key(7)
+    played = {
+        name: stage.play(key, config, policy)
+        for name, policy in (("scripted", stage.scripted), ("spray", stage.degenerate["fire continuously"]))
+    }
+    rounds = {name: float(np.asarray(p.info.fired).sum()) / BATCH for name, p in played.items()}
+    returns = {name: float(np.mean(np.asarray(p.rewards).sum(axis=0))) for name, p in played.items()}
+    extra_rounds = rounds["spray"] - rounds["scripted"]
+    assert extra_rounds > 10  # the spray really does fire far more
+    assert (returns["scripted"] - returns["spray"]) / extra_rounds >= 0.2 * skill
 
 
 def test_the_gate_config_file_keeps_the_scripted_walker_ahead_of_standing_still(tmp_path: Path) -> None:

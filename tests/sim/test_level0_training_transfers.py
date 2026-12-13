@@ -11,7 +11,7 @@ import jax
 import pytest
 
 from mapgen.sim import aimstage
-from mapgen.sim.curriculum import AIM_SKILL_LOWER_BOUND, UNMEASURED_SKILL
+from mapgen.sim.curriculum import UNMEASURED_SKILL
 from mapgen.sim.trainer import TrainConfig, next_skill, skill_scaled_miss_cost
 
 CONFIG = TrainConfig(
@@ -40,14 +40,14 @@ def test_the_curriculum_aim_step_charges_a_miss_cost_and_moves_the_skill_estimat
     assert missed > 0.0
     # The first batch's measurement is taken whole; the cost of that iteration used the unmeasured skill.
     assert float(env.logged["aim_miss_cost"]) == pytest.approx(
-        config.reward_aim_miss_share * max(UNMEASURED_SKILL * AIM_SKILL_LOWER_BOUND - config.reward_aim_shot, 0.0)
+        0.25 * max(UNMEASURED_SKILL / 3.0 - config.reward_aim_shot, 0.0)
     )
     measured = float(first.aim_skill)
     assert measured == pytest.approx(paid / missed, rel=1e-5)
     second = env.step(first, 1)
     cap, base = config.reward_aim_miss_cap, config.reward_aim_shot
     assert float(env.logged["aim_miss_cost"]) == pytest.approx(
-        float(skill_scaled_miss_cost(measured, config.reward_aim_miss_share, cap, base)), rel=1e-5
+        float(skill_scaled_miss_cost(measured, 0.25, cap, base)), rel=1e-5
     )
     expected = float(next_skill(measured, env.logged["aim_paid"], env.logged["aim_missed"], 0.1))
     assert float(second.aim_skill) == pytest.approx(expected, rel=1e-5)

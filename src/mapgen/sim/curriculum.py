@@ -782,24 +782,21 @@ AIM_SHOT_COST: Final = 0.003
 # with `target_health`), the extra is `min(AIM_MISS_COST_CAP, share * max(0, s - AIM_SHOT_COST))`. A round at the
 # target nets (1 - share) times what it nets without the extra, so it pays whenever it paid before. Blind rounds pay
 # the same extra, so the reward never prefers firing away from the target. If the estimate is `m` times the true
-# skill (the cost reads `AIM_SKILL_LOWER_BOUND` of the estimate), a round at the target nets above 0 while
-# s * (1 - share * m * bound) > AIM_SHOT_COST * (1 - share). The extra only ever shrinks what a round that lands
-# earns, so its size sets which rounds still pay. The estimate is the best skill the learner has shown, never lower
-# (`trainer.next_skill`): a learner that sprays lowers its own average hit share, and an estimate that followed the
-# average would make its misses cheaper the more it sprayed. The numbers come from the scripted bot, which fires
-# 2.5 rounds a second and hits 9.3% of its shots (a skill near 0.1 with a hit paying 1), against a spray at 12.2
-# rounds a second and 4.6%: a missed round must cost more than 0.035 for the spray to lose and less than 0.1 for the
-# scripted bot to stay in profit. Reading 0.45 of the estimate puts the cost at about 0.05 there. An estimate up to
-# 1.5 times the skill still leaves firing at the target a net gain.
-AIM_MISS_COST_SHARE: Final = 0.9
+# skill (the cost reads a third of the estimate, `AIM_SKILL_LOWER_BOUND`), a round at the target nets above 0 while
+# s * (1 - share * m / 3) > AIM_SHOT_COST * (1 - share). The extra only ever shrinks what a round that lands earns,
+# so its size sets which rounds still pay: a round pays when its chance of a hit is above about `share / 3` of the
+# learner's average one. A share of 0.25 left that at 8%, so a learner that aimed and also held the trigger down
+# (12 rounds a second, most of them off target) kept every round; 0.6 makes it 20%. An estimate up to 3 times the
+# skill still leaves firing at the target a net gain.
+AIM_MISS_COST_SHARE: Final = 0.6
 AIM_MISS_COST_CAP: Final = 0.1
 # The skill used for the first iteration, before a batch has measured it (a hit share of 0.5%), and how fast each
-# iteration moves the estimate toward its batch (it never moves down).
+# iteration moves the estimate toward its batch.
 UNMEASURED_SKILL: Final = 0.005
 AIM_SKILL_SMOOTHING: Final = 0.1
 # The cost reads this share of the measured skill: a lower bound, so a measurement that overshoots the true skill
-# by up to 1.5 times still leaves firing at the target a net gain (with the share, 0.45 of it is charged).
-AIM_SKILL_LOWER_BOUND: Final = 0.5
+# by up to three times still leaves firing at the target a net gain.
+AIM_SKILL_LOWER_BOUND: Final = 1.0 / 3.0
 # The positional stage's round cost is the aim stage's, for the same reason. Exposure costs EXPOSED_COST per second
 # in sight. The M4A1 fires 12.3 rounds a second and the learner starts the stage hitting 3% of them. A 1 s peek with
 # fire: 12.3 rounds, 0.37 hits pay 0.37, exposure costs 1.0 * 0.2 = 0.2 and the 11.9 misses cost 11.9 * 0.003 = 0.04,

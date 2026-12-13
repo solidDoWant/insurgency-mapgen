@@ -308,21 +308,19 @@ def _aim_stats(info: level0env.StepInfo) -> Any:
 def skill_scaled_miss_cost(skill: Any, share: float, cap: float, base: float) -> Any:
     """The aim stage's extra cost per round that does not hit. `skill` is the reward paid per round missed in
     sight and `base` the cost every missed round already carries: the extra is `share` of what is left of the pay
-    after the base, at most `cap`, never below 0. A round at the target then still pays while the estimate is
-    at most 1.5 times the true skill. The cost reads `AIM_SKILL_LOWER_BOUND` of the skill, so an estimate that is
-    too high by 1.5 times still leaves firing at the target a gain. A skill below 0 (not measured yet) counts as
+    after the base, at most `cap`, never below 0. Firing then nets `1 - share` times what it nets with no extra,
+    so it pays whenever it paid before. The cost reads `AIM_SKILL_LOWER_BOUND` of the skill, so an estimate that is
+    too high by that factor still leaves the cost right. A skill below 0 (not measured yet) counts as
     `UNMEASURED_SKILL`."""
     skill = jnp.where(skill < 0, UNMEASURED_SKILL, skill) * AIM_SKILL_LOWER_BOUND
     return jnp.minimum(cap, share * jnp.maximum(skill - base, 0.0))
 
 
 def next_skill(skill: Any, paid: Any, misses: Any, smoothing: float) -> Any:
-    """`skill` moved `smoothing` of the way up to this batch's reward paid per round missed in sight; the first
-    measurement (`skill` below 0) is taken whole. Unchanged when the batch missed no round in sight, and never
-    lower: the cost of a miss follows the best skill the learner has shown, so a learner that sprays and lowers its
-    own hit share does not make its misses cheaper."""
+    """`skill` moved `smoothing` of the way to this batch's reward paid per round missed in sight; the first
+    measurement (`skill` below 0) is taken whole. Unchanged when the batch missed no round in sight."""
     measured = paid / jnp.maximum(misses, 1.0)
-    moved = jnp.where(skill < 0, measured, jnp.maximum(skill, (1.0 - smoothing) * skill + smoothing * measured))
+    moved = jnp.where(skill < 0, measured, (1.0 - smoothing) * skill + smoothing * measured)
     return jnp.where(misses > 0, moved, skill)
 
 
