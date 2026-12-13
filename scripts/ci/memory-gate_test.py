@@ -167,15 +167,25 @@ class MemoryGate(unittest.TestCase):
         return result.stderr
 
     def test_a_pull_request_plans_a_measured_stage_at_its_pull_request_peak(self) -> None:
-        self.assertIn("expected 1333 MiB", self.plan_of("sim-9", "pull-request"))
+        self.assertIn("expected 1296 MiB", self.plan_of("sim-9", "pull-request"))
 
     def test_a_pull_request_keeps_the_master_plan_of_a_stage_without_a_measured_peak(self) -> None:
-        self.assertIn("expected 768 MiB", self.plan_of("solve", "pull-request"))
-        self.assertIn("expected 2304 MiB", self.plan_of("unit", "pull-request"))
+        self.assertIn("expected 576 MiB", self.plan_of("solve", "pull-request"))
+        self.assertIn("expected 2432 MiB", self.plan_of("unit", "pull-request"))
+
+    def test_a_pull_request_stage_with_a_master_plan_fits_the_pull_request_budget(self) -> None:
+        # 80% of the 4096 MiB pull request pod: a plan above it waits until the pod is empty.
+        for label in ("sim-2", "sim-3"):
+            plan = self.plan_of(label, "pull-request")
+            mib = int(plan.split("expected ")[1].split(" MiB")[0])
+            self.assertLessEqual(mib, 3276, plan)
+
+    def test_a_pull_request_plans_sim_slow_3_at_its_pull_request_peak(self) -> None:
+        self.assertIn("expected 1584 MiB", self.plan_of("sim-slow-3", "pull-request"))
 
     def test_master_keeps_its_plan(self) -> None:
-        self.assertIn("expected 2688 MiB", self.plan_of("sim-9", ""))
-        self.assertIn("expected 6336 MiB", self.plan_of("sim-4", ""))
+        self.assertIn("expected 2752 MiB", self.plan_of("sim-9", ""))
+        self.assertIn("expected 5824 MiB", self.plan_of("sim-4", ""))
 
 
 if __name__ == "__main__":
