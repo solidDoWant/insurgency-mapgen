@@ -248,10 +248,14 @@ def test_the_trainer_scores_the_time_measures_with_the_step_length_of_its_env(tm
     assert slower["hits_per_visible_second"] == pytest.approx(base["hits_per_visible_second"] / 2.0, rel=1e-3)
 
 
-def test_aim_charges_a_smaller_round_cost_than_move_and_shoot() -> None:
+def test_aim_and_move_and_shoot_charge_a_smaller_round_cost_than_positional() -> None:
     config = TrainConfig(exam_rewards=True)
-    aim = stage_reward_weights(config, LEVEL0_AIM.name)["shot"]
-    later = stage_reward_weights(config, LEVEL0_MOVE_AND_SHOOT.name)["shot"]
-    assert aim == 0.003
-    assert later == 0.1
+    assert stage_reward_weights(config, LEVEL0_AIM.name)["shot"] == 0.003
+    assert stage_reward_weights(config, LEVEL0_POSITIONAL.name)["shot"] == 0.1
     assert stage_reward_weights(TrainConfig(exam_rewards=True, reward_aim_shot=0.03), LEVEL0_AIM.name)["shot"] == 0.03
+
+
+def test_the_move_and_shoot_stage_charges_the_small_round_cost_of_the_aim_stage() -> None:
+    config = TrainConfig(reward_aim_shot=0.07, reward_shot=0.3, exam_rewards=True)
+    assert stage_reward_weights(config, LEVEL0_MOVE_AND_SHOOT.name)["shot"] == 0.07
+    assert stage_reward_weights(config, LEVEL0_POSITIONAL.name)["shot"] == 0.3

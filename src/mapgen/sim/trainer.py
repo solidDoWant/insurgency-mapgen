@@ -87,6 +87,7 @@ from mapgen.sim.curriculum import (
     BAD_RELOAD_COST,
     EXPOSED_COST,
     LEVEL0_AIM,
+    LEVEL0_MOVE_AND_SHOOT,
     LEVEL0_MOVEMENT,
     LEVEL0_POSITIONAL,
     LEVEL0_STAGE,
@@ -237,6 +238,11 @@ def _write_document(path: Path, document: dict[str, Any]) -> None:
     path.write_bytes(dumps(document))
 
 
+# The stages that charge the small round cost: a policy that has not yet learned to hit while it walks must still
+# earn more from its hits than it pays for its misses, or it stops firing.
+SMALL_SHOT_COST_STAGES: Final = (LEVEL0_AIM.name, LEVEL0_MOVE_AND_SHOOT.name)
+
+
 def stage_reward_weights(config: TrainConfig, stage: str) -> dict[str, float]:
     """The reward weights (`Level0Config.reward_weights`) of the level-0 sub-stage named `stage`: the config's
     weight for each term the stage trains with (`curriculum.STAGE_REWARD_TERMS`), 0 for the required terms it
@@ -248,7 +254,7 @@ def stage_reward_weights(config: TrainConfig, stage: str) -> dict[str, float]:
         "time": config.reward_time,
         "fall": config.reward_fall,
         "exposed": config.reward_exposed,
-        "shot": config.reward_aim_shot if stage == LEVEL0_AIM.name else config.reward_shot,
+        "shot": config.reward_aim_shot if stage in SMALL_SHOT_COST_STAGES else config.reward_shot,
         "bad_reload": config.reward_bad_reload,
     }
     terms = STAGE_REWARD_TERMS[stage]
@@ -364,7 +370,7 @@ class TrainConfig(BaseModel):
     reward_time: float = Field(default=MOVEMENT_REWARD["time"], gt=0)
     reward_hit: float = Field(default=1.0, gt=0)
     reward_shot: float = Field(default=SHOT_COST, gt=0)
-    # The aim stage's own, smaller round cost (`curriculum.AIM_SHOT_COST`).
+    # The round cost of the aim and move-and-shoot stages, smaller than `reward_shot` (`curriculum.AIM_SHOT_COST`).
     reward_aim_shot: float = Field(default=AIM_SHOT_COST, gt=0)
     reward_bad_reload: float = Field(default=BAD_RELOAD_COST, gt=0)
     reward_exposed: float = Field(default=EXPOSED_COST, gt=0)

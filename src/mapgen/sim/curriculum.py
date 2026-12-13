@@ -718,7 +718,8 @@ STAGE_REWARD_TERMS: Final = {
 # sight and off target; a round that hits is free: the hit pays it), per badly timed gun step and per step in the
 # target's sight (each against 1 per hit).
 SHOT_COST: Final = 0.1
-# The aim stage's cost per round that does not hit is small: a policy that has not yet learned to hit must still earn
+# The aim and move-and-shoot stages' cost per round that misses is small: a policy that has not yet learned to hit
+# must still earn
 # more from the rounds that land than it pays for the ones that miss, or it learns to stop firing. At 0.003, firing at
 # random still pays with a 2.5% hit share when 30% of fire steps see the target, or when a hit pays a third of a kill.
 AIM_SHOT_COST: Final = 0.003
