@@ -14,9 +14,14 @@ values are the engine measurements in `docs/design/game-mechanics.md` ("Drops an
 The rules:
 
 * On death an agent's held firearm (with its loaded clip) and its grenades become items at its position.
-* An agent whose pickup intent is set takes the nearest item within `PICKUP_RANGE` units (a use at 64 units
-  picked up, at 96 it missed; the range between is not measured, and the value used is the measured 64). A
-  tie goes to the lower agent index, and one item goes to one agent per tick.
+* An agent whose pickup intent is set takes an item within `PICKUP_RANGE` units (a use at 64 units picked
+  up, at 96 it missed; the range between is not measured, and the value used is the measured 64) that it is
+  aiming at: the angle between the view direction and the line from the eye to the item is at most
+  `PICKUP_CONE_DEGREES`. With several such items it takes the one nearest the aim, as the game's use trace
+  hits the item it points at, not the closest one. An item behind the agent, or off to the side beyond the
+  cone, is not taken, however near. The measurement puppet always aimed at the item, so the cone is a
+  placeholder (see `PICKUP_CONE_DEGREES`). Walls between the eye and the item do not block yet. A tie goes to
+  the lower agent index, and one item goes to one agent per tick.
 * A firearm pickup puts the item's gun in slot 0 and drops the held firearm in its place, loaded rounds
   only. The agent has the rounds loaded in the item and no reserve of the new weapon, and loses the magazines
   of the weapon it dropped. Magazines it carries stay and load only when the picked-up weapon is the same
@@ -35,6 +40,7 @@ from __future__ import annotations
 from typing import Any, Final, NamedTuple
 
 import jax.numpy as jnp
+import numpy as np
 
 from mapgen.sim.jaxguns import NONE
 
@@ -44,6 +50,10 @@ GRENADE: Final = 2
 
 # Measured: picked up at 64 units, missed at 96.
 PICKUP_RANGE: Final = 64.0
+# Placeholder, not measured: the half angle of the cone around the view direction in which an item can be
+# picked up. The game needs the agent to aim at the item; how far off-aim a use still works is open. Any change
+# to it changes the hash of the simulator source, which is what makes a checkpoint notice.
+PICKUP_CONE_DEGREES: Final = 10.0
 # Measured: two ticks of the engine, 0.0312 s.
 PICKUP_SECONDS: Final = 0.0312
 # Measured lower bounds on the item limit (all 20 drops stayed) and on the item life (120 s).
@@ -105,14 +115,29 @@ def drop_on_death(
 
 
 def pickup_tick(
-    items: ItemTables, g: dict[str, Any], grenades: Any, positions: Any, *, alive: Any, want: Any
+    items: ItemTables,
+    g: dict[str, Any],
+    grenades: Any,
+    positions: Any,
+    *,
+    eyes: Any,
+    views: Any,
+    alive: Any,
+    want: Any,
 ) -> tuple[ItemTables, dict[str, Any], Any]:
-    """One tick of pickups for the agents in `want` (the pickup intent) that are alive. Returns the items,
-    the gun state and the grenade counts."""
+    """One tick of pickups for the agents in `want` (the pickup intent) that are alive. `eyes` are the eye
+    positions and `views` the unit view directions, one row per agent. Returns the items, the gun state and
+    the grenade counts."""
+    cos_cone = float(np.cos(np.radians(PICKUP_CONE_DEGREES)))
     for a in range(positions.shape[0]):
         dist = jnp.sqrt(((items.pos - positions[a][None, :]) ** 2).sum(axis=1))
-        near = (items.kind != FREE) & (dist <= PICKUP_RANGE) & want[a] & alive[a]
-        slot = jnp.argmin(jnp.where(near, dist, jnp.inf))
+        to_item = items.pos - eyes[a][None, :]
+        norm = jnp.sqrt((to_item**2).sum(axis=1))
+        cos = (to_item * views[a][None, :]).sum(axis=1) / jnp.maximum(norm, 1e-6)
+        # An item at the eye itself is under the aim whatever the view.
+        aimed = (cos >= cos_cone) | (norm < 1e-3)
+        near = (items.kind != FREE) & (dist <= PICKUP_RANGE) & aimed & want[a] & alive[a]
+        slot = jnp.argmax(jnp.where(near, cos, -jnp.inf))
         take = near.any()
         slot_hot = jnp.arange(near.shape[0]) == slot
         is_gun = take & (items.kind[slot] == FIREARM)
@@ -156,6 +181,7 @@ __all__ = [
     "GRENADE",
     "MIN_ITEM_LIFE",
     "MIN_ITEM_LIMIT",
+    "PICKUP_CONE_DEGREES",
     "PICKUP_RANGE",
     "PICKUP_SECONDS",
     "ItemTables",
