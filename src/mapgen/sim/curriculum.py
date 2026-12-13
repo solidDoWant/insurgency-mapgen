@@ -259,6 +259,8 @@ def below_warm_start(
     if len(exams) < COLLAPSE_EXAMS + 1:
         return []
     warm, last = exams[0], exams[-COLLAPSE_EXAMS:]
+    if fires_too_little(warm, share) is None:  # a stage without firing (movement) never collapses by this alert
+        return []
     reasons = []
     main = next((m for m in decl.metrics if m.key == decl.main_metric), None)
     start = None if main is None else exam_score(warm, "holdout", "policy", main.key)
@@ -769,7 +771,7 @@ STAGE_REWARD_TERMS: Final = {
 # The default weights of the costs the shooting stages add: per round fired that does not hit (out of sight, or in
 # sight and off target; a round that hits is free: the hit pays it), per badly timed gun second and per second in the
 # target's sight (each against 1 per hit).
-SHOT_COST: Final = 0.05
+SHOT_COST: Final = 0.02
 # The aim stage's cost per round that does not hit is small: a policy that has not yet learned to hit must still earn
 # more from the rounds that land than it pays for the ones that miss, or it learns to stop firing. At 0.003, firing at
 # random still pays with a 2.5% hit share when 30% of fire steps see the target, or when a hit pays a third of a kill.

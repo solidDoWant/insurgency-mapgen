@@ -46,8 +46,8 @@ settings:
   aim_bc_steps: {target: config, kind: int, low: 0, high: 10000, step: 500, stages: [level0-2-aim]}
   bc_batch: {target: config, kind: choice, values: [1024, 2048, 4096, 8192], stages: [level0-1-movement, level0-4-positional-primitives, level0-5-grenades]}
   reward_goal: {target: reward, key: goal, kind: float, low: 2.0, high: 10.0, stages: [level0-1-movement]}
-  reward_fall: {target: reward, key: fall, kind: float, low: 0.5, high: 5.0, stages: [level0-1-movement]}
-  reward_path_error: {target: reward, key: path_error, kind: float, low: 0.002, high: 0.05, log: true, stages: [level0-1-movement]}
+  reward_fall: {target: reward, key: fall, kind: float, low: 5.0, high: 50.0, stages: [level0-1-movement]}
+  reward_path_error: {target: reward, key: path_error, kind: float, low: 0.02, high: 0.5, log: true, stages: [level0-1-movement]}
   # The base weight of the urgency-weighted time cost; urgency itself is drawn per episode and never tuned.
   reward_time_base: {target: reward, key: time, kind: float, low: 0.1, high: 0.999, stages: [level0-1-movement]}
   reward_hit: {target: reward, key: hit, kind: float, low: 0.5, high: 2.0, stages: [level0-2-aim, level0-3-move-and-shoot, level0-4-positional-primitives]}

@@ -44,6 +44,7 @@ class Synthetic:
 
     scores: list[float]
     spread: float = 0.0625
+    fires: bool = False  # the exam reports a fire rate, as the shooting stages do
     starts: list[bytes | None] = field(default_factory=list)
 
     def start(self, checkpoint: bytes | None) -> Any:
@@ -59,7 +60,12 @@ class Synthetic:
 
     def exam(self, state: Any) -> dict[str, Any]:
         score = self.scores[min(state["steps"] // EVERY - 1, len(self.scores) - 1)]
-        split = {"policy": {"score": score}, "scripted": {"score": THRESHOLD}, "spread": {"score": self.spread}}
+        rate = {"fire_rate": 10.0} if self.fires else {}
+        split = {
+            "policy": {"score": score, **rate},
+            "scripted": {"score": THRESHOLD, **rate},
+            "spread": {"score": self.spread},
+        }
         return {"training": split, "holdout": split}
 
 
@@ -831,7 +837,12 @@ class Forgetting(Retaining):
     def examine(self, checkpoint: bytes) -> dict[str, Any]:
         self.examined.append(checkpoint)
         score = 0.0 if json.loads(checkpoint)["steps"] in self.forgot_at else self.retained
-        split = {"policy": {"score": score}, "scripted": {"score": THRESHOLD}, "spread": {"score": self.spread}}
+        rate = {"fire_rate": 10.0} if self.fires else {}
+        split = {
+            "policy": {"score": score, **rate},
+            "scripted": {"score": THRESHOLD, **rate},
+            "spread": {"score": self.spread},
+        }
         return {"training": split, "holdout": split}
 
 
@@ -1402,7 +1413,7 @@ def test_two_exams_in_a_row_below_the_warm_start_log_a_collapse_alert_and_the_st
     scores = [0.5, 0.3, 0.2, 0.2, 0.2]
     CurriculumTrainer(
         tmp_path,
-        {"one": Synthetic(scores, spread=0.0)},
+        {"one": Synthetic(scores, spread=0.0, fires=True)},
         stages=(_falling_below_the_warm_start(),),
         checkpoint_every=EVERY,
     ).run()
@@ -1416,7 +1427,7 @@ def test_with_stop_on_collapse_two_exams_below_the_warm_start_end_the_stage_as_f
     scores = [0.5, 0.3, 0.2, 0.2, 0.2]
     trainer = CurriculumTrainer(
         tmp_path,
-        {"one": Synthetic(scores, spread=0.0)},
+        {"one": Synthetic(scores, spread=0.0, fires=True)},
         stages=(_falling_below_the_warm_start(),),
         checkpoint_every=EVERY,
         stop_on_collapse=True,
@@ -1426,3 +1437,31 @@ def test_with_stop_on_collapse_two_exams_below_the_warm_start_end_the_stage_as_f
     assert entry["checkpoints"] == [2, 4, 6]
     assert entry["collapsed"] is True
     assert entry["state"] == "failed"
+
+
+def test_a_stage_without_firing_never_collapses_however_far_its_metric_falls(tmp_path: Path) -> None:
+    trainer = CurriculumTrainer(
+        tmp_path,
+        {"one": Synthetic([0.5, 0.3, 0.2, 0.2, 0.2], spread=0.0)},
+        stages=(_falling_below_the_warm_start(),),
+        checkpoint_every=EVERY,
+        stop_on_collapse=True,
+    )
+    trainer.run()
+    exams = json.loads((tmp_path / "exams.json").read_text())["exams"]
+    assert not any("collapse" in e for e in exams)
+    assert _status(tmp_path)["one"]["checkpoints"][-1] == 20
+
+
+def test_a_collapse_after_a_passing_best_checkpoint_records_the_stage_as_passed(tmp_path: Path) -> None:
+    trainer = CurriculumTrainer(
+        tmp_path,
+        {"one": Synthetic([0.5, 0.9, 0.2, 0.2, 0.2], spread=0.0, fires=True)},
+        stages=(_falling_below_the_warm_start(),),
+        checkpoint_every=EVERY,
+        stop_on_collapse=True,
+    )
+    trainer.run()
+    entry = _status(tmp_path)["one"]
+    assert entry["collapsed"] is True
+    assert entry["state"] == "passed"

@@ -107,9 +107,9 @@ STAGES_NAME: Final = "stages.json"
 STAGES_SCHEMA: Final = 1
 EXAMS_NAME: Final = "exams.json"
 EXAMS_SCHEMA: Final = "trainer_exams"
-EXAMS_VERSION: Final = 7
+EXAMS_VERSION: Final = 8
 # The version of a run whose exams also judge each urgency (`mapgen.sim.urgencyexam`).
-EXAMS_URGENCY_VERSION: Final = 8
+EXAMS_URGENCY_VERSION: Final = 9
 CHECKPOINT_DIR: Final = "checkpoints"
 END_STAGE_NAME: Final = "end_stage.json"
 
@@ -884,11 +884,11 @@ class CurriculumTrainer:
 
         A best checkpoint that is about to end the stage is examined on the earlier stages first; when it forgot
         one, the next best eligible checkpoint takes its place. `collapse` (the collapse alert fired) ends the stage
-        as failed when `stop_on_collapse` is set."""
+        when `stop_on_collapse` is set: failed, unless the best checkpoint passed before the collapse."""
         best = best_exam(decl, exams, self._forgotten(decl))
         result, done = self._judge(decl, exams, best, capped, local)
         if collapse and self.stop_on_collapse and not done:
-            return replace(result, collapsed=True, passed=False), True, best
+            return replace(result, collapsed=True), True, best
         while done and result.advances and best is not None:
             if not any(not r["retained"] for r in self._retention(decl, int(best["step"]))):
                 break
