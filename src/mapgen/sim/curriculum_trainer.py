@@ -90,6 +90,7 @@ from mapgen.sim.curriculum import (
 )
 from mapgen.sim.heartbeat import Heartbeat, write_bytes_atomic
 from mapgen.sim.jaxcache import compiles_so_far
+from mapgen.sim.settings import HUMAN_LIMITS_VERSION_OFFSET
 from mapgen.sim.trainer import (
     TIMING_NAME,
     Trainer,
@@ -523,7 +524,7 @@ class CurriculumTrainer:
         judged = any(URGENCIES_KEY in e for e in self.exams)
         exams = {
             "schema": EXAMS_SCHEMA,
-            "version": EXAMS_URGENCY_VERSION if judged else EXAMS_VERSION,
+            "version": (EXAMS_URGENCY_VERSION if judged else EXAMS_VERSION) + HUMAN_LIMITS_VERSION_OFFSET,
             "exams": self.exams,
         }
         if self.retention:

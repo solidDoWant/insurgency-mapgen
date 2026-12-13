@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import itertools
 import json
 import math
 import weakref
@@ -20,6 +21,7 @@ ME = "a1b2c3d4e5f60718a1b2c3d4e5f60718"
 FOE = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
 MATE = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
 RATE = 16
+ROUND_IDS = itertools.count(1)
 KIT = {
     "class": "rifleman",
     "primary": "weapon_m4a1",
@@ -46,7 +48,7 @@ def trace(players: list[dict[str, Any]], events: list[dict[str, Any]], seconds: 
         {
             "schema": "human-trace",
             "version": 2,
-            "round": "0123456789abcdef0123456789abcdef",
+            "round": f"{next(ROUND_IDS):032x}",
             "session": "5c0ffee5c0ffee5c5c0ffee5c0ffee5c",
             "map": "test_map",
             "mode": "checkpoint",
@@ -154,6 +156,8 @@ def test_aim_error_far_is_kept_apart() -> None:
     result = measure([trace([player(ME, 2, rows), player(FOE, 3, foe)], events)])
     group = result["measured"]["rifle"]
     assert group["aim_error_far"]["n"] == 1
+    assert group["aim_error_far_500_1000"]["n"] == 1
+    assert "aim_error_far_over_1000" not in group
     assert "aim_error_near" not in group
 
 
@@ -200,7 +204,7 @@ def test_measurement_is_deterministic_and_carries_the_schema_version() -> None:
     first = json.dumps(measure(traces, seen_inside_four_hundred), sort_keys=True)
     second = json.dumps(measure(list(reversed(traces)), seen_inside_four_hundred), sort_keys=True)
     assert first == second
-    assert json.loads(first)["schema_version"] == 1
+    assert json.loads(first)["schema_version"] == 2
 
 
 def test_measure_reads_one_trace_at_a_time() -> None:
@@ -498,3 +502,45 @@ def test_trace_measure_skips_an_unreadable_round_and_counts_it_by_reason(
     printed = json.loads(capsys.readouterr().out)
     assert printed["rounds"] == 1
     assert list(printed["skipped"].values()) == [2]
+
+
+def test_a_round_given_twice_counts_once() -> None:
+    one = hit_trace(3)
+    result = measure([one, one])
+    assert result["rounds"] == 1
+    assert result["duplicate_rounds"] == 1
+    assert result["measured"]["rifle"]["aim_error_near"]["n"] == 1
+
+
+def test_weapon_names_are_counted_for_each_quantity() -> None:
+    rows = [sample(0, 0, 0.0, weapon="weapon_unknown"), sample(0, 0, 10.0, weapon="weapon_unknown"), sample(0, 0, 20.0)]
+    result = measure([trace([player(ME, 2, rows)], [])])
+    assert result["weapons"]["turn_rate"] == {"weapon_m4a1": 1, "weapon_unknown": 1}
+    assert result["measured"]["other"]["turn_rate"]["n"] == 1
+
+
+KNOWN_ITEMS = {
+    "rifle": ("weapon_ak74", "weapon_akm", "weapon_fal", "weapon_galil", "weapon_galil_sar", "weapon_l1a1"),
+    "marksman": ("weapon_m14", "weapon_mini14", "weapon_sks"),
+    "pistol": ("weapon_m1911", "weapon_m45", "weapon_m9", "weapon_makarov", "weapon_model10"),
+    "melee": ("weapon_kabar", "weapon_gurkha"),
+    "grenade": ("weapon_f1", "weapon_m67", "weapon_m84", "weapon_m18", "weapon_molotov", "weapon_anm14"),
+    "launcher": ("weapon_at4", "weapon_rpg7", "weapon_gp25_he", "weapon_m203_smoke", "weapon_p2a1"),
+    "explosive": ("weapon_c4_clicker", "weapon_c4_ied"),
+}
+
+
+@pytest.mark.parametrize(("expected", "name"), [(c, n) for c, names in KNOWN_ITEMS.items() for n in names])
+def test_every_known_item_name_has_a_class(expected: str, name: str) -> None:
+    assert weapon_class(name) == expected
+
+
+def test_a_name_in_no_table_is_other() -> None:
+    assert weapon_class("weapon_unknown") == "other"
+
+
+def test_the_sample_counts_are_given_per_round_type() -> None:
+    rows = [sample(0, 0, 0.0), sample(0, 0, 10.0), sample(0, 0, 20.0)]
+    result = measure([trace([player(ME, 2, rows)], []), trace([player(ME, 2, rows[:2])], [])])
+    (kind,) = result["round_samples"]
+    assert result["round_samples"][kind] == {"rounds": 2, "samples": 3, "median_per_round": 1.5}

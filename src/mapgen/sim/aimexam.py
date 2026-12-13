@@ -62,6 +62,7 @@ from mapgen.sim.level0env import (
 )
 from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
 from mapgen.sim.limits import MAX_SPEED
+from mapgen.sim.settings import HUMAN_LIMITS_VERSION_OFFSET
 from mapgen.sim.target_styles import STYLES
 
 SCHEMA_NAME: Final = "aim_exam"
@@ -623,7 +624,7 @@ def run(
     mixed_lead = policy_leads["mixed"]
     return {
         "schema": SCHEMA_NAME,
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": SCHEMA_VERSION + HUMAN_LIMITS_VERSION_OFFSET,
         "stage": "level0-2-aim",
         "seed": seed,
         "batch": batch,

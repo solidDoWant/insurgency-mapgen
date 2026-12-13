@@ -26,7 +26,7 @@ import math
 from array import array
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Final
 
 import numpy as np
@@ -38,7 +38,7 @@ from mapgen.sim.tracereport import _life_at
 from mapgen_trace.v2 import Event, HumanTrace, Life, Sample
 
 SCHEMA: Final = "human-limits"
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 PERCENTILES: Final = (50, 90, 99)
 # Degrees per second of the view: above FLICK a sample is a flick, from MOVING up to it a track.
 MOVING_DEG_PER_S: Final = 5.0
@@ -67,9 +67,38 @@ Point = tuple[float, float, float]
 Visible = Callable[[Point, Point], bool]
 
 
+# The class of every other item a player can carry, by item name (names only, from the theater records).
+# The kit primaries come from `ENGAGEMENT_CLASS`.
+EXTRA_CLASS: Final[dict[str, str]] = {
+    **dict.fromkeys(("weapon_ak74", "weapon_galil", "weapon_galil_sar", "weapon_l1a1"), "rifle"),
+    **dict.fromkeys(("weapon_mini14",), "marksman"),
+    **dict.fromkeys(("weapon_m1911", "weapon_m45", "weapon_m9", "weapon_makarov", "weapon_model10"), "pistol"),
+    **dict.fromkeys(("weapon_kabar", "weapon_gurkha"), "melee"),
+    **dict.fromkeys(
+        ("weapon_f1", "weapon_m67", "weapon_m84", "weapon_m18", "weapon_molotov", "weapon_anm14"), "grenade"
+    ),
+    **dict.fromkeys(
+        (
+            "weapon_at4",
+            "weapon_rpg7",
+            "weapon_gp25_he",
+            "weapon_gp25_smoke",
+            "weapon_m203_he",
+            "weapon_m203_smoke",
+            "weapon_p2a1",
+        ),
+        "launcher",
+    ),
+    **dict.fromkeys(("weapon_c4_clicker", "weapon_c4_ied"), "explosive"),
+}
+
+
 def weapon_class(weapon: str) -> str:
-    """The engagement class of a weapon item name (the bots' own table); "other" for a weapon outside it."""
-    return ENGAGEMENT_CLASS.get(weapon, "other")
+    """The class of a weapon item name: the bots' engagement class, or the class of another carried item.
+
+    "other" for a name in neither table; `measure` lists those names under `weapons`.
+    """
+    return ENGAGEMENT_CLASS.get(weapon) or EXTRA_CLASS.get(weapon, "other")
 
 
 def _angle_difference(a: float, b: float) -> float:
@@ -120,8 +149,11 @@ class _Pools:
     """
 
     values: dict[str, dict[str, array[float]]]
+    # Values of each quantity by the item name of the weapon, so the classes can be checked against the names.
+    by_weapon: dict[str, dict[str, int]] = field(default_factory=lambda: defaultdict(lambda: defaultdict(int)))
 
     def add(self, weapon: str, name: str, value: float) -> None:
+        self.by_weapon[name][weapon] += 1
         self.values[weapon_class(weapon)][name].append(value)
         self.values["all"][name].append(value)
 
@@ -221,6 +253,10 @@ def _aim_errors(trace: HumanTrace, pools: _Pools) -> None:
         error = _angle_between(_direction(mine[1], mine[2]), _direction(yaw, pitch))
         name = "aim_error_near" if distance <= NEAR_RANGE else "aim_error_far"
         pools.add(shot.weapon or "", name, error)
+        if distance > NEAR_RANGE:
+            # The far hits by distance, so the aim model's fall-off with distance can be fitted.
+            band = "aim_error_far_500_1000" if distance <= 1000.0 else "aim_error_far_over_1000"
+            pools.add(shot.weapon or "", band, error)
 
 
 def _off(sample: Sample, target: Sample, view: Sample | None = None) -> float:
@@ -294,9 +330,18 @@ def measure(traces: Iterable[HumanTrace], visible: Visible | None = None) -> dic
     pools = _Pools(defaultdict(lambda: defaultdict(lambda: array("d"))))
     counts: dict[str, int] = defaultdict(int)
     rounds = 0
+    per_round: dict[str, list[int]] = defaultdict(list)
+    seen_rounds: set[str] = set()
     for trace in traces:
+        # A round that is given twice (two copies of one file) counts once.
+        if trace.round in seen_rounds:
+            counts["duplicate_rounds"] += 1
+            continue
+        seen_rounds.add(trace.round)
         rounds += 1
+        before = counts["total"]
         _turn_rates(trace, pools, counts)
+        per_round[f"{trace.mode}, {trace.stages} stage(s)"].append(counts["total"] - before)
         _aim_errors(trace, pools)
         if visible is not None:
             _reaction_times(trace, visible, pools, counts)
@@ -308,6 +353,12 @@ def measure(traces: Iterable[HumanTrace], visible: Visible | None = None) -> dic
         "schema": SCHEMA,
         "schema_version": SCHEMA_VERSION,
         "rounds": rounds,
+        "duplicate_rounds": counts["duplicate_rounds"],
+        "round_samples": {
+            kind: {"rounds": len(n), "samples": sum(n), "median_per_round": float(np.median(n))}
+            for kind, n in sorted(per_round.items())
+        },
+        "weapons": {q: dict(sorted(names.items())) for q, names in sorted(pools.by_weapon.items())},
         "reaction_measured": visible is not None,
         "measured": measured,
         "turn_kinds": {kind: round(counts[kind] / total, 4) if total else 0.0 for kind in ("flick", "track", "still")},

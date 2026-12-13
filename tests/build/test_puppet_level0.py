@@ -1,8 +1,13 @@
 """The puppets' per-tick level 0: aim between the brain's 10 Hz intents follows the aim model."""
 
+import json
 import math
+import os
 import statistics
+import subprocess
+import sys
 from itertools import pairwise
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -706,3 +711,43 @@ def test_decision_noise_never_goes_back_to_an_older_decision() -> None:
     # Each decision step the held-back aim moves on by one decision or more: its lag grows by one at most.
     assert all(b <= a + 1 for a, b in pairwise([0, *steps]))
     assert max(steps) == 5
+
+
+_LIMITS_PROBE = """
+import json
+from mapgen.build.puppet_level0 import AimKnobs
+from mapgen.sim import limits, settings
+print(json.dumps({
+    "puppet": [AimKnobs().aim_spread, AimKnobs().turn_rate],
+    "settings": [settings.Level0Knobs().aim_spread, settings.Level0Knobs().turn_rate],
+    "simulator": [limits.AIM_ERROR_DEG, limits.TURN_RATE],
+    "offset": settings.HUMAN_LIMITS_VERSION_OFFSET,
+}))
+"""
+
+
+def _limits_with(switch: str | None) -> dict[str, Any]:
+    env = {k: v for k, v in os.environ.items() if k != "MAPGEN_HUMAN_LIMITS"}
+    if switch is not None:
+        env["MAPGEN_HUMAN_LIMITS"] = switch
+    done = subprocess.run([sys.executable, "-c", _LIMITS_PROBE], env=env, capture_output=True, text=True, check=True)
+    return cast(dict[str, Any], json.loads(done.stdout))
+
+
+def test_the_human_limits_switch_gives_the_simulator_and_the_puppets_the_same_values() -> None:
+    on = _limits_with("1")
+    assert on["puppet"] == on["settings"] == on["simulator"] == [4.3, 580.0]
+    assert on["offset"] == 1000
+
+
+def test_without_the_human_limits_switch_the_interim_values_stay() -> None:
+    for off in (None, "0"):
+        result = _limits_with(off)
+        assert result["puppet"] == result["settings"] == result["simulator"] == [1.5, 360.0]
+        assert result["offset"] == 0
+
+
+def test_measured_aim_spread_gives_the_median_error_of_the_traces() -> None:
+    # The median size of an error with the same standard deviation on two axes is sigma * sqrt(2 ln 2);
+    # the traces' median at a hit within 500 units was 5.02 degrees.
+    assert _limits_with("1")["puppet"][0] * math.sqrt(2 * math.log(2)) == pytest.approx(5.02, abs=0.1)

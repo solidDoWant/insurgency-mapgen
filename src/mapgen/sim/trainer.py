@@ -137,6 +137,7 @@ from mapgen.sim.regions import (
     Region,
     shared_sources,
 )
+from mapgen.sim.settings import DEFAULT_KNOBS, HUMAN_LIMITS, HUMAN_LIMITS_VERSION_OFFSET
 from mapgen.sim.walls import outside_areas, wall_slices
 
 CHECKPOINT_DIR: Final = "checkpoints"
@@ -1939,7 +1940,7 @@ class Trainer:
         return [e for e in document["exams"] if e["step"] <= step]
 
     def _write_exams(self, exams: list[dict[str, Any]]) -> None:
-        document = {"schema": EXAMS_SCHEMA, "version": EXAMS_VERSION, "exams": exams}
+        document = {"schema": EXAMS_SCHEMA, "version": EXAMS_VERSION + HUMAN_LIMITS_VERSION_OFFSET, "exams": exams}
         write_bytes_atomic(self.run_dir / EXAMS_NAME, dumps(document))
 
     def _play(self, policy: level0env.Policy, holdout: bool) -> level0env.Rollout:
@@ -2324,10 +2325,20 @@ class Trainer:
 
 
 def write_run_info(run_dir: Path) -> None:
-    """`run.json`: the commit, the device JAX trains on and its memory (when JAX reports them) and the command
-    that resumes the run, merged into what the file already holds."""
+    """`run.json`: the commit, the device JAX trains on and its memory (when JAX reports them), the command
+    that resumes the run and the human-limits switch with the values it gives, merged into what the file already
+    holds. Raises `TrainerError` when the file records a different switch."""
     path = run_dir / RUN_INFO_NAME
     info: dict[str, Any] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    limits = {"on": HUMAN_LIMITS, "turn_rate": DEFAULT_KNOBS.turn_rate, "aim_spread": DEFAULT_KNOBS.aim_spread}
+    # A new run has no file. A run made before the switch existed has a file without the record and counts as off.
+    recorded = info.get("human_limits", {"on": False}) if info else {"on": HUMAN_LIMITS}
+    if recorded.get("on") != HUMAN_LIMITS:
+        raise TrainerError(
+            f"{path} records MAPGEN_HUMAN_LIMITS {'on' if recorded.get('on') else 'off'}, but it is "
+            f"{'on' if HUMAN_LIMITS else 'off'} now; a run cannot mix both sets of limits"
+        )
+    info["human_limits"] = limits
     device = jax.devices()[0]
     info["commit"] = _commit()
     info["device"] = f"{device.platform}: {device.device_kind}"

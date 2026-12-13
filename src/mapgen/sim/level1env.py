@@ -73,6 +73,7 @@ from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource, sample_regions
 from mapgen.sim.settings import (
+    HUMAN_LIMITS,
     ROUND_SERVER,
     Concealment,
     GameSettings,
@@ -90,11 +91,13 @@ ROUTE_WIDTH: Final = 4
 DEFAULT_KIT: Final = (("frag", 1), ("smoke", 1))
 # The level-0 knobs a bot may have, as (lowest, highest) by field of `Level0Knobs`: the reaction time of
 # 150 to 600 ms is the owner's range; the others are interim until calibration fits them.
+# With the human-limits switch on, the upper bounds of the aim spread and the turn rate rise to hold the measured
+# values (`mapgen.sim.settings`).
 KNOB_RANGES: Final[dict[str, tuple[float, float]]] = {
     "reaction_time": (0.15, 0.6),
-    "aim_spread": (0.5, 4.0),
+    "aim_spread": (0.5, 5.0 if HUMAN_LIMITS else 4.0),
     "tracking_lag": (0.0, 0.3),
-    "turn_rate": (180.0, 540.0),
+    "turn_rate": (180.0, 600.0 if HUMAN_LIMITS else 540.0),
 }
 KNOB_NAMES: Final = tuple(KNOB_RANGES)
 # The server settings the policies see, by `GameSettings` field: the respawn waves of the region.
