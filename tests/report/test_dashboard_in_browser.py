@@ -557,3 +557,54 @@ def test_the_aim_page_marks_a_range_bucket_whose_draws_fell_back(browser: Browse
     site.write_site(run, out)
     with browser.open((out / "stage-level0-2-aim.html").as_uri(), 1920, 1080) as page:
         assert "3 of 3 fell back" in page.text("td.fell-back")
+
+
+def _open_chart(browser: Browser, tmp_path: Path, built_site: Path, chart: str):  # type: ignore[no-untyped-def]
+    shutil.copy(built_site / "site.css", tmp_path / "site.css")
+    shutil.copy(built_site / "site.js", tmp_path / "site.js")
+    (tmp_path / "chart.html").write_text(
+        f'<link rel="stylesheet" href="site.css"><main>{chart}</main><script src="site.js"></script>', encoding="utf-8"
+    )
+    return browser.open((tmp_path / "chart.html").as_uri(), 1440, 900)
+
+
+@pytest.mark.parametrize("switch", [0.0, 15.0, 50.0, 97.0, 100.0])
+def test_switch_labels_stay_inside_the_plot_and_clear_of_other_labels(
+    browser: Browser, tmp_path: Path, built_site: Path, switch: float
+) -> None:
+    points = tuple((float(x), 0.1 + x / 200) for x in range(0, 101, 5))
+    chart = line_chart("c", [Series("hold", points)], [], better="higher", switch=switch)
+    with _open_chart(browser, tmp_path, built_site, chart) as page:
+        outside = page.evaluate(
+            "(() => { const svg = document.querySelector('figure svg');"
+            " const s = svg.getBoundingClientRect(); const g = svg.querySelector('.gridline').getBoundingClientRect();"
+            " return [...svg.querySelectorAll('.switch-label')].map(e => e.getBoundingClientRect())"
+            ".filter(r => r.left < g.left || r.right > g.right || r.top < s.top).length; })()"
+        )
+        assert outside == 0
+        assert page.evaluate(OVERLAPS) == []
+        assert page.evaluate("document.querySelector('.switch-line title').textContent").startswith("Left of the line")
+
+
+def test_the_long_warm_start_label_is_used_only_when_it_fits(
+    browser: Browser, tmp_path: Path, built_site: Path
+) -> None:
+    points = tuple((float(x), 0.5) for x in range(0, 101, 5))
+    texts = []
+    for switch in (15.0, 60.0):
+        chart = line_chart("c", [Series("hold", points)], [], better="higher", switch=switch)
+        with _open_chart(browser, tmp_path, built_site, chart) as page:
+            texts.append(page.evaluate("[...document.querySelectorAll('.switch-label')].map(e => e.textContent)"))
+    assert texts[0] == ["cloning", "PPO"]
+    assert texts[1] == ["warm start: cloning the scripted controller", "PPO"]
+
+
+def test_the_legend_lists_only_series_that_have_points(browser: Browser, tmp_path: Path, built_site: Path) -> None:
+    chart = line_chart(
+        "c",
+        [Series("hold", ((0.0, 0.1), (1.0, 0.2))), Series("train", ())],
+        [HLine("bench", 0.5, "scripted benchmark")],
+    )
+    with _open_chart(browser, tmp_path, built_site, chart) as page:
+        legend = page.evaluate("document.querySelector('.legend').textContent")
+    assert "Training" not in legend

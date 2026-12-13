@@ -229,9 +229,15 @@
     }
     var sw = num(ds.switch);
     if (sw !== null && sw >= xmin && sw <= xmax) {
-      svgEl("line", { "class": "switch-line", x1: X(sw), x2: X(sw), y1: m.t - 4, y2: m.t + ph }, svg);
-      svgEl("text", { "class": "switch-label", x: X(sw) - 4, y: m.t + 10, "text-anchor": "end" }, svg, "warm start: cloning the scripted controller");
-      svgEl("text", { "class": "switch-label", x: X(sw) + 4, y: m.t + 10 }, svg, "PPO");
+      var swLine = svgEl("line", { "class": "switch-line", x1: X(sw), x2: X(sw), y1: m.t - 4, y2: m.t + ph }, svg);
+      svgEl("title", {}, swLine, "Left of the line: warm start, cloning the scripted controller. Right of it: PPO.");
+      // labels sit in the top margin row; each is drawn only if its estimated width fits inside the plot and, on
+      // the left, clear of the "better" label. The line's tooltip always carries the full text.
+      var charW = 6.2, bounds = m.l + (ds.better === "higher" || ds.better === "lower" ? 78 : 0);
+      var leftRoom = X(sw) - 4 - bounds, rightRoom = m.l + pw - (X(sw) + 4);
+      var warmText = [ "warm start: cloning the scripted controller", "cloning" ].filter(function (t) { return t.length * charW <= leftRoom; })[0];
+      if (warmText) svgEl("text", { "class": "switch-label", x: X(sw) - 4, y: m.t - 6, "text-anchor": "end" }, svg, warmText);
+      if (3 * charW <= rightRoom && X(sw) + 4 >= bounds) svgEl("text", { "class": "switch-label", x: X(sw) + 4, y: m.t - 6 }, svg, "PPO");
     }
     var cur = num(ds.cursor);
     if (cur !== null) {
@@ -316,7 +322,7 @@
 
     // legend (>= 2 entries), built once
     if (!fig.querySelector(".legend")) {
-      var items = d.series.map(function (s) { return '<span>' + swatch(s.key, false) + esc(s.name) + "</span>"; });
+      var items = d.series.filter(function (s) { return s.pts.length; }).map(function (s) { return '<span>' + swatch(s.key, false) + esc(s.name) + "</span>"; });
       REF_ORDER.forEach(function (k) {
         refs.forEach(function (r) { if (r.kinds.indexOf(k) >= 0) items.push('<span>' + swatch(k, true) + REF_NAMES[k] + "</span>"); });
       });
