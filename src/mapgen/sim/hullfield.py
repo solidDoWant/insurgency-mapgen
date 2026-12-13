@@ -537,11 +537,14 @@ def _fill_layers(
                 block_rounded = np.full((width, height), np.nan, np.float64)
                 block_walk = np.zeros((width, height), np.bool_)
                 block_valid = np.zeros((width, height), np.bool_)
-                block_step[rank, row] = steps[at]
-                block_z[rank, row] = heights[at]
-                block_rounded[rank, row] = rounded[at]
-                block_walk[rank, row] = walk[at]
-                block_valid[rank, row] = True
+                # One flat index shared by the five blocks: a scatter by a single integer index is much cheaper
+                # than the same scatter by a (rank, row) pair.
+                cell = rank * height + row
+                block_step.ravel()[cell] = steps[at]
+                block_z.ravel()[cell] = heights[at]
+                block_rounded.ravel()[cell] = rounded[at]
+                block_walk.ravel()[cell] = walk[at]
+                block_valid.ravel()[cell] = True
                 out = _scan_layers(
                     jax.device_put(block_step),
                     jax.device_put(block_z),
@@ -551,13 +554,13 @@ def _fill_layers(
                 )
                 found[part], kept_z[part], kept_room[part] = (np.asarray(o)[: len(part)] for o in out)
     kept = np.minimum(found, LAYERS)
+    # Slot k holds the k-th lowest of the kept floors: the kept ones were found highest first.
     for slot in range(LAYERS):
-        # Slot k holds the k-th lowest of the kept floors: the kept ones were found highest first.
-        has = kept > slot
-        source = np.where(has, kept - 1 - slot, 0)
+        has = np.flatnonzero(kept > slot)
+        source = kept[has] - 1 - slot
         i, j = np.divmod(ray_ids[has], ny)
-        floors[i, j, slot] = kept_z[np.flatnonzero(has), source[has]]
-        free[i, j, slot] = kept_room[np.flatnonzero(has), source[has]]
+        floors[i, j, slot] = kept_z[has, source]
+        free[i, j, slot] = kept_room[has, source]
     return deepest
 
 
