@@ -14,6 +14,7 @@ from __future__ import annotations
 import html
 import json
 import math
+import multiprocessing
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -194,22 +195,68 @@ def _walk(folder: Path) -> list[Path]:
 
 
 @dataclass
-class Collected:
-    """The stats of all rounds, by map then group."""
+class GroupTotals:
+    """What one group on one map keeps of its rounds.
 
-    maps: dict[str, dict[str, list[RoundStats]]] = field(default_factory=dict)
+    The occupancy of all rounds is added into `cells` as each round arrives, so only the small per-round
+    figures the bootstrap resamples stay in memory (their cell counts are emptied).
+    """
+
+    rounds: list[RoundStats] = field(default_factory=list)
+    cells: defaultdict[tuple[int, int], float] = field(default_factory=lambda: defaultdict(float))
+
+    def add(self, stats: RoundStats) -> None:
+        for cell, spent in stats.cells.items():
+            self.cells[cell] += spent
+        stats.cells = defaultdict(float)
+        self.rounds.append(stats)
+
+
+@dataclass
+class Collected:
+    """The totals of all rounds, by map then group."""
+
+    maps: dict[str, dict[str, GroupTotals]] = field(default_factory=dict)
     skipped: list[str] = field(default_factory=list)
 
 
-def collect(folder: Path, mapping: Mapping[bool, str], into: Collected) -> None:
-    for path in trace_files(folder):
-        try:
-            trace = load_trace(path)
-        except TraceError as error:
-            into.skipped.append(f"{path.name}: {error}")
+def _load_round(path: Path, mapping: Mapping[bool, str]) -> tuple[str | None, dict[str, RoundStats] | None, str]:
+    """One round's stats (or the reason it was skipped); the trace is freed on return."""
+    try:
+        trace = load_trace(path)
+    except TraceError as error:
+        return None, None, f"{path.name}: {error}"
+    return trace.map, round_stats(trace, mapping), ""
+
+
+def _load_round_args(args: tuple[Path, Mapping[bool, str]]) -> tuple[str | None, dict[str, RoundStats] | None, str]:
+    return _load_round(*args)
+
+
+def collect(folder: Path, mapping: Mapping[bool, str], into: Collected, jobs: int = 1) -> None:
+    """Add every round under `folder` to `into`, in path order, with `jobs` worker processes.
+
+    Rounds are merged in path order whatever the number of workers, so the sums are the same bytes.
+    """
+    paths = trace_files(folder)
+    if jobs <= 1 or len(paths) <= 1:
+        results = (_load_round(path, mapping) for path in paths)
+        _merge(results, into)
+        return
+    with multiprocessing.get_context("spawn").Pool(min(jobs, len(paths))) as pool:
+        _merge(pool.imap(_load_round_args, [(path, mapping) for path in paths], chunksize=4), into)
+
+
+def _merge(
+    results: Iterable[tuple[str | None, dict[str, RoundStats] | None, str]],
+    into: Collected,
+) -> None:
+    for map_name, groups, error in results:
+        if groups is None or map_name is None:
+            into.skipped.append(error)
             continue
-        for name, stats in round_stats(trace, mapping).items():
-            into.maps.setdefault(trace.map, {}).setdefault(name, []).append(stats)
+        for name, stats in groups.items():
+            into.maps.setdefault(map_name, {}).setdefault(name, GroupTotals()).add(stats)
 
 
 def _band(values: npt.NDArray[np.float64]) -> list[float | None]:
@@ -235,7 +282,8 @@ def _speed_median(hist: npt.NDArray[np.float64]) -> float:
     return float((np.searchsorted(np.cumsum(hist), total / 2) + 0.5) * SPEED_BIN)
 
 
-def _group_report(rounds: Sequence[RoundStats]) -> dict[str, object]:
+def _group_report(totals: GroupTotals) -> dict[str, object]:
+    rounds = totals.rounds
     rng = np.random.default_rng(SEED)
     n = len(rounds)
     picks = rng.integers(0, n, size=(BOOTSTRAPS, n))
@@ -265,15 +313,11 @@ def _group_report(rounds: Sequence[RoundStats]) -> dict[str, object]:
         "samples": int(sum(r.ratios["hold_share"][2] for r in rounds)),
         "histogram": [round(float(v), 6) for v in hist.sum(axis=0)],
     }
-    seconds: defaultdict[tuple[int, int], float] = defaultdict(float)
-    for r in rounds:
-        for cell, spent in r.cells.items():
-            seconds[cell] += spent
     return {
         "rounds": n,
         "players": sum(r.players for r in rounds),
         "metrics": metrics,
-        "occupancy": [[x, y, round(c, 6)] for (x, y), c in sorted(seconds.items())],
+        "occupancy": [[x, y, round(c, 6)] for (x, y), c in sorted(totals.cells.items())],
     }
 
 
@@ -374,12 +418,12 @@ def report_html(report: Mapping[str, object]) -> str:
     return "\n".join(out) + "\n"
 
 
-def write_report(folder: Path, compare: Mapping[str, Path], out: Path) -> dict[str, object]:
+def write_report(folder: Path, compare: Mapping[str, Path], out: Path, jobs: int = 1) -> dict[str, object]:
     """Read the traces in `folder` (human and bot players) and in each `compare` folder; write the JSON and HTML."""
     collected = Collected()
-    collect(folder, {False: HUMAN, True: BOTS}, collected)
+    collect(folder, {False: HUMAN, True: BOTS}, collected, jobs)
     for label, other in sorted(compare.items()):
-        collect(other, {False: label, True: label}, collected)
+        collect(other, {False: label, True: label}, collected, jobs)
     report = build_report(collected)
     out.mkdir(parents=True, exist_ok=True)
     (out / "trace-report.json").write_text(report_json(report))

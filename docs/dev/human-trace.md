@@ -325,3 +325,5 @@ Every figure counts from the `round_start` event and weighs each sample by the s
 The groups are `human` and `bots` (the players of the traces, split by the `bot` flag). `--compare LABEL=FOLDER` adds the traces of another source, such as simulator or trained-bot runs written in this format, as one more group. The simulator has no writer for this format yet, so a sim group needs one first. Time from first sight to first shot is not measured: a trace has no sight events.
 
 Each figure has its sample count and a 95% band from 200 seeded bootstrap resamples of whole rounds. The same files give the same bytes. A trace that fails the reader is skipped and listed under `skipped`. The report holds no player id.
+
+`--jobs N` reads rounds with `N` worker processes (default 1). Rounds are merged in path order, so the report is the same bytes for any `N`. Each round is reduced and freed as it is read: the occupancy cells are added into one total per map and group, and only the per-round figures the bootstrap resamples (a few counts, a speed histogram of 61 bins and the life and kill-distance values) stay in memory.
