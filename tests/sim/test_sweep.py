@@ -14,7 +14,7 @@ import jax
 import pytest
 from optuna.distributions import CategoricalDistribution
 
-from mapgen.sim import level0env
+from mapgen.sim import level0env, trainer
 from mapgen.sim.curriculum import CURRICULUM, ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.sweep import (
@@ -25,7 +25,7 @@ from mapgen.sim.sweep import (
     settings_for,
     trial_config,
 )
-from mapgen.sim.trainer import TrainConfig, Trainer
+from mapgen.sim.trainer import TrainConfig, Trainer, TrainerError, strip_human_limits
 
 STAGE = "tiny"
 BASE = {"checkpoint_every": 2, "log_every": 1}
@@ -130,7 +130,7 @@ def test_a_trial_runs_only_its_stage_from_the_given_checkpoint(tmp_path: Path) -
 
 def test_a_trial_keeps_its_config_and_refuses_a_different_one(tmp_path: Path) -> None:
     _run(tmp_path / "t", 1, stop_after_checkpoints=1)
-    config = json.loads((tmp_path / "t" / "config.yaml").read_text())
+    config = json.loads(strip_human_limits((tmp_path / "t" / "config.yaml").read_text()))
     assert config["entropy_coef"] == 0.01
     assert config["seed"] == 1
     with pytest.raises(Exception, match="differs"):
@@ -266,7 +266,7 @@ def test_a_trial_with_a_reward_weight_runs_and_writes_it_to_its_config(tmp_path:
         declaration=_declaration(),
     )
     assert seen[0].reward_goal == 7.5
-    assert json.loads((tmp_path / "t" / "config.yaml").read_text())["reward_goal"] == 7.5
+    assert json.loads(strip_human_limits((tmp_path / "t" / "config.yaml").read_text()))["reward_goal"] == 7.5
 
 
 @pytest.mark.parametrize("name", ["exam_episodes", "checkpoint_every", "plateau_window"])
@@ -322,3 +322,16 @@ def test_a_real_trial_compiles_nothing_after_its_first_checkpoint(tmp_path: Path
     assert max(t["step"] for t in timing if "step" in t) > first + 2, "the trial ran past its first checkpoint"
     again = {t["step"]: sorted(t["compiled"]) for t in timing if t.get("step", 0) > first and t.get("compiles")}
     assert again == {}
+
+
+def test_a_trial_is_refused_when_the_human_limits_switch_differs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(trainer, "HUMAN_LIMITS", True)
+    _run(tmp_path / "t", 1, stop_after_checkpoints=1)
+    run = json.loads((tmp_path / "t" / "run.json").read_text())
+    assert run["human_limits"]["on"] is True
+    assert (tmp_path / "t" / "config.yaml").read_text().endswith("# MAPGEN_HUMAN_LIMITS=1\n")
+    monkeypatch.setattr(trainer, "HUMAN_LIMITS", False)
+    with pytest.raises(TrainerError, match="cannot mix"):
+        _run(tmp_path / "t", 1)
