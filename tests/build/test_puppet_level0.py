@@ -734,10 +734,18 @@ def _limits_with(switch: str | None) -> dict[str, Any]:
     return cast(dict[str, Any], json.loads(done.stdout))
 
 
-def test_the_human_limits_switch_gives_the_simulator_and_the_puppets_the_same_values() -> None:
-    on = _limits_with("1")
+@pytest.mark.parametrize("switch", ["all", "1"])
+def test_the_human_limits_switch_gives_the_simulator_and_the_puppets_the_same_values(switch: str) -> None:
+    on = _limits_with(switch)
     assert on["puppet"] == on["settings"] == on["simulator"] == [4.3, 580.0]
-    assert on["offset"] == 1000
+    assert on["offset"] == 3000
+
+
+@pytest.mark.parametrize(("switch", "expected", "offset"), [("turn", [1.5, 580.0], 1000), ("aim", [4.3, 360.0], 2000)])
+def test_each_part_of_the_switch_changes_only_its_own_limit(switch: str, expected: list[float], offset: int) -> None:
+    result = _limits_with(switch)
+    assert result["puppet"] == result["settings"] == result["simulator"] == expected
+    assert result["offset"] == offset
 
 
 def test_without_the_human_limits_switch_the_interim_values_stay() -> None:
@@ -750,4 +758,4 @@ def test_without_the_human_limits_switch_the_interim_values_stay() -> None:
 def test_measured_aim_spread_gives_the_median_error_of_the_traces() -> None:
     # The median size of an error with the same standard deviation on two axes is sigma * sqrt(2 ln 2);
     # the traces' median at a hit within 500 units was 5.02 degrees.
-    assert _limits_with("1")["puppet"][0] * math.sqrt(2 * math.log(2)) == pytest.approx(5.02, abs=0.1)
+    assert _limits_with("aim")["puppet"][0] * math.sqrt(2 * math.log(2)) == pytest.approx(5.02, abs=0.1)

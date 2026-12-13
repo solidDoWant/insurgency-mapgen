@@ -81,8 +81,9 @@ from mapgen.sim.map import SimMap, build_sim_map
 
 HEARTBEAT_SECONDS = 30.0
 # The aim knobs of every puppet round: the plugin settings and the brain's aim spread come from them.
-# `MAPGEN_HUMAN_LIMITS=1` switches the aim spread and the turn rate to the values measured from human traces,
-# for the simulator and the puppets alike (`mapgen.sim.settings.HUMAN_LIMITS`).
+# `MAPGEN_HUMAN_LIMITS=turn`, `aim` or `all` switches the turn rate, the aim spread or both
+# to the values measured from human traces, for the simulator and the puppets alike
+# (`mapgen.sim.settings.HUMAN_LIMITS_MODE`).
 PUPPET_AIM_KNOBS = AimKnobs()
 RCON_WAIT_SECONDS = 300.0
 MAP_LOAD_SECONDS = 300.0

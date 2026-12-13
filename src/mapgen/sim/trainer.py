@@ -137,7 +137,7 @@ from mapgen.sim.regions import (
     Region,
     shared_sources,
 )
-from mapgen.sim.settings import DEFAULT_KNOBS, HUMAN_LIMITS, HUMAN_LIMITS_VERSION_OFFSET
+from mapgen.sim.settings import DEFAULT_KNOBS, HUMAN_AIM, HUMAN_LIMITS_VERSION_OFFSET, HUMAN_TURN
 from mapgen.sim.walls import outside_areas, wall_slices
 
 CHECKPOINT_DIR: Final = "checkpoints"
@@ -2324,23 +2324,39 @@ class Trainer:
         return state.step
 
 
+def _limits_mode(turn: bool, aim: bool) -> str:
+    return "all" if turn and aim else "turn" if turn else "aim" if aim else "off"
+
+
 def record_human_limits(run_dir: Path) -> dict[str, Any]:
-    """Record the human-limits switch and the values it gives in `run.json` and return the file's content.
+    """Record the human-limits switch (the turn rate and the aim spread each on or off) and the values it gives
+    in `run.json` and return the file's content.
 
     A new run has no file and records the current switch. A run made before the switch existed counts as off:
-    its file has no record, or it has no file but already holds checkpoints, metrics or stages. Raises
-    `TrainerError` when the run records a different switch."""
+    its file has no record, or it has no file but already holds checkpoints, metrics or stages. A record of
+    the older single switch (`on` only) means both parts. Raises `TrainerError` when the run records a
+    different switch for either part."""
     path = run_dir / RUN_INFO_NAME
     info: dict[str, Any] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    limits = {"on": HUMAN_LIMITS, "turn_rate": DEFAULT_KNOBS.turn_rate, "aim_spread": DEFAULT_KNOBS.aim_spread}
+    limits = {
+        "on": HUMAN_TURN or HUMAN_AIM,
+        "mode": _limits_mode(HUMAN_TURN, HUMAN_AIM),
+        "turn": HUMAN_TURN,
+        "aim": HUMAN_AIM,
+        "turn_rate": DEFAULT_KNOBS.turn_rate,
+        "aim_spread": DEFAULT_KNOBS.aim_spread,
+    }
     started = any((run_dir / CHECKPOINT_DIR).glob("step-*.msgpack")) or any(
         (run_dir / name).exists() for name in ("metrics.jsonl", "stages.json")
     )
-    recorded = info.get("human_limits", {"on": False}) if info or started else {"on": HUMAN_LIMITS}
-    if recorded.get("on") != HUMAN_LIMITS:
+    recorded = info.get("human_limits", {"on": False}) if info or started else limits
+    old_on = bool(recorded.get("on"))
+    rec_turn = bool(recorded.get("turn", old_on))
+    rec_aim = bool(recorded.get("aim", old_on))
+    if (rec_turn, rec_aim) != (HUMAN_TURN, HUMAN_AIM):
         raise TrainerError(
-            f"{path} records MAPGEN_HUMAN_LIMITS {'on' if recorded.get('on') else 'off'}, but it is "
-            f"{'on' if HUMAN_LIMITS else 'off'} now; a run cannot mix both sets of limits"
+            f"{path} records MAPGEN_HUMAN_LIMITS {_limits_mode(rec_turn, rec_aim)}, but it is "
+            f"{_limits_mode(HUMAN_TURN, HUMAN_AIM)} now; a run cannot mix different limits"
         )
     info["human_limits"] = limits
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -2413,7 +2429,7 @@ def prepare_run(run_dir: Path, config: Path | None) -> None:
 
 def stamp_human_limits(text: str) -> str:
     """The config text with a trailing comment that names the human-limits switch it runs under."""
-    return f"{strip_human_limits(text)}\n{HUMAN_LIMITS_STAMP}{'1' if HUMAN_LIMITS else '0'}\n"
+    return f"{strip_human_limits(text)}\n{HUMAN_LIMITS_STAMP}{_limits_mode(HUMAN_TURN, HUMAN_AIM)}\n"
 
 
 def strip_human_limits(text: str) -> str:
