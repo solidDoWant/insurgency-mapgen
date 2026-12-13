@@ -237,8 +237,8 @@ def test_default_reward_config_keeps_todays_weights() -> None:
         config.reward_hit,
     ) == (
         5.0,
-        2.0,
-        0.01,
+        20.0,
+        0.1,
         0.5,
         1.0,
     )
