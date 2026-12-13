@@ -129,12 +129,26 @@ The `flags` block of the `sim play` and `sim bench` summaries has, for each flag
 
 ## Inference cost on 2 CPU threads
 
-`mapgen sim infer-bench MAP.simmap.json` checks that one team of 16 bots (`--team-size` sets 1 to 25) can decide in real time on 2 CPU cores. The command pins JAX to the CPU with 2 threads before JAX starts. It then times one batched decision of the 16-bot team at each level, after a warm-up. Level 0 is the motor, level 1 is the skills and level 2 is the team commander. It times the scripted policies until trained checkpoints exist.
+`mapgen sim infer-bench MAP.simmap.json` checks that one team of 16 bots (`--team-size` sets 1 to 25) can decide in real time on 2 CPU cores. The command pins JAX to the CPU with 2 threads before JAX starts. It then times one batched decision of the 16-bot team at each level, after a warm-up. Level 0 is the motor, level 1 is the skills and level 2 is the team commander. It times the scripted policies. It also times the learned networks (see below).
 
 A game tick at 64 Hz runs level 0 every tick, level 1 about 10 times a second and level 2 about once a second. The cost of one tick is the sum of each level's time, weighted by how often the level runs. The command prints p50 and p99 for each level and for one tick. The tick p99 adds the p99 of the levels, so it is a safe upper bound.
 
 - `--repetitions N`: timed calls per level (default 200).
 - `--budget-ms X`: the limit for the p99 of one tick (default 2.0). The command exits with code 1 when the p99 is over it.
-- `--out FILE`: write the JSON (schema `sim_infer_bench`, version 1).
+- `--out FILE`: write the JSON (schema `sim_infer_bench`, version 2).
 
-The timings change from machine to machine. The other fields (levels, team size, threads, schema) do not.
+The `learned` block times the learned networks with random weights, because speed does not depend on training. Each level has its network and its input building timed apart, with p50, p99 and max:
+
+- Level 0: the network (128 wide, 32 rays through the ring encoder) and the ray cast of each bot. The cast runs on a synthetic open field, because the real hull field needs the BSP.
+- Level 1: the area network with all heads, and `Level1Env.observation` on your map (16 area rows per bot).
+- Level 2: the commander network at its config size (`L2`) and at about 5 million parameters (`L2_design`), and `Level2Env.observation`.
+
+The inputs come from the simulator, not from a game server, so they are a proxy for the plugin's cost.
+
+The tick limit applies to the **worst tick**, not the average. `schedules` has the worst tick of each way to run the levels. Each sample adds the levels that run in the same tick:
+
+- `all_in_one_tick`: levels 0, 1 and 2 in one tick.
+- `l1_staggered_2_bots`, `l1_staggered_3_bots`: level 1 runs for that many bots in each tick. The input time of a slice is its share of the team's. Level 2 still runs in a tick of its own work.
+- `levels_1_and_2_on_a_second_thread`: a second thread runs levels 1 and 2 in a loop while level 0 is timed on the game thread (`game_thread_tick`). `worker_cycle` is one pass of the worker, and `order_delay_ticks` is the ticks that pass before its orders apply (the cycle p99 in whole ticks, plus one).
+
+`best_schedule_worst_tick_p99_ms` is the lowest worst-tick p99 of the staggered and second-thread schedules, and the command exits with code 1 when it is over `--budget-ms`. The timings change from machine to machine. The other fields (levels, team size, threads, schema) do not.

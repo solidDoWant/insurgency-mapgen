@@ -27,7 +27,7 @@ def test_the_scripted_team_is_timed_per_level_and_per_tick_on_two_threads(
     )
     report = json.loads(out.read_bytes())
     assert code == 0
-    assert (report["schema"], report["schema_version"]) == ("sim_infer_bench", 1)
+    assert (report["schema"], report["schema_version"]) == ("sim_infer_bench", 2)
     assert (report["team_size"], report["threads"], report["policy"]) == (16, 2, "scripted")
     assert report["repetitions"] == 5
     assert sorted(report["levels"]) == ["L0", "L1", "L2"]
@@ -37,6 +37,30 @@ def test_the_scripted_team_is_timed_per_level_and_per_tick_on_two_threads(
     for key in ("p50_ms", "p99_ms"):
         expected = sum(report["levels"][n][key] * rates[n] / 64.0 for n in ("L0", "L1", "L2"))
         assert report["tick"][key] == pytest.approx(expected, abs=1e-4)
+    learned = report["learned"]
+    assert sorted(learned["levels"]) == ["L0", "L1", "L2", "L2_design"]
+    for level in learned["levels"].values():
+        assert level["parameters"] > 0
+        assert 0 < level["network"]["p50_ms"] <= level["network"]["p99_ms"] <= level["network"]["max_ms"]
+        assert level["inputs"]["p99_ms"] > 0
+        assert level["total"]["p99_ms"] >= level["network"]["p99_ms"]
+    assert learned["levels"]["L2_design"]["parameters"] > 4_000_000 > learned["levels"]["L2"]["parameters"]
+    assert sorted(learned["schedules"]) == [
+        "all_in_one_tick",
+        "l1_staggered_2_bots",
+        "l1_staggered_3_bots",
+        "levels_1_and_2_on_a_second_thread",
+    ]
+    worst = {k: v["worst_tick"] for k, v in learned["schedules"].items() if "worst_tick" in v}
+    assert all(w["p99_ms"] <= w["max_ms"] for w in worst.values())
+    assert learned["schedules"]["l1_staggered_3_bots"]["ticks_per_cycle"] == 6
+    background = learned["schedules"]["levels_1_and_2_on_a_second_thread"]
+    assert background["order_delay_ticks"] >= 2
+    assert report["best_schedule_worst_tick_p99_ms"] == min(
+        worst["l1_staggered_2_bots"]["p99_ms"],
+        worst["l1_staggered_3_bots"]["p99_ms"],
+        background["game_thread_tick"]["p99_ms"],
+    )
     assert "2" in os.environ["XLA_FLAGS"]
     assert "intra_op_parallelism_threads=2" in os.environ["XLA_FLAGS"]
     printed = capsys.readouterr().out
