@@ -34,13 +34,13 @@ def _all_at_once(fn: Callable[..., jax.Array], state: Level0State, *rows: jax.Ar
 
 
 def _wiggled(state: Level0State, key: int) -> jax.Array:
-    """Points near each episode's bots, some off the ground, so the read has both answers."""
+    """24 random points per episode across the map's extent, some off the ground, so the read has both answers."""
     low, high = jnp.asarray([-50.0, -90.0, -30.0]), jnp.asarray([700.0, 90.0, 110.0])
     return jax.random.uniform(jax.random.key(key), (BATCH, 24, 3), minval=low, maxval=high)
 
 
 def _any_areas(state: Level0State, key: int) -> jax.Array:
-    """A random area of the episode's map for each of 6 points, so some pairs see each other and some do not."""
+    """A random area of the episode's map for each of 24 points, so some pairs see each other and some do not."""
     return jax.random.randint(jax.random.key(key), (BATCH, 24), 0, state.area_count[:, None])
 
 
