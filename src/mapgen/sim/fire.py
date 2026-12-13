@@ -10,8 +10,8 @@ Where each value comes from, in `SOURCES`:
 
 * The radius is read from the stock theater (`detonatedamageradius` of the grenade's definition), and the
   fuse is the grenade's own (`fusetime`; 0 for a molotov, which goes off on impact, and 1.8 for the incendiary).
-* The lifetime, the spread, the damage per second and the sound level are **interim**: the theater holds no key
-  for them, and an engine measurement of fire replaces them. The values below are estimates.
+* The lifetime, the spread, the damage per second and the sound level are **interim**: the theater's
+  `areadamage*` keys hold the real values, and they replace the estimates below once they are read from the theater.
 """
 
 from __future__ import annotations

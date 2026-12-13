@@ -55,8 +55,6 @@ from mapgen.sim.explosive_use import (
     NEAREST_ENEMY,
     PENDING,
     ExplosiveCommand,
-    blind_strength,
-    smoke_blocks,
     ticks,
 )
 from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
@@ -64,7 +62,6 @@ from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.fireperception import BEARING_NOISE, DISTANCE_NOISE, hearing_range
 from mapgen.sim.jaxbatch import (
-    DETECT_SEED,
     JaxBatch,
     JaxCheckpointRules,
     JaxEngagement,
@@ -1108,41 +1105,23 @@ class Level1Env:
             yaw=yaw,
             area_sees=area_sees,
         )
-        return world, seen & self._clear_of_smoke_and_flash(world["where"])
+        return world, seen & self._clear_of_smoke_and_flash(world["where"], world["target"], sight)
 
-    def _clear_of_smoke_and_flash(self, where: Any) -> Any:
-        """R x A x C: the observer's eye can see the grenade through the smoke clouds up and its flash blindness, by
-        the rules of the core's lines of sight (a blinded agent detects with the chance `1 - strength`)."""
-        state, tick = self.batch.state, int(self.batch.tick)
-        agents = np.asarray(state["alive"]).shape[1]
-        clear = np.ones((*np.asarray(state["alive"]).shape, where.shape[1]), bool)
-        radius = self.batch.smoke_radius
-        if radius is not None and "smoke_center" in state:
-            eyes = np.concatenate(
-                [np.asarray(state["positions"])[..., :2], np.asarray(state["eye_z"])[..., None] + EYE_HEIGHT], axis=-1
-            )
-            for r in range(clear.shape[0]):
-                points = np.concatenate([eyes[r], where[r]], axis=0)
-                blocked = smoke_blocks(
-                    np,
-                    points,
-                    np.asarray(state["smoke_center"])[r],
-                    np.asarray(state["smoke_until"])[r],
-                    radius=radius,
-                    tick=tick,
-                )
-                clear[r] &= ~blocked[:agents, agents:]
-        if "blind_peak" in state:
-            strength = blind_strength(
-                np,
-                np.asarray(state["blind_peak"]),
-                np.asarray(state["blind_from"]),
-                np.asarray(state["blind_ticks"]),
-                tick,
-            )
-            draws = np.asarray(jax.random.uniform(jax.random.fold_in(jax.random.PRNGKey(DETECT_SEED), tick), (agents,)))
-            clear &= (draws[None, :] < 1.0 - strength)[..., None]
-        return clear
+    def _clear_of_smoke_and_flash(self, where: Any, target: Any, sight: Any) -> Any:
+        """R x A x C: which agent's eye reaches each grenade point through the smoke and past its flash blindness, by
+        the one sight rule (`mapgen.sim.pointsight`). The area rule is `grenades.visible`'s, so the area table
+        handed on is all true."""
+        sight = np.ones(np.asarray(sight).shape, bool)
+        agents = np.asarray(self.batch.state["alive"]).shape[1]
+        return sees_points(
+            self.batch.state,
+            sight,
+            np.arange(agents),
+            where,
+            target,
+            smoke_radius=self.batch.smoke_radius,
+            tick=int(self.batch.tick),
+        )
 
     def _grenade_reading(self, team: int, players: np.ndarray[Any, Any]) -> dict[str, Any]:
         """The `Observation.grenade_*` fields of `team`'s players: grenades in sight now and landings heard."""
