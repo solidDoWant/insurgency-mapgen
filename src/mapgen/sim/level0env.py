@@ -687,6 +687,13 @@ def program_key(config: Level0Config) -> str:
     return repr(replace(config, knob_ranges=sizes)) + f"|gun={config.gun!r}"
 
 
+def draw_program_key(config: Level0Config) -> str:
+    """`program_key` for the compiled episode draws: the same program serves the training and the hold-out split
+    when both hold as many maps. The split only picks which maps' tables are passed in (`map_tables`); the program
+    itself reads the number of maps, so that count stands in for the flag."""
+    return program_key(replace(config, holdout=False)) + f"|maps={len(config.maps())}"
+
+
 def _wrap(degrees: Any) -> Any:
     return (degrees + 180.0) % 360.0 - 180.0
 
@@ -2118,7 +2125,7 @@ def _compiled_reset(
     without them (`without_tables`), kept by the config text: called eagerly, the draw dispatches a few hundred
     small programs, each compiled on first use. A new key gives the same episodes as the eager draw. The knob
     ranges (`knob_range_array`) are its last argument, so configurations that differ only in them share it."""
-    cache_key = program_key(config)
+    cache_key = draw_program_key(config)
     kept = _RESETS.get(cache_key)
     if kept is not None:
         return kept

@@ -388,7 +388,7 @@ def compiled_reset(
     (`level0env.map_tables`) and the knob ranges (`level0env.knob_range_array`): arguments, so the program holds
     no copy of the tables and the skill settings, which differ only in their ranges, share it. The state comes
     back without the tables (`level0env.without_tables`)."""
-    cache_key = level0env.program_key(config)
+    cache_key = level0env.draw_program_key(config)
     if cache_key not in _RESETS:
         _RESETS[cache_key] = jax.jit(functools.partial(_stripped_reset, config))
     return _RESETS[cache_key]
