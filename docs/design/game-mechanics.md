@@ -1674,3 +1674,50 @@ Movement (`mapgen.sim.movement`) reads its speeds from the values file. Simulate
 | Crouched, and in a crouch-only nav area | 108 | `speed/speed_crouch_run` |
 
 A nav area's WALK attribute does not slow a simulated player. The stock defenders also move at `speed_run` until their speeds are measured from the baseline telemetry. The layout analyzers keep their own speeds (`mapgen.model.navgraph`).
+
+## Weapon stat vector
+
+A network reads a weapon as a list of numbers, the stat vector. `mapgen.sim.weapon_stats` makes it. The vector is the only path from the theater to a network input.
+
+The stat table is `src/mapgen/sim/weapon_stats.json`. It holds the weapons, ammo, weapon upgrades, armour and player hit groups of the TUG theater that the server runs. It holds only numbers, names and the hash of the merged theater. To make it again, run `uv run python -m mapgen.sim.weapon_stats /tmp/th3054/theater_tug_39_default_checkpoint.theater` on the VM. The same theater gives the same bytes.
+
+The vector reads the weapon as configured. First it reads the weapon. Then it applies the upgrades in order: `ammo_type_override`, `magsize_override`, the optic's `optics_fov_override/fov_wpn_scope` (a per-weapon value wins), `reload_speed` (several multiply) and `attach_weapon`. Then it reads the ammo. An upgrade whose `allowed_weapons` does not name the weapon is refused. `attach_weapon` gives the underbarrel weapon name. A later kit block reads that weapon's own vector.
+
+A value is in the vector only when the simulator uses it. Sway, free aim, bipods, wall penetration, `ballistics/maxrange`, sights times, draw and holster times, suppression cues and cost are not in it.
+
+Scales:
+
+- One-hot and flag: -1 for no, 1 for yes.
+- Damage: health / 100 * 2 - 1. The health is capped at 100.
+- Linear: 2 * (x - lo) / (hi - lo) - 1.
+- Log: the linear scale on log(1 + x), log(1 + lo) and log(1 + hi).
+
+The `lo` and `hi` of each value are in the table under `scales`. They are the smallest and largest value over every weapon of the table, bare and with each single upgrade that it allows. The script computes them when it makes the table. Nothing is fitted at run time. Every value of the TUG table is in [-1, 1].
+
+| Values | Source key | Scale |
+|---|---|---|
+| `class_<c>` for the 8 classes `rifle_automatic_fire`, `rifle_controlled_fire`, `smg`, `lmg`, `sniper_rifle`, `shotgun`, `pistol`, `launcher`, and `class_other` | `weapon_class` | one-hot |
+| `damage_chest_<armour>_<d>`: armour `none`, `light` (`sec_light_armor`), `heavy` (`sec_heavy_armor`); d = 10, 500, 1000, 2000, 4000, 8000 units | the `bullet_damage.health_lost` rule: ammo `damage/#`, `damagehitgroups/*`, `penetrationpower/#`, `penetrationdamage/#`; player `damage/damagehitgroups/*`; gear `damagehitgroups/*`, `penetration_power_loss` | damage |
+| `damage_head_10`, `damage_head_4000` (no armour) | as above | damage |
+| `fire_cycle`: seconds for each round | 60 / `rounds_per_minute`; without it, the stand-in's measured cycle | log |
+| `magazine` | `ammo_clip/clip_max_rounds`, then `magsize_override` | log |
+| `spare_magazines` | `ammo_clip/clip_default` | log |
+| `reload_empty`, `reload_tactical`: seconds | interim stand-in (below) / `reload_speed` | log |
+| `spread`: degrees | the larger of the first two `ballistics/spread` values | log |
+| `recoil_vertical`, `recoil_aim_punch`: the mean of the range | `recoil/recoil_vertical_range`, `recoil/recoil_aim_punch` | linear |
+| `recoil_lateral_span`: the width of the range | `recoil/recoil_lateral_range` | linear |
+| `recoil_rest_rate`, `recoil_rest_delay`, `recoil_additive_factor`, `recoil_additive_max`, `recoil_rest_per_shot`, `recoil_rest_max_shots`, `recoil_reset_time` | `recoil/recoil_rest_rate`, `recoil_rest_delay`, `recoil_punch_additive_factor`, `recoil_punch_additive_max`, `recoil_additional_rest_per_shot`, `recoil_rest_max_shots`, `recoil_shot_reset_time`, with the defaults of `level0recoil` | linear |
+| `recoil_<c>_at_weight` for c = base, move, stand, crouch, max | `recoil/recoil<c>fracbyweight/*` at `weapon_weight` (1 when unset) | linear |
+| `aimed_zoom`: tan(45°) / tan(aimed / 2) | `fov/fov_plr_ironsight` at a FOV of 90, or the optic's `fov_wpn_scope` (see "The aimed field of view in the game libraries") | log |
+| `rack`: seconds | interim stand-in (below) | log |
+| `weight` | `weapon_weight` | linear |
+| `pellets` | `ballistics/bulletcount` | log |
+| `fire_semi`, `fire_full` | `ballistics/firemodes` | flag |
+| `travels` | `weapon_type` is `projectile` | flag |
+| `projectile_*` (4), `payload_*` (10), `carriage_*` (7), `cycling_*` (9) | mechanic descriptors | 0 until the simulator plays the mechanic |
+
+The order is `weapon_stats.LAYOUT`. It has 87 values.
+
+The armour vector has 4 values: the chest, stomach and head factors of the gear's `damagehitgroups/*` (0 to 1 as -1 to 1, 1 when unset) and `penetration_power_loss` (log, over the range of the gear). No armour gives factors of 1 and a loss of 0.
+
+Reload and rack times are interim. The theater does not hold them. Until they are measured for each weapon, a weapon takes them from a measured weapon of its class: `weapon_stats.INTERIM_STAND_INS`. Rifles and launchers take `weapon_m4a1`, SMGs and pistols `weapon_ump45`, LMGs `weapon_m249`, sniper rifles `weapon_m40a1` and shotguns `weapon_m590`. A weapon with its own full measurement in `guns.GUNS` uses its own. The measured values replace this table.
