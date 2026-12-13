@@ -14,7 +14,7 @@ from __future__ import annotations
 import html
 import json
 import math
-from collections import Counter
+from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -55,7 +55,7 @@ class RoundStats:
     """What one round gives for one group of players."""
 
     players: int = 0
-    cells: Counter[tuple[int, int]] = field(default_factory=Counter)  # seconds of presence, by cell
+    cells: defaultdict[tuple[int, int], float] = field(default_factory=lambda: defaultdict(float))  # seconds, by cell
     speed: npt.NDArray[np.float64] = field(default_factory=lambda: np.zeros(SPEED_BINS + 1))
     ratios: dict[str, list[float]] = field(default_factory=lambda: {name: [0.0, 0.0, 0.0] for name in RATIOS})
     lists: dict[str, list[float]] = field(default_factory=lambda: {name: [] for name in LISTS})
@@ -122,18 +122,18 @@ def round_stats(trace: HumanTrace, group_of: Mapping[bool, str]) -> dict[str, Ro
             alive += max(life.end - max(life.start, zero), 0.0)
             if life.died and life.end > zero:
                 stats.lists["life_seconds"].append(life.end - max(life.start, zero))
-            weight = 1.0 / _rate(trace, player) if life.samples else 0.0
+            step = 1.0 / _rate(trace, player) if life.samples else 0.0
             for i, s in enumerate(life.samples):
-                if life.start + i * weight < zero:
+                if life.start + i * step < zero:
                     continue
-                stats.cells[(math.floor(s.x / CELL), math.floor(s.y / CELL))] += weight
+                stats.cells[(math.floor(s.x / CELL), math.floor(s.y / CELL))] += step
                 speed = math.hypot(s.vx, s.vy)
-                stats.speed[min(int(speed / SPEED_BIN), SPEED_BINS)] += weight
-                stats.ratios["sprint_share"][0] += s.sprint * weight
-                stats.ratios["crouch_share"][0] += (s.stance == CROUCH_STANCE) * weight
-                stats.ratios["hold_share"][0] += (speed <= HOLD_SPEED) * weight
+                stats.speed[min(int(speed / SPEED_BIN), SPEED_BINS)] += step
+                stats.ratios["sprint_share"][0] += s.sprint * step
+                stats.ratios["crouch_share"][0] += (s.stance == CROUCH_STANCE) * step
+                stats.ratios["hold_share"][0] += (speed <= HOLD_SPEED) * step
                 for name in ("sprint_share", "crouch_share", "hold_share"):
-                    stats.ratios[name][1] += weight
+                    stats.ratios[name][1] += step
                     stats.ratios[name][2] += 1
         stats.ratios["alive_share"][0] += alive
         stats.ratios["alive_share"][1] += play
@@ -245,9 +245,10 @@ def _group_report(rounds: Sequence[RoundStats]) -> dict[str, object]:
         "samples": int(sum(r.ratios["hold_share"][2] for r in rounds)),
         "histogram": [round(float(v), 6) for v in hist.sum(axis=0)],
     }
-    seconds: Counter[tuple[int, int]] = Counter()
+    seconds: defaultdict[tuple[int, int], float] = defaultdict(float)
     for r in rounds:
-        seconds.update(r.cells)
+        for cell, spent in r.cells.items():
+            seconds[cell] += spent
     return {
         "rounds": n,
         "players": sum(r.players for r in rounds),
