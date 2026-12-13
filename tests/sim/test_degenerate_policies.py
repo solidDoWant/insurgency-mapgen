@@ -147,7 +147,8 @@ def _pinned_spread(config: Level0Config, factor: float) -> Level0Config:
 
 
 # The aim spread factor that puts the competent policy's hit share in `HIT_SHARE` in each stage that has one. The
-# aim stage's hit share does not follow the aim spread, so it keeps the lowest skill as it is.
+# aim stage is not in this table: with the target's health off its hit share does not follow the aim spread, so the
+# warm-start aim case below turns health on and pins the spread with `AIM_WARM_START_SPREAD_FACTOR`.
 SPREAD_FACTOR = {"move-and-shoot": 4.0, "positional": 1.0, "positional with guns": 3.0}
 
 
@@ -334,12 +335,13 @@ def _aim_at_warm_start() -> tuple[Level0Config, float]:
     played = STAGES["aim"].play(jax.random.key(7), config, STAGES["aim"].scripted)
     paid, missed = np.asarray(_aim_stats(played.info)).sum(axis=(0, 1))
     fired_in_sight = float(np.asarray(played.info.fired * played.info.hit_sight).sum())
-    assert HIT_SHARE[0] <= float(np.asarray(played.info.hit).sum()) / fired_in_sight <= HIT_SHARE[1]
+    share = float(np.asarray(played.info.hit).sum()) / fired_in_sight
+    assert HIT_SHARE[0] <= share <= HIT_SHARE[1], f"the scripted aim hits {share:.3f} of the rounds fired in sight"
     skill = next_skill(jnp.float32(-1.0), paid, missed, AIM_SKILL_SMOOTHING)  # the first batch's estimate, whole
     cost = float(
         skill_scaled_miss_cost(skill, gate.reward_aim_miss_share, gate.reward_aim_miss_cap, gate.reward_aim_shot)
     )
-    # Zero would leave this no stricter than the test without the miss cost.
+    # Only guards against a zero cost, which would leave this no stricter than the test without the miss cost.
     assert 0.0 < cost <= gate.reward_aim_miss_cap
     return replace(config, reward_weights={**config.reward_weights, "miss_extra": cost}), float(skill)
 
