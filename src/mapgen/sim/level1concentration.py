@@ -81,9 +81,13 @@ class _Watch:
         alive, health = self._start
         state = self.env.batch.state
         now = np.maximum(np.asarray(state["health"], np.float64), 0.0)
-        lost = np.where(alive, np.maximum(health - now, 0.0), 0.0)  # R x P
+        still = np.asarray(state["alive"])
+        # A death and its respawn can happen in one step; a living player's health only rises through a respawn.
+        # Such a player lost all the health it had at the start of the step.
+        respawned = alive & still & (now > health)
+        lost = np.where(alive, np.where(respawned, health, np.maximum(health - now, 0.0)), 0.0)  # R x P
         counts = np.stack([(alive & (self.side == s)).sum(axis=1) for s in (0, 1)])  # side x R
-        died = alive & ~np.asarray(state["alive"])  # R x P: players that died in this step
+        died = (alive & ~still) | respawned  # R x P: players that died in this step
         for dealer in (0, 1):
             ratio = np.sign(counts[dealer] - counts[1 - dealer]).astype(np.int64) + 1  # R
             victims = self.side != dealer

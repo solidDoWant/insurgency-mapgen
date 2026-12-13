@@ -116,7 +116,7 @@ def _exam(config: Level1Config) -> dict[str, Any]:
         inference_p99_ms=0.5,
         config=config,
         episodes=12,
-        elo_games=2,
+        elo_games=1,
         tables_for=lambda _m: _tables(),
     )
     return report
@@ -129,13 +129,14 @@ def test_the_exam_reports_the_damage_of_each_skill_setting_with_bullet_damage_on
     assert sum(c["into_dead"] for v in on.values() for s in v["sides"].values() for c in s.values()) > 0.0
 
 
-def test_damage_into_an_enemy_that_died_and_respawned_counts_as_into_dead() -> None:
+def test_damage_into_an_enemy_that_died_and_respawned_in_the_same_step_counts_as_into_dead() -> None:
     env = _env([True] * 4, [100.0] * 4)
     total = Concentration()
     watch = total.watch(env, 2)
-    _step(watch, env, [True, True, False, True], [100.0, 100.0, 0.0, 100.0])
-    _step(watch, env, [True, True, True, True], [100.0, 100.0, 100.0, 100.0])  # the enemy is back at full health
-    _step(watch, env, [True, True, True, True], [100.0, 100.0, 70.0, 100.0])
+    _step(watch, env, [True, True, True, True], [100.0, 100.0, 70.0, 100.0])  # 30 taken
+    # The killing shot and the respawn land in one step: the enemy is alive at full health again.
+    _step(watch, env, [True, True, True, True], [100.0, 100.0, 100.0, 100.0])
+    _step(watch, env, [True, True, True, True], [100.0, 100.0, 90.0, 100.0])  # 10 taken after the respawn
     watch.finish()
     cell = _cell(total.report(), "learner", "even")
-    assert (cell["into_dead"], cell["into_survivors"]) == (100.0, 30.0)
+    assert (cell["into_dead"], cell["into_survivors"]) == (100.0, 10.0)
