@@ -454,6 +454,9 @@ class JaxBatch:
             # Each agent's health, 0 to `FULL_HEALTH`: full at a spawn or a respawn (`place_round`), lowered by
             # blasts, 0 once the agent is dead. A bullet hit still kills outright.
             "health": np.full((rounds, count), FULL_HEALTH, dtype=np.float32),
+            # How often each agent was placed while dead (`place_round`): a respawn. A host that compares `alive`
+            # before and after a tick misses a death that a respawn undid in the same tick; this count shows it.
+            "respawns": np.zeros((rounds, count), dtype=np.int32),
             "round_over": np.zeros(rounds, dtype=bool),
             "ended_tick": np.full(rounds, -1, dtype=np.int32),
             "arrived_tick": np.where(route_length == 0, 0, -1).astype(np.int32),
@@ -944,6 +947,7 @@ class JaxBatch:
             "walk": jnp.where(mask, -1, s["walk"]),
             "step_index": jnp.where(mask, 0, s["step_index"]),
             "progress": jnp.where(mask, 0.0, s["progress"]),
+            "respawns": s["respawns"] + (mask & ~s["alive"]).astype(jnp.int32),
             "alive": s["alive"] | mask,
             "health": jnp.where(mask, FULL_HEALTH, s["health"]),
         }

@@ -709,6 +709,8 @@ class Level1Env:
         self._ticks = max(1, round(DECISION_STEP / TICK))
         self._players = np.flatnonzero(self.batch.team == LEARNER_TEAM)
         self._history: list[_Snapshot] = []
+        # R x P: how often each player has died since the env began, also when a respawn followed.
+        self.death_counts = np.zeros(np.asarray(self.batch.state["alive"]).shape, np.int32)
         self._record()
         # The events each team's players notice of the other team's.
         self._events = {
@@ -1124,15 +1126,22 @@ class Level1Env:
         seen = np.asarray(memory["last_tick"])[:, events.observers][:, :, events.targets]
         return seen == int(self.batch.tick)
 
-    def _before_tick(self) -> tuple[Any, Any, Any]:
-        """The state a tick's events are read against: who lived, their health and who saw whom."""
+    def _before_tick(self) -> tuple[Any, Any, Any, Any]:
+        """The state a tick's events are read against: who lived, their health, who saw whom and the respawns."""
         state = self.batch.state
         sight = {team: self._sight(team) for team in self._events}
-        return np.asarray(state["alive"]).copy(), np.asarray(state["health"]).copy(), sight
+        return (
+            np.asarray(state["alive"]).copy(),
+            np.asarray(state["health"]).copy(),
+            sight,
+            np.asarray(state["respawns"]).copy(),
+        )
 
-    def _notice(self, before: tuple[Any, Any, Any]) -> None:
-        """Feed one tick's shots, reloads, hits and deaths to the event trackers (`mapgen.sim.enemyevents`)."""
-        alive_before, health_before, sight_before = before
+    def _notice(self, before: tuple[Any, Any, Any, Any]) -> Any:
+        """Feed one tick's shots, reloads, hits and deaths to the event trackers (`mapgen.sim.enemyevents`).
+
+        Returns R x P: who died in the tick, also when a respawn in the same tick put them back on their feet."""
+        alive_before, health_before, sight_before, respawns_before = before
         state = self.batch.state
         alive, health = np.asarray(state["alive"]), np.asarray(state["health"])
         shots = np.zeros(alive.shape, np.int32)
@@ -1143,7 +1152,7 @@ class Level1Env:
             shots, reloading = np.asarray(gun["gun_shots"]), np.asarray(gun["gun_kind"]) != 0
             reached = np.asarray(state["reached"])
         hurt = alive_before & (health < health_before)
-        died = alive_before & ~alive
+        died = alive_before & (~alive | (np.asarray(state["respawns"]) > respawns_before))
         positions = np.asarray(state["positions"])
         tick = int(self.batch.tick)
         cover = self.config.position_noise.concealment if self.config.position_noise else None
@@ -1164,6 +1173,7 @@ class Level1Env:
                 covered=covered,
                 reached=reached,
             )
+        return died
 
     def _covered(self, events: EnemyEvents, cover: Concealment, tick: int) -> Any:
         """R x P x E: the depth of cover between each observer's eye and each of its enemies."""
@@ -1259,16 +1269,17 @@ class Level1Env:
         alive = np.asarray(state["alive"]).copy()
         health = np.asarray(state["health"]).copy()
         credit = np.zeros((2, *alive.shape), np.int64)
+        died = np.zeros(alive.shape, bool)
         for _ in range(self._ticks):
             if self.done:
                 break
             before = self._before_tick()
             kills, mates = self._credit_counts()
             self.batch.step()
-            self._notice(before)
+            died |= self._notice(before)
             self._credit_tick(credit, kills, mates)
         self._record()
-        died = alive & ~np.asarray(self.batch.state["alive"])
+        self.death_counts += died
         mine = self.batch.team == report
         players = self._players if report == LEARNER_TEAM else np.flatnonzero(mine)
         learner_died = died[:, players]
