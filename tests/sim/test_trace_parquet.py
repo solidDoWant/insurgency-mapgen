@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -183,3 +184,15 @@ def test_timer_hammer_blinded_light_and_nvg_events_round_trip_through_parquet(tm
     expected = load_trace(source)
     for path in convert_trace(source, tmp_path / "round"):
         assert load_trace(path) == expected
+
+
+def test_events_copy_written_before_the_health_column_still_reads(tmp_path: Path) -> None:
+    convert_trace(V2, tmp_path / "round")
+    path = tmp_path / "round.events.parquet"
+    table = pq.read_table(path)
+    pq.write_table(table.drop_columns(["health"]), path)
+    old = load_trace(path)
+    current = load_trace(V2)
+    assert [e for e in old.events if e.type == "cache_damage"] != []
+    assert all(e.health is None for e in old.events)
+    assert [replace(e, health=None) for e in current.events] == list(old.events)

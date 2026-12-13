@@ -434,6 +434,15 @@ _DIR: Checker = lambda v, w, _: direction(v, w)  # noqa: E731
 _CLIP: Checker = lambda v, w, _: integer(v, w, 0, MAX_ROUNDS)  # noqa: E731
 _BOOL: Checker = lambda v, w, _: boolean(v, w)  # noqa: E731
 _ALIVE: Checker = lambda v, w, _: integer(v, w, 0, MAX_PLAYERS)  # noqa: E731
+
+
+def _whole(value: object, where: str, low: int, high: int) -> int:
+    """An integer; a float with no fraction (`140.0`) counts, because a writer may emit one."""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return integer(value, where, low, high)
+
+
 _TEXT_OR_EMPTY: Checker = lambda v, w, _: "" if v == "" else text(v, w)  # noqa: E731
 _FIELDS: Final[dict[str, Checker]] = {
     "kind": _TEXT,
@@ -449,7 +458,7 @@ _FIELDS: Final[dict[str, Checker]] = {
     "pellets": _pellets,
     "hitgroup": lambda v, w, _: integer(v, w, 0, MAX_HITGROUP),
     "amount": lambda v, w, _: number(v, w, 0.0, math.inf),
-    "health": lambda v, w, _: integer(v, w, 0, MAX_CACHE_HEALTH),
+    "health": lambda v, w, _: _whole(v, w, 0, MAX_CACHE_HEALTH),
     "clip": _CLIP,
     "interrupted": _BOOL,
     "mag_out": _CLIP,

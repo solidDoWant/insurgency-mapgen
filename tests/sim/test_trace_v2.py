@@ -559,6 +559,16 @@ def test_cache_damage_refuses_bad_values(field: str, value: object) -> None:
     assert "events[" in refused(doc)
 
 
+def test_cache_damage_health_accepts_a_whole_number_float_and_refuses_a_fraction() -> None:
+    doc = document()
+    event = next(e for e in doc["events"] if e["type"] == "cache_damage")
+    event["health"] = 140.0
+    damage = next(e for e in parse_trace(doc).events if e.type == "cache_damage")
+    assert damage.health == 140
+    event["health"] = 140.5
+    assert "events[" in refused(doc)
+
+
 def test_cache_damage_amount_accepts_the_largest_damage() -> None:
     doc = document()
     next(e for e in doc["events"] if e["type"] == "cache_damage")["amount"] = 100_000.0

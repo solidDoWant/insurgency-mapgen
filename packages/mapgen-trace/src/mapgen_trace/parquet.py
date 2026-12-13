@@ -105,6 +105,8 @@ _EVENT_FIELDS: list[tuple[str, pa.DataType]] = [
     *EVENT_COLUMNS,
 ]
 EVENTS_SCHEMA: Final = pa.schema(_EVENT_FIELDS)
+# The events table as written before the `health` column was added; still readable.
+_EVENTS_WITHOUT_HEALTH: Final = pa.schema([f for f in _EVENT_FIELDS if f[0] != "health"])
 # One row for each life; a player with no life has one row whose life columns are null.
 _PLAYER_FIELDS: list[tuple[str, pa.DataType]] = [
     ("player", pa.string()),
@@ -198,7 +200,9 @@ def _read_table(path: Path, name: str) -> tuple[pa.Table, bytes]:
             if parquet.metadata.num_rows > MAX_ROWS[name]:
                 raise TraceError(f"{name}: more than {MAX_ROWS[name]} rows")
             schema = parquet.schema_arrow
-            if not schema.remove_metadata().equals(SCHEMAS[name]):
+            bare = schema.remove_metadata()
+            older = name == "events" and bare.equals(_EVENTS_WITHOUT_HEALTH)
+            if not older and not bare.equals(SCHEMAS[name]):
                 raise TraceError(
                     f"{name}: the columns are not {', '.join(SCHEMAS[name].names)} with the documented types"
                 )
@@ -206,6 +210,11 @@ def _read_table(path: Path, name: str) -> tuple[pa.Table, bytes]:
             if header is None:
                 raise TraceError(f"{name}: no trace metadata")
             table = parquet.read()
+            if older:
+                # Copies written before the cache health column existed read as a null column.
+                table = table.add_column(
+                    table.schema.get_field_index("amount") + 1, "health", pa.nulls(table.num_rows, pa.int32())
+                )
         return table, header
     except (OSError, pa.ArrowException) as error:
         raise TraceError(f"{path.name}: not a readable Parquet table ({type(error).__name__})") from error
