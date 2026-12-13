@@ -300,6 +300,8 @@ class ExplosiveSettings:
         for c in self.commands:
             if not 0 <= c.round < rounds or not 0 <= c.agent < agents:
                 raise SimCoreError(f"explosive command out of the batch: {c}")
+            if c.target == NEAREST_ENEMY and not self.features.fire:
+                raise SimCoreError(f"a throw at the nearest enemy needs the fire switch on: {c}")
             if c.target != NEAREST_ENEMY and c.target not in index:
                 raise SimCoreError(f"explosive command out of the batch: {c}")
             per_round[c.round].append(c)

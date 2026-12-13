@@ -229,19 +229,40 @@ def test_a_victim_burning_only_in_the_second_fire_of_a_slot_is_hit_from_that_fir
     assert np.asarray(batch.state["blast_from"])[0, 1].tolist() == pytest.approx(second.tolist())
 
 
-def test_a_throw_at_the_nearest_enemy_fixes_its_area_when_it_is_due() -> None:
+def test_an_incendiary_thrown_at_the_nearest_enemy_does_not_follow_another_during_the_fuse() -> None:
+    import jax.numpy as jnp  # noqa: PLC0415
+
+    from mapgen.sim.core import AgentSpec  # noqa: PLC0415
+    from mapgen.sim.jaxexplosives import JaxExplosives  # noqa: PLC0415
+    from tests.sim.jax_support import ATTACK, DEFEND  # noqa: PLC0415
+    from tests.sim.support import new_batch  # noqa: PLC0415
+    from tests.sim.test_explosive_use import _tables  # noqa: PLC0415
+
+    sim = corridor_map()
     command = ExplosiveCommand(0, 1, 0, "incendiary", NEAREST_ENEMY)
-    batch, hook = _batch(
-        "jax", corridor_map(), (1, 6), [{"incendiary": 1}, {}], [command], features=FIRE_ON, fire_values=VALUES
-    )
-    own = batch.hook_state[batch.hooks.index(hook)]
-    assert own is not None
-    assert int(np.asarray(own["command_target"])[0, 0]) < 0, "not fixed before it is due"
-    for _ in range(3):
+    hook = JaxExplosives(_tables(sim), [{"incendiary": 1}, {}, {}], [command], features=FIRE_ON, fire_values=VALUES)
+    agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((4,),)), AgentSpec(DEFEND, ((10,),))]
+    batch = new_batch("jax", sim, agents, seed=1, rounds=1, time_limit=30.0, hooks=(hook,), ends_on_arrival=False)
+    near_area = int(np.asarray(batch.state["area_index"])[0, 1])
+    far = np.asarray(batch.state["positions"])[0, 2].copy()
+    batch.step()
+    batch.step()
+    # The nearest enemy dies in the fuse, which leaves the far one the nearest: the throw still goes to the first.
+    alive = np.asarray(batch.state["alive"]).copy()
+    alive[0, 1] = False
+    batch.state["alive"] = jnp.asarray(alive)
+    fuse_ticks = round(explosives.explosive_facts()["grenade_anm14"]["fuse"].value / TICK)
+    for _ in range(fuse_ticks + 3):
         batch.step()
-    thrown_at = int(np.asarray(batch.state["area_index"])[0, 1])
-    own = batch.hook_state[batch.hooks.index(hook)]
-    assert int(np.asarray(own["command_target"])[0, 0]) == thrown_at
+    assert int(np.asarray(batch.state["fire_area"])[0, 0, 0]) == near_area
+    assert np.linalg.norm(np.asarray(batch.state["fire_center"])[0, 0, 0] - far) > 240.0
+    assert float(np.asarray(batch.state["health"])[0, 2]) == 100.0, "the far enemy takes no burn"
+
+
+def test_a_throw_at_the_nearest_enemy_needs_the_fire_switch() -> None:
+    command = ExplosiveCommand(0, 1, 0, "frag", NEAREST_ENEMY)
+    with pytest.raises(SimCoreError):
+        _batch("jax", corridor_map(), (1, 6), [{"frag": 1}, {}], [command], features=ExplosiveFeatures(frag=True))
 
 
 def test_a_throw_at_the_nearest_enemy_is_not_made_with_no_enemy_alive() -> None:
