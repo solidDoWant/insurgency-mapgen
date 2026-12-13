@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import itertools
 import json
 import math
 import weakref
@@ -20,6 +21,7 @@ ME = "a1b2c3d4e5f60718a1b2c3d4e5f60718"
 FOE = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
 MATE = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
 RATE = 16
+ROUND_IDS = itertools.count(1)
 KIT = {
     "class": "rifleman",
     "primary": "weapon_m4a1",
@@ -46,7 +48,7 @@ def trace(players: list[dict[str, Any]], events: list[dict[str, Any]], seconds: 
         {
             "schema": "human-trace",
             "version": 2,
-            "round": "0123456789abcdef0123456789abcdef",
+            "round": f"{next(ROUND_IDS):032x}",
             "session": "5c0ffee5c0ffee5c5c0ffee5c0ffee5c",
             "map": "test_map",
             "mode": "checkpoint",
@@ -498,3 +500,18 @@ def test_trace_measure_skips_an_unreadable_round_and_counts_it_by_reason(
     printed = json.loads(capsys.readouterr().out)
     assert printed["rounds"] == 1
     assert list(printed["skipped"].values()) == [2]
+
+
+def test_a_round_given_twice_counts_once() -> None:
+    one = hit_trace(3)
+    result = measure([one, one])
+    assert result["rounds"] == 1
+    assert result["duplicate_rounds"] == 1
+    assert result["measured"]["rifle"]["aim_error_near"]["n"] == 1
+
+
+def test_weapon_names_are_counted_for_each_quantity() -> None:
+    rows = [sample(0, 0, 0.0, weapon="weapon_m9"), sample(0, 0, 10.0, weapon="weapon_m9"), sample(0, 0, 20.0)]
+    result = measure([trace([player(ME, 2, rows)], [])])
+    assert result["weapons"]["turn_rate"] == {"weapon_m4a1": 1, "weapon_m9": 1}
+    assert result["measured"]["other"]["turn_rate"]["n"] == 1

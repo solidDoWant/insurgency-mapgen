@@ -26,7 +26,7 @@ import math
 from array import array
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Final
 
 import numpy as np
@@ -120,8 +120,11 @@ class _Pools:
     """
 
     values: dict[str, dict[str, array[float]]]
+    # Values of each quantity by the item name of the weapon, so the classes can be checked against the names.
+    by_weapon: dict[str, dict[str, int]] = field(default_factory=lambda: defaultdict(lambda: defaultdict(int)))
 
     def add(self, weapon: str, name: str, value: float) -> None:
+        self.by_weapon[name][weapon] += 1
         self.values[weapon_class(weapon)][name].append(value)
         self.values["all"][name].append(value)
 
@@ -294,7 +297,13 @@ def measure(traces: Iterable[HumanTrace], visible: Visible | None = None) -> dic
     pools = _Pools(defaultdict(lambda: defaultdict(lambda: array("d"))))
     counts: dict[str, int] = defaultdict(int)
     rounds = 0
+    seen_rounds: set[str] = set()
     for trace in traces:
+        # A round that is given twice (two copies of one file) counts once.
+        if trace.round in seen_rounds:
+            counts["duplicate_rounds"] += 1
+            continue
+        seen_rounds.add(trace.round)
         rounds += 1
         _turn_rates(trace, pools, counts)
         _aim_errors(trace, pools)
@@ -308,6 +317,8 @@ def measure(traces: Iterable[HumanTrace], visible: Visible | None = None) -> dic
         "schema": SCHEMA,
         "schema_version": SCHEMA_VERSION,
         "rounds": rounds,
+        "duplicate_rounds": counts["duplicate_rounds"],
+        "weapons": {q: dict(sorted(names.items())) for q, names in sorted(pools.by_weapon.items())},
         "reaction_measured": visible is not None,
         "measured": measured,
         "turn_kinds": {kind: round(counts[kind] / total, 4) if total else 0.0 for kind in ("flick", "track", "still")},

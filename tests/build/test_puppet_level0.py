@@ -2,6 +2,7 @@
 
 import math
 import statistics
+from dataclasses import asdict
 from itertools import pairwise
 
 import numpy as np
@@ -706,3 +707,16 @@ def test_decision_noise_never_goes_back_to_an_older_decision() -> None:
     # Each decision step the held-back aim moves on by one decision or more: its lag grows by one at most.
     assert all(b <= a + 1 for a, b in pairwise([0, *steps]))
     assert max(steps) == 5
+
+
+def test_measured_knobs_change_only_the_aim_spread_and_the_turn_rate() -> None:
+    default, measured = asdict(AimKnobs()), asdict(AimKnobs.measured())
+    assert {name for name in default if default[name] != measured[name]} == {"aim_spread", "turn_rate"}
+    assert measured["aim_spread"] == 4.3
+    assert measured["turn_rate"] == 580.0
+
+
+def test_measured_aim_spread_gives_the_median_error_of_the_traces() -> None:
+    # The median size of an error with the same standard deviation on two axes is sigma * sqrt(2 ln 2);
+    # the traces' median at a hit within 500 units was 5.02 degrees.
+    assert AimKnobs.measured().aim_spread * math.sqrt(2 * math.log(2)) == pytest.approx(5.02, abs=0.1)

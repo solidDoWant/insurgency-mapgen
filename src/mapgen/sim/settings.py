@@ -240,6 +240,18 @@ class HealthNoise:
                 raise SettingsError(f"{name} must be a finite number of at least 0, not {value!r}")
 
 
+# The aim spread and the turn rate that human traces measured (`mapgen trace measure`, 752 rounds). Used
+# only where a caller asks for `Level0Knobs.measured()`; the defaults stay the interim values.
+# `MEASURED_TURN_RATE` is the 99th percentile of the faster view axis of people (579.2 degrees per second),
+# rounded: `turn_rate` is a cap, so it is compared with an upper percentile. `MEASURED_AIM_SPREAD` is the
+# per-axis standard deviation (degrees) whose error has the measured median at a hit within 500 units
+# (5.02 degrees): the size of an error with the same standard deviation on two axes has the median
+# `sigma * sqrt(2 ln 2)`, and the median resists the heavy tail of the measured errors (the 90th percentile
+# is 14.8 degrees).
+MEASURED_TURN_RATE: Final = 580.0
+MEASURED_AIM_SPREAD: Final = 4.3
+
+
 @dataclass(frozen=True)
 class Level0Knobs:
     """One agent's level-0 skill knobs: the limits on how it reacts and aims, set at run time.
@@ -263,6 +275,14 @@ class Level0Knobs:
                 raise SettingsError(f"{name} must be a finite number of at least 0, not {value!r}")
         if not (math.isfinite(self.turn_rate) and self.turn_rate > 0.0):
             raise SettingsError(f"turn_rate must be a finite number above 0, not {self.turn_rate!r}")
+
+    @classmethod
+    def measured(cls) -> Level0Knobs:
+        """The knobs with the aim spread and the turn rate that human traces measured.
+
+        The reaction time and the tracking lag are not measured yet and keep their interim values.
+        """
+        return cls(aim_spread=MEASURED_AIM_SPREAD, turn_rate=MEASURED_TURN_RATE)
 
     def as_dict(self) -> dict[str, float]:
         """The knobs by name, for the JSON outputs."""
