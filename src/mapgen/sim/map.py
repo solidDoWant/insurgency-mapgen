@@ -57,7 +57,7 @@ from srctools.vmf import VMF, Entity
 from mapgen.analyze.climbs import MAX_JUMP_HEIGHT, match_nav_ladders, reachable_surfaces
 from mapgen.analyze.doors import crossing_connections, read_items, read_ladders
 from mapgen.analyze.output import dumps
-from mapgen.geometry.collision import BrushPlanes, CollisionMesh, load_collision_mesh
+from mapgen.geometry.collision import BrushPlanes, CollisionMesh, hurt_volumes, load_collision_mesh
 from mapgen.model.bsp_entities import merge_script_entities, read_bsp_entities
 from mapgen.model.exposure import CROUCH_EYE_HEIGHT
 from mapgen.model.mapscript import read_map_script
@@ -616,7 +616,9 @@ def build_sim_map(
 
     if infer_walk_links if infer_walk_links is not None else inference_enabled():
         lit = with_inferred_walk_links(lit, mesh)
-    return with_climbs(with_reachable_objectives(lit, mesh), ladders, reachable_surfaces(clip_mesh, nav))
+    return with_climbs(
+        with_reachable_objectives(lit, mesh), ladders, reachable_surfaces(clip_mesh, nav, hurt_volumes(BSP(bsp_path)))
+    )
 
 
 def _finite(values: object, size: int) -> tuple[float, ...] | None:

@@ -142,8 +142,8 @@ def test_map_with_climbs_writes_identical_bytes_and_reads_back(tmp_path: Path) -
 
 
 def test_surface_link_is_measured_between_the_nearest_edge_points() -> None:
-    # A surface 1,900 units long, 40 high, 10 east of room 1: its centre is far away but the hop is short.
-    big = collision(box((110, 20, 0), (2010, 60, 40)))
+    # A surface 480 units long, 40 high, 10 east of room 1: its centre is far away but the hop is short.
+    big = collision(box((110, 20, 0), (590, 60, 40)))
     surfaces = reachable_surfaces(big, NAV)
     assert len(surfaces) == 1
     sim = with_climbs(_plain(), [], surfaces)

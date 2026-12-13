@@ -14,6 +14,8 @@ trimesh. A patch is listed when all of these hold:
 - the hull's height is free above it, tested with vertical rays from the
   centre and the four hull-inset corners;
 - no nav area already covers its centre at about its height;
+- its centre lies inside the nav's footprint (plus ``PLAY_MARGIN``) and not more than ``OUTSIDE_DEPTH`` below the
+  lowest nav area, and no kill or teleport volume (``hurt_boxes``) touches the hull standing on it;
 - no player clip stands over it, or between it and the nav area (the mesh must hold the player clip faces, as
   `load_collision_mesh(..., player_clip=True)` gives). Out-of-bounds volumes are not in the BSP's brushes as such,
   and nothing here drops a roof or floor outside the playable space yet.
@@ -59,6 +61,10 @@ STEP_HEIGHT = 18.0
 LADDER_MARGIN = 32.0
 # Height above a surface at which the hop to it is tested for player-clip walls: above any ledge a jump clears.
 HOP_HEIGHT = 54.0
+# A surface whose centre is further than this outside the xy box of the nav areas, or lower than OUTSIDE_DEPTH
+# under the lowest nav area, is out of bounds.
+PLAY_MARGIN = 256.0
+OUTSIDE_DEPTH = 48.0
 # A face counts as flat and upward when its normal's z is at least this.
 _FLAT_NORMAL_Z = 0.999
 
@@ -109,8 +115,32 @@ def _patches(mesh: CollisionMesh) -> list[tuple[NDArray[np.float64], float]]:
     return [(flat.vertices[np.unique(flat.faces[g])], float(flat.area_faces[g].sum())) for g in grouped]
 
 
-def reachable_surfaces(mesh: CollisionMesh, nav: NavMesh) -> list[dict[str, Any]]:
-    """Standable tops the nav leaves out that a jump from an adjacent nav area reaches."""
+def _hop_segments(
+    candidates: Sequence[tuple[float, float, float, float, float, int, float]],
+    ids: NDArray[np.int_],
+    boxes: tuple[NDArray[np.float64], ...],
+) -> list[tuple[Vec3, Vec3]]:
+    """For each candidate, the head-height segment from the nearest point of its nav area to the nearest point of
+    its top."""
+    ax0, ax1, ay0, ay1 = boxes
+    by_id = {int(i): k for k, i in enumerate(ids)}
+    hops: list[tuple[Vec3, Vec3]] = []
+    for x0, y0, x1, y1, z, area_id, _ in candidates:
+        k = by_id[area_id]
+        px = min(max((ax0[k] + ax1[k]) / 2, x0), x1)
+        py = min(max((ay0[k] + ay1[k]) / 2, y0), y1)
+        qx, qy = min(max(px, ax0[k]), ax1[k]), min(max(py, ay0[k]), ay1[k])
+        hops.append(((qx, qy, z + HOP_HEIGHT), (px, py, z + HOP_HEIGHT)))
+    return hops
+
+
+def reachable_surfaces(
+    mesh: CollisionMesh, nav: NavMesh, hurt_boxes: Sequence[tuple[Vec3, Vec3]] = ()
+) -> list[dict[str, Any]]:
+    """Standable tops the nav leaves out that a jump from an adjacent nav area reaches.
+
+    `hurt_boxes` are the (low, high) corners of the kill and teleport volumes; a top a hull standing on it
+    touches one is left out."""
     areas = nav.areas
     if not areas:
         return []
@@ -120,6 +150,10 @@ def reachable_surfaces(mesh: CollisionMesh, nav: NavMesh) -> list[dict[str, Any]
     ay1 = np.array([max(a.north_west[1], a.south_east[1]) for a in areas])
     az = np.array([sum(c[2] for c in a.corners) / 4 for a in areas])
     ids = np.array([a.id for a in areas])
+    # The playable space: the nav's footprint with a margin, and no deeper than OUTSIDE_DEPTH under its lowest area.
+    play_x0, play_x1 = float(ax0.min()) - PLAY_MARGIN, float(ax1.max()) + PLAY_MARGIN
+    play_y0, play_y1 = float(ay0.min()) - PLAY_MARGIN, float(ay1.max()) + PLAY_MARGIN
+    play_floor = float(az.min()) - OUTSIDE_DEPTH
 
     candidates: list[tuple[float, float, float, float, float, int, float]] = []
     for pts, patch_area in _patches(mesh):
@@ -130,6 +164,13 @@ def reachable_surfaces(mesh: CollisionMesh, nav: NavMesh) -> list[dict[str, Any]
         z = float(pts[:, 2].mean())
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
         if patch_area < HULL_WIDTH * HULL_WIDTH:
+            continue
+        if not (play_x0 <= cx <= play_x1 and play_y0 <= cy <= play_y1) or z < play_floor:
+            continue
+        if any(
+            lo[0] <= x1 and x0 <= hi[0] and lo[1] <= y1 and y0 <= hi[1] and lo[2] <= z + HULL_HEIGHT and z <= hi[2]
+            for lo, hi in hurt_boxes
+        ):
             continue
         covered = (ax0 <= cx) & (cx <= ax1) & (ay0 <= cy) & (cy <= ay1) & (np.abs(az - z) <= STEP_HEIGHT)
         if covered.any():
@@ -158,14 +199,7 @@ def reachable_surfaces(mesh: CollisionMesh, nav: NavMesh) -> list[dict[str, Any]
     clear = mesh.walkable_many(np.array(segments)).reshape(len(candidates), 5).all(axis=1)
     # A clip wall between the area and the top stops the hop: test a segment at head height from the nearest
     # point of the area to the nearest point of the top.
-    by_id = {int(i): k for k, i in enumerate(ids)}
-    hops = []
-    for x0, y0, x1, y1, z, area_id, _ in candidates:
-        k = by_id[area_id]
-        px = min(max((ax0[k] + ax1[k]) / 2, x0), x1)
-        py = min(max((ay0[k] + ay1[k]) / 2, y0), y1)
-        qx, qy = min(max(px, ax0[k]), ax1[k]), min(max(py, ay0[k]), ay1[k])
-        hops.append(((qx, qy, z + HOP_HEIGHT), (px, py, z + HOP_HEIGHT)))
+    hops = _hop_segments(candidates, ids, (ax0, ax1, ay0, ay1))
     clear &= mesh.walkable_many(np.array(hops))
 
     found = [

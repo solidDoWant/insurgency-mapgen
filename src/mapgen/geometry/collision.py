@@ -518,6 +518,19 @@ def ladder_brush_boxes(bsp: BSP) -> list[tuple[tuple[float, float, float], tuple
     return sorted(found)
 
 
+# Trigger classes that kill a player or move one out of play.
+HURT_TRIGGER_CLASSES = frozenset({"trigger_hurt", "trigger_teleport"})
+
+
+def hurt_volumes(bsp: BSP) -> list[tuple[tuple[float, float, float], tuple[float, float, float]]]:
+    """The bounding boxes of the kill and teleport triggers (``HURT_TRIGGER_CLASSES``), sorted."""
+    found = set()
+    for entity, model in bsp.bmodels.items():
+        if entity["classname"].lower() in HURT_TRIGGER_CLASSES:
+            found.add((_round3(np.array(model.mins)), _round3(np.array(model.maxes))))
+    return sorted(found)
+
+
 def unknown_brush_classes(bsp: BSP) -> dict[str, int]:
     """The brush entity classes of a map (lower case) that are neither kept as solid nor known to be left out,
     with how many entities each has: solid geometry the exporter would drop without knowing it."""

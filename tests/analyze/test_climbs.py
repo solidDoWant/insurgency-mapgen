@@ -113,3 +113,15 @@ def test_top_behind_a_player_clip_wall_is_not_listed() -> None:
     ledge = box((110, 20, 0), (150, 60, 40))
     wall_clip = box((102, 0, 0), (108, 100, 120))
     assert reachable_surfaces(_with_clip((ledge,), (wall_clip,)), NAV) == []
+
+
+def test_top_inside_a_hurt_volume_is_not_listed() -> None:
+    ledge = collision(box((110, 20, 0), (150, 60, 40)))
+    assert reachable_surfaces(ledge, NAV, [((125.0, 35.0, 30.0), (135.0, 45.0, 60.0))]) == []
+    assert len(reachable_surfaces(ledge, NAV, [((125.0, 35.0, 113.0), (135.0, 45.0, 130.0))])) == 1
+
+
+def test_top_whose_centre_is_over_the_margin_outside_the_nav_footprint_is_not_listed() -> None:
+    # Nav x 0..100, margin 256: a centre at x 355 is inside, 357 is outside.
+    assert len(reachable_surfaces(collision(box((110, 20, 0), (600, 60, 40))), NAV)) == 1
+    assert reachable_surfaces(collision(box((110, 20, 0), (604, 60, 40))), NAV) == []
