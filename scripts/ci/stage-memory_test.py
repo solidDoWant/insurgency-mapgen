@@ -104,6 +104,20 @@ class StageMemory(unittest.TestCase):
         self.assertIn("::: peak memory of unit: 1 MiB", lines[-2])
         self.assertGreaterEqual(len(lines[-1]), 90)
 
+    def test_prints_test_and_file_times_when_the_hang_guard_stops_the_command(self) -> None:
+        script = "printf '1.500 a.py::t1\\n2.000 a.py::t2\\n4.250 b.py::t3\\n' > \"$MAPGEN_TEST_TIMES_FILE\"; exit 124"
+        result = run(self.cgroup, "sh", "-c", script)
+        self.assertEqual(result.returncode, 124)
+        lines = result.stdout.splitlines()
+        self.assertIn("    4.25s b.py::t3", lines)
+        self.assertIn("    3.50s a.py", lines)
+        self.assertIn("    4.25s b.py", lines)
+
+    def test_prints_no_times_when_the_command_fails_without_the_guard(self) -> None:
+        script = "printf '1.500 a.py::t1\\n' > \"$MAPGEN_TEST_TIMES_FILE\"; exit 1"
+        result = run(self.cgroup, "sh", "-c", script)
+        self.assertNotIn("a.py", result.stdout)
+
     def test_prints_no_test_lines_when_the_command_passes(self) -> None:
         (self.cgroup / "memory.peak").write_text("1048576\n")
         script = "echo 'FAILED a.py::t' > \"$MAPGEN_FAILED_TESTS_FILE\""

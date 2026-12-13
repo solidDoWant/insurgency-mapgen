@@ -90,8 +90,10 @@ fi
 # No pipe: the command's output goes straight to the log, as it always did.
 failed_file=$(mktemp)
 rm -f "$failed_file"
+times_file=$(mktemp)
+rm -f "$times_file"
 waited_file=$(mktemp)
-MEMORY_GATE_WAITED_FILE=$waited_file MAPGEN_STAGE_LABEL=$label MAPGEN_FAILED_TESTS_FILE=$failed_file "$(dirname "$0")/memory-gate.sh" "$label" "$@"
+MEMORY_GATE_WAITED_FILE=$waited_file MAPGEN_STAGE_LABEL=$label MAPGEN_FAILED_TESTS_FILE=$failed_file MAPGEN_TEST_TIMES_FILE=$times_file "$(dirname "$0")/memory-gate.sh" "$label" "$@"
 status=$?
 waited_s=$(cat "$waited_file" 2>/dev/null || true)
 rm -f "$waited_file"
@@ -128,6 +130,11 @@ if [ -s "$over_file" ]; then
 	if [ "$status" -eq 0 ]; then status=1; fi
 fi
 rm -f "$over_file" "$current_test_file"
+# A hang guard (timeout's 124, or 137 after its KILL) ends pytest before its own time tables.
+if { [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; } && [ -s "$times_file" ]; then
+	"$(dirname "$0")/stage-times.sh" "$times_file"
+fi
+rm -f "$times_file"
 # At most 10 lines, so they fit in the kept tail.
 if [ "$status" -ne 0 ] && [ -r "$failed_file" ]; then
 	head -n 10 "$failed_file" | cut -c 1-200

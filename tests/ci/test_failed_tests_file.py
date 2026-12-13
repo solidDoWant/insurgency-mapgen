@@ -70,3 +70,30 @@ def test_failure_is_written_before_the_session_finishes(
     )
     result = pytester.runpytest_subprocess("-p", "no:randomly")
     result.assert_outcomes(passed=1, failed=1)
+
+
+def test_every_report_duration_is_written_before_the_session_finishes(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = pytester.path / "times.txt"
+    monkeypatch.setenv("MAPGEN_TEST_TIMES_FILE", str(path))
+    pytester.makeconftest("import os\nfrom pathlib import Path\nimport pytest\nFAILED_TESTS_FILE_ENV =" + PLUGIN)
+    pytester.makepyfile(
+        test_sample=f"""
+        from pathlib import Path
+
+        def test_a():
+            pass
+
+        def test_sees_the_first_test_while_running():
+            assert "test_sample.py::test_a" in Path({str(path)!r}).read_text()
+        """
+    )
+    result = pytester.runpytest_subprocess("-p", "no:randomly")
+    result.assert_outcomes(passed=2)
+    lines = path.read_text().splitlines()
+    assert {line.split(" ", 1)[1] for line in lines} == {
+        "test_sample.py::test_a",
+        "test_sample.py::test_sees_the_first_test_while_running",
+    }
+    assert len(lines) == 6  # setup, call and teardown of each test

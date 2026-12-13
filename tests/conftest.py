@@ -242,6 +242,7 @@ def pytest_testnodedown(node: object, error: object) -> None:
 
 
 FAILED_TESTS_FILE_ENV = "MAPGEN_FAILED_TESTS_FILE"
+TEST_TIMES_FILE_ENV = "MAPGEN_TEST_TIMES_FILE"
 
 
 # Seconds per test file (setup, call and teardown summed). The controller sees every worker's reports, so the
@@ -284,6 +285,12 @@ def _note_failure(report: pytest.TestReport | pytest.CollectReport) -> None:
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
     path = report.nodeid.split("::", 1)[0]
     _file_seconds[path] = _file_seconds.get(path, 0.0) + report.duration
+    times_path = os.environ.get(TEST_TIMES_FILE_ENV)
+    if times_path and _state["controller"]:
+        # One line per report, written now: a hang guard ends the session before the terminal summary, and
+        # scripts/ci/stage-times.sh prints these lines then.
+        with Path(times_path).open("a") as handle:
+            handle.write(f"{report.duration:.3f} {report.nodeid}\n")
     _note_failure(report)
 
 
