@@ -2327,12 +2327,16 @@ class Trainer:
 def record_human_limits(run_dir: Path) -> dict[str, Any]:
     """Record the human-limits switch and the values it gives in `run.json` and return the file's content.
 
-    A new run has no file and records the current switch. A run made before the switch existed has a file
-    without the record and counts as off. Raises `TrainerError` when the file records a different switch."""
+    A new run has no file and records the current switch. A run made before the switch existed counts as off:
+    its file has no record, or it has no file but already holds checkpoints, metrics or stages. Raises
+    `TrainerError` when the run records a different switch."""
     path = run_dir / RUN_INFO_NAME
     info: dict[str, Any] = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     limits = {"on": HUMAN_LIMITS, "turn_rate": DEFAULT_KNOBS.turn_rate, "aim_spread": DEFAULT_KNOBS.aim_spread}
-    recorded = info.get("human_limits", {"on": False}) if info else {"on": HUMAN_LIMITS}
+    started = any((run_dir / CHECKPOINT_DIR).glob("step-*.msgpack")) or any(
+        (run_dir / name).exists() for name in ("metrics.jsonl", "stages.json")
+    )
+    recorded = info.get("human_limits", {"on": False}) if info or started else {"on": HUMAN_LIMITS}
     if recorded.get("on") != HUMAN_LIMITS:
         raise TrainerError(
             f"{path} records MAPGEN_HUMAN_LIMITS {'on' if recorded.get('on') else 'off'}, but it is "
@@ -2401,8 +2405,10 @@ def prepare_run(run_dir: Path, config: Path | None) -> None:
         text = config.read_text(encoding="utf-8")
         if target.exists() and strip_human_limits(target.read_text(encoding="utf-8")) != strip_human_limits(text):
             raise TrainerError(f"{target} exists and differs from {config}; a run keeps its config")
+        record_human_limits(run_dir)  # before the copy, so a refused resume leaves the config as it was
         target.write_text(stamp_human_limits(text), encoding="utf-8")
-    record_human_limits(run_dir)
+    else:
+        record_human_limits(run_dir)
 
 
 def stamp_human_limits(text: str) -> str:

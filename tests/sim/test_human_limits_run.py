@@ -117,3 +117,27 @@ def test_a_run_made_without_a_record_is_refused_when_the_switch_is_on(
     monkeypatch.setattr(trainer, "HUMAN_LIMITS", True)
     with pytest.raises(TrainerError, match="cannot mix"):
         trainer.prepare_run(run_dir, None)
+
+
+def test_a_refused_resume_leaves_the_config_as_it_was(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(trainer, "HUMAN_LIMITS", False)
+    run_dir = tmp_path / "run"
+    trainer.prepare_run(run_dir, _config(tmp_path / "c.yaml"))
+    before = (run_dir / "config.yaml").read_text(encoding="utf-8")
+    monkeypatch.setattr(trainer, "HUMAN_LIMITS", True)
+    with pytest.raises(TrainerError, match="cannot mix"):
+        trainer.prepare_run(run_dir, tmp_path / "c.yaml")
+    assert (run_dir / "config.yaml").read_text(encoding="utf-8") == before
+
+
+def test_an_older_run_with_checkpoints_and_no_run_file_counts_as_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = tmp_path / "run"
+    (run_dir / "checkpoints").mkdir(parents=True)
+    (run_dir / "checkpoints" / "step-00000010.msgpack").write_bytes(b"")
+    monkeypatch.setattr(trainer, "HUMAN_LIMITS", True)
+    with pytest.raises(TrainerError, match="cannot mix"):
+        trainer.record_human_limits(run_dir)
+    monkeypatch.setattr(trainer, "HUMAN_LIMITS", False)
+    assert trainer.record_human_limits(run_dir)["human_limits"]["on"] is False
