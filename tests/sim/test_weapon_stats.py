@@ -710,9 +710,11 @@ def test_the_table_regenerates_byte_identically(tmp_path: Path) -> None:
         "weapon_testrifle",
         "weapon_testsmg",
     ]
-    # Only the rounds a weapon or an upgrade uses, and only the three hit groups the vector reads.
+    # Only the rounds a weapon or an upgrade uses, and the player's factor of each hit group a round can land in
+    # that the theater sets (the test theater sets these four).
     assert sorted(loaded["ammo"]) == ["test_ap", "test_ball"]
-    assert sorted(loaded["player"]) == [f"damage/damagehitgroups/hitgroup_{g}" for g in ("chest", "head", "stomach")]
+    groups = ("chest", "head", "leftleg", "stomach")
+    assert sorted(loaded["player"]) == [f"damage/damagehitgroups/hitgroup_{g}" for g in groups]
     assert "compensator_test" in loaded["upgrades"]
 
 

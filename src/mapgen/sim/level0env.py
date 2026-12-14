@@ -54,11 +54,13 @@ from mapgen.sim import (
     jaxguns,
     kit_values,
     ladders,
+    level0draw,
     level0guns,
     level0loadout,
     level0order,
     level0orderinput,
     level0recoil,
+    level0weapons,
     rays,
     target_styles,
 )
@@ -102,6 +104,8 @@ RANGE_STREAM = 0x58
 URGENCY_STREAM = 0x59
 # Folded into a reset key to draw each episode's order.
 ORDER_STREAM = 0x5A
+# Folded into a reset key to draw each episode's learner and target weapons and their factors.
+WEAPON_STREAM = 0x5B
 
 jaxcache.configure()
 
@@ -343,6 +347,14 @@ class Level0Config:
     # damage columns of the drawn ammo) and the armour vector of its glance at the target's armour class
     # (`armour_seen`), which misreads more often with range.
     episode_loadout: bool = False
+    # With `episode_loadout`, on a stage with a gun (`guns` aim or full) and no launcher (`draws_weapon`): each
+    # episode plays a weapon drawn from the pool of `mapgen.sim.level0draw` (its shares; its held-out set is never
+    # drawn) in place of `weapon`, with each continuous stat scaled by the episode's factor
+    # (`mapgen.sim.level0weapons`). The gun, the recoil, the spread and the damage are the drawn, perturbed weapon's,
+    # and `own_weapon` is its stat vector from the same numbers. The target's weapon is drawn on its own key stream
+    # and kept in the state; the level-0 target does not fire, so nothing plays it yet. Off: every episode plays
+    # `weapon`.
+    weapon_draw: bool = False
     # The hit group the learner's view line is taken to aim at (a scripted bot aims at the chest centre).
     aim_group: str = "chest"
     # Give each episode an urgency, the level-0 command's weight of time against risk: a number in [0, 1] (0: take
@@ -369,6 +381,11 @@ class Level0Config:
     region_cache: Path | None = field(default=None, compare=False, repr=False)
     _regions: dict[bool, tuple[Region, ...]] = field(default_factory=dict, init=False, compare=False, repr=False)
 
+    @property
+    def draws_weapon(self) -> bool:
+        """Each episode plays a drawn weapon: `weapon_draw` on a stage with a gun and no launcher."""
+        return self.weapon_draw and self.guns != "off" and self.launcher is None
+
     def _check_reward_weights(self) -> None:
         names = set(self.reward_weights)
         if not {"hit", "path_error"} <= names or not names <= set(REWARD_TERMS):
@@ -381,6 +398,8 @@ class Level0Config:
     def __post_init__(self) -> None:
         if self.episode_loadout and not self.target_health:
             raise Level0EnvError("episode_loadout needs target_health")
+        if self.weapon_draw and not self.episode_loadout:
+            raise Level0EnvError("weapon_draw needs episode_loadout")
         if sorted(self.knob_ranges) != sorted(KNOBS):
             raise Level0EnvError(f"knob_ranges must name exactly {list(KNOBS)}")
         for name, (low, high) in self.knob_ranges.items():
@@ -517,6 +536,10 @@ class Observation(NamedTuple):
     # With `Level0Config.ladder_training` (else None): 4 numbers about the link the route takes next: 1 when it is a
     # ladder (else 0), then its horizontal direction (a unit vector) and +1 for a climb up or -1 down (0 off a ladder).
     next_link: Any = None
+    # With `Level0Config.orders` (else None): the flag (`level0order.KEPT`, `CHANGED` or `DROPPED`) and the
+    # `level0order.ROW_WIDTH` one-hot of the conflict rows that changed `order` this step.
+    conflict_flag: Any = None
+    conflict_rows: Any = None
 
 
 class Level0State(NamedTuple):
@@ -595,6 +618,15 @@ class Level0State(NamedTuple):
     loadout_armour: Any = None
     # With `episode_loadout`: the stat vector the learner reads of its own weapon (`level0loadout.weapon_vectors`).
     loadout_weapon: Any = None
+    # With `weapon_draw` (else None): the learner's drawn gun table and recoil table of one row each (per episode, not
+    # shared; the step reads them in place of `gun_table` and `recoil_table`), its factors (`level0draw.FACTOR_NAMES`)
+    # and the target's drawn weapon (an index into `level0weapons.pool().weapons`) and factors. `loadout_ammo` is
+    # then the learner's drawn weapon.
+    drawn_gun_table: Any = None
+    drawn_recoil_table: Any = None
+    weapon_factors: Any = None
+    target_weapon: Any = None
+    target_factors: Any = None
     # With `episode_loadout`: the armour class the learner reads off the target now (-1: not in sight), kept over one
     # sighting.
     armour_read: Any = None
@@ -1290,6 +1322,8 @@ class MapKnowledge(NamedTuple):
     has_target: Any
     urgency: Any = None  # the command's weight of time against risk (None without `Level0Config.urgency`)
     order: Any = None  # the episode's order (None without `Level0Config.orders`)
+    conflict_flag: Any = None  # the flag of the rows applied to `order` (None without `orders`)
+    conflict_rows: Any = None  # the row one-hot of the rows applied to `order` (None without `orders`)
     next_link: Any = None  # 4: the route's next link is a ladder, its horizontal direction and up (+1) or down (-1)
 
 
@@ -1309,10 +1343,41 @@ class HostView(NamedTuple):
     target_visible: Any
 
 
+def resolved_order(state: Level0State) -> tuple[Any, Any, Any]:
+    """One episode's order after the conflict rows (`level0order.resolve`), its flag and its row one-hot: what the
+    net is shown and the motor plays. `state.order` stays the order as drawn. The bot's gun and motor give the state
+    the rows read; no throw is under way, as the environment has no throws. The sampler already resolved the order
+    once for a bot with nothing under way, so the rows that fire at the start of an episode show `KEPT` here: the
+    flag and rows report what the state of this step changes."""
+    learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
+    if state.gun is None:
+        reloading = by_round = jnp.bool_(False)
+    else:
+        reloading = level0guns.observe(state.gun_table, state.gun)[1]
+        by_round = state.gun_table.by_round[state.gun["kit"][0]]
+    ready = jnp.bool_(True) if learner.weapon_ready_at is None else learner.weapon_ready_at <= state.time
+    context = level0order.order_context(
+        now=jnp.asarray(state.time, jnp.float32),
+        position=learner.position,
+        round_by_round=by_round,
+        weapon_ready=ready,
+        sprint_time=learner.sprint_time,
+        reloading=reloading,
+        throw_point=learner.position,
+        draw_ready_at=jnp.float32(-1.0),
+        throwing=jnp.bool_(False),
+        throw_kind=jnp.int32(-1),
+        throw_area=jnp.int32(-1),
+        carried_throw_point=learner.position,
+    )
+    return level0order.resolve(state.order, context)
+
+
 def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
     """What the learner of `state` knows now: the one place that reads the world for its observation. With
     `exposed` false the exposure is left 0, for a caller that fills it in for the whole batch at once."""
     learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
+    order, flag, rows = (None, None, None) if state.order is None else resolved_order(state)
     return Knowledge(
         own=OwnState(
             position=learner.position,
@@ -1351,7 +1416,9 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
             route_point=_route_point(state.route, state.route_arc, _pace(state) * state.time),
             has_target=state.has_target,
             urgency=state.urgency,
-            order=state.order,
+            order=order,
+            conflict_flag=flag,
+            conflict_rows=rows,
             next_link=None if state.climb_link is None else _next_link(state),
         ),
     )
@@ -1418,6 +1485,8 @@ def observe(known: Knowledge, host: HostView) -> Observation:
         weapon_wait=own.weapon_wait,
         urgency=ground.urgency,
         order=ground.order,
+        conflict_flag=ground.conflict_flag,
+        conflict_rows=ground.conflict_rows,
         next_link=ground.next_link,
     )
 
@@ -1430,20 +1499,40 @@ def _observe(state: Level0State, exposed: bool = True) -> Observation:
 def _gun_observation(state: Level0State) -> dict[str, Any]:
     if state.gun is None:
         return {}
-    estimate, reloading, magazines = level0guns.observe(state.gun_table, state.gun)
+    estimate, reloading, magazines = level0guns.observe(_gun_table(state), state.gun)
     return {
         "ammo_estimate": estimate,
         "reloading": reloading,
         "magazines": magazines,
         "shot_wait": level0guns.shot_wait(state.gun),
-        "recoil_settled": level0recoil.settled(state.recoil_table, state.recoil),
+        "recoil_settled": level0recoil.settled(_recoil_table_of(state), state.recoil),
     }
 
 
-def _gun_fields(config: Level0Config, key: jax.Array) -> dict[str, Any]:
-    """The gun's fields of a new batch: none with `guns` off."""
+def _gun_table(state: Level0State) -> Any:
+    """The gun table one episode plays: its drawn table with `weapon_draw`, else the shared one."""
+    return state.gun_table if state.drawn_gun_table is None else state.drawn_gun_table
+
+
+def _recoil_table_of(state: Level0State) -> Any:
+    """The recoil table one episode plays: its drawn table with `weapon_draw`, else the shared one."""
+    return state.recoil_table if state.drawn_recoil_table is None else state.drawn_recoil_table
+
+
+def _weapon_draws(config: Level0Config, key: jax.Array) -> tuple[tuple[Any, Any], tuple[Any, Any]] | None:
+    """Each episode's learner and target (weapon index, factors) with `weapon_draw`, else None."""
+    if not config.draws_weapon:
+        return None
+    return level0weapons.draws(jax.random.fold_in(key, WEAPON_STREAM), config.batch)
+
+
+def _gun_fields(config: Level0Config, key: jax.Array, drawn: Any = None) -> dict[str, Any]:
+    """The gun's fields of a new batch: none with `guns` off. With `drawn` (the learner's and the target's
+    weapon draws), each episode gets its own drawn, perturbed gun and recoil tables."""
     if config.guns == "off":
         return {}
+    if drawn is not None:
+        return _drawn_gun_fields(config, key, drawn)
     played = level0guns.learner_gun(config.weapon, config.gun, config.launcher)
     tables, gun = level0guns.initial(played, config.batch)
     if config.guns == "full" and config.start_rounds > 0.0:
@@ -1459,6 +1548,28 @@ def _gun_fields(config: Level0Config, key: jax.Array) -> dict[str, Any]:
     }
 
 
+def _drawn_gun_fields(config: Level0Config, key: jax.Array, drawn: Any) -> dict[str, Any]:
+    (index, factors), _ = drawn
+    tables = jax.vmap(level0weapons.episode_guns)(index, factors)
+    gun = jax.vmap(level0weapons.gun_start)(tables)
+    if config.guns == "full" and config.start_rounds > 0.0:
+        gun = level0guns.partial_start(tables, gun, config.start_rounds, key, full=tables.magazine)
+    # The shared fields keep the first pool weapon's rows so the batch has the shapes of a gun stage; every reader
+    # takes the drawn tables.
+    first = jax.tree.map(lambda a: a[0], tables)
+    recoil = jax.vmap(level0weapons.episode_recoil)(index, factors)
+    return {
+        "gun": gun,
+        "gun_table": first,
+        "gun_unlimited": jnp.full(config.batch, config.guns == "aim", jnp.bool_),
+        "recoil": level0recoil.initial(config.batch),
+        "recoil_table": jax.tree.map(lambda a: a[0], recoil),
+        "drawn_gun_table": tables,
+        "drawn_recoil_table": recoil,
+        "weapon_factors": factors,
+    }
+
+
 def _recoil_table(config: Level0Config, played: Gun) -> level0recoil.RecoilTable:
     table = level0recoil.table_of(
         config.weapon,
@@ -1468,12 +1579,15 @@ def _recoil_table(config: Level0Config, played: Gun) -> level0recoil.RecoilTable
     return table if config.launcher is None else level0guns.launcher_recoil(table, config.launcher)
 
 
-def _health_fields(config: Level0Config, key: jax.Array) -> dict[str, Any]:
+def _health_fields(config: Level0Config, key: jax.Array, drawn: Any = None) -> dict[str, Any]:
     """The target's health fields of a new batch: none with `target_health` off. With `episode_loadout` the model
-    holds every ammo and armour an episode may draw, and each episode gets its draw from `key`."""
+    holds every ammo and armour an episode may draw, and each episode gets its draw from `key`. With `drawn` (the
+    learner's and the target's weapon draws), the model holds every pool weapon and the episode fires its drawn one."""
     if not config.target_health:
         return {}
     fields: dict[str, Any] = {"target_health": jnp.full(config.batch, bullet_damage.FULL_HEALTH, jnp.float32)}
+    if drawn is not None:
+        return {**fields, **_drawn_health_fields(config, key, drawn)}
     if not config.episode_loadout:
         return {
             "hit_model": hit_model(config.weapon, aim_group=config.aim_group, armour=config.target_armour),
@@ -1496,12 +1610,37 @@ def _health_fields(config: Level0Config, key: jax.Array) -> dict[str, Any]:
     }
 
 
+def _drawn_health_fields(config: Level0Config, key: jax.Array, drawn: Any) -> dict[str, Any]:
+    (index, factors), (target, target_factors) = drawn
+    _, armour = level0loadout.draw(key, config.batch, 1)
+    base = hit_model(config.weapon, aim_group=config.aim_group, armours=level0loadout.ARMOUR_ITEMS)
+    cat = level0weapons.catalogue()
+    model = base._replace(
+        distances=jnp.asarray(cat.distances), damages=jnp.asarray(cat.damages), factors=jnp.asarray(cat.factors)
+    )
+    played = level0loadout.played_columns(config.guns)
+    vectors = jax.vmap(lambda i, f: level0weapons.own_vector(i, f, played, level0loadout.ARMOUR_ITEMS))(index, factors)
+    return {
+        "hit_model": model,
+        "loadout_ammo": index.astype(jnp.int32),
+        "loadout_armour": armour,
+        "loadout_weapon": vectors,
+        "armour_read": jnp.full(config.batch, level0loadout.NOT_SEEN, jnp.int32),
+        "target_weapon": target.astype(jnp.int32),
+        "target_factors": target_factors,
+    }
+
+
 def _episode_hits(state: Level0State) -> Any:
-    """The hit model of one episode: the shared model, with the episode's ammo and armour picked from it."""
+    """The hit model of one episode: the shared model, with the episode's ammo and armour picked from it, and with a
+    drawn weapon its damage factor."""
     model = state.hit_model
     if state.loadout_ammo is None or model is None:
         return model
-    return model._replace(shooter=state.loadout_ammo, armour=model.armours[state.loadout_armour])
+    model = model._replace(shooter=state.loadout_ammo, armour=model.armours[state.loadout_armour])
+    if state.weapon_factors is None:
+        return model
+    return model._replace(damage_factor=state.weapon_factors[level0draw.FACTOR_NAMES.index("damage")])
 
 
 def _taught(intent: IntentArrays, primitives: jax.Array, slides: jax.Array) -> IntentArrays:
@@ -1735,7 +1874,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         # This step's bullets leave off the view by the aim punch of the earlier rounds and the weapon's spread.
         held = held._replace(
             punch=level0recoil.bullets_off(
-                state.recoil_table,
+                _recoil_table_of(state),
                 state.recoil,
                 jax.random.fold_in(k_learner, 7),
                 applied.crouch,
@@ -1755,7 +1894,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         k_learner,
         hits=_episode_hits(state),
         # An ordered peek holds for the order's hold; without orders it holds for the motor's default.
-        peek_hold=None if state.order is None else state.order.primitive_hold,
+        peek_hold=None if state.order is None else resolved_order(state)[0].primitive_hold,
         **lowering,
     )._replace(tracking_lag=before.tracking_lag)
     target = motor_step(target, target_intent, now, state.dt, agents, present, nowhere, no_walk, k_target)
@@ -1866,10 +2005,10 @@ def _bad_gun_seconds(state: Level0State, gun: dict[str, Any], reload: Any, befor
     dry = (before_clip == 0) & (before_kind == 0) & (gun["kind"][0] == 0)
     if "out" in state.gun:
         # A launcher with no round left, or one put away, cannot be fired: that is not bad timing.
-        spare = level0guns.observe(state.gun_table, state.gun)[2] > 0
+        spare = level0guns.observe(_gun_table(state), state.gun)[2] > 0
         dry = dry & spare & state.gun["out"][0]
     return (
-        jnp.where(tactical, before_clip * state.gun_table.cycle[gun["kit"][0]], 0.0)
+        jnp.where(tactical, before_clip * _gun_table(state).cycle[gun["kit"][0]], 0.0)
         + jnp.where(dry, state.dt, 0.0)
         + jnp.where(_needless_reload(state, gun, before_clip), state.dt, 0.0)
     )
@@ -1880,7 +2019,7 @@ def _needless_reload(state: Level0State, gun: dict[str, Any], before_clip: Any) 
     the magazine in the clip. Rounds in the clip do not change during a tactical reload, so the clip before the step
     is the clip the reload began with. The rounds a reload throws away are charged once at its start; this adds the
     seconds the gun cannot fire for it, so that holding reload in sight never beats firing."""
-    full = state.gun_table.magazine[gun["kit"][0]]
+    full = _gun_table(state).magazine[gun["kit"][0]]
     return (gun["kind"][0] == jaxguns.TACTICAL) & (before_clip > NEEDLESS_RELOAD_SHARE * full)
 
 
@@ -1965,7 +2104,7 @@ def _play_step(
         before_clip, before_kind = gun["clip"][0], gun["kind"][0]
         key, k_gun = jax.random.split(key)
         gun, shots = level0guns.tick(
-            state.gun_table,
+            _gun_table(state),
             gun,
             unlimited=state.gun_unlimited,
             firing=applied.fire if ready_at is None else applied.fire & (ready_at <= now + state.dt + SLACK),
@@ -1975,7 +2114,7 @@ def _play_step(
             switch=applied.switch,
         )
         recoil, kick = level0recoil.after_shots(
-            state.recoil_table,
+            _recoil_table_of(state),
             state.recoil,
             shots,
             jax.random.fold_in(k_gun, 7),
@@ -2672,8 +2811,8 @@ def _draw(
         ray_stride=rays.stride(config.rays, config.ray_refresh),
         ray_reach=rays.reach_samples(config.ray_step),
         ray_heights=rays.stance_heights(config.ray_crouch),
-        **_gun_fields(config, jax.random.fold_in(key, 9)),
-        **_health_fields(config, jax.random.fold_in(key, 10)),
+        **_gun_fields(config, jax.random.fold_in(key, 9), drawn := _weapon_draws(config, key)),
+        **_health_fields(config, jax.random.fold_in(key, 10), drawn),
         **_climb_fields(config, t),
         urgency=_episode_urgency(config, key, batch, fixed_urgency),
         bot_collision=jnp.ones(batch, jnp.bool_) if config.bot_collision else None,
@@ -2712,10 +2851,15 @@ def _placed(state: Level0State, config: Level0Config) -> level0orderinput.Placed
     if state.gun is None:
         loadable, by_round = jnp.zeros(batch, jnp.bool_), jnp.zeros(batch, jnp.bool_)
     else:
-        capacity = state.gun_table.magazine[state.gun["kit"][:, 0]]
-        spare = jax.vmap(lambda g: level0guns.observe(state.gun_table, g)[2])(state.gun)
+        if state.drawn_gun_table is None:
+            capacity = state.gun_table.magazine[state.gun["kit"][:, 0]]
+            spare = jax.vmap(lambda g: level0guns.observe(state.gun_table, g)[2])(state.gun)
+            by_round = state.gun_table.by_round[state.gun["kit"][:, 0]]
+        else:
+            drawn = state.drawn_gun_table
+            capacity, by_round = drawn.magazine[:, 0], drawn.by_round[:, 0]
+            spare = jax.vmap(lambda t, g: level0guns.observe(t, g)[2])(drawn, state.gun)
         loadable = (state.gun["estimate"][:, 0] < capacity) & (spare > 0)
-        by_round = state.gun_table.by_round[state.gun["kit"][:, 0]]
     return level0orderinput.Placed(
         position=position,
         goal=state.goal,

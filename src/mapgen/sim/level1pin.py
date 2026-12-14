@@ -29,7 +29,7 @@ import numpy as np
 from flax import serialization
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import fingerprint, level0loadout
+from mapgen.sim import fingerprint, level0loadout, level0weapons
 from mapgen.sim.trainer import RUN_INFO_NAME, TrainConfig, TrainerError, initial_params, level0_net
 
 SCRIPTED: Final = "scripted"
@@ -107,6 +107,7 @@ def current_fingerprint(stored: Mapping[str, Any], params: Any) -> fingerprint.F
         senses=observation.get("senses", False),
         weapon_lowering=observation.get("weapon_lowering", False),
         episode_loadout=observation.get("episode_loadout", False),
+        weapon_draw=observation.get("weapon_draw") == level0weapons.WEAPON_DRAW,
         urgency=observation.get("urgency", False),
         ladder_training=observation.get("ladder_training", False),
         orders=observation.get("orders", False),
