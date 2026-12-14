@@ -160,7 +160,7 @@ def test_a_drawn_shotgun_takes_far_more_health_per_round_than_a_rifle_through_th
         episode_loadout=True,
         weapon_draw=True,
     )
-    state, obs = reset(jax.random.key(5), config)
+    state, obs = reset(jax.random.key(6), config)
     weapons = level0weapons.pool().weapons
 
     def lost(name: str, spread: float = 1.0) -> np.ndarray:
@@ -169,6 +169,18 @@ def test_a_drawn_shotgun_takes_far_more_health_per_round_than_a_rifle_through_th
         # and a changed key shows in the loss.
         wide = current.drawn_recoil_table
         current = current._replace(drawn_recoil_table=wide._replace(spread=wide.spread * spread))
+        # The gun the reset drew may be a slow one that is still racking; each run fires the named weapon's own gun,
+        # ready at the start.
+        row = level0weapons.episode_guns(weapons.index(name), jnp.ones(len(level0draw.FACTOR_NAMES), jnp.float32))
+        table = jax.tree.map(lambda a: jnp.broadcast_to(a[None], (4, *a.shape)), row)
+        current = current._replace(
+            drawn_gun_table=table,
+            gun={
+                **current.gun,
+                "wait": jnp.zeros_like(current.gun["wait"]),
+                "clip": jnp.broadcast_to(table.magazine, current.gun["clip"].shape).astype(current.gun["clip"].dtype),
+            },
+        )
         before, steps = np.asarray(current.target_health), []
         for i in range(12):
             result = step(current, scripted_policy(seen, jax.random.key(i)))

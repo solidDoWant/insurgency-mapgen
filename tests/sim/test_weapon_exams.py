@@ -19,7 +19,7 @@ from mapgen.sim.features import CurriculumStage
 from mapgen.sim.level0env import Level0Config, Level0EnvError, _weapon_draws, reset, rollout, scripted_policy
 from mapgen.sim.weaponexam import exam_on_weapons
 
-HELD_OUT = ("weapon_l85a2", "weapon_sr25", "weapon_mk46", "weapon_p90")
+HELD_OUT = ("weapon_l85a2", "weapon_sr25", "weapon_mk46", "weapon_p90", "weapon_kar98")
 NO_ERROR = {
     "reaction_time": (0.0, 0.0),
     "aim_spread": (0.0, 0.0),
