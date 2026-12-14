@@ -1,0 +1,140 @@
+"""What level 1's network reads with the contract switch: the goal, utility and reserved rows, and the area set."""
+
+from __future__ import annotations
+
+import dataclasses
+from pathlib import Path
+from typing import Any
+
+import jax
+import numpy as np
+import pytest
+
+from mapgen.sim import fingerprint, level1contract, level1order
+from mapgen.sim.areafeatures import area_features
+from mapgen.sim.level1areanet import WIDTH, AreaNet
+from mapgen.sim.level1env import Level1Env
+from mapgen.sim.level1exam import play_cell, scripted_benchmark
+from mapgen.sim.level1learned import flat_input, network_input, order_input
+from mapgen.sim.level1order import GoalOrder, shortest_path
+from mapgen.sim.level1trainer import load_params, policy_factory, save_params, train
+from mapgen.sim.settings import ROUND_SERVER
+from tests.sim.test_areafeatures import _map
+from tests.sim.test_level1env import _env
+from tests.sim.test_level1trainer import CONFIG, LEVEL1, _sim, _tables
+
+ROWS = 8
+ONE_HOT = {"move": [1, 0, 0, 0], "take": [0, 1, 0, 0], "hold": [0, 0, 1, 0], "leave": [0, 0, 0, 1]}
+
+
+def _width(obs: Any) -> int:
+    return int(np.asarray(network_input(obs)).shape[-1])
+
+
+def test_the_input_width_is_the_same_with_the_reserved_fields_at_zero_or_filled() -> None:
+    env = _env(1, contract=True, area_rows=ROWS)
+    empty = env.observation()
+    filled = empty._replace(
+        **{name: np.ones_like(np.asarray(getattr(empty, name))) for name in level1contract.FIELDS},
+    )
+    assert _width(filled) == _width(empty)
+    # The filled values reach the input: the network reads the reserved columns.
+    assert not np.array_equal(np.asarray(network_input(filled)), np.asarray(network_input(empty)))
+    area = int(np.asarray(empty.area)[0, 0])
+    env.set_order(GoalOrder("take", area, 1.0, watch=(1.0, 2.0, 3.0), utility_kind="frag", utility_area=area))
+    ordered = env.observation()
+    assert _width(ordered) == _width(empty)
+    assert not np.array_equal(np.asarray(network_input(ordered)), np.asarray(network_input(empty)))
+
+
+@pytest.mark.parametrize("kind", sorted(ONE_HOT))
+def test_the_goal_row_follows_the_flat_input_with_its_kind_over_the_four_goals(kind: str) -> None:
+    env = _env(1, contract=True, area_rows=ROWS)
+    env.set_order(GoalOrder(kind, int(np.asarray(env.observation().area)[0, 0]), 0.5))
+    obs = env.observation()
+    flat, full = np.asarray(flat_input(obs)), np.asarray(network_input(obs))
+    assert full[..., : flat.shape[-1]].tobytes() == flat.tobytes()
+    assert full[0, 0, flat.shape[-1] : flat.shape[-1] + 4].tolist() == ONE_HOT[kind]
+    assert full[0, 0, flat.shape[-1] + 4 + 3] == 0.5  # the urgency, after the centre of X
+
+
+def test_with_the_switch_off_the_network_input_is_the_flat_input_and_the_layout_adds_nothing() -> None:
+    obs = _env(1, area_rows=ROWS).observation()
+    assert order_input(obs) is None
+    assert np.asarray(network_input(obs)).tobytes() == np.asarray(flat_input(obs)).tobytes()
+    observation = fingerprint.level1_fingerprint(LEVEL1)["layout"]["observation"]
+    assert "order_input" not in observation
+    assert "area_set" not in observation
+    on = fingerprint.level1_fingerprint(dataclasses.replace(LEVEL1, contract=True))["layout"]["observation"]
+    assert on["area_set"] == {"waypoints": level1order.WAYPOINTS, "goal": "order"}
+    assert set(on["order_input"]) == {"age_cap", "parts_sha256"}
+
+
+def test_the_area_set_is_the_nearest_areas_then_the_goal_and_the_waypoints() -> None:
+    cache = area_features(_map())
+    # The two nearest (rows - 1 - 3 waypoints), then the goal and the waypoints in order.
+    view = cache.view(bot_area=70, goal_area=91, rows=6, waypoints=(45, 8, 91))
+    assert view.ids.tolist() == [70, 12, 91, 45, 8, -1]
+    assert view.mask.tolist() == [True] * 5 + [False]
+
+
+def test_the_area_set_removes_duplicates_and_keeps_at_most_its_rows() -> None:
+    cache = area_features(_map())
+    view = cache.view(bot_area=70, goal_area=91, rows=6, waypoints=(12, 91, 91))
+    assert view.ids.tolist() == [70, 12, 91, -1, -1, -1]
+    tight = cache.view(bot_area=70, goal_area=91, rows=2, waypoints=(45, 8, 91))
+    assert tight.ids.tolist() == [91, 45]
+
+
+def test_an_ordered_bot_reads_its_goal_area_and_waypoints_in_the_area_set() -> None:
+    # One nearest row (its own area), then X and the three waypoints.
+    env = _env(1, contract=True, area_rows=5)
+    obs = env.observation()
+    start = int(np.asarray(obs.area)[0, 0])
+    graph = env.sim_map.graph()
+    paths = {x: shortest_path(graph, start, x) for x in sorted(graph.nodes)}
+    goal = max((x for x in paths if paths[x]), key=lambda x: (len(paths[x]), x))
+    assert goal not in np.asarray(obs.area_ids)[0, 0].tolist()
+    env.set_order(GoalOrder("move", goal, 0.0))
+    ids = [a for a in np.asarray(env.observation().area_ids)[0, 0].tolist() if a >= 0]
+    assert ids[:3] == [start, goal, paths[goal][1]]  # the bot's area, X, then the first waypoint of the path
+    assert len(ids) == len(set(ids)) <= 5
+
+
+@pytest.mark.parametrize("contract", [False, True])
+def test_a_saved_checkpoint_loads_and_plays_under_its_switch(contract: bool, tmp_path: Path) -> None:
+    level1 = dataclasses.replace(LEVEL1, contract=contract)
+    obs = Level1Env(_sim(), level1, 0, explosive_tables=_tables()).observation()
+    params = AreaNet().init(jax.random.key(0), obs.area_features, obs.area_mask, network_input(obs))
+    path = tmp_path / "level1-00001.msgpack"
+    save_params(path, params)
+    fingerprint.write_sidecar(path, fingerprint.level1_fingerprint(level1, params=params))
+    loaded = load_params(path)
+    stored = fingerprint.read_sidecar(path)
+    assert stored is not None
+    assert fingerprint.compare(stored, fingerprint.level1_fingerprint(level1, params=loaded)).action == "ok"
+    cell = play_cell(
+        [_sim()],
+        level1,
+        policy_factory(loaded),
+        scripted_benchmark,
+        skill="mid",
+        settings=ROUND_SERVER,
+        games=2,
+        seed=1,
+        tables_for=lambda _m: _tables(),
+    )
+    assert cell["games"] == 2.0 * level1.rounds
+
+
+def test_a_short_training_run_with_the_switch_on_saves_a_network_that_reads_the_order_rows(tmp_path: Path) -> None:
+    level1 = dataclasses.replace(LEVEL1, contract=True)
+    config = dataclasses.replace(CONFIG, bc_epochs=2, bc_max_epochs=4, warm_band=1.0, iterations=1)
+    train([_sim()], level1, config, tmp_path, tables_for=lambda _m: _tables())
+    checkpoint = sorted((tmp_path / "checkpoints").glob("level1-*.msgpack"))[-1]
+    params = load_params(checkpoint)
+    obs = Level1Env(_sim(), level1, 0, explosive_tables=_tables()).observation()
+    stored = fingerprint.read_sidecar(checkpoint)
+    assert stored is not None
+    assert stored["layout"]["input_widths"]["pooled_and_flat"] == WIDTH + int(np.asarray(network_input(obs)).shape[-1])
+    assert fingerprint.level1_input_widths(params) == stored["layout"]["input_widths"]

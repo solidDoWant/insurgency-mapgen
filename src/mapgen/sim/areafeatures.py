@@ -93,11 +93,19 @@ class AreaFeatures:
             )
         return self._to[area]
 
-    def view(self, bot_area: int, goal_area: int, rows: int, situation: Situation | None = None) -> AreaView:
+    def view(
+        self,
+        bot_area: int,
+        goal_area: int,
+        rows: int,
+        situation: Situation | None = None,
+        waypoints: tuple[int, ...] | None = None,
+    ) -> AreaView:
         """The `rows` areas nearest `bot_area` by path length (ties by id),, and `goal_area` always
         (it takes the last row when it is not near). The bot's own area comes first. With a `situation`, the
         dynamic columns are filled: an area is `seen_from_enemy` when it is seen from an area where an enemy was
-        last seen."""
+        last seen. With `waypoints` (the order's next waypoints), the set is the `rows - 1 - len(waypoints)` nearest
+        areas, then the goal area and the waypoints, with duplicates removed: at most `rows` rows."""
         situation = situation or Situation()
         index = {a: i for i, a in enumerate(self.ids)}
         if bot_area not in index or goal_area not in index:
@@ -105,9 +113,14 @@ class AreaFeatures:
         from_bot, to_goal = self.lengths_from(bot_area), self.lengths_to(goal_area)
         far = float("inf")
         order = sorted(self.ids, key=lambda a: (from_bot.get(a, far), a))
-        chosen = order[:rows]
-        if goal_area not in chosen:
-            chosen = [*chosen[: rows - 1], goal_area] if rows else []
+        if waypoints is None:
+            chosen = order[:rows]
+            if goal_area not in chosen:
+                chosen = [*chosen[: rows - 1], goal_area] if rows else []
+        else:
+            wanted = [goal_area, *(a for a in waypoints if a in index)]
+            nearest = order[: max(rows - 1 - len(waypoints), 0)]
+            chosen = list(dict.fromkeys([*nearest, *wanted]))[:rows]
         ids = np.full(rows, -1, np.int64)
         features = np.zeros((rows, len(FEATURES)), np.float32)
         mask = np.zeros(rows, np.bool_)

@@ -293,6 +293,12 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
         observation["contract"] = level1contract.FIELDS_LAYOUT
         observation["area_features"] = [*areafeatures.FEATURES, *level1contract.AREA_COLUMNS]
         observation["order"] = level1order.LAYOUT
+        # The order rows join the flat input after `flat_input`, and the goal and waypoint areas join the area set.
+        observation["order_input"] = {
+            "age_cap": level1learned.ORDER_AGE_CAP,
+            "parts_sha256": hashlib.sha256(inspect.getsource(level1learned.order_input).encode()).hexdigest(),
+        }
+        observation["area_set"] = {"waypoints": level1order.WAYPOINTS, "goal": "order"}
     if params is not None:
         layout["input_widths"] = level1_input_widths(params)
     # How late level 1's orders reach level 0 changes what an order does, not the network's shape. The gun rows:

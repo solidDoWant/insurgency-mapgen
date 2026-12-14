@@ -111,7 +111,15 @@ from mapgen.sim.level0tables import region_hull_field
 from mapgen.sim.level1contract import AREA_COLUMNS, OWN_RESERVED, TEAM_RESERVED, reserved_columns
 from mapgen.sim.level1hints import EnemyHints
 from mapgen.sim.level1order import FIELDS as ORDER_FIELDS
-from mapgen.sim.level1order import GoalOrder, HeldOrder, OrderError, hold_order, order_rows
+from mapgen.sim.level1order import (
+    GoalOrder,
+    HeldOrder,
+    OrderError,
+    hold_order,
+    next_waypoints,
+    order_rows,
+    shortest_path,
+)
 from mapgen.sim.level1own import LEVEL0_OWN_FIELDS, OwnLevel0, OwnTrack
 from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.map import SimMap, SimStage, SimZone
@@ -440,8 +448,9 @@ class Observation(NamedTuple):
     health: Any
     health_age: Any
     # R x L x `Level1Config.area_rows` (x `areafeatures.FEATURES`): the areas each learner reads, nearest by path
-    # length first, with the goal area always in. `area_ids` turns a row back into an area for the host and is -1
-    # in an empty row; it is not a policy input.
+    # length first, with the goal area always in. With `Level1Config.contract` and an order held, the goal is the
+    # order's area X and the order's next waypoints join too (`areafeatures.AreaFeatures.view`). `area_ids` turns a
+    # row back into an area for the host and is -1 in an empty row; it is not a policy input.
     area_ids: Any
     area_features: Any
     area_mask: Any
@@ -1862,8 +1871,10 @@ class Level1Env:
             where = standing[:, :, None, :] + np.asarray(remembered["enemy_position"])
             known = np.asarray(remembered["enemy_known"])
             area = self.batch.area_ids[:, players]
-            goal = np.asarray(self.batch.hook_state[0][f"state.{self._team_of(players)}.1"])
+            team = self._team_of(players)
+            goal = np.asarray(self.batch.hook_state[0][f"state.{team}.1"])
             known_ids = set(cache.ids)
+            held = self._held.get(team) if self.config.contract else None
             for r in range(rounds):
                 mates_at = {int(area[r, i]) for i in range(count) if alive[r, i]}
                 for i in range(count):
@@ -1874,14 +1885,31 @@ class Level1Env:
                         for e in np.flatnonzero(known[r, i])
                     }
                     target = int(goal[r, i]) if int(goal[r, i]) in known_ids else int(area[r, i])
+                    ordered = self._order_waypoints(held[r][i] if held else None, standing[r, i], int(area[r, i]))
                     situation = Situation(
                         enemy_last_seen=frozenset(seen),
                         mates=frozenset(mates_at - {int(area[r, i])}),
                         throw_reach=self._throw_reach(int(area[r, i])),
                     )
-                    view = cache.view(int(area[r, i]), target, rows, situation)
+                    if ordered:
+                        # With an order, its goal area X and its next waypoints join the nearest areas.
+                        view = cache.view(int(area[r, i]), ordered[0], rows, situation, waypoints=ordered[1:])
+                    else:
+                        view = cache.view(int(area[r, i]), target, rows, situation)
                     ids[r, i], features[r, i, :, : len(FEATURES)], mask[r, i] = view.ids, view.features, view.mask
         return {"area_ids": jnp.asarray(ids), "area_features": jnp.asarray(features), "area_mask": jnp.asarray(mask)}
+
+    def _order_waypoints(self, held: HeldOrder | None, position: Any, bot_area: int) -> tuple[int, ...]:
+        """The goal area X followed by the next waypoints of a held order with a goal; empty with none."""
+        if held is None or held.order.kind is None:
+            return ()
+        graph = self._nav_graph
+
+        def path(source: int, target: int) -> tuple[int, ...]:
+            return shortest_path(graph, source, target)
+
+        ahead = next_waypoints(held, np.asarray(position, np.float64), bot_area, self._area_centers, path)
+        return (held.order.area, *ahead)
 
     def _throw_reach(self, area: int) -> frozenset[int]:
         """The ids of the areas a throw from `area` reaches, by the throw table of the map (none without one)."""

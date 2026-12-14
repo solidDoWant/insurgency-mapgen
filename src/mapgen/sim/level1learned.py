@@ -1,9 +1,12 @@
 """The learned level-1 policy: `AreaNet` run greedily on a level-1 observation.
 
 `flat_input` turns the learner-wide part of `Observation` into the `flat` input of the network: every number is
-scaled to about -1..1 and nothing names an area. `LearnedLevel1Policy` picks the highest-scoring row of each
-learner's area set and sends the learner to that row's area, found through `Observation.area_ids`. A learner with
-no row (dead, or not in the region) gets no goal. The policy trains elsewhere; this reads given weights.
+scaled to about -1..1 and nothing names an area. With `Level1Config.contract` on, `network_input` adds the goal and
+utility rows of the bot's order (`order_input`); every reader of the network takes `network_input`. `flat_input` is
+left as it is, because the fingerprint hashes its source and a switch-off checkpoint must keep its layout.
+`LearnedLevel1Policy` picks the highest-scoring row of each learner's area set and sends the learner to that row's
+area, found through `Observation.area_ids`. A learner with no row (dead, or not in the region) gets no goal. The
+policy trains elsewhere; this reads given weights.
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ PRIMITIVE_STATES: Final = 3  # none, under way, done
 PICKUP_STATUSES: Final = 4  # none, under way, done, not found
 CONFLICT_FLAGS: Final = 3  # kept, changed, dropped
 GRENADE_KINDS: Final = len(EXPLOSIVE_KINDS)  # width of the one-hot of a seen grenade's kind
+ORDER_AGE_CAP: Final = 120.0  # seconds after which an order ages no more in the input
 
 
 def _kind(kind: Any) -> Any:
@@ -161,6 +165,47 @@ def flat_input(obs: Observation) -> Any:
     return jnp.concatenate(parts, axis=-1)
 
 
+def order_input(obs: Observation) -> Any:
+    """R x L x D: the goal and utility rows of the bot's order (`mapgen.sim.level1order`), scaled to about -1..1, or
+    None when the observation holds none (the contract switch off). The goal kind is the one-hot over the four goals of
+    the order, not the skill kinds of `flat_input`. Every column is there with or without an order, so the width is
+    fixed."""
+    if obs.order_kind is None:
+        return None
+    f = jnp.float32
+    rounds, learners = obs.alive.shape
+
+    def own(x: Any) -> Any:
+        return jnp.asarray(x, f).reshape(rounds, learners, -1)
+
+    def age(x: Any) -> Any:
+        return own(jnp.minimum(jnp.asarray(x, f), ORDER_AGE_CAP) / ORDER_AGE_CAP)
+
+    return jnp.concatenate(
+        [
+            own(obs.order_kind),
+            own(jnp.asarray(obs.order_center, f) / UNITS),
+            own(obs.order_urgency),
+            own(jnp.asarray(obs.order_waypoints, f) / UNITS),
+            own(jnp.asarray(obs.watch_point, f) / UNITS),
+            own(obs.has_watch),
+            age(obs.order_age),
+            own(obs.utility_kind),
+            own(jnp.asarray(obs.utility_center, f) / UNITS),
+            age(obs.utility_age),
+        ],
+        axis=-1,
+    )
+
+
+def network_input(obs: Observation) -> Any:
+    """R x L x D: the flat input the network reads, `flat_input` followed by `order_input` when the observation
+    holds the order. With the contract switch off it is `flat_input`, byte for byte."""
+    flat = flat_input(obs)
+    order = order_input(obs)
+    return flat if order is None else jnp.concatenate([flat, order], axis=-1)
+
+
 def critic_input(obs: Observation) -> Any:
     """R x L x D: the true team state (`Observation.team_truth`) scaled to about -1..1, the same for each learner of a
     round. The value head reads it in training; no policy head does. None when the observation holds none."""
@@ -189,7 +234,7 @@ class LearnedLevel1Policy:
 
     def init(self, obs: Observation, key: Any) -> Any:
         """Fresh weights of the right shape for observations like `obs`."""
-        return self.net.init(key, obs.area_features, obs.area_mask, flat_input(obs))
+        return self.net.init(key, obs.area_features, obs.area_mask, network_input(obs))
 
     def __call__(self, obs: Observation) -> Action:
         action: Action = _act(self.net, self.params, obs)
@@ -197,7 +242,7 @@ class LearnedLevel1Policy:
 
 
 def _act_eagerly(net: AreaNet, params: Any, obs: Observation) -> Action:
-    scores, _, *extra = net.apply(params, obs.area_features, obs.area_mask, flat_input(obs))  # no critic input
+    scores, _, *extra = net.apply(params, obs.area_features, obs.area_mask, network_input(obs))  # no critic input
     if net.action_heads:
         return action_with_heads(obs, jnp.argmax(scores, axis=-1), extra[0])
     urgency = jnp.asarray(URGENCIES, jnp.float32)[jnp.argmax(extra[0], axis=-1)] if extra else None
@@ -231,4 +276,12 @@ def action_for_rows(obs: Observation, row: Any, urgency: Any = None) -> Action:
     )
 
 
-__all__ = ["LearnedLevel1Policy", "action_for_rows", "action_with_heads", "critic_input", "flat_input"]
+__all__ = [
+    "LearnedLevel1Policy",
+    "action_for_rows",
+    "action_with_heads",
+    "critic_input",
+    "flat_input",
+    "network_input",
+    "order_input",
+]
