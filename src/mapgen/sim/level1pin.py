@@ -5,6 +5,7 @@ the file and refuses a different hash. It then compares the fingerprint beside t
 of the current code (`mapgen.sim.fingerprint`):
 
 - a layout field differs: refuse, naming the field (retrain level 0);
+- the network has no order input (it was trained with `orders` off): refuse, because level 1 sends orders to level 0;
 - only model versions differ: run the level-0 exams on the checkpoint, and continue only when every stage still
   retains its result; otherwise stop with the failing rules and the suggested action (fine-tune from it, and retrain
   only if the fine-tune fails);
@@ -24,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Literal
 
+import numpy as np
 from flax import serialization
 
 from mapgen.analyze.output import dumps
@@ -31,15 +33,24 @@ from mapgen.sim import fingerprint, level0loadout
 from mapgen.sim.trainer import RUN_INFO_NAME, TrainConfig, TrainerError, initial_params, level0_net
 
 SCRIPTED: Final = "scripted"
-FINE_TUNE: Final = (
-    "fine-tune level 0 from this checkpoint on the new simulator, "
-    "and retrain it from scratch only if the fine-tune fails"
-)
 RETRAIN: Final = "retrain level 0"
 
 
+def fine_tune(level: str) -> str:
+    """The suggested action after a failed exam on a changed model."""
+    return (
+        f"fine-tune {level} from this checkpoint on the new simulator, "
+        "and retrain it from scratch only if the fine-tune fails"
+    )
+
+
 class Level0PinError(TrainerError):
-    """The level-0 checkpoint cannot be used under this level-1 run; the run did not start."""
+    """The level-0 checkpoint cannot be used under this level-1 run; the run did not start. `record` is what is
+    known of the refused checkpoint (`check` says why), for `run.json`."""
+
+    def __init__(self, message: str, record: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.record = record
 
 
 @dataclass(frozen=True)
@@ -63,19 +74,25 @@ class PinnedLevel0:
 Examiner = Callable[[Path], list[str]]
 
 
-def parse_level0(value: Any) -> Level0Spec:
-    """The spec of a `level0` value; anything else than `scripted` or a mapping of `path` and `sha256` is an error."""
+def parse_spec(value: Any, key: str, error: type[TrainerError] = TrainerError) -> Level0Spec:
+    """The spec of a lower-level `key`; anything else than `scripted` or a mapping of `path` and `sha256` is an
+    `error`."""
     if value is None or value == SCRIPTED:
         return Level0Spec()
     if not isinstance(value, Mapping) or set(value) != {"path", "sha256"}:
-        raise Level0PinError("level1: level0 must be `scripted` or a mapping with `path` and `sha256`")
+        raise error(f"{key} must be `scripted` or a mapping with `path` and `sha256`")
     path, digest = value["path"], value["sha256"]
     if not isinstance(path, str) or not isinstance(digest, str):
-        raise Level0PinError("level1: level0 path and sha256 must be text")
+        raise error(f"{key} path and sha256 must be text")
     return Level0Spec(Path(path), digest.lower())
 
 
-def _current_fingerprint(stored: Mapping[str, Any], params: Any) -> fingerprint.Fingerprint:
+def parse_level0(value: Any) -> Level0Spec:
+    """The spec of a `level0` value of the `level1:` mapping."""
+    return parse_spec(value, "level1: level0", Level0PinError)
+
+
+def current_fingerprint(stored: Mapping[str, Any], params: Any) -> fingerprint.Fingerprint:
     """The fingerprint of the current code for a network with the switches `stored` records."""
     layout = stored.get("layout", {})
     observation, ring = layout.get("observation", {}), layout.get("rays", {})
@@ -102,8 +119,13 @@ def _current_fingerprint(stored: Mapping[str, Any], params: Any) -> fingerprint.
     throw_head = "throw" in layout.get("action_heads", {})
     fresh = initial_params(level0_net(config), config)
     if throw_head:
-        # The throw head's width is not rebuilt: its feature count is in the action heads already.
-        fresh = {"level0": fresh, "throw": params["throw"]}
+        # The throw head's feature count is in the action heads; its input width is the checkpoint's own.
+        throw = (
+            params["throw"]
+            if params is not None
+            else {"params": {"Dense_0": {"kernel": np.zeros((layout.get("throw_input_width", 0), 1))}}}
+        )
+        fresh = {"level0": fresh, "throw": throw}
     return fingerprint.level0_fingerprint(config, fresh, throw_head=throw_head)
 
 
@@ -148,56 +170,97 @@ def examine_checkpoint(checkpoint: Path) -> list[str]:
     return failing
 
 
-def pin_level0(spec: Level0Spec, *, examiner: Examiner = examine_checkpoint) -> PinnedLevel0:
-    """Check the level-0 checkpoint of `spec` and return what the run needs. Raises `Level0PinError` before anything
-    plays when the hash differs, the layout differs, or the exams on a model change fail."""
+def pin_checkpoint(
+    spec: Level0Spec,
+    *,
+    level: str,
+    error: type[Level0PinError],
+    examiner: Callable[[Path], list[str]],
+    current: Callable[[Mapping[str, Any], Any], fingerprint.Fingerprint],
+    read_params: Callable[[bytes], Any] = lambda data: None,
+    order_input: bool = False,
+) -> PinnedLevel0:
+    """Check the checkpoint of `spec` for lower level `level` (`level 0`, `level 1`) and return what the run needs.
+    `current` gives the fingerprint of the current code from the stored one and the checkpoint's parameters. Raises
+    `error` before anything plays when the hash differs, the layout differs, or the exams on a model change fail;
+    the error carries the record of the refused checkpoint (`check`, and the field, reason or failing rules)."""
     if spec.path is None:
         return PinnedLevel0({"source": SCRIPTED})
     path = spec.path
+    name = level.replace(" ", "")
+    retrain = f"retrain {level}"
+    record: dict[str, Any] = {"source": "checkpoint", "path": str(path)}
+
+    def refuse(message: str, **why: Any) -> Level0PinError:
+        record.update({"check": "retrain", **why})
+        return error(message, record)
+
     try:
         data = path.read_bytes()
-    except OSError as error:
-        raise Level0PinError(f"level0 checkpoint {path} cannot be read: {error}") from error
+    except OSError as problem:
+        raise refuse(
+            f"{name} checkpoint {path} cannot be read: {problem}", reason="the file cannot be read"
+        ) from problem
     digest = hashlib.sha256(data).hexdigest()
+    record["sha256"] = digest
     if digest != spec.sha256:
-        raise Level0PinError(f"level0 checkpoint {path} has sha256 {digest}, but the config pins {spec.sha256}")
+        raise refuse(
+            f"{name} checkpoint {path} has sha256 {digest}, but the config pins {spec.sha256}",
+            reason="the file differs from the pinned sha256",
+        )
     try:
         stored = fingerprint.read_sidecar(path)
         if stored is None:
-            raise Level0PinError(
-                f"level0 checkpoint {path} has no {fingerprint.sidecar_path(path).name}, so its layout cannot be "
-                f"confirmed; {RETRAIN}"
+            raise refuse(
+                f"{name} checkpoint {path} has no {fingerprint.sidecar_path(path).name}, so its layout cannot be "
+                f"confirmed; {retrain}",
+                reason="no fingerprint file",
             )
+        record["fingerprint"] = stored
         # Level 1 sends orders to level 0, so a network without the order input cannot run under it.
-        refusal = fingerprint.order_interface_refusal(path, TrainConfig(orders=True))
+        refusal = fingerprint.order_interface_refusal(path, TrainConfig(orders=True)) if order_input else None
         if refusal is not None:
-            raise Level0PinError(f"level0 checkpoint {path} cannot be used: {refusal}; {RETRAIN}")
-        params = serialization.msgpack_restore(data)["params"]
-        verdict = fingerprint.compare(stored, _current_fingerprint(stored, params))
-    except (ValueError, KeyError, TypeError) as error:
-        raise Level0PinError(f"level0 checkpoint {path} is not a usable level-0 checkpoint: {error}") from error
-    record: dict[str, Any] = {
-        "source": "checkpoint",
-        "path": str(path),
-        "sha256": digest,
-        "fingerprint": stored,
-        "check": verdict.action,
-    }
+            raise refuse(f"{name} checkpoint {path} cannot be used: {refusal}; {retrain}", reason=refusal)
+        params = read_params(data)
+        verdict = fingerprint.compare(stored, current(stored, params))
+    except Level0PinError:
+        raise
+    except (ValueError, KeyError, TypeError) as problem:
+        raise refuse(
+            f"{name} checkpoint {path} is not a usable {level} checkpoint: {problem}", reason=str(problem)
+        ) from problem
+    record["check"] = verdict.action
     if verdict.action == "retrain":
-        raise Level0PinError(
-            f"level0 checkpoint {path} cannot be used: its layout field `{verdict.fields[0]}` differs from the "
-            f"current code; {RETRAIN}"
+        raise refuse(
+            f"{name} checkpoint {path} cannot be used: its layout field `{verdict.fields[0]}` differs from the "
+            f"current code; {retrain}",
+            fields=list(verdict.fields),
         )
     if verdict.action == "reexamine":
         failing = examiner(path)
         record["models_changed"] = list(verdict.fields)
         if failing:
-            raise Level0PinError(
-                f"level0 checkpoint {path} fails the level-0 exams after a change of {', '.join(verdict.fields)}: "
-                f"{'; '.join(failing)}; suggested action: {FINE_TUNE}"
+            record.update({"check": "reexamine-failed", "failing": failing})
+            raise error(
+                f"{name} checkpoint {path} fails the {level} exams after a change of {', '.join(verdict.fields)}: "
+                f"{'; '.join(failing)}; suggested action: {fine_tune(level)}",
+                record,
             )
         record["check"] = "reexamined"
     return PinnedLevel0(record, params)
+
+
+def pin_level0(spec: Level0Spec, *, examiner: Examiner = examine_checkpoint) -> PinnedLevel0:
+    """Check the level-0 checkpoint of `spec` and return what the run needs (`pin_checkpoint`)."""
+    return pin_checkpoint(
+        spec,
+        level="level 0",
+        error=Level0PinError,
+        examiner=examiner,
+        current=current_fingerprint,
+        read_params=lambda data: serialization.msgpack_restore(data)["params"],
+        order_input=True,
+    )
 
 
 def record_level0(run_dir: Path, pinned: PinnedLevel0) -> None:
@@ -212,8 +275,12 @@ __all__ = [
     "Level0PinError",
     "Level0Spec",
     "PinnedLevel0",
+    "current_fingerprint",
     "examine_checkpoint",
+    "fine_tune",
     "parse_level0",
+    "parse_spec",
+    "pin_checkpoint",
     "pin_level0",
     "record_level0",
 ]
