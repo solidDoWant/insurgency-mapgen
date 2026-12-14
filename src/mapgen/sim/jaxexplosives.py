@@ -62,6 +62,7 @@ class JaxExplosives(ExplosiveSettings):
         policy_throws: bool = False,
         view_turns: bool = False,
         record_victims: bool = False,
+        record_damage: bool = False,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
@@ -70,6 +71,11 @@ class JaxExplosives(ExplosiveSettings):
         if record_victims and not policy_throws:
             raise ValueError("recording blast victims needs policy throws")
         self.record_victims = record_victims
+        # With `record_damage`, the state also holds ``command_damage`` (commands x agents, float): the health each
+        # command's blast took from each agent in the last tick. Only an exam reads it, so training leaves it off.
+        if record_damage and not record_victims:
+            raise ValueError("recording blast damage needs the blast victims")
+        self.record_damage = record_damage
         self.policy_throws = policy_throws
         # With `view_turns`, the view the flash uses turns at the level-0 motor's standing turn limit toward the
         # nearest enemy in sight, else where an enemy was last seen or fire was heard (`VIEW_MEMORY` seconds), else
@@ -84,6 +90,7 @@ class JaxExplosives(ExplosiveSettings):
             self.policy_throws,
             self.view_turns,
             self.record_victims,
+            self.record_damage,
         )
 
     def setup(self, batch: JaxBatch) -> State:  # noqa: PLR0915
@@ -181,7 +188,9 @@ class JaxExplosives(ExplosiveSettings):
         """The command table with the blast-victim record added when `record_victims` is on."""
         if not self.record_victims:
             return table
-        return {**table, "command_victims": np.zeros((*table["command_tick"].shape, agents), dtype=bool)}
+        shape = (*table["command_tick"].shape, agents)
+        extra = {"command_damage": np.zeros(shape, dtype=np.float32)} if self.record_damage else {}
+        return {**table, "command_victims": np.zeros(shape, dtype=bool), **extra}
 
     @staticmethod
     def _with_policy_slots(table: State, agents: int) -> State:
@@ -287,6 +296,7 @@ class JaxExplosives(ExplosiveSettings):
         fire = {k: core.get(k) for k in ("fire_center", "fire_area", "fire_kind", "fire_start", "fire_next")}
         kills = own["blast_kills"]
         victims = own.get("command_victims")
+        damage = own.get("command_damage")
         blast_from, blast_hit_tick = core["blast_from"], core["blast_hit_tick"]
         flash = self.features.flash
         if flash:
@@ -374,11 +384,14 @@ class JaxExplosives(ExplosiveSettings):
             state = state.at[i].set(jnp.where(off, GONE_OFF, state[i]))
             at_holder = off & local[i] if local is not None else jnp.zeros_like(off)
             centre = jnp.where(at_holder, positions[agent], self._centers[target])
-            blasts = off & (kind != SMOKE) & (kind != FIRE) & (kind != INCENDIARY) & (self._radius[kind] > 0)
+            blasts = off & blasting(jnp, kind, self._radius)
             falloff = jnp.linalg.norm(positions - centre, axis=-1) / jnp.maximum(self._radius[kind], 1.0)
             strength = jnp.maximum(self._damage[kind] * (1.0 - falloff), 0.0)
             reach = self._blast[kind, jnp.where(at_holder, area[agent], target)]
             struck = blasts & reach[area] & alive
+            if damage is not None:
+                # What the blast took: a death takes only the health the victim had left.
+                damage = damage.at[i].set(jnp.where(struck, jnp.minimum(strength, health), 0.0))
             health = jnp.where(struck, jnp.maximum(health - strength, 0.0), health)
             blast_from = jnp.where(struck[:, None], centre, blast_from)
             blast_hit_tick = jnp.where(struck, tick, blast_hit_tick)
@@ -447,7 +460,17 @@ class JaxExplosives(ExplosiveSettings):
                 own["drop_tick"] = drop_tick
         if victims is not None:
             own["command_victims"] = victims
+        if damage is not None:
+            own["command_damage"] = damage
         return core, own
 
 
-__all__ = ["JaxExplosives"]
+def blasting(xp: Any, kind: Any, radius: Any) -> Any:
+    """Which grenade kinds go off as a blast: not smoke, fire or incendiary (fire burns instead), and with a radius.
+    `xp` is `numpy` or `jax.numpy`; `radius` is the table of the radius of each kind (a kind past its end has the
+    last one's, as a device array reads it)."""
+    reach = radius[xp.minimum(kind, radius.shape[0] - 1)]
+    return (kind != SMOKE) & (kind != FIRE) & (kind != INCENDIARY) & (reach > 0)
+
+
+__all__ = ["JaxExplosives", "blasting"]

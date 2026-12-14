@@ -1,0 +1,204 @@
+"""The blast diagnostics of the level-1 exam, on scripted scenes: damage from grenades a bot had been told of at an
+earlier decision step against damage from ones it had not, and friendly blast damage per throw."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+import pytest
+
+from mapgen.sim import level1exam
+from mapgen.sim.core import TICK
+from mapgen.sim.curriculum import LEVEL1
+from mapgen.sim.explosive_use import FIRE, FRAG, INCENDIARY, SMOKE
+from mapgen.sim.fireperception import RECENT_SECONDS
+from mapgen.sim.level1blast import BlastTally
+from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env
+from mapgen.sim.teamchannels import CHANNELS
+from tests.sim.test_level1env import _config, _region_map, _tables
+from tests.sim.test_live_grenades import _facing, _stand, _throw
+
+OLD = int(RECENT_SECONDS / TICK) + 20
+CALLOUT_TICKS = round(CHANNELS.sighting_delay / TICK)
+
+
+def _env() -> Level1Env:
+    config = _config(1, live_grenades=True)
+    return Level1Env(_region_map(), config, 3, explosive_tables=_tables(), record_blast_damage=True)
+
+
+def _scene(
+    *, landed_ago: int, fuse_left: int = 2, kind: int = FRAG, learner0_sees: bool = True, crowd: bool = True
+) -> Level1Env:
+    """Opponent 2 has thrown a grenade on area 0 that goes off `fuse_left` ticks later (one tick a step). Learner 0
+    looks at it (or away from it); learner 1 stands next to it with its back to it; opponent 3 stands on it."""
+    env = _env()
+    spot = _throw(env, thrower=2, target=0, kind=kind, landed_ago=landed_ago, fuse_left=fuse_left)
+    _facing(env, 0, spot, area=0, back=40.0 if learner0_sees else -30.0)
+    _facing(env, 1, spot, area=0, back=-30.0)
+    # With no one in the area, the learners have no enemy to turn toward.
+    _stand(env, 3, spot if crowd else np.asarray(spot) + np.array([3000.0, 500.0, 0.0]), 0.0, 0 if crowd else 1)
+    _stand(env, 2, np.asarray(spot) + np.array([3000.0, 0.0, 0.0]), 0.0, 1)
+    return env
+
+
+def _play(env: Level1Env, team: int, steps: int) -> dict[str, float | int | None]:
+    tally = BlastTally()
+    env.blast_watch = tally.watch(env, team)
+    for _ in range(steps):
+        env.step()
+    return tally.report()
+
+
+def _lost(env: Level1Env, agent: int) -> float:
+    return float((100.0 - np.asarray(env.batch.state["health"])[:, agent]).sum())
+
+
+def test_blast_damage_is_split_by_whether_the_bot_was_told_of_the_grenade_at_an_earlier_decision() -> None:
+    env = _scene(landed_ago=OLD)
+    report = _play(env, LEARNER_TEAM, 3)
+    seen_loss, unseen_loss = _lost(env, 0), _lost(env, 1)
+    # Learner 0 saw the grenade at the first decision; learner 1 had its back to it and the landing was too old to hear.
+    assert seen_loss > 0.0
+    assert unseen_loss > 0.0
+    assert report["damage_from_perceived_grenades"] == pytest.approx(seen_loss, abs=1e-2)
+    assert report["damage_from_unperceived_grenades"] == pytest.approx(unseen_loss, abs=1e-2)
+    assert report["perceived_share"] == pytest.approx(seen_loss / (seen_loss + unseen_loss), abs=1e-5)
+
+
+def test_a_grenade_first_perceived_in_the_step_it_goes_off_is_unperceived() -> None:
+    env = _scene(landed_ago=OLD, fuse_left=1)
+    report = _play(env, LEARNER_TEAM, 2)
+    assert _lost(env, 0) > 0.0
+    assert report["damage_from_perceived_grenades"] == 0.0
+    assert report["damage_from_unperceived_grenades"] == pytest.approx(_lost(env, 0) + _lost(env, 1), abs=1e-2)
+
+
+def test_a_landing_heard_at_an_earlier_decision_counts_even_with_the_back_turned() -> None:
+    env = _scene(landed_ago=2)
+    report = _play(env, LEARNER_TEAM, 3)
+    assert _lost(env, 1) > 0.0
+    assert report["damage_from_unperceived_grenades"] == 0.0
+    assert report["damage_from_perceived_grenades"] == pytest.approx(_lost(env, 0) + _lost(env, 1), abs=1e-2)
+
+
+def _throw_spot(env: Level1Env) -> Any:
+    return np.asarray(next(h for h in env.batch.hooks if hasattr(h, "_centers"))._centers)[0]
+
+
+def _pinned(env: Level1Env, team: int, steps: int, *, learner0_sees: bool) -> dict[str, float | int | None]:
+    """Play with the learners put back before each step where the scene had them, so that the bots keep their
+    backs turned (a bot turns toward a grenade it knows of)."""
+    tally = BlastTally()
+    env.blast_watch = tally.watch(env, team)
+    spot = np.asarray(_throw_spot(env))
+    for _ in range(steps):
+        _facing(env, 0, spot, area=0, back=40.0 if learner0_sees else -30.0)
+        _facing(env, 1, spot, area=0, back=-30.0)
+        env.step()
+    return tally.report()
+
+
+def test_a_teammates_callout_counts_for_a_bot_that_neither_saw_nor_heard_the_grenade() -> None:
+    fuse = CALLOUT_TICKS + 4
+    called = _scene(landed_ago=OLD, fuse_left=fuse, crowd=False)
+    report = _pinned(called, LEARNER_TEAM, fuse + 2, learner0_sees=True)
+    assert _lost(called, 1) > 0.0
+    assert report["damage_from_unperceived_grenades"] == 0.0
+    assert (report["damage_from_perceived_grenades"] or 0.0) > 0.0
+    # Without the callout, the same bots (put back facing away at each decision) had no word of it.
+    silent = _scene(landed_ago=OLD, fuse_left=fuse, crowd=False)
+    silent.grenade_callout_heard = lambda: np.zeros(np.asarray(silent.batch.state["alive"]).shape, bool)  # type: ignore[method-assign]
+    control = _pinned(silent, LEARNER_TEAM, fuse + 2, learner0_sees=True)
+    assert (control["damage_from_unperceived_grenades"] or 0.0) > 0.0
+
+
+def test_friendly_damage_per_throw_counts_teammates_of_the_thrower_but_not_the_thrower() -> None:
+    env = _scene(landed_ago=2)
+    _stand(env, 2, np.asarray(env.batch.state["positions"])[0, 3], 0.0, 0)  # the thrower stands on its blast too
+    report = _play(env, OPPONENT_TEAM, 3)
+    taken = _lost(env, 3)
+    assert taken > 0.0
+    assert report["friendly_damage"] == pytest.approx(taken, abs=1e-2)
+    assert report["throws"] == env.config.rounds
+    assert report["friendly_damage_per_throw"] == pytest.approx(taken / env.config.rounds, abs=1e-2)
+
+
+def test_the_blasts_of_the_other_team_are_no_friendly_damage() -> None:
+    assert _play(_scene(landed_ago=2), LEARNER_TEAM, 3)["friendly_damage"] == 0.0
+
+
+@pytest.mark.parametrize("kind", [SMOKE, FIRE, INCENDIARY])
+def test_smoke_and_fire_throws_are_no_blast_throws(kind: int) -> None:
+    report = _play(_scene(landed_ago=2, kind=kind), OPPONENT_TEAM, 3)
+    assert report["throws"] == 0
+    assert report["friendly_damage"] == 0.0
+    assert report["friendly_damage_per_throw"] is None
+
+
+def test_the_shares_are_none_without_damage_or_throws() -> None:
+    report = BlastTally().report()
+    assert report["perceived_share"] is None
+    assert report["friendly_damage_per_throw"] is None
+    assert report["throws"] == 0
+
+
+def test_a_new_grenade_in_a_used_slot_is_not_credited_with_the_sight_of_the_old_one() -> None:
+    env = _scene(landed_ago=OLD)
+    tally = BlastTally()
+    env.blast_watch = tally.watch(env, LEARNER_TEAM)
+    for _ in range(3):
+        env.step()
+    seen_first = tally.report()["damage_from_perceived_grenades"]
+    assert seen_first is not None
+    assert seen_first > 0.0
+    # The same slot throws again, too long ago to be heard; the learners now look away from it.
+    spot = _throw(env, thrower=2, target=0, landed_ago=OLD + 5, fuse_left=2)
+    for learner in (0, 1):
+        _facing(env, learner, spot, area=0, back=-30.0)
+    for _ in range(3):
+        env.step()
+    report = tally.report()
+    assert report["damage_from_perceived_grenades"] == seen_first
+    assert (report["damage_from_unperceived_grenades"] or 0.0) > 0.0
+
+
+def test_the_tally_is_the_same_bytes_in_two_runs() -> None:
+    assert _play(_scene(landed_ago=OLD), LEARNER_TEAM, 3) == _play(_scene(landed_ago=OLD), LEARNER_TEAM, 3)
+
+
+def test_training_envs_keep_no_blast_damage() -> None:
+    env = Level1Env(_region_map(), _config(1, live_grenades=True), 3, explosive_tables=_tables())
+    own: Any = env._grenade_hook()[1]
+    assert "command_damage" not in own
+
+
+def test_the_exam_reports_both_blast_numbers_for_the_policy_in_both_seatings(monkeypatch: pytest.MonkeyPatch) -> None:
+    reached: list[tuple[bool, bool]] = []
+    real = level1exam._simulate
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        # (sim_map, config, learner, other, tasks, episode, seed, tables, observed, swapped, ...)
+        blasts = kwargs.get("blasts")
+        if blasts is not None:
+            reached.append((args[9], True))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(level1exam, "_simulate", spy)
+    config = Level1Config(stage=LEVEL1[1].stage, rounds=2, episode_seconds=2.0, live_grenades=True)
+    report = level1exam.run(
+        level1exam.scripted_benchmark,
+        warm_start=level1exam.scripted_benchmark,
+        regions=[_region_map()],
+        inference_p99_ms=0.5,
+        config=config,
+        episodes=4,
+        elo_games=4,
+        tables_for=lambda _m: _tables(),
+    )
+    assert report["schema_version"] == level1exam.SCHEMA_VERSION == 6
+    # Four skill settings, each played by the policy once in each seating.
+    assert sorted(reached) == [(False, True)] * 4 + [(True, True)] * 4
+    for entry in report["observations"].values():
+        assert {"perceived_share", "friendly_damage_per_throw", "throws"} <= entry["blast_damage"].keys()
