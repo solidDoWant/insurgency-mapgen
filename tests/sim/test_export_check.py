@@ -87,6 +87,25 @@ def test_the_in_solid_count_is_split_by_the_source_of_the_face_that_holds_the_po
     assert sum(report["in_solid_sources"].values()) == report["checks"]["in_solid"]["count"]
 
 
+def _sheet(z: float, up: bool) -> tuple[list[tuple[float, float, float]], list[tuple[int, ...]]]:
+    """A square displacement-like sheet at height z; `up` says which way its winding faces."""
+    v = [(-500.0, -500.0, z), (500.0, -500.0, z), (500.0, 500.0, z), (-500.0, 500.0, z)]
+    return v, [(0, 1, 2), (0, 2, 3)] if up else [(0, 2, 1), (0, 3, 2)]
+
+
+def test_open_displacement_sheets_wound_the_wrong_way_do_not_make_an_area_solid() -> None:
+    # A floor sheet that faces down and a ceiling sheet that faces up, as a displacement's winding can be.
+    (fv, ff), (cv, cf) = _sheet(0.0, up=False), _sheet(100.0, up=True)
+    faces = [*ff, *(tuple(i + 4 for i in f) for f in cf)]
+    flags = [True] * len(faces)
+    open_mesh = CollisionMesh([*fv, *cv], faces, sheet_faces=flags)
+    assert not open_mesh.inside_solid([(0, 0, 18)])[0]
+    # The same faces as a closed brush's would count the point as inside.
+    assert CollisionMesh([*fv, *cv], faces).inside_solid([(0, 0, 18)])[0]
+    report = check_export(_sim((0, 0)), open_mesh, {})
+    assert report["checks"]["in_solid"]["count"] == 0
+
+
 def test_a_mesh_without_source_names_counts_every_point_as_unattributed() -> None:
     report = check_export(_sim((100, 0)), _box(0, 200, -10, 30), {})
     assert report["checks"]["in_solid"]["count"] == 1
