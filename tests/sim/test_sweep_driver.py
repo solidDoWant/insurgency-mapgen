@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 import threading
 from dataclasses import dataclass
 from datetime import datetime
@@ -14,6 +15,7 @@ import pytest
 
 from mapgen.sim.curriculum import ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.features import CurriculumStage
+from mapgen.sim.nvml import GpuReading
 from mapgen.sim.sweep import SweepError
 from mapgen.sim.sweep_driver import (
     PAUSE_NAME,
@@ -298,16 +300,17 @@ def test_a_smoke_sweep_leaves_the_size_settings_to_the_base_config(tmp_path: Pat
     assert _table(tmp_path / "normal") == _table(tmp_path / "again")
 
 
-def test_nvidia_smi_is_found_at_the_wsl_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    tool = tmp_path / "nvidia-smi"
-    tool.write_text("#!/bin/sh\necho '1024, 8192, 37'\n", encoding="utf-8")
-    tool.chmod(0o755)
-    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
-    state = gpu_state(wsl_tool=tool, jax_memory=lambda: None)
+def test_gpu_state_comes_from_nvml_then_jax_and_starts_no_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_process(*_a: Any, **_k: Any) -> None:
+        raise AssertionError("a subprocess was started")
+
+    monkeypatch.setattr(subprocess, "run", no_process)
+    monkeypatch.setattr(subprocess, "Popen", no_process)
+    state = gpu_state(jax_memory=lambda: None, read=lambda _i: GpuReading(1024, 8192, 37))
     assert state == {"state": "ok", "memory_used_mb": 1024, "memory_total_mb": 8192, "utilisation": 37}
-    missing = gpu_state(wsl_tool=tmp_path / "none", jax_memory=lambda: None)
+    missing = gpu_state(jax_memory=lambda: None, read=lambda _i: None)
     assert missing["state"] == "unknown"
-    fallback = gpu_state(wsl_tool=tmp_path / "none", jax_memory=lambda: (5, 100))
+    fallback = gpu_state(jax_memory=lambda: (5, 100), read=lambda _i: None)
     assert (fallback["memory_used_mb"], fallback["memory_total_mb"], fallback["utilisation"]) == (5, 100, None)
 
 

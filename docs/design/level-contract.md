@@ -1,6 +1,6 @@
 # The level-2 to level-1 contract
 
-**Status: approved design (2026-12-13). Built so far: the level-2 order (section 1: goal kind, urgency, route, watch and utility heads, and the warm start), behind `Level2Config.contract`, the order input of level 1 (section 1, the goal row and the utility row in the observation of level 1), the reserved columns, the goal and utility status that level 2 gets, the `kit` report event with level 2's utility mask on it (section 2), and the urgency price with the death time charge (section 5) and the progress-under-fire cell (section 6), behind `Level1Config.contract`.** Each part is added behind the switches below, in the order of the split. The test file in section 7 is planned. Tests 2 and 3 of section 7 are in `tests/sim/test_level2_status.py` for now, on the fixture map.
+**Status: approved design (2026-12-13). Built so far: the level-2 order (section 1: goal kind, urgency, route, watch and utility heads, and the warm start), behind `Level2Config.contract`, the order input of level 1 (section 1, the goal row and the utility row in the observation of level 1), the reserved columns, the goal and utility status that level 2 gets, the `kit` report event with level 2's utility mask on it (section 2), the sighting events of section 2 with the known-enemy tokens of level 2, and the urgency price with the death time charge (section 5) and the progress-under-fire cell (section 6), behind `Level1Config.contract`.** Each part is added behind the switches below, in the order of the split. The test file in section 7 is planned. Tests 2 and 3 of section 7 are in `tests/sim/test_level2_status.py` for now, on the fixture map.
 
 This page lists the fields that pass between level 2 (the team commander) and level 1 (the bot policy). It also lists the loadout and dropped-item fields of level 1. The other design pages cite it: [`level-2-curriculum.md`](level-2-curriculum.md) and [`level-1-curriculum.md`](level-1-curriculum.md). `SPEC.md` does not change.
 
@@ -154,6 +154,8 @@ Level 1 sees up to 4 item slots, newest first and then nearest. Empty slots are 
 | `item_fill` | `MEMORY` | For a firearm: the estimated loaded share. It is exact for the own drop of the bot. For any other drop, it is the prior (the mean fill at death) less the rounds that the bot saw the owner fire since the last reload that it saw. It is clipped to [0, 1]. |
 | `item_grenade_kind` and `item_count` | `PERCEPTION` or `MEMORY` | The grenade kind (one-hot). The count is exact for the own drop of the bot, else 1. |
 | `item_not_found` | `MEMORY` | Set when level 0 reports "not found" for this slot. |
+
+`item_known` marks a used slot. It is the mask of the padded slots. `observation_sources` gives one source for each field: `item_in_sight` is `PERCEPTION`, and every other item field is `MEMORY`, because a slot is a memory of the bot's own sightings. A grenade kind shows only for a grenade item, so a seen firearm has no grenade kind. Until the mean fill at death is measured from played rounds, the prior is 0.5 (`level1items.FILL_PRIOR`, a starting value).
 
 A slot is made only when the bot sees an item, or sees an agent die or swap a weapon. Teammates do not share item sightings, because no game channel carries them. This needs `grenade_kind` in `ItemTables` (one item for each kind held).
 

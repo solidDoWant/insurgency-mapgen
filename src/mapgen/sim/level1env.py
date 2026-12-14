@@ -110,6 +110,8 @@ from mapgen.sim.level0hook import (
 from mapgen.sim.level0tables import region_hull_field
 from mapgen.sim.level1contract import AREA_COLUMNS, OWN_RESERVED, TEAM_RESERVED, reserved_columns
 from mapgen.sim.level1hints import EnemyHints
+from mapgen.sim.level1items import CLASS_WIDTH, FILL_PRIOR, KnownItems
+from mapgen.sim.level1items import FIELDS as ITEM_FIELDS
 from mapgen.sim.level1order import FIELDS as ORDER_FIELDS
 from mapgen.sim.level1order import GoalOrder, HeldOrder, OrderError, hold_order, order_rows
 from mapgen.sim.level1own import LEVEL0_OWN_FIELDS, OwnLevel0, OwnTrack
@@ -584,6 +586,23 @@ class Observation(NamedTuple):
     utility_kind: Any = None
     utility_center: Any = None
     utility_age: Any = None
+    # With `Level1Config.contract` (else None), R x L x `level1items.SLOTS`, newest sighting first, then nearest: the
+    # dropped items the bot itself saw (`mapgen.sim.level1items`). A used-slot flag; where it last saw the item
+    # relative to the bot over `level1items.POSITION_SCALE` (x 3; for an item it saw fall, where the owner fell); the
+    # seconds since; whether it sees the item now; the kind (x 2: firearm, grenade); a firearm's class row
+    # (x `level1items.CLASS_WIDTH`) and believed fill; a grenade's kind (x 3, one-hot over frag, smoke, flash) and
+    # count; and the `not found` mark of level 0's pickup. Empty slots are all 0. The level-1 environment plays no
+    # drops yet, so every slot stays empty there.
+    item_known: Any = None
+    item_position: Any = None
+    item_seen_ago: Any = None
+    item_in_sight: Any = None
+    item_kind: Any = None
+    item_class: Any = None
+    item_fill: Any = None
+    item_grenade_kind: Any = None
+    item_count: Any = None
+    item_not_found: Any = None
 
 
 class _Snapshot(NamedTuple):
@@ -678,6 +697,7 @@ class Perception(NamedTuple):
     flame_heard_bearing: Any = None
     flame_heard_distance: Any = None
     flame_heard_known: Any = None
+    item_in_sight: Any = None  # with `Level1Config.contract`, else None: `Observation.item_in_sight`
 
 
 class Memory(NamedTuple):
@@ -692,6 +712,16 @@ class Memory(NamedTuple):
     enemy_event_known: Any
     enemy_shot_count: Any
     enemy_kit: Any = None  # with `Level1Config.kit_stats`, else None: the kits of the enemies it saw itself
+    # With `Level1Config.contract` (else None): the item slots of `Observation` (all but `item_in_sight`).
+    item_known: Any = None
+    item_position: Any = None
+    item_seen_ago: Any = None
+    item_kind: Any = None
+    item_class: Any = None
+    item_fill: Any = None
+    item_grenade_kind: Any = None
+    item_count: Any = None
+    item_not_found: Any = None
 
 
 class TeamChannels(NamedTuple):
@@ -842,6 +872,8 @@ def observe(knowledge: Knowledge) -> Observation:
         kit_change_pending=own.kit_change_pending,
         allowed_items=own.allowed_items,
         **{n: getattr(own, n) for n in ORDER_FIELDS},
+        item_in_sight=seen.item_in_sight,
+        **{n: getattr(memory, n) for n in ITEM_FIELDS if n != "item_in_sight"},
     )
 
 
@@ -1105,6 +1137,9 @@ class Level1Env:
         self._area_row = {a: k for k, a in enumerate(self._area_order)}
         # With the contract on: each team's held orders, R x L (None: no order yet).
         self._held: dict[int, list[list[HeldOrder | None]]] = {}
+        # With the contract on: each team's memory of the dropped items its bots saw. No drops are played here yet, so
+        # nothing feeds it and it has no gun catalogue.
+        self._known_items: dict[int, KnownItems] = {}
         self._memory = JaxSightMemory(publish_view=config.position_noise is not None)
         hooks.append(self._memory)
         if features.respawns:
@@ -1305,6 +1340,8 @@ class Level1Env:
             {n: jnp.asarray(v) for n, v in reserved_columns(rounds, count).items()} if self.config.contract else {}
         )
         fire = self._fire_reading(team, players, alive, position) if self.config.fire_rows else {}
+        items = self._item_reading(team, position) if self.config.contract else {}
+        item_sight = {"item_in_sight": items.pop("item_in_sight")} if items else {}
         own_flames = {"own_flames": fire.pop("own_flames")} if fire else {}
         return Knowledge(
             own=OwnState(
@@ -1333,6 +1370,7 @@ class Level1Env:
                 **self._hit_reading(players),
                 **(self._grenade_reading(team, players) if self.config.live_grenades else {}),
                 **fire,
+                **item_sight,
             ),
             memory=Memory(
                 enemy_position=remembered["enemy_position"],
@@ -1342,6 +1380,7 @@ class Level1Env:
                 area_features=rows["area_features"],
                 **self._event_reading(team, remembered["order"]),
                 **self._enemy_kit(remembered),
+                **items,
             ),
             team=TeamChannels(
                 objective_status=jnp.zeros(rounds, jnp.int32),
@@ -2108,6 +2147,8 @@ class Level1Env:
                     raise Level1EnvError("action.urgency must not hold NaN")
                 new = np.clip(new, 0.0, 1.0)
             own[f"state.{team}.{k}"] = new.astype(leaf.dtype)
+        if team in self._known_items:
+            self._known_items[team].decide()
 
     def _resolve_slots(self, orders: HeadOrders, team: int) -> HeadOrders:
         """`orders` with `aim_agent` the agent in each `aim_slot`, as the enemy slots of the learners stand now."""
@@ -2166,6 +2207,26 @@ class Level1Env:
             centers=self._area_centers,
             graph=self._nav_graph,
         )
+        return {n: jnp.asarray(v) for n, v in rows.items()}
+
+    def known_items(self, team: int = LEARNER_TEAM) -> KnownItems:
+        """The memory of the dropped items that `team`'s bots saw (`mapgen.sim.level1items`). Needs the contract
+        switch. A decision (`set_action`) removes the slots still marked `not found`."""
+        if not self.config.contract:
+            raise Level1EnvError("the known items need the contract switch")
+        if team not in self._known_items:
+            self._known_items[team] = KnownItems(
+                self.config.rounds,
+                len(self._team_players(team)),
+                np.zeros((0, CLASS_WIDTH), np.float32),
+                np.zeros(0, np.int32),
+                (),
+                FILL_PRIOR,
+            )
+        return self._known_items[team]
+
+    def _item_reading(self, team: int, position: Any) -> dict[str, Any]:
+        rows = self.known_items(team).rows(np.asarray(position), self.time)
         return {n: jnp.asarray(v) for n, v in rows.items()}
 
     def _team_players(self, team: int) -> np.ndarray[Any, Any]:

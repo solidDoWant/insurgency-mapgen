@@ -388,6 +388,7 @@ class JaxBatch:
         start_separation: float = 0.0,
         block_enemies: bool = False,
         spawn_exemption: bool = True,
+        pair_sight: bool = False,
     ) -> None:
         """`start_separation`: when above 0, agents that choose among several routes start at least this far
         (units, centre to centre) from each earlier agent's start where some route allows it, so no two bots
@@ -395,7 +396,10 @@ class JaxBatch:
 
         `block_enemies`: when True, enemy players block each other (`_block_enemies`). Off by default, which
         leaves every output as it was. With `spawn_exemption` a player in its own team's spawn zone (the map's
-        stage zones) blocks no one; a map whose zones only mark where players may respawn turns it off."""
+        stage zones) blocks no one; a map whose zones only mark where players may respawn turns it off.
+
+        `pair_sight`: when True, the state also holds `sight` (rounds x agents x agents), the enemies each agent
+        sees this tick, so a host can tell when a pair comes into sight. Off leaves the state as it was."""
         _check_settings(seed, rounds, first_round, time_limit, agents)
         if sim_map.ray_visibility is None:
             raise SimCoreError(f"simulator map {sim_map.map_name!r} has no ray visibility matrix")
@@ -506,6 +510,7 @@ class JaxBatch:
             # Published by the engagement model: row s, column j is true when a round of agent s reached agent j
             # this tick.
             "reached": np.zeros((rounds, count, count), dtype=bool),
+            **({"sight": np.zeros((rounds, count, count), dtype=bool)} if pair_sight else {}),
         }
         self.hook_state: list[State] = [h.setup(self) if isinstance(h, JaxHook) else {} for h in self.hooks]
         self._jit_place = self._tick_fn("place", lambda: self._place, 0)
@@ -950,7 +955,10 @@ class JaxBatch:
         new = sight.any(axis=1) & (s["seen_tick"] < 0)
         seen_tick = jnp.where(new, tick, s["seen_tick"])
         seen_enemy = jnp.where(new, jnp.argmax(sight, axis=1).astype(jnp.int32), s["seen_enemy"])
-        return {**s, "seen_tick": seen_tick, "seen_enemy": seen_enemy}, sight
+        s = {**s, "seen_tick": seen_tick, "seen_enemy": seen_enemy}
+        if "sight" in s:
+            s["sight"] = sight
+        return s, sight
 
     def _sense(self, s: State, tick: Any, passes: int | None = None) -> tuple[State, Any, Any]:
         """Move (see `_move` for `passes` and the flag it returns), then look."""
