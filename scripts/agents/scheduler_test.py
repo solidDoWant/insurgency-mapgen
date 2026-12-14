@@ -225,6 +225,11 @@ class PlanTest(unittest.TestCase):
         moved = snap([issue(2, status="status:in-review")], [pr(10, 2, head="n" * 40, mergeable="CONFLICTING")])
         self.assertEqual(keys(plan_for(moved, state={"fixer_noop": noop, "master_sha": "m1"})), ["fixer:pr-10"])
 
+    def test_reviewed_conflicting_pr_goes_to_the_fixer_not_a_worker(self):
+        sn = snap([issue(2, status="status:in-review")],
+                  [pr(10, 2, mergeable="CONFLICTING", reviews=[review("merge", "h" * 40)])])
+        self.assertEqual(keys(plan_for(sn)), ["fixer:pr-10"])
+
     def test_armed_conflicting_pr_obeys_the_fixer_record_too(self):
         sn = snap([issue(2, status="status:in-review")], [pr(10, 2, mergeable="CONFLICTING", auto=True)])
         noop = {"fixer:pr-10": {"head": "h" * 40, "master": "m1", "count": 1}}
@@ -699,6 +704,13 @@ class SelectTest(unittest.TestCase):
         self.assertEqual(locks, {"files:trainer": "#1"})
         chosen, _ = s.select_jobs(plan_for(sn), {"running": {}}, CFG, 5, locks, NOW)
         self.assertNotIn("worker:2", [j.key for j in chosen])
+
+    def test_blocked_or_needs_human_issue_with_a_pr_does_not_hold_its_files_lock(self):
+        for parked in (dict(status="status:blocked"), dict(status="status:in-review")):
+            extra = ["needs-human"] if parked["status"] == "status:in-review" else []
+            sn = snap([issue(1, labels=["files:trainer", *extra], **parked), issue(2, labels=["files:trainer"])],
+                      [pr(10, 1, check="failure")])
+            self.assertEqual(s.in_flight_locks(sn, {"running": {}}, CFG), {})
 
     def test_new_work_cap_keeps_slots_for_reviews(self):
         sn = snap([issue(n) for n in range(1, 6)], [])

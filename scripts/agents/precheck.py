@@ -4,7 +4,8 @@
     make precheck
 
 1. every new `tests/sim/test_*.py` file is named in a `SIM_*_TESTS` group of the Makefile, and the catch-all `sim`
-   stage stays under its file cap;
+   stage stays under its file cap. Only `tests/sim` needs this: the other test directories run whole in the `unit`
+   stage, so a new file there needs no group;
 2. `tests/sim/test_model_versions.py` (model versions and source hashes);
 3. `ruff check` and `ruff format --check` on the changed Python files;
 4. the changed and new test files.
@@ -46,7 +47,10 @@ def changed_files() -> tuple[list[str], list[str]]:
 
 
 def run(cmd: list[str]) -> tuple[bool, str]:
-    done = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+    try:
+        done = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+    except OSError as error:
+        return False, f"cannot run {cmd[0]}: {error}"
     return done.returncode == 0, (done.stdout + done.stderr).strip()
 
 
@@ -71,8 +75,8 @@ def main() -> int:
     results.append(("model versions and hashes (run `make model-hashes`)", ok, "" if ok else out[-600:]))
 
     if py:
-        ok1, out1 = run(["ruff", "check", "--force-exclude", *py])
-        ok2, out2 = run(["ruff", "format", "--check", "--force-exclude", *py])
+        ok1, out1 = run(["uv", "run", "--locked", "ruff", "check", "--force-exclude", *py])
+        ok2, out2 = run(["uv", "run", "--locked", "ruff", "format", "--check", "--force-exclude", *py])
         results.append(
             ("ruff check and format on changed files", ok1 and ok2, "" if ok1 and ok2 else (out1 + "\n" + out2)[-600:])
         )
