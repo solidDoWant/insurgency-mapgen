@@ -269,3 +269,32 @@ def test_a_run_records_its_pinned_level0_and_does_not_resume_over_another(tmp_pa
     with pytest.raises(Level1InputError, match="not the scripted level 0"):
         resume(None)
     resume(east)
+
+
+def test_a_level1_checkpoint_fingerprint_holds_the_fingerprint_of_its_pinned_level0(tmp_path: Path) -> None:
+    regions = _regions()
+    spec = _checkpoint(tmp_path / "east", 1.0, False)
+    assert spec.path is not None
+    pinned = level1run.live_level0(pinned_plug(pin_level0(spec)), regions)
+    config = Level1TrainConfig(
+        seed=5,
+        bc_groups=1,
+        bc_epochs=1,
+        warm_games=2,
+        warm_band=1.0,
+        iterations=1,
+        episodes_per_iteration=2,
+        checkpoint_every=1,
+        league=LeagueConfig(pool_size=2),
+    )
+    tables = {id(sim): explosives.build_tables(sim, _mesh(source)) for _, sim, source in regions}
+    level1 = _config(0, opponents="goals", bullet_damage=True, area_rows=6)
+    for name, level0 in (("pinned", pinned), ("scripted", None)):
+        run = tmp_path / name
+        sims = [sim for _, sim, _ in regions]
+        train(sims, level1, config, run, tables_for=lambda sim: tables[id(sim)], level0=level0)
+        paths = sorted((run / "checkpoints").glob("*.msgpack"))
+        assert paths
+        for path in paths:
+            below = (fingerprint.read_sidecar(path) or {})["models"]["level0"]
+            assert below == (fingerprint.read_sidecar(spec.path) if level0 is not None else "scripted"), path
