@@ -37,8 +37,8 @@ ROW_WIDTH: Final = ROWS + 1
 # The pickup's state, as level 0 reports it.
 PICKUP_NONE, PICKUP_UNDER_WAY, PICKUP_DONE, PICKUP_NOT_FOUND = 0, 1, 2, 3
 # Interim: the m4a1's draw time, the only one measured ("Racking" in `docs/design/game-mechanics.md`: the m4a1
-# can fire 0.72 s after an unracked draw). Fire comes back this long after the grenade leaves the hand; the caller
-# sets `OrderContext.draw_ready_at` from it.
+# can fire 0.72 s after a draw with no rack, 2.25 s with one). Fire comes back this long after the grenade leaves
+# the hand; the caller sets `OrderContext.draw_ready_at` from it.
 DRAW_SECONDS: Final = 0.72
 
 
@@ -80,7 +80,8 @@ class OrderContext(NamedTuple):
     round_by_round: Any  # the held weapon loads one round at a time
     weapon_lowered: Any  # lowered for a short cause (wall, slide, sprint ending), or in its fade-in after it
     draw_ready_at: Any  # the time the gun is drawn again after the last throw
-    throw_point: Any  # 3: where the throw the bot carries out goes (the point of its area), for the view
+    # 3: the throw left after rows 28 and 5 (the pressed throw if any, else the order's): where it goes, for the view
+    throw_point: Any
     sprint_time: Any  # seconds sprinted without a break
     throwing: Any  # a pressed throw not yet released
     throw_kind: Any  # the pressed throw's kind

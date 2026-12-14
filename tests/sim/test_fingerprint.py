@@ -95,6 +95,7 @@ def test_a_missing_sidecar_reads_as_none(tmp_path: Path) -> None:
         ({"episode_loadout": True}, "observation"),
         ({"urgency": True}, "observation"),
         ({"ladder_training": True}, "observation"),
+        ({"orders": True}, "observation"),
         ({"rays": 8}, "rays"),
         ({"ray_step": 24.0}, "rays"),
         ({"ray_refresh": 4}, "rays"),

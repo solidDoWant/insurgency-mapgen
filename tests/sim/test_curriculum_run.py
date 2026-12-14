@@ -256,3 +256,16 @@ def test_the_command_runs_the_curriculum_config(tmp_path_factory: pytest.TempPat
     folder, _run, code = _whole_run(tmp_path_factory.getbasetemp())
     assert code == 0
     assert (folder / "stages.json").exists()
+
+
+@pytest.mark.xdist_group("curriculum_run")
+def test_a_level0_run_with_orders_trains_every_stage_on_the_order_input(tmp_path: Path) -> None:
+    folder = tmp_path / "orders"
+    folder.mkdir()
+    (folder / "source.yaml").write_text(CONFIG + "orders: true\n", encoding="utf-8")
+    run = train_curriculum(folder, config=folder / "source.yaml")
+    assert len(run.results) == 5
+    for step in (3, 10, 14, 18, 22):
+        sidecar = json.loads((folder / "checkpoints" / f"step-{step:08d}.fingerprint.json").read_text())
+        assert sidecar["layout"]["order_interface"] == 1
+        assert sidecar["layout"]["observation"]["orders"] is True

@@ -80,6 +80,8 @@ LEVEL0: Final[dict[str, Source]] = {
     "armour_seen": P,
     # The level-0 command's weight of time against risk: level 1 sets it, as it sets the route.
     "urgency": K,
+    # The level-0 order: level 1 gives it, as it gives the route.
+    "order": K,
 }
 
 LEVEL1: Final[dict[str, Source]] = {

@@ -33,12 +33,21 @@ import numpy as np
 import optax
 from flax import linen, serialization
 
-from mapgen.sim import fingerprint, grenadeenv, grenadeexam, rays
+from mapgen.sim import fingerprint, grenadeenv, grenadeexam, level0orderinput, rays
 from mapgen.sim.curriculum import THROW_KINDS
 from mapgen.sim.examcache import ScriptedReference, stage_context
+from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
 from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, Action, Episode, scripted_policy
 from mapgen.sim.level0env import Level0Config
-from mapgen.sim.trainer import TrainConfig, Trainer, _State, activation_function, feature_count, restore_checked
+from mapgen.sim.trainer import (
+    ORDER_FEATURES,
+    TrainConfig,
+    Trainer,
+    _State,
+    activation_function,
+    feature_count,
+    restore_checked,
+)
 
 ACTIONS = 4
 THROW_FEATURES = 3 + len(GRENADES) + len(GEOMETRIES)
@@ -48,17 +57,25 @@ LOG_STD = -1.5
 FUSE_SCALE = 4.0
 
 
-def features(ep: Episode) -> np.ndarray:
-    """The throw as the network reads it: lengths in thousands of units, the kind and the geometry as one-hot."""
+def throw_orders(ep: Episode) -> Any:
+    """The order of each throw of `ep` (a batch): standing at the hand, a throw of the episode's kind to its aim
+    point."""
+    kinds = np.asarray([EXPLOSIVE_KINDS.index(name) for name in GRENADES])[np.asarray(ep.grenade)]
+    return jax.vmap(level0orderinput.grenade_order)(jnp.asarray(kinds), jnp.asarray(ep.origin), jnp.asarray(ep.target))
+
+
+def features(ep: Episode, orders: bool = False) -> np.ndarray:
+    """The throw as the network reads it: lengths in thousands of units, the kind and the geometry as one-hot. With
+    `orders`, the throw's order (`level0orderinput.order_features`) follows, `ORDER_FEATURES` more numbers."""
     fuse = np.asarray(grenadeenv.FUSES)[ep.grenade] / FUSE_SCALE
-    return np.concatenate(
-        [
-            np.stack([ep.distance / 1000.0, ep.rise / 200.0, fuse], axis=-1),
-            np.eye(len(GRENADES))[ep.grenade],
-            np.eye(len(GEOMETRIES))[ep.geometry],
-        ],
-        axis=-1,
-    ).astype(np.float32)
+    parts = [
+        np.stack([ep.distance / 1000.0, ep.rise / 200.0, fuse], axis=-1),
+        np.eye(len(GRENADES))[ep.grenade],
+        np.eye(len(GEOMETRIES))[ep.geometry],
+    ]
+    if orders:
+        parts.append(np.asarray(level0orderinput.order_features(throw_orders(ep), jnp.asarray(ep.origin))))
+    return np.concatenate(parts, axis=-1).astype(np.float32)
 
 
 def to_action(raw: Any) -> Action:
@@ -128,24 +145,19 @@ class GrenadeEnvironment:
 
     def _trunk(self, level0: Any, x: Any) -> Any:
         """The hidden layer of the level-0 actor for the throw `x` written into the start of its input."""
-        padded = (
-            jnp.zeros(
-                (
-                    x.shape[0],
-                    feature_count(
-                        self.config.senses,
-                        self.config.weapon_lowering,
-                        self.config.episode_loadout,
-                        self.config.urgency,
-                        self.config.ladder_training,
-                    )
-                    + rays.ray_features(self.config.rays),
-                ),
-                jnp.float32,
-            )
-            .at[:, : x.shape[1]]
-            .set(x)
+        width = feature_count(
+            self.config.senses,
+            self.config.weapon_lowering,
+            self.config.episode_loadout,
+            self.config.urgency,
+            self.config.ladder_training,
+            orders=self.config.orders,
         )
+        padded = jnp.zeros((x.shape[0], width + rays.ray_features(self.config.rays)), jnp.float32)
+        padded = padded.at[:, :THROW_FEATURES].set(x[:, :THROW_FEATURES])
+        if self.config.orders:
+            # The order is the last block of the level-0 features.
+            padded = padded.at[:, width - ORDER_FEATURES : width].set(x[:, THROW_FEATURES:])
         layers = level0["params"]
         act = activation_function(self.config.activation)
         h: Any = padded
@@ -158,7 +170,7 @@ class GrenadeEnvironment:
 
     def _apply(self, params: Any, x: Any) -> tuple[Any, Any]:
         trunk = jax.lax.stop_gradient(self._trunk(params["level0"], x))
-        mean, log_std = self.head.apply({"params": params["throw"]}, trunk, x)
+        mean, log_std = self.head.apply({"params": params["throw"]}, trunk, x[:, :THROW_FEATURES])
         return mean, log_std
 
     def _episodes(self, seed: int, config: Level0Config) -> Episode:
@@ -226,12 +238,12 @@ class GrenadeEnvironment:
         for index in range(self.config.bc_steps):
             ep = self._episodes(self.warm_start_seed + index, self.train_config)
             target = from_action(scripted_policy(ep, 0))
-            params, opt_state = self._clone(params, opt_state, jnp.asarray(features(ep)), target)
+            params, opt_state = self._clone(params, opt_state, jnp.asarray(features(ep, self.config.orders)), target)
         return _State(params, self.update_optimizer.init(params["throw"]), 0)
 
     def step(self, state: _State, step: int) -> _State:
         ep = self._episodes(self.base + step, self.train_config)
-        x = jnp.asarray(features(ep))
+        x = jnp.asarray(features(ep, self.config.orders))
         raw = self._sample(state.params, x, jax.random.fold_in(jax.random.key(self.base), step))
         action = to_action(raw)
         action = Action(*(np.asarray(a) for a in action))
@@ -263,7 +275,7 @@ class GrenadeEnvironment:
 
     def exam(self, state: _State) -> dict[str, Any]:
         def policy(ep: Episode, _seed: int) -> Action:
-            action = self._greedy(state.params, jnp.asarray(features(ep)))
+            action = self._greedy(state.params, jnp.asarray(features(ep, self.config.orders)))
             return Action(*(np.asarray(a) for a in action))
 
         seed = self.config.exam_seed
