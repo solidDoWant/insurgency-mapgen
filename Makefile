@@ -242,6 +242,7 @@ SIM_6_TESTS += tests/sim/test_program_constants.py
 SIM_6_TESTS += tests/sim/test_recent_fire_summary.py
 SIM_6_TESTS += tests/sim/test_region_export.py
 SIM_6_TESTS += tests/sim/test_reload_timing.py
+SIM_6_TESTS += tests/sim/test_measured_reload_conflicts.py
 SIM_6_TESTS += tests/sim/test_sight_memory_walls.py
 SIM_6_TESTS += tests/sim/test_stage_compare.py
 SIM_6_TESTS += tests/sim/test_sweep.py
