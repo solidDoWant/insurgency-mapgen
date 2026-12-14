@@ -13,9 +13,7 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import statistics
-import subprocess
 import tempfile
 import threading
 import time
@@ -36,6 +34,7 @@ from optuna.trial import FrozenTrial, Trial, TrialState
 
 from mapgen.sim.curriculum_run import environments as level0_environments
 from mapgen.sim.curriculum_trainer import EXAMS_NAME, STAGES_NAME, best_exam, read_exams_file
+from mapgen.sim.nvml import GpuReading, read_gpu
 from mapgen.sim.sweep import (
     EnvironmentFactory,
     Setting,
@@ -63,7 +62,6 @@ UNRANKED: Final = -1.0e9  # the rank of a checkpoint with no rule that has a val
 SLOWDOWN_LIMIT: Final = 1.5
 MIN_IMPORTANCE_TRIALS: Final = 4
 SIZE_SETTINGS: Final = ("bc_steps", "rollout_episodes")  # what makes a trial long
-WSL_NVIDIA_SMI: Final = Path("/usr/lib/wsl/lib/nvidia-smi")  # on WSL the tool is not on PATH
 
 
 @dataclass(frozen=True)
@@ -128,27 +126,22 @@ def _jax_memory() -> tuple[int, int] | None:
 
 
 def gpu_state(
-    wsl_tool: Path = WSL_NVIDIA_SMI, jax_memory: Callable[[], tuple[int, int] | None] = _jax_memory
+    jax_memory: Callable[[], tuple[int, int] | None] = _jax_memory,
+    read: Callable[[int], GpuReading | None] = read_gpu,
 ) -> dict[str, Any]:
-    """Device memory in use and utilisation from `nvidia-smi` (on PATH, or at the WSL path), else from JAX.
+    """Device memory in use and utilisation from NVML, else from JAX.
 
     Without either, `unknown`. JAX gives memory only, so `utilisation` stays `null` then.
     """
     unknown: dict[str, Any] = {"state": "unknown", "memory_used_mb": None, "memory_total_mb": None, "utilisation": None}
-    tool = shutil.which("nvidia-smi") or (str(wsl_tool) if wsl_tool.is_file() else None)
-    if tool is not None:
-        try:
-            out = subprocess.run(
-                [tool, "--query-gpu=memory.used,memory.total,utilization.gpu", "--format=csv,noheader,nounits"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=True,
-            ).stdout.splitlines()[0]
-            used, total, util = (int(part.strip()) for part in out.split(","))
-            return {"state": "ok", "memory_used_mb": used, "memory_total_mb": total, "utilisation": util}
-        except (OSError, subprocess.SubprocessError, ValueError, IndexError):
-            pass
+    reading = read(0)
+    if reading is not None:
+        return {
+            "state": "ok",
+            "memory_used_mb": reading.memory_used_mb,
+            "memory_total_mb": reading.memory_total_mb,
+            "utilisation": reading.utilisation,
+        }
     found = jax_memory()
     if found is None:
         return unknown

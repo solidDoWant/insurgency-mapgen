@@ -18,6 +18,7 @@ dependencies = [
     "mapgen-trace",
     "networkx>=3.4",
     "numpy>=2.2",
+    "nvidia-ml-py>=13.620.70",
     "optax>=0.2.9",
     "optuna>=5.1.0",
     "pillow>=13.0.0",
