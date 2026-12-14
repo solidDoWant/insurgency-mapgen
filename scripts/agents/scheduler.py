@@ -751,27 +751,23 @@ class GitHub:
             return
         self._gh(*args)
 
-    def ready_draft_pr(self, pr: int | None, branch: str | None) -> int | None:
-        """Marks the open PR (by number, else by head branch) ready for review when it is a draft.
-        Returns the PR number it marked, or None when there is no PR or it is not a draft."""
+    def find_pr(self, pr: int | None, branch: str | None) -> tuple[int | None, bool]:
+        """The open PR (by number, else by head branch) and whether it is a draft now.
+        The number is None when there is no such PR."""
         if pr is None:
             if not branch:
-                return None
+                return None, False
             found = json.loads(self._gh("pr", "list", "--repo", self.cfg["repo"], "--head", branch,
                                         "--state", "open", "--json", "number"))
             if not found:
-                return None
+                return None, False
             pr = found[0]["number"]
         draft = self._gh("pr", "view", str(pr), "--repo", self.cfg["repo"], "--json", "isDraft",
                          "--jq", ".isDraft").strip() == "true"
-        if not draft:
-            return None
-        try:
-            self._write(f"ready #{pr}", "pr", "ready", str(pr), "--repo", self.cfg["repo"])
-        except Exception as err:
-            err.pr = pr  # type: ignore[attr-defined]  # the caller records which PR to watch
-            raise
-        return pr
+        return pr, draft
+
+    def mark_ready(self, pr: int) -> None:
+        self._write(f"ready #{pr}", "pr", "ready", str(pr), "--repo", self.cfg["repo"])
 
     def stage_report(self, check_id: int) -> str:
         """The failure report of a stage: the output text of its check run."""
@@ -1969,7 +1965,7 @@ class Scheduler:
                         sess["ready_failed"] = iso(now)
                         sess["ready_failed_step"] = step
                         sess["ready_failed_pr"] = run.get("pr") or found
-                    elif outcome == "ok" and run.get("issue"):
+                    elif outcome == "ok" and found is not None and run.get("issue"):
                         self.mark_in_review(run["issue"])
             if handoff and handoff["state"] == "wait-pr" and run.get("ci_fp"):
                 sess["wait_own"] = {"fp": run["ci_fp"], "at": iso(now)}
@@ -2205,51 +2201,70 @@ class Scheduler:
         when the worker opened the PR in this run or the PR was a draft at launch: a PR that was ready at launch
         and is a draft now was sent back by someone else. A failed comment check leaves the PR alone (a human comment since
         launch already turned the hand-back into a resume).
-        Returns (outcome, failed step, PR number found): the outcome is "ok" (the PR is ready), "skipped" (someone
-        sent it back) or "failed". Nothing retries a failure: sched-status lists the draft under skipped with the step."""
-        if run.get("pr_draft_at_start") is False:
-            self.event("ready_skipped", reason="drafted during the run", pr=run.get("pr"), issue=run.get("issue"))
-            return "skipped", None, None
-        numbers = sorted({n for n in (run.get("issue"), run.get("pr")) if n})
-        try:
-            found = self.github.new_comments(numbers, run["started"]) if numbers else []
-        except Exception as err:  # noqa: BLE001
-            self.event("github_error", op="new_comments", error=str(err))
-            return "failed", "comment check", None
-        if any(c["author"] == self.cfg["human"] for c in found):
-            # The earlier check failed and this one sees a human comment: someone reviewed during the run.
-            self.event("ready_skipped", reason="human comment during the run", pr=run.get("pr"), issue=run.get("issue"))
-            return "skipped", None, None
+        Returns (outcome, failed step, PR number found). The outcome is "ok" (the PR is ready now, or no PR exists:
+        the number is None then), "skipped" (someone sent it back) or "failed". Nothing retries a failure:
+        sched-status lists the draft under skipped with the step."""
         branch = None
         if not run.get("pr") and run.get("worktree"):
             try:
                 branch = self.git("rev-parse", "--abbrev-ref", "HEAD", cwd=run["worktree"]).stdout.strip()
             except Exception as err:  # noqa: BLE001
-                self.event("github_error", op="ready_draft_pr", error=str(err))
+                self.event("github_error", op="find_pr", error=str(err))
                 return "failed", "branch lookup", None
         try:
-            marked = self.github.ready_draft_pr(run.get("pr"), branch)
+            number, draft = self.github.find_pr(run.get("pr"), branch)
         except Exception as err:  # noqa: BLE001
-            self.event("github_error", op="ready_draft_pr", error=str(err))
-            return "failed", "ready call", getattr(err, "pr", None)
-        if marked:
-            self.event("pr_marked_ready", pr=marked, issue=run.get("issue"))
-        return "ok", None, marked
+            self.event("github_error", op="find_pr", error=str(err))
+            return "failed", "pr lookup", None
+        if run.get("pr_draft_at_start") is False:
+            if draft:
+                self.event("ready_skipped", reason="drafted during the run", pr=number, issue=run.get("issue"))
+                return "skipped", None, number
+            return "ok", None, number
+        numbers = sorted({n for n in (run.get("issue"), run.get("pr")) if n})
+        try:
+            found = self.github.new_comments(numbers, run["started"]) if numbers else []
+        except Exception as err:  # noqa: BLE001
+            self.event("github_error", op="new_comments", error=str(err))
+            return "failed", "comment check", number
+        if any(c["author"] == self.cfg["human"] for c in found):
+            # The earlier check failed and this one sees a human comment: someone reviewed during the run.
+            self.event("ready_skipped", reason="human comment during the run", pr=number, issue=run.get("issue"))
+            return "skipped", None, number
+        if number is not None and draft:
+            try:
+                self.github.mark_ready(number)
+            except Exception as err:  # noqa: BLE001
+                self.event("github_error", op="mark_ready", error=str(err))
+                return "failed", "ready call", number
+            self.event("pr_marked_ready", pr=number, issue=run.get("issue"))
+        return "ok", None, number
 
     def mark_in_review(self, issue: int) -> None:
         """A ready PR after a `pr-ready` hand-back means the issue waits for review, not for a worker."""
         try:
-            self.github.set_status(issue, "status:in-review", ["status:in-progress"])
+            self.github.set_status(issue, "status:in-review", [s for s in STATUS_LABELS if s != "status:in-review"])
         except Exception as err:  # noqa: BLE001
             self.event("github_error", op="set_status", error=str(err))
 
     def clear_stale_ready_failed(self, snap: Snapshot) -> None:
-        """Drops `ready_failed` once its PR is seen not in draft: someone readied it, so the reason is stale."""
+        """Drops `ready_failed` once it is stale: its PR is seen not in draft, or (on a complete snapshot) the PR
+        is gone or the issue is no longer in progress. The PR is the stored one, else the PR of the issue."""
         for sess in self.state["sessions"].values():
             if not sess.get("ready_failed"):
                 continue
-            pr = snap.prs.get(sess.get("ready_failed_pr") or sess.get("pr"))
-            if pr and not pr.draft:
+            number = sess.get("ready_failed_pr") or sess.get("pr")
+            issue = sess.get("issue")
+            if number is None:
+                owned = sorted(p.number for p in snap.prs.values() if issue and pr_issue(p) == issue)
+                number = owned[0] if owned else None
+            pr = snap.prs.get(number) if number is not None else None
+            stale = bool(pr and not pr.draft)
+            if snap.complete and not pr:
+                stale = True
+            if snap.complete and issue in snap.issues and snap.issues[issue].status != "status:in-progress":
+                stale = True
+            if stale:
                 for k in ("ready_failed", "ready_failed_step", "ready_failed_pr"):
                     sess.pop(k, None)
 
