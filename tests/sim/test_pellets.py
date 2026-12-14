@@ -163,8 +163,12 @@ def test_a_drawn_shotgun_takes_far_more_health_per_round_than_a_rifle_through_th
     state, obs = reset(jax.random.key(5), config)
     weapons = level0weapons.pool().weapons
 
-    def lost(name: str) -> np.ndarray:
+    def lost(name: str, spread: float = 1.0) -> np.ndarray:
         current, seen = state._replace(loadout_ammo=jnp.full(4, weapons.index(name), jnp.int32)), obs
+        # A wide spread for the rifle, so that which rounds land depends on the spread draw
+        # and a changed key shows in the loss.
+        wide = current.drawn_recoil_table
+        current = current._replace(drawn_recoil_table=wide._replace(spread=wide.spread * spread))
         before, steps = np.asarray(current.target_health), []
         for i in range(12):
             result = step(current, scripted_policy(seen, jax.random.key(i)))
@@ -174,7 +178,7 @@ def test_a_drawn_shotgun_takes_far_more_health_per_round_than_a_rifle_through_th
             before = after
         return np.asarray(steps)
 
-    shotgun, rifle = lost("weapon_saiga12auto"), lost(WEAPON)
+    shotgun, rifle = lost("weapon_saiga12auto"), lost(WEAPON, 150.0)
     assert rifle.sum() > 0.0
     # Without the pellet fields on the hit model the rifle's round is the plain single bullet; it loses the same.
     original = level0env._episode_hits
@@ -185,5 +189,5 @@ def test_a_drawn_shotgun_takes_far_more_health_per_round_than_a_rifle_through_th
 
     monkeypatch.setattr(level0env, "_episode_hits", plain)
     jax.clear_caches()  # type: ignore[no-untyped-call]
-    np.testing.assert_array_equal(lost(WEAPON), rifle)
+    np.testing.assert_array_equal(lost(WEAPON, 150.0), rifle)
     assert shotgun.sum() > 5 * rifle.sum()
