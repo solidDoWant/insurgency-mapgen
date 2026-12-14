@@ -355,7 +355,18 @@ def pinned_plug(pinned: PinnedLevel0) -> LiveLevel0 | None:
         crouch=config.crouch,
         weapon_lowering=config.weapon_lowering,
         weapon_reach=Level0Config().weapon_reach,
+        ladders=config.ladder_training,
     )
+    # The run's config.yaml gives the lean and crouch switches (a different choice builds a network of other shapes,
+    # refused above); the checkpoint's own layout records the other two, and the config must agree with it.
+    recorded = pinned.switches
+    if (switches.weapon_lowering, switches.ladders) != (recorded.weapon_lowering, recorded.ladders):
+        raise Level0PinError(
+            f"level0 checkpoint {path} cannot be played: its run's config.yaml sets weapon_lowering="
+            f"{switches.weapon_lowering} and ladder_training={switches.ladders}, but the checkpoint was trained with "
+            f"{recorded.weapon_lowering} and {recorded.ladders}",
+            pinned.record,
+        )
     width = ACTION + extra_choices(config)
     plug = Level0Plug(learned_level0(greedy_order_policy(config)), params, learned_carry(width), switches)
     checkpoint = {"path": str(path), "sha256": str(pinned.record["sha256"])}

@@ -116,6 +116,29 @@ def test_the_plug_keeps_the_ray_ring_and_motor_switches_of_the_checkpoint_run(tm
     assert np.shape(plugged.plug.carry) == (GAUSSIAN + np.shape(plugged.plug.params["params"][CHOICE]["bias"])[0],)
 
 
+def test_a_checkpoint_trained_with_ladders_reads_the_next_link_under_level1(tmp_path: Path) -> None:
+    config = CONFIG.model_copy(update={"ladder_training": True})
+    plugged = pinned_plug(pin_level0(_checkpoint(tmp_path, 1.0, False, config)))
+    assert plugged is not None
+    assert plugged.plug.switches.ladders
+    # The network's input holds the next-link columns, so it plays only when the hook fills them.
+    east = _play(plugged.plug)
+    assert (_learner_x(east) > 0.0).any()
+
+
+@pytest.mark.parametrize(
+    "disagrees", [{"ladder_training": True}, {"weapon_lowering": True}, {"crouch": True}, {"lean": True}]
+)
+def test_a_run_config_that_disagrees_with_the_checkpoint_about_a_switch_is_refused(
+    tmp_path: Path, disagrees: dict[str, bool]
+) -> None:
+    spec = _checkpoint(tmp_path, 1.0, False)
+    run_config = spec.path.parent.parent / "config.yaml"  # type: ignore[union-attr]
+    run_config.write_text(json.dumps(CONFIG.model_copy(update=disagrees).model_dump(mode="json")))
+    with pytest.raises(Level0PinError, match=r"other shapes|config\.yaml sets"):
+        pinned_plug(pin_level0(spec))
+
+
 def test_a_pinned_checkpoint_whose_run_config_builds_another_network_is_refused(tmp_path: Path) -> None:
     spec = _checkpoint(tmp_path, 1.0, False)
     run_config = spec.path.parent.parent / "config.yaml"  # type: ignore[union-attr]
