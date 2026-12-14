@@ -36,6 +36,7 @@ from mapgen.sim.heartbeat import FINISHED, Heartbeat, write_bytes_atomic
 from mapgen.sim.league import LeagueConfig
 from mapgen.sim.level1env import Level1Config
 from mapgen.sim.level1exam import TablesFor, _no_tables
+from mapgen.sim.level1pin import Level0PinError, parse_level0, pin_level0, record_level0
 from mapgen.sim.level1trainer import (
     RESUME_FILE,
     Level1InputError,
@@ -57,6 +58,7 @@ PEAK_MEMORY_VERSION: Final = 1
 STOPPED: Final = "stopped"
 STAGES_FILE: Final = "stages.json"
 STAGES_SCHEMA: Final = 1
+LEVEL0_KEY: Final = "level0"
 
 
 def _write_stage_state(run_dir: Path, stage: str, state: str, step: int) -> None:
@@ -125,9 +127,11 @@ def _build(cls: type[Any], values: Mapping[str, Any], allowed: frozenset[str] | 
 
 
 def settings_of(level1: Mapping[str, Any]) -> tuple[Level1Config, Level1TrainConfig]:
-    """The environment and the trainer settings that the `level1:` mapping of a config names."""
+    """The environment and the trainer settings that the `level1:` mapping of a config names. Its `level0` key is the
+    pinned level-0 checkpoint (`mapgen.sim.level1pin`), checked by `train_level1`."""
+    parse_level0(level1.get(LEVEL0_KEY))
     environment = {k: v for k, v in level1.items() if k in ENVIRONMENT_KEYS}
-    rest = {k: v for k, v in level1.items() if k not in ENVIRONMENT_KEYS}
+    rest = {k: v for k, v in level1.items() if k not in ENVIRONMENT_KEYS and k != LEVEL0_KEY}
     for name, cls in _NESTED.items():
         if name in rest:
             if not isinstance(rest[name], Mapping):
@@ -201,6 +205,17 @@ class _MemoryLog:
                 out.write(json.dumps({**line, **process, **device}, sort_keys=True) + "\n")
 
 
+def _check_level0(run_dir: Path, level1: Mapping[str, Any]) -> None:
+    """Pin the level-0 checkpoint of the config and record it in `run.json`, before anything plays."""
+    pinned = pin_level0(parse_level0(level1.get(LEVEL0_KEY)))
+    record_level0(run_dir, pinned)
+    if pinned.params is not None:
+        raise Level0PinError(
+            "the level-0 checkpoint passed its checks, but no function reads a level-0 network in the "
+            "level-1 environment yet (`frozen_level0` needs one)"
+        )
+
+
 def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.Event | None = None) -> TrainResult:
     """Run the level-1 trainer of `run_dir/config.yaml` (a given file is copied there); SIGTERM stops it."""
     prepare_run(run_dir, config)
@@ -209,6 +224,7 @@ def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.E
         raise TrainerError("the config does not name curriculum: level1")
     try:
         level1, trainer_config = settings_of(settings.level1)
+        _check_level0(run_dir, settings.level1)
         regions = training_regions(settings, trainer_config.seed)
         tables_for = explosive_tables_for(level1, regions)
 

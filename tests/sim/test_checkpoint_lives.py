@@ -210,3 +210,63 @@ def test_respawns_switched_off_also_switch_off_the_lives_pool() -> None:
 def test_an_unknown_respawn_mode_is_refused() -> None:
     with pytest.raises(SettingsError):
         replace(ROUND_SERVER, respawn_mode="tickets")
+
+
+def _counter(**changes: Any) -> GameSettings:
+    return _lives(
+        lives_per_player=2, reinforce_time=500.0, counterattack_disable=False, counterattack_always=True, **changes
+    )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_an_infinite_counterattack_pool_respawns_every_death_and_keeps_the_pool(backend: str) -> None:
+    # Capture at 30 s, the counterattack runs from 42 s to 107 s. Three deaths in it would empty a pool of 2.
+    kills = (50.0, 52.0, 54.0)
+    batch, state = _run(_counter(counterattack_infinite_pool=True), kills, 55.5, backend, attack_at=3)
+    assert batch.alive[0, VICTIM]
+    assert state["defenders_pool"][0] == 2
+    assert state["defenders_pool_infinite"][0]
+    batch, state = _run(_counter(), kills, 55.5, backend, attack_at=3)
+    assert not batch.alive[0, VICTIM]
+    assert state["defenders_pool"][0] == 0
+    assert not state["defenders_pool_infinite"][0]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_the_infinite_pool_ends_with_the_counterattack(backend: str) -> None:
+    settings = _counter(counterattack_infinite_pool=True)
+    _, before = _run(settings, (), 29.0, backend, attack_at=3)
+    assert not before["defenders_pool_infinite"][0]
+    _, waiting = _run(settings, (), 31.0, backend, attack_at=3)
+    assert waiting["defenders_pool_infinite"][0]
+    _, after = _run(settings, (), 108.0, backend, attack_at=3)
+    assert not after["defenders_pool_infinite"][0]
+    # Outside a counterattack the pool is spent as usual.
+    batch, state = _run(settings, (2.0, 4.0, 6.0), 8.0, backend)
+    assert not batch.alive[0, VICTIM]
+    assert state["defenders_pool"][0] == 0
+
+
+def test_the_cpu_and_batched_rules_agree_with_an_infinite_counterattack_pool() -> None:
+    settings = _counter(counterattack_infinite_pool=True)
+    kills = (50.0, 52.0, 54.0, 60.0)
+    for limit in (45.0, 55.5, 61.5, 110.0):
+        cpu, cpu_state = _run(settings, kills, limit, "numpy", attack_at=3)
+        jax, jax_state = _run(settings, kills, limit, "jax", attack_at=3)
+        np.testing.assert_array_equal(np.asarray(cpu.alive), np.asarray(jax.alive))
+        assert sorted(cpu_state) == sorted(jax_state)
+        for name, value in cpu_state.items():
+            np.testing.assert_allclose(value, jax_state[name], rtol=1e-6, atol=1e-4)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_death_in_the_counterattack_delay_refills_a_pool_spent_after_the_capture(backend: str) -> None:
+    # Capture at 30 s, the delay lasts to 42 s. The pool of 2 is spent by the respawns at 32 s and 34 s; the death
+    # at 36 s finds it empty, refills it to 3, and the respawn at 37 s takes one life off.
+    kills = (31.0, 33.0, 36.0)
+    batch, state = _run(_counter(counterattack_infinite_pool=True), kills, 38.0, backend, attack_at=3)
+    assert batch.alive[0, VICTIM]
+    assert state["defenders_pool"][0] == 2
+    batch, state = _run(_counter(), kills, 38.0, backend, attack_at=3)
+    assert not batch.alive[0, VICTIM]
+    assert state["defenders_pool"][0] == 0
