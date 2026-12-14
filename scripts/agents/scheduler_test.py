@@ -685,6 +685,21 @@ class SelectTest(unittest.TestCase):
         # The holder's own PR is reviewed; the next locked step waits.
         self.assertEqual([j.key for j in chosen], ["reviewer:pr-10"])
 
+    def test_issues_with_the_same_files_label_never_run_together(self):
+        sn = snap([issue(1, labels=["files:level2env"]), issue(2, labels=["files:level2env"]),
+                   issue(3, labels=["files:trainer"]), issue(4)])
+        plan = plan_for(sn)
+        chosen, queue = s.select_jobs(plan, {"running": {}}, CFG, 5, {}, NOW)
+        self.assertEqual([j.key for j in chosen], ["worker:1", "worker:3", "worker:4"])
+        self.assertEqual(dict((j.key, st) for j, st in queue)["worker:2"], "lock files:level2env held by #1")
+
+    def test_files_label_lock_is_held_by_an_in_progress_issue(self):
+        sn = snap([issue(1, status="status:in-progress", labels=["files:trainer"]), issue(2, labels=["files:trainer"])])
+        locks = s.in_flight_locks(sn, {"running": {}}, CFG)
+        self.assertEqual(locks, {"files:trainer": "#1"})
+        chosen, _ = s.select_jobs(plan_for(sn), {"running": {}}, CFG, 5, locks, NOW)
+        self.assertNotIn("worker:2", [j.key for j in chosen])
+
     def test_new_work_cap_keeps_slots_for_reviews(self):
         sn = snap([issue(n) for n in range(1, 6)], [])
         state = {"running": {"a": {"key": "worker:9", "claims": [], "locks": [], "tier": 5},

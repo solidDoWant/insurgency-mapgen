@@ -147,7 +147,7 @@ DEFAULT_CONFIG = {
     # status:in-progress/in-review) per lock. Roles listed take the lock
     # for special jobs.
     # A lock may also name issues by title ({"title_regex": ...}) or number
-    # ({"issues": [...]}).
+    # ({"issues": [...]}). Every `files:<area>` label on an issue is a lock too, so two issues that edit the same hot files never run at once.
     "locks": {
         "release": {"roles": ["release-manager"]},
     },
@@ -969,6 +969,8 @@ def issue_locks(issue: Issue, cfg: dict) -> tuple:
             out.append(name)
         elif issue.number in rule.get("issues", []):
             out.append(name)
+    # One lock per `files:` label: issues that edit the same hot files run one at a time.
+    out.extend(sorted(label for label in issue.labels if label.startswith("files:")))
     return tuple(out)
 
 

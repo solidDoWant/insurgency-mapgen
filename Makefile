@@ -40,6 +40,14 @@ help: ## Display this help.
 sync: ## Create or update .venv from uv.lock (every target below does this on demand).
 	uv sync --locked
 
+.PHONY: precheck
+precheck: ## Checks a worker runs before handing back a PR: sim test groups, model hashes, ruff, changed tests.
+	./scripts/agents/precheck.py
+
+.PHONY: model-hashes
+model-hashes: ## Rewrite tests/sim/model_source_hashes.json from the current model versions and sources.
+	./scripts/agents/run-capped.sh uv run --locked python scripts/agents/model-hashes.py
+
 .PHONY: fmt
 fmt: ## Format Python code and sort imports (ruff).
 	ruff format
