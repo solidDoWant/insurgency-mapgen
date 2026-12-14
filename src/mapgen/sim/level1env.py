@@ -1153,6 +1153,8 @@ class Level1Env:
         self._history: list[_Snapshot] = []
         # R x P: how often each player has died since the env began, also when a respawn followed.
         self.death_counts = np.zeros(np.asarray(self.batch.state["alive"]).shape, np.int32)
+        # R x P: who killed each player that died in the last step, -1 for none (set by `step`).
+        self.killers = np.full(self.death_counts.shape, -1, np.int32)
         self._record()
         # The events each team's players notice of the other team's.
         self._events = {
@@ -2194,6 +2196,7 @@ class Level1Env:
         health = np.asarray(state["health"]).copy()
         credit = np.zeros((2, *alive.shape), np.int64)
         died = np.zeros(alive.shape, bool)
+        self.killers = np.full(alive.shape, -1, np.int32)
         if self.blast_watch is not None:
             self.blast_watch.decide()
         start = np.asarray(state["positions"])[:, self._players, :2].copy()
@@ -2205,8 +2208,10 @@ class Level1Env:
             self.batch.step()
             if self.blast_watch is not None:
                 self.blast_watch.after_tick()
-            died |= self._notice(before)
+            tick_died = self._notice(before)
+            died |= tick_died
             self._credit_tick(credit, kills, mates)
+            self._log_killers(tick_died)
         if self.config.level0_state:
             moved = np.linalg.norm(np.asarray(state["positions"])[:, self._players, :2] - start, axis=-1)
             self._track.advance(self._orders, moved, self.time, self._ticks * TICK, died[:, self._players])
@@ -2245,6 +2250,24 @@ class Level1Env:
             return zeros, zeros
         gun = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
         return np.asarray(gun["kills"], np.int64), np.asarray(gun["team_kills"], np.int64)
+
+    def _log_killers(self, died: Any) -> None:
+        """Set `killers` (R x P) for the players that died in this tick (`died`, which counts a death that a respawn
+        in the same tick followed): the enemy whose gunfire killed them, or the
+        thrower of the command whose blast killed them; -1 for any other death."""
+        if not self.config.combat:
+            return
+        new = np.asarray(died)
+        gun = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
+        self.killers = np.where(new, np.asarray(gun["killer"]), self.killers)
+        blasts = self._command_state()
+        if blasts is None:
+            return
+        victims, thrower = blasts
+        team = np.asarray(self.batch.team)
+        for r, c, p in zip(*np.nonzero(victims), strict=True):
+            if new[r, p] and team[p] != team[thrower[r, c]]:
+                self.killers[r, p] = thrower[r, c]
 
     def _command_state(self) -> tuple[Any, Any] | None:
         """R x C x P and R x C: who each explosive command's blast killed in the last tick, and its thrower (None

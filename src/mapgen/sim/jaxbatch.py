@@ -1958,6 +1958,8 @@ class JaxEngagement:
             "visible_for": np.zeros((rounds, count, count), dtype=np.float32),
             # The enemies each agent's gunfire has killed, so a commander can credit a group for its members' kills.
             "kills": np.zeros((rounds, count), dtype=np.int32),
+            # Who killed each agent in its last death (-1: nobody, or not an enemy's rounds), for the team exam.
+            "killer": np.full((rounds, count), -1, dtype=np.int32),
         }
         if self.team_kill_credit:
             own["team_kills"] = np.zeros((rounds, count), dtype=np.int32)
@@ -2102,7 +2104,10 @@ class JaxEngagement:
                 core = {**core, "suppression": level}
         if self._guns is None:
             alive = core["alive"] & ~hits
-            after["kills"] = own["kills"] + self._kills_of(direct, core["alive"], alive)
+            after.update(
+                kills=own["kills"] + self._kills_of(direct, core["alive"], alive),
+                killer=self._killer_of(direct, core["alive"], alive, own["killer"]),
+            )
             return {**core, "alive": alive, "reached": direct}, after
         fired = has & ~core["round_over"]
         stray, mates = self._stray(
@@ -2126,6 +2131,7 @@ class JaxEngagement:
             core = {**self._publish_hits(core, stray | mates), "health": jnp.where(alive, core["health"], 0.0)}
         after.update(
             kills=own["kills"] + self._kills_of(direct | (fired[:, None] & strays), core["alive"], alive),
+            killer=self._killer_of(direct | (fired[:, None] & strays), core["alive"], alive, own["killer"]),
             **self._mate_credit(own, reached, core["alive"] & ~(direct | strays).any(axis=0)),
         )
         return {
@@ -2222,6 +2228,14 @@ class JaxEngagement:
         died = before & ~after & credited.any(axis=0)
         mine = killer[None, :] == jnp.arange(reached.shape[0])[:, None]
         return (mine & died[None, :]).sum(axis=1).astype(jnp.int32)
+
+    def _killer_of(self, reached: Any, before: Any, after: Any, previous: Any) -> Any:
+        """The shooter of each agent's last death (A): `reached` is as in `_kills_of` and the lowest-numbered shooter
+        counts. An agent that died of anything else has -1; a living agent has -1 too, so a respawned one that dies to
+        a blast, fire or a fall does not keep its old killer; a dead agent keeps `previous`."""
+        credited = reached & (self._team[:, None] != self._team[None, :])
+        killer = jnp.where(credited.any(axis=0), jnp.argmax(credited, axis=0), -1).astype(jnp.int32)
+        return jnp.where(before & ~after, killer, jnp.where(after, -1, previous)).astype(jnp.int32)
 
     def _stray(
         self,
