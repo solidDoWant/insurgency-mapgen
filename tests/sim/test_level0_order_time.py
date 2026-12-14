@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level0env, level0order
+from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, reset, scripted_policy, step
 from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, RUN_SPEED, SPRINT_SPEED, WALK_SPEED
 
@@ -138,3 +139,46 @@ def test_a_reset_places_the_goal_where_the_ordered_gait_arrives_in_the_episode(s
         )
         np.testing.assert_allclose(distance / gait[i], np.asarray(level0env.ideal_seconds(state))[i], rtol=1e-5)
     assert gait.min() < RUN_SPEED  # the draw has slow orders, which the old run-speed goal could not be reached in
+
+
+def _obedient(obs: level0env.Observation, key: jax.Array) -> IntentArrays:
+    """Walk the route to the next waypoint at the speed and stance of the order, firing nothing."""
+    return level0env.walking_policy(obs, key)._replace(
+        speed=level0order.ordered_speed(obs.order), crouch=jnp.asarray(obs.order.crouch)
+    )
+
+
+def test_a_bot_that_obeys_a_walk_or_a_crouch_order_reaches_the_goal_with_a_time_ratio_near_one() -> None:
+    config = replace(
+        SMALL,
+        batch=32,
+        episode_seconds=4.0,
+        order_stage="movement",
+        crouch=True,
+        reward_weights={"path_error": 0.0, "hit": 0.0, "time": 1.0},
+    )
+    result = level0env.rollout(jax.random.key(5), config, _obedient)
+    gait = np.asarray(level0order.ordered_speed(result.observations.order))[0]
+    reached = np.asarray(result.info.reached)
+    # With weight 1 the reward's time cost over the episode is the ratio of the time taken to the ideal time.
+    cost = -np.asarray(result.rewards).sum(axis=0)
+    assert (gait <= WALK_SPEED).any()
+    assert ((gait == CROUCH_WALK_SPEED) | (gait == CROUCH_RUN_SPEED)).any()
+    assert reached[-1].all()
+    # The replay draws the goal at the tick the ordered pace gets there.
+    np.testing.assert_allclose(result.goal_tick, np.asarray(result.lengths) * level0env.GOAL_FRACTION)
+    # The reach radius lets a bot arrive a little before the goal point, never after the episode's 0.8 share.
+    assert 0.8 < cost.mean() < 1.05
+    assert cost.max() < 1.2
+
+
+@pytest.mark.parametrize(("speed", "crouch"), [(WALK_SPEED, False), (RUN_SPEED, True)])
+def test_the_bot_is_shown_the_route_point_at_the_ordered_pace(speed: float, crouch: bool) -> None:
+    state, _ = _ordered(speed, crouch)
+    state = state._replace(time=jnp.full(state.step.shape, 0.7, jnp.float32))
+    shown = jax.vmap(lambda s: level0env.knowledge(s, False).map.route_point, in_axes=(level0env.EPISODE_AXES,))(state)
+    gait = float(level0order.ordered_speed(state.order)[0])
+    for i in range(state.step.shape[0]):
+        np.testing.assert_allclose(
+            np.asarray(shown[i]), _point_at(np.asarray(state.route[i]), gait * 0.7), rtol=1e-4, atol=1e-2
+        )

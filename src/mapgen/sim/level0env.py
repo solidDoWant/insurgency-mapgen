@@ -1348,7 +1348,7 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
             time=state.time,
             dt=state.dt,
             waypoint=state.route[state.progress],
-            route_point=_route_point(state.route, state.route_arc, RUN_SPEED * state.time),
+            route_point=_route_point(state.route, state.route_arc, _pace(state) * state.time),
             has_target=state.has_target,
             urgency=state.urgency,
             order=state.order,
@@ -2955,7 +2955,7 @@ def rollout(key: jax.Array, config: Level0Config, policy: Policy) -> Rollout:
     lengths, goal = state.steps, state.goal
     goal_tick = (
         lengths.astype(jnp.float32) * jnp.float32(GOAL_FRACTION)
-        if config.goal_ranges
+        if config.goal_ranges or config.orders  # with orders the goal lies 0.8 of the episode at the ordered pace
         else jnp.full(lengths.shape, _goal_distance(config) / (RUN_SPEED * config.dt), jnp.float32)
     )
     observations, actions, rewards, infos = [], [], [], []

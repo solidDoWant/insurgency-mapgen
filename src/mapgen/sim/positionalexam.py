@@ -111,7 +111,8 @@ def positional_config(training: Level0Config) -> Level0Config:
     if not training.orders:
         weights["exposed"] = given.get("exposed", EXPOSED_WEIGHT)
     if training.urgency and "time" in given:
-        # With urgency the stage also pays for time, weighted by each episode's urgency.
+        # With urgency (never with orders, which refuse it) the stage also pays for time, weighted by each
+        # episode's urgency.
         weights["time"] = given["time"]
     return replace(training, reward_weights=weights, primitives=True)
 

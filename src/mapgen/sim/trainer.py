@@ -310,7 +310,8 @@ def stage_reward_weights(config: TrainConfig, stage: str) -> dict[str, float]:
         if not config.orders and stage == LEVEL0_POSITIONAL.name:
             terms, weights["exposed"] = ("hit", "exposed"), EXPOSED_COST
     if config.urgency and stage == LEVEL0_POSITIONAL.name:
-        # With urgency the positional stage pays for time too, so a slow pie is not always the best choice.
+        # With urgency (not with orders, which refuse it) the positional stage pays for time too, so a slow pie is
+        # not always the best choice.
         weights["time"] = config.reward_positional_time
         terms = (*terms, "time")
     return {"path_error": 0.0, "hit": 0.0} | {term: weights[term] for term in terms}

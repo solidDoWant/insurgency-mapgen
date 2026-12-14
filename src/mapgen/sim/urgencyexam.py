@@ -1,10 +1,10 @@
 """Judge a level-0 exam at fixed urgencies.
 
 With `Level0Config.urgency` on (never with `orders`, which refuses it), the exams of the movement, aim,
-move-and-shoot and positional
-stages run once at each urgency in `URGENCIES`: every episode, of the policy and of the scripted controller alike, has
-that urgency. The scripted controllers ignore it; only the scores (the time-weighted return) use it. The policy
-passes the stage only when it passes at every urgency (`mapgen.sim.curriculum.StageDeclaration.passes`).
+move-and-shoot and positional stages run once at each urgency in `URGENCIES`: every episode, of the policy and of
+the scripted controller alike, has that urgency. The scripted controllers ignore it; only the scores (the
+time-weighted return) use it. The policy passes the stage only when it passes at every urgency
+(`mapgen.sim.curriculum.StageDeclaration.passes`).
 
 An exam's JSON holds the exam of the run's own episodes as before, and under `urgencies` the exam at each urgency
 (`{"0": {...}, "0.5": {...}, "1": {...}}`, each with the `training` and `holdout` parts). With the switch off
