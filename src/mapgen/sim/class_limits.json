@@ -1,4 +1,1037 @@
 {
+  "allowed_items": {
+    "template_breacher_security_coop": [
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_breacher_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m590"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_breacher_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m16a4"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_breacher_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_mk18"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_breacher_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_toz"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_breacher_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m84"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_breacher_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m18"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_breacher_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m4a1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_breacher_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_galil_sar"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_breacher_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_c4_clicker"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_breacher_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_anm14"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_breacher_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_sec1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_breacher_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_sec2"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_breacher_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_pistol"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_breacher_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_ins1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_breacher_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_heavy"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_breacher_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_integrated"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_breacher_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_foregrip_sec1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_breacher_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_foregrip_sec2"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_breacher_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_foregrip_ins1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_breacher_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_foregrip_ins2"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_breacher_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_woodgrip"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_breacher_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_bipod"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_breacher_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_bipod"
+      }
+    ],
+    "template_coop_fighter": [
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_fighter/allowed_items/weapon",
+        "value": "weapon:weapon_akm"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_fighter/allowed_items/weapon",
+        "value": "weapon:weapon_aks74u"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_fighter/allowed_items/weapon",
+        "value": "weapon:weapon_sks"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_fighter/allowed_items/weapon",
+        "value": "weapon:weapon_molotov"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_fighter/allowed_items/weapon",
+        "value": "weapon:weapon_m84"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_fighter/allowed_items/weapon",
+        "value": "weapon:weapon_m18"
+      }
+    ],
+    "template_coop_machinegunner": [
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_machinegunner/allowed_items/weapon",
+        "value": "weapon:weapon_rpk"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_machinegunner/allowed_items/weapon",
+        "value": "weapon:weapon_akm"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_machinegunner/allowed_items/weapon",
+        "value": "weapon:weapon_m84"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_machinegunner/allowed_items/weapon",
+        "value": "weapon:weapon_m18"
+      }
+    ],
+    "template_coop_sapper": [
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_sapper/allowed_items/weapon",
+        "value": "weapon:weapon_aks74u"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_sapper/allowed_items/weapon",
+        "value": "weapon:weapon_sterling"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_sapper/allowed_items/weapon",
+        "value": "weapon:weapon_makarov"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_sapper/allowed_items/weapon",
+        "value": "weapon:weapon_rpg7"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_sapper/allowed_items/weapon",
+        "value": "weapon:weapon_kabar"
+      }
+    ],
+    "template_coop_sharpshooter": [
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_sharpshooter/allowed_items/weapon",
+        "value": "weapon:weapon_mosin"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_sharpshooter/allowed_items/weapon",
+        "value": "weapon:weapon_sks"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_sharpshooter/allowed_items/weapon",
+        "value": "weapon:weapon_m1a1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_sharpshooter/allowed_items/weapon",
+        "value": "weapon:weapon_akm"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_sharpshooter/allowed_items/weapon",
+        "value": "weapon:weapon_m84"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_sharpshooter/allowed_items/weapon",
+        "value": "weapon:weapon_m18"
+      }
+    ],
+    "template_coop_specialist": [
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_specialist/allowed_items/weapon",
+        "value": "weapon:weapon_aks74u"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_specialist/allowed_items/weapon",
+        "value": "weapon:weapon_m1a1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_specialist/allowed_items/weapon",
+        "value": "weapon:weapon_akm"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_specialist/allowed_items/weapon",
+        "value": "weapon:weapon_galil"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_specialist/allowed_items/weapon",
+        "value": "weapon:weapon_m84"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_specialist/allowed_items/weapon",
+        "value": "weapon:weapon_m18"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_coop_specialist/allowed_items/weapon",
+        "value": "weapon:weapon_anm14"
+      }
+    ],
+    "template_demolitions_security_coop": [
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_demolitions_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_ump45"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_demolitions_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m590"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_demolitions_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m4a1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_demolitions_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m16a4"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_demolitions_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_ak74"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_demolitions_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_mp5"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_demolitions_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_sterling"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_demolitions_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_c4_clicker"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_demolitions_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_at4"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_demolitions_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_anm14"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_demolitions_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_m203_he"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_demolitions_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_m203_smoke"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_demolitions_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_gp25_he"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_demolitions_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_gp25_smoke"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_demolitions_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_foregrip_sec1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_demolitions_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_foregrip_sec2"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_demolitions_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_sec1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_demolitions_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_sec2"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_demolitions_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_pistol"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_demolitions_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_ins1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_demolitions_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_heavy"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_demolitions_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_integrated"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_demolitions_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_bipod"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_demolitions_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_bipod"
+      }
+    ],
+    "template_designated_marksman_security_coop": [
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_designated_marksman_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_mini14"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_designated_marksman_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m14"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_designated_marksman_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m16a4"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_designated_marksman_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_sks"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_designated_marksman_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_l1a1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_designated_marksman_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m18"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_designated_marksman_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_anm14"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_designated_marksman_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:optic_scope_mk4"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_designated_marksman_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_sec1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_designated_marksman_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_sec2"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_designated_marksman_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_pistol"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_designated_marksman_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_ins1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_designated_marksman_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_heavy"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_designated_marksman_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_integrated"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_designated_marksman_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_bipod"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_designated_marksman_security_coop/allowed_items/weapon_upgrades",
+        "value": "weapon_upgrades:underbarrel_bipod"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_designated_marksman_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_foregrip_ins2"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_designated_marksman_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_woodgrip"
+      }
+    ],
+    "template_recon_security_coop": [
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_recon_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_mp5"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_recon_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_ump45"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_recon_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_sterling"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_recon_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_mk18"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_recon_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m4a1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_recon_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_aks74u"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_recon_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m84"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_recon_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m18"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_recon_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_anm14"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_recon_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_foregrip_sec1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_recon_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_foregrip_sec2"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_recon_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_foregrip_ins1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_recon_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_foregrip_ins2"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_recon_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_woodgrip"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_recon_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_sec1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_recon_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_sec2"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_recon_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_pistol"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_recon_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_ins1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_recon_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_heavy"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_recon_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_integrated"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_recon_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_bipod"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_recon_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_bipod"
+      }
+    ],
+    "template_rifleman_security_coop": [
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_rifleman_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m16a4"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_rifleman_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_mini14"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_rifleman_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_fal"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_rifleman_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_l1a1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_rifleman_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m1a1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_rifleman_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_galil_sar"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_rifleman_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_akm"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_rifleman_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_ak74"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_rifleman_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m84"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_rifleman_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m18"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_rifleman_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_foregrip_sec1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_rifleman_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_foregrip_sec2"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_rifleman_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_foregrip_ins1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_rifleman_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_foregrip_ins2"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_rifleman_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_woodgrip"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_rifleman_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_sec1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_rifleman_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_sec2"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_rifleman_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_pistol"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_rifleman_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_ins1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_rifleman_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_heavy"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_rifleman_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_integrated"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_rifleman_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_bipod"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_rifleman_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_bipod"
+      }
+    ],
+    "template_sniper_security_coop": [
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_sniper_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m40a1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_sniper_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_fal"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_sniper_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m14"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_sniper_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_sks"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_sniper_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_mosin"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_sniper_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_l1a1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_sniper_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m18"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_sniper_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_anm14"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_sniper_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:optic_scope_mk4"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_sniper_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:optic_scope_7x"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_sniper_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_sec1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_sniper_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_sec2"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_sniper_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_pistol"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_sniper_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_ins1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_sniper_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_heavy"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_sniper_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_integrated"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_sniper_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_bipod"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_sniper_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_bipod"
+      }
+    ],
+    "template_specialist_security_coop": [
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_specialist_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_mk18"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_specialist_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_ump45"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_specialist_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_mp5"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_specialist_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m4a1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_specialist_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_galil_sar"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_specialist_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_sterling"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_specialist_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m1a1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_specialist_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m84"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_specialist_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m18"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_specialist_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_anm14"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_specialist_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_foregrip_sec1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_specialist_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_foregrip_sec2"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_specialist_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_foregrip_ins1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_specialist_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_foregrip_ins2"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_specialist_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_woodgrip"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_specialist_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_sec1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_specialist_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_sec2"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_specialist_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_pistol"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_specialist_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_ins1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_specialist_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_heavy"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_specialist_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_integrated"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_specialist_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_bipod"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_specialist_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_bipod"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_specialist_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:magazine_drum_75rd"
+      }
+    ],
+    "template_support_security_coop": [
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_support_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m249"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_support_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m4a1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_support_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_rpk"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_support_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_fal"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_support_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_galil_sar"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_support_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_m18"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_support_security_coop/allowed_items/weapon",
+        "value": "weapon:weapon_anm14"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_support_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_foregrip_sec1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_support_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_foregrip_sec2"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_support_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_foregrip_ins1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_support_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_foregrip_ins2"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_support_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_woodgrip"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_support_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_sec1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_support_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_sec2"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_support_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_pistol"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_support_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_ins1"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_support_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_heavy"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_support_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:barrel_silencer_integrated"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_support_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_bipod"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_support_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:underbarrel_bipod"
+      },
+      {
+        "file": "default_coop_shared.theater",
+        "key": "theater/player_templates/template_support_security_coop/allowed_items/weapon_upgrade",
+        "value": "weapon_upgrade:magazine_drum_75rd"
+      }
+    ]
+  },
   "costs": {
     "gear_cost": {
       "ins_chest_carrier": {
