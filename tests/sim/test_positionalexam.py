@@ -33,7 +33,7 @@ SPACING = 96.0
 
 
 def _area(i: int, x: float, y: float, z: float = 0.0) -> SimArea:
-    h = 12.0
+    h = 20.0
     corners = ((x - h, y - h, z), (x + h, y - h, z), (x + h, y + h, z), (x - h, y + h, z))
     return SimArea(i, (x, y, z), 0, corners, None)
 
