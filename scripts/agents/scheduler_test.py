@@ -1449,6 +1449,78 @@ class SchedulerTest(unittest.TestCase):
         self.finish_pr_ready_run([], pr=None, worktree="/wt")
         self.assertEqual(calls, [(None, "fix/x-1")])
 
+    def test_failed_ready_names_the_step_that_failed(self):
+        self.gh.draft_prs = (10,)
+        self.gh.ready_fails = True
+        self.assertEqual(self.finish_pr_ready_run([])["ready_failed_step"], "ready call")
+        self.gh.ready_fails = False
+        self.gh.comments_fail = True
+        self.assertEqual(self.finish_pr_ready_run([], pr_draft_at_start=True)["ready_failed_step"], "comment check")
+        self.gh.comments_fail = False
+
+        def broken(*a, **k):
+            raise RuntimeError("git: rc=128")
+        self.sched.git = broken
+        sess = self.finish_pr_ready_run([], pr=None, worktree="/wt")
+        self.assertEqual(sess["ready_failed_step"], "branch lookup")
+
+    def test_failed_ready_call_records_the_pr_the_lookup_found(self):
+        class Boom(RuntimeError):
+            pr = 77
+
+        def fail(pr, branch):
+            raise Boom("gh pr ready: rc=1")
+        self.gh.ready_draft_pr = fail
+        self.sched.git = lambda *a, **k: types.SimpleNamespace(stdout="fix/x-1\n")
+        sess = self.finish_pr_ready_run([], pr=None, worktree="/wt")
+        self.assertEqual(sess["ready_failed_pr"], 77)
+
+    def test_ready_failed_is_cleared_when_a_poll_sees_the_pr_ready(self):
+        self.sched.state["sessions"]["worker:1"] = {
+            "handoff": {"state": "pr-ready", "pr": None}, "ready_failed": "t", "ready_failed_step": "ready call",
+            "ready_failed_pr": 10}
+        p = pr(10, 1)
+        p.draft = True
+        self.sched.clear_stale_ready_failed(snap([issue(1, status="status:in-progress")], [p]))
+        self.assertIn("ready_failed", self.sched.state["sessions"]["worker:1"])
+        p.draft = False
+        self.sched.clear_stale_ready_failed(snap([issue(1, status="status:in-progress")], [p]))
+        self.assertEqual(self.sched.state["sessions"]["worker:1"].keys(), {"handoff"})
+
+    def test_draft_reason_names_the_failed_step(self):
+        p = pr(10, 1)
+        p.draft = True
+        for step in ("comment check", "branch lookup", "ready call"):
+            base = {"sessions": {"worker:1": {"handoff": {"state": "pr-ready", "pr": None}, "ready_failed": "t",
+                                              "ready_failed_step": step}}}
+            plan = plan_for(snap([issue(1, status="status:in-progress")], [p]), base)
+            self.assertTrue(any(t == "PR #10" and f"the {step} failed" in why for t, why in plan.skipped), plan.skipped)
+
+    def test_pr_ready_hand_back_moves_the_issue_to_in_review(self):
+        self.gh.draft_prs = (10,)
+        self.finish_pr_ready_run([])
+        self.assertIn(("status", 1, "status:in-review"), self.gh.writes)
+
+    def test_skipped_ready_leaves_the_issue_status_alone(self):
+        self.gh.draft_prs = (10,)
+        self.finish_pr_ready_run([], pr_draft_at_start=False)
+        self.assertNotIn(("status", 1, "status:in-review"), self.gh.writes)
+
+    def test_launch_without_a_pr_records_the_draft_state_of_the_issues_pr(self):
+        self.disable_planner()
+        self.sched.poll()
+        self.wait_idle()
+        p = pr(10, 1)
+        p.draft = False
+        world = snap([issue(1, status="status:todo")], [p])
+        seen = []
+        real = self.sched.finish
+        self.sched.finish = lambda job_id, rc: (seen.append(dict(self.sched.state["running"][job_id])),
+                                                real(job_id, rc))
+        self.sched.launch(s.Job("worker:1", "issue-worker", 4, 1, "r", "t", 1, None, ()), world)
+        self.wait_idle()
+        self.assertEqual([r.get("pr_draft_at_start") for r in seen], [False])
+
     def test_draft_listed_with_the_ready_command_only_when_the_call_failed_and_no_worker_runs(self):
         p = pr(10, 1)
         p.draft = True

@@ -766,7 +766,11 @@ class GitHub:
                          "--jq", ".isDraft").strip() == "true"
         if not draft:
             return None
-        self._write(f"ready #{pr}", "pr", "ready", str(pr), "--repo", self.cfg["repo"])
+        try:
+            self._write(f"ready #{pr}", "pr", "ready", str(pr), "--repo", self.cfg["repo"])
+        except Exception as err:
+            err.pr = pr  # type: ignore[attr-defined]  # the caller records which PR to watch
+            raise
         return pr
 
     def stage_report(self, check_id: int) -> str:
@@ -1165,7 +1169,9 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
             running = any(r.get("key") == wkey for r in state.get("running", {}).values())
             stuck = (owner in snap.issues and snap.issues[owner].status == "status:in-progress" and not running
                      and bool((sessions.get(wkey) or {}).get("ready_failed")))
-            plan.skipped.append((target, "draft: the worker handed back pr-ready and the ready call failed; "
+            step = (sessions.get(wkey) or {}).get("ready_failed_step")
+            why = f" (the {step} failed)" if step else ""
+            plan.skipped.append((target, f"draft: the worker handed back pr-ready and marking it ready failed{why}; "
                                  "run `gh pr ready`" if stuck else "draft (sent back)"))
             continue
         if held("pr", pr.number):
@@ -1945,7 +1951,8 @@ class Scheduler:
             sess["handoff"] = handoff
             sess.pop("stalled_on", None)  # recorded by the next poll, from a fresh snapshot
             sess.pop("pr_ready", None)
-            sess.pop("ready_failed", None)
+            for k in ("ready_failed", "ready_failed_step", "ready_failed_pr"):
+                sess.pop(k, None)
             sess.pop("comments_since", None)
             if handoff and handoff["state"] == "pr-ready" and run["role"] == "issue-worker" \
                     and self.review_landed_mid_session(run):
@@ -1957,8 +1964,13 @@ class Scheduler:
                 if run.get("fingerprint"):
                     sess["pr_ready"] = run["fingerprint"]
                 if run["role"] == "issue-worker":
-                    if not self.ready_draft_after_handoff(run):
+                    outcome, step, found = self.ready_draft_after_handoff(run)
+                    if outcome == "failed":
                         sess["ready_failed"] = iso(now)
+                        sess["ready_failed_step"] = step
+                        sess["ready_failed_pr"] = run.get("pr") or found
+                    elif outcome == "ok" and run.get("issue"):
+                        self.mark_in_review(run["issue"])
             if handoff and handoff["state"] == "wait-pr" and run.get("ci_fp"):
                 sess["wait_own"] = {"fp": run["ci_fp"], "at": iso(now)}
             else:
@@ -2187,41 +2199,59 @@ class Scheduler:
         if removed:
             self.event("cleanup", what="stale scratch removed", count=len(removed), names=removed[:50])
 
-    def ready_draft_after_handoff(self, run: dict) -> bool:
+    def ready_draft_after_handoff(self, run: dict) -> tuple[str, str | None, int | None]:
         """A worker that hands back `pr-ready` on a draft PR leaves a PR nothing would pick up again (drafts are
         skipped, and the issue is skipped because it has a PR), so the scheduler marks it ready. It does so only
         when the worker opened the PR in this run or the PR was a draft at launch: a PR that was ready at launch
         and is a draft now was sent back by someone else. A failed comment check leaves the PR alone (a human comment since
-        launch already turned the hand-back into a resume). Returns False when a call failed: nothing retries it, and sched-status lists
-        the draft under skipped with the reason."""
+        launch already turned the hand-back into a resume).
+        Returns (outcome, failed step, PR number found): the outcome is "ok" (the PR is ready), "skipped" (someone
+        sent it back) or "failed". Nothing retries a failure: sched-status lists the draft under skipped with the step."""
         if run.get("pr_draft_at_start") is False:
             self.event("ready_skipped", reason="drafted during the run", pr=run.get("pr"), issue=run.get("issue"))
-            return True
+            return "skipped", None, None
         numbers = sorted({n for n in (run.get("issue"), run.get("pr")) if n})
         try:
             found = self.github.new_comments(numbers, run["started"]) if numbers else []
         except Exception as err:  # noqa: BLE001
             self.event("github_error", op="new_comments", error=str(err))
-            return False
+            return "failed", "comment check", None
         if any(c["author"] == self.cfg["human"] for c in found):
             # The earlier check failed and this one sees a human comment: someone reviewed during the run.
             self.event("ready_skipped", reason="human comment during the run", pr=run.get("pr"), issue=run.get("issue"))
-            return True
+            return "skipped", None, None
         branch = None
         if not run.get("pr") and run.get("worktree"):
             try:
                 branch = self.git("rev-parse", "--abbrev-ref", "HEAD", cwd=run["worktree"]).stdout.strip()
             except Exception as err:  # noqa: BLE001
                 self.event("github_error", op="ready_draft_pr", error=str(err))
-                return False
+                return "failed", "branch lookup", None
         try:
             marked = self.github.ready_draft_pr(run.get("pr"), branch)
         except Exception as err:  # noqa: BLE001
             self.event("github_error", op="ready_draft_pr", error=str(err))
-            return False
+            return "failed", "ready call", getattr(err, "pr", None)
         if marked:
             self.event("pr_marked_ready", pr=marked, issue=run.get("issue"))
-        return True
+        return "ok", None, marked
+
+    def mark_in_review(self, issue: int) -> None:
+        """A ready PR after a `pr-ready` hand-back means the issue waits for review, not for a worker."""
+        try:
+            self.github.set_status(issue, "status:in-review", ["status:in-progress"])
+        except Exception as err:  # noqa: BLE001
+            self.event("github_error", op="set_status", error=str(err))
+
+    def clear_stale_ready_failed(self, snap: Snapshot) -> None:
+        """Drops `ready_failed` once its PR is seen not in draft: someone readied it, so the reason is stale."""
+        for sess in self.state["sessions"].values():
+            if not sess.get("ready_failed"):
+                continue
+            pr = snap.prs.get(sess.get("ready_failed_pr") or sess.get("pr"))
+            if pr and not pr.draft:
+                for k in ("ready_failed", "ready_failed_step", "ready_failed_pr"):
+                    sess.pop(k, None)
 
     def review_landed_mid_session(self, run: dict) -> bool:
         """True when the human commented on the run's issue or PR after the run started. A GitHub failure
@@ -2300,6 +2330,11 @@ class Scheduler:
             run["fingerprint"] = pr_fingerprint(snap.prs[job.pr], job.reason)
             run["ci_fp"] = ci_failure_fingerprint(snap.prs[job.pr])
             run["pr_draft_at_start"] = snap.prs[job.pr].draft
+        elif job.issue:
+            # No PR in the job: a PR the issue already has still tells whether it was a draft at launch.
+            owned = [p for p in snap.prs.values() if pr_issue(p) == job.issue]
+            if owned:
+                run["pr_draft_at_start"] = min(owned, key=lambda p: p.number).draft
         # Record before spawning: a crash in between is recovered by marker.
         self.state["running"][job_id] = run
         self.save_state()
@@ -2820,6 +2855,7 @@ class Scheduler:
             self.save_state()
             return
         self.record_stalled(snap)
+        self.clear_stale_ready_failed(snap)
         prev_open = set(self.state["planner"].get("open_issues", [])) or None
         self.planner_triggers(snap, prev_open)
         self.cleanup_closed(snap)
