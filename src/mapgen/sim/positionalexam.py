@@ -24,7 +24,9 @@ exposed seconds. The stage passes when all of these hold:
 - for every kind and setting, the hit rate is no more than `HIT_MARGIN` below the benchmark's;
 - for every kind and setting, the exposed seconds are at most `EXPOSURE_MARGIN` above the benchmark's;
 - for every kind, the mixed-setting hit rate beats the warm start's;
-- for every kind, the hit rate never falls from low to mid to high skill.
+- for every kind, the hit rate never falls from low to mid to high skill;
+- for every gait and ordered hold, the seconds the target sees the bot after the hold ends are at most `sight_limit`
+  (no comparison to a benchmark).
 """
 
 from __future__ import annotations
@@ -59,9 +61,11 @@ from mapgen.sim.level0env import (
 )
 from mapgen.sim.level0env import _observe as _observe_one
 from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
+from mapgen.sim.level0orderinput import PRIMITIVE_HOLDS
+from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, RUN_SPEED, WALK_SPEED
 
 SCHEMA_NAME: Final = "positional_exam"
-SCHEMA_VERSION: Final = 4
+SCHEMA_VERSION: Final = 5
 RESULTS_NAME: Final = "positional_exam.json"
 KINDS: Final = POSITIONAL_KINDS
 EXAM_SEED: Final = 20264
@@ -453,15 +457,25 @@ def scripted_positional(obs: Observation, key: jax.Array) -> IntentArrays:
     pie_seen = jnp.sign(away[:, 0] * seen_line[:, 1] - away[:, 1] * seen_line[:, 0])
     pie_side = jnp.where(never, in_turn, pie_seen)
     side = jnp.where(corner, pie_side, peek_side)
+    primitive = jnp.where(corner, PIE_CORNER, PEEK).astype(jnp.int32)
+    point = jnp.where(corner[:, None], obs.waypoint, line_point)
+    side_out = jnp.where(side >= 0.0, 1, -1).astype(jnp.int32)
+    # With an order, the controller carries it out: its kind, point and side of primitive, its gait and its stance.
+    ordered: dict[str, Any] = {}
+    if obs.order is not None:
+        order = obs.order
+        primitive, point, side_out = order.primitive, order.primitive_point, order.primitive_side
+        ordered = {"speed": order.speed, "crouch": order.crouch}
     return idle_intents(batch)._replace(
+        **ordered,
         has_move_point=jnp.ones(batch, jnp.bool_),
         move_point=obs.waypoint,
         aim_at=jnp.full(batch, TARGET, jnp.int32),
         fire=jnp.ones(batch, jnp.bool_),
         reload=scripted_reload(obs),
-        primitive=jnp.where(corner, PIE_CORNER, PEEK).astype(jnp.int32),
-        primitive_point=jnp.where(corner[:, None], obs.waypoint, line_point),
-        primitive_side=jnp.where(side >= 0.0, 1, -1).astype(jnp.int32),
+        primitive=primitive,
+        primitive_point=point,
+        primitive_side=side_out,
     )
 
 
@@ -514,6 +528,161 @@ def _scores(policy: Policy, training: Level0Config, batch: int, seed: int) -> di
     return out
 
 
+# The speed and stance each gait of the hold exam orders: (name, speed in units a second, crouched).
+GAITS: Final = (
+    ("walk", WALK_SPEED, False),
+    ("run", RUN_SPEED, False),
+    ("crouch_walk", CROUCH_WALK_SPEED, True),
+    ("crouch_run", CROUCH_RUN_SPEED, True),
+)
+# The slack on the time in sight after a hold: one level-0 step.
+HOLD_STEP_SLACK: Final = 0.1
+HOLD_EPISODE_SECONDS: Final = 9.0
+
+
+def sight_limit(speed: float) -> float:
+    """The most seconds a peek may stay in the target's sight after its hold: the way back to cover (`PEEK_OFFSET`
+    units) at the speed of the ordered stance and gait, plus one level-0 step."""
+    return PEEK_OFFSET / speed + HOLD_STEP_SLACK
+
+
+def sight_after_hold(
+    policy: Policy, training: Level0Config, *, hold: float, speed: float, crouch: bool, batch: int, seed: int
+) -> dict[str, float]:
+    """Order a peek that holds `hold` seconds at `speed` and stance, let `policy` carry it out, and grade it.
+
+    The order is the only thing set: the policy's actions are its own. `training` needs `orders` on. An episode is
+    carried out when its first peek is of the ordered side and hold and keeps its hold (it is not restarted before
+    the hold ends). One that never peeks, peeks the wrong side or hold, or restarts the peek early, is a failure
+    (`done_rate` below 1), not 0 seconds. The seconds in the target's eye after each peek's hold, up to the next
+    peek or the episode's end, are the time in sight: the most over the peeks of the episodes (`max_seconds`) and
+    their mean. `over_limit_share` is the share of episodes that failed or went over `sight_limit`."""
+    if not training.orders:
+        raise ExamError("the hold exam needs orders on")
+    config = replace(
+        positional_config(exam_config(training, "mixed", batch)),
+        order_stage="positional",
+        crouch=True,
+        episode_seconds=HOLD_EPISODE_SECONDS,
+    )
+    kinds = jnp.full(batch, KINDS.index("peek"), jnp.int32)
+    k_reset, k_policy = jax.random.split(jax.random.key(seed))
+    state, _ = reset_kinds(k_reset, config, kinds)
+    # The order is set before the first observation, so the policy reads it from step 0.
+    state = state._replace(
+        order=state.order._replace(
+            primitive_hold=jnp.full(batch, hold, jnp.float32),
+            speed=jnp.full(batch, speed, jnp.float32),
+            crouch=jnp.full(batch, crouch, jnp.bool_),
+        )
+    )
+    obs = _observe(state)
+    ordered_side = np.asarray(state.order.primitive_side)
+    exposed, kind, since, side, held = [], [], [], [], []
+    for k in jax.random.split(k_policy, config.steps):
+        result = _play_step(state, policy(obs, k))
+        motor = result.state.motors
+        exposed.append(result.info.exposed)
+        kind.append(motor.primitive[:, 0])
+        since.append(motor.primitive_since[:, 0])
+        side.append(motor.primitive_side[:, 0])
+        held.append(motor.primitive_hold[:, 0])
+        state, obs = result.state, result.observation
+    seen, kind_, since_, side_, held_ = (np.asarray(jnp.stack(a)) for a in (exposed, kind, since, side, held))
+    out = PEEK_OFFSET / speed
+    seconds, done = _graded(seen, kind_, since_, side_, held_, ordered_side, hold, out, config.dt)
+    peeks = [s for s in seconds if s]
+    worst = np.array([max(s) if s else 0.0 for s in seconds])
+    limit = sight_limit(speed)
+    failed = ~done | (worst > limit)
+    return {
+        "episodes": int(batch),
+        "done_rate": float(done.mean()),
+        "max_seconds": float(worst.max()),
+        "mean_seconds": float(np.mean([x for s in peeks for x in s])) if peeks else 0.0,
+        "total_seconds": float(seen.sum(axis=0).mean() * config.dt),
+        "limit_seconds": limit,
+        "over_limit_share": float(failed.mean()),
+    }
+
+
+def _graded(  # noqa: PLR0917
+    seen: np.ndarray,
+    kind: np.ndarray,
+    since: np.ndarray,
+    side: np.ndarray,
+    held: np.ndarray,
+    ordered_side: np.ndarray,
+    hold: float,
+    out: float,
+    dt: float,
+) -> tuple[list[list[float]], np.ndarray]:
+    """Each episode's seconds in sight after each of its finished peeks, and whether it carried out the order."""
+    steps, batch = seen.shape
+    times = (np.arange(steps) + 1) * dt
+    seconds: list[list[float]] = []
+    done = np.zeros(batch, np.bool_)
+    for e in range(batch):
+        peeking = kind[:, e] == PEEK
+        # A peek starts on a step whose start time differs from the step before (or is the first with a peek).
+        starts = [
+            i for i in range(steps) if peeking[i] and (i == 0 or not peeking[i - 1] or since[i, e] != since[i - 1, e])
+        ]
+        rows: list[float] = []
+        cut_short = False
+        for n, i in enumerate(starts):
+            begin = float(since[i, e])
+            end = begin + out + float(held[i, e])
+            until = float(since[starts[n + 1], e]) if n + 1 < len(starts) else steps * dt
+            # The peek ends where the next one starts or where the primitive is switched off, whichever is first.
+            dropped = next((j for j in range(i, steps) if not peeking[j]), None)
+            stopped = min(until, dropped * dt) if dropped is not None and dropped * dt > begin else until
+            if stopped < end - 1e-6:
+                cut_short = True  # restarted or dropped before its hold ended: the order is not carried out
+                continue
+            window = (times > end + 1e-6) & (times <= until + 1e-6)
+            rows.append(float((seen[window, e]).sum() * dt))
+        seconds.append(rows)
+        if starts:
+            first = starts[0]
+            done[e] = (
+                bool(side[first, e] == ordered_side[e]) and abs(float(held[first, e]) - hold) < 1e-6 and not cut_short
+            )
+    return seconds, done
+
+
+def hold_scores(policy: Policy, training: Level0Config, batch: int, seed: int) -> dict[str, dict[str, Any]]:
+    """`sight_after_hold` at every ordered hold, in each gait of `GAITS`, with no benchmark to compare to."""
+    return {
+        name: {
+            f"{hold:g}": sight_after_hold(
+                policy, training, hold=hold, speed=speed, crouch=crouch, batch=batch, seed=seed
+            )
+            for hold in PRIMITIVE_HOLDS
+        }
+        for name, speed, crouch in GAITS
+    }
+
+
+def gait_scores(policy: Policy, training: Level0Config, batch: int, seed: int) -> dict[str, float]:
+    """For each gait, the share of its episodes (over every hold) that failed or went over the limit
+    (`sight_after_hold_over_limit_<gait>`), and the episodes judged (`sight_after_hold_episodes`)."""
+    scores = hold_scores(policy, training, batch, seed)
+    out = {
+        f"sight_after_hold_over_limit_{name}": round(float(np.mean([r["over_limit_share"] for r in holds.values()])), 4)
+        for name, holds in scores.items()
+    }
+    return {**out, "sight_after_hold_episodes": float(batch * len(PRIMITIVE_HOLDS) * len(GAITS))}
+
+
+def _within_limit(scores: dict[str, dict[str, Any]]) -> dict[str, bool]:
+    """Per gait: every episode at every hold carried out its order and its worst time in sight is within the limit."""
+    return {
+        name: all(row["done_rate"] == 1.0 and row["max_seconds"] <= row["limit_seconds"] for row in holds.values())
+        for name, holds in scores.items()
+    }
+
+
 def _rules(results: dict[str, Any]) -> dict[str, Any]:
     policy, bench, warm = results["policy"], results["benchmark"], results["warm_start"]
     near_benchmark = {
@@ -553,6 +722,10 @@ def run(
         "warm_start": _scores(warm_start, training, batch, seed),
     }
     rules = _rules(results)
+    hold: Any = "not measured"
+    if training.orders:
+        hold = hold_scores(policy, training, batch, seed)
+        rules["within_hold_limit"] = _within_limit(hold)
     return {
         "schema": SCHEMA_NAME,
         "schema_version": SCHEMA_VERSION,
@@ -563,6 +736,7 @@ def run(
         "settings": list(SETTINGS),
         "rules": {"hit_margin": HIT_MARGIN, "exposure_margin_seconds": EXPOSURE_MARGIN},
         "results": results,
+        "time_in_sight_after_hold": hold,
         **rules,
         "passed": all(all(v.values()) for v in rules.values()),
     }

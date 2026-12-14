@@ -325,6 +325,13 @@ def test_launcher_rows_in_the_grenade_rows_change_the_level1_layout() -> None:
     ) == Verdict("ok")
 
 
+def test_the_order_latency_is_recorded_with_the_level1_models() -> None:
+    verdict = compare(
+        fingerprint.level1_fingerprint(Level1Config()), fingerprint.level1_fingerprint(Level1Config(order_latency=0.25))
+    )
+    assert verdict == Verdict("reexamine", ("order_latency",))
+
+
 def test_the_level1_fingerprint_changes_with_the_gun_model_version(monkeypatch: pytest.MonkeyPatch) -> None:
     before = fingerprint.level1_fingerprint(Level1Config())
     monkeypatch.setattr(model_versions, "GUN_VERSION", model_versions.GUN_VERSION + 1)

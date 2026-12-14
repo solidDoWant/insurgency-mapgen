@@ -769,9 +769,12 @@ LEVEL0_MOVE_AND_SHOOT: Final = _level0(
 # The positional sub-stage is examined by scenario (`mapgen.sim.positionalexam`): the bot starts in cover, the
 # target cannot see it, and the bot may peek, slice the corner or do neither. Its pass rule: on the hold-out maps the
 # hit rate of each kind is at least the scripted controller's and the seconds the bot spends in the target's
-# sight (the stand-in for damage taken) are at most its, and the training return beats the warm start. The
-# full exam (`positionalexam.run`) adds the skill sweep: the hit rate never falls from low to mid to high skill.
+# sight (the stand-in for damage taken) are at most its, and the training return beats the warm start. With
+# orders on, a peek ordered with each hold at each gait must be carried out and leave the target's sight within a fixed
+# limit after the hold (`sight_after_hold_over_limit_<gait>` is 0, with no benchmark). The full exam
+# (`positionalexam.run`) adds the skill sweep: the hit rate never falls from low to mid to high skill.
 POSITIONAL_KINDS: Final = ("peek", "corner")
+POSITIONAL_GAITS: Final = ("walk", "run", "crouch_walk", "crouch_run")
 _POSITIONAL_METRICS: Final = tuple(
     metric
     for kind in POSITIONAL_KINDS
@@ -782,18 +785,30 @@ _POSITIONAL_METRICS: Final = tuple(
         StageMetric(f"exposed_seconds_{kind}", f"Seconds in sight, {kind}", "lower", " s"),
     )
 )
-_POSITIONAL_RULES: Final = tuple(
-    rule
-    for kind in POSITIONAL_KINDS
-    for rule in (
-        ExamRule(f"hit_rate_in_sight_{kind}", "scripted", 0.0),
-        ExamRule(f"exposed_seconds_{kind}", "scripted", 0.0),
-    )
+_HOLD_METRICS: Final = tuple(
+    StageMetric(f"sight_after_hold_over_limit_{gait}", f"Peeks over the sight limit after the hold, {gait}", "lower")
+    for gait in POSITIONAL_GAITS
+)
+_POSITIONAL_RULES: Final = (
+    *(
+        rule
+        for kind in POSITIONAL_KINDS
+        for rule in (
+            ExamRule(f"hit_rate_in_sight_{kind}", "scripted", 0.0),
+            ExamRule(f"exposed_seconds_{kind}", "scripted", 0.0),
+        )
+    ),
+    *(
+        ExamRule(
+            f"sight_after_hold_over_limit_{gait}", "value", 0.0, count_key="sight_after_hold_episodes", required=False
+        )
+        for gait in POSITIONAL_GAITS
+    ),
 )
 LEVEL0_POSITIONAL: Final = _level0(
     "level0-4-positional-primitives",
     LEVEL0_MOVE_AND_SHOOT.name,
-    (*_POSITIONAL_METRICS, _RETURN),
+    (*_POSITIONAL_METRICS, *_HOLD_METRICS, _RETURN),
     (*_POSITIONAL_RULES, _RETURN_RULE),
     ("position", "aim", "target"),
     main_metric="hit_rate_in_sight_peek",

@@ -1,0 +1,607 @@
+"""Level 0 under level 1: the stateful level-0 interface and the order latency.
+
+Level 1 gives each of its bots an `mapgen.sim.level0order.Order` every decision step. Level 0 carries it out: a
+`Level0` is a function `(params, carry, Level0Input, Order) -> (IntentArrays, carry)`. The output is the motor-level
+`mapgen.sim.jaxmotor.IntentArrays` (move point, view change, fire, primitive, side, lean, crouch, reload, throw).
+The carry is level 0's own memory between steps; a level 0 with no memory keeps `()`. `under_order_rules` puts a
+level 0 behind the conflict rules of `mapgen.sim.level0order`: it resolves each order before level 0 sees it, and
+its carry (`Level0Carry`) adds the last applied order, the primitive's start, the actions under way and the
+conflict flag and row to level 0's own.
+
+`scripted_level0` passes the order through. `frozen_level0` holds a level 0's parameters fixed, so no gradient
+reaches them, and keeps the carry.
+
+Orders reach level 0 late, as they do live: `latency_steps` turns `Level1Config.order_latency` into level-0 steps
+(an order takes effect at the first step at or after the delay), and `delayed_order` keeps the orders still on
+their way in a queue the caller holds.
+
+`Level0Hook` plays a level 0 for one team of a `mapgen.sim.jaxbatch.JaxBatch` (level 1's learners). It wraps the
+batch's policy hook: after the policies decide, it reads each learner's order from its team state (the
+`order` field the team keeps), calls level 0 on it and moves and turns the bot with
+`mapgen.sim.jaxmotor.motor_step`, then writes the bot's position into the batch state. The batch never walks these
+bots (``motor_driven`` in the core state), and their rounds leave only when level 0 fires (``fire_hold``). The other
+teams stay on the batch's own walk.
+
+`learned_level0` is a level 0 with parameters: the `LEARNED_ACTION` outputs of a network `apply(params, own, order)`
+(which reads `level0_features`) set the move point, the view change and the fire; the rest of the order passes through.
+
+The functions of a level 0 work on one bot's arrays (no leading axis); `jax.vmap` plays them over bots.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Sequence
+from typing import Any, Final, NamedTuple
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.sim import rays as ray_ring
+from mapgen.sim.core import TICK
+from mapgen.sim.hullfield import STANCE_HEIGHTS, HullField, hull_move_substeps, hull_sight
+from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, State
+from mapgen.sim.jaxmotor import (
+    CROUCH_EYE_HEIGHT,
+    STAND_EYE_HEIGHT,
+    IntentArrays,
+    MotorState,
+    command,
+    idle_intents,
+    motor_state,
+    motor_step,
+)
+from mapgen.sim.level0env import (
+    WEAPON_HALF_WIDTH,
+    _with_crouch,
+    _with_lean,
+    _with_weapon_lowering,
+    eye_height,
+    leaned_points,
+)
+from mapgen.sim.level0order import (
+    DRAW_SECONDS,
+    KEPT,
+    PICKUP_NONE,
+    Order,
+    OrderContext,
+    order_from_intents,
+    resolve,
+    row_one_hot,
+    same_primitive,
+    to_intents,
+)
+from mapgen.sim.level0orderinput import order_features
+from mapgen.sim.limits import MAX_SPEED
+from mapgen.sim.policy import TeamOrders
+from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
+
+# The outputs of a learned level 0: the move as x and y offsets of the bot (`MOVE_SCALE` units each), the view
+# change in yaw and pitch (`VIEW_SCALE` degrees each) and the fire (above 0 fires).
+LEARNED_ACTION: Final = 5
+MOVE_SCALE: Final = 200.0
+VIEW_SCALE: Final = 30.0
+# The rounds of a full magazine of the commonest rifle, the scale of the ammunition estimate.
+AMMO_SCALE: Final = 30.0
+
+
+class Level0Input(NamedTuple):
+    """What one bot knows of itself for level 0: all of it the bot's own, nothing of an enemy."""
+
+    position: Any  # 3
+    view: Any  # 2: yaw and pitch, degrees
+    velocity: Any  # 3: units per second
+    crouched: Any
+    ammo_estimate: Any  # the bot's own estimate of the rounds in its gun
+    reloading: Any
+    weapon_ready: Any  # the weapon is raised and can fire
+    rays: Any  # the ray ring (`mapgen.sim.rays`), one row per ray
+    now: Any  # seconds since the round began
+    sprint_time: Any  # seconds sprinted without a break
+    round_by_round: Any  # the held weapon loads one round at a time
+    throw_point: Any  # 3: the point of the area the order throws at (the bot's position with no throw)
+
+
+class Level0Carry(NamedTuple):
+    """One bot's level-0 memory under the order rules (`under_order_rules`).
+
+    `net` is the level 0's own memory (a learned level 0's last output, its intent history). The rest is what the
+    conflict rules of `mapgen.sim.level0order` read between steps: the last applied order (for the "same order" and
+    "same primitive" tests), when its primitive began (the primitive holds until `primitive_since` plus the order's
+    `primitive_hold`), the throw under way (pressed and not yet released, its kind, area and point), when the gun is
+    drawn again after the last throw, the pickup's state, and the flag and `ROW_WIDTH` row vector of the last
+    resolve. The observation lags (the aim target's tracking buffer) are the motor's (`MotorState.track_times`)."""
+
+    net: Any
+    last_order: Order
+    primitive_since: Any
+    throwing: Any
+    throw_kind: Any
+    throw_area: Any
+    throw_point: Any
+    draw_ready_at: Any
+    pickup_status: Any
+    flag: Any
+    row: Any
+
+
+Level0 = Callable[[Any, Any, Level0Input, Order], tuple[IntentArrays, Any]]
+
+
+def level0_carry(net: Any = ()) -> Level0Carry:
+    """One bot's carry before its first step under the order rules: `net` the level 0's own carry, the idle order
+    as the last one, no primitive, no throw under way, the gun drawn and no row set."""
+    idle = _order_of(jax.tree.map(lambda leaf: leaf[0], idle_intents(1)))
+    return Level0Carry(
+        net=net,
+        last_order=idle,
+        primitive_since=jnp.float32(0.0),
+        throwing=jnp.bool_(False),
+        throw_kind=jnp.int32(-1),
+        throw_area=jnp.int32(-1),
+        throw_point=jnp.zeros(3, jnp.float32),
+        draw_ready_at=jnp.float32(-1.0),
+        pickup_status=jnp.int32(PICKUP_NONE),
+        flag=jnp.int32(KEPT),
+        row=row_one_hot(jnp.int32(0)),
+    )
+
+
+def under_order_rules(level0: Level0) -> Level0:
+    """`level0` behind the conflict rules (`mapgen.sim.level0order.resolve`): the order is resolved against the
+    bot's state and the actions under way before `level0` sees it, and the carry (`Level0Carry`) records the
+    applied order, the primitive's start, the throw under way and the flag and row.
+
+    A throw is pressed at the step whose applied order throws while none is under way, and released one level-0
+    step later (the batch throws it on its request); fire comes back `DRAW_SECONDS` after the release."""
+
+    def ruled(params: Any, carry: Level0Carry, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
+        now = jnp.asarray(own.now, jnp.float32)
+        ctx = OrderContext(
+            now=now,
+            position=own.position,
+            round_by_round=own.round_by_round,
+            weapon_lowered=~jnp.asarray(own.weapon_ready),
+            draw_ready_at=carry.draw_ready_at,
+            throw_point=jnp.where(carry.throwing, carry.throw_point, own.throw_point),
+            sprint_time=own.sprint_time,
+            throwing=carry.throwing,
+            throw_kind=carry.throw_kind,
+            throw_area=carry.throw_area,
+            reloading=own.reloading,
+        )
+        applied, flag, row = resolve(order, ctx)
+        intents, net = level0(params, carry.net, own, applied)
+        released = carry.throwing
+        pressed = ~carry.throwing & (applied.throw_kind >= 0)
+        restart = ~same_primitive(applied, carry.last_order)
+        return intents, Level0Carry(
+            net=net,
+            last_order=applied,
+            primitive_since=jnp.where(restart, now, carry.primitive_since),
+            throwing=pressed,
+            throw_kind=jnp.where(pressed, applied.throw_kind, -1).astype(jnp.int32),
+            throw_area=jnp.where(pressed, applied.throw_area, -1).astype(jnp.int32),
+            throw_point=jnp.where(pressed, own.throw_point, carry.throw_point).astype(jnp.float32),
+            draw_ready_at=jnp.where(released, now + jnp.float32(DRAW_SECONDS), carry.draw_ready_at),
+            pickup_status=jnp.asarray(applied.pickup_status, jnp.int32),
+            flag=jnp.asarray(flag, jnp.int32),
+            row=row,
+        )
+
+    return ruled
+
+
+def scripted_level0(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
+    """The scripted level 0: the order passes through, and it keeps no memory."""
+    del params, own
+    return to_intents(order), carry
+
+
+def frozen_level0(level0: Level0, params: Any) -> Callable[[Any, Level0Input, Order], tuple[IntentArrays, Any]]:
+    """`level0` with its `params` held fixed: the gradient of anything with respect to them is zero. The carry
+    passes through as `level0` returns it."""
+    fixed = jax.tree.map(jax.lax.stop_gradient, params)
+    return lambda carry, own, order: level0(fixed, carry, own, order)
+
+
+def latency_steps(latency: float, step: float) -> int:
+    """How many level-0 steps of `step` seconds an order waits: it takes effect at the first step at or after
+    `latency` seconds. A step that ends within a millionth of a step of the delay counts as at it."""
+    if latency < 0 or step <= 0:
+        raise ValueError("the latency must be at least 0 and the step above 0")
+    return math.ceil(latency / step - 1e-6)
+
+
+def order_queue(order: Order, steps: int) -> Any:
+    """A queue of `steps` orders on their way, each `order` (the order in force before level 1 decides)."""
+    return jax.tree.map(lambda leaf: jnp.stack([jnp.asarray(leaf)] * steps), order) if steps else ()
+
+
+def delayed_order(queue: Any, order: Order) -> tuple[Order, Any]:
+    """The order that takes effect this step and the queue after it: `order` goes in at the back, and the oldest
+    comes out. With an empty queue (no latency) `order` takes effect at once."""
+    if not jax.tree.leaves(queue):
+        return order, ()
+    out = jax.tree.map(lambda leaf: leaf[0], queue)
+    rest = jax.tree.map(lambda leaf, new: jnp.concatenate([leaf[1:], jnp.asarray(new)[None]]), queue, order)
+    return out, rest
+
+
+def level0_features(own: Level0Input, order: Order) -> jax.Array:
+    """The flat input of a learned level 0 for one bot: its own state, scaled to about 1, then the order in level
+    0's one order encoding (`mapgen.sim.level0orderinput.order_features`)."""
+    parts = [
+        jnp.asarray(own.velocity, jnp.float32) / MAX_SPEED,
+        jnp.asarray(own.view, jnp.float32) / 180.0,
+        jnp.stack([own.crouched, own.reloading, own.weapon_ready]).astype(jnp.float32),
+        jnp.asarray(own.ammo_estimate, jnp.float32)[None] / AMMO_SCALE,
+        jnp.ravel(jnp.asarray(own.rays, jnp.float32)),
+        jnp.asarray(order_features(order, own.position), jnp.float32),
+    ]
+    return jnp.concatenate(parts)
+
+
+def own_rays(field: HullField | None, position: Any, yaw: Any, count: int) -> jax.Array:
+    """P x `count` x 3: the ray ring (`mapgen.sim.rays`: distance, floor and crouch gain of each ray, the first
+    along the view) of bots at `position` (P x 3) looking along `yaw` (P, degrees) on `field`. Without a field the
+    ring reads open space (full distance, level floor), as level 0 does on a map with no hull field."""
+    bots = jnp.shape(yaw)[0]
+    if field is None or count == 0:
+        open_ring = jnp.zeros((bots, count, 3), jnp.float32)
+        return open_ring.at[..., 0].set(1.0)
+    grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+    dist, floor, low = jax.vmap(lambda p, y: ray_ring.cast(grid, p, y, count))(position, yaw)
+    return jnp.stack([dist, floor, low], axis=-1).astype(jnp.float32)
+
+
+def learned_level0(apply: Callable[[Any, Level0Input, Order], jax.Array]) -> Level0:
+    """A level 0 whose network `apply(params, own, order)` gives the `LEARNED_ACTION` outputs (a network builds its
+    input with `level0_features`).
+    The move, view change and fire come from the network; the stance, speed, aim target, primitive, reload and throw
+    of the order pass through. Its carry is the last output, so a network may read what it chose before."""
+
+    def level0(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
+        del carry
+        action = apply(params, own, order)
+        intents = to_intents(order)._replace(
+            move_to=jnp.int32(-1),
+            has_move_point=jnp.bool_(True),
+            move_point=own.position + jnp.concatenate([action[:2] * MOVE_SCALE, jnp.zeros(1, jnp.float32)]),
+            view_change=(action[2:4] * VIEW_SCALE).astype(jnp.float32),
+            fire=action[4] > 0.0,
+        )
+        return intents, action
+
+    return level0
+
+
+def learned_carry() -> jax.Array:
+    """The carry of a learned level 0 before its first step: no output yet."""
+    return jnp.zeros(LEARNED_ACTION, jnp.float32)
+
+
+def _order_of(intents: IntentArrays) -> Order:
+    """The order of one bot from the intents level 1 gave it: no primitive hold and no pickup."""
+    return order_from_intents(
+        intents._replace(urgency=None),
+        primitive_hold=jnp.float32(0.0),
+        has_pickup=jnp.bool_(False),
+        pickup_point=jnp.zeros(3, jnp.float32),
+        pickup_status=jnp.int32(PICKUP_NONE),
+    )
+
+
+class Level0Switches(NamedTuple):
+    """The switches of level 0's own environment (`mapgen.sim.level0env.Level0Config`) a level 0 was trained with,
+    which its motor keeps under level 1: `lean` (the Q and E keys; a leaning bot's rounds start from its leaned shot
+    start), `crouch` (an eye that follows the stance) and `weapon_lowering` (a sprint, a slide or a wall within
+    `weapon_reach` of the eye lowers the weapon, which then fires no round)."""
+
+    lean: bool = False
+    crouch: bool = False
+    weapon_lowering: bool = False
+    weapon_reach: float = 0.0
+
+
+class Level0Hook:
+    """A JAX hook that wraps `policies` and plays `level0` (a frozen level 0: `(carry, input, order) -> (intents,
+    carry)`) for the players of `team` through the motor.
+
+    `carry` is one bot's carry before the first step; `latency` the level-0 steps an order waits
+    (`latency_steps`); `knobs` the level-0 knobs of each player of the team (reaction, aim spread, tracking lag and
+    turn rate of its motor); `rays` the slots of the ray ring in the input, cast on `field` (the hull field of the
+    map; without one the ring reads open space, see `own_rays`). `switches` are the switches of level 0's own
+    environment it was trained with (`Level0Switches`): its motor leans, has an eye that follows its stance and
+    lowers its weapon as there; `slides` lets its slide intent through (the stage's `slide` feature)."""
+
+    def __init__(
+        self,
+        policies: JaxPolicies,
+        team: int,
+        level0: Callable[[Any, Level0Input, Order], tuple[IntentArrays, Any]],
+        carry: Any,
+        *,
+        latency: int,
+        knobs: Sequence[Level0Knobs] = (),
+        rays: int = 0,
+        field: HullField | None = None,
+        switches: Level0Switches | None = None,
+        slides: bool = False,
+    ) -> None:
+        self.policies, self.team, self.level0 = policies, team, level0
+        self.carry, self.latency, self.knobs, self.rays = carry, latency, tuple(knobs), rays
+        self.field, self.switches, self.slides = field, switches or Level0Switches(), slides
+
+    def setup(self, batch: JaxBatch) -> State:
+        own = self.policies.setup(batch)
+        players = np.flatnonzero(batch.team == self.team)
+        self._players = jnp.asarray(players, jnp.int32)
+        rounds = batch.alive.shape[0]
+        # The bots stand where the batch placed them; from now on the motor moves them.
+        placed = jax.vmap(batch._place)(batch.state)
+        batch.state["positions"] = np.asarray(placed["positions"])
+        driven = np.zeros(batch.alive.shape, bool)
+        driven[:, players] = True
+        batch.state["motor_driven"] = driven
+        batch.state["fire_hold"] = np.zeros(batch.alive.shape, bool)
+        batch.state["view"] = np.full((*batch.alive.shape, 2), np.nan, np.float32)
+        # The stance level 0 carries out, which the bullets read for the learners.
+        batch.state["crouched"] = np.zeros(batch.alive.shape, bool)
+        knobs = [self.knobs[i] if i < len(self.knobs) else DEFAULT_KNOBS for i in range(len(players))]
+        positions = np.asarray(batch.state["positions"])[:, players]
+        switches = self.switches
+        motors = [
+            _with_crouch(
+                _with_lean(
+                    _with_weapon_lowering(
+                        jax.tree.map(
+                            lambda *xs: jnp.stack(xs),
+                            *(motor_state(positions[r, i], knobs=k) for i, k in enumerate(knobs)),
+                        ),
+                        switches.weapon_lowering,
+                    ),
+                    switches.lean,
+                ),
+                switches.crouch,
+            )
+            for r in range(rounds)
+        ]
+        # Where each agent's rounds start: its position, or a learner's leaned shot start.
+        batch.state["shot_from"] = np.asarray(batch.state["positions"]).copy()
+        # The enemy pairs a wall of the hull field hides from each other: the line from the enemy's eye to the
+        # learner's head (a leaning learner's leaned head) is not clear.
+        batch.state["sight_hidden"] = np.zeros((*batch.alive.shape, batch.alive.shape[1]), bool)
+        idle = _order_of(jax.tree.map(lambda leaf: leaf[0], idle_intents(1)))
+        one_queue = order_queue(idle, self.latency)
+        # What a respawned bot starts from again: a fresh motor (at its new place), carry and order queue.
+        self._fresh = (motors[0], _stack(self.carry, 1, len(players)), _stack(one_queue, 1, len(players)))
+        tree = {
+            "motor": jax.tree.map(lambda *xs: jnp.stack(xs), *motors),
+            "carry": _stack(self.carry, rounds, len(players)),
+            "queue": _stack(one_queue, rounds, len(players)),
+            "velocity": np.zeros((rounds, len(players), 3), np.float32),
+            "respawns": np.asarray(batch.state["respawns"])[:, players].copy(),
+        }
+        leaves, self._tree = jax.tree_util.tree_flatten(tree)
+        self._names = [f"level0.{k}" for k in range(len(leaves))]
+        own.update({f"level0.{k}": np.asarray(leaf) for k, leaf in enumerate(leaves)})
+        return own
+
+    def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
+        names = self._names
+        mine = jax.tree_util.tree_unflatten(self._tree, [own[n] for n in names])
+        rest = {k: v for k, v in own.items() if k not in names}
+        core, rest = self.policies.tick(batch, core, rest, sight=sight, key=key, tick=tick)
+        team_tree = self.policies._tree[self.team]
+        state = jax.tree_util.tree_unflatten(
+            team_tree, [rest[f"state.{self.team}.{k}"] for k in range(team_tree.num_leaves)]
+        )
+        p = self._players
+        positions = core["positions"]
+        mine = self._renew(mine, core["respawns"][p], positions[p])
+        orders = jax.vmap(_order_of)(state.order)
+        orders, queue = jax.vmap(delayed_order)(mine["queue"], orders)
+        motors: MotorState = mine["motor"]._replace(position=positions[p])
+        ammo = core["ammo_estimate"][p] if "ammo_estimate" in core else jnp.zeros(p.shape[0], jnp.float32)
+        now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
+        ready = jnp.ones(p.shape[0], jnp.bool_) if motors.weapon_ready_at is None else motors.weapon_ready_at <= now
+        centers = batch._centers
+        ids = self.policies._ids
+        thrown = (ids[None, :] == orders.throw_area[:, None]) & (orders.throw_area[:, None] >= 0)
+        throw_point = jnp.where(thrown.any(axis=-1)[:, None], centers[jnp.argmax(thrown, axis=-1)], positions[p])
+        inputs = Level0Input(
+            position=positions[p],
+            view=jnp.stack([motors.yaw, motors.pitch], axis=-1),
+            velocity=mine["velocity"],
+            crouched=core["crouched"][p],
+            ammo_estimate=ammo,
+            reloading=core["reloading"][p],
+            weapon_ready=ready,
+            rays=own_rays(self.field, positions[p], motors.yaw, self.rays),
+            now=jnp.broadcast_to(now, (p.shape[0],)),
+            sprint_time=motors.sprint_time,
+            round_by_round=core["round_by_round"][p],
+            throw_point=throw_point.astype(jnp.float32),
+        )
+        intents, carry = jax.vmap(self.level0)(mine["carry"], inputs, orders)
+        intents = self._taught(intents)
+        match = (ids[None, :] == intents.move_to[:, None]) & (intents.move_to[:, None] >= 0)
+        where = jnp.argmax(match, axis=-1)
+        has_walk = match.any(axis=-1)
+        walk_to = centers[where]
+        present = core["alive"] & ~core["round_over"]
+        keys = jax.random.split(key, p.shape[0])
+        wall = self._wall_ahead(motors)
+        moved = jax.vmap(lambda m, i, w, h, k, a: motor_step(m, i, now, TICK, positions, present, w, h, k, a))(
+            motors, intents, walk_to, has_walk, keys, wall
+        )
+        live = present[p]
+        target = jnp.where(live[:, None], moved.position, positions[p])
+        crouched = _crouched(moved, intents)
+        new_position = self._hull_move(batch, positions[p], target, crouched)
+        moved = moved._replace(position=new_position)
+        # A lowered weapon fires no round, as in level 0's own environment.
+        lowered = jnp.zeros(p.shape[0], jnp.bool_)
+        if moved.weapon_ready_at is not None:
+            lowered = moved.weapon_ready_at > now + jnp.float32(TICK)
+        hold = jnp.zeros(core["alive"].shape, jnp.bool_).at[p].set(~intents.fire | lowered)
+        shot, head = jax.vmap(leaned_points)(moved)
+        head_from = positions.at[p].set(head)
+        view = core["view"].at[p].set(jnp.stack([moved.yaw, moved.pitch], axis=-1))
+        core = {
+            **core,
+            "positions": positions.at[p].set(new_position),
+            "shot_from": positions.at[p].set(shot),
+            "fire_hold": hold,
+            "view": view,
+            "crouched": core["crouched"].at[p].set(crouched & live),
+            "sight_hidden": self._hidden(batch, core, head_from, moved),
+        }
+        core, rest = self._requests(core, rest, intents, live, tick)
+        velocity = jnp.where(live[:, None], (new_position - positions[p]) / TICK, 0.0)
+        tree = {"motor": moved, "carry": carry, "queue": queue, "velocity": velocity, "respawns": core["respawns"][p]}
+        leaves = jax.tree_util.tree_leaves(tree)
+        out = {**rest, **dict(zip(names, leaves, strict=True))}
+        return core, out
+
+    def _hull_move(self, batch: JaxBatch, start: Any, target: Any, crouched: Any) -> Any:
+        """Where each learner ends up moving from `start` toward `target`."""
+        if self.field is None:
+            # No collision mesh: the bot stays on the nav area under it.
+            xy = target[:, :2]
+            area = batch.area_at(target)
+            rect = batch._rects[area]
+            xy = jnp.clip(xy, rect[:, :2], rect[:, 2:])
+            return jnp.concatenate([xy, batch._height_at(area, xy)[:, None]], axis=-1)
+        # The hull moves against the collision mesh, as in level 0's own environment: it stops at a wall, climbs at
+        # most a stair step and falls down a drop.
+        grid = (jnp.asarray(self.field.floors), jnp.asarray(self.field.free), jnp.asarray(self.field.origin))
+        height = jnp.where(crouched, STANCE_HEIGHTS[1], STANCE_HEIGHTS[0])
+        return jax.vmap(lambda a, b, h: hull_move_substeps(grid, a, b, h))(start, target, height)
+
+    def _hidden(self, batch: JaxBatch, core: State, head_from: Any, moved: MotorState) -> Any:
+        """A x A: the pairs of a learner and an enemy that a wall of the hull field hides from each other, because
+        the line from the enemy's eye to the learner's head is not clear. Nothing is hidden without a hull field."""
+        count = core["alive"].shape[0]
+        hidden = jnp.zeros((count, count), jnp.bool_)
+        if self.field is None:
+            return hidden
+        p = self._players
+        grid = (jnp.asarray(self.field.floors), jnp.asarray(self.field.free), jnp.asarray(self.field.origin))
+        up = jnp.array([0.0, 0.0, 1.0], jnp.float32)
+        eyes = core["positions"] + up * jnp.float32(STAND_EYE_HEIGHT)
+        heads = head_from[p] + up * jax.vmap(eye_height)(moved)[:, None]
+        clear = jax.vmap(lambda head: jax.vmap(lambda eye: hull_sight(grid, eye, head))(eyes))(heads)
+        blocked = ~clear & batch._enemies[p]
+        hidden = hidden.at[p].set(blocked)
+        return hidden | hidden.T
+
+    def _taught(self, intents: IntentArrays) -> IntentArrays:
+        """Level 0's intents with what its switches leave out taken out, as its own environment does: no lean
+        without the lean switch (an intent with no lean asks for none with it), and no slide without `slides`."""
+        if not self.switches.lean:
+            intents = intents._replace(lean=None)
+        elif intents.lean is None:
+            intents = intents._replace(lean=jnp.zeros(intents.fire.shape, jnp.int32))
+        slides = jnp.bool_(self.slides)
+        return intents._replace(
+            slide=intents.slide & slides, slide_off=jnp.broadcast_to(~slides, jnp.shape(intents.slide))
+        )
+
+    def _wall_ahead(self, motors: MotorState) -> Any:
+        """Whether a wall of the hull field is within the weapon's reach of each learner's eye along its view
+        (False without the weapon-lowering switch or a hull field)."""
+        count = motors.yaw.shape[0]
+        if motors.weapon_ready_at is None or self.field is None:
+            return jnp.zeros(count, jnp.bool_)
+        grid = (jnp.asarray(self.field.floors), jnp.asarray(self.field.free), jnp.asarray(self.field.origin))
+        reach = jnp.float32(self.switches.weapon_reach + WEAPON_HALF_WIDTH)
+
+        def ahead(motor: MotorState) -> Any:
+            yaw, pitch = jnp.radians(motor.yaw), jnp.radians(motor.pitch)
+            direction = jnp.stack([jnp.cos(pitch) * jnp.cos(yaw), jnp.cos(pitch) * jnp.sin(yaw), jnp.sin(pitch)])
+            eye = motor.position + jnp.array([0.0, 0.0, 1.0]) * eye_height(motor)
+            return ~hull_sight(grid, eye, eye + direction * reach)
+
+        return jax.vmap(ahead)(motors)
+
+    def _renew(self, mine: dict[str, Any], respawns: Any, positions: Any) -> dict[str, Any]:
+        """A bot that came back to life starts over: a fresh motor where it stands, no memory, no order on its
+        way. The batch's respawn count shows it, also when the bot died and came back within one tick."""
+        back = respawns != mine["respawns"]
+        motor0, carry0, queue0 = self._fresh
+        motor0 = motor0._replace(position=positions)
+
+        def renew(fresh: Any, old: Any) -> Any:
+            fresh = jnp.reshape(jnp.asarray(fresh), old.shape)
+            return jnp.where(jnp.reshape(back, (-1,) + (1,) * (old.ndim - 1)), fresh, old)
+
+        return {
+            **mine,
+            "motor": jax.tree.map(renew, motor0, mine["motor"]),
+            "carry": jax.tree.map(renew, carry0, mine["carry"]),
+            "queue": jax.tree.map(renew, queue0, mine["queue"]),
+        }
+
+    def _requests(self, core: State, own: State, intents: IntentArrays, live: Any, tick: Any) -> tuple[State, State]:
+        """The learners' reload, throw and aim requests and their team orders, from what level 0 carries out
+        (after the latency and the conflict rules), never from level 1's order itself. A request is made at a
+        decision step, as the policies make theirs."""
+        p, team = self._players, self.team
+        orders = command(intents._replace(move_to=jnp.full_like(intents.move_to, -1)), requests=True)
+        decide = tick % self.policies._every == 0
+        reload = orders.reload & live
+        kind = jnp.where(live, orders.throw_kind, -1).astype(jnp.int32)
+        area = jnp.where(live, orders.throw_area, -1).astype(jnp.int32)
+        core = {
+            **core,
+            "reload_request": core["reload_request"].at[p].set(decide & reload),
+            "auto_reload": core["auto_reload"].at[p].set(False),
+            "throw_request_kind": core["throw_request_kind"].at[p].set(jnp.where(decide, kind, -1)),
+            "throw_request_area": core["throw_request_area"].at[p].set(jnp.where(decide, area, -1)),
+        }
+        if "aim_request" in core and orders.aim_group is not None:
+            aim = jnp.where(decide, orders.aim_group.astype(jnp.int32), core["aim_request"][p])
+            core["aim_request"] = core["aim_request"].at[p].set(aim)
+        own = dict(own)
+        for field in TeamOrders._fields:
+            value = getattr(orders, field)
+            if value is not None and f"{field}.{team}" in own:
+                own[f"{field}.{team}"] = value.astype(own[f"{field}.{team}"].dtype)
+        return core, own
+
+
+def _crouched(moved: MotorState, intents: IntentArrays) -> Any:
+    """Whether each bot is crouched: the motor's stance, so a crouch takes its seconds and a slide counts (the eye
+    is low); without an eye state (the crouch switch off) the intent's."""
+    if moved.eye is None:
+        return intents.crouch
+    return moved.eye < jnp.float32((STAND_EYE_HEIGHT + CROUCH_EYE_HEIGHT) / 2)
+
+
+def _stack(tree: Any, rounds: int, players: int) -> Any:
+    """`tree` (one bot's) repeated for every player of every round, as NumPy arrays."""
+    return jax.tree.map(lambda leaf: np.broadcast_to(np.asarray(leaf), (rounds, players, *np.shape(leaf))).copy(), tree)
+
+
+__all__ = [
+    "LEARNED_ACTION",
+    "Level0",
+    "Level0Carry",
+    "Level0Hook",
+    "Level0Input",
+    "Level0Switches",
+    "delayed_order",
+    "frozen_level0",
+    "latency_steps",
+    "learned_carry",
+    "learned_level0",
+    "level0_carry",
+    "level0_features",
+    "order_queue",
+    "own_rays",
+    "scripted_level0",
+    "under_order_rules",
+]

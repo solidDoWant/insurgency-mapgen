@@ -203,3 +203,15 @@ def test_a_checkpoint_without_the_order_input_is_refused(tmp_path: Path) -> None
     spec = _checkpoint(tmp_path, config=CONFIG.model_copy(update={"orders": False}))
     with pytest.raises(Level0PinError, match=r"without orders.*retrain|retrain.*without orders|train the level-0"):
         pin_level0(spec, examiner=_no_exams)
+
+
+def test_a_refused_run_records_the_refusal_in_run_json_and_still_raises(tmp_path: Path) -> None:
+    from mapgen.sim.level1run import _check_level0  # noqa: PLC0415
+
+    spec = _checkpoint(tmp_path / "ckpt", lambda d: d["layout"]["action_heads"].update(move=99))
+    run = tmp_path / "run"
+    run.mkdir()
+    with pytest.raises(Level0PinError, match="action_heads"):
+        _check_level0(run, {"level0": {"path": str(spec.path), "sha256": spec.sha256}})
+    recorded = json.loads((run / "run.json").read_text())["level0"]
+    assert (recorded["check"], recorded["fields"]) == ("retrain", ["action_heads"])
