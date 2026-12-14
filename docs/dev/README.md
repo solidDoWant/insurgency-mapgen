@@ -60,7 +60,7 @@ Both cores keep a health value for each agent (`health`, rounds × agents, from 
 - A throw goes only where the throw table reaches. The grenade goes off at the centre of the target area after the theater fuse.
 - A blast damages each living agent in an area that the blast table reaches. The damage falls off in a straight line from `detonatedamage` at the centre to 0 at the radius. The hook takes the damage from the agent's health, and the agent dies when its health falls to 0.
 - A smoke cloud blocks the line between the eyes of two agents for `smoke_seconds`, from the tick after it goes off.
-- A launcher hits the target area when the area of the agent sees it within `launcher_range`. A hit on an area of the active cache destroys the cache.
+- A launcher fires a round at a target area within `launcher_range`. The round flies tick by tick (`mapgen.sim.launcher_flight`, described in [sim-core.md](sim-core.md#launcher-flight)). It goes off where it lands or hits a wall. A round that lands on an area of the active cache destroys the cache.
 
 The theater holds no smoke duration, no smoke radius and no launcher range. They are parameters. `smoke_seconds` is 18 by default, the value of the `gg2_bot_smoke_suppress` plugin, not a value from the game. `smoke_radius` is 256 units by default, an estimate. `launcher_range` is 4096 units by default, the sight range of the simulator.
 

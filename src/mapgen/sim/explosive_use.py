@@ -23,12 +23,15 @@ Rules, for each command at its tick (ticks count from 1, as `Batch.tick` does):
 * A throw needs the throw table (`mapgen.sim.explosives.ExplosiveTables.throw`) to reach the target area
   from the agent's area. A throw the table refuses is not made and costs nothing. A thrown grenade goes off
   at the centre of the target area after its fuse (the theater's ``fusetime``, in whole ticks).
-* A launcher always fires and costs one round. It hits the target area at once when the agent's area sees
-  that area (the map's ray matrix) and the target centre is within `launcher_range` of the agent; otherwise
-  it hits nothing. An attacker's hit on an area of the active cache destroys the cache: the checkpoint rules
-  of each core read the hit area (``cache_hit``) in the same tick, so the hook goes before them in the hook
-  list. The cache belongs to the defending side (the teams other than `SimMap.attacking_team`), so a
-  defender's hit leaves it standing, and so does every hit on a map with no attacking team.
+* A launcher shot costs one round. It fires at a target whose centre is within `launcher_range` of the
+  agent; beyond it, the round is spent and hits nothing. The round flies (`mapgen.sim.launcher_flight`): it
+  stops at a wall or where it lands, and an armed round blasts there; a dud only hurts a player it hits. An
+  attacker's round that stops on an area of the active cache destroys the cache: the checkpoint rules of each
+  core read the area (``cache_hit``) in the tick the round stops, so the hook goes before them in the hook
+  list. `launcher_spread` (degrees by stance) has no default and is needed with launchers on. One round flies
+  per round per tick (`defer_launches`): a second launcher command due in the same tick moves to the next. The cache
+  belongs to the defending side (the teams other than `SimMap.attacking_team`), so a defender's hit leaves it
+  standing, and so does every hit on a map with no attacking team.
 * A blast (a frag, or a launcher hit) damages each living agent in an area that the blast table of its radius
   reaches from the blast's area. The damage at the agent falls off linearly from the full ``detonatedamage``
   at the centre to 0 at ``detonatedamageradius`` (the Source engine's radius damage). It is taken from the
@@ -59,12 +62,24 @@ from typing import TYPE_CHECKING, Any, Final
 
 import numpy as np
 
-from mapgen.sim import turning
+from mapgen.sim import limits, settings, turning
 from mapgen.sim.core import TICK, SimCoreError
 from mapgen.sim.explosives import ExplosiveTables, Fact, explosive_facts
 from mapgen.sim.fire import FireValues, area_damage_facts
 from mapgen.sim.fire import fire_values as fire_values_of
 from mapgen.sim.flash import flash_peaks
+from mapgen.sim.launcher_flight import (
+    DIRECT_HIT_HEIGHT,
+    DIRECT_HIT_RADIUS,
+    area_grid,
+    flight_times,
+    fly,
+    impact_damage,
+    round_values,
+    spread_degrees,
+    turned,
+)
+from mapgen.sim.limits import AIM_ERROR_DEG
 from mapgen.sim.map import MAX_RANGE
 
 if TYPE_CHECKING:
@@ -245,11 +260,52 @@ def flash_blinds(xp: Any, eyes: Any, yaw: Any, centre: Any, sees: Any, *, tick: 
     )
 
 
+def _spread_at(xp: Any, spread: float, distance: Any) -> Any:
+    if xp is np:
+        return limits.aim_spread_at(spread, float(distance))
+    from mapgen.sim.jaxmotor import aim_spread_at  # noqa: PLC0415
+
+    return aim_spread_at(spread, distance)
+
+
+def _pitch_at(xp: Any, spread: float, distance: Any) -> Any:
+    if xp is np:
+        return limits.aim_pitch_at(spread, float(distance))
+    from mapgen.sim.jaxmotor import aim_pitch_at  # noqa: PLC0415
+
+    return aim_pitch_at(spread, distance)
+
+
+def _aim_error(xp: Any, draw: Any, scale: Any) -> Any:
+    """The aim error in degrees of a standard draw: clipped as `mapgen.sim.jaxmotor.aim_error` clips it."""
+    if xp is np:
+        error = draw * scale
+        return (
+            float(np.clip(error, -limits.AIM_MAX_ERROR_DEG, limits.AIM_MAX_ERROR_DEG)) if settings.HUMAN_AIM else error
+        )
+    from mapgen.sim.jaxmotor import aim_error  # noqa: PLC0415
+
+    return aim_error(draw, scale)
+
+
+def defer_launches(command_tick: Any, waiting: Any, kind: Any, tick: Any) -> Any:
+    """One launcher round flies per round per tick: of the launcher commands due at `tick` and still waiting, the
+    first slot keeps its tick and the others move to the next tick. Returns the new command ticks (and, on the
+    NumPy core, sets them in place)."""
+    due = waiting & (kind == LAUNCHER) & (command_tick == tick)
+    first = due & (np.cumsum(due) == 1) if isinstance(due, np.ndarray) else due & (due.cumsum() == 1)
+    later = due & ~first
+    if isinstance(command_tick, np.ndarray):
+        command_tick[later] += 1
+        return command_tick
+    return command_tick + later.astype(command_tick.dtype)
+
+
 class ExplosiveSettings:
     """What both cores' hooks take. `counts` gives each agent its count of each kind (a mapping from kind to
     count; a missing kind is 0)."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0912
         self,
         tables: ExplosiveTables,
         counts: Sequence[Mapping[str, int]],
@@ -263,6 +319,8 @@ class ExplosiveSettings:
         launcher_range: float = DEFAULT_LAUNCHER_RANGE,
         fuse_from_pin: Sequence[bool] = (True, True, False, True),
         fire_values: FireValues | Mapping[str, FireValues] | None = None,
+        launcher_spread: Mapping[str, float] | None = None,
+        aim_spread: float | Sequence[float] = AIM_ERROR_DEG,
     ) -> None:
         self.features = ExplosiveFeatures() if features is None else features
         self.kinds = self.features.kinds()
@@ -279,6 +337,19 @@ class ExplosiveSettings:
         self.smoke_seconds, self.smoke_radius, self.launcher_range = smoke_seconds, smoke_radius, launcher_range
         definitions = {**DEFAULT_DEFINITIONS, **definitions}
         fact = [known[definitions[kind]] for kind in self.kinds]
+        # A launcher round flies (`mapgen.sim.launcher_flight`): its values come from the launcher table, and the
+        # launcher's own spread has no default, since the game's spread is not measured yet.
+        # The shooter's aim error knob (degrees), one per agent (`mapgen.sim.jaxmotor.Level0Knobs.aim_spread`).
+        spreads = [aim_spread] * len(counts) if isinstance(aim_spread, int | float) else list(aim_spread)
+        if len(spreads) != len(counts):
+            raise SimCoreError(f"aim_spread gives {len(spreads)} agents, the counts {len(counts)}")
+        self.aim_spread = tuple(float(v) for v in spreads)
+        self.launcher_spread = (0.0, 0.0, 0.0)
+        self.round = round_values(definitions["launcher"]) if self.features.launcher else None
+        if self.features.launcher:
+            if launcher_spread is None:
+                raise SimCoreError("launchers need a launcher_spread (degrees: stand, move, aimed)")
+            self.launcher_spread = spread_degrees(launcher_spread)
         self.fuse_from_pin = (*(bool(v) for v in fuse_from_pin), *([True, True] if self.features.fire else []))
         # The values of each fire kind: one `FireValues` given applies to both kinds, none is read from the theater.
         self.fire_values: dict[str, FireValues] = {}
@@ -342,7 +413,52 @@ class ExplosiveSettings:
             agents, len(self.kinds)
         )
         table["count"] = np.tile(counts, (rounds, 1, 1))
+        if self.features.launcher:
+            # Where each launcher round stops, whether it was armed there, and its speed there.
+            table["launch_point"] = np.zeros((rounds, width, 3), dtype=np.float32)
+            table["launch_armed"] = np.zeros((rounds, width), dtype=bool)
+            table["launch_speed"] = np.zeros((rounds, width), dtype=np.float32)
+            table["last_position"] = np.full((rounds, agents, 3), np.nan, dtype=np.float64)
         return table
+
+    def flight_values(self) -> tuple[float, float, float, float, float]:
+        """The launcher round's (start speed, acceleration, top speed, gravity, arm delay)."""
+        assert self.round is not None
+        r = self.round
+        return (r.start_speed, r.acceleration, r.top_speed, r.gravity, r.arm_delay)
+
+    def launch(  # noqa: PLR0917
+        self,
+        xp: Any,
+        position: Any,
+        moving: Any,
+        aim_point: Any,
+        aim_spread: Any,
+        draws: Any,
+        launch_area: Any,
+        geometry: tuple[Any, Any, Any, Any, Any],
+    ) -> tuple[Any, Any, Any, Any, Any]:
+        """Fire a launcher round from a player at `position` (feet) at `aim_point`, with the aim error knob
+        `aim_spread` (degrees): the stop tick of its flight, point, area, armed flag and speed
+        (`mapgen.sim.launcher_flight.fly`). `draws` holds four standard draws:
+        the shooter's aim error in yaw and pitch (`aim_noise` on the JAX core) and the launcher spread in yaw and
+        pitch (normal). `geometry` is (area rectangles, corner heights, sight matrix, flight times, area grid)."""
+        rects, heights, sight, times, grid = geometry
+        eye = position + xp.asarray([0.0, 0.0, EYE_HEIGHT], dtype=position.dtype)
+        line = aim_point - eye
+        distance = xp.maximum(xp.linalg.norm(line), 1.0)
+        # The shooter holds over for the round's drop on the way (its leaf sight): the drop at the start speed.
+        values = xp.asarray(self.flight_values(), dtype=times.dtype)
+        held = distance / values[0]
+        line = line + xp.asarray([0.0, 0.0, 1.0], dtype=times.dtype) * (0.5 * values[3] * held**2)
+        direction = line / xp.linalg.norm(line)
+        yaw_scale = _spread_at(xp, aim_spread, distance)
+        pitch_scale = _pitch_at(xp, aim_spread, distance)
+        spread = xp.where(moving, self.launcher_spread[1], self.launcher_spread[0])
+        yaw = _aim_error(xp, draws[0], yaw_scale) + draws[2] * spread
+        pitch = _aim_error(xp, draws[1], pitch_scale) + draws[3] * spread
+        turned_line = turned(xp, direction, xp.radians(yaw), xp.radians(pitch))
+        return fly(xp, eye, turned_line, values, launch_area, rects, heights, sight, times, grid)
 
     def blast_matrices(self, areas: int) -> np.ndarray[Any, np.dtype[np.bool_]]:
         """K x N x N: whether a blast of each kind's radius in area i reaches area j (none for smoke). A fire kind
@@ -386,6 +502,8 @@ class Explosives(ExplosiveSettings):
         self._vis = np.unpackbits(packed, axis=1, count=n).astype(bool)
         self._centers = g.centers
         self._attacks = batch.team == batch.sim_map.attacking_team
+        self._flight = (g.rects, g.heights, self._vis, np.asarray(flight_times()), area_grid(g.rects))
+        self._seed = batch.seed
         width = self.state["command_tick"].shape[1]
         if self.features.smoke:
             batch.smoke = (
@@ -423,8 +541,12 @@ class Explosives(ExplosiveSettings):
         if self.features.launcher:
             batch.cache_hit = np.full(len(live), -1, dtype=np.int64)
         for r in np.flatnonzero(live):
+            if self.features.launcher:
+                defer_launches(s["command_tick"][r], s["command_state"][r] == WAITING, s["command_kind"][r], tick)
             for i in range(s["command_tick"].shape[1]):
                 self._command(batch, int(r), i, tick)
+        if self.features.launcher:
+            s["last_position"] = np.array(batch.positions, dtype=np.float64)
 
     def _turn_view(self, batch: Batch, r: int, sight: Bools, tick: int) -> None:
         s = self.state
@@ -452,6 +574,42 @@ class Explosives(ExplosiveSettings):
             max_turn=np.radians(turning.turn_limit("stand").yaw) * TICK,
         )
 
+    def _fire(self, batch: Batch, r: int, i: int, tick: int, agent: int, area: int, target: int) -> tuple[int, int]:  # noqa: PLR0917
+        """Fly the launcher round of command `i`; returns the ticks until it stops and the area it stops in."""
+        s = self.state
+        rng = np.random.default_rng([self._seed, r, tick, i])
+        aim = rng.standard_t(limits.AIM_TAIL_DF, 2) if settings.HUMAN_AIM else rng.normal(size=2)
+        draws = np.concatenate([aim, rng.normal(size=2)])
+        position = np.asarray(batch.positions[r, agent], dtype=np.float64)
+        last = s["last_position"][r, agent]
+        moving = bool(np.isfinite(last).all() and np.linalg.norm(position - last) > 0)
+        stop, point, where, armed, speed = self.launch(
+            np, position, moving, self._centers[target], self.aim_spread[agent], draws, area, self._flight
+        )
+        s["launch_point"][r, i] = point
+        s["launch_armed"][r, i] = bool(armed)
+        s["launch_speed"][r, i] = float(speed)
+        s["command_target"][r, i] = int(where)
+        return int(stop), int(where)
+
+    def _dud(self, batch: Batch, r: int, i: int, point: Any) -> None:
+        """A round that stops before it is armed: no blast, and its impact damage to a player it hits."""
+        assert self.round is not None
+        gap = batch.positions[r] - point
+        hit = (
+            (np.linalg.norm(gap[:, :2], axis=-1) <= DIRECT_HIT_RADIUS)
+            & (gap[:, 2] <= 0)
+            & (gap[:, 2] >= -DIRECT_HIT_HEIGHT)
+            & batch.alive[r]
+        )
+        damage = float(
+            impact_damage(np, self.state["launch_speed"][r, i], self.round.impact_speeds, self.round.impact_damage)
+        )
+        batch.health[r] = np.where(hit, np.maximum(batch.health[r] - damage, 0.0), batch.health[r])
+        killed = hit & (batch.health[r] <= 0.0)
+        self.state["blast_kills"][r] += int(killed.sum())
+        batch.alive[r] &= ~killed
+
     def _command(self, batch: Batch, r: int, i: int, tick: int) -> None:
         s = self.state
         kind, agent, target = (int(s[k][r, i]) for k in ("command_kind", "command_agent", "command_target"))
@@ -459,18 +617,26 @@ class Explosives(ExplosiveSettings):
         if s["command_tick"][r, i] == tick and s["command_state"][r, i] == WAITING:
             usable = self.features.enabled()[kind] and batch.alive[r, agent] and s["count"][r, agent, kind] > 0
             used = usable and (kind == LAUNCHER or bool(self._throw[area, target]))
+            # A launcher fires only at a target within its range; the round then flies and stops where it hits.
             lands = kind != LAUNCHER or (
-                bool(self._vis[area, target])
-                and float(np.linalg.norm(self._centers[target] - batch.positions[r, agent])) <= self.launcher_range
+                float(np.linalg.norm(self._centers[target] - batch.positions[r, agent])) <= self.launcher_range
             )
             if used:
                 s["count"][r, agent, kind] -= 1
+            fuse = ticks(self.fuse[kind])
+            if used and lands and kind == LAUNCHER:
+                fuse, target = self._fire(batch, r, i, tick, agent, area, target)
             s["command_state"][r, i] = PENDING if used and lands else NOTHING
-            s["blast_tick"][r, i] = tick + ticks(self.fuse[kind]) if used and lands else -1
+            s["blast_tick"][r, i] = tick + fuse if used and lands else -1
         if s["command_state"][r, i] != PENDING or s["blast_tick"][r, i] != tick:
             return
         s["command_state"][r, i] = GONE_OFF
         centre = self._centers[target]
+        if kind == LAUNCHER:
+            centre = s["launch_point"][r, i].astype(np.float64)
+            if not s["launch_armed"][r, i]:
+                self._dud(batch, r, i, centre)
+                return
         if kind == SMOKE:
             if batch.smoke is not None:
                 batch.smoke[0][r, i] = centre + np.array([0.0, 0.0, EYE_HEIGHT])
@@ -496,6 +662,7 @@ class Explosives(ExplosiveSettings):
             return
         distance = np.linalg.norm(batch.positions[r] - centre, axis=-1)
         strength = np.maximum(self.damage[kind] * (1.0 - distance / self.radius[kind]), 0.0)
+
         struck = self._blast[kind, target][batch.area_index[r]] & batch.alive[r]
         batch.health[r] = np.where(struck, np.maximum(batch.health[r] - strength, 0.0), batch.health[r])
         killed = struck & (batch.health[r] <= 0.0)

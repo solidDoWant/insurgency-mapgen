@@ -200,6 +200,7 @@ def explosive_cost(
     """Rounds per minute of the JAX core without and with explosives, and the share of speed they cost."""
     from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules  # noqa: PLC0415
     from mapgen.sim.jaxexplosives import JaxExplosives  # noqa: PLC0415
+    from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD  # noqa: PLC0415
 
     sim = scenario.sim_map
     agents = [AgentSpec(t, ((s,),)) for t, s in zip(scenario.teams, scenario.spawns, strict=True)]
@@ -211,7 +212,9 @@ def explosive_cost(
     def play(first: int, explosives: bool) -> None:
         hooks: list[Any] = [JaxCheckpointRules(sim, scenario.settings)]
         if explosives:
-            hooks.insert(0, JaxExplosives(tables, counts, commands, features=on))
+            hooks.insert(
+                0, JaxExplosives(tables, counts, commands, features=on, launcher_spread=INTERIM_LAUNCHER_SPREAD)
+            )
         batch = JaxBatch(
             sim, agents, seed=seed, rounds=batch_size, time_limit=scenario.time_limit, hooks=hooks,
             ends_on_arrival=False, first_round=first,

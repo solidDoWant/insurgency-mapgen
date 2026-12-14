@@ -88,6 +88,7 @@ from mapgen.sim.jaxskills import (
     skills,
 )
 from mapgen.sim.kits import attacker_weapons, kit_guns
+from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD
 from mapgen.sim.level0env import MIN_START_SEPARATION
 from mapgen.sim.level1own import LEVEL0_OWN_FIELDS, OwnLevel0, OwnTrack
 from mapgen.sim.limits import SHARE_DELAY
@@ -824,6 +825,8 @@ class Level1Env:
         self._flame_memory: dict[int, tuple[Any, Any]] = {}
         if config.fire_rows and not features.explosives.fire:
             raise Level1EnvError("the fire rows need the fire switch of the explosives")
+        # An exam passes the episode it wants; training lets the seed draw one.
+        self.episode = episode or sample_episode(config, seed, len(agents))
         if throws and explosive_tables is not None:
             kit = dict(config.kit)
             commands: list[ExplosiveCommand] = []
@@ -844,10 +847,10 @@ class Level1Env:
                 record_victims=True,
                 record_damage=record_blast_damage,
                 view_turns=config.position_noise is not None,
+                launcher_spread=INTERIM_LAUNCHER_SPREAD if self.explosives.launcher else None,
+                aim_spread=[k.aim_spread for k in self.episode.knobs[: len(agents)]],
             )
             hooks.append(self._explosives)
-        # An exam passes the episode it wants; training lets the seed draw one.
-        self.episode = episode or sample_episode(config, seed, len(agents))
         weapons = attacker_weapons(len(agents))
         guns = kit_guns(weapons, weapon_spread=config.weapon_spread) if config.combat else None
         self._kits = (

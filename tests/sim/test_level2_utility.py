@@ -12,7 +12,7 @@ import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives
-from mapgen.sim.explosive_use import FRAG, KINDS, SMOKE, ExplosiveFeatures
+from mapgen.sim.explosive_use import FRAG, KINDS, LAUNCHER, SMOKE, ExplosiveFeatures
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.level2env import (
@@ -149,3 +149,17 @@ def test_one_utility_order_makes_each_member_throw_once_at_the_area() -> None:
     assert (np.asarray(env.standing_orders().utility) == UTILITY_NONE).all()
     _play_a_decision(env)
     assert (np.asarray(env.batch.hook_state[1]["command_state"]) > 0).sum() == thrown.sum()
+
+
+def test_a_launcher_order_in_a_stage_with_launchers_fires_a_round_that_flies() -> None:
+    env = _env(ExplosiveFeatures(frag=True, smoke=True, launcher=True), kit=(("launcher", 1),))
+    area = _reachable_area(env)
+    env.set_orders(_utility_orders(env, LAUNCHER + 1, area))
+    for _ in range(4):
+        _play_a_decision(env)
+    own = env.batch.hook_state[1]
+    fired = (np.asarray(own["command_state"]) > 0) & (np.asarray(own["command_kind"]) == LAUNCHER)
+    assert fired.any()
+    assert (_count(env, LAUNCHER)[fired.any(axis=1)] == 0).any()
+    # A flown round has a stop point off the origin.
+    assert (np.abs(np.asarray(own["launch_point"])[fired]).sum(axis=-1) > 0).all()

@@ -1,0 +1,276 @@
+"""Launcher rounds in flight on both cores: walls, spread, arming and where a round lands."""
+
+from __future__ import annotations
+
+import copy
+from typing import Any
+
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.sim.core import AgentSpec
+from mapgen.sim.explosive_use import ExplosiveCommand
+from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
+from mapgen.sim.launcher_flight import area_grid, flight_times, fly, round_values
+from mapgen.sim.launchers import LauncherTableError, load_table
+from mapgen.sim.settings import ROUND_SERVER
+from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
+from tests.sim.support import BACKENDS, checkpoint_rules, new_batch
+from tests.sim.test_explosive_use import ALL_ON, _batch, _cache_map, _hook, _own, _tables
+from tests.sim.test_health import _watch
+
+GRENADE = {"frag": "grenade_m67", "smoke": "grenade_m18", "launcher": "grenade_m203_he"}
+ROCKET = {"frag": "grenade_m67", "smoke": "grenade_m18", "launcher": "rocket_rpg7"}
+
+
+def _fired(
+    backend: str, target: int, *, sight: int = 10, places: tuple[int, int] = (1, 10), rocket: bool = False
+) -> tuple[Any, Any]:
+    """Agent 0 fires one round at `target` at tick 2; the batch after 20 ticks."""
+    batch, hook = _batch(
+        backend,
+        corridor_map(sight=sight),
+        places,
+        [{"launcher": 1}, {}],
+        [ExplosiveCommand(0, 2, 0, "launcher", target)],
+        features=ALL_ON,
+        definitions=ROCKET if rocket else GRENADE,
+    )
+    for _ in range(20):
+        batch.step()
+    return batch, hook
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_round_stops_at_the_wall_short_of_a_target_out_of_sight(backend: str) -> None:
+    # Area 1 sees only up to area 4: the round aimed at area 6 stops in area 4, the last area it was seen in.
+    batch, hook = _fired(backend, 6, sight=3)
+    own = _own(backend, batch, hook)
+    assert int(own["command_target"][0]) == 3
+    assert 300.0 <= float(own["launch_point"][0][0]) <= 400.0
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_round_in_sight_lands_in_the_area_it_was_aimed_at(backend: str) -> None:
+    batch, hook = _fired(backend, 6)
+    own = _own(backend, batch, hook)
+    assert int(own["command_target"][0]) == 5
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_round_that_lands_before_it_is_armed_makes_no_blast(backend: str) -> None:
+    # Area 3 is 200 units away, inside the 40 mm round's 360 units of arming: a dud. The defender one area past
+    # where it lands would take a blast of about 140 (170 damage, 600 radius) from an armed round.
+    batch, _ = _fired(backend, 3, places=(1, 4))
+    assert float(np.asarray(batch.health)[0, 1]) == 100.0
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_an_armed_round_blasts_the_player_beside_where_it_lands(backend: str) -> None:
+    # The same layout further out: area 6 is 500 units away, past the arming distance; the defender is in area 7.
+    batch, _ = _fired(backend, 6, places=(1, 7))
+    assert not bool(np.asarray(batch.alive)[0, 1])
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_dud_hurts_the_player_it_hits_directly(backend: str) -> None:
+    # A dud at about 3000 units per second takes about 140 health on the impact curve: the defender dies.
+    batch, _ = _fired(backend, 3, places=(1, 3))
+    assert not bool(np.asarray(batch.alive)[0, 1])
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_rocket_arms_on_touch_and_blasts_inside_the_grenade_arming_distance(backend: str) -> None:
+    batch, _ = _fired(backend, 3, places=(1, 4), rocket=True)
+    assert float(np.asarray(batch.health)[0, 1]) < 100.0
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_cache_falls_only_when_the_round_lands_on_it(backend: str) -> None:
+    # A rocket starts at 200 units per second: it takes about 12 ticks to fly the 500 units to the cache.
+    sim = _cache_map()
+    agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
+    hook = _hook(
+        backend,
+        _tables(sim),
+        [{"launcher": 1}, {}],
+        [ExplosiveCommand(0, 2, 0, "launcher", 6)],
+        features=ALL_ON,
+        definitions=ROCKET,
+    )
+    rules = checkpoint_rules(backend, sim, ROUND_SERVER)
+    batch = new_batch(
+        backend, sim, agents, seed=1, rounds=1, time_limit=30.0, hooks=(hook, rules), ends_on_arrival=False
+    )
+
+    def done() -> bool:
+        stage = np.asarray(batch.hook_state[1]["stage_done"]) if backend == "jax" else batch.hooks[1].stage_done
+        return bool(np.isfinite(stage[0, 0]) and stage[0, 0] >= 0)
+
+    for _ in range(6):
+        batch.step()
+    assert not done()
+    for _ in range(14):
+        batch.step()
+    assert done()
+
+
+def _landings(
+    backend: str,
+    spread: float | dict[str, float],
+    seed: int = 1,
+    rounds: int = 16,
+    *,
+    aim_spread: tuple[float, float] = (0.0, 0.0),
+    route: tuple[int, ...] = (1,),
+    shift: tuple[float, float] = (0.0, 0.0),
+) -> np.ndarray[Any, Any]:
+    """Where agent 0's round lands in each of `rounds` rounds, fired at area 6 at tick 2 with this launcher spread
+    (one value for every stance, or degrees by stance) and these aim error knobs of the two agents."""
+    sim = corridor_map(shift=shift)
+    agents = [AgentSpec(ATTACK, (route,)), AgentSpec(DEFEND, ((10,),))]
+    stances = spread if isinstance(spread, dict) else {"stand": spread, "move": spread, "aimed": spread}
+    hook = _hook(
+        backend,
+        _tables(sim),
+        [{"launcher": 1}, {}],
+        [ExplosiveCommand(r, 2, 0, "launcher", 6) for r in range(rounds)],
+        features=ALL_ON,
+        definitions=GRENADE,
+        launcher_spread=stances,
+        aim_spread=list(aim_spread),
+    )
+    batch = new_batch(
+        backend, sim, agents, seed=seed, rounds=rounds, time_limit=30.0, hooks=(hook,), ends_on_arrival=False
+    )
+    for _ in range(10):
+        batch.step()
+    state = batch.hook_state[0] if backend == "jax" else hook.state
+    return np.asarray(state["launch_point"])[:, 0]
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_the_launcher_spread_scatters_where_rounds_land(backend: str) -> None:
+    still = _landings(backend, 0.0)
+    scattered = _landings(backend, 3.0)
+    assert np.ptp(still[:, 1]) == 0.0
+    # 3 degrees at about 500 units is about 26 units sideways: 16 rounds spread over more than 20 units.
+    assert np.ptp(scattered[:, 1]) > 20.0
+
+
+def test_launcher_landings_are_the_same_bytes_in_two_runs() -> None:
+    assert _landings("jax", 3.0).tobytes() == _landings("jax", 3.0).tobytes()
+
+
+def test_both_cores_land_an_unscattered_round_at_the_same_point() -> None:
+    np.testing.assert_allclose(_landings("numpy", 0.0), _landings("jax", 0.0), rtol=1e-6, atol=1e-4)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_shooter_with_a_wider_aim_error_scatters_more(backend: str) -> None:
+    # Only the shooter's own aim error knob counts: the other agent's knob changes nothing.
+    sloppy = _landings(backend, 0.0, aim_spread=(6.0, 0.5))
+    steady = _landings(backend, 0.0, aim_spread=(0.5, 6.0))
+    assert np.ptp(sloppy[:, 1]) > 2.0 * np.ptp(steady[:, 1]) > 0.0
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_the_move_spread_scatters_a_shooter_that_moved_and_not_one_that_stood(backend: str) -> None:
+    # The map is shifted off whole units, so a standing shooter's position is not exact in single precision.
+    spread = {"stand": 0.0, "move": 3.0, "aimed": 0.0}
+    stood = _landings(backend, spread, shift=(0.1, 0.1))
+    moved = _landings(backend, spread, route=(1, 10), shift=(0.1, 0.1))
+    assert np.ptp(stood[:, 1]) == 0.0
+    assert np.ptp(moved[:, 1]) > 20.0
+
+
+def test_a_dud_kill_is_recorded_like_a_blast_kill() -> None:
+    # The dud of the direct-hit test, on the core that records blast victims, damage and hit direction (kept
+    # with policy throws, so a policy team publishes the throw requests).
+    teams = {DEFEND: JaxTeam(_watch, lambda players: jnp.zeros(players, jnp.float32), jnp.float32(0))}
+    batch, hook = _batch(
+        "jax",
+        corridor_map(),
+        (1, 3),
+        [{"launcher": 1}, {}],
+        [ExplosiveCommand(0, 2, 0, "launcher", 3)],
+        features=ALL_ON,
+        definitions=GRENADE,
+        policy_throws=True,
+        record_victims=True,
+        record_damage=True,
+        extra=(JaxPolicies(corridor_map(), teams, [6]),),
+    )
+    # The record holds the victims of the tick just played: stop at the tick the defender dies.
+    for _ in range(20):
+        batch.step()
+        if not bool(np.asarray(batch.alive)[0, 1]):
+            break
+    own = _own("jax", batch, hook)
+    assert not bool(own["launch_armed"][0])
+    assert bool(own["command_victims"][0][1])
+    assert float(own["command_damage"][0][1]) == 100.0
+    assert int(np.asarray(batch.state["blast_hit_tick"])[0, 1]) > 0
+    np.testing.assert_allclose(np.asarray(batch.state["blast_from"])[0, 1], own["launch_point"][0])
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda row: row["projectile"].pop("gravity"), "gravity"),
+        (lambda row: row["arming"].pop("delay"), "arming delay"),
+        (lambda row: row["blast"].pop("impact_damage_by_speed"), "impact damage"),
+    ],
+)
+def test_a_launcher_row_missing_a_flight_value_is_refused(change: Any, message: str) -> None:
+    rows = copy.deepcopy(load_table())
+    for row in rows.values():
+        if row["entity"] == "grenade_m79":
+            change(row)
+    with pytest.raises(LauncherTableError, match=message):
+        round_values("grenade_m79", rows)
+
+
+def test_a_round_fired_straight_down_hits_at_its_speed_plus_its_fall() -> None:
+    # The speed along the line and the fall add up when both point down; at right angles they would not.
+    rects = np.array([[-100.0, -100.0, 100.0, 100.0]])
+    heights = np.zeros((1, 4))
+    times = np.asarray(flight_times())
+    values = np.array([3000.0, 0.0, 3000.0, 800.0, 0.0])
+    _, _, _, _, speed = fly(
+        np, np.array([0.0, 0.0, 100.0]), np.array([0.0, 0.0, -1.0]), values, 0, rects, heights,
+        np.ones((1, 1), bool), times, area_grid(rects),
+    )  # fmt: skip
+    # It lands at one of the flight's sample times t, at 3000 + 800 t; at right angles it would be about 3000.
+    assert np.isclose(float(speed), 3000.0 + 800.0 * times, rtol=0.0, atol=1e-6).any()
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_two_launcher_shots_due_in_one_tick_fly_one_tick_apart(backend: str) -> None:
+    batch, hook = _batch(
+        backend,
+        corridor_map(),
+        (1, 10),
+        [{"launcher": 2}, {}],
+        [ExplosiveCommand(0, 2, 0, "launcher", 6), ExplosiveCommand(0, 2, 0, "launcher", 6)],
+        features=ALL_ON,
+        definitions=GRENADE,
+    )
+    for _ in range(3):
+        batch.step()
+    own = _own(backend, batch, hook)
+    assert int(own["count"][0][2]) == 0
+    assert int(own["blast_tick"][1]) == int(own["blast_tick"][0]) + 1
+
+
+def test_level1_gives_each_bot_its_own_sampled_aim_knob() -> None:
+    from mapgen.sim.level1env import Level1Env  # noqa: PLC0415
+    from tests.sim.test_level1env import _config, _region_map, _tables  # noqa: PLC0415
+
+    env = Level1Env(_region_map(), _config(1, live_grenades=True), 3, explosive_tables=_tables())
+    knobs = [k.aim_spread for k in env.episode.knobs]
+    hook = env._explosives
+    assert hook is not None
+    assert hook.aim_spread == pytest.approx(knobs[: len(hook.aim_spread)])
+    assert len(set(hook.aim_spread)) > 1

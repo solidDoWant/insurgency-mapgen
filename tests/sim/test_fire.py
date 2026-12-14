@@ -13,7 +13,7 @@ from mapgen.sim.core import TICK, SimCoreError
 from mapgen.sim.explosive_use import NEAREST_ENEMY, ExplosiveCommand, ExplosiveFeatures
 from mapgen.sim.fire import AREA_DAMAGE_KEYS, SOURCES, FireValues, area_damage_facts, fire_values
 from tests.sim.jax_support import corridor_map
-from tests.sim.test_explosive_use import ALL_ON, FRAG_FUSE, _batch
+from tests.sim.test_explosive_use import ALL_ON, FRAG_FUSE, NO_SPREAD, _batch
 
 FIRE_ON = ExplosiveFeatures(frag=True, smoke=True, launcher=True, fire=True)
 # A tick of 3 health every 0.1 s (one simulation tick); the fire is 240 units wide from the start, so only the
@@ -317,7 +317,14 @@ def test_an_incendiary_thrown_at_the_nearest_enemy_does_not_follow_another_durin
 
     sim = corridor_map()
     command = ExplosiveCommand(0, 1, 0, "incendiary", NEAREST_ENEMY)
-    hook = JaxExplosives(_tables(sim), [{"incendiary": 1}, {}, {}], [command], features=FIRE_ON, fire_values=VALUES)
+    hook = JaxExplosives(
+        _tables(sim),
+        [{"incendiary": 1}, {}, {}],
+        [command],
+        features=FIRE_ON,
+        fire_values=VALUES,
+        launcher_spread=NO_SPREAD,
+    )
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((4,),)), AgentSpec(DEFEND, ((10,),))]
     batch = new_batch("jax", sim, agents, seed=1, rounds=1, time_limit=30.0, hooks=(hook,), ends_on_arrival=False)
     near_area = int(np.asarray(batch.state["area_index"])[0, 1])

@@ -21,6 +21,7 @@ from tests.sim.support import BACKENDS, checkpoint_rules, new_batch
 
 NO_WALL = CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int))
 ALL_ON = ExplosiveFeatures(frag=True, smoke=True, launcher=True)
+NO_SPREAD = {"stand": 0.0, "move": 0.0, "aimed": 0.0}
 # The stock fuse of a frag (grenade_m67) and of a smoke grenade (grenade_m18), in ticks of 0.1 s.
 FRAG_FUSE = 40
 SMOKE_FUSE = 35
@@ -33,6 +34,11 @@ def _tables(sim: SimMap) -> explosives.ExplosiveTables:
 
 
 def _hook(backend: str, *args: Any, **settings: Any) -> Any:
+    features = settings.get("features")
+    if features is not None and features.launcher:
+        settings.setdefault("launcher_spread", NO_SPREAD)
+        # No aim error of the shooter, so a round goes where it is aimed.
+        settings.setdefault("aim_spread", 0.0)
     return JaxExplosives(*args, **settings) if backend == "jax" else Explosives(*args, **settings)
 
 

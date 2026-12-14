@@ -13,6 +13,7 @@ from mapgen.sim import explosives
 from mapgen.sim.core import AgentSpec
 from mapgen.sim.explosive_use import KINDS, ExplosiveCommand, ExplosiveFeatures, Explosives, blind_strength
 from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD as NO_SPREAD
 from mapgen.sim.map import SimMap
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.support import BACKENDS, new_batch
@@ -44,7 +45,9 @@ def _blind_after(
     document."""
     tables = explosives.build_tables(sim, NO_WALL)
     counts = [{"flash": 1}] * len(agents)
-    hook: Any = (JaxExplosives if backend == "jax" else Explosives)(tables, counts, commands, features=features)
+    hook: Any = (JaxExplosives if backend == "jax" else Explosives)(
+        tables, counts, commands, features=features, launcher_spread=NO_SPREAD if features.launcher else None
+    )
     batch = new_batch(backend, sim, agents, seed=1, rounds=1, time_limit=30.0, hooks=(hook,), ends_on_arrival=False)
     for _ in range(ticks):
         batch.step()
