@@ -100,6 +100,7 @@ LEFT_OUT_BRUSH_ENTITIES = frozenset(
         "func_detail_blocker",
         "func_dustcloud",
         "func_dustmotes",
+        "func_precipitation_blocker",
         "func_illusionary",
         "func_ladder",
         "func_movelinear",
@@ -112,6 +113,7 @@ LEFT_OUT_BRUSH_ENTITIES = frozenset(
         # Blocks the movement of one team only (its team key) and no bullets or sight; walks may cross it.
         "func_teamblocker",
         "func_tracktrain",
+        "fog_volume",
         "ins_blockzone",
         "ins_spawnzone",
     }
