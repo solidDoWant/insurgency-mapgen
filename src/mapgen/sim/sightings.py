@@ -22,8 +22,8 @@ import numpy as np
 KNOWN_ENEMY_SLOTS: Final = 16
 # Seconds after the sighting at which an event leaves the tokens. A starting value.
 KNOWN_ENEMY_MAX_AGE: Final = 30.0
-# The stream of the loss draws, apart from the other draws of the level-2 environment.
-_DROP_STREAM: Final = 5
+# The stream of the loss draws, apart from the other draws of the level-2 environment (2 to 6).
+_DROP_STREAM: Final = 7
 
 
 class KnownEnemies(NamedTuple):
@@ -69,7 +69,8 @@ class SightingQueue:
             index = int(self.counts[r])
             self.counts[r] += 1
             if drop > 0.0:
-                rng = np.random.default_rng(np.random.SeedSequence([self.seed, _DROP_STREAM, self.side, int(r), index]))
+                entropy = [self.seed, _DROP_STREAM, self.side, int(r), index]
+                rng = np.random.default_rng(np.random.SeedSequence(entropy))
                 if rng.random() < drop:
                     continue
             x, y, z = (float(v) for v in enemy_positions[r, e])
