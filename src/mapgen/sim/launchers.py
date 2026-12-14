@@ -68,7 +68,10 @@ OVERRIDE_KEYS: Final = ("ammo_type_override", "explosive_override", "maxcarry_ov
 # A curve a round sets replaces the imported one whole.
 WHOLE_BLOCKS: Final = frozenset({"impactdamage"})
 LIBRARY_SHA256: Final = "5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483"
-SOURCE: Final = f"operator static read of the server library (sha256 {LIBRARY_SHA256})"
+SOURCE: Final = (
+    f"operator static read of the server library (sha256 {LIBRARY_SHA256}), "
+    "issue 3114 comment 7681618175 and issue 3121"
+)
 SV_GRAVITY: Final = 800
 GAPS: Final = {
     "switch_time": "not measured yet: seconds to switch to or from the launcher",

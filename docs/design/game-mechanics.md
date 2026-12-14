@@ -1147,15 +1147,15 @@ All numbers are in the theater explosives block, key `<entity>/<key>`. Keys: `De
 | Frag (`grenade_m67`, `grenade_f1`) | 160 | 750 | 4 | Penetration radius 40. |
 | 40 mm HE (`grenade_m203_he`) | 170 | 600 | 0 (impact) | |
 | RPG-7 (`rocket_rpg7`) | 230 | 1000 | impact | Top speed 2600. |
-| AT4 and LAW (`rocket_at4`) | 230 | 1000 | impact | Start speed 200, acceleration 400 per second squared, top speed 3500. No gravity and no arming delay: a rocket explodes on touch. |
+| AT4 (`rocket_at4`) | 230 | 1000 | impact | The LAW is not in the table: its template is base-only (`IsBase 1`) in the server's entry theater, so it is not selectable on our server. The RPG-7 and AT4 have no rocket upgrade in the loadout templates, so each carries no spare rockets. Start speed 200, acceleration 400 per second squared, top speed 3500. No gravity and no arming delay: a rocket explodes on touch. |
 | C4 and IED (`grenade_c4`, `grenade_ied`) | 380 | 1200 | 0.5 | Penetration radius 240. |
 | Flash (`grenade_m84`) | 6 | 1500 | 1.8 | Flash lasts 12 s (`DetonateFlashDuration`). |
 | Smoke (`grenade_m18`) | none | n/a | 3.5 | The theater has no cloud duration; it sets the fuse (3.5 s) and the particle system `smokegrenade`, and the cloud is that particle system (`particles/ins_smokegrenade.pcf`). The cloud is dense for about 20 s after detonation and gone by about 27 s, so about 30 s after the throw. The 40 mm smoke (`grenade_m203_smoke`; `grenade_gp25_smoke` imports it; fuse 0, detonates on impact, particle `m203_smokegrenade`) is full for 15 s and gone by 50 s. The `gg2_bot_smoke_suppress` default is 18 s (cvar `sm_bot_smoke_suppress_smoke_life`, not the game value). |
 | Molotov (`grenade_molotov`) | 100 | 240 | 0 | Fire area radius 240 to 260 (`AreaDamageMinRadius`, `AreaDamageMaxRadius`). |
 | Incendiary (`grenade_anm14`) | 100 | 240 | 1.8 | Fire area radius 120 to 160. |
 | 40 mm incendiary (`grenade_m203_incid`) | 100 | 300 | 0 | |
-| 40 mm HE from the GP-25 (`grenade_gp25_he`) and the M79 (`grenade_m79`) | 170 | 600 | 0 (impact) | Arms 0.12 s after launch (360 units at start speed 3000; whether the delay counts from the launch is unconfirmed). Carried 5 rounds. The GP-25 sits on the AK-74 and AKM; the M79 is a standalone weapon (1-round clip, 6 clips at spawn, 9 at most). |
-| 40 mm smoke (`grenade_m203_smoke`, `grenade_gp25_smoke`, `grenade_m79_smoke`) | none | n/a | 0 (impact) | The server theater sets no arming delay, so the round arms at once. Start speed 3000, carried 5. |
+| 40 mm HE from the GP-25 (`grenade_gp25_he`) and the M79 (`grenade_m79`) | 170 | 600 | 0 (impact) | `ArmDelay` 0.12 s (360 units at start speed 3000; whether the delay counts from the launch is unconfirmed). Carried 5 rounds. The GP-25 rows (`weapon_m203_he+underbarrel_gp25_he`) attach `weapon_m203_he` and fire `grenade_m203_he` with no `explosive_override`; the GP-25 sits on the AK-74 and AKM; the M79 is a standalone weapon (1-round clip, 6 clips at spawn, 9 at most). |
+| 40 mm smoke (`grenade_m203_smoke`, `grenade_gp25_smoke`, `grenade_m79_smoke`) | none | n/a | 0 (impact) | The server theater sets `ArmDelay` 0, which overrides the 0.06 in the TUG base theater, so the round arms at once. The GP-25 smoke rows attach `weapon_m203_smoke` and fire `grenade_m203_smoke`. Start speed 3000, carried 5. |
 | M79 napalm (`grenade_m79_napalm`) | 200 | 550 | 0 (impact) | Start speed 2000, arms at once, burns (`AreaDamage*` keys). The magazine upgrade gives 2 rounds. |
 | Enfield rifle grenade (`grenade_rifle_enfield`) | 120 | 750 | 0 (impact) | Start speed 2500, no arming delay, carried 5. Underbarrel on the Enfield. |
 | Friendly fire | Explosives hurt teammates (`mp_friendlyfire_explosives 1`). | server cfg | | |

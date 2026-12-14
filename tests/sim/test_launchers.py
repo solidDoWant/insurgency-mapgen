@@ -260,6 +260,7 @@ def test_the_committed_table_has_the_right_hosts_and_rounds() -> None:
     assert table["weapon_m203_he+underbarrel_gp25_he"]["carry"]["hosts"] == ["weapon_ak74", "weapon_akm"]
     m203 = table["weapon_m203_he+underbarrel_m203_he"]["carry"]["hosts"]
     assert "weapon_akm" not in m203
+    assert not any(h.startswith("weapon_ak") for h in m203)
     assert "weapon_m16a4" in m203
     assert table["weapon_rpg7"]["carry"]["kind"] == "separate"
     m79 = table["weapon_m79"]["rounds"]
