@@ -18,6 +18,13 @@ THEATER = """
     "weapons" { "weapon_rifle" { "weapon_cost" "4" } "weapon_nocost" { "rounds_per_minute" "600" } }
     "weapon_upgrades" { "upgrade_scope" { "upgrade_cost" "2" } }
     "player_gear" { "gear_vest" { "gear_cost" "3" } }
+    "player_templates"
+    {
+        "template_rifleman" { "team" "2" "allowed_items" { "weapon" "weapon_m4a1" "weapon" "weapon_ump45"
+            "gear" "sec_light_armor" } }
+        "template_gunner" { "team" "2" "allowed_items" { "weapon" "weapon_m249" } }
+        "template_medic" { "team" "2" }
+    }
     "teams"
     {
         "security" { "squads"
@@ -112,3 +119,61 @@ def test_the_committed_document_loads_and_every_value_has_its_file_and_key() -> 
     assert doc["squads"]["security"]  # type: ignore[index]
     assert doc["squads"]["insurgents"]  # type: ignore[index]
     assert limits.to_bytes(doc) == limits.LIMITS_FILE.read_bytes()
+
+
+def reordered_report() -> dict[str, object]:
+    rifleman = THEATER[THEATER.index('        "template_rifleman"') : THEATER.index('        "template_gunner"')]
+    gunner = THEATER[THEATER.index('        "template_gunner"') : THEATER.index('        "template_medic"')]
+    reordered = THEATER.replace(rifleman + gunner, gunner + rifleman)
+    assert reordered != THEATER
+    theater = th.load(lambda n: lines(reordered).encode() if n == "t.theater" else None, "t.theater")
+    return json.loads(th.report_json(theater))  # type: ignore[no-any-return]
+
+
+def test_each_template_lists_its_allowed_items_with_file_and_key() -> None:
+    allowed = limits.document(report())["allowed_items"]
+    assert list(allowed) == ["template_gunner", "template_rifleman"]  # type: ignore[call-overload]
+    key = "theater/player_templates/template_rifleman/allowed_items/"
+    assert allowed["template_rifleman"] == [  # type: ignore[index]
+        {"file": "t.theater", "key": key + "weapon", "value": "weapon:weapon_m4a1"},
+        {"file": "t.theater", "key": key + "weapon", "value": "weapon:weapon_ump45"},
+        {"file": "t.theater", "key": key + "gear", "value": "gear:sec_light_armor"},
+    ]
+    assert allowed["template_gunner"][0]["value"] == "weapon:weapon_m249"  # type: ignore[index]
+
+
+def test_a_template_without_the_block_is_left_out_and_order_in_the_theater_does_not_matter() -> None:
+    assert "template_medic" not in limits.document(report())["allowed_items"]  # type: ignore[operator]
+    assert reordered_report()["records"] != report()["records"]
+    a = limits.document(reordered_report())["allowed_items"]
+    assert json.dumps(a) == json.dumps(limits.document(report())["allowed_items"])
+
+
+def test_an_entry_without_file_and_key_or_an_empty_list_is_refused() -> None:
+    doc = limits.document(report())
+    broken = copy.deepcopy(doc)
+    del broken["allowed_items"]["template_rifleman"][0]["key"]  # type: ignore[index]
+    with pytest.raises(limits.LimitsError):
+        limits.to_bytes(broken)
+    empty = copy.deepcopy(report())
+    for row in empty["records"]["player_templates"]:  # type: ignore[index]
+        if row["name"] == "template_gunner":
+            row["lists"]["allowed_items"] = []
+    with pytest.raises(limits.LimitsError):
+        limits.document(empty)
+
+
+def test_a_theater_that_imports_a_base_gives_the_merged_list_with_each_file() -> None:
+    base = (
+        '"theater" { "player_templates" { "template_rifleman" { "allowed_items" { "weapon" "weapon_m4a1" } }'
+        ' "template_gunner" { "allowed_items" { "weapon" "weapon_m249" } } } }'
+    )
+    top = (
+        '"#base" "base.theater"\n"theater" { "player_templates" { "template_rifleman" '
+        '{ "allowed_items" { "weapon" "weapon_akm" } } } }'
+    )
+    files = {"top.theater": top, "base.theater": base}
+    theater = th.load(lambda n: lines(files[n]).encode() if n in files else None, "top.theater")
+    allowed = limits.document(json.loads(th.report_json(theater)) | {"squads": report()["squads"]})["allowed_items"]
+    assert [(r["value"], r["file"]) for r in allowed["template_rifleman"]] == [("weapon:weapon_akm", "top.theater")]  # type: ignore[index]
+    assert [(r["value"], r["file"]) for r in allowed["template_gunner"]] == [("weapon:weapon_m249", "base.theater")]  # type: ignore[index]

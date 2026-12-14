@@ -1,7 +1,8 @@
 """The class slots, item costs and supply budget of the stock game as numbers, each with its file and key.
 
 `document` reads one report of ``mapgen theater-records`` (the stock theater, schema 3) and keeps, per team,
-the class template of each squad slot, and the cost of each kit item: ``weapon_cost`` of a weapon,
+the class template of each squad slot, the ``allowed_items`` of each class template,
+and the cost of each kit item: ``weapon_cost`` of a weapon,
 ``upgrade_cost`` of a weapon upgrade and ``gear_cost`` of a gear item. The supply budget comes from the
 checkpoint cfg keys in `SUPPLY_BUDGET` (the server config files are not in the theater report). Every value
 carries its file and key, and a value without them is refused. The document holds numbers, definition names
@@ -77,6 +78,26 @@ def _slots(report: Mapping[str, object]) -> dict[str, object]:
     return out
 
 
+def _allowed_items(report: Mapping[str, object]) -> dict[str, object]:
+    """Per class template with a block, its ``allowed_items`` as ``kind:item`` entries (``weapon:weapon_m4a1``),
+    each with file and key."""
+    records = report.get("records")
+    rows = records.get("player_templates") if isinstance(records, Mapping) else None
+    if not isinstance(rows, list):
+        raise LimitsError("theater report: no records.player_templates")
+    out: dict[str, object] = {}
+    for row in rows:
+        lists = row.get("lists") if isinstance(row, Mapping) else None
+        items = lists.get("allowed_items") if isinstance(lists, Mapping) else None
+        if not isinstance(items, list):
+            continue
+        name = str(row["name"])
+        if not items:
+            raise LimitsError(f"player_templates/{name}/allowed_items: the list is empty")
+        out[name] = [_entry(item, f"player_templates/{name}/allowed_items/{i}") for i, item in enumerate(items)]
+    return {k: out[k] for k in sorted(out)}
+
+
 def document(report: Mapping[str, object]) -> dict[str, object]:
     """The limits document of a stock theater report of schema 3 or later."""
     version = report.get("schema_version")
@@ -88,6 +109,7 @@ def document(report: Mapping[str, object]) -> dict[str, object]:
         "schema_version": SCHEMA_VERSION,
         "theater_sha256": sha,
         "squads": _slots(report),
+        "allowed_items": _allowed_items(report),
         "costs": {name: _costs(report, section, key) for section, key, name in COSTS},
         "supply_budget": {
             key: {"file": CHECKPOINT_CFG, "key": key, "value": value} for key, value in sorted(SUPPLY_BUDGET.items())
@@ -109,7 +131,7 @@ def _check(node: object, path: str) -> None:
 
 
 def to_bytes(values: Mapping[str, object]) -> bytes:
-    for section in ("squads", "costs", "supply_budget"):
+    for section in ("squads", "allowed_items", "costs", "supply_budget"):
         _check(values.get(section), section)
     return dumps(dict(values))
 
