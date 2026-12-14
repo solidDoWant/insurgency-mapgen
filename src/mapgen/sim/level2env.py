@@ -95,6 +95,7 @@ from mapgen.sim.ordercontract import GOAL_HOLD, GOAL_KINDS, GOAL_LEAVE, GOAL_MOV
 from mapgen.sim.policy import DECISION_STEP, ENGAGEMENT_CLASSES, TeamObservations
 from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
 from mapgen.sim.settings import ROUND_SERVER, GameSettings, sample_settings
+from mapgen.sim.sightings import KnownEnemies, SightingQueue
 from mapgen.sim.skill_params import SkillParams
 from mapgen.sim.walks import walk_graph
 from mapgen.sim.weapon_stats import KIT_WIDTH
@@ -673,6 +674,13 @@ class CommanderObs(NamedTuple):
     # R x P x `kitreport.KIT_REPORT_WIDTH`: each bot's last delivered `kit` report (`mapgen.sim.kitreport`), zeros
     # before the first; None without the level contract.
     kit_report: Any = None
+    # The known-enemy tokens of the level contract (`sightings.known_enemies`), R x `KNOWN_ENEMY_SLOTS` (position
+    # R x slots x 3), newest delivered sighting first: whether the slot holds one, the index of the reporting bot,
+    # where it saw the enemy and the seconds since. None when the config's `contract` is off.
+    known_enemy: Any = None
+    known_enemy_reporter: Any = None
+    known_enemy_position: Any = None
+    known_enemy_age: Any = None
 
 
 class CommanderOwn(NamedTuple):
@@ -702,6 +710,12 @@ class CommanderChannels(NamedTuple):
     area: Any
     position: Any
     kit_report: Any = None
+    # The delivered sighting events as tokens (the `CommanderObs` fields of the same names); None without the level
+    # contract.
+    known_enemy: Any = None
+    known_enemy_reporter: Any = None
+    known_enemy_position: Any = None
+    known_enemy_age: Any = None
 
 
 class CommanderMap(NamedTuple):
@@ -744,7 +758,27 @@ def observe(knowledge: CommanderKnowledge) -> CommanderObs:
         recent_fire=seen.recent_fire,
         kit=own.kit,
         kit_report=team.kit_report,
+        known_enemy=team.known_enemy,
+        known_enemy_reporter=team.known_enemy_reporter,
+        known_enemy_position=team.known_enemy_position,
+        known_enemy_age=team.known_enemy_age,
     )
+
+
+def _token_fields(tokens: KnownEnemies | None) -> dict[str, Any]:
+    """The known-enemy fields of `CommanderChannels`; none set without tokens."""
+    if tokens is None:
+        return {}
+    return {
+        "known_enemy": jnp.asarray(tokens.known),
+        "known_enemy_reporter": jnp.asarray(tokens.reporter),
+        "known_enemy_position": jnp.asarray(tokens.position),
+        "known_enemy_age": jnp.asarray(tokens.age),
+    }
+
+
+def _finite_or_none(value: float) -> float | None:
+    return value if math.isfinite(value) else None
 
 
 CommanderPolicy = Callable[[CommanderObs], Orders]
@@ -877,6 +911,9 @@ class _SideState:
     reported: Report | None = None
     # The bots' `kit` report events and what the commander got of them; None without the level contract.
     kit_reports: KitReports | None = None
+    # With the level contract: the bots' sighting events, and the time of the side's last decision.
+    sightings: SightingQueue | None = None
+    decided_at: float = -math.inf
 
 
 class Level2Env:
@@ -943,6 +980,7 @@ class Level2Env:
             time_limit=self.rules.time_limit if config.time_limit is None else config.time_limit,
             hooks=(self.policies, *self._explosive_hooks(explosive_tables, len(agents)), engage, self.rules),
             ends_on_arrival=False,
+            pair_sight=config.contract,
         )
         self._keys = jax.random.split(jax.random.key(seed), config.rounds)
         self._decisions = 0
@@ -960,11 +998,15 @@ class Level2Env:
             ("defend", self.defend_team, self._defenders_commanded),
         )
         for side, team, commanded in sides:
+            players = np.flatnonzero(self.batch.team == team)
             self._sides[side] = _SideState(
                 team,
-                np.flatnonzero(self.batch.team == team),
+                players,
                 commanded,
                 np.full(config.rounds, -1, np.int32),
+                sightings=SightingQueue(config.rounds, len(players), seed, int(side == "defend"))
+                if config.contract and commanded
+                else None,
             )
         self._start_kit_reports()
         agents_total = len(agents)
@@ -993,6 +1035,12 @@ class Level2Env:
             area = batch_area[:, side.players].astype(np.int32)
             position = np.asarray(state["positions"])[:, side.players]
             side.snapshots.append((self.time, (alive.copy(), sees.copy(), area.copy(), position.copy())))
+            if side.sightings is not None:
+                foes = np.flatnonzero(self.batch.team != side.team)
+                sight = np.asarray(state["sight"])[:, side.players][:, :, foes]
+                where = np.asarray(state["positions"])[:, foes]
+                side.sightings.record(self.time, sight, where, self.episode.knobs.report_drop)
+                side.sightings.prune(self.time, self.episode.knobs.report_delay, side.decided_at)
             # Nothing older than the longest delay a report can have is read again.
             horizon = self.time - max(KNOB_RANGES["report_delay"][1], self.episode.knobs.report_delay) - 1.0
             while len(side.snapshots) > 2 and side.snapshots[1][0] <= horizon:
@@ -1144,6 +1192,13 @@ class Level2Env:
         self._last_stage = stage
         skill = np.asarray(self.episode.skill, np.float32)
         alive, sees, area, position = self._reports(side)
+        queue, tokens = self._sides[side].sightings, None
+        if queue is not None:
+            # Under the level contract the sighting events replace the latch: a bot sees an enemy when one of its
+            # events was delivered since the side's last decision.
+            delay = self.episode.knobs.report_delay
+            sees = queue.sees_enemy(self._sides[side].decided_at, self.time, delay)
+            tokens = queue.known_enemies(self.time, delay)
         keys = jax.vmap(lambda k: jax.random.fold_in(k, self._decisions))(self._keys)
         if side == "defend":
             keys = jax.vmap(lambda k: jax.random.fold_in(k, 1))(keys)
@@ -1170,6 +1225,7 @@ class Level2Env:
                     area=jnp.asarray(area),
                     position=jnp.asarray(position),
                     kit_report=jnp.asarray(self._kit_view(side)) if self.config.contract else None,
+                    **_token_fields(tokens),
                 ),
                 map=CommanderMap(
                     time=jnp.full(rounds, self.time, jnp.float32),
@@ -1393,6 +1449,7 @@ class Level2Env:
         if commander is None or not mine.commanded or self.time + 1e-6 < mine.next_replan:
             return False
         orders = commander(self.observation(side))
+        mine.decided_at = self.time
         if self.episode.knobs.latency <= 0.0:
             self.set_orders(orders, side=side)
         else:
@@ -1452,11 +1509,15 @@ class Level2Env:
                     arrays[f"side.{name}.reported.{field_name}"] = value
             for i, (_, orders, _decision) in enumerate(side.pending):
                 arrays.update(self._orders_arrays(f"side.{name}.pending.{i}", orders))
+            if side.sightings is not None:
+                arrays.update(side.sightings.to_arrays(f"side.{name}.sightings"))
             sides[name] = {
                 "next_replan": side.next_replan,
                 "snapshot_times": [t for t, _ in side.snapshots],
                 "pending": [[due, decision] for due, _, decision in side.pending],
                 "reported": side.reported is not None,
+                # A side that never decided has no time to save: JSON holds no infinity.
+                **({} if side.sightings is None else {"decided_at": _finite_or_none(side.decided_at)}),
             }
             if side.kit_reports is not None:
                 sides[name]["kit_reports"] = side.kit_reports.save(arrays, f"side.{name}.kit")
@@ -1516,6 +1577,9 @@ class Level2Env:
             side.reported = self._load_report(arrays, f"side.{name}.reported") if info["reported"] else None
             if side.kit_reports is not None:
                 side.kit_reports.load(arrays, f"side.{name}.kit", info["kit_reports"])
+            if side.sightings is not None:
+                side.sightings.load_arrays(arrays, f"side.{name}.sightings")
+                side.decided_at = -math.inf if info["decided_at"] is None else float(info["decided_at"])
             side.pending = [
                 (
                     float(due),

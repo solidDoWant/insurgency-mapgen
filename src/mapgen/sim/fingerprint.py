@@ -213,6 +213,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
         level1exam,
         level1heads,
         level1hints,
+        level1items,
         level1learned,
         level1observations,
         level1order,
@@ -299,6 +300,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             "parts_sha256": hashlib.sha256(inspect.getsource(level1learned.order_input).encode()).hexdigest(),
         }
         observation["area_set"] = {"waypoints": level1order.WAYPOINTS, "goal": "order"}
+        observation["items"] = level1items.LAYOUT
     if params is not None:
         layout["input_widths"] = level1_input_widths(params)
     # How late level 1's orders reach level 0 changes what an order does, not the network's shape. The gun rows:

@@ -220,6 +220,18 @@ LEVEL1: Final[dict[str, Source]] = {
     "utility_kind": OWN,
     "utility_center": OWN,
     "utility_age": OWN,
+    # The dropped items the bot itself saw (contract switch): a slot is a memory of its own sightings, a position
+    # last seen and a belief of fill and count; teammates share none. Only the sight test of now is perception.
+    "item_known": M,
+    "item_position": M,
+    "item_seen_ago": M,
+    "item_in_sight": P,
+    "item_kind": M,
+    "item_class": M,
+    "item_fill": M,
+    "item_grenade_kind": M,
+    "item_count": M,
+    "item_not_found": M,
 }
 
 LEVEL2: Final[dict[str, Source]] = {
@@ -242,6 +254,11 @@ LEVEL2: Final[dict[str, Source]] = {
     "kit": OWN,
     # Each bot's last delivered `kit` report: the team channel, after `report_delay`.
     "kit_report": T,
+    # The sighting events the bots reported (level contract), after the report delay and loss.
+    "known_enemy": T,
+    "known_enemy_reporter": T,
+    "known_enemy_position": T,
+    "known_enemy_age": T,
 }
 
 REGISTRIES: Final[dict[str, tuple[type[NamedTuple], dict[str, Source]]]] = {

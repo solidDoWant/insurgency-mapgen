@@ -231,6 +231,19 @@ def test_a_change_to_the_order_rows_means_retrain(monkeypatch: pytest.MonkeyPatc
     assert compare(before, after) == Verdict("retrain", ("observation",))
 
 
+def test_the_item_slots_are_recorded_with_the_contract_on_and_a_change_means_retrain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mapgen.sim import level1items  # noqa: PLC0415
+
+    assert "items" not in fingerprint.level1_fingerprint(Level1Config())["layout"]["observation"]
+    before = fingerprint.level1_fingerprint(Level1Config(contract=True))
+    assert before["layout"]["observation"]["items"]["slots"] == 4
+    monkeypatch.setattr(level1items, "LAYOUT", {**level1items.LAYOUT, "slots": 5})
+    after = fingerprint.level1_fingerprint(Level1Config(contract=True))
+    assert compare(before, after) == Verdict("retrain", ("observation",))
+
+
 def _kernel(rows: int, columns: int = 4) -> dict[str, Any]:
     return {"kernel": np.zeros((rows, columns))}
 

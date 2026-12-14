@@ -58,7 +58,6 @@ import gc
 import hashlib
 import json
 import math
-import shutil
 import signal
 import subprocess
 import sys
@@ -141,6 +140,7 @@ from mapgen.sim.limits import (
     RUN_SPEED,
 )
 from mapgen.sim.micromaps import SPACING
+from mapgen.sim.nvml import read_gpu
 from mapgen.sim.regions import (
     LONG_MAX_AREAS,
     LONG_RADIUS,
@@ -2625,20 +2625,17 @@ def write_log_line(run_dir: Path, line: dict[str, Any], timing: dict[str, Any] |
 def device_usage() -> dict[str, Any]:
     """The default device's use in percent and its peak memory in bytes, for the ones it reports.
 
-    JAX reports the peak memory; the use of an NVIDIA GPU comes from `nvidia-smi`, when it is installed.
+    JAX reports the peak memory; the use of an NVIDIA GPU comes from NVML (one session, no process).
     """
     device = jax.devices()[0]
     usage: dict[str, Any] = {}
     stats = device.memory_stats() if hasattr(device, "memory_stats") else None
     if stats and isinstance(stats.get("peak_bytes_in_use"), int):
         usage["device_memory_peak_bytes"] = stats["peak_bytes_in_use"]
-    if device.platform == "gpu" and shutil.which("nvidia-smi"):
-        query = ["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits", f"--id={device.id}"]
-        try:
-            out = subprocess.run(query, capture_output=True, text=True, timeout=5, check=True).stdout.strip()
-            usage["device_use_percent"] = float(out.splitlines()[0])
-        except (OSError, subprocess.SubprocessError, ValueError, IndexError):
-            pass
+    if device.platform == "gpu":
+        reading = read_gpu(device.id)
+        if reading is not None:
+            usage["device_use_percent"] = float(reading.utilisation)
     return usage
 
 
