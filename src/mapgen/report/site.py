@@ -819,6 +819,27 @@ def _urgency_sections(st: dict[str, Any]) -> list[str]:
     return [_section("03", "Does it pass at every urgency?", _urgency_table(margins))] if margins else []
 
 
+def _weapon_sections(st: dict[str, Any]) -> list[str]:
+    rows = st.get("weapon_rows")
+    return [_section("03b", "Does it pass on every held-out weapon?", _weapon_table(rows))] if rows else []
+
+
+def _weapon_table(rows: list[dict[str, Any]]) -> str:
+    """One row for each held-out weapon: the learner's score, the benchmark's score and the verdict."""
+    body = []
+    for row in rows:
+        learner = "" if row["learner"] is None else number(row["learner"])
+        benchmark = "" if row["benchmark"] is None else number(row["benchmark"])
+        body.append(
+            f'<tr><td>{escape(row["weapon"])}</td><td class="num">{learner}</td><td class="num">{benchmark}</td>'
+            f"<td>{'passes' if row['passed'] else 'does not pass'}</td></tr>"
+        )
+    return (
+        "<table><thead><tr><th>Weapon</th><th>Learner</th><th>Benchmark</th><th>Verdict</th></tr></thead>"
+        f"<tbody>{''.join(body)}</tbody></table>"
+    )
+
+
 def _urgency_table(margins: dict[str, float | None]) -> str:
     """One row for each fixed urgency the exam judged: the smallest margin over the stage's rules and the verdict."""
     rows = []
@@ -1308,7 +1329,7 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
                 + _empty_group(empty_exam),
             )
         )
-        body.extend([*_urgency_sections(st), *_extra_sections(exams, decl)])
+        body.extend([*_urgency_sections(st), *_weapon_sections(st), *_extra_sections(exams, decl)])
     body.extend(
         [
             _section("05", "Replays", _replay_links(run, exams, name)),
