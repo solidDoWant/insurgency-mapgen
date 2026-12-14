@@ -329,7 +329,7 @@ class Recorder:
         self.learner = np.asarray(env.batch.team) == learner_team
         self.frames: list[dict[str, np.ndarray[Any, Any]]] = []
         self._gun = env.batch.hook_state[env.batch.hooks.index(env._engagement)] if env.config.combat else None
-        self._hook = env._level0_hook
+        self._hook = getattr(env, "_level0_hook", None)
         self._totals = (
             env.batch.hook_state[env.batch.hooks.index(env._engagement)]
             if self._hook is not None and env._engagement.count_rounds
