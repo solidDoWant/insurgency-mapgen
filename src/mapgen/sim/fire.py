@@ -38,8 +38,10 @@ AREA_DAMAGE_KEYS: Final = {
 # sets AreaDamage* only for its white-phosphorus artillery rounds (grenade_m18_wp_us, grenade_m777_wp_us) and leaves
 # the molotov and the AN-M14 alone, so the values of theater_tug_39_default_weapon.theater are the ones the server
 # plays.
-THEATER: Final = ("theater_tug_39_default_weapon.theater; the server's entry theater_tug_nvg_default.theater sets "
-                  "AreaDamage* only for grenade_m18_wp_us and grenade_m777_wp_us")
+THEATER: Final = (
+    "theater_tug_39_default_weapon.theater; the server's entry theater_tug_nvg_default.theater sets "
+    "AreaDamage* only for grenade_m18_wp_us and grenade_m777_wp_us"
+)
 OPERATOR: Final = "the operator's reading of the server (the fire mechanics comment on the explosives issue)"
 SOURCES: Final = {
     **{name: f"{THEATER}: explosives/<definition>/{key}" for name, key in AREA_DAMAGE_KEYS.items()},

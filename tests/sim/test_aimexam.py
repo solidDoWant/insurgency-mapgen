@@ -120,6 +120,9 @@ def _greedy(obs: Observation, key: jax.Array) -> IntentArrays:
 
 # The highest step a walking player climbs without losing speed, in units.
 STEP_HEIGHT = 18.0
+# The engine's floor limit: a surface is walkable when its normal's vertical part is at least this.
+WALKABLE_NZ = 0.7
+STEEPEST_WALKABLE_RISE_PER_RUN = float(np.sqrt(1.0 - WALKABLE_NZ**2) / WALKABLE_NZ)
 
 
 def test_no_request_beats_the_horizontal_speed_and_reaction_limits() -> None:
@@ -128,9 +131,11 @@ def test_no_request_beats_the_horizontal_speed_and_reaction_limits() -> None:
     played = aimexam.rollout(jax.random.key(1), config, _greedy, kinds)
     position = np.asarray(played.observations.position)
     steps = np.diff(position, axis=0)
-    # The game limits the ground speed: a climb adds its height on top, and a fall adds gravity.
-    assert (np.linalg.norm(steps[..., :2], axis=-1) <= MAX_SPEED * config.dt + 1e-3).all()
-    assert (steps[..., 2] <= STEP_HEIGHT + 1e-3).all()
+    # The game limits the ground speed: a climb adds its height on top (a step up, or a walkable ramp over the
+    # ground the step covers), and a fall adds gravity.
+    run = np.linalg.norm(steps[..., :2], axis=-1)
+    assert (run <= MAX_SPEED * config.dt + 1e-3).all()
+    assert (steps[..., 2] <= np.maximum(STEP_HEIGHT, run * STEEPEST_WALKABLE_RISE_PER_RUN) + 1e-3).all()
     knobs = np.asarray(played.observations.knobs)
     early = np.asarray(played.observations.time)[:, :] < knobs[:, :, 0]
     assert not (np.asarray(played.info.hit) & early).any()
