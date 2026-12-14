@@ -17,20 +17,32 @@ from mapgen.sim.level1pin import Level0PinError, Level0Spec, examine_checkpoint,
 from mapgen.sim.level1run import settings_of
 from mapgen.sim.trainer import TrainConfig, initial_params, level0_net
 
-# Every switch that changes the network input is on, so the checkpoint's layout is read back from its fingerprint.
-CONFIG = TrainConfig(hidden=8, senses=True, rays=8, ring_encoder="conv", orders=True)
+# Every input switch is on except urgency, which cannot combine with orders, so the layout is read from the fingerprint.
+CONFIG = TrainConfig(
+    hidden=8,
+    senses=True,
+    rays=8,
+    ring_encoder="conv",
+    ray_crouch=True,
+    weapon_lowering=True,
+    ladder_training=True,
+    episode_loadout=True,
+    orders=True,
+)
 
 
-def _checkpoint(tmp_path: Path, edit: Any = None, *, throw: bool = False, step: int = 1) -> Level0Spec:
+def _checkpoint(
+    tmp_path: Path, edit: Any = None, *, throw: bool = False, step: int = 1, config: TrainConfig = CONFIG
+) -> Level0Spec:
     """A small level-0 checkpoint in a run folder, with its fingerprint (changed by `edit`), and the spec pinning it.
     With `throw` it is a grenade-stage checkpoint, whose parameters hold the throw head beside the network."""
     path = tmp_path / "run" / "checkpoints" / f"step-{step:08d}.msgpack"
     path.parent.mkdir(parents=True)
-    params: Any = initial_params(level0_net(CONFIG), CONFIG)
+    params: Any = initial_params(level0_net(config), config)
     if throw:
         params = {"level0": params, "throw": {"params": {"Dense_0": {"kernel": np.zeros((THROW_FEATURES, 4))}}}}
     path.write_bytes(bytes(serialization.to_bytes({"params": params, "step": step})))
-    document = copy.deepcopy(fingerprint.level0_fingerprint(CONFIG, params, throw_head=throw))
+    document = copy.deepcopy(fingerprint.level0_fingerprint(config, params, throw_head=throw))
     if edit is not None:
         edit(document)
     fingerprint.write_sidecar(path, document)
@@ -178,3 +190,16 @@ def test_exams_that_examine_no_stage_refuse_instead_of_passing(tmp_path: Path, m
     monkeypatch.setattr(curriculum_run, "environments", lambda config, run_dir: {})
     with pytest.raises(Level0PinError, match=rf"no level-0 stage could be examined.*{LEVEL0_MOVEMENT.name}"):
         examine_checkpoint(path)
+
+
+@pytest.mark.parametrize("guns", ["aim", "full"])
+def test_a_gun_stage_checkpoint_matches_the_code(tmp_path: Path, guns: str) -> None:
+    config = CONFIG.model_copy(update={"guns": guns})
+    pinned = pin_level0(_checkpoint(tmp_path, config=config), examiner=_no_exams)
+    assert pinned.record["check"] == "ok"
+
+
+def test_a_checkpoint_without_the_order_input_is_refused(tmp_path: Path) -> None:
+    spec = _checkpoint(tmp_path, config=CONFIG.model_copy(update={"orders": False}))
+    with pytest.raises(Level0PinError, match=r"without orders.*retrain|retrain.*without orders|train the level-0"):
+        pin_level0(spec, examiner=_no_exams)

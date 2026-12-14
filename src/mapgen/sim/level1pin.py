@@ -22,12 +22,12 @@ import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from flax import serialization
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import fingerprint
+from mapgen.sim import fingerprint, level0loadout
 from mapgen.sim.trainer import RUN_INFO_NAME, TrainConfig, TrainerError, initial_params, level0_net
 
 SCRIPTED: Final = "scripted"
@@ -79,7 +79,14 @@ def _current_fingerprint(stored: Mapping[str, Any], params: Any) -> fingerprint.
     """The fingerprint of the current code for a network with the switches `stored` records."""
     layout = stored.get("layout", {})
     observation, ring = layout.get("observation", {}), layout.get("rays", {})
+    played = observation.get("weapon_played_columns")
+    # The mode whose played columns the checkpoint records; the default when none matches.
+    modes: tuple[Literal["off", "aim", "full"], ...] = ("off", "aim", "full")
+    guns: Literal["off", "aim", "full"] = next(
+        (m for m in modes if list(level0loadout.played_columns(m)) == played), "off"
+    )
     config = TrainConfig(
+        guns=guns,
         senses=observation.get("senses", False),
         weapon_lowering=observation.get("weapon_lowering", False),
         episode_loadout=observation.get("episode_loadout", False),
@@ -161,6 +168,10 @@ def pin_level0(spec: Level0Spec, *, examiner: Examiner = examine_checkpoint) -> 
                 f"level0 checkpoint {path} has no {fingerprint.sidecar_path(path).name}, so its layout cannot be "
                 f"confirmed; {RETRAIN}"
             )
+        # Level 1 sends orders to level 0, so a network without the order input cannot run under it.
+        refusal = fingerprint.order_interface_refusal(path, TrainConfig(orders=True))
+        if refusal is not None:
+            raise Level0PinError(f"level0 checkpoint {path} cannot be used: {refusal}; {RETRAIN}")
         params = serialization.msgpack_restore(data)["params"]
         verdict = fingerprint.compare(stored, _current_fingerprint(stored, params))
     except (ValueError, KeyError, TypeError) as error:
