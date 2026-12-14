@@ -243,6 +243,8 @@ LEVEL2: Final[dict[str, Source]] = {
     # What each bot calls out of its goal and its utility order, delayed and lost like the other reports.
     "goal_status": T,
     "utility_status": T,
+    # Each bot's last delivered `kit` report: the team channel, after `report_delay`.
+    "kit_report": T,
 }
 
 REGISTRIES: Final[dict[str, tuple[type[NamedTuple], dict[str, Source]]]] = {
