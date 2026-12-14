@@ -233,6 +233,7 @@ bool GrenadeGiveOther(int client)
 // The measuring puppet's grenade_thrown event: the release of the running try.
 void GrenadeThrown(int client)
 {
+    ReloadPressThrown(client);
     if (client == 0 || client != g_measureClient || g_measureState != MEASURE_ACT || !GrenadeKind(g_tryKind[g_measureTry]))
     {
         return;

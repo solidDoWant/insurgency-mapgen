@@ -382,3 +382,428 @@ void MagazineAct(int client, int &buttons, float now, const char[] map, int uid)
         MeasureFail(client, "reload_timeout");
     }
 }
+
+// The reload-press tries of the measurement mode: what another input does to a running magazine reload,
+// and what a throw or a reload does to a sprint. They live in this file because the build service takes
+// a plugin upload of a fixed number of files. The line formats are the contract with
+// mapgen.build.measure_reload_press (docs/dev/puppet-protocol.md, "Measurement lines").
+//
+// Each try gets its weapon as a reload try does (strip, give, switch). The gun tries fill the reserve and
+// the carried magazines, tap fire once so the magazine is not full, and wait until the weapon is idle.
+// - reload_fire (each weapon, at measure_reload): presses reload, then RELOAD_PRESS_DELAYS seconds later
+//   presses fire and holds it until the first weapon_fire event of the puppet.
+// - reload_throw (each weapon, at measure_reload): the puppet also owns the first throwable of
+//   mapgen_puppet_measure_grenades, given before the gun. It presses reload, then RELOAD_PRESS_DELAYS
+//   seconds later switches to the throwable (the switch every measuring switch makes, again every
+//   MEASURE_SWITCH_SECONDS until the throwable is active) and taps fire while the throwable is active,
+//   until the game's grenade_thrown event.
+// - sprint_throw (each throwable, at measure_slide): sprints (forward and sprint held) for
+//   RELOAD_PRESS_SPRINT seconds, then taps fire while still sprinting until grenade_thrown, and sprints
+//   RELOAD_PRESS_AFTER seconds more.
+// - sprint_reload (each weapon, at measure_slide): sprints for RELOAD_PRESS_SPRINT seconds, then presses
+//   reload while still sprinting and sprints until the reload ends.
+// A try watches for at most RELOAD_PRESS_LIMIT seconds after its press; what did not happen by then is
+// logged as -1 (or 0). A reload ends in the first command that sees m_bInReload at 0 with the clip above
+// the lowest clip seen since the reload press.
+
+#define RELOAD_PRESS_TRIES 2
+// The seconds from the reload press to the second input: early in and well into a magazine reload,
+// whose stock times are 2 to 4 game seconds.
+float RELOAD_PRESS_DELAYS[] = {0.5, 1.5};
+// The seconds of sprint before the press: the slide tries reach full sprint speed within it.
+#define RELOAD_PRESS_SPRINT 1.5
+// The seconds of sprint after the release of a sprint throw.
+#define RELOAD_PRESS_AFTER 0.5
+// The most seconds a try watches after its press. A sprint try runs on along the slide lane, so this
+// keeps it short of the lane's end.
+#define RELOAD_PRESS_LIMIT 4.0
+// The seconds a gun try waits for its tap to leave the magazine short of full.
+#define RELOAD_PRESS_TAP_SECONDS 3.0
+
+// The first throwable of mapgen_puppet_measure_grenades, read when the tries are added.
+char g_reloadPressGrenadeName[64];
+// The planned delay of each try, by try.
+float g_tryPressDelay[MEASURE_MAX_TRIES];
+// The running try: the throwable of a reload_throw try, the game time of the reload press, of the second
+// input, of the throwable becoming active, of the grenade_thrown event, of the reload's start and end
+// (-1 before each), the lowest clip since the reload press, whether the weapon was reloading at the
+// second input, the speed at the press, the lowest speed since and the speed at the release.
+int g_reloadPressGrenade = INVALID_ENT_REFERENCE;
+float g_reloadPressAt = -1.0;
+float g_reloadPressInputAt = -1.0;
+float g_reloadPressActiveAt = -1.0;
+float g_reloadPressThrownAt = -1.0;
+float g_reloadPressStartAt = -1.0;
+float g_reloadPressEndAt = -1.0;
+int g_reloadPressLow = 0;
+bool g_reloadPressInReload = false;
+float g_reloadPressSpeed = 0.0;
+float g_reloadPressSpeedLow = 0.0;
+float g_reloadPressSpeedThrow = -1.0;
+
+bool ReloadPressKind(int kind)
+{
+    return kind == MEASURE_RELOAD_PRESS;
+}
+
+// Whether try `t` is given a throwable as its weapon.
+bool ReloadPressThrowable(int t)
+{
+    return g_tryKind[t] == MEASURE_RELOAD_PRESS && g_tryVariant[t] == RELOAD_PRESS_SPRINT_THROW;
+}
+
+void ReloadPressAdd(const float station[3], int press, float delay, const char[] weapon)
+{
+    int before = g_measureTries;
+    MeasureAdd(MEASURE_RELOAD_PRESS, station, 0, press, weapon);
+    if (g_measureTries > before)
+    {
+        g_tryPressDelay[before] = delay;
+    }
+}
+
+// The gun tries of one weapon.
+void ReloadPressAddTries(const char[] weapon)
+{
+    char list[512];
+    char names[MEASURE_MAX_WEAPONS][64];
+    g_measureGrenades.GetString(list, sizeof(list));
+    ExplodeString(list, ",", names, MEASURE_MAX_WEAPONS, sizeof(names[]));
+    TrimString(names[0]);
+    strcopy(g_reloadPressGrenadeName, sizeof(g_reloadPressGrenadeName), names[0]);
+    float station[3];
+    if (MeasureStation("measure_reload", station))
+    {
+        for (int press = RELOAD_PRESS_FIRE; press <= RELOAD_PRESS_THROW; press++)
+        {
+            for (int d = 0; d < sizeof(RELOAD_PRESS_DELAYS); d++)
+            {
+                for (int i = 0; i < RELOAD_PRESS_TRIES; i++)
+                {
+                    ReloadPressAdd(station, press, RELOAD_PRESS_DELAYS[d], weapon);
+                }
+            }
+        }
+    }
+    if (MeasureStation("measure_slide", station))
+    {
+        for (int i = 0; i < RELOAD_PRESS_TRIES; i++)
+        {
+            ReloadPressAdd(station, RELOAD_PRESS_SPRINT_RELOAD, 0.0, weapon);
+        }
+    }
+}
+
+// The sprint throw tries of each throwable of mapgen_puppet_measure_grenades.
+void ReloadPressAddThrows()
+{
+    float station[3];
+    if (!MeasureStation("measure_slide", station))
+    {
+        return;
+    }
+    char list[512];
+    char names[MEASURE_MAX_WEAPONS][64];
+    g_measureGrenades.GetString(list, sizeof(list));
+    int count = ExplodeString(list, ",", names, MEASURE_MAX_WEAPONS, sizeof(names[]));
+    for (int w = 0; w < count; w++)
+    {
+        TrimString(names[w]);
+        if (names[w][0] == '\0')
+        {
+            continue;
+        }
+        for (int i = 0; i < RELOAD_PRESS_TRIES; i++)
+        {
+            ReloadPressAdd(station, RELOAD_PRESS_SPRINT_THROW, 0.0, names[w]);
+        }
+    }
+}
+
+// Gives a reload_throw try its throwable, after the strip and before the gun; false when there is none.
+bool ReloadPressGiveGrenade(int client)
+{
+    g_reloadPressGrenade = INVALID_ENT_REFERENCE;
+    if (g_reloadPressGrenadeName[0] == '\0')
+    {
+        return false;
+    }
+    int grenade = GivePlayerItem(client, g_reloadPressGrenadeName);
+    MeasureLogStep(client, g_reloadPressGrenadeName, "give_grenade", grenade);
+    if (grenade == -1)
+    {
+        return false;
+    }
+    if (GetEntPropEnt(grenade, Prop_Send, "m_hOwnerEntity") != client)
+    {
+        EquipPlayerWeapon(client, grenade);
+    }
+    if (!GrenadeFillReserve(client, grenade))
+    {
+        return false;
+    }
+    g_reloadPressGrenade = EntIndexToEntRef(grenade);
+    return true;
+}
+
+// The measuring puppet's grenade_thrown event during a reload-press try.
+void ReloadPressThrown(int client)
+{
+    if (client != 0 && client == g_measureClient && g_measureState == MEASURE_ACT
+        && ReloadPressKind(g_tryKind[g_measureTry]) && g_reloadPressThrownAt < 0.0)
+    {
+        g_reloadPressThrownAt = GetGameTime();
+    }
+}
+
+float ReloadPressSince(float at, float from)
+{
+    return at < 0.0 ? -1.0 : at - from;
+}
+
+// Follows the running reload: its start, the lowest clip and its end.
+void ReloadPressWatch(int weapon, float now)
+{
+    int clip = MeasureClip(weapon);
+    bool reloading = InReload(weapon);
+    if (reloading && g_reloadPressStartAt < 0.0)
+    {
+        g_reloadPressStartAt = now;
+    }
+    if (clip >= 0 && clip < g_reloadPressLow)
+    {
+        g_reloadPressLow = clip;
+    }
+    if (g_reloadPressEndAt < 0.0 && g_reloadPressStartAt >= 0.0 && !reloading && clip > g_reloadPressLow)
+    {
+        g_reloadPressEndAt = now;
+    }
+}
+
+void ReloadPressSprint(int &buttons)
+{
+    buttons |= INS_FORWARD | INS_SPRINT;
+}
+
+// A reload-press try. Step 0 readies the gun (or the throwable), step 1 sprints when the try sprints,
+// step 2 is the press, step 3 watches.
+void ReloadPressAct(int client, int &buttons, float now, const char[] map, int uid)
+{
+    int t = g_measureTry;
+    int press = g_tryVariant[t];
+    int weapon = EntRefToEntIndex(g_measureWeapon);
+    if (weapon == INVALID_ENT_REFERENCE)
+    {
+        MeasureFail(client, "no_weapon");
+        return;
+    }
+    bool gun = press != RELOAD_PRESS_SPRINT_THROW;
+    bool sprints = press == RELOAD_PRESS_SPRINT_THROW || press == RELOAD_PRESS_SPRINT_RELOAD;
+    float elapsed = now - g_measureSince;
+    if (g_measureStep == 0)
+    {
+        g_reloadPressAt = -1.0;
+        g_reloadPressInputAt = -1.0;
+        g_reloadPressActiveAt = -1.0;
+        g_reloadPressThrownAt = -1.0;
+        g_reloadPressStartAt = -1.0;
+        g_reloadPressEndAt = -1.0;
+        g_reloadPressSpeedThrow = -1.0;
+        g_measureFireAt = -1.0;
+        g_measureFiredAt = -1.0;
+        g_measureTriggerDown = false;
+        if (gun)
+        {
+            g_measureMagazine = MeasureMaxClip(weapon);
+            if (g_measureMagazine <= 0)
+            {
+                MeasureFail(client, "no_max_clip");
+                return;
+            }
+            MeasureFillReserve(client, weapon);
+            MeasureAddMagazines(client, weapon, false);
+        }
+        g_measureSince = now;
+        g_measureStep = gun ? 4 : 1;
+        return;
+    }
+    if (g_measureStep == 4)
+    {
+        // A full magazine takes no reload: one tap leaves it short.
+        int clip = MeasureClip(weapon);
+        if (clip >= 0 && clip < g_measureMagazine && WeaponReady(weapon) && !InReload(weapon))
+        {
+            g_measureSince = now;
+            g_measureStep = 1;
+        }
+        else if (elapsed >= RELOAD_PRESS_TAP_SECONDS)
+        {
+            MeasureFail(client, "not_short");
+        }
+        else if (clip >= g_measureMagazine && !g_measureTriggerDown && WeaponReady(weapon))
+        {
+            buttons |= INS_ATTACK1;
+            g_measureTriggerDown = true;
+        }
+        else
+        {
+            g_measureTriggerDown = false;
+        }
+        return;
+    }
+    if (g_measureStep == 1)
+    {
+        if (sprints && elapsed < RELOAD_PRESS_SPRINT)
+        {
+            ReloadPressSprint(buttons);
+            return;
+        }
+        g_measureStep = 2;
+    }
+    if (sprints)
+    {
+        ReloadPressSprint(buttons);
+    }
+    if (g_measureStep == 2)
+    {
+        g_reloadPressAt = now;
+        g_reloadPressSpeed = MeasureHorizontalSpeed(client);
+        g_reloadPressSpeedLow = g_reloadPressSpeed;
+        g_reloadPressLow = MeasureClip(weapon);
+        g_measureTriggerDown = false;
+        if (press == RELOAD_PRESS_SPRINT_THROW)
+        {
+            g_reloadPressInputAt = now;
+            buttons |= INS_ATTACK1;
+            g_measureTriggerDown = true;
+        }
+        else
+        {
+            buttons |= INS_RELOAD;
+        }
+        g_measureStep = 3;
+        return;
+    }
+    float watched = now - g_reloadPressAt;
+    float speed = MeasureHorizontalSpeed(client);
+    if (gun)
+    {
+        ReloadPressWatch(weapon, now);
+    }
+    if (press == RELOAD_PRESS_FIRE)
+    {
+        if (g_reloadPressInputAt < 0.0 && watched >= g_tryPressDelay[t])
+        {
+            g_reloadPressInputAt = now;
+            g_reloadPressInReload = InReload(weapon);
+            // MeasureWeaponFire notes the first shot from here on.
+            g_measureFireAt = now;
+        }
+        if (g_reloadPressInputAt >= 0.0)
+        {
+            buttons |= INS_ATTACK1;
+        }
+        if (g_measureFiredAt >= 0.0 || watched >= g_tryPressDelay[t] + RELOAD_PRESS_LIMIT)
+        {
+            bool ended = g_reloadPressEndAt >= 0.0 && (g_measureFiredAt < 0.0 || g_reloadPressEndAt <= g_measureFiredAt);
+            LogToGame("mapgen_puppet measure reload_fire map=%s uid=%d weapon=%s planned=%.2f delay=%.3f in_reload=%d shot=%.3f ended=%d reload=%.3f clip_after=%d",
+                map, uid, g_tryWeapon[t], g_tryPressDelay[t], ReloadPressSince(g_reloadPressInputAt, g_reloadPressAt), g_reloadPressInReload,
+                ReloadPressSince(g_measureFiredAt, g_reloadPressInputAt), ended, ReloadPressSince(g_reloadPressEndAt, g_reloadPressAt),
+                MeasureClip(weapon));
+            MeasureNext(client);
+        }
+        return;
+    }
+    if (press == RELOAD_PRESS_THROW)
+    {
+        int grenade = EntRefToEntIndex(g_reloadPressGrenade);
+        if (grenade == INVALID_ENT_REFERENCE && g_reloadPressThrownAt < 0.0)
+        {
+            MeasureFail(client, "no_grenade");
+            return;
+        }
+        bool active = grenade != INVALID_ENT_REFERENCE && GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") == grenade;
+        if (g_reloadPressInputAt < 0.0 && watched >= g_tryPressDelay[t])
+        {
+            g_reloadPressInputAt = now;
+            g_reloadPressInReload = InReload(weapon);
+            g_measureNextSwitch = now;
+        }
+        if (g_reloadPressInputAt >= 0.0 && g_reloadPressThrownAt < 0.0)
+        {
+            if (active && g_reloadPressActiveAt < 0.0)
+            {
+                g_reloadPressActiveAt = now;
+            }
+            if (!active && g_reloadPressActiveAt < 0.0 && now >= g_measureNextSwitch)
+            {
+                MeasureLogStep(client, g_reloadPressGrenadeName, "switch", MeasureSwitch(client, grenade));
+                g_measureNextSwitch = now + MEASURE_SWITCH_SECONDS;
+            }
+            // Taps: an overhand throw leaves the hand when fire is let go.
+            if (active && !g_measureTriggerDown)
+            {
+                buttons |= INS_ATTACK1;
+                g_measureTriggerDown = true;
+            }
+            else
+            {
+                g_measureTriggerDown = false;
+            }
+        }
+        if (g_reloadPressThrownAt >= 0.0 || watched >= g_tryPressDelay[t] + RELOAD_PRESS_LIMIT)
+        {
+            bool ended = g_reloadPressEndAt >= 0.0 && (g_reloadPressActiveAt < 0.0 || g_reloadPressEndAt <= g_reloadPressActiveAt);
+            LogToGame("mapgen_puppet measure reload_throw map=%s uid=%d weapon=%s grenade=%s planned=%.2f delay=%.3f in_reload=%d active=%.3f thrown=%.3f ended=%d clip_after=%d",
+                map, uid, g_tryWeapon[t], g_reloadPressGrenadeName, g_tryPressDelay[t], ReloadPressSince(g_reloadPressInputAt, g_reloadPressAt),
+                g_reloadPressInReload, ReloadPressSince(g_reloadPressActiveAt, g_reloadPressInputAt),
+                ReloadPressSince(g_reloadPressThrownAt, g_reloadPressInputAt), ended, MeasureClip(weapon));
+            MeasureNext(client);
+        }
+        return;
+    }
+    if (press == RELOAD_PRESS_SPRINT_THROW)
+    {
+        if (g_reloadPressThrownAt < 0.0)
+        {
+            if (speed < g_reloadPressSpeedLow)
+            {
+                g_reloadPressSpeedLow = speed;
+            }
+            if (!g_measureTriggerDown && WeaponReady(weapon))
+            {
+                buttons |= INS_ATTACK1;
+                g_measureTriggerDown = true;
+            }
+            else
+            {
+                g_measureTriggerDown = false;
+            }
+        }
+        else if (g_reloadPressSpeedThrow < 0.0)
+        {
+            g_reloadPressSpeedThrow = speed;
+        }
+        bool after = g_reloadPressThrownAt >= 0.0 && now - g_reloadPressThrownAt >= RELOAD_PRESS_AFTER;
+        if (after || (g_reloadPressThrownAt < 0.0 && watched >= RELOAD_PRESS_LIMIT))
+        {
+            LogToGame("mapgen_puppet measure sprint_throw map=%s uid=%d weapon=%s speed_press=%.1f thrown=%.3f speed_low=%.1f speed_throw=%.1f speed_after=%.1f",
+                map, uid, g_tryWeapon[t], g_reloadPressSpeed, ReloadPressSince(g_reloadPressThrownAt, g_reloadPressAt),
+                g_reloadPressSpeedLow, g_reloadPressSpeedThrow, after ? speed : -1.0);
+            MeasureNext(client);
+        }
+        return;
+    }
+    // sprint_reload
+    if (g_reloadPressEndAt < 0.0 && speed < g_reloadPressSpeedLow)
+    {
+        g_reloadPressSpeedLow = speed;
+    }
+    if (g_reloadPressEndAt >= 0.0 || watched >= RELOAD_PRESS_LIMIT)
+    {
+        LogToGame("mapgen_puppet measure sprint_reload map=%s uid=%d weapon=%s speed_press=%.1f start=%.3f reload=%.3f speed_low=%.1f speed_end=%.1f",
+            map, uid, g_tryWeapon[t], g_reloadPressSpeed, ReloadPressSince(g_reloadPressStartAt, g_reloadPressAt),
+            ReloadPressSince(g_reloadPressEndAt, g_reloadPressAt), g_reloadPressSpeedLow, speed);
+        MeasureNext(client);
+    }
+}
