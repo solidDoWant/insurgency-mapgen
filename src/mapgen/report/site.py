@@ -1191,6 +1191,31 @@ def _end_stage_command(run: Run, name: str, state: str) -> str:
     )
 
 
+def _pinned_section(run: Run) -> str:
+    """The lower-level checkpoints the run pinned, with the badge the single-run dashboard shows; empty when none."""
+    rows = []
+    for pin in base.pins_of(run.info):
+        kind = "regression" if pin["badge"] == "stale" else "pending"
+        badge = f' <span class="badge {kind}">[{escape(pin["badge"])}]</span>' if pin["badge"] else ""
+        what = f"sha256 <code>{escape(pin['sha256'])}</code>" if pin["sha256"] else escape(pin["source"] or "not known")
+        detail = "".join(
+            f"<dt>{title}</dt><dd>{escape(pin[key])}</dd>"
+            for title, key in (
+                ("Fingerprint", "fingerprint"),
+                ("Fields that differ", "fields"),
+                ("Reason", "reason"),
+                ("Failing exam rules", "failing"),
+            )
+            if pin[key]
+        )
+        rows.append(f"<dt>{escape(pin['label'])}</dt><dd>{what}{badge}</dd>{detail}")
+    if not rows:
+        return ""
+    return _section(
+        "PIN", "Pinned lower-level checkpoint", f'<div class="panel"><dl class="kv">{"".join(rows)}</dl></div>'
+    )
+
+
 def _stage_page(run: Run, decl: dict[str, Any]) -> str:
     name = decl["name"]
     st = _state(run, name)
@@ -1207,6 +1232,7 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
         f'<p class="muted"><code>{escape(name)}</code> · {escape(level)} · '
         f"{escape(_state_text(run, name, st, state))}</p></div>",
         _end_stage_command(run, name, state),
+        _pinned_section(run),
     ]
     body.append(_section("01", "Is it still learning?", _learning(run, state, metrics, rows, name)))
     body.append(_regression_list(run, name))

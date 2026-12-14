@@ -12,6 +12,8 @@ from mapgen.report import site
 from mapgen.report.dashboard import natural_key
 from mapgen.report.episode_schema import EpisodeSchemaError, validate_full, validate_light
 from mapgen.sim.curriculum import CURRICULUM, INSPECTOR_FIELDS, TERRAIN_KINDS, curriculum_json
+from mapgen.sim.level1pin import Level0PinError, PinnedLevel0, pin_level0, record_level0
+from tests.sim.test_level1pin import _checkpoint
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "synthetic_run"
 
@@ -698,3 +700,74 @@ def test_level1_stage_page_plots_the_damage_concentration_by_ratio_over_training
     assert "<tr><td>20</td><td>0.75</td><td></td></tr>" in html
     level0 = [d["name"] for d in _curriculum() if d.get("level") == 0]
     assert "enemies who died" not in _text(out / f"stage-{site.slug(level0[0])}.html")
+
+
+def _pinned_stage_page(tmp_path: Path, edit: Any, examiner: Any) -> str:
+    """The first stage page of a run whose `run.json` the level-0 pin wrote for a checkpoint changed by `edit`."""
+    spec = _checkpoint(tmp_path / "pinned", edit)
+    run = tmp_path / "run"
+    shutil.copytree(FIXTURE, run)
+    try:
+        pinned = pin_level0(spec, examiner=examiner)
+    except Level0PinError as error:
+        pinned = PinnedLevel0(error.record or {})
+    record_level0(run, pinned)
+    out = tmp_path / "site"
+    site.write_site(run, out)
+    return _text(out / f"stage-{site.slug(_curriculum()[0]['name'])}.html")
+
+
+def _never(path: Path) -> list[str]:
+    raise AssertionError("the exams ran")
+
+
+def test_stage_page_shows_a_current_pinned_checkpoint_without_a_badge(tmp_path: Path) -> None:
+    page = _pinned_stage_page(tmp_path, None, _never)
+    assert "Level-0 checkpoint" in page
+    assert "action_heads" in page
+    assert "[stale]" not in page
+    assert "[re-examined]" not in page
+
+
+def test_stage_page_badges_a_refused_pinned_checkpoint_as_stale(tmp_path: Path) -> None:
+    page = _pinned_stage_page(tmp_path, lambda d: d["layout"]["action_heads"].update(move=99), _never)
+    assert '<span class="badge regression">[stale]</span>' in page
+    assert "<dt>Fields that differ</dt><dd>action_heads</dd>" in page
+
+
+def test_stage_page_badges_a_pinned_checkpoint_whose_exams_failed_as_stale(tmp_path: Path) -> None:
+    page = _pinned_stage_page(
+        tmp_path, lambda d: d["models"].update(gun=d["models"]["gun"] + 1), lambda path: ["aim: hit_rate on holdout"]
+    )
+    assert "[stale]" in page
+    assert "<dt>Failing exam rules</dt><dd>aim: hit_rate on holdout</dd>" in page
+
+
+def test_stage_page_badges_a_re_examined_pinned_checkpoint(tmp_path: Path) -> None:
+    page = _pinned_stage_page(tmp_path, lambda d: d["models"].update(gun=d["models"]["gun"] + 1), lambda path: [])
+    assert '<span class="badge pending">[re-examined]</span>' in page
+    assert "[stale]" not in page
+
+
+@pytest.mark.parametrize(
+    ("record", "shown"),
+    [
+        ({"sha256": "<b>x</b>" + "0" * 56, "check": "retrain", "reason": "<script>alert(1)</script>"}, "&lt;b&gt;x"),
+        ({"source": "<script>s</script>", "check": "retrain"}, "&lt;script&gt;s"),
+    ],
+)
+def test_stage_page_escapes_the_pin_record(tmp_path: Path, record: dict[str, str], shown: str) -> None:
+    run = tmp_path / "run"
+    shutil.copytree(FIXTURE, run)
+    (run / "run.json").write_text(json.dumps({"level0": record}), encoding="utf-8")
+    out = tmp_path / "site"
+    site.write_site(run, out)
+    page = _text(out / f"stage-{site.slug(_curriculum()[0]['name'])}.html")
+    assert "<script>alert" not in page
+    assert "<script>s</script>" not in page
+    assert "<b>x" not in page
+    assert shown in page
+
+
+def test_stage_page_without_a_pin_has_no_pinned_section(built: Path) -> None:
+    assert "Pinned lower-level" not in _text(built / f"stage-{site.slug(_curriculum()[0]['name'])}.html")
