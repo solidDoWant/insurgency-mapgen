@@ -69,6 +69,7 @@ class KeySet:
 # engine baselines' puppets and bots carry. The gun table reads its theater values from this file, so the
 # list lives here.
 GUN_WEAPONS: Final = (
+    "weapon_ak74",
     "weapon_aks74u",
     "weapon_akm",
     "weapon_fal",

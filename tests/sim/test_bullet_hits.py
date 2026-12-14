@@ -12,7 +12,7 @@ from mapgen.sim import bullet_hits as bh
 from mapgen.sim import theater_values as tv
 from mapgen.sim.core import AgentSpec, Batch
 from mapgen.sim.engagement import Engagement
-from mapgen.sim.guns import GUNS
+from mapgen.sim.guns import GUNS, TUG_TIMES
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.support import OPEN_AIR
@@ -193,3 +193,11 @@ def test_every_weapon_of_the_gun_table_has_a_damage_curve_and_hit_group_factors(
     table = bh.damage_table(sorted(GUNS), theater)
     assert (table.damages > 0).all()
     assert (table.factors > 0).all()
+
+
+@pytest.mark.parametrize("theater", ["stock", "tug"])
+def test_every_weapon_with_tug_times_has_a_damage_curve_in_the_theater_values(theater: str) -> None:
+    values = tv.load()
+    missing = [w for w in sorted(TUG_TIMES) if not bd.ammo_curve(values, w, theater)]
+    assert missing == []
+    assert set(TUG_TIMES) <= set(tv.GUN_WEAPONS)

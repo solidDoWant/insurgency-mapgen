@@ -178,6 +178,7 @@ GUN_DIFFERENCES_FROM_STOCK: set[tuple[str, str, object, object]] = {
     *(
         (w, "spares", 4, 3)
         for w in (
+            "weapon_ak74",
             "weapon_akm",
             "weapon_aks74u",
             "weapon_fal",

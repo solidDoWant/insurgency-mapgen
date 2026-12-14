@@ -2320,6 +2320,295 @@
       }
     },
     {
+      "definition": "weapon_ak74",
+      "key": "carry",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/545x39/carry",
+        "state": "set",
+        "value": 12
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/545x39/carry",
+        "state": "set",
+        "value": 12
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "damage/10",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/545x39/damage/10",
+        "state": "set",
+        "value": 82
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/545x39/damage/10",
+        "state": "set",
+        "value": 82
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "damage/8000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/545x39/damage/8000",
+        "state": "set",
+        "value": 50
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/545x39/damage/8000",
+        "state": "set",
+        "value": 50
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "damagehitgroups/hitgroup_chest",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/545x39/damagehitgroups/hitgroup_chest",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/545x39/damagehitgroups/hitgroup_chest",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "damagehitgroups/hitgroup_head",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/545x39/damagehitgroups/hitgroup_head",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/545x39/damagehitgroups/hitgroup_head",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "damagehitgroups/hitgroup_leftarm",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/545x39/damagehitgroups/hitgroup_leftarm",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/545x39/damagehitgroups/hitgroup_leftarm",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "damagehitgroups/hitgroup_leftleg",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/545x39/damagehitgroups/hitgroup_leftleg",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/545x39/damagehitgroups/hitgroup_leftleg",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "damagehitgroups/hitgroup_rightarm",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/545x39/damagehitgroups/hitgroup_rightarm",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/545x39/damagehitgroups/hitgroup_rightarm",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "damagehitgroups/hitgroup_rightleg",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/545x39/damagehitgroups/hitgroup_rightleg",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/545x39/damagehitgroups/hitgroup_rightleg",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "damagehitgroups/hitgroup_stomach",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/545x39/damagehitgroups/hitgroup_stomach",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/545x39/damagehitgroups/hitgroup_stomach",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "magsize",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/545x39/magsize",
+        "state": "set",
+        "value": 30
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/545x39/magsize",
+        "state": "set",
+        "value": 30
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/545x39/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/545x39/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/545x39/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/545x39/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/545x39/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/545x39/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "penetrationpower/10",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/545x39/penetrationpower/10",
+        "state": "set",
+        "value": 250
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/545x39/penetrationpower/10",
+        "state": "set",
+        "value": 150
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "penetrationpower/8000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/545x39/penetrationpower/8000",
+        "state": "set",
+        "value": 200
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/545x39/penetrationpower/8000",
+        "state": "set",
+        "value": 90
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "suppressionincrement",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/545x39/suppressionincrement",
+        "state": "set",
+        "value": 30
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/545x39/suppressionincrement",
+        "state": "set",
+        "value": 30
+      }
+    },
+    {
       "definition": "weapon_akm",
       "key": "carry",
       "section": "weapon_ammo",
@@ -8811,6 +9100,161 @@
         "key": "ammo/45acp/suppressionincrement",
         "state": "set",
         "value": 30
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "ammo_clip/clip_default",
+      "section": "weapons",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "weapons/weapon_ak74/ammo_clip/clip_default",
+        "state": "set",
+        "value": 3
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "weapons/weapon_ak74/ammo_clip/clip_default",
+        "state": "set",
+        "value": 4
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "ammo_clip/clip_max_rounds",
+      "section": "weapons",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "weapons/weapon_ak74/ammo_clip/clip_max_rounds",
+        "state": "set",
+        "value": 30
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "weapons/weapon_ak74/ammo_clip/clip_max_rounds",
+        "state": "set",
+        "value": 30
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "ballistics/bulletcount",
+      "section": "weapons",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "weapons/weapon_ak74/ballistics/bulletcount",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "weapons/weapon_ak74/ballistics/bulletcount",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "ballistics/maxrange",
+      "section": "weapons",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "weapons/weapon_ak74/ballistics/maxrange",
+        "state": "set",
+        "value": 10000
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "weapons/weapon_ak74/ballistics/maxrange",
+        "state": "set",
+        "value": 10000
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "ballistics/spread",
+      "section": "weapons",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "weapons/weapon_ak74/ballistics/spread",
+        "state": "set",
+        "value": [
+          0.2,
+          0.2,
+          0.2
+        ]
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "weapons/weapon_ak74/ballistics/spread",
+        "state": "set",
+        "value": [
+          0.2,
+          0.2,
+          0.2
+        ]
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "rounds_per_minute",
+      "section": "weapons",
+      "stock": {
+        "file": "default_weapon.theater",
+        "key": "weapons/weapon_ak74/rounds_per_minute",
+        "state": "set",
+        "value": 650
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "weapons/weapon_ak74/rounds_per_minute",
+        "state": "set",
+        "value": 650
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "sway/sway_radius_crouch_frac",
+      "section": "weapons",
+      "stock": {
+        "file": "base_weapon.theater",
+        "key": "weapons/weapon_ak74/sway/sway_radius_crouch_frac",
+        "state": "set",
+        "value": 0.4
+      },
+      "tug": {
+        "file": "theater_tug_39_base_weapon.theater",
+        "key": "weapons/weapon_ak74/sway/sway_radius_crouch_frac",
+        "state": "set",
+        "value": 0.4
+      }
+    },
+    {
+      "definition": "weapon_ak74",
+      "key": "sway/sway_radius_stand_frac",
+      "section": "weapons",
+      "stock": {
+        "file": "base_weapon.theater",
+        "key": "weapons/weapon_ak74/sway/sway_radius_stand_frac",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "file": "theater_tug_39_base_weapon.theater",
+        "key": "weapons/weapon_ak74/sway/sway_radius_stand_frac",
+        "state": "set",
+        "value": 1
       }
     },
     {
