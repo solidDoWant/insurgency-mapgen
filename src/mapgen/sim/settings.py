@@ -76,6 +76,29 @@ class GameSettings:
     bm2_retry_step: float = 50.0
     bm2_retry_extra: float = 350.0
     bm2_capped: float = 500.0
+    # How the defenders respawn. "waves": the game's waves (above). "lives": the bm2_respawn plugin's shared pool
+    # of lives, one bot at a time (`mapgen.sim.checkpoint`); the attackers keep their waves.
+    respawn_mode: str = "waves"
+    # sm_respawn_lives_team_ins_player_count_NN: lives in the defenders' pool for each attacker (our servers: 15).
+    lives_per_player: int = 15
+    # sm_respawn_delay_team_ins: seconds from a bot's death to its respawn.
+    respawn_delay: float = 1.0
+    # sm_respawn_reinforce_time, _subsequent: seconds of the first and of each later reinforcement countdown.
+    reinforce_time: float = 360.0
+    reinforce_time_subsequent: float = 300.0
+    # sm_respawn_reinforce_multiplier, _multiplier_base: the pool is low (the countdown runs) at or below
+    # pool size // multiplier + base lives.
+    reinforce_multiplier: int = 3
+    reinforce_multiplier_base: int = 18
+
+    def __post_init__(self) -> None:
+        if self.respawn_mode not in RESPAWN_MODES:
+            raise SettingsError(f"respawn_mode must be one of {list(RESPAWN_MODES)}, not {self.respawn_mode!r}")
+        if self.reinforce_multiplier < 1:
+            raise SettingsError(f"reinforce_multiplier must be at least 1, not {self.reinforce_multiplier!r}")
+
+
+RESPAWN_MODES: Final = ("waves", "lives")
 
 
 ROUND_SERVER: Final = GameSettings()

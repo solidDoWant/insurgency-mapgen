@@ -1,0 +1,1660 @@
+{
+  "launchers": {
+    "weapon_at4": {
+      "arming": {
+        "on_touch": {
+          "interim": true,
+          "note": "a rocket explodes on any touch and has no arming delay",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "value": true
+        }
+      },
+      "blast": {
+        "detonatedamage": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/rocket_at4/detonatedamage",
+          "value": 230
+        },
+        "detonatedamageradius": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/rocket_at4/detonatedamageradius",
+          "value": 1000
+        },
+        "detonatepenetrationradius": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/rocket_at4/detonatepenetrationradius",
+          "value": 200
+        }
+      },
+      "carry": {
+        "allowed_on": [],
+        "hosts": [],
+        "kind": "separate",
+        "slot": "explosive",
+        "upgrade": null
+      },
+      "entity": "rocket_at4",
+      "entity_class": "rocket",
+      "gaps": {
+        "reload_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
+        },
+        "spread_angle": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
+        },
+        "switch_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds to switch to or from the launcher"
+        }
+      },
+      "projectile": {
+        "gravity": {
+          "interim": true,
+          "note": "a rocket flies with no gravity unless the theater sets RocketGravity",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "value": 0
+        },
+        "rocketacceleration": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/rocket_at4/rocketacceleration",
+          "value": 400
+        },
+        "rocketstartspeed": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/rocket_at4/rocketstartspeed",
+          "value": 200
+        },
+        "rockettopspeed": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/rocket_at4/rockettopspeed",
+          "value": 3500
+        },
+        "rocketwobble": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/rocket_at4/rocketwobble",
+          "value": 1
+        },
+        "rocketwobblefrequency": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/rocket_at4/rocketwobblefrequency",
+          "value": 0.25
+        }
+      },
+      "rounds": {
+        "clip_rounds": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_at4/ammo_clip/clip_max_rounds",
+          "value": 1
+        },
+        "clips_at_spawn": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_at4/ammo_clip/clip_default",
+          "value": 1
+        },
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/no_carry/carry",
+          "value": 0
+        },
+        "used_up": true
+      },
+      "weapon": "weapon_at4"
+    },
+    "weapon_m203_he+underbarrel_gp25_he": {
+      "arming": {
+        "delay": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/armdelay",
+          "value": 0.12
+        },
+        "distance": {
+          "from": [
+            "arming/delay",
+            "projectile/rocketstartspeed"
+          ],
+          "value": 360.0
+        }
+      },
+      "blast": {
+        "detonatedamage": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/detonatedamage",
+          "value": 170
+        },
+        "detonatedamageradius": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/detonatedamageradius",
+          "value": 600
+        },
+        "detonatepenetrationradius": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/detonatepenetrationradius",
+          "value": 40
+        },
+        "impact_damage_by_speed": {
+          "0": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/0",
+            "value": 0
+          },
+          "1000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/1000",
+            "value": 20
+          },
+          "4000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/4000",
+            "value": 200
+          }
+        }
+      },
+      "carry": {
+        "allowed_on": [],
+        "hosts": [
+          "weapon_ak74",
+          "weapon_akm"
+        ],
+        "kind": "underbarrel",
+        "slot": "primary",
+        "upgrade": "underbarrel_gp25_he"
+      },
+      "entity": "grenade_m203_he",
+      "entity_class": "grenade_frag",
+      "gaps": {
+        "arming_from_launch": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: whether the arming delay counts from the launch"
+        },
+        "grenade_drag": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: drag on a grenade round in flight"
+        },
+        "inside_arming_distance": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: what a round that hits before it is armed does"
+        },
+        "reload_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
+        },
+        "spread_angle": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
+        },
+        "switch_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds to switch to or from the launcher"
+        }
+      },
+      "projectile": {
+        "fusetime": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/fusetime",
+          "value": 0
+        },
+        "gravity": {
+          "interim": true,
+          "note": "a grenade round falls under sv_gravity (units per second squared)",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "value": 800
+        },
+        "impactdetonation": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/impactdetonation",
+          "value": 1
+        },
+        "rocketstartspeed": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/rocketstartspeed",
+          "value": 3000
+        }
+      },
+      "rounds": {
+        "clip_rounds": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_he/ammo_clip/clip_max_rounds",
+          "value": 1
+        },
+        "clips_at_spawn": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_he/ammo_clip/clip_default",
+          "value": 0
+        },
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/grenade_m203_he/carry",
+          "value": 5
+        },
+        "used_up": false
+      },
+      "weapon": "weapon_m203_he"
+    },
+    "weapon_m203_he+underbarrel_m203_he": {
+      "arming": {
+        "delay": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/armdelay",
+          "value": 0.12
+        },
+        "distance": {
+          "from": [
+            "arming/delay",
+            "projectile/rocketstartspeed"
+          ],
+          "value": 360.0
+        }
+      },
+      "blast": {
+        "detonatedamage": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/detonatedamage",
+          "value": 170
+        },
+        "detonatedamageradius": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/detonatedamageradius",
+          "value": 600
+        },
+        "detonatepenetrationradius": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/detonatepenetrationradius",
+          "value": 40
+        },
+        "impact_damage_by_speed": {
+          "0": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/0",
+            "value": 0
+          },
+          "1000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/1000",
+            "value": 20
+          },
+          "4000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/4000",
+            "value": 200
+          }
+        }
+      },
+      "carry": {
+        "allowed_on": [],
+        "hosts": [
+          "weapon_hk417",
+          "weapon_m16a4",
+          "weapon_m4a1",
+          "weapon_m4a1sopmod",
+          "weapon_scar"
+        ],
+        "kind": "underbarrel",
+        "slot": "primary",
+        "upgrade": "underbarrel_m203_he"
+      },
+      "entity": "grenade_m203_he",
+      "entity_class": "grenade_frag",
+      "gaps": {
+        "arming_from_launch": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: whether the arming delay counts from the launch"
+        },
+        "grenade_drag": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: drag on a grenade round in flight"
+        },
+        "inside_arming_distance": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: what a round that hits before it is armed does"
+        },
+        "reload_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
+        },
+        "spread_angle": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
+        },
+        "switch_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds to switch to or from the launcher"
+        }
+      },
+      "projectile": {
+        "fusetime": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/fusetime",
+          "value": 0
+        },
+        "gravity": {
+          "interim": true,
+          "note": "a grenade round falls under sv_gravity (units per second squared)",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "value": 800
+        },
+        "impactdetonation": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/impactdetonation",
+          "value": 1
+        },
+        "rocketstartspeed": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/rocketstartspeed",
+          "value": 3000
+        }
+      },
+      "rounds": {
+        "clip_rounds": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_he/ammo_clip/clip_max_rounds",
+          "value": 1
+        },
+        "clips_at_spawn": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_he/ammo_clip/clip_default",
+          "value": 0
+        },
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/grenade_m203_he/carry",
+          "value": 5
+        },
+        "used_up": false
+      },
+      "weapon": "weapon_m203_he"
+    },
+    "weapon_m203_he+underbarrel_ugl_he": {
+      "arming": {
+        "delay": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/armdelay",
+          "value": 0.12
+        },
+        "distance": {
+          "from": [
+            "arming/delay",
+            "projectile/rocketstartspeed"
+          ],
+          "value": 360.0
+        }
+      },
+      "blast": {
+        "detonatedamage": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/detonatedamage",
+          "value": 170
+        },
+        "detonatedamageradius": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/detonatedamageradius",
+          "value": 600
+        },
+        "detonatepenetrationradius": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/detonatepenetrationradius",
+          "value": 40
+        },
+        "impact_damage_by_speed": {
+          "0": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/0",
+            "value": 0
+          },
+          "1000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/1000",
+            "value": 20
+          },
+          "4000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/4000",
+            "value": 200
+          }
+        }
+      },
+      "carry": {
+        "allowed_on": [],
+        "hosts": [
+          "weapon_l85a2"
+        ],
+        "kind": "underbarrel",
+        "slot": "primary",
+        "upgrade": "underbarrel_ugl_he"
+      },
+      "entity": "grenade_m203_he",
+      "entity_class": "grenade_frag",
+      "gaps": {
+        "arming_from_launch": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: whether the arming delay counts from the launch"
+        },
+        "grenade_drag": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: drag on a grenade round in flight"
+        },
+        "inside_arming_distance": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: what a round that hits before it is armed does"
+        },
+        "reload_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
+        },
+        "spread_angle": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
+        },
+        "switch_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds to switch to or from the launcher"
+        }
+      },
+      "projectile": {
+        "fusetime": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/fusetime",
+          "value": 0
+        },
+        "gravity": {
+          "interim": true,
+          "note": "a grenade round falls under sv_gravity (units per second squared)",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "value": 800
+        },
+        "impactdetonation": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/impactdetonation",
+          "value": 1
+        },
+        "rocketstartspeed": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_he/rocketstartspeed",
+          "value": 3000
+        }
+      },
+      "rounds": {
+        "clip_rounds": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_he/ammo_clip/clip_max_rounds",
+          "value": 1
+        },
+        "clips_at_spawn": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_he/ammo_clip/clip_default",
+          "value": 0
+        },
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/grenade_m203_he/carry",
+          "value": 5
+        },
+        "used_up": false
+      },
+      "weapon": "weapon_m203_he"
+    },
+    "weapon_m203_incid+underbarrel_m203_incid": {
+      "arming": {
+        "delay": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_incid/armdelay",
+          "value": 0.12
+        },
+        "distance": {
+          "from": [
+            "arming/delay",
+            "projectile/rocketstartspeed"
+          ],
+          "value": 360.0
+        }
+      },
+      "blast": {
+        "areadamageamount": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_incid/areadamageamount",
+          "value": 76
+        },
+        "areadamagefrequency": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_incid/areadamagefrequency",
+          "value": 0.38
+        },
+        "areadamagegrowspeed": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_incid/areadamagegrowspeed",
+          "value": 20
+        },
+        "areadamagemaxradius": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_incid/areadamagemaxradius",
+          "value": 160
+        },
+        "areadamageminradius": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_incid/areadamageminradius",
+          "value": 120
+        },
+        "areadamagetime": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_incid/areadamagetime",
+          "value": 15
+        },
+        "detonatedamage": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_incid/detonatedamage",
+          "value": 100
+        },
+        "detonatedamageradius": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_incid/detonatedamageradius",
+          "value": 300
+        },
+        "detonatepenetrationradius": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_incid/detonatepenetrationradius",
+          "value": 0
+        },
+        "impact_damage_by_speed": {
+          "0": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/0",
+            "value": 0
+          },
+          "1000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/1000",
+            "value": 20
+          },
+          "4000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/4000",
+            "value": 200
+          }
+        }
+      },
+      "carry": {
+        "allowed_on": [],
+        "hosts": [
+          "weapon_hk417",
+          "weapon_m16a4",
+          "weapon_m4a1",
+          "weapon_m4a1sopmod",
+          "weapon_scar"
+        ],
+        "kind": "underbarrel",
+        "slot": "primary",
+        "upgrade": "underbarrel_m203_incid"
+      },
+      "entity": "grenade_m203_incid",
+      "entity_class": "grenade_aoe",
+      "gaps": {
+        "arming_from_launch": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: whether the arming delay counts from the launch"
+        },
+        "grenade_drag": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: drag on a grenade round in flight"
+        },
+        "inside_arming_distance": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: what a round that hits before it is armed does"
+        },
+        "reload_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
+        },
+        "spread_angle": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
+        },
+        "switch_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds to switch to or from the launcher"
+        }
+      },
+      "projectile": {
+        "fusetime": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_incid/fusetime",
+          "value": 0
+        },
+        "gravity": {
+          "interim": true,
+          "note": "a grenade round falls under sv_gravity (units per second squared)",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "value": 800
+        },
+        "impactdetonation": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_incid/impactdetonation",
+          "value": 1
+        },
+        "rocketstartspeed": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m203_incid/rocketstartspeed",
+          "value": 3000
+        }
+      },
+      "rounds": {
+        "clip_rounds": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_incid/ammo_clip/clip_max_rounds",
+          "value": 1
+        },
+        "clips_at_spawn": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_incid/ammo_clip/clip_default",
+          "value": 0
+        },
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/grenade_m203_incid/carry",
+          "value": 3
+        },
+        "used_up": false
+      },
+      "weapon": "weapon_m203_incid"
+    },
+    "weapon_m203_smoke+underbarrel_gp25_smoke": {
+      "arming": {
+        "delay": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/explosives/grenade_m203_smoke/armdelay",
+          "value": 0
+        },
+        "distance": {
+          "from": [
+            "arming/delay",
+            "projectile/rocketstartspeed"
+          ],
+          "value": 0
+        }
+      },
+      "blast": {
+        "impact_damage_by_speed": {
+          "0": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/0",
+            "value": 0
+          },
+          "1000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/1000",
+            "value": 20
+          },
+          "4000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/4000",
+            "value": 200
+          }
+        }
+      },
+      "carry": {
+        "allowed_on": [],
+        "hosts": [
+          "weapon_ak74",
+          "weapon_akm"
+        ],
+        "kind": "underbarrel",
+        "slot": "primary",
+        "upgrade": "underbarrel_gp25_smoke"
+      },
+      "entity": "grenade_m203_smoke",
+      "entity_class": "grenade_smoke",
+      "gaps": {
+        "arming_from_launch": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: whether the arming delay counts from the launch"
+        },
+        "grenade_drag": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: drag on a grenade round in flight"
+        },
+        "inside_arming_distance": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: what a round that hits before it is armed does"
+        },
+        "reload_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
+        },
+        "spread_angle": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
+        },
+        "switch_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds to switch to or from the launcher"
+        }
+      },
+      "projectile": {
+        "fusetime": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/explosives/grenade_m203_smoke/fusetime",
+          "value": 0
+        },
+        "gravity": {
+          "interim": true,
+          "note": "a grenade round falls under sv_gravity (units per second squared)",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "value": 800
+        },
+        "impactdetonation": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/explosives/grenade_m203_smoke/impactdetonation",
+          "value": 1
+        },
+        "rocketstartspeed": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/explosives/grenade_m203_smoke/rocketstartspeed",
+          "value": 3000
+        }
+      },
+      "rounds": {
+        "clip_rounds": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_smoke/ammo_clip/clip_max_rounds",
+          "value": 1
+        },
+        "clips_at_spawn": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_smoke/ammo_clip/clip_default",
+          "value": 0
+        },
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/grenade_m203_smoke/carry",
+          "value": 5
+        },
+        "used_up": false
+      },
+      "weapon": "weapon_m203_smoke"
+    },
+    "weapon_m203_smoke+underbarrel_m203_smoke": {
+      "arming": {
+        "delay": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/explosives/grenade_m203_smoke/armdelay",
+          "value": 0
+        },
+        "distance": {
+          "from": [
+            "arming/delay",
+            "projectile/rocketstartspeed"
+          ],
+          "value": 0
+        }
+      },
+      "blast": {
+        "impact_damage_by_speed": {
+          "0": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/0",
+            "value": 0
+          },
+          "1000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/1000",
+            "value": 20
+          },
+          "4000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/4000",
+            "value": 200
+          }
+        }
+      },
+      "carry": {
+        "allowed_on": [],
+        "hosts": [
+          "weapon_hk417",
+          "weapon_m16a4",
+          "weapon_m4a1",
+          "weapon_m4a1sopmod",
+          "weapon_scar"
+        ],
+        "kind": "underbarrel",
+        "slot": "primary",
+        "upgrade": "underbarrel_m203_smoke"
+      },
+      "entity": "grenade_m203_smoke",
+      "entity_class": "grenade_smoke",
+      "gaps": {
+        "arming_from_launch": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: whether the arming delay counts from the launch"
+        },
+        "grenade_drag": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: drag on a grenade round in flight"
+        },
+        "inside_arming_distance": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: what a round that hits before it is armed does"
+        },
+        "reload_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
+        },
+        "spread_angle": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
+        },
+        "switch_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds to switch to or from the launcher"
+        }
+      },
+      "projectile": {
+        "fusetime": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/explosives/grenade_m203_smoke/fusetime",
+          "value": 0
+        },
+        "gravity": {
+          "interim": true,
+          "note": "a grenade round falls under sv_gravity (units per second squared)",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "value": 800
+        },
+        "impactdetonation": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/explosives/grenade_m203_smoke/impactdetonation",
+          "value": 1
+        },
+        "rocketstartspeed": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/explosives/grenade_m203_smoke/rocketstartspeed",
+          "value": 3000
+        }
+      },
+      "rounds": {
+        "clip_rounds": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_smoke/ammo_clip/clip_max_rounds",
+          "value": 1
+        },
+        "clips_at_spawn": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_smoke/ammo_clip/clip_default",
+          "value": 0
+        },
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/grenade_m203_smoke/carry",
+          "value": 5
+        },
+        "used_up": false
+      },
+      "weapon": "weapon_m203_smoke"
+    },
+    "weapon_m203_smoke+underbarrel_ugl_smoke": {
+      "arming": {
+        "delay": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/explosives/grenade_m203_smoke/armdelay",
+          "value": 0
+        },
+        "distance": {
+          "from": [
+            "arming/delay",
+            "projectile/rocketstartspeed"
+          ],
+          "value": 0
+        }
+      },
+      "blast": {
+        "impact_damage_by_speed": {
+          "0": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/0",
+            "value": 0
+          },
+          "1000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/1000",
+            "value": 20
+          },
+          "4000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/4000",
+            "value": 200
+          }
+        }
+      },
+      "carry": {
+        "allowed_on": [],
+        "hosts": [
+          "weapon_l85a2"
+        ],
+        "kind": "underbarrel",
+        "slot": "primary",
+        "upgrade": "underbarrel_ugl_smoke"
+      },
+      "entity": "grenade_m203_smoke",
+      "entity_class": "grenade_smoke",
+      "gaps": {
+        "arming_from_launch": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: whether the arming delay counts from the launch"
+        },
+        "grenade_drag": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: drag on a grenade round in flight"
+        },
+        "inside_arming_distance": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: what a round that hits before it is armed does"
+        },
+        "reload_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
+        },
+        "spread_angle": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
+        },
+        "switch_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds to switch to or from the launcher"
+        }
+      },
+      "projectile": {
+        "fusetime": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/explosives/grenade_m203_smoke/fusetime",
+          "value": 0
+        },
+        "gravity": {
+          "interim": true,
+          "note": "a grenade round falls under sv_gravity (units per second squared)",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "value": 800
+        },
+        "impactdetonation": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/explosives/grenade_m203_smoke/impactdetonation",
+          "value": 1
+        },
+        "rocketstartspeed": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/explosives/grenade_m203_smoke/rocketstartspeed",
+          "value": 3000
+        }
+      },
+      "rounds": {
+        "clip_rounds": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_smoke/ammo_clip/clip_max_rounds",
+          "value": 1
+        },
+        "clips_at_spawn": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_m203_smoke/ammo_clip/clip_default",
+          "value": 0
+        },
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/grenade_m203_smoke/carry",
+          "value": 5
+        },
+        "used_up": false
+      },
+      "weapon": "weapon_m203_smoke"
+    },
+    "weapon_m79": {
+      "arming": {
+        "delay": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m79/armdelay",
+          "value": 0.12
+        },
+        "distance": {
+          "from": [
+            "arming/delay",
+            "projectile/rocketstartspeed"
+          ],
+          "value": 360.0
+        }
+      },
+      "blast": {
+        "detonatedamage": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m79/detonatedamage",
+          "value": 170
+        },
+        "detonatedamageradius": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m79/detonatedamageradius",
+          "value": 600
+        },
+        "detonatepenetrationradius": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m79/detonatepenetrationradius",
+          "value": 40
+        },
+        "impact_damage_by_speed": {
+          "0": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/0",
+            "value": 0
+          },
+          "1000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/1000",
+            "value": 20
+          },
+          "4000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/4000",
+            "value": 200
+          }
+        }
+      },
+      "carry": {
+        "allowed_on": [],
+        "hosts": [],
+        "kind": "separate",
+        "slot": "explosive",
+        "upgrade": null
+      },
+      "entity": "grenade_m79",
+      "entity_class": "grenade_frag",
+      "gaps": {
+        "arming_from_launch": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: whether the arming delay counts from the launch"
+        },
+        "grenade_drag": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: drag on a grenade round in flight"
+        },
+        "inside_arming_distance": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: what a round that hits before it is armed does"
+        },
+        "reload_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
+        },
+        "spread_angle": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
+        },
+        "switch_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds to switch to or from the launcher"
+        }
+      },
+      "projectile": {
+        "fusetime": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m79/fusetime",
+          "value": 0
+        },
+        "gravity": {
+          "interim": true,
+          "note": "a grenade round falls under sv_gravity (units per second squared)",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "value": 800
+        },
+        "impactdetonation": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m79/impactdetonation",
+          "value": 1
+        },
+        "rocketstartspeed": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m79/rocketstartspeed",
+          "value": 3000
+        }
+      },
+      "rounds": {
+        "clip_rounds": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/weapons/weapon_m79/ammo_clip/clip_max_rounds",
+          "value": 1
+        },
+        "clips_at_spawn": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/weapons/weapon_m79/ammo_clip/clip_default",
+          "value": 6
+        },
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/grenade_m79/carry",
+          "value": 5
+        },
+        "clips_max": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/weapons/weapon_m79/ammo_clip/clip_max",
+          "value": 9
+        },
+        "used_up": false
+      },
+      "weapon": "weapon_m79"
+    },
+    "weapon_m79+magazine_m79_napalm": {
+      "arming": {
+        "delay": {
+          "interim": true,
+          "note": "the round sets no ArmDelay, so it arms at once",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "value": 0
+        },
+        "distance": {
+          "from": [
+            "arming/delay"
+          ],
+          "value": 0
+        }
+      },
+      "blast": {
+        "areadamageamount": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m79_napalm/areadamageamount",
+          "value": 17
+        },
+        "areadamagefrequency": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m79_napalm/areadamagefrequency",
+          "value": 0.44
+        },
+        "areadamagegrowspeed": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m79_napalm/areadamagegrowspeed",
+          "value": 5
+        },
+        "areadamagemaxradius": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m79_napalm/areadamagemaxradius",
+          "value": 260
+        },
+        "areadamageminradius": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m79_napalm/areadamageminradius",
+          "value": 240
+        },
+        "areadamagetime": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m79_napalm/areadamagetime",
+          "value": 15
+        },
+        "detonatedamage": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m79_napalm/detonatedamage",
+          "value": 200
+        },
+        "detonatedamageradius": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m79_napalm/detonatedamageradius",
+          "value": 550
+        },
+        "detonatepenetrationradius": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m79_napalm/detonatepenetrationradius",
+          "value": 14
+        },
+        "impact_damage_by_speed": {
+          "0": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/0",
+            "value": 0
+          },
+          "1000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/1000",
+            "value": 20
+          },
+          "4000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/4000",
+            "value": 200
+          }
+        }
+      },
+      "carry": {
+        "allowed_on": [
+          "weapon_m79"
+        ],
+        "hosts": [],
+        "kind": "separate",
+        "slot": "explosive",
+        "upgrade": "magazine_m79_napalm"
+      },
+      "entity": "grenade_m79_napalm",
+      "entity_class": "grenade_aoe",
+      "gaps": {
+        "arming_from_launch": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: whether the arming delay counts from the launch"
+        },
+        "grenade_drag": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: drag on a grenade round in flight"
+        },
+        "inside_arming_distance": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: what a round that hits before it is armed does"
+        },
+        "reload_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
+        },
+        "spread_angle": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
+        },
+        "switch_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds to switch to or from the launcher"
+        }
+      },
+      "projectile": {
+        "fusetime": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m79_napalm/fusetime",
+          "value": 0
+        },
+        "gravity": {
+          "interim": true,
+          "note": "a grenade round falls under sv_gravity (units per second squared)",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "value": 800
+        },
+        "impactdetonation": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m79_napalm/impactdetonation",
+          "value": 1
+        },
+        "rocketstartspeed": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/grenade_m79_napalm/rocketstartspeed",
+          "value": 2000
+        }
+      },
+      "rounds": {
+        "clip_rounds": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/weapons/weapon_m79/ammo_clip/clip_max_rounds",
+          "value": 1
+        },
+        "clips_at_spawn": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/weapons/weapon_m79/ammo_clip/clip_default",
+          "value": 6
+        },
+        "clips_carried": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/weapon_upgrades/magazine_m79_napalm/maxcarry_override",
+          "value": 2
+        },
+        "clips_max": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/weapons/weapon_m79/ammo_clip/clip_max",
+          "value": 9
+        },
+        "used_up": false
+      },
+      "weapon": "weapon_m79"
+    },
+    "weapon_m79+magazine_m79_smoke": {
+      "arming": {
+        "delay": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/explosives/grenade_m79_smoke/armdelay",
+          "value": 0
+        },
+        "distance": {
+          "from": [
+            "arming/delay",
+            "projectile/rocketstartspeed"
+          ],
+          "value": 0
+        }
+      },
+      "blast": {
+        "impact_damage_by_speed": {
+          "0": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/0",
+            "value": 0
+          },
+          "1000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/1000",
+            "value": 20
+          },
+          "4000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/4000",
+            "value": 200
+          }
+        }
+      },
+      "carry": {
+        "allowed_on": [
+          "weapon_m79"
+        ],
+        "hosts": [],
+        "kind": "separate",
+        "slot": "explosive",
+        "upgrade": "magazine_m79_smoke"
+      },
+      "entity": "grenade_m79_smoke",
+      "entity_class": "grenade_smoke",
+      "gaps": {
+        "arming_from_launch": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: whether the arming delay counts from the launch"
+        },
+        "grenade_drag": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: drag on a grenade round in flight"
+        },
+        "inside_arming_distance": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: what a round that hits before it is armed does"
+        },
+        "reload_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
+        },
+        "spread_angle": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
+        },
+        "switch_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds to switch to or from the launcher"
+        }
+      },
+      "projectile": {
+        "fusetime": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/explosives/grenade_m79_smoke/fusetime",
+          "value": 0
+        },
+        "gravity": {
+          "interim": true,
+          "note": "a grenade round falls under sv_gravity (units per second squared)",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "value": 800
+        },
+        "impactdetonation": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/explosives/grenade_m79_smoke/impactdetonation",
+          "value": 1
+        },
+        "rocketstartspeed": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/explosives/grenade_m79_smoke/rocketstartspeed",
+          "value": 3000
+        }
+      },
+      "rounds": {
+        "clip_rounds": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/weapons/weapon_m79/ammo_clip/clip_max_rounds",
+          "value": 1
+        },
+        "clips_at_spawn": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/weapons/weapon_m79/ammo_clip/clip_default",
+          "value": 6
+        },
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/grenade_m79/carry",
+          "value": 5
+        },
+        "clips_max": {
+          "file": "theater_tug_nvg_default.theater",
+          "key": "theater/weapons/weapon_m79/ammo_clip/clip_max",
+          "value": 9
+        },
+        "used_up": false
+      },
+      "weapon": "weapon_m79"
+    },
+    "weapon_rifle_grenade+underbarrel_rifle_grenade": {
+      "arming": {
+        "delay": {
+          "file": "theater_tug_39_custom_weapon.theater",
+          "key": "theater/explosives/grenade_rifle_enfield/armdelay",
+          "value": 0
+        },
+        "distance": {
+          "from": [
+            "arming/delay",
+            "projectile/rocketstartspeed"
+          ],
+          "value": 0
+        }
+      },
+      "blast": {
+        "detonatedamage": {
+          "file": "theater_tug_39_custom_weapon.theater",
+          "key": "theater/explosives/grenade_rifle_enfield/detonatedamage",
+          "value": 120
+        },
+        "detonatedamageradius": {
+          "file": "theater_tug_39_custom_weapon.theater",
+          "key": "theater/explosives/grenade_rifle_enfield/detonatedamageradius",
+          "value": 750
+        },
+        "detonatepenetrationradius": {
+          "file": "theater_tug_39_custom_weapon.theater",
+          "key": "theater/explosives/grenade_rifle_enfield/detonatepenetrationradius",
+          "value": 40
+        },
+        "impact_damage_by_speed": {
+          "0": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/0",
+            "value": 0
+          },
+          "1000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/1000",
+            "value": 20
+          },
+          "4000": {
+            "file": "theater_tug_39_base_explosives.theater",
+            "key": "theater/explosives/basegrenade/impactdamage/4000",
+            "value": 200
+          }
+        }
+      },
+      "carry": {
+        "allowed_on": [],
+        "hosts": [
+          "weapon_enfield"
+        ],
+        "kind": "underbarrel",
+        "slot": "primary",
+        "upgrade": "underbarrel_rifle_grenade"
+      },
+      "entity": "grenade_rifle_enfield",
+      "entity_class": "grenade_frag",
+      "gaps": {
+        "arming_from_launch": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: whether the arming delay counts from the launch"
+        },
+        "grenade_drag": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: drag on a grenade round in flight"
+        },
+        "inside_arming_distance": {
+          "ops_issue": 3114,
+          "reason": "not confirmed yet: what a round that hits before it is armed does"
+        },
+        "reload_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
+        },
+        "spread_angle": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
+        },
+        "switch_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds to switch to or from the launcher"
+        }
+      },
+      "projectile": {
+        "fusetime": {
+          "file": "theater_tug_39_custom_weapon.theater",
+          "key": "theater/explosives/grenade_rifle_enfield/fusetime",
+          "value": 0
+        },
+        "gravity": {
+          "interim": true,
+          "note": "a grenade round falls under sv_gravity (units per second squared)",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "value": 800
+        },
+        "impactdetonation": {
+          "file": "theater_tug_39_custom_weapon.theater",
+          "key": "theater/explosives/grenade_rifle_enfield/impactdetonation",
+          "value": 1
+        },
+        "rocketstartspeed": {
+          "file": "theater_tug_39_custom_weapon.theater",
+          "key": "theater/explosives/grenade_rifle_enfield/rocketstartspeed",
+          "value": 2500
+        }
+      },
+      "rounds": {
+        "clip_rounds": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_rifle_grenade/ammo_clip/clip_max_rounds",
+          "value": 1
+        },
+        "clips_at_spawn": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_rifle_grenade/ammo_clip/clip_default",
+          "value": 1
+        },
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/grenade_rifle/carry",
+          "value": 5
+        },
+        "used_up": false
+      },
+      "weapon": "weapon_rifle_grenade"
+    },
+    "weapon_rpg7": {
+      "arming": {
+        "on_touch": {
+          "interim": true,
+          "note": "a rocket explodes on any touch and has no arming delay",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "value": true
+        }
+      },
+      "blast": {
+        "detonatedamage": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/rocket_rpg7/detonatedamage",
+          "value": 230
+        },
+        "detonatedamageradius": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/rocket_rpg7/detonatedamageradius",
+          "value": 1000
+        },
+        "detonatepenetrationradius": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/rocket_rpg7/detonatepenetrationradius",
+          "value": 200
+        }
+      },
+      "carry": {
+        "allowed_on": [],
+        "hosts": [],
+        "kind": "separate",
+        "slot": "explosive",
+        "upgrade": null
+      },
+      "entity": "rocket_rpg7",
+      "entity_class": "rocket",
+      "gaps": {
+        "reload_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds from a shot to the next possible shot"
+        },
+        "spread_angle": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: the spread cone of the aim by stance and speed"
+        },
+        "switch_time": {
+          "ops_issue": 3114,
+          "reason": "not measured yet: seconds to switch to or from the launcher"
+        }
+      },
+      "projectile": {
+        "gravity": {
+          "interim": true,
+          "note": "a rocket flies with no gravity unless the theater sets RocketGravity",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "value": 0
+        },
+        "rocketacceleration": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/rocket_rpg7/rocketacceleration",
+          "value": 400
+        },
+        "rocketstartspeed": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/rocket_rpg7/rocketstartspeed",
+          "value": 200
+        },
+        "rockettopspeed": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/rocket_rpg7/rockettopspeed",
+          "value": 2600
+        },
+        "rocketwobble": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/rocket_rpg7/rocketwobble",
+          "value": 1
+        },
+        "rocketwobblefrequency": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/explosives/rocket_rpg7/rocketwobblefrequency",
+          "value": 0.25
+        }
+      },
+      "rounds": {
+        "clip_rounds": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_rpg7/ammo_clip/clip_max_rounds",
+          "value": 1
+        },
+        "clips_at_spawn": {
+          "file": "theater_tug_39_default_weapon.theater",
+          "key": "theater/weapons/weapon_rpg7/ammo_clip/clip_default",
+          "value": 1
+        },
+        "clips_carried": {
+          "file": "theater_tug_39_base_common_ammo.theater",
+          "key": "theater/ammo/no_carry/carry",
+          "value": 0
+        },
+        "used_up": true
+      },
+      "weapon": "weapon_rpg7"
+    }
+  },
+  "method": "A row is a launcher as configured: the weapon with one upgrade's overrides. Every number is read from the merged server theater at the file and key beside it. The arming distance is ArmDelay times RocketStartSpeed. An interim fact is a static read of the server library; a gap is not known yet and names its operator issue.",
+  "schema_version": 1,
+  "theater": {
+    "entry": "theater_tug_nvg_default.theater",
+    "merged_sha256": "73bef4475a2356dd0188195f292f8767a469f3cbfcea5f8e38d304cf99027950"
+  }
+}

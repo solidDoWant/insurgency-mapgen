@@ -135,7 +135,7 @@ def cells(config: Level2Config) -> dict[str, tuple[str, str, GameSettings]]:
             out[f"sweep/{name}/{end}"] = ("strong", "mid", replace(centre, **{name: kind(value)}))
     for name in SETTING_SWITCHES:
         for state in (False, True):
-            out[f"sweep/{name}/{'on' if state else 'off'}"] = ("strong", "mid", replace(centre, **{name: state}))
+            out[f"sweep/{name}/{'on' if state else 'off'}"] = ("strong", "mid", replace(centre, **{name: state}))  # type: ignore[arg-type]
     return out
 
 
