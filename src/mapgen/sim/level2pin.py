@@ -32,7 +32,7 @@ from mapgen.sim.level1env import Level1Config
 from mapgen.sim.level1pin import (
     Level0PinError,
     Level0Spec,
-    _current_fingerprint,
+    current_fingerprint,
     parse_spec,
     pin_checkpoint,
     pin_level0,
@@ -106,7 +106,7 @@ def _level1_config(stored: Mapping[str, Any]) -> Level1Config:
 def _current_level1(stored: Mapping[str, Any]) -> fingerprint.Fingerprint:
     """The fingerprint of the current code for a level-1 network with the switches `stored` records."""
     below = stored.get("models", {}).get("level0", "scripted")
-    level0 = _current_fingerprint(below, None) if isinstance(below, Mapping) else None
+    level0 = current_fingerprint(below, None) if isinstance(below, Mapping) else None
     current = fingerprint.level1_fingerprint(_level1_config(stored), level0)
     layout = current["layout"]
     # A choice of the run, not of the code.

@@ -92,7 +92,7 @@ def parse_level0(value: Any) -> Level0Spec:
     return parse_spec(value, "level1: level0", Level0PinError)
 
 
-def _current_fingerprint(stored: Mapping[str, Any], params: Any) -> fingerprint.Fingerprint:
+def current_fingerprint(stored: Mapping[str, Any], params: Any) -> fingerprint.Fingerprint:
     """The fingerprint of the current code for a network with the switches `stored` records."""
     layout = stored.get("layout", {})
     observation, ring = layout.get("observation", {}), layout.get("rays", {})
@@ -257,7 +257,7 @@ def pin_level0(spec: Level0Spec, *, examiner: Examiner = examine_checkpoint) -> 
         level="level 0",
         error=Level0PinError,
         examiner=examiner,
-        current=_current_fingerprint,
+        current=current_fingerprint,
         read_params=lambda data: serialization.msgpack_restore(data)["params"],
         order_input=True,
     )
@@ -275,6 +275,7 @@ __all__ = [
     "Level0PinError",
     "Level0Spec",
     "PinnedLevel0",
+    "current_fingerprint",
     "examine_checkpoint",
     "fine_tune",
     "parse_level0",
