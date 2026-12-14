@@ -110,7 +110,7 @@ def current_fingerprint(stored: Mapping[str, Any], params: Any) -> fingerprint.F
     fire_mode = "fire_mode" in layout.get("action_heads", {})
     config = TrainConfig(
         guns=guns,
-        # The fire-mode column follows the crouch column, so a run with the choice has both.
+        # The fire-mode column comes after the crouch and switch columns, so a run with the choice has crouch.
         fire_mode=fire_mode,
         crouch=fire_mode,
         senses=observation.get("senses", False),

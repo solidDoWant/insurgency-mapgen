@@ -215,3 +215,171 @@ def test_the_environment_plays_the_fire_mode_choice() -> None:
     assert _fired(chosen, burst=False) > 3
     # Without the switch the choice is not there, and the gun fires as before.
     assert _fired(_config(), burst=True) == _fired(chosen, burst=False)
+
+
+def _loadout_config(**changes: Any) -> Level0Config:
+    return _config(target_health=True, episode_loadout=True, **changes)
+
+
+def _scaled_value(name: str, value: float) -> float:
+    scale = weapon_stats.load()["scales"][name]
+    return float(2 * (value - scale["lo"]) / (scale["hi"] - scale["lo"]) - 1)
+
+
+def test_the_observation_reads_the_burst_columns_and_the_offered_modes_only_with_the_fire_mode_choice() -> None:
+    layout = list(weapon_stats.LAYOUT)
+    played = ("cycling_burst", "cycling_burst_count", "cycling_burst_delay", "fire_semi", "fire_full")
+    _, off = reset(jax.random.key(1), _loadout_config())
+    assert not np.any(np.asarray(off.own_weapon)[:, [layout.index(n) for n in played]])
+    # A weapon with burst, semi and full modes and one with burst and semi: the offered modes tell them apart.
+    for weapon, semi, full in (("weapon_mp5", 1.0, 1.0), ("weapon_m16a4", 1.0, -1.0)):
+        _, obs = reset(jax.random.key(1), _loadout_config(fire_mode=True, weapon=weapon))
+        own = np.asarray(obs.own_weapon)
+        assert np.all(own[:, layout.index("fire_semi")] == semi), weapon
+        assert np.all(own[:, layout.index("fire_full")] == full), weapon
+        assert np.all(
+            own[:, layout.index("cycling_burst_count")] == pytest.approx(_scaled_value("cycling_burst_count", ROUNDS))
+        )
+        assert np.all(
+            own[:, layout.index("cycling_burst_delay")] == pytest.approx(_scaled_value("cycling_burst_delay", DELAY))
+        )
+
+
+def test_the_observation_shows_the_mode_asked_and_the_burst_left() -> None:
+    config = _config(fire_mode=True)
+    state, obs = reset(jax.random.key(2), config)
+    assert not np.any(obs.fire_burst)
+    assert np.all(np.asarray(obs.burst_left) == 0.0)
+    assert _config().fire_mode is False
+    assert reset(jax.random.key(2), _config())[1].fire_burst is None
+    intents = scripted_policy(obs, jax.random.key(0))._replace(
+        fire=jnp.ones(config.batch, jnp.bool_), burst=jnp.ones(config.batch, jnp.bool_)
+    )
+    seen = []
+    for _ in range(12):
+        result = step(state, intents)
+        state, obs = result.state, result.observation
+        seen.append((bool(np.all(obs.fire_burst)), float(np.max(np.asarray(obs.burst_left)))))
+    # The ask is shown from the first step; the queue holds the rounds after the first (2 of 3) once it starts, and
+    # empties when the burst is over.
+    assert all(asked for asked, _ in seen)
+    assert seen[0][1] == pytest.approx((ROUNDS - 1) / ROUNDS) or seen[1][1] == pytest.approx((ROUNDS - 1) / ROUNDS)
+    assert seen[-1][1] == 0.0
+    # The feature count follows the observation.
+    assert trainer.features(obs).shape[-1] == trainer.feature_count(fire_mode=True)
+    assert trainer.feature_count(fire_mode=True) - trainer.feature_count() == trainer.FIRE_MODE_FEATURES
+
+
+def test_a_reload_in_the_middle_of_a_burst_drops_the_rounds_left() -> None:
+    tables, state = level0guns.initial(_gun(), 1)
+    g = {k: v[0] for k, v in state.items()}
+    fired = 0
+    # The trigger is held for the first tick only, the reload is asked in the second, and the gun then idles for 8 s,
+    # long enough for the reload to end: the two queued rounds must not leave afterwards.
+    for i in range(80):
+        g, shots = level0guns.tick(
+            tables,
+            g,
+            unlimited=jnp.bool_(False),
+            firing=jnp.bool_(i == 0),
+            reload=jnp.bool_(i == 1),
+            sees=jnp.bool_(False),
+            key=jax.random.key(i),
+            burst=jnp.bool_(True),
+        )
+        fired += int(shots)
+        if i == 0:
+            assert int(g["queue"][0]) == ROUNDS - 1
+    assert fired == 1
+    assert int(g["queue"][0]) == 0
+
+
+def test_the_drawn_gun_table_holds_the_perturbed_burst_values() -> None:
+    weapons = level0weapons.pool().weapons
+    index = weapons.index("weapon_beretta93r")
+    names = level0draw.FACTOR_NAMES
+    factors = np.ones(len(names), np.float32)
+    factors[names.index("cycling_burst_count")] = 1.5
+    factors[names.index("cycling_burst_delay")] = 2.0
+    table = level0weapons.episode_guns(index, jnp.asarray(factors))
+    # 3 rounds times 1.5 is 4.5, which rounds half to even; 0.1 s times 2.
+    assert (int(table.burst_rounds[0]), float(table.burst_delay[0])) == (4, pytest.approx(0.2))
+    assert bool(table.burst_only[0])
+    plain = level0weapons.episode_guns(index, jnp.ones(len(names), jnp.float32))
+    assert int(plain.burst_rounds[0]) == 3
+    m4 = level0weapons.episode_guns(weapons.index("weapon_m4a1"), jnp.ones(len(names), jnp.float32))
+    assert (int(m4.burst_rounds[0]), bool(m4.burst_only[0])) == (0, False)
+
+
+def test_a_drawn_burst_only_weapon_fires_bursts_in_the_environment() -> None:
+    config = _loadout_config(weapon_draw=True)
+    state, obs = reset(jax.random.key(4), config)
+    index = level0weapons.pool().weapons.index("weapon_beretta93r")
+    factors = jnp.ones(len(level0draw.FACTOR_NAMES), jnp.float32)
+    one = level0weapons.episode_guns(index, factors)
+    table = jax.tree.map(lambda a: jnp.broadcast_to(a[None], (config.batch, *a.shape)), one)
+    gun = {
+        **state.gun,
+        "clip": jnp.broadcast_to(table.magazine, state.gun["clip"].shape).astype(state.gun["clip"].dtype),
+    }
+    state = state._replace(drawn_gun_table=table, gun=gun)
+    total = 0
+    for i in range(20):
+        intents = scripted_policy(obs, jax.random.key(i))._replace(fire=jnp.ones(config.batch, jnp.bool_))
+        result = step(state, intents)
+        state, obs = result.state, result.observation
+        total += int(result.state.gun["shots"][0, 0])
+    assert total == 3
+
+
+def test_the_plays_bursts_rule_is_shared_by_the_environment_and_the_fingerprint() -> None:
+    from mapgen.sim import fingerprint  # noqa: PLC0415
+
+    cases = (
+        # guns, weapon_draw, fire_mode -> plays bursts
+        ("full", True, False, True),
+        ("full", False, True, True),
+        ("full", True, True, True),
+        ("full", False, False, False),
+        ("aim", True, False, True),
+        ("off", True, True, False),
+    )
+    burst = {"cycling_burst", "cycling_burst_count", "cycling_burst_delay"}
+    for guns, draw, mode, expected in cases:
+        env = Level0Config(
+            batch=2, guns=guns, weapon_draw=draw, fire_mode=mode, target_health=True, episode_loadout=True
+        )
+        assert env.plays_bursts is expected, (guns, draw, mode)
+        config = trainer.TrainConfig(guns=guns, weapon_draw=draw, fire_mode=mode, crouch=mode, episode_loadout=True)
+        recorded = fingerprint.level0_fingerprint(config)["layout"]["observation"]["weapon_played_columns"]
+        assert (burst <= set(recorded)) is expected, (guns, draw, mode)
+    # A launcher stage plays no drawn weapon, so the draw alone brings no burst; the choice does.
+    for draw, mode in ((True, False), (False, False), (True, True)):
+        assert level0loadout.plays_bursts("full", weapon_draw=draw, launcher=True, fire_mode=mode) is mode
+
+
+def test_the_fire_mode_alone_puts_the_burst_columns_in_the_fingerprint() -> None:
+    from mapgen.sim import fingerprint  # noqa: PLC0415
+
+    config = trainer.TrainConfig(crouch=True, fire_mode=True, episode_loadout=True, weapon_draw=False, guns="full")
+    columns = fingerprint.level0_fingerprint(config)["layout"]["observation"]["weapon_played_columns"]
+    assert {"cycling_burst", "fire_semi", "fire_full"} <= set(columns)
+    without = trainer.TrainConfig(episode_loadout=True, weapon_draw=False, guns="full")
+    assert (
+        "cycling_burst" not in fingerprint.level0_fingerprint(without)["layout"]["observation"]["weapon_played_columns"]
+    )
+    assert fingerprint.level0_fingerprint(config)["layout"]["observation"]["fire_mode"] is True
+
+
+def test_the_behaviour_cloning_labels_are_as_wide_as_the_choices_with_the_burst_bit_clear() -> None:
+    config = _config(fire_mode=True)
+    state, obs = reset(jax.random.key(3), config)
+    intents = scripted_policy(obs, jax.random.key(0))
+    label = trainer.teacher_actions(state, obs, intents)
+    train = trainer.TrainConfig(crouch=True, fire_mode=True)
+    assert label.shape[-1] == trainer.ACTION + trainer.extra_choices(train)
+    assert not np.any(np.asarray(label[..., -trainer.FIRE_MODE_CHOICES :]))
+    plain = trainer.teacher_actions(
+        *(lambda s, o: (s, o, scripted_policy(o, jax.random.key(0))))(*reset(jax.random.key(3), _config()))
+    )
+    assert plain.shape[-1] == trainer.ACTION

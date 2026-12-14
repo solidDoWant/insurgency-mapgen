@@ -389,7 +389,9 @@ class Level0Config:
     def plays_bursts(self) -> bool:
         """The episode's weapon can fire bursts: a drawn weapon (the pool holds a burst-only one) or the fire-mode
         choice."""
-        return self.guns != "off" and (self.draws_weapon or self.fire_mode)
+        return level0loadout.plays_bursts(
+            self.guns, weapon_draw=self.weapon_draw, launcher=self.launcher is not None, fire_mode=self.fire_mode
+        )
 
     @property
     def draws_weapon(self) -> bool:
@@ -554,6 +556,10 @@ class Observation(NamedTuple):
     # The bot knows both from its own hands, as it knows its ammunition.
     launcher_out: Any = None
     launcher_switching: Any = None
+    # With `Level0Config.fire_mode` (else None): the fire mode the bot asked for last step (burst set) and the share of
+    # its burst it has left to fire (`level0guns.observe_burst`). The bot knows both from its own trigger finger.
+    fire_burst: Any = None
+    burst_left: Any = None
 
 
 class Level0State(NamedTuple):
@@ -1518,8 +1524,15 @@ def _gun_observation(state: Level0State) -> dict[str, Any]:
     if "out" in state.gun:
         out, switching = level0guns.observe_launcher(state.gun)
         launcher = {"launcher_out": out, "launcher_switching": switching}
+    mode = {}
+    if state.history.burst is not None:
+        mode = {
+            "fire_burst": state.history.burst[0],
+            "burst_left": level0guns.observe_burst(_gun_table(state), state.gun),
+        }
     return {
         **launcher,
+        **mode,
         "ammo_estimate": estimate,
         "reloading": reloading,
         "magazines": magazines,

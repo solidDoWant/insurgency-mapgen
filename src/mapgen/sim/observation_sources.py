@@ -73,6 +73,9 @@ LEVEL0: Final[dict[str, Source]] = {
     # The launcher in the bot's hands: out or away, and a switch under way. It knows both, as it knows its ammunition.
     "launcher_out": OWN,
     "launcher_switching": OWN,
+    # The fire mode it asked for and the share of its burst left to fire: it knows both from its own trigger finger.
+    "fire_burst": OWN,
+    "burst_left": OWN,
     # The stat vector of its own weapon (`level0loadout.weapon_vectors`): the TUG table's values of the played
     # weapon (`weapon_stats.gun_vector`), its gun row and kit recoil values, and the damage the hit model lands
     # for the drawn ammo, with 0 in the columns the episode does not play. What a player knows of the gun in hand.

@@ -103,6 +103,7 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
                 config.ladder_training,
                 orders=config.orders,
                 launcher=config.launcher is not None,
+                fire_mode=config.fire_mode,
             ),
             "senses": config.senses,
             "weapon_lowering": config.weapon_lowering,
@@ -113,6 +114,8 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             **({"orders": True} if config.orders else {}),
             # Likewise the launcher inputs (out, switch under way).
             **({"launcher": True} if config.launcher is not None else {}),
+            # And the fire-mode inputs (mode asked, share of the burst left).
+            **({"fire_mode": True} if config.fire_mode else {}),
         },
         "rays": {
             "inputs": rays.ray_features(config.rays),
@@ -154,7 +157,15 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             layout["observation"]["weapon_perturbation"] = list(drawn.perturbation)
         # The columns the run's gun mode fills: a checkpoint that read 0 in a column cannot read it filled.
         layout["observation"]["weapon_played_columns"] = list(
-            level0loadout.played_columns(config.guns, config.weapon_draw or config.fire_mode)
+            level0loadout.played_columns(
+                config.guns,
+                level0loadout.plays_bursts(
+                    config.guns,
+                    weapon_draw=config.weapon_draw,
+                    launcher=config.launcher is not None,
+                    fire_mode=config.fire_mode,
+                ),
+            )
         )
     if throw_head:
         layout["action_heads"]["throw"] = {"outputs": grenadestage.ACTIONS, "features": grenadestage.THROW_FEATURES}

@@ -221,6 +221,13 @@ def observe(tables: GunTables, g: dict[str, Any]) -> tuple[Any, Any, Any]:
     return g["estimate"][0], g["kind"][0] != 0, magazines_carried(tables, g)[0]
 
 
+def observe_burst(tables: GunTables, g: dict[str, Any]) -> Any:
+    """The share of its burst the bot has left to fire (the rounds queued over the rounds of a burst; 0 when no
+    burst is under way or the weapon has none). It sees its own trigger finger go on."""
+    rounds = jnp.maximum(tables.burst_rounds[g["kit"][0]], 1)
+    return g["queue"][0] / rounds
+
+
 def observe_launcher(g: dict[str, Any]) -> tuple[Any, Any]:
     """What the bot knows of its launcher: whether it is out, and whether a switch is still under way."""
     return g["out"][0], g["switch_left"][0] > 0.0
@@ -242,6 +249,7 @@ __all__ = [
     "launcher_values",
     "learner_gun",
     "observe",
+    "observe_burst",
     "observe_launcher",
     "partial_start",
     "run_dry_seconds",
