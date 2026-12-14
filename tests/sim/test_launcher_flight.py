@@ -240,7 +240,7 @@ def test_a_round_fired_straight_down_hits_at_its_speed_plus_its_fall() -> None:
     values = np.array([3000.0, 0.0, 3000.0, 800.0, 0.0])
     _, _, _, _, speed = fly(
         np, np.array([0.0, 0.0, 100.0]), np.array([0.0, 0.0, -1.0]), values, 0, rects, heights,
-        np.ones((1, 1), bool), times, tuple(area_grid(rects)),
+        np.ones((1, 1), bool), times, area_grid(rects),
     )  # fmt: skip
     # It lands at one of the flight's sample times t, at 3000 + 800 t; at right angles it would be about 3000.
     assert np.isclose(float(speed), 3000.0 + 800.0 * times, rtol=0.0, atol=1e-6).any()
