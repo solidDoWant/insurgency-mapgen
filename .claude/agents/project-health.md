@@ -30,6 +30,7 @@ Use data, not impressions. For each item, say what you measured and where.
 3. **CPU contention between stages.** Stages share one VM. A stage that saturates the CPUs (hypothesis runs with many examples, parallel test workers) slows the others. The stage table's CPU column shows only the stage container.
 4. **Caches.** Are uv's package cache and the CI image hit on warm runs? Is anything downloaded or rebuilt on every run that doesn't change (for example every wheel of `uv.lock`)?
 5. **Flakes and re-runs.** Re-runs without a code change, tests that failed once and passed on re-run, and what failed.
+5a. **Repeated operator rules.** Count operator FAILs that repeat a rule already posted on a sibling issue or the decision log, and name the PRs.
 6. **Queueing.** PipelineRun creation to start time; PRs waiting on CI versus waiting on agents.
 7. **Agent cost and cycle time.** Cost per merged PR from `~/.pm-logs/scheduler.log` (`cost_usd` of `exit` events), issue cycle time, and how much of it was CI or waiting on the operator (`needs-human` + `area:ops` issues).
 8. **The corpus run on the VM.** The time of the last full `make corpus-check` against the 30-minute limit of the checklist, and the slowest analyzers.
