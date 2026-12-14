@@ -2126,7 +2126,12 @@ def _add_team_exam_parser(sim_commands: "argparse._SubParsersAction[argparse.Arg
     parser.add_argument("--games", type=int, default=192, help="games to play, in seat-swapped pairs (default: 192)")
     parser.add_argument("--regions", type=int, default=8, help="how many regions of the run to play (default: 8)")
     parser.add_argument("--window", type=float, default=5.0, help="the trade window in seconds (default: 5)")
-    parser.add_argument("--skill", default="mid", choices=["low", "mid", "high"], help="the policy's skill setting")
+    parser.add_argument(
+        "--skill",
+        default="mid",
+        choices=["low", "mid", "high"],
+        help="the skill setting of the policy's bots only; the benchmark bots stay at mid",
+    )
     parser.add_argument(
         "--training-regions", action="store_true", help="play the training regions (default: the hold-out regions)"
     )

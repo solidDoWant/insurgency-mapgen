@@ -30,7 +30,7 @@ from typing import Any, Final
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import level1exam
+from mapgen.sim import fingerprint, level1exam
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.level1areanet import AreaNet
 from mapgen.sim.level1env import (
@@ -311,6 +311,8 @@ def measure_run(
     from mapgen.sim.regions import sample_regions  # noqa: PLC0415
     from mapgen.sim.trainer import read_config  # noqa: PLC0415
 
+    if games < 1:
+        raise ExamError(f"games must be at least 1, not {games}")
     folder = run_dir / CHECKPOINT_DIR
     if checkpoint is None:
         found = sorted(folder.glob(f"level1-*{CHECKPOINT_SUFFIX}"))
@@ -332,10 +334,26 @@ def measure_run(
         raise ExamError("the run gives no region, or region_count is below 1")
     regions = regions[:region_count]
     net = AreaNet(urgency=level1.urgency, critic_width=level1.critic_width())
+    params = load_params(path)
+    try:
+        stored = fingerprint.read_sidecar(path)
+    except (OSError, ValueError, KeyError, TypeError) as problem:
+        raise ExamError(f"checkpoint {path} has an unreadable fingerprint file: {problem}") from problem
+    if stored is None:
+        raise ExamError(
+            f"checkpoint {path} has no {fingerprint.sidecar_path(path).name}, so its layout cannot be confirmed; "
+            "retrain level 1"
+        )
+    verdict = fingerprint.compare(stored, fingerprint.level1_fingerprint(level1, params=params))
+    if verdict.action == "retrain":
+        raise ExamError(
+            f"checkpoint {path} cannot be used: its layout field `{verdict.fields[0]}` differs from the current "
+            "code; retrain level 1"
+        )
     report = run(
         [sim for sim, _ in regions],
         level1,
-        policy_factory(load_params(path), net),
+        policy_factory(params, net),
         share_mode=trainer.rewards.share_mode,
         games=games,
         skill=skill,

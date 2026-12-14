@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -54,3 +55,43 @@ def test_the_command_refuses_a_run_folder_without_checkpoints(
 ) -> None:
     assert main(["sim", "team-exam", str(tmp_path)]) == 1
     assert "level1-N checkpoint" in capsys.readouterr().err
+
+
+@pytest.fixture
+def trained(tmp_path: Path) -> Path:
+    run = tmp_path / "trained"
+    assert main(["sim", "train", "--config", str(_config(run, "team"))]) == 0
+    return run
+
+
+def _team_exam(run: Path, *extra: str) -> int:
+    return main(["sim", "team-exam", str(run), "--training-regions", "--regions", "1", *extra])
+
+
+def test_the_command_refuses_a_checkpoint_without_a_fingerprint_file(
+    trained: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run = tmp_path / "copy"
+    shutil.copytree(trained, run)
+    for sidecar in (run / "checkpoints").glob("level1-*.fingerprint.json"):
+        sidecar.unlink()
+    assert _team_exam(run, "--games", "4") == 1
+    assert "layout cannot be confirmed" in capsys.readouterr().err
+
+
+def test_the_command_refuses_a_checkpoint_whose_fingerprint_differs(
+    trained: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run = tmp_path / "copy"
+    shutil.copytree(trained, run)
+    for sidecar in (run / "checkpoints").glob("level1-*.fingerprint.json"):
+        document = json.loads(sidecar.read_text())
+        document["layout"] = {**document["layout"], "added_by_an_older_code": 1}
+        sidecar.write_text(json.dumps(document))
+    assert _team_exam(run, "--games", "4") == 1
+    assert "retrain level 1" in capsys.readouterr().err
+
+
+def test_the_command_refuses_fewer_than_one_game(trained: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _team_exam(trained, "--games", "0") == 1
+    assert "games must be at least 1" in capsys.readouterr().err
