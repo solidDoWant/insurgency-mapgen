@@ -10,13 +10,16 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level1fights, level1team
+from mapgen.sim import fingerprint, level1fights, level1team
 from mapgen.sim.curriculum import LEVEL1_MANY_V_MANY, LEVEL1_RESPAWNS, StageDeclaration
+from mapgen.sim.fingerprint import level0_fingerprint
 from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Action, Level1Config, Level1Env, Observation, no_action
 from mapgen.sim.level1exam import ExamError, Task, scripted_benchmark
 from mapgen.sim.level1team import TeamCounts, TeamRound, hang_back, trades
+from mapgen.sim.level1trainer import LEVEL0_CHECKPOINT_KEY, checkpoint_level0
 from mapgen.sim.screen import load_sim_map
+from mapgen.sim.trainer import TrainConfig
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 STEP = 0.1
@@ -246,3 +249,42 @@ def test_sight_hidden_from_the_environment_is_not_contact_even_when_the_areas_se
     expected = np.zeros((1, 4, 4), bool)
     expected[0, 0, 2] = True
     assert (sight == expected).all()
+
+
+def _level0_file(root: Path, gun: int) -> Path:
+    path = root / "step-00000001.msgpack"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"level0")
+    document = level0_fingerprint(TrainConfig(hidden=8, orders=True))
+    document["models"]["gun"] = gun
+    fingerprint.write_sidecar(path, document)
+    return path
+
+
+def _level1_file(root: Path, below: Path | None) -> tuple[Path, dict[str, Any]]:
+    path = root / "level1-00001.msgpack"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"level1")
+    document = dict(
+        fingerprint.level1_fingerprint(Level1Config(), None if below is None else fingerprint.read_sidecar(below))
+    )
+    if below is not None:
+        document[LEVEL0_CHECKPOINT_KEY] = {"source": "checkpoint", "path": str(below), "sha256": "0" * 64}
+    fingerprint.write_sidecar(path, document)
+    return path, document
+
+
+def test_the_team_exam_refuses_a_checkpoint_whose_pinned_level0_fingerprint_changed(tmp_path: Path) -> None:
+    below = _level0_file(tmp_path / "run0", gun=1)
+    path, stored = _level1_file(tmp_path / "run1", below)
+    level1team.confirm_fingerprint(path, stored, Level1Config(), None)
+    _level0_file(tmp_path / "run0", gun=2)
+    with pytest.raises(ExamError, match="level-0 checkpoint it was trained over"):
+        level1team.confirm_fingerprint(path, stored, Level1Config(), None)
+
+
+def test_the_team_exam_keeps_a_checkpoint_with_no_level0_record_as_scripted(tmp_path: Path) -> None:
+    path, stored = _level1_file(tmp_path / "run1", None)
+    assert LEVEL0_CHECKPOINT_KEY not in stored
+    assert checkpoint_level0(path) == {"source": "scripted"}
+    level1team.confirm_fingerprint(path, stored, Level1Config(), None)

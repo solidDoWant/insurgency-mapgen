@@ -22,7 +22,7 @@ The same inputs give the same bytes.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
@@ -344,12 +344,7 @@ def measure_run(
             f"checkpoint {path} has no {fingerprint.sidecar_path(path).name}, so its layout cannot be confirmed; "
             "retrain level 1"
         )
-    verdict = fingerprint.compare(stored, fingerprint.level1_fingerprint(level1, params=params))
-    if verdict.action == "retrain":
-        raise ExamError(
-            f"checkpoint {path} cannot be used: its layout field `{verdict.fields[0]}` differs from the current "
-            "code; retrain level 1"
-        )
+    confirm_fingerprint(path, stored, level1, params)
     report = run(
         [sim for sim, _ in regions],
         level1,
@@ -362,6 +357,28 @@ def measure_run(
     )
     report["checkpoint"] = checkpoint
     return report
+
+
+def confirm_fingerprint(path: Path, stored: Mapping[str, Any], level1: Level1Config, params: Any) -> None:
+    """Raise `ExamError` when the checkpoint at `path`, whose fingerprint file holds `stored`, cannot be played by
+    the current code: its layout differs, or the level-0 checkpoint it was trained over has a fingerprint other than
+    the one it recorded (the level-0 file the fingerprint file names, read now; a checkpoint with no record was
+    trained over the scripted level 0)."""
+    from mapgen.sim.level1trainer import checkpoint_level0  # noqa: PLC0415
+
+    trained_over = checkpoint_level0(path)
+    below = fingerprint.read_sidecar(Path(trained_over["path"])) if trained_over["source"] == "checkpoint" else None
+    verdict = fingerprint.compare(stored, fingerprint.level1_fingerprint(level1, below, params))
+    if verdict.action == "retrain":
+        raise ExamError(
+            f"checkpoint {path} cannot be used: its layout field `{verdict.fields[0]}` differs from the current "
+            "code; retrain level 1"
+        )
+    if "level0" in verdict.fields:
+        raise ExamError(
+            f"checkpoint {path} cannot be used: the level-0 checkpoint it was trained over has another "
+            "fingerprint than the one recorded; retrain level 1"
+        )
 
 
 def write(report: dict[str, Any], run_dir: Path) -> Path:
