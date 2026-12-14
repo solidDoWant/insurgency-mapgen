@@ -867,7 +867,7 @@ def _check_plugged_level0(config: Level1Config, hull_field: HullField | None) ->
 class Level1Env:
     """A batch of level-1 rounds on one region: build one, then `step` it with goals."""
 
-    def __init__(  # noqa: PLR0915
+    def __init__(  # noqa: PLR0912, PLR0915
         self,
         sim_map: SimMap,
         config: Level1Config,
