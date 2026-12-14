@@ -17,7 +17,6 @@ from mapgen.sim.hullfield import (
     FATAL_DROP,
     GRAVITY,
     HULL_HALF_WIDTH,
-    SAFE_DROP,
     STANCE_HEIGHTS,
     build_field,
     fall_damage,
@@ -102,13 +101,13 @@ EDGE = 1.5 * SPACING
 LADDER_EDGE = 120.0
 
 
-def _ledge_yard(ladder: bool = False, plateau_height: float = PLATEAU) -> RegionSource:
+def _ledge_yard(ladder: bool = False) -> RegionSource:
     """A yard of `SIDE` x `SIDE` nav areas whose first two columns stand on a plateau `PLATEAU` high, with a drop
     from the plateau to the ground beside it."""
     half = SPACING / 2
     areas, edges = [], []
     for i, (x, y) in enumerate(itertools.product(range(SIDE), range(SIDE))):
-        cx, cy, z = x * SPACING, y * SPACING, plateau_height if x < 2 else 0.0
+        cx, cy, z = x * SPACING, y * SPACING, PLATEAU if x < 2 else 0.0
         corners = (
             (cx - half, cy - half, z),
             (cx + half, cy - half, z),
@@ -126,7 +125,7 @@ def _ledge_yard(ladder: bool = False, plateau_height: float = PLATEAU) -> Region
     nav = SimMap("ledge_coop", None, tuple(areas), tuple(edges), visibility_matrix([a.id for a in areas], everyone), ())
     ground = (-200.0, -200.0, -20.0, SIDE * SPACING + 100.0, SIDE * SPACING + 100.0, 0.0)
     # With a ladder the plateau ends short of the ladder's foot, which hangs in the open over the ground.
-    plateau = (-200.0, -200.0, 0.0, LADDER_EDGE if ladder else EDGE, SIDE * SPACING + 100.0, plateau_height)
+    plateau = (-200.0, -200.0, 0.0, LADDER_EDGE if ladder else EDGE, SIDE * SPACING + 100.0, PLATEAU)
     return RegionSource(nav, _box_mesh([ground, plateau]))
 
 
@@ -145,12 +144,11 @@ class _Walk(NamedTuple):
 def _walk(
     falling: bool,
     *,
-    start: tuple[float, float, float] | None = None,
+    start: tuple[float, float, float] = (SPACING, 0.0, PLATEAU),
     goal: tuple[float, float, float] = (400.0, 0.0, 0.0),
     enemy: tuple[float, float, float] | None = None,
     ladder: bool = False,
     steps: int = 60,
-    plateau: float = PLATEAU,
 ) -> _Walk:
     """A walk of the learner from `start` toward `goal` on the ledge yard, with an enemy standing at `enemy`
     (bots then block each other) and the ladder joining the plateau to the ground when `ladder` is set."""
@@ -162,12 +160,11 @@ def _walk(
             bot_collision=enemy is not None,
             ladder_training=ladder,
         ),
-        region_sources={"ledge_coop": _ledge_yard(ladder, plateau)},
+        region_sources={"ledge_coop": _ledge_yard(ladder)},
         region_count=1,
         held_out=(),
     )
     state, obs = level0env.reset(jax.random.key(3), config)
-    start = start or (SPACING, 0.0, plateau)
     position = state.motors.position.at[:, 0].set(jnp.array(start, jnp.float32))
     if enemy is not None:
         position = position.at[:, 1].set(jnp.array(enemy, jnp.float32))
@@ -220,17 +217,9 @@ def test_a_learner_that_walks_off_a_ledge_falls_over_ticks_and_pays_the_engines_
     assert lost[-1] == lost[landed]
 
 
-def test_a_learner_that_walks_off_a_low_ledge_lands_in_one_tick_when_falling_is_off() -> None:
-    low = SAFE_DROP - 1.0
-    heights = _walk(False, plateau=low).heights
-    assert set(np.round(heights, 3)) == {round(low, 3), 0.0}
-
-
-def test_a_learner_never_drops_more_than_the_safe_drop_in_one_tick_when_falling_is_off() -> None:
+def test_a_learner_that_walks_off_a_ledge_lands_in_one_tick_when_falling_is_off() -> None:
     heights = _walk(False).heights
-    assert PLATEAU > SAFE_DROP
-    assert np.diff(heights, prepend=PLATEAU).min() >= -SAFE_DROP
-    assert heights.min() == PLATEAU  # it stays on the ledge, as at a wall
+    assert set(np.round(heights, 3)) == {PLATEAU, 0.0}
 
 
 AWAY = (300.0, 300.0, 0.0)

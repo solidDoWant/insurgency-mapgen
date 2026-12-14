@@ -391,8 +391,7 @@ class Level0Config:
     bot_collision: bool = False
     # Let a bot that walks off a ledge fall over time (`hullfield.fall_step`): it drops at gravity's pace and lands
     # some ticks later, and the health the landing costs (the engine's rule, `hullfield.fall_damage`) adds to
-    # `fall_lost`. Off: it lands in the tick it leaves the ledge, and the state, the steps and the output are as
-    # before, except that a drop over `hullfield.SAFE_DROP` is refused (the bot stays on the ledge, as at a wall).
+    # `fall_lost`. Off: it lands in the tick it leaves the ledge, and the state, the steps and the output are as before.
     falling: bool = False
     # A folder that keeps the sampled regions between runs (see `sample_regions`).
     region_cache: Path | None = field(default=None, compare=False, repr=False)
@@ -2398,16 +2397,6 @@ def _falls(
     return positions.at[..., 2].set(held), (speed, state.fall_lost + hullfield.fall_damage(landed))
 
 
-def _refuse_deadly_drops(state: Level0State, motion: _Motion, positions: jax.Array) -> jax.Array:
-    """`positions` with a bot that the move would drop more than `hullfield.SAFE_DROP` in one tick kept where it
-    started the tick, as at a wall. Without `falling` a drop lands in the tick it starts and costs nothing, so a
-    bot could jump down a ladder's height unharmed; with it, the fall takes time and `fall_lost` pays for it."""
-    before = jnp.stack([motion.before.position, state.motors.position[:, TARGET]], axis=1)
-    deadly = before[..., 2] - positions[..., 2] > hullfield.SAFE_DROP
-    result: jax.Array = jnp.where(deadly[..., None], before, positions)
-    return result
-
-
 @jax.jit
 def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
     motion = jax.vmap(_motor_phase, in_axes=(EPISODE_AXES, 0))(state, action)
@@ -2422,7 +2411,6 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
             targets, lambda: _ground_batch(state, motion, True)[0], lambda: _ground_batch(state, motion, False)[0]
         )
         floors = positions[..., 2]
-        positions = _refuse_deadly_drops(state, motion, positions)
     else:
         # A falling bot also takes out the floor it falls against (`hullfield.players_fall`).
         positions, floors = jax.lax.cond(
