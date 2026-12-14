@@ -922,9 +922,6 @@ class JaxBatch:
     def _lines_of_sight(self, s: State, tick: Any) -> Any:
         """A x A: the pairs of living agents, of any team, whose line of sight is open this tick."""
         area = s["area_index"]
-        if "head_from" in s:
-            # An agent its own motor moves is seen, and sees, from the area its head is in (a lean moves it).
-            area = jnp.where(s["motor_driven"], self.area_at(s["head_from"]), area)
         living = s["alive"][:, None] & s["alive"][None, :]
         candidates = self._vis[area[:, None], area[None, :]] & living & ~s["round_over"]
         if self.smoke_radius is not None:

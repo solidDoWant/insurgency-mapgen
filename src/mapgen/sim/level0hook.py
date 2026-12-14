@@ -370,9 +370,8 @@ class Level0Hook:
         ]
         # Where each agent's rounds start: its position, or a learner's leaned shot start.
         batch.state["shot_from"] = np.asarray(batch.state["positions"]).copy()
-        # Where each agent's head is (a leaning learner's leaned head), and the enemy pairs a wall of the hull field
-        # hides from each other: the line from the enemy's eye to the learner's head is not clear.
-        batch.state["head_from"] = np.asarray(batch.state["positions"]).copy()
+        # The enemy pairs a wall of the hull field hides from each other: the line from the enemy's eye to the
+        # learner's head (a leaning learner's leaned head) is not clear.
         batch.state["sight_hidden"] = np.zeros((*batch.alive.shape, batch.alive.shape[1]), bool)
         idle = _order_of(jax.tree.map(lambda leaf: leaf[0], idle_intents(1)))
         one_queue = order_queue(idle, self.latency)
@@ -458,7 +457,6 @@ class Level0Hook:
             "fire_hold": hold,
             "view": view,
             "crouched": core["crouched"].at[p].set(crouched & live),
-            "head_from": head_from,
             "sight_hidden": self._hidden(batch, core, head_from, moved),
         }
         core, rest = self._requests(core, rest, intents, live, tick)

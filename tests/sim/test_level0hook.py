@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import math
 from typing import Any
 
 import jax
@@ -12,10 +13,11 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import load_collision_mesh
+from mapgen.sim.core import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.hullfield import PAD, HullField, build_field
 from mapgen.sim.jaxbullets import BulletHits
-from mapgen.sim.jaxmotor import LEAN_RIGHT, PEEK, IntentArrays, idle_intents
+from mapgen.sim.jaxmotor import CROUCH_SECONDS, LEAN_RIGHT, PEEK, IntentArrays, idle_intents
 from mapgen.sim.level0hook import (
     LEARNED_ACTION,
     Level0,
@@ -575,15 +577,23 @@ def _sprints_and_slides(params: Any, carry: Any, own: Level0Input, order: Order)
     return out, carry
 
 
-def _slid(slide: bool) -> np.ndarray[Any, Any]:
+def _sliding_env(
+    slide: bool,
+    switches: Level0Switches | None = None,
+    walls: tuple[tuple[float, float, float, float, float, float], ...] = (),
+) -> Level1Env:
+    """Learners that sprint east on open ground and ask for a slide every step, with the stage's slide switch."""
     stage = LEVEL1[1].stage
     stage = dataclasses.replace(stage, features=dataclasses.replace(stage.features, slide=slide))
     ground = (-3000.0, -300.0, -20.0, 3000.0, 300.0, 0.0)
-    field = build_field(_boxes(ground), np.array([-2980.0, -280.0, 2980.0, 280.0]), (-100.0, 300.0))
+    field = build_field(_boxes(ground, *walls), np.array([-2980.0, -280.0, 2980.0, 280.0]), (-100.0, 300.0))
     config = dataclasses.replace(_config(1, bullet_damage=True), stage=stage)
-    env = Level1Env(
-        _region_map(), config, 3, explosive_tables=_tables(), level0=Level0Plug(_sprints_and_slides), hull_field=field
-    )
+    plug = Level0Plug(_sprints_and_slides, switches=switches or Level0Switches())
+    return Level1Env(_region_map(), config, 3, explosive_tables=_tables(), level0=plug, hull_field=field)
+
+
+def _slid(slide: bool) -> np.ndarray[Any, Any]:
+    env = _sliding_env(slide)
     for _ in range(25):
         env.step(no_action_batch(env))
     since: np.ndarray[Any, Any] = ~np.isnan(np.asarray(_motor(env).slide_since))
@@ -593,6 +603,49 @@ def _slid(slide: bool) -> np.ndarray[Any, Any]:
 def test_a_slide_intent_slides_only_with_the_stage_slide_switch() -> None:
     assert _slid(True).any()
     assert not _slid(False).any()
+
+
+def _learners_crouched(env: Level1Env) -> np.ndarray[Any, Any]:
+    crouched: np.ndarray[Any, Any] = np.asarray(env.batch.state["crouched"])[:, : env.learners]
+    return crouched
+
+
+def test_with_the_crouch_switch_a_learner_counts_as_crouched_only_once_its_eye_has_gone_down() -> None:
+    env = Level1Env(
+        _region_map(),
+        _config(1, opponents="shooting", bullet_damage=True),
+        3,
+        explosive_tables=_tables(),
+        level0=Level0Plug(_crouches, None, jnp.bool_(False), switches=Level0Switches(crouch=True)),
+        hull_field=_fixture_field(),
+    )
+    env.step(no_action_batch(env))
+    # One step is less than half of the crouch time: the eye is still nearer the standing height.
+    assert TICK < CROUCH_SECONDS / 2
+    assert not _learners_crouched(env).any()
+    for _ in range(math.ceil(CROUCH_SECONDS / TICK) - 1):
+        env.step(no_action_batch(env))
+    alive = np.asarray(env.batch.alive)[:, : env.learners]
+    assert alive.any()
+    assert (_learners_crouched(env) == alive).all()
+
+
+def test_with_the_crouch_switch_a_slide_counts_as_crouched_without_a_crouch_intent() -> None:
+    # A wall between the first learner of the first round (x 512.5, running east) and the opponent at x 262.5
+    # hides it, so it lives through its sprint and the slide after it.
+    wall = (380.0, -300.0, 0.0, 400.0, 300.0, 300.0)
+
+    def crouched_at_some_step(slide: bool) -> bool:
+        env = _sliding_env(slide, Level0Switches(crouch=True), (wall,))
+        seen = False
+        for _ in range(25):
+            env.step(no_action_batch(env))
+            seen |= bool(_learners_crouched(env)[0, 0])
+        assert np.asarray(env.batch.alive)[0, 0]
+        return seen
+
+    assert crouched_at_some_step(True)
+    assert not crouched_at_some_step(False)
 
 
 def _counts(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
