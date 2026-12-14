@@ -252,7 +252,7 @@ def run(
     """The team exam of `policy` trained under `share_mode`: at least `games` games against the benchmark, seat-swapped
     (a setup is two games of `rounds` rounds), at a skill setting of the policy's bots."""
     Rewards(share_mode=share_mode)  # refuses an unknown mode
-    if config.learners < 2 or config.opponents_count < 2:
+    if min(config.team_sizes()) < 2:
         raise ExamError("the team exam needs a team of two or more on each side")
     if not window_seconds >= 0.0:
         raise ExamError(f"window_seconds must be 0 or more, got {window_seconds}")

@@ -114,7 +114,7 @@ Level-1 bots in the many-v-many stages share a part of their teammates' damage t
 
 Run these steps from a checkout of `master` on the GPU host. Run `uv sync` first. Use one run folder for each mode: `RUN_NONE`, `RUN_LOCAL` and `RUN_TEAM`.
 
-1. Write one configuration for a level-1 run with the many-v-many stage, as for any other level-1 run. Copy it to each run folder as `config.yaml`.
+1. Write one configuration for a level-1 run, as for any other level-1 run. Under `level1:`, set `stage: level1-2-many-v-many`, and set `learners` and `opponents_count` to 2 or more. Without `stage`, the run plays one v one, where the three modes are the same, and the team exam refuses it. Copy the file to each run folder as `config.yaml`.
 2. In `RUN_NONE/config.yaml`, set `rewards: {share_mode: none}` under `level1:`. Set `local` in `RUN_LOCAL/config.yaml` and `team` in `RUN_TEAM/config.yaml`. Change nothing else, including `seed`.
 3. Train each run. Run the command once for each folder:
 

@@ -33,7 +33,9 @@ import numpy as np
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.memory import device_memory_stats, process_memory_bytes
+from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosives import ExplosiveTables, build_tables
+from mapgen.sim.features import CurriculumStage
 from mapgen.sim.heartbeat import FINISHED, Heartbeat, write_bytes_atomic
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.league import LeagueConfig
@@ -70,6 +72,7 @@ STOPPED: Final = "stopped"
 STAGES_FILE: Final = "stages.json"
 STAGES_SCHEMA: Final = 1
 LEVEL0_KEY: Final = "level0"
+STAGE_KEY: Final = "stage"
 
 
 def _write_stage_state(run_dir: Path, stage: str, state: str, step: int) -> None:
@@ -140,12 +143,22 @@ def _build(cls: type[Any], values: Mapping[str, Any], allowed: frozenset[str] | 
         raise TrainerError(f"level1: {error}") from error
 
 
+def _stage_named(name: object) -> CurriculumStage:
+    """The level-1 stage of the curriculum called `name`; an unknown name is an error."""
+    stages = {d.stage.name: d.stage for d in LEVEL1}
+    if not isinstance(name, str) or name not in stages:
+        raise TrainerError(f"level1: unknown stage {name!r}; the level-1 stages are {', '.join(sorted(stages))}")
+    return stages[name]
+
+
 def settings_of(level1: Mapping[str, Any]) -> tuple[Level1Config, Level1TrainConfig]:
     """The environment and the trainer settings that the `level1:` mapping of a config names. Its `level0` key is the
     pinned level-0 checkpoint (`mapgen.sim.level1pin`), checked by `train_level1`."""
     parse_level0(level1.get(LEVEL0_KEY))
     environment = {k: v for k, v in level1.items() if k in ENVIRONMENT_KEYS}
-    rest = {k: v for k, v in level1.items() if k not in ENVIRONMENT_KEYS and k != LEVEL0_KEY}
+    if STAGE_KEY in level1:
+        environment["stage"] = _stage_named(level1[STAGE_KEY])
+    rest = {k: v for k, v in level1.items() if k not in ENVIRONMENT_KEYS and k not in (LEVEL0_KEY, STAGE_KEY)}
     for name, cls in _NESTED.items():
         if name in rest:
             if not isinstance(rest[name], Mapping):

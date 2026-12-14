@@ -506,3 +506,17 @@ def test_the_exam_refuses_a_checkpoint_trained_over_another_level0_than_the_run_
     with pytest.raises(level2pin.Level2PinError, match="trained over the scripted level 0"):
         level2pin.examine_level1(checkpoint)
     assert not (tmp_path / "exams" / level1exam.RESULTS_NAME).exists()
+
+
+def test_the_stage_key_selects_a_level1_stage_and_the_team_sizes_follow() -> None:
+    default, _ = level1run.settings_of({"learners": 3, "opponents_count": 2})
+    assert default.team_sizes() == (1, 1)
+    chosen, _ = level1run.settings_of({"stage": "level1-2-many-v-many", "learners": 3, "opponents_count": 2})
+    assert chosen.stage.name == "level1-2-many-v-many"
+    assert chosen.team_sizes() == (3, 2)
+
+
+@pytest.mark.parametrize("name", ["level1-9-nothing", "level0-1-anything", 3])
+def test_an_unknown_stage_name_is_refused(name: object) -> None:
+    with pytest.raises(TrainerError, match="unknown stage"):
+        level1run.settings_of({"stage": name})
