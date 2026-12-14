@@ -15,7 +15,12 @@ does not matter.
 The damage is what the blast took off each victim (`command_damage` of the explosives hook; a death takes the health
 left). Units are health points. Friendly damage is the damage to teammates of the thrower other than the thrower. A
 throw is a thrown grenade that goes off as a blast (`jaxexplosives.blasting`): smoke, fire and incendiary are not,
-a flash is.
+a flash is. The friendly damage of a grenade counts only when the grenade is a counted throw: one that goes off in
+the hand, before it landed, is no throw, and its damage to teammates is left out.
+
+Two things the tally does on purpose: damage a bot does to itself counts as unperceived (a bot cannot have been told
+of its own grenade in time), and the tally uses the full seen and heard masks of the env, not only the 4 + 4 slots the
+observation keeps, so a grenade a bot perceives without a slot to show it counts as perceived.
 """
 
 from __future__ import annotations
@@ -75,6 +80,8 @@ class BlastWatch:
         # The decision step (its first tick) at which each bot first perceived each grenade of the slot.
         self._first = np.full((rounds, agents, commands), _NEVER, np.int64)
         self._landed_tick = np.full((rounds, commands), _NO_SLOT, np.int64)
+        # Whether the grenade of the slot is a counted throw of this team (so its friendly damage counts too).
+        self._counted = np.zeros((rounds, commands), bool)
         self._step_tick = 0
 
     def decide(self) -> None:
@@ -103,7 +110,10 @@ class BlastWatch:
         self._first = np.where(told & (self._first == _NEVER), tick, self._first)
         radius = np.asarray(env._grenade_hook()[0]._radius)
         mine = np.asarray(env.batch.team)[world["thrower"]] == self.team
-        self.tally.throws += int((fresh & blasting(np, world["kind"], radius) & mine).sum())
+        counted = fresh & blasting(np, world["kind"], radius) & mine
+        self.tally.throws += int(counted.sum())
+        # A grenade not landed (one going off in the hand) is no counted throw, nor is the old one of a reused slot.
+        self._counted = np.where(world["landed"], np.where(fresh, counted, self._counted), False)
         self._step_tick = tick
 
     def after_tick(self) -> None:
@@ -122,5 +132,5 @@ class BlastWatch:
         self.tally.unperceived += float(taken[~perceived].sum())
         same = team[thrower][:, :, None] == team[None, None, :]
         others = thrower[:, :, None] != np.arange(team.size)[None, None, :]
-        by_mine = (team[thrower] == self.team)[:, :, None]
+        by_mine = self._counted[:, :, None]
         self.tally.friendly += float(np.where(same & others & by_mine, damage, 0.0).sum())

@@ -3,6 +3,7 @@ earlier decision step against damage from ones it had not, and friendly blast da
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -11,7 +12,7 @@ import pytest
 from mapgen.sim import level1exam
 from mapgen.sim.core import TICK
 from mapgen.sim.curriculum import LEVEL1
-from mapgen.sim.explosive_use import FIRE, FRAG, INCENDIARY, SMOKE
+from mapgen.sim.explosive_use import FIRE, FRAG, INCENDIARY, SMOKE, ExplosiveFeatures
 from mapgen.sim.fireperception import RECENT_SECONDS
 from mapgen.sim.level1blast import BlastTally
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env
@@ -23,17 +24,27 @@ OLD = int(RECENT_SECONDS / TICK) + 20
 CALLOUT_TICKS = round(CHANNELS.sighting_delay / TICK)
 
 
-def _env() -> Level1Env:
+def _env(*, fuse_timing: bool = False) -> Level1Env:
+    stage = LEVEL1[1].stage
+    explosives = ExplosiveFeatures(frag=True, smoke=True, fire=True, fuse_timing=fuse_timing)
+    features = replace(stage.features, explosives=explosives)
     config = _config(1, live_grenades=True)
+    config = replace(config, stage=replace(stage, features=features))
     return Level1Env(_region_map(), config, 3, explosive_tables=_tables(), record_blast_damage=True)
 
 
 def _scene(
-    *, landed_ago: int, fuse_left: int = 2, kind: int = FRAG, learner0_sees: bool = True, crowd: bool = True
+    *,
+    landed_ago: int,
+    fuse_left: int = 2,
+    kind: int = FRAG,
+    learner0_sees: bool = True,
+    crowd: bool = True,
+    fuse_timing: bool = False,
 ) -> Level1Env:
     """Opponent 2 has thrown a grenade on area 0 that goes off `fuse_left` ticks later (one tick a step). Learner 0
     looks at it (or away from it); learner 1 stands next to it with its back to it; opponent 3 stands on it."""
-    env = _env()
+    env = _env(fuse_timing=fuse_timing)
     spot = _throw(env, thrower=2, target=0, kind=kind, landed_ago=landed_ago, fuse_left=fuse_left)
     _facing(env, 0, spot, area=0, back=40.0 if learner0_sees else -30.0)
     _facing(env, 1, spot, area=0, back=-30.0)
@@ -135,6 +146,28 @@ def test_smoke_and_fire_throws_are_no_blast_throws(kind: int) -> None:
     assert report["throws"] == 0
     assert report["friendly_damage"] == 0.0
     assert report["friendly_damage_per_throw"] is None
+
+
+@pytest.mark.parametrize("kind", [FIRE, INCENDIARY])
+def test_fire_throws_burn_the_opponents_and_count_as_no_blast(kind: int) -> None:
+    env = _scene(landed_ago=2, kind=kind, fuse_left=1)
+    report = _play(env, OPPONENT_TEAM, 6)
+    assert _lost(env, 0) + _lost(env, 1) > 0.0
+    assert report["throws"] == 0
+    assert report["friendly_damage"] == 0.0
+
+
+def test_a_grenade_that_goes_off_in_the_hand_adds_no_friendly_damage() -> None:
+    env = _scene(landed_ago=2, fuse_timing=True)
+    _stand(env, 2, np.asarray(env.batch.state["positions"])[0, 3], 0.0, 0)
+    own: Any = env._grenade_hook()[1]
+    # The thrower still holds it (it has not been released) when the fuse runs out, so it goes off at the thrower.
+    assert "local" in own
+    own["local"][:] = True
+    own["release"][:] = int(env.batch.tick) + 100
+    report = _play(env, OPPONENT_TEAM, 3)
+    assert report["throws"] == 0
+    assert report["friendly_damage"] == 0.0
 
 
 def test_the_shares_are_none_without_damage_or_throws() -> None:
