@@ -25,7 +25,7 @@ import numpy as np
 
 from mapgen.sim.commander import FollowRoute, MoveTo
 from mapgen.sim.intent import PEEK, PIE_CORNER, Intent, Primitive
-from mapgen.sim.limits import DECISION_NOISE, SHARE_DELAY, limit_reaction, limit_speed
+from mapgen.sim.limits import DECISION_NOISE, RUN_SPEED, SHARE_DELAY, limit_reaction, limit_speed
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import DECISION_STEP, Observation, Vec3
 from mapgen.sim.skill_params import SkillParams
@@ -138,7 +138,7 @@ class SkillBrain:
 
     def _decide(self, o: Observation, bot: _Bot) -> Intent:
         goal, p = bot.goal, self.params
-        speed = limit_speed(p.speed)
+        speed = min(limit_speed(p.speed), RUN_SPEED)  # a skill never orders a sprint
         if goal is None:
             return self._engage(o, bot) or Intent()
         if isinstance(goal, ClearRoom | HoldAngle) and goal.fall_back is not None and o.health < p.fall_back_health:

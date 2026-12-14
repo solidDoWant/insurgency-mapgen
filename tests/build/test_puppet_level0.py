@@ -644,7 +644,7 @@ def test_the_aim_knobs_set_the_plugin_settings_and_default_to_the_simulator_s_va
         "mapgen_puppet_turn_limit_prone 180.0",
         "mapgen_puppet_turn_limit_sprint 153.0",
         "mapgen_puppet_turn_limit_crawl 90.0",
-        "mapgen_puppet_sprint_speed 168.3",
+        "mapgen_puppet_sprint_speed 170.17",
     ]
 
 
@@ -668,8 +668,9 @@ def test_the_turn_limit_of_each_state_is_the_smaller_of_the_turn_rate_and_the_th
     ("stance", "speed", "sprinting", "state"),
     [
         ("stand", 0.0, False, "stand"),
-        ("stand", 168.2, False, "stand"),
-        ("stand", 168.3, False, "sprint"),
+        ("stand", 170.0, False, "stand"),
+        ("stand", 170.17, False, "stand"),
+        ("stand", 170.18, False, "sprint"),
         ("stand", 0.0, True, "sprint"),
         ("crouch", 170.0, False, "crouch"),
         ("prone", 0.0, False, "prone"),

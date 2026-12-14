@@ -26,7 +26,10 @@ def test_the_players_run_and_crouch_run_at_the_stock_theater_speeds() -> None:
     assert GAIT_SPEEDS["run"] == SPEED_RUN
     assert GAIT_SPEEDS["crouch"] == SPEED_CROUCH_RUN
     assert "sprint" not in GAIT_SPEEDS
-    assert (limits.MAX_SPEED, limits.MAX_CROUCH_SPEED) == (SPEED_RUN, SPEED_CROUCH_RUN)
+    assert (limits.limit_speed(None), limits.MAX_CROUCH_SPEED) == (SPEED_RUN, SPEED_CROUCH_RUN)
+    assert limits.MAX_SPEED == movement.SPRINT_SPEED == 288.0
+    assert limits.limit_speed(1000.0) == 288.0
+    assert limits.limit_speed(1000.0, crouched=True) == SPEED_CROUCH_RUN
 
 
 @pytest.mark.parametrize(

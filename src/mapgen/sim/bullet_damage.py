@@ -111,13 +111,34 @@ def health_lost(
 
     ``armour`` names the `player_gear` item the target wears (``None``: no armour).
     """
-    parts = hit(values, weapon, group, distance, theater)
-    if parts.ammo_factor is None or parts.player_factor is None:
+    ammo = _cells(values, "weapon_ammo", weapon, theater)
+    player = _cells(values, "player", "player_settings", theater)
+    if group not in HIT_GROUPS:
+        raise ValueError(f"unknown hit group {group!r}")
+    if f"{_AMMO_GROUPS}{group}" not in ammo or f"{_PLAYER_GROUPS}{group}" not in player:
         raise ValueError(f"the {theater} theater sets no hit-group factor for {weapon} {group}")
-    damage = parts.curve_damage * parts.ammo_factor * parts.player_factor
-    if armour is not None:
-        gear = _cells(values, "player_gear", armour, theater)
-        ammo = _cells(values, "weapon_ammo", weapon, theater)
+    gear = None if armour is None else _cells(values, "player_gear", armour, theater)
+    return health_lost_cells(ammo, player, group, distance, gear)
+
+
+def health_lost_cells(
+    ammo: Mapping[str, float],
+    player: Mapping[str, float],
+    group: str,
+    distance: float,
+    gear: Mapping[str, float] | None = None,
+) -> int:
+    """`health_lost` over the key cells of one ammo, the player block and an optional gear item (keys as in
+    the theater: ``damage/<distance>``, ``damagehitgroups/hitgroup_<group>``, ``penetrationpower/<x>``,
+    ``penetrationdamage/<x>``, ``damage/damagehitgroups/hitgroup_<group>`` and ``penetration_power_loss``)."""
+    if group not in HIT_GROUPS:
+        raise ValueError(f"unknown hit group {group!r}")
+    ammo_factor = ammo.get(f"{_AMMO_GROUPS}{group}")
+    player_factor = player.get(f"{_PLAYER_GROUPS}{group}")
+    if ammo_factor is None or player_factor is None:
+        raise ValueError(f"no hit-group factor for {group}")
+    damage = curve_damage(_points(ammo, _CURVE), distance) * ammo_factor * player_factor
+    if gear is not None:
         loss = gear.get(_PENETRATION_LOSS, 0.0)
         power = _points(ammo, _PENETRATION_POWER)
         if power and curve_damage(power, distance) - loss <= 0:
@@ -133,4 +154,14 @@ def committed_hit(weapon: str, group: str, distance: float, theater: str = "stoc
     return hit(theater_values.load(), weapon, group, distance, theater)
 
 
-__all__ = ["FULL_HEALTH", "HIT_GROUPS", "Hit", "ammo_curve", "committed_hit", "curve_damage", "health_lost", "hit"]
+__all__ = [
+    "FULL_HEALTH",
+    "HIT_GROUPS",
+    "Hit",
+    "ammo_curve",
+    "committed_hit",
+    "curve_damage",
+    "health_lost",
+    "health_lost_cells",
+    "hit",
+]

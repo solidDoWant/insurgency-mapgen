@@ -58,7 +58,7 @@ from mapgen.sim.kinematics import (
     STRAFE_PERIOD,
     STRAFE_SPEED_FACTOR,
 )
-from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED, MIN_REACTION, TURN_RATE
+from mapgen.sim.limits import MAX_CROUCH_SPEED, MIN_REACTION, RUN_SPEED, TURN_RATE
 from mapgen.sim.policy import (
     AimAgent,
     AimPoint,
@@ -334,7 +334,7 @@ def test_the_plugin_runs_level_zero_with_the_simulator_s_constants() -> None:
         return float(found.group(1))
 
     assert define("INTENT_SCHEMA_VERSION") == INTENT_SCHEMA_VERSION
-    assert define("MAX_SPEED") == MAX_SPEED
+    assert define("MAX_SPEED") == RUN_SPEED
     assert define("MAX_CROUCH_SPEED") == MAX_CROUCH_SPEED
     assert define("FIRE_CONE") == FIRE_CONE
     assert define("OFFSET_GAIN") == OFFSET_GAIN
@@ -2233,9 +2233,9 @@ def test_the_plugin_turns_at_the_smaller_of_the_turn_rate_and_the_theater_limit_
     source = puppet_source()
 
     step = _function(source, "TurnStep")
-    # The state follows the simulator's motor: prone and moving crawls, standing at the sprint speed sprints.
+    # The state follows the simulator's motor: prone and moving crawls, standing above the sprint speed sprints.
     assert "state = speed > CRAWL_SPEED ? TURN_CRAWL : TURN_PRONE;" in step
-    assert "else if (g_sprinting[client] || speed >= g_sprintSpeed.FloatValue)" in step
+    assert "else if (g_sprinting[client] || speed > g_sprintSpeed.FloatValue)" in step
     assert "return (limit < rate ? limit : rate) * tick;" in step
     # Every turn of the view, on both aim paths and toward the wished move, takes this step.
     assert "g_turnRate.FloatValue * " not in source.replace(step, "")

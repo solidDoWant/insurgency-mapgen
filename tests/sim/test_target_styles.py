@@ -11,7 +11,7 @@ import numpy as np
 from mapgen.sim import aimexam, level0env, target_styles
 from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.level0env import Level0Config, Rollout
-from mapgen.sim.limits import MAX_SPEED
+from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.target_styles import (
     CROUCH,
     DIRECTION_CHANGE,
@@ -74,7 +74,7 @@ def test_direction_change_heads_back_along_the_route_in_the_reversed_half() -> N
 def test_sprint_burst_alternates_the_run_speed_with_a_walk() -> None:
     assert np.isnan(_command(SPRINT_BURST, 0.4)[3])
     walk = _command(SPRINT_BURST, 1.2)[3]
-    assert 0.0 < walk < MAX_SPEED
+    assert 0.0 < walk < RUN_SPEED
 
 
 def test_draw_covers_every_style_and_repeats_for_the_same_key() -> None:
@@ -108,7 +108,7 @@ def _play(kind: str, seconds: float = 6.0) -> tuple[np.ndarray, Rollout]:
 def test_no_style_moves_the_target_faster_than_a_player() -> None:
     positions, _ = _play("moving")
     moved = np.linalg.norm(np.diff(positions, axis=0), axis=-1)
-    assert moved.max() <= MAX_SPEED * 0.1 * 1.001
+    assert moved.max() <= RUN_SPEED * 0.1 * 1.001
 
 
 def test_the_moving_target_shows_several_styles_and_a_static_one_stays_put() -> None:

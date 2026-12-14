@@ -56,8 +56,16 @@ import numpy as np
 
 from mapgen.sim import turning
 from mapgen.sim.intent import PEEK, STRAFE_SHOOT, Intent
-from mapgen.sim.kinematics import FIRE_CONE, SPRINT_SHARE
-from mapgen.sim.limits import AIM_ERROR_DEG, MAX_SPEED, MIN_REACTION, TURN_RATE, aim_draw, aim_pitch_at, aim_spread_at
+from mapgen.sim.kinematics import FIRE_CONE
+from mapgen.sim.limits import (
+    AIM_ERROR_DEG,
+    MIN_REACTION,
+    SPRINT_ABOVE,
+    TURN_RATE,
+    aim_draw,
+    aim_pitch_at,
+    aim_spread_at,
+)
 from mapgen.sim.policy import Contact, Observation, Vec3
 
 # A wished move whose read speed stays below this many units per second for STUCK_SECONDS is stuck.
@@ -111,9 +119,9 @@ DECISION_STEP = 0.1
 # The states whose theater turn limit the plugin applies, in the simulator motor's names: the stances, a
 # standing puppet that sprints, and a prone puppet that moves (crawls).
 TURN_STATES = ("stand", "crouch", "prone", "sprint", "crawl")
-# A standing puppet this fast, in units per second, turns as a sprinting one: the simulator's motor counts a
-# standing step of at least `SPRINT_SHARE` of the full step at `MAX_SPEED` as sprinting.
-SPRINT_SPEED = round(SPRINT_SHARE * MAX_SPEED, 6)
+# A standing puppet faster than this, in units per second, turns as a sprinting one: the simulator's motor
+# counts a standing step above `SPRINT_ABOVE` (the run speed with room for rounding) as sprinting.
+SPRINT_SPEED = round(SPRINT_ABOVE, 6)
 # A prone puppet faster than this, in units per second, crawls. Not zero, so that the small speed the engine
 # reports for a player lying still does not count as a crawl.
 CRAWL_SPEED = 1.0
@@ -174,10 +182,10 @@ def turn_limits(knobs: AimKnobs) -> dict[str, float]:
 def turn_state(stance: str, speed: float, *, sprinting: bool = False) -> str:
     """The state of `TURN_STATES` whose turn limit applies to a puppet in `stance` (stand, crouch or prone)
     moving at `speed` units per second on the map plane: a prone puppet that moves crawls, and a standing one
-    sprints when it holds sprint or moves at `SPRINT_SPEED` or faster."""
+    sprints when it holds sprint or moves faster than `SPRINT_SPEED`."""
     if stance == "prone":
         return "crawl" if speed > CRAWL_SPEED else "prone"
-    if stance == "stand" and (sprinting or speed >= SPRINT_SPEED):
+    if stance == "stand" and (sprinting or speed > SPRINT_SPEED):
         return "sprint"
     return stance
 

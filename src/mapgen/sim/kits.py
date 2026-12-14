@@ -64,6 +64,12 @@ STAND_INS: Final[Mapping[str, str]] = {
     "weapon_mp40": "weapon_ump45",
 }
 _RELOAD_FIELDS: Final = ("chamber", "tactical", "empty")
+_ROUND_FIELDS: Final = ("first_round", "per_round", "chamber_time", "interrupt")
+
+
+def _reload_fields(gun: Gun) -> tuple[str, ...]:
+    """The reload fields a stand-in fills: the loading times of a round-by-round gun, else the magazine reloads."""
+    return _ROUND_FIELDS if gun.round_by_round else _RELOAD_FIELDS
 
 
 def kit_primaries() -> list[str]:
@@ -93,32 +99,42 @@ def defender_weapons(count: int, kills: Sequence[tuple[str, int]] = DEFENDER_KIL
     return [name for (name, _), n in zip(kills, whole, strict=True) for _ in range(n)]
 
 
-def stand_ins(weapons: Sequence[str], table: Mapping[str, Gun] = GUNS) -> dict[str, str]:
-    """The weapons among `weapons` that take their reload times from a stand-in, with that stand-in."""
+def stand_ins(
+    weapons: Sequence[str], table: Mapping[str, Gun] = GUNS, sources: Mapping[str, str] = STAND_INS
+) -> dict[str, str]:
+    """The weapons among `weapons` that take their reload times from a stand-in (`sources`), with that stand-in."""
     out: dict[str, str] = {}
     for weapon in sorted(set(weapons)):
         gun = table[weapon]
-        if weapon in STAND_INS and any(getattr(gun, name) is None for name in _RELOAD_FIELDS):
-            out[weapon] = STAND_INS[weapon]
+        if weapon in sources and any(getattr(gun, name) is None for name in _reload_fields(gun)):
+            out[weapon] = sources[weapon]
     return out
 
 
-def rack_stand_ins(weapons: Sequence[str], table: Mapping[str, Gun] = GUNS) -> dict[str, str]:
-    """The weapons among `weapons` that take their rack time from a stand-in, with that stand-in."""
+def rack_stand_ins(
+    weapons: Sequence[str], table: Mapping[str, Gun] = GUNS, sources: Mapping[str, str] = STAND_INS
+) -> dict[str, str]:
+    """The weapons among `weapons` that take their rack time from a stand-in (`sources`), with that stand-in."""
     return {
-        weapon: STAND_INS[weapon]
+        weapon: sources[weapon]
         for weapon in sorted(set(weapons))
-        if table[weapon].rack is None and weapon in STAND_INS and table[STAND_INS[weapon]].rack is not None
+        if table[weapon].rack is None and weapon in sources and table[sources[weapon]].rack is not None
     }
 
 
-def kit_guns(weapons: Sequence[str], table: Mapping[str, Gun] = GUNS, weapon_spread: bool = False) -> list[Gun]:
-    """One `Gun` per weapon name: the table's row, with a stand-in's reload times and rack time where its own
-    are missing. `weapon_spread` gives the measured weapons their spread cone (`mapgen.sim.guns.measured_spreads`)."""
+def kit_guns(
+    weapons: Sequence[str],
+    table: Mapping[str, Gun] = GUNS,
+    weapon_spread: bool = False,
+    sources: Mapping[str, str] = STAND_INS,
+) -> list[Gun]:
+    """One `Gun` per weapon name: the table's row, with a stand-in's (`sources`) reload times and rack time where
+    its own are missing, field by field. `weapon_spread` gives the measured weapons their spread cone
+    (`mapgen.sim.guns.measured_spreads`)."""
     if weapon_spread:
         table = measured_spreads(table)
-    swaps = stand_ins(weapons, table)
-    racks = rack_stand_ins(weapons, table)
+    swaps = stand_ins(weapons, table, sources)
+    racks = rack_stand_ins(weapons, table, sources)
     guns = []
     for weapon in weapons:
         gun = table[weapon]
@@ -126,7 +142,7 @@ def kit_guns(weapons: Sequence[str], table: Mapping[str, Gun] = GUNS, weapon_spr
             source = table[swaps[weapon]]
             gun = replace(
                 gun,
-                **{name: getattr(source, name) for name in _RELOAD_FIELDS if getattr(gun, name) is None},
+                **{name: getattr(source, name) for name in _reload_fields(gun) if getattr(gun, name) is None},
             )
         if weapon in racks:
             gun = replace(gun, rack=table[racks[weapon]].rack)
@@ -151,7 +167,7 @@ def report_block(table: Mapping[str, Gun] = GUNS) -> dict[str, object]:
         "defender_split": DEFENDER_SPLIT,
         "reloads": {
             weapon: {
-                "fields": [name for name in _RELOAD_FIELDS if getattr(table[weapon], name) is None],
+                "fields": [name for name in _reload_fields(table[weapon]) if getattr(table[weapon], name) is None],
                 "from": source,
                 "status": "stand-in",
             }

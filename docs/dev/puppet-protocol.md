@@ -98,10 +98,10 @@ The view turns at most the smaller of `turn_rate` and the theater's turn limit f
 | stand | `mapgen_puppet_turn_limit_stand` | 180 | Standing, slower than the sprint speed. |
 | crouch | `mapgen_puppet_turn_limit_crouch` | 180 | Crouching. |
 | prone | `mapgen_puppet_turn_limit_prone` | 180 | Prone and still. |
-| sprint | `mapgen_puppet_turn_limit_sprint` | 153 | Standing, and the puppet holds sprint or moves at `mapgen_puppet_sprint_speed` or faster. |
+| sprint | `mapgen_puppet_turn_limit_sprint` | 153 | Standing, and the puppet holds sprint or moves faster than `mapgen_puppet_sprint_speed`. |
 | crawl | `mapgen_puppet_turn_limit_crawl` | 90 | Prone and faster than 1 unit per second. |
 
-`mapgen_puppet_sprint_speed` is 168.3 units per second: 0.99 of the run speed. The simulator counts a standing step at that speed as a sprint, so the plugin does the same. A puppet never presses sprint. The plugin reads the stance and the speed of the puppet in each tick. `mapgen.build.puppet_level0.turn_state` and `turn_limits` are the Python form. The build summary records the limits in `puppet_aim`.
+`mapgen_puppet_sprint_speed` is 170.17 units per second: the run speed (170) with room for rounding. The simulator counts a standing step above that speed as a sprint, so the plugin does the same. A puppet never presses sprint. The plugin reads the stance and the speed of the puppet in each tick. `mapgen.build.puppet_level0.turn_state` and `turn_limits` are the Python form. The build summary records the limits in `puppet_aim`.
 
 ## Barrel aim
 

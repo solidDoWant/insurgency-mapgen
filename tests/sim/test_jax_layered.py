@@ -38,7 +38,7 @@ from mapgen.sim.jaxskills import (
     skills,
 )
 from mapgen.sim.kinematics import CORNER_RADIUS, PEEK_OFFSET
-from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED, MIN_REACTION
+from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED, MIN_REACTION, RUN_SPEED
 from mapgen.sim.policy import TeamObservations
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.settings import ROUND_SERVER
@@ -108,7 +108,7 @@ def test_the_jax_primitives_stay_within_the_game_speed(kind: int) -> None:
     intent = _intent(speed=1e9, primitive=kind, primitive_point=(200.0, 0.0, 0.0))
     _, poses = _run(motor_state((0.0, 0.0, 0.0)), intent, 3.0)
     path = [np.zeros(3), *(np.asarray(p.position) for p in poses)]
-    assert max(np.linalg.norm(b - a) for a, b in pairwise(path)) <= MAX_SPEED * DT + 1e-3
+    assert max(np.linalg.norm(b - a) for a, b in pairwise(path)) <= RUN_SPEED * DT + 1e-3
 
 
 def test_the_jax_peek_steps_out_holds_and_comes_back() -> None:
@@ -186,7 +186,7 @@ def test_a_jax_bot_fires_no_sooner_than_the_reaction_time_whatever_its_parameter
 
 def test_a_jax_skill_never_asks_for_more_than_the_game_speed() -> None:
     ((intents, _),) = _play_skills(MOVE_TO, SkillParams(), 1, None, override={"speed": 1e6})
-    assert float(intents.speed[0]) == MAX_SPEED
+    assert float(intents.speed[0]) == RUN_SPEED
 
 
 def test_a_teammate_hears_of_a_sighting_only_after_the_share_delay() -> None:

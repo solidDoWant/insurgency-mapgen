@@ -28,7 +28,7 @@ import numpy as np
 
 from mapgen.sim import turning
 from mapgen.sim.intent import PEEK, PIE_CORNER, STRAFE_SHOOT, Intent, Primitive
-from mapgen.sim.limits import MAX_SPEED, aim_draw, aim_pitch_at, aim_spread_at, limit_speed
+from mapgen.sim.limits import RUN_SPEED, SPRINT_ABOVE, aim_draw, aim_pitch_at, aim_spread_at, limit_speed
 from mapgen.sim.policy import Vec3
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
 
@@ -41,8 +41,6 @@ STRAFE_SPEED_FACTOR = 0.5
 FIRE_CONE = 5.0
 # Positions of the aim target a bot remembers for its tracking lag, one for each step.
 TRACK_HISTORY = 64
-# A step counts as sprinting when it covers at least this share of the full step at `MAX_SPEED`.
-SPRINT_SHARE = 0.99
 # Times are compared with this slack, so a sample exactly at the lagged time counts as reached.
 _TIME_SLACK = 1e-6
 
@@ -93,11 +91,11 @@ def _toward(a: Vec3, b: Vec3, distance: float) -> Vec3:
 
 def _turn_state(intent: Intent, before: Vec3, after: Vec3, dt: float) -> str:
     """The state whose theater turn limit applies to a step from `before` to `after`: crouching, sprinting (a
-    standing step of at least `SPRINT_SHARE` of the full step at `MAX_SPEED`) or standing."""
+    standing step above the run speed) or standing."""
     if intent.crouch:
         return "crouch"
     step = math.hypot(after[0] - before[0], after[1] - before[1])
-    return "sprint" if step >= SPRINT_SHARE * MAX_SPEED * dt else "stand"
+    return "sprint" if step > SPRINT_ABOVE * dt else "stand"
 
 
 class Motor:
@@ -172,7 +170,7 @@ class Motor:
         return _toward(pos, goal, limit_speed(intent.speed, intent.crouch) * dt)
 
     def _primitive_position(self, p: Primitive, intent: Intent, now: float, dt: float) -> Vec3:
-        speed = limit_speed(intent.speed, intent.crouch)
+        speed = min(limit_speed(intent.speed, intent.crouch), RUN_SPEED)  # a primitive never sprints
         t = now - self._primitive_since
         ox, oy, oz = self._origin
         if p.kind == PIE_CORNER:
@@ -207,7 +205,7 @@ class Motor:
             self._origin = pos
         if intent.primitive is not None:
             new = self._primitive_position(intent.primitive, intent, now + dt, dt)
-            cap = limit_speed(intent.speed, intent.crouch) * dt
+            cap = min(limit_speed(intent.speed, intent.crouch), RUN_SPEED) * dt
             new = _toward(pos, new, cap)
         else:
             new = self._walk(intent, areas, dt)
@@ -226,7 +224,6 @@ __all__ = [
     "PEEK_HOLD",
     "PEEK_OFFSET",
     "PIE_SWEEP",
-    "SPRINT_SHARE",
     "STRAFE_PERIOD",
     "TRACK_HISTORY",
     "Motor",
