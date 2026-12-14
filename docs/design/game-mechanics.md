@@ -191,6 +191,23 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 |  |
 | player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_stomach` | no definition | 0.1 |  |
 | player_gear | `sec_medic_heavy_armor` | `penetration_power_loss` | no definition | unset | unknown: not looked up in the server library |
+| weapon_ammo | `weapon_ak74` | `carry` | 12 (`545x39`) | 12 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `damage/10` | 82 (`545x39`) | 82 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `damage/8000` | 50 (`545x39`) | 50 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `damagehitgroups/hitgroup_chest` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `damagehitgroups/hitgroup_head` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `damagehitgroups/hitgroup_leftarm` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `damagehitgroups/hitgroup_leftleg` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `damagehitgroups/hitgroup_rightarm` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `damagehitgroups/hitgroup_rightleg` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `damagehitgroups/hitgroup_stomach` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `magsize` | 30 (`545x39`) | 30 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `penetrationdamage/0` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `penetrationdamage/100` | 0.5 (`545x39`) | 0.5 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `penetrationdamage/200` | 0.1 (`545x39`) | 0.1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `penetrationpower/10` | 150 (`545x39`) | 150 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `penetrationpower/8000` | 90 (`545x39`) | 90 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `suppressionincrement` | 30 (`545x39`) | 30 (`545x39`) |  |
 | weapon_ammo | `weapon_akm` | `carry` | 12 (`762x38_box`) | 12 (`762x38_box`) |  |
 | weapon_ammo | `weapon_akm` | `damage/10` | 100 (`762x38_box`) | 100 (`762x38_box`) |  |
 | weapon_ammo | `weapon_akm` | `damage/12000` | 80 (`762x38_box`) | 80 (`762x38_box`) |  |
@@ -573,6 +590,15 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_ump45` | `penetrationpower/10` | 200 (`45acp`) | 200 (`45acp`) |  |
 | weapon_ammo | `weapon_ump45` | `penetrationpower/8000` | 135 (`45acp`) | 135 (`45acp`) |  |
 | weapon_ammo | `weapon_ump45` | `suppressionincrement` | 30 (`45acp`) | 30 (`45acp`) |  |
+| weapons | `weapon_ak74` | `ammo_clip/clip_default` | 3 | 4 |  |
+| weapons | `weapon_ak74` | `ammo_clip/clip_max_rounds` | 30 | 30 |  |
+| weapons | `weapon_ak74` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_ak74` | `ballistics/maxrange` | 10000 | 10000 |  |
+| weapons | `weapon_ak74` | `ballistics/spread` | 0.2 0.2 0.2 | 0.2 0.2 0.2 |  |
+| weapons | `weapon_ak74` | `ballistics/spread_frac_lean` | unset | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_ak74` | `rounds_per_minute` | 650 | 650 |  |
+| weapons | `weapon_ak74` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_ak74` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
 | weapons | `weapon_akm` | `ammo_clip/clip_default` | 3 | 4 |  |
 | weapons | `weapon_akm` | `ammo_clip/clip_max_rounds` | 30 | 30 |  |
 | weapons | `weapon_akm` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -1772,16 +1798,30 @@ Level 0 reads the vector of the learner's own weapon and the armour vector of th
 | `recoil_crouch_at_<w>` for w = 200, 400, 640 | `recoil/recoilcrouchfracbyweight/*` at a carried weight of w (1 when unset). The simulator reads the curve at the weight of the kit (`kit_values.weapon_kit_weight`). The vector describes the weapon without a kit, so it reads the curve at fixed weights. The stock kits weigh about 200 to 640. | linear |
 | `aimed_zoom`: tan(45°) / tan(aimed / 2) | `fov/fov_plr_ironsight` at a FOV of 90, or the optic's `fov_wpn_scope` (see "The aimed field of view in the game libraries") | log |
 | `rack`: seconds | the `Gun` rack | log |
-| `fire_semi`, `fire_full` | `ballistics/firemodes` | flag |
+| `fire_semi`, `fire_full`, `cycling_burst` | `ballistics/firemodes` | flag |
+| `cycling_burst_count`, `cycling_burst_delay` | rounds of a burst (1 + `bursts`, engine default 2) and seconds after its last round (`burst_delay`, engine default 0.1); 0 for a weapon with no burst mode. See [Burst fire](#burst-fire) | linear |
 | `chamber` | the `Gun` `chamber`: a tactical reload gives magazine + 1 | flag |
 | `drop_partial` | the `Gun` `drop_partial`: the reload throws the old magazine away | flag |
-| `projectile_*` (4), `payload_*` (10), `carriage_*` (7), `cycling_*` (9) | mechanic descriptors | 0 until the simulator plays the mechanic |
+| `projectile_*` (4), `payload_*` (10), `carriage_*` (7), `cycling_*` (the other 7, not the burst ones) | mechanic descriptors | 0 until the simulator plays the mechanic |
 
 The order is `weapon_stats.LAYOUT`. It has 84 values.
 
 The armour vector has 3 values: the chest, stomach and head factors of the gear's `damagehitgroups/*`, 0 to 1 as -1 to 1, and 1 when unset. No armour gives factors of 1.
 
 Reload, rack and pump or bolt cycle times are interim, because the theater does not hold them. A weapon with its own measurement in `guns.MEASURED` uses it. For each field that it lacks, a weapon takes the value of its stand-in. The stand-in is the weapon's entry in `kits.STAND_INS`. If the weapon has no entry, the stand-in is the measured weapon of its class in `weapon_stats.INTERIM_STAND_INS`. Rifles and launchers take `weapon_m4a1`, SMGs and pistols `weapon_ump45`, LMGs `weapon_m249`, sniper rifles `weapon_m40a1` and shotguns `weapon_m590`. If that stand-in loads the other way than the weapon, the stand-in is `weapon_m4a1` for a magazine weapon and `weapon_m590` for a round-by-round weapon (`weapon_stats.INTERIM_BY_FEED`). For example, the magazine-fed `weapon_saiga12auto` takes the reloads of `weapon_m4a1`. The 19 weapons of `guns.TUG_TIMES` have their own measured reloads and rack, and use no stand-in for them. The measured values replace these tables for the other weapons once they are timed.
+
+### Burst fire
+
+**Read** (`server_srv.so`, static analysis only). The weapon definition reads `bursts` (an integer, default 2) and `burst_delay` (seconds, default 0.1) in `weaponDefinition_t::InitFromKV` (`0x2d28b0`). The fire cycle is 60 / `rounds_per_minute`. A weapon fires bursts when its fire mode is `burst`.
+
+- `CINSWeaponBallistic::PrimaryAttack` (`0x2ee770`) fires the first round. It then sets the next attack time one fire cycle later and puts `bursts` in the burst queue (`m_iBurstQueue`, offset `0x4244`). It starts no burst while the queue is above 0. In burst mode the weapon is not fully automatic, so a trigger that stays held starts no new burst. It marks the trigger as held, and a new burst needs a release first.
+- `CINSWeaponBallistic::ItemPostFrame` (`0x2f0550`), on each frame while the queue is above 0 and the next attack time has come, fires one round and takes 1 off the queue. The next attack time is then one fire cycle later, or `burst_delay` later after the last round. The burst goes on when the trigger is released. `ResetBurst` (`0x2ef630`) clears the queue when the weapon can no longer attack (for example when its magazine is empty).
+
+So a burst fires 1 + `bursts` rounds a fire cycle apart. The next burst starts at the first trigger press after the weapon's next attack time. The TUG theater sets `bursts` only for `weapon_ump45` (1, so two rounds). It sets `burst_delay` (0.22) for `weapon_m16a4` and a few weapons that have no burst mode. Every other weapon with a burst mode takes the defaults: 3 rounds and 0.1 s.
+
+**Not settled by the read:** the engine reads the clock of the frame, so a round of a burst can leave a frame after its nominal time. The simulator uses the nominal time.
+
+**Simulator** (`mapgen.sim.jaxguns`). A weapon that has a burst mode fires bursts when the bot asks for burst fire (`Level0Config.fire_mode`). `weapon_beretta93r` has burst as its only mode, so it always fires bursts and is in the level-0 draw. The state of a gun has the rounds left in the burst and whether the trigger has been held since the burst began. A burst goes on without the trigger and ends early when the magazine runs dry or a reload starts. The last round of a burst waits `burst_delay` instead of the fire cycle. The rounds and the delay of the drawn weapon are perturbed with the other stats (the rounds are kept whole). The vector holds `cycling_burst`, `cycling_burst_count` and `cycling_burst_delay` only for a run that plays them (a gun with a drawn weapon, or `fire_mode`).
 
 ### Kit block
 

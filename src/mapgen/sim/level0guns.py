@@ -103,7 +103,7 @@ def initial(gun: Gun, batch: int) -> tuple[GunTables, dict[str, Any]]:
     # Evaluated at once even inside a jitted reset: the catalogue is built from constants on the host.
     with jax.ensure_compile_time_eval():
         tables = gun_tables([gun])
-        state = gun_state([gun], tables, batch)
+        state = gun_state([gun], tables, batch, bursting=True)
         return tables, {name: jnp.asarray(value) for name, value in state.items()}
 
 
@@ -153,9 +153,12 @@ def tick(
     sees: Any,
     key: Any,
     switch: Any = None,
+    burst: Any = False,
 ) -> tuple[dict[str, Any], Any]:
     """One step of an episode's gun (an agent axis of 1). `firing`: the trigger is held; `reload`: the bot asks for
     a reload; `sees`: the target is in sight. `unlimited` (the ``aim`` mode) keeps the gun full and unreloading.
+    `burst`: the bot asks for burst mode (a weapon with no burst mode ignores it, a burst-only weapon needs no ask; see
+    `mapgen.sim.jaxguns`).
     `switch` (a gun with a launcher, `with_launcher`) is a level: whether the bot wants the launcher out (None: it
     stays as it is). A change of level makes the gun wait the switch time (at least what it already waited). While
     the launcher is away nothing fires, no reload starts and a reload under way does not advance; the step that
@@ -184,6 +187,7 @@ def tick(
         noise=_NOISE,
         reload_request=reload[None],
         auto_reload=jnp.zeros(1, jnp.bool_),
+        burst=jnp.asarray(burst)[None],
     )
     full = tables.magazine[g["kit"]]
     kept = {
@@ -217,6 +221,13 @@ def observe(tables: GunTables, g: dict[str, Any]) -> tuple[Any, Any, Any]:
     return g["estimate"][0], g["kind"][0] != 0, magazines_carried(tables, g)[0]
 
 
+def observe_burst(tables: GunTables, g: dict[str, Any]) -> Any:
+    """The share of its burst the bot has left to fire (the rounds queued over the rounds of a burst; 0 when no
+    burst is under way or the weapon has none). It sees its own trigger finger go on."""
+    rounds = jnp.maximum(tables.burst_rounds[g["kit"][0]], 1)
+    return g["queue"][0] / rounds
+
+
 def observe_launcher(g: dict[str, Any]) -> tuple[Any, Any]:
     """What the bot knows of its launcher: whether it is out, and whether a switch is still under way."""
     return g["out"][0], g["switch_left"][0] > 0.0
@@ -238,6 +249,7 @@ __all__ = [
     "launcher_values",
     "learner_gun",
     "observe",
+    "observe_burst",
     "observe_launcher",
     "partial_start",
     "run_dry_seconds",

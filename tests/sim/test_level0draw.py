@@ -39,9 +39,13 @@ def test_every_rifle_and_smg_has_an_equal_part_of_its_share(drawn: d.Pool) -> No
     chance = dict(zip(drawn.weapons, drawn.chances, strict=True))
     rifles = [w for w in chance if DOC["weapons"][w]["class"] in d.RIFLE_CLASSES]
     smgs = [w for w in chance if DOC["weapons"][w]["class"] == "smg"]
-    assert (len(rifles), len(smgs)) == (39, 17)
+    assert (len(rifles), len(smgs)) == (39, 18)
     assert [chance[w] for w in rifles] == pytest.approx([0.55 / 39] * 39)
-    assert [chance[w] for w in smgs] == pytest.approx([0.30 / 17] * 17)
+    assert [chance[w] for w in smgs] == pytest.approx([0.30 / 18] * 18)
+
+
+def test_the_burst_only_weapon_is_in_the_draw(drawn: d.Pool) -> None:
+    assert "weapon_beretta93r" in drawn.weapons
 
 
 def test_weapons_of_a_class_are_equally_likely(drawn: d.Pool) -> None:
@@ -56,7 +60,7 @@ def test_held_out_and_excluded_weapons_are_never_drawn(drawn: d.Pool, many: tupl
     for weapon in ("weapon_l85a2", "weapon_sr25", "weapon_mk46", "weapon_p90"):
         assert weapon not in drawn.weapons
         assert weapon not in seen
-    for out in ("weapon_beretta93r", "weapon_glock17", "weapon_m590", "weapon_kar98", "weapon_rpg7"):
+    for out in ("weapon_glock17", "weapon_m590", "weapon_kar98", "weapon_rpg7"):
         assert out not in drawn.weapons
     # Semi-only rifles are in at the theater rate.
     assert {"weapon_sks", "weapon_m1garand"} <= set(drawn.weapons)
