@@ -1145,7 +1145,7 @@ All numbers are in the theater explosives block, key `<entity>/<key>`. Keys: `De
 | Item (entity) | Damage | Radius | Fuse | Notes |
 |---|---|---|---|---|
 | Frag (`grenade_m67`, `grenade_f1`) | 160 | 750 | 4 | Penetration radius 40. |
-| 40 mm HE (`grenade_m203_he`) | 170 | 600 | 0 (impact) | |
+| 40 mm HE (`grenade_m203_he`) | 170 | 600 | 0 (impact) | Arms after `ArmDelay` 0.12 s: see the launcher row below. |
 | RPG-7 (`rocket_rpg7`) | 230 | 1000 | impact | Top speed 2600. |
 | AT4 (`rocket_at4`) | 230 | 1000 | impact | The LAW is not in the table: its template is base-only (`IsBase 1`) in the server's entry theater, so it is not selectable on our server. The RPG-7 and AT4 have no rocket upgrade in the loadout templates, so each carries no spare rockets. Start speed 200, acceleration 400 per second squared, top speed 3500. No gravity and no arming delay: a rocket explodes on touch. |
 | C4 and IED (`grenade_c4`, `grenade_ied`) | 380 | 1200 | 0.5 | Penetration radius 240. |
