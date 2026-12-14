@@ -234,4 +234,10 @@ def test_the_fingerprint_records_the_order_input() -> None:
 
 
 def test_a_run_with_orders_refuses_a_checkpoint_of_the_first_order_interface(tmp_path: Path) -> None:
-    assert fingerprint.order_interface_refusal(_sidecar(tmp_path, 1), TrainConfig(orders=True)) is not None
+    refusal = fingerprint.order_interface_refusal(_sidecar(tmp_path, 1), TrainConfig(orders=True))
+    assert refusal is not None
+    assert "order interface 1" in refusal
+    first = fingerprint.level0_fingerprint(TrainConfig(orders=True))
+    first["layout"]["order_interface"] = 1
+    now = fingerprint.level0_fingerprint(TrainConfig(orders=True))
+    assert fingerprint.compare(first, now) == fingerprint.Verdict("retrain", ("order_interface",))

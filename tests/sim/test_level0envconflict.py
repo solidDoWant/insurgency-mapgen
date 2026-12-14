@@ -9,8 +9,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import level0env, level0order
-from mapgen.sim.jaxmotor import SLIDE_MIN_SPRINT, idle_intents
+from mapgen.sim import level0env, level0guns, level0order
+from mapgen.sim.jaxmotor import PEEK, SLIDE_MIN_SPRINT, idle_intents
 from mapgen.sim.level0env import Level0Config, Level0State, Observation
 from mapgen.sim.level0hook import Level0Input, level0_carry, under_order_rules
 from mapgen.sim.level0orderinput import _blank
@@ -117,6 +117,12 @@ def test_the_environment_and_the_hook_apply_the_rows_alike() -> None:
         "fire reload": {"fire": jnp.bool_(True), "reload": jnp.bool_(True)},
         "sprint crouch": {"crouch": jnp.bool_(True), "speed": jnp.float32(MAX_SPEED)},
         "sprint fire": {"fire": jnp.bool_(True), "speed": jnp.float32(MAX_SPEED)},
+        # Row 11 writes the context's throw point into the aim point, so the two contexts must agree on it.
+        "primitive throw": {
+            "primitive": jnp.int32(PEEK),
+            "primitive_hold": jnp.float32(1.0),
+            "throw_kind": jnp.int32(0),
+        },
     }
     for fields in cases.values():
         state = _with_order(base, **fields)
@@ -128,7 +134,7 @@ def test_the_environment_and_the_hook_apply_the_rows_alike() -> None:
             velocity=jnp.zeros(3, jnp.float32),
             crouched=jnp.bool_(False),
             ammo_estimate=jnp.float32(0.0),
-            reloading=obs.reloading[0],
+            reloading=level0guns.observe(state.gun_table, jax.tree.map(lambda a: a[0], state.gun))[1],
             weapon_ready=jnp.bool_(False),
             rays=jnp.zeros((1, 3), jnp.float32),
             now=state.time[0],
