@@ -8,7 +8,14 @@ from dataclasses import replace
 import pytest
 
 from mapgen.sim.guns import GUNS, Gun, measured_spreads
-from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns, report_block, stand_ins
+from mapgen.sim.kits import (
+    attacker_weapons,
+    defender_weapons,
+    kit_guns,
+    report_block,
+    spares_differences,
+    stand_ins,
+)
 
 RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=False, tactical=2.8, empty=3.1)
 SMG = Gun(cycle=0.1, magazine=25, spares=3, chamber=True, tactical=2.5, empty=2.6)
@@ -155,3 +162,34 @@ def test_kit_guns_spread_is_off_by_default() -> None:
     assert kit_guns(weapons) == kit_guns(weapons, GUNS)
     assert all(g.spread == 0.0 and g.pellets == 1 for g in kit_guns(weapons))
     assert all(g.spread > 0.0 for g in kit_guns(weapons, weapon_spread=True))
+
+
+def test_the_report_names_each_weapon_whose_spares_differ_from_the_baselines() -> None:
+    values = {
+        "rows": [
+            {"section": "weapons", "definition": w, "key": "ammo_clip/clip_default", "stock": s}
+            for w, s in {
+                "weapon_m4a1": {"state": "set", "value": 3},
+                "weapon_m249": {"state": "set", "value": 1},
+                "weapon_ump45": {"state": "set", "value": 3},
+                "weapon_m14": {"state": "unset"},
+            }.items()
+        ]
+    }
+    # RIFLE has 3 spares (same as stock), LMG has 1 (same); change two of them.
+    table = {
+        "weapon_m4a1": replace(RIFLE, spares=4),
+        "weapon_m249": replace(LMG, spares=3),
+        "weapon_ump45": SMG,
+        "weapon_m14": UNMEASURED,
+    }
+    assert spares_differences(list(table), table, values) == {
+        "weapon_m249": {"baseline": 1, "simulator": 3},
+        "weapon_m4a1": {"baseline": 3, "simulator": 4},
+    }
+
+
+def test_the_calibration_kits_block_lists_the_real_spares_differences() -> None:
+    spares = report_block()["spares"]
+    assert isinstance(spares, dict)
+    assert spares["weapon_rpk"] == {"baseline": 1, "simulator": 3}

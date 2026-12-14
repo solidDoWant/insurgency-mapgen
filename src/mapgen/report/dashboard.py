@@ -230,6 +230,50 @@ def _curve(rows: list[dict[str, Any]], key: str) -> dict[str, Any] | None:
     }
 
 
+_BADGES: Final = {"retrain": "stale", "reexamine-failed": "stale", "reexamined": "re-examined"}
+# The records the pins write into `run.json`, in the order they are shown, with the label of each.
+_PINNED_LEVELS: Final = (("level1", "Level-1 checkpoint"), ("level0", "Level-0 checkpoint"))
+
+
+def _text_list(value: object) -> str:
+    return "; ".join(str(v) for v in value) if isinstance(value, list) else ""
+
+
+def _read_pins(folder: Path) -> list[dict[str, str]]:
+    """The lower-level checkpoints the run pinned, from `run.json` only: the short sha256, the fingerprint and a
+    badge (`stale` when the pin refused the checkpoint, `re-examined` when a model differed and the exams passed,
+    else none), with the fields that differ, the refusal reason and the failing exam rules when present."""
+    path = folder / "run.json"
+    if not path.is_file():
+        return []
+    try:
+        info = json.loads(_read_text(path))
+    except (ValueError, UnicodeDecodeError) as error:
+        raise DashboardError(f"{path}: {error}") from error
+    if not isinstance(info, dict):
+        return []
+    pins: list[dict[str, str]] = []
+    for key, label in _PINNED_LEVELS:
+        record = info.get(key)
+        if not isinstance(record, dict):
+            continue
+        digest = record.get("sha256")
+        check = record.get("check")
+        pins.append(
+            {
+                "label": label,
+                "source": str(record.get("source", "")),
+                "sha256": digest[:12] if isinstance(digest, str) else "",
+                "fingerprint": json.dumps(record["fingerprint"], sort_keys=True) if "fingerprint" in record else "",
+                "badge": _BADGES.get(check, "") if isinstance(check, str) else "",
+                "fields": _text_list(record.get("fields")) or _text_list(record.get("models_changed")),
+                "reason": str(record.get("reason", "")),
+                "failing": _text_list(record.get("failing")),
+            }
+        )
+    return pins
+
+
 def dashboard_html(folder: Path, page_folder: Path | None = None) -> str:
     """The page for one run folder; `page_folder` is where the page will be written (for relative links)."""
     if not folder.is_dir():
@@ -253,6 +297,7 @@ def dashboard_html(folder: Path, page_folder: Path | None = None) -> str:
     return _ENVIRONMENT.get_template("dashboard.html").render(
         title=str(config.get("name", folder.resolve().name)),
         summary=summary,
+        pins=_read_pins(folder),
         config=[(k, json.dumps(v, sort_keys=True, default=str)) for k, v in sorted(config.items())],
         curves=curves,
         speed=speed,

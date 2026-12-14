@@ -19,6 +19,8 @@ from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.jaxmotor import IntentArrays, idle_intents
 from mapgen.sim.jaxskills import MOVE_TO
 from mapgen.sim.level0env import MIN_START_SEPARATION
+from mapgen.sim.level0hook import Level0Input, frozen_level0, scripted_level0
+from mapgen.sim.level0order import Order, order_from_intents
 from mapgen.sim.level1env import (
     LEARNER_TEAM,
     OPPONENT_TEAM,
@@ -27,12 +29,9 @@ from mapgen.sim.level1env import (
     Level1Env,
     Level1EnvError,
     Observation,
-    frozen_level0,
     no_action,
-    scripted_level0,
 )
 from mapgen.sim.map import SimMap
-from mapgen.sim.policy import TeamOrders
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region
 from mapgen.sim.screen import load_sim_map
@@ -151,19 +150,29 @@ def test_an_empty_team_is_refused() -> None:
         replace(_config(0), learners=0)
 
 
-def _toy_level0(params: Any, intents: IntentArrays) -> TeamOrders:
-    scale = params["scale"]
-    orders = scripted_level0(None, intents)
-    return orders._replace(aim_agent=orders.aim_agent * scale)
+def _toy_level0(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
+    out, carry = scripted_level0(None, carry, own, order)
+    return out._replace(aim_at=out.aim_at * params["scale"]), carry
 
 
 def test_the_gradient_through_a_frozen_level0_is_zero() -> None:
     params = {"scale": jnp.float32(2.0)}
     intents = idle_intents(3)._replace(aim_at=jnp.asarray([1, 2, 3], jnp.int32))
+    orders = jax.vmap(
+        lambda i: order_from_intents(
+            i, primitive_hold=0.0, has_pickup=False, pickup_point=jnp.zeros(3), pickup_status=0
+        )
+    )(intents)
+    own = jax.vmap(
+        lambda p: Level0Input(
+            p, jnp.zeros(2), jnp.zeros(3), False, 0.0, False, True, jnp.zeros((0, 3)), 0.0, 0.0, False, jnp.zeros(3)
+        )
+    )(jnp.zeros((3, 3)))
 
     def loss(p: Any, freeze: bool) -> jax.Array:
         fn = frozen_level0(_toy_level0, p) if freeze else functools.partial(_toy_level0, p)
-        return jnp.sum(fn(intents).aim_agent)
+        out, _ = jax.vmap(fn, in_axes=(None, 0, 0))((), own, orders)
+        return jnp.sum(out.aim_at)
 
     assert float(jax.grad(loss)(params, False)["scale"]) == 6.0
     assert float(jax.grad(loss)(params, True)["scale"]) == 0.0

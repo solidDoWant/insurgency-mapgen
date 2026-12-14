@@ -1748,6 +1748,8 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         no_walk,
         k_learner,
         hits=_episode_hits(state),
+        # An ordered peek holds for the order's hold; without orders it holds for the motor's default.
+        peek_hold=None if state.order is None else state.order.primitive_hold,
         **lowering,
     )._replace(tracking_lag=before.tracking_lag)
     target = motor_step(target, target_intent, now, state.dt, agents, present, nowhere, no_walk, k_target)

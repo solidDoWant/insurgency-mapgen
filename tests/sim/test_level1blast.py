@@ -3,15 +3,17 @@ earlier decision step against damage from ones it had not, and friendly blast da
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
 import pytest
 
-from mapgen.sim import level1exam
+from mapgen.sim import explosive_use, level1exam
 from mapgen.sim.core import TICK
 from mapgen.sim.curriculum import LEVEL1
-from mapgen.sim.explosive_use import FIRE, FRAG, INCENDIARY, SMOKE
+from mapgen.sim.explosive_use import FIRE, FRAG, INCENDIARY, SMOKE, ExplosiveFeatures
+from mapgen.sim.fire import FireValues
 from mapgen.sim.fireperception import RECENT_SECONDS
 from mapgen.sim.level1blast import BlastTally
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env
@@ -23,17 +25,27 @@ OLD = int(RECENT_SECONDS / TICK) + 20
 CALLOUT_TICKS = round(CHANNELS.sighting_delay / TICK)
 
 
-def _env() -> Level1Env:
+def _env(*, fuse_timing: bool = False) -> Level1Env:
+    stage = LEVEL1[1].stage
+    explosives = ExplosiveFeatures(frag=True, smoke=True, fire=True, fuse_timing=fuse_timing)
+    features = replace(stage.features, explosives=explosives)
     config = _config(1, live_grenades=True)
+    config = replace(config, stage=replace(stage, features=features))
     return Level1Env(_region_map(), config, 3, explosive_tables=_tables(), record_blast_damage=True)
 
 
 def _scene(
-    *, landed_ago: int, fuse_left: int = 2, kind: int = FRAG, learner0_sees: bool = True, crowd: bool = True
+    *,
+    landed_ago: int,
+    fuse_left: int = 2,
+    kind: int = FRAG,
+    learner0_sees: bool = True,
+    crowd: bool = True,
+    fuse_timing: bool = False,
 ) -> Level1Env:
     """Opponent 2 has thrown a grenade on area 0 that goes off `fuse_left` ticks later (one tick a step). Learner 0
     looks at it (or away from it); learner 1 stands next to it with its back to it; opponent 3 stands on it."""
-    env = _env()
+    env = _env(fuse_timing=fuse_timing)
     spot = _throw(env, thrower=2, target=0, kind=kind, landed_ago=landed_ago, fuse_left=fuse_left)
     _facing(env, 0, spot, area=0, back=40.0 if learner0_sees else -30.0)
     _facing(env, 1, spot, area=0, back=-30.0)
@@ -135,6 +147,90 @@ def test_smoke_and_fire_throws_are_no_blast_throws(kind: int) -> None:
     assert report["throws"] == 0
     assert report["friendly_damage"] == 0.0
     assert report["friendly_damage_per_throw"] is None
+
+
+def _burn_scene(
+    monkeypatch: pytest.MonkeyPatch, kind: int, damage: float, victim: int
+) -> tuple[Level1Env, dict[str, Any]]:
+    """Opponent 2's fire lands on area 0 and starts at once. `victim` (learner 0, or opponent 3, the thrower's
+    teammate) stands in it alone, so that no gunfire hurts it. The fire does `damage` per burn tick."""
+    values = FireValues(
+        radius=240.0,
+        start_radius=240.0,
+        spread_seconds=1.0,
+        lifetime=7.0,
+        tick_seconds=0.5,
+        damage=damage,
+        sound_db=70.0,
+    )
+    monkeypatch.setattr(explosive_use, "fire_values_of", lambda _facts, **_kw: values)
+    env = _scene(landed_ago=0, fuse_left=1, kind=kind)
+    tally = BlastTally()
+    env.blast_watch = tally.watch(env, OPPONENT_TEAM)
+    # Stand the victim still in the fire's area (a bot with a route would walk off), and tick the batch itself.
+    mask = np.zeros(np.asarray(env.batch.state["alive"]).shape, bool)
+    mask[:, victim] = True
+    env.batch.place(mask, np.full(mask.shape, env.batch.geometry.ids[0]))
+    # Nobody else shoots at the victim.
+    alive = np.array(env.batch.state["alive"])
+    alive[:, np.arange(alive.shape[1]) != victim] = False
+    env.batch.state["alive"] = alive
+    for _ in range(14):
+        env.blast_watch.decide()
+        for _ in range(env._ticks):
+            env.batch.step()
+            env.blast_watch.after_tick()
+    return env, tally.report()
+
+
+@pytest.mark.parametrize("victim", [0, 3])
+@pytest.mark.parametrize("kind", [FIRE, INCENDIARY])
+def test_fire_throws_burn_their_victims_but_are_no_throw_and_no_friendly_damage(
+    kind: int, victim: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    burnt, report = _burn_scene(monkeypatch, kind, 10.0, victim)
+    control, _ = _burn_scene(monkeypatch, kind, 0.0, victim)
+    # With a fire that does no damage the victim loses nothing, so its loss is the burn. Victim 3 is a teammate of
+    # the thrower: its burn is no friendly damage.
+    assert _lost(control, victim) == 0.0
+    assert _lost(burnt, victim) > 0.0
+    assert report["friendly_damage"] == 0.0
+    assert report["throws"] == 0
+
+
+def test_the_damage_a_thrower_does_to_itself_is_unperceived_even_when_it_sees_the_grenade() -> None:
+    env = _scene(landed_ago=OLD, crowd=False)
+    fuse = 6
+    spot = _throw(env, thrower=2, target=0, landed_ago=OLD, fuse_left=fuse)
+    # Opponent 3 is out of the scene, so the thrower is the only one the blast hurts.
+    alive = np.array(env.batch.state["alive"])
+    alive[:, 3] = False
+    env.batch.state["alive"] = alive
+    tally = BlastTally()
+    env.blast_watch = tally.watch(env, OPPONENT_TEAM)
+    blast_tick = int(env.batch.tick) + fuse
+    for _ in range(fuse + 2):
+        _facing(env, 2, spot, area=0, back=40.0)  # the thrower keeps looking at its grenade
+        env.step()
+    # The premise: the thrower saw the grenade at a decision step before the blast's.
+    assert env.blast_watch._first[:, 2, :].min() < blast_tick
+    report = tally.report()
+    assert _lost(env, 2) > 0.0
+    assert report["damage_from_perceived_grenades"] == 0.0
+    assert (report["damage_from_unperceived_grenades"] or 0.0) > 0.0
+
+
+def test_a_grenade_that_goes_off_in_the_hand_adds_no_friendly_damage() -> None:
+    env = _scene(landed_ago=2, fuse_timing=True)
+    _stand(env, 2, np.asarray(env.batch.state["positions"])[0, 3], 0.0, 0)
+    own: Any = env._grenade_hook()[1]
+    # The thrower still holds it (it has not been released) when the fuse runs out, so it goes off at the thrower.
+    assert "local" in own
+    own["local"][:] = True
+    own["release"][:] = int(env.batch.tick) + 100
+    report = _play(env, OPPONENT_TEAM, 3)
+    assert report["throws"] == 0
+    assert report["friendly_damage"] == 0.0
 
 
 def test_the_shares_are_none_without_damage_or_throws() -> None:

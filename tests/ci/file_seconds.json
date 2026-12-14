@@ -43,6 +43,7 @@
   "tests/sim/test_network_shape.py": 183.78,
   "tests/sim/test_play.py": 25.2,
   "tests/sim/test_positionalexam.py": 528.63,
+  "tests/sim/test_positionalhold.py": 487.58,
   "tests/sim/test_ppo_guards.py": 397.62,
   "tests/sim/test_range_buckets.py": 111.79,
   "tests/sim/test_recompiles.py": 21.27,

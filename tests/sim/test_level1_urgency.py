@@ -11,7 +11,7 @@ import pytest
 
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level1areanet import URGENCY_CHOICES, AreaNet
-from mapgen.sim.level1env import URGENCIES, Action, Level1Env, Level1EnvError, no_action, scripted_level0
+from mapgen.sim.level1env import URGENCIES, Action, Level1Env, Level1EnvError, no_action, scripted_commands
 from mapgen.sim.level1learned import LearnedLevel1Policy, flat_input
 from mapgen.sim.level1policy import ScriptedLevel1Policy
 from mapgen.sim.policy import TeamOrders
@@ -21,9 +21,9 @@ from tests.sim.test_level1env import _config, _goto, _region_map, _tables
 def _recording_env(seen: list[Any], urgency: bool) -> Level1Env:
     def level0(intents: IntentArrays) -> TeamOrders:
         jax.debug.callback(lambda u: seen.append(None if u is None else np.asarray(u).copy()), intents.urgency)
-        return scripted_level0(None, intents)
+        return scripted_commands(intents)
 
-    return Level1Env(_region_map(), _config(0, urgency=urgency), 3, explosive_tables=_tables(), level0=level0)
+    return Level1Env(_region_map(), _config(0, urgency=urgency), 3, explosive_tables=_tables(), commands=level0)
 
 
 def _env(urgency: bool, **kw: Any) -> Level1Env:
