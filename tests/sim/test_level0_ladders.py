@@ -29,9 +29,9 @@ def _rects() -> np.ndarray:
     return np.array([[-50.0, -50.0, 50.0, 50.0], [50.0, -50.0, 150.0, 50.0]], np.float32)
 
 
-def _region() -> Region:
-    """A floor at z 0 and a floor at z 200 next to it, joined only by a ladder."""
-    centers = np.array([[0.0, 0.0, 0.0], [100.0, 0.0, TOP]], np.float32)
+def _region(top: float = TOP) -> Region:
+    """A floor at z 0 and a floor at z `top` next to it, joined only by a ladder."""
+    centers = np.array([[0.0, 0.0, 0.0], [100.0, 0.0, top]], np.float32)
     floors = np.broadcast_to(centers[:, 2, None, None], (2, SIGHT_GRID, SIGHT_GRID)).astype(np.float32)
     kinds = {(0, 1): "ladder", (1, 0): "ladder"}
     return Region("ladder", 0, (0, 1), centers, ((1,), (0,)), np.ones((2, 2), np.bool_), kinds, _rects(), None, floors)
@@ -49,14 +49,14 @@ def _sim_map() -> SimMap:
     return SimMap("ladder_coop", None, tuple(areas), edges, visibility_matrix([0, 1], everyone), ())
 
 
-def _config(ladders: bool, maps: tuple[Region | MicroMap, ...] | None = None) -> Level0Config:
+def _config(ladders: bool, maps: tuple[Region | MicroMap, ...] | None = None, top: float = TOP) -> Level0Config:
     return Level0Config(
         batch=4,
         episode_seconds=12.0,
         knob_ranges=KNOBS,
         reward_weights={"path_error": 0.0, "hit": 0.0},
         with_target=False,
-        fixed_maps=maps or (_region(),),
+        fixed_maps=maps or (_region(top),),
         ladder_training=ladders,
     )
 
@@ -97,6 +97,21 @@ def _climbs(links: np.ndarray, positions: np.ndarray) -> list[tuple[bool, int]]:
             if t < len(on):  # a climb the episode cut short is not counted
                 out.append((bool(positions[t, episode, 2] > positions[start, episode, 2] + 1.0), t - start))
     return out
+
+
+@pytest.mark.parametrize("steps", range(24, 31))
+def test_a_climb_whose_time_is_a_whole_number_of_steps_spends_exactly_the_steps_the_allowance_counts(
+    steps: int,
+) -> None:
+    # The rise makes the up climb's mount, climb and dismount seconds exactly `steps` steps of 0.1 s.
+    top = (steps * 0.1 - 0.312 - 0.281) * 120.0
+    config = _config(True, top=top)
+    positions, links = _play(config)
+    assert links is not None
+    ups = [n for up, n in _climbs(links, positions) if up]
+    assert ups
+    allowed = int(level0env.ladder_steps(np.zeros(3), np.array([0.0, 0.0, top]), np.float32(config.dt)))
+    assert set(ups) == {allowed}
 
 
 def test_the_scripted_mover_climbs_a_ladder_up_and_down() -> None:
