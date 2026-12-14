@@ -18,6 +18,11 @@ THEATER = """
     "weapons" { "weapon_rifle" { "weapon_cost" "4" } "weapon_nocost" { "rounds_per_minute" "600" } }
     "weapon_upgrades" { "upgrade_scope" { "upgrade_cost" "2" } }
     "player_gear" { "gear_vest" { "gear_cost" "3" } }
+    "player_templates"
+    {
+        "template_rifleman" { "team" "2" "allowed_items" { "slot_a" "weapon_rifle" "slot_b" "upgrade_scope" } }
+        "template_medic" { "team" "2" }
+    }
     "teams"
     {
         "security" { "squads"
@@ -112,3 +117,17 @@ def test_the_committed_document_loads_and_every_value_has_its_file_and_key() -> 
     assert doc["squads"]["security"]  # type: ignore[index]
     assert doc["squads"]["insurgents"]  # type: ignore[index]
     assert limits.to_bytes(doc) == limits.LIMITS_FILE.read_bytes()
+
+
+def test_each_template_lists_its_allowed_items_with_file_and_key() -> None:
+    doc = limits.document(report())
+    allowed = doc["allowed_items"]
+    assert list(allowed) == ["template_rifleman"]  # type: ignore[call-overload]
+    rows = allowed["template_rifleman"]  # type: ignore[index]
+    assert [r["value"] for r in rows] == ["slot_a:weapon_rifle", "slot_b:upgrade_scope"]
+    assert rows[0]["file"] == "t.theater"
+    assert rows[0]["key"].startswith("theater/player_templates/template_rifleman/allowed_items/")
+    broken = copy.deepcopy(doc)
+    del broken["allowed_items"]["template_rifleman"][0]["key"]  # type: ignore[index]
+    with pytest.raises(limits.LimitsError):
+        limits.to_bytes(broken)
