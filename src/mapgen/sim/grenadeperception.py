@@ -94,6 +94,31 @@ def seen_rows(seen: Any, where: Any, positions: Any, landed_ago: Any, kind: Any)
     )
 
 
+def heard_mask(
+    landed: Any,
+    where: Any,
+    landed_tick: Any,
+    thrower: Any,
+    *,
+    tick: int,
+    step_seconds: float,
+    players: Any,
+    positions: Any,
+    alive: Any,
+) -> np.ndarray[Any, np.dtype[np.bool_]]:
+    """R x P x C: player (agent id in `players`) hears landing `c` now. The arguments are those of `heard_rows`."""
+    distance = np.linalg.norm(where[:, None, :, :] - positions[:, players, None, :], axis=-1)
+    age = (tick - landed_tick) * step_seconds
+    return np.asarray(
+        landed[:, None, :]
+        & (age[:, None, :] >= 0.0)
+        & (age[:, None, :] <= RECENT_SECONDS)
+        & (distance <= float(hearing_range(LANDING_DB)))
+        & (thrower[:, None, :] != np.asarray(players)[None, :, None])
+        & alive[:, players, None]
+    )
+
+
 def heard_rows(
     landed: Any,
     where: Any,
@@ -115,13 +140,16 @@ def heard_rows(
     distance = np.linalg.norm(gap, axis=-1)
     age = (tick - landed_tick) * step_seconds
     reach = float(hearing_range(LANDING_DB))
-    heard = (
-        landed[:, None, :]
-        & (age[:, None, :] >= 0.0)
-        & (age[:, None, :] <= RECENT_SECONDS)
-        & (distance <= reach)
-        & (thrower[:, None, :] != np.asarray(players)[None, :, None])
-        & alive[:, players, None]
+    heard = heard_mask(
+        landed,
+        where,
+        landed_tick,
+        thrower,
+        tick=tick,
+        step_seconds=step_seconds,
+        players=players,
+        positions=positions,
+        alive=alive,
     )
     idx, known = _first(np.broadcast_to(age[:, None, :], heard.shape), heard)
     d = np.take_along_axis(distance, idx, axis=-1)

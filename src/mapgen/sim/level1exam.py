@@ -49,6 +49,7 @@ from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.elo import BENCHMARK_NAME, EloPool
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.inferbench import DEFAULT_BUDGET_MS
+from mapgen.sim.level1blast import NOT_MEASURED, BlastTally
 from mapgen.sim.level1concentration import NOT_APPLICABLE, Concentration
 from mapgen.sim.level1env import (
     KNOB_NAMES,
@@ -67,7 +68,7 @@ from mapgen.sim.map import SimMap
 from mapgen.sim.settings import SETTING_RANGES, GameSettings, Level0Knobs
 
 SCHEMA_NAME: Final = "level1_exam"
-SCHEMA_VERSION: Final = 5
+SCHEMA_VERSION: Final = 6
 RESULTS_NAME: Final = "level1_exam.json"
 EXAM_SEED: Final = 20261
 WARM_START_NAME: Final = "warm_start"
@@ -258,6 +259,7 @@ def play_group(  # noqa: PLR0917
     observed: Counts | None = None,
     swapped: bool = False,
     concentrated: Concentration | None = None,
+    blasts: BlastTally | None = None,
 ) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]:
     """One group of rounds: the learner's score, kills and deaths of each round. With `observed`, the rounds
     are also counted into it for the exam observations; with `concentrated`, their damage is added to it. Both
@@ -266,7 +268,18 @@ def play_group(  # noqa: PLR0917
     `tasks` are the goals of the first and the second seat. The learner sits in the first seat; with `swapped` the
     two policies change seats, so the learner has the second seat's goal and team."""
     outcome = _simulate(
-        sim_map, config, learner, other, tasks, episode, seed, tables, observed, swapped, concentrated=concentrated
+        sim_map,
+        config,
+        learner,
+        other,
+        tasks,
+        episode,
+        seed,
+        tables,
+        observed,
+        swapped,
+        concentrated=concentrated,
+        blasts=blasts,
     )
     score, kills, deaths = outcome.scores()
     if swapped:
@@ -306,14 +319,25 @@ def _simulate(  # noqa: PLR0917
     swapped: bool,
     play_seed: int | None = None,
     concentrated: Concentration | None = None,
+    blasts: BlastTally | None = None,
 ) -> Outcome:
     """Play the rounds of one group and return what happened, ready to be scored. With `play_seed` the starts stay
     those of `seed` and the rest of the randomness of the rounds comes from `play_seed` (`Level1Env`)."""
     config = replace(config, opponents="goals")
-    env = Level1Env(sim_map, config, seed, episode=episode, explosive_tables=tables, play_seed=play_seed)
+    env = Level1Env(
+        sim_map,
+        config,
+        seed,
+        episode=episode,
+        explosive_tables=tables,
+        play_seed=play_seed,
+        record_blast_damage=blasts is not None,
+    )
     first, second = (other, learner) if swapped else (learner, other)
     own, enemy = first(env, tasks[0]), second(env, tasks[1])
     outcome = Outcome(env, *tasks)
+    if blasts is not None:
+        env.blast_watch = blasts.watch(env, OPPONENT_TEAM if swapped else LEARNER_TEAM)
     mine = tasks[1] if swapped else tasks[0]
     recorder = None
     if observed is not None:
@@ -361,6 +385,7 @@ def play_cell(
     tables_for: TablesFor = _no_tables,
     observed: Counts | None = None,
     concentrated: Concentration | None = None,
+    blasts: BlastTally | None = None,
 ) -> dict[str, float]:
     """At least `games` games of `learner` against `other` at a skill setting: win points, games, kills and deaths.
     Each setup is played as a pair, once with each seating, so the games come in twos of `rounds` rounds.
@@ -376,6 +401,8 @@ def play_cell(
             extra["observed"] = observed
         if concentrated is not None:
             extra["concentrated"] = concentrated
+        if blasts is not None:
+            extra["blasts"] = blasts
         for swapped in (False, True):
             # The knobs are those of the seats in order; the skill setting is the learner's, whichever seat it has.
             mine, theirs = (
@@ -567,6 +594,7 @@ def run(
     centre = centre_settings(config.settings, swept)
     counted = {s: Counts() for s in SETTINGS_SKILLS}
     damage = {s: Concentration() for s in SETTINGS_SKILLS} if config.bullet_damage else {}
+    blasted = {s: BlastTally() for s in SETTINGS_SKILLS}
     try:
         who = {"policy": policy, "warm_start": warm_start, "benchmark": benchmark}
         cells = {
@@ -583,6 +611,7 @@ def run(
                     tables_for=tables_for,
                     observed=counted[s] if name == "policy" else None,
                     concentrated=damage.get(s) if name == "policy" else None,
+                    blasts=blasted[s] if name == "policy" and config.live_grenades else None,
                 )
                 for s in SETTINGS_SKILLS
             }
@@ -625,7 +654,13 @@ def run(
         "regions": sorted(m.map_name for m in regions),
         "cells": cells,
         # Information only: no pass rule reads them.
-        "observations": {s: observations(counted[s]) for s in SETTINGS_SKILLS},
+        "observations": {
+            s: {
+                **observations(counted[s]),
+                "blast_damage": blasted[s].report() if config.live_grenades else {"not_measured": NOT_MEASURED},
+            }
+            for s in SETTINGS_SKILLS
+        },
         "setup_balance": balance,
         "damage_concentration": {s: damage[s].report() if damage else NOT_APPLICABLE for s in SETTINGS_SKILLS},
         "sweeps": {

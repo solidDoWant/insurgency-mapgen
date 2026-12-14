@@ -19,6 +19,7 @@ NAMES: Final = {
     "clear_a_room": "Clear a room",
     "hold_an_angle": "Hold an angle",
     "peeks": "Peeks",
+    "blast_damage": "Blast damage",
 }
 
 
