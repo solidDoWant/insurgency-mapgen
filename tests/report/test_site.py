@@ -731,7 +731,7 @@ def test_stage_page_shows_a_current_pinned_checkpoint_without_a_badge(tmp_path: 
 
 def test_stage_page_badges_a_refused_pinned_checkpoint_as_stale(tmp_path: Path) -> None:
     page = _pinned_stage_page(tmp_path, lambda d: d["layout"]["action_heads"].update(move=99), _never)
-    assert "[stale]" in page
+    assert '<span class="badge regression">[stale]</span>' in page
     assert "<dt>Fields that differ</dt><dd>action_heads</dd>" in page
 
 
@@ -745,20 +745,28 @@ def test_stage_page_badges_a_pinned_checkpoint_whose_exams_failed_as_stale(tmp_p
 
 def test_stage_page_badges_a_re_examined_pinned_checkpoint(tmp_path: Path) -> None:
     page = _pinned_stage_page(tmp_path, lambda d: d["models"].update(gun=d["models"]["gun"] + 1), lambda path: [])
-    assert "[re-examined]" in page
+    assert '<span class="badge pending">[re-examined]</span>' in page
     assert "[stale]" not in page
 
 
-def test_stage_page_escapes_the_pin_record(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("record", "shown"),
+    [
+        ({"sha256": "<b>x</b>" + "0" * 56, "check": "retrain", "reason": "<script>alert(1)</script>"}, "&lt;b&gt;x"),
+        ({"source": "<script>s</script>", "check": "retrain"}, "&lt;script&gt;s"),
+    ],
+)
+def test_stage_page_escapes_the_pin_record(tmp_path: Path, record: dict[str, str], shown: str) -> None:
     run = tmp_path / "run"
     shutil.copytree(FIXTURE, run)
-    record = {"sha256": "0" * 64, "check": "retrain", "reason": "<script>alert(1)</script>"}
     (run / "run.json").write_text(json.dumps({"level0": record}), encoding="utf-8")
     out = tmp_path / "site"
     site.write_site(run, out)
     page = _text(out / f"stage-{site.slug(_curriculum()[0]['name'])}.html")
     assert "<script>alert" not in page
-    assert "&lt;script&gt;alert" in page
+    assert "<script>s</script>" not in page
+    assert "<b>x" not in page
+    assert shown in page
 
 
 def test_stage_page_without_a_pin_has_no_pinned_section(built: Path) -> None:
