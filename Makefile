@@ -381,6 +381,7 @@ SIM_11_TESTS += tests/sim/test_ladderallowance.py
 SIM_11_TESTS += tests/sim/test_level0_device_loops.py
 SIM_11_TESTS += tests/sim/test_level0_episode_loadout.py
 SIM_11_TESTS += tests/sim/test_level0_ladders.py
+SIM_11_TESTS += tests/sim/test_level0_order_next_link.py
 SIM_11_TESTS += tests/sim/test_level0_memory.py
 SIM_11_TESTS += tests/sim/test_level0_parked_target_cost.py
 SIM_11_TESTS += tests/sim/test_level0_recoil.py
