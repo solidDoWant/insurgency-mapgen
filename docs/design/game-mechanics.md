@@ -2782,6 +2782,27 @@ The m590 and the m40a1 load one round at a time. Their ammo has no magazine obje
 
 The interrupt time is how long after the fire press the shot comes, when the press stops a reload. The source is the `round_by_round` entry in `measure.json` of `measure14` (the same numbers are in `measure12`).
 
+### Bolt rifles and pump shotguns of the TUG theater
+
+The operator measured these weapons on the TUG theater (`theater_tug_39_default_checkpoint`, builder `sha-b876e473e6e1`, 3 tries for each reload step; the files are `/workspace/ops-logs/3141/check-1/` and `check-2/` on the VM, not in git; request #3276). The theater does not give these times. Its `fire_cycle` key reads 0.2 s for the `weapon_m40a1` and the `weapon_m590`, and the engine measured 1.7677 s and 0.9201 s. The cycle is the engine's own animation time. The simulator plays these values (`guns.MEASURED`). Seconds. Each value is within about one tick (0.016 s).
+
+| Weapon | Cycle | First round | Each next round | Chamber | Interrupt | Rack (give, ready) | Redraw |
+|---|---|---|---|---|---|---|---|
+| `weapon_mosin` | 1.7677 | 1.312 | 0.8437 | 0.001 | 1.343 | 2.9687 | 0.7343 |
+| `weapon_kar98` | 1.6739 | 1.312 | 0.8437 | 0.001 | 1.343 | 2.9687 | 0.7343 |
+| `weapon_gol` | 1.7677 | 1.25 | 0.8125 | 0.0 | 1.515 | 2.9687 | 0.7187 |
+| `weapon_remingtonmsr` | 1.7406 | 1.218 | 0.8125 | 0.0 | 1.546 | 3.0937 | 0.6562 |
+| `weapon_enfield` | 0.2312 | 1.687 | 0.9218 | 0.0 | never stopped | 2.9531 | 0.8281 |
+| `weapon_toz` | 0.92 | 1.125 | 0.7343 | 0.0 | 0.953 | 0.7187 | 0.7187 |
+| `weapon_nova` | 0.9772 | 1.093 | 0.7343 | 0.0 | 0.953 | 0.7187 | 0.7187 |
+| `weapon_spas12` | 0.8732 | 1.125 | 0.7343 | 0.0 | 0.953 | 0.7187 | 0.7187 |
+| `weapon_m500` | 1.0156 | 1.125 | 0.7343 | 0.0 | 0.953 | 0.7187 | 0.7187 |
+| `weapon_ksg` | 0.1875 | 1.453 | 0.7343 | 0.0 | 1.359 | 0.7187 | 0.7187 |
+
+The controls (`weapon_m40a1`, `weapon_m590`) gave the values above. The pump weapons have no rack (the rack is the redraw). The `weapon_enfield` and the `weapon_ksg` fire at about the semi-auto rate: their cycle is near the theater's 0.2 s, so the simulator plays them with no bolt or pump lock, as the measured cycle. A fire press never stopped the `weapon_enfield` load (0 of 3 tries), so its row has `no_interrupt`: the load always runs to the end. `weapon_doi2ins_m1897` was not measured and has no row.
+
+**What the draw plays.** A bolt rifle is a `sniper_rifle` with the `bolt` fire mode. The five bolt rifles that are not held out (`weapon_enfield`, `weapon_gol`, `weapon_m40a1`, `weapon_mosin`, `weapon_remingtonmsr`) share the bolt share of 15 % of the draw equally; the rifles keep 35 % and the shotguns 5 %. `weapon_kar98` is held out. A round-by-round gun loads at the pace that its perturbed reload values give: the loading times (first round, each next round, interrupt) scale by one factor, so that loading the perturbed magazine takes the perturbed tactical reload of the stat vector, and an empty load adds the chamber time that the perturbed empty reload leaves. The loose rounds are not perturbed, and the `spare_magazines` value stays 0. The pump shotguns stay out of the draw until they are drawn as shotguns.
+
 ### Racking
 
 The seventh rack run of the operator (builder `sha-b09c88812625`) measured racking on `fixture_measure`. The puppet got each weapon in three ways. `give`: the plugin removed the weapons of the puppet and gave it this one. `resupply`: the puppet bought the weapon, fired it once and resupplied in a spawn zone. `pickup`: the puppet fired the weapon once, dropped it and picked it up. A redraw of a weapon that already fired is the time without a rack.
@@ -3114,7 +3135,7 @@ The order is `weapon_stats.LAYOUT`. It has 84 values.
 
 The armour vector has 3 values: the chest, stomach and head factors of the gear's `damagehitgroups/*`, 0 to 1 as -1 to 1, and 1 when unset. No armour gives factors of 1.
 
-Reload, rack and pump or bolt cycle times are interim, because the theater does not hold them. A weapon with its own measurement in `guns.MEASURED` uses it. For each field that it lacks, a weapon takes the value of its stand-in. The stand-in is the weapon's entry in `kits.STAND_INS`. If the weapon has no entry, the stand-in is the measured weapon of its class in `weapon_stats.INTERIM_STAND_INS`. Rifles and launchers take `weapon_m4a1`, SMGs and pistols `weapon_ump45`, LMGs `weapon_m249`, sniper rifles `weapon_m40a1` and shotguns `weapon_m590`. If that stand-in loads the other way than the weapon, the stand-in is `weapon_m4a1` for a magazine weapon and `weapon_m590` for a round-by-round weapon (`weapon_stats.INTERIM_BY_FEED`). For example, the magazine-fed `weapon_saiga12auto` takes the reloads of `weapon_m4a1`. The weapons of `guns.TUG_TIMES` (the 19 of the first TUG run and the 45 TUG-only ones) have their own measured reloads and rack, and use no stand-in for them. `weapon_mosin` and `weapon_toz` (round by round) are not timed yet, and the stand-in tables serve them and any weapon outside the gun table.
+Reload, rack and pump or bolt cycle times are interim, because the theater does not hold them. A weapon with its own measurement in `guns.MEASURED` uses it. For each field that it lacks, a weapon takes the value of its stand-in. The stand-in is the weapon's entry in `kits.STAND_INS`. If the weapon has no entry, the stand-in is the measured weapon of its class in `weapon_stats.INTERIM_STAND_INS`. Rifles and launchers take `weapon_m4a1`, SMGs and pistols `weapon_ump45`, LMGs `weapon_m249`, sniper rifles `weapon_m40a1` and shotguns `weapon_m590`. If that stand-in loads the other way than the weapon, the stand-in is `weapon_m4a1` for a magazine weapon and `weapon_m590` for a round-by-round weapon (`weapon_stats.INTERIM_BY_FEED`). For example, the magazine-fed `weapon_saiga12auto` takes the reloads of `weapon_m4a1`. The weapons of `guns.TUG_TIMES` (the 19 of the first TUG run and the 45 TUG-only ones) have their own measured reloads and rack, and use no stand-in for them. The bolt rifles and pump shotguns of "Bolt rifles and pump shotguns of the TUG theater" have their own cycle, loading times and rack too. The stand-in tables serve only a weapon outside the gun table.
 
 ### Burst fire
 

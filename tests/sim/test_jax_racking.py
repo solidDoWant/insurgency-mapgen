@@ -136,16 +136,19 @@ def test_racked_rounds_give_the_same_bytes_for_the_same_seed() -> None:
     assert runs[0] == runs[1]
 
 
-def test_racking_with_a_weapon_that_has_no_rack_time_and_no_stand_in_refuses_the_run_and_names_it() -> None:
+def test_racking_with_a_weapon_that_has_no_rack_time_and_no_stand_in_refuses_the_run_and_names_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     kits = [loadout.kit("template_sniper_insurgent")]
-    assert GUNS[kits[0].primary].rack is None
+    monkeypatch.setitem(GUNS, kits[0].primary, replace(GUNS[kits[0].primary], rack=None))
     with pytest.raises(JaxPlayError, match=kits[0].primary):
         prepare(corridor_map(), None, attackers=0, defenders=1, seed=0, rounds=1, racking=True, loadouts=kits)
 
 
 def test_every_played_weapon_has_a_rack_time_measured_or_from_its_class_stand_in() -> None:
     assert missing_racks(attacker_weapons(6) + defender_weapons(6)) == []
-    assert missing_racks(["weapon_mosin", "weapon_akm", "weapon_m4a1"]) == ["weapon_mosin"]
+    unmeasured = {**GUNS, "weapon_mosin": replace(GUNS["weapon_mosin"], rack=None)}
+    assert missing_racks(["weapon_mosin", "weapon_akm", "weapon_m4a1"], unmeasured) == ["weapon_mosin"]
 
 
 def test_a_weapon_with_no_measured_rack_time_takes_its_class_stand_ins() -> None:

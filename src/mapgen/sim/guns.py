@@ -81,6 +81,8 @@ class Gun:
     `burst_rounds`: the rounds one trigger pull fires in burst mode (0: the weapon has no burst mode), and
     `burst_delay` the seconds from its last round until the next burst may start. `burst_only`: burst is the
     weapon's only fire mode. See `mapgen.sim.jaxguns` for how a burst plays.
+
+    `no_interrupt`: a round-by-round load always runs to its end; a fire press does not stop it.
     """
 
     cycle: float | None
@@ -106,6 +108,7 @@ class Gun:
     burst_rounds: int = 0
     burst_delay: float = 0.0
     burst_only: bool = False
+    no_interrupt: bool = False
 
     def missing(self) -> tuple[str, ...]:
         """The fields the engagement model needs that are not measured yet."""
@@ -232,6 +235,32 @@ TUG_TIMES: Final[Mapping[str, tuple[float, float, float]]] = {
     "weapon_uzi": (4.203, 2.437, 0.75),
 }
 
+
+def _rounds(
+    cycle: float,
+    *,
+    first_round: float,
+    per_round: float,
+    chamber_time: float,
+    interrupt: float,
+    rack: float,
+    no_interrupt: bool = False,
+) -> Gun:
+    """A round-by-round weapon's measured row: the fire cycle, the loading times and the rack time."""
+    return Gun(
+        cycle=cycle,
+        magazine=None,
+        spares=None,
+        round_by_round=True,
+        first_round=first_round,
+        per_round=per_round,
+        chamber_time=chamber_time,
+        interrupt=interrupt,
+        rack=rack,
+        no_interrupt=no_interrupt,
+    )
+
+
 # The engine-measured fields of each weapon the puppet measured, and nothing else: the theater holds the fire
 # cycle, magazine, spares and kind of reload, which `table_row` takes from the stat table of the
 # TUG theater. The cycle is here only for the pump and bolt weapons, which have no ``rounds_per_minute``.
@@ -258,9 +287,29 @@ MEASURED: Final[dict[str, Gun]] = {
         interrupt=1.515,
         rack=2.9687,
     ),
-    # The puppet has not measured these two yet; the theater holds their magazines.
-    "weapon_toz": _measured(round_by_round=True),
-    "weapon_mosin": _measured(round_by_round=True),
+    # Measured under the TUG theater (ops-logs 3141, check-1 and check-2): the bolt rifles and the other pump
+    # shotguns. `weapon_enfield` and `weapon_ksg` fire at about the semi-auto rate, not at a bolt or pump
+    # animation's pace. A fire press never stops the `weapon_enfield` load, so it has no interrupt time.
+    "weapon_mosin": _rounds(
+        1.7677, first_round=1.312, per_round=0.8437, chamber_time=0.001, interrupt=1.343, rack=2.9687
+    ),
+    "weapon_kar98": _rounds(
+        1.6739, first_round=1.312, per_round=0.8437, chamber_time=0.001, interrupt=1.343, rack=2.9687
+    ),
+    "weapon_gol": _rounds(1.7677, first_round=1.25, per_round=0.8125, chamber_time=0.0, interrupt=1.515, rack=2.9687),
+    "weapon_remingtonmsr": _rounds(
+        1.7406, first_round=1.218, per_round=0.8125, chamber_time=0.0, interrupt=1.546, rack=3.0937
+    ),
+    "weapon_enfield": _rounds(
+        0.2312, first_round=1.687, per_round=0.9218, chamber_time=0.0, interrupt=0.0, rack=2.9531, no_interrupt=True
+    ),
+    "weapon_toz": _rounds(0.92, first_round=1.125, per_round=0.7343, chamber_time=0.0, interrupt=0.953, rack=0.7187),
+    "weapon_nova": _rounds(0.9772, first_round=1.093, per_round=0.7343, chamber_time=0.0, interrupt=0.953, rack=0.7187),
+    "weapon_spas12": _rounds(
+        0.8732, first_round=1.125, per_round=0.7343, chamber_time=0.0, interrupt=0.953, rack=0.7187
+    ),
+    "weapon_m500": _rounds(1.0156, first_round=1.125, per_round=0.7343, chamber_time=0.0, interrupt=0.953, rack=0.7187),
+    "weapon_ksg": _rounds(0.1875, first_round=1.453, per_round=0.7343, chamber_time=0.0, interrupt=1.359, rack=0.7187),
     # The weapons of the TUG theater run: reloads and racks of each, from `TUG_TIMES`.
     **{
         weapon: _measured(empty=empty, tactical=tactical, rack=rack, chamber=False)
@@ -292,7 +341,11 @@ _DRAWS: Final[Mapping[str, float]] = {
     ),
     **dict.fromkeys(("weapon_m1a1", "weapon_sterling"), 0.7343),
     "weapon_mp40": 0.7031,
-    **dict.fromkeys(("weapon_mp5", "weapon_ump45"), 0.6562),
+    **dict.fromkeys(("weapon_mp5", "weapon_ump45", "weapon_remingtonmsr"), 0.6562),
+    # The bolt rifles and pump shotguns of the TUG theater run (ops-logs 3141).
+    **dict.fromkeys(("weapon_toz", "weapon_gol", "weapon_nova", "weapon_spas12", "weapon_m500", "weapon_ksg"), 0.7187),
+    **dict.fromkeys(("weapon_mosin", "weapon_kar98"), 0.7343),
+    "weapon_enfield": 0.8281,
     "weapon_m249": 0.9062,
     "weapon_rpk": 0.9375,
     "weapon_ak74": 0.7187,

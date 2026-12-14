@@ -105,6 +105,7 @@ class GunTables(NamedTuple):
     burst_rounds: Any  # rounds of a burst; 0 without a burst mode
     burst_delay: Any
     burst_only: Any
+    no_interrupt: Any  # a fire press does not stop a round-by-round load
 
 
 def gun_tables(guns: Sequence[Gun]) -> GunTables:
@@ -149,6 +150,7 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         burst_rounds=jnp.asarray([g.burst_rounds for g in guns], jnp.int32),
         burst_delay=floats("burst_delay"),
         burst_only=jnp.asarray([g.burst_only for g in guns]),
+        no_interrupt=jnp.asarray([g.no_interrupt for g in guns]),
     )
 
 
@@ -358,7 +360,7 @@ def gun_tick(
         "reload": jnp.where(fresh | ~alive | cancel_reload, 0.0, g["reload"]),
     }
     # A target stops a round-by-round reload when a round is in the gun.
-    stop = (g["kind"] == ROUNDS) & aiming & (g["clip"] > 0)
+    stop = (g["kind"] == ROUNDS) & aiming & (g["clip"] > 0) & ~t.no_interrupt
     g = {
         **g,
         "kind": jnp.where(stop, NONE, g["kind"]),
