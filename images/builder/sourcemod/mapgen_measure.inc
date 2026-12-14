@@ -207,7 +207,7 @@
 // The reload-press tries (fire or a throw during a reload, a throw or a reload while sprinting) are in
 // mapgen_magazine.inc.
 #define MEASURE_RELOAD_PRESS 31
-// The launcher tries are in mapgen_launcher.inc.
+// The launcher tries are in mapgen_pickup.inc, after the pickup tries.
 #define MEASURE_LAUNCHER 32
 // The variants of a reload-press try, each its own step.
 #define RELOAD_PRESS_FIRE 0

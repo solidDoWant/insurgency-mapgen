@@ -21,7 +21,7 @@ EYE = (0.0, 1400.0, 72.0)
 
 
 def _source() -> str:
-    return (SOURCEMOD / "mapgen_launcher.inc").read_text()
+    return (SOURCEMOD / "mapgen_pickup.inc").read_text()
 
 
 def _format(kind: str) -> str:
@@ -237,11 +237,9 @@ def test_the_plugin_plans_the_launcher_tries_distances_and_shots_the_reader_name
         assert f'"{event}"' in source, event
     for outcome in OUTCOMES:
         assert f'"{outcome}"' in source, outcome
-    # The cvar names the weapons, and the image copies the file the plugin includes.
+    # The cvar names the weapons, and the plugin includes the file that holds the tries.
     assert '"mapgen_puppet_measure_launchers"' in source
-    assert '#include "mapgen_launcher.inc"' in (SOURCEMOD / "mapgen_puppet.sp").read_text()
-    assert "images/builder/sourcemod/mapgen_launcher.inc" in (ROOT / "images" / "builder" / "Dockerfile").read_text()
-    assert "!images/builder/sourcemod/mapgen_launcher.inc" in (ROOT / ".dockerignore").read_text().splitlines()
+    assert '#include "mapgen_pickup.inc"' in (SOURCEMOD / "mapgen_puppet.sp").read_text()
 
 
 def test_the_launcher_step_names_a_weapon_the_class_table_need_not_list() -> None:
