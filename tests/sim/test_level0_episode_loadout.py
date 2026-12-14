@@ -75,7 +75,7 @@ def _expected_scaled(name: str, value: float) -> float:
     return float(2 * (x - lo) / (hi - lo) - 1)
 
 
-GUN_COLUMNS = ("fire_cycle", "magazine", "reload_empty", "reload_tactical")
+GUN_COLUMNS = ("fire_cycle", "magazine", "spare_magazines", "reload_empty", "reload_tactical")
 
 
 @pytest.mark.parametrize("weapon", ["weapon_m4a1", "weapon_m249"])
@@ -86,7 +86,7 @@ def test_the_gun_columns_are_the_played_guns_whatever_the_draw(weapon: str) -> N
     state, obs = reset(jax.random.key(1), config)
     played = GUN if config.gun is not None else GUNS[weapon]
     raw = {"fire_cycle": played.cycle, "magazine": played.magazine, "reload_empty": played.empty}
-    raw["reload_tactical"] = played.tactical
+    raw["reload_tactical"], raw["spare_magazines"] = played.tactical, played.spares
     assert len(set(np.asarray(state.loadout_ammo).tolist())) > 1
     own = np.asarray(obs.own_weapon)
     for name in GUN_COLUMNS:
