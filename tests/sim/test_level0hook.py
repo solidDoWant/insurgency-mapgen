@@ -444,17 +444,39 @@ def _crouches(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[
     return to_intents(order)._replace(crouch=jnp.bool_(True)), jnp.asarray(own.crouched)
 
 
-def test_level0s_stance_goes_into_the_batch_and_back_into_its_input() -> None:
-    env = _play(Level0Plug(_crouches, None, jnp.bool_(False)), ticks=2)
-    learners = env.learners
-    alive = np.asarray(env.batch.alive)[:, :learners]
-    assert (np.asarray(env.batch.state["crouched"])[:, :learners] == alive).all()
+def _read_crouched(env: Level1Env) -> np.ndarray[Any, Any]:
+    """Whether each learner's level 0 read itself crouched at its last decision (the carry of `_crouches`)."""
     hook = env._level0_hook
     assert hook is not None
     state = env.batch.hook_state[0]
     tree = jax.tree_util.tree_unflatten(hook._tree, [state[n] for n in hook._names])
-    # At the second step level 0 read the stance it chose at the first.
-    assert np.asarray(tree["carry"].net)[alive].all()
+    read: np.ndarray[Any, Any] = np.asarray(tree["carry"].net)
+    return read
+
+
+def test_level0s_stance_goes_into_the_batch_and_back_into_its_input() -> None:
+    env = _play(Level0Plug(_crouches, None, jnp.bool_(False)), ticks=2)
+    learners = env.learners
+    alive = np.asarray(env.batch.alive)[:, :learners]
+    assert alive.any()
+    assert (np.asarray(env.batch.state["crouched"])[:, :learners] == alive).all()
+    # Without the crouch switch the motor has no eye state, and level 0 reads itself standing, as in its own
+    # environment (`level0env.is_crouched`).
+    assert not _read_crouched(env)[alive].any()
+    low = Level1Env(
+        _region_map(),
+        _config(1, opponents="shooting", bullet_damage=True),
+        3,
+        explosive_tables=_tables(),
+        level0=Level0Plug(_crouches, None, jnp.bool_(False), switches=Level0Switches(crouch=True)),
+        hull_field=_fixture_field(),
+    )
+    for _ in range(math.ceil(CROUCH_SECONDS / TICK) + 1):
+        low.step(no_action_batch(low))
+    # With it, once the eye has gone down, level 0 reads the motor's low stance.
+    alive = np.asarray(low.batch.alive)[:, :learners]
+    assert alive.any()
+    assert _read_crouched(low)[alive].all()
     standing = _play(Level0Plug(scripted_level0), ticks=2)
     assert not np.asarray(standing.batch.state["crouched"])[:, :learners].any()
 
