@@ -421,6 +421,8 @@ def test_the_learners_requests_come_from_level0_not_from_level1() -> None:
         np.asarray(asking.batch.state["throw_request_kind"])[:, :learners] >= 0
     )
     assert asked.all()
+    # The throw cancels the reload under way in the gun.
+    assert np.asarray(asking.batch.state["reload_cancel"])[:, :learners].all()
     quiet = _play(Level0Plug(scripted_level0), ticks=1)
     assert not np.asarray(quiet.batch.state["reload_request"])[:, :learners].any()
     assert (np.asarray(quiet.batch.state["throw_request_kind"])[:, :learners] == -1).all()

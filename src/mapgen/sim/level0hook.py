@@ -130,13 +130,14 @@ def level0_carry(net: Any = ()) -> Level0Carry:
     )
 
 
-def under_order_rules(level0: Level0) -> Level0:
+def under_order_rules(level0: Level0, *, allow_reload_sprint: bool = False) -> Level0:
     """`level0` behind the conflict rules (`mapgen.sim.level0order.resolve`): the order is resolved against the
     bot's state and the actions under way before `level0` sees it, and the carry (`Level0Carry`) records the
     applied order, the primitive's start, the throw under way and the flag and row.
 
     A throw is pressed at the step whose applied order throws while none is under way, and released one level-0
-    step later (the batch throws it on its request); fire comes back `Level0Input.draw_seconds` after the release."""
+    step later (the batch throws it on its request); fire comes back `Level0Input.draw_seconds` after the release.
+    `allow_reload_sprint` is the theater's key of that name (`mapgen.sim.level0order.OrderContext`)."""
 
     def ruled(params: Any, carry: Level0Carry, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
         now = jnp.asarray(own.now, jnp.float32)
@@ -153,6 +154,7 @@ def under_order_rules(level0: Level0) -> Level0:
             throw_kind=carry.throw_kind,
             throw_area=carry.throw_area,
             carried_throw_point=carry.throw_point,
+            allow_reload_sprint=allow_reload_sprint,
         )
         applied, flag, row = resolve(order, ctx)
         intents, net = level0(params, carry.net, own, applied)
@@ -398,6 +400,8 @@ class Level0Hook:
         driven[:, players] = True
         batch.state["motor_driven"] = driven
         batch.state["fire_hold"] = np.zeros(batch.alive.shape, bool)
+        # A throw cancels the reload under way (`mapgen.sim.jaxguns.gun_tick`).
+        batch.state["reload_cancel"] = np.zeros(batch.alive.shape, bool)
         batch.state["view"] = np.full((*batch.alive.shape, 2), np.nan, np.float32)
         # The stance level 0 carries out, which the bullets read for the learners.
         batch.state["crouched"] = np.zeros(batch.alive.shape, bool)
@@ -625,6 +629,7 @@ class Level0Hook:
         core = {
             **core,
             "reload_request": core["reload_request"].at[p].set(decide & reload),
+            "reload_cancel": core["reload_cancel"].at[p].set(decide & (kind >= 0)),
             "auto_reload": core["auto_reload"].at[p].set(False),
             "throw_request_kind": core["throw_request_kind"].at[p].set(jnp.where(decide, kind, -1)),
             "throw_request_area": core["throw_request_area"].at[p].set(jnp.where(decide, area, -1)),

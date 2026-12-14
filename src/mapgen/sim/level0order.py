@@ -46,6 +46,8 @@ PICKUP_NONE, PICKUP_UNDER_WAY, PICKUP_DONE, PICKUP_NOT_FOUND = 0, 1, 2, 3
 # commonest rifle's). Fire comes back a draw time after the grenade leaves the hand; the caller sets
 # `OrderContext.draw_ready_at` from it.
 DRAW_SECONDS: Final = 0.7187
+# The speed cap while a reload runs in a sprint, under a theater with `allow_reload_sprint 1` (units per second).
+RELOAD_SPRINT_SPEED: Final = 216.0
 
 
 class Order(NamedTuple):
@@ -97,6 +99,9 @@ class OrderContext(NamedTuple):
     reloading: Any  # a reload under way
     # The launcher is out now (None: out); only read by `row_30`, and only for an order with a `switch`.
     launcher_out: Any = None
+    # The theater's `allow_reload_sprint`. False (the engine default, no key in any stock theater): a reload pressed in
+    # a sprint is dropped. True: it runs, and the speed is capped at `RELOAD_SPRINT_SPEED` until it ends.
+    allow_reload_sprint: Any = False
 
 
 def ordered_speed(order: Order) -> Any:
@@ -124,6 +129,7 @@ def order_context(
     throw_kind: Any,
     throw_area: Any,
     carried_throw_point: Any,
+    allow_reload_sprint: Any = False,
 ) -> OrderContext:
     """The context the rows read, from what the bot knows (`throw_point`: the point of the area the order throws at,
     the bot's position with no throw) and the carry (`throwing`, its kind and area, where it goes, and when the gun
@@ -140,6 +146,7 @@ def order_context(
         throw_kind=throw_kind,
         throw_area=throw_area,
         reloading=reloading,
+        allow_reload_sprint=allow_reload_sprint,
     )
 
 
@@ -272,7 +279,9 @@ def row_2(order: Order, _ctx: OrderContext) -> tuple[Order, Any]:
 
 
 def row_3(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
-    """Fire + reload: a magazine reload wins and no round leaves; fire interrupts a round-by-round reload."""
+    """Fire + reload pressed together: a magazine reload wins and no round leaves; fire interrupts a round-by-round
+    reload. Fire pressed during a magazine reload that is already under way does not interrupt it: the reload
+    ends and the gun's first shot follows `Gun.reload_fire_gap` later (`mapgen.sim.jaxguns`)."""
     both = order.fire & order.reload
     return order._replace(
         fire=_pick(both & ~ctx.round_by_round, False, order.fire),
@@ -288,9 +297,11 @@ def row_4(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
 
 
 def row_5(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
-    """Reload + throw: the reload first; the throw waits. A throw already pressed stays (`row_28`)."""
-    applies = order.reload & _throws(order) & ~ctx.throwing
-    return _no_throw(order, applies), _flag(applies, CHANGED)
+    """Reload + throw: the switch to the grenade cancels the reload at once and no rounds load; the throw goes ahead
+    with the grenade's own draw, pin and throw time, whatever point the reload had reached. The hook tells the gun
+    to cancel (`Level0Hook`)."""
+    applies = _throws(order) & (order.reload | ctx.reloading)
+    return order._replace(reload=_pick(applies, False, order.reload)), _flag(applies, CHANGED)
 
 
 def row_6(order: Order, _ctx: OrderContext) -> tuple[Order, Any]:
@@ -347,9 +358,17 @@ def _run_instead(order: Order, applies: Any) -> tuple[Order, Any]:
     return order._replace(speed=_pick(applies, RUN_SPEED, order.speed)), _flag(applies, CHANGED)
 
 
-def row_17(order: Order, _ctx: OrderContext) -> tuple[Order, Any]:
-    """Sprint + reload (interim): the reload runs and the speed drops to a run."""
-    return _run_instead(order, _sprint(order) & order.reload)
+def row_17(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
+    """Sprint + reload. Without `allow_reload_sprint` (the stock theaters) a reload pressed in a sprint starts and is
+    dropped, no rounds load, and the sprint goes on; the bot has to press reload again after the sprint. With it
+    (TUG) the reload runs in its standing time and the speed is capped at `RELOAD_SPRINT_SPEED` until it ends."""
+    allowed = jnp.asarray(ctx.allow_reload_sprint)
+    sprint = _sprint(order)
+    dropped = sprint & order.reload & ~ctx.reloading & ~allowed
+    capped = sprint & (order.reload | ctx.reloading) & allowed & (order.speed > RELOAD_SPRINT_SPEED)
+    return order._replace(
+        reload=_pick(dropped, False, order.reload), speed=_pick(capped, RELOAD_SPRINT_SPEED, order.speed)
+    ), jnp.maximum(_flag(dropped, DROPPED), _flag(capped, CHANGED))
 
 
 def row_18(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
@@ -367,9 +386,12 @@ def row_19(order: Order, _ctx: OrderContext) -> tuple[Order, Any]:
     return _run_instead(order, _sprint(order) & _primitive(order))
 
 
-def row_20(order: Order, _ctx: OrderContext) -> tuple[Order, Any]:
-    """Sprint + throw (interim): the speed drops to a run for the throw."""
-    return _run_instead(order, _sprint(order) & _throws(order))
+def row_20(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
+    """Sprint + throw: a throw in a sprint is refused and the speed stays the sprint's; the throw needs the sprint
+    to stop first. A throw already pressed stays (`row_28`). The delay between the end of the sprint and the throw
+    is not measured: the throw then takes the grenade's draw and throw times from a stand-still."""
+    applies = _sprint(order) & _throws(order) & ~ctx.throwing
+    return _no_throw(order, applies), _flag(applies, DROPPED)
 
 
 def row_21(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
@@ -433,7 +455,7 @@ def row_28(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
 
 def row_29(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
     """A reload goes on under an order without one, unless fire interrupts a round-by-round reload (`row_3`)."""
-    applies = ctx.reloading & ~order.reload & ~(order.fire & ctx.round_by_round)
+    applies = ctx.reloading & ~order.reload & ~(order.fire & ctx.round_by_round) & ~_throws(order)
     return order._replace(reload=_pick(applies, True, order.reload)), _flag(applies, CHANGED)
 
 
@@ -460,9 +482,9 @@ ROW_RULES: Final[tuple[Row, ...]] = (
     row_31, row_32, row_33, row_34, row_35,
 )  # fmt: skip
 # The order `resolve` applies them in: the actions under way first, as the rows after them read what they keep;
-# the rows that put a pickup off (23, 25) before the rows that act on the pickup; the crouch gait (`row_2`) last, as
-# it reads the speed the sprint rows leave.
-APPLY_ORDER: Final = (30, 28, 29, 3, 4, 5, 6, 11, 15, 16, 17, 18, 19, 20, 23, 25, 21, 22, 24, 26, 2)
+# a refused throw (`row_20`) goes before the rows that read a throw; the rows that put a pickup off (23, 25) before
+# the rows that act on the pickup; the crouch gait (`row_2`) last, as it reads the speed the sprint rows leave.
+APPLY_ORDER: Final = (30, 28, 20, 29, 3, 4, 5, 6, 11, 15, 16, 17, 18, 19, 23, 25, 21, 22, 24, 26, 2)
 
 
 def row_one_hot(row: Any) -> Any:
@@ -492,6 +514,7 @@ __all__ = [
     "PICKUP_NONE",
     "PICKUP_NOT_FOUND",
     "PICKUP_UNDER_WAY",
+    "RELOAD_SPRINT_SPEED",
     "ROWS",
     "ROW_RULES",
     "ROW_WIDTH",

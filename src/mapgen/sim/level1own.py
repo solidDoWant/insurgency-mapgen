@@ -183,6 +183,8 @@ class OwnTrack:
             throw_kind=jnp.full(n, -1, jnp.int32),
             throw_area=jnp.full(n, -1, jnp.int32),
             reloading=jnp.asarray(np.asarray(reloading).reshape(n)),
+            # The stock theater's default; this observation does not read the theater's key.
+            allow_reload_sprint=jnp.zeros(n, jnp.bool_),
         )
         _, flag, rows = _resolve_all(order, ctx)
         shape = self.crouch.shape
