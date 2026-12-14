@@ -1161,9 +1161,12 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
             continue
         if pr.draft:
             owner = pr_issue(pr)
-            last = ((sessions.get(f"worker:{owner}") or {}).get("handoff") or {}).get("state") if owner else None
-            plan.skipped.append((target, "draft, but its worker handed back pr-ready: mark it ready"
-                                 if last == "pr-ready" else "draft"))
+            wkey = f"worker:{owner}"
+            running = any(r.get("key") == wkey for r in state.get("running", {}).values())
+            stuck = (owner in snap.issues and snap.issues[owner].status == "status:in-progress" and not running
+                     and bool((sessions.get(wkey) or {}).get("ready_failed")))
+            plan.skipped.append((target, "draft: the worker handed back pr-ready and the ready call failed; "
+                                 "run `gh pr ready`" if stuck else "draft (sent back)"))
             continue
         if held("pr", pr.number):
             plan.skipped.append((target, f"held: {held('pr', pr.number)}"))
@@ -1942,6 +1945,7 @@ class Scheduler:
             sess["handoff"] = handoff
             sess.pop("stalled_on", None)  # recorded by the next poll, from a fresh snapshot
             sess.pop("pr_ready", None)
+            sess.pop("ready_failed", None)
             sess.pop("comments_since", None)
             if handoff and handoff["state"] == "pr-ready" and run["role"] == "issue-worker" \
                     and self.review_landed_mid_session(run):
@@ -1953,7 +1957,8 @@ class Scheduler:
                 if run.get("fingerprint"):
                     sess["pr_ready"] = run["fingerprint"]
                 if run["role"] == "issue-worker":
-                    self.ready_draft_after_handoff(run)
+                    if not self.ready_draft_after_handoff(run):
+                        sess["ready_failed"] = iso(now)
             if handoff and handoff["state"] == "wait-pr" and run.get("ci_fp"):
                 sess["wait_own"] = {"fp": run["ci_fp"], "at": iso(now)}
             else:
@@ -2182,24 +2187,38 @@ class Scheduler:
         if removed:
             self.event("cleanup", what="stale scratch removed", count=len(removed), names=removed[:50])
 
-    def ready_draft_after_handoff(self, run: dict) -> None:
+    def ready_draft_after_handoff(self, run: dict) -> bool:
         """A worker that hands back `pr-ready` on a draft PR leaves a PR nothing would pick up again (drafts are
-        skipped, and the issue is skipped because it has a PR), so the scheduler marks it ready. When the call
-        fails, the event is logged and the PR is listed under skipped by sched-status."""
+        skipped, and the issue is skipped because it has a PR), so the scheduler marks it ready. It does so only
+        when the worker opened the PR in this run or the PR was a draft at launch: a PR that was ready at launch
+        and is a draft now was sent back by someone else. A failed comment check leaves the PR alone (a human comment since
+        launch already turned the hand-back into a resume). Returns False when a call failed: nothing retries it, and sched-status lists
+        the draft under skipped with the reason."""
+        if run.get("pr_draft_at_start") is False:
+            self.event("ready_skipped", reason="drafted during the run", pr=run.get("pr"), issue=run.get("issue"))
+            return True
+        numbers = sorted({n for n in (run.get("issue"), run.get("pr")) if n})
+        try:
+            if numbers:
+                self.github.new_comments(numbers, run["started"])  # only to learn whether GitHub answers
+        except Exception as err:  # noqa: BLE001
+            self.event("github_error", op="new_comments", error=str(err))
+            return False
         branch = None
         if not run.get("pr") and run.get("worktree"):
             try:
                 branch = self.git("rev-parse", "--abbrev-ref", "HEAD", cwd=run["worktree"]).stdout.strip()
             except Exception as err:  # noqa: BLE001
                 self.event("github_error", op="ready_draft_pr", error=str(err))
-                return
+                return False
         try:
             marked = self.github.ready_draft_pr(run.get("pr"), branch)
         except Exception as err:  # noqa: BLE001
             self.event("github_error", op="ready_draft_pr", error=str(err))
-            return
+            return False
         if marked:
             self.event("pr_marked_ready", pr=marked, issue=run.get("issue"))
+        return True
 
     def review_landed_mid_session(self, run: dict) -> bool:
         """True when the human commented on the run's issue or PR after the run started. A GitHub failure
@@ -2277,6 +2296,7 @@ class Scheduler:
         if job.pr and job.pr in snap.prs:
             run["fingerprint"] = pr_fingerprint(snap.prs[job.pr], job.reason)
             run["ci_fp"] = ci_failure_fingerprint(snap.prs[job.pr])
+            run["pr_draft_at_start"] = snap.prs[job.pr].draft
         # Record before spawning: a crash in between is recovered by marker.
         self.state["running"][job_id] = run
         self.save_state()
