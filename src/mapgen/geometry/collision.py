@@ -402,13 +402,25 @@ def collision_brushes(
 ) -> Iterator[BrushPlanes]:
     """The brushes of a map that block sight, in the BSP's order (see the module docstring for the rules); with
     `contents` and `exclude`, those whose contents include one of `contents` and none of `exclude` instead."""
+    for _, planes in labelled_collision_brushes(bsp, contents, exclude):
+        yield planes
+
+
+def labelled_collision_brushes(
+    bsp: BSP, contents: BSPContents = BLOCKING_CONTENTS, exclude: BSPContents = BSPContents.EMPTY
+) -> Iterator[tuple[str, BrushPlanes]]:
+    """`collision_brushes`, each with its source: `world` for the world's brushes, else the lower-case class of
+    the brush entity that holds it."""
     worldspawn = bsp.ents.by_class["worldspawn"]
     world = next(iter(worldspawn), None)
     placements: dict[int, tuple[Matrix | None, Vec | None]] = {}
+    sources: dict[int, str] = {}
+    label = "world"
     sky = sky_areas(bsp)
     brush_index = {id(brush): i for i, brush in enumerate(bsp.brushes)}
     for entity, model in bsp.bmodels.items():
         classname = entity["classname"].lower()
+        label = "world" if entity is world else classname
         if entity is world:
             placement: tuple[Matrix | None, Vec | None] = (None, None)
         elif classname in SOLID_BRUSH_ENTITIES:
@@ -425,13 +437,14 @@ def collision_brushes(
                 if entity is world and sky.holds_brush(brush_index[id(brush)]):
                     continue
                 placements.setdefault(id(brush), placement)
+                sources.setdefault(id(brush), label)
     for brush in bsp.brushes:
         found = placements.get(id(brush))
         if found is None:
             continue
         planes = brush_planes(brush, *found, contents=contents, exclude=exclude)
         if planes is not None:
-            yield planes
+            yield sources[id(brush)], planes
 
 
 def _brush_polygons(brush: BrushPlanes) -> list[NDArray[np.float64]]:
@@ -588,6 +601,11 @@ def unknown_brush_classes(bsp: BSP) -> dict[str, int]:
         if classname not in SOLID_BRUSH_ENTITIES | DOOR_BRUSH_ENTITIES and classname not in LEFT_OUT_BRUSH_ENTITIES:
             found[classname] = found.get(classname, 0) + 1
     return dict(sorted(found.items()))
+
+
+def _brush_face_count(brush: BrushPlanes) -> int:
+    """The number of triangles `mesh_from_brushes` makes of one brush."""
+    return sum(len(polygon) - 2 for polygon in _brush_polygons(brush))
 
 
 def mesh_from_brushes(brushes: Iterable[BrushPlanes]) -> CollisionMesh:
@@ -804,7 +822,9 @@ def load_collision_mesh(bsp_path: Path, models_root: Path | None = None, *, play
     are added after everything else and marked in ``clip_faces``: players stand
     on them (a clip ramp over stairs), but sight passes through them."""
     bsp = open_bsp(bsp_path)
-    brushes = mesh_from_brushes(collision_brushes(bsp))
+    labelled = list(labelled_collision_brushes(bsp))
+    brushes = mesh_from_brushes(planes for _, planes in labelled)
+    sources = [label for label, planes in labelled for _ in range(_brush_face_count(planes))]
     parts = [(brushes.vertices, brushes.faces)]
     sky = sky_areas(bsp)
     sight_disps = []
@@ -818,14 +838,18 @@ def load_collision_mesh(bsp_path: Path, models_root: Path | None = None, *, play
         else:
             sight_disps.append(disp)
     parts += [(disp.vertices, disp.triangles()) for disp in sight_disps]
+    sources += ["displacement"] * sum(len(disp.triangles()) for disp in sight_disps)
     sheets = len(brushes.faces), len(_merge(parts).faces)
     world = _merge(parts)
     props = list(static_prop_pieces(bsp, models_root)) if models_root is not None or _packs_models(bsp) else []
     solid = _merge(parts + props)
+    sources += ["static_prop"] * (len(solid.faces) - len(world.faces))
     clips = list(ground_disps)
+    sources += ["displacement_no_ray"] * sum(len(tris) for _, tris in ground_disps)
     if player_clip:
         clip = mesh_from_brushes(collision_brushes(bsp, BSPContents.PLAYER_CLIP, BLOCKING_CONTENTS))
         clips.append((clip.vertices, clip.faces))
+        sources += ["player_clip"] * len(clip.faces)
     merged = _merge(parts + props + clips)
     count = len(merged.faces)
     prop_faces = np.zeros(count, dtype=np.bool_)
@@ -842,9 +866,11 @@ def load_collision_mesh(bsp_path: Path, models_root: Path | None = None, *, play
         end = start + len(disp.triangles())
         no_floor_faces[start:end] = bool(disp.flags & NO_HULL_COLLISION)
         start = end
-    return CollisionMesh(
+    mesh = CollisionMesh(
         merged.vertices, merged.faces, prop_faces, clip_faces, sheet_faces, no_floor_faces=no_floor_faces
     )
+    mesh.face_sources = np.array(sources, dtype=np.str_)
+    return mesh
 
 
 def _marks(marks: ArrayLike | None, count: int, name: str) -> NDArray[np.bool_]:
@@ -858,7 +884,12 @@ def _marks(marks: ArrayLike | None, count: int, name: str) -> NDArray[np.bool_]:
 
 
 class CollisionMesh:
-    """A triangle mesh of the world's sight-blocking geometry, with segment visibility tests."""
+    """A triangle mesh of the world's sight-blocking geometry, with segment visibility tests.
+
+    `face_sources`, set by `load_collision_mesh` only, names the source of each face (`world`, the class of a brush
+    entity, `displacement`, `displacement_no_ray`, `static_prop` or `player_clip`)."""
+
+    face_sources: NDArray[np.str_] | None = None
 
     def __init__(
         self,
@@ -904,19 +935,32 @@ class CollisionMesh:
         behind (the faces wind counter-clockwise seen from outside). Two rays
         in unrelated directions must agree, so a ray that grazes an edge does
         not decide alone."""
+        return self._inside_hits(points)[0]
+
+    def inside_solid_faces(self, points: ArrayLike) -> NDArray[np.int64]:
+        """For an array of N points, the index in `faces` of the face that the first ray of `inside_solid` meets
+        from behind, -1 for a point that is not inside."""
+        return self._inside_hits(points)[1]
+
+    def _inside_hits(self, points: ArrayLike) -> tuple[NDArray[np.bool_], NDArray[np.int64]]:
         pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
         result = np.ones(len(pts), dtype=np.bool_)
+        first = np.full(len(pts), -1, dtype=np.int64)
         if self._intersector is None or len(pts) == 0:
-            return np.zeros(len(pts), dtype=np.bool_)
+            return np.zeros(len(pts), dtype=np.bool_), first
+        sight_index = np.flatnonzero(~self.clip_faces)
         v = self.vertices[self._sight_faces]
         normals = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
-        for direction in _INSIDE_DIRECTIONS:
+        for n, direction in enumerate(_INSIDE_DIRECTIONS):
             dirs = np.broadcast_to(direction, pts.shape)
             tris, rays, _ = self._intersector.intersects_id(pts, dirs, multiple_hits=False, return_locations=True)
             behind = np.zeros(len(pts), dtype=np.bool_)
             behind[rays] = normals[tris] @ direction > 0
             result &= behind
-        return result
+            if n == 0:
+                first[rays] = sight_index[tris]
+        first[~result] = -1
+        return result, first
 
     def floor_below(self, points: ArrayLike) -> NDArray[np.float64]:
         """For an array of N points, the height of the first surface straight below each (the point's own height

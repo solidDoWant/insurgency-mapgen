@@ -6,10 +6,11 @@ import json
 import shutil
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from mapgen.cli import main
-from mapgen.geometry.collision import CollisionMesh
+from mapgen.geometry.collision import CollisionMesh, load_collision_mesh
 from mapgen.sim import export_check
 from mapgen.sim.export_check import check_export, failures
 from mapgen.sim.map import SimArea, SimMap, visibility_matrix
@@ -47,7 +48,7 @@ def _sim(*heights: tuple[float, float]) -> SimMap:
 def test_areas_on_the_floor_pass() -> None:
     report = check_export(_sim((100, 0), (200, 0), (300, 10)), CollisionMesh(*_floor(0.0)), {})
     assert report["schema"] == "sim_export_check"
-    assert report["version"] == 1
+    assert report["version"] == 2
     assert report["areas"] == 3
     assert {name: c["count"] for name, c in report["checks"].items()} == dict.fromkeys(export_check.CHECKS, 0)
     assert failures(report) == []
@@ -70,6 +71,49 @@ def test_an_area_whose_crouching_hull_is_inside_geometry_is_counted() -> None:
     high = check_export(_sim((100, 0)), _box(0, 200, -10, 19), {})
     assert low["checks"]["in_solid"]["count"] == 0
     assert high["checks"]["in_solid"]["count"] == 1
+
+
+def test_the_in_solid_count_is_split_by_the_source_of_the_face_that_holds_the_point() -> None:
+    # Two boxes with 12 faces each; the first is a world brush, the second a func_brush entity.
+    v1 = _box(0, 100, -10, 30)
+    v2 = _box(200, 300, -10, 30)
+    vertices = [*v1.vertices.tolist(), *v2.vertices.tolist()]
+    faces = [*v1.faces.tolist(), *(v2.faces + len(v1.vertices)).tolist()]
+    mesh = CollisionMesh(vertices, faces)
+    mesh.face_sources = np.array(["world"] * 12 + ["func_brush"] * 12)
+    report = check_export(_sim((50, 0), (250, 0), (270, 0), (500, 0)), mesh, {})
+    assert report["checks"]["in_solid"]["count"] == 3
+    assert report["in_solid_sources"] == {"func_brush": 2, "world": 1}
+
+
+def test_a_mesh_without_source_names_gives_an_empty_breakdown() -> None:
+    report = check_export(_sim((100, 0)), _box(0, 200, -10, 30), {})
+    assert report["checks"]["in_solid"]["count"] == 1
+    assert report["in_solid_sources"] == {}
+
+
+def test_the_in_solid_failure_line_names_the_sources_largest_first() -> None:
+    report = {
+        "map": "m",
+        "areas": 10,
+        "checks": {
+            "in_solid": {"count": 5, "share": 0.5},
+            "no_floor": {"count": 0, "share": 0.0},
+            "off_by_reach": {"count": 0, "share": 0.0},
+        },
+        "in_solid_sources": {"world": 1, "func_brush": 4},
+        "unknown_classes": {},
+    }
+    assert failures(report) == [
+        "m: in_solid in 5 of 10 nav areas (50.00%), more than the limit of 18% (by source: func_brush 4, world 1)"
+    ]
+
+
+def test_the_exporter_names_the_source_of_every_face_it_loads() -> None:
+    mesh = load_collision_mesh(FIXTURES / NAME / f"{NAME}.bsp")
+    assert mesh.face_sources is not None
+    assert len(mesh.face_sources) == len(mesh.faces)
+    assert "world" in set(mesh.face_sources.tolist())
 
 
 def test_a_share_at_the_limit_passes_and_past_it_fails(monkeypatch: pytest.MonkeyPatch) -> None:
