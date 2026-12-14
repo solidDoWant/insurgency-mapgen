@@ -4,7 +4,8 @@ An `Order` holds the fields of `mapgen.sim.jaxmotor.IntentArrays` (without the u
 plus the primitive's hold and the pickup: `pickup_point`, `has_pickup` and `pickup_status`.
 
 Some heads of an order can ask for things the game cannot do together (fire in a sprint, a throw during a
-reload). The conflict table of the level-0 design (`docs/design/phase-4.md`) decides each pair: rows 1 to 27
+reload). The level-0 conflict table the planner logged for the design decides each pair (`docs/design/phase-4.md`
+does not hold it yet: its order-input bullet still says level 0 has no order input). Rows 1 to 27
 are pure functions of the order and the bot's state (`OrderContext`), and rows 28 and 29 keep actions already
 under way (a pressed throw, a reload), which the level-0 carry records. Each row gives a flag: `KEPT` (the row
 did not change the order), `CHANGED` or `DROPPED` (a part of the order was thrown away). A row whose table flag
@@ -14,7 +15,7 @@ is "-" never sets a flag, but it keeps its index, so the row vector keeps its wi
 flags) and a vector of `ROW_WIDTH` booleans: index 0 is "no row", index ``n`` is row ``n``. When one row sets a
 flag the vector is the row's one-hot; when several do, it marks each of them.
 
-Every function works on one bot's arrays and is written with `jnp.where`, so `jax.vmap` plays it over bots.
+Every function works on one bot's arrays (no leading axis); use `jax.vmap` to play it over bots.
 """
 
 from __future__ import annotations
@@ -34,13 +35,14 @@ ROWS: Final = 29
 ROW_WIDTH: Final = ROWS + 1
 # The pickup's state, as level 0 reports it.
 PICKUP_NONE, PICKUP_UNDER_WAY, PICKUP_DONE, PICKUP_NOT_FOUND = 0, 1, 2, 3
-# Interim: the m4a1's draw time after a throw, the only one measured. Fire comes back this long after the
-# grenade leaves the hand; the caller sets `OrderContext.draw_ready_at` from it.
+# Interim: the m4a1's draw time, the only one measured ("Racking" in `docs/design/game-mechanics.md`: the m4a1
+# can fire 0.72 s after an unracked draw). Fire comes back this long after the grenade leaves the hand; the caller
+# sets `OrderContext.draw_ready_at` from it.
 DRAW_SECONDS: Final = 0.72
 
 
 class Order(NamedTuple):
-    """One bot's order; a leading axis of bots, or none for one bot. The fields named as in `IntentArrays`
+    """One bot's order (no leading axis; use `jax.vmap` for several). The fields named as in `IntentArrays`
     mean what they mean there."""
 
     move_to: Any
@@ -77,6 +79,7 @@ class OrderContext(NamedTuple):
     round_by_round: Any  # the held weapon loads one round at a time
     weapon_lowered: Any  # lowered for a short cause (wall, slide, sprint ending), or in its fade-in after it
     draw_ready_at: Any  # the time the gun is drawn again after the last throw
+    throw_point: Any  # 3: where the throw the bot carries out goes (the point of its area), for the view
     sprint_time: Any  # seconds sprinted without a break
     throwing: Any  # a pressed throw not yet released
     throw_kind: Any  # the pressed throw's kind
@@ -141,7 +144,7 @@ def to_intents(order: Order) -> IntentArrays:
 
 
 def same_primitive(order: Order, last: Order) -> Any:
-    """Whether `order` asks for the primitive `last` asked for: the same kind, side, point and hold, or no
+    """Whether `order` asks for the primitive `last` asked for, for one bot: the same kind, side, point and hold, or no
     primitive in both. A primitive that is not the same restarts; a repeated one keeps its hold."""
     same = (
         (order.primitive == last.primitive)
@@ -250,13 +253,15 @@ row_9 = _unchanged
 row_10 = _unchanged
 
 
-def row_11(order: Order, _ctx: OrderContext) -> tuple[Order, Any]:
-    """Primitive + throw: the throw takes the view and the trigger; the primitive's movement goes on."""
+def row_11(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
+    """Primitive + throw: the throw takes the view (an aim point at `OrderContext.throw_point`, which the motor
+    prefers to a peek's own point) and the trigger; the primitive's movement goes on."""
     applies = _primitive(order) & _throws(order)
     return order._replace(
         fire=_pick(applies, False, order.fire),
         aim_at=_pick(applies, -1, order.aim_at),
-        has_aim_point=_pick(applies, False, order.has_aim_point),
+        has_aim_point=_pick(applies, True, order.has_aim_point),
+        aim_point=_pick(applies, jnp.asarray(ctx.throw_point, jnp.float32), order.aim_point),
     ), _flag(applies, CHANGED)
 
 
@@ -392,7 +397,8 @@ def row_one_hot(row: Any) -> Any:
 
 
 def resolve(order: Order, ctx: OrderContext) -> tuple[Order, Any, Any]:
-    """The order level 0 carries out, its flag (the most severe the rows set) and the `ROW_WIDTH` row vector."""
+    """The order level 0 carries out, its flag (the most severe the rows set) and the `ROW_WIDTH` row vector, for
+    one bot; `jax.vmap` plays it over bots."""
     flags = [jnp.asarray(KEPT)] * (ROWS + 1)
     for number in APPLY_ORDER:
         order, flags[number] = ROW_RULES[number - 1](order, ctx)

@@ -4,16 +4,20 @@ from __future__ import annotations
 
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from mapgen.sim import level0order as lo
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, idle_intents
+from mapgen.sim.movement import SPRINT_SPEED
 
 ITEM = (40.0, 0.0, 0.0)
 FAR_ITEM = (400.0, 0.0, 0.0)
-CROUCH_WALK, CROUCH_RUN, WALK, RUN, SPRINT = 46.0, 108.0, 80.0, 170.0, 288.0
+CROUCH_WALK, CROUCH_RUN, WALK, RUN = 46.0, 108.0, 80.0, 170.0
+SPRINT = SPRINT_SPEED
+THROW_POINT = (300.0, 50.0, 0.0)
 
 
 def _order(**fields: Any) -> lo.Order:
@@ -37,6 +41,7 @@ def _ctx(**fields: Any) -> lo.OrderContext:
         round_by_round=jnp.bool_(False),
         weapon_lowered=jnp.bool_(False),
         draw_ready_at=jnp.float32(-1e9),
+        throw_point=jnp.asarray(THROW_POINT, jnp.float32),
         sprint_time=jnp.float32(0.0),
         throwing=jnp.bool_(False),
         throw_kind=jnp.int32(-1),
@@ -114,17 +119,32 @@ def test_a_throw_wins_over_fire_until_the_gun_is_drawn() -> None:
 def test_a_reload_goes_first_and_the_throw_waits() -> None:
     out, flag = _run(5, _order(reload=True, throw_kind=0, throw_area=3))
     assert (int(out.throw_kind), int(out.throw_area), bool(out.reload), flag) == (-1, -1, True, lo.CHANGED)
+    no_reload, flag = _run(5, _order(throw_kind=0, throw_area=3))
+    assert (int(no_reload.throw_kind), flag) == (0, lo.KEPT)
+
+
+def test_a_reload_does_not_put_off_a_throw_already_pressed() -> None:
+    order = _order(reload=True, throw_kind=0, throw_area=3)
+    ctx = _ctx(throwing=True, throw_kind=0, throw_area=3)
+    alone, flag = _run(5, order, ctx)
+    assert (int(alone.throw_kind), int(alone.throw_area), flag) == (0, 3, lo.KEPT)
+    out, _, rows = lo.resolve(order, ctx)
+    assert (int(out.throw_kind), int(out.throw_area)) == (0, 3)
+    assert not bool(rows[5])
 
 
 def test_a_primitive_replaces_the_move() -> None:
     out, flag = _run(6, _order(primitive=PEEK, has_move_point=True, move_point=(100.0, 0.0, 0.0), move_to=4))
     assert (bool(out.has_move_point), int(out.move_to), int(out.primitive), flag) == (False, -1, PEEK, lo.CHANGED)
+    walk, flag = _run(6, _order(has_move_point=True, move_point=(100.0, 0.0, 0.0), move_to=4))
+    assert (bool(walk.has_move_point), int(walk.move_to), flag) == (True, 4, lo.KEPT)
 
 
 def test_a_throw_takes_the_view_and_trigger_from_a_primitive_that_goes_on() -> None:
     out, flag = _run(11, _order(primitive=PEEK, throw_kind=0, throw_area=3, fire=True, aim_at=2))
     assert (bool(out.fire), int(out.aim_at), int(out.primitive), int(out.throw_kind)) == (False, -1, PEEK, 0)
-    assert flag == lo.CHANGED
+    assert (bool(out.has_aim_point), flag) == (True, lo.CHANGED)
+    np.testing.assert_array_equal(np.asarray(out.aim_point), np.asarray(THROW_POINT, np.float32))
 
 
 def test_a_lowered_weapon_fires_no_round() -> None:
@@ -174,11 +194,15 @@ def test_a_pickup_in_reach_stops_fire() -> None:
 def test_a_pickup_in_reach_stops_the_reload() -> None:
     out, flag = _run(22, _order(reload=True, has_pickup=True, pickup_point=ITEM))
     assert (bool(out.reload), flag) == (False, lo.CHANGED)
+    far, flag = _run(22, _order(reload=True, has_pickup=True, pickup_point=FAR_ITEM))
+    assert (bool(far.reload), flag) == (True, lo.KEPT)
 
 
 def test_a_primitive_puts_the_pickup_off() -> None:
     out, flag = _run(23, _order(primitive=PEEK, has_pickup=True, pickup_point=ITEM))
     assert (bool(out.has_pickup), int(out.primitive), flag) == (False, PEEK, lo.CHANGED)
+    plain, flag = _run(23, _order(has_pickup=True, pickup_point=ITEM))
+    assert (bool(plain.has_pickup), flag) == (True, lo.KEPT)
 
 
 def test_a_pickup_in_reach_turns_the_aim_to_the_item() -> None:
@@ -187,17 +211,25 @@ def test_a_pickup_in_reach_turns_the_aim_to_the_item() -> None:
     np.testing.assert_array_equal(np.asarray(out.aim_point), np.asarray(ITEM, np.float32))
     far, flag = _run(24, _order(aim_at=2, has_pickup=True, pickup_point=FAR_ITEM))
     assert (int(far.aim_at), flag) == (2, lo.KEPT)
+    unaimed, flag = _run(24, _order(has_pickup=True, pickup_point=ITEM))
+    assert (bool(unaimed.has_aim_point), flag) == (True, lo.KEPT)
+    np.testing.assert_array_equal(np.asarray(unaimed.aim_point), np.asarray(ITEM, np.float32))
 
 
 def test_a_throw_puts_the_pickup_off() -> None:
     out, flag = _run(25, _order(throw_kind=0, throw_area=3, has_pickup=True, pickup_point=ITEM))
     assert (bool(out.has_pickup), int(out.throw_kind), flag) == (False, 0, lo.CHANGED)
+    plain, flag = _run(25, _order(has_pickup=True, pickup_point=ITEM))
+    assert (bool(plain.has_pickup), flag) == (True, lo.KEPT)
 
 
 def test_a_pickup_replaces_the_move_point() -> None:
     out, flag = _run(26, _order(has_move_point=True, move_point=(0.0, 900.0, 0.0), has_pickup=True, pickup_point=ITEM))
     assert (bool(out.has_move_point), flag) == (True, lo.CHANGED)
     np.testing.assert_array_equal(np.asarray(out.move_point), np.asarray(ITEM, np.float32))
+    unmoved, flag = _run(26, _order(has_pickup=True, pickup_point=ITEM))
+    assert (bool(unmoved.has_move_point), flag) == (True, lo.KEPT)
+    np.testing.assert_array_equal(np.asarray(unmoved.move_point), np.asarray(ITEM, np.float32))
 
 
 def test_a_pressed_throw_is_kept_and_a_new_throw_is_dropped() -> None:
@@ -215,6 +247,8 @@ def test_a_reload_under_way_goes_on_unless_fire_interrupts_a_round_by_round_relo
     assert (bool(out.reload), flag) == (True, lo.CHANGED)
     shells, flag = _run(29, _order(fire=True), _ctx(reloading=True, round_by_round=True))
     assert (bool(shells.reload), flag) == (False, lo.KEPT)
+    asked, flag = _run(29, _order(reload=True), _ctx(reloading=True))
+    assert (bool(asked.reload), flag) == (True, lo.KEPT)
 
 
 def test_same_primitive_includes_the_hold() -> None:
@@ -254,3 +288,43 @@ def test_an_order_round_trips_through_the_motor_intents() -> None:
         pickup_status=order.pickup_status,
     )
     assert _same(back, order)
+
+
+def test_fire_during_a_pressed_throw_fires_no_round() -> None:
+    out, flag, rows = lo.resolve(_order(fire=True), _ctx(throwing=True, throw_kind=1, throw_area=5))
+    assert (bool(out.fire), int(out.throw_kind), int(flag)) == (False, 1, lo.CHANGED)
+    assert (bool(rows[28]), bool(rows[4])) == (True, True)
+
+
+def test_fire_during_a_magazine_reload_under_way_fires_no_round() -> None:
+    out, _, rows = lo.resolve(_order(fire=True), _ctx(reloading=True, round_by_round=False))
+    assert (bool(out.fire), bool(out.reload)) == (False, True)
+    assert (bool(rows[29]), bool(rows[3])) == (True, True)
+
+
+def test_a_crouch_from_a_long_sprint_slides_through_resolve() -> None:
+    out, _, rows = lo.resolve(_order(speed=SPRINT, crouch=True), _ctx(sprint_time=2.0))
+    assert bool(out.slide)
+    assert bool(rows[18])
+
+
+def _stack(items: list[Any]) -> Any:
+    return jax.tree.map(lambda *leaves: jnp.stack(leaves), *items)
+
+
+def test_resolve_under_jit_and_vmap_matches_each_bot() -> None:
+    orders = [
+        _order(fire=True, speed=SPRINT),
+        _order(fire=True, reload=True),
+        _order(primitive=PEEK, throw_kind=0, throw_area=3, has_pickup=True, pickup_point=ITEM),
+    ]
+    ctxs = [_ctx(), _ctx(round_by_round=True), _ctx(position=(10.0, 0.0, 0.0), reloading=True)]
+    batched = jax.jit(jax.vmap(lo.resolve))(_stack(orders), _stack(ctxs))
+    for bot, (order, ctx) in enumerate(zip(orders, ctxs, strict=True)):
+        one = lo.resolve(order, ctx)
+        for got, want in zip(jax.tree.leaves(batched), jax.tree.leaves(one), strict=True):
+            assert _equal(np.asarray(got)[bot], want), bot
+
+
+def test_an_order_carries_no_urgency() -> None:
+    assert "urgency" not in lo.Order._fields
