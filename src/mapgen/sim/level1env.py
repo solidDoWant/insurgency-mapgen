@@ -108,7 +108,7 @@ from mapgen.sim.level0hook import (
     under_order_rules,
 )
 from mapgen.sim.level0tables import region_hull_field
-from mapgen.sim.level1contract import OWN_RESERVED, TEAM_RESERVED, reserved_columns
+from mapgen.sim.level1contract import AREA_COLUMNS, OWN_RESERVED, TEAM_RESERVED, reserved_columns
 from mapgen.sim.level1hints import EnemyHints
 from mapgen.sim.level1own import LEVEL0_OWN_FIELDS, OwnLevel0, OwnTrack
 from mapgen.sim.limits import SHARE_DELAY
@@ -518,16 +518,17 @@ class Observation(NamedTuple):
     own_kit: Any = None
     enemy_kit: Any = None
     # With `Level1Config.contract` (else None), reserved at their final width (`mapgen.sim.level1contract`) and 0
-    # until the parts that fill them exist. R x L x L (x 3, x width): each teammate's velocity, goal-area row
-    # pointer, next waypoint, class and reported kit, seen or told after the share delay. R x L x rows: the
-    # resupply-zone flag of each area row. R x L: seconds until the resupply is ready, the supply budget left and
+    # until the parts that fill them exist. R x L x L (x 3, x width): each teammate's velocity, next waypoint,
+    # class and reported kit, seen or told after the share delay, with a known flag (0: no report yet) and the report's
+    # age in seconds. The resupply-zone and ally-goal flags are the last columns of `area_features`
+    # (`level1contract.AREA_COLUMNS`). R x L: seconds until the resupply is ready, the supply budget left and
     # the kit-change-pending flag. R x L x width: the summary of the items the class allows.
     ally_velocity: Any = None
-    ally_goal_row: Any = None
+    ally_known: Any = None
+    ally_report_age: Any = None
     ally_next_waypoint: Any = None
     ally_class: Any = None
     ally_kit: Any = None
-    area_resupply: Any = None
     resupply_in: Any = None
     supply_budget: Any = None
     kit_change_pending: Any = None
@@ -649,7 +650,8 @@ class TeamChannels(NamedTuple):
     ally_saw_grenade: Any = None
     # With `Level1Config.contract` (else None): the reserved ally columns of `Observation`.
     ally_velocity: Any = None
-    ally_goal_row: Any = None
+    ally_known: Any = None
+    ally_report_age: Any = None
     ally_next_waypoint: Any = None
     ally_class: Any = None
     ally_kit: Any = None
@@ -666,7 +668,6 @@ class MapKnowledge(NamedTuple):
     # With `Level1Config.level0_state` (else None): the round is in play, and the bot stands in a weapon-lower zone.
     round_in_play: Any = None
     in_weapon_lower_zone: Any = None
-    area_resupply: Any = None  # with `Level1Config.contract`, else None
 
 
 class Knowledge(NamedTuple):
@@ -767,7 +768,8 @@ def observe(knowledge: Knowledge) -> Observation:
         own_kit=own.own_kit,
         enemy_kit=memory.enemy_kit,
         ally_velocity=team.ally_velocity,
-        ally_goal_row=team.ally_goal_row,
+        ally_known=team.ally_known,
+        ally_report_age=team.ally_report_age,
         ally_next_waypoint=team.ally_next_waypoint,
         ally_class=team.ally_class,
         ally_kit=team.ally_kit,
@@ -775,7 +777,6 @@ def observe(knowledge: Knowledge) -> Observation:
         supply_budget=own.supply_budget,
         kit_change_pending=own.kit_change_pending,
         allowed_items=own.allowed_items,
-        area_resupply=known.area_resupply,
     )
 
 
@@ -1223,9 +1224,7 @@ class Level1Env:
             heads.update({n: getattr(level0, n) for n in LEVEL0_OWN_FIELDS})
             mapped = {"round_in_play": level0.round_in_play, "in_weapon_lower_zone": level0.in_weapon_lower_zone}
         reserved = (
-            {n: jnp.asarray(v) for n, v in reserved_columns(rounds, count, self.config.area_rows).items()}
-            if self.config.contract
-            else {}
+            {n: jnp.asarray(v) for n, v in reserved_columns(rounds, count).items()} if self.config.contract else {}
         )
         fire = self._fire_reading(team, players, alive, position) if self.config.fire_rows else {}
         own_flames = {"own_flames": fire.pop("own_flames")} if fire else {}
@@ -1280,7 +1279,6 @@ class Level1Env:
                 settings=jnp.asarray(self.episode.settings_vector()),
                 ally_mask=jnp.asarray(ally),
                 area_mask=rows["area_mask"],
-                **({"area_resupply": reserved["area_resupply"]} if reserved else {}),
                 **mapped,
             ),
             area_ids=rows["area_ids"],
@@ -1763,7 +1761,8 @@ class Level1Env:
         rows, rounds = self.config.area_rows, self.config.rounds
         count = len(players)
         ids = np.full((rounds, count, rows), -1, np.int32)
-        features = np.zeros((rounds, count, rows, len(FEATURES)), np.float32)
+        width = len(FEATURES) + (len(AREA_COLUMNS) if self.config.contract else 0)
+        features = np.zeros((rounds, count, rows, width), np.float32)
         mask = np.zeros((rounds, count, rows), np.bool_)
         if self._areas is not None and rows > 0:
             cache = self._areas
@@ -1789,7 +1788,7 @@ class Level1Env:
                         throw_reach=self._throw_reach(int(area[r, i])),
                     )
                     view = cache.view(int(area[r, i]), target, rows, situation)
-                    ids[r, i], features[r, i], mask[r, i] = view.ids, view.features, view.mask
+                    ids[r, i], features[r, i, :, : len(FEATURES)], mask[r, i] = view.ids, view.features, view.mask
         return {"area_ids": jnp.asarray(ids), "area_features": jnp.asarray(features), "area_mask": jnp.asarray(mask)}
 
     def _throw_reach(self, area: int) -> frozenset[int]:

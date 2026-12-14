@@ -197,6 +197,7 @@ SIM_6_TESTS += tests/sim/test_level0_damage_exams.py
 SIM_6_TESTS += tests/sim/test_level0_target_health.py
 SIM_6_TESTS += tests/sim/test_level1_urgency.py
 SIM_6_TESTS += tests/sim/test_level1learned.py
+SIM_6_TESTS += tests/sim/test_level1contract.py
 SIM_6_TESTS += tests/sim/test_level1setupvalue.py
 SIM_6_TESTS += tests/sim/test_micromap_ladders.py
 SIM_6_TESTS += tests/sim/test_movement_extra_regions.py

@@ -240,3 +240,13 @@ def test_a_level0_with_a_throw_head_under_the_level1_checkpoint_is_rebuilt() -> 
     stored = fingerprint.level1_fingerprint(Level1Config(), below, _level1_params())
     current = _current_level1(stored)
     assert fingerprint.compare(stored, current).action == "ok"
+
+
+def test_a_level1_checkpoint_trained_with_the_contract_columns_is_kept(tmp_path: Path) -> None:
+    path = tmp_path / "run1" / "checkpoints" / "level1-00001.msgpack"
+    path.parent.mkdir(parents=True)
+    params = _level1_params()
+    path.write_bytes(bytes(serialization.to_bytes(params)))
+    fingerprint.write_sidecar(path, fingerprint.level1_fingerprint(Level1Config(contract=True), None, params))
+    spec = Level0Spec(path, hashlib.sha256(path.read_bytes()).hexdigest())
+    assert pin_level1(spec, examiner=_no_exams)["check"] == "ok"

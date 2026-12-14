@@ -144,3 +144,10 @@ def test_a_run_saved_without_the_level_0_state_cannot_resume_with_it(tmp_path: P
         train(
             [_sim()], replace(HEADS, level0_state=True), quick, tmp_path, tables_for=lambda _m: _tables(), resume=True
         )
+
+
+def test_a_run_saved_without_the_contract_columns_cannot_resume_with_them(tmp_path: Path) -> None:
+    quick = replace(CONFIG, bc_epochs=1, bc_max_epochs=1)
+    _run(LEVEL1, quick, tmp_path)
+    with pytest.raises(Level1InputError, match="contract"):
+        train([_sim()], replace(LEVEL1, contract=True), quick, tmp_path, tables_for=lambda _m: _tables(), resume=True)

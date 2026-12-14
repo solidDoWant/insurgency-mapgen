@@ -188,15 +188,15 @@ LEVEL1: Final[dict[str, Source]] = {
     "own_kit": OWN,
     "enemy_kit": M,
     # Reserved columns of the contract switch, all 0 for now. A teammate's velocity is seen, else told after the
-    # share delay; its goal, class and kit come over the team channel. The rest is the bot's own: the zone flags and
-    # the allowed items are what the map and the class give, the resupply timer, budget and pending flag its own
+    # share delay; its goal, class and kit come over the team channel. The rest is the bot's own:
+    # the allowed items are what the class gives, the resupply timer, budget and pending flag its own
     # state.
     "ally_velocity": T,
-    "ally_goal_row": T,
+    "ally_known": T,
+    "ally_report_age": T,
     "ally_next_waypoint": T,
     "ally_class": T,
     "ally_kit": T,
-    "area_resupply": K,
     "resupply_in": OWN,
     "supply_budget": OWN,
     "kit_change_pending": OWN,

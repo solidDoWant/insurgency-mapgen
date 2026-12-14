@@ -22,38 +22,50 @@ ALLOWED_WIDTH: Final = SLOT_KINDS
 # A teammate's reported kit: explosives by kind, the engagement class (one-hot) and the armour class (one-hot).
 ALLY_KIT_WIDTH: Final = len(EXPLOSIVE_KINDS) + len(ENGAGEMENT_CLASSES) + len(ARMOUR_CLASSES)
 
-# Observation field -> its shape after the leading (rounds, learners) axes, with "L" the learners of the team and
-# "R" the area rows.
+# Observation field -> its shape after the leading (rounds, learners) axes, with "L" the learners of the team. A team
+# channel value arrives late or not at all, so each ally row has a known flag (0 is unknown) and a report age.
 FIELDS: Final[dict[str, tuple[int | str, ...]]] = {
     "ally_velocity": ("L", 3),
-    "ally_goal_row": ("L",),
+    "ally_known": ("L",),
+    "ally_report_age": ("L",),
     "ally_next_waypoint": ("L", 3),
     "ally_class": ("L", ALLOWED_WIDTH),
     "ally_kit": ("L", ALLY_KIT_WIDTH),
-    "area_resupply": ("R",),
     "resupply_in": (),
     "supply_budget": (),
     "kit_change_pending": (),
     "allowed_items": (ALLOWED_WIDTH,),
 }
 # The fields by the part of the knowledge that carries them (`level1env.Knowledge`): the teammates' (team channel) and
-# the bot's own; `area_resupply` is map knowledge.
-TEAM_RESERVED: Final = ("ally_velocity", "ally_goal_row", "ally_next_waypoint", "ally_class", "ally_kit")
+# the bot's own.
+TEAM_RESERVED: Final = (
+    "ally_velocity",
+    "ally_known",
+    "ally_report_age",
+    "ally_next_waypoint",
+    "ally_class",
+    "ally_kit",
+)
 OWN_RESERVED: Final = ("resupply_in", "supply_budget", "kit_change_pending", "allowed_items")
-INTEGER_FIELDS: Final = frozenset({"ally_goal_row"})
+# The columns that join each area row with the switch on (`areafeatures.FEATURES` come first): whether the area is a
+# resupply zone of the bot's team, and whether a teammate's goal is this area (like `mate_here`).
+AREA_COLUMNS: Final = ("resupply_zone", "ally_goal_here")
 
 
-def reserved_columns(rounds: int, learners: int, area_rows: int) -> dict[str, Any]:
-    """The reserved fields as all-zero numpy arrays (int32 for a row pointer, else float32)."""
-    sizes = {"L": learners, "R": area_rows}
+def reserved_columns(rounds: int, learners: int) -> dict[str, Any]:
+    """The reserved fields as all-zero float32 numpy arrays."""
+    sizes = {"L": learners}
     return {
         name: np.zeros(
             (rounds, learners, *(sizes[d] if isinstance(d, str) else d for d in shape)),
-            np.int32 if name in INTEGER_FIELDS else np.float32,
+            np.float32,
         )
         for name, shape in FIELDS.items()
     }
 
 
 # The layout the fingerprint records: a change of a width must read as a retrain.
-FIELDS_LAYOUT: Final = {name: [d if isinstance(d, int) else str(d) for d in shape] for name, shape in FIELDS.items()}
+FIELDS_LAYOUT: Final = {
+    **{name: [d if isinstance(d, int) else str(d) for d in shape] for name, shape in FIELDS.items()},
+    "area_columns": list(AREA_COLUMNS),
+}
