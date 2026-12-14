@@ -22,7 +22,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Final
 
-from mapgen.sim import guns, kit_values
+from mapgen.sim import guns, kit_values, theater_values
 from mapgen.sim.guns import Gun, measured_spreads
 
 # The puppets' weapons by slot, the same in every baseline run.
@@ -160,10 +160,27 @@ def missing_racks(weapons: Sequence[str], table: Mapping[str, Gun] | None = None
     return sorted({weapon for weapon in weapons if table[weapon].rack is None and weapon not in racks})
 
 
+def spares_differences(
+    weapons: Sequence[str], table: Mapping[str, Gun] | None = None, values: Mapping[str, object] | None = None
+) -> dict[str, dict[str, int]]:
+    """The weapons among `weapons` whose spares in `table` differ from the stock theater's ``clip_default``,
+    which the engine baselines (puppet kits and stock bots) played with: ``{"baseline": n, "simulator": m}``."""
+    table = guns.GUNS if table is None else table
+    values = theater_values.load() if values is None else values
+    out: dict[str, dict[str, int]] = {}
+    for weapon in sorted(set(weapons)):
+        stock = theater_values.stock_value(values, "weapons", weapon, "ammo_clip/clip_default")
+        mine = table[weapon].spares
+        if isinstance(stock, float | int) and mine is not None and int(stock) != mine:
+            out[weapon] = {"baseline": int(stock), "simulator": mine}
+    return out
+
+
 def report_block(table: Mapping[str, Gun] | None = None) -> dict[str, object]:
     """The kits for a calibration report: the attackers' weapons by slot, the defenders' kill counts, and each
     weapon that plays with a stand-in's reload times, marked ``stand-in``, with the fields taken from it, and
-    each weapon that plays with a stand-in's rack time, marked ``stand-in`` with the weapon it comes from."""
+    each weapon that plays with a stand-in's rack time, marked ``stand-in`` with the weapon it comes from, and
+    each weapon whose spare magazines in the simulator differ from the stock theater's the baselines played with."""
     table = guns.GUNS if table is None else table
     weapons = [*ATTACKER_KITS, *(name for name, _ in DEFENDER_KILLS), *(w for w in kit_primaries() if w in table)]
     return {
@@ -181,6 +198,7 @@ def report_block(table: Mapping[str, Gun] | None = None) -> dict[str, object]:
         "racks": {
             weapon: {"from": source, "status": "stand-in"} for weapon, source in rack_stand_ins(weapons, table).items()
         },
+        "spares": spares_differences(weapons, table),
     }
 
 
@@ -196,5 +214,6 @@ __all__ = [
     "missing_racks",
     "rack_stand_ins",
     "report_block",
+    "spares_differences",
     "stand_ins",
 ]
