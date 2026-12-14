@@ -424,7 +424,8 @@ test-unit-py: ## Like test-py, without the JAX simulator tests (the CI `unit` st
 test-selected-py: ## Run the given unit test files (TESTS="tests/a tests/b.py"): the pull request fast lane's `unit` stage.
 	@[ -n "$(TESTS)" ] || { echo "test-selected-py: set TESTS" >&2; exit 1; }
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(TESTS)
+	# Exit 5 is "no tests collected": a selected file whose tests are all corpus tests runs nothing here, which is not a failure.
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(TESTS) || [ $$? -eq 5 ]
 
 .PHONY: test-sim-py
 test-sim-py: ## Run the JAX simulator tests except the slowest files (the CI `sim` stage).
