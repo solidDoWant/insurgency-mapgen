@@ -25,6 +25,7 @@ from dataclasses import replace
 from typing import Any, Final
 
 import jax
+import networkx as nx
 import numpy as np
 
 from mapgen.sim import level0env, ranges
@@ -36,8 +37,10 @@ from mapgen.sim.curriculum import (
     TIME_MARGIN,
 )
 from mapgen.sim.hullfield import HULL_HALF_WIDTH
+from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, STAND_EYE_HEIGHT
 from mapgen.sim.level0env import FALL_DEPTH, GOAL_FRACTION, LEARNER, REACH_RADIUS, Level0Config, Policy, within_reach
 from mapgen.sim.limits import RUN_SPEED
+from mapgen.sim.movement import CROUCH_WALK_SPEED, WALK_SPEED
 from mapgen.sim.regions import Region
 from mapgen.sim.terrain import edge_terrain
 
@@ -46,7 +49,26 @@ from mapgen.sim.terrain import edge_terrain
 # 4: a ladder fall is a drop below the start and the ladder's ends.
 # 5: a ladder link adds its time in whole steps to the route's allowance, so ladder episodes have other lengths
 # and goals.
-SCHEMA_VERSION: Final = 5
+# 6: with orders, the exam adds how well the ordered speed and stance are held and the time over the path.
+SCHEMA_VERSION: Final = 6
+# A step holds the ordered speed when the bot's ground speed is within this share of it.
+SPEED_TOLERANCE: Final = 0.15
+# The eye height halfway between standing and crouched: a lower eye is a crouched bot.
+CROUCH_EYE_MID: Final = (STAND_EYE_HEIGHT + CROUCH_EYE_HEIGHT) / 2.0
+# The ordered gaits of the episodes, as the exam labels them.
+# The terrain kinds on which the ground speed is the bot's own gait.
+WALKED_KINDS: Final = ("flat", "slope", "stairs")
+GAITS: Final = ("stand_walk", "stand_run", "crouch_walk", "crouch_run")
+
+
+def gait_label(speed: float, crouch: bool) -> str:
+    """The label of an ordered speed (after the stance's gait rule) and stance: `stand_walk`, `stand_run`,
+    `crouch_walk` or `crouch_run`."""
+    if crouch:
+        return "crouch_walk" if speed <= CROUCH_WALK_SPEED else "crouch_run"
+    return "stand_walk" if speed <= WALK_SPEED else "stand_run"
+
+
 # The target blocks the bot on a step when, within one full step of touching its hull, the bot moved less than this
 # share of a full step: a blocked move is cut short, and the bot stands just off the target's hull.
 BLOCKED_STEP_SHARE: Final = 0.5
@@ -145,7 +167,9 @@ def play(
     fell = np.zeros(batch, bool)
     blocked_steps = np.zeros(batch, int)
     gaps = np.full(batch, np.inf)
-    before = np.asarray(state.motors.position)[:, LEARNER]
+    before = start_positions = np.asarray(state.motors.position)[:, LEARNER]
+    # With orders: per episode the steps counted, those that held the ordered speed and those in the ordered stance.
+    tally = np.zeros((3, batch), int) if state.order is not None else None
     # A ladder episode counts a fall only below the start and both ends of its ladders (a bot still at the foot while
     # the pace point climbs has not fallen); the other kinds count it against the pace point alone.
     ladder = np.array([k == "ladder" for k in kinds])
@@ -166,7 +190,6 @@ def play(
         first = near & ~reached
         time[first] = now
         reached |= near
-        due = np.asarray(obs.route_point)
         if config.bot_collision:
             # A step counts while the bot has not arrived and a living target stands against it.
             target = np.asarray(state.motors.position)[:, 1]
@@ -176,9 +199,15 @@ def play(
                 alive & playing, np.minimum(gaps, np.linalg.norm((position - target)[:, :2], axis=-1)), gaps
             )
             blocked_steps += touching & playing & ~reached
+        tally = _count_order_steps(tally, state, before, position, dt=config.dt, counting=playing & ~reached)
         before = position
-        fell |= (position[:, 2] < due[:, 2] - FALL_DEPTH) & (position[:, 2] < low - FALL_DEPTH) & playing
+        fell |= (
+            (position[:, 2] < np.asarray(obs.route_point)[:, 2] - FALL_DEPTH)
+            & (position[:, 2] < low - FALL_DEPTH)
+            & playing
+        )
     final, closest = stopping_distances(np.stack(distances))
+    order_notes = None if tally is None else _order_notes(state, maps, start_positions, tally)
     return [
         {
             "kind": kinds[i],
@@ -190,6 +219,7 @@ def play(
             "fell": bool(fell[i]),
             "final_distance": float(final[i]),
             "closest_distance": float(closest[i]),
+            **({} if order_notes is None else order_notes[i]),
             **(
                 {
                     "blocked_steps": int(blocked_steps[i]),
@@ -202,6 +232,92 @@ def play(
         }
         for i in range(batch)
     ]
+
+
+def _count_order_steps(
+    tally: np.ndarray | None,
+    state: level0env.Level0State,
+    before: np.ndarray,
+    after: np.ndarray,
+    *,
+    dt: float,
+    counting: np.ndarray,
+) -> np.ndarray | None:
+    """`tally` (None for an episode set with no orders) with this step added: the steps counted (`counting`), those that
+    held the ordered speed and those in the ordered stance."""
+    if tally is None:
+        return None
+    speed_ok, stance_ok = _held_steps(state, before, after, dt)
+    added: np.ndarray = tally + np.stack([counting, counting & speed_ok, counting & stance_ok])
+    return added
+
+
+def _held_steps(
+    state: level0env.Level0State, before: np.ndarray, after: np.ndarray, dt: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """For each episode, whether the step from `before` to `after` held the ordered speed (the ground speed within
+    `SPEED_TOLERANCE` of it) and whether the bot ended it in the ordered stance. An order with no speed holds any."""
+    order = state.order
+    ordered_speed = np.asarray(order.speed, float)
+    ground = np.linalg.norm((after - before)[:, :2], axis=-1) / dt
+    asked = np.isfinite(ordered_speed)
+    speed_ok = ~asked | (np.abs(ground - ordered_speed) <= SPEED_TOLERANCE * np.where(asked, ordered_speed, 1.0))
+    eye = state.motors.eye
+    if eye is None:
+        # Without the crouch switch the bot always stands, so only a standing order is held.
+        stance_ok = ~np.asarray(order.crouch, bool)
+    else:
+        stance_ok = (np.asarray(eye)[:, LEARNER] < CROUCH_EYE_MID) == np.asarray(order.crouch, bool)
+    return speed_ok, stance_ok
+
+
+def path_length(region: Any, start: np.ndarray, goal: np.ndarray) -> float:
+    """The shortest way on the nav from `start` to `goal`, in units: the shortest walk between the centres of the two
+    points' areas, and at least the straight distance. The route an episode plays can wind, and a bot is not asked to
+    follow it, only to reach the goal."""
+    straight = float(np.linalg.norm(goal - start))
+    here, there = _area_walk(region, np.stack([start, goal]))
+    if here == there:
+        return straight
+    centers = np.asarray(region.centers, float)
+    graph: nx.Graph[int] = nx.Graph()
+    for a, near in enumerate(region.neighbors):
+        for b in near:
+            graph.add_edge(a, b, weight=float(np.linalg.norm(centers[a] - centers[b])))
+    if here not in graph or there not in graph or not nx.has_path(graph, here, there):
+        return straight
+    return max(straight, float(nx.shortest_path_length(graph, here, there, weight="weight")))
+
+
+def _order_notes(
+    state: level0env.Level0State,
+    maps: tuple[Any, ...],
+    starts: np.ndarray,
+    tally: np.ndarray,
+) -> list[dict[str, Any]]:
+    """Per episode with an order: its `gait`, the steps it counted (`order_steps`, from row 0 of `tally`), the steps
+    that held the ordered speed (row 1) and stance (row 2), and `path_seconds`, the time the ordered gait takes to walk
+    the nav path to the goal."""
+    speeds = np.asarray(state.order.speed, float)
+    crouch = np.asarray(state.order.crouch, bool)
+    map_ids = np.asarray(state.map_id)
+    goals = np.asarray(state.goal)
+    notes: list[dict[str, Any]] = []
+    for i in range(len(speeds)):
+        if not np.isfinite(speeds[i]):
+            notes.append({})
+            continue
+        length = path_length(maps[int(map_ids[i])], starts[i], goals[i])
+        notes.append(
+            {
+                "gait": gait_label(float(speeds[i]), bool(crouch[i])),
+                "order_steps": int(tally[0, i]),
+                "speed_steps": int(tally[1, i]),
+                "stance_steps": int(tally[2, i]),
+                "path_seconds": length / float(speeds[i]),
+            }
+        )
+    return notes
 
 
 def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
@@ -243,8 +359,9 @@ def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
             if chosen:
                 out[f"episodes_{suffix}"] = float(len(chosen))
                 out[f"reach_rate_{suffix}"] = round(sum(e["reached"] for e in chosen) / len(chosen), 4)
+    out.update(_order_scores(episodes))
     out["reach_radius"] = REACH_RADIUS
-    if with_blocks:
+    if with_blocks or any("gait" in e for e in episodes):
         out["schema_version"] = float(SCHEMA_VERSION)
     ranged = ranges.summarise(
         [ranges.RangeEpisode(e["start_distance"], reached=e["reached"]) for e in episodes if "start_distance" in e],
@@ -254,6 +371,30 @@ def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
     )
     out.update({k: v for k, v in ranged.items() if v is not None})
     return dict(sorted(out.items()))
+
+
+def _order_scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
+    """For the episodes with a speed order: `speed_held` (the share of their steps at the ordered speed), `stance_held`
+    and `time_ratio` (the time to the goal over the time the ordered gait takes to walk the route to it, 1 for a bot
+    that goes exactly as ordered), over all of them and for each ordered gait (`GAITS`) as `<name>_<gait>`."""
+    out: dict[str, float] = {}
+    for name, chosen in [("", [e for e in episodes if "gait" in e])] + [
+        (f"_{g}", [e for e in episodes if e.get("gait") == g]) for g in GAITS
+    ]:
+        if not chosen:
+            continue
+        steps = sum(e["order_steps"] for e in chosen)
+        # The ground speed of a fall or a climb is the fall's or the ladder's, not the gait's.
+        walked = [e for e in chosen if e["kind"] in WALKED_KINDS]
+        if walked:
+            out[f"speed_held{name}"] = round(
+                sum(e["speed_steps"] for e in walked) / max(sum(e["order_steps"] for e in walked), 1), 4
+            )
+        out[f"stance_held{name}"] = round(sum(e["stance_steps"] for e in chosen) / max(steps, 1), 4)
+        usable = [e for e in chosen if e["path_seconds"] > 0.0]
+        if usable:
+            out[f"time_ratio{name}"] = round(sum(e["time"] / e["path_seconds"] for e in usable) / len(usable), 4)
+    return out
 
 
 # The share of exam episodes that start on a ladder edge with `ladder_training`: for a 256-episode exam the mean is

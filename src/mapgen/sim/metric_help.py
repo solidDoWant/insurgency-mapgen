@@ -51,6 +51,29 @@ FAMILIES: Final[tuple[Family, ...]] = (
         ", {kind} regions only",
     ),
     Family(
+        "speed_held",
+        "Ordered speed held",
+        "Share of the steps toward the goal at which the bot's ground speed was within 15% of the speed it was ordered"
+        " (walk, run or the crouch gait), on flat, slope and stairs episodes{scope}",
+        "higher",
+        ", {kind} orders only",
+    ),
+    Family(
+        "stance_held",
+        "Ordered stance held",
+        "Share of the steps toward the goal at which the bot stood or crouched as it was ordered{scope}",
+        "higher",
+        ", {kind} orders only",
+    ),
+    Family(
+        "time_ratio",
+        "Time over the ordered path time",
+        "Mean of the time the bot took to reach its goal over the time the ordered speed takes to walk the shortest nav"
+        " path to it; 1 is as ordered, under 1 is faster{scope}",
+        "lower",
+        ", {kind} orders only",
+    ),
+    Family(
         "final_distance",
         "Final distance to goal",
         "Median distance in units from the goal at the end of an exam episode{scope}",
