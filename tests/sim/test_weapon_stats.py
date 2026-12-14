@@ -13,7 +13,7 @@ import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.build import theater as theater_files
-from mapgen.sim import bullet_damage, kits, theater_values
+from mapgen.sim import bullet_damage, guns, kits, theater_values
 from mapgen.sim import weapon_stats as ws
 
 # The base file holds the ball round; the entry file imports it into the AP round, whose damage curve has other
@@ -546,23 +546,24 @@ def test_a_weapon_without_its_own_reloads_takes_the_class_stand_in(doc: dict[str
     # The smg is in no stand-in list: the interim table gives it the measured ump45's reloads and rack.
     assert ws.stand_in(doc, "weapon_testsmg") == ws.INTERIM_STAND_INS["smg"] == "weapon_ump45"
     smg = _raw(doc, "weapon_testsmg")
-    assert (smg["reload_empty"], smg["reload_tactical"], smg["rack"]) == (2.546, 2.546, 1.1718)
+    assert (smg["reload_empty"], smg["reload_tactical"], smg["rack"]) == (2.546, 2.546, 0.6562)
     assert smg["spare_magazines"] == 3
 
 
 def test_the_kit_stand_in_comes_before_the_class_one(doc: dict[str, Any]) -> None:
-    # The m1a1's class would give the m4a1; the kits' stand-in is the ump45.
+    # The m1a1's class would give the m4a1; the kits' stand-in is the ump45. The m1a1 has its own measured times.
     assert ws.stand_in(doc, "weapon_m1a1") == "weapon_ump45"
     m1a1 = _raw(doc, "weapon_m1a1")
-    assert (m1a1["reload_empty"], m1a1["reload_tactical"], m1a1["rack"]) == (2.546, 2.546, 1.1718)
+    assert (m1a1["reload_empty"], m1a1["reload_tactical"], m1a1["rack"]) == (2.468, 2.468, 1.5)
 
 
 def test_a_stand_in_fills_only_the_fields_a_weapon_lacks(doc: dict[str, Any]) -> None:
-    # The m14 has its own empty reload and rack; its tactical reload and chamber come from the m4a1.
-    played = ws.gun(doc, ws.configure(doc, "weapon_m14"))
-    assert (played.empty, played.tactical, played.chamber, played.rack) == (3.015, 2.843, False, 1.5)
+    # The testsmg has no measurement, so it takes every reload field and the rack from the ump45.
+    played = ws.gun(doc, ws.configure(doc, "weapon_testsmg"))
+    assert (played.empty, played.tactical, played.chamber, played.rack) == (2.546, 2.546, False, 0.6562)
+    # The m14 has all its own times (the TUG measurement) and takes nothing from the m4a1.
     m14 = _raw(doc, "weapon_m14")
-    assert (m14["reload_empty"], m14["reload_tactical"], m14["rack"]) == (3.015, 2.843, 1.5)
+    assert (m14["reload_empty"], m14["reload_tactical"], m14["rack"]) == (3.015, 3.015, 1.5)
     assert _at(ws.vector(doc, "weapon_m14"), "chamber") == -1.0
 
 
@@ -1011,3 +1012,13 @@ def test_the_kit_document_names_the_table_its_firearm_rows_came_from() -> None:
     from mapgen.sim import kit_values  # noqa: PLC0415
 
     assert kit_values.load()["weapon_table_sha256"] == hashlib.sha256(ws.TABLE_FILE.read_bytes()).hexdigest()
+
+
+def test_the_fingerprint_changes_when_a_measured_time_changes(monkeypatch: pytest.MonkeyPatch) -> None:
+    doc = ws.load()
+    before = ws.fingerprint(doc)
+    kit_before = ws.kit_fingerprint(doc)
+    changed = {**guns.TUG_TIMES, "weapon_ak74": (2.282, 2.281, 2.1875)}
+    monkeypatch.setattr(ws, "TUG_TIMES", changed)
+    assert ws.fingerprint(doc) != before
+    assert ws.kit_fingerprint(doc) != kit_before

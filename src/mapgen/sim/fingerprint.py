@@ -85,6 +85,7 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
         human_limits,
         level0draw,
         level0exam,
+        level0guns,
         level0loadout,
         level0weapons,
         rays,
@@ -155,17 +156,20 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             layout["observation"]["weapon_pool"] = list(drawn.weapons)
             layout["observation"]["weapon_held_out"] = sorted(level0draw.DrawConfig().held_out)
             layout["observation"]["weapon_perturbation"] = list(drawn.perturbation)
-        # The columns the run's gun mode fills: a checkpoint that read 0 in a column cannot read it filled.
-        layout["observation"]["weapon_played_columns"] = list(
-            level0loadout.played_columns(
-                config.guns,
-                level0loadout.plays_bursts(
-                    config.guns,
-                    weapon_draw=config.weapon_draw,
-                    launcher=config.launcher is not None,
-                    fire_mode=config.fire_mode,
-                ),
+
+        # The columns the run fills: a checkpoint that read 0 in a column cannot read it filled. Without the draw and
+        # the fire-mode choice, those of the run's gun mode. With either, those of each gun mode, because a curriculum
+        # run's stages play the drawn gun and the choice in their own modes while the run's config keeps `guns` off.
+        def columns(mode: Literal["off", "aim", "full"], drawn: bool) -> list[str]:
+            bursts = level0loadout.plays_bursts(
+                mode, weapon_draw=config.weapon_draw, launcher=config.launcher is not None, fire_mode=config.fire_mode
             )
+            return list(level0loadout.played_columns(mode, drawn=drawn, bursts=bursts))
+
+        layout["observation"]["weapon_played_columns"] = (
+            {mode: columns(mode, drawn_gun) for mode in level0guns.GUN_MODES}
+            if drawn_gun or config.fire_mode
+            else columns(config.guns, False)
         )
     if throw_head:
         layout["action_heads"]["throw"] = {"outputs": grenadestage.ACTIONS, "features": grenadestage.THROW_FEATURES}
@@ -204,6 +208,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
         level1hints,
         level1learned,
         level1observations,
+        level1order,
         weapon_stats,
     )
     from mapgen.sim.level1env import KNOB_NAMES, ROUTE_WIDTH, SETTING_NAMES, URGENCIES  # noqa: PLC0415
@@ -278,6 +283,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
         observation: dict[str, Any] = layout["observation"]  # type: ignore[assignment]
         observation["contract"] = level1contract.FIELDS_LAYOUT
         observation["area_features"] = [*areafeatures.FEATURES, *level1contract.AREA_COLUMNS]
+        observation["order"] = level1order.LAYOUT
     if params is not None:
         layout["input_widths"] = level1_input_widths(params)
     # How late level 1's orders reach level 0 changes what an order does, not the network's shape. The gun rows:

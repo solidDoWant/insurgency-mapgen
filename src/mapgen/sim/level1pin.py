@@ -97,14 +97,11 @@ def current_fingerprint(stored: Mapping[str, Any], params: Any) -> fingerprint.F
     layout = stored.get("layout", {})
     observation, ring = layout.get("observation", {}), layout.get("rays", {})
     played = observation.get("weapon_played_columns")
-    # The mode whose played columns the checkpoint records; the default when none matches.
+    # The mode whose played columns the checkpoint records; the default when none matches. A drawn-gun run records
+    # the columns of every mode, which follow from `weapon_draw` alone.
     modes: tuple[Literal["off", "aim", "full"], ...] = ("off", "aim", "full")
     guns: Literal["off", "aim", "full"] = next(
-        (
-            m
-            for m in modes
-            if played in (list(level0loadout.played_columns(m)), list(level0loadout.played_columns(m, True)))
-        ),
+        (m for m in modes if list(level0loadout.played_columns(m)) == played),
         "off",
     )
     fire_mode = "fire_mode" in layout.get("action_heads", {})

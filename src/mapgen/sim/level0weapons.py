@@ -31,8 +31,9 @@ from mapgen.sim import armour as armour_values
 from mapgen.sim import bullet_damage, level0draw, level0recoil, weapon_stats
 from mapgen.sim.jaxguns import GunTables, gun_tables
 
-# What the stat vector of an episode's weapon describes with the draw on: the drawn, perturbed gun.
-WEAPON_DRAW: Final = "drawn_gun"
+# What the stat vector of an episode's weapon describes with the draw on: the drawn, perturbed gun, which starts
+# unracked and waits its rack time (`gun_start`).
+WEAPON_DRAW: Final = "drawn_gun_racked"
 # The continuous columns the episode's gun plays: each is scaled by its factor in the simulator.
 _COUNT_NAMES: Final = tuple(sorted(level0draw.COUNTS))
 _CONTINUOUS_NAMES: Final = tuple(name for name, _ in weapon_stats.CONTINUOUS)
@@ -240,12 +241,21 @@ def draws(key: jax.Array, batch: int) -> tuple[tuple[Any, Any], tuple[Any, Any]]
     return jax.vmap(lambda k: level0draw.draw_pair(k, pool()))(jax.random.split(key, batch))
 
 
+def mean_rack_seconds() -> float:
+    """The rack time an episode waits on average: the pool weapons' rack times weighted by their chances."""
+    rack = np.asarray(catalogue().guns.rack, np.float64)
+    return float(np.dot(rack, np.asarray(pool().chances, np.float64)))
+
+
 def gun_start(tables: GunTables) -> dict[str, Any]:
-    """The gun state (one agent) of an episode at the start: a full, racked gun and its spare magazines."""
+    """The gun state (one agent) of an episode at the start: a full gun and its spare magazines, drawn but not
+    racked yet. As after a spawn in `jaxguns` (``racking=True``), it fires no sooner than its rack time (`tables`'
+    perturbed ``rack``) after the start; holding fire does not shorten the wait, and the first shot marks it
+    racked."""
     return {
         "clip": tables.magazine,
         "mags": tables.start_mags,
-        "wait": jnp.zeros(1, jnp.float32),
+        "wait": tables.rack.astype(jnp.float32),
         "kind": jnp.zeros(1, jnp.int32),
         "reload": jnp.zeros(1, jnp.float32),
         "shots": jnp.zeros(1, jnp.int32),
@@ -255,7 +265,7 @@ def gun_start(tables: GunTables) -> dict[str, Any]:
         "burst": jnp.zeros(1, jnp.int32),
         "kit": jnp.zeros(1, jnp.int32),
         "pending": jnp.full(1, -1, jnp.int32),
-        "racked": jnp.ones(1, bool),
+        "racked": jnp.zeros(1, bool),
         "queue": jnp.zeros(1, jnp.int32),
         "held": jnp.zeros(1, bool),
     }

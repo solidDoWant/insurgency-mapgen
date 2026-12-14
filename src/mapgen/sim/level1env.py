@@ -110,6 +110,8 @@ from mapgen.sim.level0hook import (
 from mapgen.sim.level0tables import region_hull_field
 from mapgen.sim.level1contract import AREA_COLUMNS, OWN_RESERVED, TEAM_RESERVED, reserved_columns
 from mapgen.sim.level1hints import EnemyHints
+from mapgen.sim.level1order import FIELDS as ORDER_FIELDS
+from mapgen.sim.level1order import GoalOrder, HeldOrder, OrderError, hold_order, order_rows
 from mapgen.sim.level1own import LEVEL0_OWN_FIELDS, OwnLevel0, OwnTrack
 from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.map import SimMap, SimStage, SimZone
@@ -245,8 +247,13 @@ class Level1Config:
     order_latency: float = 0.0625
     # The contract switch: the observation holds the input columns that the level-2 order and the loadout inputs fill
     # later (`mapgen.sim.level1contract`: the ally rows, the resupply and kit inputs), at their final width and all 0.
-    # Off: the fields are None and nothing changes.
+    # Off: the fields are None and nothing changes. With it on, each bot also holds the order of level 2 or of the
+    # task (`mapgen.sim.level1order`, given by `Level1Env.set_order`), and the observation gets its goal and utility
+    # rows. The urgency is then the order's, an input of level 1 only, so the urgency switch must be off.
     contract: bool = False
+    # The urgency of every task a stage of this config builds (`level1exam.group_inputs`), in [0, 1]. None: each
+    # task's urgency is drawn from its own stream. Only the order reads it, so it changes nothing without the contract.
+    task_urgency: float | None = None
 
     def __post_init__(self) -> None:
         if self.learners < 1 or self.opponents_count < 1 or self.rounds < 1:
@@ -263,6 +270,10 @@ class Level1Config:
             raise Level1EnvError("order_latency must be at least 0 seconds")
         if not self.episode_seconds >= DECISION_STEP:
             raise Level1EnvError("episode_seconds must be at least one decision step")
+        if self.task_urgency is not None and not 0.0 <= self.task_urgency <= 1.0:
+            raise Level1EnvError(f"task_urgency {self.task_urgency} is outside [0, 1]")
+        if self.contract and self.urgency:
+            raise Level1EnvError("with the contract on, the order sets the urgency: level 1 has no urgency head")
         if self.opponents not in ("passive", "shooting", "goals"):
             raise Level1EnvError(f"opponents must be 'passive', 'shooting' or 'goals', not {self.opponents!r}")
 
@@ -532,6 +543,21 @@ class Observation(NamedTuple):
     supply_budget: Any = None
     kit_change_pending: Any = None
     allowed_items: Any = None
+    # With `Level1Config.contract` (else None), the bot's own order (`mapgen.sim.level1order`), positions relative to
+    # the bot in units. The goal row, R x L: the kind (x 4, one-hot over `level1order.GOALS`, all 0 with no goal), the
+    # centre of X (x 3), the urgency, the next 3 waypoints (x 3 x 3), the watch point (x 3, 0 with no watch), its
+    # flag and the seconds since the order arrived. The utility row: the kind (x 3, one-hot over
+    # `level1order.UTILITY_KINDS`), the centre of Y (x 3) and the order's age; all 0 with no utility order.
+    order_kind: Any = None
+    order_center: Any = None
+    order_urgency: Any = None
+    order_waypoints: Any = None
+    watch_point: Any = None
+    has_watch: Any = None
+    order_age: Any = None
+    utility_kind: Any = None
+    utility_center: Any = None
+    utility_age: Any = None
 
 
 class _Snapshot(NamedTuple):
@@ -588,6 +614,17 @@ class OwnState(NamedTuple):
     supply_budget: Any = None
     kit_change_pending: Any = None
     allowed_items: Any = None
+    # With `Level1Config.contract` (else None): the goal and utility rows of `Observation`.
+    order_kind: Any = None
+    order_center: Any = None
+    order_urgency: Any = None
+    order_waypoints: Any = None
+    watch_point: Any = None
+    has_watch: Any = None
+    order_age: Any = None
+    utility_kind: Any = None
+    utility_center: Any = None
+    utility_age: Any = None
 
 
 class Perception(NamedTuple):
@@ -776,6 +813,7 @@ def observe(knowledge: Knowledge) -> Observation:
         supply_budget=own.supply_budget,
         kit_change_pending=own.kit_change_pending,
         allowed_items=own.allowed_items,
+        **{n: getattr(own, n) for n in ORDER_FIELDS},
     )
 
 
@@ -1034,6 +1072,8 @@ class Level1Env:
         self._throw_tables = explosive_tables if throws and config.heads else None
         self._area_order = [int(a.id) for a in self.sim_map.areas]
         self._area_row = {a: k for k, a in enumerate(self._area_order)}
+        # With the contract on: each team's held orders, R x L (None: no order yet).
+        self._held: dict[int, list[list[HeldOrder | None]]] = {}
         self._memory = JaxSightMemory(publish_view=config.position_noise is not None)
         hooks.append(self._memory)
         if features.respawns:
@@ -1252,6 +1292,7 @@ class Level1Env:
                 **self._own_kit(players, rounds),
                 **own_flames,
                 **{n: reserved[n] for n in OWN_RESERVED if n in reserved},
+                **(self._order_reading(team, players, position) if self.config.contract else {}),
             ),
             perception=Perception(
                 enemy_in_sight=remembered["enemy_in_sight"],
@@ -2034,6 +2075,43 @@ class Level1Env:
             np.asarray(remembered["enemy_known"]), np.clip(slot, 0, agents.shape[-1] - 1)[..., None], axis=-1
         )[..., 0]
         return orders._replace(aim_agent=np.where((slot >= 0) & known, picked, -1).astype(np.int32))
+
+    def set_order(self, order: GoalOrder, team: int = LEARNER_TEAM) -> None:
+        """Give `order` to every bot of `team` in every round, from now (`mapgen.sim.level1order`). With no route in
+        the order, each bot's route is the shortest nav path from its area now to X. Needs the contract switch."""
+        if not self.config.contract:
+            raise Level1EnvError("orders from above need the contract switch")
+        known = self._area_row
+        if order.kind is not None and order.area not in known:
+            raise OrderError(f"goal area {order.area} is not an area of the map")
+        if order.utility_kind is not None and order.utility_area not in known:
+            raise OrderError(f"utility area {order.utility_area} is not an area of the map")
+        if any(a not in known for a in order.route):
+            raise OrderError("the route names an area that is not on the map")
+        graph = self._nav_graph
+        area = self.batch.area_ids[:, self._team_players(team)]
+        self._held[team] = [[hold_order(order, int(a), self.time, graph) for a in row] for row in area]
+
+    @functools.cached_property
+    def _area_centers(self) -> dict[int, np.ndarray[Any, Any]]:
+        return {int(a.id): np.asarray(a.center, np.float64) for a in self.sim_map.areas}
+
+    @functools.cached_property
+    def _nav_graph(self) -> Any:
+        return self.sim_map.graph()
+
+    def _order_reading(self, team: int, players: np.ndarray[Any, Any], position: Any) -> dict[str, Any]:
+        rounds = self.config.rounds
+        held = self._held.get(team) or [[None] * len(players) for _ in range(rounds)]
+        rows = order_rows(
+            held,
+            np.asarray(position),
+            self.batch.area_ids[:, players],
+            self.time,
+            centers=self._area_centers,
+            graph=self._nav_graph,
+        )
+        return {n: jnp.asarray(v) for n, v in rows.items()}
 
     def _team_players(self, team: int) -> np.ndarray[Any, Any]:
         return self._players if team == LEARNER_TEAM else np.flatnonzero(self.batch.team == OPPONENT_TEAM)

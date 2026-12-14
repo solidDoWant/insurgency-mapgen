@@ -207,6 +207,18 @@ LEVEL1: Final[dict[str, Source]] = {
     "supply_budget": OWN,
     "kit_change_pending": OWN,
     "allowed_items": OWN,
+    # The order from above (contract switch): the bot's own order, as the goal of `goal_kind` is. The waypoints come
+    # from the order's route or the nav mesh, relative to the bot's own position; the watch point is the order's.
+    "order_kind": OWN,
+    "order_center": OWN,
+    "order_urgency": OWN,
+    "order_waypoints": OWN,
+    "watch_point": OWN,
+    "has_watch": OWN,
+    "order_age": OWN,
+    "utility_kind": OWN,
+    "utility_center": OWN,
+    "utility_age": OWN,
 }
 
 LEVEL2: Final[dict[str, Source]] = {

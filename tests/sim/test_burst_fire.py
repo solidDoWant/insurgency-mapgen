@@ -134,9 +134,9 @@ def test_the_beretta_is_in_the_draw_and_the_burst_columns_are_played_with_a_draw
     assert "weapon_beretta93r" in level0weapons.pool().weapons
     assert "weapon_beretta93r" not in level0draw.DrawConfig().held_out
     burst = {"cycling_burst", "cycling_burst_count", "cycling_burst_delay"}
-    assert burst <= set(level0loadout.played_columns("aim", True))
+    assert burst <= set(level0loadout.played_columns("aim", bursts=True))
     assert not burst & set(level0loadout.played_columns("aim"))
-    assert not burst & set(level0loadout.played_columns("off", True))
+    assert not burst & set(level0loadout.played_columns("off", bursts=True))
 
 
 def test_the_network_chooses_the_fire_mode_and_to_intent_reads_it() -> None:
@@ -173,7 +173,7 @@ def test_the_fire_mode_changes_the_fingerprint() -> None:
     )
     assert plain["layout"]["action_heads"] != choosing["layout"]["action_heads"]
     assert "fire_mode" in choosing["layout"]["action_heads"]
-    assert "cycling_burst_delay" in choosing["layout"]["observation"]["weapon_played_columns"]
+    assert "cycling_burst_delay" in choosing["layout"]["observation"]["weapon_played_columns"]["full"]
 
 
 def _config(**changes: Any) -> Level0Config:
@@ -353,6 +353,8 @@ def test_the_plays_bursts_rule_is_shared_by_the_environment_and_the_fingerprint(
         assert env.plays_bursts is expected, (guns, draw, mode)
         config = trainer.TrainConfig(guns=guns, weapon_draw=draw, fire_mode=mode, crouch=mode, episode_loadout=True)
         recorded = fingerprint.level0_fingerprint(config)["layout"]["observation"]["weapon_played_columns"]
+        # A run with the draw or the choice records the columns of every gun mode: its stages play their own.
+        recorded = recorded[guns] if draw or mode else recorded
         assert (burst <= set(recorded)) is expected, (guns, draw, mode)
     # A launcher stage plays no drawn weapon, so the draw alone brings no burst; the choice does.
     for draw, mode in ((True, False), (False, False), (True, True)):
@@ -364,7 +366,8 @@ def test_the_fire_mode_alone_puts_the_burst_columns_in_the_fingerprint() -> None
 
     config = trainer.TrainConfig(crouch=True, fire_mode=True, episode_loadout=True, weapon_draw=False, guns="full")
     columns = fingerprint.level0_fingerprint(config)["layout"]["observation"]["weapon_played_columns"]
-    assert {"cycling_burst", "fire_semi", "fire_full"} <= set(columns)
+    assert {"cycling_burst", "fire_semi", "fire_full"} <= set(columns["full"])
+    assert "cycling_burst" not in columns["off"]
     without = trainer.TrainConfig(episode_loadout=True, weapon_draw=False, guns="full")
     assert (
         "cycling_burst" not in fingerprint.level0_fingerprint(without)["layout"]["observation"]["weapon_played_columns"]

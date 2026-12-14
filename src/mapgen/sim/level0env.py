@@ -355,9 +355,11 @@ class Level0Config:
     # episode plays a weapon drawn from the pool of `mapgen.sim.level0draw` (its shares; its held-out set is never
     # drawn) in place of `weapon`, with each continuous stat scaled by the episode's factor
     # (`mapgen.sim.level0weapons`). The gun, the recoil, the spread and the damage are the drawn, perturbed weapon's,
-    # and `own_weapon` is its stat vector from the same numbers. The target's weapon is drawn on its own key stream
-    # and kept in the state; the level-0 target does not fire, so nothing plays it yet. Off: every episode plays
-    # `weapon`.
+    # and `own_weapon` is its stat vector from the same numbers. The gun starts unracked and fires no sooner than its
+    # drawn, perturbed rack time, so the episode is longer by the draw's mean rack time (`played_seconds`). The
+    # target's weapon is drawn on its own key stream and kept in the state; the level-0 target is passive by design,
+    # so it never plays (the target's weapon plays where opponents shoot, in level 1). Off: every episode plays
+    # `weapon`, racked, for `episode_seconds`.
     weapon_draw: bool = False
     # The hit group the learner's view line is taken to aim at (a scripted bot aims at the chest centre).
     aim_group: str = "chest"
@@ -466,8 +468,16 @@ class Level0Config:
                 raise Level0EnvError(str(error)) from error
 
     @property
+    def played_seconds(self) -> float:
+        """The episode's length in seconds: `episode_seconds`, plus the mean rack time of the drawn weapons when the
+        episode plays a drawn gun (`draws_weapon`), which starts unracked and cannot fire before its rack time."""
+        if not self.draws_weapon:
+            return self.episode_seconds
+        return self.episode_seconds + level0weapons.mean_rack_seconds()
+
+    @property
     def steps(self) -> int:
-        return round(self.episode_seconds / self.dt)
+        return round(self.played_seconds / self.dt)
 
     def maps(self) -> tuple[MicroMap | Region, ...]:
         """The maps this configuration plays: the training maps, or the hold-out maps for an exam. Regions of
@@ -757,7 +767,7 @@ class StepResult(NamedTuple):
 def _route_points(config: Level0Config) -> int:
     """Route points enough for an episode at `RUN_SPEED` on the shortest possible area spacing."""
     spacing = SPACING - 2 * JITTER if config.region_sources is None and config.fixed_maps is None else MIN_ROUTE_SPACING
-    return max(math.ceil(RUN_SPEED * config.episode_seconds / spacing) + 2, config.min_route_points or 0)
+    return max(math.ceil(RUN_SPEED * config.played_seconds / spacing) + 2, config.min_route_points or 0)
 
 
 def route_points(config: Level0Config) -> int:
@@ -766,7 +776,7 @@ def route_points(config: Level0Config) -> int:
 
 
 def _goal_distance(config: Level0Config) -> float:
-    return RUN_SPEED * config.episode_seconds * GOAL_FRACTION
+    return RUN_SPEED * config.played_seconds * GOAL_FRACTION
 
 
 def _buffer_high(config: Level0Config, name: str) -> float:
@@ -1652,7 +1662,7 @@ def _drawn_health_fields(config: Level0Config, key: jax.Array, drawn: Any) -> di
     model = base._replace(
         distances=jnp.asarray(cat.distances), damages=jnp.asarray(cat.damages), factors=jnp.asarray(cat.factors)
     )
-    played = level0loadout.played_columns(config.guns, config.plays_bursts)
+    played = level0loadout.played_columns(config.guns, drawn=True, bursts=config.plays_bursts)
     vectors = jax.vmap(lambda i, f: level0weapons.own_vector(i, f, played, level0loadout.ARMOUR_ITEMS))(index, factors)
     return {
         "hit_model": model,

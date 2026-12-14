@@ -48,7 +48,16 @@ from mapgen.build import theater as theater_files
 from mapgen.sim import bullet_damage, kit_values, kits, level0recoil, theater_values
 from mapgen.sim.aimed_zoom import DEFAULT_FOV, aimed_fov
 from mapgen.sim.bullet_damage import FULL_HEALTH, health_lost, health_lost_cells
-from mapgen.sim.guns import MEASURED, RELOAD_UPGRADES, TABLE_FILE, TABLE_SHA256, Gun, table_row, with_upgrade
+from mapgen.sim.guns import (
+    MEASURED,
+    RELOAD_UPGRADES,
+    TABLE_FILE,
+    TABLE_SHA256,
+    TUG_TIMES,
+    Gun,
+    table_row,
+    with_upgrade,
+)
 
 SCHEMA_VERSION: Final = 2
 # The version of `LAYOUT` and `ARMOUR_LAYOUT`: a change of the names or their order raises it.
@@ -361,10 +370,11 @@ def load(path: Path = TABLE_FILE) -> dict[str, Any]:
 
 
 def fingerprint(doc: Mapping[str, Any]) -> str:
-    """The sha256 of the layout version, the layouts and the scales of `doc`: two tables with the same
-    fingerprint give the same vector for the same weapon stats."""
+    """The sha256 of the layout version, the layouts and the scales of `doc`, and of the measured reload and rack
+    times (`mapgen.sim.guns.TUG_TIMES`) with the weapons that have them: two tables with the same fingerprint
+    give the same vector for the same weapon stats, and a weapon that gains a measurement changes it."""
     return hashlib.sha256(
-        dumps({"layout": doc["layout"], "scales": doc["scales"]}),
+        dumps({"layout": doc["layout"], "scales": doc["scales"], "measured_times": TUG_TIMES}),
     ).hexdigest()
 
 

@@ -44,10 +44,11 @@ LEFT_OUT_CLASSES: Final = ("shotgun", "sniper_rifle")
 # What the stat vector of a drawn weapon describes: only its damage follows the draw (see the module docstring).
 WEAPON_DRAW: Final = "damage_only"
 # The stat-vector columns each `Level0Config.guns` mode plays on top of the damage columns, which every mode plays.
-# Level 0 never racks its gun (`level0guns.initial` starts it racked), so ``rack`` is never played; nor are the
-# aimed zoom and the weapon class, which level 0 does not model (the fire modes only with `_BURST_COLUMNS`). The
-# crouch curve of the recoil is played only with `Level0Config.recoil_by_weight`, which no training run turns on,
-# so it is left out too.
+# Only a drawn gun (`Level0Config.weapon_draw`) starts unracked and waits its rack time
+# (`level0weapons.gun_start`), so ``rack`` is played only with the draw; `level0guns.initial` starts the fixed gun
+# racked. The aimed zoom and the weapon class are never played: level 0 does not model them; the fire modes are played
+# only with `_BURST_COLUMNS`. The crouch curve of the recoil is played only with `Level0Config.recoil_by_weight`, which
+# no training run turns on, so it is left out too.
 _AIM_COLUMNS: Final = (
     "fire_cycle",
     "spread",
@@ -85,14 +86,16 @@ def plays_bursts(guns: str, *, weapon_draw: bool, launcher: bool, fire_mode: boo
     return guns != "off" and ((weapon_draw and not launcher) or fire_mode)
 
 
-def played_columns(guns: str, bursts: bool = False) -> tuple[str, ...]:
+def played_columns(guns: str, *, drawn: bool = False, bursts: bool = False) -> tuple[str, ...]:
     """The stat-vector columns (sorted names of `weapon_stats.LAYOUT`) that an episode with `Level0Config.guns`
     set to `guns` plays: the damage columns always, the cycle, spread and recoil from ``aim``, and the magazine,
-    spares, reloads, chamber and partial-magazine drop with ``full``. With `bursts` (the episode's weapon can fire
-    bursts) and a gun, the burst flag, rounds and delay and the modes the weapon offers too."""
+    spares, reloads, chamber and partial-magazine drop with ``full``. A `drawn` gun (`Level0Config.weapon_draw`)
+    also plays its rack time in both gun modes. With `bursts` (the episode's weapon can fire bursts) and a gun, the
+    burst flag, rounds and delay and the modes the weapon offers too."""
     damage = [n for n in weapon_stats.LAYOUT if n.startswith("damage_")]
+    rack = ("rack",) if drawn and guns != "off" else ()
     burst = _BURST_COLUMNS if bursts and guns != "off" else ()
-    return tuple(sorted((*damage, *_PLAYED_BY_MODE[guns], *burst)))
+    return tuple(sorted((*damage, *_PLAYED_BY_MODE[guns], *rack, *burst)))
 
 
 def _scaled_damage(lost: Any) -> float:
@@ -136,7 +139,7 @@ def weapon_vectors(weapon: str, gun: Gun | None, guns: str, bursts: bool = False
             for distance in weapon_stats.HEAD_RANGES:
                 row[layout.index(f"damage_head_{distance}")] = lost("head", shooter, 0, distance)
             rows.append(row)
-    played_mask = np.isin(np.asarray(layout), played_columns(guns, bursts))
+    played_mask = np.isin(np.asarray(layout), played_columns(guns, bursts=bursts))
     return np.where(played_mask, np.stack(rows), 0.0).astype(np.float32)
 
 
