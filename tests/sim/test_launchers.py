@@ -1,0 +1,282 @@
+"""The launcher table: rows built from a small theater written in code, and the committed table."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from mapgen.analyze.output import dumps
+from mapgen.build.theater import Theater, load
+from mapgen.sim import launchers
+from mapgen.sim.launchers import LauncherTableError, document, load_table
+
+
+def _kv(block: list[tuple[str, object]], depth: int = 0) -> str:
+    """Valve key-values text of (name, value-or-block) pairs; one key to a line, as the format needs."""
+    pad = "\t" * depth
+    lines = []
+    for name, value in block:
+        if isinstance(value, list):
+            lines.append(f'{pad}"{name}"\n{pad}{{\n{_kv(value, depth + 1)}{pad}}}\n')
+        else:
+            lines.append(f'{pad}"{name}" "{value}"\n')
+    return "".join(lines)
+
+
+def theater_text(reverse: bool = False) -> str:
+    """A small theater; with `reverse` its definitions and upgrades are written in the opposite order."""
+
+    def order(items: list[Any]) -> list[Any]:
+        return items[::-1] if reverse else items
+
+    weapons = [
+        (
+            "weapon_rocket",
+            [
+                ("weapon_class", "launcher"),
+                ("weapon_slot", "explosive"),
+                ("single_use", "1"),
+                ("explosives", [("entity", "rocket_a")]),
+                ("ammo_clip", [("ammo_type", "no_carry"), ("clip_max_rounds", "1"), ("clip_default", "1")]),
+            ],
+        ),
+        (
+            "weapon_tube",
+            [
+                ("weapon_class", "launcher"),
+                ("weapon_slot", "primary"),
+                ("explosives", [("entity", "grenade_a")]),
+                (
+                    "ammo_clip",
+                    [("ammo_type", "grenade_a"), ("clip_max_rounds", "1"), ("clip_default", "0"), ("clip_max", "4")],
+                ),
+            ],
+        ),
+        (
+            "weapon_standalone",
+            [
+                ("weapon_class", "launcher"),
+                ("weapon_slot", "explosive"),
+                ("explosives", [("entity", "grenade_a")]),
+                ("ammo_clip", [("ammo_type", "grenade_a"), ("clip_max_rounds", "1"), ("clip_default", "6")]),
+            ],
+        ),
+        ("weapon_rifle", [("weapon_class", "rifle")]),
+    ]
+    explosives = [
+        (
+            "rocket_a",
+            [
+                ("entity_class", "rocket"),
+                ("DetonateDamage", "230"),
+                ("DetonateDamageRadius", "1000"),
+                ("RocketStartSpeed", "200"),
+                ("RocketTopSpeed", "2600"),
+            ],
+        ),
+        (
+            "grenade_base",
+            [("ImpactDamage", [("0", "0"), ("1000", "20"), ("4000", "200")])],
+        ),
+        (
+            "grenade_a",
+            [
+                ("import", "grenade_base"),
+                ("entity_class", "grenade_frag"),
+                ("DetonateDamage", "170"),
+                ("DetonateDamageRadius", "600"),
+                ("RocketStartSpeed", "3000"),
+                ("ArmDelay", "0.12"),
+                ("ImpactDamage", [("0", "0"), ("2000", "50")]),
+            ],
+        ),
+        (
+            "grenade_b",
+            [("entity_class", "grenade_aoe"), ("DetonateDamage", "200"), ("RocketStartSpeed", "2000")],
+        ),
+    ]
+    upgrades = [
+        (
+            "underbarrel_a",
+            [
+                ("upgrade_slot", "underbarrel"),
+                ("attach_weapon", "weapon_tube"),
+                ("allowed_weapons", [("weapon", "weapon_rifle"), ("weapon", "weapon_other")]),
+            ],
+        ),
+        (
+            "underbarrel_decoy",
+            [
+                ("upgrade_slot", "underbarrel"),
+                ("print_name", "#weapon_tube"),
+                ("allowed_weapons", [("weapon", "weapon_decoy_host")]),
+            ],
+        ),
+        (
+            "magazine_b",
+            [
+                ("upgrade_slot", "magazine"),
+                ("explosive_override", "grenade_b"),
+                ("maxcarry_override", "2"),
+                ("magsize_override", "3"),
+                ("allowed_weapons", [("weapon", "weapon_standalone")]),
+            ],
+        ),
+    ]
+    ammo = [("grenade_a", [("carry", "5")]), ("no_carry", [("carry", "0")])]
+    return _kv(
+        [
+            (
+                "theater",
+                [
+                    ("weapons", order(weapons)),
+                    ("explosives", order(explosives)),
+                    ("ammo", order(ammo)),
+                    ("weapon_upgrades", order(upgrades)),
+                ],
+            )
+        ]
+    )
+
+
+def theater(reverse: bool = False) -> Theater:
+    text = theater_text(reverse)
+    return load(lambda name: text.encode() if name == "t.theater" else None, "t.theater")
+
+
+def rows(reverse: bool = False) -> dict[str, Any]:
+    result: dict[str, Any] = document(theater(reverse))["launchers"]
+    return result
+
+
+def test_each_launcher_as_configured_gets_a_row() -> None:
+    assert sorted(rows()) == [
+        "weapon_rocket",
+        "weapon_standalone",
+        "weapon_standalone+magazine_b",
+        "weapon_tube+underbarrel_a",
+    ]
+
+
+def test_a_rocket_is_a_separate_weapon_and_a_tube_an_underbarrel_on_its_hosts() -> None:
+    assert rows()["weapon_rocket"]["carry"]["kind"] == "separate"
+    assert rows()["weapon_tube+underbarrel_a"]["carry"] == {
+        "kind": "underbarrel",
+        "slot": "primary",
+        "upgrade": "underbarrel_a",
+        "hosts": ["weapon_other", "weapon_rifle"],
+        "allowed_on": [],
+    }
+
+
+def test_an_upgrade_is_matched_by_what_it_attaches_not_by_its_display_name() -> None:
+    assert not any("decoy" in name for name in rows())
+    assert "weapon_decoy_host" not in rows()["weapon_tube+underbarrel_a"]["carry"]["hosts"]
+
+
+def test_an_upgrade_override_changes_the_round_the_carry_and_the_clip() -> None:
+    plain, configured = rows()["weapon_standalone"], rows()["weapon_standalone+magazine_b"]
+    assert (plain["entity"], configured["entity"]) == ("grenade_a", "grenade_b")
+    assert (plain["rounds"]["clips_carried"]["value"], configured["rounds"]["clips_carried"]["value"]) == (5, 2)
+    assert (plain["rounds"]["clip_rounds"]["value"], configured["rounds"]["clip_rounds"]["value"]) == (1, 3)
+    assert configured["blast"]["detonatedamage"]["value"] == 200
+    assert configured["carry"]["allowed_on"] == ["weapon_standalone"]
+
+
+def test_clips_are_counted_in_clips_and_rounds_in_rounds() -> None:
+    standalone = rows()["weapon_standalone"]["rounds"]
+    assert (standalone["clip_rounds"]["value"], standalone["clips_at_spawn"]["value"]) == (1, 6)
+    assert rows()["weapon_tube+underbarrel_a"]["rounds"]["clips_max"]["value"] == 4
+    assert rows()["weapon_rocket"]["rounds"]["used_up"] is True
+
+
+def test_blast_numbers_carry_their_theater_key_and_the_own_curve_replaces_the_imported_one() -> None:
+    blast = rows()["weapon_tube+underbarrel_a"]["blast"]
+    assert blast["detonatedamageradius"] == {
+        "file": "t.theater",
+        "key": "theater/explosives/grenade_a/detonatedamageradius",
+        "value": 600,
+    }
+    assert sorted(blast["impact_damage_by_speed"]) == ["0", "2000"]
+
+
+def test_arming_distance_is_the_delay_times_the_start_speed() -> None:
+    arming = rows()["weapon_tube+underbarrel_a"]["arming"]
+    assert arming["delay"]["value"] == 0.12
+    assert arming["distance"]["value"] == pytest.approx(360.0)
+
+
+def test_a_rocket_has_no_gravity_and_no_arming_and_a_grenade_has_server_gravity() -> None:
+    rocket, tube = rows()["weapon_rocket"], rows()["weapon_tube+underbarrel_a"]
+    assert rocket["projectile"]["gravity"]["value"] == 0
+    assert rocket["arming"]["on_touch"]["value"] is True
+    assert "distance" not in rocket["arming"]
+    assert tube["projectile"]["gravity"]["value"] == 800
+    assert rows()["weapon_standalone+magazine_b"]["arming"]["distance"]["value"] == 0
+
+
+def test_a_value_not_known_yet_is_a_named_gap_with_its_operator_issue() -> None:
+    for row in rows().values():
+        assert {"switch_time", "reload_time", "spread_angle"} <= set(row["gaps"])
+        assert all(isinstance(gap["ops_issue"], int) and gap["reason"] for gap in row["gaps"].values())
+        assert "aim" not in row
+
+
+def test_the_table_does_not_depend_on_the_order_of_the_theater() -> None:
+    first = json.dumps(rows(), sort_keys=False)
+    assert json.dumps(rows(reverse=True), sort_keys=False) == first
+    assert json.dumps(rows(), sort_keys=False) == first
+
+
+def test_a_theater_without_launchers_is_refused() -> None:
+    empty = load(
+        lambda name: _kv([("theater", [("weapons", [("w", [("weapon_class", "rifle")])])])]).encode(), "t.theater"
+    )
+    with pytest.raises(LauncherTableError):
+        document(empty)
+
+
+def test_a_table_of_another_schema_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "table.json"
+    path.write_text(json.dumps({"schema_version": 99, "launchers": {}}), encoding="ascii")
+    with pytest.raises(LauncherTableError):
+        load_table(path)
+
+
+def test_a_gap_without_an_operator_issue_is_refused(tmp_path: Path) -> None:
+    row: dict[str, Any] = {s: {} for s in launchers.ROW_SECTIONS}
+    row["gaps"] = {"gravity": {"reason": "x"}}
+    path = tmp_path / "table.json"
+    path.write_text(json.dumps({"schema_version": 1, "launchers": {"w": row}}), encoding="ascii")
+    with pytest.raises(LauncherTableError):
+        load_table(path)
+
+
+def test_the_committed_table_has_the_right_hosts_and_rounds() -> None:
+    table = load_table()
+    assert table["weapon_m203_he+underbarrel_gp25_he"]["carry"]["hosts"] == ["weapon_ak74", "weapon_akm"]
+    m203 = table["weapon_m203_he+underbarrel_m203_he"]["carry"]["hosts"]
+    assert "weapon_akm" not in m203
+    assert not any(h.startswith("weapon_ak") for h in m203)
+    assert "weapon_m16a4" in m203
+    assert table["weapon_rpg7"]["carry"]["kind"] == "separate"
+    m79 = table["weapon_m79"]["rounds"]
+    assert (m79["clip_rounds"]["value"], m79["clips_at_spawn"]["value"], m79["clips_carried"]["value"]) == (1, 6, 5)
+    assert table["weapon_m79+magazine_m79_napalm"]["rounds"]["clips_carried"]["value"] == 2
+    assert table["weapon_m203_he+underbarrel_m203_he"]["arming"]["distance"]["value"] == pytest.approx(360.0)
+    assert table["weapon_rpg7"]["blast"]["detonatedamageradius"]["value"] == 1000
+    assert load_table() == table
+
+
+THEATERS = Path("/workspace/ref/tug2/theaters")
+
+
+@pytest.mark.skipif(not THEATERS.is_dir(), reason="the server theater files are not on this machine")
+def test_the_committed_table_is_what_the_theater_files_give() -> None:
+    entry = THEATERS / "src/theater_tug_nvg_default.theater"
+    read = launchers.theater_reader([entry.parent, THEATERS / "vendor/tug-scripts-3.9"])
+
+    assert dumps(document(load(read, entry.name))) == launchers.TABLE_FILE.read_bytes()

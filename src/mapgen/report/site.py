@@ -32,6 +32,7 @@ from mapgen.report import dashboard as base
 from mapgen.report import map3d, player
 from mapgen.report.icons import ICON_LINKS, write_icons
 from mapgen.report.site_charts import HLine, Series, bar_chart, line_chart, number
+from mapgen.report.site_concentration import concentration_charts
 from mapgen.report.site_league import league_section
 from mapgen.report.site_observations import balance_section, observations_section
 from mapgen.sim import heartbeat
@@ -1286,6 +1287,7 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
         [
             _section("05", "Replays", _replay_links(run, exams, name)),
             _observations_section(run, decl),
+            _concentration_section(rows, decl),
             _balance_section(run, decl),
             *(
                 [_section("07", "How does it do at each range?", table)]
@@ -1408,6 +1410,16 @@ def _observations_section(run: Run, decl: dict[str, Any]) -> str:
     """The exam observations of a level-1 stage, when the run folder holds them."""
     table = observations_section(run.folder) if int(decl.get("level", 0)) == 1 else ""
     return _section("06", "What did the bots do? (exam observations)", table) if table else ""
+
+
+def _concentration_section(rows: list[dict[str, Any]], decl: dict[str, Any]) -> str:
+    """The damage-concentration charts of a level-1 stage, when its rows hold them."""
+    charts = concentration_charts(rows) if int(decl.get("level", 0)) == 1 else ""
+    return (
+        _section("10", "Did the damage focus on the kill? (share of damage into enemies who died)", charts)
+        if charts
+        else ""
+    )
 
 
 def _league_section(run: Run, decl: dict[str, Any]) -> str:

@@ -66,9 +66,9 @@ def test_a_wall_keeps_the_blast_from_an_area_inside_the_radius() -> None:
     assert not _reaches(tables, 750.0, 3, 1)
 
 
-def test_the_blast_radii_are_the_distinct_stock_radii() -> None:
+def test_the_blast_radii_are_the_distinct_stock_radii_and_the_full_fire_radii() -> None:
     tables = _tables(NO_WALL)
-    assert tables.radii == (240.0, 600.0, 750.0, 1000.0, 1200.0, 1500.0)
+    assert tables.radii == (160.0, 240.0, 260.0, 600.0, 750.0, 1000.0, 1200.0, 1500.0)
 
 
 def test_a_throw_reaches_an_area_in_range_with_a_clear_arc() -> None:

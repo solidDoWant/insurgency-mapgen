@@ -62,7 +62,7 @@ import numpy as np
 from mapgen.sim import turning
 from mapgen.sim.core import TICK, SimCoreError
 from mapgen.sim.explosives import ExplosiveTables, Fact, explosive_facts
-from mapgen.sim.fire import FireValues
+from mapgen.sim.fire import FireValues, area_damage_facts
 from mapgen.sim.fire import fire_values as fire_values_of
 from mapgen.sim.flash import flash_peaks
 from mapgen.sim.map import MAX_RANGE
@@ -262,7 +262,7 @@ class ExplosiveSettings:
         smoke_radius: float = DEFAULT_SMOKE_RADIUS,
         launcher_range: float = DEFAULT_LAUNCHER_RANGE,
         fuse_from_pin: Sequence[bool] = (True, True, False, True),
-        fire_values: FireValues | None = None,
+        fire_values: FireValues | Mapping[str, FireValues] | None = None,
     ) -> None:
         self.features = ExplosiveFeatures() if features is None else features
         self.kinds = self.features.kinds()
@@ -280,17 +280,27 @@ class ExplosiveSettings:
         definitions = {**DEFAULT_DEFINITIONS, **definitions}
         fact = [known[definitions[kind]] for kind in self.kinds]
         self.fuse_from_pin = (*(bool(v) for v in fuse_from_pin), *([True, True] if self.features.fire else []))
-        self.fire_values = fire_values
-        if self.features.fire and self.fire_values is None:
-            self.fire_values = fire_values_of(fact[FIRE])
+        # The values of each fire kind: one `FireValues` given applies to both kinds, none is read from the theater.
+        self.fire_values: dict[str, FireValues] = {}
+        if self.features.fire:
+            if isinstance(fire_values, FireValues):
+                self.fire_values = dict.fromkeys(FIRE_KINDS, fire_values)
+            elif fire_values is not None:
+                self.fire_values = {kind: fire_values[kind] for kind in FIRE_KINDS}
+            else:
+                area = area_damage_facts()
+                self.fire_values = {kind: fire_values_of(area[definitions[kind]]) for kind in FIRE_KINDS}
         # The engine's default of `Cookable` is 1, so a grenade whose theater leaves it unset is cookable.
         self.cookable = tuple(f["cookable"].value != 0 if "cookable" in f else True for f in fact)
         self.fuse = tuple(f["fuse"].value if "fuse" in f else 0.0 for f in fact)
         self.radius = tuple(f["radius"].value if "radius" in f else 0.0 for f in fact)
         self.damage = tuple(f["damage"].value if "damage" in f else 0.0 for f in fact)
-        for kind in (FRAG, LAUNCHER, FLASH, *([FIRE, INCENDIARY] if self.features.fire else [])):
-            if self.radius[kind] > 0 and self.radius[kind] not in tables.radii:
-                raise SimCoreError(f"the blast tables hold no radius {self.radius[kind]} for {self.kinds[kind]}")
+        wanted = {kind: self.radius[kind] for kind in (FRAG, LAUNCHER, FLASH)}
+        if self.features.fire:
+            wanted |= {FIRE: self.fire_values["fire"].radius, INCENDIARY: self.fire_values["incendiary"].radius}
+        for kind, radius in wanted.items():
+            if radius > 0 and radius not in tables.radii:
+                raise SimCoreError(f"the blast tables hold no radius {radius} for {self.kinds[kind]}")
 
     def command_table(self, rounds: int, agents: int, index: Mapping[int, int]) -> dict[str, np.ndarray[Any, Any]]:
         """The commands of each round as R x C arrays (tick -1 pads), in tick order; and each agent's counts."""
@@ -335,13 +345,17 @@ class ExplosiveSettings:
         return table
 
     def blast_matrices(self, areas: int) -> np.ndarray[Any, np.dtype[np.bool_]]:
-        """K x N x N: whether a blast of each kind's radius in area i reaches area j (none for smoke)."""
+        """K x N x N: whether a blast of each kind's radius in area i reaches area j (none for smoke). A fire kind
+        uses its full-size radius, the farthest its fire burns."""
+        radii = list(self.radius)
+        if self.features.fire:
+            radii[FIRE], radii[INCENDIARY] = (self.fire_values[k].radius for k in FIRE_KINDS)
         return np.stack(
             [
                 np.unpackbits(self.tables.blast[self.tables.radii.index(r)], axis=1, count=areas).astype(bool)
                 if r > 0
                 else np.zeros((areas, areas), dtype=bool)
-                for r in self.radius
+                for r in radii
             ]
         )
 

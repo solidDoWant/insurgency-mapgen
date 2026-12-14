@@ -44,6 +44,7 @@ from mapgen.sim.elo import BENCHMARK_NAME
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.league import WARM_START_NAME, League, LeagueConfig
 from mapgen.sim.level1areanet import AreaNet
+from mapgen.sim.level1concentration import Concentration
 from mapgen.sim.level1env import (
     LEARNER_TEAM,
     OPPONENT_TEAM,
@@ -375,6 +376,7 @@ def play_recorded(  # noqa: PLR0917
     tables: ExplosiveTables | None,
     rewards: Rewards,
     swapped: bool = False,
+    concentrated: Concentration | None = None,
 ) -> tuple[
     np.ndarray[Any, Any],
     np.ndarray[Any, Any],
@@ -400,10 +402,15 @@ def play_recorded(  # noqa: PLR0917
     lives: list[np.ndarray[Any, Any]] = []
     ended = np.zeros(config.rounds, np.bool_)
     last = np.zeros(config.rounds, np.int64)
+    watch = None if concentrated is None else concentrated.watch(env, seat)
     while not env.done:
         mine: Action = own(env.observation(seat))
         theirs: Action = enemy(env.observation(LEARNER_TEAM if swapped else OPPONENT_TEAM))
+        if watch is not None:
+            watch.before()
         info = env.step(theirs, mine, seat) if swapped else env.step(mine, theirs)
+        if watch is not None:
+            watch.after()
         outcome.watch()
         # A round that ended before this step pays and learns nothing more.
         step = bot_rewards(info, rewards, many=config.learners > 1 and config.opponents_count > 1)
@@ -412,6 +419,8 @@ def play_recorded(  # noqa: PLR0917
         live.append(~ended)
         last = np.where(ended, last, len(reward) - 1)
         ended = ended | np.asarray(info.done)
+    if watch is not None:
+        watch.finish()
     score, kills, deaths = outcome.scores()
     if swapped:
         score, kills, deaths = 1.0 - score, deaths, kills
@@ -634,6 +643,7 @@ class _Trainer:
         self.update_rows = config.episodes_per_iteration * level1.rounds * steps
         # The distinct setups of the iteration being played: each is one seat-swapped pair.
         self.setups: set[tuple[Any, ...]] = set()
+        self.damage = Concentration()  # the damage of the games since the last update
 
     def record(self, line: dict[str, Any]) -> None:
         self.log.append(line)
@@ -825,7 +835,17 @@ class _Trainer:
             return Sampler(env, task, self.net, params, key)
 
         score, kills, deaths, steps, reward, ends = play_recorded(
-            sim_map, config, make, other, tasks, episode, seed, tables, self.cfg.rewards, swapped
+            sim_map,
+            config,
+            make,
+            other,
+            tasks,
+            episode,
+            seed,
+            tables,
+            self.cfg.rewards,
+            swapped,
+            self.damage if config.bullet_damage else None,
         )
         adv, target = _advantages(steps, reward, self.cfg, ends)
         self.pending.append(_stack(steps, adv, target))
@@ -838,6 +858,7 @@ class _Trainer:
         data = _pad(_flatten(_concat(self.pending)), self.update_rows)
         self.pending = []
         setups, self.setups = len(self.setups), set()
+        concentration, self.damage = self.damage.flat(), Concentration()
         jb = Batch(*(None if x is None else jnp.asarray(x) for x in data))
         logged: dict[str, Any] = {}
         for _ in range(self.cfg.ppo_epochs):
@@ -850,6 +871,7 @@ class _Trainer:
                 "step": self.updates,
                 "examples": int(data.valid.sum()),
                 "setups": setups,
+                **concentration,
                 **{k: float(v) for k, v in logged.items()},
             }
         )
