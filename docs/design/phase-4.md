@@ -252,7 +252,7 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
          - **Limits on composition (addendum 2).** The maximum group count (1 means everyone together), whether sync is available, and the number of routes considered.
        - **Emergent tactics over composable orders (decision 73, addendum 2, replaces the tactic masking of addendum 1).** The level-2 action space is a small vocabulary of composable orders, not named tactics:
          - split the team into up to *N* groups;
-         - per group: go to area *X* by route *R* in posture *P* (aggressive, cautious, hold or overwatch);
+         - per group: go to area *X* by route *R* with a goal kind, urgency and optional watch (`level-contract.md`);
          - start at time *T*, optionally synchronised with group *G*;
          - use smoke or explosives at a point.
 

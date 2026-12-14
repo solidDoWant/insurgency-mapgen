@@ -1,5 +1,7 @@
 # The level-2 to level-1 contract
 
+**Status: approved design (2026-12-13). Nothing is built yet.** Each part is added behind the switches below, in the order of the split. The test file in section 7 is planned.
+
 This page lists the fields that pass between level 2 (the team commander) and level 1 (the bot policy). It also lists the loadout and dropped-item fields of level 1. The other design pages cite it: [`level-2-curriculum.md`](level-2-curriculum.md) and [`level-1-curriculum.md`](level-1-curriculum.md). `SPEC.md` does not change.
 
 Every part of this contract is behind `Level2Config.contract` and `Level1Config.contract`. The drop movement of section 4 is also behind `Features.drop_settle`. With these switches off, every current configuration gives byte-identical output.
@@ -30,7 +32,7 @@ Level 2 gives one order to each bot.
 | `class` | the stats of what the class allows | The class-mix head in the last stage. Before it, `scripted_mix`. | It applies at the next spawn of the bot (section 3.1). |
 | `order_age` | seconds | The time since the order reached level 1. | A value in the goal row. |
 
-The start time and the sync stay in level 2 (`depart_times`). Level 1 gets an order at its start time, after `decision_latency`.
+The start time and the sync stay in level 2 (`depart_times`). Level 1 gets an order at its start time, after the `latency` knob.
 
 ### 1.1 Ally rows in the observation of level 1
 
@@ -74,7 +76,7 @@ Level 1 reports these fields for each bot.
 | Sighting events | time, reporter, enemy position as the bot saw it | Each tick in which the bot first sees an enemy, or sees it again after it lost it. | A queue for each side. |
 | `kit` report event | kit stats: explosives by kind, engagement class, armour | Each spawn, each resupply and each pickup that changes the kit. | One event and one loss draw, with two readers. Level 2 reads its kit view after `report_delay`. The level-1 ally rows of the teammates read it after the share delay of the team channel. |
 
-**Status rules.**
+**Status rules.** `goal_status` is the callout of the bot. It does not decide the reward.
 
 - Move is done when the bot is in X.
 - Take is done when the bot is in X and knows of no living enemy in X.
@@ -122,7 +124,7 @@ The kit head is a separate head of the level-1 policy. It has a shared encoder a
 
 - Resupply is a choice of level 1 inside a goal. Level 1 needs a resupply-zone flag on each area row, and "seconds until my resupply is ready". Level 2 can still order a move to the zone. There is no new status.
 - Rewards are outcomes only. No term counts a class, a kit, an item, a resupply or a kit change. The decision of the kit head is the first step of the life that it equips.
-- These inputs exist now and are zero until each part is built: the resupply-zone flag, the resupply-ready seconds, the budget, a "kit change pending" flag, the allowed-item summary of the class, the ally kit fields of section 1.1, the interface of the kit head with `scripted_kit` as its only implementation, and the `kit` report event.
+- These inputs are reserved when the contract is built. They are zero until each part is built: the resupply-zone flag, the resupply-ready seconds, the budget, a "kit change pending" flag, the allowed-item summary of the class, the ally kit fields of section 1.1, the interface of the kit head with `scripted_kit` as its only implementation, and the `kit` report event.
 
 ## 4. Dropped items and pickup
 
@@ -171,7 +173,7 @@ The distribution is not measured yet. The switch stays off until it is, and no p
 
 ## 5. Rewards and urgency
 
-- Level 1 gets its goal reward, its local team share and `utility_done`. The round result is for level 2 only. The reward of level 2 does not change.
+- Level 1 gets its goal reward, its team share (today the share in `level-1-curriculum.md`; the local share is pending) and `utility_done`. The round result is for level 2 only. The reward of level 2 does not change.
 - `utility_done` is +0.5, paid once, when the ordered kind lands in nav area Y before `UTILITY_DEADLINE`. There is no radius. No term grades when or from where the bot throws.
 - Urgency is the price of time. The time term is `w_time(u) = -0.01 * (1 + 9u)` per game second: -0.01 at u = 0, -0.055 at 0.5 and -0.1 at 1. At u = 1, 10 s saved is worth 100 health. The damage and goal weights do not change with urgency. These are starting values.
 - Death does not stop the clock. A death with the goal undone adds, once, the discounted time cost from the death to the end of the time that the bot would have paid for. The cost is `w_time(u)` times the sum of `gamma^k` over those steps. Without respawns, the end is the episode cut. In the respawn stage, the end is the respawn of the bot, because the new life pays the time itself and a charge to the cut would count that time twice. So a death is never cheaper than living without progress.
@@ -195,7 +197,7 @@ The distribution is not measured yet. The switch stays off until it is, and no p
 2. U2 fails. Level 1 refuses high urgency.
 3. The team-spirit value is below 1, or the value error is high at the decisions just after a sighting.
 
-**Credit numbers.** The discount is 0.995 per game second, with a half-life of about 138 s. An objective 60 s later is worth 0.74 at the decision, and one 120 s later is worth 0.55. At a team-spirit value of 1, spending a life (0.05) pays when it raises the chance of an objective 60 s later by more than 6.8 points (9.1 at 120 s). At 0.2, the break-even is about 34 points. GAE (lambda 0.95, 1 s re-plan) halves the eligibility in about 12 decisions. A gap of 60 s is carried by the value function, which needs the sighting in the observation.
+**Credit numbers.** These checks only make the trade possible. No reward, order or scripted behaviour pays for scouting. The discount is 0.995 per game second, with a half-life of about 138 s. An objective 60 s later is worth 0.74 at the decision, and one 120 s later is worth 0.55. At a team-spirit value of 1, spending a life (0.05) pays when it raises the chance of an objective 60 s later by more than 6.8 points (9.1 at 120 s). At 0.2, the break-even is about 34 points. GAE (lambda 0.95, 1 s re-plan) halves the eligibility in about 12 decisions. A gap of 60 s is carried by the value function, which needs the sighting in the observation.
 
 ## 7. Contract test
 
