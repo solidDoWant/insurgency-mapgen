@@ -63,7 +63,9 @@ class MoveAndShootEnvironment(Rehearsing):
         with tempfile.TemporaryDirectory() as folder:
             own = config.model_copy(update=shooting_gun(config))
             (Path(folder) / "config.yaml").write_text(own.model_dump_json(), encoding="utf-8")
-            self.trainer = Trainer(Path(folder), lr_decay=config.shoot_lr_decay_iterations)
+            self.trainer = Trainer(
+                Path(folder), lr_decay=config.shoot_lr_decay_iterations, stage_name=LEVEL0_MOVE_AND_SHOOT.name
+            )
         self.train_config = replace(
             self.trainer.env,
             min_sight_share=level0env.MIN_SIGHT_SHARE,

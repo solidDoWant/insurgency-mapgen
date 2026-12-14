@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
 from typing import Any
@@ -106,3 +107,19 @@ def test_the_flush_stops_the_writer_thread(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="stop here"):
         trainer.flush_writes()
     assert not [t for t in threading.enumerate() if t.name.startswith(WRITER_THREAD)]
+
+
+@pytest.mark.parametrize(
+    ("stage", "name"),
+    [
+        (aimstage.AimEnvironment, "level0-2-aim"),
+        (shootstage.MoveAndShootEnvironment, "level0-3-move-and-shoot"),
+        (positionalstage.PositionalEnvironment, "level0-4-positional-primitives"),
+    ],
+)
+def test_a_replay_carries_the_name_of_the_stage_that_recorded_it(stage: Any, name: str, tmp_path: Path) -> None:
+    env = stage(CONFIG)
+    env.record(env.start(None), 5, tmp_path)
+    replays = [p for p in sorted((tmp_path / "replays").glob("step-*.json")) if ".episode-" not in p.name]
+    assert replays
+    assert {json.loads(p.read_text())["stage"] for p in replays} == {name}
