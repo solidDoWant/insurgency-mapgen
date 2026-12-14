@@ -503,7 +503,12 @@ def _kit_values(values: Mapping[str, Any]) -> dict[str, Any]:
 
 def _recoil(values: Mapping[str, Any], weapon: str) -> dict[str, float]:
     """The recoil and spread values of a weapon, through `mapgen.sim.level0recoil`."""
-    kit = _kit_values(values)
+    return _kit_recoil(_kit_values(values), weapon)
+
+
+def _kit_recoil(kit: Mapping[str, Any], weapon: str) -> dict[str, float]:
+    """The recoil and spread values of a weapon from its kit values (the shape `mapgen.sim.level0recoil` reads)."""
+    kit = dict(kit)
     recoil = level0recoil.table_of(weapon, {"weapons": {weapon: kit}})
     out = {"spread": float(recoil.spread)}
     for name, field in _RECOIL_RANGES:
@@ -530,7 +535,6 @@ def raw_values(
         recoil = _recoil(values, configured.weapon)
         if _recoil_cache is not None:
             _recoil_cache[configured.weapon] = recoil
-    empty, tactical = _reloads(played)
     if configured.scope_fov > 0:
         aimed = configured.scope_fov
     elif "fov/fov_plr_ironsight" in values:
@@ -540,17 +544,25 @@ def raw_values(
     if not 0.0 < aimed < 180.0:
         raise WeaponStatsError(f"{configured.weapon}: the aimed FOV {aimed} is outside 0 to 180 degrees")
     out = {
+        **_gun_values(played),
+        **recoil,
+        "aimed_zoom": math.tan(math.radians(DEFAULT_FOV) / 2) / math.tan(math.radians(aimed) / 2),
+    }
+    return {name: out[name] for name, _ in CONTINUOUS}
+
+
+def _gun_values(played: Gun) -> dict[str, float]:
+    """The continuous values of `CONTINUOUS` that the `Gun` sets, before scaling."""
+    empty, tactical = _reloads(played)
+    return {
         "fire_cycle": float(played.cycle or 0.0),
         "magazine": float(played.magazine or 0),
         # A round-by-round weapon's spares are loose rounds, not magazines: 0 until the simulator plays them.
         "spare_magazines": 0.0 if played.round_by_round else float(played.spares or 0),
         "reload_empty": empty,
         "reload_tactical": tactical,
-        **recoil,
-        "aimed_zoom": math.tan(math.radians(DEFAULT_FOV) / 2) / math.tan(math.radians(aimed) / 2),
         "rack": float(played.rack or 0.0),
     }
-    return {name: out[name] for name, _ in CONTINUOUS}
 
 
 def _changes_stats(name: str, upgrade: Mapping[str, Any]) -> bool:
@@ -655,6 +667,18 @@ def vector(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = ()) ->
     out["chamber"] = _flag(played.chamber is True)
     out["drop_partial"] = _flag(played.drop_partial)
     return np.asarray([out.get(name, 0.0) for name in LAYOUT], dtype=np.float32)
+
+
+def gun_vector(doc: Mapping[str, Any], weapon: str, played: Gun, kit: Mapping[str, Any]) -> np.ndarray:
+    """The stat vector of `weapon` (bare) as a simulator that plays another gun model for it sees it: the gun
+    values (`_gun_values`, ``chamber``, ``drop_partial``) from `played`, and the recoil and spread from `kit`, the
+    kit values it reads them from. The other values are `vector`'s."""
+    out = dict(zip(LAYOUT, (float(x) for x in vector(doc, weapon)), strict=True))
+    for name, value in {**_gun_values(played), **_kit_recoil(kit, weapon)}.items():
+        out[name] = _scaled(doc["scales"][name], value)
+    out["chamber"] = _flag(played.chamber is True)
+    out["drop_partial"] = _flag(played.drop_partial)
+    return np.asarray([out[name] for name in LAYOUT], dtype=np.float32)
 
 
 def armour_vector(doc: Mapping[str, Any], item: str | None) -> np.ndarray:
@@ -854,6 +878,7 @@ __all__ = [
     "constant_scales",
     "fingerprint",
     "gun",
+    "gun_vector",
     "kit_fingerprint",
     "kit_vector",
     "load",

@@ -251,6 +251,43 @@ def test_the_stage_team_sizes_change_the_level1_layout() -> None:
     assert verdict == Verdict("retrain", ("observation",))
 
 
+def test_the_loadout_layout_records_the_weapon_stat_vector_layout(monkeypatch: pytest.MonkeyPatch) -> None:
+    from mapgen.sim import weapon_stats  # noqa: PLC0415
+
+    config = TrainConfig(episode_loadout=True)
+    stored = fingerprint.level0_fingerprint(config)
+    doc = weapon_stats.load()
+    assert stored["layout"]["observation"]["weapon_stats"] == weapon_stats.fingerprint(doc)
+    # A checkpoint trained before the stat vectors (no weapon-stat layout) cannot read the new input.
+    older = copy.deepcopy(stored)
+    del older["layout"]["observation"]["weapon_stats"]
+    assert compare(older, stored) == Verdict("retrain", ("observation",))
+    # The checkpoint learnt that only the damage follows the draw: a vector whose gun values follow it too is new.
+    assert stored["layout"]["observation"]["weapon_draw"] == "damage_only"
+    from mapgen.sim import level0loadout  # noqa: PLC0415
+
+    with monkeypatch.context() as patched:
+        patched.setattr(level0loadout, "WEAPON_DRAW", "full_gun")
+        assert compare(stored, fingerprint.level0_fingerprint(config)) == Verdict("retrain", ("observation",))
+    # The played columns follow the gun mode: a checkpoint that read 0 in the reload columns cannot read them filled.
+    aim = fingerprint.level0_fingerprint(TrainConfig(episode_loadout=True, guns="aim"))
+    full = fingerprint.level0_fingerprint(TrainConfig(episode_loadout=True, guns="full"))
+    aim_columns = aim["layout"]["observation"]["weapon_played_columns"]
+    full_columns = full["layout"]["observation"]["weapon_played_columns"]
+    assert "fire_cycle" in aim_columns
+    assert "reload_empty" not in aim_columns
+    assert "reload_empty" in full_columns
+    assert full_columns == sorted(full_columns)
+    assert compare(aim, full) == Verdict("retrain", ("observation",))
+    # A new vector layout or new scales mean retrain too.
+    rescaled = copy.deepcopy(doc)
+    rescaled["scales"]["fire_cycle"]["hi"] = float(rescaled["scales"]["fire_cycle"]["hi"]) * 2
+    monkeypatch.setattr(weapon_stats, "load", lambda *_: rescaled)
+    assert compare(stored, fingerprint.level0_fingerprint(config)) == Verdict("retrain", ("observation",))
+    # Without the loadout the layout does not depend on the stat table.
+    assert "weapon_stats" not in fingerprint.level0_fingerprint(TrainConfig())["layout"]["observation"]
+
+
 def test_the_level1_kit_fingerprint_names_the_played_columns() -> None:
     plain = fingerprint.level1_fingerprint(Level1Config(kit_stats=True))
     damage = fingerprint.level1_fingerprint(Level1Config(kit_stats=True, bullet_damage=True))

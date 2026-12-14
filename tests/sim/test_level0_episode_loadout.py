@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import jax
@@ -53,18 +54,148 @@ def test_the_same_key_draws_the_same_loadouts_and_other_keys_differ() -> None:
     assert len(set(np.asarray(a.loadout_ammo).tolist())) > 1
 
 
-def test_the_own_ammo_is_exact_and_the_observation_has_no_target_ammo() -> None:
+def _stats_table() -> dict[str, Any]:
+    from mapgen.sim import weapon_stats  # noqa: PLC0415
+
+    return weapon_stats.load()
+
+
+def _column(name: str) -> int:
+    from mapgen.sim import weapon_stats  # noqa: PLC0415
+
+    return list(weapon_stats.LAYOUT).index(name)
+
+
+def _expected_scaled(name: str, value: float) -> float:
+    """`value` on the table's committed scale of `name`: affine on its range, or on the range of log(1 + x)."""
+    scale = _stats_table()["scales"][name]
+    lo, hi, x = float(scale["lo"]), float(scale["hi"]), value
+    if scale["kind"] == "log1p":
+        lo, hi, x = np.log1p(lo), np.log1p(hi), np.log1p(x)
+    return float(2 * (x - lo) / (hi - lo) - 1)
+
+
+GUN_COLUMNS = ("fire_cycle", "magazine", "spare_magazines", "reload_empty", "reload_tactical")
+
+
+@pytest.mark.parametrize("weapon", ["weapon_m4a1", "weapon_m249"])
+def test_the_gun_columns_are_the_played_guns_whatever_the_draw(weapon: str) -> None:
+    from mapgen.sim.guns import GUNS  # noqa: PLC0415
+
+    config = replace(_config(), weapon=weapon, gun=None if weapon != "weapon_m4a1" else GUN)
+    state, obs = reset(jax.random.key(1), config)
+    played = GUN if config.gun is not None else GUNS[weapon]
+    raw = {"fire_cycle": played.cycle, "magazine": played.magazine, "reload_empty": played.empty}
+    raw["reload_tactical"], raw["spare_magazines"] = played.tactical, played.spares
+    assert len(set(np.asarray(state.loadout_ammo).tolist())) > 1
+    own = np.asarray(obs.own_weapon)
+    for name in GUN_COLUMNS:
+        value = raw[name]
+        assert value is not None, name
+        expected = _expected_scaled(name, float(value))
+        np.testing.assert_allclose(own[:, _column(name)], expected, rtol=0, atol=1e-6, err_msg=name)
+
+
+def test_the_draw_leaves_out_shotguns_and_bolt_rifles() -> None:
+    weapons = level0loadout.ammo_types()
+    assert not {"weapon_m590", "weapon_toz", "weapon_m40a1", "weapon_mosin"} & set(weapons)
+    assert {"weapon_akm", "weapon_m4a1", "weapon_m249", "weapon_mp5", "weapon_ump45"} <= set(weapons)
+
+
+def test_the_damage_columns_are_the_damage_the_hit_model_lands_for_each_drawn_weapon() -> None:
+    from mapgen.sim import weapon_stats  # noqa: PLC0415
+
     state, obs = reset(jax.random.key(1), _config())
-    assert np.asarray(obs.own_ammo).tolist() == np.asarray(state.loadout_ammo).tolist()
+    weapons = level0loadout.ammo_types()
+    rows = {int(i): np.asarray(obs.own_weapon)[e] for e, i in enumerate(np.asarray(state.loadout_ammo))}
+    assert len(rows) == len(weapons)  # every drawn weapon is checked
+    for i, weapon in enumerate(weapons):
+        for c, (name, _) in enumerate(weapon_stats.ARMOUR_ITEMS):
+            model = hit_model(weapon, aim_group="chest", armour=level0loadout.ARMOUR_ITEMS[c])
+            for distance in weapon_stats.DAMAGE_RANGES:
+                lost = min(float(landing_damage(model, 0.0, 0.0, float(distance))[1]), 100.0)
+                got = float(rows[i][_column(f"damage_chest_{name}_{distance}")])
+                assert got == pytest.approx(lost / 50 - 1, abs=1e-5), (weapon, name, distance)
+        head = hit_model(weapon, aim_group="head")
+        for distance in weapon_stats.HEAD_RANGES:
+            lost = min(float(landing_damage(head, 0.0, 0.0, float(distance))[1]), 100.0)
+            assert float(rows[i][_column(f"damage_head_{distance}")]) == pytest.approx(lost / 50 - 1, abs=1e-5)
+
+
+def test_the_observation_has_no_target_ammo() -> None:
+    _, obs = reset(jax.random.key(1), _config())
     ammo_fields = [f for f in obs._fields if "ammo" in f]
-    assert sorted(ammo_fields) == ["ammo_estimate", "own_ammo"]
+    assert sorted(ammo_fields) == ["ammo_estimate"]
     assert not any(f for f in obs._fields if "target" in f and "ammo" in f)
+
+
+def test_the_loadout_fields_are_stat_vectors_with_no_weapon_name_or_index() -> None:
+    from mapgen.sim import weapon_stats  # noqa: PLC0415
+
+    _, on = reset(jax.random.key(1), _config())
+    _, off = reset(jax.random.key(1), _config(loadout=False))
+    added = sorted(f for f in on._fields if getattr(off, f) is None and getattr(on, f) is not None)
+    assert added == ["armour_seen", "own_weapon"]
+    widths = {"own_weapon": len(weapon_stats.LAYOUT), "armour_seen": len(weapon_stats.ARMOUR_LAYOUT)}
+    for name in added:
+        value = np.asarray(getattr(on, name))
+        assert value.dtype == np.float32, name
+        assert value.shape == (BATCH, widths[name]), name
+    # Nothing in the observation is a weapon or armour name or index.
+    assert not any(word in f for f in on._fields for word in ("own_ammo", "armour_read", "weapon_index", "name"))
+
+
+def test_two_guns_with_different_stats_give_different_inputs() -> None:
+    from mapgen.sim import trainer, weapon_stats  # noqa: PLC0415
+    from mapgen.sim.level0env import _observe as observe_one  # noqa: PLC0415
+    from mapgen.sim.level0env import map_episodes  # noqa: PLC0415
+
+    weapons = level0loadout.ammo_types()
+    state, _ = reset(jax.random.key(2), _config())
+    drawn = np.asarray(state.loadout_ammo).tolist()
+    rifle_at, smg_at = drawn.index(weapons.index("weapon_akm")), drawn.index(weapons.index("weapon_mp5"))
+    block = np.asarray(trainer.features(map_episodes(observe_one, state)))[:, trainer.FEATURES :]
+    rifle, smg = block[rifle_at], block[smg_at]
+    assert rifle.shape == (trainer.LOADOUT_FEATURES,)
+    weapon_width = len(weapon_stats.LAYOUT)  # the armour vector of the class read follows the weapon block
+    differ = {int(k) for k in np.flatnonzero(rifle[:weapon_width] != smg[:weapon_width])}
+    # The smg's round takes less health than the rifle's at range, and only the damage follows the draw.
+    assert _column("damage_chest_none_8000") in differ
+    damage = {k for k in range(len(rifle)) if k < _column("fire_cycle") and k >= _column("damage_chest_none_10")}
+    assert differ <= damage
+
+
+def test_the_armour_input_is_the_armour_vector_of_the_class_read_and_zero_out_of_sight() -> None:
+    from mapgen.sim import weapon_stats  # noqa: PLC0415
+
+    doc = _stats_table()
+    expected = [
+        weapon_stats.armour_vector(doc, None if item == "none" else item).tolist()
+        for item in level0loadout.ARMOUR_ITEMS
+    ]
+    reads = jnp.asarray([0, 1, 2, level0loadout.NOT_SEEN], jnp.int32)
+    got = np.asarray(level0loadout.armour_seen(reads)).tolist()
+    assert got == [*expected, [0.0] * len(weapon_stats.ARMOUR_LAYOUT)]
+    assert len({tuple(v) for v in expected}) == len(expected)
+
+
+def test_the_rest_of_the_input_does_not_change_with_the_loadout() -> None:
+    from mapgen.sim import trainer  # noqa: PLC0415
+    from mapgen.sim.level0env import _observe as observe_one  # noqa: PLC0415
+    from mapgen.sim.level0env import map_episodes  # noqa: PLC0415
+
+    on, _ = reset(jax.random.key(2), replace(_config(), batch=4))
+    off, _ = reset(jax.random.key(2), replace(_config(loadout=False), batch=4))
+    with_loadout = np.asarray(trainer.features(map_episodes(observe_one, on)))
+    without = np.asarray(trainer.features(map_episodes(observe_one, off)))
+    assert with_loadout.shape[-1] == without.shape[-1] + trainer.LOADOUT_FEATURES
+    assert with_loadout[:, : trainer.FEATURES].tobytes() == without.tobytes()
 
 
 def test_the_observation_does_not_change_with_the_loadout_off() -> None:
     state, obs = reset(jax.random.key(1), _config(loadout=False))
-    assert obs.own_ammo is None
-    assert obs.armour_read is None
+    assert obs.own_weapon is None
+    assert obs.armour_seen is None
     assert state.loadout_ammo is None
     assert state.loadout_armour is None
 
@@ -86,7 +217,7 @@ def test_each_episode_takes_the_damage_of_its_own_ammo_and_armour() -> None:
 
 
 @pytest.mark.parametrize("armour", range(len(level0loadout.ARMOUR_CLASSES)))
-@pytest.mark.parametrize("ammo", [0, 9, 16])
+@pytest.mark.parametrize("ammo", [0, 6, 13])
 def test_a_picked_ammo_and_armour_land_the_damage_of_the_model_built_for_them(ammo: int, armour: int) -> None:
     weapons = level0loadout.ammo_types()
     many = hit_model("weapon_akm", weapons=weapons, armours=level0loadout.ARMOUR_ITEMS)
@@ -98,7 +229,7 @@ def test_a_picked_ammo_and_armour_land_the_damage_of_the_model_built_for_them(am
 
 
 def test_a_shotgun_round_takes_less_than_a_rifle_round_at_the_same_range() -> None:
-    weapons = level0loadout.ammo_types()
+    weapons = ["weapon_akm", "weapon_m590"]
     many = hit_model("weapon_akm", weapons=weapons, armours=level0loadout.ARMOUR_ITEMS)
     rifle, shotgun = (
         float(landing_damage(many._replace(shooter=jnp.int32(weapons.index(w))), 0.0, 0.0, 300.0)[1])
@@ -136,8 +267,6 @@ def test_a_target_out_of_sight_reads_as_not_seen() -> None:
 
 
 def test_the_network_input_grows_by_the_loadout_features_only_with_the_switch_on() -> None:
-    from dataclasses import replace  # noqa: PLC0415
-
     from mapgen.sim import trainer  # noqa: PLC0415
     from mapgen.sim.level0env import _observe as observe_one  # noqa: PLC0415
     from mapgen.sim.level0env import map_episodes  # noqa: PLC0415
@@ -150,13 +279,11 @@ def test_the_network_input_grows_by_the_loadout_features_only_with_the_switch_on
     plain, _ = reset(jax.random.key(2), replace(_config(loadout=False), batch=2))
     off = map_episodes(observe_one, plain)
     assert trainer.features(off).shape[-1] == trainer.feature_count()
-    own = trainer.features(obs)[:, trainer.FEATURES : trainer.FEATURES + len(level0loadout.ammo_types())]
-    assert np.asarray(own.argmax(axis=-1)).tolist() == np.asarray(obs.own_ammo).tolist()
+    own = trainer.features(obs)[:, trainer.FEATURES :]
+    assert np.asarray(own).tolist() == np.concatenate([obs.own_weapon, obs.armour_seen], axis=-1).tolist()
 
 
 def _open_corridor_config() -> Level0Config:
-    from dataclasses import replace  # noqa: PLC0415
-
     from tests.sim.test_sight_episodes import _region  # noqa: PLC0415
 
     return replace(_config(), batch=32, fixed_maps=(_region("open", True),))
@@ -217,3 +344,55 @@ def test_the_armour_read_does_not_change_over_one_sighting() -> None:
     # A new sighting after a gap is drawn anew: out of sight reads nothing.
     gone = state._replace(has_target=jnp.zeros_like(state.has_target))
     assert (np.asarray(_remembered(gone)) == level0loadout.NOT_SEEN).all()
+
+
+# The columns each gun mode plays, by name, on top of the damage columns.
+AIM_PLAYED = (
+    {"fire_cycle", "spread"}
+    | {
+        f"recoil_{n}"
+        for n in ("vertical_lo", "vertical_hi", "lateral_lo", "lateral_hi", "aim_punch_lo", "aim_punch_hi")
+    }
+    | {
+        "recoil_additive_factor",
+        "recoil_rest_rate",
+        "recoil_rest_per_shot",
+        "recoil_rest_delay",
+        "recoil_reset_time",
+    }
+)
+FULL_PLAYED = AIM_PLAYED | {
+    "magazine",
+    "spare_magazines",
+    "reload_empty",
+    "reload_tactical",
+    "chamber",
+    "drop_partial",
+}
+
+
+@pytest.mark.parametrize(("guns", "played"), [("off", set()), ("aim", AIM_PLAYED), ("full", FULL_PLAYED)])
+def test_the_columns_the_gun_mode_does_not_play_read_zero(guns: str, played: set[str]) -> None:
+    from mapgen.sim import kit_values, weapon_stats  # noqa: PLC0415
+
+    config = replace(_config(), guns=guns, gun=GUN if guns != "off" else None)
+    _, obs = reset(jax.random.key(1), config)
+    own = np.asarray(obs.own_weapon)
+    layout = list(weapon_stats.LAYOUT)
+    damage = {n for n in layout if n.startswith("damage_")}
+    assert len(damage) == 20
+    for name in layout:
+        column = own[:, layout.index(name)]
+        if name not in damage | played:
+            assert not column.any(), name
+    if guns == "off":
+        return
+    np.testing.assert_allclose(own[:, _column("fire_cycle")], _expected_scaled("fire_cycle", 0.1), atol=1e-6)
+    kit = kit_values.load()["weapons"]
+    assert isinstance(kit, dict)
+    whole = weapon_stats.gun_vector(_stats_table(), config.weapon, GUN, kit[config.weapon])
+    for name in sorted(played):
+        np.testing.assert_allclose(own[:, _column(name)], whole[_column(name)], atol=1e-6, err_msg=name)
+    if guns == "full":
+        np.testing.assert_allclose(own[:, _column("magazine")], _expected_scaled("magazine", 30.0), atol=1e-6)
+        assert (own[:, _column("chamber")] == -1.0).all()  # GUN has no chambered round

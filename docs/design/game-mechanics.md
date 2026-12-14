@@ -1717,6 +1717,8 @@ The `lo` and `hi` of each value are in the table under `scales`. They are the sm
 
 The table stores the layout and its version (`weapon_stats.LAYOUT_VERSION`) under `layout`. `weapon_stats.load` refuses a table for another layout. `weapon_stats.fingerprint` is the sha256 of the layout and the scales.
 
+Level 0 reads the vector of the learner's own weapon and the armour vector of the armour class that it reads off the target, behind `episode_loadout` (`level0loadout.weapon_vectors` and `armour_vectors`, see [the trainer guide](../dev/sim-trainer.md)). Until the episode plays the drawn gun, only the damage columns follow the draw. A column the episode does not play reads 0. A level-0 checkpoint trained with these inputs records `weapon_stats.fingerprint` and the marker `weapon_draw` in its layout.
+
 | Values | Source | Scale |
 |---|---|---|
 | `class_<c>` for the 8 classes `rifle_automatic_fire`, `rifle_controlled_fire`, `smg`, `lmg`, `sniper_rifle`, `shotgun`, `pistol`, `launcher` | `weapon_class` | one-hot |

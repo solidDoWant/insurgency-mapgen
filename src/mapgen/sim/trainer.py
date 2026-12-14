@@ -87,12 +87,12 @@ from mapgen.sim import (
     episode_record,
     fingerprint,
     level0env,
-    level0loadout,
     level0orderinput,
     level0tables,
     movementexam,
     rays,
     setuptiming,
+    weapon_stats,
 )
 from mapgen.sim.curriculum import (
     AIM_MISS_COST_CAP,
@@ -181,9 +181,9 @@ FEATURES: Final = 3 * 3 + 5 + len(level0env.KNOBS) + 3 + 2 + 3 + 2
 SENSE_FEATURES: Final = 1 + 1 + 1 + 4 + 4
 # The extra inputs of `TrainConfig.weapon_lowering`: the weapon is lowered, and the seconds until it is ready.
 WEAPON_FEATURES: Final = 2
-# The extra inputs of `TrainConfig.episode_loadout`: the one-hot of the bot's own ammo, and the one-hot of the armour
-# class it reads off the target (all zero when the target is not in sight).
-LOADOUT_FEATURES: Final = len(level0loadout.ammo_types()) + len(level0loadout.ARMOUR_CLASSES)
+# The extra inputs of `TrainConfig.episode_loadout`: the stat vector of the bot's own weapon, and the armour vector of
+# the class it reads off the target (all zero when the target is not in sight).
+LOADOUT_FEATURES: Final = len(weapon_stats.LAYOUT) + len(weapon_stats.ARMOUR_LAYOUT)
 # The extra input of `TrainConfig.urgency`: the episode's urgency in [0, 1].
 URGENCY_FEATURES: Final = 1
 # The inputs of `ladder_training`: the route's next link is a ladder, its horizontal direction and its way (up or down).
@@ -661,14 +661,11 @@ def _weapon_features(obs: Observation) -> list[Any]:
 
 
 def _loadout_features(obs: Observation) -> list[Any]:
-    """The ammo and armour inputs: the one-hot of the own ammo and of the armour class read. Nothing when the
-    observation has none; a target out of sight (class -1) is all zero."""
-    if obs.own_ammo is None:
+    """The weapon and armour inputs: the stat vector of the own weapon and the armour vector of the class read.
+    Nothing when the observation has none; a target out of sight reads all zero."""
+    if obs.own_weapon is None:
         return []
-    return [
-        jax.nn.one_hot(obs.own_ammo, len(level0loadout.ammo_types()), dtype=jnp.float32),
-        jax.nn.one_hot(obs.armour_read, len(level0loadout.ARMOUR_CLASSES), dtype=jnp.float32),
-    ]
+    return [jnp.asarray(obs.own_weapon, jnp.float32), jnp.asarray(obs.armour_seen, jnp.float32)]
 
 
 def _gun_features(obs: Observation) -> list[Any]:
