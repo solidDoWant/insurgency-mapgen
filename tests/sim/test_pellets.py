@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import bullet_hits, level0draw, level0recoil, level0weapons, weapon_stats
+from mapgen.sim import bullet_hits, level0draw, level0env, level0recoil, level0weapons, weapon_stats
 from mapgen.sim.jaxmotor import MotorState, hit_model, idle_intents, motor_state, motor_step, pellet_sum
 from mapgen.sim.level0env import Level0Config, _episode_hits, map_episodes, reset, scripted_policy, step
 from mapgen.sim.settings import Level0Knobs
@@ -139,7 +140,9 @@ def test_an_episode_fires_the_pellets_of_its_drawn_weapon() -> None:
         assert mask.sum(axis=1).tolist() == [count] * 4
 
 
-def test_a_drawn_shotgun_takes_far_more_health_per_round_than_a_rifle_through_the_episode_step() -> None:
+def test_a_drawn_shotgun_takes_far_more_health_per_round_than_a_rifle_through_the_episode_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Stepped through the environment with the scripted bot on a target in front, so the pellet spread draws reach
     the hit test; a rifle's round is one bullet, so its health loss stays at what single rounds take."""
     config = Level0Config(
@@ -172,5 +175,15 @@ def test_a_drawn_shotgun_takes_far_more_health_per_round_than_a_rifle_through_th
         return np.asarray(steps)
 
     shotgun, rifle = lost("weapon_saiga12auto"), lost(WEAPON)
-    assert rifle.max() <= 100.0
+    assert rifle.sum() > 0.0
+    # Without the pellet fields on the hit model the rifle's round is the plain single bullet; it loses the same.
+    original = level0env._episode_hits
+
+    def plain(one: Any) -> Any:
+        model = original(one)
+        return None if model is None else model._replace(pellet_counts=None, pellet_axis=None, pellet_mask=None)
+
+    monkeypatch.setattr(level0env, "_episode_hits", plain)
+    jax.clear_caches()  # type: ignore[no-untyped-call]
+    np.testing.assert_array_equal(lost(WEAPON), rifle)
     assert shotgun.sum() > 5 * rifle.sum()

@@ -80,12 +80,12 @@ def ammo_types() -> list[str]:
 
 def played_columns(guns: str, *, drawn: bool = False) -> tuple[str, ...]:
     """The stat-vector columns (sorted names of `weapon_stats.LAYOUT`) that an episode with `Level0Config.guns`
-    set to `guns` plays: the damage columns and the pellet count always, the cycle, spread and recoil from ``aim``,
-    and the magazine, spares, reloads, chamber and partial-magazine drop with ``full``. A `drawn` gun
-    (`Level0Config.weapon_draw`) also plays its rack time in both gun modes."""
+    set to `guns` plays: the damage columns always, the cycle, spread and recoil from ``aim``, and the magazine,
+    spares, reloads, chamber and partial-magazine drop with ``full``. A `drawn` gun (`Level0Config.weapon_draw`)
+    also plays its rack time and its pellet count in both gun modes."""
     damage = [n for n in weapon_stats.LAYOUT if n.startswith("damage_")]
-    rack = ("rack",) if drawn and guns != "off" else ()
-    return tuple(sorted((*damage, "projectile_pellets", *_PLAYED_BY_MODE[guns], *rack)))
+    drawn_columns = ("rack", "projectile_pellets") if drawn and guns != "off" else ()
+    return tuple(sorted((*damage, *_PLAYED_BY_MODE[guns], *drawn_columns)))
 
 
 def _scaled_damage(lost: Any) -> float:
